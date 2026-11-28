@@ -12,6 +12,7 @@ pub mod flac;
 pub mod hooks;
 pub mod native;
 pub mod pipeline;
+pub mod probe;
 pub mod sources;
 pub mod types;
 
@@ -26,6 +27,10 @@ pub use flac::validate_and_embed_flac_lyrics;
 pub use hooks::{EngineHooks, NoopHooks};
 pub use native::{parse_tidal_native_payload, TIDAL_NATIVE_PROVIDER, TIDAL_NATIVE_SOURCE};
 pub use pipeline::{compete_with_native, generate_sidecar_lrc, LyricsPipelineService};
+pub use probe::{
+    lyrics_source_probe_spec, resolve_probe_credential, LyricsProbeEndpoints, LyricsSourceProbe,
+    LyricsSourceProbeSpec, LyricsSourceProbeStatus, LYRICS_SOURCE_PROBES,
+};
 pub use sources::lrclib::LRCLibResponse;
 pub use types::{LyricsLine, LyricsResponse};
 
