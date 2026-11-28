@@ -38,6 +38,37 @@ use crate::services::playlist_canonical::PlaylistConflictMode;
 pub const PUSH_MODE_OFF: &str = "off";
 pub const PUSH_MODE_PUSH: &str = "push";
 
+/// Prefijo del error visible cuando el proveedor ya no tiene la playlist.
+/// PL07b lo usa como marca durable de huérfana: el esquema no dedica una
+/// columna al caso y las migraciones son de otro ticket. Repetir el push no
+/// limpia la marca; apagar y volver a activar el modo del push sí (el `off`
+/// borra `last_error`).
+pub const ORPHAN_ERROR_PREFIX: &str = "huérfana: ";
+
+/// Reintentos automáticos antes de rendirse con el último error visible.
+pub const PUSH_MAX_ATTEMPTS: i64 = 5;
+
+/// Backoff exponencial desde 30 s, con techo de una hora. `attempts` es el
+/// número de intento que acaba de fallar (1 = primer fallo).
+pub const PUSH_BACKOFF_BASE_SECONDS: i64 = 30;
+pub const PUSH_BACKOFF_MAX_SECONDS: i64 = 3600;
+
+/// `None` cuando ya no queda presupuesto de reintentos.
+pub fn retry_delay_seconds(attempts: i64) -> Option<i64> {
+    if attempts < 1 || attempts >= PUSH_MAX_ATTEMPTS {
+        return None;
+    }
+    let exponent = (attempts - 1) as u32;
+    Some((PUSH_BACKOFF_BASE_SECONDS << exponent).min(PUSH_BACKOFF_MAX_SECONDS))
+}
+
+/// Una fila huérfana se conserva y no se empuja. La marca vive en
+/// `playlist_push_state.last_error` porque el esquema fijado por PL07a no
+/// tiene una columna propia para el caso.
+pub fn is_orphan_error(last_error: Option<&str>) -> bool {
+    last_error.is_some_and(|message| message.starts_with(ORPHAN_ERROR_PREFIX))
+}
+
 /// Modo de escritura de una playlist o de una fuente remota. El default es
 /// `off` y así lo garantiza el esquema de la 0123.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -357,6 +388,18 @@ pub async fn enqueue_push(
         return Err("el modo de conflicto no permite escribir en el proveedor".to_string());
     }
 
+    let state = get_push_state(db, playlist_id, account_id).await?;
+    if state
+        .as_ref()
+        .is_some_and(|state| is_orphan_error(state.last_error.as_deref()))
+    {
+        return Err(
+            "la playlist está huérfana: el proveedor ya no la tiene; reponer el push con \
+             confirmación explícita antes de volver a encolar"
+                .to_string(),
+        );
+    }
+
     let mut tx = db
         .begin()
         .await
@@ -402,6 +445,25 @@ pub async fn enqueue_push(
 /// (el gateway pudo caerse antes de registrar el resultado) y vuelve a estar
 /// disponible.
 pub async fn claim_next_push(db: &SqlitePool, now: &str) -> Result<Option<PushQueueEntry>, String> {
+    claim_next_push_filtered(db, now, None).await
+}
+
+/// Igual que [`claim_next_push`], limitado a una cuenta. PL07b empuja con un
+/// cliente por cuenta y no debe reclamar trabajo que su proveedor no puede
+/// ejecutar.
+pub async fn claim_next_push_for_account(
+    db: &SqlitePool,
+    account_id: i64,
+    now: &str,
+) -> Result<Option<PushQueueEntry>, String> {
+    claim_next_push_filtered(db, now, Some(account_id)).await
+}
+
+async fn claim_next_push_filtered(
+    db: &SqlitePool,
+    now: &str,
+    account_id: Option<i64>,
+) -> Result<Option<PushQueueEntry>, String> {
     let mut tx = db
         .begin()
         .await
@@ -415,10 +477,16 @@ pub async fn claim_next_push(db: &SqlitePool, now: &str) -> Result<Option<PushQu
          JOIN playlist_sources ps
               ON ps.playlist_id = q.playlist_id AND ps.account_id = q.account_id
          WHERE q.next_attempt_at <= ?1
+           AND (?2 IS NULL OR q.account_id = ?2)
            AND p.push_mode = 'push'
            AND ps.push_mode = 'push'
            AND p.conflict_mode IN ('editable', 'gana_local')
            AND p.deleted_at IS NULL
+           AND NOT EXISTS (
+               SELECT 1 FROM playlist_push_state orphan
+               WHERE orphan.playlist_id = q.playlist_id
+                 AND orphan.account_id = q.account_id
+                 AND orphan.last_error LIKE 'huérfana:%')
            AND NOT EXISTS (
                SELECT 1 FROM playlist_push_state s
                WHERE s.playlist_id = q.playlist_id
@@ -429,6 +497,7 @@ pub async fn claim_next_push(db: &SqlitePool, now: &str) -> Result<Option<PushQu
          LIMIT 1",
     )
     .bind(now)
+    .bind(account_id)
     .fetch_optional(&mut *tx)
     .await
     .map_err(|e| format!("Failed to claim due push: {e}"))?;
@@ -549,6 +618,99 @@ pub async fn mark_push_failed(
     tx.commit()
         .await
         .map_err(|e| format!("Failed to commit push failure: {e}"))?;
+    Ok(())
+}
+
+/// El push no se reintenta: retira la fila de la cola y deja el error visible
+/// para que la ficha muestre por qué no se va a volver a intentar solo.
+pub async fn mark_push_given_up(
+    db: &SqlitePool,
+    playlist_id: i64,
+    account_id: i64,
+    error: &str,
+) -> Result<(), String> {
+    let mut tx = db
+        .begin()
+        .await
+        .map_err(|e| format!("Failed to open push give-up transaction: {e}"))?;
+
+    sqlx::query("DELETE FROM playlist_push_queue WHERE playlist_id = ? AND account_id = ?")
+        .bind(playlist_id)
+        .bind(account_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("Failed to drop given-up push: {e}"))?;
+
+    sqlx::query(
+        "INSERT INTO playlist_push_state (playlist_id, account_id, status, last_error)
+         VALUES (?, ?, 'error', ?)
+         ON CONFLICT(playlist_id, account_id) DO UPDATE SET
+             status = 'error',
+             last_error = excluded.last_error,
+             updated_at = CURRENT_TIMESTAMP",
+    )
+    .bind(playlist_id)
+    .bind(account_id)
+    .bind(error)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| format!("Failed to record push give-up: {e}"))?;
+
+    tx.commit()
+        .await
+        .map_err(|e| format!("Failed to commit push give-up: {e}"))?;
+    Ok(())
+}
+
+/// El proveedor ya no tiene la playlist: la local se conserva, se avisa y no
+/// se vuelve a empujar hasta que el usuario reinicie el modo del push.
+pub async fn mark_push_orphaned(
+    db: &SqlitePool,
+    playlist_id: i64,
+    account_id: i64,
+    error: &str,
+) -> Result<(), String> {
+    let message = if error.starts_with(ORPHAN_ERROR_PREFIX) {
+        error.to_string()
+    } else {
+        format!("{ORPHAN_ERROR_PREFIX}{error}")
+    };
+    mark_push_given_up(db, playlist_id, account_id, &message).await
+}
+
+/// Un trabajo reclamado dejó de ser elegible antes de escribir (modo apagado,
+/// playlist borrada o paso a `gana_proveedor`): se retira sin retry.
+pub async fn release_push_claim(
+    db: &SqlitePool,
+    playlist_id: i64,
+    account_id: i64,
+) -> Result<(), String> {
+    let mut tx = db
+        .begin()
+        .await
+        .map_err(|e| format!("Failed to open push release transaction: {e}"))?;
+
+    sqlx::query("DELETE FROM playlist_push_queue WHERE playlist_id = ? AND account_id = ?")
+        .bind(playlist_id)
+        .bind(account_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("Failed to release claimed push: {e}"))?;
+
+    sqlx::query(
+        "UPDATE playlist_push_state
+         SET status = 'idle', last_error = NULL, updated_at = CURRENT_TIMESTAMP
+         WHERE playlist_id = ? AND account_id = ?",
+    )
+    .bind(playlist_id)
+    .bind(account_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| format!("Failed to reset released push state: {e}"))?;
+
+    tx.commit()
+        .await
+        .map_err(|e| format!("Failed to commit push release: {e}"))?;
     Ok(())
 }
 
