@@ -148,6 +148,19 @@
           </div>
 
           <div v-else>
+            <!-- Job de descarga creado desde esta búsqueda (P17, #148) -->
+            <DownloadJobStatusList
+              v-if="catalogJobs.length"
+              :jobs="catalogJobs"
+              @open="openDownloads"
+            />
+
+            <p
+              v-if="catalogDownloadError"
+              class="mb-3 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-600 dark:text-rose-400"
+              data-testid="catalog-download-error"
+            >{{ catalogDownloadError }}</p>
+
             <!-- Initial state -->
             <div v-if="!searchQuery.trim()" class="flex flex-col items-center justify-center py-12 text-center text-text-secondary">
               <span class="material-symbols-outlined text-5xl mb-4 text-gray-300 dark:text-gray-700">travel_explore</span>
@@ -166,6 +179,8 @@
               @close="closeCatalogDetail"
               @play="playDetailTrack"
               @queue="queueDetailTrack"
+              @download="downloadDetailTrack"
+              @download-album="downloadDetailAlbum"
               @open-artist="openArtistByName"
             />
 
@@ -192,6 +207,8 @@
               :query="searchQuery"
               @play="playCatalogTrack"
               @queue="queueCatalogTrack"
+              @download="downloadCatalogTrack"
+              @download-album="downloadCatalogAlbum"
               @open-album="openCatalogAlbum"
               @open-artist="openCatalogArtist"
               @retry="retryCatalogSearch"
@@ -216,9 +233,16 @@ import { useRouter } from 'vue-router'
 import { searchTracks } from '@/api/library'
 import { addToQueue } from '@/api/queue'
 import { catalogAlbumTracks, catalogArtistAlbums, catalogSearchProviders } from '@/api/catalogSearch'
+import {
+  createCatalogDownloadJob,
+  type CatalogDownloadTrack,
+} from '@/api/downloadJobs'
+import { getAccounts } from '@/api/accounts'
 import { useToast } from '@/composables/useToast'
 import { usePlayer } from '@/composables/usePlayer'
+import { useTrackedDownloadJobs } from '@/composables/useTrackedDownloadJobs'
 import TrackCover from '@/components/TrackCover.vue'
+import DownloadJobStatusList from '@/components/DownloadJobStatusList.vue'
 import CatalogAlbumDetail from '@/components/search/CatalogAlbumDetail.vue'
 import CatalogArtistDetail from '@/components/search/CatalogArtistDetail.vue'
 import CatalogProviderResults from '@/components/search/CatalogProviderResults.vue'
@@ -230,7 +254,7 @@ import type {
   CatalogSection,
   CatalogTrack,
 } from '@/api/types/catalogSearch'
-import type { LibraryTrack } from '@/api/types'
+import type { Account, LibraryTrack } from '@/api/types'
 
 const emit = defineEmits<{ close: [] }>()
 
@@ -281,6 +305,18 @@ const artistAlbumSection = ref<CatalogSection<CatalogAlbum> | null>(null)
 const detailLoading = ref(false)
 const detailError = ref<string | null>(null)
 let detailRequestId = 0
+
+// P17 (#148): los jobs de descarga creados desde la búsqueda se muestran con
+// el mismo contrato D07 que el panel de Descargas.
+const {
+  jobs: catalogJobs,
+  track: trackCatalogJob,
+  ensureListening: ensureCatalogJobListening,
+} = useTrackedDownloadJobs()
+const catalogDownloadError = ref<string | null>(null)
+const catalogDownloadBusy = ref(false)
+const accounts = ref<Account[]>([])
+let accountsRequest: Promise<void> | null = null
 
 function close() {
   emit('close')
@@ -346,6 +382,7 @@ function resetProviderSearch() {
   catalogRequestId += 1
   catalogResponse.value = null
   catalogError.value = null
+  catalogDownloadError.value = null
   catalogLoading.value = false
   resetCatalogDetail()
 }
@@ -502,6 +539,193 @@ async function queueCatalogTrack(
   }
 }
 
+/**
+ * La cuenta de la búsqueda manda: si el backend ya sabe que no tiene
+ * streaming, descargar solo produciría previews de 30 s (Qobuz). `null` en
+ * `streaming_entitled` es «desconocido», que no es evidencia de nada.
+ */
+function downloadBlockedReason(provider: CatalogProviderSearch): string | null {
+  if (provider.service_id === null) {
+    return `${provider.provider} has no service id; reconnect the provider before downloading.`
+  }
+  if (provider.account_id === null) return null
+  const account = accounts.value.find(item => item.id === provider.account_id)
+  if (!account) return null
+  if (account.credentials_invalid) {
+    return `${provider.provider} account needs to be reconnected before downloading.`
+  }
+  if (account.state && account.state !== 'enabled') {
+    return `${provider.provider} account is ${account.state}; enable it before downloading.`
+  }
+  if (account.streaming_entitled === false) {
+    return `${provider.provider} account has no streaming entitlement, so downloads are disabled. Reconnect or upgrade the account.`
+  }
+  return null
+}
+
+async function ensureAccountsLoaded(): Promise<void> {
+  if (accountsRequest) return accountsRequest
+  accountsRequest = getAccounts()
+    .then((list) => {
+      accounts.value = list
+    })
+    .catch(() => {
+      // Sin cuentas cargadas no se bloquea por suposición: el backend aplica
+      // el derecho real y devuelve un error tipado si no hay.
+      accounts.value = []
+    })
+  return accountsRequest
+}
+
+/** El prefijo tipado viene del comando; el texto humano se compone aquí. */
+function downloadErrorMessage(error: unknown): string {
+  const raw = typeof error === 'string' ? error : (error as any)?.message ?? String(error)
+  if (raw.includes('NotEntitled')) {
+    return 'This provider account has no streaming entitlement, so the download was not queued.'
+  }
+  if (raw.includes('AccountReconnectRequired') || raw.includes('logged_out')) {
+    return 'This provider account needs to be reconnected before downloading.'
+  }
+  if (raw.includes('AccountDisabled')) {
+    return 'This provider account is disabled; enable it before downloading.'
+  }
+  if (raw.includes('NoAccount') || raw.includes('UnknownProvider')) {
+    return 'No usable account is connected for this provider.'
+  }
+  if (raw.includes('ProviderDoesNotSupportDownload')) {
+    return 'This provider can stream but cannot deliver downloads.'
+  }
+  if (raw.includes('AccountProviderMismatch')) {
+    return 'The selected account does not belong to this provider.'
+  }
+  return raw
+}
+
+function reportDownloadError(message: string) {
+  catalogDownloadError.value = message
+  toast.error('Download not available', message)
+}
+
+function catalogDownloadItem(
+  track: CatalogTrack,
+  album?: CatalogAlbum | null,
+): CatalogDownloadTrack {
+  return {
+    serviceTrackId: track.id,
+    title: track.title,
+    artist: track.artist || album?.artist || null,
+    album: track.album ?? album?.title ?? null,
+    isrc: track.isrc,
+    durationMs: track.duration_ms,
+  }
+}
+
+async function submitCatalogDownload(
+  label: string,
+  provider: CatalogProviderSearch,
+  items: CatalogDownloadTrack[],
+): Promise<void> {
+  if (catalogDownloadBusy.value) return
+  catalogDownloadError.value = null
+  await ensureAccountsLoaded()
+  const blocked = downloadBlockedReason(provider)
+  if (blocked) {
+    reportDownloadError(blocked)
+    return
+  }
+  if (items.length === 0) {
+    reportDownloadError('This result has no tracks the provider can serve.')
+    return
+  }
+  catalogDownloadBusy.value = true
+  try {
+    // Escuchar antes de crear evita perder el evento inicial del job.
+    await ensureCatalogJobListening()
+    const created = await createCatalogDownloadJob({
+      serviceId: provider.service_id as number,
+      accountId: provider.account_id ?? undefined,
+      label,
+      qualityPreference: 'lossless',
+      allowFallback: true,
+      items,
+    })
+    trackCatalogJob(created.jobId, label)
+    toast.success(
+      'Download job created',
+      `Job #${created.jobId} · ${created.requested} track${created.requested === 1 ? '' : 's'}${created.skipped > 0 ? ` · ${created.skipped} already queued` : ''}.`,
+    )
+  } catch (error) {
+    reportDownloadError(downloadErrorMessage(error))
+  } finally {
+    catalogDownloadBusy.value = false
+  }
+}
+
+async function downloadCatalogTrack(
+  track: CatalogTrack,
+  provider: CatalogProviderSearch,
+  album?: CatalogAlbum | null,
+): Promise<void> {
+  await submitCatalogDownload(track.title, provider, [catalogDownloadItem(track, album)])
+}
+
+async function downloadCatalogAlbum(
+  album: CatalogAlbum,
+  provider: CatalogProviderSearch,
+): Promise<void> {
+  catalogDownloadError.value = null
+  await ensureAccountsLoaded()
+  if (provider.service_id === null) {
+    reportDownloadError(downloadBlockedReason(provider) ?? 'Provider unavailable')
+    return
+  }
+
+  const detail = catalogDetail.value
+  const loadedHere =
+    detail?.kind === 'album' && detail.album.id === album.id && detail.provider.provider === provider.provider
+  let section = loadedHere ? albumTrackSection.value : null
+
+  if (!section) {
+    try {
+      section = await catalogAlbumTracks(provider.provider, album.title, album.artist)
+    } catch (error) {
+      reportDownloadError(downloadErrorMessage(error))
+      return
+    }
+  }
+
+  if (section?.error) {
+    reportDownloadError(`Could not read the album from ${provider.provider}: ${section.error.message}`)
+    return
+  }
+  const tracks = section?.page?.items ?? []
+  if (tracks.length === 0) {
+    reportDownloadError(`No tracks for "${album.title}" were found in ${provider.provider}.`)
+    return
+  }
+
+  const label = album.artist ? `${album.title} — ${album.artist}` : album.title
+  await submitCatalogDownload(label, provider, tracks.map(track => catalogDownloadItem(track, album)))
+}
+
+function downloadDetailTrack(track: CatalogTrack) {
+  const detail = catalogDetail.value
+  if (detail?.kind !== 'album') return
+  void downloadCatalogTrack(track, detail.provider, detail.album)
+}
+
+function downloadDetailAlbum() {
+  const detail = catalogDetail.value
+  if (detail?.kind !== 'album') return
+  void downloadCatalogAlbum(detail.album, detail.provider)
+}
+
+/** Cierra el buscador y lleva al panel donde el job sigue su vida. */
+function openDownloads() {
+  close()
+  void router.push({ name: 'Downloads' })
+}
+
 function playDetailTrack(track: CatalogTrack) {
   const detail = catalogDetail.value
   if (detail?.kind !== 'album') return
@@ -528,6 +752,7 @@ function handleInput() {
   const query = searchQuery.value.trim()
   searchError.value = null
   catalogError.value = null
+  catalogDownloadError.value = null
 
   if (!query) {
     tracks.value = []
