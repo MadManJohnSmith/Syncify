@@ -611,6 +611,167 @@ async fn fallo_transitorio_se_reintenta_y_la_corrida_completa() {
     assert_eq!(run.error_count, 0);
 }
 
+/// Un fallo `Retryable` que persiste tras los reintentos es un hueco
+/// registrado (decisión 17); si la corrida no importó nada queda `failed`,
+/// no `partial` (#79: «fallida solo si no importó nada»).
+#[tokio::test]
+async fn fallo_persistente_tras_reintento_sin_nada_importado_deja_la_corrida_failed() {
+    let pool = setup_test_db().await;
+    let (account_id, service_id) = seed_qobuz_account(&pool).await;
+    let run_id = start_run(&pool, account_id, service_id).await;
+
+    let transient = || SourceError::retryable("Qobuz API error (503 Service Unavailable): down");
+    let source = FakeLibrarySource::with_pages(vec![vec![favorite_track(
+        42_001,
+        "Never Reached",
+        "QZPERS00000001",
+    )]])
+    .with_service_name("qobuz")
+    .with_reported_total(Some(1))
+    .with_failure_at(0, transient())
+    .with_failure_at(1, transient())
+    .with_failure_at(2, transient());
+
+    let collector = TestCollector::new();
+    let progress = as_progress_emitter(&collector);
+    let meta = RunMeta {
+        run_id,
+        account_id,
+        service: "qobuz".to_string(),
+        scope: "favorites".to_string(),
+    };
+    let cancel = job::register_live_run(run_id);
+    let result = job::run_favorites_job(
+        &pool,
+        &meta,
+        service_id,
+        &source,
+        &prefs_solo_favoritos(),
+        Some(&progress),
+        &collector,
+        cancel,
+    )
+    .await
+    .expect("un hueco no es un error de entorno del job");
+
+    // Tres intentos en el mismo offset y luego el hueco.
+    assert_eq!(source.offsets_seen(), vec![0, 0, 0]);
+    assert_eq!(result.status, "failed");
+
+    let run = read_run(&pool, run_id).await;
+    assert_eq!(run.status, "failed");
+    assert_eq!(run.imported_total, 0);
+    assert_eq!(run.error_count, 1);
+    let errors = run_errors(&pool, run_id).await;
+    assert_eq!(errors.len(), 1);
+    assert!(
+        errors[0].contains("503"),
+        "el hueco conserva el error crudo"
+    );
+
+    // Un fallo transitorio no es una credencial rechazada.
+    let invalid: i64 =
+        sqlx::query_scalar("SELECT COALESCE(credentials_invalid, 0) FROM accounts WHERE id = ?")
+            .bind(account_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(invalid, 0, "la cuenta no se marca para reautenticar");
+
+    let terminal = collector.run_events().last().expect("terminal").clone();
+    assert!(terminal.terminal);
+    assert_eq!(terminal.status, "failed");
+}
+
+/// Un 401 a mitad de recorrido detiene solo esa cuenta: lo importado antes
+/// se conserva, la cuenta queda marcada para reautenticar y otra cuenta del
+/// mismo servicio no se toca (decisión 20).
+#[tokio::test]
+async fn credencial_invalida_a_mitad_conserva_lo_importado_y_no_toca_otra_cuenta() {
+    let pool = setup_test_db().await;
+    let (account_id, service_id) = seed_qobuz_account(&pool).await;
+    let other_account: i64 = sqlx::query_scalar(
+        "INSERT INTO accounts (service_id, display_name, is_active) VALUES (?, 'Other Qobuz', 1) RETURNING id",
+    )
+    .bind(service_id)
+    .fetch_one(&pool)
+    .await
+    .expect("segunda cuenta sembrada");
+    let run_id = start_run(&pool, account_id, service_id).await;
+
+    let source = FakeLibrarySource::with_pages(vec![
+        vec![
+            favorite_track(42_101, "Kept One", "QZMIDA00000001"),
+            favorite_track(42_102, "Kept Two", "QZMIDA00000002"),
+        ],
+        vec![
+            favorite_track(42_103, "Behind The Wall", "QZMIDA00000003"),
+            favorite_track(42_104, "Behind The Wall", "QZMIDA00000004"),
+        ],
+    ])
+    .with_service_name("qobuz")
+    .with_reported_total(Some(4))
+    .with_failure_at(
+        1,
+        SourceError::auth_expired(
+            "Qobuz API error (401 Unauthorized): user authentication required",
+        ),
+    );
+    let wrapped = WithPageSize {
+        inner: &source,
+        page_size: 2,
+    };
+
+    let collector = TestCollector::new();
+    let progress = as_progress_emitter(&collector);
+    let meta = RunMeta {
+        run_id,
+        account_id,
+        service: "qobuz".to_string(),
+        scope: "favorites".to_string(),
+    };
+    let cancel = job::register_live_run(run_id);
+    let result = job::run_favorites_job(
+        &pool,
+        &meta,
+        service_id,
+        &wrapped,
+        &prefs_solo_favoritos(),
+        Some(&progress),
+        &collector,
+        cancel,
+    )
+    .await
+    .expect("AuthExpired no es un error de entorno del job");
+
+    assert_eq!(
+        result.status, "failed",
+        "credencial rechazada: fallida con motivo"
+    );
+    // El 401 no se reintenta: [0 (ok), 2 (401)].
+    assert_eq!(source.offsets_seen(), vec![0, 2]);
+
+    let tracks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracks")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(tracks, 2, "lo importado antes del 401 se conserva");
+
+    let flags: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT id, COALESCE(credentials_invalid, 0) FROM accounts WHERE id IN (?, ?) ORDER BY id",
+    )
+    .bind(account_id)
+    .bind(other_account)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        flags,
+        vec![(account_id, 1), (other_account, 0)],
+        "solo la cuenta rechazada queda marcada para reautenticar"
+    );
+}
+
 /// Total ausente: el proveedor no publica total y la cobertura es
 /// «desconocida», no un porcentaje inventado (decisión 27 del spec).
 #[tokio::test]
