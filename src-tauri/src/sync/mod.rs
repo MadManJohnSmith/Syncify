@@ -16,6 +16,7 @@ pub mod events;
 pub mod fake;
 pub mod job;
 pub mod mirror;
+pub mod outcome;
 pub mod playlist_write;
 pub mod profile;
 pub mod qobuz_source;
