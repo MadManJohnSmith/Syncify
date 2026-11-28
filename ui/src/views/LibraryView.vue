@@ -1395,6 +1395,7 @@ import LibraryTabs from '@/components/LibraryTabs.vue'
 import DownloadFavoritesModal from '@/components/DownloadFavoritesModal.vue'
 import TrackCover from '@/components/TrackCover.vue'
 import { getArtGradient } from '@/utils/artGradient'
+import { deriveActiveLyricsType } from '@/utils/lyricsType'
 import { formatServiceName } from '@/composables/useGlobalTasks';
 
 const router = useRouter()
@@ -2924,8 +2925,9 @@ function getMetadataScoreStyle(score: number): string {
   return 'bg-error/20 text-error';
 }
 
-function getLyricsTypeIcon(type: string): { icon: string; class: string; title: string } {
-  switch (type) {
+function getLyricsTypeIcon(type: string | null): { icon: string; class: string; title: string } {
+  const kind = deriveActiveLyricsType({ lyricsType: type });
+  switch (kind) {
     case 'synced':
       return { icon: 'lyrics', class: 'text-primary', title: 'Synced lyrics' };
     case 'timed':
@@ -2933,7 +2935,7 @@ function getLyricsTypeIcon(type: string): { icon: string; class: string; title: 
     case 'plain':
       return { icon: 'notes', class: 'text-gray-400', title: 'Plain lyrics' };
     default:
-      return { icon: 'music_off', class: 'text-gray-300 dark:text-gray-600', title: 'No lyrics' };
+      return { icon: 'help', class: 'text-gray-300 dark:text-gray-600', title: 'Unknown lyrics (no active version)' };
   }
 }
 
