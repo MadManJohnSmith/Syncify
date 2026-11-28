@@ -2206,12 +2206,15 @@ fn apply_smart_rules<'a>(
             "haslyrics" | "has_lyrics" => {
                 let is_true =
                     val == "true" || val == "1" || val.to_lowercase() == "yes" || val.is_empty();
-                // La tabla `lyrics` guarda el texto en `content` (plain, lrc o ttml);
-                // formatos con fila pero sin texto (instrumentales) no cuentan.
+                // LY08b (#411): el filtro mira la unión de `lyrics_versions` y
+                // `lyrics`; las filas sin texto (instrumentales) no cuentan.
+                let exists =
+                    crate::services::lyrics_versions::unified_lyrics_exists_sql("t.id", true);
                 if is_true {
-                    builder.push("EXISTS (SELECT 1 FROM lyrics l WHERE l.track_id = t.id AND l.content IS NOT NULL AND LENGTH(TRIM(l.content)) > 0)");
+                    builder.push(&exists);
                 } else {
-                    builder.push("NOT EXISTS (SELECT 1 FROM lyrics l WHERE l.track_id = t.id AND l.content IS NOT NULL AND LENGTH(TRIM(l.content)) > 0)");
+                    builder.push("NOT ");
+                    builder.push(&exists);
                 }
             }
             "addeddate" | "added_date" => match op.as_str() {
