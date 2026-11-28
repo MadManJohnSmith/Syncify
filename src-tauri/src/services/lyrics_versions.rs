@@ -24,7 +24,9 @@
 //! `provider_id` es el identificador canónico del catálogo de Fuentes
 //! (`lyrics_provider_settings.provider_id`), no el nombre de presentación que
 //! guarda `lyrics.source`. El pin (`pinned_at`) vive en la fila de la versión y
-//! el índice parcial de la migración garantiza como mucho uno por pista.
+//! el índice parcial de la migración garantiza como mucho uno por pista. Fijar
+//! una fila histórica la materializa como versión ([`pin_candidate`]) para que
+//! el pin congele el contenido y el re-fetch no lo degrade.
 //!
 //! Las filas antiguas de `lyrics` se proyectan a la misma forma con
 //! [`legacy_provider_id`] (etiquetas y hosts históricos → id canónico) y con el
@@ -34,7 +36,7 @@
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sqlx::{Executor, FromRow, Sqlite, SqlitePool};
+use sqlx::{Executor, FromRow, Sqlite, SqliteConnection, SqlitePool};
 
 /// Idioma de una versión cuando ninguna evidencia permite determinarlo.
 pub const UNKNOWN_LANGUAGE: &str = "und";
@@ -356,12 +358,26 @@ pub async fn pin_version(
         .begin()
         .await
         .map_err(|e| format!("lyrics version pin write failed: {e}"))?;
+    let pinned = pin_version_with(&mut tx, track_id, version_id).await?;
+    tx.commit()
+        .await
+        .map_err(|e| format!("lyrics version pin write failed: {e}"))?;
+    Ok(pinned)
+}
 
+/// Cuerpo de [`pin_version`] sobre una conexión ya transaccionada. Recibe la
+/// conexión y no el ejecutor genérico porque fija el Pin en tres pasos que
+/// deben compartir la misma transacción con quien materializa la versión.
+async fn pin_version_with(
+    conn: &mut SqliteConnection,
+    track_id: i64,
+    version_id: i64,
+) -> Result<LyricsVersion, String> {
     let belongs: Option<(i64,)> =
         sqlx::query_as("SELECT id FROM lyrics_versions WHERE id = ? AND track_id = ?")
             .bind(version_id)
             .bind(track_id)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut *conn)
             .await
             .map_err(|e| format!("lyrics version pin read failed: {e}"))?;
     if belongs.is_none() {
@@ -375,17 +391,17 @@ pub async fn pin_version(
          WHERE track_id = ? AND pinned_at IS NOT NULL",
     )
     .bind(track_id)
-    .execute(&mut *tx)
+    .execute(&mut *conn)
     .await
     .map_err(|e| format!("lyrics version pin write failed: {e}"))?;
 
     sqlx::query("UPDATE lyrics_versions SET pinned_at = datetime('now') WHERE id = ?")
         .bind(version_id)
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await
         .map_err(|e| format!("lyrics version pin write failed: {e}"))?;
 
-    let pinned = sqlx::query_as::<_, LyricsVersion>(
+    sqlx::query_as::<_, LyricsVersion>(
         r#"
         SELECT id, track_id, provider_id, language, format, sync_level, content,
                content_hash, embedded_in_file, obtained_at, pinned_at
@@ -394,14 +410,76 @@ pub async fn pin_version(
         "#,
     )
     .bind(version_id)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut *conn)
     .await
-    .map_err(|e| format!("lyrics version pin read failed: {e}"))?;
+    .map_err(|e| format!("lyrics version pin read failed: {e}"))
+}
 
+/// Fija la versión que un consumidor señala con su id de frontera
+/// ([`UnifiedLyricsVersion::wire_id`]): negativo para el almacén de versiones,
+/// positivo para una fila histórica de `lyrics`.
+///
+/// Una fila histórica todavía se reescribe en su sitio (misma fila, contenido
+/// nuevo) en cada re-fetch, así que un Pin que la apuntara seguiría al
+/// contenido nuevo y se degradaría. Fijarla la **materializa** en el almacén de
+/// versiones dentro de la misma transacción, con la identidad canónica y el
+/// contenido del momento: el Pin queda congelado en esa observación y los
+/// re-fetch posteriores crean o refrescan sus propias versiones sin tocarlo.
+/// Es una escritura explícita del usuario sobre una fila, no una migración del
+/// almacén antiguo (ADR-0018 decisión 3).
+pub async fn pin_candidate(
+    db: &SqlitePool,
+    track_id: i64,
+    wire_id: i64,
+) -> Result<UnifiedLyricsVersion, String> {
+    let mut tx = db
+        .begin()
+        .await
+        .map_err(|e| format!("lyrics version pin write failed: {e}"))?;
+
+    let version_id = if wire_id < 0 {
+        -wire_id
+    } else {
+        let row: Option<LegacyLyricsRow> = sqlx::query_as(
+            r#"
+            SELECT id, track_id, format, sync_level, source, content, language,
+                   embedded_in_file, created_at
+            FROM lyrics
+            WHERE id = ? AND track_id = ?
+            "#,
+        )
+        .bind(wire_id)
+        .bind(track_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| format!("lyrics legacy pin read failed: {e}"))?;
+        let Some(row) = row else {
+            return Err(format!(
+                "lyrics row {wire_id} does not belong to track {track_id}"
+            ));
+        };
+        let candidate = legacy_to_unified(row);
+        let materialised = record_version_with(
+            &mut *tx,
+            &NewLyricsVersion {
+                track_id,
+                provider_id: candidate.provider_id,
+                language: Some(candidate.language),
+                format: candidate.format,
+                sync_level: Some(candidate.sync_level),
+                content: candidate.content,
+                embedded_in_file: candidate.embedded_in_file != 0,
+            },
+        )
+        .await?;
+        materialised.id
+    };
+
+    let pinned = pin_version_with(&mut tx, track_id, version_id).await?;
     tx.commit()
         .await
         .map_err(|e| format!("lyrics version pin write failed: {e}"))?;
-    Ok(pinned)
+    Ok(version_to_unified(track_id, pinned))
 }
 
 /// Retira el Pin de la pista. Devuelve `true` si había uno.
