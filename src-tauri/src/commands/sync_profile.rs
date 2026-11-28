@@ -18,9 +18,8 @@ pub async fn get_sync_profile(
 
 /// Guarda el override de la cuenta y devuelve el perfil resuelto resultante.
 ///
-/// Un campo `null` hereda del servicio. Los modos sin motor (`mirror_quarantine`,
-/// `strict_mirror`) y el bidireccional se rechazan con su motivo: solo
-/// `import_only` es seleccionable en este corte.
+/// Un campo `null` hereda del servicio. `mirror_quarantine` ya tiene motor
+/// (T07/#413); el espejo estricto y el bidireccional se rechazan con su motivo.
 #[tauri::command]
 pub async fn update_sync_profile(
     state: State<'_, AppState>,
