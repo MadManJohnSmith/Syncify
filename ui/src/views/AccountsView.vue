@@ -886,15 +886,81 @@
                               </button>
                             </div>
                           </div>
-                          <div v-else-if="runHistory[acct.id]?.length" class="flex items-center justify-between gap-2">
-                            <span class="text-text-secondary truncate">
-                              Last run:
-                              {{ syncRunStatusLabel(runHistory[acct.id]![0].status) }} ·
-                              {{ runHistory[acct.id]![0].imported_total }} imported
-                            </span>
-                            <span class="text-text-secondary shrink-0 tabular-nums">
-                              {{ formatRunDuration(runHistory[acct.id]![0]) }}
-                            </span>
+                          <div
+                            v-else-if="runHistory[acct.id]?.length"
+                            class="space-y-1"
+                          >
+                            <div
+                              class="flex items-center justify-between gap-2"
+                              :data-testid="`sync-run-last-${acct.id}`"
+                            >
+                              <span class="text-text-secondary truncate">
+                                Last run:
+                                {{ syncRunStatusLabel(runStateOf(runHistory[acct.id]![0])) }} ·
+                                {{ runHistory[acct.id]![0].imported_total }} imported
+                                <span v-if="runHistory[acct.id]![0].error_count > 0"> · {{ runHistory[acct.id]![0].error_count }} gap(s)</span>
+                              </span>
+                              <span class="text-text-secondary shrink-0 tabular-nums">
+                                {{ formatRunDuration(runHistory[acct.id]![0]) }}
+                              </span>
+                            </div>
+
+                            <!-- Eje de cobertura agregado por cuenta (issue #71):
+                                 última cobertura conocida por colección. Un total
+                                 ausente se pinta «unknown», nunca 100 %. -->
+                            <div
+                              v-if="runStatus[acct.id] && runStatus[acct.id]!.collections.length"
+                              class="flex flex-wrap items-center gap-x-2 gap-y-1"
+                              :data-testid="`sync-run-coverage-${acct.id}`"
+                            >
+                              <span
+                                v-for="entry in runStatus[acct.id]!.collections"
+                                :key="entry.collection"
+                                class="px-1.5 py-0.5 rounded bg-gray-100 dark:bg-surface-highlight text-text-secondary"
+                                :data-testid="`sync-run-coverage-${acct.id}-${entry.collection}`"
+                              >
+                                {{ syncCollectionLabel(entry.collection) }}: {{ formatCoverage(entry) }}
+                              </span>
+                            </div>
+
+                            <!-- Historial retenido (hasta 20 corridas, decisión 22).
+                                 Cada entrada expande su propia cobertura. -->
+                            <details v-if="runHistory[acct.id]!.length > 1" class="text-text-secondary">
+                              <summary class="cursor-pointer select-none" :data-testid="`sync-run-history-${acct.id}`">
+                                History ({{ runHistory[acct.id]!.length }})
+                              </summary>
+                              <ul class="mt-1 space-y-0.5">
+                                <li v-for="run in runHistory[acct.id]" :key="run.id">
+                                  <button
+                                    type="button"
+                                    class="w-full flex items-center justify-between gap-2 text-left hover:text-primary"
+                                    :data-testid="`sync-run-history-entry-${acct.id}-${run.id}`"
+                                    @click="toggleRunCoverage(run)"
+                                  >
+                                    <span class="truncate">
+                                      {{ formatRunDate(run.started_at) }} · {{ syncRunStatusLabel(runStateOf(run)) }} ·
+                                      {{ run.imported_total }} imported
+                                      <span v-if="run.error_count > 0"> · {{ run.error_count }} gap(s)</span>
+                                    </span>
+                                    <span class="shrink-0 tabular-nums">{{ formatRunDuration(run) }}</span>
+                                  </button>
+                                  <div
+                                    v-if="expandedRuns[run.id]"
+                                    class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1"
+                                    :data-testid="`sync-run-history-coverage-${acct.id}-${run.id}`"
+                                  >
+                                    <span v-if="!runCoverage[run.id]?.length">No coverage recorded</span>
+                                    <span
+                                      v-for="entry in runCoverage[run.id] || []"
+                                      :key="entry.collection"
+                                      class="px-1.5 py-0.5 rounded bg-gray-100 dark:bg-surface-highlight"
+                                    >
+                                      {{ syncCollectionLabel(entry.collection) }}: {{ formatCoverage(entry) }}
+                                    </span>
+                                  </div>
+                                </li>
+                              </ul>
+                            </details>
                           </div>
                           <!-- Canal del orquestador: sin fila de historial, la
                                última corrida cerrada sigue visible mientras la
@@ -1218,7 +1284,12 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { open } from '@tauri-apps/plugin-dialog'
 import { accountsApi } from '@/api/accounts'
 import { syncRunsApi } from '@/api/syncRuns'
-import type { SyncRunRecord } from '@/api/syncRuns'
+import type {
+    AccountSyncStatus,
+    SyncRunCollectionCoverage,
+    SyncRunHistoryEntry,
+    SyncRunRecord,
+} from '@/api/syncRuns'
 import { libraryApi } from '@/api/library'
 import { playlistsApi } from '@/api/playlists'
 import type { ImportPlaylistFromFileResult } from '@/api/playlists'
@@ -1265,7 +1336,12 @@ interface LiveSyncRun {
 }
 
 const liveRuns = reactive<Record<number, LiveSyncRun | undefined>>({})
-const runHistory = reactive<Record<number, SyncRunRecord[]>>({})
+const runHistory = reactive<Record<number, SyncRunHistoryEntry[]>>({})
+/** Estado en dos ejes por cuenta (issue #71): corrida + cobertura agregada. */
+const runStatus = reactive<Record<number, AccountSyncStatus | undefined>>({})
+/** Cobertura por corrida, cargada al expandir una entrada del historial. */
+const runCoverage = reactive<Record<number, SyncRunCollectionCoverage[] | undefined>>({})
+const expandedRuns = reactive<Record<number, boolean>>({})
 const runNow = ref(Date.now())
 let runTicker: ReturnType<typeof setInterval> | null = null
 
@@ -1323,6 +1399,14 @@ function syncRunPhaseLabel(phase: string): string {
     return labels[phase] || phase
 }
 
+/**
+ * Estado efectivo del eje de ejecución: el derivado por el backend manda sobre
+ * el persistido (una corrida sin errores con huecos es parcial, ADR-0006).
+ */
+function runStateOf(run: { status: string; effective_state?: string }): string {
+    return run.effective_state ?? run.status
+}
+
 function syncRunStatusLabel(status: string): string {
     const labels: Record<string, string> = {
         running: 'Running',
@@ -1333,6 +1417,35 @@ function syncRunStatusLabel(status: string): string {
         requires_auth: 'Reauthentication required',
     }
     return labels[status] || status
+}
+
+/** Las cuatro colecciones del contrato (ADR-0006, decisión 7). */
+function syncCollectionLabel(collection: string): string {
+    const labels: Record<string, string> = {
+        favorites: 'Favorites',
+        playlists: 'Playlists',
+        albums: 'Albums',
+        artists: 'Artists',
+    }
+    return labels[collection] || collection
+}
+
+/**
+ * Cobertura legible: un total desconocido se muestra como «unknown», nunca
+ * como 100 % (ADR-0006, decisión 5).
+ */
+function formatCoverage(entry: SyncRunCollectionCoverage): string {
+    if (entry.coverage === 'unknown' || entry.percent === null || entry.reported === null) {
+        return 'unknown'
+    }
+    return `${entry.imported} / ${entry.reported} (${entry.percent}%)`
+}
+
+function formatRunDate(startedAt: string): string {
+    if (!startedAt) return ''
+    const parsed = Date.parse(startedAt.replace(' ', 'T') + 'Z')
+    if (Number.isNaN(parsed)) return startedAt
+    return new Date(parsed).toLocaleString()
 }
 
 function formatRunDuration(run: SyncRunRecord): string {
@@ -1498,10 +1611,41 @@ async function cancelAccountRun(acct: any): Promise<void> {
 
 async function refreshRunHistory(accountId: number): Promise<void> {
     try {
-        runHistory[accountId] = await syncRunsApi.listSyncRuns(accountId, 5)
+        // Estado en dos ejes + historial retenido (issue #71). El backend
+        // agrega la cobertura por colección y devuelve las últimas 20 corridas.
+        const status = await syncRunsApi.getAccountSyncStatus(accountId)
+        if (!Array.isArray(status?.history)) {
+            throw new Error('invalid account sync status payload')
+        }
+        runStatus[accountId] = status
+        runHistory[accountId] = status.history
     } catch (e) {
-        console.error('Failed to load sync run history:', e)
+        // Compatibilidad con backends sin el comando nuevo: el historial
+        // simple sigue siendo suficiente para pintar la última corrida.
+        try {
+            runHistory[accountId] = await syncRunsApi.listSyncRuns(accountId, 20)
+        } catch (fallbackError) {
+            console.error('Failed to load sync run history:', fallbackError)
+        }
+        console.error('Failed to load account sync status:', e)
     }
+}
+
+/** Expande una corrida del historial y carga su cobertura por colección. */
+async function toggleRunCoverage(run: SyncRunRecord): Promise<void> {
+    if (expandedRuns[run.id] && runCoverage[run.id]) {
+        expandedRuns[run.id] = false
+        return
+    }
+    if (!runCoverage[run.id]) {
+        try {
+            runCoverage[run.id] = await syncRunsApi.getSyncRunCoverage(run.id)
+        } catch (e) {
+            showToast(`${e instanceof Error ? e.message : String(e)}`, 'error')
+            return
+        }
+    }
+    expandedRuns[run.id] = true
 }
 
 async function refreshRunHistoryForAccounts(accounts: any[]): Promise<void> {

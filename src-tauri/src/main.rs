@@ -1062,6 +1062,8 @@ fn main() {
             commands::cancel_sync_run,
             commands::get_sync_run,
             commands::list_sync_runs,
+            commands::get_account_sync_status,
+            commands::get_sync_run_coverage,
             commands::get_sync_profile,
             commands::update_sync_profile,
             commands::toggle_album_favorite,
