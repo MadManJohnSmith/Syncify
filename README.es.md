@@ -300,7 +300,7 @@ verificación—:
   dependen de credenciales y el endpoint nativo de letras de Tidal siguen sin
   confirmar (#182), y la release no ejercitó la resolución in-app contra
   servicios reales.
-- **Tests de Rust ignorados.** Los 14 tests ignorados —fuera de CI porque
+- **Tests de Rust ignorados.** Los 15 tests ignorados —fuera de CI porque
   necesitan red real, credenciales reales, una base SQLite de ejecución,
   almacenamiento físico o medida de tiempo real— no se han ejercitado.
 - **Windows.** La comprobación cruzada del target `x86_64-pc-windows-msvc` no
