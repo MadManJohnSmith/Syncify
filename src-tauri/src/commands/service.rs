@@ -1937,12 +1937,21 @@ pub struct SoundCloudLikesSyncTotals {
 /// publicados por un sello o distribuidora. Los que se suben directamente
 /// (remixes, bootlegs, sets de DJ) llegan sin ese bloque y sin ISRC, así que su
 /// identidad se resuelve por Check A, el id de SoundCloud en `track_sources`.
-// Cubierto por `tests/soundcloud_unified_engine_test.rs`.
+///
+/// #412: el recorrido no va a ciegas. `plan` sale de `likes_count` (`GET /me`):
+/// con un total de 0 no se pide ninguna página; si las páginas planificadas no
+/// caben en la cuota diaria del endpoint de likes, el recorrido no empieza; y
+/// un `next_href` que repite una página ya leída o sigue más allá del margen
+/// del plan (`SoundCloudLikesPlan::page_cap`) se corta con un hueco registrado
+/// en vez de agotar la cuota.
+// Cubierto por `tests/soundcloud_unified_engine_test.rs` y
+// `tests/soundcloud_likes_quota_test.rs`.
 pub async fn sync_soundcloud_likes_with_engine<F>(
     db: &DbPool,
     account_id: i64,
     soundcloud_service_id: i64,
     client: &crate::services::SoundCloudClient,
+    plan: crate::services::soundcloud::SoundCloudLikesPlan,
     include_appearances: bool,
     mut on_track: F,
 ) -> Result<SoundCloudLikesSyncTotals, String>
@@ -1953,9 +1962,30 @@ where
     let mut totals = SoundCloudLikesSyncTotals::default();
     let mut next_url: Option<String> = None;
 
+    if let Some(planned_pages) = plan.planned_pages {
+        if planned_pages == 0 {
+            return Ok(totals);
+        }
+        client.likes_quota().ensure_capacity(planned_pages)?;
+    }
+    let page_cap = plan.page_cap();
+    let mut pages_fetched: u64 = 0;
+    let mut visited_cursors: std::collections::HashSet<String> = std::collections::HashSet::new();
+
     loop {
+        if let Some(cap) = page_cap.filter(|cap| pages_fetched >= *cap) {
+            totals.errors.push(format!(
+                "SoundCloud likes: next_href continues past the {} pages planned from likes_count; walk stopped to protect the daily quota",
+                cap
+            ));
+            break;
+        }
         let t_api = std::time::Instant::now();
         let page = client.get_likes(next_url.as_deref()).await?;
+        pages_fetched += 1;
+        if let Some(url) = next_url.take() {
+            visited_cursors.insert(url);
+        }
         totals.api_fetch_ms += t_api.elapsed().as_millis() as u64;
         if page.collection.is_empty() {
             break;
@@ -2033,8 +2063,16 @@ where
             }
         }
         next_url = page.next_href;
-        if next_url.is_none() {
-            break;
+        match next_url.as_deref() {
+            None => break,
+            Some(cursor) if visited_cursors.contains(cursor) => {
+                totals.errors.push(format!(
+                    "SoundCloud likes: next_href repeats a page already read ({}); walk stopped to protect the daily quota",
+                    cursor
+                ));
+                break;
+            }
+            Some(_) => {}
         }
     }
 
@@ -2309,6 +2347,47 @@ where
     Ok(totals)
 }
 
+/// Plan del recorrido de likes de SoundCloud desde el objeto de usuario (#412).
+///
+/// Una sola petición a `/me`, que no cuenta contra la cuota del endpoint de
+/// likes. Solo una sesión rechazada (T02: 401/403) es `Err`; cualquier otro
+/// fallo degrada a un plan desconocido —recorrido por `next_href`, cobertura
+/// desconocida— y devuelve el aviso que el llamador debe registrar.
+async fn soundcloud_likes_plan(
+    client: &crate::services::SoundCloudClient,
+) -> Result<
+    (
+        crate::services::soundcloud::SoundCloudLikesPlan,
+        Option<String>,
+    ),
+    String,
+> {
+    use crate::services::soundcloud::{classify_soundcloud_error, SoundCloudLikesPlan};
+    match client.get_current_user().await {
+        Ok(user) => {
+            let plan = SoundCloudLikesPlan::from_user(&user);
+            let warning = plan.reported_track_likes.is_none().then(|| {
+                "SoundCloud: the user object carries no likes_count; likes coverage stays unknown"
+                    .to_string()
+            });
+            Ok((plan, warning))
+        }
+        Err(error)
+            if classify_soundcloud_error(&error)
+                == crate::sync::source::SourceErrorKind::AuthExpired =>
+        {
+            Err(error)
+        }
+        Err(error) => Ok((
+            SoundCloudLikesPlan::unknown(),
+            Some(format!(
+                "SoundCloud: likes_count unavailable ({}); likes coverage stays unknown",
+                error
+            )),
+        )),
+    }
+}
+
 /// Resuelve credenciales, cliente y `service_id` de SoundCloud desde la cuenta
 /// activa. Compartido por el comando legacy y el brazo del motor unificado para
 /// que ambos hablen con el mismo cliente y el mismo criterio de credenciales.
@@ -2348,12 +2427,17 @@ async fn run_soundcloud_likes_import(
     mut on_progress: impl FnMut(u64),
 ) -> Result<(i64, i64), String> {
     let (account_id, client, soundcloud_service_id) = build_soundcloud_client(db).await?;
+    let (plan, plan_warning) = soundcloud_likes_plan(&client).await?;
+    if let Some(warning) = plan_warning {
+        tracing::warn!("[run_soundcloud_likes_import] {}", warning);
+    }
 
     let totals = sync_soundcloud_likes_with_engine(
         db,
         account_id,
         soundcloud_service_id,
         &client,
+        plan,
         // SB03 (#198): el envoltorio legacy no recibe ImportPreferences; lee
         // la preferencia persistida del servicio (fábrica 0: histórico).
         sqlx::query_scalar::<_, bool>(
@@ -3820,6 +3904,49 @@ impl SyncOutcome {
     }
 }
 
+/// Sesión de SoundCloud rechazada: marca la cuenta para reautenticar, emite
+/// `requires_auth` y devuelve el error con el que el brazo termina (ADR-0006,
+/// decisión 20: se detiene solo esta cuenta y se conserva lo importado).
+async fn reject_soundcloud_session<E: SyncProgressEmitter>(
+    db: &sqlx::SqlitePool,
+    service_normalized: &str,
+    account_id: i64,
+    emitter: Option<&E>,
+    phase: &str,
+    sc_err: &str,
+) -> String {
+    tracing::warn!(
+        "[perform_sync_service/soundcloud] session rejected while {} — marking credentials invalid",
+        phase
+    );
+    if let Err(error) = mark_account_credentials_invalid(
+        db,
+        "soundcloud",
+        "SoundCloud OAuth token rejected or expired",
+        Some(account_id),
+    )
+    .await
+    {
+        tracing::warn!(
+            "[perform_sync_service/soundcloud] could not mark account {} for re-auth: {}",
+            account_id,
+            error
+        );
+    }
+    let err_msg = format!(
+        "RequiresAuth: SoundCloud session rejected while {}: {}",
+        phase, sc_err
+    );
+    if let Some(emitter) = emitter {
+        emitter.emit_sync_progress(&SyncProgressEvent::requires_auth(
+            service_normalized,
+            Some(account_id),
+            &err_msg,
+        ));
+    }
+    err_msg
+}
+
 /// Brazo SoundCloud del sync: likes y playlists propias por el motor unificado.
 async fn sync_soundcloud_arm<E: SyncProgressEmitter>(
     db: &sqlx::SqlitePool,
@@ -3871,11 +3998,32 @@ async fn sync_soundcloud_arm<E: SyncProgressEmitter>(
             arm.imported_tracks_total,
             arm.favorite_tracks_total,
         ));
+        // #412: `likes_count` del objeto de usuario da la cobertura y acota
+        // el recorrido; la colección de likes no publica total.
+        let plan = match soundcloud_likes_plan(&client).await {
+            Ok((plan, warning)) => {
+                arm.reported_favorites = plan.reported_track_likes;
+                arm.warnings.extend(warning);
+                plan
+            }
+            Err(sc_err) => {
+                return Err(reject_soundcloud_session(
+                    db,
+                    service_normalized,
+                    account_id,
+                    emitter,
+                    "reading the user object",
+                    &sc_err,
+                )
+                .await);
+            }
+        };
         let outcome = sync_soundcloud_likes_with_engine(
             db,
             account_id,
             soundcloud_service_id,
             &client,
+            plan,
             prefs.include_appearances,
             |res, processed, page_finished| {
                 arm.tracks_processed += 1;
@@ -3924,27 +4072,21 @@ async fn sync_soundcloud_arm<E: SyncProgressEmitter>(
                 arm.enrichment_ms += totals.enrichment_ms;
                 arm.errors.extend(totals.errors);
             }
-            Err(sc_err) if is_soundcloud_auth_error(&sc_err) => {
-                tracing::warn!(
-                    "[perform_sync_service/soundcloud] 401 on likes — marking credentials invalid"
-                );
-                let _ = mark_account_credentials_invalid(
+            // T02: 401/403 en un endpoint de la cuenta detienen solo esta
+            // cuenta y la marcan para reautenticar (ADR-0006, decisión 20).
+            Err(sc_err)
+                if crate::services::soundcloud::classify_soundcloud_error(&sc_err)
+                    == crate::sync::source::SourceErrorKind::AuthExpired =>
+            {
+                return Err(reject_soundcloud_session(
                     db,
-                    "soundcloud",
-                    "HTTP 401: SoundCloud OAuth token rejected or expired",
-                    Some(account_id),
+                    service_normalized,
+                    account_id,
+                    emitter,
+                    "fetching likes",
+                    &sc_err,
                 )
-                .await;
-                let err_msg = format!(
-                    "RequiresAuth: SoundCloud session rejected (401) while fetching likes: {}",
-                    sc_err
-                );
-                emit(SyncProgressEvent::requires_auth(
-                    &service_normalized,
-                    Some(account_id),
-                    &err_msg,
-                ));
-                return Err(err_msg);
+                .await);
             }
             Err(sc_err) => {
                 arm.errors.push(format!("SoundCloud likes: {}", sc_err));
@@ -4023,25 +4165,18 @@ async fn sync_soundcloud_arm<E: SyncProgressEmitter>(
                 arm.enrichment_ms += totals.enrichment_ms;
                 arm.errors.extend(totals.errors);
             }
+            // Solo 401: un 403 en las pistas de una playlist ajena con like
+            // (privada o retirada) no es una sesión rechazada.
             Err(sc_err) if is_soundcloud_auth_error(&sc_err) => {
-                tracing::warn!("[perform_sync_service/soundcloud] 401 on playlists — marking credentials invalid");
-                let _ = mark_account_credentials_invalid(
+                return Err(reject_soundcloud_session(
                     db,
-                    "soundcloud",
-                    "HTTP 401: SoundCloud OAuth token rejected or expired",
-                    Some(account_id),
+                    service_normalized,
+                    account_id,
+                    emitter,
+                    "fetching playlists",
+                    &sc_err,
                 )
-                .await;
-                let err_msg = format!(
-                    "RequiresAuth: SoundCloud session rejected (401) while fetching playlists: {}",
-                    sc_err
-                );
-                emit(SyncProgressEvent::requires_auth(
-                    &service_normalized,
-                    Some(account_id),
-                    &err_msg,
-                ));
-                return Err(err_msg);
+                .await);
             }
             Err(sc_err) => {
                 arm.errors.push(format!("SoundCloud playlists: {}", sc_err));
@@ -10023,6 +10158,188 @@ mod sync_arm_contracts {
             "sin fases activas no se emite progreso, llegó: {:?}",
             emitter.phases()
         );
+    }
+
+    /// `SYNCIFY_SOUNDCLOUD_API_BASE` es global al proceso; serializa los
+    /// tests del brazo SoundCloud que redirigen el cliente.
+    static SOUNDCLOUD_ENV_MUTEX: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// Mock de SoundCloud para el brazo: `/me` con `me_status` y las páginas
+    /// de likes de la fixture de #412. Devuelve la base y el registro de
+    /// peticiones.
+    async fn spawn_soundcloud_arm_mock(me_status: u16) -> (String, Arc<Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/sync_adapters/soundcloud.json"
+        ))
+        .expect("fixture SoundCloud");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock");
+        let addr = listener.local_addr().unwrap();
+        let requests = Arc::new(Mutex::new(Vec::<String>::new()));
+        let log = requests.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let log = log.clone();
+                let fixture = fixture.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 32768];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    let raw = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let target = raw
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .split_whitespace()
+                        .nth(1)
+                        .unwrap_or("")
+                        .to_string();
+                    log.lock().unwrap().push(target.clone());
+                    let (status, body) = if target == "/me" {
+                        (me_status, fixture["me"].to_string())
+                    } else if target.contains("offset=page2") {
+                        (200, fixture["likes_pages"][1].to_string())
+                    } else if target.starts_with("/users/7/likes") {
+                        (200, fixture["likes_pages"][0].to_string())
+                    } else {
+                        (404, "{}".to_string())
+                    };
+                    let response = format!(
+                        "HTTP/1.1 {} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        status,
+                        body.len(),
+                        body
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                    let _ = socket.flush().await;
+                });
+            }
+        });
+        (format!("http://{}", addr), requests)
+    }
+
+    async fn soundcloud_account(pool: &sqlx::SqlitePool) -> i64 {
+        sqlx::query_scalar(
+            "INSERT INTO accounts (service_id, display_name, is_active, credentials_json)
+             SELECT id, 'soundcloud-412', 1, '{}' FROM services WHERE name = 'soundcloud'
+             RETURNING id",
+        )
+        .fetch_one(pool)
+        .await
+        .expect("cuenta soundcloud")
+    }
+
+    /// Redirige el cliente al mock mientras corre `body` y restaura la
+    /// variable al terminar.
+    async fn with_soundcloud_base<T>(base: &str, body: impl std::future::Future<Output = T>) -> T {
+        let env = crate::services::soundcloud::SOUNDCLOUD_API_BASE_ENV;
+        let previous = std::env::var(env).ok();
+        std::env::set_var(env, base);
+        let result = body.await;
+        match previous {
+            Some(value) => std::env::set_var(env, value),
+            None => std::env::remove_var(env),
+        }
+        result
+    }
+
+    /// #412: la cobertura de likes sale de `likes_count` (`GET /me`), no de
+    /// contar lo recorrido, y el recorrido no hace llamadas por pista.
+    #[tokio::test]
+    async fn soundcloud_reporta_likes_count_como_total_de_favoritos() {
+        let _env_guard = SOUNDCLOUD_ENV_MUTEX.lock().await;
+        let (base, requests) = spawn_soundcloud_arm_mock(200).await;
+        let pool = fixture_pool().await;
+        let account_id = soundcloud_account(&pool).await;
+        let emitter = ArmEmitter::default();
+        let mut prefs = prefs_sin_fases();
+        prefs.favorite_tracks = true;
+        let creds = json!({"oauth_token": "tok-412", "user_id": 7});
+
+        let mut arm = SyncOutcome::default();
+        let result = with_soundcloud_base(
+            &base,
+            sync_soundcloud_arm(
+                &pool,
+                "soundcloud",
+                account_id,
+                &creds,
+                &prefs,
+                Some(&emitter),
+                &mut arm,
+            ),
+        )
+        .await;
+
+        result.expect("brazo SoundCloud contra el mock");
+        assert_eq!(
+            arm.reported_favorites,
+            Some(3),
+            "likes_count del objeto de usuario"
+        );
+        assert_eq!(arm.favorite_tracks_total, 3);
+        assert!(arm.errors.is_empty(), "errores: {:?}", arm.errors);
+        assert!(arm.warnings.is_empty(), "avisos: {:?}", arm.warnings);
+        let requests = requests.lock().unwrap().clone();
+        assert_eq!(
+            requests.len(),
+            3,
+            "un /me y dos páginas de likes: {:?}",
+            requests
+        );
+        assert_eq!(requests[0], "/me");
+    }
+
+    /// #412/T02: un 403 en el objeto de usuario detiene la cuenta antes de
+    /// gastar cuota de likes y la marca para reautenticar.
+    #[tokio::test]
+    async fn soundcloud_403_en_me_pide_reautenticar_sin_gastar_cuota() {
+        let _env_guard = SOUNDCLOUD_ENV_MUTEX.lock().await;
+        let (base, requests) = spawn_soundcloud_arm_mock(403).await;
+        let pool = fixture_pool().await;
+        let account_id = soundcloud_account(&pool).await;
+        let emitter = ArmEmitter::default();
+        let mut prefs = prefs_sin_fases();
+        prefs.favorite_tracks = true;
+        let creds = json!({"oauth_token": "tok-412", "user_id": 7});
+
+        let mut arm = SyncOutcome::default();
+        let error = with_soundcloud_base(
+            &base,
+            sync_soundcloud_arm(
+                &pool,
+                "soundcloud",
+                account_id,
+                &creds,
+                &prefs,
+                Some(&emitter),
+                &mut arm,
+            ),
+        )
+        .await
+        .expect_err("sesión rechazada");
+
+        assert!(error.starts_with("RequiresAuth:"), "llegó: {error}");
+        assert!(
+            emitter.phases().contains(&"requires_auth".to_string()),
+            "fases: {:?}",
+            emitter.phases()
+        );
+        assert_eq!(
+            requests.lock().unwrap().clone(),
+            vec!["/me".to_string()],
+            "ninguna página de likes tras el rechazo"
+        );
+        let invalid: i64 =
+            sqlx::query_scalar("SELECT credentials_invalid FROM accounts WHERE id = ?")
+                .bind(account_id)
+                .fetch_one(&pool)
+                .await
+                .expect("cuenta");
+        assert_eq!(invalid, 1, "la cuenta queda marcada para reautenticar");
+        assert_eq!(arm.reported_favorites, None);
     }
 
     #[test]

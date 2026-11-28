@@ -112,8 +112,27 @@ async fn create_test_db() -> sqlx::Pool<sqlx::Sqlite> {
         CREATE TABLE lyrics (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             track_id INTEGER UNIQUE REFERENCES tracks(id),
-            content TEXT,
-            sync_level TEXT DEFAULT 'none'
+            format TEXT NOT NULL DEFAULT 'plain',
+            sync_level TEXT DEFAULT 'none',
+            source TEXT,
+            content TEXT NOT NULL DEFAULT '',
+            language TEXT,
+            embedded_in_file INTEGER DEFAULT 0,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE lyrics_versions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+            provider_id TEXT NOT NULL,
+            language TEXT NOT NULL DEFAULT 'und',
+            format TEXT NOT NULL,
+            sync_level TEXT NOT NULL DEFAULT 'none',
+            content TEXT NOT NULL,
+            content_hash TEXT NOT NULL,
+            embedded_in_file INTEGER NOT NULL DEFAULT 0,
+            obtained_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            pinned_at TEXT,
+            UNIQUE (track_id, provider_id, language, format, content_hash)
         );
         "#,
     )

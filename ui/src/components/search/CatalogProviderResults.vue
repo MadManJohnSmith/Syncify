@@ -106,6 +106,14 @@
                   >
                     <span class="material-symbols-outlined text-[18px]">queue_music</span>
                   </button>
+                  <button
+                    @click="emit('download', track, provider)"
+                    class="p-1.5 rounded-full hover:bg-gray-100 dark:hover:bg-surface-highlight/60 text-text-secondary hover:text-primary"
+                    title="Download from catalog"
+                    data-testid="catalog-download-track"
+                  >
+                    <span class="material-symbols-outlined text-[18px]">download</span>
+                  </button>
                 </div>
               </li>
             </ul>
@@ -128,20 +136,28 @@
               No albums in this provider.
             </p>
             <div v-else class="grid grid-cols-2 gap-2 px-4 pb-3">
-              <button
+              <div
                 v-for="album in items(provider.albums)"
                 :key="album.id"
-                @click="emit('openAlbum', album, provider)"
-                class="flex items-center gap-2 rounded-lg border border-gray-200 dark:border-border-dark p-2 text-left hover:border-primary/60 transition-colors"
+                class="flex items-center gap-2 rounded-lg border border-gray-200 dark:border-border-dark p-2 text-left cursor-pointer hover:border-primary/60 transition-colors"
                 data-testid="catalog-album"
+                @click="emit('openAlbum', album, provider)"
               >
                 <TrackCover :src="album.cover_url" :alt="album.title" size-class="w-12 h-12" />
-                <span class="min-w-0">
+                <span class="min-w-0 flex-1">
                   <span class="block text-sm font-medium text-gray-900 dark:text-white truncate">{{ album.title }}</span>
                   <span class="block text-xs text-text-secondary truncate">{{ album.artist || 'Unknown Artist' }}</span>
                   <span v-if="album.track_count !== null" class="block text-[11px] text-text-secondary">{{ album.track_count }} tracks</span>
                 </span>
-              </button>
+                <button
+                  @click.stop="emit('downloadAlbum', album, provider)"
+                  class="p-1.5 rounded-full shrink-0 hover:bg-gray-100 dark:hover:bg-surface-highlight/60 text-text-secondary hover:text-primary"
+                  title="Download album from catalog"
+                  data-testid="catalog-download-album"
+                >
+                  <span class="material-symbols-outlined text-[18px]">download</span>
+                </button>
+              </div>
             </div>
           </div>
 
@@ -222,6 +238,8 @@ defineProps<{
 const emit = defineEmits<{
   play: [track: CatalogTrack, provider: CatalogProviderSearch]
   queue: [track: CatalogTrack, provider: CatalogProviderSearch]
+  download: [track: CatalogTrack, provider: CatalogProviderSearch]
+  downloadAlbum: [album: CatalogAlbum, provider: CatalogProviderSearch]
   openAlbum: [album: CatalogAlbum, provider: CatalogProviderSearch]
   openArtist: [artist: CatalogArtist, provider: CatalogProviderSearch]
   retry: []

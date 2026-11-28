@@ -4,9 +4,9 @@
 > sigue en español; no hay traducción de este documento todavía. El índice
 > que marca su estado está en `docs/README.en.md`.
 
-**Estado de revisión:** 2026-11-22 — #362: la regla smart `has_lyrics` evalúa `lyrics.content` (columnas reales) en vez de columnas inexistentes. Antes: 2026-11-21 — PL02 (#155) sobre el modelo de ocurrencias de PL00 (#153): añadir una pista ya presente crea otra ocurrencia, quitar quita una, reordenar mapea cada entrada a su ocurrencia y persiste posiciones contiguas 1..N, `track_count` cuenta ocurrencias y el import de archivo conserva repeticiones. Antes: PL01 (#154) — CRUD local, identidad estable y borrado con tombstone. Sin verificar: importaciones contra servicios reales en vivo.
+**Estado de revisión:** 2026-11-28 — PL04a (#429): reglas smart v2 versionadas con grupos AND/OR anidados, campos de álbum/duración/playCount/último play/favorito/descargado, orden y límite 1..10.000; las reglas v1 siguen leyéndose como AND plano y sin migración. Antes: 2026-11-22 — #362: la regla smart `has_lyrics` evalúa `lyrics.content` (columnas reales) en vez de columnas inexistentes. Antes: 2026-11-21 — PL02 (#155) sobre el modelo de ocurrencias de PL00 (#153): añadir una pista ya presente crea otra ocurrencia, quitar quita una, reordenar mapea cada entrada a su ocurrencia y persiste posiciones contiguas 1..N, `track_count` cuenta ocurrencias y el import de archivo conserva repeticiones. Antes: PL01 (#154) — CRUD local, identidad estable y borrado con tombstone. Sin verificar: importaciones contra servicios reales en vivo.
 
-**Último cambio:** 2026-11-22 — regla smart `has_lyrics` corregida (#362). Antes: 2026-11-21 — ocurrencias y posiciones de PL02 (#155). Antes: 2026-11-18 — CRUD local y borrado de PL01 (#154). Antes: re-revisión 2026-10-25 — símbolos en lugar de números de línea y razonamiento de SoundCloud corregido. Antes: ítem 9.1 del plan post-auditoría (2026-10-02) — estado real de la importación de playlists por servicio. Antes: S40 — 2026-03-30 — archivos: `migrations/0006_playlists.sql`, `commands/library.rs`, `commands/service.rs`
+**Último cambio:** 2026-11-28 — reglas smart v2 y preview backend (#429). Antes: 2026-11-22 — regla smart `has_lyrics` corregida (#362). Antes: 2026-11-21 — ocurrencias y posiciones de PL02 (#155). Antes: 2026-11-18 — CRUD local y borrado de PL01 (#154). Antes: re-revisión 2026-10-25 — símbolos en lugar de números de línea y razonamiento de SoundCloud corregido. Antes: ítem 9.1 del plan post-auditoría (2026-10-02) — estado real de la importación de playlists por servicio. Antes: S40 — 2026-03-30 — archivos: `migrations/0006_playlists.sql`, `commands/library.rs`, `commands/service.rs`
 **Leer antes de modificar:** `commands/tools.rs` (Python bridge playlist commands), `scripts/playlist_bridge.py`
 **Archivos core:**
 - `migrations/0006_playlists.sql` (schema), `migrations/0048_playlist_sync.sql` (identidad remota `playlist_sources`) y `migrations/0110_pl00_local_playlist_model.sql` (modelo local: `local_uuid`, tombstone `deleted_at`, unicidad por posición)
@@ -205,12 +205,34 @@ PL02.
 
 ## Smart playlists: reglas y evaluación
 
-`apply_smart_rules` (`src-tauri/src/commands/playlists.rs`) traduce cada regla de
-`rules_json` a SQL parametrizado; las reglas se combinan con AND y las evalúan
-`preview_smart_playlist_count_core` (recuento) y `create_smart_playlist_core`
-(sembrado de `playlist_tracks`). Campos soportados: `genre`, `quality` /
+`parse_smart_rules_document` + `apply_smart_document`
+(`src-tauri/src/commands/playlists.rs`) traducen las reglas a SQL parametrizado.
+`preview_smart_playlist_count_core` devuelve el recuento,
+`preview_smart_playlist_core` el recuento y la primera página, y
+`create_smart_playlist_core` siembra `playlist_tracks`; los tres comparten el
+mismo WHERE y ORDER BY.
+
+**v1 (heredado).** Un array de `{field, operator, value}` o un payload
+`{rules: [...]}` se lee como un AND plano, sin orden ni límite. La validación
+es laxa histórica: campo/operador desconocidos se ignoran, un valor vacío no
+filtra y los numéricos inválidos valen 0. Campos: `genre`, `quality` /
 `audio_quality`, `artist`, `year`, `service`, `hasLyrics` / `has_lyrics`,
-`addedDate` / `added_date` y `title`.
+`addedDate` / `added_date`, `title`, más los nuevos `album`, `duration`
+(segundos), `playCount`, `lastPlayed`, `favorite` y `downloaded`.
+
+**v2 (versionado).** Objeto con `version: 2`, `match` (`all`/`any`) y `rules`
+donde cada nodo es una regla o un grupo anidado con su propio `match` y
+`rules`; `sort: {field, direction}` y `limit` (1..10.000) son opcionales. El
+nivel superior y los grupos se combinan con `all` salvo que se indique otro
+modo; cada grupo AND/OR se envuelve en paréntesis, así que la precedencia no
+depende del orden textual. `limit` recorta tanto el recuento como la
+materialización; sin `sort` el desempate estable es `t.id ASC`.
+
+**Seguridad.** Los valores y el límite van siempre ligados como parámetros;
+campos, operadores, campos de orden y direcciones se validan contra listas
+blancas y un valor fuera de ellas devuelve `Err`. En v2 los numéricos y
+booleanos deben parsear. Un valor con SQL (`' OR 1=1 --`) se liga como texto y
+no altera el resultado. El JSON versionado no cambia el esquema.
 
 La regla `has_lyrics` (verdadera o falsa) se apoya en la tabla `lyrics` de
 `migrations/0002_normalize_schema.sql`: el texto vive en `content` (con

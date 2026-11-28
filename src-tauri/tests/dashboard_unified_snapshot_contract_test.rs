@@ -44,7 +44,8 @@ async fn setup_test_db() -> SqlitePool {
 ///   - 2 álbumes, 4 artistas (a4 sin presencia y sin favorito: la vista lo
 ///     cuenta, el snapshot NO), 4 pistas (2 lossless, 1 hires, 1 lossy),
 ///   - 2 descargas (3000 bytes en total), cola con 1 queued + 1 downloading,
-///   - 2 pistas con letra (1 sincronizada lrc).
+///   - 3 pistas con letra en la unión (lrc histórico, plain histórico y una
+///     versión de palabra solo en `lyrics_versions`).
 async fn seed_library(pool: &SqlitePool) {
     let alb1: i64 =
         sqlx::query_scalar("INSERT INTO albums (title) VALUES ('Album One') RETURNING id")
@@ -122,6 +123,19 @@ async fn seed_library(pool: &SqlitePool) {
         .execute(pool)
         .await
         .unwrap();
+    // LY08b: una versión solo en el almacén nuevo también cuenta para la
+    // cobertura; el snapshot y `get_lyrics_stats` leen la unión.
+    sqlx::query(
+        "INSERT INTO lyrics_versions (track_id, provider_id, language, format, sync_level, content, content_hash)
+         VALUES (?, 'apple_music_ttml', 'en', 'ttml', 'word', 'la la la', ?)",
+    )
+    .bind(t4)
+    .bind(syncify_tauri_lib::services::lyrics_versions::content_hash(
+        "la la la",
+    ))
+    .execute(pool)
+    .await
+    .unwrap();
 
     sqlx::query("INSERT INTO downloads (track_id, file_path, file_size_bytes) VALUES (?, '/lib/T1.flac', 1000), (?, '/lib/T2.flac', 2000)")
         .bind(t1)
@@ -200,6 +214,11 @@ async fn test_dashboard_snapshot_unified_payload_matches_separate_reads() {
     assert_eq!(payload.lyrics.with_lyrics, lyrics.with_lyrics);
     assert_eq!(payload.lyrics.synced_lyrics, lyrics.synced_lyrics);
     assert_eq!(payload.lyrics.embedded_lyrics, lyrics.embedded_lyrics);
+    assert_eq!(lyrics.with_lyrics, 3, "la cobertura suma el almacén nuevo");
+    assert_eq!(
+        lyrics.synced_lyrics, 2,
+        "lrc histórico + versión de palabra; plain no cuenta como sincronizada"
+    );
 
     // snapshots == get_library_snapshots(days), y el snapshot del día
     // recién escrito aparece en el historial (como en la app: se crea y
@@ -240,7 +259,10 @@ async fn test_dashboard_snapshot_unified_payload_matches_separate_reads() {
     );
     assert_eq!(snap.downloaded_tracks, 2, "COUNT(*) FROM downloads");
     assert_eq!(snap.total_size_bytes, 3000);
-    assert_eq!(snap.tracks_with_lyrics, 2, "letras con contenido no vacío");
+    assert_eq!(
+        snap.tracks_with_lyrics, 3,
+        "letras con contenido no vacío en la unión (2 históricas + 1 versión)"
+    );
     assert_eq!(snap.tracks_lossless, 2);
     assert_eq!(snap.tracks_hires, 1);
 

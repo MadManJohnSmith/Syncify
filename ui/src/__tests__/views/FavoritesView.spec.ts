@@ -17,7 +17,7 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { createRouter, createMemoryHistory } from 'vue-router'
 import FavoritesView from '@/views/FavoritesView.vue'
 import { useToast } from '@/composables/useToast'
-import { mockInvoke, resetMocks } from '../setup'
+import { emitMockEvent, mockInvoke, resetMocks } from '../setup'
 import type { FavoriteAlbumItem, FavoriteArtistItem } from '@/api/library'
 
 const mockPlayerReplaceQueue = vi.fn().mockResolvedValue(undefined)
@@ -335,5 +335,131 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
         expect(wrapper.find('[data-testid="favorites-albums-error"]').text()).toContain('DB error: boom');
         // La otra rejilla sigue funcionando.
         expect(wrapper.findAll('[data-testid="favorites-artist-card"]')).toHaveLength(1);
+    });
+
+    it('descargar un álbum favorito crea UN job D07 visible en la vista', async () => {
+        const calls: { cmd: string; args: any }[] = [];
+        mockInvoke((cmd, args) => {
+            calls.push({ cmd, args });
+            if (cmd === 'get_favorites_albums') return [favoriteAlbum(42, { title: 'Favourite' })];
+            if (cmd === 'get_favorites_artists') return [];
+            if (cmd === 'estimate_download_job') {
+                return {
+                    total: 12,
+                    bySource: [],
+                    byDestination: [],
+                    byCapacity: { hires: 0, lossless: 12, high: 0, lossy: 0, unknown: 0 },
+                    estimatedSizeMb: 420,
+                };
+            }
+            if (cmd === 'create_download_job') return { jobId: 77 };
+            return null;
+        });
+
+        const { wrapper } = await mountFavorites();
+        await wrapper.find('[data-testid="favorites-album-download"]').trigger('click');
+        await flushPromises();
+
+        const estimate = calls.find(call => call.cmd === 'estimate_download_job');
+        expect(estimate?.args?.request).toMatchObject({
+            kind: 'album',
+            filter: { albumId: 42 },
+        });
+        expect(estimate?.args?.request?.sourceService).toBeUndefined();
+        const create = calls.find(call => call.cmd === 'create_download_job');
+        expect(create?.args?.request).toMatchObject({
+            kind: 'album',
+            label: 'Favourite',
+            filter: { albumId: 42 },
+        });
+        expect(wrapper.find('[data-testid="download-job-status"][data-job-id="77"]').exists()).toBe(true);
+        expect(useToast().toasts.value.some(t => t.title === 'Download job created')).toBe(true);
+    });
+
+    it('un fallo de derecho al descargar un favorito se muestra sin romper la vista', async () => {
+        mockInvoke((cmd) => {
+            if (cmd === 'get_favorites_albums') return [favoriteAlbum(7)];
+            if (cmd === 'get_favorites_artists') return [];
+            if (cmd === 'estimate_download_job') {
+                return {
+                    total: 3,
+                    bySource: [],
+                    byDestination: [],
+                    byCapacity: { hires: 0, lossless: 3, high: 0, lossy: 0, unknown: 0 },
+                    estimatedSizeMb: 105,
+                };
+            }
+            if (cmd === 'create_download_job') {
+                throw new Error('RequiresAuth: account has no right to download this album');
+            }
+            return null;
+        });
+
+        const { wrapper } = await mountFavorites();
+        await wrapper.find('[data-testid="favorites-album-download"]').trigger('click');
+        await flushPromises();
+
+        expect(wrapper.find('[data-testid="favorites-download-error"]').text()).toContain('RequiresAuth');
+        expect(wrapper.findAll('[data-testid="favorites-album-card"]')).toHaveLength(1);
+        expect(wrapper.find('[data-testid="download-job-status"][data-job-id]').exists()).toBe(false);
+    });
+
+    it('muestra el error terminal del job de descarga en la propia vista', async () => {
+        mockInvoke((cmd) => {
+            if (cmd === 'get_favorites_albums') return [favoriteAlbum(8)];
+            if (cmd === 'get_favorites_artists') return [];
+            if (cmd === 'estimate_download_job') {
+                return {
+                    total: 2,
+                    bySource: [],
+                    byDestination: [],
+                    byCapacity: { hires: 0, lossless: 2, high: 0, lossy: 0, unknown: 0 },
+                    estimatedSizeMb: 70,
+                };
+            }
+            if (cmd === 'create_download_job') return { jobId: 78 };
+            if (cmd === 'get_download_job') {
+                return {
+                    id: 78,
+                    kind: 'album',
+                    status: 'failed',
+                    allowFallback: 1,
+                    requestedCount: 2,
+                    estimatedCount: 2,
+                    completedCount: 0,
+                    failedCount: 2,
+                    skippedCount: 0,
+                    createdAt: '2026-01-01T00:00:00Z',
+                    updatedAt: '2026-01-01T00:00:00Z',
+                    error: 'RequiresAuth: account cannot stream this album',
+                };
+            }
+            return null;
+        });
+
+        const { wrapper } = await mountFavorites();
+        await wrapper.find('[data-testid="favorites-album-download"]').trigger('click');
+        await flushPromises();
+
+        emitMockEvent('syncify:download_job_progress', {
+            job_id: 78,
+            label: 'Album 8',
+            status: 'failed',
+            total: 2,
+            queued: 0,
+            downloading: 0,
+            completed: 0,
+            failed: 2,
+            cancelled: 0,
+            skipped: 0,
+            percent: 100,
+            terminal: true,
+        });
+        await flushPromises();
+
+        const row = wrapper.find('[data-testid="download-job-status"][data-job-id="78"]');
+        expect(row.exists()).toBe(true);
+        expect(row.attributes('data-terminal')).toBe('true');
+        expect(row.text()).toContain('RequiresAuth');
     });
 });

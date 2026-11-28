@@ -20,10 +20,17 @@ import { getFavoritesAlbums, getFavoritesArtists, getAlbum } from '@/api/library
 import type { FavoriteAlbumItem, FavoriteArtistItem } from '@/api/library'
 import { getServices } from '@/api/accounts'
 import type { Service } from '@/api/types'
+import {
+  createDownloadJob,
+  estimateDownloadJob,
+  type DownloadJobRequest,
+} from '@/api/downloadJobs'
 
 import type { PlayerTrack } from '@/composables/usePlayer'
 import { usePlayer } from '@/composables/usePlayer'
 import { useToast } from '@/composables/useToast'
+import { useTrackedDownloadJobs } from '@/composables/useTrackedDownloadJobs'
+import DownloadJobStatusList from '@/components/DownloadJobStatusList.vue'
 import TrackCover from '@/components/TrackCover.vue'
 
 defineOptions({ name: 'FavoritesView' })
@@ -33,6 +40,15 @@ const PAGE_SIZE = 100
 const router = useRouter()
 const player = usePlayer()
 const toast = useToast()
+
+// P17 (#148): descarga como job D07, con acuse de estado en la propia vista.
+const {
+  jobs: trackedDownloads,
+  track: trackDownloadJob,
+  ensureListening: ensureDownloadJobListening,
+} = useTrackedDownloadJobs()
+const downloadError = ref<string | null>(null)
+const downloadingAlbumId = ref<number | null>(null)
 
 const albums = ref<FavoriteAlbumItem[]>([])
 const artists = ref<FavoriteArtistItem[]>([])
@@ -114,6 +130,7 @@ async function loadArtists(refresh: boolean): Promise<void> {
 }
 
 function reload(): void {
+  downloadError.value = null
   void loadAlbums(true)
   void loadArtists(true)
 }
@@ -198,6 +215,56 @@ async function queueAlbum(album: FavoriteAlbumItem): Promise<void> {
   }
 }
 
+/**
+ * Descargar un álbum favorito es un job del contrato D07 sobre su `tracks.id`
+ * de biblioteca. La estimación evita crear jobs vacíos cuando la tracklist
+ * importada sigue siendo un stub; el derecho por cuenta lo aplica el flujo de
+ * descargas al resolver la entrega.
+ */
+async function downloadAlbum(album: FavoriteAlbumItem): Promise<void> {
+  if (downloadingAlbumId.value === album.id) return
+  downloadingAlbumId.value = album.id
+  downloadError.value = null
+  const label = album.title || 'Favorite album'
+  // Sin filtro de servicio: el resolver elige la cuenta/proveedor con derecho
+  // para cada pista; el `service` del favorito no siempre es su fuente.
+  const request: DownloadJobRequest = {
+    kind: 'album',
+    label,
+    qualityPreference: 'lossless',
+    allowFallback: true,
+    filter: { albumId: album.id },
+  }
+  try {
+    // Escuchar antes de crear evita perder el evento inicial del job.
+    await ensureDownloadJobListening()
+    const estimate = await estimateDownloadJob(request)
+    if (!estimate || estimate.total === 0) {
+      toast.warning(
+        'No indexed tracks',
+        `"${label}" has no expanded tracklist yet. Open it to refresh before downloading.`,
+      )
+      return
+    }
+    const created = await createDownloadJob(request)
+    trackDownloadJob(created.jobId, label)
+    toast.success(
+      'Download job created',
+      `Job #${created.jobId} · ${estimate.total.toLocaleString()} tracks.`,
+    )
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    downloadError.value = message
+    toast.error('Could not create the download job', message)
+  } finally {
+    if (downloadingAlbumId.value === album.id) downloadingAlbumId.value = null
+  }
+}
+
+function openDownloads(): void {
+  void router.push({ name: 'Downloads' })
+}
+
 function openAlbum(albumId: number): void {
   void router.push({ name: 'AlbumDetail', params: { id: String(albumId) } })
 }
@@ -239,6 +306,19 @@ onMounted(() => {
     </header>
 
     <main class="flex-1 min-h-0 overflow-y-auto custom-scrollbar">
+      <div class="px-8 pt-3">
+        <DownloadJobStatusList
+          v-if="trackedDownloads.length"
+          :jobs="trackedDownloads"
+          @open="openDownloads"
+        />
+        <p
+          v-if="downloadError"
+          class="mb-3 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-600 dark:text-rose-400"
+          data-testid="favorites-download-error"
+        >{{ downloadError }}</p>
+      </div>
+
       <!-- Albums -->
       <section class="px-8 py-4" data-testid="favorites-albums-section">
         <h2 class="text-lg font-semibold text-ink mb-3">Albums</h2>
@@ -310,6 +390,19 @@ onMounted(() => {
                     @click.stop="queueAlbum(album)"
                   >
                     <span class="material-symbols-outlined text-[18px]">playlist_add</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="favorites-album-download"
+                    class="p-1.5 rounded-full hover:bg-gray-100 dark:hover:bg-surface-highlight text-text-secondary hover:text-primary transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                    :disabled="downloadingAlbumId === album.id"
+                    title="Download album"
+                    @click.stop="downloadAlbum(album)"
+                  >
+                    <span
+                      class="material-symbols-outlined text-[18px]"
+                      :class="{ 'animate-spin': downloadingAlbumId === album.id }"
+                    >{{ downloadingAlbumId === album.id ? 'progress_activity' : 'download' }}</span>
                   </button>
                 </span>
               </div>
