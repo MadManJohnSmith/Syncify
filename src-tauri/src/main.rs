@@ -1136,6 +1136,8 @@ fn main() {
             commands::catalog_search,
             commands::catalog_album_tracks,
             commands::catalog_artist_albums,
+            // P17 (#148): descarga de un resultado de catálogo como job D07.
+            commands::create_catalog_download_job,
             // Tidal
             commands::import_tidal_library,
             // Deezer
