@@ -7,9 +7,10 @@
 //! Contrato de este corte:
 //!
 //! - El modo por defecto es `import_only` y el intervalo 24 h (decisiones 1 y
-//!   30). `import_only` es el ÚNICO modo seleccionable: los espejo existen en
-//!   el modelo pero no tienen motor en este árbol (llegan con T06/T07) y el
-//!   bidireccional es post-beta; los tres llevan su motivo (decisión 18).
+//!   30). `mirror_quarantine` ya tiene motor (T07/#413): concilia al final de
+//!   cada barrido completo y restaura lo que reaparece. El espejo estricto no
+//!   tiene motor propio en este árbol y el bidireccional es post-beta; los dos
+//!   llevan su motivo (decisión 18).
 //! - El toggle de participación es de la cuenta y gobierna el auto-sync y
 //!   «sincronizar todo»; un «sync ahora» por cuenta lo ignora (decisión 4).
 //! - El override de cuenta gana al default del servicio en modo, colecciones e
@@ -36,9 +37,9 @@ pub const ACCOUNT_PROFILE_KEY_PREFIX: &str = "sync_profile:account:";
 /// Motivo estable que la UI muestra junto al modo no disponible (decisión 18).
 pub const BIDIRECTIONAL_UNAVAILABLE_REASON: &str = "write_back_not_available";
 
-/// Motivo de los modos espejo: su motor (cuarentena y conciliación) llega con
-/// T06/T07; hasta entonces se modelan, no se ofrecen.
-pub const MIRROR_ENGINE_UNAVAILABLE_REASON: &str = "mirror_engine_not_available";
+/// Motivo del espejo estricto: la cuarentena conciliadora ya ejecuta
+/// (T07/#413), pero el espejo estricto no tiene motor propio en este árbol.
+pub const STRICT_MIRROR_UNAVAILABLE_REASON: &str = "strict_mirror_not_available";
 
 /// Modos canónicos del contrato de sincronización (ADR-0006, decisión 1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,20 +74,25 @@ impl SyncMode {
         Self::ALL.into_iter().find(|mode| mode.as_str() == raw)
     }
 
-    /// `false` mientras el modo no tenga motor que lo ejecute: hoy solo
-    /// `import_only` recorre algo. Los espejo llegan con su motor (T06/T07) y
-    /// el bidireccional es post-beta (decisión 18).
+    /// `false` mientras el modo no tenga motor que lo ejecute. Hoy
+    /// `import_only` recorre y `mirror_quarantine` además concilia; el espejo
+    /// estricto y el bidireccional siguen sin motor (decisión 18).
     pub fn is_selectable(self) -> bool {
-        self == SyncMode::ImportOnly
+        matches!(self, SyncMode::ImportOnly | SyncMode::MirrorQuarantine)
+    }
+
+    /// `true` cuando el modo concilia al final de cada barrido completo
+    /// (ADR-0006, decisión 13). El espejo estricto no tiene motor propio en
+    /// este árbol y no se ejecuta.
+    pub fn reconciles_on_sweep(self) -> bool {
+        self == SyncMode::MirrorQuarantine
     }
 
     /// Motivo por el que el modo no se puede elegir, si lo hay.
     pub fn unavailable_reason(self) -> Option<&'static str> {
         match self {
-            SyncMode::ImportOnly => None,
-            SyncMode::MirrorQuarantine | SyncMode::StrictMirror => {
-                Some(MIRROR_ENGINE_UNAVAILABLE_REASON)
-            }
+            SyncMode::ImportOnly | SyncMode::MirrorQuarantine => None,
+            SyncMode::StrictMirror => Some(STRICT_MIRROR_UNAVAILABLE_REASON),
             SyncMode::Bidirectional => Some(BIDIRECTIONAL_UNAVAILABLE_REASON),
         }
     }
