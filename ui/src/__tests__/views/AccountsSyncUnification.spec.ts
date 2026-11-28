@@ -700,7 +700,10 @@ describe('AccountsSyncRunCard: la corrida de Apple usa la misma tarjeta (#68)', 
 
   let runInvoked: Array<{ command: string; args: any }> = []
 
-  function installRunBackend(syncServiceResult: Record<string, unknown> = {}) {
+  function installRunBackend(
+    syncServiceResult: Record<string, unknown> = {},
+    accountSyncStatus: Record<string, unknown> | null = null
+  ) {
     runInvoked = []
     mockInvoke((command, args: any) => {
       runInvoked.push({ command, args })
@@ -734,6 +737,34 @@ describe('AccountsSyncRunCard: la corrida de Apple usa la misma tarjeta (#68)', 
           library_history: false,
           include_appearances: false,
         }
+      }
+      if (command === 'get_account_sync_status') {
+        return accountSyncStatus ?? {
+          account_id: args.accountId,
+          run_state: null,
+          has_running_run: false,
+          last_run: null,
+          collections: [],
+          history: [],
+        }
+      }
+      if (command === 'get_sync_run_coverage') {
+        return [
+          {
+            collection: 'favorites',
+            reported: 10,
+            imported: 4,
+            coverage: 'reported',
+            percent: 40,
+          },
+          {
+            collection: 'playlists',
+            reported: null,
+            imported: 0,
+            coverage: 'unknown',
+            percent: null,
+          },
+        ]
       }
       if (command === 'list_sync_runs') return []
       if (command === 'start_sync_run') return { run_id: 70, status: 'running' }
@@ -928,6 +959,76 @@ describe('AccountsSyncRunCard: la corrida de Apple usa la misma tarjeta (#68)', 
     await flushPromises()
 
     expect(modalText()).toContain('Last run: Partial (gaps) · 3 imported')
+
+    wrapper.unmount()
+  })
+
+  it('shows run state and coverage on two axes, with unknown totals never at 100%', async () => {
+    const history = [
+      {
+        id: 71,
+        account_id: 2,
+        service_id: 2,
+        mode: 'import_only',
+        scope: 'favorites',
+        // Persistida como completada, sin errores, pero el backend deriva
+        // parcial por los huecos de cobertura (ADR-0006, decisión 5).
+        status: 'completed',
+        effective_state: 'partial',
+        started_at: '2026-11-16 12:00:00',
+        finished_at: '2026-11-16 12:00:05',
+        reported_total: 10,
+        imported_total: 4,
+        error_count: 0,
+      },
+      {
+        id: 70,
+        account_id: 2,
+        service_id: 2,
+        mode: 'import_only',
+        scope: 'favorites',
+        status: 'completed',
+        started_at: '2026-11-15 12:00:00',
+        finished_at: '2026-11-15 12:00:05',
+        reported_total: 10,
+        imported_total: 10,
+        error_count: 0,
+      },
+    ]
+    installRunBackend({}, {
+      account_id: 2,
+      run_state: 'partial',
+      has_running_run: false,
+      collections: [
+        { collection: 'favorites', reported: 10, imported: 4, coverage: 'reported', percent: 40 },
+        { collection: 'playlists', reported: null, imported: 0, coverage: 'unknown', percent: null },
+      ],
+      history,
+    })
+    const wrapper = await mountRunAccounts()
+    await openAccountTab(wrapper, 'Qobuz')
+
+    const panel = document.body.querySelector('[data-testid="sync-run-panel-2"]') as HTMLElement
+    expect(panel).not.toBeNull()
+    expect(panel.textContent).toContain('Partial (gaps)')
+    // El eje de ejecución muestra el estado efectivo, no el persistido.
+    const lastRun = document.body.querySelector('[data-testid="sync-run-last-2"]') as HTMLElement
+    expect(lastRun.textContent).toContain('Partial (gaps)')
+    expect(lastRun.textContent).not.toContain('Completed')
+    expect(panel.textContent).toContain('Favorites: 4 / 10 (40%)')
+    expect(panel.textContent).toContain('Playlists: unknown')
+    expect(panel.textContent).not.toContain('Playlists: 100')
+
+    const entry = document.body.querySelector('[data-testid="sync-run-history-entry-2-71"]') as HTMLButtonElement
+    expect(entry).not.toBeNull()
+    entry.click()
+    await flushPromises()
+
+    expect(runInvoked.some(call => call.command === 'get_sync_run_coverage')).toBe(true)
+    const detail = document.body.querySelector('[data-testid="sync-run-history-coverage-2-71"]') as HTMLElement
+    expect(detail).not.toBeNull()
+    expect(detail.textContent).toContain('Favorites: 4 / 10 (40%)')
+    expect(detail.textContent).toContain('Playlists: unknown')
 
     wrapper.unmount()
   })
