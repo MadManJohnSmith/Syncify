@@ -1337,6 +1337,11 @@ fn main() {
             commands::get_lyrics_config,
             commands::update_lyrics_config,
             commands::test_lyrics_provider,
+            // LY04b (#419): lyrics source credentials
+            commands::get_lyrics_source_credential_status,
+            commands::save_lyrics_source_credential,
+            commands::clear_lyrics_source_credential,
+            commands::test_lyrics_source,
             // Sprint 4: Dashboard + Library Detail Views
             commands::reconcile_library_physical_state,
             commands::get_service_health,
