@@ -3177,6 +3177,20 @@ impl QobuzDownloader {
 
                                 if let Err(ref le) = lyrics_insert {
                                     warn!(error = %le, track_id = tid, "[Qobuz] Non-fatal: failed to persist lyrics in DB");
+                                } else if let Err(ve) =
+                                    crate::services::lyrics_versions::record_legacy_observation(
+                                        pool,
+                                        tid,
+                                        &source,
+                                        None,
+                                        "lrc",
+                                        Some(&sync_level),
+                                        &content,
+                                        is_flac,
+                                    )
+                                    .await
+                                {
+                                    warn!(error = %ve, track_id = tid, "[Qobuz] Non-fatal: failed to record lyrics version");
                                 }
                             }
                         }

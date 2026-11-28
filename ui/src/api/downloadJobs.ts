@@ -154,6 +154,51 @@ export async function clearDownloadJobs(): Promise<number> {
     return invokeCommand<number>('clear_download_jobs')
 }
 
+// ── P17 (#148): descarga de un resultado de catálogo ─────────────────────────
+
+/**
+ * Identidad de una pista de proveedor observada en la búsqueda de catálogo.
+ * No es un `tracks.id`: el backend la materializa en una pista con su
+ * `track_source` antes de encolarla.
+ */
+export interface CatalogDownloadTrack {
+    serviceTrackId: string
+    title: string
+    artist?: string | null
+    album?: string | null
+    isrc?: string | null
+    durationMs?: number | null
+}
+
+export interface CreateCatalogDownloadJobRequest {
+    serviceId: number
+    /** Cuenta que sirvió la búsqueda; el backend valida su derecho. */
+    accountId?: number | null
+    label?: string
+    qualityPreference?: string
+    allowFallback?: boolean
+    priority?: number
+    items: CatalogDownloadTrack[]
+}
+
+export interface CreateCatalogDownloadJobResponse {
+    jobId: number
+    accountId: number
+    requested: number
+    skipped: number
+}
+
+/**
+ * Encola la descarga de pistas o álbumes de un proveedor como UN job del
+ * contrato D07. Un fallo de derecho vuelve como `NotEntitled:` /
+ * `AccountReconnectRequired:` y no crea job ni pista.
+ */
+export async function createCatalogDownloadJob(
+    request: CreateCatalogDownloadJobRequest,
+): Promise<CreateCatalogDownloadJobResponse> {
+    return invokeCommand<CreateCatalogDownloadJobResponse>('create_catalog_download_job', { request })
+}
+
 /** Escucha `syncify:download_job_progress` (creación, progreso con throttle, terminal). */
 export async function onDownloadJobProgress(
     callback: (payload: DownloadJobProgress) => void,

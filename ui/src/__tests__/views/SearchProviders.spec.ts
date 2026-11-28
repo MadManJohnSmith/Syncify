@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
 import SearchView from '@/views/SearchView.vue';
 import { useToast } from '@/composables/useToast';
-import { mockInvoke, resetMocks } from '../setup';
+import { emitMockEvent, mockInvoke, resetMocks } from '../setup';
 import type {
     CatalogAlbum,
     CatalogArtist,
@@ -308,5 +308,148 @@ describe('SearchView — pestaña Proveedores (P10b #409)', () => {
         expect(first('catalog-search-error')).toBeNull();
         expect(all('catalog-provider')).toHaveLength(2);
         expect(wrapper.exists()).toBe(true);
+    });
+
+    it('descarga una pista del catálogo como UN job D07 y muestra su estado', async () => {
+        await openProviders('daft punk');
+
+        const calls: Call[] = [];
+        mockInvoke((cmd, args) => {
+            calls.push({ cmd, args });
+            if (cmd === 'get_accounts') return [];
+            if (cmd === 'create_catalog_download_job') {
+                return { jobId: 61, accountId: 7, requested: 1, skipped: 0 };
+            }
+            return null;
+        });
+
+        first('catalog-download-track')!.click();
+        await flushPromises();
+
+        const jobCall = calls.find(call => call.cmd === 'create_catalog_download_job');
+        expect(jobCall?.args).toEqual({
+            request: {
+                serviceId: 2,
+                accountId: 7,
+                label: 'One More Time',
+                qualityPreference: 'lossless',
+                allowFallback: true,
+                items: [{
+                    serviceTrackId: 'q-track-1',
+                    title: 'One More Time',
+                    artist: 'Daft Punk',
+                    album: 'Discovery',
+                    isrc: 'GBDUW0000059',
+                    durationMs: 320_000,
+                }],
+            },
+        });
+
+        const row = document.body.querySelector(
+            '[data-testid="download-job-status"][data-job-id="61"]',
+        ) as HTMLElement | null;
+        expect(row).not.toBeNull();
+        expect(row?.getAttribute('data-terminal')).toBe('false');
+        expect(row?.textContent).toContain('One More Time');
+    });
+
+    it('descarga un álbum del catálogo con todas sus pistas en el mismo job', async () => {
+        await openProviders('daft punk');
+
+        const calls: Call[] = [];
+        mockInvoke((cmd, args) => {
+            calls.push({ cmd, args });
+            if (cmd === 'get_accounts') return [];
+            if (cmd === 'catalog_album_tracks') return albumTracks;
+            if (cmd === 'create_catalog_download_job') {
+                return { jobId: 62, accountId: 7, requested: 2, skipped: 0 };
+            }
+            return null;
+        });
+
+        first('catalog-download-album')!.click();
+        await flushPromises();
+        await flushPromises();
+
+        const jobCall = calls.find(call => call.cmd === 'create_catalog_download_job');
+        const request = (jobCall?.args as { request: { label: string; items: unknown[] } }).request;
+        expect(request.label).toBe('Discovery — Daft Punk');
+        expect(request.items).toHaveLength(2);
+
+        expect(document.body.querySelector(
+            '[data-testid="download-job-status"][data-job-id="62"]',
+        )).not.toBeNull();
+    });
+
+    it('un fallo de derecho se pinta sin romper los resultados del catálogo', async () => {
+        await openProviders('daft punk');
+
+        mockInvoke((cmd) => {
+            if (cmd === 'get_accounts') return [];
+            if (cmd === 'create_catalog_download_job') {
+                throw new Error('NotEntitled: account 7 has no streaming entitlement for qobuz');
+            }
+            return null;
+        });
+
+        first('catalog-download-track')!.click();
+        await flushPromises();
+
+        expect(first('catalog-download-error')?.textContent).toContain('streaming entitlement');
+        expect(all('catalog-provider')).toHaveLength(2);
+        expect(document.body.querySelector('[data-testid="download-job-status"][data-job-id]')).toBeNull();
+    });
+
+    it('el error terminal del job se muestra con su estado', async () => {
+        await openProviders('daft punk');
+
+        mockInvoke((cmd) => {
+            if (cmd === 'get_accounts') return [];
+            if (cmd === 'create_catalog_download_job') {
+                return { jobId: 63, accountId: 7, requested: 1, skipped: 0 };
+            }
+            if (cmd === 'get_download_job') {
+                return {
+                    id: 63,
+                    kind: 'selection',
+                    status: 'failed',
+                    allowFallback: 1,
+                    requestedCount: 1,
+                    estimatedCount: 1,
+                    completedCount: 0,
+                    failedCount: 1,
+                    skippedCount: 0,
+                    createdAt: '2026-01-01T00:00:00Z',
+                    updatedAt: '2026-01-01T00:00:00Z',
+                    error: 'RequiresAuth: account cannot stream this track',
+                };
+            }
+            return null;
+        });
+
+        first('catalog-download-track')!.click();
+        await flushPromises();
+
+        emitMockEvent('syncify:download_job_progress', {
+            job_id: 63,
+            label: 'One More Time',
+            status: 'failed',
+            total: 1,
+            queued: 0,
+            downloading: 0,
+            completed: 0,
+            failed: 1,
+            cancelled: 0,
+            skipped: 0,
+            percent: 100,
+            terminal: true,
+        });
+        await flushPromises();
+
+        const row = document.body.querySelector(
+            '[data-testid="download-job-status"][data-job-id="63"]',
+        ) as HTMLElement | null;
+        expect(row?.getAttribute('data-terminal')).toBe('true');
+        expect(row?.textContent).toContain('RequiresAuth');
     });
 });

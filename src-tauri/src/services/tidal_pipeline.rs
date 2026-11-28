@@ -3714,6 +3714,19 @@ where
 
             if let Err(ref le) = lyrics_insert {
                 warn!(error = %le, track_id = track_db_id, "[Pipeline §9] Non-fatal: failed to persist lyrics record in DB");
+            } else if let Err(ve) = crate::services::lyrics_versions::record_legacy_observation(
+                &mut *tx,
+                track_db_id,
+                &source,
+                None,
+                "lrc",
+                Some(&sync_level),
+                &content,
+                embedded,
+            )
+            .await
+            {
+                warn!(error = %ve, track_id = track_db_id, "[Pipeline §9] Non-fatal: failed to record lyrics version");
             }
         }
     }

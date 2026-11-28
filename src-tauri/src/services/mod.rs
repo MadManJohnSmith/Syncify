@@ -45,6 +45,7 @@ pub mod soundcloud;
 pub mod spotify;
 pub mod stream_cache;
 pub mod streaming;
+pub mod sync_quarantine;
 pub mod tag_writer;
 pub mod tempo_analyzer;
 pub mod tidal;

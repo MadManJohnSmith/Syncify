@@ -65,6 +65,83 @@ describe('sync_run_ipc_contract_test', () => {
         expect(run.finished_at).toBe('2026-11-16 12:00:05');
     });
 
+    it('get_account_sync_status devuelve los dos ejes y el historial retenido', async () => {
+        mockInvoke((cmd) =>
+            cmd === 'get_account_sync_status'
+                ? {
+                      account_id: 42,
+                      run_state: 'partial',
+                      has_running_run: false,
+                      collections: [
+                          {
+                              collection: 'favorites',
+                              reported: 10,
+                              imported: 4,
+                              coverage: 'reported',
+                              percent: 40,
+                          },
+                          {
+                              collection: 'playlists',
+                              reported: null,
+                              imported: 0,
+                              coverage: 'unknown',
+                              percent: null,
+                          },
+                      ],
+                      history: [
+                          {
+                              id: 9,
+                              account_id: 42,
+                              service_id: 5,
+                              mode: 'import_only',
+                              scope: 'favorites',
+                              // Persistida completada, derivada parcial por los
+                              // huecos de cobertura.
+                              status: 'completed',
+                              effective_state: 'partial',
+                              started_at: '2026-11-16 12:00:00',
+                              finished_at: '2026-11-16 12:00:05',
+                              reported_total: 10,
+                              imported_total: 4,
+                              error_count: 0,
+                          },
+                      ],
+                  }
+                : null
+        );
+
+        const status = await syncRunsApi.getAccountSyncStatus(42);
+
+        expect(status.run_state).toBe('partial');
+        expect(status.history[0].status).toBe('completed');
+        expect(status.history[0].effective_state).toBe('partial');
+        expect(status.collections[0].percent).toBe(40);
+        expect(status.collections[1].coverage).toBe('unknown');
+        expect(status.collections[1].percent).toBeNull();
+    });
+
+    it('get_sync_run_coverage devuelve la cobertura por colección de una corrida', async () => {
+        mockInvoke((cmd) =>
+            cmd === 'get_sync_run_coverage'
+                ? [
+                      {
+                          collection: 'favorites',
+                          reported: null,
+                          imported: 0,
+                          coverage: 'unknown',
+                          percent: null,
+                      },
+                  ]
+                : null
+        );
+
+        const coverage = await syncRunsApi.getSyncRunCoverage(9);
+
+        expect(coverage).toHaveLength(1);
+        expect(coverage[0].coverage).toBe('unknown');
+        expect(coverage[0].percent).toBeNull();
+    });
+
     it('list_sync_runs devuelve el historial de la cuenta', async () => {
         mockInvoke((cmd) =>
             cmd === 'list_sync_runs'

@@ -51,12 +51,15 @@ faltantes, pipeline Tidal y re-fetch karaoke.
 ## Aceptación y trazabilidad
 
 - **Spec:** #176 (LETRAS). **Tickets:** #178–#194; cierre LY16/#194.
-- **Estado a 2026-11-27:** la migración `0121_lyrics_versions.sql` (#404) crea
+- **Estado a 2026-11-28:** la migración `0121_lyrics_versions.sql` (#404) crea
   el almacén nuevo (`lyrics_versions`), con varias versiones por (pista, Fuente,
   idioma, formato) y el Pin en la propia fila (índice parcial, uno por pista).
-  No mueve filas: `lyrics` sigue vigente para lectura y escritura. La lectura
-  en unión, la regla de versión activa y los consumidores siguen pendientes
-  (#411/#189). «Saved Versions» de la UI sigue mostrando las filas de formato.
+  No mueve filas: `lyrics` queda intacta y sigue recibiendo la escritura
+  dual mientras la UI de versiones no exista. #411 implementa la lectura en
+  unión, la regla de versión activa (Pin, Nivel de sincronía, idioma, prioridad
+  de Fuente) y los consumidores (consulta, estadísticas, dedup ISRC, filtros de
+  biblioteca y pipelines). «Saved Versions» de la UI muestra la unión, pero
+  todavía no la identidad de versión ni la acción de Pin: eso es #189.
 - **Comportamiento real, con lo pendiente declarado:** `docs/features/lyrics.md`
   §3 y §9. Este ADR registra la decisión de destino y el avance del esquema.
 

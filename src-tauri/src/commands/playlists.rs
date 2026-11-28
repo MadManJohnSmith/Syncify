@@ -2014,8 +2014,13 @@ pub async fn import_playlist_from_file(
 }
 
 // ============================================================================
-// TASK-21: Smart Playlists Rules & Persistence
+// TASK-21 / PL04a (#429): Smart Playlists Rules & Persistence
 // ============================================================================
+
+/// Límite máximo de pistas que una smart playlist v2 puede materializar.
+pub const SMART_PLAYLIST_MAX_LIMIT: i64 = 10_000;
+/// Tamaño de página por defecto del preview (primera página).
+pub const SMART_PLAYLIST_DEFAULT_PAGE_SIZE: i64 = 100;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SmartPlaylistRule {
@@ -2033,261 +2038,1048 @@ pub struct SmartPlaylistPayload {
     pub auto_update: Option<bool>,
 }
 
-pub fn parse_smart_rules(rules_json: &str) -> Result<Vec<SmartPlaylistRule>, String> {
+/// Modo de combinación de un grupo de reglas. El nivel superior v1 es `All`
+/// (AND plano); v2 permite anidar grupos `Any` sin romper la precedencia.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SmartGroupMatch {
+    All,
+    Any,
+}
+
+#[derive(Debug, Clone)]
+pub struct SmartRuleGroup {
+    pub match_mode: SmartGroupMatch,
+    pub nodes: Vec<SmartRuleNode>,
+}
+
+#[derive(Debug, Clone)]
+pub enum SmartRuleNode {
+    Rule(SmartPlaylistRule),
+    Group(SmartRuleGroup),
+}
+
+#[derive(Debug, Clone)]
+pub struct SmartSortSpec {
+    pub field: String,
+    pub descending: bool,
+}
+
+/// Documento de reglas ya versionado. `version == 1` es el AND plano
+/// histórico; `version == 2` admite grupos anidados, orden y límite.
+#[derive(Debug, Clone)]
+pub struct SmartRulesDocument {
+    pub version: u32,
+    pub root: SmartRuleGroup,
+    pub sort: Option<SmartSortSpec>,
+    pub limit: Option<i64>,
+}
+
+impl Default for SmartRulesDocument {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            root: SmartRuleGroup {
+                match_mode: SmartGroupMatch::All,
+                nodes: Vec::new(),
+            },
+            sort: None,
+            limit: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct SmartPlaylistPreviewTrack {
+    pub id: i64,
+    pub title: String,
+    pub artist_name: Option<String>,
+    pub album_name: Option<String>,
+    pub duration_ms: Option<i64>,
+    pub genre: Option<String>,
+    pub release_year: Option<i32>,
+    pub play_count: i64,
+    pub last_played: Option<String>,
+    pub is_favorite: bool,
+    pub downloaded: bool,
+}
+
+/// Recuento y primera página del resultado de una smart playlist. El recuento
+/// ya aplica el límite del documento; `tracks` respeta `offset`/`limit` de
+/// paginación además de ese tope.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmartPlaylistPreview {
+    pub count: i64,
+    pub offset: i64,
+    pub limit: i64,
+    pub tracks: Vec<SmartPlaylistPreviewTrack>,
+}
+
+/// v1: array de reglas o payload `{rules: [...]}`. Se lee como AND plano y se
+/// mantiene la validación laxa histórica (campo/operador desconocidos se
+/// ignoran, valores vacíos no filtran).
+///
+/// v2: objeto versionado
+/// ```text
+/// {
+///   "version": 2,
+///   "match": "all",
+///   "rules": [
+///     {"field": "genre", "operator": "is", "value": "Rock"},
+///     {"match": "any", "rules": [
+///       {"field": "playCount", "operator": "greaterThan", "value": "10"},
+///       {"field": "favorite", "operator": "is", "value": "true"}
+///     ]}
+///   ],
+///   "sort": {"field": "playCount", "direction": "desc"},
+///   "limit": 100
+/// }
+/// ```
+/// v2 valida campo/operador contra lista blanca y exige que los valores
+/// numéricos/booleanos parseen; todos los valores siguen ligados como
+/// parámetros.
+pub fn parse_smart_rules_document(rules_json: &str) -> Result<SmartRulesDocument, String> {
     let trimmed = rules_json.trim();
     if trimmed.is_empty() {
-        return Ok(Vec::new());
+        return Ok(SmartRulesDocument::default());
     }
-    if let Ok(rules) = serde_json::from_str::<Vec<SmartPlaylistRule>>(trimmed) {
-        return Ok(rules);
-    }
-    if let Ok(payload) = serde_json::from_str::<SmartPlaylistPayload>(trimmed) {
-        return Ok(payload.rules);
-    }
-    #[derive(Deserialize)]
-    struct LoosePayload {
-        rules: Option<Vec<SmartPlaylistRule>>,
-    }
-    if let Ok(loose) = serde_json::from_str::<LoosePayload>(trimmed) {
-        if let Some(r) = loose.rules {
-            return Ok(r);
+    let value: serde_json::Value = serde_json::from_str(trimmed)
+        .map_err(|e| format!("Failed to parse smart playlist rules JSON: {}", e))?;
+    match &value {
+        serde_json::Value::Array(_) => parse_legacy_rules_value(&value),
+        serde_json::Value::Object(map) => {
+            if object_looks_like_v2(map) {
+                parse_v2_object(map)
+            } else {
+                parse_legacy_rules_value(&value)
+            }
         }
+        _ => Err(
+            "Smart playlist rules must be a JSON array (v1) or a versioned object (v2)".to_string(),
+        ),
     }
-    Err(format!(
-        "Failed to parse smart playlist rules JSON: {}",
-        rules_json
-    ))
 }
 
-fn apply_smart_rules<'a>(
+fn object_looks_like_v2(map: &serde_json::Map<String, serde_json::Value>) -> bool {
+    if map
+        .get("version")
+        .and_then(|v| v.as_u64())
+        .map(|v| v >= 2)
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    if map.contains_key("match") || map.contains_key("sort") || map.contains_key("limit") {
+        return true;
+    }
+    match map.get("rules") {
+        Some(serde_json::Value::Array(items)) => items.iter().any(|item| {
+            item.as_object()
+                .map(|obj| obj.contains_key("rules"))
+                .unwrap_or(false)
+        }),
+        _ => false,
+    }
+}
+
+fn parse_legacy_rules_value(value: &serde_json::Value) -> Result<SmartRulesDocument, String> {
+    let rules: Vec<SmartPlaylistRule> = match value {
+        serde_json::Value::Array(_) => serde_json::from_value(value.clone())
+            .map_err(|e| format!("Failed to parse smart playlist rules JSON: {}", e))?,
+        serde_json::Value::Object(_) => {
+            if let Ok(payload) = serde_json::from_value::<SmartPlaylistPayload>(value.clone()) {
+                payload.rules
+            } else {
+                #[derive(Deserialize)]
+                struct LoosePayload {
+                    rules: Option<Vec<SmartPlaylistRule>>,
+                }
+                match serde_json::from_value::<LoosePayload>(value.clone()) {
+                    Ok(loose) => loose.rules.ok_or_else(|| {
+                        "Failed to parse smart playlist rules JSON: missing 'rules'".to_string()
+                    })?,
+                    Err(_) => {
+                        return Err(
+                            "Failed to parse smart playlist rules JSON: unrecognized shape"
+                                .to_string(),
+                        )
+                    }
+                }
+            }
+        }
+        _ => {
+            return Err(
+                "Smart playlist rules must be a JSON array (v1) or a versioned object (v2)"
+                    .to_string(),
+            )
+        }
+    };
+
+    Ok(SmartRulesDocument {
+        version: 1,
+        root: SmartRuleGroup {
+            match_mode: SmartGroupMatch::All,
+            nodes: rules.into_iter().map(SmartRuleNode::Rule).collect(),
+        },
+        sort: None,
+        limit: None,
+    })
+}
+
+fn parse_v2_object(
+    map: &serde_json::Map<String, serde_json::Value>,
+) -> Result<SmartRulesDocument, String> {
+    let version = map.get("version").and_then(|v| v.as_u64()).unwrap_or(2);
+    if version != 2 {
+        return Err(format!(
+            "Unsupported smart playlist rules version: {}",
+            version
+        ));
+    }
+
+    let root = parse_v2_group(map, true)?;
+    let sort = match map.get("sort") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(value) => Some(parse_smart_sort(value)?),
+    };
+    let limit = match map.get("limit") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(value) => Some(parse_smart_limit(value)?),
+    };
+
+    Ok(SmartRulesDocument {
+        version: 2,
+        root,
+        sort,
+        limit,
+    })
+}
+
+fn parse_v2_group(
+    map: &serde_json::Map<String, serde_json::Value>,
+    top_level: bool,
+) -> Result<SmartRuleGroup, String> {
+    let match_mode = parse_group_match(map.get("match"))?;
+    let raw_rules = match map.get("rules") {
+        Some(serde_json::Value::Array(items)) => items,
+        Some(_) => return Err("Smart playlist 'rules' must be an array".to_string()),
+        None => {
+            return Err(if top_level {
+                "Smart playlist v2 rules JSON must contain a 'rules' array".to_string()
+            } else {
+                "Smart playlist group must contain a 'rules' array".to_string()
+            })
+        }
+    };
+
+    let mut nodes = Vec::with_capacity(raw_rules.len());
+    for raw in raw_rules {
+        nodes.push(parse_v2_node(raw)?);
+    }
+    Ok(SmartRuleGroup { match_mode, nodes })
+}
+
+fn parse_v2_node(raw: &serde_json::Value) -> Result<SmartRuleNode, String> {
+    let obj = raw
+        .as_object()
+        .ok_or_else(|| "Smart playlist rule must be a JSON object".to_string())?;
+    if obj.contains_key("rules") {
+        return Ok(SmartRuleNode::Group(parse_v2_group(obj, false)?));
+    }
+
+    let field = obj
+        .get("field")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "Smart playlist rule requires a string 'field'".to_string())?;
+    let operator = obj
+        .get("operator")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "Smart playlist rule requires a string 'operator'".to_string())?;
+    let value = obj
+        .get("value")
+        .ok_or_else(|| "Smart playlist rule requires a 'value'".to_string())?;
+    let value = smart_value_to_string(value)?;
+
+    if canonical_smart_field(field).is_none() {
+        return Err(format!("Unsupported smart playlist field: {}", field));
+    }
+    if canonical_smart_operator(operator).is_none() {
+        return Err(format!("Unsupported smart playlist operator: {}", operator));
+    }
+
+    Ok(SmartRuleNode::Rule(SmartPlaylistRule {
+        field: field.to_string(),
+        operator: operator.to_string(),
+        value,
+    }))
+}
+
+fn smart_value_to_string(value: &serde_json::Value) -> Result<String, String> {
+    match value {
+        serde_json::Value::String(s) => Ok(s.clone()),
+        serde_json::Value::Number(n) => Ok(n.to_string()),
+        serde_json::Value::Bool(b) => Ok(b.to_string()),
+        serde_json::Value::Null => Ok(String::new()),
+        _ => Err("Smart playlist rule 'value' must be a string, number or boolean".to_string()),
+    }
+}
+
+fn parse_group_match(raw: Option<&serde_json::Value>) -> Result<SmartGroupMatch, String> {
+    match raw {
+        None | Some(serde_json::Value::Null) => Ok(SmartGroupMatch::All),
+        Some(value) => {
+            let text = value
+                .as_str()
+                .ok_or_else(|| "Smart playlist 'match' must be a string".to_string())?
+                .trim()
+                .to_lowercase();
+            match text.as_str() {
+                "all" | "and" => Ok(SmartGroupMatch::All),
+                "any" | "or" => Ok(SmartGroupMatch::Any),
+                other => Err(format!("Unsupported smart playlist match mode: {}", other)),
+            }
+        }
+    }
+}
+
+fn parse_smart_sort(value: &serde_json::Value) -> Result<SmartSortSpec, String> {
+    let obj = value
+        .as_object()
+        .ok_or_else(|| "Smart playlist 'sort' must be an object".to_string())?;
+    let field = obj
+        .get("field")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "Smart playlist sort requires a string 'field'".to_string())?;
+    let canonical = canonical_smart_sort_field(field)
+        .ok_or_else(|| format!("Unsupported smart playlist sort field: {}", field))?;
+
+    let descending = match obj.get("direction") {
+        None | Some(serde_json::Value::Null) => false,
+        Some(value) => {
+            let direction = value
+                .as_str()
+                .ok_or_else(|| "Smart playlist sort 'direction' must be a string".to_string())?
+                .trim()
+                .to_lowercase();
+            match direction.as_str() {
+                "asc" | "ascending" => false,
+                "desc" | "descending" => true,
+                other => {
+                    return Err(format!(
+                        "Unsupported smart playlist sort direction: {}",
+                        other
+                    ))
+                }
+            }
+        }
+    };
+
+    Ok(SmartSortSpec {
+        field: canonical.to_string(),
+        descending,
+    })
+}
+
+fn parse_smart_limit(value: &serde_json::Value) -> Result<i64, String> {
+    let limit = value
+        .as_i64()
+        .ok_or_else(|| "Smart playlist 'limit' must be an integer".to_string())?;
+    if !(1..=SMART_PLAYLIST_MAX_LIMIT).contains(&limit) {
+        return Err(format!(
+            "Smart playlist 'limit' must be between 1 and {}",
+            SMART_PLAYLIST_MAX_LIMIT
+        ));
+    }
+    Ok(limit)
+}
+
+fn normalize_smart_token(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| *c != '_' && *c != ' ' && *c != '-')
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
+fn canonical_smart_field(raw: &str) -> Option<&'static str> {
+    match normalize_smart_token(raw).as_str() {
+        "genre" => Some("genre"),
+        "quality" | "audioquality" => Some("quality"),
+        "artist" => Some("artist"),
+        "album" => Some("album"),
+        "year" | "releaseyear" => Some("year"),
+        "service" => Some("service"),
+        "haslyrics" => Some("haslyrics"),
+        "addeddate" | "dateadded" => Some("addeddate"),
+        "title" => Some("title"),
+        "duration" | "durationms" => Some("duration"),
+        "playcount" | "plays" => Some("playcount"),
+        "lastplayed" | "lastplay" => Some("lastplayed"),
+        "favorite" | "favourite" | "isfavorite" => Some("favorite"),
+        "downloaded" | "isdownloaded" | "downloadstatus" => Some("downloaded"),
+        _ => None,
+    }
+}
+
+fn canonical_smart_sort_field(raw: &str) -> Option<&'static str> {
+    match normalize_smart_token(raw).as_str() {
+        "title" => Some("title"),
+        "artist" => Some("artist"),
+        "album" => Some("album"),
+        "genre" => Some("genre"),
+        "year" | "releaseyear" => Some("year"),
+        "duration" | "durationms" => Some("duration"),
+        "quality" | "audioquality" => Some("quality"),
+        "addeddate" | "dateadded" => Some("addeddate"),
+        "playcount" | "plays" => Some("playcount"),
+        "lastplayed" | "lastplay" => Some("lastplayed"),
+        "favorite" | "favourite" | "isfavorite" => Some("favorite"),
+        "downloaded" | "isdownloaded" => Some("downloaded"),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SmartRuleOp {
+    Contains,
+    Eq,
+    Neq,
+    Gt,
+    Gte,
+    Lt,
+    Lte,
+}
+
+fn canonical_smart_operator(raw: &str) -> Option<SmartRuleOp> {
+    match normalize_smart_token(raw).as_str() {
+        "contains" | "like" => Some(SmartRuleOp::Contains),
+        "is" | "eq" | "equals" | "=" | "==" => Some(SmartRuleOp::Eq),
+        "isnot" | "neq" | "notequals" | "!=" => Some(SmartRuleOp::Neq),
+        "greaterthan" | "gt" | ">" => Some(SmartRuleOp::Gt),
+        "greaterthanorequal" | "greaterthanorequals" | "gte" | ">=" => Some(SmartRuleOp::Gte),
+        "lessthan" | "lt" | "<" => Some(SmartRuleOp::Lt),
+        "lessthanorequal" | "lessthanorequals" | "lte" | "<=" => Some(SmartRuleOp::Lte),
+        _ => None,
+    }
+}
+
+fn smart_field_allows_op(field: &str, op: SmartRuleOp) -> bool {
+    match field {
+        "genre" | "quality" | "artist" | "album" | "service" | "title" => {
+            matches!(
+                op,
+                SmartRuleOp::Contains | SmartRuleOp::Eq | SmartRuleOp::Neq
+            )
+        }
+        "haslyrics" | "favorite" | "downloaded" => {
+            matches!(op, SmartRuleOp::Eq | SmartRuleOp::Neq)
+        }
+        "year" | "addeddate" | "duration" | "playcount" | "lastplayed" => matches!(
+            op,
+            SmartRuleOp::Eq
+                | SmartRuleOp::Neq
+                | SmartRuleOp::Gt
+                | SmartRuleOp::Gte
+                | SmartRuleOp::Lt
+                | SmartRuleOp::Lte
+        ),
+        _ => false,
+    }
+}
+
+fn smart_default_operator(field: &str) -> SmartRuleOp {
+    match field {
+        "genre" | "quality" | "artist" | "album" | "service" | "title" => SmartRuleOp::Contains,
+        _ => SmartRuleOp::Eq,
+    }
+}
+
+#[derive(Debug, Clone)]
+enum SmartBindValue {
+    Text(String),
+    Int(i64),
+}
+
+/// Marcador interno de posición de bind. `QueryBuilder::push_bind` genera su
+/// propio placeholder; si el SQL llevara `?` literales el recuento de
+/// parámetros se rompe. Los fragmentos se escriben con `?` y se normalizan a
+/// este carácter en `SmartSqlFragment::new`.
+const SMART_BIND_MARKER: char = '\u{1}';
+
+#[derive(Debug, Clone)]
+struct SmartSqlFragment {
+    sql: String,
+    binds: Vec<SmartBindValue>,
+}
+
+impl SmartSqlFragment {
+    fn new(sql: impl Into<String>, binds: Vec<SmartBindValue>) -> Self {
+        Self {
+            sql: sql.into().replace('?', &SMART_BIND_MARKER.to_string()),
+            binds,
+        }
+    }
+
+    fn text(sql: impl Into<String>, value: impl Into<String>) -> Self {
+        Self::new(sql, vec![SmartBindValue::Text(value.into())])
+    }
+
+    fn int(sql: impl Into<String>, value: i64) -> Self {
+        Self::new(sql, vec![SmartBindValue::Int(value)])
+    }
+}
+
+fn smart_parse_int(value: &str, field: &str, strict: bool) -> Result<i64, String> {
+    match value.parse::<i64>() {
+        Ok(parsed) => Ok(parsed),
+        Err(_) if strict => Err(format!(
+            "Smart playlist field '{}' expects an integer value, got '{}'",
+            field, value
+        )),
+        Err(_) => Ok(0),
+    }
+}
+
+fn smart_parse_bool(value: &str, field: &str, strict: bool) -> Result<bool, String> {
+    match value.trim().to_lowercase().as_str() {
+        "true" | "1" | "yes" | "on" | "downloaded" | "available" => Ok(true),
+        "false" | "0" | "no" | "off" | "not_downloaded" | "missing" => Ok(false),
+        _ if strict => Err(format!(
+            "Smart playlist field '{}' expects a boolean value, got '{}'",
+            field, value
+        )),
+        _ => Ok(true),
+    }
+}
+
+/// Compila una regla hoja a SQL con placeholders y binds. `strict` es el modo
+/// v2: campo/operador deben existir en la lista blanca y los valores
+/// numéricos/booleanos deben parsear. En modo v1 se conserva el
+/// comportamiento histórico (ignorar desconocidos, defaults por campo).
+fn compile_smart_rule(
+    rule: &SmartPlaylistRule,
+    strict: bool,
+) -> Result<Option<SmartSqlFragment>, String> {
+    let field_raw = rule.field.trim();
+    let field = match canonical_smart_field(field_raw) {
+        Some(field) => field,
+        None if strict => return Err(format!("Unsupported smart playlist field: {}", field_raw)),
+        None => return Ok(None),
+    };
+
+    let value = rule.value.trim().to_string();
+    let boolean_field = matches!(field, "haslyrics" | "favorite" | "downloaded");
+    if value.is_empty() && !boolean_field {
+        return Ok(None);
+    }
+
+    let default_op = smart_default_operator(field);
+    let op = match canonical_smart_operator(&rule.operator) {
+        Some(op) if smart_field_allows_op(field, op) => op,
+        Some(_) if strict => {
+            return Err(format!(
+                "Operator '{}' is not supported for smart playlist field '{}'",
+                rule.operator, field_raw
+            ))
+        }
+        None if strict => {
+            return Err(format!(
+                "Unsupported smart playlist operator: {}",
+                rule.operator
+            ))
+        }
+        _ => default_op,
+    };
+
+    let fragment = match field {
+        "genre" => compile_smart_text_rule("LOWER(COALESCE(t.genre, ''))", op, &value),
+        "quality" => compile_smart_text_rule("LOWER(COALESCE(t.audio_quality, ''))", op, &value),
+        "artist" => compile_smart_artist_rule(op, &value),
+        "album" => compile_smart_album_rule(op, &value),
+        "service" => compile_smart_service_rule(op, &value),
+        "title" => compile_smart_text_rule("LOWER(t.title)", op, &value),
+        "year" => compile_smart_year_rule(op, &value, strict)?,
+        "addeddate" => compile_smart_date_rule("t.created_at", op, &value),
+        "lastplayed" => compile_smart_date_rule("t.last_played", op, &value),
+        "duration" => compile_smart_duration_rule(op, &value, strict)?,
+        "playcount" => compile_smart_play_count_rule(op, &value, strict)?,
+        "haslyrics" => {
+            let is_true = smart_parse_bool(&value, field, strict)?;
+            // LY08b (#411): el filtro mira la unión de `lyrics_versions` y
+            // `lyrics`; las filas sin texto (instrumentales) no cuentan.
+            let exists = crate::services::lyrics_versions::unified_lyrics_exists_sql("t.id", true);
+            compile_smart_bool_exists(is_true, op, &exists)
+        }
+        "favorite" => {
+            let is_true = smart_parse_bool(&value, field, strict)?;
+            compile_smart_bool_flag(is_true, op, "COALESCE(t.is_favorite, 0)")
+        }
+        "downloaded" => {
+            let is_true = smart_parse_bool(&value, field, strict)?;
+            compile_smart_bool_exists(
+                is_true,
+                op,
+                "EXISTS (SELECT 1 FROM downloads d WHERE d.track_id = t.id AND d.file_path IS NOT NULL)",
+            )
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(fragment))
+}
+
+fn compile_smart_text_rule(column: &str, op: SmartRuleOp, value: &str) -> SmartSqlFragment {
+    let lower = value.to_lowercase();
+    match op {
+        SmartRuleOp::Eq => SmartSqlFragment::text(format!("({} = ?)", column), lower),
+        SmartRuleOp::Neq => {
+            SmartSqlFragment::text(format!("({} IS NULL OR {} != ?)", column, column), lower)
+        }
+        _ => SmartSqlFragment::text(format!("({} LIKE ?)", column), format!("%{}%", lower)),
+    }
+}
+
+fn compile_smart_artist_rule(op: SmartRuleOp, value: &str) -> SmartSqlFragment {
+    let lower = value.to_lowercase();
+    let base = "SELECT 1 FROM track_artists ta JOIN artists a ON a.id = ta.artist_id WHERE ta.track_id = t.id AND LOWER(a.name)";
+    match op {
+        SmartRuleOp::Eq => SmartSqlFragment::text(format!("EXISTS ({} = ?)", base), lower),
+        SmartRuleOp::Neq => SmartSqlFragment::text(format!("NOT EXISTS ({} = ?)", base), lower),
+        _ => SmartSqlFragment::text(format!("EXISTS ({} LIKE ?)", base), format!("%{}%", lower)),
+    }
+}
+
+fn compile_smart_album_rule(op: SmartRuleOp, value: &str) -> SmartSqlFragment {
+    let lower = value.to_lowercase();
+    let base = "SELECT 1 FROM albums al2 WHERE al2.id = t.album_id AND LOWER(al2.title)";
+    match op {
+        SmartRuleOp::Eq => SmartSqlFragment::text(format!("EXISTS ({} = ?)", base), lower),
+        SmartRuleOp::Neq => SmartSqlFragment::text(format!("NOT EXISTS ({} = ?)", base), lower),
+        _ => SmartSqlFragment::text(format!("EXISTS ({} LIKE ?)", base), format!("%{}%", lower)),
+    }
+}
+
+fn compile_smart_service_rule(op: SmartRuleOp, value: &str) -> SmartSqlFragment {
+    let lower = value.to_lowercase();
+    let base = "SELECT 1 FROM track_sources ts JOIN services s ON s.id = ts.service_id WHERE ts.track_id = t.id AND LOWER(s.name)";
+    match op {
+        SmartRuleOp::Eq => SmartSqlFragment::text(format!("EXISTS ({} = ?)", base), lower),
+        SmartRuleOp::Neq => SmartSqlFragment::text(format!("NOT EXISTS ({} = ?)", base), lower),
+        _ => SmartSqlFragment::text(format!("EXISTS ({} LIKE ?)", base), format!("%{}%", lower)),
+    }
+}
+
+fn compile_smart_year_rule(
+    op: SmartRuleOp,
+    value: &str,
+    strict: bool,
+) -> Result<SmartSqlFragment, String> {
+    let year_column = "CAST(SUBSTR(COALESCE(al.release_date, '0000'), 1, 4) AS INTEGER)";
+    match op {
+        SmartRuleOp::Eq => Ok(SmartSqlFragment::text(
+            "(SUBSTR(COALESCE(al.release_date, ''), 1, 4) = ?)",
+            value.to_string(),
+        )),
+        SmartRuleOp::Neq => Ok(SmartSqlFragment::text(
+            "(al.release_date IS NULL OR SUBSTR(COALESCE(al.release_date, ''), 1, 4) != ?)",
+            value.to_string(),
+        )),
+        SmartRuleOp::Gt => {
+            let year = smart_parse_int(value, "year", strict)?;
+            Ok(SmartSqlFragment::int(
+                format!("({} > ?)", year_column),
+                year,
+            ))
+        }
+        SmartRuleOp::Gte => {
+            let year = smart_parse_int(value, "year", strict)?;
+            Ok(SmartSqlFragment::int(
+                format!("({} >= ?)", year_column),
+                year,
+            ))
+        }
+        SmartRuleOp::Lt => {
+            let year = smart_parse_int(value, "year", strict)?;
+            Ok(SmartSqlFragment::int(
+                format!("({} < ? AND {} > 0)", year_column, year_column),
+                year,
+            ))
+        }
+        SmartRuleOp::Lte => {
+            let year = smart_parse_int(value, "year", strict)?;
+            Ok(SmartSqlFragment::int(
+                format!("({} <= ? AND {} > 0)", year_column, year_column),
+                year,
+            ))
+        }
+        SmartRuleOp::Contains => Ok(SmartSqlFragment::text(
+            "(COALESCE(al.release_date, '') LIKE ?)",
+            format!("%{}%", value),
+        )),
+    }
+}
+
+fn compile_smart_date_rule(column: &str, op: SmartRuleOp, value: &str) -> SmartSqlFragment {
+    match op {
+        SmartRuleOp::Eq => {
+            SmartSqlFragment::text(format!("(date({}) = date(?))", column), value.to_string())
+        }
+        SmartRuleOp::Neq => SmartSqlFragment::text(
+            format!("({} IS NULL OR date({}) != date(?))", column, column),
+            value.to_string(),
+        ),
+        SmartRuleOp::Gt => {
+            SmartSqlFragment::text(format!("(date({}) > date(?))", column), value.to_string())
+        }
+        SmartRuleOp::Gte => {
+            SmartSqlFragment::text(format!("(date({}) >= date(?))", column), value.to_string())
+        }
+        SmartRuleOp::Lt => {
+            SmartSqlFragment::text(format!("(date({}) < date(?))", column), value.to_string())
+        }
+        SmartRuleOp::Lte => {
+            SmartSqlFragment::text(format!("(date({}) <= date(?))", column), value.to_string())
+        }
+        SmartRuleOp::Contains => SmartSqlFragment::text(
+            format!("(COALESCE({}, '') LIKE ?)", column),
+            format!("%{}%", value),
+        ),
+    }
+}
+
+fn compile_smart_duration_rule(
+    op: SmartRuleOp,
+    value: &str,
+    strict: bool,
+) -> Result<SmartSqlFragment, String> {
+    let seconds = smart_parse_int(value, "duration", strict)?;
+    if strict && seconds < 0 {
+        return Err("Smart playlist field 'duration' must not be negative".to_string());
+    }
+    let milliseconds = seconds
+        .checked_mul(1000)
+        .ok_or_else(|| "Smart playlist duration value is too large".to_string())?;
+    match op {
+        SmartRuleOp::Eq => Ok(SmartSqlFragment::int(
+            "((t.duration_ms / 1000) = ?)",
+            seconds,
+        )),
+        SmartRuleOp::Neq => Ok(SmartSqlFragment::int(
+            "(t.duration_ms IS NULL OR (t.duration_ms / 1000) != ?)",
+            seconds,
+        )),
+        SmartRuleOp::Gt => Ok(SmartSqlFragment::int("(t.duration_ms > ?)", milliseconds)),
+        SmartRuleOp::Gte => Ok(SmartSqlFragment::int("(t.duration_ms >= ?)", milliseconds)),
+        SmartRuleOp::Lt => Ok(SmartSqlFragment::int("(t.duration_ms < ?)", milliseconds)),
+        SmartRuleOp::Lte => Ok(SmartSqlFragment::int("(t.duration_ms <= ?)", milliseconds)),
+        SmartRuleOp::Contains => Ok(SmartSqlFragment::int(
+            "((t.duration_ms / 1000) = ?)",
+            seconds,
+        )),
+    }
+}
+
+fn compile_smart_play_count_rule(
+    op: SmartRuleOp,
+    value: &str,
+    strict: bool,
+) -> Result<SmartSqlFragment, String> {
+    let plays = smart_parse_int(value, "playCount", strict)?;
+    if strict && plays < 0 {
+        return Err("Smart playlist field 'playCount' must not be negative".to_string());
+    }
+    let sql = match op {
+        SmartRuleOp::Eq | SmartRuleOp::Contains => "(t.play_count = ?)",
+        SmartRuleOp::Neq => "(t.play_count != ?)",
+        SmartRuleOp::Gt => "(t.play_count > ?)",
+        SmartRuleOp::Gte => "(t.play_count >= ?)",
+        SmartRuleOp::Lt => "(t.play_count < ?)",
+        SmartRuleOp::Lte => "(t.play_count <= ?)",
+    };
+    Ok(SmartSqlFragment::int(sql, plays))
+}
+
+fn compile_smart_bool_exists(is_true: bool, op: SmartRuleOp, exists_sql: &str) -> SmartSqlFragment {
+    let expect_exists = if op == SmartRuleOp::Neq {
+        !is_true
+    } else {
+        is_true
+    };
+    let sql = if expect_exists {
+        format!("({})", exists_sql)
+    } else {
+        format!("(NOT {})", exists_sql)
+    };
+    SmartSqlFragment::new(sql, Vec::new())
+}
+
+fn compile_smart_bool_flag(is_true: bool, op: SmartRuleOp, flag_sql: &str) -> SmartSqlFragment {
+    let expect_true = if op == SmartRuleOp::Neq {
+        !is_true
+    } else {
+        is_true
+    };
+    let sql = if expect_true {
+        format!("({} = 1)", flag_sql)
+    } else {
+        format!("({} = 0)", flag_sql)
+    };
+    SmartSqlFragment::new(sql, Vec::new())
+}
+
+fn compile_smart_group(
+    group: &SmartRuleGroup,
+    strict: bool,
+) -> Result<Option<SmartSqlFragment>, String> {
+    let mut fragments: Vec<SmartSqlFragment> = Vec::new();
+    for node in &group.nodes {
+        let compiled = match node {
+            SmartRuleNode::Rule(rule) => compile_smart_rule(rule, strict)?,
+            SmartRuleNode::Group(nested) => compile_smart_group(nested, strict)?,
+        };
+        if let Some(fragment) = compiled {
+            fragments.push(fragment);
+        }
+    }
+
+    if fragments.is_empty() {
+        return Ok(None);
+    }
+    if fragments.len() == 1 {
+        return Ok(fragments.pop());
+    }
+
+    let joiner = match group.match_mode {
+        SmartGroupMatch::All => " AND ",
+        SmartGroupMatch::Any => " OR ",
+    };
+    let mut sql = String::from("(");
+    let mut binds = Vec::new();
+    for (index, fragment) in fragments.into_iter().enumerate() {
+        if index > 0 {
+            sql.push_str(joiner);
+        }
+        sql.push_str(&fragment.sql);
+        binds.extend(fragment.binds);
+    }
+    sql.push(')');
+    Ok(Some(SmartSqlFragment { sql, binds }))
+}
+
+fn apply_smart_document<'a>(
     builder: &mut sqlx::QueryBuilder<'a, sqlx::Sqlite>,
-    rules: &[SmartPlaylistRule],
-) -> bool {
-    let mut has_conditions = false;
-    for rule in rules {
-        let field = rule.field.trim().to_lowercase();
-        let op = rule.operator.trim().to_lowercase();
-        let val = rule.value.trim().to_string();
+    document: &SmartRulesDocument,
+) -> Result<bool, String> {
+    let compiled = compile_smart_group(&document.root, document.version >= 2)?;
+    let Some(fragment) = compiled else {
+        return Ok(false);
+    };
 
-        if val.is_empty() && field != "haslyrics" && field != "has_lyrics" {
-            continue;
-        }
-
-        if !has_conditions {
-            builder.push(" WHERE ");
-            has_conditions = true;
-        } else {
-            builder.push(" AND ");
-        }
-
-        match field.as_str() {
-            "genre" => match op.as_str() {
-                "contains" | "like" => {
-                    builder.push("(LOWER(COALESCE(t.genre, '')) LIKE ");
-                    builder.push_bind(format!("%{}%", val.to_lowercase()));
-                    builder.push(")");
-                }
-                "is" | "eq" | "equals" | "=" | "==" => {
-                    builder.push("(LOWER(COALESCE(t.genre, '')) = ");
-                    builder.push_bind(val.to_lowercase());
-                    builder.push(")");
-                }
-                "isnot" | "is_not" | "neq" | "not_equals" | "!=" => {
-                    builder.push("(t.genre IS NULL OR LOWER(t.genre) != ");
-                    builder.push_bind(val.to_lowercase());
-                    builder.push(")");
-                }
-                _ => {
-                    builder.push("(LOWER(COALESCE(t.genre, '')) LIKE ");
-                    builder.push_bind(format!("%{}%", val.to_lowercase()));
-                    builder.push(")");
-                }
-            },
-            "quality" | "audio_quality" => match op.as_str() {
-                "contains" | "like" => {
-                    builder.push("(LOWER(COALESCE(t.audio_quality, '')) LIKE ");
-                    builder.push_bind(format!("%{}%", val.to_lowercase()));
-                    builder.push(")");
-                }
-                "is" | "eq" | "equals" | "=" | "==" => {
-                    builder.push("(LOWER(COALESCE(t.audio_quality, '')) = ");
-                    builder.push_bind(val.to_lowercase());
-                    builder.push(")");
-                }
-                "isnot" | "is_not" | "neq" | "not_equals" | "!=" => {
-                    builder.push("(t.audio_quality IS NULL OR LOWER(t.audio_quality) != ");
-                    builder.push_bind(val.to_lowercase());
-                    builder.push(")");
-                }
-                _ => {
-                    builder.push("(LOWER(COALESCE(t.audio_quality, '')) = ");
-                    builder.push_bind(val.to_lowercase());
-                    builder.push(")");
-                }
-            },
-            "artist" => match op.as_str() {
-                "contains" | "like" => {
-                    builder.push("EXISTS (SELECT 1 FROM track_artists ta JOIN artists a ON a.id = ta.artist_id WHERE ta.track_id = t.id AND LOWER(a.name) LIKE ");
-                    builder.push_bind(format!("%{}%", val.to_lowercase()));
-                    builder.push(")");
-                }
-                "is" | "eq" | "equals" | "=" | "==" => {
-                    builder.push("EXISTS (SELECT 1 FROM track_artists ta JOIN artists a ON a.id = ta.artist_id WHERE ta.track_id = t.id AND LOWER(a.name) = ");
-                    builder.push_bind(val.to_lowercase());
-                    builder.push(")");
-                }
-                "isnot" | "is_not" | "neq" | "not_equals" | "!=" => {
-                    builder.push("NOT EXISTS (SELECT 1 FROM track_artists ta JOIN artists a ON a.id = ta.artist_id WHERE ta.track_id = t.id AND LOWER(a.name) = ");
-                    builder.push_bind(val.to_lowercase());
-                    builder.push(")");
-                }
-                _ => {
-                    builder.push("EXISTS (SELECT 1 FROM track_artists ta JOIN artists a ON a.id = ta.artist_id WHERE ta.track_id = t.id AND LOWER(a.name) LIKE ");
-                    builder.push_bind(format!("%{}%", val.to_lowercase()));
-                    builder.push(")");
-                }
-            },
-            "year" => {
-                let year_num = val.parse::<i64>().unwrap_or(0);
-                match op.as_str() {
-                    "is" | "eq" | "equals" | "=" | "==" => {
-                        builder.push("(SUBSTR(COALESCE(al.release_date, ''), 1, 4) = ");
-                        builder.push_bind(val);
-                        builder.push(")");
-                    }
-                    "greaterthan" | "gt" | ">" => {
-                        builder.push(
-                            "(CAST(SUBSTR(COALESCE(al.release_date, '0000'), 1, 4) AS INTEGER) > ",
-                        );
-                        builder.push_bind(year_num);
-                        builder.push(")");
-                    }
-                    "lessthan" | "lt" | "<" => {
-                        builder.push(
-                            "(CAST(SUBSTR(COALESCE(al.release_date, '0000'), 1, 4) AS INTEGER) < ",
-                        );
-                        builder.push_bind(year_num);
-                        builder.push(" AND CAST(SUBSTR(COALESCE(al.release_date, '0000'), 1, 4) AS INTEGER) > 0)");
-                    }
-                    "contains" | "like" => {
-                        builder.push("(COALESCE(al.release_date, '') LIKE ");
-                        builder.push_bind(format!("%{}%", val));
-                        builder.push(")");
-                    }
-                    _ => {
-                        builder.push("(SUBSTR(COALESCE(al.release_date, ''), 1, 4) = ");
-                        builder.push_bind(val);
-                        builder.push(")");
-                    }
-                }
-            }
-            "service" => match op.as_str() {
-                "contains" | "like" => {
-                    builder.push("EXISTS (SELECT 1 FROM track_sources ts JOIN services s ON s.id = ts.service_id WHERE ts.track_id = t.id AND LOWER(s.name) LIKE ");
-                    builder.push_bind(format!("%{}%", val.to_lowercase()));
-                    builder.push(")");
-                }
-                "is" | "eq" | "equals" | "=" | "==" => {
-                    builder.push("EXISTS (SELECT 1 FROM track_sources ts JOIN services s ON s.id = ts.service_id WHERE ts.track_id = t.id AND LOWER(s.name) = ");
-                    builder.push_bind(val.to_lowercase());
-                    builder.push(")");
-                }
-                "isnot" | "is_not" | "neq" | "not_equals" | "!=" => {
-                    builder.push("NOT EXISTS (SELECT 1 FROM track_sources ts JOIN services s ON s.id = ts.service_id WHERE ts.track_id = t.id AND LOWER(s.name) = ");
-                    builder.push_bind(val.to_lowercase());
-                    builder.push(")");
-                }
-                _ => {
-                    builder.push("EXISTS (SELECT 1 FROM track_sources ts JOIN services s ON s.id = ts.service_id WHERE ts.track_id = t.id AND LOWER(s.name) = ");
-                    builder.push_bind(val.to_lowercase());
-                    builder.push(")");
-                }
-            },
-            "haslyrics" | "has_lyrics" => {
-                let is_true =
-                    val == "true" || val == "1" || val.to_lowercase() == "yes" || val.is_empty();
-                // La tabla `lyrics` guarda el texto en `content` (plain, lrc o ttml);
-                // formatos con fila pero sin texto (instrumentales) no cuentan.
-                if is_true {
-                    builder.push("EXISTS (SELECT 1 FROM lyrics l WHERE l.track_id = t.id AND l.content IS NOT NULL AND LENGTH(TRIM(l.content)) > 0)");
-                } else {
-                    builder.push("NOT EXISTS (SELECT 1 FROM lyrics l WHERE l.track_id = t.id AND l.content IS NOT NULL AND LENGTH(TRIM(l.content)) > 0)");
-                }
-            }
-            "addeddate" | "added_date" => match op.as_str() {
-                "greaterthan" | "gt" | ">" => {
-                    builder.push("(date(t.created_at) > date(");
-                    builder.push_bind(val);
-                    builder.push("))");
-                }
-                "lessthan" | "lt" | "<" => {
-                    builder.push("(date(t.created_at) < date(");
-                    builder.push_bind(val);
-                    builder.push("))");
-                }
-                _ => {
-                    builder.push("(date(t.created_at) = date(");
-                    builder.push_bind(val);
-                    builder.push("))");
-                }
-            },
-            "title" => match op.as_str() {
-                "contains" | "like" => {
-                    builder.push("(LOWER(t.title) LIKE ");
-                    builder.push_bind(format!("%{}%", val.to_lowercase()));
-                    builder.push(")");
-                }
-                "is" | "eq" => {
-                    builder.push("(LOWER(t.title) = ");
-                    builder.push_bind(val.to_lowercase());
-                    builder.push(")");
-                }
-                _ => {
-                    builder.push("(LOWER(t.title) LIKE ");
-                    builder.push_bind(format!("%{}%", val.to_lowercase()));
-                    builder.push(")");
-                }
-            },
-            _ => {}
-        }
-    }
-    has_conditions
+    builder.push(" WHERE ");
+    push_smart_fragment(builder, fragment)?;
+    Ok(true)
 }
 
+fn push_smart_fragment<'a>(
+    builder: &mut sqlx::QueryBuilder<'a, sqlx::Sqlite>,
+    fragment: SmartSqlFragment,
+) -> Result<(), String> {
+    let mut bindings = fragment.binds.into_iter();
+    let mut parts = fragment.sql.split(SMART_BIND_MARKER);
+    if let Some(first) = parts.next() {
+        builder.push(first);
+    }
+    for part in parts {
+        let binding = bindings.next().ok_or_else(|| {
+            "Smart playlist rule has a placeholder without a bound value".to_string()
+        })?;
+        match binding {
+            SmartBindValue::Text(value) => {
+                builder.push_bind(value);
+            }
+            SmartBindValue::Int(value) => {
+                builder.push_bind(value);
+            }
+        }
+        builder.push(part);
+    }
+    if bindings.next().is_some() {
+        return Err("Smart playlist rule has a bound value without a placeholder".to_string());
+    }
+    Ok(())
+}
+
+fn smart_order_clause(sort: Option<&SmartSortSpec>) -> String {
+    let Some(sort) = sort else {
+        return "t.id ASC".to_string();
+    };
+    let direction = if sort.descending { "DESC" } else { "ASC" };
+    let expression = match sort.field.as_str() {
+        "title" => "t.title COLLATE NOCASE",
+        "artist" => "(SELECT a.name FROM track_artists ta JOIN artists a ON a.id = ta.artist_id WHERE ta.track_id = t.id ORDER BY CASE WHEN ta.role = 'primary' THEN 0 ELSE 1 END, a.name LIMIT 1)",
+        "album" => "al.title COLLATE NOCASE",
+        "genre" => "t.genre COLLATE NOCASE",
+        "year" => "CAST(SUBSTR(COALESCE(al.release_date, '0000'), 1, 4) AS INTEGER)",
+        "duration" => "t.duration_ms",
+        "quality" => "t.audio_quality COLLATE NOCASE",
+        "addeddate" => "t.created_at",
+        "playcount" => "t.play_count",
+        "lastplayed" => "t.last_played",
+        "favorite" => "COALESCE(t.is_favorite, 0)",
+        "downloaded" => "CASE WHEN EXISTS (SELECT 1 FROM downloads d WHERE d.track_id = t.id AND d.file_path IS NOT NULL) THEN 1 ELSE 0 END",
+        _ => "t.id",
+    };
+    format!("{} {}, t.id ASC", expression, direction)
+}
+
+async fn smart_playlist_count(
+    pool: &sqlx::SqlitePool,
+    document: &SmartRulesDocument,
+) -> Result<i64, String> {
+    match document.limit {
+        Some(limit) => {
+            let mut builder = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+                "SELECT COUNT(*) FROM (SELECT t.id FROM tracks t LEFT JOIN albums al ON al.id = t.album_id",
+            );
+            if !apply_smart_document(&mut builder, document)? {
+                return Ok(0);
+            }
+            builder.push(" ORDER BY ");
+            builder.push(smart_order_clause(document.sort.as_ref()));
+            builder.push(" LIMIT ");
+            builder.push_bind(limit);
+            builder.push(")");
+            let count: (i64,) = builder
+                .build_query_as()
+                .fetch_one(pool)
+                .await
+                .map_err(|e| format!("Failed to count tracks matching smart rules: {}", e))?;
+            Ok(count.0)
+        }
+        None => {
+            let mut builder = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+                "SELECT COUNT(*) FROM tracks t LEFT JOIN albums al ON al.id = t.album_id",
+            );
+            if !apply_smart_document(&mut builder, document)? {
+                return Ok(0);
+            }
+            let count: (i64,) = builder
+                .build_query_as()
+                .fetch_one(pool)
+                .await
+                .map_err(|e| format!("Failed to count tracks matching smart rules: {}", e))?;
+            Ok(count.0)
+        }
+    }
+}
+
+/// Recuento puro (contrato histórico y base del preview v2).
 pub async fn preview_smart_playlist_count_core(
     pool: &sqlx::SqlitePool,
     rules_json: &str,
 ) -> Result<i64, String> {
-    let rules = parse_smart_rules(rules_json)?;
-    let mut qb = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-        "SELECT COUNT(*) FROM tracks t LEFT JOIN albums al ON al.id = t.album_id",
-    );
-    let has_cond = apply_smart_rules(&mut qb, &rules);
-    if !has_cond {
-        return Ok(0);
-    }
-    let count: (i64,) = qb
-        .build_query_as()
-        .fetch_one(pool)
-        .await
-        .map_err(|e| format!("Failed to count tracks matching smart rules: {}", e))?;
-    Ok(count.0)
+    let document = parse_smart_rules_document(rules_json)?;
+    smart_playlist_count(pool, &document).await
 }
 
+/// Preview v2: recuento + primera página con el mismo WHERE/ORDER BY que la
+/// materialización. `count` ya aplica el `limit` del documento; `offset` y
+/// `limit` de la página se recortan además contra ese tope.
+pub async fn preview_smart_playlist_core(
+    pool: &sqlx::SqlitePool,
+    rules_json: &str,
+    offset: i64,
+    limit: Option<i64>,
+) -> Result<SmartPlaylistPreview, String> {
+    let count = preview_smart_playlist_count_core(pool, rules_json).await?;
+    let document = parse_smart_rules_document(rules_json)?;
+
+    let offset = offset.max(0);
+    let page_limit = limit
+        .unwrap_or(SMART_PLAYLIST_DEFAULT_PAGE_SIZE)
+        .clamp(1, SMART_PLAYLIST_MAX_LIMIT);
+    let page_limit = match document.limit {
+        Some(max) if offset >= max => 0,
+        Some(max) => page_limit.min(max - offset),
+        None => page_limit,
+    };
+
+    if count == 0 || page_limit == 0 {
+        return Ok(SmartPlaylistPreview {
+            count,
+            offset,
+            limit: page_limit,
+            tracks: Vec::new(),
+        });
+    }
+
+    let mut builder = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+        r#"
+        SELECT
+            t.id,
+            t.title,
+            (SELECT a.name FROM track_artists ta
+             JOIN artists a ON a.id = ta.artist_id
+             WHERE ta.track_id = t.id AND ta.role = 'primary'
+             LIMIT 1) AS artist_name,
+            al.title AS album_name,
+            t.duration_ms,
+            t.genre,
+            t.release_year,
+            COALESCE(t.play_count, 0) AS play_count,
+            t.last_played,
+            COALESCE(t.is_favorite, 0) AS is_favorite,
+            EXISTS (SELECT 1 FROM downloads d WHERE d.track_id = t.id AND d.file_path IS NOT NULL) AS downloaded
+        FROM tracks t
+        LEFT JOIN albums al ON al.id = t.album_id
+        "#,
+    );
+    if !apply_smart_document(&mut builder, &document)? {
+        return Ok(SmartPlaylistPreview {
+            count,
+            offset,
+            limit: page_limit,
+            tracks: Vec::new(),
+        });
+    }
+    builder.push(" ORDER BY ");
+    builder.push(smart_order_clause(document.sort.as_ref()));
+    builder.push(" LIMIT ");
+    builder.push_bind(page_limit);
+    builder.push(" OFFSET ");
+    builder.push_bind(offset);
+
+    let tracks: Vec<SmartPlaylistPreviewTrack> = builder
+        .build_query_as()
+        .fetch_all(pool)
+        .await
+        .map_err(|e| format!("Failed to preview tracks matching smart rules: {}", e))?;
+
+    Ok(SmartPlaylistPreview {
+        count,
+        offset,
+        limit: page_limit,
+        tracks,
+    })
+}
 pub async fn create_smart_playlist_core(
     pool: &sqlx::SqlitePool,
     name: &str,
     rules_json: &str,
     account_id: Option<i64>,
 ) -> Result<Playlist, String> {
-    let rules = parse_smart_rules(rules_json)?;
+    let document = parse_smart_rules_document(rules_json)?;
     let mut select_qb = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
         "SELECT t.id FROM tracks t LEFT JOIN albums al ON al.id = t.album_id",
     );
-    let has_cond = apply_smart_rules(&mut select_qb, &rules);
+    let has_cond = apply_smart_document(&mut select_qb, &document)?;
 
     let track_ids: Vec<i64> = if has_cond {
-        select_qb.push(" ORDER BY t.id ASC");
+        select_qb.push(" ORDER BY ");
+        select_qb.push(smart_order_clause(document.sort.as_ref()));
+        if let Some(limit) = document.limit {
+            select_qb.push(" LIMIT ");
+            select_qb.push_bind(limit);
+        }
         select_qb
             .build_query_scalar::<i64>()
             .fetch_all(pool)

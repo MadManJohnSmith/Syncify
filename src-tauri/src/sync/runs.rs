@@ -87,7 +87,8 @@ pub async fn upsert_run_collection(
     imported: i64,
 ) -> Result<(), String> {
     let coverage = match reported {
-        None => "unknown",
+        // Un total ausente o cero no permite afirmar cobertura: desconocido.
+        None | Some(0) => "unknown",
         Some(reported) if imported >= reported => "imported",
         Some(_) => "reported",
     };
