@@ -21,6 +21,7 @@ use std::sync::Arc;
 use syncify_tauri_lib::commands::{
     sync_soundcloud_likes_with_engine, sync_soundcloud_playlists_with_engine,
 };
+use syncify_tauri_lib::services::soundcloud::SoundCloudLikesPlan;
 use syncify_tauri_lib::services::SoundCloudClient;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -384,6 +385,7 @@ async fn test_same_title_and_duration_do_not_collapse_into_one_track() {
         account_id,
         soundcloud_service_id,
         &client,
+        SoundCloudLikesPlan::unknown(),
         // SB03 (#198): fábrica = sin apariciones.
         false,
         |_res, _processed, _page_finished| {},
@@ -529,6 +531,7 @@ async fn test_second_run_is_idempotent() {
             account_id,
             soundcloud_service_id,
             &client,
+            SoundCloudLikesPlan::unknown(),
             // SB03 (#198): fábrica = sin apariciones.
             false,
             |_res, _processed, _page_finished| {},

@@ -1,12 +1,217 @@
 //! SoundCloud service - Authentication and library import
 //!
 //! Handles SoundCloud API access and importing favorites.
+//!
+//! Contrato de sincronización (ADR-0006, #412): SoundCloud publica el total de
+//! likes en el objeto de usuario (`likes_count`), no en la colección, y limita
+//! el endpoint de likes a ~500 peticiones cada 24 h. El recorrido se planifica
+//! con ese total ([`SoundCloudLikesPlan`]) y cada página de likes consume un
+//! hueco de [`SoundCloudLikesQuota`]; no hay llamadas de contención por pista.
 
 use reqwest::{Client, Method};
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
+use std::collections::VecDeque;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
+
+use crate::sync::source::SourceErrorKind;
 
 const SOUNDCLOUD_API_V2: &str = "https://api-v2.soundcloud.com";
+
+/// Ítems por página del endpoint de likes (`/users/{id}/likes?limit=…`).
+pub const SOUNDCLOUD_LIKES_PAGE_SIZE: u64 = 100;
+
+/// Peticiones al endpoint de likes que admite SoundCloud en una ventana
+/// (ADR-0006, «Límites»: ~500 peticiones/24 h).
+pub const SOUNDCLOUD_LIKES_DAILY_QUOTA: u32 = 500;
+
+/// Ventana móvil de [`SOUNDCLOUD_LIKES_DAILY_QUOTA`].
+pub const SOUNDCLOUD_LIKES_QUOTA_WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Intentos por petición GET cuando SoundCloud responde 429 (T02, como Deezer).
+const MAX_429_ATTEMPTS: u32 = 3;
+
+/// Prefijo de los errores de cuota agotada: el clasificador lo reconoce y el
+/// brazo lo reporta como hueco reintentable, no como sesión rechazada.
+const LIKES_QUOTA_EXHAUSTED: &str = "SoundCloud likes quota exhausted";
+
+/// Cuota de peticiones al endpoint de likes, en ventana móvil.
+///
+/// La cuota es de la aplicación, no de la cuenta: todas las cuentas de
+/// SoundCloud comparten la instancia global ([`SoundCloudLikesQuota::shared`]),
+/// igual que comparten el limitador por servicio. Vive en memoria: un reinicio
+/// de la app la vacía, y por eso el plan nunca gasta más páginas de las que
+/// `likes_count` justifica.
+#[derive(Debug)]
+pub struct SoundCloudLikesQuota {
+    limit: u32,
+    window: Duration,
+    used: Mutex<VecDeque<Instant>>,
+}
+
+static SHARED_LIKES_QUOTA: LazyLock<Arc<SoundCloudLikesQuota>> = LazyLock::new(|| {
+    Arc::new(SoundCloudLikesQuota::new(
+        SOUNDCLOUD_LIKES_DAILY_QUOTA,
+        SOUNDCLOUD_LIKES_QUOTA_WINDOW,
+    ))
+});
+
+impl SoundCloudLikesQuota {
+    pub fn new(limit: u32, window: Duration) -> Self {
+        Self {
+            limit,
+            window,
+            used: Mutex::new(VecDeque::new()),
+        }
+    }
+
+    /// Cuota de proceso que comparten todos los clientes de producción.
+    pub fn shared() -> Arc<Self> {
+        SHARED_LIKES_QUOTA.clone()
+    }
+
+    fn prune(&self, used: &mut VecDeque<Instant>, now: Instant) {
+        while used
+            .front()
+            .is_some_and(|first| now.saturating_duration_since(*first) >= self.window)
+        {
+            used.pop_front();
+        }
+    }
+
+    fn exhausted_error(&self, used: &VecDeque<Instant>, now: Instant, needed: u64) -> String {
+        let next_slot = used
+            .front()
+            .map(|first| {
+                self.window
+                    .saturating_sub(now.saturating_duration_since(*first))
+            })
+            .unwrap_or_default();
+        format!(
+            "{}: {} of {} requests used in the last {} h, {} needed; next slot in {} s",
+            LIKES_QUOTA_EXHAUSTED,
+            used.len(),
+            self.limit,
+            self.window.as_secs() / 3600,
+            needed,
+            next_slot.as_secs()
+        )
+    }
+
+    /// Peticiones que quedan en la ventana.
+    pub fn remaining(&self) -> u32 {
+        self.remaining_at(Instant::now())
+    }
+
+    pub fn remaining_at(&self, now: Instant) -> u32 {
+        let mut used = self.used.lock().unwrap_or_else(|e| e.into_inner());
+        self.prune(&mut used, now);
+        self.limit.saturating_sub(used.len() as u32)
+    }
+
+    /// Comprueba, sin gastar, que caben `needed` peticiones. El brazo lo usa
+    /// antes de recorrer: un recorrido que no cabe entero no empieza, para no
+    /// quemar la cuota en una corrida que la siguiente repetirá desde el
+    /// principio (no hay reanudación a mitad, ADR-0006).
+    pub fn ensure_capacity(&self, needed: u64) -> Result<(), String> {
+        self.ensure_capacity_at(needed, Instant::now())
+    }
+
+    pub fn ensure_capacity_at(&self, needed: u64, now: Instant) -> Result<(), String> {
+        let mut used = self.used.lock().unwrap_or_else(|e| e.into_inner());
+        self.prune(&mut used, now);
+        let remaining = u64::from(self.limit.saturating_sub(used.len() as u32));
+        if needed > remaining {
+            return Err(self.exhausted_error(&used, now, needed));
+        }
+        Ok(())
+    }
+
+    /// Gasta un hueco o devuelve el error de cuota agotada.
+    pub fn try_acquire(&self) -> Result<(), String> {
+        self.try_acquire_at(Instant::now())
+    }
+
+    pub fn try_acquire_at(&self, now: Instant) -> Result<(), String> {
+        let mut used = self.used.lock().unwrap_or_else(|e| e.into_inner());
+        self.prune(&mut used, now);
+        if used.len() as u32 >= self.limit {
+            return Err(self.exhausted_error(&used, now, 1));
+        }
+        used.push_back(now);
+        Ok(())
+    }
+}
+
+/// Plan del recorrido de likes, a partir del objeto de usuario (`GET /me`).
+///
+/// SoundCloud no publica el total en la colección: lo publica en `likes_count`.
+/// Con él el brazo reporta la cobertura y acota el recorrido; sin él (el `/me`
+/// falló sin rechazar la sesión) recorre por `next_href` con la cuota por
+/// página como única cota y la cobertura queda desconocida.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SoundCloudLikesPlan {
+    /// Total de pistas con like que declara el proveedor (cobertura).
+    pub reported_track_likes: Option<i64>,
+    /// Páginas que el endpoint de likes necesita para devolverlo todo. El
+    /// endpoint mezcla likes de pistas y de playlists, así que cuenta ambos.
+    pub planned_pages: Option<u64>,
+}
+
+impl SoundCloudLikesPlan {
+    /// Sin objeto de usuario: recorrido por `next_href`, cobertura desconocida.
+    pub fn unknown() -> Self {
+        Self::default()
+    }
+
+    pub fn from_user(user: &SoundCloudUserSummary) -> Self {
+        let Some(track_likes) = user.track_likes_total() else {
+            return Self::unknown();
+        };
+        let endpoint_items = track_likes as u64 + user.playlist_likes_total().unwrap_or(0) as u64;
+        Self {
+            reported_track_likes: Some(track_likes),
+            planned_pages: Some(endpoint_items.div_ceil(SOUNDCLOUD_LIKES_PAGE_SIZE)),
+        }
+    }
+
+    /// Páginas máximas que el recorrido acepta: el doble de las planificadas
+    /// más una. La API v2 devuelve a menudo páginas más cortas que `limit`
+    /// (filtra contenido retirado o bloqueado) y la última página llena puede
+    /// anunciar un `next_href` vacío; un cursor que sigue más allá de ese
+    /// margen es un bucle del proveedor y no puede agotar la cuota diaria.
+    pub fn page_cap(&self) -> Option<u64> {
+        self.planned_pages.map(|pages| pages * 2 + 1)
+    }
+}
+
+/// Taxonomía T02 (ADR-0006, decisiones 17 y 20) para los errores de
+/// `SoundCloudClient`, con el mismo criterio que el adaptador Deezer:
+/// `401/403` y `RequiresAuth` → `AuthExpired`; `400/404/422` → `Permanent`;
+/// 429 ya reintentado, cuota agotada, `5xx` y transporte → `Retryable`.
+pub fn classify_soundcloud_error(message: &str) -> SourceErrorKind {
+    if message.contains("RequiresAuth") {
+        return SourceErrorKind::AuthExpired;
+    }
+    match soundcloud_error_status(message) {
+        Some(401 | 403) => SourceErrorKind::AuthExpired,
+        Some(400 | 404 | 422) => SourceErrorKind::Permanent,
+        _ => SourceErrorKind::Retryable,
+    }
+}
+
+/// Estado HTTP embebido en los errores del cliente
+/// (`SoundCloud API error 429 Too Many Requests: …`).
+fn soundcloud_error_status(message: &str) -> Option<u16> {
+    let rest = message.strip_prefix("SoundCloud API error ")?;
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.len() == 3 {
+        digits.parse().ok()
+    } else {
+        None
+    }
+}
 
 /// Environment variable that redirects every [`SoundCloudClient`] at a local
 /// mock server. Test seam only (same pattern as `SYNCIFY_S197_TIDAL_BASE_URL`):
@@ -230,6 +435,7 @@ pub struct SoundCloudClient {
     oauth_token: String,
     user_id: Option<i64>,
     api_base: String,
+    likes_quota: Arc<SoundCloudLikesQuota>,
 }
 
 impl SoundCloudClient {
@@ -239,7 +445,21 @@ impl SoundCloudClient {
             oauth_token,
             user_id: None,
             api_base: default_api_base(),
+            likes_quota: SoundCloudLikesQuota::shared(),
         }
+    }
+
+    /// Sustituye la cuota de proceso por otra. Costura de tests: la
+    /// producción comparte siempre [`SoundCloudLikesQuota::shared`].
+    #[allow(dead_code)] // Cubierta por `tests/soundcloud_likes_quota_test.rs`.
+    pub fn with_likes_quota(mut self, quota: Arc<SoundCloudLikesQuota>) -> Self {
+        self.likes_quota = quota;
+        self
+    }
+
+    /// Cuota del endpoint de likes que consume este cliente.
+    pub fn likes_quota(&self) -> &SoundCloudLikesQuota {
+        &self.likes_quota
     }
 
     pub fn with_user_id(mut self, user_id: i64) -> Self {
@@ -269,54 +489,96 @@ impl SoundCloudClient {
         format!("{}/{}", self.api_base, next_href.trim_start_matches('/'))
     }
 
-    /// Petición GET autenticada a una colección paginada de la API v2.
+    /// Petición GET autenticada a la API v2 con el contrato de 429 de T02
+    /// (ADR-0006, decisión 14), igual que `DeezerClient::public_get_text`:
     ///
-    /// Likes, playlists y pistas de playlist comparten autenticación, limitador
-    /// global y forma de error; la única diferencia es la URL y el tipo que se
-    /// deserializa, así que viven aquí en vez de triplicarse.
+    /// - cada intento pasa por el limitador compartido (`soundcloud`);
+    /// - si `quota` está presente (endpoint de likes), cada intento gasta un
+    ///   hueco de la cuota diaria antes de salir a la red, reintentos incluidos;
+    /// - un 429 suspende el servicio lo que pida `Retry-After` (con el techo de
+    ///   `rate_limiter::MAX_429_PENALTY`) y, si quedan intentos, se reintenta;
+    /// - cualquier otro fallo conserva el estado en el mensaje
+    ///   (`SoundCloud API error {status}: …`) para [`classify_soundcloud_error`].
+    ///
+    /// Likes, playlists, pistas de playlist y `/me` comparten este camino; la
+    /// única diferencia es la URL, la cuota y el tipo que se deserializa.
+    async fn get_json<T: for<'de> Deserialize<'de>>(
+        &self,
+        request_url: &str,
+        quota: Option<&SoundCloudLikesQuota>,
+    ) -> Result<T, String> {
+        let mut attempt = 0u32;
+        loop {
+            if let Some(quota) = quota {
+                quota.try_acquire()?;
+            }
+            crate::services::rate_limiter::GLOBAL_RATE_LIMITER
+                .acquire("soundcloud")
+                .await;
+
+            let response = self
+                .client
+                .get(request_url)
+                .header("Authorization", format!("OAuth {}", self.oauth_token))
+                .send()
+                .await
+                .map_err(|e| format!("Request failed: {}", e))?;
+
+            let status = response.status();
+            if !status.is_success() {
+                let rate_limited = crate::services::rate_limiter::penalize_on_rate_limit(
+                    "soundcloud",
+                    status,
+                    response.headers(),
+                )
+                .await
+                .is_some();
+                if rate_limited && attempt + 1 < MAX_429_ATTEMPTS {
+                    attempt += 1;
+                    // No se duerme aquí: la penalización ya quedó en el
+                    // limitador compartido y el siguiente `acquire` la espera.
+                    tracing::warn!(
+                        "[#412][soundcloud] rate limited (attempt {}/{}), waiting out Retry-After",
+                        attempt,
+                        MAX_429_ATTEMPTS
+                    );
+                    continue;
+                }
+                let body = response.text().await.unwrap_or_default();
+                let excerpt: String = body.chars().take(200).collect();
+                return Err(format!("SoundCloud API error {}: {}", status, excerpt));
+            }
+
+            return response
+                .json()
+                .await
+                .map_err(|e| format!("Failed to parse: {}", e));
+        }
+    }
+
+    /// GET a una colección paginada que no cuenta contra la cuota de likes.
     async fn get_collection<T: for<'de> Deserialize<'de>>(
         &self,
         request_url: &str,
     ) -> Result<T, String> {
-        crate::services::rate_limiter::GLOBAL_RATE_LIMITER
-            .acquire("soundcloud")
-            .await;
-
-        let response = self
-            .client
-            .get(request_url)
-            .header("Authorization", format!("OAuth {}", self.oauth_token))
-            .send()
-            .await
-            .map_err(|e| format!("Request failed: {}", e))?;
-
-        if !response.status().is_success() {
-            let status = response.status();
-            crate::services::rate_limiter::penalize_on_rate_limit(
-                "soundcloud",
-                status,
-                response.headers(),
-            )
-            .await;
-            let body = response.text().await.unwrap_or_default();
-            return Err(format!("SoundCloud API error {}: {}", status, body));
-        }
-
-        response
-            .json()
-            .await
-            .map_err(|e| format!("Failed to parse: {}", e))
+        self.get_json(request_url, None).await
     }
 
-    /// Get user's liked tracks (paginated via next_href)
+    /// Get user's liked tracks (paginated via next_href).
+    ///
+    /// Cada página (y cada reintento de 429) gasta un hueco de la cuota del
+    /// endpoint de likes ([`SoundCloudLikesQuota`]).
     pub async fn get_likes(&self, url: Option<&str>) -> Result<SoundCloudCollection, String> {
         let user_id = self.user_id.ok_or("User ID not set")?;
 
-        let request_url = url
-            .map(|s| self.resolve_next_href(s))
-            .unwrap_or_else(|| format!("{}/users/{}/likes?limit=100", self.api_base, user_id));
+        let request_url = url.map(|s| self.resolve_next_href(s)).unwrap_or_else(|| {
+            format!(
+                "{}/users/{}/likes?limit={}",
+                self.api_base, user_id, SOUNDCLOUD_LIKES_PAGE_SIZE
+            )
+        });
 
-        self.get_collection(&request_url).await
+        self.get_json(&request_url, Some(&self.likes_quota)).await
     }
 
     /// Playlists propias de la cuenta (paginado vía `next_href`).
@@ -466,35 +728,7 @@ impl SoundCloudClient {
     /// working one, so the account view is read back from SoundCloud itself.
     pub async fn get_current_user(&self) -> Result<SoundCloudUserSummary, String> {
         let url = format!("{}/me", self.api_base);
-
-        crate::services::rate_limiter::GLOBAL_RATE_LIMITER
-            .acquire("soundcloud")
-            .await;
-
-        let response = self
-            .client
-            .get(&url)
-            .header("Authorization", format!("OAuth {}", self.oauth_token))
-            .send()
-            .await
-            .map_err(|e| format!("Request failed: {}", e))?;
-
-        let status = response.status();
-        if !status.is_success() {
-            crate::services::rate_limiter::penalize_on_rate_limit(
-                "soundcloud",
-                status,
-                response.headers(),
-            )
-            .await;
-            let body = response.text().await.unwrap_or_default();
-            return Err(format!("SoundCloud API error {}: {}", status, body));
-        }
-
-        response
-            .json()
-            .await
-            .map_err(|e| format!("Failed to parse: {}", e))
+        self.get_json(&url, None).await
     }
 
     /// Like a track (add to favorites)
@@ -604,9 +838,32 @@ pub struct SoundCloudUserSummary {
     pub id: i64,
     #[serde(default)]
     pub username: Option<String>,
+    /// Pistas con like de la cuenta: el total de favoritos que SoundCloud no
+    /// publica en la colección (ADR-0006, «Totales»).
+    #[serde(default)]
+    pub likes_count: Option<i64>,
+    /// Nombre antiguo del mismo total; algunas respuestas solo traen este.
+    #[serde(default)]
+    pub public_favorites_count: Option<i64>,
+    /// Playlists con like: también salen por el endpoint de likes y ocupan
+    /// páginas, aunque no son pistas.
+    #[serde(default)]
+    pub playlist_likes_count: Option<i64>,
 }
 
 impl SoundCloudUserSummary {
+    /// Total de pistas con like, si el proveedor lo declara.
+    pub fn track_likes_total(&self) -> Option<i64> {
+        self.likes_count
+            .or(self.public_favorites_count)
+            .filter(|total| *total >= 0)
+    }
+
+    /// Playlists con like que comparten el endpoint de likes.
+    pub fn playlist_likes_total(&self) -> Option<i64> {
+        self.playlist_likes_count.filter(|total| *total >= 0)
+    }
+
     /// Best display name available for the account, empty when the API omits it.
     pub fn display_name(&self) -> &str {
         self.username.as_deref().unwrap_or("").trim()
@@ -621,4 +878,153 @@ pub struct SoundCloudSearchResult {
     pub artist: String,
     pub duration_ms: i64,
     pub permalink_url: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn user(json: serde_json::Value) -> SoundCloudUserSummary {
+        serde_json::from_value(json).expect("user object")
+    }
+
+    #[test]
+    fn el_plan_sale_de_likes_count_y_cuenta_las_playlists_con_like() {
+        let plan = SoundCloudLikesPlan::from_user(&user(serde_json::json!({
+            "id": 7, "username": "dj", "likes_count": 250, "playlist_likes_count": 10
+        })));
+        assert_eq!(plan.reported_track_likes, Some(250));
+        assert_eq!(plan.planned_pages, Some(3), "260 ítems en páginas de 100");
+        assert_eq!(plan.page_cap(), Some(7), "margen para páginas cortas");
+    }
+
+    #[test]
+    fn el_nombre_antiguo_del_total_tambien_planifica() {
+        let plan = SoundCloudLikesPlan::from_user(&user(serde_json::json!({
+            "id": 7, "public_favorites_count": 100
+        })));
+        assert_eq!(plan.reported_track_likes, Some(100));
+        assert_eq!(plan.planned_pages, Some(1));
+    }
+
+    #[test]
+    fn sin_likes_count_el_plan_es_desconocido() {
+        let plan = SoundCloudLikesPlan::from_user(&user(serde_json::json!({"id": 7})));
+        assert_eq!(plan, SoundCloudLikesPlan::unknown());
+        assert_eq!(plan.page_cap(), None);
+
+        let negative =
+            SoundCloudLikesPlan::from_user(&user(serde_json::json!({"id": 7, "likes_count": -1})));
+        assert_eq!(
+            negative.reported_track_likes, None,
+            "un total negativo no es un total"
+        );
+    }
+
+    #[test]
+    fn cero_likes_planifica_cero_paginas() {
+        let plan =
+            SoundCloudLikesPlan::from_user(&user(serde_json::json!({"id": 7, "likes_count": 0})));
+        assert_eq!(plan.reported_track_likes, Some(0));
+        assert_eq!(plan.planned_pages, Some(0));
+    }
+
+    #[test]
+    fn la_cuota_se_agota_y_se_recupera_al_salir_de_la_ventana() {
+        let quota = SoundCloudLikesQuota::new(2, Duration::from_secs(60));
+        let t0 = Instant::now();
+        quota.try_acquire_at(t0).expect("primer hueco");
+        quota
+            .try_acquire_at(t0 + Duration::from_secs(10))
+            .expect("segundo hueco");
+        let err = quota
+            .try_acquire_at(t0 + Duration::from_secs(20))
+            .expect_err("la ventana está llena");
+        assert!(err.starts_with(LIKES_QUOTA_EXHAUSTED), "{err}");
+        assert!(err.contains("next slot in 40 s"), "{err}");
+        assert_eq!(quota.remaining_at(t0 + Duration::from_secs(20)), 0);
+
+        // El primer hueco sale de la ventana a los 60 s.
+        assert_eq!(quota.remaining_at(t0 + Duration::from_secs(60)), 1);
+        quota
+            .try_acquire_at(t0 + Duration::from_secs(60))
+            .expect("hueco liberado");
+    }
+
+    #[test]
+    fn ensure_capacity_no_gasta_y_rechaza_un_recorrido_que_no_cabe() {
+        let quota = SoundCloudLikesQuota::new(3, Duration::from_secs(60));
+        let now = Instant::now();
+        quota.ensure_capacity_at(3, now).expect("cabe entero");
+        assert_eq!(quota.remaining_at(now), 3, "comprobar no gasta");
+        let err = quota.ensure_capacity_at(4, now).expect_err("no cabe");
+        assert!(err.contains("4 needed"), "{err}");
+    }
+
+    #[test]
+    fn la_cuota_de_produccion_es_compartida_y_diaria() {
+        assert!(Arc::ptr_eq(
+            &SoundCloudLikesQuota::shared(),
+            &SoundCloudLikesQuota::shared()
+        ));
+        let client = SoundCloudClient::new("token".into());
+        assert!(std::ptr::eq(
+            client.likes_quota(),
+            SoundCloudLikesQuota::shared().as_ref()
+        ));
+        assert_eq!(
+            SoundCloudLikesQuota::shared().limit,
+            SOUNDCLOUD_LIKES_DAILY_QUOTA
+        );
+        assert_eq!(
+            SoundCloudLikesQuota::shared().window,
+            SOUNDCLOUD_LIKES_QUOTA_WINDOW
+        );
+    }
+
+    #[test]
+    fn la_taxonomia_t02_clasifica_los_errores_del_cliente() {
+        let cases = [
+            (
+                "SoundCloud API error 401 Unauthorized: {}",
+                SourceErrorKind::AuthExpired,
+            ),
+            (
+                "SoundCloud API error 403 Forbidden: {}",
+                SourceErrorKind::AuthExpired,
+            ),
+            (
+                "RequiresAuth: SoundCloud OAuth token missing",
+                SourceErrorKind::AuthExpired,
+            ),
+            (
+                "SoundCloud API error 404 Not Found: {}",
+                SourceErrorKind::Permanent,
+            ),
+            (
+                "SoundCloud API error 429 Too Many Requests: {}",
+                SourceErrorKind::Retryable,
+            ),
+            (
+                "SoundCloud API error 503 Service Unavailable: {}",
+                SourceErrorKind::Retryable,
+            ),
+            (
+                "SoundCloud likes quota exhausted: 500 of 500 requests used",
+                SourceErrorKind::Retryable,
+            ),
+            (
+                "Request failed: connection refused",
+                SourceErrorKind::Retryable,
+            ),
+            // Un id de pista con "401" dentro no es un rechazo de sesión.
+            (
+                "SoundCloud track 4011: database is locked",
+                SourceErrorKind::Retryable,
+            ),
+        ];
+        for (message, expected) in cases {
+            assert_eq!(classify_soundcloud_error(message), expected, "{message}");
+        }
+    }
 }
