@@ -157,6 +157,14 @@ pub trait LibrarySource: Send + Sync {
         &self,
         offset: i64,
     ) -> impl std::future::Future<Output = Result<FavoritesPage, SourceError>> + Send;
+
+    /// Id de pista del proveedor dentro de un ítem crudo de favoritos, para la
+    /// conciliación del modo espejo (#413). `None` (defecto) declara que el
+    /// adaptador no sabe identificar el ítem: la conciliación de ese barrido
+    /// se omite en vez de arriesgar marcas sobre un conjunto incompleto.
+    fn favorite_provider_track_id(&self, _item: &serde_json::Value) -> Option<String> {
+        None
+    }
 }
 
 /// Reintento de una página con backoff exponencial, misma cadencia que
