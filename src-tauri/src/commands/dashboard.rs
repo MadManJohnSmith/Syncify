@@ -60,7 +60,11 @@ pub struct UnifiedLibraryCounts {
     pub snap_tracks_hires: i64,
 }
 
-const UNIFIED_LIBRARY_COUNTS_SQL: &str = r#"
+/// LY08b (#411): la cobertura de letras del snapshot suma la unión de
+/// `lyrics_versions` y `lyrics`, no solo la tabla histórica.
+fn unified_library_counts_sql() -> String {
+    format!(
+        r#"
 SELECT ls.*,
     (SELECT COUNT(*) FROM albums) as snap_total_albums,
     (SELECT COUNT(*) FROM artists art
@@ -70,17 +74,23 @@ SELECT ls.*,
          SELECT 1 FROM album_artists aa WHERE aa.artist_id = art.id
      ) OR art.is_favorite = 1 OR art.favorite_at IS NOT NULL) as snap_total_artists,
     (SELECT COALESCE(SUM(file_size_bytes), 0) FROM downloads) as snap_total_size_bytes,
-    (SELECT COUNT(DISTINCT track_id) FROM lyrics WHERE content IS NOT NULL AND content != '') as snap_tracks_with_lyrics,
+    ({lyrics}) as snap_tracks_with_lyrics,
     (SELECT COUNT(*) FROM tracks WHERE audio_quality = 'lossless') as snap_tracks_lossless,
     (SELECT COUNT(*) FROM tracks WHERE audio_quality = 'hires') as snap_tracks_hires
 FROM library_stats ls
-"#;
+"#,
+        lyrics = crate::services::lyrics_versions::unified_distinct_tracks_sql(
+            " WHERE c.content IS NOT NULL AND c.content != ''"
+        )
+    )
+}
 
 /// pub para los tests de contrato: ejercitan la lectura unificada directa.
 pub async fn read_unified_library_counts(
     db: &crate::db::DbPool,
 ) -> Result<UnifiedLibraryCounts, String> {
-    sqlx::query_as::<_, UnifiedLibraryCounts>(UNIFIED_LIBRARY_COUNTS_SQL)
+    let sql = unified_library_counts_sql();
+    sqlx::query_as::<_, UnifiedLibraryCounts>(&sql)
         .fetch_one(db)
         .await
         .map_err(|e| format!("Unified dashboard counts error: {}", e))
@@ -495,12 +505,13 @@ pub async fn get_dashboard_stats(state: State<'_, AppState>) -> Result<Dashboard
     .await
     .map_err(|e| format!("Dashboard stats error (favorites): {}", e))?;
 
-    let (lyrics_count,): (i64,) = sqlx::query_as(
-        "SELECT COUNT(DISTINCT track_id) FROM lyrics WHERE content IS NOT NULL AND content != ''",
-    )
-    .fetch_one(&state.db)
-    .await
-    .map_err(|e| format!("Dashboard stats error (lyrics): {}", e))?;
+    let lyrics_sql = crate::services::lyrics_versions::unified_distinct_tracks_sql(
+        " WHERE c.content IS NOT NULL AND c.content != ''",
+    );
+    let (lyrics_count,): (i64,) = sqlx::query_as(&lyrics_sql)
+        .fetch_one(&state.db)
+        .await
+        .map_err(|e| format!("Dashboard stats error (lyrics): {}", e))?;
 
     let (enriched_count,): (i64,) =
         sqlx::query_as("SELECT COUNT(*) FROM tracks WHERE musicbrainz_id IS NOT NULL")

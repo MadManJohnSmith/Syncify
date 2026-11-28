@@ -816,12 +816,7 @@ const ROW_COLUMNS_SQL: &str = "
         {DOWNLOAD_STATUS} as download_status,
         {DOWNLOAD_QUALITY} as download_quality,
         {METADATA_SCORE} as metadata_score,
-        CASE
-            WHEN l.sync_level IN ('syllable', 'word') THEN 'synced'
-            WHEN l.sync_level = 'line' THEN 'timed'
-            WHEN l.content IS NOT NULL THEN 'plain'
-            ELSE 'none'
-        END as lyrics_type,
+        {LYRICS_TYPE} as lyrics_type,
         al.cover_art_url as cover_art_url,
         ts_spot.service_track_id as spotify_track_id,
         t.track_number,
@@ -847,6 +842,10 @@ fn page_rows_sql() -> String {
         .replace("{DOWNLOAD_STATUS}", DOWNLOAD_STATUS_SQL)
         .replace("{DOWNLOAD_QUALITY}", DOWNLOAD_QUALITY_SQL)
         .replace("{METADATA_SCORE}", METADATA_SCORE_SQL)
+        .replace(
+            "{LYRICS_TYPE}",
+            &crate::services::lyrics_versions::active_lyrics_type_sql("t.id"),
+        )
 }
 
 // ==========================================================================
@@ -931,7 +930,6 @@ pub async fn query_library(
              LEFT JOIN services s ON s.id = ts.service_id \
              LEFT JOIN track_sources ts_spot ON ts_spot.track_id = t.id AND ts_spot.service_id = (SELECT id FROM services WHERE name = 'spotify') \
              LEFT JOIN downloads d ON d.track_id = t.id \
-             LEFT JOIN lyrics l ON l.track_id = t.id \
              WHERE t.id IN ({ids}) \
              GROUP BY t.id",
             page_rows_sql()
@@ -1290,7 +1288,6 @@ pub async fn get_track_detail(
          LEFT JOIN services s ON s.id = ts.service_id \
          LEFT JOIN track_sources ts_spot ON ts_spot.track_id = t.id AND ts_spot.service_id = (SELECT id FROM services WHERE name = 'spotify') \
          LEFT JOIN downloads d ON d.track_id = t.id \
-         LEFT JOIN lyrics l ON l.track_id = t.id \
          WHERE t.id = ? \
          GROUP BY t.id",
         page_rows_sql()

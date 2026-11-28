@@ -2405,12 +2405,14 @@ pub async fn get_queue_stats(state: State<'_, AppState>) -> Result<serde_json::V
 
     // Artifact / Sidecars counts
     let audio_count: i64 = complete;
-    let lrc_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM lyrics WHERE format = 'lrc' OR content IS NOT NULL",
-    )
-    .fetch_one(&state.db)
-    .await
-    .unwrap_or(complete);
+    // LY08b (#411): la unión de ambos almacenes, no solo las filas históricas.
+    let lrc_sql = crate::services::lyrics_versions::unified_distinct_tracks_sql(
+        " WHERE c.format = 'lrc' OR c.content IS NOT NULL",
+    );
+    let lrc_count: i64 = sqlx::query_scalar(&lrc_sql)
+        .fetch_one(&state.db)
+        .await
+        .unwrap_or(complete);
     let cover_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(DISTINCT album_id) FROM tracks WHERE id IN (SELECT track_id FROM download_queue WHERE status = 'complete')"
     )
