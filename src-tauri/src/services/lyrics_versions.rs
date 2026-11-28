@@ -438,7 +438,9 @@ pub async fn pin_candidate(
         .map_err(|e| format!("lyrics version pin write failed: {e}"))?;
 
     let version_id = if wire_id < 0 {
-        -wire_id
+        wire_id
+            .checked_neg()
+            .ok_or_else(|| format!("lyrics version wire id {wire_id} is out of range"))?
     } else {
         let row: Option<LegacyLyricsRow> = sqlx::query_as(
             r#"
