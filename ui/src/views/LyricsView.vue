@@ -213,19 +213,14 @@
                 <p class="text-xs text-text-secondary truncate">{{ track.artist_name || 'Unknown Artist' }}</p>
               </div>
 
-              <!-- Lyrics Status -->
+              <!-- Lyrics Status: real type of the active version, or Unknown -->
               <div class="flex flex-col items-end gap-1 shrink-0">
-                <span :class="[
-                  'px-2 py-0.5 text-[10px] font-medium rounded flex items-center gap-1',
-                  mapLyricsType(track.lyrics_type) === 'synced' ? 'bg-blue-500/10 text-blue-500' :
-                  mapLyricsType(track.lyrics_type) === 'unsynced' ? 'bg-gray-500/10 text-gray-500' :
-                  'bg-error/10 text-error'
-                ]">
-                  <span class="material-symbols-outlined text-[12px]">
-                    {{ mapLyricsType(track.lyrics_type) === 'synced' ? 'music_note' : mapLyricsType(track.lyrics_type) === 'unsynced' ? 'notes' : 'remove' }}
-                  </span>
-                  {{ track.id === selectedTrackId && currentLyrics ? syncLevelLabel(currentLyrics.sync_level) : mapLyricsType(track.lyrics_type) === 'synced' ? 'Synced' : mapLyricsType(track.lyrics_type) === 'unsynced' ? 'Unsynced' : 'None' }}
-                </span>
+                <LyricsTypeBadge
+                  size="xs"
+                  :sync-level="track.id === selectedTrackId ? activeLyrics?.sync_level ?? null : null"
+                  :lyrics-type="track.lyrics_type"
+                  :has-content="track.id === selectedTrackId && activeLyrics ? activeLyrics.content.trim().length > 0 : null"
+                />
               </div>
             </div>
           </div>
@@ -267,12 +262,13 @@
           <!-- Lyrics Info Bar -->
           <div class="px-6 py-3 bg-gray-50 dark:bg-surface-highlight/30 flex items-center justify-between gap-2">
             <div class="flex flex-wrap items-center gap-2 min-w-0">
-              <span v-if="currentTrack?.lyricsStatus !== 'none'" :class="[
-                'px-2 py-1 text-xs font-medium rounded',
-                currentTrack?.lyricsStatus === 'synced' ? 'bg-blue-500/10 text-blue-500' : 'bg-gray-500/10 text-gray-500'
-              ]">
-                {{ currentLyrics ? syncLevelLabel(currentLyrics.sync_level) : currentTrack?.lyricsStatus === 'synced' ? 'Synced · line' : 'Unsynced · none' }}
-              </span>
+              <LyricsTypeBadge
+                size="sm"
+                data-testid="active-lyrics-type"
+                :sync-level="activeLyrics?.sync_level ?? null"
+                :lyrics-type="currentTrack?.lyrics_type ?? null"
+                :has-content="activeLyrics ? activeLyrics.content.trim().length > 0 : null"
+              />
               <span v-if="currentTrack?.source" class="px-2 py-1 bg-purple-500/10 text-purple-500 text-xs font-medium rounded truncate max-w-[160px]" :title="currentTrack?.source">
                 {{ currentTrack?.source }}
               </span>
@@ -1258,6 +1254,7 @@ import { toolsApi } from '../api/tools'
 import { TauriEvents } from '@/api/tauri'
 import { usePlayer } from '../composables/usePlayer'
 import { useGlobalTasks } from '../composables/useGlobalTasks'
+import LyricsTypeBadge from '../components/LyricsTypeBadge.vue'
 import type { LibraryTrack, Lyrics, LyricsConfig, LyricsProviderSetting, LyricsSearchResult } from '../api/types'
 
 // ==============================================
@@ -1530,6 +1527,14 @@ watch(filteredTracks, () => {
     trackScrollTop.value = maxScrollTop
   }
 })
+
+// The active version belongs to the selected track: while a new selection is
+// loading, the previous track's lyrics must not label it.
+const activeLyrics = computed<Lyrics | null>(() => (
+  currentLyrics.value && currentLyrics.value.track_id === selectedTrackId.value
+    ? currentLyrics.value
+    : null
+))
 
 // Current track
 const currentTrack = computed(() => {
@@ -3129,10 +3134,6 @@ function toggleTrackSelection(trackId: number) {
 
 function clearSelection() {
   selectedTracks.value = []
-}
-
-function syncLevelLabel(level: Lyrics['sync_level']): string {
-  return `Sync · ${level ?? 'none'}`
 }
 
 function mapLyricsType(type: string | null): 'synced' | 'unsynced' | 'none' {
