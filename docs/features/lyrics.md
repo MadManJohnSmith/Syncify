@@ -246,9 +246,11 @@ formato nativo y borrar la letra sin tocar el audio.
 Las consultas de biblioteca derivan `lyrics_type` del Nivel de sincronía de la
 **Versión activa** leída de la unión: `synced` para `syllable`/`word`, `timed`
 para `line`, `plain` con contenido y `none` sin fila. El formato ya no participa
-y el Pin se respeta. No es un placeholder en esas rutas. La ruta de
-`src-tauri/src/commands/metadata.rs` todavía devuelve `CAST(NULL as TEXT)` para
-ese campo (#193 pendiente).
+y el Pin se respeta. No es un placeholder en esas rutas. La vista de letras y la
+columna de biblioteca traducen ese valor con `ui/src/utils/lyricsType.ts`: si no
+hay Versión activa muestran `Unknown`, nunca `None` ni un tipo inventado. La
+ruta de `src-tauri/src/commands/metadata.rs` todavía devuelve `CAST(NULL as TEXT)`
+para ese campo (#193 pendiente).
 
 ### 3.4 Marcas de borrado
 
