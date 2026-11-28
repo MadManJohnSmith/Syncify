@@ -1,0 +1,60 @@
+{
+  "me": {
+    "id": 7,
+    "username": "fixture_listener",
+    "likes_count": 3,
+    "playlist_likes_count": 1
+  },
+  "likes_pages": [
+    {
+      "collection": [
+        {
+          "created_at": "2026-01-01T10:00:00Z",
+          "kind": "like",
+          "track": {
+            "id": 4121,
+            "title": "Fixture Like 1",
+            "duration": 201000,
+            "user": { "id": 91, "username": "uploader_one" },
+            "publisher_metadata": {
+              "artist": "Fixture Artist 1",
+              "album_title": "Fixture Album 1",
+              "isrc": "SC4120000001"
+            }
+          }
+        },
+        {
+          "created_at": "2026-01-02T10:00:00Z",
+          "kind": "like",
+          "playlist": { "id": 900, "title": "Liked playlist, not a track" }
+        },
+        {
+          "created_at": "2026-01-03T10:00:00Z",
+          "kind": "like",
+          "track": {
+            "id": 4122,
+            "title": "Fixture Like 2",
+            "duration": 202000,
+            "user": { "id": 92, "username": "uploader_two" }
+          }
+        }
+      ],
+      "next_href": "/users/7/likes?limit=100&offset=page2"
+    },
+    {
+      "collection": [
+        {
+          "created_at": "2026-01-04T10:00:00Z",
+          "kind": "like",
+          "track": {
+            "id": 4123,
+            "title": "Fixture Like 3",
+            "duration": 203000,
+            "user": { "id": 93, "username": "uploader_three" }
+          }
+        }
+      ],
+      "next_href": null
+    }
+  ]
+}
