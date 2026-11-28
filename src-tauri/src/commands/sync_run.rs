@@ -22,6 +22,225 @@ pub struct StartSyncRunResponse {
     pub status: String,
 }
 
+/// Cobertura de una colección (eje de cobertura, decisión 5): reportado frente
+/// a importado. `percent` es `None` cuando el total es desconocido o cero, de
+/// modo que la UI nunca puede pintar un 100 % inventado.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct SyncRunCollectionCoverage {
+    pub collection: String,
+    pub reported: Option<i64>,
+    pub imported: i64,
+    /// `reported` | `imported` | `unknown`.
+    pub coverage: String,
+    pub percent: Option<f64>,
+}
+
+/// Entrada del historial retenido: la fila persistida más el estado efectivo
+/// del eje de ejecución.
+///
+/// `SyncRunRecord` es un tipo compartido y no se toca. El estado efectivo se
+/// deriva al leer porque una corrida puede cerrarse sin errores registrados y
+/// aun así dejar huecos de cobertura; el contrato la quiere parcial
+/// (ADR-0006, decisión 5: «una corrida sin errores con huecos es parcial»).
+#[derive(Debug, Serialize)]
+pub struct SyncRunHistoryEntry {
+    #[serde(flatten)]
+    pub run: SyncRunRecord,
+    pub effective_state: String,
+}
+
+/// Estado de una cuenta en dos ejes (ADR-0006, decisiones 5, 9 y 22): el estado
+/// de la corrida más reciente describe la ejecución y la cobertura agregada
+/// describe cuánto falta por colección. Nunca se mezclan.
+#[derive(Debug, Serialize)]
+pub struct AccountSyncStatus {
+    pub account_id: i64,
+    /// Eje de ejecución: estado efectivo de la corrida más reciente; `None` sin
+    /// historial.
+    pub run_state: Option<String>,
+    /// Hay una fila `running` (incluye corridas huérfanas).
+    pub has_running_run: bool,
+    /// Eje de cobertura: última cobertura conocida por colección.
+    pub collections: Vec<SyncRunCollectionCoverage>,
+    /// Historial retenido (hasta 20), el más reciente primero.
+    pub history: Vec<SyncRunHistoryEntry>,
+}
+
+/// Fila cruda de `sync_run_collections` antes de calcular el porcentaje.
+#[derive(sqlx::FromRow)]
+struct CollectionRow {
+    collection: String,
+    reported: Option<i64>,
+    imported: i64,
+    coverage: String,
+}
+
+impl From<CollectionRow> for SyncRunCollectionCoverage {
+    fn from(row: CollectionRow) -> Self {
+        let percent = coverage_percent(row.reported, row.imported);
+        Self {
+            collection: row.collection,
+            reported: row.reported,
+            imported: row.imported,
+            coverage: row.coverage,
+            percent,
+        }
+    }
+}
+
+/// Porcentaje solo cuando el proveedor publicó un total positivo. Un total
+/// ausente o cero queda `None`: desconocido, nunca 100 % (regla derivada del
+/// ADR-0006). Un importado mayor que el reportado se acota a 100.
+fn coverage_percent(reported: Option<i64>, imported: i64) -> Option<f64> {
+    match reported {
+        Some(total) if total > 0 => {
+            let percent = (imported as f64 / total as f64) * 100.0;
+            Some((percent.clamp(0.0, 100.0) * 10.0).round() / 10.0)
+        }
+        _ => None,
+    }
+}
+
+/// Orden estable de las colecciones en la ficha: el del contrato, no el
+/// alfabético de la tabla.
+const COLLECTION_ORDER: &str = "CASE collection \
+    WHEN 'favorites' THEN 0 WHEN 'playlists' THEN 1 \
+    WHEN 'albums' THEN 2 WHEN 'artists' THEN 3 ELSE 4 END";
+
+/// Cobertura registrada por una corrida concreta, una fila por colección.
+pub async fn list_run_collections(
+    db: &sqlx::SqlitePool,
+    run_id: i64,
+) -> Result<Vec<SyncRunCollectionCoverage>, String> {
+    let sql = format!(
+        "SELECT collection, reported, imported, coverage
+         FROM sync_run_collections WHERE run_id = ?
+         ORDER BY {}",
+        COLLECTION_ORDER
+    );
+    let rows: Vec<CollectionRow> = sqlx::query_as(&sql)
+        .bind(run_id)
+        .fetch_all(db)
+        .await
+        .map_err(|e| format!("sync run persistence error: {}", e))?;
+    Ok(rows.into_iter().map(Into::into).collect())
+}
+
+/// Cobertura agregada por cuenta: para cada colección manda la última corrida
+/// que la recorrió. Sumar corridas duplicaría contadores; una colección que
+/// ninguna corrida retenida tocó no aparece (su cobertura sigue desconocida).
+pub async fn account_coverage(
+    db: &sqlx::SqlitePool,
+    account_id: i64,
+    keep: i64,
+) -> Result<Vec<SyncRunCollectionCoverage>, String> {
+    let sql = format!(
+        "SELECT collection, reported, imported, coverage
+         FROM (
+             SELECT c.collection, c.reported, c.imported, c.coverage,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY c.collection
+                        ORDER BY r.started_at DESC, r.id DESC
+                    ) AS rn
+             FROM sync_run_collections c
+             JOIN sync_runs r ON r.id = c.run_id
+             WHERE r.account_id = ?
+               AND r.id IN (
+                   SELECT id FROM sync_runs WHERE account_id = ?
+                   ORDER BY started_at DESC, id DESC LIMIT ?
+               )
+         )
+         WHERE rn = 1
+         ORDER BY {}",
+        COLLECTION_ORDER
+    );
+    let rows: Vec<CollectionRow> = sqlx::query_as(&sql)
+        .bind(account_id)
+        .bind(account_id)
+        .bind(keep)
+        .fetch_all(db)
+        .await
+        .map_err(|e| format!("sync run persistence error: {}", e))?;
+    Ok(rows.into_iter().map(Into::into).collect())
+}
+
+/// Corridas retenidas que dejaron huecos de cobertura (reportado > importado).
+/// Es la evidencia con la que se corrige al leer el estado de una corrida
+/// cerrada sin errores registrados (ADR-0006, decisión 5).
+async fn runs_with_gaps(
+    db: &sqlx::SqlitePool,
+    account_id: i64,
+    keep: i64,
+) -> Result<Vec<i64>, String> {
+    sqlx::query_scalar(
+        "SELECT DISTINCT c.run_id
+         FROM sync_run_collections c
+         WHERE c.reported IS NOT NULL
+           AND c.imported < c.reported
+           AND c.run_id IN (
+               SELECT id FROM sync_runs WHERE account_id = ?
+               ORDER BY started_at DESC, id DESC LIMIT ?
+           )",
+    )
+    .bind(account_id)
+    .bind(keep)
+    .fetch_all(db)
+    .await
+    .map_err(|e| format!("sync run persistence error: {}", e))
+}
+
+fn effective_state(run: &SyncRunRecord, gaps: &[i64]) -> String {
+    if run.status == "completed" && gaps.contains(&run.id) {
+        "partial".to_string()
+    } else {
+        run.status.clone()
+    }
+}
+
+/// Estado de una cuenta en dos ejes con su historial retenido: lo que consume
+/// la ficha y lo que prueban las suites de integración sin pasar por Tauri.
+pub async fn account_sync_status(
+    db: &sqlx::SqlitePool,
+    account_id: i64,
+) -> Result<AccountSyncStatus, String> {
+    let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM accounts WHERE id = ?")
+        .bind(account_id)
+        .fetch_one(db)
+        .await
+        .map_err(|e| format!("sync run lookup error: {}", e))?;
+    if exists == 0 {
+        return Err(format!(
+            "AccountNotFound: account {} does not exist",
+            account_id
+        ));
+    }
+
+    let keep = runs::KEEP_RUNS_PER_ACCOUNT;
+    let runs_in_window = runs::list_runs(db, account_id, keep).await?;
+    let gaps = runs_with_gaps(db, account_id, keep).await?;
+    let history: Vec<SyncRunHistoryEntry> = runs_in_window
+        .into_iter()
+        .map(|run| {
+            let effective_state = effective_state(&run, &gaps);
+            SyncRunHistoryEntry {
+                run,
+                effective_state,
+            }
+        })
+        .collect();
+    let run_state = history.first().map(|entry| entry.effective_state.clone());
+    let has_running_run = runs::has_running_run(db, account_id).await?;
+    let collections = account_coverage(db, account_id, keep).await?;
+
+    Ok(AccountSyncStatus {
+        account_id,
+        run_state,
+        has_running_run,
+        collections,
+        history,
+    })
+}
+
 /// Respuesta de `cancel_sync_run`.
 #[derive(Debug, Serialize)]
 pub struct CancelSyncRunResponse {
@@ -327,4 +546,30 @@ pub async fn list_sync_runs(
         .unwrap_or(runs::KEEP_RUNS_PER_ACCOUNT as u32)
         .clamp(1, 50) as i64;
     runs::list_runs(&state.db, account_id, limit).await
+}
+
+/// Estado de la cuenta en dos ejes con su historial retenido (issue #71): la
+/// ficha de cuenta pide una sola vez el estado de la corrida, la cobertura
+/// agregada por colección y las últimas 20 corridas. Los contadores se filtran
+/// por `account_id` en la consulta: los datos de otra cuenta no entran.
+#[tauri::command]
+pub async fn get_account_sync_status(
+    state: State<'_, AppState>,
+    account_id: i64,
+) -> Result<AccountSyncStatus, String> {
+    account_sync_status(&state.db, account_id).await
+}
+
+/// Cobertura por colección de una corrida concreta (eje de cobertura). La ficha
+/// la carga al expandir una entrada del historial; un total ausente viaja como
+/// `percent: null`, nunca como 100 %.
+#[tauri::command]
+pub async fn get_sync_run_coverage(
+    state: State<'_, AppState>,
+    run_id: i64,
+) -> Result<Vec<SyncRunCollectionCoverage>, String> {
+    runs::get_run(&state.db, run_id)
+        .await?
+        .ok_or_else(|| format!("SyncRunNotFound: no sync run with id {}", run_id))?;
+    list_run_collections(&state.db, run_id).await
 }

@@ -26,6 +26,44 @@ export interface SyncRunRecord {
     error_count: number;
 }
 
+/**
+ * Cobertura de una colección (eje de cobertura, ADR-0006 decisión 5).
+ * `percent` es `null` cuando el total es desconocido o cero: la UI no debe
+ * pintar un 100 % que el proveedor no reportó.
+ */
+export interface SyncRunCollectionCoverage {
+    collection: string;
+    reported: number | null;
+    imported: number;
+    /** reported | imported | unknown */
+    coverage: string;
+    percent: number | null;
+}
+
+/**
+ * Entrada del historial: la fila persistida más el estado efectivo del eje de
+ * ejecución. El backend lo deriva al leer — una corrida `completed` que dejó
+ * huecos de cobertura se muestra `partial` (ADR-0006, decisión 5) — y `status`
+ * conserva lo persistido. Ausente en la ruta de compatibilidad sin el comando
+ * nuevo.
+ */
+export interface SyncRunHistoryEntry extends SyncRunRecord {
+    effective_state?: string;
+}
+
+/**
+ * Estado de la cuenta en dos ejes: la corrida más reciente (ejecución) y la
+ * cobertura agregada por colección, con el historial retenido de 20 corridas.
+ */
+export interface AccountSyncStatus {
+    account_id: number;
+    /** Estado efectivo de la corrida más reciente; null sin historial. */
+    run_state: string | null;
+    has_running_run: boolean;
+    collections: SyncRunCollectionCoverage[];
+    history: SyncRunHistoryEntry[];
+}
+
 export interface StartSyncRunResponse {
     run_id: number;
     status: string;
@@ -59,9 +97,21 @@ export async function listSyncRuns(accountId: number, limit?: number): Promise<S
     });
 }
 
+/** Estado de la cuenta en dos ejes con su historial retenido (issue #71). */
+export async function getAccountSyncStatus(accountId: number): Promise<AccountSyncStatus> {
+    return invokeCommand<AccountSyncStatus>('get_account_sync_status', { accountId });
+}
+
+/** Cobertura por colección de una corrida concreta. */
+export async function getSyncRunCoverage(runId: number): Promise<SyncRunCollectionCoverage[]> {
+    return invokeCommand<SyncRunCollectionCoverage[]>('get_sync_run_coverage', { runId });
+}
+
 export const syncRunsApi = {
     startSyncRun,
     cancelSyncRun,
     getSyncRun,
     listSyncRuns,
+    getAccountSyncStatus,
+    getSyncRunCoverage,
 };
