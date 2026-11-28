@@ -175,6 +175,73 @@ pub async fn load_lyrics_engine_config(
     }
 }
 
+/// Credencial guardada de una Fuente de letras: la clave de ajustes declarada
+/// por la spec de sonda, descifrada si el patrón de la app la guardó cifrada.
+/// Un valor en claro se acepta como respaldo manual/legado; el motor nunca
+/// escribe credenciales.
+async fn load_lyrics_source_credential(
+    db: &crate::DbPool,
+    setting_key: &str,
+) -> Result<Option<String>, String> {
+    let stored: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
+        .bind(setting_key)
+        .fetch_optional(db)
+        .await
+        .map_err(|error| format!("Database error: {}", error))?;
+    let Some(value) = stored else {
+        return Ok(None);
+    };
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    match crate::crypto::decrypt(value) {
+        Ok(plain) => {
+            let plain = plain.trim();
+            if plain.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(plain.to_string()))
+            }
+        }
+        Err(_) => Ok(Some(value.to_string())),
+    }
+}
+
+/// Implementación testable del comando: lee la credencial guardada, deja que
+/// el crate aplique el fallback de entorno y devuelve el resultado tipado.
+pub async fn perform_test_lyrics_source(
+    db: &crate::DbPool,
+    provider_id: &str,
+) -> Result<syncify_lyrics_engine::LyricsSourceProbe, String> {
+    let spec = syncify_lyrics_engine::lyrics_source_probe_spec(provider_id).ok_or_else(|| {
+        format!(
+            "Lyrics source '{}' declares no credential probe",
+            provider_id
+        )
+    })?;
+    let stored = load_lyrics_source_credential(db, spec.setting_key).await?;
+    let client = crate::download::lyrics::new_lyrics_client();
+    client
+        .probe_source(provider_id, stored.as_deref())
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Sonda tipada de una Fuente de letras (LY04a): `ok`, `missing_credential` o
+/// `source_unavailable` con el detalle del fallo.
+///
+/// El registro en `generate_handler!` y el consumidor de UI aterrizan con
+/// LY04b (#419): registrar el comando antes de que `ui/src` lo invoque rompería
+/// la puerta IN-5 de comandos huérfanos (`dead_commands_hygiene_test`).
+#[tauri::command]
+pub async fn test_lyrics_source(
+    state: State<'_, AppState>,
+    provider_id: String,
+) -> Result<syncify_lyrics_engine::LyricsSourceProbe, String> {
+    perform_test_lyrics_source(&state.db, &provider_id).await
+}
+
 /// Command: Resolve lyrics for a track using domain contract orchestrator.
 /// If file_path is provided, verifies & embeds tags with mandatory re-read.
 /// If track_id is provided and resolution is resolved (and file re-read verified),
