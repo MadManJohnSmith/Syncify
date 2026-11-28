@@ -2991,8 +2991,8 @@ pub async fn preview_smart_playlist_core(
     offset: i64,
     limit: Option<i64>,
 ) -> Result<SmartPlaylistPreview, String> {
+    let count = preview_smart_playlist_count_core(pool, rules_json).await?;
     let document = parse_smart_rules_document(rules_json)?;
-    let count = smart_playlist_count(pool, &document).await?;
 
     let offset = offset.max(0);
     let page_limit = limit
