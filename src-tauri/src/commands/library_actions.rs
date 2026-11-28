@@ -669,6 +669,20 @@ async fn execute_block(
         };
     }
 
+    // PL07b (#421): añadir pistas es un guardado local; con el push opt-in
+    // encola el delta. Sin opt-in no hace nada y no altera el resultado.
+    if let LibraryBatchAction::AddToPlaylist { playlist_id } = action {
+        if let Err(error) =
+            crate::sync::playlist_write::enqueue_after_local_save(db, *playlist_id, None).await
+        {
+            tracing::warn!(
+                playlist_id = *playlist_id,
+                %error,
+                "no se pudo encolar el push tras añadir pistas"
+            );
+        }
+    }
+
     let mut omissions = classification.omissions;
     let mut applied = applied;
     if applied > eligible {

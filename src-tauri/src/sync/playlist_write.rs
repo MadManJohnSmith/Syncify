@@ -33,9 +33,16 @@
 //! por operación. Las pruebas del gateway no abren sockets ni consultan servicios
 //! reales.
 
+use crate::services::playlist_canonical::PlaylistConflictMode;
+use crate::services::playlist_push::{
+    claim_next_push_for_account, enqueue_push, get_push_state, get_queue_entry, is_orphan_error,
+    mark_push_failed, mark_push_given_up, mark_push_orphaned, mark_push_succeeded,
+    push_eligibility, release_push_claim, retry_delay_seconds, PushMode,
+};
 use crate::services::{QobuzClient, TidalClient};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use sqlx::SqlitePool;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::future::{ready, Future};
 use std::time::Duration;
@@ -760,9 +767,847 @@ fn validate_tidal_playlist_id(playlist_id: String) -> Result<String, PlaylistWri
     Ok(playlist_id)
 }
 
+// ============================================================
+// PL07b (#421): push opt-in sobre la cola de PL07a
+// ============================================================
+//
+// Este bloque convierte el gateway de PL06 en el ejecutor del push: decide si
+// una playlist y una cuenta son empujables, publica una playlist local la
+// primera vez, empuja el delta de ocurrencias y registra el resultado en
+// `playlist_push_state` / `playlist_push_queue`.
+//
+// Reglas:
+//
+// * `gana_proveedor` no empuja ni encola; solo `editable` y `gana_local`.
+// * Publicar conserva la identidad local (`account_id`, `service_playlist_id`
+//   y `local_uuid` de `playlists` no cambian) y enlaza la fuente en
+//   `playlist_sources`.
+// * Un `NotFound` del proveedor marca la fuente como huérfana: la playlist
+//   local se conserva, la cola se vacía y los guardados posteriores no la
+//   vuelven a encolar. Apagar y reactivar el push borra la marca (PL07a).
+// * Solo se reintentan solos los fallos que no dejan una escritura ambigua:
+//   `rate_limited` y `transient`. Un timeout de `create`/`add_tracks` puede
+//   haber escrito a medias y se rinde con aviso explícito.
+// * El borrado remoto nunca se ejecuta sin confirmación explícita; además los
+//   adaptadores Qobuz/Tidal de este árbol no exponen borrado de playlists.
+
+/// Tamaño de lote de `addTracks`, el mismo que usa el espejo de migración.
+pub const PUSH_ADD_CHUNK: usize = 100;
+
+/// Por qué un push no llegó a escribir. Se conserva en el informe para que la
+/// capa que llama (IPC/UI) pueda explicarlo sin inferirlo del estado.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PushSkip {
+    MissingPlaylist,
+    Deleted,
+    UnknownAccount,
+    ServiceMismatch,
+    PlaylistOptOut,
+    SourceOptOut,
+    ProviderWins,
+    NoSource,
+    Orphaned,
+}
+
+impl PushSkip {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::MissingPlaylist => "missing_playlist",
+            Self::Deleted => "deleted",
+            Self::UnknownAccount => "unknown_account",
+            Self::ServiceMismatch => "service_mismatch",
+            Self::PlaylistOptOut => "playlist_opt_out",
+            Self::SourceOptOut => "source_opt_out",
+            Self::ProviderWins => "provider_wins",
+            Self::NoSource => "no_source",
+            Self::Orphaned => "orphaned",
+        }
+    }
+}
+
+/// Desenlace observable de un push.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PushReportStatus {
+    Skipped(PushSkip),
+    Published {
+        added: usize,
+    },
+    Pushed {
+        added: usize,
+        renamed: bool,
+    },
+    Retry {
+        next_attempt_at: String,
+        error_kind: PlaylistWriteErrorKind,
+    },
+    Failed {
+        error_kind: PlaylistWriteErrorKind,
+    },
+    Orphaned,
+}
+
+/// Informe de un push para una playlist y una cuenta.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PushReport {
+    pub playlist_id: i64,
+    pub account_id: i64,
+    pub status: PushReportStatus,
+}
+
+impl PushReport {
+    fn skipped(playlist_id: i64, account_id: i64, reason: PushSkip) -> Self {
+        Self {
+            playlist_id,
+            account_id,
+            status: PushReportStatus::Skipped(reason),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct PlaylistPushSnapshot {
+    name: String,
+    description: String,
+    is_local: bool,
+    push_mode: PushMode,
+    conflict_mode: PlaylistConflictMode,
+    deleted: bool,
+}
+
+#[derive(Debug, Clone)]
+struct PlaylistPushSource {
+    service_id: i64,
+    service_name: String,
+    remote_id: String,
+    push_mode: PushMode,
+    provider_name: Option<String>,
+    provider_track_ids: Option<Vec<i64>>,
+}
+
+enum PushTarget {
+    Publish { service_id: i64 },
+    Existing { source: PlaylistPushSource },
+}
+
+/// Publica una playlist local en el proveedor y enlaza la fuente. Es la única
+/// vía que crea la fila de `playlist_sources`; a partir de ahí el guardado
+/// normal encola y el drain empuja el delta.
+pub async fn publish_local_playlist<P: PlaylistWriteProvider>(
+    db: &SqlitePool,
+    provider: &P,
+    playlist_id: i64,
+    account_id: i64,
+    now: &str,
+) -> Result<PushReport, String> {
+    let snapshot = load_push_snapshot(db, playlist_id)
+        .await?
+        .ok_or_else(|| format!("no existe la playlist {playlist_id}"))?;
+    if !snapshot.is_local {
+        return Err(format!(
+            "la playlist {playlist_id} ya pertenece a una cuenta y no es publicable"
+        ));
+    }
+    if load_push_source(db, playlist_id, account_id)
+        .await?
+        .is_some()
+    {
+        return Err(format!(
+            "la playlist {playlist_id} ya tiene una fuente en la cuenta {account_id}"
+        ));
+    }
+    push_playlist(db, provider, playlist_id, account_id, now).await
+}
+
+/// Ejecuta el push de una playlist y cuenta sin reclamar la cola. Devuelve un
+/// informe; los fallos de base de datos son `Err`, los del proveedor se
+/// registran en el estado y se devuelven como parte del informe.
+pub async fn push_playlist<P: PlaylistWriteProvider>(
+    db: &SqlitePool,
+    provider: &P,
+    playlist_id: i64,
+    account_id: i64,
+    now: &str,
+) -> Result<PushReport, String> {
+    let gateway = PlaylistWriteGateway::new(provider);
+    let target =
+        match resolve_push_target(db, provider.service_name(), playlist_id, account_id).await? {
+            Ok(target) => target,
+            Err(reason) => return Ok(PushReport::skipped(playlist_id, account_id, reason)),
+        };
+
+    let attempts = get_queue_entry(db, playlist_id, account_id)
+        .await?
+        .map_or(1, |entry| entry.attempts + 1);
+
+    let status = match target {
+        PushTarget::Publish { service_id } => {
+            publish_local(db, &gateway, playlist_id, account_id, service_id, now).await?
+        }
+        PushTarget::Existing { source } => {
+            push_existing(
+                db,
+                &gateway,
+                playlist_id,
+                account_id,
+                &source,
+                now,
+                attempts,
+            )
+            .await?
+        }
+    };
+
+    Ok(PushReport {
+        playlist_id,
+        account_id,
+        status,
+    })
+}
+
+/// Reclama y ejecuta hasta `limit` pushes vencidos de una cuenta. Un trabajo
+/// que dejó de ser elegible entre el reclamo y la escritura se retira sin
+/// reintento.
+pub async fn drain_push_queue<P: PlaylistWriteProvider>(
+    db: &SqlitePool,
+    provider: &P,
+    account_id: i64,
+    now: &str,
+    limit: usize,
+) -> Result<Vec<PushReport>, String> {
+    let mut reports = Vec::new();
+    for _ in 0..limit {
+        let Some(entry) = claim_next_push_for_account(db, account_id, now).await? else {
+            break;
+        };
+        let report = push_playlist(db, provider, entry.playlist_id, entry.account_id, now).await?;
+        if matches!(report.status, PushReportStatus::Skipped(_)) {
+            release_push_claim(db, entry.playlist_id, entry.account_id).await?;
+        }
+        reports.push(report);
+    }
+    Ok(reports)
+}
+
+/// Encola el push de todas las fuentes empujables de una playlist. Lo llama el
+/// guardado local (después de confirmar la transacción); con el modo `off` o
+/// `gana_proveedor` no hace nada y nunca convierte un acierto en error de
+/// guardado. No publica playlists locales: publicar elige cuenta y es una
+/// acción explícita.
+pub async fn enqueue_after_local_save(
+    db: &SqlitePool,
+    playlist_id: i64,
+    next_attempt_at: Option<&str>,
+) -> Result<Vec<i64>, String> {
+    let account_ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT account_id FROM playlist_sources WHERE playlist_id = ? ORDER BY account_id",
+    )
+    .bind(playlist_id)
+    .fetch_all(db)
+    .await
+    .map_err(|e| format!("Failed to list playlist push sources: {e}"))?;
+
+    let mut enqueued = Vec::new();
+    for account_id in account_ids {
+        let Some(eligibility) = push_eligibility(db, playlist_id, account_id).await? else {
+            continue;
+        };
+        if !eligibility.allows_push() {
+            continue;
+        }
+        let state = get_push_state(db, playlist_id, account_id).await?;
+        if state
+            .as_ref()
+            .is_some_and(|state| is_orphan_error(state.last_error.as_deref()))
+        {
+            continue;
+        }
+        enqueue_push(db, playlist_id, account_id, next_attempt_at).await?;
+        enqueued.push(account_id);
+    }
+    Ok(enqueued)
+}
+
+/// Borrado remoto: nunca sin confirmación explícita. Con confirmación se
+/// consulta la fuente y se informa la capacidad real del adaptador; hoy
+/// Qobuz/Tidal no exponen borrado, así que la copia local se conserva.
+pub async fn delete_remote_playlist(
+    db: &SqlitePool,
+    playlist_id: i64,
+    account_id: i64,
+    confirmed: bool,
+) -> Result<(), String> {
+    if !confirmed {
+        return Err(format!(
+            "el borrado remoto de la playlist {playlist_id} requiere confirmación explícita"
+        ));
+    }
+    let Some(source) = load_push_source(db, playlist_id, account_id).await? else {
+        return Err(format!(
+            "la playlist {playlist_id} no tiene fuente en la cuenta {account_id}"
+        ));
+    };
+    Err(format!(
+        "{} no expone borrado de playlists en este árbol; la copia local se conserva",
+        source.service_name
+    ))
+}
+
+async fn load_push_snapshot(
+    db: &SqlitePool,
+    playlist_id: i64,
+) -> Result<Option<PlaylistPushSnapshot>, String> {
+    let row: Option<(
+        String,
+        Option<String>,
+        Option<i64>,
+        Option<String>,
+        String,
+        String,
+        Option<String>,
+    )> = sqlx::query_as(
+        "SELECT name, description, account_id, local_uuid, push_mode, conflict_mode, deleted_at
+         FROM playlists WHERE id = ?",
+    )
+    .bind(playlist_id)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| format!("Failed to read playlist for push: {e}"))?;
+
+    let Some((name, description, account_id, local_uuid, push_mode, conflict_mode, deleted_at)) =
+        row
+    else {
+        return Ok(None);
+    };
+
+    Ok(Some(PlaylistPushSnapshot {
+        name,
+        description: description.unwrap_or_default(),
+        is_local: account_id.is_none() && local_uuid.is_some(),
+        push_mode: PushMode::parse(&push_mode)
+            .ok_or_else(|| format!("modo de push desconocido en la playlist {playlist_id}"))?,
+        conflict_mode: PlaylistConflictMode::parse(&conflict_mode).unwrap_or_default(),
+        deleted: deleted_at.is_some(),
+    }))
+}
+
+async fn load_push_source(
+    db: &SqlitePool,
+    playlist_id: i64,
+    account_id: i64,
+) -> Result<Option<PlaylistPushSource>, String> {
+    let row: Option<(i64, String, String, String, Option<String>, Option<String>)> =
+        sqlx::query_as(
+            "SELECT ps.service_id, s.name, ps.service_playlist_id, ps.push_mode,
+                ps.provider_name, ps.provider_track_ids
+         FROM playlist_sources ps
+         JOIN services s ON s.id = ps.service_id
+         WHERE ps.playlist_id = ? AND ps.account_id = ?",
+        )
+        .bind(playlist_id)
+        .bind(account_id)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| format!("Failed to read playlist push source: {e}"))?;
+
+    let Some((service_id, service_name, remote_id, push_mode, provider_name, provider_track_ids)) =
+        row
+    else {
+        return Ok(None);
+    };
+
+    let provider_track_ids = match provider_track_ids {
+        Some(json) => Some(
+            serde_json::from_str::<Vec<i64>>(&json)
+                .map_err(|e| format!("huella del proveedor ilegible: {e}"))?,
+        ),
+        None => None,
+    };
+
+    Ok(Some(PlaylistPushSource {
+        service_id,
+        service_name,
+        remote_id,
+        push_mode: PushMode::parse(&push_mode)
+            .ok_or_else(|| format!("modo de push desconocido en la fuente {playlist_id}"))?,
+        provider_name,
+        provider_track_ids,
+    }))
+}
+
+async fn resolve_push_target(
+    db: &SqlitePool,
+    provider_service: &str,
+    playlist_id: i64,
+    account_id: i64,
+) -> Result<Result<PushTarget, PushSkip>, String> {
+    let Some(snapshot) = load_push_snapshot(db, playlist_id).await? else {
+        return Ok(Err(PushSkip::MissingPlaylist));
+    };
+    if snapshot.deleted {
+        return Ok(Err(PushSkip::Deleted));
+    }
+
+    let state = get_push_state(db, playlist_id, account_id).await?;
+    if state
+        .as_ref()
+        .is_some_and(|state| is_orphan_error(state.last_error.as_deref()))
+    {
+        return Ok(Err(PushSkip::Orphaned));
+    }
+
+    let account: Option<(i64, String)> = sqlx::query_as(
+        "SELECT a.service_id, s.name
+         FROM accounts a JOIN services s ON s.id = a.service_id
+         WHERE a.id = ?",
+    )
+    .bind(account_id)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| format!("Failed to read push account: {e}"))?;
+    let Some((account_service_id, account_service_name)) = account else {
+        return Ok(Err(PushSkip::UnknownAccount));
+    };
+    if account_service_name != provider_service {
+        return Ok(Err(PushSkip::ServiceMismatch));
+    }
+
+    match load_push_source(db, playlist_id, account_id).await? {
+        Some(source) => {
+            // Los modos de #403 solo aplican a una fuente remota: una playlist
+            // local que se publica no tiene verdad del proveedor que respetar.
+            if !snapshot.push_mode.is_push() {
+                return Ok(Err(PushSkip::PlaylistOptOut));
+            }
+            if snapshot.conflict_mode == PlaylistConflictMode::ProviderWins {
+                return Ok(Err(PushSkip::ProviderWins));
+            }
+            if source.service_name != provider_service {
+                return Ok(Err(PushSkip::ServiceMismatch));
+            }
+            if !source.push_mode.is_push() {
+                return Ok(Err(PushSkip::SourceOptOut));
+            }
+            Ok(Ok(PushTarget::Existing { source }))
+        }
+        None if snapshot.is_local => Ok(Ok(PushTarget::Publish {
+            service_id: account_service_id,
+        })),
+        None => {
+            // Una playlist importada sin fuente perdió el enlace remoto; no se
+            // publica sola porque eso cambiaría su identidad.
+            Ok(Err(PushSkip::NoSource))
+        }
+    }
+}
+
+async fn publish_local<P: PlaylistWriteProvider>(
+    db: &SqlitePool,
+    gateway: &PlaylistWriteGateway<'_, P>,
+    playlist_id: i64,
+    account_id: i64,
+    service_id: i64,
+    now: &str,
+) -> Result<PushReportStatus, String> {
+    let Some(snapshot) = load_push_snapshot(db, playlist_id).await? else {
+        return Ok(PushReportStatus::Skipped(PushSkip::MissingPlaylist));
+    };
+    let local_ids = load_local_track_ids(db, playlist_id).await?;
+    let service_ids = resolve_service_track_ids(db, service_id, &local_ids).await?;
+    if let Some(missing) = service_ids.iter().position(Option::is_none) {
+        let error = PlaylistWriteError::validation(
+            gateway.service_name(),
+            PlaylistWriteOperation::AddTracks,
+            format!(
+                "{} pista(s) local(es) no tienen id en {} (la primera es la ocurrencia {})",
+                service_ids.iter().filter(|id| id.is_none()).count(),
+                gateway.service_name(),
+                missing + 1
+            ),
+        );
+        return report_push_error(db, playlist_id, account_id, &error, 1, now, false).await;
+    }
+
+    let remote_id = match gateway
+        .execute(PlaylistWriteRequest::Create {
+            name: snapshot.name.clone(),
+            description: snapshot.description.clone(),
+        })
+        .await
+    {
+        Ok(PlaylistWriteOutcome::Created { playlist_id }) => playlist_id,
+        Ok(other) => {
+            return Err(format!("resultado inesperado al publicar: {other:?}"));
+        }
+        Err(error) => {
+            return report_push_error(db, playlist_id, account_id, &error, 1, now, false).await;
+        }
+    };
+
+    // Enlazar antes de añadir pistas: si el add falla, el reintento debe
+    // encontrar la remota ya creada en vez de crear otra.
+    link_published_source(
+        db,
+        playlist_id,
+        account_id,
+        service_id,
+        &remote_id,
+        &snapshot.name,
+        now,
+    )
+    .await?;
+
+    let Some(service_ids) = collect_service_ids(service_ids) else {
+        return Err("ids de servicio inconsistentes tras la validación".to_string());
+    };
+
+    let mut pushed: Vec<i64> = Vec::new();
+    let mut added = 0usize;
+    for (local_chunk, service_chunk) in local_ids
+        .chunks(PUSH_ADD_CHUNK)
+        .zip(service_ids.chunks(PUSH_ADD_CHUNK))
+    {
+        match gateway
+            .execute(PlaylistWriteRequest::AddTracks {
+                playlist_id: remote_id.clone(),
+                track_ids: service_chunk.to_vec(),
+            })
+            .await
+        {
+            Ok(_) => {
+                added += local_chunk.len();
+                pushed.extend_from_slice(local_chunk);
+                persist_push_progress(db, playlist_id, account_id, &pushed, now).await?;
+            }
+            Err(error) => {
+                return report_push_error(db, playlist_id, account_id, &error, 1, now, false).await;
+            }
+        }
+    }
+
+    mark_push_succeeded(db, playlist_id, account_id, Some(now)).await?;
+    Ok(PushReportStatus::Published { added })
+}
+
+async fn push_existing<P: PlaylistWriteProvider>(
+    db: &SqlitePool,
+    gateway: &PlaylistWriteGateway<'_, P>,
+    playlist_id: i64,
+    account_id: i64,
+    source: &PlaylistPushSource,
+    now: &str,
+    attempts: i64,
+) -> Result<PushReportStatus, String> {
+    let Some(snapshot) = load_push_snapshot(db, playlist_id).await? else {
+        return Ok(PushReportStatus::Skipped(PushSkip::MissingPlaylist));
+    };
+    let Some(baseline) = source.provider_track_ids.clone() else {
+        let error = PlaylistWriteError::new(
+            gateway.service_name(),
+            PlaylistWriteOperation::AddTracks,
+            PlaylistWriteErrorKind::Unsupported,
+            "la fuente no tiene huella del proveedor; no se puede calcular el delta sin duplicar pistas",
+        );
+        return report_push_error(db, playlist_id, account_id, &error, attempts, now, true).await;
+    };
+
+    let local_ids = load_local_track_ids(db, playlist_id).await?;
+    let pending = new_occurrences(&local_ids, &baseline);
+    let pending_service_ids = resolve_service_track_ids(db, source.service_id, &pending).await?;
+    if let Some(missing) = pending_service_ids.iter().position(Option::is_none) {
+        let error = PlaylistWriteError::validation(
+            gateway.service_name(),
+            PlaylistWriteOperation::AddTracks,
+            format!(
+                "{} ocurrencia(s) nueva(s) no tienen id en {} (la primera es la posición {})",
+                pending_service_ids.iter().filter(|id| id.is_none()).count(),
+                gateway.service_name(),
+                missing + 1
+            ),
+        );
+        return report_push_error(db, playlist_id, account_id, &error, attempts, now, true).await;
+    }
+
+    let mut pushed = baseline;
+    let mut added = 0usize;
+    for (local_chunk, service_chunk) in pending
+        .chunks(PUSH_ADD_CHUNK)
+        .zip(pending_service_ids.chunks(PUSH_ADD_CHUNK))
+    {
+        let Some(track_ids) = collect_service_ids(service_chunk.to_vec()) else {
+            return Err("ids de servicio inconsistentes tras la validación".to_string());
+        };
+        match gateway
+            .execute(PlaylistWriteRequest::AddTracks {
+                playlist_id: source.remote_id.clone(),
+                track_ids,
+            })
+            .await
+        {
+            Ok(_) => {
+                added += local_chunk.len();
+                pushed.extend_from_slice(local_chunk);
+                persist_push_progress(db, playlist_id, account_id, &pushed, now).await?;
+            }
+            Err(error) => {
+                return report_push_error(db, playlist_id, account_id, &error, attempts, now, true)
+                    .await;
+            }
+        }
+    }
+
+    let mut renamed = false;
+    if source.provider_name.as_deref() != Some(snapshot.name.as_str()) {
+        match gateway
+            .execute(PlaylistWriteRequest::Update {
+                playlist_id: source.remote_id.clone(),
+                name: Some(snapshot.name.clone()),
+                description: Some(snapshot.description.clone()),
+            })
+            .await
+        {
+            Ok(_) => renamed = true,
+            Err(error) => {
+                // Las pistas ya se empujaron y la huella está persistida; el
+                // nombre queda pendiente con su causa visible.
+                return report_push_error(db, playlist_id, account_id, &error, attempts, now, true)
+                    .await;
+            }
+        }
+    }
+
+    record_push_source_state(db, playlist_id, account_id, &pushed, &snapshot.name, now).await?;
+    mark_push_succeeded(db, playlist_id, account_id, Some(now)).await?;
+    Ok(PushReportStatus::Pushed { added, renamed })
+}
+
+async fn report_push_error(
+    db: &SqlitePool,
+    playlist_id: i64,
+    account_id: i64,
+    error: &PlaylistWriteError,
+    attempts: i64,
+    now: &str,
+    orphan_on_not_found: bool,
+) -> Result<PushReportStatus, String> {
+    let message = error.to_string();
+    if orphan_on_not_found && error.kind == PlaylistWriteErrorKind::NotFound {
+        mark_push_orphaned(db, playlist_id, account_id, &message).await?;
+        return Ok(PushReportStatus::Orphaned);
+    }
+
+    // Reintentar una escritura no idempotente cuyo resultado se desconoce
+    // puede duplicar pistas; solo se repiten los rechazos inequívocos.
+    let retryable = matches!(
+        error.kind,
+        PlaylistWriteErrorKind::RateLimited | PlaylistWriteErrorKind::Transient
+    ) || (error.kind == PlaylistWriteErrorKind::Timeout
+        && error.operation == PlaylistWriteOperation::Update);
+
+    if retryable {
+        if let Some(seconds) = retry_delay_seconds(attempts) {
+            let next_attempt_at: String = sqlx::query_scalar("SELECT datetime(?, ?)")
+                .bind(now)
+                .bind(format!("+{seconds} seconds"))
+                .fetch_one(db)
+                .await
+                .map_err(|e| format!("Failed to compute push backoff: {e}"))?;
+            mark_push_failed(db, playlist_id, account_id, &message, &next_attempt_at).await?;
+            return Ok(PushReportStatus::Retry {
+                next_attempt_at,
+                error_kind: error.kind,
+            });
+        }
+    }
+
+    let message = if error.kind == PlaylistWriteErrorKind::Timeout {
+        format!("{message} (escritura ambigua: revisar el proveedor antes de repetir)")
+    } else {
+        message
+    };
+    mark_push_given_up(db, playlist_id, account_id, &message).await?;
+    Ok(PushReportStatus::Failed {
+        error_kind: error.kind,
+    })
+}
+
+async fn load_local_track_ids(db: &SqlitePool, playlist_id: i64) -> Result<Vec<i64>, String> {
+    sqlx::query_scalar(
+        "SELECT track_id FROM playlist_tracks
+         WHERE playlist_id = ?
+         ORDER BY position, id",
+    )
+    .bind(playlist_id)
+    .fetch_all(db)
+    .await
+    .map_err(|e| format!("Failed to read local playlist tracks: {e}"))
+}
+
+async fn resolve_service_track_ids(
+    db: &SqlitePool,
+    service_id: i64,
+    track_ids: &[i64],
+) -> Result<Vec<Option<String>>, String> {
+    if track_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // SQLite limita las variables por sentencia; una playlist grande se
+    // resuelve por bloques para no depender del tamaño.
+    const BIND_LIMIT: usize = 900;
+    let mut by_track: HashMap<i64, String> = HashMap::new();
+    for chunk in track_ids.chunks(BIND_LIMIT) {
+        let placeholders = vec!["?"; chunk.len()].join(", ");
+        let sql = format!(
+            "SELECT track_id, service_track_id FROM track_sources
+             WHERE service_id = ? AND track_id IN ({placeholders})"
+        );
+        let mut query = sqlx::query_as::<_, (i64, String)>(&sql).bind(service_id);
+        for track_id in chunk {
+            query = query.bind(track_id);
+        }
+        let rows = query
+            .fetch_all(db)
+            .await
+            .map_err(|e| format!("Failed to resolve provider track ids: {e}"))?;
+        by_track.extend(rows);
+    }
+
+    Ok(track_ids
+        .iter()
+        .map(|track_id| by_track.get(track_id).cloned())
+        .collect())
+}
+
+fn collect_service_ids(ids: Vec<Option<String>>) -> Option<Vec<String>> {
+    ids.into_iter().collect()
+}
+
+/// Ocurrencias locales que no estaban en la huella, respetando repeticiones.
+fn new_occurrences(local: &[i64], baseline: &[i64]) -> Vec<i64> {
+    let mut remaining: HashMap<i64, usize> = HashMap::new();
+    for track_id in baseline {
+        *remaining.entry(*track_id).or_default() += 1;
+    }
+    local
+        .iter()
+        .filter(|track_id| match remaining.get_mut(*track_id) {
+            Some(count) if *count > 0 => {
+                *count -= 1;
+                false
+            }
+            _ => true,
+        })
+        .copied()
+        .collect()
+}
+
+async fn link_published_source(
+    db: &SqlitePool,
+    playlist_id: i64,
+    account_id: i64,
+    service_id: i64,
+    remote_id: &str,
+    name: &str,
+    now: &str,
+) -> Result<(), String> {
+    let mut tx = db
+        .begin()
+        .await
+        .map_err(|e| format!("Failed to open playlist publish transaction: {e}"))?;
+
+    sqlx::query(
+        "UPDATE playlists
+         SET push_mode = 'push',
+             conflict_mode = CASE WHEN conflict_mode = 'gana_proveedor'
+                                  THEN 'editable' ELSE conflict_mode END,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = ? AND account_id IS NULL",
+    )
+    .bind(playlist_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| format!("Failed to opt the published playlist into push: {e}"))?;
+
+    sqlx::query(
+        "INSERT INTO playlist_sources
+             (playlist_id, account_id, service_id, service_playlist_id, synced_at,
+              provider_name, provider_track_ids, provider_snapshot_at, push_mode)
+         VALUES (?, ?, ?, ?, NULL, ?, '[]', ?, 'push')",
+    )
+    .bind(playlist_id)
+    .bind(account_id)
+    .bind(service_id)
+    .bind(remote_id)
+    .bind(name)
+    .bind(now)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| format!("Failed to link the published playlist source: {e}"))?;
+
+    tx.commit()
+        .await
+        .map_err(|e| format!("Failed to commit the published playlist source: {e}"))?;
+    Ok(())
+}
+
+async fn persist_push_progress(
+    db: &SqlitePool,
+    playlist_id: i64,
+    account_id: i64,
+    provider_track_ids: &[i64],
+    now: &str,
+) -> Result<(), String> {
+    let json = serde_json::to_string(provider_track_ids)
+        .map_err(|e| format!("Failed to serialize pushed track ids: {e}"))?;
+    sqlx::query(
+        "UPDATE playlist_sources
+         SET provider_track_ids = ?, provider_snapshot_at = ?
+         WHERE playlist_id = ? AND account_id = ?",
+    )
+    .bind(json)
+    .bind(now)
+    .bind(playlist_id)
+    .bind(account_id)
+    .execute(db)
+    .await
+    .map_err(|e| format!("Failed to persist push progress: {e}"))?;
+    Ok(())
+}
+
+async fn record_push_source_state(
+    db: &SqlitePool,
+    playlist_id: i64,
+    account_id: i64,
+    provider_track_ids: &[i64],
+    name: &str,
+    now: &str,
+) -> Result<(), String> {
+    let json = serde_json::to_string(provider_track_ids)
+        .map_err(|e| format!("Failed to serialize pushed track ids: {e}"))?;
+    sqlx::query(
+        "UPDATE playlist_sources
+         SET provider_track_ids = ?, provider_name = ?, provider_snapshot_at = ?, synced_at = ?
+         WHERE playlist_id = ? AND account_id = ?",
+    )
+    .bind(json)
+    .bind(name)
+    .bind(now)
+    .bind(now)
+    .bind(playlist_id)
+    .bind(account_id)
+    .execute(db)
+    .await
+    .map_err(|e| format!("Failed to record pushed source state: {e}"))?;
+    Ok(())
+}
+
 #[path = "playlist_write_fake.rs"]
 mod fake;
 pub use fake::{FakePlaylistItem, FakePlaylistSnapshot, FakePlaylistWriteProvider};
+
+#[cfg(test)]
+#[path = "playlist_write_push_tests.rs"]
+mod push_tests;
 
 #[cfg(test)]
 mod tests {

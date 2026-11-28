@@ -172,6 +172,12 @@ pub async fn update_playlist_core(
         .await
         .map_err(|e| format!("Failed to commit update: {}", e))?;
 
+    // PL07b (#421): con el push opt-in, guardar encola el trabajo. Nunca
+    // convierte un guardado correcto en error, y con el modo `off` no hace nada.
+    if let Err(error) = crate::sync::playlist_write::enqueue_after_local_save(db, id, None).await {
+        tracing::warn!(playlist_id = id, %error, "no se pudo encolar el push tras guardar");
+    }
+
     let updated = sqlx::query_as::<_, Playlist>(
         r#"
         SELECT
@@ -342,6 +348,16 @@ pub async fn remove_from_playlist_core(
     tx.commit()
         .await
         .map_err(|e| format!("Failed to commit track removal: {}", e))?;
+
+    if let Err(error) =
+        crate::sync::playlist_write::enqueue_after_local_save(db, playlist_id, None).await
+    {
+        tracing::warn!(
+            playlist_id,
+            %error,
+            "no se pudo encolar el push tras quitar pistas"
+        );
+    }
 
     Ok(removed)
 }
@@ -837,6 +853,16 @@ pub async fn reorder_playlist_tracks_core(
     tx.commit()
         .await
         .map_err(|e| format!("Failed to commit reordering: {}", e))?;
+
+    if let Err(error) =
+        crate::sync::playlist_write::enqueue_after_local_save(db, playlist_id, None).await
+    {
+        tracing::warn!(
+            playlist_id,
+            %error,
+            "no se pudo encolar el push tras reordenar"
+        );
+    }
 
     Ok(())
 }
