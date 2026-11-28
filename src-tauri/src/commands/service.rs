@@ -3902,6 +3902,27 @@ impl SyncOutcome {
             _ => self.metadata_partial += 1,
         }
     }
+
+    /// ¿La corrida importó algo? Separa una corrida parcial (huecos con lo
+    /// importado conservado) de una fallida (ADR-0006, decisión 17).
+    pub(crate) fn imported_anything(&self) -> bool {
+        self.tracks_processed > 0
+            || self.favorite_tracks_total > 0
+            || self.favorite_albums_total > 0
+            || self.favorite_artists_total > 0
+            || self.playlists_total > 0
+            || self.purchases_total > 0
+    }
+
+    /// Veredicto de cierre: `errors` son los huecos; `warnings` y álbumes no
+    /// disponibles en el proveedor no lo son.
+    pub(crate) fn verdict(&self) -> crate::sync::outcome::RunVerdict {
+        crate::sync::outcome::RunVerdict::classify(
+            self.errors.len(),
+            self.albums_unavailable > 0 || !self.warnings.is_empty(),
+            self.imported_anything(),
+        )
+    }
 }
 
 /// Sesión de SoundCloud rechazada: marca la cuenta para reautenticar, emite
@@ -4456,7 +4477,7 @@ async fn sync_deezer_arm<E: SyncProgressEmitter>(
                     Ok(t) => t,
                     Err(e) => {
                         arm.album_expansion_metrics.album_detail_failed += 1;
-                        arm.warnings.push(format!(
+                        arm.errors.push(format!(
                             "Deezer album '{}' expansion failed: {}",
                             album.title, e
                         ));
@@ -6024,11 +6045,11 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                         // FIX 2026-08-25: un 401 ya no condena la cuenta de inmediato. Se
                         // intenta UN refresh forzado; si el proveedor emite token fresco, la
                         // cuenta sigue válida (las descargas tampoco se bloquean) y el hueco
-                        // queda registrado como warning para re-ejecutar el sync.
+                        // queda registrado (#79: en `errors`, la corrida queda parcial).
                         if let Some(fresh_tok) = tidal_force_refresh_after_401(db, account_id).await
                         {
                             client.set_access_token(fresh_tok);
-                            arm.warnings.push(format!("Tidal: sesión renovada a mitad de sync tras 401 — vuelve a ejecutar el sync para completar lo omitido ({} )", e));
+                            arm.errors.push(format!("Tidal: sesión renovada a mitad de sync tras 401 — vuelve a ejecutar el sync para completar lo omitido ({} )", e));
                             break;
                         }
                         let _ = mark_account_credentials_invalid(
@@ -6048,7 +6069,7 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                     }
                     // S187: transient failure survived retries — record the gap
                     // honestly; NEVER silently truncate the import.
-                    arm.warnings.push(format!(
+                    arm.errors.push(format!(
                         "Tidal favorite tracks incomplete: imported {} of {} provider tracks (page at offset {} failed after retry)",
                         arm.favorites_seen, favorites_provider_total, offset
                     ));
@@ -6346,10 +6367,10 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                                         // FIX 2026-08-25: un 401 ya no condena la cuenta de inmediato. Se
                                         // intenta UN refresh forzado; si el proveedor emite token fresco, la
                                         // cuenta sigue válida (las descargas tampoco se bloquean) y el hueco
-                                        // queda registrado como warning para re-ejecutar el sync.
+                                        // queda registrado (#79: en `errors`, la corrida queda parcial).
                                         if let Some(fresh_tok) = tidal_force_refresh_after_401(db, account_id).await {
                                             client.set_access_token(fresh_tok);
-                                            arm.warnings.push(format!("Tidal: sesión renovada a mitad de sync tras 401 expandiendo álbum {} — vuelve a ejecutar el sync para completarlo", album.tidal_id));
+                                            arm.errors.push(format!("Tidal: sesión renovada a mitad de sync tras 401 expandiendo álbum {} — vuelve a ejecutar el sync para completarlo", album.tidal_id));
                                             break;
                                         }
                                         let _ = mark_account_credentials_invalid(
@@ -6399,11 +6420,11 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                         // FIX 2026-08-25: un 401 ya no condena la cuenta de inmediato. Se
                         // intenta UN refresh forzado; si el proveedor emite token fresco, la
                         // cuenta sigue válida (las descargas tampoco se bloquean) y el hueco
-                        // queda registrado como warning para re-ejecutar el sync.
+                        // queda registrado (#79: en `errors`, la corrida queda parcial).
                         if let Some(fresh_tok) = tidal_force_refresh_after_401(db, account_id).await
                         {
                             client.set_access_token(fresh_tok);
-                            arm.warnings.push(format!("Tidal: sesión renovada a mitad de sync tras 401 — vuelve a ejecutar el sync para completar lo omitido ({} )", e));
+                            arm.errors.push(format!("Tidal: sesión renovada a mitad de sync tras 401 — vuelve a ejecutar el sync para completar lo omitido ({} )", e));
                             break;
                         }
                         let _ = mark_account_credentials_invalid(
@@ -6422,7 +6443,7 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                         return Err(err_msg);
                     }
                     // S187: record the gap honestly instead of silently truncating.
-                    arm.warnings.push(format!(
+                    arm.errors.push(format!(
                         "Tidal favorite albums incomplete: imported {} of {} provider albums (page at offset {} failed after retry)",
                         arm.albums_seen, albums_provider_total, offset
                     ));
@@ -6779,11 +6800,11 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                         // FIX 2026-08-25: un 401 ya no condena la cuenta de inmediato. Se
                         // intenta UN refresh forzado; si el proveedor emite token fresco, la
                         // cuenta sigue válida (las descargas tampoco se bloquean) y el hueco
-                        // queda registrado como warning para re-ejecutar el sync.
+                        // queda registrado (#79: en `errors`, la corrida queda parcial).
                         if let Some(fresh_tok) = tidal_force_refresh_after_401(db, account_id).await
                         {
                             client.set_access_token(fresh_tok);
-                            arm.warnings.push(format!("Tidal: sesión renovada a mitad de sync tras 401 — vuelve a ejecutar el sync para completar lo omitido ({} )", e));
+                            arm.errors.push(format!("Tidal: sesión renovada a mitad de sync tras 401 — vuelve a ejecutar el sync para completar lo omitido ({} )", e));
                             break;
                         }
                         let _ = mark_account_credentials_invalid(
@@ -6802,7 +6823,7 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                         return Err(err_msg);
                     }
                     // S187: record the gap honestly instead of silently truncating.
-                    arm.warnings.push(format!(
+                    arm.errors.push(format!(
                         "Tidal playlists incomplete: imported {} of {} provider playlists (page at offset {} failed after retry)",
                         arm.playlists_seen, playlists_provider_total, offset
                     ));
@@ -6888,11 +6909,11 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                         // FIX 2026-08-25: un 401 ya no condena la cuenta de inmediato. Se
                         // intenta UN refresh forzado; si el proveedor emite token fresco, la
                         // cuenta sigue válida (las descargas tampoco se bloquean) y el hueco
-                        // queda registrado como warning para re-ejecutar el sync.
+                        // queda registrado (#79: en `errors`, la corrida queda parcial).
                         if let Some(fresh_tok) = tidal_force_refresh_after_401(db, account_id).await
                         {
                             client.set_access_token(fresh_tok);
-                            arm.warnings.push(format!("Tidal: sesión renovada a mitad de sync tras 401 — vuelve a ejecutar el sync para completar lo omitido ({} )", e));
+                            arm.errors.push(format!("Tidal: sesión renovada a mitad de sync tras 401 — vuelve a ejecutar el sync para completar lo omitido ({} )", e));
                             break;
                         }
                         let _ = mark_account_credentials_invalid(
@@ -6911,7 +6932,7 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                         return Err(err_msg);
                     }
                     // S187: record the gap honestly instead of silently truncating.
-                    arm.warnings.push(format!(
+                    arm.errors.push(format!(
                         "Tidal favorite artists incomplete: imported {} of {} provider artists (page at offset {} failed after retry)",
                         arm.favorite_artists_total, artists_provider_total, offset
                     ));
@@ -8780,17 +8801,11 @@ pub(crate) async fn perform_sync_service_with_emitter_inner<E: SyncProgressEmitt
     // a complete collection. NULL means no provider total was observed this run.
     // Skipped items with imports on the board are a partial collection, not a
     // hard error: the account card must not claim nothing was imported.
-    let snapshot_state = if arm.errors.is_empty() {
-        "complete"
-    } else if arm.favorite_tracks_total > 0
-        || arm.favorite_albums_total > 0
-        || arm.playlists_total > 0
-        || arm.purchases_total > 0
-    {
-        "partial"
-    } else {
-        "error"
-    };
+    // #79: un solo veredicto alimenta el snapshot y `sync_outcome`; antes
+    // cada uno tenía su predicado de «importó algo» y una corrida que solo
+    // trajo playlists quedaba «failed» con su snapshot «partial».
+    let verdict = arm.verdict();
+    let snapshot_state = verdict.snapshot_state();
     for (collection, total, imported) in [
         (
             "favorites",
@@ -8813,20 +8828,7 @@ pub(crate) async fn perform_sync_service_with_emitter_inner<E: SyncProgressEmitt
         }
     }
 
-    let sync_outcome = if !arm.errors.is_empty() {
-        if arm.tracks_processed > 0
-            || arm.favorite_tracks_total > 0
-            || arm.favorite_albums_total > 0
-        {
-            "partial_failure".to_string()
-        } else {
-            "failed".to_string()
-        }
-    } else if arm.albums_unavailable > 0 || !arm.warnings.is_empty() {
-        "success_with_warnings".to_string()
-    } else {
-        "success".to_string()
-    };
+    let sync_outcome = verdict.sync_outcome().to_string();
 
     // Per-item skips are arm.warnings, not a dead connection: if anything was
     // imported, the sync ran end-to-end and must be presented as a completed
