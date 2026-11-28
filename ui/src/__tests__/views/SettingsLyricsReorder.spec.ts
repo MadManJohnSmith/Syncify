@@ -10,7 +10,7 @@ import { mount, flushPromises } from '@vue/test-utils'
 const orderedProviders = ref_stub([
   { provider_id: 'apple_music', provider_name: 'Apple Music', enabled: true, priority: 1, sync_level: 'syllable' },
   { provider_id: 'lrclib', provider_name: 'LRCLIB', enabled: true, priority: 2, sync_level: 'line' },
-  { provider_id: 'genius', provider_name: 'Genius', enabled: false, priority: 3, sync_level: 'none' },
+  { provider_id: 'musixmatch', provider_name: 'Musixmatch', enabled: false, priority: 3, sync_level: 'none' },
 ])
 
 function ref_stub<T>(value: T) {
@@ -90,7 +90,7 @@ describe('SettingsLyrics — drag to reorder providers', () => {
     await rows[0].trigger('drop', dragEventStub())
     await flushPromises()
 
-    expect(reorderProviders).toHaveBeenCalledWith(['genius', 'apple_music', 'lrclib'])
+    expect(reorderProviders).toHaveBeenCalledWith(['musixmatch', 'apple_music', 'lrclib'])
   })
 
   it('ignores a drop on the row the drag started from', async () => {
@@ -120,6 +120,15 @@ describe('SettingsLyrics — drag to reorder providers', () => {
     await flushPromises()
 
     expect(moveProviderUp).toHaveBeenCalledWith('lrclib')
+  })
+
+  it('describes the shared source order without a pending-integration warning', async () => {
+    const wrapper = await mountView()
+
+    const copy = wrapper.text()
+    expect(copy).toContain('Manual search and automatic fetch try enabled sources in this order')
+    expect(copy).not.toContain('integration is pending')
+    expect(copy).not.toContain('Genius')
   })
 
   it('shows the sync level of each provider', async () => {

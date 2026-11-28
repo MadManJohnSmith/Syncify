@@ -468,7 +468,7 @@
                 <span class="material-symbols-outlined text-4xl text-ink-3">music_off</span>
                 <p class="text-sm font-medium text-ink">No lyrics available for this track</p>
                 <p class="text-xs text-text-secondary max-w-sm">
-                  Lyrics are downloaded automatically or can be searched on LRCLib and Genius.
+                  Lyrics are fetched automatically, or you can search your enabled sources.
                 </p>
                 <button
                   @click="refreshLyrics"
