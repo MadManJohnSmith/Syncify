@@ -5,6 +5,17 @@ use super::*;
 //
 // Library CRUD operations, search, playlists
 
+/// LY08b (#411): sustituye `{lyrics_type}` por la expresión SQL que deriva el
+/// tipo del Nivel de sincronía de la Versión activa, leída de la unión de
+/// `lyrics_versions` y `lyrics`. Sin JOIN por formato: el tipo ya no depende de
+/// qué fila histórica acompañe a la pista.
+fn with_active_lyrics_type(sql: &str) -> String {
+    sql.replace(
+        "{lyrics_type}",
+        &crate::services::lyrics_versions::active_lyrics_type_sql("t.id"),
+    )
+}
+
 /// Validate only paths present in the returned page. The cache lives for one request,
 /// so a later page refresh observes files removed or restored since the previous call.
 /// `pub(crate)`: la comparte `query_library` (commands/library_query.rs, L01).
@@ -401,7 +412,7 @@ async fn get_library_inner(
         .await
         .map_err(|e| format!("Count error: {}", e))?;
 
-    let mut tracks = sqlx::query_as::<_, LibraryTrack>(
+    let sql = with_active_lyrics_type(
         r#"
         SELECT
             t.id,
@@ -461,12 +472,7 @@ async fn get_library_inner(
                 CASE WHEN t.genre IS NOT NULL AND t.genre != '' THEN 10 ELSE 0 END
             ) as metadata_score,
             -- Lyrics type based on sync level
-            CASE
-                WHEN l.sync_level IN ('syllable', 'word') THEN 'synced'
-                WHEN l.sync_level = 'line' THEN 'timed'
-                WHEN l.content IS NOT NULL THEN 'plain'
-                ELSE 'none'
-            END as lyrics_type,
+            {lyrics_type} as lyrics_type,
             al.cover_art_url as cover_art_url,
             ts_spot.service_track_id as spotify_track_id,
             -- Extended metadata fields
@@ -491,16 +497,16 @@ async fn get_library_inner(
         LEFT JOIN track_sources ts_spot ON ts_spot.track_id = t.id AND ts_spot.service_id = (SELECT id FROM services WHERE name = 'spotify')
         LEFT JOIN downloads d ON d.track_id = t.id
         LEFT JOIN download_queue dq ON dq.track_id = t.id AND dq.status IN ('queued', 'downloading')
-        LEFT JOIN lyrics l ON l.track_id = t.id
         GROUP BY t.id
         ORDER BY t.title ASC
-        "#
-    )
-    .bind(limit)
-    .bind(offset)
-    .fetch_all(db)
-    .await
-    .map_err(|e| format!("Database error: {}", e))?;
+        "#,
+    );
+    let mut tracks = sqlx::query_as::<_, LibraryTrack>(&sql)
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(db)
+        .await
+        .map_err(|e| format!("Database error: {}", e))?;
 
     verify_page_files(&mut tracks).await?;
     let has_more = offset + (tracks.len() as i64) < total.0;
@@ -1083,7 +1089,7 @@ pub async fn fetch_local_playlist_tracks_page(
     offset: i64,
     limit: i64,
 ) -> Result<Vec<LibraryTrack>, String> {
-    let mut tracks = sqlx::query_as::<_, LibraryTrack>(
+    let sql = with_active_lyrics_type(
         r#"
         SELECT
             t.id,
@@ -1132,12 +1138,7 @@ pub async fn fetch_local_playlist_tracks_page(
                 CASE WHEN t.release_year IS NOT NULL AND t.release_year > 0 THEN 10 ELSE 0 END +
                 CASE WHEN t.genre IS NOT NULL AND t.genre != '' THEN 10 ELSE 0 END
             ) as metadata_score,
-            CASE
-                WHEN l.sync_level IN ('syllable', 'word') THEN 'synced'
-                WHEN l.sync_level = 'line' THEN 'timed'
-                WHEN l.content IS NOT NULL THEN 'plain'
-                ELSE 'none'
-            END as lyrics_type,
+            {lyrics_type} as lyrics_type,
             al.cover_art_url as cover_art_url,
             ts_spot.service_track_id as spotify_track_id,
             t.track_number,
@@ -1161,19 +1162,19 @@ pub async fn fetch_local_playlist_tracks_page(
         LEFT JOIN track_sources ts_spot ON ts_spot.track_id = t.id AND ts_spot.service_id = (SELECT id FROM services WHERE name = 'spotify')
         LEFT JOIN downloads d ON d.track_id = t.id
         LEFT JOIN download_queue dq ON dq.track_id = t.id AND dq.status IN ('queued', 'downloading')
-        LEFT JOIN lyrics l ON l.track_id = t.id
         WHERE pt.playlist_id = ?
         GROUP BY pt.id, pt.position
         ORDER BY pt.position ASC
         LIMIT ? OFFSET ?
         "#,
-    )
-    .bind(playlist_id)
-    .bind(limit)
-    .bind(offset)
-    .fetch_all(db)
-    .await
-    .map_err(|e| format!("Database error: {}", e))?;
+    );
+    let mut tracks = sqlx::query_as::<_, LibraryTrack>(&sql)
+        .bind(playlist_id)
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(db)
+        .await
+        .map_err(|e| format!("Database error: {}", e))?;
     verify_page_files(&mut tracks).await?;
     Ok(tracks)
 }
@@ -1570,6 +1571,10 @@ pub async fn perform_reset_database(db: &sqlx::SqlitePool) -> Result<String, Str
         .map_err(|e| e.to_string())?;
 
     // 3. Delete metadata and relationships
+    sqlx::query("DELETE FROM lyrics_versions")
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
     sqlx::query("DELETE FROM lyrics")
         .execute(&mut *tx)
         .await
@@ -1660,7 +1665,7 @@ async fn search_tracks_inner(
     .await
     .unwrap_or((0,));
 
-    let mut tracks = sqlx::query_as::<_, LibraryTrack>(
+    let sql = with_active_lyrics_type(
         r#"
         SELECT
             t.id,
@@ -1720,12 +1725,7 @@ async fn search_tracks_inner(
                 CASE WHEN t.genre IS NOT NULL AND t.genre != '' THEN 10 ELSE 0 END
             ) as metadata_score,
             -- Lyrics type based on sync level
-            CASE
-                WHEN l.sync_level IN ('syllable', 'word') THEN 'synced'
-                WHEN l.sync_level = 'line' THEN 'timed'
-                WHEN l.content IS NOT NULL THEN 'plain'
-                ELSE 'none'
-            END as lyrics_type,
+            {lyrics_type} as lyrics_type,
             al.cover_art_url as cover_art_url,
             ts_spot.service_track_id as spotify_track_id,
             -- Extended metadata fields
@@ -1749,21 +1749,21 @@ async fn search_tracks_inner(
         LEFT JOIN track_sources ts_spot ON ts_spot.track_id = t.id AND ts_spot.service_id = (SELECT id FROM services WHERE name = 'spotify')
         LEFT JOIN downloads d ON d.track_id = t.id
         LEFT JOIN download_queue dq ON dq.track_id = t.id AND dq.status IN ('queued', 'downloading')
-        LEFT JOIN lyrics l ON l.track_id = t.id
         WHERE (t.id IN (SELECT rowid FROM library_fts WHERE library_fts MATCH ?) OR t.display_title LIKE ? OR t.title LIKE ?)
         GROUP BY t.id
         ORDER BY t.title ASC
         LIMIT ? OFFSET ?
         "#,
-    )
-    .bind(query)
-    .bind(&pattern)
-    .bind(&pattern)
-    .bind(limit)
-    .bind(offset)
-    .fetch_all(db)
-    .await
-    .map_err(|e| format!("Search error: {}", e))?;
+    );
+    let mut tracks = sqlx::query_as::<_, LibraryTrack>(&sql)
+        .bind(query)
+        .bind(&pattern)
+        .bind(&pattern)
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(db)
+        .await
+        .map_err(|e| format!("Search error: {}", e))?;
 
     verify_page_files(&mut tracks).await?;
     let has_more = offset + (tracks.len() as i64) < total.0;
@@ -2178,6 +2178,7 @@ pub(crate) async fn query_favorite_tracks(
     .await
     .map_err(|e| format!("Count error: {}", e))?;
 
+    let lyrics_type = crate::services::lyrics_versions::active_lyrics_type_sql("t.id");
     let favorites_query = format!(
         r#"{FAVORITE_ROWS_CTE}
         SELECT
@@ -2236,12 +2237,7 @@ pub(crate) async fn query_favorite_tracks(
                 CASE WHEN t.release_year IS NOT NULL AND t.release_year > 0 THEN 10 ELSE 0 END +
                 CASE WHEN t.genre IS NOT NULL AND t.genre != '' THEN 10 ELSE 0 END
             ) as metadata_score,
-            CASE
-                WHEN l.sync_level IN ('syllable', 'word') THEN 'synced'
-                WHEN l.sync_level = 'line' THEN 'timed'
-                WHEN l.content IS NOT NULL THEN 'plain'
-                ELSE 'none'
-            END as lyrics_type,
+            {lyrics_type} as lyrics_type,
             al.cover_art_url as cover_art_url,
             ts_spot.service_track_id as spotify_track_id,
             t.track_number,
@@ -2264,7 +2260,6 @@ pub(crate) async fn query_favorite_tracks(
         LEFT JOIN track_sources ts_spot ON ts_spot.track_id = t.id AND ts_spot.service_id = (SELECT id FROM services WHERE name = 'spotify')
         LEFT JOIN downloads d ON d.track_id = t.id
         LEFT JOIN download_queue dq ON dq.track_id = t.id AND dq.status IN ('queued', 'downloading')
-        LEFT JOIN lyrics l ON l.track_id = t.id
         GROUP BY t.id, p.display_album, p.edition_item_id
         ORDER BY t.favorite_at DESC, t.title ASC, p.display_album ASC, p.edition_item_id ASC
         "#
@@ -3246,9 +3241,24 @@ mod library_tests {
         .await
         .unwrap();
 
-        // Track 1 has lyrics
-        sqlx::query("INSERT INTO lyrics (track_id, format, sync_level, content) VALUES (?, 'lrc', 'line', '[00:01.00]Hello')")
-            .bind(id1).execute(&pool).await.unwrap();
+        // Track 1 has lyrics, in both the historical table and the version store.
+        let legacy_content = "[00:01.00]Hello";
+        sqlx::query("INSERT INTO lyrics (track_id, format, sync_level, content) VALUES (?, 'lrc', 'line', ?)")
+            .bind(id1)
+            .bind(legacy_content)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO lyrics_versions (track_id, provider_id, language, format, sync_level, content, content_hash)
+             VALUES (?, 'lrclib_synced', 'en', 'lrc', 'line', ?, ?)",
+        )
+        .bind(id1)
+        .bind(legacy_content)
+        .bind(crate::services::lyrics_versions::content_hash(legacy_content))
+        .execute(&pool)
+        .await
+        .unwrap();
 
         // Resolve duplicates
         let res = auto_resolve_duplicates_inner(&pool).await.unwrap();
@@ -3298,6 +3308,23 @@ mod library_tests {
             .await
             .unwrap();
         assert_eq!(lyr_track.0, id2);
+
+        // LY08b: the version store follows the same remap, with no row left
+        // behind on the loser (which the FK would otherwise cascade-delete).
+        let version_track: (i64,) = sqlx::query_as(
+            "SELECT track_id FROM lyrics_versions WHERE provider_id = 'lrclib_synced'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(version_track.0, id2);
+        let loser_versions: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM lyrics_versions WHERE track_id = ?")
+                .bind(id1)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(loser_versions, 0);
     }
 
     #[sqlx::test]
@@ -4160,6 +4187,21 @@ pub async fn auto_resolve_duplicates_inner(
                 .await
                 .map_err(|e| e.to_string())?;
             sqlx::query("DELETE FROM lyrics WHERE track_id = ?")
+                .bind(loser_id)
+                .execute(&mut **tx)
+                .await
+                .map_err(|e| e.to_string())?;
+            // 4b. Transfer versions (LY08b, ADR-0018): the same OR IGNORE +
+            // DELETE pattern as 0121 documents. A shared identity stays with
+            // the winner; the loser's Pin yields when the winner already has
+            // one and travels with its version otherwise.
+            sqlx::query("UPDATE OR IGNORE lyrics_versions SET track_id = ? WHERE track_id = ?")
+                .bind(winner_id)
+                .bind(loser_id)
+                .execute(&mut **tx)
+                .await
+                .map_err(|e| e.to_string())?;
+            sqlx::query("DELETE FROM lyrics_versions WHERE track_id = ?")
                 .bind(loser_id)
                 .execute(&mut **tx)
                 .await

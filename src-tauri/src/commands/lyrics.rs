@@ -383,6 +383,28 @@ pub async fn process_and_persist_resolution(
                 .execute(db)
                 .await
                 .map_err(|e| format!("Database error persisting lyrics: {}", e))?;
+
+                // LY08b write-through: the same observation enters the version
+                // store with its canonical Fuente. The historical row above is
+                // still written until the old read paths are retired.
+                if let Err(error) = crate::services::lyrics_versions::record_legacy_observation(
+                    db,
+                    tid,
+                    &resolution.provider,
+                    detected_lang.as_deref(),
+                    format,
+                    Some(sync_level),
+                    content,
+                    embedded_in_file,
+                )
+                .await
+                {
+                    tracing::warn!(
+                        track_id = tid,
+                        error = %error,
+                        "lyrics version store write-through failed"
+                    );
+                }
             }
         }
     }
@@ -416,28 +438,37 @@ pub async fn get_lyrics(
 ) -> Result<Option<Lyrics>, String> {
     tracing::info!("get_lyrics: track_id={}", track_id);
 
-    // Get the best available lyrics (prefer synced over plain)
-    let lyrics: Option<Lyrics> = sqlx::query_as(
-        r#"
-        SELECT id, track_id, format, sync_level, source, content, language, embedded_in_file, created_at
-        FROM lyrics
-        WHERE track_id = ?
-            ORDER BY
-                CASE format
-                    WHEN 'lrc' THEN 1
-                    WHEN 'plain' THEN 2
-                    WHEN 'ttml' THEN 3
-                    ELSE 4
-                END
-        LIMIT 1
-        "#
-    )
-    .bind(track_id)
-    .fetch_optional(&state.db)
-    .await
-    .map_err(|e| e.to_string())?;
+    // LY08b: the active version comes from the union of `lyrics_versions` and
+    // the historical `lyrics` rows; the fixed `lrc > plain > ttml` order is
+    // gone and the finest sync level wins, with the pin ahead of everything.
+    let active = crate::services::lyrics_versions::active_version(&state.db, track_id).await?;
+    Ok(active.map(unified_to_lyrics))
+}
 
-    Ok(lyrics)
+fn unified_to_lyrics(version: crate::services::lyrics_versions::UnifiedLyricsVersion) -> Lyrics {
+    Lyrics {
+        id: version.wire_id(),
+        track_id: version.track_id,
+        format: version.format,
+        sync_level: Some(version.sync_level),
+        source: Some(version.source),
+        content: version.content,
+        language: when_known_language(&version.language),
+        embedded_in_file: version.embedded_in_file,
+        created_at: if version.obtained_at.is_empty() {
+            None
+        } else {
+            Some(version.obtained_at)
+        },
+    }
+}
+
+fn when_known_language(language: &str) -> Option<String> {
+    if language == crate::services::lyrics_versions::UNKNOWN_LANGUAGE {
+        None
+    } else {
+        Some(language.to_string())
+    }
 }
 
 /// Get all lyrics with pagination
@@ -455,42 +486,18 @@ pub async fn get_all_lyrics(
         format
     );
 
-    let limit = limit.unwrap_or(100);
-    let offset = offset.unwrap_or(0);
+    let limit = limit.unwrap_or(100).max(0);
+    let offset = offset.unwrap_or(0).max(0);
 
-    let lyrics: Vec<Lyrics> = if let Some(fmt) = format {
-        sqlx::query_as(
-            r#"
-            SELECT id, track_id, format, sync_level, source, content, language, embedded_in_file, created_at
-            FROM lyrics
-            WHERE format = ?
-            ORDER BY created_at DESC
-            LIMIT ? OFFSET ?
-            "#
-        )
-        .bind(fmt)
-        .bind(limit)
-        .bind(offset)
-        .fetch_all(&state.db)
-        .await
-        .map_err(|e| e.to_string())?
-    } else {
-        sqlx::query_as(
-            r#"
-            SELECT id, track_id, format, sync_level, source, content, language, embedded_in_file, created_at
-            FROM lyrics
-            ORDER BY created_at DESC
-            LIMIT ? OFFSET ?
-            "#
-        )
-        .bind(limit)
-        .bind(offset)
-        .fetch_all(&state.db)
-        .await
-        .map_err(|e| e.to_string())?
-    };
+    let versions = crate::services::lyrics_versions::list_all_unified_versions(
+        &state.db,
+        limit,
+        offset,
+        format.as_deref(),
+    )
+    .await?;
 
-    Ok(lyrics)
+    Ok(versions.into_iter().map(unified_to_lyrics).collect())
 }
 
 /// Get lyrics coverage statistics
@@ -504,26 +511,30 @@ pub async fn get_lyrics_stats(state: State<'_, AppState>) -> Result<LyricsStats,
         .await
         .map_err(|e| e.to_string())?;
 
-    // Tracks with any lyrics
-    let with_lyrics: (i64,) = sqlx::query_as("SELECT COUNT(DISTINCT track_id) FROM lyrics")
+    // Tracks with any lyrics: union of both stores (LY08b).
+    let with_sql = crate::services::lyrics_versions::unified_distinct_tracks_sql("");
+    let with_lyrics: (i64,) = sqlx::query_as(&with_sql)
         .fetch_one(&state.db)
         .await
         .map_err(|e| e.to_string())?;
 
-    // Tracks with synced lyrics (lrc or ttml)
-    let synced: (i64,) = sqlx::query_as(
-        "SELECT COUNT(DISTINCT track_id) FROM lyrics WHERE format IN ('lrc', 'ttml')",
-    )
-    .fetch_one(&state.db)
-    .await
-    .map_err(|e| e.to_string())?;
+    // Tracks with synced lyrics: the active union level is line or finer.
+    let synced_sql = crate::services::lyrics_versions::unified_distinct_tracks_sql(
+        " WHERE c.sync_level IN ('syllable', 'word', 'line')",
+    );
+    let synced: (i64,) = sqlx::query_as(&synced_sql)
+        .fetch_one(&state.db)
+        .await
+        .map_err(|e| e.to_string())?;
 
-    // Tracks with embedded lyrics
-    let embedded: (i64,) =
-        sqlx::query_as("SELECT COUNT(DISTINCT track_id) FROM lyrics WHERE embedded_in_file = 1")
-            .fetch_one(&state.db)
-            .await
-            .map_err(|e| e.to_string())?;
+    // Tracks with embedded lyrics.
+    let embedded_sql = crate::services::lyrics_versions::unified_distinct_tracks_sql(
+        " WHERE c.embedded_in_file = 1",
+    );
+    let embedded: (i64,) = sqlx::query_as(&embedded_sql)
+        .fetch_one(&state.db)
+        .await
+        .map_err(|e| e.to_string())?;
 
     Ok(LyricsStats {
         total_tracks: total.0,
@@ -697,7 +708,10 @@ async fn fetch_lyrics_params(
                 format,
                 content,
                 sync_level,
-                source: Some(response.source),
+                // The Fuente that delivered the payload is the engine's
+                // provider label, not its host: the version store derives the
+                // canonical provider id from it.
+                source: Some(response.provider),
                 language: detected_lang,
             }))
         }
@@ -739,8 +753,13 @@ pub(crate) async fn batch_fetch_track(
     db: &crate::DbPool,
     track_id: i64,
 ) -> Result<BatchTrackOutcome, String> {
-    // Check if lyrics already exist
-    let existing: Option<(i64,)> = sqlx::query_as("SELECT COUNT(*) FROM lyrics WHERE track_id = ?")
+    // Check if lyrics already exist in either store (LY08b union). `?1` es el
+    // mismo bind en las dos piernas del UNION, no dos parámetros posicionales.
+    let exists_sql = format!(
+        "SELECT {}",
+        crate::services::lyrics_versions::unified_lyrics_exists_sql("?1", false)
+    );
+    let existing: Option<(i64,)> = sqlx::query_as(&exists_sql)
         .bind(track_id)
         .fetch_optional(db)
         .await
@@ -772,12 +791,12 @@ pub(crate) async fn fetch_missing_candidates(
         r#"
         SELECT t.id
         FROM tracks t
-        LEFT JOIN lyrics l ON l.track_id = t.id
-        WHERE l.id IS NULL
-          AND {}
+        WHERE NOT {exists}
+          AND {marks}
         LIMIT ?
         "#,
-        lyrics_total_mark_exclusion("t.id")
+        exists = crate::services::lyrics_versions::unified_lyrics_exists_sql("t.id", false),
+        marks = lyrics_total_mark_exclusion("t.id")
     );
     let rows: Vec<(i64,)> = sqlx::query_as(&sql)
         .bind(limit)
@@ -804,6 +823,21 @@ async fn auto_upsert_lyrics(
     .bind(&params.content).bind(&params.language).bind(params.track_id).bind(&params.format)
     .bind(params.track_id).bind(&params.format)
     .fetch_optional(db).await.map_err(|e| e.to_string())?;
+
+    if row.is_some() {
+        crate::services::lyrics_versions::record_legacy_observation(
+            db,
+            params.track_id,
+            params.source.as_deref().unwrap_or_default(),
+            params.language.as_deref(),
+            &params.format,
+            params.sync_level.as_deref(),
+            &params.content,
+            false,
+        )
+        .await
+        .map_err(|e| format!("lyrics version write-through failed: {e}"))?;
+    }
     Ok(row)
 }
 
@@ -845,6 +879,21 @@ pub(crate) async fn upsert_lyrics(
     .await
     .map_err(|e| e.to_string())?;
     tx.commit().await.map_err(|e| e.to_string())?;
+
+    // LY08b: every explicit save also records the observation in the version
+    // store, so different Fuentes/languages can coexist for the same track.
+    crate::services::lyrics_versions::record_legacy_observation(
+        db,
+        params.track_id,
+        params.source.as_deref().unwrap_or_default(),
+        params.language.as_deref(),
+        &params.format,
+        params.sync_level.as_deref(),
+        &params.content,
+        false,
+    )
+    .await
+    .map_err(|e| format!("lyrics version write-through failed: {e}"))?;
 
     // Return the saved lyrics
     let lyrics: Lyrics = sqlx::query_as(
@@ -1260,6 +1309,14 @@ async fn delete_lyrics_in_db(
             .execute(&mut *tx)
             .await
             .map_err(|e| e.to_string())?;
+        // LY08b: la Marca de borrado también retira las versiones del formato
+        // en el almacén nuevo; si quedaran, la unión las resucitaría.
+        sqlx::query("DELETE FROM lyrics_versions WHERE track_id = ? AND format = ?")
+            .bind(track_id)
+            .bind(fmt)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
     } else {
         sqlx::query("DELETE FROM lyrics_restored_formats WHERE track_id = ?")
             .bind(track_id)
@@ -1267,6 +1324,11 @@ async fn delete_lyrics_in_db(
             .await
             .map_err(|e| e.to_string())?;
         sqlx::query("DELETE FROM lyrics WHERE track_id = ?")
+            .bind(track_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+        sqlx::query("DELETE FROM lyrics_versions WHERE track_id = ?")
             .bind(track_id)
             .execute(&mut *tx)
             .await
@@ -2069,25 +2131,13 @@ mod batch_queue_tests {
 pub async fn embed_lyrics(state: State<'_, AppState>, track_id: i64) -> Result<bool, String> {
     tracing::info!("embed_lyrics: track_id={}", track_id);
 
-    // Get lyrics content
-    let lyrics: Option<Lyrics> = sqlx::query_as(
-        r#"
-        SELECT id, track_id, format, sync_level, source, content, language, embedded_in_file, created_at
-        FROM lyrics
-        WHERE track_id = ?
-        ORDER BY CASE format WHEN 'lrc' THEN 1 WHEN 'ttml' THEN 2 WHEN 'plain' THEN 3 END
-        LIMIT 1
-        "#
-    )
-    .bind(track_id)
-    .fetch_optional(&state.db)
-    .await
-    .map_err(|e| e.to_string())?;
-
-    let lyrics = match lyrics {
-        Some(l) => l,
+    // LY08b: embed whatever the active version is, from either store.
+    let active = crate::services::lyrics_versions::active_version(&state.db, track_id).await?;
+    let active = match active {
+        Some(version) => version,
         None => return Err("No lyrics found for track".to_string()),
     };
+    let lyrics = unified_to_lyrics(active.clone());
 
     // Get file path from downloads
     let file_path: Option<(String,)> =
@@ -2175,9 +2225,17 @@ pub async fn embed_lyrics(state: State<'_, AppState>, track_id: i64) -> Result<b
         ));
     }
 
-    // Update database to mark as embedded
-    sqlx::query("UPDATE lyrics SET embedded_in_file = 1 WHERE id = ?")
-        .bind(lyrics.id)
+    // Update database to mark as embedded, in the store the version lives in.
+    let update = match active.origin {
+        crate::services::lyrics_versions::LyricsVersionOrigin::Version => {
+            "UPDATE lyrics_versions SET embedded_in_file = 1 WHERE id = ?"
+        }
+        crate::services::lyrics_versions::LyricsVersionOrigin::Legacy => {
+            "UPDATE lyrics SET embedded_in_file = 1 WHERE id = ?"
+        }
+    };
+    sqlx::query(update)
+        .bind(active.id)
         .execute(&state.db)
         .await
         .map_err(|e| e.to_string())?;
@@ -2280,6 +2338,22 @@ mod lyrics_commands_tests {
             );
             CREATE TABLE lyrics_deletion_marks (track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE, format TEXT NOT NULL, PRIMARY KEY(track_id, format));
             CREATE TABLE lyrics_restored_formats (track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE, format TEXT NOT NULL, PRIMARY KEY(track_id, format));
+            CREATE TABLE lyrics_versions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+                provider_id TEXT NOT NULL,
+                language TEXT NOT NULL DEFAULT 'und',
+                format TEXT NOT NULL,
+                sync_level TEXT NOT NULL DEFAULT 'none',
+                content TEXT NOT NULL,
+                content_hash TEXT NOT NULL,
+                embedded_in_file INTEGER NOT NULL DEFAULT 0,
+                obtained_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                pinned_at TEXT,
+                UNIQUE (track_id, provider_id, language, format, content_hash)
+            );
+            CREATE UNIQUE INDEX idx_lyrics_versions_pin_per_track
+                ON lyrics_versions(track_id) WHERE pinned_at IS NOT NULL;
             INSERT INTO tracks (id, title, isrc) VALUES (1, 'Test Track', 'USRC12345678');
             "#,
         )
@@ -2776,12 +2850,13 @@ pub async fn harvest_missing_lyrics(
         r#"
         SELECT d.track_id, d.file_path
         FROM downloads d
-        WHERE NOT EXISTS (SELECT 1 FROM lyrics l WHERE l.track_id = d.track_id)
-          AND {}
+        WHERE NOT {exists}
+          AND {marks}
         ORDER BY d.track_id
         LIMIT ?
         "#,
-        lyrics_total_mark_exclusion("d.track_id")
+        exists = crate::services::lyrics_versions::unified_lyrics_exists_sql("d.track_id", false),
+        marks = lyrics_total_mark_exclusion("d.track_id")
     );
     let rows: Vec<(i64, String)> = sqlx::query_as(&rows_sql)
         .bind(limit)
@@ -2877,7 +2952,7 @@ mod durable_deletion_tests {
             .connect_with(options)
             .await
             .unwrap();
-        sqlx::query("CREATE TABLE tracks (id INTEGER PRIMARY KEY); CREATE TABLE lyrics (id INTEGER PRIMARY KEY, track_id INTEGER REFERENCES tracks(id) ON DELETE CASCADE, format TEXT NOT NULL, sync_level TEXT, source TEXT, content TEXT NOT NULL, language TEXT, embedded_in_file INTEGER DEFAULT 0, created_at TEXT DEFAULT CURRENT_TIMESTAMP, UNIQUE(track_id,format)); CREATE TABLE lyrics_deletion_marks (track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE, format TEXT NOT NULL, PRIMARY KEY(track_id,format)); CREATE TABLE lyrics_restored_formats (track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE, format TEXT NOT NULL, PRIMARY KEY(track_id,format)); INSERT INTO tracks VALUES (1)")
+        sqlx::query("CREATE TABLE tracks (id INTEGER PRIMARY KEY); CREATE TABLE lyrics (id INTEGER PRIMARY KEY, track_id INTEGER REFERENCES tracks(id) ON DELETE CASCADE, format TEXT NOT NULL, sync_level TEXT, source TEXT, content TEXT NOT NULL, language TEXT, embedded_in_file INTEGER DEFAULT 0, created_at TEXT DEFAULT CURRENT_TIMESTAMP, UNIQUE(track_id,format)); CREATE TABLE lyrics_versions (id INTEGER PRIMARY KEY AUTOINCREMENT, track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE, provider_id TEXT NOT NULL, language TEXT NOT NULL DEFAULT 'und', format TEXT NOT NULL, sync_level TEXT NOT NULL DEFAULT 'none', content TEXT NOT NULL, content_hash TEXT NOT NULL, embedded_in_file INTEGER NOT NULL DEFAULT 0, obtained_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, pinned_at TEXT, UNIQUE(track_id, provider_id, language, format, content_hash)); CREATE UNIQUE INDEX idx_lyrics_versions_pin_per_track ON lyrics_versions(track_id) WHERE pinned_at IS NOT NULL; CREATE TABLE lyrics_deletion_marks (track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE, format TEXT NOT NULL, PRIMARY KEY(track_id,format)); CREATE TABLE lyrics_restored_formats (track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE, format TEXT NOT NULL, PRIMARY KEY(track_id,format)); INSERT INTO tracks VALUES (1)")
             .execute(&db).await.unwrap();
         db
     }
@@ -3272,6 +3347,8 @@ mod ly07_deletion_mark_routes_tests {
         sqlx::query(
             "CREATE TABLE tracks (id INTEGER PRIMARY KEY); \
              CREATE TABLE lyrics (id INTEGER PRIMARY KEY, track_id INTEGER REFERENCES tracks(id) ON DELETE CASCADE, format TEXT NOT NULL, sync_level TEXT, source TEXT, content TEXT NOT NULL, language TEXT, embedded_in_file INTEGER DEFAULT 0, created_at TEXT DEFAULT CURRENT_TIMESTAMP, UNIQUE(track_id,format)); \
+             CREATE TABLE lyrics_versions (id INTEGER PRIMARY KEY AUTOINCREMENT, track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE, provider_id TEXT NOT NULL, language TEXT NOT NULL DEFAULT 'und', format TEXT NOT NULL, sync_level TEXT NOT NULL DEFAULT 'none', content TEXT NOT NULL, content_hash TEXT NOT NULL, embedded_in_file INTEGER NOT NULL DEFAULT 0, obtained_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, pinned_at TEXT, UNIQUE(track_id, provider_id, language, format, content_hash)); \
+             CREATE UNIQUE INDEX idx_lyrics_versions_pin_per_track ON lyrics_versions(track_id) WHERE pinned_at IS NOT NULL; \
              CREATE TABLE lyrics_deletion_marks (track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE, format TEXT NOT NULL, PRIMARY KEY(track_id, format)); \
              CREATE TABLE lyrics_restored_formats (track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE, format TEXT NOT NULL, PRIMARY KEY(track_id, format)); \
              INSERT INTO tracks VALUES (1),(2),(3),(4),(5),(6)",
@@ -3775,21 +3852,12 @@ pub async fn refetch_karaoke_lyrics(
                 continue;
             }
 
-            // Best stored sync_level for this track (NULL-safe).
-            let existing: Option<(Option<String>,)> = sqlx::query_as(
-                r#"
-                SELECT sync_level FROM lyrics WHERE track_id = ?
-                ORDER BY CASE WHEN sync_level = 'syllable' THEN 4
-                              WHEN sync_level = 'word' THEN 3
-                              WHEN sync_level = 'line' THEN 2
-                              ELSE 1 END DESC, id ASC
-                LIMIT 1
-                "#,
-            )
-            .bind(tr.track_id)
-            .fetch_optional(&state.db)
-            .await
-            .map_err(|e| e.to_string())?;
+            // Best stored level for this track comes from the active union
+            // candidate (pin-aware), not from the historical row alone.
+            let existing_level =
+                crate::services::lyrics_versions::active_version(&state.db, tr.track_id)
+                    .await?
+                    .map(|version| version.sync_level);
 
             let label = format!("{} - {}", tr.artist, tr.title);
             s202_emit_karaoke_progress(
@@ -3875,10 +3943,7 @@ pub async fn refetch_karaoke_lyrics(
             }
 
             let decision = s202_decide_upgrade(
-                existing
-                    .map(|(lvl,)| lvl)
-                    .as_ref()
-                    .map(|lvl| lvl.as_deref()),
+                existing_level.as_ref().map(|level| Some(level.as_str())),
                 &resolution.sync_type,
             );
 
@@ -4024,6 +4089,27 @@ pub async fn refetch_karaoke_lyrics(
                         .execute(&state.db),
                     )
                     .await;
+
+                    // Keep the version row's embedded flag in sync with the
+                    // file the re-fetch just verified.
+                    if let Err(error) = crate::services::lyrics_versions::record_legacy_observation(
+                        &state.db,
+                        tr.track_id,
+                        &resolution.provider,
+                        None,
+                        format,
+                        Some(sync_level),
+                        &content,
+                        embedded_ok,
+                    )
+                    .await
+                    {
+                        tracing::warn!(
+                            track_id = tr.track_id,
+                            error = %error,
+                            "lyrics version embedded flag update failed"
+                        );
+                    }
 
                     if matches!(decision, S202UpgradeDecision::ApplyUpgrade) {
                         if resolution.sync_type == LyricsSyncType::KaraokeWordSynced {

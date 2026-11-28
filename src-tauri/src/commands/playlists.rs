@@ -2605,11 +2605,10 @@ fn compile_smart_rule(
         "playcount" => compile_smart_play_count_rule(op, &value, strict)?,
         "haslyrics" => {
             let is_true = smart_parse_bool(&value, field, strict)?;
-            compile_smart_bool_exists(
-                is_true,
-                op,
-                "EXISTS (SELECT 1 FROM lyrics l WHERE l.track_id = t.id AND l.content IS NOT NULL AND LENGTH(TRIM(l.content)) > 0)",
-            )
+            // LY08b (#411): el filtro mira la unión de `lyrics_versions` y
+            // `lyrics`; las filas sin texto (instrumentales) no cuentan.
+            let exists = crate::services::lyrics_versions::unified_lyrics_exists_sql("t.id", true);
+            compile_smart_bool_exists(is_true, op, &exists)
         }
         "favorite" => {
             let is_true = smart_parse_bool(&value, field, strict)?;

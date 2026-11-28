@@ -88,8 +88,8 @@ términos que este documento usa con precisión:
   letra.
 - **Versión de letra / Pin de versión**: vocabulario del modelo de ADR-0018.
   La migración 0121 (#404) crea `lyrics_versions`, con varias versiones por
-  (pista, Fuente, idioma, formato) y un Pin por pista; la lectura en unión, la
-  regla de versión activa y los consumidores son #411 (§9).
+  (pista, Fuente, idioma, formato) y un Pin por pista; la lectura en unión y la
+  regla de versión activa son #411 (§3.1).
 
 ## 2. Motor y resolución
 
@@ -182,8 +182,10 @@ devuelve el motor (que no conoce la base de datos) a la tabla
   embebe en FLAC con **re-lectura obligatoria**; si la verificación falla, la
   resolución se devuelve como error y no se persiste la fila.
 - Un mutex de fichero serializa escrituras automáticas y borrados entre rutas.
-- `ON CONFLICT(track_id, format)` actualiza la fila existente: hoy la unidad de
-  almacenamiento es el formato, no la Fuente (§9).
+- `ON CONFLICT(track_id, format)` mantiene la fila histórica y la misma
+  observación se registra en `lyrics_versions` con su Fuente canónica e idioma
+  (§3.1): las escrituras nuevas ya distinguen versión, aunque la UI de
+  versiones completas sea #189.
 
 ### 2.7 Entradas on-demand
 
@@ -207,28 +209,33 @@ Una fila por `(track_id, format)`; las escrituras nuevas usan `lrc`, `plain` o
 `sync_level`, `source` (la Fuente que la entregó), `language`,
 `embedded_in_file` y `content`.
 
-`get_lyrics` devuelve una sola fila con la prioridad fija `lrc > plain > ttml`.
-`get_all_lyrics` alimenta el historial de la UI; las vistas de biblioteca
-derivan su tipo de letra directamente en SQL (§3.3).
+**Lectura en unión y Versión activa (#411).** Los consumidores leen la unión de
+`lyrics_versions` y las filas históricas de `lyrics`, que no se migran. La
+**Versión activa** de una pista la resuelve `services/lyrics_versions.rs`: el
+**Pin** gana siempre; sin Pin decide el **Nivel de sincronía** más fino, luego
+el **idioma preferido** y luego la **prioridad de Fuente**. El formato deja de
+ordenar, así que desaparece la anomalía `lrc > plain > ttml`. `get_lyrics`,
+`embed_lyrics`, el re-fetch karaoke, la búsqueda de faltantes y la cosecha usan
+esa resolución; `get_lyrics_stats`, el snapshot del Dashboard, los filtros de
+playlist y las vistas de biblioteca leen la unión.
 
-**Almacén nuevo (`lyrics_versions`), sin consumidores todavía.** La migración
-0121 (#404, ADR-0018 decisiones 1-3) crea el almacén de versiones. Una fila se
-identifica por (pista, Fuente canónica, idioma, formato) más la huella SHA-256
-de su contenido: dentro de ese hueco conviven varias versiones. `provider_id`
-es el id del catálogo (`lyrics_provider_settings.provider_id`), `language` usa
-`und` cuando no hay evidencia, y `pinned_at` marca como mucho una versión por
-pista mediante un índice parcial. La migración **no** mueve ni reescribe filas
-de `lyrics`: el almacén antiguo sigue intacto y es el único que hoy leen y
-escriben los consumidores. La lectura en unión, la regla de Versión activa y
-las escrituras nuevas son #411.
+Una fila de `lyrics_versions` se identifica por (pista, Fuente canónica, idioma,
+formato) más la huella SHA-256 de su contenido: dentro de ese hueco conviven
+varias versiones. `provider_id` es el id del catálogo
+(`lyrics_provider_settings.provider_id`), `language` usa `und` cuando no hay
+evidencia, y `pinned_at` marca como mucho una versión por pista mediante un
+índice parcial. Las observaciones dual-escritas (fila histórica + versión) se
+presentan una sola vez en la unión. La tabla antigua sigue recibiendo escritura
+mientras la UI de versiones por Fuente+idioma llega con #189.
 
 ### 3.2 Lo que la UI llama «Saved Versions»
 
-`LyricsView.vue` titula «Saved Versions» a las filas de `lyrics` de la pista
-(una por formato), ordenadas por fecha. «Use this version» vuelve a guardar esa
-fila por la vía explícita. **No** son versiones por Fuente+idioma del modelo de
-ADR-0018: son formatos coexistentes. Esta diferencia es la que #411/#189
-deberán cerrar (§9).
+`LyricsView.vue` titula «Saved Versions» al historial de la pista. Desde #411
+ese historial es la unión de `lyrics_versions` y las filas históricas, ordenada
+por fecha y sin repetir la observación dual-escrita; la vista sigue mostrando
+formato y Fuente, no la identidad completa de versión. «Use this version» vuelve
+a guardar ese contenido por la vía explícita. La UI que habla directamente de
+versiones por Fuente+idioma y Pin es #189 (§9).
 
 El editor permite editar contenido, ajustar timestamps, importar `.lrc`/`.txt`
 (confinado a las carpetas permitidas y con límite de 1 MB), exportar en su
@@ -236,11 +243,12 @@ formato nativo y borrar la letra sin tocar el audio.
 
 ### 3.3 Tipo de letra en la biblioteca
 
-Las consultas de biblioteca derivan `lyrics_type` del nivel de sincronía de la
-fila de letras que acompaña a la pista: `synced` para `syllable`/`word`,
-`timed` para `line`, `plain` con contenido y `none` sin fila. No es un
-placeholder en esas rutas. La ruta de `src-tauri/src/commands/metadata.rs`
-todavía devuelve `CAST(NULL as TEXT)` para ese campo (#193 pendiente).
+Las consultas de biblioteca derivan `lyrics_type` del Nivel de sincronía de la
+**Versión activa** leída de la unión: `synced` para `syllable`/`word`, `timed`
+para `line`, `plain` con contenido y `none` sin fila. El formato ya no participa
+y el Pin se respeta. No es un placeholder en esas rutas. La ruta de
+`src-tauri/src/commands/metadata.rs` todavía devuelve `CAST(NULL as TEXT)` para
+ese campo (#193 pendiente).
 
 ### 3.4 Marcas de borrado
 
@@ -404,28 +412,29 @@ confirme el endpoint. La competición no cambia la resolución real hoy.
 
 ADR-0017 (motor v2) está implementado en lo esencial: crate, fachada,
 selección con mejora, caché negativa, marcas de borrado, karaoke y candidato
-nativo caracterizado. ADR-0018 (modelo de versiones con pin) está implementado
-solo en el esquema: la migración 0121 (#404) crea `lyrics_versions`, pero la
-lectura en unión, la regla de Versión activa y los consumidores siguen
-pendientes (#411/#189). Para que nadie lea las ADRs como comportamiento actual:
+nativo caracterizado. ADR-0018 (modelo de versiones con pin) tiene esquema
+(0121, #404), lectura en unión, regla de Versión activa y consumidores (#411);
+falta la UI que gestione versiones y Pin (#189). Para que nadie lea las ADRs
+como comportamiento actual:
 
 | Ticket | Qué falta hoy en el árbol |
 | :--- | :--- |
 | #182 (LY13) | Spike del endpoint nativo de Tidal; está en `ready-for-human` porque exige credenciales reales. |
 | #185 (LY04) | Credenciales por Fuente en ajustes (sp_dc, usertoken Musixmatch) y sondas Rust por Fuente; hoy solo hay variable de entorno y puente Python. |
 | #186 (LY06) | Cancelación del lote: la base vive en el lote con progreso; las rutas batch restantes, la carrera antes de arranque y el estado terminal se cierran en #378. |
-| #187 (LY08) | Almacén de versiones por (pista, Fuente, idioma, formato), lectura en unión y regla de versión activa. El almacén existe desde 0121 (#404); la unión, la regla y los consumidores son #411; hoy la lectura sigue en la fila por formato. |
+| #187 (LY08) | Almacén de versiones por (pista, Fuente, idioma, formato), lectura en unión y regla de versión activa. Esquema en 0121 (#404); unión, regla y consumidores en #411. La UI de cada versión y el Pin como acción de usuario son #189. |
 | #188 (LY05) | Retirada del puente Python de letras (`scripts/lyrics_bridge.py`, `scripts/services/lyrics_service.py`) y sus tests. |
-| #189 (LY09) | Pin de versión activa y UI de versiones por Fuente+idioma; «Saved Versions» sigue mostrando formatos. |
+| #189 (LY09) | UI de versiones por Fuente+idioma y acción de Pin; «Saved Versions» ya lee la unión (#411), pero sigue mostrando formato y Fuente, no la identidad de versión. |
 | #190 (LY11) | Auto-fetch de letras al importar pistas; el ajuste existe pero no tiene consumidor. |
 | #191 (LY12) | Barrido de reintentos al arrancar según la frecuencia configurada; no hay worker. |
 | #193 (LY15) | Copy sin Genius en el reproductor y `lyrics_type` real en la ruta de `metadata.rs`. |
 | #378 | Follow-up de cancelación: `cancelled` en `BatchLyricsResult` y rutas batch fuera del guard. |
 
 Consecuencia para el modelo de datos: el almacén de versiones existe desde la
-migración 0121 (#404), pero todavía no tiene consumidores; no se migran ni se
-reescriben filas existentes (ADR-0018). La lectura en unión y la regla de
-versión activa llegan con #411.
+migración 0121 (#404) y desde #411 lo leen la consulta de letra, las
+estadísticas, el dedup ISRC, los filtros de biblioteca y los pipelines, en
+unión con las filas históricas. No se migran ni se reescriben filas existentes
+(ADR-0018); el Pin ya se resuelve en la lectura y su UI es #189.
 
 ## 10. Invariantes que no se relajan
 
