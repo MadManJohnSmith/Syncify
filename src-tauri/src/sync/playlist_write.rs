@@ -24,8 +24,23 @@
 //! un presupuesto de 30 segundos, también en Tidal, cuyo cliente no fija uno.
 //! Clasificar un fallo no autoriza a reintentarlo: crear y añadir no son
 //! idempotentes, por lo que un timeout puede haber dejado una escritura parcial
-//! en el proveedor. La cola de PL07 decidirá la reconciliación antes de repetir
-//! esas operaciones.
+//! en el proveedor. El ejecutor de PL07b solo reintenta los rechazos
+//! inequívocos (`rate_limited`, `transient`) y se rinde con aviso en un timeout
+//! de escritura, salvo en `update`, que es idempotente.
+//!
+//! ## Push opt-in (PL07b, #421)
+//!
+//! [`push_playlist`] es el ejecutor: comprueba los dos niveles de opt-in y el
+//! modo de conflicto de PL07a, publica una playlist local la primera vez
+//! ([`publish_local_playlist`]) y empuja el delta de ocurrencias contra la
+//! huella `playlist_sources.provider_track_ids`. [`drain_push_queue`] reclama y
+//! ejecuta los vencimientos de una cuenta; [`enqueue_after_local_save`] alimenta
+//! la cola desde los guardados locales.
+//!
+//! Los adaptadores de este árbol solo declaran `create` y `add_tracks`. Por eso
+//! el ejecutor empuja altas de ocurrencias y nombres (si el proveedor lo
+//! declara), pero no inventa bajas, reordenaciones ni cambios de descripción:
+//! la descripción solo viaja junto a un cambio de nombre.
 //!
 //! ## Pruebas
 //!
