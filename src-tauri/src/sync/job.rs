@@ -11,6 +11,7 @@
 
 use super::events::{SyncRunEmitter, SyncRunEvent};
 use super::mirror::{self, MirrorSweep};
+use super::outcome::RunVerdict;
 use super::profile as sync_profile;
 use super::runs;
 use super::source::LibrarySource;
@@ -119,7 +120,7 @@ pub struct SyncRunResult {
 ///
 /// - cancelada → `cancelled` (lo importado se conserva; no se reanuda);
 /// - credencial inválida → `failed` (decisión 20);
-/// - huecos registrados → `partial` (decisión 17);
+/// - huecos registrados → `partial` (decisión 17), o `failed` si no importó nada;
 /// - sin huecos → `completed`.
 pub async fn run_favorites_job<S, E, R>(
     db: &sqlx::SqlitePool,
@@ -258,27 +259,27 @@ where
                 arm.favorite_tracks_total, arm.imported_tracks_total
             ),
         ),
-        QobuzFavoritesOutcome::Completed => {
-            if arm.errors.is_empty() {
-                (
-                    "completed",
-                    format!(
-                        "Sync run completed: {} seen, {} imported",
-                        arm.favorite_tracks_total, arm.imported_tracks_total
-                    ),
-                )
-            } else {
-                (
-                    "partial",
-                    format!(
-                        "Sync run partial: {} seen, {} imported, {} gap(s)",
-                        arm.favorite_tracks_total,
-                        arm.imported_tracks_total,
-                        arm.errors.len()
-                    ),
-                )
-            }
-        }
+        // Huecos con algo importado → parcial; huecos sin nada → fallida
+        // (decisión 17, #79). El veredicto es el mismo del orquestador.
+        QobuzFavoritesOutcome::Completed => match arm.verdict() {
+            RunVerdict::Success | RunVerdict::SuccessWithWarnings => (
+                "completed",
+                format!(
+                    "Sync run completed: {} seen, {} imported",
+                    arm.favorite_tracks_total, arm.imported_tracks_total
+                ),
+            ),
+            verdict => (
+                verdict.run_status(),
+                format!(
+                    "Sync run {}: {} seen, {} imported, {} gap(s)",
+                    verdict.run_status(),
+                    arm.favorite_tracks_total,
+                    arm.imported_tracks_total,
+                    arm.errors.len()
+                ),
+            ),
+        },
     };
 
     for error in &arm.errors {
