@@ -94,12 +94,22 @@ impl FakePlaylistWriteProvider {
         operation: PlaylistWriteOperation,
         kind: PlaylistWriteErrorKind,
     ) -> Self {
+        self.schedule_failure(operation, kind);
+        self
+    }
+
+    /// Programa un fallo sobre un proveedor que ya se usó. Las pruebas de la
+    /// cola publican primero y fallan solo el reintento.
+    pub fn schedule_failure(
+        &self,
+        operation: PlaylistWriteOperation,
+        kind: PlaylistWriteErrorKind,
+    ) {
         self.state
             .lock()
             .expect("fake playlist state")
             .failures
             .push_back((operation, kind));
-        self
     }
 
     /// Retrasa la respuesta después de confirmar la mutación: permite probar que
