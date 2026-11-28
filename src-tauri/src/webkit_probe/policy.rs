@@ -1,16 +1,64 @@
-//! Modelo puro de la política de composición: precedencia, fallback y corte del bucle.
+//! Modelo de la política de composición: precedencia, recuperación y corte del bucle.
 //!
 //! El orden de decisión es override explícito > preferencia persistida > sonda >
 //! fallback compatible. Un intento acelerado que no llega a la UI deja un
 //! marcador por clave de fingerprint; mientras siga ahí, `Automático` no vuelve
-//! a intentarlo. Nada de este módulo lee el entorno, escribe ficheros ni crea el
-//! webview: #54 conecta la decisión antes de construir Tauri, y aquí solo se
-//! prueba que la política no se invierta ni repita un fallo de arranque.
+//! a intentarlo. Nada de este módulo crea el webview: el cableado llama a
+//! [`decide`] antes de construir Tauri.
+//!
+//! La política no recibe marca ni modelo de GPU, ni asume que X11 y Wayland
+//! compartan comportamiento: solo consume el veredicto abstracto de la sonda,
+//! la completitud de su fingerprint y el marcador de fallo por clave.
+//!
+//! # Recuperación fuera de la UI
+//!
+//! Si la ventana queda negra o WebKit aborta antes de que la UI sea operable, la
+//! ruta compatible se fuerza desde la terminal, sin tocar ajustes ni la base de
+//! datos. Hay tres formas, de mayor a menor prioridad:
+//!
+//! 1. `--syncify-compatible`: bandera de emergencia; gana esté donde esté.
+//! 2. `--syncify-composition-mode=<compatible|auto|accelerated>` (también con
+//!    espacio en vez de `=`): modo explícito de este arranque.
+//! 3. `SYNCIFY_COMPOSITION_MODE=<compatible|auto|accelerated>`: lo mismo para un
+//!    script, un lanzador o una AppImage que no permite argumentos.
+//!
+//! ```text
+//! syncify --syncify-compatible
+//! syncify --syncify-composition-mode=compatible
+//! SYNCIFY_COMPOSITION_MODE=compatible syncify
+//! ./Syncify_amd64.AppImage --syncify-compatible
+//! ```
+//!
+//! Reglas:
+//!
+//! - La bandera y los argumentos mandan sobre la variable; la variable manda
+//!   sobre la preferencia persistida.
+//! - Un valor presente pero no reconocido (incluido vacío) resuelve
+//!   `Compatible`: una errata en la recuperación nunca acelera por accidente.
+//! - Los valores son los de [`CompositionMode::as_str`]; `acelerado` no es un
+//!   alias. El modo explícito vale solo para ese arranque y no reescribe la
+//!   preferencia persistida.
+//! - El modo se decide antes de crear WebKit/Tauri, así que funciona aunque la
+//!   UI no llegue a pintar. `Compatible` no consulta sonda ni marcador:
+//!   prevalece sobre cualquier auto-detección.
+//!
+//! [`recovery_override`] es puro y recibe los argumentos y el valor de entorno;
+//! [`launch_override`] es el único adaptador que lee el proceso actual.
+
+use std::ffi::{OsStr, OsString};
 
 use serde::{Deserialize, Serialize};
 
-#[cfg(test)]
 use super::report::Verdict;
+
+/// Variable de entorno equivalente a [`COMPOSITION_MODE_ARG`].
+pub const COMPOSITION_MODE_ENV: &str = "SYNCIFY_COMPOSITION_MODE";
+
+/// Argumento con el modo explícito de este arranque.
+pub const COMPOSITION_MODE_ARG: &str = "--syncify-composition-mode";
+
+/// Bandera de emergencia: fuerza `Compatible` sin valor.
+pub const COMPATIBLE_ARG: &str = "--syncify-compatible";
 
 /// Preferencia de composición solicitada.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,6 +93,67 @@ impl CompositionMode {
     }
 }
 
+impl Default for CompositionMode {
+    /// Hasta que una medición real autorice acelerar, un arranque sin
+    /// preferencia guardada conserva la ruta compatible que ya usa la app.
+    fn default() -> Self {
+        Self::Compatible
+    }
+}
+
+/// Un valor de recuperación mal escrito no puede dejar al usuario en la ruta
+/// que intenta abandonar: la incertidumbre resuelve compatible.
+fn recovery_value(value: &str) -> CompositionMode {
+    CompositionMode::parse(value).unwrap_or(CompositionMode::Compatible)
+}
+
+/// Resuelve el override de recuperación sin leer el proceso.
+///
+/// `--syncify-compatible` gana sobre todo lo demás y no depende de su posición.
+/// Si no está, manda el último `--syncify-composition-mode`; sin argumentos, el
+/// valor de `SYNCIFY_COMPOSITION_MODE`. `None` significa «sin override»: el
+/// llamante conserva la preferencia persistida.
+#[must_use]
+pub fn recovery_override(
+    args: impl IntoIterator<Item = OsString>,
+    env_value: Option<&OsStr>,
+) -> Option<CompositionMode> {
+    let mut args = args.into_iter();
+    let mut mode = None;
+    while let Some(arg) = args.next() {
+        let Some(text) = arg.to_str() else {
+            continue;
+        };
+        if text == COMPATIBLE_ARG {
+            return Some(CompositionMode::Compatible);
+        }
+        if let Some(value) = text
+            .strip_prefix(COMPOSITION_MODE_ARG)
+            .and_then(|rest| rest.strip_prefix('='))
+        {
+            mode = Some(recovery_value(value));
+        } else if text == COMPOSITION_MODE_ARG {
+            // Sin valor también es una petición de recuperación: compatible.
+            mode = Some(args.next().map_or(CompositionMode::Compatible, |value| {
+                recovery_value(&value.to_string_lossy())
+            }));
+        }
+    }
+    mode.or_else(|| env_value.map(|value| recovery_value(&value.to_string_lossy())))
+}
+
+/// Override de recuperación del proceso actual.
+///
+/// Debe llamarse antes de construir Tauri/WebKit. El hijo de la sonda no lo
+/// hereda porque reconstruye su entorno con una allowlist.
+#[must_use]
+pub fn launch_override() -> Option<CompositionMode> {
+    recovery_override(
+        std::env::args_os().skip(1),
+        std::env::var_os(COMPOSITION_MODE_ENV).as_deref(),
+    )
+}
+
 /// Ruta de render efectiva que el arranque debe aplicar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -73,10 +182,8 @@ pub enum ProbeOutcome {
 }
 
 impl ProbeOutcome {
-    /// Traduce el veredicto de la sonda a los términos de la política. Vive
-    /// bajo `cfg(test)` hasta que #54 conecte el resultado real: así el módulo
-    /// de producción no arrastra un mapeo todavía sin llamante.
-    #[cfg(test)]
+    /// Traduce el veredicto de la sonda a los términos de la política. El
+    /// resultado real se expone mediante `ProbeReport::outcome`.
     pub(crate) fn from_verdict(verdict: Verdict) -> Self {
         match verdict {
             Verdict::Supported => Self::Supported,
