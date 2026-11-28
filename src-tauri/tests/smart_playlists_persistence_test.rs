@@ -9,8 +9,10 @@
 //! 6. Handling of empty rules and invalid rule inputs.
 
 use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
+use std::time::Instant;
 use syncify_tauri_lib::commands::{
-    create_smart_playlist_core, preview_smart_playlist_count_core, Playlist,
+    create_smart_playlist_core, preview_smart_playlist_core, preview_smart_playlist_count_core,
+    Playlist,
 };
 
 async fn create_test_db() -> SqlitePool {
@@ -423,4 +425,367 @@ async fn test_empty_rules_and_error_handling() {
     // Malformed JSON returns error
     let malformed_res = preview_smart_playlist_count_core(&pool, "{ invalid json }").await;
     assert!(malformed_res.is_err(), "Malformed JSON must return Err");
+}
+
+// ============================================================================
+// PL04a (#429): reglas v2 — campos nuevos, AND/OR anidados, orden y límite.
+// ============================================================================
+
+async fn seed_v2_fields(pool: &SqlitePool) {
+    sqlx::query(
+        "UPDATE tracks SET duration_ms = 355000, play_count = 12, \
+         last_played = '2026-11-01 10:00:00', is_favorite = 1 WHERE id = 1",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE tracks SET duration_ms = 130000, play_count = 3, \
+         last_played = NULL, is_favorite = 0 WHERE id = 2",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE tracks SET duration_ms = 320000, play_count = 40, \
+         last_played = '2026-11-20 10:00:00', is_favorite = 1 WHERE id = 3",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE tracks SET duration_ms = 294000, play_count = 0, \
+         last_played = '2025-01-01 10:00:00', is_favorite = 0 WHERE id = 4",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+
+    // Descargadas: Bohemian Rhapsody y Billie Jean.
+    sqlx::query("INSERT INTO downloads (track_id, file_path) VALUES (1, '/tmp/one.flac'), (4, '/tmp/four.flac')")
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn test_v2_new_fields_filter() {
+    let pool = create_test_db().await;
+    seed_test_catalog(&pool).await;
+    seed_v2_fields(&pool).await;
+
+    async fn count(pool: &SqlitePool, rules: &str) -> i64 {
+        preview_smart_playlist_count_core(pool, rules)
+            .await
+            .expect("v2 preview count")
+    }
+
+    let album =
+        r#"{"version":2,"rules":[{"field":"album","operator":"contains","value":"thriller"}]}"#;
+    assert_eq!(count(&pool, album).await, 1, "álbum Thriller es la pista 4");
+
+    let short = r#"{"version":2,"rules":[{"field":"duration","operator":"lessThan","value":200}]}"#;
+    assert_eq!(count(&pool, short).await, 1, "menos de 200 s es la pista 2");
+
+    let plays =
+        r#"{"version":2,"rules":[{"field":"playCount","operator":"greaterThan","value":10}]}"#;
+    assert_eq!(
+        count(&pool, plays).await,
+        2,
+        "más de 10 reproducciones: 1 y 3"
+    );
+
+    let recent = r#"{"version":2,"rules":[{"field":"lastPlayed","operator":"greaterThanOrEqual","value":"2026-11-15"}]}"#;
+    assert_eq!(
+        count(&pool, recent).await,
+        1,
+        "último play reciente: pista 3"
+    );
+
+    let favorite = r#"{"version":2,"rules":[{"field":"favorite","operator":"is","value":"true"}]}"#;
+    assert_eq!(count(&pool, favorite).await, 2, "favoritas: pistas 1 y 3");
+
+    let downloaded =
+        r#"{"version":2,"rules":[{"field":"downloaded","operator":"is","value":"true"}]}"#;
+    assert_eq!(
+        count(&pool, downloaded).await,
+        2,
+        "descargadas: pistas 1 y 4"
+    );
+
+    let not_downloaded =
+        r#"{"version":2,"rules":[{"field":"downloaded","operator":"isNot","value":"true"}]}"#;
+    assert_eq!(
+        count(&pool, not_downloaded).await,
+        2,
+        "sin descarga: pistas 2 y 3"
+    );
+}
+
+#[tokio::test]
+async fn test_v2_nested_groups_and_precedence() {
+    let pool = create_test_db().await;
+    seed_test_catalog(&pool).await;
+    seed_v2_fields(&pool).await;
+
+    // (Rock AND 1975) OR (Electronic AND playCount > 10) -> pistas 1, 2 y 3.
+    let rules = r#"{
+        "version": 2,
+        "rules": [
+            {"match": "all", "rules": [
+                {"field": "genre", "operator": "contains", "value": "Rock"},
+                {"field": "year", "operator": "is", "value": "1975"}
+            ]},
+            {"match": "all", "rules": [
+                {"field": "genre", "operator": "is", "value": "Electronic"},
+                {"field": "playCount", "operator": "greaterThan", "value": 10}
+            ]}
+        ],
+        "match": "any"
+    }"#;
+    let count = preview_smart_playlist_count_core(&pool, rules)
+        .await
+        .expect("nested groups");
+    assert_eq!(count, 3, "OR de dos AND anidados");
+
+    // Precedencia: Rock AND (hires OR año 2001) -> sólo pista 2.
+    // Un AND/OR plano mal agrupado también incluiría la pista 3 (2001).
+    let precedence = r#"{
+        "version": 2,
+        "rules": [
+            {"field": "genre", "operator": "contains", "value": "Rock"},
+            {"match": "any", "rules": [
+                {"field": "quality", "operator": "is", "value": "hires"},
+                {"field": "year", "operator": "is", "value": "2001"}
+            ]}
+        ]
+    }"#;
+    let count = preview_smart_playlist_count_core(&pool, precedence)
+        .await
+        .expect("precedence");
+    assert_eq!(count, 1, "los paréntesis del grupo OR deben respetarse");
+}
+
+#[tokio::test]
+async fn test_v2_sort_and_limit_match_materialization_and_preview() {
+    let pool = create_test_db().await;
+    seed_test_catalog(&pool).await;
+    seed_v2_fields(&pool).await;
+
+    let rules = r#"{
+        "version": 2,
+        "rules": [{"field": "genre", "operator": "contains", "value": "Rock"}],
+        "sort": {"field": "playCount", "direction": "desc"},
+        "limit": 1
+    }"#;
+
+    let created = create_smart_playlist_core(&pool, "Top Rock", rules, Some(1))
+        .await
+        .expect("create sorted smart playlist");
+    assert_eq!(created.track_count, 1, "el límite recorta el resultado");
+
+    let materialized: Vec<(i64,)> = sqlx::query_as(
+        "SELECT track_id FROM playlist_tracks WHERE playlist_id = ? ORDER BY position ASC",
+    )
+    .bind(created.id)
+    .fetch_all(&pool)
+    .await
+    .expect("playlist_tracks");
+    assert_eq!(
+        materialized.into_iter().map(|(id,)| id).collect::<Vec<_>>(),
+        vec![1],
+        "playCount desc pone Bohemian Rhapsody (12) delante"
+    );
+
+    let preview = preview_smart_playlist_core(&pool, rules, 0, Some(100))
+        .await
+        .expect("preview v2");
+    assert_eq!(preview.count, created.track_count, "preview coincide");
+    assert_eq!(preview.tracks.len(), 1);
+    assert_eq!(preview.tracks[0].id, 1);
+    assert_eq!(preview.tracks[0].play_count, 12);
+
+    // Sin orden explícito, el desempate estable es id ascendente.
+    let default_order =
+        r#"{"version":2,"rules":[{"field":"genre","operator":"contains","value":"Rock"}]}"#;
+    let page = preview_smart_playlist_core(&pool, default_order, 1, Some(1))
+        .await
+        .expect("preview page");
+    assert_eq!(page.count, 2);
+    assert_eq!(page.offset, 1);
+    assert_eq!(page.tracks.len(), 1);
+    assert_eq!(page.tracks[0].id, 2, "offset 1 sobre id asc");
+}
+
+#[tokio::test]
+async fn test_v2_rejects_injection_and_out_of_range_values() {
+    let pool = create_test_db().await;
+    seed_test_catalog(&pool).await;
+
+    // Campo y operador fuera de la lista blanca.
+    let bad_field = r#"{"version":2,"rules":[{"field":"genre; DROP TABLE tracks; --","operator":"is","value":"Rock"}]}"#;
+    assert!(preview_smart_playlist_count_core(&pool, bad_field)
+        .await
+        .is_err());
+
+    let bad_operator =
+        r#"{"version":2,"rules":[{"field":"genre","operator":"= ? OR 1=1 --","value":"Rock"}]}"#;
+    assert!(preview_smart_playlist_count_core(&pool, bad_operator)
+        .await
+        .is_err());
+
+    let bad_sort =
+        r#"{"version":2,"rules":[],"sort":{"field":"title; DROP TABLE tracks","direction":"asc"}}"#;
+    assert!(preview_smart_playlist_count_core(&pool, bad_sort)
+        .await
+        .is_err());
+
+    let bad_direction =
+        r#"{"version":2,"rules":[],"sort":{"field":"title","direction":"asc; --"}}"#;
+    assert!(preview_smart_playlist_count_core(&pool, bad_direction)
+        .await
+        .is_err());
+
+    let limit_zero =
+        r#"{"version":2,"rules":[{"field":"genre","operator":"is","value":"Rock"}],"limit":0}"#;
+    assert!(preview_smart_playlist_count_core(&pool, limit_zero)
+        .await
+        .is_err());
+
+    let limit_over =
+        r#"{"version":2,"rules":[{"field":"genre","operator":"is","value":"Rock"}],"limit":10001}"#;
+    assert!(preview_smart_playlist_count_core(&pool, limit_over)
+        .await
+        .is_err());
+
+    // Un valor con SQL se liga como texto y no altera el resultado.
+    let injected_value =
+        r#"{"version":2,"rules":[{"field":"genre","operator":"is","value":"' OR 1=1 --"}]}"#;
+    let count = preview_smart_playlist_count_core(&pool, injected_value)
+        .await
+        .expect("el valor inyectado se liga como texto");
+    assert_eq!(count, 0, "no debe devolver todas las pistas");
+
+    let alive: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM tracks")
+        .fetch_one(&pool)
+        .await
+        .expect("la tabla tracks sigue existiendo");
+    assert_eq!(alive.0, 4);
+}
+
+#[tokio::test]
+async fn test_v1_payload_rules_still_read_as_flat_and() {
+    let pool = create_test_db().await;
+    seed_test_catalog(&pool).await;
+
+    // Payload v1 con nombre y auto_update sigue siendo un AND plano.
+    let v1_payload = r#"{
+        "name": "Viejas reglas",
+        "auto_update": true,
+        "rules": [
+            {"field": "genre", "operator": "contains", "value": "Rock"},
+            {"field": "quality", "operator": "is", "value": "hires"}
+        ]
+    }"#;
+    let count = preview_smart_playlist_count_core(&pool, v1_payload)
+        .await
+        .expect("v1 payload");
+    assert_eq!(count, 1, "Love of My Life (Rock + hires)");
+
+    // Un array v1 se materializa como siempre, sin orden ni límite nuevos.
+    let created = create_smart_playlist_core(
+        &pool,
+        "V1 Rock",
+        r#"[{"field":"genre","operator":"contains","value":"Rock"}]"#,
+        Some(1),
+    )
+    .await
+    .expect("create v1");
+    assert_eq!(created.track_count, 2);
+}
+
+#[tokio::test]
+async fn test_v2_preview_30k_items_under_threshold() {
+    let pool = create_test_db().await;
+    seed_test_catalog(&pool).await;
+
+    // Los triggers de mantenimiento (FTS5, saneado, normalización) multiplican
+    // el coste de 30k inserts y no participan en la consulta de smart rules.
+    let triggers: Vec<(String,)> =
+        sqlx::query_as("SELECT name FROM sqlite_master WHERE type = 'trigger'")
+            .fetch_all(&pool)
+            .await
+            .expect("list triggers");
+    for (name,) in triggers {
+        sqlx::query(&format!("DROP TRIGGER IF EXISTS \"{}\"", name))
+            .execute(&pool)
+            .await
+            .expect("drop test trigger");
+    }
+
+    // 30k pistas sintéticas en una sola sentencia (sin 30k round-trips).
+    sqlx::query(
+        r#"
+        WITH RECURSIVE seq(n) AS (
+            SELECT 1000
+            UNION ALL
+            SELECT n + 1 FROM seq WHERE n < 31000
+        )
+        INSERT INTO tracks (
+            id, title, album_id, genre, audio_quality, created_at,
+            duration_ms, play_count, is_favorite, last_played
+        )
+        SELECT
+            n,
+            'Track ' || n,
+            1,
+            CASE WHEN n % 2 = 0 THEN 'Rock' ELSE 'Pop' END,
+            'lossless',
+            '2023-01-01 10:00:00',
+            120000 + (n % 180) * 1000,
+            n % 50,
+            CASE WHEN n % 7 = 0 THEN 1 ELSE 0 END,
+            '2026-01-01 10:00:00'
+        FROM seq
+        "#,
+    )
+    .execute(&pool)
+    .await
+    .expect("seed 30k tracks");
+
+    let rules = r#"{
+        "version": 2,
+        "rules": [
+            {"field": "genre", "operator": "is", "value": "Rock"},
+            {"match": "any", "rules": [
+                {"field": "playCount", "operator": "greaterThan", "value": 40},
+                {"field": "favorite", "operator": "is", "value": "true"}
+            ]}
+        ],
+        "sort": {"field": "playCount", "direction": "desc"},
+        "limit": 500
+    }"#;
+
+    let started = Instant::now();
+    let preview = preview_smart_playlist_core(&pool, rules, 0, Some(100))
+        .await
+        .expect("30k preview");
+    let elapsed = started.elapsed();
+
+    // Mitad Rock; de ellas playCount>40 o favoritas (n%7=0): 15000/50=300
+    // con playCount 41..49 más los múltiplos de 7 -> el límite 500 recorta.
+    assert_eq!(preview.count, 500, "el límite superior del documento manda");
+    assert_eq!(preview.tracks.len(), 100, "primera página de 100");
+    assert!(
+        preview
+            .tracks
+            .windows(2)
+            .all(|pair| pair[0].play_count >= pair[1].play_count),
+        "orden playCount desc"
+    );
+    assert!(
+        elapsed.as_secs_f64() < 5.0,
+        "30k por debajo del umbral de 5 s (fue {:.3} s)",
+        elapsed.as_secs_f64()
+    );
 }
