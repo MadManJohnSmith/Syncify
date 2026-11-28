@@ -21,6 +21,7 @@ urlencoding = "2"
 
 [dev-dependencies]
 syncify-core-domain = { path = "../syncify-core-domain" }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "io-util"] }
 # The lyrics domain `fixtures` module is only for tests; same dev-only feature
 # pattern as src-tauri (resolver v2 keeps it out of production builds).
 syncify-lyrics-domain = { path = "../syncify-lyrics-domain", features = ["test-fixtures"] }
