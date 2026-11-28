@@ -17,6 +17,9 @@ use crate::models::{
     DestinationTrackMatch, MigrationItem, MigrationJob, MigrationOptions, MigrationPreviewResult,
     MigrationProgress, MigrationReport, MigrationTemplate, PlaylistPreview,
 };
+use crate::services::migration_journal::{
+    record_journal_entry, JournalCollection, NewJournalEntry, Preexistence,
+};
 use crate::services::playlist_migration::{
     mirror_playlist, ExistingPlaylist, PlaylistMirrorOptions, PlaylistMirrorRequest,
     PlaylistMirrorStatus, DEFAULT_PLAYLIST_MIRROR_CHUNK,
@@ -2452,6 +2455,45 @@ pub async fn record_migration_item_result(
     Ok(())
 }
 
+/// M07a (#425): journals the destination object behind one terminal item
+/// status — `transferred` was created by this job, `preexisting` was already
+/// there — before the item row closes, so a resume of a still-open row repeats
+/// it idempotently. A failed write leaves nothing to journal. Callers hold the
+/// destination lock, so the row that wrote the object is the first observation
+/// the journal keeps, never a sibling row that then saw it in the snapshot.
+#[allow(clippy::too_many_arguments)]
+async fn journal_item_outcome(
+    db: &sqlx::SqlitePool,
+    job_id: &str,
+    item_id: i64,
+    destination_service: &str,
+    destination_account_id: Option<i64>,
+    collection: JournalCollection,
+    status: &str,
+    destination_id: &str,
+) -> Result<(), String> {
+    let preexistence = match status {
+        "transferred" => Preexistence::Created,
+        "preexisting" => Preexistence::Preexisting,
+        _ => return Ok(()),
+    };
+    record_journal_entry(
+        db,
+        &NewJournalEntry {
+            job_id,
+            item_id: Some(item_id),
+            destination_service,
+            destination_account_id,
+            collection,
+            container_id: None,
+            destination_id,
+            preexistence,
+        },
+    )
+    .await
+    .map(|_| ())
+}
+
 /// Running job counters shared by the collection phases (tracks, albums and
 /// artists): the same three totals `migration_jobs` stores per job, folded by
 /// every phase the job runs.
@@ -2682,6 +2724,7 @@ fn emit_batch_progress<R: tauri::Runtime>(
 /// single-flight locks.
 struct TrackBatchContext<'a, G: TrackTransferGateway> {
     db: &'a sqlx::SqlitePool,
+    job_id: &'a str,
     destination_service: &'a str,
     destination_account_id: Option<i64>,
     gateway: &'a G,
@@ -2771,7 +2814,7 @@ async fn process_track_item<G: TrackTransferGateway>(
             retry_gateway(context.retry, || context.gateway.existing_tracks())
         })
         .await?;
-        if membership_contains(context.membership, dest_id).await {
+        let status = if membership_contains(context.membership, dest_id).await {
             "preexisting"
         } else {
             match retry_gateway(context.retry, || context.gateway.write_track(dest_id)).await {
@@ -2785,7 +2828,19 @@ async fn process_track_item<G: TrackTransferGateway>(
                     "failed"
                 }
             }
-        }
+        };
+        journal_item_outcome(
+            context.db,
+            context.job_id,
+            item_id,
+            context.destination_service,
+            context.destination_account_id,
+            JournalCollection::Tracks,
+            status,
+            dest_id,
+        )
+        .await?;
+        status
     } else {
         "failed"
     };
@@ -2950,6 +3005,7 @@ pub async fn run_track_collection_with_policy<G: TrackTransferGateway, R: tauri:
         let locks = DestinationLocks::new();
         let context = TrackBatchContext {
             db,
+            job_id,
             destination_service,
             destination_account_id,
             gateway,
@@ -3006,6 +3062,7 @@ pub async fn run_track_collection_with_policy<G: TrackTransferGateway, R: tauri:
 /// Shared state one album batch needs, same shape as [`TrackBatchContext`].
 struct AlbumBatchContext<'a, G: AlbumTransferGateway> {
     db: &'a sqlx::SqlitePool,
+    job_id: &'a str,
     destination_service: &'a str,
     destination_account_id: Option<i64>,
     gateway: &'a G,
@@ -3082,7 +3139,7 @@ async fn process_album_item<G: AlbumTransferGateway>(
             retry_gateway(context.retry, || context.gateway.existing_albums())
         })
         .await?;
-        if membership_contains(context.membership, dest_id).await {
+        let status = if membership_contains(context.membership, dest_id).await {
             "preexisting"
         } else {
             match retry_gateway(context.retry, || context.gateway.write_album(dest_id)).await {
@@ -3096,7 +3153,19 @@ async fn process_album_item<G: AlbumTransferGateway>(
                     "failed"
                 }
             }
-        }
+        };
+        journal_item_outcome(
+            context.db,
+            context.job_id,
+            item_id,
+            context.destination_service,
+            context.destination_account_id,
+            JournalCollection::Albums,
+            status,
+            dest_id,
+        )
+        .await?;
+        status
     } else {
         "failed"
     };
@@ -3264,6 +3333,7 @@ pub async fn run_album_collection_with_policy<G: AlbumTransferGateway, R: tauri:
         let locks = DestinationLocks::new();
         let context = AlbumBatchContext {
             db,
+            job_id,
             destination_service,
             destination_account_id,
             gateway,
@@ -3318,6 +3388,7 @@ pub async fn run_album_collection_with_policy<G: AlbumTransferGateway, R: tauri:
 /// Shared state one artist batch needs, same shape as [`AlbumBatchContext`].
 struct ArtistBatchContext<'a, G: ArtistTransferGateway> {
     db: &'a sqlx::SqlitePool,
+    job_id: &'a str,
     destination_service: &'a str,
     destination_account_id: Option<i64>,
     gateway: &'a G,
@@ -3394,7 +3465,7 @@ async fn process_artist_item<G: ArtistTransferGateway>(
             retry_gateway(context.retry, || context.gateway.existing_artists())
         })
         .await?;
-        if membership_contains(context.membership, dest_id).await {
+        let status = if membership_contains(context.membership, dest_id).await {
             "preexisting"
         } else {
             match retry_gateway(context.retry, || context.gateway.write_artist(dest_id)).await {
@@ -3408,7 +3479,19 @@ async fn process_artist_item<G: ArtistTransferGateway>(
                     "failed"
                 }
             }
-        }
+        };
+        journal_item_outcome(
+            context.db,
+            context.job_id,
+            item_id,
+            context.destination_service,
+            context.destination_account_id,
+            JournalCollection::Artists,
+            status,
+            dest_id,
+        )
+        .await?;
+        status
     } else {
         "failed"
     };
@@ -3577,6 +3660,7 @@ pub async fn run_artist_collection_with_policy<G: ArtistTransferGateway, R: taur
         let locks = DestinationLocks::new();
         let context = ArtistBatchContext {
             db,
+            job_id,
             destination_service,
             destination_account_id,
             gateway,
@@ -4158,6 +4242,7 @@ pub async fn start_migration<R: tauri::Runtime>(
                         if let Some(service_name) = clients.playlist_provider_name() {
                             let provider = DestinationPlaylistProvider::new(&clients, service_name);
                             let gateway = PlaylistWriteGateway::new(&provider);
+                            let mut created_playlists = std::collections::HashSet::new();
                             for (playlist_name, dest_ids) in playlists {
                                 if dest_ids.is_empty() {
                                     continue;
@@ -4206,6 +4291,32 @@ pub async fn start_migration<R: tauri::Runtime>(
                                         playlist_name,
                                         warning
                                     );
+                                }
+
+                                if let Some(playlist_id) = &report.playlist_id {
+                                    let appended = &request.track_ids
+                                        [..report.added_tracks.min(request.track_ids.len())];
+                                    let origin = if created_playlists.contains(playlist_id) {
+                                        PlaylistOrigin::CreatedEarlierByJob
+                                    } else if directory
+                                        .iter()
+                                        .any(|existing| &existing.playlist_id == playlist_id)
+                                    {
+                                        PlaylistOrigin::Preexisting
+                                    } else {
+                                        created_playlists.insert(playlist_id.clone());
+                                        PlaylistOrigin::CreatedNow
+                                    };
+                                    journal_playlist_mirror(
+                                        &state.db,
+                                        &job_id,
+                                        &destination_service,
+                                        effective_destination,
+                                        playlist_id,
+                                        origin,
+                                        appended,
+                                    )
+                                    .await;
                                 }
 
                                 // La lista creada en esta pasada entra en el
@@ -4305,6 +4416,75 @@ pub async fn start_migration<R: tauri::Runtime>(
     );
 
     Ok(job_id)
+}
+
+/// Where the playlist a mirror wrote to came from, as the playlist phase of
+/// `start_migration` sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlaylistOrigin {
+    /// Created by this mirror call.
+    CreatedNow,
+    /// Created by an earlier mirror call of the same job (merge by name).
+    CreatedEarlierByJob,
+    /// Listed on the destination before the phase started (merge by name).
+    Preexisting,
+}
+
+/// M07a (#425): journals one mirrored playlist. A playlist this job created is
+/// undone by deleting it, which takes its tracks along, so they are not
+/// journaled one by one. A preexisting playlist is journaled as such, and the
+/// tracks appended to it with unknown preexistence: the mirror never reads its
+/// prior membership, so undo must not remove them. Failures are logged and do
+/// not fail the job, the same rule as the rest of the playlist phase.
+async fn journal_playlist_mirror(
+    db: &sqlx::SqlitePool,
+    job_id: &str,
+    destination_service: &str,
+    destination_account_id: Option<i64>,
+    playlist_id: &str,
+    origin: PlaylistOrigin,
+    appended: &[String],
+) {
+    let playlist_preexistence = match origin {
+        PlaylistOrigin::CreatedNow => Preexistence::Created,
+        PlaylistOrigin::CreatedEarlierByJob => return,
+        PlaylistOrigin::Preexisting => Preexistence::Preexisting,
+    };
+    let playlist_entry = NewJournalEntry {
+        job_id,
+        item_id: None,
+        destination_service,
+        destination_account_id,
+        collection: JournalCollection::Playlists,
+        container_id: None,
+        destination_id: playlist_id,
+        preexistence: playlist_preexistence,
+    };
+    let mut entries = vec![playlist_entry];
+    if origin == PlaylistOrigin::Preexisting {
+        entries.extend(appended.iter().map(|track_id| NewJournalEntry {
+            job_id,
+            item_id: None,
+            destination_service,
+            destination_account_id,
+            collection: JournalCollection::PlaylistTracks,
+            container_id: Some(playlist_id),
+            destination_id: track_id,
+            preexistence: Preexistence::Unknown,
+        }));
+    }
+    for entry in &entries {
+        if let Err(error) = record_journal_entry(db, entry).await {
+            tracing::warn!(
+                "Migration {}: could not journal {:?} '{}' of playlist '{}': {}",
+                job_id,
+                entry.collection,
+                entry.destination_id,
+                playlist_id,
+                error
+            );
+        }
+    }
 }
 
 fn migration_runner_lock(job_id: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
@@ -5778,5 +5958,102 @@ mod migration_tests {
         let json = serde_json::to_value(&progress).expect("payload must serialize");
         assert_eq!(json["batch_created"], serde_json::json!(4));
         assert_eq!(json["batch_skipped"], serde_json::json!(1));
+    }
+
+    /// M07a (#425): a playlist the job created is journaled alone (deleting it
+    /// undoes its tracks), a merge into a preexisting one journals the
+    /// appended tracks with unknown preexistence, and a merge into a playlist
+    /// the job created earlier adds nothing.
+    #[tokio::test]
+    async fn playlist_mirror_journal_separates_created_and_merged_playlists() {
+        use crate::services::migration_journal::{list_journal, prepare_undo};
+
+        let db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&db).await.unwrap();
+        let account: i64 = sqlx::query_scalar(
+            "INSERT INTO accounts (service_id, email) SELECT id, 'dest@test.dev' FROM services WHERE name = 'qobuz' RETURNING id",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO migration_jobs (id, source_service, destination_service, options, status, destination_account_id) VALUES ('pl-job', 'spotify', 'qobuz', '{}', 'completed', ?)",
+        )
+        .bind(account)
+        .execute(&db)
+        .await
+        .unwrap();
+        let tracks = vec!["t-1".to_string(), "t-2".to_string()];
+
+        for (playlist, origin) in [
+            ("created", PlaylistOrigin::CreatedNow),
+            ("created", PlaylistOrigin::CreatedEarlierByJob),
+            ("users", PlaylistOrigin::Preexisting),
+        ] {
+            journal_playlist_mirror(
+                &db,
+                "pl-job",
+                "qobuz",
+                Some(account),
+                playlist,
+                origin,
+                &tracks,
+            )
+            .await;
+        }
+
+        let rows: Vec<_> = list_journal(&db, "pl-job")
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|e| {
+                (
+                    e.collection,
+                    e.container_id,
+                    e.destination_id,
+                    e.preexistence,
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                (
+                    JournalCollection::Playlists,
+                    None,
+                    "created".to_string(),
+                    Preexistence::Created
+                ),
+                (
+                    JournalCollection::Playlists,
+                    None,
+                    "users".to_string(),
+                    Preexistence::Preexisting
+                ),
+                (
+                    JournalCollection::PlaylistTracks,
+                    Some("users".to_string()),
+                    "t-1".to_string(),
+                    Preexistence::Unknown
+                ),
+                (
+                    JournalCollection::PlaylistTracks,
+                    Some("users".to_string()),
+                    "t-2".to_string(),
+                    Preexistence::Unknown
+                ),
+            ]
+        );
+        let plan = prepare_undo(&db, "pl-job").await.unwrap();
+        let planned: Vec<_> = plan
+            .to_undo
+            .iter()
+            .map(|e| e.destination_id.as_str())
+            .collect();
+        assert_eq!(planned, vec!["created"]);
     }
 }
