@@ -16,7 +16,7 @@ use syncify_tauri_lib::commands::settings::{
 use syncify_tauri_lib::sync::profile::{
     self, AccountSyncOverride, ProfileSource, ServiceSyncDefaults, SyncCollections, SyncMode,
     SyncProfileUpdate, BIDIRECTIONAL_UNAVAILABLE_REASON, DEFAULT_INTERVAL_HOURS,
-    MIRROR_ENGINE_UNAVAILABLE_REASON,
+    STRICT_MIRROR_UNAVAILABLE_REASON,
 };
 
 async fn setup_test_db() -> sqlx::SqlitePool {
@@ -217,11 +217,11 @@ fn resolve_account_override_wins_on_mode_collections_and_interval() {
     assert_eq!(profile.collections_source, ProfileSource::Account);
 }
 
-/// Criterio 3: el bidireccional existe, está deshabilitado y lleva su motivo.
-/// Los modos espejo tampoco son seleccionables hasta que exista su motor: la
-/// UI no debe ofrecer un modo que nadie ejecuta.
+/// Criterio 3: el bidireccional y el espejo estricto existen, están
+/// deshabilitados y llevan su motivo. `mirror_quarantine` ya tiene motor
+/// (T07/#413) y se ofrece como seleccionable.
 #[test]
-fn resolve_exposes_only_import_only_as_selectable() {
+fn resolve_offers_import_only_and_mirror_quarantine() {
     let service = service_defaults(
         SyncMode::ImportOnly,
         DEFAULT_INTERVAL_HOURS,
@@ -238,16 +238,17 @@ fn resolve_exposes_only_import_only_as_selectable() {
             .unwrap_or_else(|| panic!("{:?} must be modelled", mode))
     };
 
-    assert!(option(SyncMode::ImportOnly).enabled);
-    assert_eq!(option(SyncMode::ImportOnly).reason, None);
-    for mode in [SyncMode::MirrorQuarantine, SyncMode::StrictMirror] {
-        assert!(!option(mode).enabled, "{mode:?} has no engine yet");
-        assert_eq!(
-            option(mode).reason,
-            Some(MIRROR_ENGINE_UNAVAILABLE_REASON),
-            "{mode:?} must name why it is unavailable"
-        );
+    for mode in [SyncMode::ImportOnly, SyncMode::MirrorQuarantine] {
+        assert!(option(mode).enabled, "{mode:?} has an engine");
+        assert_eq!(option(mode).reason, None);
     }
+    assert!(SyncMode::MirrorQuarantine.reconciles_on_sweep());
+    assert!(!SyncMode::ImportOnly.reconciles_on_sweep());
+    assert!(!option(SyncMode::StrictMirror).enabled);
+    assert_eq!(
+        option(SyncMode::StrictMirror).reason,
+        Some(STRICT_MIRROR_UNAVAILABLE_REASON)
+    );
     assert!(!option(SyncMode::Bidirectional).enabled);
     assert_eq!(
         option(SyncMode::Bidirectional).reason,
@@ -360,17 +361,28 @@ async fn disabled_toggle_excludes_the_account_from_bulk_services() {
     assert!(!loaded.enabled);
 }
 
-/// Validación: ningún modo sin motor se puede seleccionar, y cada uno nombra
-/// su motivo en el error.
+/// Validación: el espejo con cuarentena ya se guarda porque tiene motor; los
+/// modos sin motor se rechazan y cada uno nombra su motivo en el error.
 #[tokio::test]
-async fn update_rejects_modes_without_an_engine() {
+async fn update_accepts_mirror_quarantine_and_rejects_modes_without_an_engine() {
     let pool = setup_test_db().await;
     let (account_id, _) = seed_account(&pool, "qobuz").await;
 
+    let mirror = SyncProfileUpdate {
+        enabled: true,
+        mode: Some("mirror_quarantine".to_string()),
+        interval_hours: None,
+        collections: None,
+    };
+    let saved = profile::save_account_profile(&pool, account_id, &mirror)
+        .await
+        .expect("el espejo con cuarentena tiene motor");
+    assert_eq!(saved.mode, SyncMode::MirrorQuarantine);
+    assert_eq!(saved.mode_source, ProfileSource::Account);
+
     for (raw, reason) in [
         ("bidirectional", BIDIRECTIONAL_UNAVAILABLE_REASON),
-        ("mirror_quarantine", MIRROR_ENGINE_UNAVAILABLE_REASON),
-        ("strict_mirror", MIRROR_ENGINE_UNAVAILABLE_REASON),
+        ("strict_mirror", STRICT_MIRROR_UNAVAILABLE_REASON),
     ] {
         let update = SyncProfileUpdate {
             enabled: true,

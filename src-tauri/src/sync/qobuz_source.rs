@@ -136,6 +136,16 @@ impl LibrarySource for QobuzLibrarySource<'_> {
         QOBUZ_FAVORITES_PAGE_SIZE
     }
 
+    /// El id que el importador guarda en `track_sources.service_track_id` y
+    /// en la pertenencia (`track.id` del ítem Qobuz). Solo los favoritos de
+    /// este corte se reconcilian; un ítem sin id queda ilegible y desactiva
+    /// la conciliación de la corrida.
+    fn favorite_provider_track_id(&self, item: &serde_json::Value) -> Option<String> {
+        item.get("id")
+            .and_then(|id| id.as_i64())
+            .map(|id| id.to_string())
+    }
+
     async fn fetch_favorites_page(&self, offset: i64) -> Result<FavoritesPage, SourceError> {
         let params = vec![
             ("type", "tracks".to_string()),

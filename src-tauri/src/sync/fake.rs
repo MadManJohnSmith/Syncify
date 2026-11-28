@@ -106,6 +106,14 @@ impl LibrarySource for FakeLibrarySource {
         &self.service
     }
 
+    /// Los fixtures del job llevan el id del proveedor en `id`; sin él el
+    /// ítem es ilegible y la conciliación del modo espejo se omite.
+    fn favorite_provider_track_id(&self, item: &serde_json::Value) -> Option<String> {
+        item.get("id")
+            .and_then(|id| id.as_i64())
+            .map(|id| id.to_string())
+    }
+
     async fn fetch_favorites_page(&self, offset: i64) -> Result<FavoritesPage, SourceError> {
         let mut state = self.state.lock().expect("fake state");
         let fetch_index = state.offsets_seen.len();
