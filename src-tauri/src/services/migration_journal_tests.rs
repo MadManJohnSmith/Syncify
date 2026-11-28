@@ -328,16 +328,43 @@ async fn undo_removes_only_what_the_job_created_and_keeps_preexisting() {
     let account = seed_account(&pool, "dest").await;
     seed_job(&pool, "job", "completed", Some(account)).await;
     for (collection, id, preexistence) in [
-        (JournalCollection::Tracks, "created-track", Preexistence::Created),
-        (JournalCollection::Tracks, "user-track", Preexistence::Preexisting),
-        (JournalCollection::Albums, "created-album", Preexistence::Created),
-        (JournalCollection::Artists, "user-artist", Preexistence::Preexisting),
-        (JournalCollection::Playlists, "created-pl", Preexistence::Created),
-        (JournalCollection::Playlists, "user-pl", Preexistence::Preexisting),
+        (
+            JournalCollection::Tracks,
+            "created-track",
+            Preexistence::Created,
+        ),
+        (
+            JournalCollection::Tracks,
+            "user-track",
+            Preexistence::Preexisting,
+        ),
+        (
+            JournalCollection::Albums,
+            "created-album",
+            Preexistence::Created,
+        ),
+        (
+            JournalCollection::Artists,
+            "user-artist",
+            Preexistence::Preexisting,
+        ),
+        (
+            JournalCollection::Playlists,
+            "created-pl",
+            Preexistence::Created,
+        ),
+        (
+            JournalCollection::Playlists,
+            "user-pl",
+            Preexistence::Preexisting,
+        ),
     ] {
-        record_journal_entry(&pool, &entry("job", Some(account), collection, id, preexistence))
-            .await
-            .unwrap();
+        record_journal_entry(
+            &pool,
+            &entry("job", Some(account), collection, id, preexistence),
+        )
+        .await
+        .unwrap();
     }
     let mut appended = entry(
         "job",
@@ -355,7 +382,10 @@ async fn undo_removes_only_what_the_job_created_and_keeps_preexisting() {
         .iter()
         .map(|e| e.destination_id.as_str())
         .collect();
-    assert_eq!(planned, vec!["created-pl", "created-track", "created-album"]);
+    assert_eq!(
+        planned,
+        vec!["created-pl", "created-track", "created-album"]
+    );
     let skipped: Vec<_> = plan
         .skipped
         .iter()
@@ -425,14 +455,20 @@ async fn undo_failures_are_recorded_per_item_and_retried() {
     gateway.failing.insert("rejected-track".to_string());
     gateway.unsupported.insert(JournalCollection::Artists);
     let report = execute_undo(&pool, "job", &gateway).await.unwrap();
-    assert_eq!((report.undone, report.failed, report.unsupported), (1, 1, 1));
+    assert_eq!(
+        (report.undone, report.failed, report.unsupported),
+        (1, 1, 1)
+    );
     let rejected = report
         .items
         .iter()
         .find(|item| item.destination_id == "rejected-track")
         .unwrap();
     assert_eq!(rejected.state, JournalState::UndoFailed);
-    assert_eq!(rejected.error.as_deref(), Some("HTTP 403 removing rejected-track"));
+    assert_eq!(
+        rejected.error.as_deref(),
+        Some("HTTP 403 removing rejected-track")
+    );
 
     let failures = list_undo_failures(&pool, "job").await.unwrap();
     let failures: Vec<_> = failures
@@ -579,7 +615,10 @@ async fn upgrade_from_0123_keeps_history_and_journals_new_writes() {
         .unwrap();
     let after_delete = prepare_undo(&pool, "legacy-job").await.unwrap();
     assert_eq!(after_delete.skipped.len(), 1);
-    assert_eq!(after_delete.skipped[0].reason, UndoSkipReason::AccountMissing);
+    assert_eq!(
+        after_delete.skipped[0].reason,
+        UndoSkipReason::AccountMissing
+    );
 
     // Borrar el job se lleva su journal.
     sqlx::query("DELETE FROM migration_jobs WHERE id = 'legacy-job'")
