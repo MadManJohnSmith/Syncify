@@ -685,6 +685,8 @@ describe('PL-08, PL-09, PL-10, PL-04, PL-05: Reproductor Completo & StatusBar Ce
 
       const panel = docQuery('[data-testid="panel-lyrics"]')!
       expect(panel.textContent).toContain('No lyrics available for this track')
+      expect(panel.textContent).toContain('Lyrics are fetched automatically, or you can search your enabled sources.')
+      expect(panel.textContent).not.toContain('Genius')
 
       const searchBtn = Array.from(panel.querySelectorAll('button')).find((button) =>
         button.textContent?.includes('Search for lyrics now'),
