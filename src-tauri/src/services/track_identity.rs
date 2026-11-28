@@ -8,7 +8,9 @@
 //!   * **Huella después.** Sin ISRC local, la evidencia es artista + título +
 //!     duración dentro de [`DURATION_TOLERANCE_MS`]. Los tres tienen que
 //!     coincidir: **el título por sí solo nunca enlaza**, y una duración que
-//!     falta no es evidencia de que la grabación sea la misma.
+//!     falta no es evidencia de que la grabación sea la misma. El crédito de
+//!     invitados (`(feat. …)`, `feat. …`) se separa en título y artista: es un
+//!     crédito, no otra edición, y es la forma en que el motor guarda el Track.
 //!   * **Lo ambiguo no se fusiona.** Si la huella encuentra más de un Track, se
 //!     devuelve [`IdentityOutcome::Ambiguous`] con la evidencia de ambos lados
 //!     para que el llamador la registre en `track_identity_reviews` (0115) y
@@ -98,12 +100,25 @@ fn normalize_identity_text(raw: &str) -> String {
         .to_lowercase()
 }
 
+/// Crédito sin la parte de invitados. «Song (feat. Guest)» y «Song» son la
+/// misma grabación: el invitado es un crédito, no otra edición. Es la misma
+/// separación que `EnrichmentEngine::enrich_and_persist_sync_track` aplica
+/// antes de guardar el Track (`clean_title_and_extract_featured`), así que la
+/// huella compara la forma que la base realmente conserva. Las marcas de
+/// edición («(Live)», «(Remaster)») siguen siendo evidencia y no se tocan.
+fn without_featured_credit(raw: &str) -> String {
+    let (base, _) = syncify_core_domain::metadata::clean_title_and_extract_featured(raw);
+    base
+}
+
 fn normalize_artist(raw: &str) -> String {
-    normalize_identity_text(&strip_artist_role_annotations(raw))
+    normalize_identity_text(&without_featured_credit(&strip_artist_role_annotations(
+        raw,
+    )))
 }
 
 fn normalize_title(raw: &str) -> String {
-    normalize_identity_text(raw)
+    normalize_identity_text(&without_featured_credit(raw))
 }
 
 /// Forma canónica de un ISRC: sin guiones ni espacios y en mayúsculas.
@@ -542,6 +557,45 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(otro, IdentityOutcome::New);
+    }
+
+    /// Q-13 (#265): el crédito de invitados es un crédito, no otra grabación.
+    /// El motor guarda el Track sin «(feat. …)» y con el invitado como artista
+    /// `featured`; la huella tiene que comparar esa misma forma o el mismo
+    /// recording importado desde otro ítem crea un Track nuevo en cada pasada.
+    #[tokio::test]
+    async fn el_credito_de_invitado_no_rompe_la_huella() {
+        let pool = pool().await;
+        let mut conn = pool.acquire().await.unwrap();
+        let existing = track(&mut conn, "Daft Punk", "Aerodynamic", 212_000, None).await;
+
+        assert_eq!(
+            resolve_identity(
+                &mut conn,
+                &request(
+                    "Daft Punk feat. Guest",
+                    "Aerodynamic (feat. Guest)",
+                    Some(211_700)
+                ),
+            )
+            .await
+            .unwrap(),
+            IdentityOutcome::Linked {
+                track_id: existing,
+                basis: IdentityBasis::Fingerprint
+            }
+        );
+
+        // La marca de edición sigue separando: «Live» no es un invitado.
+        assert_eq!(
+            resolve_identity(
+                &mut conn,
+                &request("Daft Punk", "Aerodynamic (Live)", Some(211_000)),
+            )
+            .await
+            .unwrap(),
+            IdentityOutcome::New
+        );
     }
 
     #[tokio::test]
