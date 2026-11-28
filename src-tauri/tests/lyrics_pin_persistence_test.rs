@@ -244,6 +244,12 @@ async fn test_pin_candidate_accepts_the_version_wire_id() {
         .expect("hay candidatas");
     assert_eq!(active.id, coarse, "gana el Pin sobre el nivel más fino");
     assert_ne!(active.id, fine);
+
+    // Un id de frontera sin rango no debe desbordar al negarlo.
+    let error = pin_candidate(&pool, track, i64::MIN)
+        .await
+        .expect_err("id fuera de rango");
+    assert!(error.contains("out of range"), "{error}");
 }
 
 /// El re-fetch karaoke reescribe la fila histórica en su sitio. Si el usuario
