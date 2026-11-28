@@ -13,6 +13,16 @@
       <span class="text-[11px] px-1.5 py-0.5 rounded-full border border-gray-300/60 dark:border-border-dark text-text-secondary">
         {{ provider.provider }}
       </span>
+      <button
+        @click="emit('downloadAlbum')"
+        :disabled="tracks.length === 0"
+        class="ml-auto flex items-center gap-1 px-2.5 py-1 rounded-lg bg-primary/10 text-primary text-xs font-semibold hover:bg-primary/20 disabled:opacity-50 disabled:cursor-not-allowed"
+        title="Download album from catalog"
+        data-testid="catalog-detail-download-album"
+      >
+        <span class="material-symbols-outlined text-[16px]">download</span>
+        Download album
+      </button>
     </div>
 
     <div class="flex items-start gap-4 rounded-xl border border-gray-200 dark:border-border-dark p-4">
@@ -87,6 +97,14 @@
             >
               <span class="material-symbols-outlined text-[18px]">queue_music</span>
             </button>
+            <button
+              @click="emit('download', track)"
+              class="p-1.5 rounded-full hover:bg-gray-100 dark:hover:bg-surface-highlight/60 text-text-secondary hover:text-primary"
+              title="Download from catalog"
+              data-testid="catalog-detail-download"
+            >
+              <span class="material-symbols-outlined text-[18px]">download</span>
+            </button>
           </div>
         </li>
       </ul>
@@ -97,7 +115,9 @@
 <script setup lang="ts">
 /**
  * Ficha de álbum del catálogo (P10b, #409): pistas del álbum abierto con
- * reproducir/encolar como entradas efímeras. No descarga: eso es P17 (#148).
+ * reproducir/encolar como entradas efímeras. La descarga (P17, #148) se emite
+ * hacia `SearchView`, que la convierte en un job D07; esta ficha no llama IPC
+ * de descargas.
  */
 import { computed } from 'vue'
 import TrackCover from '@/components/TrackCover.vue'
@@ -122,6 +142,8 @@ const emit = defineEmits<{
   close: []
   play: [track: CatalogTrack]
   queue: [track: CatalogTrack]
+  download: [track: CatalogTrack]
+  downloadAlbum: []
   openArtist: [name: string]
 }>()
 
