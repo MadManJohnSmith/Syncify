@@ -90,3 +90,28 @@ export interface LyricsConfig {
     retry_failed: boolean;
     retry_frequency: string;
 }
+
+// ==============================================
+// LY04b (#419): LYRICS SOURCE CREDENTIALS
+// ==============================================
+
+/** Wire contract of `LyricsSourceCredentialStatus` (commands/lyrics.rs). */
+export interface LyricsSourceCredentialStatus {
+    provider_id: string;
+    setting_key: string;
+    credential_required: boolean;
+    configured: boolean;
+    /** `••••ab12` when configured; never the secret itself. */
+    masked: string | null;
+    source: 'settings' | 'env' | 'none';
+}
+
+/** Desenlace tipado de la sonda de LY04a. */
+export type LyricsSourceProbeStatus = 'ok' | 'missing_credential' | 'source_unavailable';
+
+/** Wire contract of `LyricsSourceProbe` (syncify-lyrics-engine::probe). */
+export interface LyricsSourceProbe {
+    provider_id: string;
+    status: LyricsSourceProbeStatus;
+    detail: string | null;
+}
