@@ -13,13 +13,14 @@ use super::environment::{
     select_backend, EnvironmentFingerprint,
 };
 use super::policy::{
-    decide, AttemptLedger, CompositionMode, PolicyInput, ProbeOutcome, RenderingRoute,
+    decide, recovery_override, AttemptLedger, CompositionMode, PolicyInput, ProbeOutcome,
+    RenderingRoute, COMPATIBLE_ARG, COMPOSITION_MODE_ARG, COMPOSITION_MODE_ENV,
 };
-use super::report::{assess, Backend, FrameAssessment, ProbeEvidence, Verdict};
+use super::report::{assess, Assessment, Backend, FrameAssessment, ProbeEvidence, Verdict};
 use super::supervisor::{supervise, Supervision};
 use super::{
     changed_pixels, configure_child_environment, evidence_assessment, parse_evidence_bytes,
-    pixel_stats, supervision_failure,
+    pixel_stats, supervision_failure, ProbeReport,
 };
 use crate::cmd_utils::create_tokio_command;
 
@@ -796,4 +797,221 @@ fn wk04_modes_parse_strictly_and_verdicts_map_without_upgrading() {
         ProbeOutcome::from_verdict(Verdict::Skipped),
         ProbeOutcome::Skipped
     );
+}
+
+fn recovery_args(values: &[&str]) -> Vec<OsString> {
+    values.iter().map(OsString::from).collect()
+}
+
+#[test]
+fn wk03a_recovery_names_and_default_are_stable() {
+    // Estos nombres son la interfaz de recuperación documentada: un script o
+    // un lanzador los cita textualmente y no pueden cambiar sin actualizar la
+    // doc del módulo y la cola.
+    assert_eq!(COMPOSITION_MODE_ARG, "--syncify-composition-mode");
+    assert_eq!(COMPATIBLE_ARG, "--syncify-compatible");
+    assert_eq!(COMPOSITION_MODE_ENV, "SYNCIFY_COMPOSITION_MODE");
+    assert_eq!(CompositionMode::default(), CompositionMode::Compatible);
+}
+
+#[test]
+fn wk03a_recovery_is_absent_without_argument_or_environment() {
+    assert_eq!(recovery_override(Vec::new(), None), None);
+    assert_eq!(
+        recovery_override(
+            recovery_args(&["--other", "--syncify-webkit-probe-child"]),
+            None
+        ),
+        None
+    );
+    // Un parecido no es la bandera: no debe forzar nada.
+    assert_eq!(
+        recovery_override(recovery_args(&["--syncify-compatible=1"]), None),
+        None
+    );
+    assert_eq!(
+        recovery_override(recovery_args(&["--syncify-composition"]), None),
+        None
+    );
+}
+
+#[test]
+fn wk03a_argument_and_environment_resolve_the_three_modes() {
+    for mode in [
+        CompositionMode::Compatible,
+        CompositionMode::Auto,
+        CompositionMode::Accelerated,
+    ] {
+        let inline = format!("{COMPOSITION_MODE_ARG}={}", mode.as_str());
+        assert_eq!(
+            recovery_override(recovery_args(&[&inline]), None),
+            Some(mode),
+            "{inline}"
+        );
+        assert_eq!(
+            recovery_override(recovery_args(&[COMPOSITION_MODE_ARG, mode.as_str()]), None),
+            Some(mode),
+            "argumento separado {mode:?}"
+        );
+        assert_eq!(
+            recovery_override(Vec::new(), Some(OsStr::new(mode.as_str()))),
+            Some(mode),
+            "entorno {mode:?}"
+        );
+    }
+}
+
+#[test]
+fn wk03a_emergency_flag_and_argument_outrank_environment() {
+    let env = OsStr::new("accelerated");
+
+    // La bandera de emergencia gana sobre la variable y sobre un argumento
+    // acelerado, aparezca antes o después.
+    for args in [
+        recovery_args(&[COMPATIBLE_ARG]),
+        recovery_args(&["--syncify-composition-mode=accelerated", COMPATIBLE_ARG]),
+        recovery_args(&[COMPATIBLE_ARG, "--syncify-composition-mode=accelerated"]),
+    ] {
+        assert_eq!(
+            recovery_override(args, Some(env)),
+            Some(CompositionMode::Compatible)
+        );
+    }
+
+    // El argumento manda sobre la variable; si se repite, manda el último.
+    assert_eq!(
+        recovery_override(
+            recovery_args(&["--syncify-composition-mode=compatible"]),
+            Some(env)
+        ),
+        Some(CompositionMode::Compatible)
+    );
+    assert_eq!(
+        recovery_override(
+            recovery_args(&[
+                "--syncify-composition-mode=accelerated",
+                "--syncify-composition-mode=auto",
+            ]),
+            Some(env)
+        ),
+        Some(CompositionMode::Auto)
+    );
+}
+
+#[test]
+fn wk03a_malformed_recovery_falls_back_to_compatible_never_accelerated() {
+    for arg in [
+        "--syncify-composition-mode=",
+        "--syncify-composition-mode=acelerado",
+        "--syncify-composition-mode=yes",
+        "--syncify-composition-mode=1",
+    ] {
+        assert_eq!(
+            recovery_override(recovery_args(&[arg]), None),
+            Some(CompositionMode::Compatible),
+            "{arg}"
+        );
+    }
+
+    // La bandera sin valor es la vía de emergencia más corta.
+    assert_eq!(
+        recovery_override(recovery_args(&[COMPOSITION_MODE_ARG]), None),
+        Some(CompositionMode::Compatible)
+    );
+
+    for value in ["", "  ", "Acelerado", "true"] {
+        assert_eq!(
+            recovery_override(Vec::new(), Some(OsStr::new(value))),
+            Some(CompositionMode::Compatible),
+            "entorno {value:?}"
+        );
+    }
+}
+
+#[test]
+fn wk03a_recovery_compatible_outranks_auto_detection() {
+    let ledger = AttemptLedger::default();
+    let override_mode = recovery_override(
+        recovery_args(&[COMPATIBLE_ARG]),
+        Some(OsStr::new("accelerated")),
+    );
+    let decision = decide(&policy_input(
+        override_mode,
+        CompositionMode::Accelerated,
+        ProbeOutcome::Supported,
+        true,
+        "fp-a",
+        &ledger,
+    ));
+    assert_eq!(decision.route, RenderingRoute::Compatible);
+    assert_eq!(decision.reason, "override-compatible");
+}
+
+#[test]
+fn wk03a_auto_acceleration_is_reversible_from_outside_the_ui() {
+    let ledger = AttemptLedger::default();
+    let chosen = decide(&policy_input(
+        Some(CompositionMode::Auto),
+        CompositionMode::Auto,
+        ProbeOutcome::Supported,
+        true,
+        "fp-a",
+        &ledger,
+    ));
+    assert_eq!(chosen.route, RenderingRoute::Accelerated);
+
+    // Si esa ruta deja la pantalla negra, el siguiente arranque fuerza
+    // compatible desde la terminal sin tocar la preferencia persistida.
+    let recovered = decide(&policy_input(
+        recovery_override(recovery_args(&[COMPATIBLE_ARG]), None),
+        CompositionMode::Auto,
+        ProbeOutcome::Supported,
+        true,
+        "fp-a",
+        &ledger,
+    ));
+    assert_eq!(recovered.route, RenderingRoute::Compatible);
+    assert_eq!(recovered.reason, "override-compatible");
+}
+
+#[test]
+fn wk03a_recovery_accelerated_is_explicit_and_ignores_probe_and_ledger() {
+    let mut ledger = AttemptLedger::default();
+    ledger.record_failure("fp-a");
+    let override_mode = recovery_override(
+        recovery_args(&["--syncify-composition-mode=accelerated"]),
+        None,
+    );
+    let decision = decide(&policy_input(
+        override_mode,
+        CompositionMode::Compatible,
+        ProbeOutcome::Unsupported,
+        false,
+        "fp-a",
+        &ledger,
+    ));
+    assert_eq!(decision.route, RenderingRoute::Accelerated);
+    assert_eq!(decision.reason, "override-accelerated");
+}
+
+#[test]
+fn wk03a_probe_report_exposes_outcome_and_fingerprint_for_the_policy() {
+    let fingerprint = EnvironmentFingerprint::minimal(Some(Backend::X11));
+    let key = fingerprint.key();
+    let report = ProbeReport {
+        fingerprint,
+        backend: Some(Backend::X11),
+        supervision: Supervision::default(),
+        evidence: None,
+        assessment: Assessment {
+            verdict: Verdict::Supported,
+            frame: FrameAssessment::ContentObserved,
+            reason: "test",
+        },
+        diagnostics: Vec::new(),
+        elapsed_ms: 0,
+    };
+    assert_eq!(report.outcome(), ProbeOutcome::Supported);
+    assert_eq!(report.fingerprint_key(), key);
+    assert!(!report.fingerprint_complete());
 }
