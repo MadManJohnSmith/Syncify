@@ -10,6 +10,8 @@
 //! por construcción, no por duplicación.
 
 use super::events::{SyncRunEmitter, SyncRunEvent};
+use super::mirror::{self, MirrorSweep};
+use super::profile as sync_profile;
 use super::runs;
 use super::source::LibrarySource;
 use crate::commands::progress::SyncProgressEmitter;
@@ -160,12 +162,16 @@ where
         started,
     };
 
+    // El adaptador se envuelve para retener los ids del proveedor que el
+    // importador consume: la conciliación del espejo no cuesta llamadas
+    // extra porque el barrido ya ocurre (ADR-0006, decisión 12).
+    let sweep = MirrorSweep::new(source);
     let phase = sync_qobuz_favorites_phase(
         db,
         &meta.service,
         meta.account_id,
         service_id,
-        source,
+        &sweep,
         prefs,
         Some(&relay),
         &enrichment_engine,
@@ -199,6 +205,44 @@ where
             return Err(error);
         }
     };
+
+    // Conciliación del modo espejo: solo tras un barrido COMPLETO y sin
+    // huecos. Un barrido parcial no demuestra que lo ausente sea una baja, y
+    // `import_only` no concilia (criterio 3 del issue #413). La restauración
+    // ocurre en esta misma llamada cuando la entidad reaparece.
+    let reconciles_mirror = sync_profile::load_sync_profile(db, meta.account_id)
+        .await
+        .map(|profile| profile.mode.reconciles_on_sweep())
+        .unwrap_or_else(|error| {
+            tracing::warn!(
+                "sync run {}: cannot resolve the sync profile for mirror reconciliation: {}",
+                meta.run_id,
+                error
+            );
+            false
+        });
+    if reconciles_mirror
+        && matches!(&phase, QobuzFavoritesOutcome::Completed)
+        && arm.errors.is_empty()
+    {
+        match sweep.ids() {
+            Some(present) => {
+                match mirror::reconcile_favorites(db, meta.account_id, service_id, &present).await {
+                    Ok(outcome) => tracing::info!(
+                        "sync run {}: mirror reconciliation marked {} and restored {} favorite(s)",
+                        meta.run_id,
+                        outcome.quarantined,
+                        outcome.restored
+                    ),
+                    Err(error) => arm.errors.push(error),
+                }
+            }
+            None => tracing::warn!(
+                "sync run {}: the adapter could not identify every favorite; mirror reconciliation skipped",
+                meta.run_id
+            ),
+        }
+    }
 
     let (status, message) = match phase {
         QobuzFavoritesOutcome::AuthFailed(msg) => {
