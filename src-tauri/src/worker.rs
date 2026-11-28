@@ -1583,6 +1583,21 @@ impl DownloadWorker {
                             .execute(&self.db),
                         )
                         .await;
+                        if let Err(error) =
+                            crate::services::lyrics_versions::record_legacy_observation(
+                                &self.db,
+                                tid,
+                                "sidecar",
+                                None,
+                                "lrc",
+                                Some("line"),
+                                &content,
+                                is_embedded,
+                            )
+                            .await
+                        {
+                            tracing::warn!(track_id = tid, error = %error, "Non-fatal: failed to record lyrics version");
+                        }
                     }
                 }
             }

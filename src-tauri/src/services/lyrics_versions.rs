@@ -10,30 +10,151 @@
 //! Este módulo es la única puerta de escritura del almacén nuevo: normaliza la
 //! identidad (minúsculas, sin espacios sobrantes, `und` para idioma
 //! desconocido), calcula la huella y hace idempotente la repetición de una
-//! observación. No conoce IPC ni la UI; tampoco decide qué versión está activa.
+//! observación. También resuelve la **Versión activa** sobre la unión del
+//! almacén nuevo con las filas del antiguo, que no se migran (ADR-0018).
 //!
 //! ```text
 //! identidad de una versión:
 //!   (track_id, provider_id, language, format) + content_hash
 //!
-//! active version (lo resuelve #411, no este módulo):
-//!   sync_level → idioma preferido → prioridad de la Fuente
+//! Versión activa (LY08b, issue #411):
+//!   pin → sync_level (más fino gana) → idioma preferido → prioridad de Fuente
 //! ```
 //!
 //! `provider_id` es el identificador canónico del catálogo de Fuentes
 //! (`lyrics_provider_settings.provider_id`), no el nombre de presentación que
 //! guarda `lyrics.source`. El pin (`pinned_at`) vive en la fila de la versión y
 //! el índice parcial de la migración garantiza como mucho uno por pista.
+//!
+//! Las filas antiguas de `lyrics` se proyectan a la misma forma con
+//! [`legacy_provider_id`] (etiquetas y hosts históricos → id canónico) y con el
+//! Nivel de sincronía que la fila ya guardaba; cuando falta, se infiere de la
+//! forma más conservadora (`lrc`/`ttml` → `line`, el resto → `none`) y nunca se
+//! usa el formato como criterio de prioridad.
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sqlx::{FromRow, SqlitePool};
+use sqlx::{Executor, FromRow, Sqlite, SqlitePool};
 
 /// Idioma de una versión cuando ninguna evidencia permite determinarlo.
 pub const UNKNOWN_LANGUAGE: &str = "und";
 
 /// Niveles de sincronía aceptados por el esquema, del más fino al más grueso.
 pub const SYNC_LEVELS: [&str; 4] = ["syllable", "word", "line", "none"];
+
+/// Rango de orden del Nivel de sincronía: menor gana (más fino primero).
+pub fn sync_level_rank(level: &str) -> u8 {
+    match level {
+        "syllable" => 0,
+        "word" => 1,
+        "line" => 2,
+        _ => 3,
+    }
+}
+
+/// Etiquetas y hosts con los que el almacén antiguo ha guardado la Fuente.
+/// `lyrics.source` nunca fue canónico: unas rutas escribieron el nombre de
+/// presentación (`Apple Music TTML`) y otras el host (`lrclib.net`). La unión
+/// los traduce al `provider_id` del catálogo para que la prioridad de Fuente
+/// signifique lo mismo en ambos almacenes. El orden importa: las etiquetas
+/// específicas van antes que sus prefijos.
+const LEGACY_PROVIDER_ALIASES: &[(&str, &str)] = &[
+    ("lrclib plain", "lrclib_plain"),
+    ("lrclib.net", "lrclib_synced"),
+    ("lrclib", "lrclib_synced"),
+    ("musixmatch richsync", "musixmatch_richsync"),
+    ("musixmatch plain", "musixmatch_plain"),
+    ("musixmatch.com", "musixmatch_richsync"),
+    ("netease cloud music", "netease_synced"),
+    ("music.163.com", "netease_synced"),
+    ("netease", "netease_synced"),
+    ("apple music ttml", "apple_music_ttml"),
+    ("apple music", "apple_music_ttml"),
+    ("music.apple.com", "apple_music_ttml"),
+    ("kugou karaoke krc", "kugou"),
+    ("kugou.com", "kugou"),
+    ("kugou", "kugou"),
+    ("lyricsplus karaoke", "lyricsplus"),
+    ("lyricsplus-api.vercel.app", "lyricsplus"),
+    ("qq music", "qqmusic"),
+    ("y.qq.com", "qqmusic"),
+    ("spotify color lyrics", "spotify_color"),
+    ("spotify.com", "spotify_color"),
+    ("tekstowo.pl", "tekstowo_plain"),
+    ("tekstowo plain", "tekstowo_plain"),
+    ("tekstowo", "tekstowo_plain"),
+    ("ultrastar karaoke", "ultrastar"),
+    ("usdb.animux.de", "ultrastar"),
+    ("ultrastar", "ultrastar"),
+];
+
+/// Identificador canónico de una Fuente histórica. Reconoce las etiquetas y
+/// hosts que el almacén antiguo escribió; cualquier otro valor se normaliza
+/// (minúsculas, sin espacios sobrantes) porque es lo único que el CHECK del
+/// esquema exige y porque inventar una prioridad sería peor que no tenerla.
+pub fn legacy_provider_id(label: &str) -> String {
+    let normalised = label.trim().to_ascii_lowercase();
+    if normalised.is_empty() {
+        return "unknown".to_string();
+    }
+    // Algunas rutas ya escriben el id canónico (`lrclib_plain`): no debe pasar
+    // por los alias de presentación, donde `lrclib` arrastraría a `_synced`.
+    if syncify_lyrics_engine::LYRICS_SOURCE_IDS.contains(&normalised.as_str()) {
+        return normalised;
+    }
+    for (alias, provider_id) in LEGACY_PROVIDER_ALIASES {
+        if normalised == *alias {
+            return (*provider_id).to_string();
+        }
+    }
+    for (alias, provider_id) in LEGACY_PROVIDER_ALIASES {
+        if normalised.contains(alias) {
+            return (*provider_id).to_string();
+        }
+    }
+    normalised
+}
+
+/// Origen de una candidata: el almacén nuevo o una fila histórica de `lyrics`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LyricsVersionOrigin {
+    Version,
+    Legacy,
+}
+
+/// Una candidata de la unión, normalizada al vocabulario de versiones.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnifiedLyricsVersion {
+    pub origin: LyricsVersionOrigin,
+    /// Id local de su almacén. Para la UI se expone con [`Self::wire_id`].
+    pub id: i64,
+    pub track_id: i64,
+    pub provider_id: String,
+    /// Etiqueta tal como la guardó el almacén de origen.
+    pub source: String,
+    pub language: String,
+    pub format: String,
+    pub sync_level: String,
+    pub content: String,
+    pub content_hash: String,
+    pub embedded_in_file: i64,
+    pub obtained_at: String,
+    pub pinned_at: Option<String>,
+}
+
+impl UnifiedLyricsVersion {
+    /// Id estable para la frontera IPC sin colisiones entre almacenes: las
+    /// filas históricas conservan su id positivo y las versiones nuevas usan
+    /// el negativo. `#189` es libre de sustituir esta codificación cuando la
+    /// UI hable directamente de versiones.
+    pub fn wire_id(&self) -> i64 {
+        match self.origin {
+            LyricsVersionOrigin::Version => -self.id,
+            LyricsVersionOrigin::Legacy => self.id,
+        }
+    }
+}
 
 /// Una fila del almacén de versiones, tal como la leen los consumidores.
 #[derive(Debug, Clone, PartialEq, Eq, FromRow, Serialize, Deserialize)]
@@ -112,6 +233,19 @@ pub async fn record_version(
     db: &SqlitePool,
     version: &NewLyricsVersion,
 ) -> Result<LyricsVersion, String> {
+    record_version_with(db, version).await
+}
+
+/// Igual que [`record_version`], sobre cualquier ejecutor (pool o transacción).
+/// La escritura nueva comparte camino entre la ruta de comandos y los
+/// pipelines para que la identidad canónica no se duplique.
+pub async fn record_version_with<'e, E>(
+    executor: E,
+    version: &NewLyricsVersion,
+) -> Result<LyricsVersion, String>
+where
+    E: Executor<'e, Database = Sqlite>,
+{
     let provider_id = canonical_identity(&version.provider_id, "provider_id")?;
     let language = canonical_language(version.language.as_deref())?;
     let format = canonical_identity(&version.format, "format")?;
@@ -140,9 +274,38 @@ pub async fn record_version(
     .bind(&version.content)
     .bind(&hash)
     .bind(i64::from(version.embedded_in_file))
-    .fetch_one(db)
+    .fetch_one(executor)
     .await
     .map_err(|e| format!("lyrics version write failed: {e}"))
+}
+
+/// Registra en el almacén de versiones una observación que la ruta histórica
+/// acaba de escribir en `lyrics`. Es el puente de LY08b mientras el almacén
+/// antiguo siga recibiendo escrituras: la identidad se deriva de la etiqueta
+/// de Fuente y el contenido conserva su Nivel de sincronía.
+pub async fn record_legacy_observation<'e, E>(
+    executor: E,
+    track_id: i64,
+    source_label: &str,
+    language: Option<&str>,
+    format: &str,
+    sync_level: Option<&str>,
+    content: &str,
+    embedded_in_file: bool,
+) -> Result<LyricsVersion, String>
+where
+    E: Executor<'e, Database = Sqlite>,
+{
+    let version = NewLyricsVersion {
+        track_id,
+        provider_id: legacy_provider_id(source_label),
+        language: language.map(str::to_string),
+        format: format.to_string(),
+        sync_level: sync_level.map(str::to_string),
+        content: content.to_string(),
+        embedded_in_file,
+    };
+    record_version_with(executor, &version).await
 }
 
 /// Historial de una pista, de la observación más reciente a la más antigua.
@@ -252,4 +415,478 @@ pub async fn clear_pin(db: &SqlitePool, track_id: i64) -> Result<bool, String> {
     .await
     .map_err(|e| format!("lyrics version pin write failed: {e}"))?;
     Ok(result.rows_affected() > 0)
+}
+
+// ==============================================
+// LECTURA EN UNIÓN Y VERSIÓN ACTIVA (LY08b, #411)
+// ==============================================
+
+/// Fila histórica de `lyrics` proyectada a la unión.
+#[derive(Debug, FromRow)]
+struct LegacyLyricsRow {
+    id: i64,
+    track_id: i64,
+    format: String,
+    sync_level: Option<String>,
+    source: Option<String>,
+    content: String,
+    language: Option<String>,
+    embedded_in_file: Option<i64>,
+    created_at: Option<String>,
+}
+
+fn normalize_language(language: Option<&str>) -> Option<String> {
+    language
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_ascii_lowercase)
+}
+
+/// Nivel de sincronía de una fila histórica. La fila puede no traerlo; en ese
+/// caso se infiere de la forma del contenido (`lrc`/`ttml` suelen llevar
+/// timings) y **nunca** se usa el formato para ordenar candidatas.
+fn legacy_sync_level(sync_level: Option<&str>, format: &str) -> String {
+    match sync_level.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(level) if SYNC_LEVELS.contains(&level.to_ascii_lowercase().as_str()) => {
+            level.to_ascii_lowercase()
+        }
+        Some(_) => "none".to_string(),
+        None => match format.to_ascii_lowercase().as_str() {
+            "lrc" | "ttml" => "line".to_string(),
+            _ => "none".to_string(),
+        },
+    }
+}
+
+fn legacy_to_unified(row: LegacyLyricsRow) -> UnifiedLyricsVersion {
+    let source = row.source.unwrap_or_default();
+    let format = row.format.trim().to_ascii_lowercase();
+    let language =
+        normalize_language(row.language.as_deref()).unwrap_or_else(|| UNKNOWN_LANGUAGE.to_string());
+    UnifiedLyricsVersion {
+        origin: LyricsVersionOrigin::Legacy,
+        id: row.id,
+        track_id: row.track_id,
+        provider_id: legacy_provider_id(&source),
+        source,
+        language,
+        sync_level: legacy_sync_level(row.sync_level.as_deref(), &format),
+        content_hash: content_hash(&row.content),
+        format,
+        content: row.content,
+        embedded_in_file: row.embedded_in_file.unwrap_or(0),
+        obtained_at: row.created_at.unwrap_or_default(),
+        pinned_at: None,
+    }
+}
+
+fn version_to_unified(track_id: i64, version: LyricsVersion) -> UnifiedLyricsVersion {
+    UnifiedLyricsVersion {
+        origin: LyricsVersionOrigin::Version,
+        id: version.id,
+        track_id,
+        provider_id: version.provider_id.clone(),
+        source: version.provider_id,
+        language: version.language,
+        format: version.format,
+        sync_level: version.sync_level,
+        content: version.content,
+        content_hash: version.content_hash,
+        embedded_in_file: version.embedded_in_file,
+        obtained_at: version.obtained_at,
+        pinned_at: version.pinned_at,
+    }
+}
+
+/// Candidatas de la unión para una pista, sin duplicar la misma observación:
+/// si el almacén nuevo ya contiene el mismo contenido que una fila histórica,
+/// la histórica no se repite. El orden es el de observación más reciente.
+pub async fn list_unified_versions(
+    db: &SqlitePool,
+    track_id: i64,
+) -> Result<Vec<UnifiedLyricsVersion>, String> {
+    let versions: Vec<LyricsVersion> = sqlx::query_as(
+        r#"
+        SELECT id, track_id, provider_id, language, format, sync_level, content,
+               content_hash, embedded_in_file, obtained_at, pinned_at
+        FROM lyrics_versions
+        WHERE track_id = ?
+        ORDER BY obtained_at DESC, id DESC
+        "#,
+    )
+    .bind(track_id)
+    .fetch_all(db)
+    .await
+    .map_err(|e| format!("lyrics version read failed: {e}"))?;
+
+    // Clave de la observación dual-escrita: la identidad canónica completa. Dos
+    // Fuentes distintas con el mismo texto siguen siendo versiones distintas.
+    let known: std::collections::HashSet<(String, String, String, String)> = versions
+        .iter()
+        .map(|v| {
+            (
+                v.provider_id.clone(),
+                v.language.clone(),
+                v.format.clone(),
+                v.content_hash.clone(),
+            )
+        })
+        .collect();
+    let mut candidates: Vec<UnifiedLyricsVersion> = versions
+        .into_iter()
+        .map(|version| version_to_unified(track_id, version))
+        .collect();
+
+    let legacy: Vec<LegacyLyricsRow> = sqlx::query_as(
+        r#"
+        SELECT id, track_id, format, sync_level, source, content, language,
+               embedded_in_file, created_at
+        FROM lyrics
+        WHERE track_id = ?
+        ORDER BY created_at DESC, id DESC
+        "#,
+    )
+    .bind(track_id)
+    .fetch_all(db)
+    .await
+    .map_err(|e| format!("lyrics legacy read failed: {e}"))?;
+
+    for row in legacy {
+        let candidate = legacy_to_unified(row);
+        if known.contains(&(
+            candidate.provider_id.clone(),
+            candidate.language.clone(),
+            candidate.format.clone(),
+            candidate.content_hash.clone(),
+        )) {
+            continue;
+        }
+        candidates.push(candidate);
+    }
+
+    candidates.sort_by(|a, b| {
+        b.obtained_at
+            .cmp(&a.obtained_at)
+            .then_with(|| b.id.cmp(&a.id))
+    });
+    Ok(candidates)
+}
+
+/// Candidatas de la unión paginadas para los consumidores de listado. Cada
+/// almacén aporta como mucho `limit + offset` filas; la unión se ordena y se
+/// recorta en memoria para que la página no dependa del almacén de origen.
+pub async fn list_all_unified_versions(
+    db: &SqlitePool,
+    limit: i64,
+    offset: i64,
+    format: Option<&str>,
+) -> Result<Vec<UnifiedLyricsVersion>, String> {
+    let window = (limit.max(0) + offset.max(0)).max(1);
+    let format_clause = if format.is_some() {
+        " AND format = ?"
+    } else {
+        ""
+    };
+
+    let versions_sql = format!(
+        "SELECT id, track_id, provider_id, language, format, sync_level, content, \
+                content_hash, embedded_in_file, obtained_at, pinned_at \
+         FROM lyrics_versions WHERE 1 = 1{format_clause} \
+         ORDER BY obtained_at DESC, id DESC LIMIT ?"
+    );
+    let mut versions_query = sqlx::query_as::<_, LyricsVersion>(&versions_sql);
+    if let Some(fmt) = format {
+        versions_query = versions_query.bind(fmt);
+    }
+    let versions: Vec<LyricsVersion> = versions_query
+        .bind(window)
+        .fetch_all(db)
+        .await
+        .map_err(|e| format!("lyrics version read failed: {e}"))?;
+
+    let legacy_sql = format!(
+        "SELECT id, track_id, format, sync_level, source, content, language, \
+                embedded_in_file, created_at \
+         FROM lyrics WHERE 1 = 1{format_clause} \
+         ORDER BY created_at DESC, id DESC LIMIT ?"
+    );
+    let mut legacy_query = sqlx::query_as::<_, LegacyLyricsRow>(&legacy_sql);
+    if let Some(fmt) = format {
+        legacy_query = legacy_query.bind(fmt);
+    }
+    let legacy_rows: Vec<LegacyLyricsRow> = legacy_query
+        .bind(window)
+        .fetch_all(db)
+        .await
+        .map_err(|e| format!("lyrics legacy read failed: {e}"))?;
+
+    let mut candidates: Vec<UnifiedLyricsVersion> = versions
+        .into_iter()
+        .map(|version| version_to_unified(version.track_id, version))
+        .collect();
+    let mut known: std::collections::HashSet<(i64, String, String, String, String)> = candidates
+        .iter()
+        .map(|candidate| {
+            (
+                candidate.track_id,
+                candidate.provider_id.clone(),
+                candidate.language.clone(),
+                candidate.format.clone(),
+                candidate.content_hash.clone(),
+            )
+        })
+        .collect();
+
+    for row in legacy_rows {
+        let candidate = legacy_to_unified(row);
+        let key = (
+            candidate.track_id,
+            candidate.provider_id.clone(),
+            candidate.language.clone(),
+            candidate.format.clone(),
+            candidate.content_hash.clone(),
+        );
+        if !known.insert(key) {
+            continue;
+        }
+        candidates.push(candidate);
+    }
+
+    candidates.sort_by(|a, b| {
+        b.obtained_at
+            .cmp(&a.obtained_at)
+            .then_with(|| b.id.cmp(&a.id))
+    });
+    let offset = offset.max(0) as usize;
+    let limit = limit.max(0) as usize;
+    Ok(candidates.into_iter().skip(offset).take(limit).collect())
+}
+
+#[derive(Debug, Clone)]
+struct ProviderSetting {
+    provider_id: String,
+    provider_name: String,
+    priority: i64,
+}
+
+async fn load_active_criteria(
+    db: &SqlitePool,
+) -> Result<(Option<String>, Vec<ProviderSetting>), String> {
+    let preferred: Option<(String,)> =
+        sqlx::query_as("SELECT preferred_language FROM lyrics_config WHERE id = 1")
+            .fetch_optional(db)
+            .await
+            .map_err(|e| format!("lyrics config read failed: {e}"))?;
+    let preferred_language = match preferred {
+        Some((value,)) => {
+            let value = value.trim().to_ascii_lowercase();
+            if value.is_empty() || value == "original" || value == "any" {
+                None
+            } else {
+                Some(value)
+            }
+        }
+        None => None,
+    };
+
+    let settings: Vec<(String, String, i64)> = sqlx::query_as(
+        "SELECT provider_id, provider_name, priority FROM lyrics_provider_settings \
+         ORDER BY priority, provider_id",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| format!("lyrics provider settings read failed: {e}"))?;
+    Ok((
+        preferred_language,
+        settings
+            .into_iter()
+            .map(|(provider_id, provider_name, priority)| ProviderSetting {
+                provider_id,
+                provider_name,
+                priority,
+            })
+            .collect(),
+    ))
+}
+
+/// Rango del idioma frente a la preferencia: 0 si la etiqueta cae dentro del
+/// rango BCP 47 preferido (`es` acepta `es-MX`), 1 si es desconocido y 2 si es
+/// otro idioma. El idioma solo desempata Niveles de sincronía iguales.
+fn language_rank(language: &str, preferred: Option<&str>) -> u8 {
+    match preferred {
+        None => 0,
+        Some(preferred)
+            if language == preferred
+                || language
+                    .strip_prefix(preferred)
+                    .is_some_and(|rest| rest.starts_with('-')) =>
+        {
+            0
+        }
+        Some(_) if language == UNKNOWN_LANGUAGE => 1,
+        Some(_) => 2,
+    }
+}
+
+/// Prioridad de Fuente de una candidata. El id canónico manda; si la etiqueta
+/// histórica no se pudo traducir, se compara contra el nombre de presentación
+/// (y su base antes del paréntesis, p. ej. `LRCLIB (synced)` → `lrclib`). Sin
+/// coincidencia, la Fuente pierde todos los empates.
+fn source_priority(provider_id: &str, settings: &[ProviderSetting]) -> i64 {
+    if let Some(setting) = settings.iter().find(|s| s.provider_id == provider_id) {
+        return setting.priority;
+    }
+    let mut best: Option<i64> = None;
+    for setting in settings {
+        let name = setting.provider_name.trim().to_ascii_lowercase();
+        let base = name.split(" (").next().unwrap_or(&name).trim();
+        if name == provider_id || base == provider_id {
+            best = Some(best.map_or(setting.priority, |current| current.min(setting.priority)));
+        }
+    }
+    best.unwrap_or(i64::MAX)
+}
+
+fn compare_candidates(
+    a: &UnifiedLyricsVersion,
+    b: &UnifiedLyricsVersion,
+    preferred_language: Option<&str>,
+    settings: &[ProviderSetting],
+) -> std::cmp::Ordering {
+    sync_level_rank(&a.sync_level)
+        .cmp(&sync_level_rank(&b.sync_level))
+        .then_with(|| {
+            language_rank(&a.language, preferred_language)
+                .cmp(&language_rank(&b.language, preferred_language))
+        })
+        .then_with(|| {
+            source_priority(&a.provider_id, settings)
+                .cmp(&source_priority(&b.provider_id, settings))
+        })
+        // Empates: la observación más reciente y, en último término, el
+        // almacén nuevo (la fila histórica equivalente ya se deduplicó).
+        .then_with(|| b.obtained_at.cmp(&a.obtained_at))
+        .then_with(|| b.id.cmp(&a.id))
+        .then_with(|| {
+            let rank = |origin| match origin {
+                LyricsVersionOrigin::Version => 0,
+                LyricsVersionOrigin::Legacy => 1,
+            };
+            rank(a.origin).cmp(&rank(b.origin))
+        })
+}
+
+/// Versión activa de una pista. El Pin gana siempre; sin Pin decide la regla:
+/// Nivel de sincronía más fino, idioma preferido y prioridad de Fuente.
+pub async fn active_version(
+    db: &SqlitePool,
+    track_id: i64,
+) -> Result<Option<UnifiedLyricsVersion>, String> {
+    let candidates = list_unified_versions(db, track_id).await?;
+    if candidates.is_empty() {
+        return Ok(None);
+    }
+    if let Some(pinned) = candidates
+        .iter()
+        .find(|candidate| candidate.pinned_at.is_some())
+    {
+        return Ok(Some(pinned.clone()));
+    }
+    let (preferred_language, settings) = load_active_criteria(db).await?;
+    let mut candidates = candidates;
+    candidates.sort_by(|a, b| compare_candidates(a, b, preferred_language.as_deref(), &settings));
+    Ok(candidates.into_iter().next())
+}
+
+// ==============================================
+// SQL REUTILIZABLE PARA CONSUMIDORES MASIVOS
+// ==============================================
+
+/// Proyección SQL de la unión, con el mismo vocabulario de columnas que
+/// [`UnifiedLyricsVersion`]. No incluye la etiqueta de Fuente traducida porque
+/// los consumidores masivos solo necesitan nivel, contenido, idioma y pin.
+/// `track_expr` empuja el filtro a cada pierna del UNION: en consultas de
+/// biblioteca la subconsulta es correlacionada por fila y sin él recorrería
+/// toda la tabla de letras.
+fn candidates_sql(track_expr: Option<&str>) -> String {
+    let filter = track_expr
+        .map(|track| format!(" WHERE track_id = {track}"))
+        .unwrap_or_default();
+    format!(
+        r#"
+    SELECT 'version' AS origin, id, track_id, provider_id, language, format,
+           sync_level, content, obtained_at, pinned_at, embedded_in_file
+    FROM lyrics_versions{filter}
+    UNION ALL
+    SELECT 'legacy', id, track_id, LOWER(TRIM(COALESCE(source, ''))),
+           COALESCE(NULLIF(TRIM(LOWER(language)), ''), 'und'),
+           LOWER(TRIM(format)),
+           CASE
+               WHEN LOWER(TRIM(sync_level)) IN ('syllable', 'word', 'line', 'none')
+                   THEN LOWER(TRIM(sync_level))
+               WHEN LOWER(TRIM(format)) IN ('lrc', 'ttml') THEN 'line'
+               ELSE 'none'
+           END,
+           content, created_at, NULL, COALESCE(embedded_in_file, 0)
+    FROM lyrics{filter}
+    "#
+    )
+}
+
+/// Expresión SQL del tipo de letra de la Versión activa (`synced`, `timed`,
+/// `plain`, `none`). La usan las consultas de biblioteca, donde resolver la
+/// regla por fila en Rust sería un N+1. El Pin manda; después el Nivel de
+/// sincronía; a igual nivel, una candidata con contenido da un tipo más
+/// informativo que una instrumental vacía. El desempate por idioma/Fuente no
+/// cambia el tipo salvo en ese caso `none`/`plain`, que resuelve el contenido.
+pub fn active_lyrics_type_sql(track_expr: &str) -> String {
+    format!(
+        r#"COALESCE((
+            SELECT CASE
+                WHEN c.sync_level IN ('syllable', 'word') THEN 'synced'
+                WHEN c.sync_level = 'line' THEN 'timed'
+                WHEN c.content IS NOT NULL THEN 'plain'
+                ELSE 'none'
+            END
+            FROM ({candidates}) c
+            ORDER BY
+                (c.pinned_at IS NOT NULL) DESC,
+                CASE c.sync_level
+                    WHEN 'syllable' THEN 0
+                    WHEN 'word' THEN 1
+                    WHEN 'line' THEN 2
+                    ELSE 3
+                END,
+                CASE WHEN c.content IS NOT NULL AND LENGTH(TRIM(c.content)) > 0
+                     THEN 0 ELSE 1 END,
+                c.obtained_at DESC,
+                c.id DESC
+            LIMIT 1
+        ), 'none')"#,
+        candidates = candidates_sql(Some(track_expr))
+    )
+}
+
+/// `EXISTS` sobre la unión. `require_content` añade la condición que usan los
+/// filtros de «tiene letra» (contenido con algo más que espacios).
+pub fn unified_lyrics_exists_sql(track_expr: &str, require_content: bool) -> String {
+    let content_filter = if require_content {
+        " AND c.content IS NOT NULL AND LENGTH(TRIM(c.content)) > 0"
+    } else {
+        ""
+    };
+    format!(
+        "EXISTS (SELECT 1 FROM ({candidates}) c WHERE 1 = 1{content_filter})",
+        candidates = candidates_sql(Some(track_expr)),
+        content_filter = content_filter
+    )
+}
+
+/// Conteo de pistas distintas con al menos una candidata en la unión.
+pub fn unified_distinct_tracks_sql(filter: &str) -> String {
+    format!(
+        "SELECT COUNT(DISTINCT c.track_id) FROM ({candidates}) c{filter}",
+        candidates = candidates_sql(None),
+        filter = filter
+    )
 }

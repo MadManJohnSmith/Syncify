@@ -462,6 +462,14 @@ const ISRC_DEDUP: &[&str] = &[
     "UPDATE lyrics
      SET track_id = (SELECT m.winner_id FROM _isrc_dedup_map m WHERE m.loser_id = lyrics.track_id)
      WHERE track_id IN (SELECT loser_id FROM _isrc_dedup_map)",
+    // 2f-bis. lyrics_versions (LY08b): el patrón documentado en 0121 —
+    // UPDATE OR IGNORE mueve las versiones propias de la perdedora, deja en
+    // ella la identidad compartida y el Pin que choca con el de la ganadora;
+    // el DELETE retira lo que no pudo moverse. Sin abortar la transacción.
+    "UPDATE OR IGNORE lyrics_versions
+     SET track_id = (SELECT m.winner_id FROM _isrc_dedup_map m WHERE m.loser_id = lyrics_versions.track_id)
+     WHERE track_id IN (SELECT loser_id FROM _isrc_dedup_map)",
+    "DELETE FROM lyrics_versions WHERE track_id IN (SELECT loser_id FROM _isrc_dedup_map)",
     // 2g. downloads
     "DELETE FROM downloads
      WHERE id NOT IN (
