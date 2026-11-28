@@ -2,7 +2,7 @@
 //!
 //! Un servidor falso local cubre los tres desenlaces tipados (`ok`,
 //! `missing_credential`, `source_unavailable`) sin tocar red. El sondeo real
-//! contra las Fuentes vive al final y está `#[ignore]`.
+//! contra las Fuentes vive al final y queda marcado como ignorado.
 
 use std::sync::Arc;
 use std::time::Duration;

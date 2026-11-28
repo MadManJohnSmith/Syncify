@@ -169,6 +169,9 @@ impl LyricsClient {
     ) -> Result<LyricsSourceProbe> {
         let spec = lyrics_source_probe_spec(provider_id)
             .ok_or_else(|| anyhow!("no lyrics source probe declared for '{}'", provider_id))?;
+        if credential.is_none() && spec.credential_required {
+            return Ok(missing_credential(spec));
+        }
         let result = match spec.provider_id {
             "spotify_color" => self.probe_spotify(spec, credential, endpoints).await,
             "musixmatch_richsync" | "musixmatch_plain" => {
