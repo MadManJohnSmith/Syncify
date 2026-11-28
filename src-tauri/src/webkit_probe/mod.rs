@@ -116,6 +116,26 @@ pub struct ProbeReport {
     elapsed_ms: u128,
 }
 
+impl ProbeReport {
+    /// Veredicto de la sonda en los términos que consume la política.
+    #[must_use]
+    pub fn outcome(&self) -> policy::ProbeOutcome {
+        policy::ProbeOutcome::from_verdict(self.assessment.verdict)
+    }
+
+    /// Clave del fingerprint que indexa el marcador de intento acelerado.
+    #[must_use]
+    pub fn fingerprint_key(&self) -> String {
+        self.fingerprint.key()
+    }
+
+    /// Un fingerprint incompleto nunca autoriza una aceleración automática.
+    #[must_use]
+    pub fn fingerprint_complete(&self) -> bool {
+        self.fingerprint.is_complete()
+    }
+}
+
 pub fn child_request_from_args(
     args: impl IntoIterator<Item = OsString>,
 ) -> Option<Result<ChildRequest, i32>> {
