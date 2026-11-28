@@ -117,6 +117,11 @@ pub use search::*;
 pub mod catalog_search_commands;
 pub use catalog_search_commands::*;
 
+/// P17 (#148): encolar la descarga de un resultado de catálogo. Materializa la
+/// identidad del proveedor en una pista con `track_source` y crea un job D07.
+pub mod catalog_download;
+pub use catalog_download::*;
+
 pub mod service;
 pub use service::*;
 
