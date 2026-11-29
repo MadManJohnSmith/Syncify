@@ -1064,6 +1064,9 @@ fn main() {
             commands::list_sync_runs,
             commands::get_account_sync_status,
             commands::get_sync_run_coverage,
+            // Granularidad del sync manual (issue #78, ADR-0006 decisión 25)
+            commands::sync_account_scope,
+            commands::refresh_playlist,
             commands::get_sync_profile,
             commands::update_sync_profile,
             commands::toggle_album_favorite,

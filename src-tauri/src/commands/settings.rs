@@ -275,6 +275,7 @@ pub async fn perform_get_service_import_preferences(
             library_history: lib_hist,
             include_appearances: inc_app,
             force_retry_unavailable: false,
+            only_playlist_ids: None,
         }),
         None => Ok(ImportPreferences {
             service_name: service_name.to_string(),

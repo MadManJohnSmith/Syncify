@@ -2119,6 +2119,33 @@ pub async fn sync_soundcloud_playlists_with_engine<F>(
     soundcloud_service_id: i64,
     client: &crate::services::SoundCloudClient,
     include_appearances: bool,
+    on_track: F,
+) -> Result<SoundCloudPlaylistsSyncTotals, String>
+where
+    F: FnMut(&crate::services::enrichment::SyncTrackResult, &str, u64, bool),
+{
+    let all_playlists = ImportPreferences::default();
+    sync_soundcloud_playlists_in_scope(
+        db,
+        account_id,
+        soundcloud_service_id,
+        client,
+        include_appearances,
+        &all_playlists,
+        on_track,
+    )
+    .await
+}
+
+/// Igual que [`sync_soundcloud_playlists_with_engine`], pero solo expande las
+/// playlists que entran en el alcance de `scope` (#78: refresco individual).
+async fn sync_soundcloud_playlists_in_scope<F>(
+    db: &DbPool,
+    account_id: i64,
+    soundcloud_service_id: i64,
+    client: &crate::services::SoundCloudClient,
+    include_appearances: bool,
+    scope: &ImportPreferences,
     mut on_track: F,
 ) -> Result<SoundCloudPlaylistsSyncTotals, String>
 where
@@ -2139,6 +2166,9 @@ where
             let Some(playlist) = item.playlist.as_ref() else {
                 continue;
             };
+            if !scope.includes_playlist(&playlist.id.to_string()) {
+                continue;
+            }
             totals.playlists_seen += 1;
             let playlist_title = playlist.display_name().to_string();
 
@@ -2653,6 +2683,7 @@ async fn run_apple_music_library_import(
         library_history: false,
         include_appearances: false,
         force_retry_unavailable: false,
+        only_playlist_ids: None,
     };
     run_apple_music_library_import_for_account(db, account_id, &creds, &prefs, |progress| {
         on_progress(progress.processed_total)
@@ -4132,12 +4163,13 @@ async fn sync_soundcloud_arm<E: SyncProgressEmitter>(
             arm.imported_tracks_total,
             arm.favorite_tracks_total,
         ));
-        let outcome = sync_soundcloud_playlists_with_engine(
+        let outcome = sync_soundcloud_playlists_in_scope(
             db,
             account_id,
             soundcloud_service_id,
             &client,
             prefs.include_appearances,
+            prefs,
             |res, playlist_title, processed, page_finished| {
                 arm.tracks_processed += 1;
                 arm.tracks_expanded += 1;
@@ -4676,6 +4708,11 @@ async fn sync_deezer_arm<E: SyncProgressEmitter>(
                 break;
             }
             for pl in &playlists {
+                // #78: refresco de una playlist individual: el listado se recorre,
+                // pero solo se expande la playlist pedida.
+                if !prefs.includes_playlist(&pl.id) {
+                    continue;
+                }
                 let t_pers = std::time::Instant::now();
                 let playlist_db_id: Option<(i64,)> = match upsert_playlist_and_source(
                     db,
@@ -5275,6 +5312,11 @@ async fn sync_spotify_arm<E: SyncProgressEmitter>(
                         break;
                     }
                     for pl in &page.items {
+                        // #78: refresco de una playlist individual: el listado se recorre,
+                        // pero solo se expande la playlist pedida.
+                        if !prefs.includes_playlist(&pl.id) {
+                            continue;
+                        }
                         arm.playlists_total += 1;
                         arm.playlists_seen += 1;
                         emit(SyncProgressEvent::running(
@@ -6491,6 +6533,11 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                         break;
                     }
                     for pl in &page.items {
+                        // #78: refresco de una playlist individual: el listado se recorre,
+                        // pero solo se expande la playlist pedida.
+                        if !prefs.includes_playlist(&pl.uuid) {
+                            continue;
+                        }
                         arm.playlists_total += 1;
                         arm.playlists_seen += 1;
                         emit(SyncProgressEvent::running(
@@ -7878,6 +7925,11 @@ async fn sync_qobuz_arm<E: SyncProgressEmitter>(
                         break;
                     }
                     for pl in &page.playlists.items {
+                        // #78: refresco de una playlist individual: el listado se recorre,
+                        // pero solo se expande la playlist pedida.
+                        if !prefs.includes_playlist(&pl.id.to_string()) {
+                            continue;
+                        }
                         arm.playlists_total += 1;
                         emit(SyncProgressEvent::running(
                             &service_normalized,
@@ -8591,11 +8643,17 @@ pub(crate) async fn perform_sync_service_with_emitter_inner<E: SyncProgressEmitt
 
     // A previous completed snapshot cannot certify an in-flight refresh. Keep
     // its reported figure for context, but mark it partial until re-observed.
-    sqlx::query("UPDATE account_import_counts SET completeness = 'partial', scanned_at = CURRENT_TIMESTAMP WHERE account_id = ?")
-        .bind(account_id)
-        .execute(db)
-        .await
-        .map_err(|e| format!("Import count persistence error: {e}"))?;
+    // #78: only the collections this run sweeps; a scoped run (favorites
+    // only, one playlist) leaves the other snapshots as they were.
+    let swept_collections = prefs.swept_count_collections();
+    for collection in &swept_collections {
+        sqlx::query("UPDATE account_import_counts SET completeness = 'partial', scanned_at = CURRENT_TIMESTAMP WHERE account_id = ? AND collection = ?")
+            .bind(account_id)
+            .bind(collection)
+            .execute(db)
+            .await
+            .map_err(|e| format!("Import count persistence error: {e}"))?;
+    }
 
     // 4. Dispatch sync by service
     // BD-9: auth resolved and preferences loaded — the sync is about to pull the
@@ -8815,7 +8873,7 @@ pub(crate) async fn perform_sync_service_with_emitter_inner<E: SyncProgressEmitt
         ("albums", arm.reported_albums, arm.favorite_albums_total),
         ("playlists", arm.reported_playlists, arm.playlists_total),
     ] {
-        if total.is_some() {
+        if total.is_some() && swept_collections.contains(&collection) {
             record_account_import_count(
                 db,
                 account_id,
@@ -9870,6 +9928,7 @@ mod sync_arm_contracts {
             library_history: false,
             include_appearances: false,
             force_retry_unavailable: false,
+            only_playlist_ids: None,
         }
     }
 

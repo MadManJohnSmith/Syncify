@@ -345,6 +345,7 @@ pub async fn start_sync_run(
             // el corte de playlists (seam 1 del spec).
             include_appearances: false,
             force_retry_unavailable: false,
+            only_playlist_ids: None,
         };
 
         let result =
@@ -450,7 +451,12 @@ async fn execute_qobuz_favorites_run(
     let client = crate::services::QobuzClient::new_with_token(app_id, app_secret, token);
 
     // Mismos candados que el orquestador: un sync del camino antiguo y una
-    // corrida SyncRun no pueden escribir la misma cuenta a la vez.
+    // corrida SyncRun no pueden escribir la misma cuenta a la vez. La puerta
+    // por servicio (#78, ADR-0006 decisión 31) encola además esta corrida
+    // detrás de cualquier otra cuenta del mismo servicio, igual que el
+    // orquestador; servicios distintos siguen en paralelo.
+    let _service_sync_guard =
+        crate::services::concurrency_manager::acquire_service_sync_gate(&meta.service).await;
     let _sync_writer_guard =
         match crate::db::SyncWriterLock::acquire(db, &meta.service, meta.account_id).await {
             Ok(guard) => Some(guard),

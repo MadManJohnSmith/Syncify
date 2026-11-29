@@ -592,8 +592,38 @@ export async function importPlaylistFromFile(params: {
     };
 }
 
+/** Resultado del refresco en una de las cuentas que aportan la playlist. */
+export interface PlaylistSourceRefresh {
+    account_id: number;
+    service: string;
+    /** completed | partial | failed | unsupported */
+    status: string;
+    message: string;
+    playlists_refreshed: number;
+    tracks_imported: number;
+    errors: string[];
+}
+
+export interface PlaylistRefreshResult {
+    playlist_id: number;
+    scope: string;
+    sources: PlaylistSourceRefresh[];
+}
+
+/**
+ * #78 (ADR-0006, decisión 25): refresca una playlist remota desde su ficha
+ * sin barrer la cuenta. Cada cuenta que la aporta corre su propio refresco;
+ * las del mismo servicio se encolan y las de otro servicio corren en paralelo.
+ */
+export async function refreshPlaylist(playlistId: number): Promise<PlaylistRefreshResult> {
+    const result = await invokeCommand<PlaylistRefreshResult>('refresh_playlist', { playlistId });
+    invalidateLibraryPages('playlist');
+    return result;
+}
+
 // Export as namespace
 export const playlistsApi = {
+    refreshPlaylist,
     getPlaylists,
     getPlaylist,
     getPlaylistTracks,

@@ -169,4 +169,19 @@ describe('sync_run_ipc_contract_test', () => {
         expect(runs[0].status).toBe('cancelled');
         expect(runs[0].imported_total).toBe(1);
     });
+
+    it('sync_account_scope (#78) envía la cuenta y el alcance pedido', async () => {
+        let captured: { cmd: string; args: any } | null = null;
+        mockInvoke((cmd, args) => {
+            captured = { cmd, args };
+            return cmd === 'sync_account_scope'
+                ? { service: 'qobuz', success: true, message: 'ok', errors: [], scope: 'albums' }
+                : null;
+        });
+
+        const res = await syncRunsApi.syncAccountScope(42, 'albums');
+
+        expect(captured).toEqual({ cmd: 'sync_account_scope', args: { accountId: 42, scope: 'albums' } });
+        expect(res.scope).toBe('albums');
+    });
 });

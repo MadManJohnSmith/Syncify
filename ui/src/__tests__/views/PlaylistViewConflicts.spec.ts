@@ -234,3 +234,56 @@ describe('PlaylistView conflict reviews (#410)', () => {
         expect(wrapper.find('h1').text()).toBe('Imported Mix');
     });
 });
+
+describe('PlaylistView refresh from provider (#78)', () => {
+    beforeEach(() => {
+        resetMocks();
+        vi.clearAllMocks();
+        document.body.innerHTML = '';
+    });
+
+    function install(remote: boolean, sources: unknown[]) {
+        const calls: { cmd: string; args: any }[] = [];
+        mockInvoke((cmd, args) => {
+            calls.push({ cmd, args });
+            if (cmd === 'get_playlists') return [PLAYLIST];
+            if (cmd === 'get_local_playlist_tracks') return PAGE;
+            if (cmd === 'get_playlist') return PLAYLIST;
+            if (cmd === 'get_playlist_conflict_state') return { ...state('editable'), is_remote: remote };
+            if (cmd === 'list_playlist_conflict_reviews') return [];
+            if (cmd === 'refresh_playlist') return { playlist_id: 1, scope: 'playlist', sources };
+            return null;
+        });
+        return calls;
+    }
+
+    it('refreshes only the selected playlist and reloads its tracks', async () => {
+        const calls = install(true, [
+            { account_id: 1, service: 'spotify', status: 'completed', message: 'ok', playlists_refreshed: 1, tracks_imported: 1, errors: [] },
+        ]);
+        const wrapper = mount(PlaylistView);
+        await selectImportedPlaylist(wrapper);
+
+        const button = wrapper.find('[data-testid="playlist-refresh-button"]');
+        expect(button.exists()).toBe(true);
+        const loadsBefore = calls.filter(call => call.cmd === 'get_local_playlist_tracks').length;
+        await button.trigger('click');
+        await flushPromises();
+
+        const refresh = calls.filter(call => call.cmd === 'refresh_playlist');
+        expect(refresh).toHaveLength(1);
+        expect(refresh[0].args).toEqual({ playlistId: 1 });
+        // Ni sync de servicio ni de cuenta: solo esta playlist.
+        expect(calls.some(call => call.cmd === 'sync_service' || call.cmd === 'sync_account_scope')).toBe(false);
+        expect(calls.filter(call => call.cmd === 'get_local_playlist_tracks').length).toBeGreaterThan(loadsBefore);
+    });
+
+    it('a local playlist offers no provider refresh', async () => {
+        install(false, []);
+        const wrapper = mount(PlaylistView);
+        await selectImportedPlaylist(wrapper);
+
+        expect(wrapper.find('[data-testid="playlist-refresh-button"]').exists()).toBe(false);
+    });
+});
+

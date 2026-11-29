@@ -814,6 +814,34 @@
                             >
                               Sync now
                             </button>
+                            <!-- #78 (ADR-0006, decisión 25): sync manual por
+                                 cuenta o por colección. Si el servicio ya
+                                 sincroniza, la petición espera en cola. -->
+                            <select
+                              v-if="!scopedSyncs[acct.id]"
+                              :value="''"
+                              class="px-1 py-1 rounded border border-gray-200 dark:border-border-dark bg-transparent text-primary font-medium"
+                              title="Sync this account, or only one of its collections"
+                              :data-testid="`sync-scope-select-${acct.id}`"
+                              @change="onSyncScopeSelected(acct, $event)"
+                            >
+                              <option value="" disabled>Sync…</option>
+                              <option
+                                v-for="option in syncScopeOptionsFor(selectedService?.id)"
+                                :key="option.value"
+                                :value="option.value"
+                              >
+                                {{ option.label }}
+                              </option>
+                            </select>
+                            <span
+                              v-else
+                              class="px-2 py-1 text-text-secondary flex items-center gap-1"
+                              :data-testid="`sync-scope-status-${acct.id}`"
+                            >
+                              <span class="material-symbols-outlined text-[14px]" :class="{ 'animate-spin': !scopedSyncs[acct.id]!.queued }" aria-hidden="true">{{ scopedSyncs[acct.id]!.queued ? 'schedule' : 'sync' }}</span>
+                              {{ scopedSyncLabel(acct.id) }}
+                            </span>
                             <button
                               @click="resyncAccount(selectedService?.id, acct.id)"
                               :disabled="syncingServices[selectedService?.id]"
@@ -1286,6 +1314,7 @@ import { accountsApi } from '@/api/accounts'
 import { syncRunsApi } from '@/api/syncRuns'
 import type {
     AccountSyncStatus,
+    ManualSyncScope,
     SyncRunCollectionCoverage,
     SyncRunHistoryEntry,
     SyncRunRecord,
@@ -1855,6 +1884,87 @@ async function onSpotifyApiSaved(configuredFlag: boolean) {
   } else {
     showToast('Spotify credentials deleted.', 'info')
   }
+}
+
+// ---- Granularidad del sync manual (issue #78, ADR-0006 decisión 25) ----
+// Cuenta entera o una sola colección, por el orquestador común. La UI no
+// bloquea si el servicio ya sincroniza: el backend encola la petición y lo
+// avisa con la fase `queued` de `sync-progress`.
+const SYNC_SCOPE_OPTIONS: { value: ManualSyncScope; label: string }[] = [
+    { value: 'account', label: 'Whole account' },
+    { value: 'favorites', label: 'Favorites only' },
+    { value: 'playlists', label: 'Playlists only' },
+    { value: 'albums', label: 'Albums only' },
+    { value: 'artists', label: 'Artists only' },
+]
+
+/** Colecciones que el proveedor no expone: la UI no las ofrece. */
+const UNSUPPORTED_SYNC_SCOPES: Record<string, ManualSyncScope[]> = {
+    soundcloud: ['albums', 'artists'],
+    apple_music: ['artists'],
+}
+
+interface ScopedSync {
+    scope: ManualSyncScope
+    queued: boolean
+}
+
+const scopedSyncs = reactive<Record<number, ScopedSync | undefined>>({})
+
+function syncScopeOptionsFor(serviceId: string | undefined | null) {
+    const unsupported = UNSUPPORTED_SYNC_SCOPES[normalizeRunServiceId(serviceId)] ?? []
+    return SYNC_SCOPE_OPTIONS.filter(option => !unsupported.includes(option.value))
+}
+
+function syncScopeLabel(scope: ManualSyncScope): string {
+    return SYNC_SCOPE_OPTIONS.find(option => option.value === scope)?.label ?? scope
+}
+
+function scopedSyncLabel(accountId: number): string {
+    const pending = scopedSyncs[accountId]
+    if (!pending) return ''
+    const what = syncScopeLabel(pending.scope).toLowerCase()
+    return pending.queued ? `Queued: ${what}` : `Syncing: ${what}`
+}
+
+/** `queued` mientras el servicio está ocupado; cualquier otra fase es su turno. */
+function applyScopedSyncProgress(payload: any): void {
+    const accountId = payload?.account_id
+    if (typeof accountId !== 'number') return
+    const pending = scopedSyncs[accountId]
+    if (!pending || typeof payload.phase !== 'string') return
+    pending.queued = payload.phase === 'queued'
+}
+
+function onSyncScopeSelected(acct: any, event: Event): void {
+    const select = event.target as HTMLSelectElement | null
+    const scope = select?.value as ManualSyncScope | undefined
+    if (select) select.value = ''
+    if (scope) void syncAccountInScope(acct, scope)
+}
+
+async function syncAccountInScope(acct: any, scope: ManualSyncScope): Promise<void> {
+    if (scopedSyncs[acct.id]) return
+    scopedSyncs[acct.id] = { scope, queued: false }
+    const label = syncScopeLabel(scope).toLowerCase()
+    try {
+        const result = await syncRunsApi.syncAccountScope(acct.id, scope)
+        const gaps = result.errors?.length ?? 0
+        if (!result.success) {
+            showToast(`Sync (${label}) failed — check the service connection`, 'error')
+        } else if (gaps > 0) {
+            showToast(`Sync (${label}) finished with ${gaps} gap(s)`, 'info')
+        } else {
+            showToast(`Sync (${label}) completed`, 'success')
+        }
+        await fetchData()
+        await eventBus.emit('library-updated')
+    } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e)
+        showToast(msg.includes('RequiresAuth') ? 'Authentication required for this account' : msg, 'error')
+    } finally {
+        delete scopedSyncs[acct.id]
+    }
 }
 
 function showToast(message: string, type: 'success' | 'error' | 'info' = 'success') {
@@ -2840,6 +2950,7 @@ onMounted(async () => {
     // Apple Music (issue #68) comparte tarjeta: el orquestador emite las
     // mismas fases con su `account_id`.
     applyOrchestratedProgress(payload)
+    applyScopedSyncProgress(payload)
   })
 
   // Listen for failures
