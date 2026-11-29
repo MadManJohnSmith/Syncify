@@ -47,9 +47,9 @@ pub struct CatalogSearchResponseDto {
     pub providers: Vec<CatalogProviderSearchDto>,
 }
 
-/// Busca en todos los proveedores registrados (Qobuz y Spotify) y devuelve las
-/// tres secciones de cada uno, con sus fallos parciales y su capacidad real:
-/// Spotify es catálogo puro, sin reproducción.
+/// Busca en todos los proveedores registrados (Qobuz, Spotify y Tidal) y
+/// devuelve las tres secciones de cada uno, con sus fallos parciales y su
+/// capacidad real: Spotify es catálogo puro, sin reproducción.
 #[tauri::command]
 pub async fn catalog_search(
     state: State<'_, AppState>,

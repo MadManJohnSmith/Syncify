@@ -1138,11 +1138,33 @@ async fn load_candidates(db: &SqlitePool, track_id: i64) -> Result<Vec<Candidate
         .collect())
 }
 
-/// Cuentas candidatas para un servicio, con el preflight de cuenta aplicado.
+/// Cuentas candidatas para un servicio, con el preflight de cuenta aplicado y
+/// la preferida de D09 (#121) al frente. Ordenar aquí es lo que hace que
+/// reproducir o encolar un resultado de catálogo use la misma cuenta que la
+/// búsqueda; si la preferida no puede sonar, el resto conserva su orden.
 async fn candidate_account_ids(db: &SqlitePool, service_name: &str) -> Vec<i64> {
-    eligible_streaming_account_ids(db, service_name)
+    let mut account_ids = eligible_streaming_account_ids(db, service_name)
         .await
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let preferred: Option<i64> = sqlx::query_scalar(
+        "SELECT account_id FROM service_preferred_accounts \
+         WHERE LOWER(service_name) = LOWER(?)",
+    )
+    .bind(service_name)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten();
+    if let Some(preferred) = preferred {
+        if let Some(position) = account_ids
+            .iter()
+            .position(|account_id| *account_id == preferred)
+        {
+            let preferred = account_ids.remove(position);
+            account_ids.insert(0, preferred);
+        }
+    }
+    account_ids
 }
 
 async fn resolve_qobuz(
@@ -1897,6 +1919,46 @@ mod tests {
             "FLAC 16 bits / 44.1 kHz"
         );
         assert_eq!(quality_label("MP3", None, None, true), "MP3 320 kbps");
+    }
+
+    #[tokio::test]
+    async fn preferred_streaming_account_is_tried_first() {
+        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        let service_id: i64 = sqlx::query_scalar("SELECT id FROM services WHERE name = 'tidal'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let preferred: i64 = sqlx::query_scalar(
+            "INSERT INTO accounts (service_id, display_name, is_active) \
+             VALUES (?, 'preferred', 0) RETURNING id",
+        )
+        .bind(service_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let active: i64 = sqlx::query_scalar(
+            "INSERT INTO accounts (service_id, display_name, is_active) \
+             VALUES (?, 'active', 1) RETURNING id",
+        )
+        .bind(service_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO service_preferred_accounts (service_name, account_id) \
+             VALUES ('tidal', ?)",
+        )
+        .bind(preferred)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        assert_eq!(
+            candidate_account_ids(&pool, "tidal").await,
+            vec![preferred, active],
+            "la cuenta preferida va primero aunque no sea la activa"
+        );
     }
 
     #[test]

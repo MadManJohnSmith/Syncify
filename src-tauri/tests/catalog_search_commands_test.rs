@@ -127,6 +127,41 @@ impl CatalogSearchProvider for FakeSpotify {
     }
 }
 
+struct FakeTidal;
+
+impl CatalogSearchProvider for FakeTidal {
+    fn service_name(&self) -> &'static str {
+        "tidal"
+    }
+
+    fn search_tracks<'a>(
+        &'a self,
+        _account_id: Option<i64>,
+        _query: &'a str,
+        _page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogTrack>> {
+        Box::pin(async move { Ok(page_of(vec![track("t-1", Some("Discovery"))])) })
+    }
+
+    fn search_albums<'a>(
+        &'a self,
+        _account_id: Option<i64>,
+        _query: &'a str,
+        _page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogAlbum>> {
+        Box::pin(async move { Ok(page_of(vec![album("t-alb-1", Some("Daft Punk"))])) })
+    }
+
+    fn search_artists<'a>(
+        &'a self,
+        _account_id: Option<i64>,
+        _query: &'a str,
+        _page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogArtist>> {
+        Box::pin(async move { Ok(page_of(vec![artist("t-art-1", "Daft Punk")])) })
+    }
+}
+
 async fn gateway_with_fake(
     db: &SqlitePool,
     tracks: Result<CatalogPage<CatalogTrack>, CatalogSearchError>,
@@ -248,6 +283,36 @@ async fn spotify_reports_catalog_only_capability_without_inventing_actions() {
         !spotify.supports_download,
         "spotify está sembrado con supports_download = 0"
     );
+}
+
+#[tokio::test]
+async fn tidal_reports_stream_and_download_capability_like_qobuz() {
+    let db = test_db().await;
+    let mut gateway = CatalogSearchGateway::without_providers(db.clone());
+    gateway.register_provider(Arc::new(FakeTidal));
+
+    let response =
+        perform_catalog_search(&db, &gateway, "daft punk", CatalogPageRequest::default())
+            .await
+            .expect("search response");
+
+    let tidal = response.providers.first().expect("tidal entry");
+    assert_eq!(tidal.provider, "tidal");
+    assert!(
+        tidal.service_id.is_some_and(|id| id > 0),
+        "el service_id alimenta la entrada efímera de la cola"
+    );
+    assert!(
+        tidal.supports_playback,
+        "Tidal entrega stream: reproducir y encolar quedan disponibles"
+    );
+    assert!(
+        tidal.supports_download,
+        "tidal está sembrado con supports_download = 1"
+    );
+    assert!(tidal.tracks.is_ok(), "pistas");
+    assert!(tidal.albums.is_ok(), "álbumes");
+    assert!(tidal.artists.is_ok(), "artistas");
 }
 
 #[tokio::test]
