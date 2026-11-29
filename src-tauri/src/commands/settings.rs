@@ -976,13 +976,16 @@ pub async fn set_crossfade_settings(
 //
 // Ajuste propio de ganancia de reproducción, separado del `replay_gain_mode`
 // de `audio_processing_settings`, que gobierna el etiquetado de descarga
-// (ADR-0011). El motor (#408) entiende tres modos y un target LUFS; aquí se
-// persisten ambos en la KV `settings` —el mismo patrón que el crossfade de
-// #414— en vez de abrir una migración por dos escalares. La lectura satura
-// (un valor corrupto no rompe la reproducción) y la escritura rechaza lo que
-// quede fuera del rango admitido.
+// (ADR-0011). El motor de #408 entiende ReplayGain por pista/álbum; el de
+// #139 añade AGC como modo alternativo. El modo es un único valor, así que
+// ReplayGain y AGC no pueden convivir. Aquí se persisten modo y target en la
+// KV `settings` —el mismo patrón que el crossfade de #414— en vez de abrir
+// una migración por dos escalares. La lectura satura (un valor corrupto no
+// rompe la reproducción) y la escritura rechaza lo que quede fuera del rango
+// admitido.
 
-/// Clave KV del modo de ganancia de reproducción (`off`, `track`, `album`).
+/// Clave KV del modo de ganancia de reproducción (`off`, `track`, `album`,
+/// `agc`).
 pub const PLAYBACK_GAIN_MODE_KEY: &str = "player_gain_mode";
 /// Clave KV del target de reproducción, en LUFS.
 pub const PLAYBACK_GAIN_TARGET_LUFS_KEY: &str = "player_gain_target_lufs";
@@ -1009,6 +1012,9 @@ pub enum PlaybackGainMode {
     Track,
     /// Ganancia por álbum, con caída a pista si falta la de álbum.
     Album,
+    /// Nivelación dinámica (AGC): ignora las etiquetas y mide el audio en
+    /// reproducción. Excluyente con `track`/`album` por construcción.
+    Agc,
 }
 
 impl PlaybackGainMode {
@@ -1018,6 +1024,7 @@ impl PlaybackGainMode {
             Self::Off => "off",
             Self::Track => "track",
             Self::Album => "album",
+            Self::Agc => "agc",
         }
     }
 
@@ -1027,6 +1034,7 @@ impl PlaybackGainMode {
             "off" => Some(Self::Off),
             "track" => Some(Self::Track),
             "album" => Some(Self::Album),
+            "agc" => Some(Self::Agc),
             _ => None,
         }
     }
@@ -1046,6 +1054,39 @@ impl Default for PlaybackGainSettings {
         Self {
             mode: PlaybackGainMode::default(),
             target_lufs: DEFAULT_PLAYBACK_GAIN_TARGET_LUFS,
+        }
+    }
+}
+
+impl PlaybackGainSettings {
+    /// Ajuste del motor AGC para este modo.
+    ///
+    /// Solo se enciende en [`PlaybackGainMode::Agc`]; en el resto devuelve el
+    /// motor apagado. Como el ajuste tiene un único modo, AGC y ReplayGain no
+    /// pueden estar activos a la vez.
+    pub fn agc_engine_settings(&self) -> syncify_player::agc::AgcSettings {
+        if self.mode == PlaybackGainMode::Agc {
+            syncify_player::agc::AgcSettings::enabled().with_target_lufs(self.target_lufs as f32)
+        } else {
+            syncify_player::agc::AgcSettings::disabled()
+        }
+    }
+
+    /// Ajuste del motor ReplayGain para este modo.
+    ///
+    /// En [`PlaybackGainMode::Agc`] el motor de etiquetas queda apagado: los
+    /// dos modos son excluyentes.
+    pub fn replaygain_engine_settings(&self) -> syncify_player::gain::GainSettings {
+        use syncify_player::gain::{GainMode, GainSettings};
+        let mode = match self.mode {
+            PlaybackGainMode::Off | PlaybackGainMode::Agc => GainMode::Off,
+            PlaybackGainMode::Track => GainMode::Track,
+            PlaybackGainMode::Album => GainMode::Album,
+        };
+        GainSettings {
+            mode,
+            target_lufs: self.target_lufs as f32,
+            limiter_ceiling_dbfs: syncify_player::gain::DEFAULT_LIMITER_CEILING_DBFS,
         }
     }
 }

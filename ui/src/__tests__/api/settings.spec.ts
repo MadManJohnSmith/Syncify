@@ -163,8 +163,10 @@ describe('crossfade settings wrappers', () => {
         expect(clampCrossfadeSeconds(Number.POSITIVE_INFINITY)).toBe(0);
     });
 });
-// P07b (#415): the playback gain setting is off/track/album plus a -35..-6 LUFS
-// target, persisted separately from the download ReplayGain tagging mode.
+// P07b (#415) y P08 (#139): the playback gain setting is off/track/album/agc
+// plus a -35..-6 LUFS target, persisted separately from the download
+// ReplayGain tagging mode. `agc` is the mutually exclusive alternative to
+// ReplayGain.
 describe('playback gain settings wrappers', () => {
     beforeEach(() => {
         resetMocks();
@@ -179,6 +181,17 @@ describe('playback gain settings wrappers', () => {
         await expect(getPlaybackGainSettings()).resolves.toEqual({
             mode: 'album',
             target_lufs: -14,
+        });
+    });
+
+    it('accepts the AGC alternative mode', async () => {
+        mockInvoke((cmd) => (cmd === 'get_playback_gain_settings'
+            ? { mode: 'agc', target_lufs: -16 }
+            : null));
+
+        await expect(getPlaybackGainSettings()).resolves.toEqual({
+            mode: 'agc',
+            target_lufs: -16,
         });
     });
 
@@ -215,6 +228,12 @@ describe('playback gain settings wrappers', () => {
             .resolves.toEqual({ mode: 'track', target_lufs: -14 });
         expect(invoke).toHaveBeenCalledWith('set_playback_gain_settings', {
             settings: { mode: 'track', target_lufs: -14 },
+        });
+
+        await expect(setPlaybackGainSettings({ mode: 'agc', target_lufs: -16 }))
+            .resolves.toEqual({ mode: 'agc', target_lufs: -16 });
+        expect(invoke).toHaveBeenLastCalledWith('set_playback_gain_settings', {
+            settings: { mode: 'agc', target_lufs: -16 },
         });
     });
 

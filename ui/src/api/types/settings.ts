@@ -136,13 +136,15 @@ export interface CrossfadeSettings {
 }
 
 /**
- * P07b (#415): ganancia de reproducción.
+ * P07b (#415) y P08 (#139): ganancia de reproducción.
  *
  * Ajuste propio (modo + target LUFS), separado del `replay_gain_mode` de
- * `AudioProcessingSettings`, que etiqueta las descargas. Espeja
+ * `AudioProcessingSettings`, que etiqueta las descargas. `agc` es la
+ * nivelación dinámica alternativa a ReplayGain: el modo es único, así que
+ * ambos no pueden estar activos a la vez. Espeja
  * `PlaybackGainMode`/`PlaybackGainSettings` de Rust.
  */
-export type PlaybackGainMode = 'off' | 'track' | 'album';
+export type PlaybackGainMode = 'off' | 'track' | 'album' | 'agc';
 
 export interface PlaybackGainSettings {
     mode: PlaybackGainMode;

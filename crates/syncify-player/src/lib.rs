@@ -23,6 +23,7 @@ use rodio::{Decoder, Player, Source};
 
 use crate::eq::{EqSettings, EqSource};
 
+pub mod agc;
 pub mod crossfade;
 pub mod sim;
 
