@@ -265,6 +265,270 @@ pub fn live_membership_sql(alias: &str) -> String {
     )
 }
 
+/// Predicado SQL «la pista `track_alias` tiene al menos una pertenencia
+/// viva», con la misma regla que [`library_tracks_base`]: una pertenencia de
+/// `library_memberships` sin marca (y, si es de playlist, con su fuente viva);
+/// las filas legacy (`library_entries`, `playlist_tracks`) solo sostienen la
+/// pista cuando L00 todavía no tiene la pertenencia equivalente.
+///
+/// La comparten las consultas de la biblioteca (`commands/library_query.rs`)
+/// para que el filtro de cuarentena no reimplemente la detección.
+pub fn live_track_sql(track_alias: &str) -> String {
+    let live = live_membership_sql("lm_live");
+    format!(
+        "(EXISTS (SELECT 1 FROM library_memberships lm_live \
+                  WHERE lm_live.track_id = {track_alias}.id AND {live}) \
+          OR EXISTS (SELECT 1 FROM library_entries le_live \
+                     WHERE le_live.track_id = {track_alias}.id \
+                       AND NOT EXISTS (SELECT 1 FROM library_memberships lm_legacy \
+                                       WHERE lm_legacy.account_id = le_live.account_id \
+                                         AND lm_legacy.track_id = le_live.track_id)) \
+          OR EXISTS (SELECT 1 FROM playlist_tracks pt_live \
+                     WHERE pt_live.track_id = {track_alias}.id \
+                       AND NOT EXISTS (SELECT 1 FROM library_memberships lm_playlist \
+                                       WHERE lm_playlist.track_id = pt_live.track_id \
+                                         AND lm_playlist.collection_type = 'playlist' \
+                                         AND lm_playlist.collection_id = pt_live.playlist_id)))"
+    )
+}
+
+/// Predicado SQL «la pista `track_alias` ya no está»: no le queda ninguna
+/// pertenencia viva y tiene al menos una pertenencia en cuarentena. Es el
+/// modo «solo cuarentena» (el chip «ya no está»).
+pub fn gone_track_sql(track_alias: &str) -> String {
+    format!(
+        "(NOT {} AND EXISTS (SELECT 1 FROM library_memberships lm_gone \
+                             WHERE lm_gone.track_id = {track_alias}.id))",
+        live_track_sql(track_alias)
+    )
+}
+
+/// Predicado SQL de pertenencia de una pista según el modo de cuarentena.
+/// `Live` oculta lo marcado; `Gone` deja solo lo que ya no está; `All` no
+/// filtra y lo devuelve mezclado.
+pub fn track_membership_sql(track_alias: &str, filter: QuarantineFilter) -> String {
+    match filter {
+        QuarantineFilter::Live => live_track_sql(track_alias),
+        QuarantineFilter::Gone => gone_track_sql(track_alias),
+        QuarantineFilter::All => format!(
+            "(EXISTS (SELECT 1 FROM library_memberships lm_all \
+                      WHERE lm_all.track_id = {track_alias}.id) \
+              OR EXISTS (SELECT 1 FROM library_entries le_all \
+                         WHERE le_all.track_id = {track_alias}.id) \
+              OR EXISTS (SELECT 1 FROM playlist_tracks pt_all \
+                         WHERE pt_all.track_id = {track_alias}.id))"
+        ),
+    }
+}
+
+/// Condición sobre una fila de `library_memberships` según el modo: viva,
+/// en cuarentena o cualquiera. La usan los contadores por cuenta y el badge
+/// de procedencia para que no cuenten pertenencias ocultas.
+pub fn membership_matches_filter_sql(alias: &str, filter: QuarantineFilter) -> String {
+    match filter {
+        QuarantineFilter::Live => live_membership_sql(alias),
+        QuarantineFilter::Gone => format!("NOT {}", live_membership_sql(alias)),
+        QuarantineFilter::All => "1 = 1".to_string(),
+    }
+}
+
+/// Condición sobre una entrada de `library_entries` (favorito legacy). Una
+/// entrada cuenta como viva si no tiene una pertenencia de favorito marcada;
+/// sin fila de L00 sigue siendo la evidencia de pertenencia.
+pub fn favorite_entry_matches_filter_sql(entry_alias: &str, filter: QuarantineFilter) -> String {
+    let dead = format!(
+        "EXISTS (SELECT 1 FROM library_memberships lm_fav \
+                 WHERE lm_fav.account_id = {entry_alias}.account_id \
+                   AND lm_fav.track_id = {entry_alias}.track_id \
+                   AND lm_fav.collection_type = 'favorite' \
+                   AND NOT {})",
+        live_membership_sql("lm_fav")
+    );
+    match filter {
+        QuarantineFilter::Live => format!("NOT ({dead})"),
+        QuarantineFilter::Gone => dead,
+        QuarantineFilter::All => "1 = 1".to_string(),
+    }
+}
+
+/// Predicado SQL «la fuente de `playlist_id_expr` para `account_expr` está
+/// marcada como ausente».
+pub fn playlist_source_gone_sql(playlist_id_expr: &str, account_expr: &str) -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM playlist_sources ps_gone \
+                 JOIN sync_quarantine q_ps ON q_ps.playlist_source_id = ps_gone.id \
+                 WHERE ps_gone.playlist_id = {playlist_id_expr} \
+                   AND ps_gone.account_id = {account_expr})"
+    )
+}
+
+/// Condición sobre una fila de `playlist_tracks` según el modo. La fila es
+/// visible si no hay una fuente marcada y, cuando L00 ya tiene la pertenencia
+/// de playlist, esa pertenencia está viva; sin pertenencia L00 la fila legacy
+/// sigue siendo la evidencia. `Gone` deja solo las filas ocultas.
+pub fn playlist_track_matches_filter_sql(
+    playlist_alias: &str,
+    track_alias: &str,
+    filter: QuarantineFilter,
+) -> String {
+    let source_gone = playlist_source_gone_sql(
+        &format!("{playlist_alias}.id"),
+        &format!("{playlist_alias}.account_id"),
+    );
+    let membership = format!(
+        "SELECT 1 FROM library_memberships lm_pt \
+         WHERE lm_pt.collection_type = 'playlist' \
+           AND lm_pt.collection_id = {playlist_alias}.id \
+           AND lm_pt.account_id = {playlist_alias}.account_id \
+           AND lm_pt.track_id = {track_alias}.track_id"
+    );
+    let live_membership = format!("EXISTS ({membership} AND {})", live_membership_sql("lm_pt"));
+    let dead_membership = format!(
+        "EXISTS ({membership} AND NOT {})",
+        live_membership_sql("lm_pt")
+    );
+    match filter {
+        QuarantineFilter::Live => {
+            format!("(NOT ({source_gone}) AND (NOT EXISTS ({membership}) OR {live_membership}))")
+        }
+        QuarantineFilter::Gone => format!("(({source_gone}) OR {dead_membership})"),
+        QuarantineFilter::All => "1 = 1".to_string(),
+    }
+}
+
+/// Evidencia de cuarentena de una pista, una fila por marca que la afecta.
+/// `track_id_expr` es la expresión SQL del id de la pista (`?1` o `t.id`).
+///
+/// Columnas: `reason`, `collection`, `collection_id`, `account_id`,
+/// `service_name`, `collection_name` y `last_seen_at` (la fecha de la
+/// evidencia, `quarantined_at`). Los motivos son estables y derivan del tipo
+/// de entidad marcada, que es lo único que guarda `sync_quarantine`.
+pub fn track_quarantine_evidence_sql(track_id_expr: &str) -> String {
+    format!(
+        "SELECT \
+             CASE WHEN q.playlist_source_id IS NOT NULL THEN 'playlist_removed' \
+                  WHEN lm.collection_type = 'favorite' THEN 'favorite_removed' \
+                  WHEN lm.collection_type = 'playlist' THEN 'playlist_track_removed' \
+                  ELSE COALESCE(lm.collection_type || '_removed', 'membership_removed') END AS reason, \
+             COALESCE(lm.collection_type, 'playlist') AS collection, \
+             COALESCE(lm.collection_id, ps.playlist_id) AS collection_id, \
+             COALESCE(lm.account_id, ps.account_id) AS account_id, \
+             sv.name AS service_name, \
+             CASE COALESCE(lm.collection_type, 'playlist') \
+                 WHEN 'playlist' THEN (SELECT p.name FROM playlists p \
+                                       WHERE p.id = COALESCE(lm.collection_id, ps.playlist_id)) \
+                 WHEN 'album' THEN (SELECT al.title FROM albums al WHERE al.id = lm.collection_id) \
+                 WHEN 'artist' THEN (SELECT ar.name FROM artists ar WHERE ar.id = lm.collection_id) \
+                 ELSE NULL END AS collection_name, \
+             q.quarantined_at AS last_seen_at \
+         FROM sync_quarantine q \
+         LEFT JOIN library_memberships lm ON lm.id = q.membership_id \
+         LEFT JOIN playlist_sources ps ON ps.id = q.playlist_source_id \
+         LEFT JOIN accounts a ON a.id = COALESCE(lm.account_id, ps.account_id) \
+         LEFT JOIN services sv ON sv.id = a.service_id \
+         WHERE lm.track_id = {track_id_expr} \
+            OR (ps.id IS NOT NULL AND EXISTS ( \
+                SELECT 1 FROM playlist_tracks pt_q \
+                WHERE pt_q.playlist_id = ps.playlist_id AND pt_q.track_id = {track_id_expr}))"
+    )
+}
+
+/// Una causa de cuarentena de una pista, ya resuelta para el panel de
+/// detalle y los listados.
+#[derive(Debug, Clone, PartialEq, Eq, FromRow, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackQuarantine {
+    /// Motivo estable: `favorite_removed`, `playlist_track_removed`,
+    /// `playlist_removed`, `album_removed`, `artist_removed`, …
+    pub reason: String,
+    /// Tipo de la entidad: `favorite`, `playlist`, `album`, `artist`, …
+    pub collection: String,
+    pub collection_id: Option<i64>,
+    pub account_id: Option<i64>,
+    pub service_name: Option<String>,
+    pub collection_name: Option<String>,
+    /// Fecha de la evidencia (`sync_quarantine.quarantined_at`).
+    pub last_seen_at: Option<String>,
+}
+
+/// Evidencias de cuarentena de una pista, la más reciente primero.
+pub async fn list_track_quarantine(
+    db: &SqlitePool,
+    track_id: i64,
+) -> Result<Vec<TrackQuarantine>, sqlx::Error> {
+    sqlx::query_as(&format!(
+        "SELECT reason, collection, collection_id, account_id, service_name, \
+                collection_name, last_seen_at \
+         FROM ({}) ORDER BY last_seen_at DESC, reason ASC",
+        track_quarantine_evidence_sql("?1")
+    ))
+    .bind(track_id)
+    .fetch_all(db)
+    .await
+}
+
+/// Resultado de restaurar una pista: marcas retiradas por tipo. Restaurar es
+/// una acción por pista; no existe un vaciado en bloque.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreTrackOutcome {
+    pub memberships: u64,
+    pub playlist_sources: u64,
+}
+
+/// Restaura UNA pista retirando las marcas de sus pertenencias. Si tras eso
+/// la pista sigue oculta por una fuente de playlist ausente, retira también
+/// esas fuentes (es la única forma de devolverla; la marca de fuente es la
+/// evidencia de su origen). No borra Track, TrackSource, pertenencia ni
+/// audio: solo filas de `sync_quarantine`.
+pub async fn restore_track(
+    db: &SqlitePool,
+    track_id: i64,
+) -> Result<RestoreTrackOutcome, sqlx::Error> {
+    let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
+
+    let memberships = sqlx::query(
+        "DELETE FROM sync_quarantine WHERE membership_id IN ( \
+             SELECT id FROM library_memberships WHERE track_id = ?1)",
+    )
+    .bind(track_id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+
+    // ¿Sigue sin pertenencia viva? Entonces la causa es una fuente de
+    // playlist marcada: se retira solo la de las playlists que contienen la
+    // pista. Si ya es visible, no se toca ninguna fuente (restaurar una
+    // pista con una pertenencia viva no debe reabrir playlists ajenas).
+    let live: Option<bool> = sqlx::query_scalar(&format!(
+        "SELECT {} FROM tracks t WHERE t.id = ?1",
+        live_track_sql("t")
+    ))
+    .bind(track_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let playlist_sources = if live == Some(false) {
+        sqlx::query(
+            "DELETE FROM sync_quarantine WHERE playlist_source_id IN ( \
+                 SELECT ps.id FROM playlist_sources ps \
+                 WHERE ps.playlist_id IN ( \
+                     SELECT playlist_id FROM playlist_tracks WHERE track_id = ?1))",
+        )
+        .bind(track_id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+    } else {
+        0
+    };
+
+    tx.commit().await?;
+    Ok(RestoreTrackOutcome {
+        memberships,
+        playlist_sources,
+    })
+}
+
 /// Pistas de biblioteca con su marca. `?1` es la cuenta o NULL para todas.
 /// Sin cuenta, las filas de playlist sin pertenencia (playlists locales)
 /// sostienen la visibilidad igual que hoy.

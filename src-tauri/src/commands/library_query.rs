@@ -31,9 +31,12 @@
 //! `idx_tracks_library_added_at` de 0112) y las colecciones `album`/`artist`
 //! del filtro entran por `library_memberships`.
 //!
-//! Piezas deshabilitadas con su motivo (no inventadas):
-//! - cuarentena `only`/`include`: no hay tabla de cuarentena hasta #72/L09;
-//!   `exclude` (por defecto) es hoy un no-op honesto.
+//! Cuarentena (L09, #457): el modo `exclude` (por defecto) deja fuera las
+//! pertenencias marcadas en `sync_quarantine`; `only` devuelve las pistas sin
+//! pertenencia viva y con alguna en cuarentena, con motivo y última fecha
+//! vista; `include` las mezcla y las marca. La definición de «vivo» y la
+//! evidencia viven en `services::sync_quarantine` — este módulo las consume,
+//! no las reimplementa.
 //!
 //! Duplicados (107b, #447): el filtro `only`/`exclude` y el contador del chip
 //! leen `track_duplicate_clusters` (migración 0131), la MISMA vista que
@@ -66,13 +69,13 @@
 //!
 //! Facetas deshabilitadas con su motivo (no inventadas), como en el resto
 //! del contrato:
-//! - `quarantine` es `None`: no hay tabla de cuarentena hasta #72; la
-//!   sección la completa L09 (motivo y última fecha vista).
 //! - `duplicate_group` es `None`: la identidad ISRC∪huella y el grupo de
 //!   duplicados llegan con L10 (#73). No se simulan.
 
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
+
+use crate::services::sync_quarantine::{self, QuarantineFilter};
 
 // ==========================================================================
 // Contrato
@@ -114,9 +117,10 @@ impl SortDirection {
     }
 }
 
-/// Modo de cuarentena del contrato. `exclude` (por defecto) es hoy un no-op:
-/// no existe tabla de cuarentena hasta #72, así que no hay nada que excluir.
-/// `only`/`include` quedan deshabilitados hasta L09 (#72) — ver [`LibraryQuery`].
+/// Modo de cuarentena del contrato. `exclude` (por defecto) oculta las
+/// pertenencias marcadas en `sync_quarantine`; `only` deja solo las pistas
+/// sin pertenencia viva que tienen alguna en cuarentena; `include` devuelve
+/// ambas mezcladas y marcadas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum QuarantineMode {
@@ -124,6 +128,18 @@ pub enum QuarantineMode {
     Exclude,
     Only,
     Include,
+}
+
+impl QuarantineMode {
+    /// Traducción al filtro del servicio de cuarentena: una sola definición
+    /// de «vivo», «ya no está» y «todo» para listados y contadores.
+    fn filter(self) -> QuarantineFilter {
+        match self {
+            QuarantineMode::Exclude => QuarantineFilter::Live,
+            QuarantineMode::Only => QuarantineFilter::Gone,
+            QuarantineMode::Include => QuarantineFilter::All,
+        }
+    }
 }
 
 /// Estado de descarga reconocido por el filtro (L14, #109): los cinco estados
@@ -225,7 +241,7 @@ pub struct LibraryQuery {
     /// «Duplicados» (107b, #447): `only` deja las pistas que comparten una
     /// clave fuerte; `exclude` las quita. Misma definición que la vista.
     pub duplicates: Option<DuplicatesFilter>,
-    /// Modo de cuarentena; por defecto `exclude` (no-op honesto hoy).
+    /// Modo de cuarentena; por defecto `exclude`.
     pub quarantine: QuarantineMode,
     /// Géneros exactos (OR dentro de la lista).
     pub genre: Vec<String>,
@@ -304,18 +320,11 @@ pub struct LibraryQueryResult {
 // Expresiones SQL compartidas (una definición, varios usos: filtro y fila)
 // ==========================================================================
 
-/// Pertenencia viva (L01 + L00): favoritos por cuenta (`library_entries`),
-/// pistas de playlist (`playlist_tracks`) y la pertenencia completa por
-/// cuenta y colección (`library_memberships`, migración 0112: álbumes,
-/// artistas y demás colecciones del sync). UNA pista sin ninguna
-/// pertenencia viva no aparece. Ninguna consulta usa `is_active`.
+/// Pertenencia viva (L01 + L00 + L09): el predicado de visibilidad es el del
+/// servicio de cuarentena ([`sync_quarantine::live_track_sql`]): una pista
+/// sin ninguna pertenencia viva no aparece, y una pertenencia marcada deja de
+/// contar. Esa es la ÚNICA definición; este módulo no detecta ausencias.
 ///
-/// La pertenencia de L00 (#97) entra SOLO aquí: este es el único sitio donde
-/// la pertenencia entra al filtro de la consulta.
-const MEMBERSHIP_SQL: &str = "(EXISTS (SELECT 1 FROM library_entries le WHERE le.track_id = t.id) \
-     OR EXISTS (SELECT 1 FROM playlist_tracks pt WHERE pt.track_id = t.id) \
-     OR EXISTS (SELECT 1 FROM library_memberships lm WHERE lm.track_id = t.id))";
-
 /// Nombre del artista primario (subconsulta, sin depender de joins externos).
 const PRIMARY_ARTIST_NAME_SQL: &str = "(SELECT a2.name FROM track_artists ta2 \
     JOIN artists a2 ON a2.id = ta2.artist_id \
@@ -491,11 +500,13 @@ struct WhereBuilder {
 }
 
 impl WhereBuilder {
-    fn new() -> Self {
-        // La pertenencia viva entra SIEMPRE: la lista refleja lo importado,
-        // no un catálogo residual (story 3).
+    fn new(filter: QuarantineFilter) -> Self {
+        // La pertenencia entra SIEMPRE, con la definición de visibilidad del
+        // servicio de cuarentena: la lista refleja lo importado y vivo, no
+        // un catálogo residual (story 3). El modo elige si se oculta lo
+        // marcado (`Live`), se deja solo lo marcado (`Gone`) o se mezcla.
         WhereBuilder {
-            fragments: vec![MEMBERSHIP_SQL.to_owned()],
+            fragments: vec![sync_quarantine::track_membership_sql("t", filter)],
             binds: Vec::new(),
         }
     }
@@ -520,22 +531,8 @@ impl WhereBuilder {
 /// Construye el WHERE de la consulta (o de un contador) según la dimensión
 /// que se ignora.
 fn build_where(query: &LibraryQuery, skip: Dimension) -> Result<(String, Vec<String>), String> {
-    let mut w = WhereBuilder::new();
-
-    // Contrato deshabilitado, explícito con su motivo (no inventado).
-    match query.quarantine {
-        QuarantineMode::Exclude => {
-            // No-op honesto: sin #72 no hay tabla de cuarentena y no hay nada
-            // que excluir; cuando L09 aterrice este brazo filtrará de verdad.
-        }
-        QuarantineMode::Only | QuarantineMode::Include => {
-            return Err(
-                "La semántica de cuarentena es contrato pendiente: no hay tabla de \
-                 cuarentena hasta #72 y la completa L09. Solo 'exclude' está activo."
-                    .to_owned(),
-            )
-        }
-    }
+    let filter = query.quarantine.filter();
+    let mut w = WhereBuilder::new(filter);
 
     // Texto: FTS5 sobre library_fts (título, artista, álbum, género, ISRC).
     // Se COMBINA con los filtros (no sustituye la lista). Los caracteres
@@ -550,26 +547,35 @@ fn build_where(query: &LibraryQuery, skip: Dimension) -> Result<(String, Vec<Str
 
     // Cuenta + servicio sobre la MISMA pertenencia (favorito, playlist con
     // dueño o pertenencia L00 en ese servicio); servicio solo, sobre las
-    // fuentes (badges).
+    // fuentes (badges). Las pertenencias se evalúan con el MISMO filtro de
+    // cuarentena que la lista: el total de un chip de cuenta debe coincidir
+    // con lo que se ve al aplicarlo.
     let has_services = !query.service_ids.is_empty() && skip != Dimension::Services;
     let has_accounts = !query.account_ids.is_empty() && skip != Dimension::Accounts;
     if has_services && has_accounts {
         let accounts = inline_ids(&query.account_ids);
         let services = inline_ids(&query.service_ids);
+        let entry_match = sync_quarantine::favorite_entry_matches_filter_sql("le_c", filter);
+        let playlist_match =
+            sync_quarantine::playlist_track_matches_filter_sql("pl_c", "pt_c", filter);
+        let membership_match = sync_quarantine::membership_matches_filter_sql("lm_c", filter);
         w.fragments.push(format!(
             "(EXISTS (SELECT 1 FROM library_entries le_c \
                 JOIN accounts ac_c ON ac_c.id = le_c.account_id \
                 JOIN services sv_c ON sv_c.id = ac_c.service_id \
-                WHERE le_c.track_id = t.id AND le_c.account_id IN ({accounts}) AND sv_c.id IN ({services})) \
+                WHERE le_c.track_id = t.id AND le_c.account_id IN ({accounts}) \
+                  AND sv_c.id IN ({services}) AND {entry_match}) \
              OR EXISTS (SELECT 1 FROM playlist_tracks pt_c \
                 JOIN playlists pl_c ON pl_c.id = pt_c.playlist_id \
                 JOIN accounts ac_c ON ac_c.id = pl_c.account_id \
                 JOIN services sv_c ON sv_c.id = ac_c.service_id \
-                WHERE pt_c.track_id = t.id AND pl_c.account_id IN ({accounts}) AND sv_c.id IN ({services})) \
+                WHERE pt_c.track_id = t.id AND pl_c.account_id IN ({accounts}) \
+                  AND sv_c.id IN ({services}) AND {playlist_match}) \
              OR EXISTS (SELECT 1 FROM library_memberships lm_c \
                 JOIN accounts ac_c ON ac_c.id = lm_c.account_id \
                 JOIN services sv_c ON sv_c.id = ac_c.service_id \
-                WHERE lm_c.track_id = t.id AND lm_c.account_id IN ({accounts}) AND sv_c.id IN ({services})))"
+                WHERE lm_c.track_id = t.id AND lm_c.account_id IN ({accounts}) \
+                  AND sv_c.id IN ({services}) AND {membership_match}))"
         ));
     } else {
         if has_services {
@@ -581,55 +587,78 @@ fn build_where(query: &LibraryQuery, skip: Dimension) -> Result<(String, Vec<Str
         }
         if has_accounts {
             let accounts = inline_ids(&query.account_ids);
+            let entry_match = sync_quarantine::favorite_entry_matches_filter_sql("le_a", filter);
+            let playlist_match =
+                sync_quarantine::playlist_track_matches_filter_sql("pl_a", "pt_a", filter);
+            let membership_match = sync_quarantine::membership_matches_filter_sql("lm_a", filter);
             w.fragments.push(format!(
                 "(EXISTS (SELECT 1 FROM library_entries le_a \
-                    WHERE le_a.track_id = t.id AND le_a.account_id IN ({accounts})) \
+                    WHERE le_a.track_id = t.id AND le_a.account_id IN ({accounts}) \
+                      AND {entry_match}) \
                  OR EXISTS (SELECT 1 FROM playlist_tracks pt_a \
                     JOIN playlists pl_a ON pl_a.id = pt_a.playlist_id \
-                    WHERE pt_a.track_id = t.id AND pl_a.account_id IN ({accounts})) \
+                    WHERE pt_a.track_id = t.id AND pl_a.account_id IN ({accounts}) \
+                      AND {playlist_match}) \
                  OR EXISTS (SELECT 1 FROM library_memberships lm_a \
-                    WHERE lm_a.track_id = t.id AND lm_a.account_id IN ({accounts})))"
+                    WHERE lm_a.track_id = t.id AND lm_a.account_id IN ({accounts}) \
+                      AND {membership_match}))"
             ));
         }
     }
 
-    // Colecciones (L00, #97): las cuatro del contrato. `favorite` y
-    // `playlist` ven sus DOS fuentes (los bordes de L01 y las pertenencias
-    // de 0112); `album`/`artist` entran solo por la pertenencia completa
-    // de `library_memberships` (0112).
+    // Colecciones (L00, #97 + L09, #457): las cuatro del contrato.
+    // `favorite` y `playlist` ven sus DOS fuentes (los bordes de L01 y las
+    // pertenencias de 0112); `album`/`artist` entran solo por la pertenencia
+    // completa de `library_memberships` (0112). Cada fuente respeta el modo
+    // de cuarentena para no ofrecer como filtro una colección ya oculta.
     if !query.collections.is_empty() {
         let mut kinds = Vec::new();
         for collection in &query.collections {
             match collection {
                 CollectionFilter::Favorite => {
-                    kinds.push(
-                        "(EXISTS (SELECT 1 FROM library_entries le_k WHERE le_k.track_id = t.id) \
+                    let entry_match =
+                        sync_quarantine::favorite_entry_matches_filter_sql("le_k", filter);
+                    let membership_match =
+                        sync_quarantine::membership_matches_filter_sql("lm_k", filter);
+                    kinds.push(format!(
+                        "(EXISTS (SELECT 1 FROM library_entries le_k \
+                                  WHERE le_k.track_id = t.id AND {entry_match}) \
                          OR EXISTS (SELECT 1 FROM library_memberships lm_k \
-                         WHERE lm_k.track_id = t.id AND lm_k.collection_type = 'favorite'))"
-                            .to_owned(),
-                    );
+                          WHERE lm_k.track_id = t.id AND lm_k.collection_type = 'favorite' \
+                            AND {membership_match}))"
+                    ));
                 }
                 CollectionFilter::Playlist => {
-                    kinds.push(
-                        "(EXISTS (SELECT 1 FROM playlist_tracks pt_k WHERE pt_k.track_id = t.id) \
+                    let playlist_match =
+                        sync_quarantine::playlist_track_matches_filter_sql("pl_k", "pt_k", filter);
+                    let membership_match =
+                        sync_quarantine::membership_matches_filter_sql("lm_k", filter);
+                    kinds.push(format!(
+                        "(EXISTS (SELECT 1 FROM playlist_tracks pt_k \
+                                  JOIN playlists pl_k ON pl_k.id = pt_k.playlist_id \
+                                  WHERE pt_k.track_id = t.id AND {playlist_match}) \
                          OR EXISTS (SELECT 1 FROM library_memberships lm_k \
-                         WHERE lm_k.track_id = t.id AND lm_k.collection_type = 'playlist'))"
-                            .to_owned(),
-                    );
+                          WHERE lm_k.track_id = t.id AND lm_k.collection_type = 'playlist' \
+                            AND {membership_match}))"
+                    ));
                 }
                 CollectionFilter::Album => {
-                    kinds.push(
+                    let membership_match =
+                        sync_quarantine::membership_matches_filter_sql("lm_k", filter);
+                    kinds.push(format!(
                         "EXISTS (SELECT 1 FROM library_memberships lm_k \
-                         WHERE lm_k.track_id = t.id AND lm_k.collection_type = 'album')"
-                            .to_owned(),
-                    );
+                         WHERE lm_k.track_id = t.id AND lm_k.collection_type = 'album' \
+                           AND {membership_match})"
+                    ));
                 }
                 CollectionFilter::Artist => {
-                    kinds.push(
+                    let membership_match =
+                        sync_quarantine::membership_matches_filter_sql("lm_k", filter);
+                    kinds.push(format!(
                         "EXISTS (SELECT 1 FROM library_memberships lm_k \
-                         WHERE lm_k.track_id = t.id AND lm_k.collection_type = 'artist')"
-                            .to_owned(),
-                    );
+                         WHERE lm_k.track_id = t.id AND lm_k.collection_type = 'artist' \
+                           AND {membership_match})"
+                    ));
                 }
             }
         }
@@ -665,18 +694,20 @@ fn build_where(query: &LibraryQuery, skip: Dimension) -> Result<(String, Vec<Str
             .push(format!("{QUALITY_BUCKET_SQL} IN ({buckets})"));
     }
 
-    // «En playlist».
+    // «En playlist»: la fila de la playlist solo cuenta si no está oculta
+    // por la cuarentena en el modo actual.
     if let Some(in_playlists) = query.in_playlists {
         if skip != Dimension::InPlaylists {
+            let playlist_match =
+                sync_quarantine::playlist_track_matches_filter_sql("pl_i", "pt_i", filter);
+            let any_playlist = format!(
+                "EXISTS (SELECT 1 FROM playlist_tracks pt_i \
+                         JOIN playlists pl_i ON pl_i.id = pt_i.playlist_id \
+                         WHERE pt_i.track_id = t.id AND {playlist_match})"
+            );
             match in_playlists {
-                true => w.fragments.push(
-                    "EXISTS (SELECT 1 FROM playlist_tracks pt_i WHERE pt_i.track_id = t.id)"
-                        .to_owned(),
-                ),
-                false => w.fragments.push(
-                    "NOT EXISTS (SELECT 1 FROM playlist_tracks pt_i WHERE pt_i.track_id = t.id)"
-                        .to_owned(),
-                ),
+                true => w.fragments.push(any_playlist),
+                false => w.fragments.push(format!("NOT ({any_playlist})")),
             }
         }
     }
@@ -816,12 +847,7 @@ const ROW_COLUMNS_SQL: &str = "
         t.duration_ms,
         t.isrc,
         GROUP_CONCAT(DISTINCT s.name) as services,
-        (SELECT GROUP_CONCAT(DISTINCT s_imp.name)
-         FROM (SELECT le.account_id AS account_id FROM library_entries le WHERE le.track_id = t.id
-               UNION
-               SELECT lm_imp.account_id FROM library_memberships lm_imp WHERE lm_imp.track_id = t.id) m_imp
-         JOIN accounts acc ON acc.id = m_imp.account_id
-         JOIN services s_imp ON s_imp.id = acc.service_id) as imported_from,
+        {IMPORTED_FROM} as imported_from,
         COALESCE(d.effective_service, (SELECT s_dl.name FROM services s_dl WHERE s_dl.id = d.source_service_id)) as downloaded_from,
         (SELECT GROUP_CONCAT(DISTINCT s_avail.name)
          FROM track_sources ts_avail
@@ -852,16 +878,63 @@ const ROW_COLUMNS_SQL: &str = "
         d.file_path,
         t.display_title,
         COALESCE(t.source_title, t.title) as source_title,
-        COALESCE(t.file_disambiguator, d.file_disambiguator) as file_disambiguator";
+        COALESCE(t.file_disambiguator, d.file_disambiguator) as file_disambiguator,
+        {QUARANTINED} as quarantined,
+        {QUARANTINE_REASON} as quarantine_reason,
+        {QUARANTINE_LAST_SEEN} as quarantine_last_seen_at";
 
-fn page_rows_sql() -> String {
+fn imported_from_sql(filter: QuarantineFilter) -> String {
+    let entry = sync_quarantine::favorite_entry_matches_filter_sql("le", filter);
+    let membership = sync_quarantine::membership_matches_filter_sql("lm_imp", filter);
+    format!(
+        "(SELECT GROUP_CONCAT(DISTINCT s_imp.name) \
+          FROM (SELECT le.account_id AS account_id FROM library_entries le \
+                WHERE le.track_id = t.id AND {entry} \
+                UNION \
+                SELECT lm_imp.account_id FROM library_memberships lm_imp \
+                WHERE lm_imp.track_id = t.id AND {membership}) m_imp \
+          JOIN accounts acc ON acc.id = m_imp.account_id \
+          JOIN services s_imp ON s_imp.id = acc.service_id)"
+    )
+}
+
+/// La pista tiene alguna causa de cuarentena (marca directa o una fuente de
+/// playlist ausente). En `exclude` una pista con una pertenencia viva puede
+/// seguir marcada: es cuarentena parcial y el panel debe poder decir cuál.
+fn track_quarantined_sql() -> String {
+    format!(
+        "CASE WHEN EXISTS ({}) THEN 1 ELSE 0 END",
+        sync_quarantine::track_quarantine_evidence_sql("t.id")
+    )
+}
+
+fn track_quarantine_reason_sql() -> String {
+    format!(
+        "(SELECT e.reason FROM ({}) e \
+          ORDER BY e.last_seen_at DESC, e.reason ASC LIMIT 1)",
+        sync_quarantine::track_quarantine_evidence_sql("t.id")
+    )
+}
+
+fn track_quarantine_last_seen_sql() -> String {
+    format!(
+        "(SELECT MAX(e.last_seen_at) FROM ({}) e)",
+        sync_quarantine::track_quarantine_evidence_sql("t.id")
+    )
+}
+
+fn page_rows_sql(filter: QuarantineFilter) -> String {
     ROW_COLUMNS_SQL
         .replace("{PRIMARY_ARTIST}", PRIMARY_ARTIST_NAME_SQL)
+        .replace("{IMPORTED_FROM}", &imported_from_sql(filter))
         .replace("{QUALITY}", QUALITY_SQL)
         .replace("{QUALITY_BUCKET}", QUALITY_BUCKET_SQL)
         .replace("{DOWNLOAD_STATUS}", DOWNLOAD_STATUS_SQL)
         .replace("{DOWNLOAD_QUALITY}", DOWNLOAD_QUALITY_SQL)
         .replace("{METADATA_SCORE}", METADATA_SCORE_SQL)
+        .replace("{QUARANTINED}", &track_quarantined_sql())
+        .replace("{QUARANTINE_REASON}", &track_quarantine_reason_sql())
+        .replace("{QUARANTINE_LAST_SEEN}", &track_quarantine_last_seen_sql())
         .replace(
             "{LYRICS_TYPE}",
             &crate::services::lyrics_versions::active_lyrics_type_sql("t.id"),
@@ -952,7 +1025,7 @@ pub async fn query_library(
              LEFT JOIN downloads d ON d.track_id = t.id \
              WHERE t.id IN ({ids}) \
              GROUP BY t.id",
-            page_rows_sql()
+            page_rows_sql(query.quarantine.filter())
         );
         let mut rows = sqlx::query_as::<_, crate::commands::types::LibraryTrack>(&rows_sql)
             .fetch_all(db)
@@ -1126,14 +1199,19 @@ async fn build_counts(
         .await
         .map_err(|e| format!("query_library: error contando servicios: {e}"))?;
 
-    // Por cuenta (L00, #97): pertenencias vivas de las TRES fuentes
+    // Por cuenta (L00, #97 + L09, #457): pertenencias de las TRES fuentes
     // (favoritos por cuenta, playlists con dueño y pertenencias completas
     // de library_memberships: álbumes, artistas, compras e importación
-    // local), sin el propio filtro de cuentas. El UNION deduplica los pares
-    // (cuenta, pista) — las pertenencias espejo de L00 no duplican — y el
-    // COUNT es de PISTAS DISTINTAS por cuenta: puede superar el total global
-    // (una pista en dos cuentas cuenta en las dos). El conjunto filtrado va
-    // en un CTE para no duplicar sus placeholders.
+    // local), sin el propio filtro de cuentas, y cada fuente según el modo
+    // de cuarentena. El UNION deduplica los pares (cuenta, pista) — las
+    // pertenencias espejo de L00 no duplican — y el COUNT es de PISTAS
+    // DISTINTAS por cuenta: puede superar el total global (una pista en dos
+    // cuentas cuenta en las dos). El conjunto filtrado va en un CTE para no
+    // duplicar sus placeholders.
+    let filter = query.quarantine.filter();
+    let entry_match = sync_quarantine::favorite_entry_matches_filter_sql("le", filter);
+    let playlist_match = sync_quarantine::playlist_track_matches_filter_sql("pl", "pt", filter);
+    let membership_match = sync_quarantine::membership_matches_filter_sql("lm", filter);
     let (where_acc, binds_acc) = build_where(query, Dimension::Accounts)?;
     let by_account_sql = format!(
         "WITH matched AS (SELECT t.id FROM tracks t WHERE {where_acc}) \
@@ -1141,16 +1219,16 @@ async fn build_counts(
          FROM ( \
            SELECT le.account_id AS account_id, le.track_id AS track_id \
            FROM library_entries le \
-           WHERE le.track_id IN (SELECT id FROM matched) \
+           WHERE le.track_id IN (SELECT id FROM matched) AND {entry_match} \
            UNION \
            SELECT pl.account_id AS account_id, pt.track_id AS track_id \
            FROM playlist_tracks pt \
            JOIN playlists pl ON pl.id = pt.playlist_id \
-           WHERE pt.track_id IN (SELECT id FROM matched) \
+           WHERE pt.track_id IN (SELECT id FROM matched) AND {playlist_match} \
            UNION \
            SELECT lm.account_id AS account_id, lm.track_id AS track_id \
            FROM library_memberships lm \
-           WHERE lm.track_id IN (SELECT id FROM matched) \
+           WHERE lm.track_id IN (SELECT id FROM matched) AND {membership_match} \
          ) m \
          JOIN accounts a ON a.id = m.account_id \
          JOIN services sv ON sv.id = a.service_id \
@@ -1222,10 +1300,12 @@ pub struct TrackDetailSource {
 
 /// LibraryItem de la pista: pertenencia por cuenta y colección (story 18).
 /// `favorite` es library_entries; `playlist` es playlist_tracks con el dueño
-/// de la playlist atribuyendo la cuenta (la misma regla de [`MEMBERSHIP_SQL`]
-/// y los contadores de cuenta de L01); `album`/`artist`/`purchase`/`library`
-/// son `library_memberships` (0112, L00). La cuenta sale solo de las
-/// pertenencias; no se infiere ni se rellena con la cuenta activa.
+/// de la playlist atribuyendo la cuenta (la misma regla de
+/// [`sync_quarantine::live_track_sql`] y los contadores de cuenta de L01);
+/// `album`/`artist`/`purchase`/`library` son `library_memberships` (0112,
+/// L00). La cuenta sale solo de las pertenencias; no se infiere ni se
+/// rellena con la cuenta activa. `quarantined` marca las pertenencias que el
+/// proveedor ya no devuelve (cuarentena parcial incluida).
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 #[serde(rename_all = "camelCase")]
 pub struct TrackDetailMembership {
@@ -1237,6 +1317,9 @@ pub struct TrackDetailMembership {
     pub collection_id: Option<i64>,
     pub collection_name: Option<String>,
     pub added_at: Option<String>,
+    /// `true` si esta pertenencia está en cuarentena (directa o por una
+    /// fuente de playlist ausente).
+    pub quarantined: bool,
 }
 
 /// Estado de descarga, servicio efectivo, calidad y ruta (story 19). La
@@ -1256,16 +1339,21 @@ pub struct TrackDetailDownload {
     pub downloaded_at: Option<String>,
 }
 
-/// Contrato del panel para la cuarentena por pertenencia (motivo y última
-/// fecha vista). Sin tabla de cuarentena hasta #72, `quarantine` es `None`:
-/// la UI muestra la sección deshabilitada con su motivo. L09 la completa.
-#[allow(dead_code)] // Contrato IPC del panel; L09 (#72) es quien lo construye.
-#[derive(Debug, Clone, Serialize)]
+/// Contrato del panel para la cuarentena por pertenencia: motivo, cuenta y
+/// colección afectadas y última fecha vista. La evidencia sale de
+/// [`sync_quarantine::list_track_quarantine`]; la biblioteca no la detecta.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 #[serde(rename_all = "camelCase")]
 pub struct TrackDetailQuarantine {
-    /// Pertenencia en cuarentena: cuenta o colección que ya no la devuelve.
-    pub collection: String,
+    /// Motivo estable (`favorite_removed`, `playlist_track_removed`, …).
     pub reason: String,
+    /// Tipo de entidad marcada: `favorite`, `playlist`, `album`, `artist`, …
+    pub collection: String,
+    pub collection_id: Option<i64>,
+    pub account_id: Option<i64>,
+    pub service_name: Option<String>,
+    pub collection_name: Option<String>,
+    /// Fecha de la evidencia (`sync_quarantine.quarantined_at`).
     pub last_seen_at: Option<String>,
 }
 
@@ -1293,7 +1381,8 @@ pub struct TrackDetail {
     pub sources: Vec<TrackDetailSource>,
     pub memberships: Vec<TrackDetailMembership>,
     pub download: TrackDetailDownload,
-    /// `None` hasta #72/L09 (ver cabecera del módulo).
+    /// Evidencia de cuarentena más reciente, si la pista tiene alguna
+    /// pertenencia marcada o una fuente de playlist ausente.
     pub quarantine: Option<TrackDetailQuarantine>,
     /// `None` hasta #73/L10 (ver cabecera del módulo).
     pub duplicate_group: Option<TrackDetailDuplicateGroup>,
@@ -1318,7 +1407,7 @@ pub async fn get_track_detail(
          LEFT JOIN downloads d ON d.track_id = t.id \
          WHERE t.id = ? \
          GROUP BY t.id",
-        page_rows_sql()
+        page_rows_sql(QuarantineFilter::All)
     );
     let mut rows = sqlx::query_as::<_, crate::commands::types::LibraryTrack>(&rows_sql)
         .bind(track_id)
@@ -1358,15 +1447,24 @@ pub async fn get_track_detail(
     // colección): favoritos por cuenta, playlists con dueño y la
     // pertenencia completa de library_memberships (álbumes, artistas,
     // compras e importación local — L00).
-    let memberships_sql = "SELECT le.account_id, a.display_name, sv.name AS service_name, \
-         'favorite' AS collection, NULL AS collection_id, NULL AS collection_name, le.added_at \
+    let favorite_gone =
+        sync_quarantine::favorite_entry_matches_filter_sql("le", QuarantineFilter::Gone);
+    let playlist_gone =
+        sync_quarantine::playlist_track_matches_filter_sql("pl", "pt", QuarantineFilter::Gone);
+    let membership_gone =
+        sync_quarantine::membership_matches_filter_sql("lm", QuarantineFilter::Gone);
+    let memberships_sql = format!(
+        "SELECT le.account_id, a.display_name, sv.name AS service_name, \
+         'favorite' AS collection, NULL AS collection_id, NULL AS collection_name, le.added_at, \
+         CASE WHEN {favorite_gone} THEN 1 ELSE 0 END AS quarantined \
          FROM library_entries le \
          JOIN accounts a ON a.id = le.account_id \
          JOIN services sv ON sv.id = a.service_id \
          WHERE le.track_id = ?1 \
          UNION ALL \
          SELECT pl.account_id, a2.display_name, sv2.name, \
-         'playlist', pl.id, pl.name, pt.added_at \
+         'playlist', pl.id, pl.name, pt.added_at, \
+         CASE WHEN {playlist_gone} THEN 1 ELSE 0 END \
          FROM playlist_tracks pt \
          JOIN playlists pl ON pl.id = pt.playlist_id \
          JOIN accounts a2 ON a2.id = pl.account_id \
@@ -1381,13 +1479,15 @@ pub async fn get_track_detail(
              WHEN 'artist' THEN (SELECT ar2.name FROM artists ar2 WHERE ar2.id = lm.collection_id) \
              ELSE NULL \
          END, \
-         lm.added_at \
+         lm.added_at, \
+         CASE WHEN {membership_gone} THEN 1 ELSE 0 END \
          FROM library_memberships lm \
          JOIN accounts a3 ON a3.id = lm.account_id \
          JOIN services sv3 ON sv3.id = a3.service_id \
          WHERE lm.track_id = ?1 \
-         ORDER BY service_name COLLATE NOCASE, collection, collection_name, account_id";
-    let memberships = sqlx::query_as::<_, TrackDetailMembership>(memberships_sql)
+         ORDER BY service_name COLLATE NOCASE, collection, collection_name, account_id"
+    );
+    let memberships = sqlx::query_as::<_, TrackDetailMembership>(&memberships_sql)
         .bind(track_id)
         .fetch_all(db)
         .await
@@ -1435,14 +1535,34 @@ pub async fn get_track_detail(
         downloaded_at: download_row.as_ref().and_then(|d| d.5.clone()),
     };
 
+    // Evidencia de cuarentena: UNA consulta para todas las causas (no una
+    // por pertenencia). La más reciente es la que resume el panel; las
+    // demás siguen visibles en `memberships[].quarantined`.
+    let quarantine = sync_quarantine::list_track_quarantine(db, track_id)
+        .await
+        .map_err(|e| TrackDetailError::Database {
+            message: format!("get_track_detail: error leyendo cuarentena: {e}"),
+        })?
+        .into_iter()
+        .next()
+        .map(|evidence| TrackDetailQuarantine {
+            reason: evidence.reason,
+            collection: evidence.collection,
+            collection_id: evidence.collection_id,
+            account_id: evidence.account_id,
+            service_name: evidence.service_name,
+            collection_name: evidence.collection_name,
+            last_seen_at: evidence.last_seen_at,
+        });
+
     Ok(TrackDetail {
         track: row,
         sources,
         memberships,
         download,
-        // Sin #72 no hay tabla de cuarentena; sin #73 no hay identidad
-        // ISRC∪huella. `None` con motivo documentado: no se simulan.
-        quarantine: None,
+        quarantine,
+        // Sin #73 no hay identidad ISRC∪huella: `None` con motivo
+        // documentado, no se simula.
         duplicate_group: None,
     })
 }

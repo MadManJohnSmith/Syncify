@@ -335,6 +335,17 @@ pub struct LibraryTrack {
     pub source_title: Option<String>,
     #[sqlx(default)]
     pub file_disambiguator: Option<String>,
+    // L09 (#457): la pista tiene alguna pertenencia en cuarentena (directa o
+    // por una fuente de playlist ausente). `quarantine_reason` es el motivo
+    // estable más reciente y `quarantine_last_seen_at` la fecha de la
+    // evidencia. Solo `query_library`/`get_library_track_detail` los
+    // proyectan; el resto de consultas los dejan en su default.
+    #[sqlx(default)]
+    pub quarantined: bool,
+    #[sqlx(default)]
+    pub quarantine_reason: Option<String>,
+    #[sqlx(default)]
+    pub quarantine_last_seen_at: Option<String>,
     #[sqlx(default)]
     pub position: Option<i64>,
     #[sqlx(default)]
