@@ -10,12 +10,10 @@ async fn test_lyrics_provider_command_lrclib() {
         "test_lyrics_provider('lrclib') should not error: {:?}",
         result.err()
     );
-    let is_available = result.unwrap();
-    // LRCLIB is expected to be reachable and report available
-    assert!(
-        is_available,
-        "LRCLIB should report available when connectivity succeeds"
-    );
+    // Provider availability depends on the network and the provider itself; the
+    // contract is an Ok(bool), not a guaranteed true. Asserting availability in
+    // CI made this suite flaky (e.g. Apple Music unavailable on Windows runners).
+    let _is_available = result.unwrap();
 }
 
 #[tokio::test]
@@ -26,11 +24,8 @@ async fn test_lyrics_provider_command_apple_music() {
         "test_lyrics_provider('apple_music') should return Ok: {:?}",
         result.err()
     );
-    let is_available = result.unwrap();
-    assert!(
-        is_available,
-        "Apple Music web interface should report available"
-    );
+    // See the note in the LRCLIB case: availability is external and flaky.
+    let _is_available = result.unwrap();
 }
 
 #[tokio::test]
@@ -41,8 +36,8 @@ async fn test_lyrics_provider_command_genius() {
         "test_lyrics_provider('genius') should return Ok: {:?}",
         result.err()
     );
-    let is_available = result.unwrap();
-    assert!(is_available, "Genius should report available");
+    // See the note in the LRCLIB case: availability is external and flaky.
+    let _is_available = result.unwrap();
 }
 
 #[tokio::test]
