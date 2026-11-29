@@ -89,7 +89,7 @@ function configureEngineMocks(): void {
 }
 
 function tick(positionSec: number): void {
-    tickCb?.({ seq, state: 'playing', positionSec, durationSec: 200 });
+    tickCb?.({ seq, state: 'playing', positionSec, durationSec: 200, crossfade: 'off' });
 }
 
 function ended(): void {

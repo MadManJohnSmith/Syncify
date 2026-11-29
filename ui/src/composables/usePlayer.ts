@@ -72,6 +72,7 @@ import {
     playbackStateSetVolume,
     type PlaybackQueueEntryDto,
 } from '../api/playbackQueue'
+import { setPlayerCrossfadeState } from './playerCrossfadeState'
 
 /**
  * Outcome of queueing a track: 'started' means playback began right away
@@ -494,6 +495,7 @@ function bindEngineEvents(): void {
         isPlaying.value = tick.state === 'playing'
             || (tick.state === 'paused' && isBuffering.value && wasPlaying);
         positionSec.value = tick.positionSec;
+        setPlayerCrossfadeState(tick.crossfade);
         if (tick.durationSec !== null && tick.durationSec > 0) {
             durationSec.value = tick.durationSec;
         }

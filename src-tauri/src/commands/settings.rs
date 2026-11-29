@@ -962,12 +962,22 @@ pub async fn get_crossfade_settings(
 }
 
 /// Persist the crossfade setting; rejects values outside 0–12 s.
+///
+/// #137: the engine picks the new value up for the next transition; turning
+/// it off also disarms a blend already prepared for the current track.
 #[tauri::command]
 pub async fn set_crossfade_settings(
     state: State<'_, AppState>,
+    player: State<'_, crate::services::playback_session::PlayerState>,
     seconds: f64,
 ) -> Result<CrossfadeSettings, String> {
-    perform_set_crossfade_settings(&state.db, seconds).await
+    let saved = perform_set_crossfade_settings(&state.db, seconds).await?;
+    if let Err(error) = player.set_crossfade(saved.seconds) {
+        tracing::warn!(
+            "Crossfade saved but could not reach the engine; it will apply on the next transition: {error}"
+        );
+    }
+    Ok(saved)
 }
 
 // ==============================================
