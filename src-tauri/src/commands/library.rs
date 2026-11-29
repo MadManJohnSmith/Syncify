@@ -1843,9 +1843,15 @@ pub async fn add_to_playlist(
     Ok(format!("Added {} tracks to playlist", added))
 }
 
-/// Núcleo testeable de `add_to_playlist`: posiciones contiguas al final de la
-/// lista y `playlists.track_count` = número de ocurrencias, en la misma
-/// transacción.
+/// Núcleo testeable de `add_to_playlist`: inserta una ocurrencia por track_id
+/// al final y recompacta la playlist entera a 1..N, con
+/// `playlists.track_count` = número de ocurrencias, en la misma transacción.
+///
+/// PL02 (#155, #367): la recompactación no es opcional. Un import 0-based
+/// (Apple Music escribe `position` desde el índice de la relación) deja
+/// `0..N`; con solo `MAX(position)+1` el alta produciría `0..N+1` y el
+/// contador seguiría bien pero la secuencia no. Recompactar al final repara
+/// también huecos previos y mantiene un único contrato de posiciones 1..N.
 pub async fn add_to_playlist_core(
     db: &sqlx::SqlitePool,
     playlist_id: i64,
@@ -1884,14 +1890,12 @@ pub async fn add_to_playlist_core(
         added += result.rows_affected() as usize;
     }
 
-    sqlx::query(
-        "UPDATE playlists SET track_count = (SELECT COUNT(*) FROM playlist_tracks WHERE playlist_id = ?), updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-    )
-    .bind(playlist_id)
-    .bind(playlist_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(|e| format!("Failed to update playlist track count: {}", e))?;
+    recompact_playlist_tracks_in_conn(&mut tx, playlist_id).await?;
+    sqlx::query("UPDATE playlists SET updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+        .bind(playlist_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("Failed to touch playlist updated_at: {}", e))?;
 
     tx.commit()
         .await

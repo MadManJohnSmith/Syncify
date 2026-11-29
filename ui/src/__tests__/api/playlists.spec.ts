@@ -119,7 +119,7 @@ describe('playlists_handles_missing_fields_test', () => {
         expect(passedArgs).toEqual({ playlistId: 10, trackIds: [101, 102] });
     });
 
-    it('removeTracksFromPlaylist invokes remove_from_playlist with camelCase params', async () => {
+    it('removeTracksFromPlaylist invokes remove_from_playlist with the clicked occurrence', async () => {
         let passedArgs: Record<string, unknown> | null = null;
         mockInvoke((cmd, args) => {
             if (cmd === 'remove_from_playlist') {
@@ -129,9 +129,12 @@ describe('playlists_handles_missing_fields_test', () => {
             return null;
         });
 
-        const count = await removeTracksFromPlaylist(10, [101]);
+        const count = await removeTracksFromPlaylist(10, [{ trackId: 101, position: 3 }]);
         expect(count).toBe(1);
-        expect(passedArgs).toEqual({ playlistId: 10, trackIds: [101] });
+        expect(passedArgs).toEqual({
+            playlistId: 10,
+            occurrences: [{ trackId: 101, position: 3 }],
+        });
     });
 
     it('reorderPlaylistTracks passes positions with camelCase fields', async () => {

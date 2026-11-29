@@ -1685,12 +1685,21 @@ async function addTracksById() {
 
 async function removeTrack(track: any) {
   if (!canMutateSelectedPlaylist.value) return
+  const position = track.position
+  if (typeof position !== 'number') {
+    toast.error('Track position is unavailable; reload the playlist')
+    return
+  }
   if (!(await ensureConflictModeBeforeEdit())) return
   try {
-    // PL02 (#155): el backend quita UNA ocurrencia de esa pista, no todas.
+    // PL02 (#155, #367): se quita la ocurrencia clicada, no la de menor
+    // posición de esa pista. La `position` viaja junto al track id y el
+    // backend borra por `(playlist_id, position)`.
     // Recargar en vez de filtrar por id mantiene las demás repeticiones y el
     // contador tal como quedaron en la base.
-    const removed = await playlistsApi.removeTracksFromPlaylist(selectedPlaylist.value.id, [track.id])
+    const removed = await playlistsApi.removeTracksFromPlaylist(selectedPlaylist.value.id, [
+      { trackId: track.id, position },
+    ])
     await selectPlaylist(selectedPlaylist.value)
     if (!removed) {
       toast.error('Track was no longer in the playlist')
@@ -2149,6 +2158,13 @@ function onTrackDragStart(event: DragEvent, track: any, index: number) {
 async function onTrackDrop(event: DragEvent, newIndex: number) {
   const data = event.dataTransfer?.getData('track')
   if (!data || !canMutateSelectedPlaylist.value) return
+  // #367: el backend exige el orden completo (una entrada por ocurrencia);
+  // con páginas pendientes el payload sería parcial y se rechazaría. Mejor
+  // avisar que mandar un reorden que no representa la playlist entera.
+  if (hasMoreTracks.value || playlistTracks.value.length < playlistTotal.value) {
+    toast.error('Load the full playlist before reordering')
+    return
+  }
   if (!(await ensureConflictModeBeforeEdit())) return
   const { track, index: oldIndex } = JSON.parse(data)
   const previous = [...playlistTracks.value]

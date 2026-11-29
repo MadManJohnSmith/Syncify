@@ -33,6 +33,12 @@ export interface PlaylistTrack {
     album_name: string | null;
 }
 
+/** Ocurrencia concreta que se quiere quitar de una playlist (#367). */
+export interface PlaylistTrackOccurrence {
+    trackId: number;
+    position: number;
+}
+
 // ==============================================
 // PLAYLIST CONFLICT MODES / REVIEWS (#410)
 // ==============================================
