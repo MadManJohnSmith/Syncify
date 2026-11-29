@@ -136,11 +136,23 @@ RUST_REQUIRED_RUNS = {
     "Compilar binarios de test sin ejecutar (base del manifiesto comctl32)": (
         "cargo test --workspace --locked --no-run"
     ),
-    "Suite de tests completa": "cargo test --workspace --locked --no-fail-fast",
+    "Suite de tests completa": (
+        "cargo nextest run --workspace --locked --no-fail-fast"
+        " --failure-output final --status-level fail"
+    ),
+    "Suite de tests completa (sin red)": (
+        "unshare -rn sh -c 'ip link set lo up && exec cargo nextest run --workspace"
+        " --locked --no-fail-fast --failure-output final --status-level fail --offline'"
+    ),
+    "Doctests": "cargo test --workspace --locked --doc",
 }
 
 #: `--skip` como token de cargo, no como fragmento de otra bandera o de un texto.
 SKIP_TOKEN = re.compile(r"(?:^|\s)--skip(?:=|\s|$)")
+
+#: Otras formas de dejar tests fuera: filtros de nextest y `--exclude` de cargo.
+#: Solo cuentan en un `run` que invoca cargo: el paso de WebP usa `grep -E`.
+FILTER_TOKEN = re.compile(r"(?:^|\s)(?:-E|--filterset|--filter-expr|--exclude)(?:=|\s|$)")
 
 
 def _rust_run_steps(workflow_text: str) -> dict[str, str]:
@@ -164,7 +176,7 @@ def _skipped_rust_steps(workflow_text: str) -> dict[str, str]:
     return {
         name: run
         for name, run in _rust_run_steps(workflow_text).items()
-        if SKIP_TOKEN.search(run)
+        if SKIP_TOKEN.search(run) or ("cargo " in run and FILTER_TOKEN.search(run))
     }
 
 
@@ -304,9 +316,10 @@ class CiNarrativeTests(unittest.TestCase):
         for indicator in ("|", ">"):
             with self.subTest(indicator=indicator):
                 mutated = self._mutated_workflow(
-                    "      run: cargo test --workspace --locked --no-fail-fast\n",
+                    "      run: cargo nextest run --workspace --locked --no-fail-fast"
+                    " --failure-output final --status-level fail\n",
                     f"      run: {indicator}\n"
-                    "        cargo test --workspace --locked --no-fail-fast"
+                    "        cargo nextest run --workspace --locked --no-fail-fast"
                     " -- --skip batch_50_audit_test\n",
                 )
                 skipped = _skipped_rust_steps(mutated)
@@ -327,6 +340,21 @@ class CiNarrativeTests(unittest.TestCase):
             "batch_50_audit_test serializado (--test-threads=1)",
             _skipped_rust_steps(mutated),
         )
+
+    def test_skip_gate_catches_a_nextest_filter_that_drops_tests(self):
+        """Un filtro de nextest (`-E`) o un `--exclude` también deja tests fuera."""
+        for flag in ("-E 'not binary(batch_50_audit_test)'", "--exclude syncify-player"):
+            with self.subTest(flag=flag):
+                mutated = self._mutated_workflow(
+                    "run: cargo nextest run --workspace --locked --no-fail-fast",
+                    f"run: cargo nextest run --workspace --locked --no-fail-fast {flag}",
+                )
+                self.assertIn("Suite de tests completa", _skipped_rust_steps(mutated))
+
+    def test_filter_gate_ignores_grep_in_non_cargo_steps(self):
+        """El `grep -E` del paso de WebP no es un filtro de tests."""
+        self.assertIn("grep -E", self.ci)
+        self.assertEqual(_skipped_rust_steps(self.ci), {})
 
     def test_rust_check_suite_and_windows_prebuild_use_the_canonical_command(self):
         """#251/#393: check, suite y prebuild de Windows cubren el workspace entero.
@@ -468,9 +496,17 @@ class ReadmeTests(unittest.TestCase):
 
 
 class ContributingGuideTests(unittest.TestCase):
-    """#393: el comando de suite es el mismo en CI, AGENTS.md y las dos secciones."""
+    """#393: el comando de suite es el mismo en CI, AGENTS.md y las dos secciones.
 
-    SUITE = RUST_REQUIRED_RUNS["Suite de tests completa"]
+    Las docs citan el núcleo del comando; el CI le añade solo banderas de log.
+    """
+
+    SUITE = "cargo nextest run --workspace --locked --no-fail-fast"
+
+    def test_ci_suite_steps_run_the_documented_command(self):
+        for step in ("Suite de tests completa", "Suite de tests completa (sin red)"):
+            with self.subTest(step=step):
+                self.assertIn(self.SUITE, RUST_REQUIRED_RUNS[step])
 
     def test_both_languages_publish_the_canonical_suite_command(self):
         english, _, spanish = _doc_text("CONTRIBUTING.md").partition("## Español")

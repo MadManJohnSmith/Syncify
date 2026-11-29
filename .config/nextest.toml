@@ -1,0 +1,11 @@
+# cargo-nextest corre cada test en su propio proceso y en paralelo.
+# batch_50_audit_test exige ejecución serializada (AGENTS.md): dentro de la
+# suite va en un grupo de un solo hilo, y el CI lo repite aparte con
+# `cargo test ... -- --test-threads=1`.
+
+[test-groups]
+batch-50-serial = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = 'binary(batch_50_audit_test)'
+test-group = 'batch-50-serial'
