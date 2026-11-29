@@ -382,13 +382,13 @@ impl PeakMeter {
         self.limited.load(Ordering::Relaxed)
     }
 
-    fn record(&self, pre_limit: f32, output: f32) {
+    pub(crate) fn record(&self, pre_limit: f32, output: f32) {
         self.pre_limit_peak
             .fetch_max(pre_limit.to_bits(), Ordering::Relaxed);
         self.peak.fetch_max(output.to_bits(), Ordering::Relaxed);
     }
 
-    fn mark_limited(&self) {
+    pub(crate) fn mark_limited(&self) {
         self.limited.store(true, Ordering::Relaxed);
     }
 }

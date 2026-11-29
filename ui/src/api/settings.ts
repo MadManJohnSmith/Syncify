@@ -368,7 +368,7 @@ export const PLAYBACK_GAIN_TARGET_MAX_LUFS = -6;
 export const PLAYBACK_GAIN_TARGET_DEFAULT_LUFS = -18;
 
 export function isPlaybackGainMode(value: unknown): value is PlaybackGainMode {
-    return value === 'off' || value === 'track' || value === 'album';
+    return value === 'off' || value === 'track' || value === 'album' || value === 'agc';
 }
 
 /**
@@ -396,7 +396,7 @@ function normalizePlaybackGainSettings(raw: unknown): PlaybackGainSettings {
 }
 
 /**
- * Get the playback gain setting (off/track/album and target LUFS).
+ * Get the playback gain setting (off/track/album/agc and target LUFS).
  */
 export async function getPlaybackGainSettings(): Promise<PlaybackGainSettings> {
     const raw = await invokeCommand<PlaybackGainSettings | null>('get_playback_gain_settings');

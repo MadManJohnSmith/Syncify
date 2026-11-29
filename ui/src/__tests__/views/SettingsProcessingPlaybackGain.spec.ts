@@ -1,10 +1,11 @@
 /**
- * P07b (#415): the playback gain control in Settings → Processing.
+ * P07b (#415) y P08 (#139): the playback gain control in Settings → Processing.
  *
- * The engine (#408) only knows off/track/album. The view must show the
- * persisted state, expose a bounded -35..-6 LUFS target, persist through the
- * API wrapper — never through a direct `invoke` from the view — and never send
- * a mode or target outside the legal range.
+ * The engine (#408) knows off/track/album and the AGC engine (#139) adds the
+ * alternative `agc` mode. The view must show the persisted state, expose a
+ * bounded -35..-6 LUFS target, let the user choose exactly one mode, persist
+ * through the API wrapper — never through a direct `invoke` from the view — and
+ * never send a mode or target outside the legal range.
  */
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
@@ -96,7 +97,7 @@ describe('SettingsProcessing playback gain (#415)', () => {
     resetMocks()
   })
 
-  it('shows the persisted mode and target and only the three engine modes', async () => {
+  it('shows the persisted mode and target and only the four engine modes', async () => {
     const wrapper = await mountProcessing('track', -18)
 
     const select = wrapper.get('[data-testid="playback-gain-mode"]')
@@ -105,7 +106,9 @@ describe('SettingsProcessing playback gain (#415)', () => {
       'off',
       'track',
       'album',
+      'agc',
     ])
+    expect(select.attributes('multiple')).toBeUndefined()
 
     expect(wrapper.get('[data-testid="playback-gain-target"]').text()).toBe('-18 LUFS')
     const slider = wrapper.get('[data-testid="playback-gain-target-slider"]')
@@ -113,6 +116,23 @@ describe('SettingsProcessing playback gain (#415)', () => {
     expect(slider.attributes('max')).toBe('-6')
     expect(slider.attributes('step')).toBe('1')
     expect((slider.element as HTMLInputElement).value).toBe('-18')
+  })
+
+  it('persists AGC as the alternative to ReplayGain', async () => {
+    const wrapper = await mountProcessing('album', -18)
+
+    await wrapper.get('[data-testid="playback-gain-mode"]').setValue('agc')
+    await flushPromises()
+
+    expect(invoke).toHaveBeenCalledWith('set_playback_gain_settings', {
+      settings: { mode: 'agc', target_lufs: -18 },
+    })
+    expect((wrapper.get('[data-testid="playback-gain-mode"]').element as HTMLSelectElement).value)
+      .toBe('agc')
+    // AGC comparte el control de target y deja claro que sustituye a ReplayGain.
+    expect(wrapper.find('[data-testid="playback-gain-target-slider"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="playback-gain-exclusive-hint"]').text())
+      .toContain('only the selected mode')
   })
 
   it('persists a mode change through the wrapper', async () => {

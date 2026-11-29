@@ -1239,6 +1239,11 @@ fn main() {
             // #75: casi duplicados de playlist (diff y fusión manual)
             commands::get_playlist_duplicates,
             commands::resolve_playlist_duplicate,
+            // #422: push opt-in por playlist y fuente (modo, estado y reintento)
+            commands::get_playlist_push_state,
+            commands::set_playlist_push_mode,
+            commands::set_playlist_source_push_mode,
+            commands::retry_playlist_push,
             // Dependency Management
             commands::check_dependencies,
             commands::install_dependency,

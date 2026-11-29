@@ -807,19 +807,12 @@ pub fn handle_menu_click<R: Runtime>(app: &AppHandle<R>, id: &str) {
 /// reauthentication, a summary notification is published on
 /// the canonical `syncify:notification` channel; a clean sync stays silent.
 ///
-/// Both the tray entry and the scheduled-sync scheduler (ítem 29) funnel
-/// through this exclusive guard: a sync never starts while another runs.
+/// The accounts go through the scheduler's per-service queue (#463): accounts
+/// of one service run one after another, different services run in parallel,
+/// and each account asks for its turn with `request_manual_turn`. A press that
+/// meets a running sync of the same service (scheduled or a previous press)
+/// is queued behind it instead of being dropped or running in parallel.
 pub async fn sync_all_services<R: Runtime>(app: &AppHandle<R>) -> Result<usize, String> {
-    if !crate::sync_scheduler::try_begin_sync() {
-        tracing::info!("Tray 'Sync All Services': a sync is already in progress");
-        return Ok(0);
-    }
-    let result = sync_all_services_inner(app).await;
-    crate::sync_scheduler::end_sync();
-    result
-}
-
-async fn sync_all_services_inner<R: Runtime>(app: &AppHandle<R>) -> Result<usize, String> {
     let db = app.state::<crate::AppState>().db.clone();
 
     let accounts = crate::sync::profile::active_participating_accounts(&db)
@@ -832,20 +825,31 @@ async fn sync_all_services_inner<R: Runtime>(app: &AppHandle<R>) -> Result<usize
     }
 
     // Cada cuenta corre por separado: un fallo o un 401/403 detiene solo esa
-    // cuenta y las demás continúan (ADR-0006, decisión 20).
+    // cuenta y las demás continúan (ADR-0006, decisión 20). La cuenta va
+    // explícita: el motor no la adivina por `is_active`, así que una cuenta
+    // pausada nunca entra por la puerta de atrás.
+    let db = &db;
+    let results = crate::sync_scheduler::drain_by_service(accounts, |account_id, service| {
+        Box::pin(async move {
+            crate::sync_scheduler::request_manual_turn(
+                &service,
+                Some(account_id),
+                Some(app),
+                perform_sync_service_with_emitter(db, &service, Some(account_id), None, Some(app)),
+            )
+            .await
+        })
+    })
+    .await;
+
     let mut synced = 0usize;
-    let mut reports = Vec::with_capacity(accounts.len());
-    for (account_id, service) in &accounts {
-        // La cuenta va explícita: el motor no la adivina por `is_active`, así
-        // que una cuenta pausada nunca entra por la puerta de atrás.
-        let result =
-            perform_sync_service_with_emitter(&db, service, Some(*account_id), None, Some(app))
-                .await;
-        match &result {
+    let mut reports = Vec::with_capacity(results.len());
+    for (_account_id, service, result) in &results {
+        match result {
             Ok(_) => synced += 1,
             Err(e) => tracing::warn!("Tray sync of '{}' failed: {}", service, e),
         }
-        reports.push(AccountSyncReport::from_result(service, &result));
+        reports.push(AccountSyncReport::from_result(service, result));
     }
 
     // Solo avisan fallos, parciales y reautenticación (decisión 21, #79): un

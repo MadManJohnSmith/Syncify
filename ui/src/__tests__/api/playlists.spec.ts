@@ -21,6 +21,10 @@ import {
     setPlaylistConflictMode,
     listPlaylistConflictReviews,
     resolvePlaylistConflictReview,
+    getPlaylistPushState,
+    setPlaylistPushMode,
+    setPlaylistSourcePushMode,
+    retryPlaylistPush,
     refreshPlaylist,
     getPlaylistDuplicates,
     resolvePlaylistDuplicate,
@@ -634,5 +638,133 @@ describe('smart_playlist_v2_api_test', () => {
         expect(capturedArgs).toEqual({ playlistId: 99, name: 'Edited', rulesJson });
         expect(updated.id).toBe(99);
         expect(updated.rules_json).toBe(rulesJson);
+    });
+});
+
+describe('playlist_push_api_test (#422)', () => {
+    beforeEach(() => {
+        resetMocks();
+        vi.clearAllMocks();
+    });
+
+    function pushState(mode = 'off', sourceMode = 'off', status = 'idle', lastError: string | null = null) {
+        return {
+            playlist_id: 8,
+            playlist_mode: mode,
+            conflict_mode: 'editable',
+            is_remote: true,
+            read_only: false,
+            sources: [
+                {
+                    account_id: 3,
+                    service_name: 'spotify',
+                    account_label: 'Cuenta principal',
+                    push_mode: sourceMode,
+                    status,
+                    last_synced_at: status === 'synced' ? '2026-11-27 10:00:00' : null,
+                    last_error: lastError,
+                    attempts: status === 'error' ? 2 : 0,
+                    next_attempt_at: status === 'pending' ? '2026-11-27 10:01:00' : null,
+                    orphaned: false,
+                    can_retry: status === 'error',
+                },
+            ],
+        };
+    }
+
+    it('getPlaylistPushState normaliza modos, estados y el error visible', async () => {
+        let capturedArgs: any = null;
+        mockInvoke((cmd, args) => {
+            capturedArgs = args;
+            if (cmd === 'get_playlist_push_state') {
+                return pushState('push', 'push', 'error', 'el proveedor respondió 503');
+            }
+            return null;
+        });
+
+        const state = await getPlaylistPushState(8);
+        expect(capturedArgs).toEqual({ playlistId: 8 });
+        expect(state.playlist_mode).toBe('push');
+        expect(state.read_only).toBe(false);
+        expect(state.sources).toHaveLength(1);
+        expect(state.sources[0].push_mode).toBe('push');
+        expect(state.sources[0].status).toBe('error');
+        expect(state.sources[0].last_error).toBe('el proveedor respondió 503');
+        expect(state.sources[0].can_retry).toBe(true);
+        expect(state.sources[0].attempts).toBe(2);
+    });
+
+    it('getPlaylistPushState degrada un payload inválido a un estado seguro', async () => {
+        mockInvoke(() => null);
+        const state = await getPlaylistPushState(12);
+        expect(state.playlist_id).toBe(12);
+        expect(state.playlist_mode).toBe('off');
+        expect(state.conflict_mode).toBe('gana_proveedor');
+        expect(state.is_remote).toBe(false);
+        expect(state.read_only).toBe(false);
+        expect(state.sources).toEqual([]);
+    });
+
+    it('setPlaylistPushMode persiste el modo con camelCase y devuelve la ficha', async () => {
+        let capturedArgs: any = null;
+        mockInvoke((cmd, args) => {
+            capturedArgs = args;
+            if (cmd === 'set_playlist_push_mode') {
+                return pushState((args as any).mode, 'off');
+            }
+            return null;
+        });
+
+        const state = await setPlaylistPushMode(8, 'push');
+        expect(capturedArgs).toEqual({ playlistId: 8, mode: 'push' });
+        expect(state.playlist_mode).toBe('push');
+    });
+
+    it('setPlaylistSourcePushMode persiste el modo de una fuente concreta', async () => {
+        let capturedArgs: any = null;
+        mockInvoke((cmd, args) => {
+            capturedArgs = args;
+            if (cmd === 'set_playlist_source_push_mode') {
+                return pushState('push', (args as any).mode);
+            }
+            return null;
+        });
+
+        const state = await setPlaylistSourcePushMode(8, 3, 'push');
+        expect(capturedArgs).toEqual({ playlistId: 8, accountId: 3, mode: 'push' });
+        expect(state.sources[0].push_mode).toBe('push');
+    });
+
+    it('retryPlaylistPush devuelve el trabajo en pending tras reintentar', async () => {
+        let capturedArgs: any = null;
+        mockInvoke((cmd, args) => {
+            capturedArgs = args;
+            if (cmd === 'retry_playlist_push') {
+                return pushState('push', 'push', 'pending');
+            }
+            return null;
+        });
+
+        const state = await retryPlaylistPush(8, 3);
+        expect(capturedArgs).toEqual({ playlistId: 8, accountId: 3 });
+        expect(state.sources[0].status).toBe('pending');
+        expect(state.sources[0].last_error).toBeNull();
+        expect(state.sources[0].can_retry).toBe(false);
+    });
+
+    it('un error huérfano no ofrece reintento aunque el backend diga lo contrario', async () => {
+        mockInvoke((cmd) => {
+            if (cmd === 'get_playlist_push_state') {
+                const raw = pushState('push', 'push', 'error', 'huérfana: el proveedor ya no la tiene');
+                raw.sources[0].orphaned = true;
+                raw.sources[0].can_retry = true;
+                return raw;
+            }
+            return null;
+        });
+
+        const state = await getPlaylistPushState(8);
+        expect(state.sources[0].orphaned).toBe(true);
+        expect(state.sources[0].can_retry).toBe(false);
     });
 });
