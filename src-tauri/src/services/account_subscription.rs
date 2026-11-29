@@ -24,8 +24,9 @@
 //!   * **Una fecha ilegible se rechaza.** Si se guardara, `julianday()` la
 //!     leería como NULL y la cuenta pasaría por vigente sin fecha.
 //!
-//! El refresco al sincronizar y al reautenticar es de #444; la ficha y el
-//! aviso, de #445.
+//! El refresco al sincronizar y al reautenticar (#444) vive en
+//! `commands::account_subscription_refresh` y escribe por estas puertas; la
+//! ficha y su aviso visible son de #445.
 
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, SqlitePool};
@@ -155,6 +156,25 @@ pub async fn record_subscription(
     subscription_validity(pool, account_id)
         .await?
         .ok_or_else(|| format!("la cuenta {account_id} no existe"))
+}
+
+/// Sella `subscription_checked_at` sin tocar estado ni fecha: el proveedor
+/// respondió pero no dijo nada de la suscripción (#444). Así el refresco de
+/// 24 h no le vuelve a preguntar en cada sync, y no saber sigue sin caducar.
+pub async fn mark_subscription_checked(pool: &SqlitePool, account_id: i64) -> Result<(), String> {
+    let updated = sqlx::query(
+        "UPDATE accounts \
+         SET subscription_checked_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') \
+         WHERE id = ?",
+    )
+    .bind(account_id)
+    .execute(pool)
+    .await
+    .map_err(|e| format!("vigencia de suscripción: {e}"))?;
+    if updated.rows_affected() == 0 {
+        return Err(format!("la cuenta {account_id} no existe"));
+    }
+    Ok(())
 }
 
 /// Vigencia de una cuenta, o `None` si la cuenta no existe.
