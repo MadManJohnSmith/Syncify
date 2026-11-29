@@ -90,7 +90,7 @@ function configureEngineMocks(): void {
 /** Un tick del ticker: avanza el reloj 250 ms y entrega la posición. */
 function tick(positionSec: number): void {
     vi.advanceTimersByTime(250);
-    tickCb?.({ seq, state: 'playing', positionSec, durationSec: 200 });
+    tickCb?.({ seq, state: 'playing', positionSec, durationSec: 200, crossfade: 'off' });
 }
 
 /** Instantánea que devuelve `playback_queue_get` en los tests. */

@@ -1280,8 +1280,10 @@ pub async fn get_service_fallback_account_ids(
           -- que consumen los puentes de descarga.
           AND a.state = 'enabled'
           -- #91: una cuenta con la sesión cerrada no descarga hasta
-          -- reautenticar (ADR-0007 decisión 9). No se excluyen otras
-          -- credenciales inválidas: su taxonomía y pausa son de #87.
+          -- reautenticar (ADR-0007 decisión 9).
+          -- #448: una credencial rechazada se ordena al final y el resolver la
+          -- rechaza con `AccountReconnectRequired`; el claim del worker pausa
+          -- el servicio entero solo cuando TODAS las cuentas están inválidas.
           AND IFNULL(a.invalid_reason, '') <> 'logged_out'
           AND {routes}
         "#,
@@ -1668,8 +1670,13 @@ pub async fn ensure_account_can_sync_with(
     reader: &dyn crate::commands::account_subscription_refresh::SubscriptionReader,
 ) -> Result<(), String> {
     use crate::commands::account_subscription_refresh as subscription;
-    let row: Option<(String, Option<String>)> = sqlx::query_as(
-        "SELECT COALESCE(state, 'enabled'), invalid_reason FROM accounts WHERE id = ?",
+    // #448 (ADR-0007 decisiones 4 y 12): una credencial rechazada marca la
+    // cuenta y PAUSA su sync hasta reautenticar. La comprobación vive aquí —y
+    // no en cada brazo del motor— para que el camino manual y el programado
+    // compartan la misma puerta y una credencial inválida no entre en bucle.
+    let row: Option<(String, Option<String>, i64)> = sqlx::query_as(
+        "SELECT COALESCE(state, 'enabled'), invalid_reason, IFNULL(credentials_invalid, 0) \
+         FROM accounts WHERE id = ?",
     )
     .bind(account_id)
     .fetch_optional(db)
@@ -1677,12 +1684,19 @@ pub async fn ensure_account_can_sync_with(
     .map_err(|e| e.to_string())?;
     match row {
         None => Ok(()),
-        Some((state, _)) if state != ACCOUNT_STATE_ENABLED => Err(format!(
+        Some((state, _, _)) if state != ACCOUNT_STATE_ENABLED => Err(format!(
             "AccountDisabled: account {} is '{}' and cannot sync; enable it first",
             account_id, state
         )),
-        Some((_, Some(reason))) if reason == INVALID_REASON_LOGGED_OUT => Err(format!(
+        Some((_, Some(reason), _)) if reason == INVALID_REASON_LOGGED_OUT => Err(format!(
             "AccountSessionClosed: account {} has no session; reauthenticate it",
+            account_id
+        )),
+        // `RequiresAuth:` primero: es el prefijo que reconoce la UI y el que
+        // mapea los caminos del motor. El token de la taxonomía (#448) va
+        // detrás para logs y diagnóstico sin romper ese contrato.
+        Some((_, _, invalid)) if invalid != 0 => Err(format!(
+            "RequiresAuth: AccountAuthExpired: account {} has invalid credentials and cannot sync; reauthenticate first",
             account_id
         )),
         Some(_) => {

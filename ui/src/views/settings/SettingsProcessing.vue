@@ -279,6 +279,11 @@
                 </span>
               </h4>
               <p class="text-xs text-text-secondary mt-0.5">Blends the end of one track into the next. 0 s keeps gapless playback.</p>
+              <p
+                v-if="crossfadeEngineStateLabel"
+                data-testid="crossfade-engine-state"
+                class="text-[11px] text-text-secondary mt-1"
+              >Now playing: {{ crossfadeEngineStateLabel }}</p>
             </div>
             <span
               data-testid="crossfade-state"
@@ -342,6 +347,7 @@ import {
 } from '@/api/settings'
 import type { PlayerEqBand } from '@/api/types'
 import BaseToggle from '@/components/settings/BaseToggle.vue'
+import { crossfadeEngineLabel, usePlayerCrossfadeState } from '@/composables/playerCrossfadeState'
 
 const getEventValue = (e: any) => e.target?.value || ''
 
@@ -355,6 +361,11 @@ const playbackGain = computed(() => downloadSettings.playbackGainSettings)
 const eqBands = computed(() => downloadSettings.playerEqSettings.bands)
 const crossfadeStateLabel = computed(() =>
   crossfadeSeconds.value > 0 ? `${crossfadeSeconds.value.toFixed(1)} s` : 'Off · gapless'
+)
+// #137: lo que el motor hace ahora con la transición (solo con el ajuste activo).
+const crossfadeEngineState = usePlayerCrossfadeState()
+const crossfadeEngineStateLabel = computed(() =>
+  crossfadeSeconds.value > 0 ? crossfadeEngineLabel(crossfadeEngineState.value) : null
 )
 const eqStateLabel = computed(() => {
   const count = eqBands.value.length

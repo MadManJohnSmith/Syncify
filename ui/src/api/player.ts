@@ -18,12 +18,20 @@ export type { PlayerAdvanced } from './types'
 
 export type PlayerEngineState = 'stopped' | 'playing' | 'paused'
 
+/**
+ * Estado del crossfade en el motor (#137): `off` ajuste a 0 s; `waiting` sin
+ * siguiente encadenada; `armed` mezcla preparada; `mixing` la pista actual
+ * entra mezclada; `gapless` la próxima transición no mezclará.
+ */
+export type PlayerCrossfadeState = 'off' | 'waiting' | 'armed' | 'mixing' | 'gapless'
+
 /** Estado + posición del motor (payload de `player:tick`). */
 export interface PlayerTick {
     seq: number;
     state: PlayerEngineState;
     positionSec: number;
     durationSec: number | null;
+    crossfade: PlayerCrossfadeState;
 }
 
 /** Generación y duración que devuelve cada carga del motor. */
@@ -87,6 +95,7 @@ interface RawTick {
     state: PlayerEngineState;
     position_sec: number;
     duration_sec: number | null;
+    crossfade?: PlayerCrossfadeState;
 }
 
 interface RawLoadResult {
@@ -160,8 +169,14 @@ export function playerSetRate(rate: number): Promise<void> {
 /** Suscripción a `player:tick` (250 ms mientras suena; 1 por cambio de transporte). */
 export function onPlayerTick(cb: (tick: PlayerTick) => void): Promise<UnlistenFn> {
     return listen<RawTick>(TauriEvents.PLAYER_TICK, (event) => {
-        const { seq, state, position_sec, duration_sec } = event.payload;
-        cb({ seq, state, positionSec: position_sec, durationSec: duration_sec });
+        const { seq, state, position_sec, duration_sec, crossfade } = event.payload;
+        cb({
+            seq,
+            state,
+            positionSec: position_sec,
+            durationSec: duration_sec,
+            crossfade: crossfade ?? 'off',
+        });
     });
 }
 

@@ -36,6 +36,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use syncify_core_domain::account_failure::{
+    AccountDisposition, AccountFailure, BACKOFF_BASE_SECS, BACKOFF_MAX_SECS,
+};
 use tauri::Manager;
 
 /// Group accounts by service (case-insensitive, like the service gate) while
@@ -127,10 +130,10 @@ where
 pub const SCHEDULER_TICK_SECS: u64 = 30;
 
 /// First retry delay after a failed account sync; doubles on each failure.
-pub const BACKOFF_BASE: Duration = Duration::from_secs(5 * 60);
+pub const BACKOFF_BASE: Duration = Duration::from_secs(BACKOFF_BASE_SECS);
 
 /// Ceiling of the exponential backoff.
-pub const BACKOFF_MAX: Duration = Duration::from_secs(6 * 60 * 60);
+pub const BACKOFF_MAX: Duration = Duration::from_secs(BACKOFF_MAX_SECS);
 
 /// Map the persisted `sync_interval_value`/`sync_interval_unit` pair to a
 /// duration. Unknown units fall back to hours (the persisted default), and the
@@ -147,15 +150,16 @@ pub fn interval_duration(value: u32, unit: &str) -> Duration {
 }
 
 /// Retry delay for the n-th consecutive failure (1-based). The first failure
-/// waits [`BACKOFF_BASE`], then the delay doubles until [`BACKOFF_MAX`].
+/// waits [`BACKOFF_BASE`], then the delay doubles until [`BACKOFF_MAX`]. La
+/// fórmula vive en la taxonomía compartida ([`AccountFailure::retry_delay`]),
+/// para que el scheduler y los demás orquestadores no se separen.
 pub fn backoff_for(consecutive_failures: u32) -> Duration {
     if consecutive_failures == 0 {
         return Duration::ZERO;
     }
-    let exponent = (consecutive_failures - 1).min(20);
-    let factor = 1u64 << exponent;
-    let secs = BACKOFF_BASE.as_secs().saturating_mul(factor);
-    Duration::from_secs(secs).min(BACKOFF_MAX)
+    AccountFailure::ProviderUnavailable
+        .retry_delay(consecutive_failures)
+        .unwrap_or(Duration::ZERO)
 }
 
 /// Injectable clock so scheduling decisions can be tested without sleeping.
@@ -528,12 +532,26 @@ impl<C: Clock, P: SyncProvider, N: NetworkProbe> SchedulerCore<C, P, N> {
                 }
                 Err(error) => {
                     state.consecutive_failures = state.consecutive_failures.saturating_add(1);
-                    let backoff = backoff_for(state.consecutive_failures);
+                    // #448: la clase decide el siguiente turno. Una credencial
+                    // rechazada se pausa hasta reautenticar (la cuenta sale del
+                    // universo de participación en el siguiente reconcile); el
+                    // techo de backoff es la red de seguridad para que un
+                    // marcado que no persistió tampoco entre en bucle.
+                    let failure = AccountFailure::classify(&error);
+                    let (backoff, action) = match failure.disposition(state.consecutive_failures) {
+                        AccountDisposition::PauseForReauth => (BACKOFF_MAX, "pause_for_reauth"),
+                        AccountDisposition::RetryAfter(delay) => (delay, "retry_after"),
+                        AccountDisposition::RecordGap => {
+                            (backoff_for(state.consecutive_failures), "record_gap")
+                        }
+                    };
                     state.next_run = finished_at.checked_add(backoff).unwrap_or(finished_at);
                     tracing::warn!(
                         account_id,
                         service = %state.service,
                         consecutive_failures = state.consecutive_failures,
+                        failure = failure.as_str(),
+                        action,
                         backoff_secs = backoff.as_secs(),
                         "Scheduled sync failed: {}",
                         error
@@ -805,6 +823,7 @@ mod tests {
         max_active_by_service: Mutex<std::collections::HashMap<String, usize>>,
         fail_once: Mutex<HashSet<i64>>,
         fail_always: Mutex<HashSet<i64>>,
+        fail_messages: Mutex<std::collections::HashMap<i64, String>>,
         delay: Duration,
     }
 
@@ -829,6 +848,13 @@ mod tests {
                 .lock()
                 .expect("fail always")
                 .insert(account_id);
+        }
+
+        fn fail_with(&self, account_id: i64, message: &str) {
+            self.fail_messages
+                .lock()
+                .expect("fail messages")
+                .insert(account_id, message.to_string());
         }
 
         fn max_active(&self) -> usize {
@@ -890,12 +916,19 @@ mod tests {
                     .lock()
                     .expect("fail always")
                     .contains(&account_id);
+                let custom_failure = self
+                    .fail_messages
+                    .lock()
+                    .expect("fail messages")
+                    .get(&account_id)
+                    .cloned();
 
                 self.bump_service(service, -1);
                 self.active.fetch_sub(1, Ordering::SeqCst);
 
-                if failed_now || always_fails {
-                    Err(format!("fake failure for account {}", account_id))
+                if failed_now || always_fails || custom_failure.is_some() {
+                    Err(custom_failure
+                        .unwrap_or_else(|| format!("fake failure for account {}", account_id)))
                 } else {
                     Ok(())
                 }
@@ -1060,6 +1093,68 @@ mod tests {
             Some(start + BACKOFF_BASE + day()),
             "a successful retry returns to the normal interval"
         );
+    }
+
+    #[tokio::test]
+    async fn a_provider_outage_backs_off_without_pausing_the_account() {
+        let start = base_time();
+        let clock = ManualClock::new(start);
+        let provider = Arc::new(FakeProvider::default());
+        provider.fail_with(1, "HTTP 503 Service Unavailable");
+        let mut core = SchedulerCore::new(clock.clone(), provider.clone(), FakeNetwork::new(true));
+
+        core.reconcile(&[input(
+            1,
+            "qobuz",
+            day(),
+            Some(before(start, Duration::from_secs(25 * 60 * 60))),
+        )]);
+
+        assert_eq!(core.tick().await, 1);
+        let state = &core.snapshot().accounts[0];
+        assert_eq!(state.consecutive_failures, 1);
+        assert_eq!(
+            state.next_run,
+            Some(start + BACKOFF_BASE),
+            "un 5xx es proveedor no disponible: reintenta con backoff"
+        );
+
+        clock.advance(BACKOFF_BASE);
+        assert_eq!(core.tick().await, 1, "el proveedor vuelve a intentarse");
+        assert_eq!(
+            core.snapshot().accounts[0].next_run,
+            Some(start + BACKOFF_BASE + BACKOFF_BASE * 2),
+            "el segundo 5xx duplica el backoff"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_expired_credential_does_not_enter_a_tight_retry_loop() {
+        let start = base_time();
+        let clock = ManualClock::new(start);
+        let provider = Arc::new(FakeProvider::default());
+        provider.fail_with(1, "RequiresAuth: HTTP 401 Unauthorized");
+        let mut core = SchedulerCore::new(clock.clone(), provider.clone(), FakeNetwork::new(true));
+
+        core.reconcile(&[input(
+            1,
+            "qobuz",
+            day(),
+            Some(before(start, Duration::from_secs(25 * 60 * 60))),
+        )]);
+
+        assert_eq!(core.tick().await, 1);
+        let state = &core.snapshot().accounts[0];
+        assert_eq!(state.consecutive_failures, 1);
+        assert_eq!(
+            state.next_run,
+            Some(start + BACKOFF_MAX),
+            "una credencial rechazada no se reintenta al ritmo de un fallo de red"
+        );
+
+        clock.advance(BACKOFF_MAX - Duration::from_secs(1));
+        assert_eq!(core.tick().await, 0, "no hay reintento antes del techo");
+        assert_eq!(provider.calls().len(), 1);
     }
 
     #[tokio::test]

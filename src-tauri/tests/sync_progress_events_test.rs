@@ -136,7 +136,7 @@ async fn test_requires_auth_on_account_with_missing_token() {
 }
 
 #[tokio::test]
-async fn test_401_marks_credentials_invalid_and_emits_requires_auth() {
+async fn test_401_marks_credentials_invalid_and_refuses_before_progress() {
     let pool = setup_test_db().await;
     let collector = TestEventCollector::new();
 
@@ -186,12 +186,11 @@ async fn test_401_marks_credentials_invalid_and_emits_requires_auth() {
     assert!(!status.is_authenticated);
 
     let events = collector.get_events();
-    let terminal = events
-        .iter()
-        .find(|e| e.terminal)
-        .expect("must have terminal event");
-    assert_eq!(terminal.phase, "requires_auth");
-    assert_eq!(terminal.status, "requires_auth");
+    assert!(
+        events.is_empty(),
+        "a pre-invalidated account is refused before any progress event: {:?}",
+        events
+    );
 }
 
 #[tokio::test]

@@ -7,11 +7,10 @@ use std::num::NonZero;
 use std::time::Duration;
 
 use rodio::buffer::SamplesBuffer;
-use rodio::source::SeekError;
 use rodio::{ChannelCount, Sample, SampleRate, Source};
 use syncify_player::crossfade::{
-    mix_gains, CrossfadeConfig, CrossfadeError, CrossfadeSource, PeakLimiter, Transition,
-    LIMITER_CEILING,
+    mix_gains, CrossfadeConfig, CrossfadeError, CrossfadeSource, CutSource, PeakLimiter,
+    Transition, LIMITER_CEILING,
 };
 
 const RATE: u32 = 1_000;
@@ -247,15 +246,115 @@ fn mismatched_formats_are_rejected_instead_of_mixed() {
 }
 
 #[test]
-fn seek_is_not_supported_while_joining_tracks() {
+fn seek_abandons_the_blend_and_positions_the_incoming_track() {
+    // #137: un seek nunca mezcla. A mitad de la unión, el adaptador descarta
+    // la saliente y sigue con la entrante sola desde la posición pedida.
+    let incoming: Vec<f32> = (0..20).map(|i| i as f32 / 100.0).collect();
     let mut joined = CrossfadeSource::new(
-        mono(vec![0.0; 4]),
-        mono(vec![0.0; 4]),
-        CrossfadeConfig::from_secs(1.0),
+        mono(vec![0.5; 10]),
+        mono(incoming.clone()),
+        CrossfadeConfig::from_secs(0.010),
     )
     .expect("formatos iguales");
-    assert!(matches!(
-        joined.try_seek(Duration::from_millis(1)),
-        Err(SeekError::NotSupported { .. })
-    ));
+    let _ = joined.next();
+    joined
+        .try_seek(Duration::from_millis(5))
+        .expect("la entrante soporta seek");
+    assert_eq!(collect(joined), incoming[5..].to_vec());
+}
+
+#[test]
+fn cancelled_blend_plays_only_the_incoming_track() {
+    let incoming: Vec<f32> = (0..8).map(|i| i as f32 / 10.0).collect();
+    let joined = CrossfadeSource::new(
+        mono(vec![0.9; 4]),
+        mono(incoming.clone()),
+        CrossfadeConfig::from_secs(0.004),
+    )
+    .expect("formatos iguales");
+    joined.cancel_handle().cancel();
+    // Ni rastro de la saliente ni atenuación de la entrante: gapless.
+    assert_eq!(collect(joined), incoming);
+}
+
+#[test]
+fn cut_source_is_transparent_until_a_cut_is_armed() {
+    let samples: Vec<f32> = (0..10).map(|i| i as f32).collect();
+    let source = CutSource::new(mono(samples.clone()));
+    let handle = source.handle();
+    assert_eq!(handle.cut_frame(), None);
+    assert_eq!(source.total_duration(), Some(Duration::from_millis(10)));
+    assert_eq!(collect(source), samples);
+    assert_eq!(handle.emitted_frames(), 10);
+}
+
+#[test]
+fn cut_source_ends_at_the_armed_frame_and_reports_the_new_duration() {
+    let samples: Vec<f32> = (0..10).map(|i| i as f32).collect();
+    let mut source = CutSource::new(mono(samples.clone()));
+    let handle = source.handle();
+    assert_eq!(source.next(), Some(0.0));
+    handle.cut_at(handle.frames_for(Duration::from_millis(6)));
+    assert_eq!(source.total_duration(), Some(Duration::from_millis(6)));
+    assert_eq!(collect(source), samples[1..6].to_vec());
+
+    // Retirar el corte devuelve la duración real.
+    let mut source = CutSource::new(mono(samples.clone()));
+    let handle = source.handle();
+    handle.cut_at(3);
+    handle.clear();
+    assert_eq!(source.total_duration(), Some(Duration::from_millis(10)));
+    source.try_seek(Duration::from_millis(4)).expect("seek");
+    assert_eq!(handle.emitted_frames(), 4);
+    assert_eq!(collect(source), samples[4..].to_vec());
+}
+
+#[test]
+fn cut_plus_blend_is_continuous_and_never_clips() {
+    // El encadenado que arma el motor, con audio sintético a escala completa:
+    // la saliente se corta donde empieza su cola, y la cola (decodificada
+    // aparte) se mezcla con la entrante. El resultado es la saliente intacta,
+    // la mezcla de potencia constante bajo el limiter y la entrante intacta.
+    const TRACK: usize = 400;
+    const FADE: usize = 100;
+    // Dos pistas casi a escala completa y en fase: la suma de potencia
+    // constante llegaría a ~1.34 en el centro sin limiter.
+    let outgoing: Vec<f32> = (0..TRACK).map(|i| 0.95 - i as f32 * 1e-4).collect();
+    let incoming: Vec<f32> = (0..TRACK).map(|i| 0.95 - i as f32 * 2e-4).collect();
+
+    let head = CutSource::new(mono(outgoing.clone()));
+    head.handle().cut_at((TRACK - FADE) as u64);
+    let mut tail = mono(outgoing.clone());
+    tail.try_seek(Duration::from_millis((TRACK - FADE) as u64))
+        .expect("seek a la cola");
+    let blend = CrossfadeSource::new(
+        tail,
+        mono(incoming.clone()),
+        CrossfadeConfig::new(Duration::from_millis(FADE as u64)),
+    )
+    .expect("formatos iguales");
+
+    let stream: Vec<f32> = head.chain(blend).collect();
+    // Duración total: saliente sin su cola + entrante completa.
+    assert_eq!(stream.len(), TRACK - FADE + TRACK);
+    assert_eq!(stream[..TRACK - FADE], outgoing[..TRACK - FADE]);
+    assert_eq!(stream[TRACK..], incoming[FADE..]);
+    for (index, sample) in stream[TRACK - FADE..TRACK].iter().enumerate() {
+        assert!(sample.abs() <= LIMITER_CEILING + 1e-6, "clip en {index}");
+        let (out_gain, in_gain) = mix_gains((index as f32 + 0.5) / FADE as f32);
+        let raw = outgoing[TRACK - FADE + index] * out_gain + incoming[index] * in_gain;
+        // Sin limiter la mezcla sería `raw`; el limiter solo puede atenuar.
+        assert!(sample.abs() <= raw.abs() + 1e-6);
+    }
+    // La prueba solo vale si sin limiter la mezcla habría clipado.
+    let peak_without_limiter = (0..FADE)
+        .map(|i| {
+            let (o, n) = mix_gains((i as f32 + 0.5) / FADE as f32);
+            (outgoing[TRACK - FADE + i] * o + incoming[i] * n).abs()
+        })
+        .fold(0.0_f32, f32::max);
+    assert!(
+        peak_without_limiter > 1.2,
+        "pico sin limiter {peak_without_limiter}"
+    );
 }
