@@ -1034,15 +1034,10 @@ async fn apply_add_to_playlist(
         .map_err(|e| format!("añadiendo a la playlist: {e}"))?
         .rows_affected() as i64;
 
-    sqlx::query(
-        "UPDATE playlists SET track_count = \
-         (SELECT COUNT(*) FROM playlist_tracks WHERE playlist_id = ?) WHERE id = ?",
-    )
-    .bind(playlist_id)
-    .bind(playlist_id)
-    .execute(&mut *conn)
-    .await
-    .map_err(|e| format!("actualizando track_count: {e}"))?;
+    // PL02 (#367): el alta por lote comparte el contrato de posiciones 1..N.
+    // `base` puede venir de un import 0-based (Apple Music); recompactar al
+    // final repara la secuencia entera y deja `track_count` al día.
+    crate::commands::recompact_playlist_tracks_in_conn(conn, playlist_id).await?;
 
     // Pertenencia de playlist con dueño (L00): la playlist local no tiene
     // cuenta y su pertenencia viva es playlist_tracks. `INSERT OR IGNORE`

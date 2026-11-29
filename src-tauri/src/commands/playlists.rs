@@ -11,6 +11,18 @@ pub struct PlaylistTrackPosition {
     pub new_position: i64,
 }
 
+/// Una ocurrencia concreta de una pista dentro de una playlist.
+///
+/// `position` identifica la fila de `playlist_tracks`; `track_id` se envía
+/// junto a ella para comprobar que la posición sigue apuntando a la pista
+/// clicada y no a otra que reutilizó ese hueco.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaylistTrackOccurrence {
+    pub track_id: i64,
+    pub position: i64,
+}
+
 /// Ficha de playlist con su pertenencia canónica. `flatten` mantiene el
 /// contrato histórico de `Playlist`; los campos nuevos son aditivos para la UI.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -288,28 +300,31 @@ pub async fn delete_playlist_core(db: &sqlx::SqlitePool, id: i64) -> Result<(), 
 
 /// Remove specific tracks from a playlist and compact positions
 ///
-/// PL02 (#155): una entrada del payload quita UNA ocurrencia, no todas. Con la
-/// misma pista repetida, cada repetición del payload consume la siguiente
-/// ocurrencia de menor posición, de izquierda a derecha. Si el payload trae la
-/// pista una sola vez, la lista conserva sus demás repeticiones.
+/// PL02 (#155, #367): cada entrada del payload es UNA ocurrencia concreta
+/// `(track_id, position)`. Se borra esa fila, no «la ocurrencia de menor
+/// posición» de la pista: con repeticiones, la fila que el usuario clicó es la
+/// que desaparece. Si la posición ya no existe o apunta a otra pista, la
+/// entrada no borra nada y el recuento devuelto lo refleja.
 #[tauri::command]
 pub async fn remove_from_playlist(
     state: State<'_, AppState>,
     playlist_id: i64,
-    track_ids: Vec<i64>,
+    occurrences: Vec<PlaylistTrackOccurrence>,
 ) -> Result<usize, String> {
-    remove_from_playlist_core(&state.db, playlist_id, &track_ids).await
+    remove_from_playlist_core(&state.db, playlist_id, &occurrences).await
 }
 
-/// Núcleo testeable de `remove_from_playlist`: quita una ocurrencia por entrada
-/// y deja las posiciones contiguas 1..N y `track_count` al día en la MISMA
-/// transacción (si la recompactación fallara, el borrado no se confirma).
+/// Núcleo testeable de `remove_from_playlist`: quita exactamente las
+/// ocurrencias indicadas por `(playlist_id, position)` —comprobando también el
+/// `track_id`— y deja las posiciones contiguas 1..N y `track_count` al día en
+/// la MISMA transacción (si la recompactación fallara, el borrado no se
+/// confirma).
 pub async fn remove_from_playlist_core(
     db: &sqlx::SqlitePool,
     playlist_id: i64,
-    track_ids: &[i64],
+    occurrences: &[PlaylistTrackOccurrence],
 ) -> Result<usize, String> {
-    if track_ids.is_empty() {
+    if occurrences.is_empty() {
         return Ok(0);
     }
 
@@ -319,23 +334,21 @@ pub async fn remove_from_playlist_core(
         .map_err(|e| format!("Failed to start transaction: {}", e))?;
 
     let mut removed = 0usize;
-    for tid in track_ids {
+    for occurrence in occurrences {
         let res = sqlx::query(
-            r#"
-            DELETE FROM playlist_tracks
-            WHERE id = (
-                SELECT id FROM playlist_tracks
-                WHERE playlist_id = ? AND track_id = ?
-                ORDER BY position ASC, id ASC
-                LIMIT 1
-            )
-            "#,
+            "DELETE FROM playlist_tracks WHERE playlist_id = ? AND position = ? AND track_id = ?",
         )
         .bind(playlist_id)
-        .bind(tid)
+        .bind(occurrence.position)
+        .bind(occurrence.track_id)
         .execute(&mut *tx)
         .await
-        .map_err(|e| format!("Failed to remove track {}: {}", tid, e))?;
+        .map_err(|e| {
+            format!(
+                "Failed to remove track {} at position {}: {}",
+                occurrence.track_id, occurrence.position, e
+            )
+        })?;
 
         removed += res.rows_affected() as usize;
     }
@@ -412,10 +425,13 @@ pub async fn sanitize_single_playlist(
 /// abierta: posiciones contiguas 1..N en el orden actual, y
 /// `playlists.track_count` = número de OCURRENCIAS.
 ///
-/// PL02 (#155): es el único sitio que asigna posiciones canónicas, para que
-/// quitar una ocurrencia y reordenar compartan la misma regla sin abrir
-/// transacciones anidadas. El staging negativo evita colisiones transitorias
-/// con `UNIQUE(playlist_id, position)` mientras se reasigna.
+/// PL02 (#155, #367): punto compartido de recompactación (quitar, sanear,
+/// alta). No es el ÚNICO sitio que escribe `position`: el reorden aplica su
+/// propia secuencia 1..N y las rutas de import pueden dejar posiciones
+/// 0-based (Apple Music) hasta la siguiente recompactación. Por eso
+/// `reconcile_playlist_track_counts` detecta también una playlist que empieza
+/// en 0. El staging negativo evita colisiones transitorias con
+/// `UNIQUE(playlist_id, position)` mientras se reasigna.
 pub async fn recompact_playlist_tracks_in_conn(
     conn: &mut sqlx::SqliteConnection,
     playlist_id: i64,
@@ -751,10 +767,12 @@ pub async fn sanitize_playlists(
 
 /// Reorder tracks in a playlist given target positions
 ///
-/// PL02 (#155): el payload es el orden COMPLETO deseado (una entrada por
-/// ocurrencia, no por pista). Con la misma pista repetida, la k-ésima entrada
-/// de esa pista en el payload mueve la k-ésima ocurrencia en el orden actual;
-/// así dos repeticiones nunca se pisan ni se pierde el destino pedido.
+/// PL02 (#155, #367): el payload es el orden COMPLETO deseado, con una entrada
+/// por ocurrencia (no por pista). Con la misma pista repetida, la k-ésima
+/// entrada de esa pista en el payload mueve la k-ésima ocurrencia en el orden
+/// actual; así dos repeticiones nunca se pisan ni se pierde el destino pedido.
+/// Un payload parcial o con posiciones repetidas se rechaza: mover una pista
+/// suelta no deja el resto «al final» por accidente.
 #[tauri::command]
 pub async fn reorder_playlist_tracks(
     state: State<'_, AppState>,
@@ -766,12 +784,12 @@ pub async fn reorder_playlist_tracks(
 
 /// Núcleo testeable de `reorder_playlist_tracks`.
 ///
-/// Mapea cada entrada del payload a una fila concreta de `playlist_tracks`
-/// (no a un `track_id`, que puede repetirse), escribe las posiciones canónicas
-/// 0..n-1 en ese orden —1..N en la base, la secuencia contigua que fija 0110—
-/// y sincroniza `track_count` con el número de ocurrencias. Las ocurrencias que
-/// el payload no menciona conservan su orden relativo al final, de modo que un
-/// payload parcial (mover una pista) sigue siendo válido.
+/// Contrato único: el payload enumera TODAS las ocurrencias actuales de la
+/// playlist y `new_position` es su destino 1..N. Cada entrada se mapea a una
+/// fila concreta de `playlist_tracks` (no a un `track_id`, que puede repetirse)
+/// y la base queda en la secuencia contigua 1..N con `track_count` igual al
+/// número de ocurrencias. Un payload incompleto, con pistas de más o con
+/// `new_position` duplicada/fuera de rango no toca nada y devuelve error.
 pub async fn reorder_playlist_tracks_core(
     db: &sqlx::SqlitePool,
     playlist_id: i64,
@@ -791,6 +809,47 @@ pub async fn reorder_playlist_tracks_core(
     .await
     .map_err(|e| format!("Failed to read playlist occurrences: {}", e))?;
 
+    // El contrato es el orden completo: tantas entradas como ocurrencias y la
+    // misma multiplicidad por pista. Rechazar el parcial evita el efecto
+    // engañoso de mandar lo no mencionado al final.
+    let mut current_counts: std::collections::HashMap<i64, usize> =
+        std::collections::HashMap::new();
+    for (_, track_id) in &rows {
+        *current_counts.entry(*track_id).or_default() += 1;
+    }
+    let mut payload_counts: std::collections::HashMap<i64, usize> =
+        std::collections::HashMap::new();
+    for item in positions {
+        *payload_counts.entry(item.track_id).or_default() += 1;
+    }
+    if payload_counts != current_counts {
+        return Err(format!(
+            "Reorder payload must contain exactly one entry per occurrence: playlist {} has {} occurrences, payload has {}",
+            playlist_id,
+            rows.len(),
+            positions.len()
+        ));
+    }
+
+    // `new_position` es el destino 1..N, no solo una clave de orden: debe ser
+    // único y cubrir exactamente el rango.
+    let total = rows.len() as i64;
+    let mut seen_positions: std::collections::HashSet<i64> = std::collections::HashSet::new();
+    for item in positions {
+        if item.new_position < 1 || item.new_position > total {
+            return Err(format!(
+                "new_position {} is out of range 1..={} for playlist {}",
+                item.new_position, total, playlist_id
+            ));
+        }
+        if !seen_positions.insert(item.new_position) {
+            return Err(format!(
+                "new_position {} is duplicated in reorder payload for playlist {}",
+                item.new_position, playlist_id
+            ));
+        }
+    }
+
     // Ocurrencias pendientes por pista, en orden de playlist: pop_front consume
     // la repetición siguiente de esa pista.
     let mut pending: std::collections::HashMap<i64, std::collections::VecDeque<i64>> =
@@ -799,13 +858,10 @@ pub async fn reorder_playlist_tracks_core(
         pending.entry(*track_id).or_default().push_back(*row_id);
     }
 
-    // `new_position` ordena el payload; el orden de entrada desempata (sort
-    // estable), que es como la UI envía el orden final.
     let mut wanted: Vec<&PlaylistTrackPosition> = positions.iter().collect();
     wanted.sort_by_key(|item| item.new_position);
 
     let mut desired: Vec<i64> = Vec::with_capacity(rows.len());
-    let mut moved: std::collections::HashSet<i64> = std::collections::HashSet::new();
     for item in wanted {
         let row_id = pending
             .get_mut(&item.track_id)
@@ -816,15 +872,7 @@ pub async fn reorder_playlist_tracks_core(
                     item.track_id, playlist_id
                 )
             })?;
-        moved.insert(row_id);
         desired.push(row_id);
-    }
-
-    // Lo que el payload no menciona se queda detrás, en su orden actual.
-    for (row_id, _) in &rows {
-        if !moved.contains(row_id) {
-            desired.push(*row_id);
-        }
     }
 
     // Staging negativo → asignación canónica 1..N en una sola pasada.
@@ -3713,9 +3761,16 @@ mod playlist_canonical_command_tests {
             first_detail.canonical_id
         );
 
-        remove_from_playlist_core(&pool, second, &[tracks[0]])
-            .await
-            .expect("quitar pista");
+        remove_from_playlist_core(
+            &pool,
+            second,
+            &[PlaylistTrackOccurrence {
+                track_id: tracks[0],
+                position: 1,
+            }],
+        )
+        .await
+        .expect("quitar pista");
         let incomplete = get_playlist_detail_core(&pool, second)
             .await
             .unwrap()
