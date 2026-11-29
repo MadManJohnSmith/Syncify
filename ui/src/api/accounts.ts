@@ -8,7 +8,7 @@ import { invokeCommand } from './tauri';
 
 export const debugDeezerCookieProbe = (): Promise<string> =>
     invokeCommand('debug_deezer_cookie_probe');
-import { asArray, asNumber, asRecord, maskEmail } from './normalize';
+import { asArray, asNumber, asRecord, asString, maskEmail, optionalBoolean, optionalString } from './normalize';
 import type {
     Service,
     Account,
@@ -21,6 +21,8 @@ import type {
     ImportPreferences,
     ServiceSyncResult,
     ServiceAuthStatus,
+    SubscriptionStatus,
+    SubscriptionValidity,
 } from './types';
 
 /**
@@ -83,6 +85,42 @@ export async function getAccounts(): Promise<Account[]> {
         if (account) account.email = maskEmail(account.email);
     }
     return accounts;
+}
+
+const SUBSCRIPTION_STATUSES: readonly SubscriptionStatus[] = ['unknown', 'active', 'expired']
+
+function normalizeSubscriptionValidity(raw: unknown): SubscriptionValidity | null {
+    const rec = asRecord(raw);
+    if (!rec) return null;
+    const accountId = asNumber(rec.account_id, Number.NaN);
+    if (!Number.isFinite(accountId)) return null;
+    const routesDownloads = optionalBoolean(rec.routes_downloads);
+    if (routesDownloads === undefined) return null;
+    const status = asString(rec.status);
+    return {
+        account_id: accountId,
+        status: SUBSCRIPTION_STATUSES.includes(status as SubscriptionStatus)
+            ? (status as SubscriptionStatus)
+            : 'unknown',
+        valid_until: optionalString(rec.valid_until),
+        checked_at: optionalString(rec.checked_at),
+        routes_downloads: routesDownloads,
+    };
+}
+
+/**
+ * Subscription validity per account (90c, #445).
+ *
+ * Additive read surface over `get_accounts_subscription_validity`: status read
+ * from the provider, its validity instant, the last check and whether the
+ * account still routes downloads. A missing instant stays `null` — the UI must
+ * never turn absence into a date.
+ */
+export async function getAccountsSubscriptionValidity(): Promise<SubscriptionValidity[]> {
+    const raw = await invokeCommand<unknown>('get_accounts_subscription_validity');
+    return asArray<unknown>(raw)
+        .map(normalizeSubscriptionValidity)
+        .filter((row): row is SubscriptionValidity => row !== null);
 }
 
 /**
@@ -593,6 +631,7 @@ export const accountsApi = {
     getServiceStatuses,
     // Accounts
     getAccounts,
+    getAccountsSubscriptionValidity,
     addAccount,
     removeAccount,
     setAccountState,

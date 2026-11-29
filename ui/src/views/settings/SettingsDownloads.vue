@@ -290,6 +290,7 @@
         <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Preset Templates</label>
         <div class="relative">
           <select 
+            data-testid="preset-template-select"
             v-model="selectedPreset" 
             class="w-full px-3 py-2 bg-white dark:bg-surface-dark border border-gray-300 dark:border-gray-600 rounded-lg text-gray-900 dark:text-white text-sm focus:ring-2 focus:ring-primary focus:border-transparent outline-none appearance-none cursor-pointer"
           >
@@ -310,6 +311,7 @@
             <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Folder template</label>
             <input 
               type="text" 
+              data-testid="folder-template-input"
               v-model="folderTemplate" 
               @input="selectedPreset = 'Custom'" 
               class="w-full px-3 py-2 bg-gray-50 dark:bg-surface-highlight/50 border border-gray-300 dark:border-gray-600 rounded-lg text-gray-900 dark:text-white font-mono text-sm focus:ring-2 focus:ring-primary focus:border-transparent outline-none"
@@ -319,12 +321,18 @@
             <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">File naming template</label>
             <input 
               type="text" 
+              data-testid="file-template-input"
               v-model="fileTemplate" 
               @input="selectedPreset = 'Custom'" 
               class="w-full px-3 py-2 bg-gray-50 dark:bg-surface-highlight/50 border border-gray-300 dark:border-gray-600 rounded-lg text-gray-900 dark:text-white font-mono text-sm focus:ring-2 focus:ring-primary focus:border-transparent outline-none"
             />
           </div>
         </div>
+
+        <p v-if="unknownTemplateVariables.length" data-testid="unknown-template-variables" role="alert" class="text-xs text-amber-600 dark:text-amber-400">
+          Unknown variables are removed from the generated path:
+          <span class="font-mono">{{ unknownTemplateVariables.join(', ') }}</span>
+        </p>
 
         <!-- Template Variables Cheat Sheet -->
         <div class="mt-4">
@@ -533,7 +541,7 @@ const folderPresets: Record<string, { folder: string, file: string }> = {
   'Source-Based': { folder: '{Source}/{AlbumArtist}/{Album} [{Quality}]', file: '{TrackNumber:pad2} - {Title}.{Format:lower}' },
   'Genre-Based': { folder: '{Genre}/{AlbumArtist}/{Album}', file: '{TrackNumber:pad2} - {Title}.{Format:lower}' },
   'Compilation-Safe': { folder: 'Compilations/{Album} ({Year})', file: '{TrackNumber:pad2} - {Artist} - {Title}.{Format:lower}' },
-  'Classical Music': { folder: '{Composer}/{Work}', file: '{TrackNumber:pad2} - {Title} ({Conductor}, {Orchestra}).{Format:lower}' },
+  'Classical Music': { folder: '{Composer}/{Work}', file: '{TrackNumber:pad2} - {Title}.{Format:lower}' },
   'Multi-Disc': { folder: '{AlbumArtist}/{Album}/Disc {DiscNumber}', file: '{TrackNumber:pad2} - {Title}.{Format:lower}' },
   'Plex/Jellyfin Compatible': { folder: '{AlbumArtist}/{Album} ({Year})', file: '{AlbumArtist} - {Album} - {TrackNumber:pad2} - {Title}.{Format:lower}' },
   'Minimalist': { folder: '{AlbumArtist} - {Album}', file: '{TrackNumber:pad2} {Title}.{Format:lower}' },
@@ -541,12 +549,12 @@ const folderPresets: Record<string, { folder: string, file: string }> = {
 }
 
 const templateVariables = {
-  'Track Metadata': ['{Artist}', '{AlbumArtist}', '{Album}', '{Title}', '{TrackNumber}', '{TrackNumber:pad2}', '{DiscNumber}', '{Year}', '{Date}', '{Genre}'],
-  'Audio Quality': ['{Quality}', '{SampleRate}', '{BitDepth}', '{Bitrate}', '{Format}', '{Codec}'],
+  'Track Metadata': ['{Artist}', '{AlbumArtist}', '{Album}', '{Title}', '{TrackNumber}', '{TrackNumber:pad2}', '{DiscNumber}', '{DiscNumber:pad2}', '{Year}', '{Date}', '{OriginalDate}', '{Genre}'],
+  'Audio Quality': ['{Quality}', '{SampleRate}', '{BitDepth}', '{Format}', '{Format:lower}'],
   'Identifiers': ['{ISRC}', '{MBTrackID}', '{MBReleaseID}', '{Barcode}', '{CatalogNumber}'],
   'Source': ['{Source}', '{Label}', '{ReleaseType}', '{Media}'],
   'Organization': ['{FirstLetter}', '{FirstLetter:upper}', '{ArtistInitial}'],
-  'Classical': ['{Composer}', '{Conductor}', '{Orchestra}', '{Work}', '{Opus}']
+  'Classical': ['{Composer}', '{Work}']
 }
 
 // Watch preset selection changes
@@ -569,26 +577,47 @@ function syncPresetFromTemplates() {
   selectedPreset.value = 'Custom'
 }
 
+// El renderer de Rust sustituye exactamente este catálogo; la paleta y el
+// aviso de variables desconocidas se derivan de la misma lista.
+const supportedTemplateVariables = new Set(
+  Object.values(templateVariables).flat().map(variable => variable.slice(1, -1))
+)
+
+const unknownTemplateVariables = computed(() => {
+  const unknown = new Set<string>()
+  for (const match of `${folderTemplate.value}/${fileTemplate.value}`.matchAll(/\{([^}]*)\}/g)) {
+    if (!supportedTemplateVariables.has(match[1])) unknown.add(`{${match[1]}}`)
+  }
+  return [...unknown]
+})
+
 // Path preview
 const previewPath = computed(() => {
   let path = `${folderTemplate.value}/${fileTemplate.value}`
 
   const overrides: Record<string, string> = {
     '{Artist}': 'Queen', '{AlbumArtist}': 'Queen', '{Album}': 'A Night at the Opera', '{Title}': 'Bohemian Rhapsody',
-    '{TrackNumber}': '1', '{TrackNumber:pad2}': '01', '{Year}': '1975', '{Genre}': 'Rock',
+    '{TrackNumber}': '1', '{TrackNumber:pad2}': '01', '{DiscNumber}': '1', '{DiscNumber:pad2}': '01',
+    '{Year}': '1975', '{Date}': '1975-10-31', '{OriginalDate}': '1975-10-31', '{Genre}': 'Rock',
     '{Quality}': selectedGlobalQuality.value === 'hires' ? '24-96' : '16-44',
+    '{SampleRate}': '96000', '{BitDepth}': '24',
     '{Format}': selectedGlobalFormat.value.toUpperCase(),
     '{Format:lower}': selectedGlobalFormat.value.toLowerCase(),
-    '{Source}': 'Qobuz',
-    '{Label}': 'EMI', '{MBReleaseID}': '1e0eee38-a9f6-49bf-84de-e53f85bc47b7',
-    '{FirstLetter:upper}': 'Q', '{Composer}': 'Freddie Mercury', '{Work}': 'Bohemian Rhapsody'
+    '{Source}': 'Qobuz', '{ISRC}': 'GBUM71029604', '{MBTrackID}': '9f4e7d18-3c2b-4b5f-9a02-6d1f3b8c7e10',
+    '{MBReleaseID}': '1e0eee38-a9f6-49bf-84de-e53f85bc47b7',
+    '{Barcode}': '0724354265828', '{CatalogNumber}': 'CDP 7 46001 2',
+    '{Label}': 'EMI', '{ReleaseType}': 'Album', '{Media}': 'CD',
+    '{FirstLetter}': 'Q', '{FirstLetter:upper}': 'Q', '{ArtistInitial}': 'Q',
+    '{Composer}': 'Freddie Mercury', '{Work}': 'Bohemian Rhapsody'
   }
 
   for (const [key, val] of Object.entries(overrides)) {
     path = path.replaceAll(key, val)
   }
 
-  return path
+  // El renderer retira los placeholders desconocidos; la vista previa no deja
+  // llaves literales que el fichero real nunca tendría.
+  return path.replace(/\{[^}]*\}/g, '')
 })
 
 const insertVariable = (v: string) => {

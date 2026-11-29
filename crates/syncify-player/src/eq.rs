@@ -70,11 +70,11 @@ pub const MAX_EQ_BANDS: usize = 10;
 pub const MAX_EQ_GAIN_DB: f32 = 24.0;
 
 /// Frecuencia mínima de una banda, en Hz.
-const MIN_EQ_FREQUENCY_HZ: f32 = 10.0;
+pub const MIN_EQ_FREQUENCY_HZ: f32 = 10.0;
 /// Q mínima de una banda.
-const MIN_EQ_Q: f32 = 0.1;
+pub const MIN_EQ_Q: f32 = 0.1;
 /// Q máxima de una banda.
-const MAX_EQ_Q: f32 = 10.0;
+pub const MAX_EQ_Q: f32 = 10.0;
 /// Pendiente mínima de una estantería.
 const MIN_SHELF_SLOPE: f32 = 0.1;
 /// Pendiente máxima de una estantería (sin rizado con ganancia positiva).

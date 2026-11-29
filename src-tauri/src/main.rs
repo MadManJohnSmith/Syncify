@@ -1267,6 +1267,8 @@ fn main() {
             // Account Management
             commands::get_services,
             commands::get_accounts,
+            // #445: vigencia de suscripción por cuenta (lectura aditiva).
+            commands::get_accounts_subscription_validity,
             commands::add_account,
             commands::remove_account,
             commands::set_account_state,
@@ -1312,6 +1314,9 @@ fn main() {
             // P07b (#415): ganancia de reproducción, separada del etiquetado.
             commands::get_playback_gain_settings,
             commands::set_playback_gain_settings,
+            // P09b (#428): EQ paramétrico persistido y aplicado al motor.
+            commands::get_player_eq_settings,
+            commands::set_player_eq_settings,
             commands::get_loudness_stats,
             commands::get_download_settings,
             commands::save_download_settings,

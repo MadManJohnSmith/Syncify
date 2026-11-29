@@ -332,6 +332,26 @@ pub async fn perform_get_accounts(db: &sqlx::SqlitePool) -> Result<Vec<AccountIn
     Ok(accounts)
 }
 
+/// Vigencia de suscripción de todas las cuentas (90c, #445).
+///
+/// Superficie aditiva: `get_accounts` conserva su contrato y esta lectura
+/// añade el estado, la fecha del proveedor y si la cuenta sigue enrutando
+/// descargas. Devuelve también las caducadas: la ficha las muestra con aviso
+/// y acción de reautenticar.
+#[tauri::command]
+pub async fn get_accounts_subscription_validity(
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::services::account_subscription::SubscriptionValidity>, String> {
+    perform_get_accounts_subscription_validity(&state.db).await
+}
+
+/// Testable core of `get_accounts_subscription_validity`.
+pub async fn perform_get_accounts_subscription_validity(
+    db: &sqlx::SqlitePool,
+) -> Result<Vec<crate::services::account_subscription::SubscriptionValidity>, String> {
+    crate::services::account_subscription::accounts_subscription_validity(db).await
+}
+
 /// Add a new account with encrypted credentials
 ///
 /// Multi-cuenta: la fila se inserta SIEMPRE con `is_active = 1` (import y

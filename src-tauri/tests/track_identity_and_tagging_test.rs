@@ -218,6 +218,7 @@ async fn test_same_artist_and_title_in_different_albums() {
         format: "flac",
         bit_depth: Some(24),
         sample_rate: Some(44100.0),
+        ..Default::default()
     };
 
     let ctx2 = TrackLayoutContext {
@@ -234,6 +235,7 @@ async fn test_same_artist_and_title_in_different_albums() {
         format: "flac",
         bit_depth: Some(24),
         sample_rate: Some(44100.0),
+        ..Default::default()
     };
 
     let path1 = layout.resolve_track_path(&ctx1);
@@ -356,6 +358,7 @@ async fn test_destination_collision_resolution_with_disambiguator() {
         format: "flac",
         bit_depth: Some(24),
         sample_rate: Some(44100.0),
+        ..Default::default()
     };
 
     let base_path = layout.resolve_track_path(&ctx);

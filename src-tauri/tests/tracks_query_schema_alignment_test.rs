@@ -23,6 +23,26 @@ async fn create_migrated_db() -> SqlitePool {
     pool
 }
 
+#[derive(sqlx::FromRow)]
+struct PreviewFolderPathRow {
+    title: String,
+    artist: String,
+    album: String,
+    release_date: Option<String>,
+    disc_number: Option<i32>,
+    track_number: i64,
+    format: String,
+    isrc: Option<String>,
+    release_mbid: Option<String>,
+    label: Option<String>,
+    genre: Option<String>,
+    download_mbid: Option<String>,
+    source: Option<String>,
+    bit_depth: Option<i32>,
+    sample_rate: Option<i64>,
+    track_mbid: Option<String>,
+}
+
 async fn seed_test_catalog(pool: &SqlitePool) -> (i64, i64, i64, i64, i64) {
     // 1. Services
     sqlx::query("INSERT OR IGNORE INTO services (id, name, supports_download, max_quality) VALUES (1, 'spotify', 0, 'lossy')")
@@ -449,7 +469,7 @@ async fn test_settings_preview_folder_path_query() {
     let (_artist_id, _guest_id, _album_id, track1_id, track2_id) = seed_test_catalog(&pool).await;
 
     // Track 1 has a download row with file_format = 'FLAC'
-    let track1_info: (String, String, String, Option<String>, Option<i32>, i64, String) = sqlx::query_as(
+    let track1_info: PreviewFolderPathRow = sqlx::query_as(
         r#"
         SELECT
             t.title,
@@ -462,7 +482,16 @@ async fn test_settings_preview_folder_path_query() {
             alb.release_date,
             t.disc_number,
             COALESCE(CAST(t.track_number AS INTEGER), 1) as track_number,
-            COALESCE(LOWER(d.file_format), 'flac') as format
+            COALESCE(LOWER(d.file_format), 'flac') as format,
+            t.isrc,
+            alb.musicbrainz_id as release_mbid,
+            alb.label,
+            t.genre,
+            d.musicbrainz_release_id as download_mbid,
+            COALESCE(d.effective_service, d.origin_service) as source,
+            d.bit_depth,
+            d.sample_rate,
+            t.musicbrainz_id as track_mbid
         FROM tracks t
         LEFT JOIN albums alb ON t.album_id = alb.id
         LEFT JOIN downloads d ON d.track_id = t.id
@@ -474,16 +503,25 @@ async fn test_settings_preview_folder_path_query() {
     .await
     .expect("preview_folder_path query for track1 must succeed on migrated DB without schema error");
 
-    assert_eq!(track1_info.0, "Speak to Me");
-    assert_eq!(track1_info.1, "Pink Floyd");
-    assert_eq!(track1_info.2, "The Dark Side of the Moon");
-    assert_eq!(track1_info.3, Some("1973-03-01".to_string()));
-    assert_eq!(track1_info.4, Some(1));
-    assert_eq!(track1_info.5, 1);
-    assert_eq!(track1_info.6, "flac");
+    assert_eq!(track1_info.title, "Speak to Me");
+    assert_eq!(track1_info.artist, "Pink Floyd");
+    assert_eq!(track1_info.album, "The Dark Side of the Moon");
+    assert_eq!(track1_info.release_date, Some("1973-03-01".to_string()));
+    assert_eq!(track1_info.disc_number, Some(1));
+    assert_eq!(track1_info.track_number, 1);
+    assert_eq!(track1_info.format, "flac");
+    assert_eq!(track1_info.isrc.as_deref(), Some("GBAYE7300001"));
+    assert_eq!(track1_info.label.as_deref(), Some("Harvest Records"));
+    assert_eq!(track1_info.genre.as_deref(), Some("Progressive Rock"));
+    assert_eq!(track1_info.release_mbid, None);
+    assert_eq!(track1_info.download_mbid, None);
+    assert_eq!(track1_info.source, None);
+    assert_eq!(track1_info.bit_depth, None);
+    assert_eq!(track1_info.sample_rate, None);
+    assert_eq!(track1_info.track_mbid, None);
 
     // Track 2 has no download row -> fallback format 'flac'
-    let track2_info: (String, String, String, Option<String>, Option<i32>, i64, String) = sqlx::query_as(
+    let track2_info: PreviewFolderPathRow = sqlx::query_as(
         r#"
         SELECT
             t.title,
@@ -496,7 +534,16 @@ async fn test_settings_preview_folder_path_query() {
             alb.release_date,
             t.disc_number,
             COALESCE(CAST(t.track_number AS INTEGER), 1) as track_number,
-            COALESCE(LOWER(d.file_format), 'flac') as format
+            COALESCE(LOWER(d.file_format), 'flac') as format,
+            t.isrc,
+            alb.musicbrainz_id as release_mbid,
+            alb.label,
+            t.genre,
+            d.musicbrainz_release_id as download_mbid,
+            COALESCE(d.effective_service, d.origin_service) as source,
+            d.bit_depth,
+            d.sample_rate,
+            t.musicbrainz_id as track_mbid
         FROM tracks t
         LEFT JOIN albums alb ON t.album_id = alb.id
         LEFT JOIN downloads d ON d.track_id = t.id
@@ -508,13 +555,22 @@ async fn test_settings_preview_folder_path_query() {
     .await
     .expect("preview_folder_path query for track2 must succeed on migrated DB without schema error");
 
-    assert_eq!(track2_info.0, "Breathe (In the Air)");
-    assert_eq!(track2_info.1, "Pink Floyd");
-    assert_eq!(track2_info.2, "The Dark Side of the Moon");
-    assert_eq!(track2_info.3, Some("1973-03-01".to_string()));
-    assert_eq!(track2_info.4, Some(1));
-    assert_eq!(track2_info.5, 2);
-    assert_eq!(track2_info.6, "flac");
+    assert_eq!(track2_info.title, "Breathe (In the Air)");
+    assert_eq!(track2_info.artist, "Pink Floyd");
+    assert_eq!(track2_info.album, "The Dark Side of the Moon");
+    assert_eq!(track2_info.release_date, Some("1973-03-01".to_string()));
+    assert_eq!(track2_info.disc_number, Some(1));
+    assert_eq!(track2_info.track_number, 2);
+    assert_eq!(track2_info.format, "flac");
+    assert_eq!(track2_info.isrc.as_deref(), Some("GBAYE7300002"));
+    assert_eq!(track2_info.label.as_deref(), Some("Harvest Records"));
+    assert_eq!(track2_info.genre.as_deref(), Some("Progressive Rock"));
+    assert_eq!(track2_info.release_mbid, None);
+    assert_eq!(track2_info.download_mbid, None);
+    assert_eq!(track2_info.source, None);
+    assert_eq!(track2_info.bit_depth, None);
+    assert_eq!(track2_info.sample_rate, None);
+    assert_eq!(track2_info.track_mbid, None);
 }
 
 #[tokio::test]

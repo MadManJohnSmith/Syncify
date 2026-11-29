@@ -29,8 +29,8 @@ describe('PlaylistView', () => {
     }
 
     const mockPlaylistTracks = makePage([
-        { id: 301, title: 'Chill Track 1', artist_name: 'Artist 1', album_name: 'Album 1', duration_ms: 180000 },
-        { id: 302, title: 'Chill Track 2', artist_name: 'Artist 2', album_name: 'Album 2', duration_ms: 200000 }
+        { id: 301, position: 1, title: 'Chill Track 1', artist_name: 'Artist 1', album_name: 'Album 1', duration_ms: 180000 },
+        { id: 302, position: 2, title: 'Chill Track 2', artist_name: 'Artist 2', album_name: 'Album 2', duration_ms: 200000 }
     ]);
 
     /** The two-mode modal lives inside <Teleport to="body"> — query the DOM. */
@@ -268,7 +268,7 @@ describe('PlaylistView', () => {
         await wrapper.find('button[aria-label="Remove Chill Track 1 from playlist"]').trigger('click');
         await flushPromises();
 
-        expect(invokeCalls).toContainEqual({ cmd: 'remove_from_playlist', args: { playlistId: 1, trackIds: [301] } });
+        expect(invokeCalls).toContainEqual({ cmd: 'remove_from_playlist', args: { playlistId: 1, occurrences: [{ trackId: 301, position: 1 }] } });
     });
 
     it('quitar una repetición deja la otra ocurrencia en la lista', async () => {
@@ -306,7 +306,10 @@ describe('PlaylistView', () => {
         await removeButtons[1].trigger('click');
         await flushPromises();
 
-        expect(invokeCalls).toContainEqual({ cmd: 'remove_from_playlist', args: { playlistId: 1, trackIds: [301] } });
+        expect(invokeCalls).toContainEqual({
+            cmd: 'remove_from_playlist',
+            args: { playlistId: 1, occurrences: [{ trackId: 301, position: 3 }] }
+        });
         expect(wrapper.findAll('.track-row')).toHaveLength(1);
     });
 

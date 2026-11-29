@@ -21,7 +21,7 @@ use std::time::Duration;
 use rodio::source::SeekError;
 use rodio::Source;
 
-use crate::{EngineDecoder, PlaybackBackend};
+use crate::{EngineSource, PlaybackBackend};
 
 /// Reloj virtual compartido entre el backend simulado y el test.
 ///
@@ -136,7 +136,7 @@ impl SimHandle {
 }
 
 impl PlaybackBackend for SimulatedBackend {
-    fn append(&self, source: EngineDecoder) {
+    fn append(&self, source: EngineSource) {
         let duration = Source::total_duration(&source).map(|d| d.as_secs_f64());
         drop(source);
         let now = self.clock.now();

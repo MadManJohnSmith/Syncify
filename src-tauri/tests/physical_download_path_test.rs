@@ -219,6 +219,7 @@ async fn test_physical_path_persistence_across_restart_and_execution() {
         format: "flac",
         bit_depth: Some(24),
         sample_rate: Some(96000.0),
+        ..Default::default()
     };
 
     let final_dest_1 = layout.resolve_track_path(&ctx1);
@@ -284,6 +285,7 @@ async fn test_physical_path_persistence_across_restart_and_execution() {
         format: "flac",
         bit_depth: Some(24),
         sample_rate: Some(96000.0),
+        ..Default::default()
     };
 
     let final_dest_2 = layout.resolve_track_path(&ctx2);

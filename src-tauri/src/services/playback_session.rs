@@ -32,6 +32,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use sqlx::SqlitePool;
+use syncify_player::eq::EqSettings;
 use syncify_player::{EngineError, EngineState, PlayerEngine};
 use tauri::async_runtime::JoinHandle;
 use tauri::{AppHandle, Manager};
@@ -153,6 +154,10 @@ pub struct PlayerLoadResult {
 pub(crate) struct PlayerCore {
     pub(crate) engine: Option<PlayerEngine>,
     pub(crate) seq: u64,
+    /// Ajuste de EQ vigente (P09b, #428): plano por defecto. Vive en el core
+    /// para que la creación perezosa del motor lo reciba antes de la primera
+    /// carga; `apply_eq` lo cambia también en la pista en curso.
+    pub(crate) eq: EqSettings,
     /// Fuerza un `player:tick` en el siguiente paso del ticker aunque el
     /// transporte esté parado (p. ej. seek en pausa: la posición cambió sin
     /// ticks de reproducción).
@@ -270,7 +275,9 @@ pub(crate) fn load_path_into_core(
     volume: f64,
 ) -> Result<Option<Duration>, String> {
     if core.engine.is_none() {
-        core.engine = Some(PlayerEngine::new().map_err(engine_error)?);
+        let mut engine = PlayerEngine::new().map_err(engine_error)?;
+        engine.set_eq(core.eq);
+        core.engine = Some(engine);
     }
     let Some(engine) = core.engine.as_mut() else {
         return Err("player engine unavailable".to_string());
@@ -440,6 +447,18 @@ impl PlayerState {
         volume: f64,
     ) -> Result<PlayerLoadResult, String> {
         let track_id = target.track_id();
+        // P09b (#428): el EQ persistido se aplica antes de abrir la pista. La
+        // lectura es tolerante: si la fila KV falta o está corrupta el ajuste
+        // queda plano y la reproducción no se bloquea por un ajuste.
+        let persisted_eq = match crate::commands::settings::perform_get_player_eq_settings(db).await
+        {
+            Ok(settings) => settings.to_engine(),
+            Err(error) => {
+                tracing::warn!("no se pudo leer el EQ persistido; se reproduce en plano: {error}");
+                EqSettings::flat()
+            }
+        };
+        self.set_eq_for_next_load(persisted_eq)?;
         if let StreamTarget::Provider(item) = &target {
             if let Err(reason) =
                 streaming::ensure_provider_streaming_account(db, item.service_id).await
@@ -814,6 +833,34 @@ impl PlayerState {
         Ok(())
     }
 
+    /// Deja listo el EQ para la próxima carga sin tocar la pista en curso.
+    ///
+    /// Es lo que hace `open` con el ajuste persistido: una carga nueva ya nace
+    /// con la cascada correcta, también en streaming (el fichero cacheado se
+    /// abre por la misma ruta local).
+    pub fn set_eq_for_next_load(&self, settings: EqSettings) -> Result<(), String> {
+        let mut core = lock_core(self)?;
+        core.eq = settings;
+        if let Some(engine) = core.engine.as_mut() {
+            engine.set_eq(settings);
+        }
+        Ok(())
+    }
+
+    /// Aplica el EQ a la reproducción en curso reconstruyendo la fuente.
+    ///
+    /// Se llama desde el comando de escritura: el guardado del ajuste no espera
+    /// al hilo de audio más allá del swap de la fuente y la posición se conserva.
+    pub fn apply_eq(&self, settings: EqSettings) -> Result<(), String> {
+        let mut core = lock_core(self)?;
+        core.eq = settings;
+        if let Some(engine) = core.engine.as_mut() {
+            engine.apply_eq(settings).map_err(engine_error)?;
+            core.dirty = true;
+        }
+        Ok(())
+    }
+
     /// Un paso del ticker: produce lo que hay que emitir — los estados de
     /// stream que la frontera haya generado, la actualización de MPRIS,
     /// `player:tick` mientras suena (o si hay cambios pendientes) y
@@ -835,6 +882,7 @@ impl PlayerState {
             listen_accum_sec,
             listen_credited,
             listen_anchor,
+            eq: _,
         } = &mut *core;
         let Some(engine) = engine.as_mut() else {
             return TickOutput::default();

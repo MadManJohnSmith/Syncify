@@ -22,6 +22,8 @@ import type {
     AudioProcessingSettings,
     CrossfadeSettings,
     PlaybackGainSettings,
+    PlayerEqBand,
+    PlayerEqSettings,
 } from '@/api/types'
 
 // Singleton reactive state
@@ -78,6 +80,11 @@ const crossfadeSettings = reactive<CrossfadeSettings>({
 const playbackGainSettings = reactive<PlaybackGainSettings>({
     mode: 'off',
     target_lufs: -18,
+})
+
+// Player equalizer (P09b, #428): lista de bandas; vacía = plano.
+const playerEqSettings = reactive<PlayerEqSettings>({
+    bands: [],
 })
 
 // General download KV settings (singleton)
@@ -251,14 +258,16 @@ async function loadFromBackendInner() {
                 }
 
                 // Also load auxiliary singleton tables
-                const [audio, crossfade, playbackGain] = await Promise.all([
+                const [audio, crossfade, playbackGain, playerEq] = await Promise.all([
                     settingsApi.getAudioProcessingSettings().catch(() => null),
                     settingsApi.getCrossfadeSettings().catch(() => null),
                     settingsApi.getPlaybackGainSettings().catch(() => null),
+                    settingsApi.getPlayerEqSettings().catch(() => null),
                 ])
                 if (audio) Object.assign(audioProcessingSettings, audio)
                 if (crossfade) crossfadeSettings.seconds = crossfade.seconds
                 if (playbackGain) Object.assign(playbackGainSettings, playbackGain)
+                if (playerEq) playerEqSettings.bands = playerEq.bands.map((band) => ({ ...band }))
 
                 return
             }
@@ -277,7 +286,7 @@ async function loadFromBackendInner() {
             'dl_create_album_folder'
         ]
 
-        const [quality, folder, audio, generalKV, defaultDownloadPath, unifiedDto, crossfade, playbackGain] = await Promise.all([
+        const [quality, folder, audio, generalKV, defaultDownloadPath, unifiedDto, crossfade, playbackGain, playerEq] = await Promise.all([
             settingsApi.getQualityPreferences().catch(() => []),
             settingsApi.getFolderSettings().catch(() => null),
             settingsApi.getAudioProcessingSettings().catch(() => null),
@@ -286,6 +295,7 @@ async function loadFromBackendInner() {
             settingsApi.getUnifiedDownloadSettings().catch(() => null),
             settingsApi.getCrossfadeSettings().catch(() => null),
             settingsApi.getPlaybackGainSettings().catch(() => null),
+            settingsApi.getPlayerEqSettings().catch(() => null),
         ])
 
         // Update quality preferences
@@ -305,6 +315,8 @@ async function loadFromBackendInner() {
 
         // Update playback gain setting
         if (playbackGain) Object.assign(playbackGainSettings, playbackGain)
+
+        if (playerEq) playerEqSettings.bands = playerEq.bands.map((band) => ({ ...band }))
 
         // Update general settings
         const kv = (generalKV || {}) as Record<string, string>
@@ -676,6 +688,24 @@ async function setPlaybackGainSettings(next: Partial<PlaybackGainSettings>) {
     }
 }
 
+// Persist the player equalizer (P09b, #428). State rolls back if the backend
+// rejects the write so the editor never shows bands that are not in SQLite.
+async function setPlayerEqSettings(next: PlayerEqBand[]) {
+    const previous = playerEqSettings.bands.map((band) => ({ ...band }))
+    playerEqSettings.bands = next.map((band) => ({ ...band }))
+    try {
+        const updated = await settingsApi.setPlayerEqSettings({
+            bands: playerEqSettings.bands.map((band) => ({ ...band })),
+        })
+        playerEqSettings.bands = updated.bands.map((band) => ({ ...band }))
+        return updated
+    } catch (e) {
+        playerEqSettings.bands = previous
+        console.error('Failed to save player equalizer:', e)
+        throw e
+    }
+}
+
 // Preview folder path for a track
 async function previewPath(trackId: number): Promise<string> {
     try {
@@ -709,6 +739,7 @@ export function useDownloadSettings() {
         audioProcessingSettings,
         crossfadeSettings,
         playbackGainSettings,
+        playerEqSettings,
 
         // Computed
         libraryRoot,
@@ -744,5 +775,6 @@ export function useDownloadSettings() {
         saveAudioProcessingSettings,
         setCrossfadeSeconds,
         setPlaybackGainSettings,
+        setPlayerEqSettings,
     }
 }

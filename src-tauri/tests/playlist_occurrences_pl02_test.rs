@@ -16,7 +16,7 @@ use std::sync::Arc;
 use syncify_tauri_lib::{
     commands::{
         add_to_playlist, import_playlist_from_file_core, remove_from_playlist,
-        reorder_playlist_tracks,
+        reorder_playlist_tracks, PlaylistTrackOccurrence, PlaylistTrackPosition,
     },
     enrichment_worker::EnrichmentWorkerState,
     services::ConcurrencyManager,
@@ -154,6 +154,78 @@ async fn anadir_la_misma_pista_otra_vez_ya_crea_una_ocurrencia() {
     );
 }
 
+/// #367: un import 0-based (Apple Music escribe el índice de la relación) deja
+/// `0..N`; el alta debe recompactar la playlist entera a 1..N, no solo añadir
+/// en `MAX(position)+1`.
+#[tokio::test]
+async fn el_alta_recompacta_una_playlist_importada_0_based() {
+    let pool = migrated_pool().await;
+    let account_id = seed_account(&pool).await;
+    let playlist_id = seed_playlist(&pool, account_id, "Apple Music").await;
+    let track_a = seed_track(&pool, "Imported A").await;
+    let track_b = seed_track(&pool, "Imported B").await;
+    let track_c = seed_track(&pool, "Imported C").await;
+    let track_d = seed_track(&pool, "Added D").await;
+
+    for (position, track_id) in [track_a, track_b, track_c].iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES (?, ?, ?)",
+        )
+        .bind(playlist_id)
+        .bind(track_id)
+        .bind(position as i64)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    let app = test_state(pool.clone());
+    let state: State<'_, AppState> = app.state::<AppState>();
+    add_to_playlist(state, playlist_id, vec![track_d])
+        .await
+        .expect("el alta debe funcionar sobre una playlist 0-based");
+
+    let rows = occurrences(&pool, playlist_id).await;
+    assert_eq!(
+        rows.iter()
+            .map(|(_, track, position)| (*track, *position))
+            .collect::<Vec<_>>(),
+        vec![(track_a, 1), (track_b, 2), (track_c, 3), (track_d, 4)],
+        "el alta recompacta el import 0-based a 1..N y deja la nueva al final"
+    );
+    assert_eq!(track_count(&pool, playlist_id).await, 4);
+}
+
+/// #367: si una pista del lote no existe, la transacción entera se revierte:
+/// no quedan ocurrencias parciales ni un `track_count` adelantado.
+#[tokio::test]
+async fn el_alta_es_rollback_si_falla_una_pista_del_lote() {
+    let pool = migrated_pool().await;
+    sqlx::query("PRAGMA foreign_keys = ON")
+        .execute(&pool)
+        .await
+        .expect("FK activas para provocar el fallo de la segunda pista");
+    let account_id = seed_account(&pool).await;
+    let playlist_id = seed_playlist(&pool, account_id, "Rollback").await;
+    let track_a = seed_track(&pool, "Valid").await;
+
+    let app = test_state(pool.clone());
+    let state: State<'_, AppState> = app.state::<AppState>();
+    let error = add_to_playlist(state, playlist_id, vec![track_a, 9_999_999])
+        .await
+        .expect_err("la pista inexistente debe abortar el alta");
+
+    assert!(
+        error.contains("Failed to add track"),
+        "error inesperado: {error}"
+    );
+    assert!(
+        occurrences(&pool, playlist_id).await.is_empty(),
+        "la primera inserción del lote no puede sobrevivir al rollback"
+    );
+    assert_eq!(track_count(&pool, playlist_id).await, 0);
+}
+
 #[tokio::test]
 async fn el_import_de_archivo_ya_conserva_las_repeticiones() {
     let pool = migrated_pool().await;
@@ -191,9 +263,16 @@ async fn quitar_una_ocurrencia_deja_la_otra() {
     let app = test_state(pool.clone());
     let state: State<'_, AppState> = app.state::<AppState>();
 
-    let removed = remove_from_playlist(state, playlist_id, vec![track_a])
-        .await
-        .expect("remove must succeed");
+    let removed = remove_from_playlist(
+        state,
+        playlist_id,
+        vec![PlaylistTrackOccurrence {
+            track_id: track_a,
+            position: 1,
+        }],
+    )
+    .await
+    .expect("remove must succeed");
 
     let remaining = occurrences(&pool, playlist_id).await;
     assert_eq!(
@@ -228,9 +307,22 @@ async fn quitar_la_misma_pista_dos_veces_quita_dos_ocurrencias() {
     let app = test_state(pool.clone());
     let state: State<'_, AppState> = app.state::<AppState>();
 
-    let removed = remove_from_playlist(state, playlist_id, vec![track_a, track_a])
-        .await
-        .expect("remove must succeed");
+    let removed = remove_from_playlist(
+        state,
+        playlist_id,
+        vec![
+            PlaylistTrackOccurrence {
+                track_id: track_a,
+                position: 1,
+            },
+            PlaylistTrackOccurrence {
+                track_id: track_a,
+                position: 2,
+            },
+        ],
+    )
+    .await
+    .expect("remove must succeed");
 
     let remaining = occurrences(&pool, playlist_id).await;
     assert_eq!(removed, 2);
@@ -240,6 +332,43 @@ async fn quitar_la_misma_pista_dos_veces_quita_dos_ocurrencias() {
         "la ocurrencia que queda vuelve a la posición 1"
     );
     assert_eq!(track_count(&pool, playlist_id).await, 1);
+}
+
+/// #367: quitar la ocurrencia clicada usa su `position`, no la de menor
+/// posición de la misma pista. Antes, clicar A2 borraba A1.
+#[tokio::test]
+async fn quitar_la_ocurrencia_clicada_usa_su_posicion() {
+    let pool = migrated_pool().await;
+    let account_id = seed_account(&pool).await;
+    let playlist_id = seed_playlist(&pool, account_id, "Clicada").await;
+    let track_a = seed_track(&pool, "Track A").await;
+    let track_b = seed_track(&pool, "Track B").await;
+    seed_occurrences(&pool, playlist_id, &[track_a, track_b, track_a]).await;
+
+    let app = test_state(pool.clone());
+    let state: State<'_, AppState> = app.state::<AppState>();
+    let removed = remove_from_playlist(
+        state,
+        playlist_id,
+        vec![PlaylistTrackOccurrence {
+            track_id: track_a,
+            position: 3,
+        }],
+    )
+    .await
+    .expect("remove must succeed");
+
+    let remaining = occurrences(&pool, playlist_id).await;
+    assert_eq!(removed, 1);
+    assert_eq!(
+        remaining
+            .iter()
+            .map(|(_, track, pos)| (*track, *pos))
+            .collect::<Vec<_>>(),
+        vec![(track_a, 1), (track_b, 2)],
+        "desaparece la ocurrencia de posición 3 y la de posición 1 sigue ahí"
+    );
+    assert_eq!(track_count(&pool, playlist_id).await, 2);
 }
 
 /// Aceptación #155: reordenar con repeticiones persiste el orden pedido y cada
@@ -296,6 +425,107 @@ async fn reordenar_con_repeticiones_persiste_el_orden_pedido() {
         "cada entrada mueve su ocurrencia: B, luego A1 y A2 en su orden"
     );
     assert_eq!(track_count(&pool, playlist_id).await, 3);
+}
+
+/// #367: el contrato es el orden completo. Un payload parcial se rechaza en
+/// vez de mandar las ocurrencias no mencionadas al final sin avisar.
+#[tokio::test]
+async fn el_reorden_parcial_se_rechaza_sin_tocar_la_playlist() {
+    let pool = migrated_pool().await;
+    let account_id = seed_account(&pool).await;
+    let playlist_id = seed_playlist(&pool, account_id, "Parcial").await;
+    let track_a = seed_track(&pool, "Track A").await;
+    let track_b = seed_track(&pool, "Track B").await;
+    let track_c = seed_track(&pool, "Track C").await;
+    seed_occurrences(&pool, playlist_id, &[track_a, track_b, track_c]).await;
+    let before = occurrences(&pool, playlist_id).await;
+
+    let app = test_state(pool.clone());
+    let state: State<'_, AppState> = app.state::<AppState>();
+    let error = reorder_playlist_tracks(
+        state,
+        playlist_id,
+        vec![PlaylistTrackPosition {
+            track_id: track_c,
+            new_position: 1,
+        }],
+    )
+    .await
+    .expect_err("un payload parcial no es un contrato válido");
+
+    assert!(
+        error.contains("exactly one entry per occurrence"),
+        "error inesperado: {error}"
+    );
+    assert_eq!(
+        occurrences(&pool, playlist_id).await,
+        before,
+        "el rechazo no puede dejar la playlist a medias"
+    );
+}
+
+/// #367: `new_position` es el destino 1..N, no una clave libre: duplicarla o
+/// salirse del rango se rechaza antes de escribir.
+#[tokio::test]
+async fn el_reorden_rechaza_posiciones_duplicadas_o_fuera_de_rango() {
+    let pool = migrated_pool().await;
+    let account_id = seed_account(&pool).await;
+    let playlist_id = seed_playlist(&pool, account_id, "Posiciones").await;
+    let track_a = seed_track(&pool, "Track A").await;
+    let track_b = seed_track(&pool, "Track B").await;
+    seed_occurrences(&pool, playlist_id, &[track_a, track_b]).await;
+    let before = occurrences(&pool, playlist_id).await;
+
+    let app = test_state(pool.clone());
+    let state: State<'_, AppState> = app.state::<AppState>();
+
+    let duplicated = reorder_playlist_tracks(
+        state.clone(),
+        playlist_id,
+        vec![
+            PlaylistTrackPosition {
+                track_id: track_a,
+                new_position: 1,
+            },
+            PlaylistTrackPosition {
+                track_id: track_b,
+                new_position: 1,
+            },
+        ],
+    )
+    .await
+    .expect_err("new_position duplicada debe rechazarse");
+    assert!(
+        duplicated.contains("duplicated"),
+        "error inesperado: {duplicated}"
+    );
+
+    let out_of_range = reorder_playlist_tracks(
+        state,
+        playlist_id,
+        vec![
+            PlaylistTrackPosition {
+                track_id: track_a,
+                new_position: 1,
+            },
+            PlaylistTrackPosition {
+                track_id: track_b,
+                new_position: 3,
+            },
+        ],
+    )
+    .await
+    .expect_err("new_position fuera de rango debe rechazarse");
+    assert!(
+        out_of_range.contains("out of range"),
+        "error inesperado: {out_of_range}"
+    );
+
+    assert_eq!(
+        occurrences(&pool, playlist_id).await,
+        before,
+        "ningún rechazo puede escribir posiciones"
+    );
 }
 
 /// Aceptación #155: el orden sobrevive a reabrir la base (reinicio de la app).

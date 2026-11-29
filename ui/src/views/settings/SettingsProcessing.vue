@@ -163,6 +163,104 @@
           </div>
         </div>
 
+        <!-- P09b (#428): EQ paramétrico. El motor de #427 aplica la cascada
+             a local y stream; aquí solo se editan las bandas y se persisten
+             a través del composable (la vista nunca llama a `invoke`). -->
+        <div class="p-4 bg-white dark:bg-surface-dark rounded-xl border border-gray-200 dark:border-border-dark space-y-4">
+          <div class="flex items-start justify-between gap-3 pb-2 border-b border-gray-100 dark:border-border-dark">
+            <div>
+              <h4 class="text-sm font-semibold text-gray-900 dark:text-white flex items-center gap-2">
+                <span>Equalizer</span>
+                <span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-sky-500/10 text-sky-600 dark:text-sky-400 border border-sky-500/20">
+                  Playback
+                </span>
+              </h4>
+              <p class="text-xs text-text-secondary mt-0.5">Shapes what you hear with up to {{ EQ_MAX_BANDS }} parametric bands. An empty curve is flat and leaves the audio untouched.</p>
+            </div>
+            <div class="flex items-center gap-2 shrink-0">
+              <span data-testid="eq-state" class="text-xs font-semibold text-primary">{{ eqStateLabel }}</span>
+              <button
+                type="button"
+                data-testid="eq-flatten"
+                class="px-2.5 py-1 text-xs font-medium rounded-lg border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-gray-50 dark:hover:bg-surface-highlight"
+                :disabled="eqBands.length === 0"
+                @click="flattenEq"
+              >Flatten</button>
+              <button
+                type="button"
+                data-testid="eq-add-band"
+                class="px-2.5 py-1 text-xs font-medium rounded-lg bg-primary text-white disabled:opacity-40 disabled:cursor-not-allowed"
+                :disabled="eqBands.length >= EQ_MAX_BANDS"
+                @click="addEqBand"
+              >Add band</button>
+            </div>
+          </div>
+
+          <p v-if="eqBands.length === 0" data-testid="eq-flat" class="text-xs text-text-secondary py-2">
+            Flat response: no band is filtering the audio.
+          </p>
+
+          <div v-else class="space-y-3">
+            <div
+              v-for="(band, index) in eqBands"
+              :key="index"
+              data-testid="eq-band-row"
+              class="grid grid-cols-1 sm:grid-cols-[auto_1fr_1fr_1fr_auto] items-end gap-2 p-3 rounded-lg bg-gray-50 dark:bg-surface-highlight border border-gray-100 dark:border-border-dark"
+            >
+              <div class="text-xs font-semibold text-gray-700 dark:text-gray-200 sm:pb-1.5">Band {{ index + 1 }}</div>
+              <label class="block text-[11px] text-text-secondary">
+                Frequency (Hz)
+                <input
+                  type="number"
+                  :min="EQ_MIN_FREQUENCY_HZ"
+                  :max="EQ_MAX_FREQUENCY_HZ"
+                  step="1"
+                  :value="band.frequency_hz"
+                  :aria-label="`EQ band ${index + 1} frequency`"
+                  :data-testid="`eq-band-${index}-frequency`"
+                  class="mt-0.5 w-full px-2 py-1 bg-white dark:bg-surface-dark border border-gray-300 dark:border-gray-600 rounded-md text-xs text-gray-900 dark:text-white"
+                  @change="setEqBandNumber(index, 'frequency_hz', $event)"
+                >
+              </label>
+              <label class="block text-[11px] text-text-secondary">
+                Q
+                <input
+                  type="number"
+                  :min="EQ_MIN_Q"
+                  :max="EQ_MAX_Q"
+                  step="0.1"
+                  :value="band.q"
+                  :aria-label="`EQ band ${index + 1} Q`"
+                  :data-testid="`eq-band-${index}-q`"
+                  class="mt-0.5 w-full px-2 py-1 bg-white dark:bg-surface-dark border border-gray-300 dark:border-gray-600 rounded-md text-xs text-gray-900 dark:text-white"
+                  @change="setEqBandNumber(index, 'q', $event)"
+                >
+              </label>
+              <label class="block text-[11px] text-text-secondary">
+                Gain (dB)
+                <input
+                  type="number"
+                  :min="-EQ_MAX_GAIN_DB"
+                  :max="EQ_MAX_GAIN_DB"
+                  step="0.5"
+                  :value="band.gain_db"
+                  :aria-label="`EQ band ${index + 1} gain`"
+                  :data-testid="`eq-band-${index}-gain`"
+                  class="mt-0.5 w-full px-2 py-1 bg-white dark:bg-surface-dark border border-gray-300 dark:border-gray-600 rounded-md text-xs text-gray-900 dark:text-white"
+                  @change="setEqBandNumber(index, 'gain_db', $event)"
+                >
+              </label>
+              <button
+                type="button"
+                :aria-label="`Remove EQ band ${index + 1}`"
+                :data-testid="`eq-band-${index}-remove`"
+                class="px-2 py-1 text-xs font-medium rounded-md border border-red-300/60 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/10"
+                @click="removeEqBand(index)"
+              >Remove</button>
+            </div>
+          </div>
+        </div>
+
         <!-- P06b (#414): crossfade entre pistas. El motor (#407) solo conoce
              la duración de la mezcla; 0 s deja la reproducción gapless. -->
         <div class="p-4 bg-white dark:bg-surface-dark rounded-xl border border-gray-200 dark:border-border-dark space-y-4">
@@ -223,11 +321,20 @@ import { computed } from 'vue'
 import { useDownloadSettings } from '@/composables/useDownloadSettings'
 import {
   CROSSFADE_MAX_SECONDS,
+  EQ_MAX_BANDS,
+  EQ_MAX_FREQUENCY_HZ,
+  EQ_MAX_GAIN_DB,
+  EQ_MAX_Q,
+  EQ_MIN_FREQUENCY_HZ,
+  EQ_MIN_Q,
   PLAYBACK_GAIN_TARGET_MAX_LUFS,
   PLAYBACK_GAIN_TARGET_MIN_LUFS,
   clampPlaybackGainTargetLufs,
+  createDefaultEqBand,
   isPlaybackGainMode,
+  normalizePlayerEqBand,
 } from '@/api/settings'
+import type { PlayerEqBand } from '@/api/types'
 import BaseToggle from '@/components/settings/BaseToggle.vue'
 
 const getEventValue = (e: any) => e.target?.value || ''
@@ -239,9 +346,15 @@ const downloadSettings = useDownloadSettings()
 const audioProcessing = computed(() => downloadSettings.audioProcessingSettings)
 const crossfadeSeconds = computed(() => downloadSettings.crossfadeSettings.seconds)
 const playbackGain = computed(() => downloadSettings.playbackGainSettings)
+const eqBands = computed(() => downloadSettings.playerEqSettings.bands)
 const crossfadeStateLabel = computed(() =>
   crossfadeSeconds.value > 0 ? `${crossfadeSeconds.value.toFixed(1)} s` : 'Off · gapless'
 )
+const eqStateLabel = computed(() => {
+  const count = eqBands.value.length
+  if (count === 0) return 'Flat'
+  return `${count} band${count === 1 ? '' : 's'}`
+})
 
 async function toggleEmbedLyrics() {
   downloadSettings.audioProcessingSettings.embed_lyrics = !downloadSettings.audioProcessingSettings.embed_lyrics
@@ -273,6 +386,43 @@ async function setPlaybackGainTarget(lufs: number) {
   await downloadSettings.setPlaybackGainSettings({
     target_lufs: clampPlaybackGainTargetLufs(lufs),
   })
+}
+
+async function saveEqBands(bands: PlayerEqBand[]) {
+  try {
+    await downloadSettings.setPlayerEqSettings(bands)
+  } catch {
+    // El composable ya revirtió el estado visible; el editor sigue usable.
+  }
+}
+
+function setEqBandNumber(index: number, field: 'frequency_hz' | 'q' | 'gain_db', event: Event) {
+  const raw = getEventValue(event)
+  if (raw === '') return
+  const value = Number(raw)
+  if (!Number.isFinite(value)) return
+  const bands = eqBands.value.map((band, position) =>
+    position === index ? normalizePlayerEqBand({ ...band, [field]: value }) : { ...band }
+  )
+  void saveEqBands(bands)
+}
+
+function addEqBand() {
+  if (eqBands.value.length >= EQ_MAX_BANDS) return
+  const last = eqBands.value[eqBands.value.length - 1]
+  const nextFrequency = last
+    ? Math.min(EQ_MAX_FREQUENCY_HZ, last.frequency_hz * 2)
+    : undefined
+  void saveEqBands([...eqBands.value, createDefaultEqBand(nextFrequency)])
+}
+
+function removeEqBand(index: number) {
+  void saveEqBands(eqBands.value.filter((_band, position) => position !== index))
+}
+
+function flattenEq() {
+  if (eqBands.value.length === 0) return
+  void saveEqBands([])
 }
 
 async function toggleCrossfade() {

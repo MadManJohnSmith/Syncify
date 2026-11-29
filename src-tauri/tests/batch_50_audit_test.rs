@@ -586,6 +586,7 @@ async fn test_batch_50_pipeline_e2e_concurrency_and_forensic_audit() {
                 format: "flac",
                 bit_depth: Some(24),
                 sample_rate: Some(96000.0),
+                ..Default::default()
             };
 
             let final_track_path = layout_clone.resolve_track_path(&ctx);

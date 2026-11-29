@@ -10,6 +10,7 @@ import { asArray, asNumber, asRecord, asString } from './normalize';
 import type {
     Playlist,
     PlaylistTrack,
+    PlaylistTrackOccurrence,
     ImportResult,
     PlaylistConflictMode,
     PlaylistConflictReview,
@@ -344,15 +345,18 @@ export async function addTracksToPlaylist(playlistId: number, trackIds: number[]
 }
 
 /**
- * Remove tracks from a playlist
+ * Remove occurrences from a playlist
+ *
+ * PL02 (#367): cada entrada identifica la ocurrencia por su `position`; el
+ * backend borra esa fila concreta, no la de menor posición de la pista.
  */
-export async function removeTracksFromPlaylist(playlistId: number, trackIds: number[]): Promise<number> {
+export async function removeTracksFromPlaylist(playlistId: number, occurrences: PlaylistTrackOccurrence[]): Promise<number> {
     const res = await invokeCommand<unknown>('remove_from_playlist', {
         playlistId,
-        trackIds,
+        occurrences,
     });
     invalidateLibraryPages('playlist');
-    return typeof res === 'number' ? res : trackIds.length;
+    return typeof res === 'number' ? res : occurrences.length;
 }
 
 /**
