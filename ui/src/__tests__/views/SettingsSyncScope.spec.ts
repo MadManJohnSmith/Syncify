@@ -22,7 +22,11 @@ describe('sync settings shipped scope', () => {
     expect(accountsSource).not.toMatch(/incremental_sync/)
   })
 
-  it('does not expose automatic sync controls without a runtime scheduler', () => {
+  it('keeps the global auto-sync switches out: #464 only shows next turn and pause', () => {
+    // #455 ya tiene scheduler en ejecución, pero el toggle global y el
+    // intervalo siguen fuera de esta vista: #464 solo expone el estado y la
+    // pausa manual.
+    expect(settingsSource).toContain('scheduler-toggle')
     expect(settingsSource).not.toContain('Enable automatic library sync')
     expect(settingsSource).not.toContain('Sync interval')
     expect(settingsSource).not.toContain('Sync on startup')

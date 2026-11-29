@@ -45,15 +45,158 @@
         >
       </div>
     </section>
+
+    <!-- #464: estado del scheduler de #455. Solo lectura + pausa manual; el
+         toggle global de auto-sync y el intervalo siguen fuera de esta vista. -->
+    <section class="space-y-4">
+      <h3 class="text-lg font-semibold text-gray-900 dark:text-white pb-2 border-b border-gray-200 dark:border-border-dark">Automatic Sync</h3>
+
+      <div class="flex items-center justify-between gap-4 p-4 bg-gray-50 dark:bg-surface-highlight rounded-lg">
+        <div>
+          <p class="font-medium text-gray-900 dark:text-white">Scheduler status</p>
+          <p data-testid="scheduler-status" class="text-xs text-gray-600 dark:text-gray-300">
+            {{ schedulerStatusLabel }}
+          </p>
+        </div>
+        <button
+          type="button"
+          data-testid="scheduler-toggle"
+          :disabled="schedulerLoading || schedulerPending || !scheduler"
+          class="px-3 py-1.5 text-xs font-medium rounded-lg border border-gray-300 dark:border-gray-600 text-gray-900 dark:text-white hover:bg-gray-100 dark:hover:bg-surface-dark disabled:opacity-50 disabled:cursor-not-allowed"
+          @click="toggleSchedulerPause"
+        >
+          {{ schedulerUserPaused ? 'Resume automatic sync' : 'Pause automatic sync' }}
+        </button>
+      </div>
+
+      <p
+        v-if="schedulerError"
+        data-testid="scheduler-error"
+        role="alert"
+        class="text-xs text-red-600 dark:text-red-400"
+      >
+        {{ schedulerError }}
+      </p>
+
+      <div v-if="schedulerLoading && !scheduler" class="flex items-center gap-2 text-text-secondary py-2 text-xs">
+        <span class="animate-spin rounded-full h-4 w-4 border-2 border-gray-400 border-t-transparent"></span>
+        Loading scheduler state…
+      </div>
+      <ul v-else-if="scheduler && scheduler.accounts.length" class="space-y-2">
+        <li
+          v-for="account in scheduler.accounts"
+          :key="account.account_id"
+          data-testid="scheduler-account"
+          class="flex items-center justify-between gap-4 p-3 rounded-lg border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark"
+        >
+          <div>
+            <p class="text-sm font-medium text-gray-900 dark:text-white">
+              {{ account.display_name || account.service }}
+            </p>
+            <p class="text-xs text-gray-600 dark:text-gray-300">
+              {{ account.service }} · account {{ account.account_id }}
+              <span v-if="account.consecutive_failures > 0"> · retry {{ account.consecutive_failures }}</span>
+            </p>
+          </div>
+          <div class="text-right">
+            <p class="text-xs text-gray-600 dark:text-gray-300">Next turn</p>
+            <time
+              data-testid="scheduler-next-run"
+              :datetime="account.next_run ?? undefined"
+              :title="account.next_run ?? undefined"
+              class="text-sm font-medium text-gray-900 dark:text-white"
+            >
+              {{ formatNextRun(account.next_run) }}
+            </time>
+          </div>
+        </li>
+      </ul>
+      <p v-else class="text-xs text-gray-600 dark:text-gray-300">
+        No accounts are scheduled yet.
+      </p>
+    </section>
     </template>
   </div>
 </template>
 
 <script setup lang="ts">
-import { onMounted } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useSyncSettings } from '@/composables/useSyncSettings'
+import { syncSchedulerApi } from '@/api/syncScheduler'
+import type {
+  SyncSchedulerPauseCause,
+  SyncSchedulerState,
+} from '@/api/types/syncScheduler'
 
 const syncSettings = useSyncSettings()
+
+// #464: la vista solo consume el estado del scheduler por el wrapper; nunca
+// llama a `invoke`.
+const scheduler = ref<SyncSchedulerState | null>(null)
+const schedulerLoading = ref(true)
+const schedulerPending = ref(false)
+const schedulerError = ref<string | null>(null)
+
+const PAUSE_CAUSE_LABELS: Record<SyncSchedulerPauseCause, string> = {
+  user_paused: 'Paused by you',
+  auto_sync_disabled: 'Automatic sync is off',
+  offline: 'Waiting for a network connection',
+  environment_paused: 'Paused by system conditions',
+}
+
+const schedulerUserPaused = computed(
+  () => scheduler.value?.pause_cause === 'user_paused',
+)
+
+const schedulerStatusLabel = computed(() => {
+  if (!scheduler.value) {
+    return schedulerLoading.value ? 'Loading scheduler state…' : 'Scheduler state unavailable'
+  }
+  if (!scheduler.value.paused) return 'Running'
+  return scheduler.value.pause_cause
+    ? PAUSE_CAUSE_LABELS[scheduler.value.pause_cause]
+    : 'Paused'
+})
+
+function describeError(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
+}
+
+function formatNextRun(nextRun: string | null): string {
+  if (!nextRun) return 'Not scheduled'
+  const date = new Date(nextRun)
+  if (Number.isNaN(date.getTime())) return 'Not scheduled'
+  return date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+}
+
+async function loadSchedulerState() {
+  schedulerLoading.value = true
+  schedulerError.value = null
+  try {
+    scheduler.value = await syncSchedulerApi.getSyncSchedulerState()
+  } catch (err) {
+    schedulerError.value = `Could not load scheduler state: ${describeError(err)}`
+  } finally {
+    schedulerLoading.value = false
+  }
+}
+
+async function toggleSchedulerPause() {
+  if (!scheduler.value || schedulerPending.value) return
+  schedulerPending.value = true
+  schedulerError.value = null
+  try {
+    // El comando devuelve el estado ya actualizado: la pausa se refleja sin
+    // esperar el tick de 30 s del scheduler.
+    scheduler.value = schedulerUserPaused.value
+      ? await syncSchedulerApi.resumeAutoSync()
+      : await syncSchedulerApi.pauseAutoSync()
+  } catch (err) {
+    schedulerError.value = `Could not update automatic sync: ${describeError(err)}`
+  } finally {
+    schedulerPending.value = false
+  }
+}
 
 // Service list for sync settings UI
 const syncServicesList = [
@@ -66,6 +209,9 @@ const syncServicesList = [
 ]
 
 onMounted(async () => {
+  // El estado del scheduler no bloquea los ajustes por servicio: se carga en
+  // paralelo y la sección se pinta cuando llega.
+  void loadSchedulerState()
   try {
     await syncSettings.loadSettings()
   } catch (err) {

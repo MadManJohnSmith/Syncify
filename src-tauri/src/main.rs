@@ -1066,6 +1066,10 @@ fn main() {
             commands::get_sync_run_coverage,
             commands::get_sync_profile,
             commands::update_sync_profile,
+            // Scheduler de auto-sync (#464): estado, pausa y reanudación.
+            commands::get_sync_scheduler_state,
+            commands::pause_auto_sync,
+            commands::resume_auto_sync,
             commands::toggle_album_favorite,
             commands::toggle_artist_favorite,
             commands::push_favorite_to_service,
