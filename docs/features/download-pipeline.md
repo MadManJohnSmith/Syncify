@@ -330,9 +330,9 @@ engancha en el orquestador, no en cada adaptador:
   `embed_artwork` está activo: con la preferencia apagada no hay petición de
   red ni APIC. La descarga tiene un tope de 15 s (`COVER_FETCH_TIMEOUT`),
   respeta la cancelación del carril y alimenta `Mp3Tags::with_cover`.
-  - **Sin URL**: no se descarga nada y, en MP3, el gate D05 **no exige**
-    APIC (no hay nada que incrustar). FLAC/M4A conservan su gate de portada
-    de siempre.
+  - **Sin URL** (ausente, vacía o en blanco): no se descarga nada y, en MP3,
+    el gate D05 **no exige** APIC (no hay nada que incrustar). FLAC/M4A
+    conservan su gate de portada de siempre.
   - **URL con descarga correcta**: se escribe el APIC y el gate lo exige.
   - **URL con descarga fallida o APIC inválido**: se omite el APIC y el hook
     no tumba el paso de entrega, pero el gate D05 —`require_cover =

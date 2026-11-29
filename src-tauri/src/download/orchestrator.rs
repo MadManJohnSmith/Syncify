@@ -5716,6 +5716,46 @@ mod tests {
         );
     }
 
+    /// D16 (#376): una `cover_url` vacía o en blanco no es una portada
+    /// prometida: con `embed_artwork=true` tampoco se pide ni se escribe APIC.
+    /// El worker usa el mismo filtro para `cover_expected`.
+    #[tokio::test]
+    async fn d16_blank_cover_url_is_not_requested() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mp3 = dir.path().join("url-en-blanco.mp3");
+        std::fs::write(&mp3, [0xFF, 0xFB, 0x90, 0x64, 0, 0, 0, 0]).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let request = DownloadRequest {
+            track_name: "Tema".to_string(),
+            artist_name: "Artista".to_string(),
+            album_name: "Álbum".to_string(),
+            cover_url: Some("   ".to_string()),
+            embed_artwork: true,
+            ..DownloadRequest::default()
+        };
+        let delivered = DownloadResult {
+            file_path: mp3.to_string_lossy().into_owned(),
+            ..DownloadResult::default()
+        };
+
+        DownloadOrchestrator::tag_mp3_delivery(&request, delivered, None)
+            .await
+            .expect("una URL en blanco no impide etiquetar el MP3");
+
+        assert!(
+            matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
+            "una cover_url en blanco no debe hacer ninguna petición"
+        );
+        assert!(
+            crate::download::id3_writer::read_mp3_tags(&mp3)
+                .unwrap()
+                .cover
+                .is_none(),
+            "una cover_url en blanco no debe escribir APIC"
+        );
+    }
+
     /// D16 (#376): con `embed_artwork=true` y URL, el hook descarga la portada
     /// y escribe el APIC que el gate D05 exigirá.
     #[tokio::test]
