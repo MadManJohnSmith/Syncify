@@ -905,3 +905,164 @@ async fn restored_database_never_contains_secrets() {
     .unwrap();
     assert_eq!(display, Some("Tidal Main".to_string()));
 }
+
+/// ADR-0007 decisión 11 + #92: el backup incluye cuentas y ajustes pero NUNCA
+/// perfiles de webview. Ni la fila de `account_profiles` ni la ruta ni el
+/// archivo cifrado del perfil pueden viajar en el manifest; restaurar en otra
+/// máquina no fabrica perfiles que no existían.
+#[tokio::test]
+async fn manifest_v2_excludes_webview_profiles_on_export_and_restore() {
+    let db = create_test_db().await;
+
+    let account_id: i64 = sqlx::query_scalar(
+        "INSERT INTO accounts (service_id, display_name, email, is_active)
+         VALUES (3, 'Tidal Main', 'main@example.com', 1) RETURNING id",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+
+    // Archivo de perfil real (contenido cifrado en producción) en un directorio
+    // aislado, y su fila en la BD. El sentinel permite probar que su contenido
+    // no se cuela por ninguna puerta del manifest.
+    let profile_dir = tempfile::tempdir().expect("isolated profile directory");
+    let archive = profile_dir.path().join("webview-profile.sentinel");
+    std::fs::write(&archive, b"PROFILE-SENTINEL-CONTENT-92")
+        .expect("write profile archive sentinel");
+    sqlx::query(
+        "INSERT INTO account_profiles (account_id, service_id, profile_key, archive_path, key_id, status)
+         VALUES (?, 3, 'profile-sentinel-key-92', ?, 'keyid-sentinel-92', 'archived')",
+    )
+    .bind(account_id)
+    .bind(archive.to_string_lossy().to_string())
+    .execute(&db)
+    .await
+    .unwrap();
+
+    let app = create_test_app(db);
+    let backup = get_test_backup_path("manifest_v2_profiles");
+    let manifest = export_to(&app, &backup).await;
+
+    let raw = std::fs::read_to_string(&backup.path).expect("manifest must exist");
+    for forbidden in [
+        "account_profiles",
+        "PROFILE-SENTINEL-CONTENT-92",
+        "profile-sentinel-key-92",
+        "keyid-sentinel-92",
+        "archive_path",
+        "profile_key",
+    ] {
+        assert!(
+            !raw.contains(forbidden),
+            "backup must exclude webview profiles, found '{}'",
+            forbidden
+        );
+    }
+    assert!(
+        manifest.get("account_profiles").is_none(),
+        "the manifest has no surface for webview profiles"
+    );
+    // El backup no fue un no-op: la cuenta (sin credenciales) sí viaja.
+    assert_eq!(manifest["accounts"][0]["service"], "tidal");
+
+    // Restaurar en una BD nueva deja la cuenta lista para reautenticar y sin
+    // perfiles inventados.
+    let target_db = create_test_db().await;
+    let target_app = create_test_app(target_db.clone());
+    let res = {
+        let state = target_app.state::<AppState>();
+        import_library_with_bases(state, backup.path.clone(), None, &backup.allowed_bases)
+            .await
+            .expect("restoring a manifest without profiles must succeed")
+    };
+    assert_eq!(res.accounts_restored, 1);
+    assert_eq!(res.accounts_awaiting_reauth, vec!["tidal".to_string()]);
+    let profiles: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM account_profiles")
+        .fetch_one(&target_db)
+        .await
+        .unwrap();
+    assert_eq!(profiles, 0, "restore must not fabricate webview profiles");
+    let restored_credentials: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM accounts WHERE credentials_json IS NOT NULL")
+            .fetch_one(&target_db)
+            .await
+            .unwrap();
+    assert_eq!(restored_credentials, 0);
+}
+
+/// #92: una base venida de otra máquina tiene credenciales que no descifran.
+/// Aun así el backup exporta sus cuentas y su biblioteca sin el ciphertext, y
+/// al restaurar quedan listas para reautenticar sin perder la biblioteca.
+#[tokio::test]
+async fn backup_of_a_database_with_undecryptable_credentials_restores_accounts_for_reauth() {
+    let source_db = create_test_db().await;
+    let _artist_id: i64 =
+        sqlx::query_scalar("INSERT INTO artists (name) VALUES ('Portishead') RETURNING id")
+            .fetch_one(&source_db)
+            .await
+            .unwrap();
+    let album_id: i64 =
+        sqlx::query_scalar("INSERT INTO albums (title) VALUES ('Dummy') RETURNING id")
+            .fetch_one(&source_db)
+            .await
+            .unwrap();
+    sqlx::query("INSERT INTO tracks (title, album_id, isrc) VALUES ('Roads', ?, 'GBAAA9400199')")
+        .bind(album_id)
+        .execute(&source_db)
+        .await
+        .unwrap();
+
+    // Cifrado con la clave de la máquina de origen, no con la activa.
+    let stale_ciphertext =
+        crypto::encrypt_with_key(r#"{"access_token":"other-machine-token"}"#, &[77u8; 32])
+            .expect("alternate-key encryption");
+    sqlx::query(
+        "INSERT INTO accounts (service_id, credentials_json, display_name, email, is_active)
+         VALUES (3, ?, 'Tidal Stale', 'stale@example.com', 1)",
+    )
+    .bind(&stale_ciphertext)
+    .execute(&source_db)
+    .await
+    .unwrap();
+
+    let source_app = create_test_app(source_db);
+    let backup = get_test_backup_path("manifest_v2_wrong_key");
+    let manifest = export_to(&source_app, &backup).await;
+
+    let raw = std::fs::read_to_string(&backup.path).unwrap();
+    assert!(
+        !raw.contains(&stale_ciphertext),
+        "the undecryptable ciphertext must never travel in the backup"
+    );
+    assert!(!raw.contains("other-machine-token"));
+    assert_eq!(manifest["accounts"][0]["service"], "tidal");
+
+    let target_db = create_test_db().await;
+    let target_app = create_test_app(target_db.clone());
+    let res = {
+        let state = target_app.state::<AppState>();
+        import_library_with_bases(state, backup.path.clone(), None, &backup.allowed_bases)
+            .await
+            .expect("restoring a backup from another machine must succeed")
+    };
+
+    // La biblioteca viaja y la cuenta queda «sin sesión», lista para reauth.
+    assert_eq!(res.tracks_imported, 1);
+    assert_eq!(res.accounts_restored, 1);
+    assert_eq!(res.accounts_awaiting_reauth, vec!["tidal".to_string()]);
+    let target_credentials: Option<String> = sqlx::query_scalar(
+        "SELECT credentials_json FROM accounts WHERE email = 'stale@example.com'",
+    )
+    .fetch_one(&target_db)
+    .await
+    .unwrap();
+    assert!(
+        target_credentials.is_none(),
+        "restoration leaves the account without credentials and ready to re-authenticate"
+    );
+    let restored_tracks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracks")
+        .fetch_one(&target_db)
+        .await
+        .unwrap();
+    assert_eq!(restored_tracks, 1, "the library is not lost");
+}

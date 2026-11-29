@@ -6,8 +6,9 @@
 **Estado de revisión:** 2026-11-16 — re-derivación contra el árbol al cerrar la
 serie SB de ajustes/backup (cierre #202): comportamiento verificado contra
 `src-tauri/src/commands/backup.rs`, `src-tauri/src/settings_defaults.rs` y la
-suite `src-tauri/tests/backup_manifest_v2_test.rs` (8 tests). Entrega: SB04
-#200 (PR #292, export) y SB05 #201 (PR #297, import). Decisión de diseño:
+suite `src-tauri/tests/backup_manifest_v2_test.rs` (12 tests). Entrega: SB04
+#200 (PR #292, export) y SB05 #201 (PR #297, import), más la exclusión de
+perfiles de webview y la reautenticación de #92. Decisión de diseño:
 `docs/adr/0020-backup-manifest-v2.md`.
 
 **Leer antes de modificar:** `docs/adr/0020-backup-manifest-v2.md`,
@@ -61,7 +62,9 @@ está en el catálogo del reset (`SETTINGS_KV_KEYS` de
 tokens de sesión, claves de API (Last.fm, Spotify) y credenciales de fuentes
 de letras se quedan fuera. El test de contrato siembra secretos en claro y
 cifrados y recorre el manifest entero; en el lado import, un manifest hostil
-que traiga `session_token` o `spotify_client_secret` no los escribe.
+que traiga `session_token` o `spotify_client_secret` no los escribe. Los
+perfiles de webview (`account_profiles`, migración 0111) tampoco viajan:
+restaurar un backup en otra máquina no fabrica perfiles ni sesiones.
 
 **Versión de esquema honesta.** `schema_version` se deriva del estado real del
 esquema (mayor migración aplicada, vía `detect_schema_version` en
