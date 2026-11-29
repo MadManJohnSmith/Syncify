@@ -3,7 +3,7 @@
 //! Cubre el parser contra fixtures reales y `import_playlist_from_file_core`
 //! contra el esquema real de migraciones: matching por ISRC, por ruta de
 //! downloads, por título+artista y por título; dedupe intra-import; playlist
-//! creada con posiciones 1..N y track_count honesto; entradas sin match se
+//! creada con posiciones 0..n-1 y track_count honesto; entradas sin match se
 //! reportan (nunca se inventan pistas).
 
 use sqlx::sqlite::SqlitePoolOptions;
@@ -145,7 +145,7 @@ async fn test_fixture_m3u_matches_every_mechanism() {
         }]
     );
 
-    // La playlist tiene exactamente las 4 pistas matched en orden 1..N.
+    // La playlist tiene exactamente las 4 pistas matched en orden 0..n-1.
     let rows: Vec<(i64, i64)> =
         sqlx::query_as("SELECT track_id, position FROM playlist_tracks WHERE playlist_id = ? ORDER BY position ASC")
             .bind(result.playlist_id)
@@ -155,10 +155,10 @@ async fn test_fixture_m3u_matches_every_mechanism() {
     assert_eq!(
         rows,
         vec![
-            (isrc_id, 1),
-            (path_id, 2),
-            (title_artist_id, 3),
-            (title_id, 4),
+            (isrc_id, 0),
+            (path_id, 1),
+            (title_artist_id, 2),
+            (title_id, 3),
         ],
         "cada vía de matching debe resolver al track correcto y en orden"
     );
@@ -208,7 +208,7 @@ async fn test_fixture_repetitions_within_import() {
     .unwrap();
     assert_eq!(
         rows,
-        vec![(10, 1), (10, 2), (10, 3)],
+        vec![(10, 0), (10, 1), (10, 2)],
         "la repetición de la misma pista se conserva"
     );
     let (track_count,): (i64,) = sqlx::query_as("SELECT track_count FROM playlists WHERE id = ?")

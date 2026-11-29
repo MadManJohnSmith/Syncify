@@ -4,9 +4,9 @@
 > sigue en español; no hay traducción de este documento todavía. El índice
 > que marca su estado está en `docs/README.en.md`.
 
-**Estado de revisión:** 2026-11-28 — PL02 follow-up (#367): quitar identifica la ocurrencia clicada por `position`, el alta recompacta una playlist importada 0-based a 1..N y el reorden exige el orden completo (rechaza el payload parcial). Antes: PL04b (#430): builder visual de reglas smart v2 con grupos AND/OR anidados, preview de recuento y primera página cancelable, edición de orden y límite 1..10.000, y compatibilidad de apertura/edición con v1 (se muestra como AND plano y se reescribe v2 al guardar). Antes: PL04a (#429): reglas smart v2 versionadas con grupos AND/OR anidados, campos de álbum/duración/playCount/último play/favorito/descargado, orden y límite 1..10.000; las reglas v1 siguen leyéndose como AND plano y sin migración. Antes: 2026-11-22 — #362: la regla smart `has_lyrics` evalúa `lyrics.content` (columnas reales) en vez de columnas inexistentes. Antes: 2026-11-21 — PL02 (#155) sobre el modelo de ocurrencias de PL00 (#153): añadir una pista ya presente crea otra ocurrencia, quitar quita una, reordenar mapea cada entrada a su ocurrencia y persiste posiciones contiguas 1..N, `track_count` cuenta ocurrencias y el import de archivo conserva repeticiones. Antes: PL01 (#154) — CRUD local, identidad estable y borrado con tombstone. Sin verificar: importaciones contra servicios reales en vivo.
+**Estado de revisión:** 2026-11-29 — PL08 (#161): pull en sync de cuenta y refresco manual, tombstone que impide recrear una importada borrada, fuente desaparecida que deja la playlist huérfana (marca en `sync_quarantine` + estado de push) y posiciones canónicas 0..n-1 al importar. Antes: PL02 follow-up (#367): quitar identifica la ocurrencia clicada por `position`, el alta recompacta una playlist importada y el reorden exige el orden completo (rechaza el payload parcial). Antes: PL04b (#430): builder visual de reglas smart v2 con grupos AND/OR anidados, preview de recuento y primera página cancelable, edición de orden y límite 1..10.000, y compatibilidad de apertura/edición con v1 (se muestra como AND plano y se reescribe v2 al guardar). Antes: PL04a (#429): reglas smart v2 versionadas con grupos AND/OR anidados, campos de álbum/duración/playCount/último play/favorito/descargado, orden y límite 1..10.000; las reglas v1 siguen leyéndose como AND plano y sin migración. Antes: 2026-11-22 — #362: la regla smart `has_lyrics` evalúa `lyrics.content` (columnas reales) en vez de columnas inexistentes. Antes: 2026-11-21 — PL02 (#155) sobre el modelo de ocurrencias de PL00 (#153): añadir una pista ya presente crea otra ocurrencia, quitar quita una, reordenar mapea cada entrada a su ocurrencia y persiste posiciones contiguas 1..N, `track_count` cuenta ocurrencias y el import de archivo conserva repeticiones. Antes: PL01 (#154) — CRUD local, identidad estable y borrado con tombstone. Sin verificar: importaciones contra servicios reales en vivo.
 
-**Último cambio:** 2026-11-28 — contrato de ocurrencias de #367. Antes: builder UI y edición de reglas smart v2 (#430). Antes: reglas smart v2 y preview backend (#429). Antes: 2026-11-22 — regla smart `has_lyrics` corregida (#362). Antes: 2026-11-21 — ocurrencias y posiciones de PL02 (#155). Antes: 2026-11-18 — CRUD local y borrado de PL01 (#154). Antes: re-revisión 2026-10-25 — símbolos en lugar de números de línea y razonamiento de SoundCloud corregido. Antes: ítem 9.1 del plan post-auditoría (2026-10-02) — estado real de la importación de playlists por servicio. Antes: S40 — 2026-03-30 — archivos: `migrations/0006_playlists.sql`, `commands/library.rs`, `commands/service.rs`
+**Último cambio:** 2026-11-29 — pull y tombstones de PL08 (#161). Antes: contrato de ocurrencias de #367. Antes: builder UI y edición de reglas smart v2 (#430). Antes: reglas smart v2 y preview backend (#429). Antes: 2026-11-22 — regla smart `has_lyrics` corregida (#362). Antes: 2026-11-21 — ocurrencias y posiciones de PL02 (#155). Antes: 2026-11-18 — CRUD local y borrado de PL01 (#154). Antes: re-revisión 2026-10-25 — símbolos en lugar de números de línea y razonamiento de SoundCloud corregido. Antes: ítem 9.1 del plan post-auditoría (2026-10-02) — estado real de la importación de playlists por servicio. Antes: S40 — 2026-03-30 — archivos: `migrations/0006_playlists.sql`, `commands/library.rs`, `commands/service.rs`
 **Leer antes de modificar:** `commands/tools.rs` (Python bridge playlist commands), `scripts/playlist_bridge.py`
 **Archivos core:**
 - `migrations/0006_playlists.sql` (schema), `migrations/0048_playlist_sync.sql` (identidad remota `playlist_sources`) y `migrations/0110_pl00_local_playlist_model.sql` (modelo local: `local_uuid`, tombstone `deleted_at`, unicidad por posición)
@@ -46,7 +46,7 @@ service.rs::import_spotify_playlists()
     │        - INSERT OR IGNORE track_artists (primary + featured)
     │        - INSERT OR IGNORE track_sources
     │        - INSERT OR IGNORE playlist_tracks (playlist_id, track_id, position)
-    │     d. recompact_playlist_positions(playlist_id) → posiciones 1..N y track_count
+    │     d. recompact_playlist_positions(playlist_id) → posiciones 0..n-1 y track_count
     ├── 4. Emit "import-progress" per playlist
     └── 5. Emit "import-complete" { service, imported, tracks }
 ```
@@ -73,9 +73,9 @@ FRONTEND → invoke("delete_playlist", { id })
 
 FRONTEND → invoke("add_to_playlist", { playlist_id, track_ids })
     → library.rs: una ocurrencia por track_id al final de la lista (repetir la
-      pista la vuelve a añadir) y recompactación de la playlist entera a 1..N +
+      pista la vuelve a añadir) y recompactación de la playlist entera a 0..n-1 +
       track_count en la misma transacción (PL02 #155, #367). La recompactación
-      repara además una playlist importada 0-based (Apple Music).
+      mantiene la base canónica 0..n-1 (Apple Music ya escribe 0-based).
 
 FRONTEND → invoke("get_playlists")
     → library.rs: SELECT ... WHERE deleted_at IS NULL ORDER BY name
@@ -83,11 +83,11 @@ FRONTEND → invoke("get_playlists")
 FRONTEND → invoke("remove_from_playlist", { playlist_id, occurrences })
     → playlists.rs: cada entrada `{ track_id, position }` borra ESA ocurrencia
       (comprobando que la posición siga apuntando a la pista) y recompacta
-      posiciones 1..N + track_count en la misma transacción (PL02 #155, #367)
+      posiciones 0..n-1 + track_count en la misma transacción (PL02 #155, #367; base 0 de PL08 #161)
 
 FRONTEND → invoke("reorder_playlist_tracks", { playlist_id, positions })
     → playlists.rs: el payload es el orden completo, una entrada por ocurrencia
-      con `new_position` 1..N; un payload parcial o con posiciones duplicadas
+      con `new_position` 0..n-1; un payload parcial o con posiciones duplicadas
       se rechaza sin escribir (PL02 #155, #367)
 
 FRONTEND → invoke("get_local_playlist_tracks", { playlist_id })
@@ -158,8 +158,9 @@ parcial).
 | `position` | INTEGER | NOT NULL DEFAULT 0 | Track order in playlist |
 | `added_at` | TEXT | | When track was added |
 
-UNIQUE constraint: `(playlist_id, position)` (0110: posiciones canónicas
-1..N; la misma pista puede repetirse en la playlist)
+UNIQUE constraint: `(playlist_id, position)` (0110 compactó las históricas a
+1..N; desde PL08 #161 la canonización de pull y operaciones es 0..n-1; la misma
+pista puede repetirse en la playlist)
 
 ### Indexes
 
@@ -188,26 +189,43 @@ ocurrencia con su propia `position`.
 
 | Acción | Semántica |
 |---|---|
-| Añadir (`add_to_playlist`) | crea siempre una ocurrencia nueva al final, recompacta la playlist a 1..N y recalcula `track_count`; repetir la pista la repite |
+| Añadir (`add_to_playlist`) | crea siempre una ocurrencia nueva al final, recompacta la playlist a 0..n-1 y recalcula `track_count`; repetir la pista la repite |
 | Quitar (`remove_from_playlist`) | cada entrada `{ trackId, position }` quita ESA ocurrencia (la clicada), no la de menor posición de la pista; si la posición ya no existe no borra nada |
-| Reordenar (`reorder_playlist_tracks`) | el payload es el orden completo (una entrada por ocurrencia, `new_position` 1..N); cada entrada mueve su ocurrencia y las posiciones quedan contiguas 1..N. Un payload parcial, con pistas de más o con `new_position` duplicada/fuera de rango se rechaza sin escribir |
+| Reordenar (`reorder_playlist_tracks`) | el payload es el orden completo (una entrada por ocurrencia, `new_position` 0..n-1); cada entrada mueve su ocurrencia y las posiciones quedan contiguas 0..n-1. Un payload parcial, con pistas de más o con `new_position` duplicada/fuera de rango se rechaza sin escribir |
 | `track_count` | número de ocurrencias (`COUNT(*)` de `playlist_tracks`), no de pistas distintas |
 | Import M3U/CSV/TXT | conserva las repeticiones del archivo tal cual, en orden |
 
-Posiciones canónicas: **1..N** contiguas, como fija 0110 y recompacta
-`recompact_playlist_tracks_in_conn`. Ese helper es el punto compartido de
-recompactación (quitar, sanear, alta), pero no el único sitio que escribe
-`position`: el reorden aplica su propia secuencia 1..N y un import 0-based
-(Apple Music escribe el índice de la relación) puede dejar `0..N` hasta la
-siguiente recompactación; el alta normaliza la playlist entera. La UI numera
-las filas desde 1 al mostrarlas y envía la `position` de la ocurrencia al
-quitar.
+Posiciones canónicas: **0..n-1** contiguas. `recompact_playlist_tracks_in_conn`
+es el punto compartido de recompactación (quitar, sanear, alta) y el reorden
+aplica su propia secuencia 0..n-1. El pull normaliza en
+`finish_playlist_import` (PL08 #161), así que todos los brazos del proveedor
+terminan en la misma base aunque Apple Music ya escriba el índice de la
+relación. La UI numera las filas desde 1 al mostrarlas y envía la `position`
+de la ocurrencia al quitar.
 
 La acción por lotes de biblioteca (`library_actions::apply_add_to_playlist`)
 sigue siendo idempotente por pista y reporta `already_in_playlist` en su
 preview: es una superficie distinta (selección masiva con preview) y no crea
 ocurrencias. Alinear esa acción con la semántica de ocurrencias queda fuera de
 PL02.
+
+## Pull y tombstones (PL08 #161)
+
+El pull ocurre en el sync de cuenta (los brazos de `perform_sync_service` por
+proveedor) y en el refresco manual (`perform_refresh_playlist`); no hay watcher
+periódico (ADR-0012, decisión 8). La costura común es
+`upsert_playlist_and_source` + `finish_playlist_import`.
+
+| Caso | Comportamiento |
+|---|---|
+| Playlist importada borrada | `deleted_at` (tombstone) gana: el upsert devuelve `None` y `finish_playlist_import` no escribe pertenencia, huella, expansión ni canónica. La fila conserva `account_id`/`service_playlist_id` y `playlist_sources`, así que el sync no la recrea |
+| Fuente desaparecida | La playlist y sus pistas se conservan. El refresco manual que termina sin errores y sin listar la playlist llama a `mark_playlist_source_orphaned`: pone la fuente en `sync_quarantine` y el estado de push en `huérfana: …`, de modo que la ficha la marca y el push no se reintenta. El siguiente pull que la reencuentre retira ambas marcas |
+| Posiciones | `finish_playlist_import` recompacta a 0..n-1 sea cual sea el brazo del proveedor |
+| Conflictos | Se aplican los modos de #76 (`editable`, `gana_proveedor`, `gana_local`); un tombstone gana a cualquiera de ellos |
+
+Para el barrido completo de una cuenta, `sync_quarantine::reconcile_playlists`
+ya calcula el conjunto de fuentes ausentes; el pull expone las mismas funciones
+de marcar/retirar para que cualquier llamador use una sola definición.
 
 ## Casi duplicados (#75, ADR-0006 decisión 34)
 
@@ -371,4 +389,4 @@ objeto `playlistsApi`, entre otros); las vistas no invocan `invoke` directamente
 2. **Re-importar no duplica playlists**: `upsert_playlist_and_source()` busca primero en `playlist_sources` por `(account_id, service_playlist_id)` y, si no encuentra, actualiza o inserta en `playlists`; las rutas que no pasan por él (p. ej. `AppleMusicClient::import_playlists`) hacen su propio `ON CONFLICT` sobre la misma clave. Lo que sí cambia en una reimportación son `playlist_tracks`: las pistas se re-vinculan y el orden se rehace.
 3. **Playlist tracks vs library entries**: una pista puede estar en `playlist_tracks` sin fila en `library_entries`, y entonces la vista de biblioteca no la muestra. El motor unificado (`EnrichmentEngine`) y el importador de Apple Music crean la entrada (`library_entries` con `is_liked=1`); las rutas que solo escriben `playlist_tracks` no.
 4. **Local playlists cuelgan de la cuenta 1**: la columna `account_id` es `NOT NULL` con FK a `accounts`, y `create_playlist` (`commands/library.rs`) hace `account_id.unwrap_or(1)`, así que nunca inserta `NULL` — las playlists creadas desde la UI quedan asociadas a la cuenta 1, con `service_playlist_id = 'local_' || name` y `track_count = 0`.
-5. **Position tracking**: solo las rutas que recomprimen al final lo garantizan. `import_spotify_playlists` llama a `recompact_playlist_positions(playlist_id)` tras cada playlist y deja las posiciones en 1..N; las que no (p. ej. `AppleMusicClient::import_playlists`, que escribe `position` desde el índice de la relación) dejan la posición como vino del servicio, así que un reordenado en el origen se propaga como desalineación local. Las operaciones del usuario (alta, quitar, reordenar) sí dejan 1..N y `track_count` al día (#367): el alta recompacta también una playlist importada 0-based.
+5. **Position tracking**: el pull normaliza a 0..n-1 en `finish_playlist_import` (PL08 #161), así que todos los brazos del proveedor —incluido Apple Music, que escribe el índice de la relación— terminan en la misma base. Las operaciones del usuario (alta, quitar, reordenar) también dejan 0..n-1 y `track_count` al día (#367, #161).

@@ -1,10 +1,10 @@
 //! TASK-79: Test suite for canonical playlist position recompaction and track_count reconciliation.
 //!
 //! Validates:
-//! 1. Discontinuous positions [0, 3, 10] are recompacted to strictly 1-indexed [1, 2, 3].
+//! 1. Discontinuous positions [0, 3, 10] are recompacted to strictly 0-indexed [0, 1, 2].
 //! 2. `playlists.track_count` is reconciled to match exact `SELECT COUNT(*) FROM playlist_tracks WHERE playlist_id = ?`.
-//! 3. Deleting an intermediate item maintains a continuous 1..N sequence without gaps.
-//! 4. Zero-indexed continuous lists [0, 1, 2] become strictly 1-indexed [1, 2, 3].
+//! 3. Deleting an intermediate item maintains a continuous 0..n-1 sequence without gaps.
+//! 4. Already zero-indexed continuous lists [0, 1, 2] stay [0, 1, 2].
 //! 5. Empty playlists reconcile to track_count = 0.
 //! 6. Playlist isolation: recompaction on one playlist never affects another playlist.
 
@@ -100,7 +100,7 @@ async fn test_recompact_discontinuous_positions_and_reconcile_track_count() {
         .await
         .expect("recompact_playlist_positions should succeed");
 
-    // Verify positions are now strictly 1, 2, 3
+    // Verify positions are now strictly 0, 1, 2
     let rows: Vec<(i64, i64)> = sqlx::query_as(
         "SELECT track_id, position FROM playlist_tracks WHERE playlist_id = ? ORDER BY position ASC"
     )
@@ -110,9 +110,9 @@ async fn test_recompact_discontinuous_positions_and_reconcile_track_count() {
     .unwrap();
 
     assert_eq!(rows.len(), 3);
-    assert_eq!(rows[0], (t1, 1), "Track 1 should have position 1");
-    assert_eq!(rows[1], (t2, 2), "Track 2 should have position 2");
-    assert_eq!(rows[2], (t3, 3), "Track 3 should have position 3");
+    assert_eq!(rows[0], (t1, 0), "Track 1 should have position 0");
+    assert_eq!(rows[1], (t2, 1), "Track 2 should have position 1");
+    assert_eq!(rows[2], (t3, 2), "Track 3 should have position 2");
 
     // Verify track_count in playlists table matches exact COUNT(*)
     let updated_count: (i64,) = sqlx::query_as("SELECT track_count FROM playlists WHERE id = ?")
@@ -189,7 +189,7 @@ async fn test_recompact_after_intermediate_deletion_maintains_gap_free_sequence(
         .await
         .expect("recompact should succeed after deletion");
 
-    // Verify remaining tracks [t1, t3, t4] are remapped to [1, 2, 3] with no gaps
+    // Verify remaining tracks [t1, t3, t4] are remapped to [0, 1, 2] with no gaps
     let rows: Vec<(i64, i64)> = sqlx::query_as(
         "SELECT track_id, position FROM playlist_tracks WHERE playlist_id = ? ORDER BY position ASC"
     )
@@ -199,9 +199,9 @@ async fn test_recompact_after_intermediate_deletion_maintains_gap_free_sequence(
     .unwrap();
 
     assert_eq!(rows.len(), 3);
-    assert_eq!(rows[0], (t1, 1));
-    assert_eq!(rows[1], (t3, 2));
-    assert_eq!(rows[2], (t4, 3));
+    assert_eq!(rows[0], (t1, 0));
+    assert_eq!(rows[1], (t3, 1));
+    assert_eq!(rows[2], (t4, 2));
 
     // Verify track_count
     let track_count: (i64,) = sqlx::query_as("SELECT track_count FROM playlists WHERE id = ?")
@@ -213,7 +213,7 @@ async fn test_recompact_after_intermediate_deletion_maintains_gap_free_sequence(
 }
 
 #[tokio::test]
-async fn test_recompact_zero_indexed_becomes_one_indexed() {
+async fn test_recompact_keeps_zero_indexed_sequence() {
     let pool = create_test_db().await;
 
     let playlist_id: i64 = sqlx::query_scalar(
@@ -263,8 +263,8 @@ async fn test_recompact_zero_indexed_becomes_one_indexed() {
     .unwrap();
 
     assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0], (t1, 1));
-    assert_eq!(rows[1], (t2, 2));
+    assert_eq!(rows[0], (t1, 0));
+    assert_eq!(rows[1], (t2, 1));
 
     let track_count: (i64,) = sqlx::query_as("SELECT track_count FROM playlists WHERE id = ?")
         .bind(playlist_id)
@@ -348,9 +348,9 @@ async fn test_recompact_playlist_isolation() {
     // Recompact only pl1
     recompact_playlist_positions(&pool, pl1).await.unwrap();
 
-    // pl1 should be [1, 2]
+    // pl1 should be [0, 1]
     let pl1_rows: Vec<(i64, i64)> = sqlx::query_as("SELECT track_id, position FROM playlist_tracks WHERE playlist_id = ? ORDER BY position ASC").bind(pl1).fetch_all(&pool).await.unwrap();
-    assert_eq!(pl1_rows, vec![(t1, 1), (t2, 2)]);
+    assert_eq!(pl1_rows, vec![(t1, 0), (t2, 1)]);
 
     // pl2 must remain untouched: [7, 8]
     let pl2_rows: Vec<(i64, i64)> = sqlx::query_as("SELECT track_id, position FROM playlist_tracks WHERE playlist_id = ? ORDER BY position ASC").bind(pl2).fetch_all(&pool).await.unwrap();

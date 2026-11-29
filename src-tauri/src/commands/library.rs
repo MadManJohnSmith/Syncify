@@ -1844,14 +1844,13 @@ pub async fn add_to_playlist(
 }
 
 /// Núcleo testeable de `add_to_playlist`: inserta una ocurrencia por track_id
-/// al final y recompacta la playlist entera a 1..N, con
+/// al final y recompacta la playlist entera a 0..n-1, con
 /// `playlists.track_count` = número de ocurrencias, en la misma transacción.
 ///
-/// PL02 (#155, #367): la recompactación no es opcional. Un import 0-based
-/// (Apple Music escribe `position` desde el índice de la relación) deja
-/// `0..N`; con solo `MAX(position)+1` el alta produciría `0..N+1` y el
-/// contador seguiría bien pero la secuencia no. Recompactar al final repara
-/// también huecos previos y mantiene un único contrato de posiciones 1..N.
+/// PL08 (#161): la recompactación no es opcional. La posición de inserción es
+/// `MAX(position)+1` sobre un rango base 0 (la primera ocurrencia es 0), y la
+/// recompactación final repara huecos previos y mantiene el único contrato de
+/// posiciones canónicas 0..n-1.
 pub async fn add_to_playlist_core(
     db: &sqlx::SqlitePool,
     playlist_id: i64,
@@ -1877,7 +1876,7 @@ pub async fn add_to_playlist_core(
         let result = sqlx::query(
             r#"
             INSERT INTO playlist_tracks (playlist_id, track_id, position, added_at)
-            VALUES (?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM playlist_tracks WHERE playlist_id = ?), CURRENT_TIMESTAMP)
+            VALUES (?, ?, (SELECT COALESCE(MAX(position), -1) + 1 FROM playlist_tracks WHERE playlist_id = ?), CURRENT_TIMESTAMP)
             "#,
         )
         .bind(playlist_id)

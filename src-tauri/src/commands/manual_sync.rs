@@ -270,6 +270,14 @@ fn source_outcome(
     }
 }
 
+/// PL08 (#161): un refresco que termina bien pero no encontró la playlist en
+/// el listado del proveedor significa que la fuente desapareció. Una corrida
+/// con errores no demuestra ausencia (pudo fallar una página), así que no se
+/// marca. La playlist local se conserva como huérfana.
+fn refresh_reports_missing_source(result: &ServiceSyncResult) -> bool {
+    result.success && result.playlists_total == 0 && result.errors.is_empty()
+}
+
 /// Refresca una playlist en cada cuenta que la aporta, sin barrer esas
 /// cuentas. Las fuentes de servicios distintos corren en paralelo; las del
 /// mismo servicio esperan su turno en la puerta del orquestador.
@@ -324,7 +332,28 @@ pub async fn perform_refresh_playlist<E: SyncProgressEmitter + Sync>(
         }
         .await;
         match outcome {
-            Ok(result) => source_outcome(account_id, &service, result),
+            Ok(result) => {
+                if refresh_reports_missing_source(&result) {
+                    let reason = format!(
+                        "{} no longer lists this playlist for account {}",
+                        service, account_id
+                    );
+                    if let Err(error) =
+                        crate::services::playlist_canonical::mark_playlist_source_orphaned(
+                            db, playlist_id, account_id, &reason,
+                        )
+                        .await
+                    {
+                        tracing::warn!(
+                            playlist_id,
+                            account_id,
+                            %error,
+                            "no se pudo marcar la playlist huérfana tras el refresco"
+                        );
+                    }
+                }
+                source_outcome(account_id, &service, result)
+            }
             Err(error) => PlaylistSourceRefresh {
                 account_id,
                 service: service.clone(),
@@ -482,6 +511,35 @@ mod tests {
         assert!(!collection_unsupported("qobuz", SyncScope::Artists));
         assert!(playlist_refresh_unsupported("apple_music"));
         assert!(!playlist_refresh_unsupported("spotify"));
+    }
+
+    #[test]
+    fn solo_una_corrida_completa_sin_listado_prueba_que_la_fuente_desaparecio() {
+        // El proveedor listó la playlist: no es huérfana.
+        assert!(!refresh_reports_missing_source(&ServiceSyncResult {
+            success: true,
+            playlists_total: 1,
+            ..Default::default()
+        }));
+        // Una corrida con errores no demuestra ausencia (pudo caer una página).
+        assert!(!refresh_reports_missing_source(&ServiceSyncResult {
+            success: true,
+            playlists_total: 0,
+            errors: vec!["page 2 failed".to_string()],
+            ..Default::default()
+        }));
+        // Una corrida fallida tampoco.
+        assert!(!refresh_reports_missing_source(&ServiceSyncResult {
+            success: false,
+            playlists_total: 0,
+            ..Default::default()
+        }));
+        // Corrida completa, sin errores y sin la playlist: la fuente se fue.
+        assert!(refresh_reports_missing_source(&ServiceSyncResult {
+            success: true,
+            playlists_total: 0,
+            ..Default::default()
+        }));
     }
 
     #[test]
