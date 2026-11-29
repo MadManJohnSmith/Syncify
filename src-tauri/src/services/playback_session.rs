@@ -32,6 +32,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use sqlx::SqlitePool;
+use syncify_player::crossfade::CrossfadeConfig;
 use syncify_player::eq::EqSettings;
 use syncify_player::{EngineError, EngineState, PlayerEngine};
 use tauri::async_runtime::JoinHandle;
@@ -117,6 +118,8 @@ pub struct PlayerTickPayload {
     pub state: &'static str,
     pub position_sec: f64,
     pub duration_sec: Option<f64>,
+    /// Estado del crossfade (#137): `off | waiting | armed | mixing | gapless`.
+    pub crossfade: &'static str,
 }
 
 /// Payload de `player:ended`.
@@ -211,6 +214,8 @@ pub(crate) struct PlayerCore {
     /// para que la creación perezosa del motor lo reciba antes de la primera
     /// carga; `apply_eq` lo cambia también en la pista en curso.
     pub(crate) eq: EqSettings,
+    /// Ajuste de crossfade (#137) que se aplica al encadenar la siguiente.
+    pub(crate) crossfade: CrossfadeConfig,
     /// Fuerza un `player:tick` en el siguiente paso del ticker aunque el
     /// transporte esté parado (p. ej. seek en pausa: la posición cambió sin
     /// ticks de reproducción).
@@ -336,6 +341,7 @@ pub(crate) fn load_path_into_core(
     if core.engine.is_none() {
         let mut engine = PlayerEngine::new().map_err(engine_error)?;
         engine.set_eq(core.eq);
+        engine.set_crossfade(core.crossfade);
         core.engine = Some(engine);
     }
     let Some(engine) = core.engine.as_mut() else {
@@ -898,6 +904,19 @@ impl PlayerState {
     /// Es lo que hace `open` con el ajuste persistido: una carga nueva ya nace
     /// con la cascada correcta, también en streaming (el fichero cacheado se
     /// abre por la misma ruta local).
+    /// Ajuste de crossfade (#137) para las próximas transiciones. Se guarda
+    /// en el núcleo para que un motor creado más tarde lo herede.
+    pub fn set_crossfade(&self, seconds: f64) -> Result<(), String> {
+        let config = CrossfadeConfig::from_secs(seconds as f32);
+        let mut core = lock_core(self)?;
+        core.crossfade = config;
+        if let Some(engine) = core.engine.as_mut() {
+            engine.set_crossfade(config);
+            core.dirty = true;
+        }
+        Ok(())
+    }
+
     pub fn set_eq_for_next_load(&self, settings: EqSettings) -> Result<(), String> {
         let mut core = lock_core(self)?;
         core.eq = settings;
@@ -970,6 +989,7 @@ impl PlayerState {
             listen_anchor,
             gapless_next: _,
             eq: _,
+            crossfade: _,
         } = &mut *core;
         let Some(engine) = engine.as_mut() else {
             return TickOutput::default();
@@ -1044,6 +1064,7 @@ impl PlayerState {
                 state: state_str(engine_state),
                 position_sec: engine.position().as_secs_f64(),
                 duration_sec: engine.duration().map(|d| d.as_secs_f64()),
+                crossfade: engine.crossfade_state().as_str(),
             })
         } else {
             None
@@ -1157,7 +1178,21 @@ impl PlayerState {
             }
         };
 
+        // #137: el ajuste persistido decide si el encadenado mezcla. Lectura
+        // tolerante: un ajuste ilegible conserva el último conocido.
+        let crossfade = match crate::commands::settings::perform_get_crossfade_settings(db).await {
+            Ok(settings) => Some(CrossfadeConfig::from_secs(settings.seconds as f32)),
+            Err(error) => {
+                tracing::warn!("no se pudo leer el crossfade persistido: {error}");
+                None
+            }
+        };
+
         let mut core = lock_core(self)?;
+        if let Some(config) = crossfade {
+            core.crossfade = config;
+        }
+        let crossfade = core.crossfade;
         // Si el motor ya cargó otra pista mientras resolvíamos, el prefetch
         // pertenece a una generación muerta.
         if core.seq != after_seq {
@@ -1170,6 +1205,7 @@ impl PlayerState {
         let Some(engine) = core.engine.as_mut() else {
             return Ok(PrefetchOutcome::Skipped);
         };
+        engine.set_crossfade(crossfade);
         match engine.prefetch_next(&path) {
             Ok(_) => {
                 core.gapless_next = Some(PendingGapless {

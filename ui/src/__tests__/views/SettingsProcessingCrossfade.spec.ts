@@ -11,6 +11,7 @@ import SettingsProcessing from '../../views/settings/SettingsProcessing.vue'
 import { useDownloadSettings } from '@/composables/useDownloadSettings'
 import { mockInvoke, resetMocks } from '../setup'
 import { invoke } from '@tauri-apps/api/core'
+import { setPlayerCrossfadeState } from '@/composables/playerCrossfadeState'
 
 const audioProcessing = {
   id: 1,
@@ -85,6 +86,7 @@ async function mountProcessing(initialSeconds: number) {
 describe('SettingsProcessing crossfade (#414)', () => {
   beforeEach(() => {
     resetMocks()
+    setPlayerCrossfadeState(null)
   })
 
   it('shows the off/gapless state and persists the toggle without clamping surprises', async () => {
@@ -139,5 +141,32 @@ describe('SettingsProcessing crossfade (#414)', () => {
     await flushPromises()
 
     expect(invoke).toHaveBeenCalledWith('set_crossfade_settings', { seconds: 12 })
+  })
+
+  // #137: the engine state rides on `player:tick`; Settings shows it next to
+  // the setting so a gapless fallback is never hidden.
+  it('shows the live engine state only while crossfade is enabled', async () => {
+    const wrapper = await mountProcessing(6)
+    expect(wrapper.find('[data-testid="crossfade-engine-state"]').exists()).toBe(false)
+
+    setPlayerCrossfadeState('armed')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="crossfade-engine-state"]').text())
+      .toBe('Now playing: Blend ready for the next track')
+
+    setPlayerCrossfadeState('mixing')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="crossfade-engine-state"]').text()).toBe('Now playing: Blending now')
+
+    setPlayerCrossfadeState('gapless')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="crossfade-engine-state"]').text())
+      .toBe('Now playing: Next transition stays gapless')
+  })
+
+  it('hides the engine state when the setting is off', async () => {
+    setPlayerCrossfadeState('off')
+    const wrapper = await mountProcessing(0)
+    expect(wrapper.find('[data-testid="crossfade-engine-state"]').exists()).toBe(false)
   })
 })

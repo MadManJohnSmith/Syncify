@@ -34,8 +34,10 @@
 //! El crossfade solo acompaña al fin natural de una pista:
 //! [`CrossfadeConfig::applies_to`] devuelve `false` para seek, pausa y parada
 //! manual, que siguen siendo gapless y no disparan ninguna mezcla.
-//! [`CrossfadeSource::try_seek`] no soporta seek: un seek reconstruye el tramo
-//! (gapless) en vez de mezclarlo.
+//! [`CrossfadeSource::try_seek`] abandona la mezcla en curso y reposiciona la
+//! entrante (gapless): un seek nunca mezcla. [`CrossfadeCancel`] desarma una
+//! mezcla todavía no empezada (p. ej. un seek que salta dentro de la cola de la
+//! saliente), y el adaptador emite entonces solo la entrante.
 //!
 //! # Contrato de integración
 //!
@@ -46,6 +48,8 @@
 //! frecuencia de muestreo; si no, [`CrossfadeSource::new`] devuelve
 //! [`CrossfadeError::FormatMismatch`] y el integrador debe caer a gapless.
 
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use rodio::source::SeekError;
@@ -65,8 +69,8 @@ pub const LIMITER_RELEASE: Duration = Duration::from_millis(100);
 ///
 /// El valor llega desde la capa de preferencias (#414); aquí se satura y nunca
 /// se rechaza, para que un ajuste corrupto no rompa la reproducción. Cero
-/// significa gapless.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// significa gapless (también el valor por defecto).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CrossfadeConfig {
     duration: Duration,
 }
@@ -250,6 +254,27 @@ pub struct CrossfadeSource<A: Source, B: Source> {
     /// Frame ya mezclado pendiente de entregar muestra a muestra.
     pending: Vec<Sample>,
     pending_pos: usize,
+    cancel: CrossfadeCancel,
+}
+
+/// Asa compartida para desarmar una mezcla desde fuera del hilo de audio.
+///
+/// Si se activa antes de que la mezcla empiece, el adaptador descarta la
+/// saliente y emite solo la entrante desde su posición actual (gapless). Si la
+/// mezcla ya está en curso, la corta en el siguiente frame.
+#[derive(Debug, Clone, Default)]
+pub struct CrossfadeCancel(Arc<AtomicBool>);
+
+impl CrossfadeCancel {
+    /// Desarma la mezcla.
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    /// `true` si la mezcla se desarmó.
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
 }
 
 impl<A: Source, B: Source> CrossfadeSource<A, B> {
@@ -291,7 +316,13 @@ impl<A: Source, B: Source> CrossfadeSource<A, B> {
             incoming_frame: Vec::with_capacity(channels),
             pending: Vec::with_capacity(channels),
             pending_pos: 0,
+            cancel: CrossfadeCancel::default(),
         })
+    }
+
+    /// Asa para desarmar la mezcla desde el motor (véase [`CrossfadeCancel`]).
+    pub fn cancel_handle(&self) -> CrossfadeCancel {
+        self.cancel.clone()
     }
 
     /// Ajuste efectivo (0 s tras redondear a cero frames = gapless).
@@ -311,7 +342,7 @@ impl<A: Source, B: Source> CrossfadeSource<A, B> {
                     return Some(());
                 }
                 Phase::Blending => {
-                    if self.frame >= self.fade_frames {
+                    if self.frame >= self.fade_frames || self.cancel.is_cancelled() {
                         self.phase = Phase::Incoming;
                         continue;
                     }
@@ -408,12 +439,166 @@ impl<A: Source, B: Source> Source for CrossfadeSource<A, B> {
         self.outgoing.total_duration()?.checked_add(incoming?)
     }
 
-    /// El seek no mezcla: el transporte reconstruye el tramo en gapless. Un
-    /// adaptador a mitad de crossfade no puede reposicionar la saliente ya
-    /// descartada ni reconstruir la mezcla.
-    fn try_seek(&mut self, _pos: Duration) -> Result<(), SeekError> {
-        Err(SeekError::NotSupported {
-            underlying_source: "syncify_player::crossfade::CrossfadeSource",
-        })
+    /// El seek no mezcla: abandona la saliente (y la mezcla en curso, si la
+    /// hay) y reposiciona la entrante, que sigue sola desde `pos` (gapless).
+    /// La posición es la de la entrante, que es la pista que el motor ya
+    /// describe como cargada.
+    fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
+        self.incoming.try_seek(pos)?;
+        self.pending.clear();
+        self.pending_pos = 0;
+        if self.phase != Phase::Done {
+            self.phase = Phase::Incoming;
+        }
+        Ok(())
+    }
+}
+
+/// Marca de "sin corte" en [`CutHandle`].
+const NO_CUT: u64 = u64::MAX;
+
+#[derive(Debug, Default)]
+struct CutShared {
+    /// Frames ya emitidos (posición de la fuente en frames).
+    emitted: AtomicU64,
+    /// Frame en el que la fuente termina antes de su final real.
+    cut_at: AtomicU64,
+}
+
+/// Asa compartida de un [`CutSource`]: el motor lee su posición y fija el
+/// frame en el que la pista cede el sitio a la mezcla.
+#[derive(Debug, Clone)]
+pub struct CutHandle {
+    shared: Arc<CutShared>,
+    sample_rate: u32,
+}
+
+impl CutHandle {
+    /// Frecuencia de muestreo de la fuente vigilada.
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    /// Frames ya emitidos por la fuente.
+    pub fn emitted_frames(&self) -> u64 {
+        self.shared.emitted.load(Ordering::Acquire)
+    }
+
+    /// Termina la fuente al llegar a `frame` (si ya lo pasó, en el siguiente
+    /// frame).
+    pub fn cut_at(&self, frame: u64) {
+        self.shared.cut_at.store(frame, Ordering::Release);
+    }
+
+    /// Retira el corte: la fuente vuelve a sonar hasta su final real.
+    pub fn clear(&self) {
+        self.shared.cut_at.store(NO_CUT, Ordering::Release);
+    }
+
+    /// Frame de corte vigente, si lo hay.
+    pub fn cut_frame(&self) -> Option<u64> {
+        match self.shared.cut_at.load(Ordering::Acquire) {
+            NO_CUT => None,
+            frame => Some(frame),
+        }
+    }
+
+    /// Convierte una duración a frames de esta fuente (redondeo al más cercano).
+    pub fn frames_for(&self, duration: Duration) -> u64 {
+        (duration.as_secs_f64() * self.sample_rate as f64).round() as u64
+    }
+}
+
+/// Adaptador que puede terminar una pista antes de su final real.
+///
+/// El motor lo pone delante de cada pista cargada: al armar un crossfade fija
+/// el corte en el inicio de la cola y encola el [`CrossfadeSource`] con esa
+/// cola decodificada aparte. Sin corte es transparente (no toca muestras).
+/// Lleva la cuenta de frames emitidos, que el seek reajusta.
+#[derive(Debug)]
+pub struct CutSource<S: Source> {
+    inner: S,
+    channels: usize,
+    sample_in_frame: usize,
+    handle: CutHandle,
+}
+
+impl<S: Source> CutSource<S> {
+    /// Envuelve `inner` sin corte.
+    pub fn new(inner: S) -> Self {
+        let handle = CutHandle {
+            shared: Arc::new(CutShared {
+                emitted: AtomicU64::new(0),
+                cut_at: AtomicU64::new(NO_CUT),
+            }),
+            sample_rate: inner.sample_rate().get(),
+        };
+        Self {
+            channels: inner.channels().get() as usize,
+            inner,
+            sample_in_frame: 0,
+            handle,
+        }
+    }
+
+    /// Asa para leer la posición y fijar el corte.
+    pub fn handle(&self) -> CutHandle {
+        self.handle.clone()
+    }
+}
+
+impl<S: Source> Iterator for CutSource<S> {
+    type Item = Sample;
+
+    fn next(&mut self) -> Option<Sample> {
+        if self.sample_in_frame == 0 {
+            let emitted = self.handle.shared.emitted.load(Ordering::Relaxed);
+            if emitted >= self.handle.shared.cut_at.load(Ordering::Acquire) {
+                return None;
+            }
+        }
+        let sample = self.inner.next()?;
+        self.sample_in_frame += 1;
+        if self.sample_in_frame >= self.channels {
+            self.sample_in_frame = 0;
+            self.handle.shared.emitted.fetch_add(1, Ordering::Release);
+        }
+        Some(sample)
+    }
+}
+
+impl<S: Source> Source for CutSource<S> {
+    /// El corte puede caer a mitad de un span declarado: no se promete ninguno.
+    fn current_span_len(&self) -> Option<usize> {
+        None
+    }
+
+    fn channels(&self) -> rodio::ChannelCount {
+        self.inner.channels()
+    }
+
+    fn sample_rate(&self) -> rodio::SampleRate {
+        self.inner.sample_rate()
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        let total = self.inner.total_duration();
+        match self.handle.cut_frame() {
+            Some(frame) => {
+                let cut = Duration::from_secs_f64(frame as f64 / self.handle.sample_rate as f64);
+                Some(total.map_or(cut, |total| total.min(cut)))
+            }
+            None => total,
+        }
+    }
+
+    fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
+        self.inner.try_seek(pos)?;
+        self.sample_in_frame = 0;
+        self.handle
+            .shared
+            .emitted
+            .store(self.handle.frames_for(pos), Ordering::Release);
+        Ok(())
     }
 }

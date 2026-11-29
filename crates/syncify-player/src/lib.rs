@@ -21,6 +21,9 @@ use std::time::Duration;
 use rodio::stream::{DeviceSinkBuilder, MixerDeviceSink};
 use rodio::{Decoder, Player, Source};
 
+use crate::crossfade::{
+    CrossfadeCancel, CrossfadeConfig, CrossfadeError, CrossfadeSource, CutHandle, CutSource,
+};
 use crate::eq::{EqSettings, EqSource};
 
 pub mod agc;
@@ -194,6 +197,72 @@ pub enum GaplessState {
     Failed { reason: String },
 }
 
+/// Estado observable del crossfade (#137) para la UI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CrossfadeState {
+    /// Ajuste a 0 s: transiciones gapless.
+    Off,
+    /// Activado, sin pista siguiente encadenada todavía.
+    Waiting,
+    /// La mezcla con la siguiente está preparada y empezará al llegar a la cola.
+    Armed { fade: Duration },
+    /// La pista actual está entrando mezclada con la anterior.
+    Mixing { fade: Duration },
+    /// Activado, pero la próxima transición será gapless (motivo honesto).
+    Gapless { reason: String },
+}
+
+impl CrossfadeState {
+    /// Etiqueta estable para el IPC: `off|waiting|armed|mixing|gapless`.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Waiting => "waiting",
+            Self::Armed { .. } => "armed",
+            Self::Mixing { .. } => "mixing",
+            Self::Gapless { .. } => "gapless",
+        }
+    }
+}
+
+/// Margen mínimo entre la posición actual y el inicio de la mezcla al
+/// armarla: el hilo de audio sigue avanzando mientras el motor decodifica la
+/// cola, y un corte ya rebasado repetiría audio.
+pub const CROSSFADE_ARM_MARGIN: Duration = Duration::from_millis(250);
+
+/// Mezcla más corta que merece la pena armar; por debajo se queda gapless.
+pub const CROSSFADE_MIN_FADE: Duration = Duration::from_millis(50);
+
+/// Mezcla armada entre la pista actual y la encadenada.
+#[derive(Debug, Clone)]
+struct ArmedCrossfade {
+    cut_frame: u64,
+    fade: Duration,
+    cancel: CrossfadeCancel,
+}
+
+/// Mezcla imposible: la entrante (si no se consumió) y el motivo.
+struct ArmFailure {
+    incoming: Option<EngineSource>,
+    reason: String,
+}
+
+impl ArmFailure {
+    fn keep(incoming: Decoded, reason: impl Into<String>) -> Self {
+        Self {
+            incoming: Some(incoming.source),
+            reason: reason.into(),
+        }
+    }
+}
+
+/// Fuente decodificada lista para el backend, con su asa de corte.
+struct Decoded {
+    source: EngineSource,
+    duration: Option<Duration>,
+    cut: CutHandle,
+}
+
 /// Motor de reproducción. Mantiene un único stream de salida abierto durante
 /// toda la sesión (abrirlo por pista produce chasquidos y desperdicia el buffer).
 pub struct PlayerEngine {
@@ -207,6 +276,18 @@ pub struct PlayerEngine {
     volume: f32,
     rate: f32,
     eq: EqSettings,
+    /// Ajuste de crossfade para la próxima transición (#137).
+    crossfade: CrossfadeConfig,
+    /// Asa de corte de la pista que suena.
+    current_cut: Option<CutHandle>,
+    /// Asa de corte de la pista encadenada (pasa a `current_cut` al relevo).
+    chained_cut: Option<CutHandle>,
+    /// Mezcla armada hacia la pista encadenada.
+    armed: Option<ArmedCrossfade>,
+    /// Mezcla con la que entró la pista actual (para publicar `Mixing`).
+    mixing: Option<ArmedCrossfade>,
+    /// Motivo por el que la próxima transición será gapless pese al ajuste.
+    crossfade_fallback: Option<String>,
 }
 
 impl PlayerEngine {
@@ -226,6 +307,12 @@ impl PlayerEngine {
             volume: 1.0,
             rate: 1.0,
             eq: EqSettings::flat(),
+            crossfade: CrossfadeConfig::OFF,
+            current_cut: None,
+            chained_cut: None,
+            armed: None,
+            mixing: None,
+            crossfade_fallback: None,
         }
     }
 
@@ -233,7 +320,7 @@ impl PlayerEngine {
     ///
     /// La usan [`PlayerEngine::load`] y [`PlayerEngine::prefetch_next`]: la
     /// única diferencia entre ambas es cuándo y cómo se encola la fuente.
-    fn decode_source(&self, path: &Path) -> Result<(EngineSource, Option<Duration>), EngineError> {
+    fn decode_source(&self, path: &Path) -> Result<Decoded, EngineError> {
         if !path.is_file() {
             tracing::warn!("player: file not found: {}", path.display());
             return Err(EngineError::FileNotFound);
@@ -253,19 +340,32 @@ impl PlayerEngine {
         } else {
             Box::new(EqSource::new(decoder, self.eq))
         };
-        Ok((source, duration))
+        // El corte es transparente hasta que un crossfade lo arma.
+        let source = CutSource::new(source);
+        let cut = source.handle();
+        Ok(Decoded {
+            source: Box::new(source),
+            duration,
+            cut,
+        })
     }
 
     /// Carga un archivo local sustituyendo cualquier pista anterior (cola
     /// vaciada, posición a cero). Con `autoplay = false` la fuente queda
     /// cargada y **pausada** en la posición 0 (restauración de sesión).
     pub fn load(&mut self, path: &Path, autoplay: bool) -> Result<LoadedTrack, EngineError> {
-        let (source, duration) = self.decode_source(path)?;
+        let Decoded {
+            source,
+            duration,
+            cut,
+        } = self.decode_source(path)?;
 
         // Sustituir la pista anterior: `stop()` vacía la cola del reproductor,
-        // incluida cualquier siguiente encadenada.
+        // incluida cualquier siguiente encadenada (y su mezcla armada).
         self.chained = None;
         self.prefetch_failure = None;
+        self.clear_crossfade();
+        self.current_cut = Some(cut);
         self.backend.stop();
         if !autoplay {
             self.backend.pause();
@@ -320,7 +420,7 @@ impl PlayerEngine {
         if self.chained.is_some() {
             return Err(EngineError::PrefetchAlreadyQueued);
         }
-        let (source, duration) = match self.decode_source(path) {
+        let decoded = match self.decode_source(path) {
             Ok(decoded) => decoded,
             Err(err) => {
                 self.prefetch_failure = Some(err.to_string());
@@ -331,6 +431,9 @@ impl PlayerEngine {
                 return Err(err);
             }
         };
+        let duration = decoded.duration;
+        let (source, chained_cut) = self.chain_source(path, decoded)?;
+        self.chained_cut = Some(chained_cut);
         self.backend.append(source);
         // El sink conserva volumen y ritmo entre fuentes, pero se reaplican
         // para que un backend que los guarde por fuente no los pierda.
@@ -348,6 +451,181 @@ impl PlayerEngine {
             info.duration
         );
         Ok(info)
+    }
+
+    /// Prepara la fuente que se encola tras la actual: la entrante tal cual
+    /// (gapless) o, con crossfade activado, la mezcla de la cola de la actual
+    /// con la entrante, cortando la actual donde empieza la mezcla.
+    ///
+    /// Cualquier imposibilidad de mezclar (duración desconocida, formatos
+    /// distintos, cola ya rebasada) degrada a gapless con motivo registrado.
+    fn chain_source(
+        &mut self,
+        path: &Path,
+        incoming: Decoded,
+    ) -> Result<(EngineSource, CutHandle), EngineError> {
+        self.armed = None;
+        self.crossfade_fallback = None;
+        let cut = incoming.cut.clone();
+        if !self.crossfade.is_enabled() {
+            return Ok((incoming.source, cut));
+        }
+        match self.arm_crossfade(incoming) {
+            Ok(source) => Ok((source, cut)),
+            Err(ArmFailure { incoming, reason }) => {
+                tracing::info!("player: crossfade falls back to gapless: {reason}");
+                self.crossfade_fallback = Some(reason);
+                match incoming {
+                    Some(source) => Ok((source, cut)),
+                    // La entrante se consumió al validar formatos: se reabre.
+                    None => self
+                        .decode_source(path)
+                        .map(|decoded| (decoded.source, decoded.cut)),
+                }
+            }
+        }
+    }
+
+    /// Arma la mezcla. En error devuelve la entrante intacta si aún existe.
+    fn arm_crossfade(&mut self, incoming: Decoded) -> Result<EngineSource, ArmFailure> {
+        let Some(loaded) = self.loaded.clone() else {
+            return Err(ArmFailure::keep(incoming, "no track is loaded"));
+        };
+        let Some(current_duration) = loaded.duration else {
+            return Err(ArmFailure::keep(
+                incoming,
+                "current track has unknown duration",
+            ));
+        };
+        let Some(cut) = self.current_cut.clone() else {
+            return Err(ArmFailure::keep(incoming, "current track cannot be cut"));
+        };
+        let mut fade = self.crossfade.duration().min(current_duration);
+        if let Some(incoming_duration) = incoming.duration {
+            fade = fade.min(incoming_duration);
+        }
+        // La posición del backend es la que oye el usuario; el corte se mide
+        // en frames de la fuente, con margen para lo que avance entre tanto.
+        let position = self.position();
+        let start = current_duration
+            .saturating_sub(fade)
+            .max(position + CROSSFADE_ARM_MARGIN);
+        let fade = current_duration.saturating_sub(start);
+        if fade < CROSSFADE_MIN_FADE {
+            return Err(ArmFailure::keep(
+                incoming,
+                "too close to the end of the current track",
+            ));
+        }
+        let mut tail = match self.decode_source(&loaded.path) {
+            Ok(decoded) => decoded.source,
+            Err(err) => return Err(ArmFailure::keep(incoming, err.to_string())),
+        };
+        if let Err(err) = tail.try_seek(start) {
+            return Err(ArmFailure::keep(
+                incoming,
+                format!("cannot seek the tail: {err}"),
+            ));
+        }
+        let mixed = match CrossfadeSource::new(tail, incoming.source, CrossfadeConfig::new(fade)) {
+            Ok(mixed) => mixed,
+            Err(err @ CrossfadeError::FormatMismatch { .. }) => {
+                return Err(ArmFailure {
+                    incoming: None,
+                    reason: err.to_string(),
+                })
+            }
+        };
+        let cut_frame = cut.frames_for(start);
+        cut.cut_at(cut_frame);
+        let cancel = mixed.cancel_handle();
+        self.armed = Some(ArmedCrossfade {
+            cut_frame,
+            fade,
+            cancel,
+        });
+        tracing::info!("player: crossfade armed ({:?} from {:?})", fade, start);
+        Ok(Box::new(mixed))
+    }
+
+    /// Desarma cualquier mezcla y retira el corte de la pista actual.
+    fn clear_crossfade(&mut self) {
+        if let Some(armed) = self.armed.take() {
+            armed.cancel.cancel();
+        }
+        if let Some(cut) = &self.current_cut {
+            cut.clear();
+        }
+        self.current_cut = None;
+        self.chained_cut = None;
+        self.mixing = None;
+        self.crossfade_fallback = None;
+    }
+
+    /// Ajuste de crossfade para las próximas transiciones (#137).
+    ///
+    /// Desactivarlo con una mezcla ya armada la desarma: la transición
+    /// pendiente vuelve a ser gapless. Un cambio de duración espera al
+    /// próximo encadenado.
+    pub fn set_crossfade(&mut self, config: CrossfadeConfig) {
+        self.crossfade = config;
+        if !config.is_enabled() {
+            self.disarm_crossfade("crossfade disabled");
+        }
+    }
+
+    /// Ajuste de crossfade vigente.
+    pub fn crossfade(&self) -> CrossfadeConfig {
+        self.crossfade
+    }
+
+    /// Desarma la mezcla pendiente sin tocar la cola del backend: la saliente
+    /// suena hasta su final real y la entrante entra sin mezcla.
+    fn disarm_crossfade(&self, reason: &str) {
+        if let Some(armed) = &self.armed {
+            if !armed.cancel.is_cancelled() {
+                tracing::info!("player: crossfade disarmed ({reason})");
+                armed.cancel.cancel();
+                if let Some(cut) = &self.current_cut {
+                    cut.clear();
+                }
+            }
+        }
+    }
+
+    /// Estado del crossfade para la UI.
+    pub fn crossfade_state(&self) -> CrossfadeState {
+        if let Some(mixing) = &self.mixing {
+            if !mixing.cancel.is_cancelled()
+                && self.state() != EngineState::Stopped
+                && self.position() < mixing.fade
+            {
+                return CrossfadeState::Mixing { fade: mixing.fade };
+            }
+        }
+        if !self.crossfade.is_enabled() {
+            return CrossfadeState::Off;
+        }
+        if let Some(armed) = &self.armed {
+            return if armed.cancel.is_cancelled() {
+                CrossfadeState::Gapless {
+                    reason: "seek into the crossfade region".to_string(),
+                }
+            } else {
+                CrossfadeState::Armed { fade: armed.fade }
+            };
+        }
+        if let Some(reason) = &self.crossfade_fallback {
+            return CrossfadeState::Gapless {
+                reason: reason.clone(),
+            };
+        }
+        if self.chained.is_some() {
+            return CrossfadeState::Gapless {
+                reason: "next track was queued before crossfade was enabled".to_string(),
+            };
+        }
+        CrossfadeState::Waiting
     }
 
     /// Estado del encadenado gapless (para publicar el hueco de forma honesta).
@@ -383,6 +661,12 @@ impl PlayerEngine {
         let info = self.chained.take()?;
         self.loaded = Some(info.clone());
         self.prefetch_failure = None;
+        self.current_cut = self.chained_cut.take();
+        self.mixing = self
+            .armed
+            .take()
+            .filter(|armed| !armed.cancel.is_cancelled());
+        self.crossfade_fallback = None;
         tracing::info!(
             "player: gapless advanced to {} ({:?})",
             info.path.display(),
@@ -465,6 +749,7 @@ impl PlayerEngine {
         self.loaded = None;
         self.chained = None;
         self.prefetch_failure = None;
+        self.clear_crossfade();
     }
 
     /// Busca una posición absoluta. Fuera de rango se acota a `[0, duración]`
@@ -477,6 +762,16 @@ impl PlayerEngine {
             Some(total) => position.min(total),
             None => position,
         };
+        // Un seek nunca mezcla (#137): saltar dentro de la cola desarma la
+        // mezcla pendiente, y un seek durante la entrada mezclada la abandona.
+        if let (Some(armed), Some(cut)) = (&self.armed, &self.current_cut) {
+            if cut.frames_for(clamped) >= armed.cut_frame {
+                self.disarm_crossfade("seek into the crossfade region");
+            }
+        }
+        if let Some(mixing) = &self.mixing {
+            mixing.cancel.cancel();
+        }
         self.backend.try_seek(clamped).map_err(|e| match e {
             rodio::source::SeekError::NotSupported { .. } => EngineError::SeekNotSupported,
             other => EngineError::Decode(other.to_string()),
@@ -551,6 +846,7 @@ impl std::fmt::Debug for PlayerEngine {
             .field("position", &self.position())
             .field("loaded", &self.loaded)
             .field("gapless", &self.gapless_state())
+            .field("crossfade", &self.crossfade_state())
             .field("volume", &self.volume)
             .finish()
     }

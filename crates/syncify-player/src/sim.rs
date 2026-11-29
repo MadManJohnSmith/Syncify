@@ -16,7 +16,9 @@
 //!   mismo reloj, sin hueco. [`SimHandle::queued`] expone cuántas quedan.
 //!
 //! No decodifica en streaming ni produce audio: la fuente entregada por el
-//! motor se consume para leer su duración declarada y nada más.
+//! motor se conserva solo para leer su duración declarada en cada paso, que
+//! puede cambiar si el motor arma un corte de crossfade (#137) después de
+//! encolarla.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -54,8 +56,8 @@ impl VirtualClock {
 /// Estado del backend simulado.
 struct SimState {
     /// Fuentes encoladas en orden de reproducción (la primera es la actual).
-    /// `None` = duración desconocida (nunca termina en el reloj virtual).
-    queue: VecDeque<Option<f64>>,
+    /// Una duración desconocida nunca termina en el reloj virtual.
+    queue: VecDeque<EngineSource>,
     /// Posición latcheada dentro de la fuente actual (ya con la velocidad).
     pos_secs: f64,
     /// Hora virtual en la que empezó el tramo en reproducción actual.
@@ -67,11 +69,20 @@ struct SimState {
     log: Vec<String>,
 }
 
+/// Duración declarada de una fuente encolada, en segundos.
+fn declared_secs(source: &EngineSource) -> Option<f64> {
+    Source::total_duration(source).map(|d| d.as_secs_f64())
+}
+
 impl SimState {
+    fn front_duration(&self) -> Option<Option<f64>> {
+        self.queue.front().map(declared_secs)
+    }
+
     /// Consume las fuentes que ya llegaron a su final (incluido el caso de un
     /// seek exacto al final) y deja la posición del último en su duración.
     fn prune_finished(&mut self) {
-        while let Some(Some(duration)) = self.queue.front().copied() {
+        while let Some(Some(duration)) = self.front_duration() {
             if self.pos_secs < duration {
                 break;
             }
@@ -92,7 +103,7 @@ impl SimState {
         if !self.paused && !self.queue.is_empty() {
             let mut delta = ((now - self.anchor_secs) * self.speed as f64).max(0.0);
             while delta > 0.0 {
-                let Some(head) = self.queue.front().copied() else {
+                let Some(head) = self.front_duration() else {
                     break;
                 };
                 let Some(duration) = head else {
@@ -186,15 +197,13 @@ impl SimHandle {
 
 impl PlaybackBackend for SimulatedBackend {
     fn append(&self, source: EngineSource) {
-        let duration = Source::total_duration(&source).map(|d| d.as_secs_f64());
-        drop(source);
         let now = self.clock.now();
         if let Ok(mut state) = self.state.lock() {
             state.fold(now);
             // Solo resetear la posición si la cola estaba vacía: encadenar la
             // siguiente NO debe rebobinar la pista que está sonando.
             let was_empty = state.queue.is_empty();
-            state.queue.push_back(duration);
+            state.queue.push_back(source);
             if was_empty {
                 state.pos_secs = 0.0;
             }
@@ -253,7 +262,7 @@ impl PlaybackBackend for SimulatedBackend {
         let now = self.clock.now();
         if let Ok(mut state) = self.state.lock() {
             state.fold(now);
-            if let Some(Some(duration)) = state.queue.front().copied() {
+            if let Some(Some(duration)) = state.front_duration() {
                 state.pos_secs = pos.as_secs_f64().min(duration);
             } else if !state.queue.is_empty() {
                 state.pos_secs = pos.as_secs_f64();
