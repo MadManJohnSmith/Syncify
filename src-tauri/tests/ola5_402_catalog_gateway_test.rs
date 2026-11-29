@@ -170,7 +170,7 @@ async fn preferred_account_wins_even_when_it_is_not_the_active_one() {
     prefer_account(&pool, preferred).await;
 
     let (provider, calls) = FakeProvider::new("qobuz", false);
-    let mut gateway = CatalogSearchGateway::new(pool);
+    let mut gateway = CatalogSearchGateway::without_providers(pool);
     gateway.register_provider(Arc::new(provider));
 
     let response = gateway.search(&request()).await;
@@ -184,13 +184,55 @@ async fn preferred_account_wins_even_when_it_is_not_the_active_one() {
 }
 
 #[tokio::test]
+async fn spotify_uses_its_preferred_account_like_any_other_provider() {
+    let pool = setup_db().await;
+    let spotify_service: i64 = sqlx::query_scalar("SELECT id FROM services WHERE name = 'spotify'")
+        .fetch_one(&pool)
+        .await
+        .expect("spotify service row");
+    let preferred: i64 = sqlx::query_scalar(
+        "INSERT INTO accounts (service_id, display_name, is_active) VALUES (?, 'fixture', 0) RETURNING id",
+    )
+    .bind(spotify_service)
+    .fetch_one(&pool)
+    .await
+    .expect("preferred spotify account");
+    let _active: i64 = sqlx::query_scalar(
+        "INSERT INTO accounts (service_id, display_name, is_active) VALUES (?, 'active', 1) RETURNING id",
+    )
+    .bind(spotify_service)
+    .fetch_one(&pool)
+    .await
+    .expect("active spotify account");
+    sqlx::query(
+        "INSERT INTO service_preferred_accounts (service_name, account_id) VALUES ('spotify', ?)",
+    )
+    .bind(preferred)
+    .execute(&pool)
+    .await
+    .expect("spotify preferred account");
+
+    let (provider, calls) = FakeProvider::new("spotify", false);
+    let mut gateway = CatalogSearchGateway::without_providers(pool);
+    gateway.register_provider(Arc::new(provider));
+
+    let response = gateway.search(&request()).await;
+
+    assert_eq!(response.providers.len(), 1);
+    let spotify = &response.providers[0];
+    assert_eq!(spotify.account_id, Some(preferred));
+    let recorded = calls.lock().expect("recorded calls").clone();
+    assert_eq!(recorded, vec![Some(preferred); 3]);
+}
+
+#[tokio::test]
 async fn falls_back_to_the_first_active_account_when_there_is_no_preference() {
     let pool = setup_db().await;
     let _inactive = seed_qobuz_account(&pool, false).await;
     let active = seed_qobuz_account(&pool, true).await;
 
     let (provider, calls) = FakeProvider::new("qobuz", false);
-    let mut gateway = CatalogSearchGateway::new(pool);
+    let mut gateway = CatalogSearchGateway::without_providers(pool);
     gateway.register_provider(Arc::new(provider));
 
     let response = gateway.search(&request()).await;
@@ -207,7 +249,7 @@ async fn one_failing_provider_does_not_hide_or_blanket_the_others() {
 
     let (alpha, _alpha_calls) = FakeProvider::new("alpha", true);
     let (qobuz, _qobuz_calls) = FakeProvider::new("qobuz", false);
-    let mut gateway = CatalogSearchGateway::new(pool);
+    let mut gateway = CatalogSearchGateway::without_providers(pool);
     gateway.register_provider(Arc::new(alpha));
     gateway.register_provider(Arc::new(qobuz));
 

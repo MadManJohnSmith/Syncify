@@ -13,11 +13,15 @@
       <span class="text-[11px] px-1.5 py-0.5 rounded-full border border-gray-300/60 dark:border-border-dark text-text-secondary">
         {{ provider.provider }}
       </span>
+      <span
+        class="text-[11px] px-1.5 py-0.5 rounded-full border border-gray-300/60 dark:border-border-dark text-text-secondary"
+        data-testid="catalog-detail-capability"
+      >{{ capabilityLabel }}</span>
       <button
         @click="emit('downloadAlbum')"
-        :disabled="tracks.length === 0"
+        :disabled="tracks.length === 0 || !provider.supports_download"
         class="ml-auto flex items-center gap-1 px-2.5 py-1 rounded-lg bg-primary/10 text-primary text-xs font-semibold hover:bg-primary/20 disabled:opacity-50 disabled:cursor-not-allowed"
-        title="Download album from catalog"
+        :title="downloadTitle"
         data-testid="catalog-detail-download-album"
       >
         <span class="material-symbols-outlined text-[16px]">download</span>
@@ -82,6 +86,7 @@
           <span class="text-xs text-text-secondary font-mono shrink-0">{{ formatDuration(track.duration_ms) }}</span>
           <div class="flex items-center gap-1 shrink-0 opacity-0 group-hover:opacity-100 focus-within:opacity-100">
             <button
+              v-if="provider.supports_playback"
               @click="emit('play', track)"
               class="p-1.5 rounded-full hover:bg-gray-100 dark:hover:bg-surface-highlight/60 text-text-secondary hover:text-primary"
               title="Play from catalog"
@@ -90,6 +95,7 @@
               <span class="material-symbols-outlined text-[18px]">play_arrow</span>
             </button>
             <button
+              v-if="provider.supports_playback"
               @click="emit('queue', track)"
               class="p-1.5 rounded-full hover:bg-gray-100 dark:hover:bg-surface-highlight/60 text-text-secondary hover:text-primary"
               title="Add to play queue"
@@ -99,8 +105,9 @@
             </button>
             <button
               @click="emit('download', track)"
-              class="p-1.5 rounded-full hover:bg-gray-100 dark:hover:bg-surface-highlight/60 text-text-secondary hover:text-primary"
-              title="Download from catalog"
+              :disabled="!provider.supports_download"
+              class="p-1.5 rounded-full hover:bg-gray-100 dark:hover:bg-surface-highlight/60 text-text-secondary hover:text-primary disabled:opacity-40 disabled:cursor-not-allowed"
+              :title="downloadTitle"
               data-testid="catalog-detail-download"
             >
               <span class="material-symbols-outlined text-[18px]">download</span>
@@ -121,6 +128,7 @@
  */
 import { computed } from 'vue'
 import TrackCover from '@/components/TrackCover.vue'
+import { catalogCapabilityLabel, catalogDownloadTitle } from '@/utils/catalogCapability'
 import { catalogFailureLabel } from '@/utils/catalogFailure'
 import type {
   CatalogAlbum,
@@ -149,8 +157,10 @@ const emit = defineEmits<{
 
 const tracks = computed(() => props.section?.page?.items ?? [])
 const sectionError = computed<CatalogSearchFailure | null>(() => props.section?.error ?? null)
+const capabilityLabel = computed(() => catalogCapabilityLabel(props.provider))
+const downloadTitle = computed(() => catalogDownloadTitle(props.provider))
 
-/** Marca Unix de Qobuz → año de publicación; sin fecha no se inventa. */
+/** Marca Unix de la fecha publicada por el proveedor; sin fecha no se inventa. */
 const releaseYear = computed(() => {
   if (!props.album.released_at) return null
   const date = new Date(props.album.released_at * 1000)

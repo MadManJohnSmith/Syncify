@@ -67,13 +67,73 @@ impl CatalogSearchProvider for FakeQobuz {
     }
 }
 
+struct FakeSpotify;
+
+impl CatalogSearchProvider for FakeSpotify {
+    fn service_name(&self) -> &'static str {
+        "spotify"
+    }
+
+    fn supports_stream(&self) -> bool {
+        false
+    }
+
+    fn search_tracks<'a>(
+        &'a self,
+        _account_id: Option<i64>,
+        _query: &'a str,
+        page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogTrack>> {
+        Box::pin(async move {
+            Ok(CatalogPage {
+                items: Vec::new(),
+                total: Some(0),
+                offset: page.offset,
+                limit: page.limit,
+            })
+        })
+    }
+
+    fn search_albums<'a>(
+        &'a self,
+        _account_id: Option<i64>,
+        _query: &'a str,
+        page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogAlbum>> {
+        Box::pin(async move {
+            Ok(CatalogPage {
+                items: Vec::new(),
+                total: Some(0),
+                offset: page.offset,
+                limit: page.limit,
+            })
+        })
+    }
+
+    fn search_artists<'a>(
+        &'a self,
+        _account_id: Option<i64>,
+        _query: &'a str,
+        page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogArtist>> {
+        Box::pin(async move {
+            Ok(CatalogPage {
+                items: Vec::new(),
+                total: Some(0),
+                offset: page.offset,
+                limit: page.limit,
+            })
+        })
+    }
+}
+
 async fn gateway_with_fake(
     db: &SqlitePool,
     tracks: Result<CatalogPage<CatalogTrack>, CatalogSearchError>,
     albums: Result<CatalogPage<CatalogAlbum>, CatalogSearchError>,
     artists: Result<CatalogPage<CatalogArtist>, CatalogSearchError>,
 ) -> CatalogSearchGateway {
-    let mut gateway = CatalogSearchGateway::new(db.clone());
+    let mut gateway = CatalogSearchGateway::without_providers(db.clone());
     gateway.register_provider(Arc::new(FakeQobuz {
         tracks,
         albums,
@@ -163,6 +223,30 @@ async fn partial_failures_stay_visible_and_do_not_hide_the_healthy_sections() {
         qobuz.artists.page.as_ref().map(|page| page.items.len()),
         Some(1),
         "el fallo de álbumes no oculta los artistas"
+    );
+}
+
+#[tokio::test]
+async fn spotify_reports_catalog_only_capability_without_inventing_actions() {
+    let db = test_db().await;
+    let mut gateway = CatalogSearchGateway::without_providers(db.clone());
+    gateway.register_provider(Arc::new(FakeSpotify));
+
+    let response =
+        perform_catalog_search(&db, &gateway, "daft punk", CatalogPageRequest::default())
+            .await
+            .expect("search response");
+
+    let spotify = response.providers.first().expect("spotify entry");
+    assert_eq!(spotify.provider, "spotify");
+    assert!(spotify.service_id.is_some());
+    assert!(
+        !spotify.supports_playback,
+        "Spotify no entrega stream: la UI no debe ofrecer reproducir"
+    );
+    assert!(
+        !spotify.supports_download,
+        "spotify está sembrado con supports_download = 0"
     );
 }
 

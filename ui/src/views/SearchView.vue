@@ -512,6 +512,10 @@ async function playCatalogTrack(
   provider: CatalogProviderSearch,
   album?: CatalogAlbum | null,
 ) {
+  if (!provider.supports_playback) {
+    toast.error('Playback not available', `${provider.provider} is catalog-only: it doesn't provide a stream.`)
+    return
+  }
   const item = providerItemFor(track, provider, album)
   if (!item) return
   try {
@@ -526,6 +530,10 @@ async function queueCatalogTrack(
   provider: CatalogProviderSearch,
   album?: CatalogAlbum | null,
 ) {
+  if (!provider.supports_playback) {
+    toast.error('Playback not available', `${provider.provider} is catalog-only: it doesn't provide a stream.`)
+    return
+  }
   const item = providerItemFor(track, provider, album)
   if (!item) return
   try {
@@ -547,6 +555,9 @@ async function queueCatalogTrack(
 function downloadBlockedReason(provider: CatalogProviderSearch): string | null {
   if (provider.service_id === null) {
     return `${provider.provider} has no service id; reconnect the provider before downloading.`
+  }
+  if (!provider.supports_download) {
+    return `${provider.provider} is catalog-only: it cannot deliver downloads. Connect Qobuz or Tidal to download a matched track.`
   }
   if (provider.account_id === null) return null
   const account = accounts.value.find(item => item.id === provider.account_id)
