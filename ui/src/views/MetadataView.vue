@@ -64,6 +64,22 @@
           <button @click="showRepairHistoryModal = true" class="p-2 bg-purple-500/10 text-purple-500 hover:bg-purple-500/20 rounded-lg transition-colors" title="View Applied Repairs History">
             <span class="material-symbols-outlined text-[20px]">history_edu</span>
           </button>
+
+          <!-- 80c (#437): contradicciones de metadatos pendientes de decisión -->
+          <button
+            @click="openMetadataReviews"
+            data-testid="open-metadata-reviews"
+            class="relative p-2 bg-amber-500/10 text-amber-500 hover:bg-amber-500/20 rounded-lg transition-colors"
+            title="Review metadata contradictions"
+            aria-label="Review metadata contradictions"
+          >
+            <span class="material-symbols-outlined text-[20px]">rule</span>
+            <span
+              v-if="pendingMetadataReviewCount > 0"
+              data-testid="metadata-review-count"
+              class="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-white text-[10px] font-semibold leading-4 text-center"
+            >{{ pendingMetadataReviewCount }}</span>
+          </button>
         </div>
 
         <!-- Enhanced Batch Toolbar -->
@@ -1278,6 +1294,155 @@
     <RepairHistoryModal
       v-model="showRepairHistoryModal"
     />
+
+    <!-- 80c (#437): revisión de contradicciones de metadatos -->
+    <Teleport to="body">
+      <div
+        v-if="showMetadataReviews"
+        class="fixed inset-0 z-[95] flex items-center justify-center p-4 bg-black/60"
+        data-testid="metadata-reviews-modal"
+        @click.self="closeMetadataReviews"
+      >
+        <div class="w-full max-w-4xl max-h-[85vh] flex flex-col rounded-xl bg-white dark:bg-surface-dark shadow-2xl border border-gray-200 dark:border-border-dark">
+          <div class="px-5 py-4 border-b border-gray-200 dark:border-border-dark shrink-0">
+            <div class="flex items-start justify-between gap-4">
+              <div>
+                <h3 class="text-lg font-semibold text-gray-900 dark:text-white">Metadata contradiction reviews</h3>
+                <p class="mt-1 text-xs text-text-secondary max-w-2xl">
+                  Both values are frozen when the contradiction is detected. Accepting the provider value rewrites the catalog;
+                  every decision stays in the review row as a trace.
+                </p>
+              </div>
+              <button
+                @click="closeMetadataReviews"
+                class="p-1.5 rounded-lg text-gray-400 hover:text-gray-700 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-surface-highlight"
+                aria-label="Close metadata reviews"
+              >
+                <span class="material-symbols-outlined text-[20px]">close</span>
+              </button>
+            </div>
+            <div class="mt-3 flex items-center gap-2">
+              <select
+                v-model="metadataReviewFilter"
+                data-testid="metadata-review-filter"
+                @change="changeMetadataReviewFilter"
+                class="px-3 py-1.5 bg-gray-100 dark:bg-surface-highlight text-gray-900 dark:text-white text-xs rounded-lg border-0 focus:outline-none focus:ring-2 focus:ring-primary/50"
+              >
+                <option value="pending">Pending</option>
+                <option value="closed">Closed</option>
+                <option value="all">All</option>
+              </select>
+              <button
+                @click="loadMetadataReviews"
+                :disabled="metadataReviewsLoading"
+                data-testid="refresh-metadata-reviews"
+                class="px-3 py-1.5 bg-gray-100 dark:bg-surface-highlight hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-lg text-xs font-medium transition-colors disabled:opacity-50"
+              >
+                Refresh
+              </button>
+              <span v-if="metadataReviewsLoading" class="material-symbols-outlined text-[16px] text-primary animate-spin" aria-hidden="true">progress_activity</span>
+            </div>
+            <p
+              v-if="metadataReviewNotice"
+              data-testid="metadata-review-notice"
+              class="mt-3 rounded-lg bg-success/10 text-success px-3 py-2 text-xs"
+            >{{ metadataReviewNotice }}</p>
+            <p
+              v-if="metadataReviewsError"
+              data-testid="metadata-review-error"
+              class="mt-3 rounded-lg bg-error/10 text-error px-3 py-2 text-xs"
+            >{{ metadataReviewsError }}</p>
+          </div>
+
+          <div class="flex-1 overflow-y-auto custom-scrollbar p-4 space-y-3">
+            <p v-if="metadataReviewsLoading && metadataReviews.length === 0" class="py-10 text-center text-sm text-text-secondary">
+              Loading reviews…
+            </p>
+            <p
+              v-else-if="metadataReviews.length === 0"
+              data-testid="metadata-review-empty"
+              class="py-10 text-center text-sm text-text-secondary"
+            >
+              No metadata reviews in this view.
+            </p>
+            <article
+              v-for="review in metadataReviews"
+              :key="review.id"
+              data-testid="metadata-review"
+              :data-review-id="review.id"
+              class="rounded-xl border border-gray-200 dark:border-border-dark bg-gray-50 dark:bg-surface-highlight/40 p-4"
+            >
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-2 min-w-0">
+                  <span class="material-symbols-outlined text-[18px] text-amber-500">rule</span>
+                  <span class="text-sm font-semibold text-gray-900 dark:text-white">{{ metadataFieldLabel(review.field) }}</span>
+                  <span class="text-xs text-text-secondary">Track #{{ review.track_id }}</span>
+                </div>
+                <span
+                  :class="['px-2 py-0.5 rounded-full text-[11px] font-medium', review.status === 'pending' ? 'bg-amber-500/10 text-amber-500' : 'bg-gray-200 dark:bg-surface-dark text-text-secondary']"
+                  data-testid="metadata-review-status"
+                >{{ metadataStatusLabel(review.status) }}</span>
+              </div>
+
+              <p class="mt-1 text-[11px] text-text-secondary">
+                <span>{{ review.service_name }}</span>
+                <template v-if="review.account_name">
+                  <span> · {{ review.account_name }}</span>
+                </template>
+                <template v-if="review.service_track_id.trim()">
+                  <span class="font-mono"> · item {{ review.service_track_id }}</span>
+                </template>
+              </p>
+
+              <div class="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div class="rounded-lg bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark px-3 py-2">
+                  <p class="text-[10px] uppercase tracking-wide text-text-secondary">Local value</p>
+                  <p data-testid="metadata-review-local" class="mt-0.5 text-sm text-gray-900 dark:text-white break-words">{{ metadataValue(review.local_value) }}</p>
+                </div>
+                <div class="rounded-lg bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark px-3 py-2">
+                  <p class="text-[10px] uppercase tracking-wide text-text-secondary">Provider value</p>
+                  <p data-testid="metadata-review-provider" class="mt-0.5 text-sm text-gray-900 dark:text-white break-words">{{ metadataValue(review.provider_value) }}</p>
+                </div>
+              </div>
+
+              <div
+                v-if="review.status !== 'pending'"
+                data-testid="metadata-review-trace"
+                class="mt-3 rounded-lg bg-gray-100 dark:bg-surface-dark/60 px-3 py-2 text-[11px] text-text-secondary"
+              >
+                <span class="font-medium text-gray-900 dark:text-white">Decision: {{ metadataStatusLabel(review.status) }}</span>
+                <span v-if="review.resolved_value"> · Value: {{ review.resolved_value }}</span>
+                <span v-if="review.resolved_at"> · {{ review.resolved_at }}</span>
+              </div>
+
+              <div v-if="review.status === 'pending'" class="mt-3 flex flex-wrap items-center gap-2">
+                <button
+                  @click="resolveMetadataReview(review, 'keep_local')"
+                  :disabled="metadataReviewResolvingId !== null"
+                  data-testid="metadata-review-keep-local"
+                  class="px-3 py-1.5 bg-primary/10 text-primary hover:bg-primary/20 rounded-lg text-xs font-medium transition-colors disabled:opacity-50"
+                  title="Keep the local catalog value; the decision is recorded in the review"
+                >Keep local</button>
+                <button
+                  @click="resolveMetadataReview(review, 'accept_provider')"
+                  :disabled="metadataReviewResolvingId !== null"
+                  data-testid="metadata-review-accept-provider"
+                  class="px-3 py-1.5 bg-amber-500/10 text-amber-500 hover:bg-amber-500/20 rounded-lg text-xs font-medium transition-colors disabled:opacity-50"
+                  title="Write the provider value into the catalog; the review row keeps the trace"
+                >Accept provider</button>
+                <button
+                  @click="resolveMetadataReview(review, 'dismiss')"
+                  :disabled="metadataReviewResolvingId !== null"
+                  data-testid="metadata-review-dismiss"
+                  class="px-3 py-1.5 bg-gray-200 dark:bg-surface-dark text-gray-700 dark:text-gray-300 hover:bg-gray-300 dark:hover:bg-border-dark rounded-lg text-xs font-medium transition-colors disabled:opacity-50"
+                  title="Close the review without choosing a value"
+                >Dismiss</button>
+              </div>
+            </article>
+          </div>
+        </div>
+      </div>
+    </Teleport>
     <!-- Context Menu -->
     <Teleport to="body">
       <div v-if="contextMenu.visible" class="fixed inset-0 z-[100]" @click="closeContextMenu" @contextmenu.prevent="closeContextMenu">
@@ -1317,6 +1482,13 @@ import { libraryApi } from '@/api/library'
 import { lyricsApi, type AnimatedCoverSweepResult } from '@/api/lyrics'
 import { metadataApi } from '@/api/metadata'
 import type { CountryTagRepairReport, TagVerification, TrackTagsSnapshot } from '@/api/metadata'
+import {
+  listMetadataReviews,
+  resolveMetadataReviews,
+  type MetadataReview,
+  type MetadataReviewFilter,
+  type MetadataReviewResolution,
+} from '@/api/metadataReviews'
 import { settingsApi } from '@/api/settings'
 import { toolsApi } from '@/api/tools'
 import { TauriEvents } from '@/api/tauri'
@@ -1469,6 +1641,43 @@ const isApplyingArt = ref(false)
 const isValidArtUrl = computed(() => /^https?:\/\//i.test(artUrlInput.value.trim()))
 const showEditModal = ref(false)
 const showMatchModal = ref(false)
+
+// 80c (#437): revisión de contradicciones de metadatos. La evidencia de los
+// dos lados es la congelada por el backend; la vista no la recalcula.
+const showMetadataReviews = ref(false)
+const metadataReviews = ref<MetadataReview[]>([])
+const metadataReviewFilter = ref<MetadataReviewFilter>('pending')
+const metadataReviewsLoading = ref(false)
+const metadataReviewsError = ref<string | null>(null)
+const metadataReviewResolvingId = ref<number | null>(null)
+const metadataReviewNotice = ref<string | null>(null)
+const pendingMetadataReviewCount = ref(0)
+
+const metadataFieldLabels: Record<string, string> = {
+  artist: 'Artist',
+  album: 'Album',
+  year: 'Year',
+}
+
+const metadataStatusLabels: Record<string, string> = {
+  pending: 'Pending',
+  resolved_local: 'Kept local value',
+  resolved_provider: 'Accepted provider value',
+  dismissed: 'Dismissed',
+}
+
+function metadataFieldLabel(field: string): string {
+  return metadataFieldLabels[field] ?? field
+}
+
+function metadataStatusLabel(status: string): string {
+  return metadataStatusLabels[status] ?? status
+}
+
+function metadataValue(value: string | null | undefined): string {
+  const trimmed = value?.trim()
+  return trimmed ? trimmed : '—'
+}
 
 // Context Menu
 const contextMenu = reactive({
@@ -1648,6 +1857,86 @@ async function loadMetadataStats() {
   }
 }
 
+// 80c (#437): lista la cola de revisión con los dos valores congelados.
+async function loadMetadataReviews() {
+  if (!isMounted) return
+  metadataReviewsLoading.value = true
+  metadataReviewsError.value = null
+  try {
+    const reviews = await listMetadataReviews(metadataReviewFilter.value)
+    if (!isMounted) return
+    metadataReviews.value = reviews
+    if (metadataReviewFilter.value === 'pending') {
+      pendingMetadataReviewCount.value = reviews.length
+    }
+  } catch (error) {
+    if (!isMounted) return
+    metadataReviewsError.value = error instanceof Error ? error.message : String(error)
+  } finally {
+    if (isMounted) metadataReviewsLoading.value = false
+  }
+}
+
+async function refreshPendingMetadataReviewCount() {
+  if (!isMounted) return
+  try {
+    const pending = await listMetadataReviews('pending')
+    if (isMounted) pendingMetadataReviewCount.value = pending.length
+  } catch {
+    if (isMounted) pendingMetadataReviewCount.value = 0
+  }
+}
+
+function openMetadataReviews() {
+  showMetadataReviews.value = true
+  metadataReviewFilter.value = 'pending'
+  metadataReviewNotice.value = null
+  void loadMetadataReviews()
+}
+
+function closeMetadataReviews() {
+  showMetadataReviews.value = false
+}
+
+async function changeMetadataReviewFilter() {
+  metadataReviewNotice.value = null
+  await loadMetadataReviews()
+}
+
+async function resolveMetadataReview(
+  review: MetadataReview,
+  resolution: MetadataReviewResolution,
+) {
+  if (metadataReviewResolvingId.value !== null) return
+  metadataReviewResolvingId.value = review.id
+  metadataReviewsError.value = null
+  metadataReviewNotice.value = null
+  try {
+    const [resolved] = await resolveMetadataReviews([
+      { review_id: review.id, resolution },
+    ])
+    if (!isMounted) return
+    if (resolved) {
+      const value = resolved.resolved_value ? `: ${resolved.resolved_value}` : ''
+      metadataReviewNotice.value = `Review #${review.id} — ${metadataStatusLabel(resolved.status)}${value}`
+    } else {
+      metadataReviewNotice.value = `Review #${review.id} closed`
+    }
+    await loadMetadataReviews()
+    await refreshPendingMetadataReviewCount()
+    // `accept_provider` es la única decisión que reescribe el catálogo: la
+    // lista y las estadísticas visibles se vuelven a leer.
+    if (resolution === 'accept_provider') {
+      await Promise.all([loadTracks(true), loadMetadataStats()])
+    }
+  } catch (error) {
+    if (!isMounted) return
+    metadataReviewsError.value = error instanceof Error ? error.message : String(error)
+  } finally {
+    if (isMounted) metadataReviewResolvingId.value = null
+  }
+}
+
 // Load scoring weights from preferences
 async function loadScoreWeights() {
   if (!isMounted) return
@@ -1733,6 +2022,7 @@ onMounted(async () => {
   if (!isMounted) return
 
   void loadLastfmKeyStatus()
+  void refreshPendingMetadataReviewCount()
 
   if (trackContainerRef.value && trackContainerRef.value.clientHeight > 0) {
     trackViewportHeight.value = trackContainerRef.value.clientHeight

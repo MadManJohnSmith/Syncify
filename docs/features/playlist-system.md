@@ -203,6 +203,28 @@ preview: es una superficie distinta (selección masiva con preview) y no crea
 ocurrencias. Alinear esa acción con la semántica de ocurrencias queda fuera de
 PL02.
 
+## Casi duplicados (#75, ADR-0006 decisión 34)
+
+`services::playlist_canonical` fusiona sola las copias con el mismo nombre
+normalizado y el mismo conjunto exacto de pistas. `services::playlist_duplicates`
+cubre el caso siguiente: mismo nombre normalizado, contenido distinto y un
+Jaccard de pistas distintas ≥ 90 % (`shared * 10 >= union * 9`). Esos pares se
+guardan en `playlist_duplicate_reviews` (migración 0129) como
+`possible_duplicate`, durante la misma canonicalización que agrupa las copias
+exactas.
+
+| Estado | Efecto |
+|---|---|
+| `possible_duplicate` | la ficha muestra el aviso y el diff de pistas; las playlists siguen en canónicas separadas |
+| `merged` | solo por decisión manual (`resolve_playlist_duplicate`, `merge`): la canonicalización une los dos grupos exactos en una canónica; no se borra ninguna playlist, fuente ni pista |
+| `dismissed` | descartado (`dismiss`); sobre un par `merged`, lo vuelve a separar |
+
+Un par que baja del umbral, deja de compartir nombre o deja de ser elegible
+(vacío, incompleto, borrado) se retira en la siguiente pasada, con cualquier
+estado: una fuente que diverge se separa. El diff se calcula al leer
+(`get_playlist_duplicates`) a partir de `playlist_tracks`, así que no se
+desfasa.
+
 ## Smart playlists: reglas y evaluación
 
 `parse_smart_rules_document` + `apply_smart_document`

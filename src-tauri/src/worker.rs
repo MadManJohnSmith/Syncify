@@ -315,6 +315,25 @@ fn should_live_resolve_missing_source(
         )
 }
 
+/// D16: ¿exige el gate D05 una portada válida en esta entrega?
+///
+/// `embed_artwork` manda siempre: apagado, no se pidió APIC y no se exige.
+/// Encendido, FLAC/M4A conservan su gate de portada de siempre; MP3 solo la
+/// exige cuando el adaptador aportó `cover_url`, porque sin URL el hook no
+/// tiene nada que descargar y exigirla rechazaría una entrega correcta.
+fn require_cover_art(embed_artwork: bool, is_mp3: bool, cover_expected: bool) -> bool {
+    embed_artwork && (!is_mp3 || cover_expected)
+}
+
+/// D16: ¿el adaptador aportó una portada que el hook pueda descargar?
+///
+/// El hook solo pide la portada con una URL no vacía tras `trim`; el gate debe
+/// exigirla exactamente en ese mismo caso. `Some("  ")` no es una portada
+/// prometida: no se descarga y, en MP3, no se exige.
+fn has_cover_url(cover_url: Option<&str>) -> bool {
+    cover_url.is_some_and(|url| !url.trim().is_empty())
+}
+
 /// Punto 3: resuelve una fuente viva por ISRC con el core verificado del
 /// preflight (S197: Tidal y luego Qobuz, coincidencia de identidad obligatoria)
 /// y, si persistió una fila en `track_sources`, recalcula el plan UNA vez.
@@ -2614,7 +2633,7 @@ impl DownloadWorker {
                 resolution_plan,
             };
 
-            cover_expected = request.cover_url.is_some();
+            cover_expected = has_cover_url(request.cover_url.as_deref());
 
             tracing::info!(
                 operation_id = %operation_id,
@@ -2668,7 +2687,7 @@ impl DownloadWorker {
                 resolution_plan,
             };
 
-            cover_expected = request.cover_url.is_some();
+            cover_expected = has_cover_url(request.cover_url.as_deref());
 
             tracing::info!(
                 operation_id = %operation_id,
@@ -2783,14 +2802,16 @@ impl DownloadWorker {
                 // incrustarla); la política de calidad estricta rechaza aquí
                 // la entrega por debajo de lo pedido. Si falla: fallo de
                 // verificación y el ledger de `downloads` NO se escribe.
-                let is_mp3 = std::path::Path::new(&download_result.file_path)
-                    .extension()
-                    .is_some_and(|extension| extension.eq_ignore_ascii_case("mp3"));
-                // D16: el camino MP3 actual no recibe portada (`cover_url: None`
-                // en las dos ramas de este worker). Exigir APIC aquí rechazaría
-                // una entrega correcta; el escritor sí soporta APIC y el hook de
-                // entrega lo incrusta si un adaptador (D11/D12) aporta la URL.
-                let require_cover = embed_artwork && (!is_mp3 || cover_expected);
+                // D16: el hook decide por cabecera (`is_mp3_file`), no por
+                // extensión; el gate usa la misma señal. Hoy este worker no
+                // recibe portada (`cover_url: None` en sus dos ramas): exigir
+                // APIC aquí rechazaría una entrega correcta. El escritor sí
+                // soporta APIC y el hook lo incrusta si un adaptador
+                // (D11/D12) aporta la URL.
+                let is_mp3 = crate::download::id3_writer::is_mp3_file(std::path::Path::new(
+                    &download_result.file_path,
+                ));
+                let require_cover = require_cover_art(embed_artwork, is_mp3, cover_expected);
                 let delivery_gate = self
                     .verify_then_complete(
                         queue_id,
@@ -4101,6 +4122,38 @@ mod embed_preferences_tests {
             .await
             .unwrap();
         assert!(worker.resolve_embed_preferences().await.is_err());
+    }
+}
+
+#[cfg(test)]
+mod cover_gate_tests {
+    use super::{has_cover_url, require_cover_art};
+
+    /// D16 (#376): fija la matriz del gate de portada. MP3 sin URL no la exige
+    /// (el hook no tiene de dónde descargar el APIC); MP3 con URL sí; FLAC/M4A
+    /// conservan el comportamiento previo; apagar `embed_artwork` la retira en
+    /// todos los formatos.
+    #[test]
+    fn require_cover_follows_embed_artwork_and_mp3_cover_url() {
+        assert!(!require_cover_art(true, true, false));
+        assert!(require_cover_art(true, true, true));
+        assert!(require_cover_art(true, false, false));
+        assert!(require_cover_art(true, false, true));
+        assert!(!require_cover_art(false, true, false));
+        assert!(!require_cover_art(false, true, true));
+        assert!(!require_cover_art(false, false, false));
+        assert!(!require_cover_art(false, false, true));
+    }
+
+    /// D16 (#376): `cover_expected` usa el mismo filtro que el hook. Una URL
+    /// ausente, vacía o en blanco no promete portada y no la exige en MP3.
+    #[test]
+    fn blank_cover_url_does_not_promise_cover() {
+        assert!(!has_cover_url(None));
+        assert!(!has_cover_url(Some("")));
+        assert!(!has_cover_url(Some("   ")));
+        assert!(has_cover_url(Some(" https://cdn.example/cover.jpg ")));
+        assert!(!require_cover_art(true, true, has_cover_url(Some("  "))));
     }
 }
 

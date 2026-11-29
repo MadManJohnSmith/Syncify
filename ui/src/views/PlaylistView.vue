@@ -397,6 +397,38 @@
               </button>
             </div>
 
+            <!-- #75: casi duplicados; solo se fusionan con una decisión manual -->
+            <div
+              v-if="pendingDuplicates.length"
+              data-testid="playlist-duplicate-banner"
+              class="mt-3 p-3 rounded-lg border border-sky-200 dark:border-sky-500/30 bg-sky-50 dark:bg-sky-500/10 text-sm flex items-center justify-between gap-3"
+            >
+              <span class="text-sky-800 dark:text-sky-300">
+                {{ pendingDuplicates.length === 1
+                  ? `Possible duplicate of “${pendingDuplicates[0].other_playlist_name}”.`
+                  : `${pendingDuplicates.length} possible duplicates.` }}
+                Nothing was merged.
+              </span>
+              <button
+                type="button"
+                data-testid="playlist-duplicate-review-button"
+                class="px-3 py-1.5 text-xs rounded-lg bg-sky-600 text-white hover:bg-sky-700 shrink-0"
+                @click="showDuplicatesDialog = true"
+              >
+                Review and merge
+              </button>
+            </div>
+            <button
+              v-else-if="playlistDuplicates.length"
+              type="button"
+              data-testid="playlist-merged-duplicates-button"
+              class="mt-3 text-xs text-gray-500 hover:underline flex items-center gap-1"
+              @click="showDuplicatesDialog = true"
+            >
+              <span class="material-symbols-outlined text-sm">merge</span>
+              Merged with {{ playlistDuplicates.length }} near-duplicate{{ playlistDuplicates.length === 1 ? '' : 's' }}
+            </button>
+
             <!-- S201: Download Playlist result banner -->
             <div v-if="downloadResult" class="mt-3 p-3 rounded-lg border border-gray-200 dark:border-border-dark bg-gray-50 dark:bg-surface-highlight text-sm">
               <!-- Mode A: M3U export -->
@@ -822,6 +854,15 @@
       @cancel="onConflictModeCancelled"
     />
 
+    <!-- #75: revisión manual de casi duplicados -->
+    <PlaylistDuplicatesDialog
+      :open="showDuplicatesDialog"
+      :candidates="playlistDuplicates"
+      :busy="isResolvingDuplicate"
+      @decide="onDecideDuplicate"
+      @close="showDuplicatesDialog = false"
+    />
+
     <!-- #410: revisión de conflictos en needs_review -->
     <PlaylistConflictReviewsDialog
       :open="showConflictReviewsDialog"
@@ -848,6 +889,8 @@ import type {
   PlaylistConflictResolution,
   PlaylistConflictReview,
   PlaylistConflictState,
+  PlaylistDuplicateCandidate,
+  PlaylistDuplicateDecision,
   SmartPlaylistRulesDocument,
 } from '@/api/types'
 // R13: unified `confirm`/`prompt` (in-app dialog) instead of
@@ -859,6 +902,7 @@ import TrackCover from '@/components/TrackCover.vue'
 import PlaylistCover from '@/components/PlaylistCover.vue'
 import PlaylistConflictModeDialog from '@/components/PlaylistConflictModeDialog.vue'
 import PlaylistConflictReviewsDialog from '@/components/PlaylistConflictReviewsDialog.vue'
+import PlaylistDuplicatesDialog from '@/components/PlaylistDuplicatesDialog.vue'
 import SmartPlaylistBuilder from '@/components/playlists/SmartPlaylistBuilder.vue'
 import {
     aggregatePlaylists,
@@ -901,6 +945,14 @@ const showConflictModeDialog = ref(false)
 const isResolvingConflict = ref(false)
 const isSavingConflictMode = ref(false)
 let conflictModeResolver: ((allowed: boolean) => void) | null = null
+
+// #75: casi duplicados de la playlist seleccionada (pendientes y fusionados).
+const playlistDuplicates = ref<PlaylistDuplicateCandidate[]>([])
+const showDuplicatesDialog = ref(false)
+const isResolvingDuplicate = ref(false)
+const pendingDuplicates = computed(() =>
+  playlistDuplicates.value.filter(candidate => candidate.status === 'possible_duplicate')
+)
 
 // S201: "Download Playlist" — two modes
 const showDownloadModal = ref(false)
@@ -1158,6 +1210,7 @@ async function selectPlaylist(playlist: any) {
   resetPlaylistVirtualScroll()
   await loadPlaylistConflictState(playlist.id)
   void loadPendingConflictReviews()
+  void loadPlaylistDuplicates(playlist.id)
 
   try {
     const page = await fetchPlaylistPage(playlist.id, 0, PLAYLIST_PAGE_SIZE)
@@ -1353,6 +1406,37 @@ async function refreshSelectedPlaylist() {
     toast.error('Failed to refresh playlist', String(error))
   } finally {
     isRefreshingPlaylist.value = false
+  }
+}
+
+async function loadPlaylistDuplicates(playlistId: number) {
+  playlistDuplicates.value = []
+  showDuplicatesDialog.value = false
+  if (!Number.isSafeInteger(playlistId) || playlistId <= 0) return
+  try {
+    const candidates = await playlistsApi.getPlaylistDuplicates(playlistId)
+    if (selectedPlaylist.value?.id === playlistId) playlistDuplicates.value = candidates
+  } catch (error) {
+    console.error('Failed to load playlist duplicates', error)
+  }
+}
+
+async function onDecideDuplicate(otherPlaylistId: number, decision: PlaylistDuplicateDecision) {
+  const playlist = selectedPlaylist.value
+  if (!playlist || isResolvingDuplicate.value) return
+  isResolvingDuplicate.value = true
+  try {
+    playlistDuplicates.value = await playlistsApi.resolvePlaylistDuplicate(
+      playlist.id,
+      otherPlaylistId,
+      decision
+    )
+    toast.success(decision === 'merge' ? 'Playlists merged; all sources kept' : 'Marked as not a duplicate')
+    if (!playlistDuplicates.value.length) showDuplicatesDialog.value = false
+  } catch (error) {
+    toast.error('Failed to update duplicate', String(error))
+  } finally {
+    isResolvingDuplicate.value = false
   }
 }
 

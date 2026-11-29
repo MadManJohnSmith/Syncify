@@ -808,6 +808,13 @@ impl QobuzClient {
         })
     }
 
+    /// Raw `user/get` object behind the stored token, for the subscription
+    /// refresh (#444): `subscription.end_date` and the `credential` flags are
+    /// read by `commands::account_subscription_refresh`, never logged.
+    pub async fn get_user_raw(&self) -> Result<serde_json::Value, String> {
+        self.api_request("user/get", Vec::new(), true).await
+    }
+
     /// Get user's favorite tracks (paginated)
     pub async fn get_favorites(
         &self,

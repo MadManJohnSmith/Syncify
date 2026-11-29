@@ -108,6 +108,61 @@
           </div>
         </div>
 
+        <!-- P07b (#415): ganancia de reproducción. Ajuste propio, separado del
+             etiquetado de descarga de arriba: el motor (#408) aplica las
+             columnas replaygain_* de tracks, con target LUFS y limiter. -->
+        <div class="p-4 bg-white dark:bg-surface-dark rounded-xl border border-gray-200 dark:border-border-dark space-y-4">
+          <div class="flex items-center justify-between pb-2 border-b border-gray-100 dark:border-border-dark">
+            <div>
+              <h4 class="text-sm font-semibold text-gray-900 dark:text-white flex items-center gap-2">
+                <span>Playback gain</span>
+                <span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-sky-500/10 text-sky-600 dark:text-sky-400 border border-sky-500/20">
+                  Playback
+                </span>
+              </h4>
+              <p class="text-xs text-text-secondary mt-0.5">Applies the library ReplayGain tags to what you hear. It is separate from download tagging and never rewrites files.</p>
+            </div>
+          </div>
+
+          <div>
+            <label for="playback-gain-mode" class="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">Playback gain mode</label>
+            <select
+              id="playback-gain-mode"
+              data-testid="playback-gain-mode"
+              :value="playbackGain.mode"
+              @change="setPlaybackGainMode(getEventValue($event))"
+              class="w-full px-3 py-1.5 bg-gray-50 dark:bg-surface-highlight border border-gray-300 dark:border-gray-600 rounded-lg text-xs text-gray-900 dark:text-white"
+            >
+              <option value="off">Off (disabled)</option>
+              <option value="track">Track gain</option>
+              <option value="album">Album gain</option>
+            </select>
+          </div>
+
+          <div v-if="playbackGain.mode !== 'off'" class="pt-3 border-t border-gray-100 dark:border-gray-700">
+            <div class="flex justify-between items-center text-xs mb-1">
+              <label for="playback-gain-target" class="font-medium text-gray-700 dark:text-gray-300">Playback target loudness</label>
+              <span data-testid="playback-gain-target" class="text-primary font-bold">{{ playbackGain.target_lufs }} LUFS</span>
+            </div>
+            <input
+              id="playback-gain-target"
+              data-testid="playback-gain-target-slider"
+              type="range"
+              :min="PLAYBACK_GAIN_TARGET_MIN_LUFS"
+              :max="PLAYBACK_GAIN_TARGET_MAX_LUFS"
+              step="1"
+              :value="playbackGain.target_lufs"
+              aria-label="Playback gain target loudness"
+              @input="setPlaybackGainTarget(Number(getEventValue($event)))"
+              class="w-full h-1.5 bg-gray-200 dark:bg-gray-700 rounded-lg appearance-none cursor-pointer accent-primary mt-1"
+            >
+            <div class="flex justify-between text-[10px] text-text-secondary mt-0.5">
+              <span>{{ PLAYBACK_GAIN_TARGET_MIN_LUFS }} LUFS</span>
+              <span>{{ PLAYBACK_GAIN_TARGET_MAX_LUFS }} LUFS</span>
+            </div>
+          </div>
+        </div>
+
         <!-- P06b (#414): crossfade entre pistas. El motor (#407) solo conoce
              la duración de la mezcla; 0 s deja la reproducción gapless. -->
         <div class="p-4 bg-white dark:bg-surface-dark rounded-xl border border-gray-200 dark:border-border-dark space-y-4">
@@ -166,7 +221,13 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useDownloadSettings } from '@/composables/useDownloadSettings'
-import { CROSSFADE_MAX_SECONDS } from '@/api/settings'
+import {
+  CROSSFADE_MAX_SECONDS,
+  PLAYBACK_GAIN_TARGET_MAX_LUFS,
+  PLAYBACK_GAIN_TARGET_MIN_LUFS,
+  clampPlaybackGainTargetLufs,
+  isPlaybackGainMode,
+} from '@/api/settings'
 import BaseToggle from '@/components/settings/BaseToggle.vue'
 
 const getEventValue = (e: any) => e.target?.value || ''
@@ -177,6 +238,7 @@ const DEFAULT_CROSSFADE_SECONDS = 6
 const downloadSettings = useDownloadSettings()
 const audioProcessing = computed(() => downloadSettings.audioProcessingSettings)
 const crossfadeSeconds = computed(() => downloadSettings.crossfadeSettings.seconds)
+const playbackGain = computed(() => downloadSettings.playbackGainSettings)
 const crossfadeStateLabel = computed(() =>
   crossfadeSeconds.value > 0 ? `${crossfadeSeconds.value.toFixed(1)} s` : 'Off · gapless'
 )
@@ -199,6 +261,18 @@ async function setReplayGainMode(mode: string) {
 async function setTargetLoudness(lufs: number) {
   downloadSettings.audioProcessingSettings.target_loudness_lufs = lufs
   await downloadSettings.saveAudioProcessingSettings()
+}
+
+async function setPlaybackGainMode(mode: string) {
+  if (!isPlaybackGainMode(mode)) return
+  await downloadSettings.setPlaybackGainSettings({ mode })
+}
+
+async function setPlaybackGainTarget(lufs: number) {
+  if (!Number.isFinite(lufs)) return
+  await downloadSettings.setPlaybackGainSettings({
+    target_lufs: clampPlaybackGainTargetLufs(lufs),
+  })
 }
 
 async function toggleCrossfade() {

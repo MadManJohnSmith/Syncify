@@ -408,12 +408,24 @@ async fn quinto_brazo_qobuz_importa_favoritos_contra_proveedor_simulado() {
 
     // --- Lo que el mock vio: la petición que el brazo envía de verdad ---
     let requests = mock.requests();
+    let favorites: Vec<_> = requests
+        .iter()
+        .filter(|(_, target)| target.starts_with("/favorite/getUserFavorites"))
+        .collect();
     assert_eq!(
-        requests.len(),
+        favorites.len(),
         1,
         "una sola página: 2 favoritos con limit 50 cierran la paginación"
     );
-    let (method, target) = &requests[0];
+    assert!(
+        requests.iter().all(
+            |(_, target)| target.starts_with("/favorite/getUserFavorites")
+                || target.starts_with("/user/get")
+        ),
+        "solo favoritos y user/get de cuenta: {:?}",
+        requests
+    );
+    let (method, target) = favorites[0];
     assert_eq!(method, "GET");
     let (path, query) = target.split_once('?').expect("la petición lleva query");
     assert_eq!(

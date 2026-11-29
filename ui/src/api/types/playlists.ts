@@ -87,6 +87,45 @@ export interface PlaylistConflictState {
 /** Acción explícita al resolver una revisión. Nunca se resuelve sola. */
 export type PlaylistConflictResolution = 'local' | 'provider' | 'dismiss';
 
+// ==============================================
+// PLAYLIST NEAR-DUPLICATES (#75)
+// ==============================================
+
+/** Estado de un par de casi duplicados. `dismissed` no llega a la ficha. */
+export type PlaylistDuplicateStatus = 'possible_duplicate' | 'merged';
+
+/** Decisión manual sobre un par. Nada se fusiona sin ella. */
+export type PlaylistDuplicateDecision = 'merge' | 'dismiss';
+
+/** Una pista que solo está en uno de los lados del par. */
+export interface PlaylistDuplicateDiffTrack {
+    track_id: number;
+    title: string;
+    artist_name: string | null;
+}
+
+/**
+ * Un casi duplicado visto desde la ficha de `playlist_id`: mismo nombre
+ * normalizado y >= 90 % de pistas en común (Jaccard), con el diff de pistas.
+ */
+export interface PlaylistDuplicateCandidate {
+    review_id: number;
+    playlist_id: number;
+    other_playlist_id: number;
+    other_playlist_name: string;
+    other_service_name: string | null;
+    other_account_name: string | null;
+    status: PlaylistDuplicateStatus;
+    shared_tracks: number;
+    union_tracks: number;
+    /** Jaccard en por mil (900 = 90,0 %). */
+    similarity_permille: number;
+    only_in_playlist: PlaylistDuplicateDiffTrack[];
+    only_in_other: PlaylistDuplicateDiffTrack[];
+    detected_at: string;
+    decided_at: string | null;
+}
+
 
 // ==============================================
 // SMART PLAYLISTS V2 (#430, builder UI)

@@ -5,6 +5,10 @@ use super::*;
 
 use sqlx::Row; // Required for .get()
 
+use crate::services::metadata_review::{
+    self, MetadataResolution, MetadataReview, ResolvedReview, ReviewStatusFilter,
+};
+
 // ==============================================
 // STRUCTS
 // ==============================================
@@ -66,6 +70,14 @@ pub struct MetadataSearchParams {
     pub album: Option<String>,
     pub _duration_ms: Option<i64>,
     pub _isrc: Option<String>,
+}
+
+/// Una decisión de la UI para `resolve_metadata_reviews`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MetadataReviewDecision {
+    pub review_id: i64,
+    pub resolution: String,
 }
 
 // ==============================================
@@ -814,6 +826,64 @@ pub async fn reconcile_musicbrainz_tags(
 ) -> Result<crate::services::musicbrainz::MusicBrainzTagReconciliationReport, String> {
     let p = path_override.as_deref().map(std::path::Path::new);
     crate::services::musicbrainz::reconcile_musicbrainz_from_physical_flacs(&state.db, p).await
+}
+
+/// Revisiones de contradicciones de metadatos (`metadata_reviews`, 0126).
+/// Sin `status` solo devuelve las pendientes.
+pub async fn list_metadata_reviews_core(
+    db: &crate::db::DbPool,
+    status: Option<&str>,
+    track_id: Option<i64>,
+) -> Result<Vec<MetadataReview>, String> {
+    let filter = match status {
+        Some(value) => ReviewStatusFilter::parse(value)?,
+        None => ReviewStatusFilter::Pending,
+    };
+    metadata_review::list_reviews(db, filter, track_id).await
+}
+
+/// Cierra el lote de revisiones y aplica al catálogo los valores aceptados.
+pub async fn resolve_metadata_reviews_core(
+    db: &crate::db::DbPool,
+    decisions: &[MetadataReviewDecision],
+) -> Result<Vec<ResolvedReview>, String> {
+    let parsed = decisions
+        .iter()
+        .map(|decision| {
+            Ok((
+                decision.review_id,
+                MetadataResolution::parse(&decision.resolution)?,
+            ))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let mut conn = db
+        .acquire()
+        .await
+        .map_err(|e| format!("metadata review resolve connection failed: {e}"))?;
+    metadata_review::resolve_reviews(&mut conn, &parsed).await
+}
+
+/// Lista revisiones de contradicciones; `status` es `pending`, `closed` o
+/// `all`, y `trackId` acota a una pista. Leer no decide nada.
+#[tauri::command]
+pub async fn list_metadata_reviews(
+    state: State<'_, AppState>,
+    status: Option<String>,
+    track_id: Option<i64>,
+) -> Result<Vec<MetadataReview>, String> {
+    list_metadata_reviews_core(&state.db, status.as_deref(), track_id).await
+}
+
+/// Cierra revisiones con `keep_local`, `accept_provider` o `dismiss`.
+/// `accept_provider` escribe el valor elegido en el catálogo y la fila de la
+/// revisión queda como rastro (`resolved_value`, `resolved_at`). El lote es
+/// todo o nada.
+#[tauri::command]
+pub async fn resolve_metadata_reviews(
+    state: State<'_, AppState>,
+    decisions: Vec<MetadataReviewDecision>,
+) -> Result<Vec<ResolvedReview>, String> {
+    resolve_metadata_reviews_core(&state.db, &decisions).await
 }
 
 #[cfg(test)]

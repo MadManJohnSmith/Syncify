@@ -1627,7 +1627,27 @@ pub fn is_valid_account_state(state: &str) -> bool {
 /// #91: una cuenta cuya sesión se cerró tampoco sincroniza hasta reautenticar
 /// (ADR-0007 decisión 9). El estado de ciclo de vida sigue siendo el mismo;
 /// «sin sesión» es la marca `invalid_reason = logged_out`.
+///
+/// #444: es la puerta por la que pasa todo sync por cuenta (`start_sync_run`
+/// y el sync con cuenta explícita), así que una cuenta que la cruza refresca
+/// aquí su suscripción si la última lectura tiene 24 h o más (ADR-0007
+/// decisión 8). Best effort: el refresco nunca hace fallar el sync.
 pub async fn ensure_account_can_sync(db: &sqlx::SqlitePool, account_id: i64) -> Result<(), String> {
+    ensure_account_can_sync_with(
+        db,
+        account_id,
+        &crate::commands::account_subscription_refresh::ProductionSubscriptionReader,
+    )
+    .await
+}
+
+/// [`ensure_account_can_sync`] con el lector de suscripción inyectado.
+pub async fn ensure_account_can_sync_with(
+    db: &sqlx::SqlitePool,
+    account_id: i64,
+    reader: &dyn crate::commands::account_subscription_refresh::SubscriptionReader,
+) -> Result<(), String> {
+    use crate::commands::account_subscription_refresh as subscription;
     let row: Option<(String, Option<String>)> = sqlx::query_as(
         "SELECT COALESCE(state, 'enabled'), invalid_reason FROM accounts WHERE id = ?",
     )
@@ -1645,7 +1665,16 @@ pub async fn ensure_account_can_sync(db: &sqlx::SqlitePool, account_id: i64) -> 
             "AccountSessionClosed: account {} has no session; reauthenticate it",
             account_id
         )),
-        Some(_) => Ok(()),
+        Some(_) => {
+            subscription::refresh_subscription_best_effort(
+                db,
+                account_id,
+                subscription::RefreshTrigger::Sync,
+                reader,
+            )
+            .await;
+            Ok(())
+        }
     }
 }
 

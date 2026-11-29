@@ -1236,6 +1236,9 @@ fn main() {
             commands::set_playlist_conflict_mode,
             commands::list_playlist_conflict_reviews,
             commands::resolve_playlist_conflict_review,
+            // #75: casi duplicados de playlist (diff y fusión manual)
+            commands::get_playlist_duplicates,
+            commands::resolve_playlist_duplicate,
             // Dependency Management
             commands::check_dependencies,
             commands::install_dependency,
@@ -1306,6 +1309,9 @@ fn main() {
             // P06b (#414): ajuste de crossfade (KV; 0 = gapless).
             commands::get_crossfade_settings,
             commands::set_crossfade_settings,
+            // P07b (#415): ganancia de reproducción, separada del etiquetado.
+            commands::get_playback_gain_settings,
+            commands::set_playback_gain_settings,
             commands::get_loudness_stats,
             commands::get_download_settings,
             commands::save_download_settings,
@@ -1368,6 +1374,9 @@ fn main() {
             // Metadata Tab
             commands::update_track_metadata,
             commands::get_metadata_stats,
+            // 80c (#437): revisión y resolución de contradicciones de metadatos.
+            commands::list_metadata_reviews,
+            commands::resolve_metadata_reviews,
             commands::ediciones_de_pista,
             commands::resolver_aparicion_de_pista,
             commands::get_tracks_needing_metadata,
