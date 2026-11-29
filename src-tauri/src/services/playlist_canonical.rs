@@ -16,6 +16,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{SqliteConnection, SqlitePool};
 
+use crate::services::playlist_duplicates::{
+    forget_playlist, reconcile_name_group, union_merged_groups, NameGroupMember,
+};
+
 /// Modos de conflicto de una playlist remota (ADR-0006 decisión 23).
 pub const PLAYLIST_CONFLICT_EDITABLE: &str = "editable";
 pub const PLAYLIST_CONFLICT_PROVIDER_WINS: &str = "gana_proveedor";
@@ -837,6 +841,7 @@ struct Candidate {
     playlist_id: i64,
     content_hash: String,
     track_count: i64,
+    track_ids: BTreeSet<i64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1098,9 +1103,30 @@ pub async fn canonicalize_playlist_in_conn(
             }
         }
 
-        for candidates in groups.into_values() {
+        // #75: los casi duplicados (>= 90 % Jaccard) se registran para
+        // revisión; solo un par fusionado a mano une sus grupos exactos.
+        let members: Vec<NameGroupMember<'_>> = groups
+            .values()
+            .flatten()
+            .map(|candidate| NameGroupMember {
+                playlist_id: candidate.playlist_id,
+                content_hash: &candidate.content_hash,
+                track_ids: &candidate.track_ids,
+            })
+            .collect();
+        let merged_pairs =
+            reconcile_name_group(&mut *conn, &normalized_name, playlist_id, &members).await?;
+        let groups = union_merged_groups(
+            groups.into_values().collect(),
+            |candidate: &Candidate| candidate.playlist_id,
+            &merged_pairs,
+        );
+
+        for candidates in groups {
             persist_group(&mut *conn, &normalized_name, candidates).await?;
         }
+    } else {
+        forget_playlist(&mut *conn, playlist_id).await?;
     }
 
     prune_empty_canonicals(&mut *conn).await?;
@@ -1419,6 +1445,7 @@ async fn load_candidate(
         playlist_id,
         content_hash: format!("{:x}", hasher.finalize()),
         track_count: track_ids.len() as i64,
+        track_ids,
     })
 }
 
@@ -2479,6 +2506,16 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(incomplete_states, 2);
+
+        // El código de canonicalización corre siempre sobre el esquema completo:
+        // la app aplica todas las migraciones pendientes antes de usarlo (las
+        // posteriores, como 0129 de casi duplicados, son tablas que lee).
+        for migration in migrator.iter().filter(|migration| migration.version > 118) {
+            sqlx::raw_sql(&migration.sql)
+                .execute(&pool)
+                .await
+                .unwrap_or_else(|error| panic!("{} aplica tras 0118: {error}", migration.version));
+        }
 
         // Una re-expansión real vuelve a capturar la declaración del proveedor.
         sqlx::query("UPDATE playlist_sources SET synced_at = CURRENT_TIMESTAMP")

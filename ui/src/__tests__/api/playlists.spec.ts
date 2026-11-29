@@ -22,6 +22,8 @@ import {
     listPlaylistConflictReviews,
     resolvePlaylistConflictReview,
     refreshPlaylist,
+    getPlaylistDuplicates,
+    resolvePlaylistDuplicate,
 } from '@/api/playlists';
 import { mockInvoke, resetMocks } from '../setup';
 
@@ -457,6 +459,64 @@ describe('playlist_conflict_api_test', () => {
         expect(capturedArgs).toEqual({ reviewId: 11, resolution: 'provider' });
         expect(review.status).toBe('resolved_provider');
         expect(review.resolved_at).toBe('now');
+    });
+});
+
+describe('playlist_duplicates_ipc_contract_test (#75)', () => {
+    beforeEach(() => {
+        resetMocks();
+        vi.clearAllMocks();
+    });
+
+    it('getPlaylistDuplicates normaliza el par y su diff', async () => {
+        let captured: { cmd: string; args: any } | null = null;
+        mockInvoke((cmd, args) => {
+            captured = { cmd, args };
+            return [
+                {
+                    review_id: 3,
+                    playlist_id: 4,
+                    other_playlist_id: 9,
+                    other_playlist_name: 'Mix',
+                    status: 'possible_duplicate',
+                    shared_tracks: 9,
+                    union_tracks: 10,
+                    similarity_permille: 900,
+                    only_in_playlist: [{ track_id: 1, title: 'A' }],
+                    detected_at: 'now',
+                },
+            ];
+        });
+
+        const pairs = await getPlaylistDuplicates(4);
+        expect(captured).toEqual({ cmd: 'get_playlist_duplicates', args: { playlistId: 4 } });
+        expect(pairs).toHaveLength(1);
+        expect(pairs[0].status).toBe('possible_duplicate');
+        expect(pairs[0].similarity_permille).toBe(900);
+        expect(pairs[0].only_in_playlist).toEqual([{ track_id: 1, title: 'A', artist_name: null }]);
+        expect(pairs[0].only_in_other).toEqual([]);
+        expect(pairs[0].other_service_name).toBeNull();
+        expect(pairs[0].decided_at).toBeNull();
+    });
+
+    it('getPlaylistDuplicates devuelve lista vacía ante null', async () => {
+        mockInvoke(() => null);
+        expect(await getPlaylistDuplicates(4)).toEqual([]);
+    });
+
+    it('resolvePlaylistDuplicate envía la decisión explícita', async () => {
+        let captured: { cmd: string; args: any } | null = null;
+        mockInvoke((cmd, args) => {
+            captured = { cmd, args };
+            return [{ review_id: 3, playlist_id: 4, other_playlist_id: 9, status: 'merged' }];
+        });
+
+        const pairs = await resolvePlaylistDuplicate(4, 9, 'merge');
+        expect(captured).toEqual({
+            cmd: 'resolve_playlist_duplicate',
+            args: { playlistId: 4, otherPlaylistId: 9, decision: 'merge' },
+        });
+        expect(pairs[0].status).toBe('merged');
     });
 });
 

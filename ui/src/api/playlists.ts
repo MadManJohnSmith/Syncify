@@ -16,6 +16,9 @@ import type {
     PlaylistConflictReviewStatus,
     PlaylistConflictState,
     PlaylistConflictResolution,
+    PlaylistDuplicateCandidate,
+    PlaylistDuplicateDecision,
+    PlaylistDuplicateDiffTrack,
     SmartPlaylistPreview,
     SmartPlaylistPreviewTrack,
 } from './types';
@@ -129,6 +132,62 @@ export async function resolvePlaylistConflictReview(
     });
     if (resolution === 'provider') invalidateLibraryPages('playlist');
     return normalizeConflictReview(raw);
+}
+
+// ==============================================
+// PLAYLIST NEAR-DUPLICATES (#75)
+// ==============================================
+
+function normalizeDuplicateDiffTrack(raw: unknown): PlaylistDuplicateDiffTrack {
+    const rec = asRecord(raw);
+    return {
+        track_id: asNumber(rec?.track_id),
+        title: asString(rec?.title),
+        artist_name: typeof rec?.artist_name === 'string' ? rec.artist_name : null,
+    };
+}
+
+function normalizeDuplicateCandidate(raw: unknown): PlaylistDuplicateCandidate {
+    const rec = asRecord(raw);
+    return {
+        review_id: asNumber(rec?.review_id),
+        playlist_id: asNumber(rec?.playlist_id),
+        other_playlist_id: asNumber(rec?.other_playlist_id),
+        other_playlist_name: asString(rec?.other_playlist_name),
+        other_service_name: typeof rec?.other_service_name === 'string' ? rec.other_service_name : null,
+        other_account_name: typeof rec?.other_account_name === 'string' ? rec.other_account_name : null,
+        status: asString(rec?.status) === 'merged' ? 'merged' : 'possible_duplicate',
+        shared_tracks: asNumber(rec?.shared_tracks),
+        union_tracks: asNumber(rec?.union_tracks),
+        similarity_permille: asNumber(rec?.similarity_permille),
+        only_in_playlist: asArray(rec?.only_in_playlist).map(normalizeDuplicateDiffTrack),
+        only_in_other: asArray(rec?.only_in_other).map(normalizeDuplicateDiffTrack),
+        detected_at: asString(rec?.detected_at),
+        decided_at: typeof rec?.decided_at === 'string' ? rec.decided_at : null,
+    };
+}
+
+/** Casi duplicados de una playlist (pendientes y fusionados) con su diff. */
+export async function getPlaylistDuplicates(playlistId: number): Promise<PlaylistDuplicateCandidate[]> {
+    const raw = await invokeCommand<unknown>('get_playlist_duplicates', { playlistId });
+    return asArray(raw).map(normalizeDuplicateCandidate);
+}
+
+/**
+ * Decide un par: `merge` agrupa ambas playlists en una canónica sin borrar
+ * filas; `dismiss` lo descarta o separa un par ya fusionado.
+ */
+export async function resolvePlaylistDuplicate(
+    playlistId: number,
+    otherPlaylistId: number,
+    decision: PlaylistDuplicateDecision
+): Promise<PlaylistDuplicateCandidate[]> {
+    const raw = await invokeCommand<unknown>('resolve_playlist_duplicate', {
+        playlistId,
+        otherPlaylistId,
+        decision,
+    });
+    return asArray(raw).map(normalizeDuplicateCandidate);
 }
 
 // ==============================================
@@ -720,5 +779,7 @@ export const playlistsApi = {
     setPlaylistConflictMode,
     listPlaylistConflictReviews,
     resolvePlaylistConflictReview,
+    getPlaylistDuplicates,
+    resolvePlaylistDuplicate,
 };
 

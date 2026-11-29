@@ -1236,6 +1236,9 @@ fn main() {
             commands::set_playlist_conflict_mode,
             commands::list_playlist_conflict_reviews,
             commands::resolve_playlist_conflict_review,
+            // #75: casi duplicados de playlist (diff y fusión manual)
+            commands::get_playlist_duplicates,
+            commands::resolve_playlist_duplicate,
             // Dependency Management
             commands::check_dependencies,
             commands::install_dependency,
