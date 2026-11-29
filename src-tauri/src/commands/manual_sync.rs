@@ -9,15 +9,16 @@
 //! - **playlist individual**: el listado de playlists se recorre, pero solo se
 //!   expande la pedida, en cada cuenta que la aporta.
 //!
-//! El encolado no vive aquí: la puerta por servicio del orquestador serializa
-//! las peticiones del mismo servicio y deja correr en paralelo las de
-//! servicios distintos. Lo que este módulo decide es el alcance: qué
+//! El encolado no vive aquí: la cola por servicio del scheduler
+//! (`sync_scheduler::request_manual_turn`) y la puerta del orquestador
+//! serializan las peticiones del mismo servicio y dejan correr en paralelo las
+//! de servicios distintos. Lo que este módulo decide es el alcance: qué
 //! preferencias ve la corrida y qué colecciones puede certificar al terminar
 //! (`ImportPreferences::swept_count_collections`).
 
 use crate::commands::{
     perform_get_service_import_preferences, perform_sync_service_with_emitter, AppState,
-    ImportPreferences, ServiceSyncResult, SyncProgressEmitter, SyncProgressEvent,
+    ImportPreferences, ServiceSyncResult, SyncProgressEmitter,
 };
 use crate::sync::source::SyncScope;
 use serde::Serialize;
@@ -121,11 +122,10 @@ async fn service_of_account(db: &sqlx::SqlitePool, account_id: i64) -> Result<St
         .ok_or_else(|| format!("AccountNotFound: account {} does not exist", account_id))
 }
 
-/// Lanza la corrida por el orquestador. Si el servicio ya tiene una corrida
-/// activa, primero avisa con la fase `queued` de `sync-progress`: la petición
-/// espera su turno en la puerta del orquestador y no cancela a la que corre
-/// (ADR-0006, decisión 31). El aviso sale de aquí y no del orquestador para
-/// no alterar la secuencia de eventos de los demás llamadores.
+/// Lanza la corrida por el orquestador pidiendo turno a la cola por servicio
+/// del scheduler (`sync_scheduler::request_manual_turn`, #463): si el servicio
+/// ya tiene una corrida activa, la petición avisa con la fase `queued` y espera
+/// su turno sin cancelar a la que corre (ADR-0006, decisión 31).
 async fn run_or_queue<E: SyncProgressEmitter>(
     db: &sqlx::SqlitePool,
     service: &str,
@@ -133,21 +133,13 @@ async fn run_or_queue<E: SyncProgressEmitter>(
     prefs: ImportPreferences,
     emitter: Option<&E>,
 ) -> Result<ServiceSyncResult, String> {
-    if let Some(emitter) = emitter {
-        if crate::services::concurrency_manager::service_sync_gate_busy(service) {
-            emitter.emit_sync_progress(&SyncProgressEvent::running(
-                service,
-                Some(account_id),
-                "queued",
-                0,
-                None,
-                format!("Waiting for the running {} sync to finish...", service),
-                0,
-                0,
-            ));
-        }
-    }
-    perform_sync_service_with_emitter(db, service, Some(account_id), Some(prefs), emitter).await
+    crate::sync_scheduler::request_manual_turn(
+        service,
+        Some(account_id),
+        emitter,
+        perform_sync_service_with_emitter(db, service, Some(account_id), Some(prefs), emitter),
+    )
+    .await
 }
 
 /// Sincroniza una cuenta con el alcance pedido. La participación de la

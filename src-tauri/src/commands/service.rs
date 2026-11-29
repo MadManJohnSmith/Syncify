@@ -9109,8 +9109,15 @@ pub async fn sync_service(
     account_id: Option<i64>,
     preferences: Option<ImportPreferences>,
 ) -> Result<ServiceSyncResult, String> {
-    perform_sync_service_with_emitter(&state.db, &service, account_id, preferences, Some(&app))
-        .await
+    // #463: la petición manual pide turno a la cola por servicio del scheduler;
+    // si el servicio ya sincroniza, se anuncia `queued` y espera detrás.
+    crate::sync_scheduler::request_manual_turn(
+        &service,
+        account_id,
+        Some(&app),
+        perform_sync_service_with_emitter(&state.db, &service, account_id, preferences, Some(&app)),
+    )
+    .await
 }
 
 #[cfg(test)]
