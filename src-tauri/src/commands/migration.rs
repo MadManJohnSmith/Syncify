@@ -18,7 +18,8 @@ use crate::models::{
     MigrationProgress, MigrationReport, MigrationTemplate, PlaylistPreview,
 };
 use crate::services::migration_journal::{
-    record_journal_entry, JournalCollection, NewJournalEntry, Preexistence,
+    execute_undo, list_journal, record_journal_entry, JournalCollection, JournalEntry,
+    NewJournalEntry, Preexistence, UndoGateway, UndoReport,
 };
 use crate::services::playlist_migration::{
     mirror_playlist, ExistingPlaylist, PlaylistMirrorOptions, PlaylistMirrorRequest,
@@ -1808,6 +1809,168 @@ impl DestinationClients {
         }
         Ok(directory)
     }
+}
+
+/// M07b (#426): undo gateway over the destination clients already resolved for
+/// a finished job. Only collections with a real removal method on the client
+/// are declared supported; playlists and playlist memberships have no delete
+/// surface in this tree, so undo reports them as `undo_unsupported` instead of
+/// pretending they were removed.
+struct DestinationUndoGateway {
+    clients: DestinationClients,
+    service: String,
+    account_id: i64,
+}
+
+impl DestinationUndoGateway {
+    fn new(clients: DestinationClients, service: &str, account_id: i64) -> Self {
+        Self {
+            clients,
+            service: service.to_string(),
+            account_id,
+        }
+    }
+
+    /// Numeric destination ids (Qobuz and Tidal) arrive from the journal as
+    /// strings. An id that does not parse fails the item instead of silently
+    /// removing something else.
+    fn numeric_id(&self, entry: &JournalEntry) -> Result<i64, String> {
+        entry.destination_id.parse::<i64>().map_err(|e| {
+            format!(
+                "{} destination id '{}' is not numeric: {}",
+                self.service, entry.destination_id, e
+            )
+        })
+    }
+}
+
+impl UndoGateway for DestinationUndoGateway {
+    fn destination_service(&self) -> &str {
+        &self.service
+    }
+
+    fn destination_account_id(&self) -> i64 {
+        self.account_id
+    }
+
+    fn supports(&self, collection: JournalCollection) -> bool {
+        match collection {
+            JournalCollection::Tracks => {
+                self.clients.qobuz.is_some()
+                    || self.clients.tidal.is_some()
+                    || self.clients.spotify.is_some()
+                    || self.clients.deezer.is_some()
+                    || self.clients.soundcloud.is_some()
+                    || self.clients.apple_music.is_some()
+            }
+            JournalCollection::Albums => {
+                self.clients.qobuz.is_some()
+                    || self.clients.tidal.is_some()
+                    || self.clients.spotify.is_some()
+                    || self.clients.apple_music.is_some()
+            }
+            JournalCollection::Artists => {
+                self.clients.qobuz.is_some()
+                    || self.clients.tidal.is_some()
+                    || self.clients.spotify.is_some()
+            }
+            // No destination client in this tree can delete a playlist or a
+            // track inside one, so undo never risks deleting a user playlist.
+            JournalCollection::Playlists | JournalCollection::PlaylistTracks => false,
+        }
+    }
+
+    async fn remove(&self, entry: &JournalEntry) -> Result<(), String> {
+        match entry.collection {
+            JournalCollection::Tracks => {
+                if let Some(ref client) = self.clients.qobuz {
+                    client.remove_favorite_track(self.numeric_id(entry)?).await
+                } else if let Some(ref client) = self.clients.tidal {
+                    client.remove_favorite_track(self.numeric_id(entry)?).await
+                } else if let Some(ref client) = self.clients.spotify {
+                    client.remove_saved_track(&entry.destination_id).await
+                } else if let Some(ref client) = self.clients.deezer {
+                    client.remove_from_favorites(&entry.destination_id).await
+                } else if let Some(ref client) = self.clients.soundcloud {
+                    client.remove_from_favorites(&entry.destination_id).await
+                } else if let Some(ref client) = self.clients.apple_music {
+                    client.remove_from_favorites(&entry.destination_id).await
+                } else {
+                    Err(format!(
+                        "{} client unavailable; the favorite could not be removed",
+                        self.service
+                    ))
+                }
+            }
+            JournalCollection::Albums => {
+                if let Some(ref client) = self.clients.qobuz {
+                    client.remove_favorite_album(&entry.destination_id).await
+                } else if let Some(ref client) = self.clients.tidal {
+                    client.remove_favorite_album(self.numeric_id(entry)?).await
+                } else if let Some(ref client) = self.clients.spotify {
+                    client.remove_saved_album(&entry.destination_id).await
+                } else if let Some(ref client) = self.clients.apple_music {
+                    client
+                        .remove_album_from_library(&entry.destination_id)
+                        .await
+                } else {
+                    Err(format!(
+                        "{} client unavailable; the album could not be removed",
+                        self.service
+                    ))
+                }
+            }
+            JournalCollection::Artists => {
+                if let Some(ref client) = self.clients.qobuz {
+                    client.remove_favorite_artist(self.numeric_id(entry)?).await
+                } else if let Some(ref client) = self.clients.tidal {
+                    client.remove_favorite_artist(self.numeric_id(entry)?).await
+                } else if let Some(ref client) = self.clients.spotify {
+                    client.unfollow_artist(&entry.destination_id).await
+                } else {
+                    Err(format!(
+                        "{} client unavailable; the artist could not be unfollowed",
+                        self.service
+                    ))
+                }
+            }
+            JournalCollection::Playlists | JournalCollection::PlaylistTracks => Err(format!(
+                "{} does not allow removing {:?} items",
+                self.service, entry.collection
+            )),
+        }
+    }
+}
+
+/// Resolve the job's destination account and execute the best-effort undo over
+/// its real client. Guards run before any destination write: an unknown,
+/// unfinished or account-less job never builds a gateway.
+async fn run_migration_undo(db: &sqlx::SqlitePool, job_id: &str) -> Result<UndoReport, String> {
+    let job: Option<(String, Option<i64>)> = sqlx::query_as(
+        "SELECT destination_service, destination_account_id FROM migration_jobs WHERE id = ?",
+    )
+    .bind(job_id)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| format!("Failed to read migration job {}: {}", job_id, e))?;
+    let (destination_service, account_id) =
+        job.ok_or_else(|| format!("Migration job {} not found", job_id))?;
+    let account_id = account_id.ok_or_else(|| {
+        format!(
+            "Migration job {} has no destination account; its journal cannot be undone",
+            job_id
+        )
+    })?;
+    let clients =
+        DestinationClients::for_destination(db, &destination_service, Some(account_id)).await;
+    if !clients.available() {
+        return Err(format!(
+            "Destination account {} for {} is unavailable; nothing was undone",
+            account_id, destination_service
+        ));
+    }
+    let gateway = DestinationUndoGateway::new(clients, &destination_service, account_id);
+    execute_undo(db, job_id, &gateway).await
 }
 
 /// Adaptador del gateway de escritura de PL06 (#159) sobre los clientes ya
@@ -4902,6 +5065,28 @@ pub async fn retry_failed_items_with_gateway<
     Ok(retried)
 }
 
+/// M07b (#426): the destination objects a job wrote, in journal order. Each
+/// row carries the destination service, the account and whether the object
+/// existed before the job.
+#[tauri::command]
+pub async fn get_migration_journal(
+    state: State<'_, AppState>,
+    job_id: String,
+) -> Result<Vec<JournalEntry>, String> {
+    list_journal(&state.db, &job_id).await
+}
+
+/// M07b (#426): best-effort undo of what a finished job created. Only rows the
+/// job created are attempted; preexisting and unknown memberships are skipped,
+/// and every provider refusal or unsupported collection is reported per item.
+#[tauri::command]
+pub async fn undo_migration(
+    state: State<'_, AppState>,
+    job_id: String,
+) -> Result<UndoReport, String> {
+    run_migration_undo(&state.db, &job_id).await
+}
+
 /// Delete a migration job
 #[tauri::command]
 pub async fn delete_migration(
@@ -5129,6 +5314,7 @@ pub async fn manual_match_item(
 #[cfg(test)]
 mod migration_tests {
     use super::*;
+    use crate::services::migration_journal::JournalState;
     use sqlx::sqlite::SqlitePoolOptions;
 
     /// Minimal schema for `DestinationClients::for_destination`: only the two
@@ -6055,5 +6241,178 @@ mod migration_tests {
             .map(|e| e.destination_id.as_str())
             .collect();
         assert_eq!(planned, vec!["created"]);
+    }
+
+    // ===== M07b (#426): journal and undo IPC =====
+
+    async fn setup_journal_ipc_db() -> sqlx::SqlitePool {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("Failed to create test database");
+        sqlx::migrate!("./migrations")
+            .run(&pool)
+            .await
+            .expect("Failed to migrate test database");
+        pool
+    }
+
+    fn mock_journal_app(pool: sqlx::SqlitePool) -> tauri::App<tauri::test::MockRuntime> {
+        use tauri::Manager;
+
+        let app = tauri::test::mock_app();
+        app.manage(crate::AppState {
+            db: pool,
+            worker_state: crate::worker::DownloadWorkerState::new(2),
+            enrichment_state: crate::EnrichmentWorkerState::new(),
+            concurrency_manager: std::sync::Arc::new(crate::services::ConcurrencyManager::new()),
+        });
+        app
+    }
+
+    async fn seed_journal_job(
+        pool: &sqlx::SqlitePool,
+        status: &str,
+        with_destination_account: bool,
+        credentials_json: Option<&str>,
+    ) -> Option<i64> {
+        let account: i64 = sqlx::query_scalar(
+            "INSERT INTO accounts (service_id, credentials_json, email)
+             SELECT id, ?, 'dest@test.dev' FROM services WHERE name = 'qobuz' RETURNING id",
+        )
+        .bind(credentials_json)
+        .fetch_one(pool)
+        .await
+        .expect("destination account");
+        let destination_account_id = with_destination_account.then_some(account);
+        sqlx::query(
+            "INSERT INTO migration_jobs
+                 (id, source_service, destination_service, options, status, destination_account_id)
+             VALUES ('ipc-job', 'spotify', 'qobuz', '{}', ?, ?)",
+        )
+        .bind(status)
+        .bind(destination_account_id)
+        .execute(pool)
+        .await
+        .expect("migration job");
+        destination_account_id
+    }
+
+    async fn record_ipc_entries(pool: &sqlx::SqlitePool, account: Option<i64>) {
+        for (destination_id, preexistence) in [
+            ("qb-created", Preexistence::Created),
+            ("qb-owned", Preexistence::Preexisting),
+        ] {
+            record_journal_entry(
+                pool,
+                &NewJournalEntry {
+                    job_id: "ipc-job",
+                    item_id: None,
+                    destination_service: "qobuz",
+                    destination_account_id: account,
+                    collection: JournalCollection::Tracks,
+                    container_id: None,
+                    destination_id,
+                    preexistence,
+                },
+            )
+            .await
+            .expect("journal entry");
+        }
+    }
+
+    #[tokio::test]
+    async fn get_migration_journal_ipc_lists_destination_account_and_preexistence() {
+        use tauri::Manager;
+
+        let db = setup_journal_ipc_db().await;
+        let account = seed_journal_job(&db, "completed", true, Some("{}"))
+            .await
+            .expect("destination account");
+        record_ipc_entries(&db, Some(account)).await;
+        let app = mock_journal_app(db);
+
+        let entries = get_migration_journal(app.state::<crate::AppState>(), "ipc-job".to_string())
+            .await
+            .expect("journal IPC");
+        assert_eq!(entries.len(), 2);
+        assert!(entries
+            .iter()
+            .all(|entry| entry.destination_service == "qobuz"
+                && entry.destination_account_id == Some(account)));
+        assert_eq!(entries[0].destination_id, "qb-created");
+        assert_eq!(entries[0].preexistence, Preexistence::Created);
+        assert_eq!(entries[1].destination_id, "qb-owned");
+        assert_eq!(entries[1].preexistence, Preexistence::Preexisting);
+    }
+
+    #[tokio::test]
+    async fn undo_migration_ipc_refuses_a_running_job_before_any_write() {
+        use tauri::Manager;
+
+        let db = setup_journal_ipc_db().await;
+        let account = seed_journal_job(
+            &db,
+            "running",
+            true,
+            Some(r#"{"user_auth_token":"test-token"}"#),
+        )
+        .await
+        .expect("destination account");
+        record_ipc_entries(&db, Some(account)).await;
+        let app = mock_journal_app(db.clone());
+
+        let error = undo_migration(app.state::<crate::AppState>(), "ipc-job".to_string())
+            .await
+            .expect_err("an unfinished job cannot be undone");
+        assert!(error.contains("still running"), "unexpected error: {error}");
+        let states: Vec<JournalState> = list_journal(&db, "ipc-job")
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.state)
+            .collect();
+        assert_eq!(states, vec![JournalState::Active, JournalState::Active]);
+    }
+
+    #[tokio::test]
+    async fn undo_migration_ipc_refuses_a_job_without_destination_account() {
+        use tauri::Manager;
+
+        let db = setup_journal_ipc_db().await;
+        let _ = seed_journal_job(&db, "completed", false, Some("{}")).await;
+        record_ipc_entries(&db, None).await;
+        let app = mock_journal_app(db);
+
+        let error = undo_migration(app.state::<crate::AppState>(), "ipc-job".to_string())
+            .await
+            .expect_err("a job without an account cannot be undone");
+        assert!(
+            error.contains("no destination account"),
+            "unexpected error: {error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn undo_migration_ipc_reports_an_unavailable_destination_client() {
+        use tauri::Manager;
+
+        let db = setup_journal_ipc_db().await;
+        let account = seed_journal_job(&db, "completed", true, None)
+            .await
+            .expect("destination account");
+        record_ipc_entries(&db, Some(account)).await;
+        let app = mock_journal_app(db.clone());
+
+        let error = undo_migration(app.state::<crate::AppState>(), "ipc-job".to_string())
+            .await
+            .expect_err("a missing client must not fake a removal");
+        assert!(error.contains("unavailable"), "unexpected error: {error}");
+        assert!(list_journal(&db, "ipc-job")
+            .await
+            .unwrap()
+            .iter()
+            .all(|entry| entry.state == JournalState::Active));
     }
 }

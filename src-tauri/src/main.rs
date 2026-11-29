@@ -1375,6 +1375,8 @@ fn main() {
             commands::start_migration,
             commands::cancel_migration,
             commands::retry_failed_items,
+            commands::get_migration_journal,
+            commands::undo_migration,
             commands::delete_migration,
             commands::get_migration_templates,
             commands::save_migration_template,

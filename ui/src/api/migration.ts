@@ -2,10 +2,12 @@
  * Migration API wrappers - Sprint 6
  */
 import { invoke } from '@tauri-apps/api/core';
-import { asArray, asNumber, asRecord } from './normalize';
+import { asArray, asNumber, asRecord, asString, optionalNumber, optionalString } from './normalize';
 import type {
     MigrationJob,
     MigrationItem,
+    MigrationJournalEntry,
+    MigrationUndoReport,
     MigrationTemplate,
     MigrationOptions,
     MigrationPreviewResult,
@@ -158,6 +160,68 @@ export async function retryFailedItems(jobId: string): Promise<number> {
 }
 
 // ==============================================
+// JOURNAL AND BEST-EFFORT UNDO (M07b)
+// ==============================================
+
+/**
+ * Destination objects a migration job wrote, in journal order. Each row says
+ * where it went (service and account) and whether it existed before the job.
+ */
+export async function getMigrationJournal(jobId: string): Promise<MigrationJournalEntry[]> {
+    const raw = await invoke<unknown>('get_migration_journal', { jobId });
+    return asArray<Record<string, unknown>>(raw).map(normalizeJournalEntry);
+}
+
+/**
+ * Best-effort undo of what a finished job created. The backend only attempts
+ * rows the job created; provider refusals and unsupported collections come
+ * back per item, never as a fake removal.
+ */
+export async function undoMigration(jobId: string): Promise<MigrationUndoReport> {
+    const raw = await invoke<unknown>('undo_migration', { jobId });
+    return normalizeUndoReport(raw);
+}
+
+function normalizeJournalEntry(raw: Record<string, unknown>): MigrationJournalEntry {
+    return {
+        id: asNumber(raw.id),
+        job_id: asString(raw.job_id),
+        item_id: optionalNumber(raw.item_id) ?? null,
+        destination_service: asString(raw.destination_service),
+        destination_account_id: optionalNumber(raw.destination_account_id) ?? null,
+        collection: asString(raw.collection, 'tracks') as MigrationJournalEntry['collection'],
+        container_id: optionalString(raw.container_id),
+        destination_id: asString(raw.destination_id),
+        preexistence: asString(raw.preexistence, 'unknown') as MigrationJournalEntry['preexistence'],
+        state: asString(raw.state, 'active') as MigrationJournalEntry['state'],
+        undo_error: optionalString(raw.undo_error),
+        undo_attempted_at: optionalString(raw.undo_attempted_at),
+        created_at: asString(raw.created_at),
+    };
+}
+
+function normalizeUndoReport(raw: unknown): MigrationUndoReport {
+    const rec = asRecord(raw) ?? {};
+    return {
+        job_id: asString(rec.job_id),
+        undone: asNumber(rec.undone),
+        failed: asNumber(rec.failed),
+        unsupported: asNumber(rec.unsupported),
+        skipped_preexisting: asNumber(rec.skipped_preexisting),
+        skipped_unknown: asNumber(rec.skipped_unknown),
+        skipped_already_undone: asNumber(rec.skipped_already_undone),
+        skipped_account_missing: asNumber(rec.skipped_account_missing),
+        items: asArray<Record<string, unknown>>(rec.items).map(item => ({
+            journal_id: asNumber(item.journal_id),
+            collection: asString(item.collection, 'tracks') as MigrationJournalEntry['collection'],
+            destination_id: asString(item.destination_id),
+            state: asString(item.state, 'active') as MigrationJournalEntry['state'],
+            error: optionalString(item.error),
+        })),
+    };
+}
+
+// ==============================================
 // MIGRATION TEMPLATES
 // ==============================================
 
@@ -245,6 +309,8 @@ export const migrationApi = {
     startMigration,
     cancelMigration,
     retryFailedItems,
+    getMigrationJournal,
+    undoMigration,
     getMigrationTemplates,
     saveMigrationTemplate,
     deleteMigrationTemplate,
