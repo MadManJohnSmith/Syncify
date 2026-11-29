@@ -193,6 +193,34 @@ export function onPlayerAdvanced(cb: (advanced: PlayerAdvanced) => void): Promis
     });
 }
 
+/** Estado honesto del prefetch gapless (#136). */
+export interface PlayerPrefetchState {
+    seq: number;
+    /** `queued` encadenada sin hueco; `unavailable`/`failed` habrá hueco. */
+    state: 'queued' | 'unavailable' | 'failed';
+    entryId?: string;
+    error?: string;
+}
+
+/** Suscripción a `player:prefetch-state` (P05, #136). */
+export function onPlayerPrefetchState(
+    cb: (state: PlayerPrefetchState) => void,
+): Promise<UnlistenFn> {
+    return listen<{
+        seq: number;
+        state: 'queued' | 'unavailable' | 'failed';
+        entry_id?: string;
+        error?: string;
+    }>(TauriEvents.PLAYER_PREFETCH_STATE, (event) => {
+        cb({
+            seq: event.payload.seq,
+            state: event.payload.state,
+            entryId: event.payload.entry_id,
+            error: event.payload.error,
+        });
+    });
+}
+
 /** Delta de una entrada tras promoción o cambio de su motivo de promoción. */
 export function onPlayerQueueEntryChanged(
     cb: (entry: PlaybackQueueEntryDto) => void,

@@ -30,7 +30,7 @@ use crate::commands::playback_queue::{
     perform_get_playback_queue, perform_rebuild_cycle, perform_set_current_entry,
     perform_set_position, PlaybackQueueEntryDto, PlaybackQueueSnapshot,
 };
-use crate::services::playback_session::{lock_core, PlayerState};
+use crate::services::playback_session::{lock_core, GaplessAdvanced, PlayerState};
 use crate::services::stream_cache::StreamCacheState;
 
 /// Payload de `player:advanced`: la carga que el backend abrió al avanzar.
@@ -249,6 +249,10 @@ async fn open_decided<R: tauri::Runtime>(
             )
             .await?
     };
+    // #136: el avance normal también deja preparada la siguiente entrada; si
+    // no hay fichero todavía, el evento honesto lo dirá y el fin de pista
+    // volverá a decidir con la cola real.
+    crate::services::playback_session::spawn_gapless_prefetch(app.clone(), result.seq);
     Ok(PlayerAdvancedPayload {
         seq: result.seq,
         track_id: decided.track_id,
@@ -348,6 +352,62 @@ pub async fn run_manual_previous<R: tauri::Runtime>(
 /// saltar al historial (paridad con la UI desde la fase 1).
 #[cfg(target_os = "linux")]
 pub const PREVIOUS_RESTART_SECS: f64 = 3.0;
+
+/// Aplica la transición de cola de un relevo YA encadenado en el motor
+/// (#136): el audio de la siguiente entrada ya suena, así que no se vuelve a
+/// cargar. Si la cola cambió desde el prefetch, manda la cola y se carga la
+/// entrada decidida (con corte, pero correcta).
+pub async fn run_gapless_advance<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    seq: u64,
+    entry_id: &str,
+) -> Result<Option<PlayerAdvancedPayload>, String> {
+    let db = app.state::<crate::AppState>().db.clone();
+    let snapshot = perform_get_playback_queue(&db).await?;
+    let Some(decided) = apply_decision(&db, decide_auto_advance(&snapshot), None).await? else {
+        // La cola ya no manda reproducir: parar en vez de dejar sonando una
+        // entrada que dejó de ser la actual.
+        let state = app.state::<PlayerState>();
+        let cache = app.state::<StreamCacheState>();
+        state.stop(&cache)?;
+        return Ok(None);
+    };
+    if decided.entry_id != entry_id {
+        return open_decided(app, &snapshot, decided).await.map(Some);
+    }
+    // El audio ya lleva unos milisegundos de la pista nueva: la posición
+    // persistida debe reflejarlo, no un 0 que la UI pintaría como reinicio.
+    if let Some(position) = app.state::<PlayerState>().position() {
+        perform_set_position(&db, position.as_secs_f64()).await?;
+    }
+    crate::services::playback_session::spawn_gapless_prefetch(app.clone(), seq);
+    Ok(Some(PlayerAdvancedPayload {
+        seq,
+        track_id: decided.track_id,
+        service_id: decided.service_id,
+        service_track_id: decided.service_track_id,
+        entry_id: decided.entry_id,
+        previous_entry_id: None,
+    }))
+}
+
+/// Relevo gapless lanzado por el ticker cuando el motor ya cambió de pista.
+pub fn spawn_gapless_advance<R: tauri::Runtime + 'static>(
+    app: AppHandle<R>,
+    advanced: GaplessAdvanced,
+) {
+    tauri::async_runtime::spawn(async move {
+        match run_gapless_advance(&app, advanced.seq, &advanced.entry_id).await {
+            Ok(Some(payload)) => {
+                let _ = app.emit("player:advanced", &payload);
+            }
+            Ok(None) => {}
+            Err(e) => {
+                tracing::warn!("avance gapless de cola falló tras el relevo del motor: {e}");
+            }
+        }
+    });
+}
 
 /// Avance automático lanzado por el ticker cuando `player:ended` se emite.
 /// Jamás escala: un fallo (sin fuente, red caída, BD ocupada) deja la
