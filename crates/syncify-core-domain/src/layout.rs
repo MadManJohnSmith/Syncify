@@ -152,6 +152,28 @@ pub struct TrackLayoutContext<'a> {
     pub format: &'a str,
     pub bit_depth: Option<i32>,
     pub sample_rate: Option<f64>,
+    /// Servicio que sirvió el audio (`Qobuz`, `Tidal`, ...). Nunca la cuenta.
+    pub source: Option<&'a str>,
+    pub isrc: Option<&'a str>,
+    pub mb_track_id: Option<&'a str>,
+    pub mb_release_id: Option<&'a str>,
+    pub barcode: Option<&'a str>,
+    pub catalog_number: Option<&'a str>,
+    pub label: Option<&'a str>,
+    pub genre: Option<&'a str>,
+    pub release_type: Option<&'a str>,
+    pub media: Option<&'a str>,
+    pub composer: Option<&'a str>,
+    pub work: Option<&'a str>,
+}
+
+/// Resultado de resolver una ruta con las plantillas configuradas.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackPathResolution {
+    pub path: PathBuf,
+    /// Placeholders que el renderer no reconoce. Se retiran de la ruta para no
+    /// dejar llaves literales; el llamador puede avisar con esta lista.
+    pub unknown_variables: Vec<String>,
 }
 
 /// Structured Library Layout Engine
@@ -299,8 +321,18 @@ impl LibraryLayout {
         )
     }
 
-    /// Path to Track File resolved dynamically from template configuration
+    /// Path to Track File resolved dynamically from template configuration.
+    ///
+    /// Los placeholders desconocidos se retiran de la ruta en lugar de quedar
+    /// literales. [`Self::resolve_track_path_report`] expone cuáles fueron para
+    /// que el llamador pueda avisar.
     pub fn resolve_track_path(&self, ctx: &TrackLayoutContext) -> PathBuf {
+        self.resolve_track_path_report(ctx).path
+    }
+
+    /// Igual que [`Self::resolve_track_path`], devolviendo también los
+    /// placeholders desconocidos retirados de las plantillas.
+    pub fn resolve_track_path_report(&self, ctx: &TrackLayoutContext) -> TrackPathResolution {
         let album_artist = self.effective_album_artist(ctx);
         let safe_artist = sanitize_filename(ctx.artist);
         let safe_album_artist = if is_various_artists(album_artist) {
@@ -323,33 +355,84 @@ impl LibraryLayout {
 
         let orig_date_str = ctx.original_date.unwrap_or(&year_str);
 
+        let quality = match (ctx.bit_depth, ctx.sample_rate) {
+            (Some(bit_depth), Some(sample_rate)) => {
+                format!("{}-{}", bit_depth, (sample_rate / 1000.0).round() as i64)
+            }
+            _ => String::new(),
+        };
+        let sample_rate_str = ctx
+            .sample_rate
+            .map(|rate| (rate.round() as i64).to_string())
+            .unwrap_or_default();
+        let bit_depth_str = ctx
+            .bit_depth
+            .map(|depth| depth.to_string())
+            .unwrap_or_default();
+        let first_letter = album_artist
+            .chars()
+            .find(|c| c.is_alphanumeric())
+            .map(|c| c.to_string())
+            .unwrap_or_default();
+        let first_letter_upper = first_letter.to_uppercase();
+
+        let values: Vec<(&str, String)> = vec![
+            ("AlbumArtist", safe_album_artist),
+            ("Artist", safe_artist),
+            ("Album", safe_album),
+            ("Year", year_str.clone()),
+            ("OriginalDate", orig_date_str.to_string()),
+            ("Date", orig_date_str.to_string()),
+            ("Title", safe_title),
+            ("TrackNumber:pad2", format!("{:02}", ctx.track_number)),
+            ("TrackNumber", ctx.track_number.to_string()),
+            ("DiscNumber:pad2", format!("{:02}", ctx.disc_number)),
+            ("DiscNumber", ctx.disc_number.to_string()),
+            ("Format:lower", ext_clean.to_lowercase()),
+            ("Format", ext_clean.to_string()),
+            ("Quality", quality),
+            ("SampleRate", sample_rate_str),
+            ("BitDepth", bit_depth_str),
+            ("Source", sanitized_template_value(ctx.source)),
+            ("ISRC", sanitized_template_value(ctx.isrc)),
+            ("MBTrackID", sanitized_template_value(ctx.mb_track_id)),
+            ("MBReleaseID", sanitized_template_value(ctx.mb_release_id)),
+            ("Barcode", sanitized_template_value(ctx.barcode)),
+            (
+                "CatalogNumber",
+                sanitized_template_value(ctx.catalog_number),
+            ),
+            ("Label", sanitized_template_value(ctx.label)),
+            ("Genre", sanitized_template_value(ctx.genre)),
+            ("ReleaseType", sanitized_template_value(ctx.release_type)),
+            ("Media", sanitized_template_value(ctx.media)),
+            ("Composer", sanitized_template_value(ctx.composer)),
+            ("Work", sanitized_template_value(ctx.work)),
+            ("FirstLetter", first_letter),
+            ("FirstLetter:upper", first_letter_upper.clone()),
+            ("ArtistInitial", first_letter_upper),
+        ];
+
         // 1. Substitute Folder Template
-        let mut folder_rel = self.config.folder_template.clone();
+        let mut folder_template = self.config.folder_template.clone();
         if year_str.is_empty() {
-            folder_rel = folder_rel
+            folder_template = folder_template
                 .replace("[{Year}] ", "")
                 .replace("[{Year}]", "")
                 .replace("{Year} - ", "")
                 .replace("{Year} ", "");
         }
-        folder_rel = folder_rel
-            .replace("{AlbumArtist}", &safe_album_artist)
-            .replace("{Artist}", &safe_artist)
-            .replace("{Album}", &safe_album)
-            .replace("{Year}", &year_str)
-            .replace("{OriginalDate}", orig_date_str)
-            .replace("{Title}", &safe_title)
-            .replace("{DiscNumber:pad2}", &format!("{:02}", ctx.disc_number))
-            .replace("{DiscNumber}", &ctx.disc_number.to_string());
+        let (folder_rel, mut unknown_variables) = render_template(&folder_template, &values);
 
         // Clean folder parts and apply space replacements
         let mut folder_parts: Vec<String> = folder_rel
             .split('/')
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
             .map(|p| {
                 let s = sanitize_filename(p);
                 self.apply_space_replacement(&s)
             })
-            .filter(|p| !p.is_empty())
             .collect();
 
         let max_len = if self.config.max_path_length > 0 {
@@ -389,25 +472,20 @@ impl LibraryLayout {
             || album_artist.eq_ignore_ascii_case("VA")
             || album_artist.eq_ignore_ascii_case("Various");
 
-        let mut file_base = self.config.file_template.clone();
+        let mut file_template = self.config.file_template.clone();
 
         // If template doesn't specify track artist for Various Artists, inject artist for clarity
-        if is_va && !file_base.contains("{Artist}") && !file_base.contains("{AlbumArtist}") {
-            file_base = "{TrackNumber:pad2} - {Artist} - {Title}".to_string();
+        if is_va && !file_template.contains("{Artist}") && !file_template.contains("{AlbumArtist}")
+        {
+            file_template = "{TrackNumber:pad2} - {Artist} - {Title}".to_string();
         }
 
-        file_base = file_base
-            .replace("{TrackNumber:pad2}", &format!("{:02}", ctx.track_number))
-            .replace("{TrackNumber}", &ctx.track_number.to_string())
-            .replace("{Title}", &safe_title)
-            .replace("{Artist}", &safe_artist)
-            .replace("{AlbumArtist}", &safe_album_artist)
-            .replace("{Album}", &safe_album)
-            .replace("{Year}", &year_str)
-            .replace("{DiscNumber:pad2}", &format!("{:02}", ctx.disc_number))
-            .replace("{DiscNumber}", &ctx.disc_number.to_string())
-            .replace("{Format:lower}", &ext_clean.to_lowercase())
-            .replace("{Format}", ext_clean);
+        let (file_base, file_unknown_variables) = render_template(&file_template, &values);
+        for variable in file_unknown_variables {
+            if !unknown_variables.contains(&variable) {
+                unknown_variables.push(variable);
+            }
+        }
 
         let safe_file_base = sanitize_filename(&file_base);
         let safe_file_base = self.apply_space_replacement(&safe_file_base);
@@ -437,7 +515,10 @@ impl LibraryLayout {
             }
         }
 
-        final_path
+        TrackPathResolution {
+            path: final_path,
+            unknown_variables,
+        }
     }
 
     /// Path to Lyrics File (`.lrc`): matching the exact base name and folder of the track
@@ -509,6 +590,46 @@ impl LibraryLayout {
         }
         text.to_string()
     }
+}
+
+/// Sanea un valor opcional de plantilla. Un valor ausente o vacío se resuelve
+/// a cadena vacía (el token desaparece), no a `Unknown`.
+fn sanitized_template_value(value: Option<&str>) -> String {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(sanitize_filename)
+        .unwrap_or_default()
+}
+
+/// Sustituye los placeholders `{Nombre}` de `template`.
+///
+/// Un placeholder no reconocido se retira y se devuelve en la lista para que
+/// el llamador avise; nunca queda literal en la ruta. Los valores ya vienen
+/// saneados y no se vuelven a interpretar como plantilla.
+fn render_template(template: &str, values: &[(&str, String)]) -> (String, Vec<String>) {
+    let mut output = String::with_capacity(template.len());
+    let mut unknown_variables = Vec::new();
+    let mut rest = template;
+
+    while let Some(open) = rest.find('{') {
+        output.push_str(&rest[..open]);
+        let after_open = &rest[open + 1..];
+        let Some(close) = after_open.find('}') else {
+            output.push_str(&rest[open..]);
+            return (output, unknown_variables);
+        };
+        let name = &after_open[..close];
+        if let Some((_, value)) = values.iter().find(|(key, _)| *key == name) {
+            output.push_str(value);
+        } else if !unknown_variables.iter().any(|seen| seen == name) {
+            unknown_variables.push(name.to_string());
+        }
+        rest = &after_open[close + 1..];
+    }
+
+    output.push_str(rest);
+    (output, unknown_variables)
 }
 
 /// Recorta `s` a lo sumo `max_bytes` sin partir un carácter UTF-8 multi-byte.
@@ -691,6 +812,7 @@ mod tests {
             format: "flac",
             bit_depth: Some(24),
             sample_rate: Some(96000.0),
+            ..Default::default()
         };
 
         let resolved = layout.resolve_track_path(&ctx);
@@ -750,6 +872,7 @@ mod tests {
             format: "flac",
             bit_depth: Some(16),
             sample_rate: Some(44100.0),
+            ..Default::default()
         };
         let track_path = layout.resolve_track_path(&ctx);
         let dir = track_path
@@ -759,6 +882,167 @@ mod tests {
         assert_eq!(
             dir,
             PathBuf::from("/Music").join("Daft Punk").join("Discovery")
+        );
+    }
+
+    fn extended_template_config(
+        folder_template: &str,
+        file_template: &str,
+    ) -> FolderFileTemplateConfig {
+        FolderFileTemplateConfig {
+            folder_template: folder_template.to_string(),
+            file_template: file_template.to_string(),
+            artist_separator: ", ".to_string(),
+            replace_spaces_with: None,
+            max_path_length: 255,
+        }
+    }
+
+    fn extended_template_context() -> TrackLayoutContext<'static> {
+        TrackLayoutContext {
+            artist: "Daft Punk",
+            album_artist: Some("Daft Punk"),
+            album: "Discovery",
+            title: "One More Time",
+            year: Some(2001),
+            original_date: Some("2001-03-12"),
+            track_number: 1,
+            track_total: Some(14),
+            disc_number: 1,
+            total_discs: 1,
+            format: "flac",
+            bit_depth: Some(24),
+            sample_rate: Some(96000.0),
+            source: Some("Qobuz"),
+            isrc: Some("GBDUW0000059"),
+            mb_track_id: Some("9f4e7d18-3c2b-4b5f-9a02-6d1f3b8c7e10"),
+            mb_release_id: Some("1e0eee38-a9f6-49bf-84de-e53f85bc47b7"),
+            barcode: Some("0724354265828"),
+            catalog_number: Some("CDP 7 46001 2"),
+            label: Some("Parlophone"),
+            genre: Some("Electronic"),
+            release_type: Some("Album"),
+            media: Some("CD"),
+            composer: Some("Thomas Bangalter"),
+            work: Some("Discovery"),
+        }
+    }
+
+    #[test]
+    fn test_template_substitutes_quality_source_and_identifiers() {
+        let config = extended_template_config(
+            "{AlbumArtist}/[{Year}] {Album} [{Quality}] [{Source}] [{Label}] [{CatalogNumber}]",
+            "{TrackNumber:pad2} - {Title} [{ISRC}] [{MBReleaseID}].{Format:lower}",
+        );
+        let layout = LibraryLayout::with_config("/Music", config);
+
+        let resolution = layout.resolve_track_path_report(&extended_template_context());
+
+        assert!(resolution.unknown_variables.is_empty());
+        assert_eq!(
+            resolution.path,
+            PathBuf::from("/Music")
+                .join("Daft Punk")
+                .join("[2001] Discovery [24-96] [Qobuz] [Parlophone] [CDP 7 46001 2]")
+                .join(
+                    "01 - One More Time [GBDUW0000059] [1e0eee38-a9f6-49bf-84de-e53f85bc47b7].flac"
+                )
+        );
+    }
+
+    #[test]
+    fn test_template_quality_sample_rate_and_bit_depth_are_derived() {
+        let config = extended_template_config(
+            "{Quality}/{SampleRate}/{BitDepth}",
+            "{TrackNumber:pad2} - {Title}.{Format:lower}",
+        );
+        let layout = LibraryLayout::with_config("/Music", config);
+
+        let path = layout.resolve_track_path(&extended_template_context());
+
+        assert_eq!(
+            path,
+            PathBuf::from("/Music")
+                .join("24-96")
+                .join("96000")
+                .join("24")
+                .join("01 - One More Time.flac")
+        );
+    }
+
+    #[test]
+    fn test_template_first_letter_organization() {
+        let config = extended_template_config(
+            "{FirstLetter:upper}/{ArtistInitial}/{AlbumArtist}/{Album}",
+            "{TrackNumber:pad2} - {Title}.{Format:lower}",
+        );
+        let layout = LibraryLayout::with_config("/Music", config);
+
+        let path = layout.resolve_track_path(&extended_template_context());
+
+        assert_eq!(
+            path,
+            PathBuf::from("/Music")
+                .join("D")
+                .join("D")
+                .join("Daft Punk")
+                .join("Discovery")
+                .join("01 - One More Time.flac")
+        );
+    }
+
+    #[test]
+    fn test_unknown_template_variable_is_removed_and_reported() {
+        let config = extended_template_config(
+            "{AlbumArtist}/{UnknownFolder}/{Album}",
+            "{TrackNumber:pad2} - {Title}{UnknownSuffix}.{Format:lower}",
+        );
+        let layout = LibraryLayout::with_config("/Music", config);
+
+        let resolution = layout.resolve_track_path_report(&extended_template_context());
+
+        assert_eq!(
+            resolution.unknown_variables,
+            vec!["UnknownFolder".to_string(), "UnknownSuffix".to_string()]
+        );
+        assert_eq!(
+            resolution.path,
+            PathBuf::from("/Music")
+                .join("Daft Punk")
+                .join("Discovery")
+                .join("01 - One More Time.flac")
+        );
+        assert!(!resolution.path.to_string_lossy().contains('{'));
+    }
+
+    #[test]
+    fn test_missing_optional_metadata_never_leaves_placeholder_or_account() {
+        let config = extended_template_config(
+            "{AlbumArtist}/{Composer}/{Work}/{AccountEmail}",
+            "{TrackNumber:pad2} - {Title}{Composer}.{Format:lower}",
+        );
+        let layout = LibraryLayout::with_config("/Music", config);
+        let mut ctx = extended_template_context();
+        ctx.composer = None;
+        ctx.work = None;
+
+        let resolution = layout.resolve_track_path_report(&ctx);
+
+        assert_eq!(
+            resolution.unknown_variables,
+            vec!["AccountEmail".to_string()]
+        );
+        let rendered = resolution.path.to_string_lossy();
+        assert!(
+            !rendered.contains('{') && !rendered.contains('}'),
+            "{rendered}"
+        );
+        assert!(!rendered.contains('@'), "{rendered}");
+        assert_eq!(
+            resolution.path,
+            PathBuf::from("/Music")
+                .join("Daft Punk")
+                .join("01 - One More Time.flac")
         );
     }
 

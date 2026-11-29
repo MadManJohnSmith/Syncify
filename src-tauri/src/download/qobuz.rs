@@ -2429,6 +2429,21 @@ impl QobuzDownloader {
                 .or_else(|| Some(artist_name.clone()));
             let work_val = track.work.clone();
 
+            // #458: metadatos extendidos para las variables de plantilla. Se
+            // capturan antes del bloque de tagging para que sigan vivos al
+            // resolver la ruta de promoción.
+            let mut resolved_musicbrainz_release_id: Option<String> = None;
+            let mut resolved_catalog_number: Option<String> = None;
+            let mut resolved_label = label_val.clone();
+            let mut resolved_genre = track
+                .album
+                .as_ref()
+                .and_then(|a| a.genre.as_ref())
+                .map(|g| g.name.clone());
+            let mut resolved_release_type: Option<String> = None;
+            let mut resolved_media: Option<String> = None;
+            let mut resolved_barcode = barcode_val.clone();
+
             let mut has_lyrics_cached = false;
             let mut has_cover_cached = false;
             let mut has_mb_cached = false;
@@ -2782,18 +2797,22 @@ impl QobuzDownloader {
 
                 if let Some(lbl) = enriched.label.value() {
                     flac_meta.label = Some(lbl.to_string());
+                    resolved_label = Some(lbl.to_string());
                 }
                 if let Some(cat) = enriched.catalog_number.value() {
                     flac_meta.catalog_number = Some(cat.to_string());
+                    resolved_catalog_number = Some(cat.to_string());
                 }
                 if let Some(bc) = enriched.barcode.value() {
                     flac_meta.barcode = Some(bc.to_string());
+                    resolved_barcode = Some(bc.to_string());
                 }
                 if let Some(od) = enriched.original_date.value() {
                     flac_meta.original_date = Some(od.to_string());
                 }
                 if let Some(rtype) = enriched.release_type.value() {
                     flac_meta.release_type = Some(rtype.to_string());
+                    resolved_release_type = Some(rtype.to_string());
                 }
                 if let Some(rstat) = enriched.release_status.value() {
                     flac_meta.release_status = Some(rstat.to_string());
@@ -2803,6 +2822,7 @@ impl QobuzDownloader {
                 }
                 if let Some(genre) = enriched.genre.value() {
                     flac_meta.genre = Some(genre.to_string());
+                    resolved_genre = Some(genre.to_string());
                 } else if let Some(ref g) = track
                     .album
                     .as_ref()
@@ -2810,6 +2830,7 @@ impl QobuzDownloader {
                     .map(|g| g.name.clone())
                 {
                     flac_meta.genre = Some(g.clone());
+                    resolved_genre = Some(g.clone());
                 }
                 if let Some(style) = enriched.style.value() {
                     flac_meta.style = Some(style.to_string());
@@ -2831,6 +2852,7 @@ impl QobuzDownloader {
                 }
                 if let Some(media_t) = enriched.media_type.value() {
                     flac_meta.media_type = Some(media_t.to_string());
+                    resolved_media = Some(media_t.to_string());
                 }
                 if let Some(lang) = enriched.language.value() {
                     flac_meta.language = Some(lang.to_string());
@@ -2860,6 +2882,7 @@ impl QobuzDownloader {
                 }
                 if let Some(mb_relid) = enriched.musicbrainz_release_id.value() {
                     flac_meta.musicbrainz_album_id = Some(mb_relid.to_string());
+                    resolved_musicbrainz_release_id = Some(mb_relid.to_string());
                 }
                 if let Some(mb_rgid) = enriched.musicbrainz_release_group_id.value() {
                     flac_meta.musicbrainz_release_group_id = Some(mb_rgid.to_string());
@@ -3063,9 +3086,31 @@ impl QobuzDownloader {
                 format: ext,
                 bit_depth: Some(real_bit_depth),
                 sample_rate: Some(real_sample_rate),
+                source: Some("Qobuz"),
+                isrc: isrc_val.as_deref(),
+                mb_track_id: resolved_musicbrainz_id
+                    .as_deref()
+                    .or(request.musicbrainz_recording_id.as_deref()),
+                mb_release_id: resolved_musicbrainz_release_id.as_deref(),
+                barcode: resolved_barcode.as_deref(),
+                catalog_number: resolved_catalog_number.as_deref(),
+                label: resolved_label.as_deref(),
+                genre: resolved_genre.as_deref(),
+                release_type: resolved_release_type.as_deref(),
+                media: resolved_media.as_deref(),
+                composer: composer.as_deref(),
+                work: work_val.as_deref(),
             };
 
-            let raw_final_path = layout.resolve_track_path(&layout_ctx);
+            let resolution = layout.resolve_track_path_report(&layout_ctx);
+            if !resolution.unknown_variables.is_empty() {
+                tracing::warn!(
+                    track = %track.title,
+                    variables = ?resolution.unknown_variables,
+                    "Variables de plantilla desconocidas retiradas de la ruta de destino"
+                );
+            }
+            let raw_final_path = resolution.path;
             let final_path = layout.resolve_unique_path(&raw_final_path);
             let target_dir = final_path.parent().unwrap_or(&out_dir);
             tokio::fs::create_dir_all(target_dir).await?;

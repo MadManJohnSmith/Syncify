@@ -509,6 +509,7 @@ async fn test_configured_download_path_respected_in_library_layout() {
         format: "flac",
         bit_depth: Some(24),
         sample_rate: Some(96000.0),
+        ..Default::default()
     };
 
     let resolved_path = layout.resolve_track_path(&ctx);

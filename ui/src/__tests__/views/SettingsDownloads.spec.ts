@@ -288,4 +288,43 @@ describe('SettingsDownloads.vue', () => {
     expect((pathInput.element as HTMLInputElement).value).toBe('/Volumes/Audio/Lossless')
     expect(wrapper.text()).toContain('5 parallel threads')
   })
+
+  it('offers only presets whose variables the renderer substitutes', async () => {
+    const wrapper = mount(SettingsDownloads)
+    await flushPromises()
+
+    const presetSelect = wrapper.find('[data-testid="preset-template-select"]')
+    const presets = presetSelect.findAll('option').map(option => option.element.value).filter(value => value !== 'Custom')
+    expect(presets).toContain('Archival')
+
+    for (const preset of presets) {
+      await presetSelect.setValue(preset)
+      await flushPromises()
+      expect(wrapper.find('[data-testid="unknown-template-variables"]').exists(), preset).toBe(false)
+      const folder = (wrapper.find('[data-testid="folder-template-input"]').element as HTMLInputElement).value
+      const file = (wrapper.find('[data-testid="file-template-input"]').element as HTMLInputElement).value
+      expect(`${folder}/${file}`, preset).not.toMatch(/\{(Bitrate|Codec|Conductor|Orchestra|Opus)\}/)
+    }
+    wrapper.unmount()
+  })
+
+  it('substitutes extended template variables and flags unsupported ones', async () => {
+    const wrapper = mount(SettingsDownloads)
+    await flushPromises()
+
+    await wrapper.find('[data-testid="folder-template-input"]').setValue('{Quality}/{AlbumArtist}/{Album}')
+    await wrapper.find('[data-testid="file-template-input"]').setValue('{TrackNumber:pad2} - {Title} [{ISRC}]')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('24-96/Queen/A Night at the Opera')
+    expect(wrapper.text()).toContain('01 - Bohemian Rhapsody [GBUM71029604]')
+
+    await wrapper.find('[data-testid="folder-template-input"]').setValue('{AccountEmail}/{Album}')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('Unknown variables are removed from the generated path:')
+    expect(wrapper.text()).toContain('{AccountEmail}')
+    expect(wrapper.text()).not.toContain('{AccountEmail}/A Night at the Opera')
+    wrapper.unmount()
+  })
 })
