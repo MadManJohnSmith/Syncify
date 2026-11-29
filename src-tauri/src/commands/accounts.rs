@@ -1246,7 +1246,9 @@ pub async fn get_service_fallback_account_ids(
     service_name: &str,
     preferred_account_id: Option<i64>,
 ) -> Result<Vec<i64>, String> {
-    let rows: Vec<AccountFallbackRow> = sqlx::query_as(
+    // #443: una suscripción no vigente deja de enrutar descargas (ADR-0007
+    // decisión 8); el predicado es de `account_subscription`.
+    let query = format!(
         r#"
         SELECT a.id, a.is_active, IFNULL(a.credentials_invalid, 0) as credentials_invalid,
                a.streaming_entitled
@@ -1261,12 +1263,15 @@ pub async fn get_service_fallback_account_ids(
           -- reautenticar (ADR-0007 decisión 9). No se excluyen otras
           -- credenciales inválidas: su taxonomía y pausa son de #87.
           AND IFNULL(a.invalid_reason, '') <> 'logged_out'
+          AND {routes}
         "#,
-    )
-    .bind(service_name)
-    .fetch_all(db)
-    .await
-    .map_err(|e| e.to_string())?;
+        routes = crate::services::account_subscription::ROUTES_DOWNLOADS_SQL,
+    );
+    let rows: Vec<AccountFallbackRow> = sqlx::query_as(&query)
+        .bind(service_name)
+        .fetch_all(db)
+        .await
+        .map_err(|e| e.to_string())?;
 
     // Ordered here rather than in SQL: a single ORDER BY that has to invert a
     // -1/0/1 tri-state AND put invalid rows last reads worse than this, and the
@@ -3205,6 +3210,10 @@ mod accounts_tests {
                 streaming_entitled INTEGER NOT NULL DEFAULT -1,
                 -- #85: ciclo de vida de cuenta; el fixture replica la migración 0107.
                 state TEXT NOT NULL DEFAULT 'enabled',
+                -- #443: vigencia de suscripción; el fixture replica la migración 0127.
+                subscription_status TEXT NOT NULL DEFAULT 'unknown',
+                subscription_valid_until TEXT,
+                subscription_checked_at TEXT,
                 UNIQUE(service_id, email)
             )
         "#,

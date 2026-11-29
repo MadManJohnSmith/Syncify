@@ -509,7 +509,11 @@ mod tests {
                 streaming_entitled INTEGER NOT NULL DEFAULT -1,
                 entitlement_checked_at TEXT,
                 -- #85: ciclo de vida de cuenta; el fixture replica la migración 0107.
-                state TEXT NOT NULL DEFAULT 'enabled'
+                state TEXT NOT NULL DEFAULT 'enabled',
+                -- #443: vigencia de suscripción; el fixture replica la migración 0127.
+                subscription_status TEXT NOT NULL DEFAULT 'unknown',
+                subscription_valid_until TEXT,
+                subscription_checked_at TEXT
             );",
         )
         .execute(&pool)

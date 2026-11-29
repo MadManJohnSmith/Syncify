@@ -1389,7 +1389,7 @@ async fn build_candidates(
         let ranked = if let Some(cached) = accounts_by_service.get(&service_key) {
             cached.clone()
         } else {
-            let account_rows: Vec<AccountRow> = sqlx::query_as(
+            let query = format!(
                 r#"
                 SELECT a.id, a.is_active, IFNULL(a.credentials_invalid, 0) as credentials_invalid,
                        a.streaming_entitled
@@ -1399,12 +1399,16 @@ async fn build_candidates(
                   -- #85 ciclo de vida: una cuenta desactivada o archivada deja de
                   -- recibir descargas; ni primaria ni como fallback de hermanas.
                   AND a.state = 'enabled'
+                  -- #443: tampoco una cuya suscripción no esté vigente.
+                  AND {routes}
                 "#,
-            )
-            .bind(&row.service_name)
-            .fetch_all(db)
-            .await
-            .unwrap_or_default();
+                routes = crate::services::account_subscription::ROUTES_DOWNLOADS_SQL,
+            );
+            let account_rows: Vec<AccountRow> = sqlx::query_as(&query)
+                .bind(&row.service_name)
+                .fetch_all(db)
+                .await
+                .unwrap_or_default();
 
             let ranked = rank_accounts(
                 account_rows,
