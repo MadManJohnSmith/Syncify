@@ -1131,6 +1131,282 @@ pub async fn set_playback_gain_settings(
     perform_set_playback_gain_settings(&state.db, settings).await
 }
 
+// ==============================================
+// P09b (#428): PLAYER EQUALIZER (KV)
+// ==============================================
+//
+// El motor de EQ (#427, `syncify_player::eq`) es el primer eslabón de la
+// cadena de ADR-0011: hasta diez bandas, plano por defecto, y `from_bands([])`
+// no filtra ninguna muestra.
+//
+// El ajuste se persiste en la KV `settings` como un JSON acotado, el mismo
+// patrón que crossfade (#414) y ganancia de reproducción (#415). Esta lane
+// tiene prohibida una migración nueva y `audio_processing_settings` es un
+// singleton de columnas fijas, así que una lista variable de bandas no cabe
+// sin tocar esquema. El JSON es el contrato de la capa Tauri; el motor solo
+// recibe `EqSettings`. La lectura satura valores corruptos (nunca rompe la
+// reproducción) y la escritura rechaza lo que quede fuera de rango.
+
+/// Clave KV del ajuste de EQ: `{"bands":[{kind,frequency_hz,q,gain_db}, ...]}`.
+pub const PLAYER_EQ_BANDS_KEY: &str = "player_eq_bands";
+
+/// Máximo de bandas persistidas (espejo del motor).
+pub const MAX_PLAYER_EQ_BANDS: usize = syncify_player::eq::MAX_EQ_BANDS;
+
+/// Rango de frecuencia que acepta la capa de preferencias, en Hz. El motor
+/// satura además a `0.45 * sample_rate` al diseñar el biquad.
+pub const MIN_PLAYER_EQ_FREQUENCY_HZ: f32 = syncify_player::eq::MIN_EQ_FREQUENCY_HZ;
+/// Techo de frecuencia del ajuste, en Hz.
+pub const MAX_PLAYER_EQ_FREQUENCY_HZ: f32 = 20_000.0;
+
+/// Rango de Q persistible.
+pub const MIN_PLAYER_EQ_Q: f32 = syncify_player::eq::MIN_EQ_Q;
+/// Techo de Q persistible.
+pub const MAX_PLAYER_EQ_Q: f32 = syncify_player::eq::MAX_EQ_Q;
+
+/// Ganancia máxima por banda, en dB (simétrica).
+pub const MAX_PLAYER_EQ_GAIN_DB: f32 = syncify_player::eq::MAX_EQ_GAIN_DB;
+
+/// Tipo de banda persistido. Es un enum cerrado: un payload con un tipo
+/// desconocido no entra al ajuste.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlayerEqBandKind {
+    /// Campana paramétrica.
+    Peak,
+    /// Estantería de bajos.
+    LowShelf,
+    /// Estantería de agudos.
+    HighShelf,
+    /// Paso bajo de 12 dB/octava.
+    LowPass,
+    /// Paso alto de 12 dB/octava.
+    HighPass,
+}
+
+impl PlayerEqBandKind {
+    fn to_engine(self) -> syncify_player::eq::BandKind {
+        use syncify_player::eq::BandKind;
+        match self {
+            Self::Peak => BandKind::Peak,
+            Self::LowShelf => BandKind::LowShelf,
+            Self::HighShelf => BandKind::HighShelf,
+            Self::LowPass => BandKind::LowPass,
+            Self::HighPass => BandKind::HighPass,
+        }
+    }
+
+    fn uses_gain(self) -> bool {
+        matches!(self, Self::Peak | Self::LowShelf | Self::HighShelf)
+    }
+}
+
+/// Una banda del ajuste de EQ expuesta a la UI.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PlayerEqBand {
+    /// Tipo de banda.
+    pub kind: PlayerEqBandKind,
+    /// Frecuencia central o de corte, en Hz.
+    pub frequency_hz: f32,
+    /// Q de la campana o pendiente de la estantería.
+    pub q: f32,
+    /// Ganancia en dB (ignorada en paso bajo y paso alto).
+    pub gain_db: f32,
+}
+
+impl PlayerEqBand {
+    fn to_engine(self) -> syncify_player::eq::EqBand {
+        syncify_player::eq::EqBand {
+            kind: self.kind.to_engine(),
+            frequency_hz: self.frequency_hz,
+            q: self.q,
+            gain_db: self.gain_db,
+        }
+    }
+}
+
+/// Ajuste de EQ completo: de 0 a [`MAX_PLAYER_EQ_BANDS`] bandas.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct PlayerEqSettings {
+    /// Bandas en el orden de la cascada. Vacío = plano.
+    #[serde(default)]
+    pub bands: Vec<PlayerEqBand>,
+}
+
+impl PlayerEqSettings {
+    /// Interpreta el ajuste para el motor nativo.
+    pub fn to_engine(&self) -> syncify_player::eq::EqSettings {
+        syncify_player::eq::EqSettings::from_bands(
+            self.bands.iter().copied().map(PlayerEqBand::to_engine),
+        )
+    }
+}
+
+fn normalize_eq_band(raw: &PlayerEqBand) -> PlayerEqBand {
+    let clamp = |value: f32, min: f32, max: f32, fallback: f32| {
+        if value.is_finite() {
+            value.clamp(min, max)
+        } else {
+            fallback
+        }
+    };
+    PlayerEqBand {
+        kind: raw.kind,
+        frequency_hz: clamp(
+            raw.frequency_hz,
+            MIN_PLAYER_EQ_FREQUENCY_HZ,
+            MAX_PLAYER_EQ_FREQUENCY_HZ,
+            MIN_PLAYER_EQ_FREQUENCY_HZ,
+        ),
+        q: clamp(raw.q, MIN_PLAYER_EQ_Q, MAX_PLAYER_EQ_Q, MIN_PLAYER_EQ_Q),
+        gain_db: if raw.kind.uses_gain() {
+            clamp(
+                raw.gain_db,
+                -MAX_PLAYER_EQ_GAIN_DB,
+                MAX_PLAYER_EQ_GAIN_DB,
+                0.0,
+            )
+        } else {
+            0.0
+        },
+    }
+}
+
+/// Satura un ajuste leído (frecuencia, Q y ganancia) y recorta a diez bandas.
+/// Es la vía de lectura: un valor corrupto degrada en vez de fallar.
+pub fn normalize_player_eq_settings(raw: &PlayerEqSettings) -> PlayerEqSettings {
+    PlayerEqSettings {
+        bands: raw
+            .bands
+            .iter()
+            .take(MAX_PLAYER_EQ_BANDS)
+            .map(normalize_eq_band)
+            .collect(),
+    }
+}
+
+/// Valida un ajuste recibido por IPC. No satura: un valor fuera de rango es un
+/// error del llamador, no un ajuste silencioso.
+pub fn validate_player_eq_settings(settings: &PlayerEqSettings) -> Result<(), String> {
+    if settings.bands.len() > MAX_PLAYER_EQ_BANDS {
+        return Err(format!(
+            "Invalid equalizer: at most {} bands are allowed (received {})",
+            MAX_PLAYER_EQ_BANDS,
+            settings.bands.len()
+        ));
+    }
+    for (index, band) in settings.bands.iter().enumerate() {
+        if !band.frequency_hz.is_finite()
+            || !(MIN_PLAYER_EQ_FREQUENCY_HZ..=MAX_PLAYER_EQ_FREQUENCY_HZ)
+                .contains(&band.frequency_hz)
+        {
+            return Err(format!(
+                "Invalid equalizer band {index}: frequency_hz '{}' must be between {} and {} Hz",
+                band.frequency_hz, MIN_PLAYER_EQ_FREQUENCY_HZ, MAX_PLAYER_EQ_FREQUENCY_HZ
+            ));
+        }
+        if !band.q.is_finite() || !(MIN_PLAYER_EQ_Q..=MAX_PLAYER_EQ_Q).contains(&band.q) {
+            return Err(format!(
+                "Invalid equalizer band {index}: q '{}' must be between {} and {}",
+                band.q, MIN_PLAYER_EQ_Q, MAX_PLAYER_EQ_Q
+            ));
+        }
+        if band.kind.uses_gain()
+            && (!band.gain_db.is_finite()
+                || !(-MAX_PLAYER_EQ_GAIN_DB..=MAX_PLAYER_EQ_GAIN_DB).contains(&band.gain_db))
+        {
+            return Err(format!(
+                "Invalid equalizer band {index}: gain_db '{}' must be between -{} and {} dB",
+                band.gain_db, MAX_PLAYER_EQ_GAIN_DB, MAX_PLAYER_EQ_GAIN_DB
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Lee el EQ persistido; ausente o corrupto significa plano. Una fila
+/// corrupta se registra, nunca se reescribe al leer.
+pub async fn perform_get_player_eq_settings(
+    db: &crate::DbPool,
+) -> Result<PlayerEqSettings, String> {
+    let raw: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
+        .bind(PLAYER_EQ_BANDS_KEY)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| format!("Database error reading equalizer settings: {}", e))?;
+
+    let Some(raw) = raw else {
+        return Ok(PlayerEqSettings::default());
+    };
+
+    match serde_json::from_str::<PlayerEqSettings>(&raw) {
+        Ok(parsed) => Ok(normalize_player_eq_settings(&parsed)),
+        Err(error) => {
+            tracing::warn!(
+                key = PLAYER_EQ_BANDS_KEY,
+                %error,
+                "Unparseable equalizer settings; treating them as flat"
+            );
+            Ok(PlayerEqSettings::default())
+        }
+    }
+}
+
+/// Persiste el EQ tras validarlo. La fila se escribe en una sola sentencia:
+/// bandas a medias no pueden quedar visibles.
+pub async fn perform_set_player_eq_settings(
+    db: &crate::DbPool,
+    settings: PlayerEqSettings,
+) -> Result<PlayerEqSettings, String> {
+    validate_player_eq_settings(&settings)?;
+    // Las bandas de paso no llevan ganancia: se normaliza antes de escribir
+    // para que la fila no guarde un valor que el motor ignora.
+    let settings = normalize_player_eq_settings(&settings);
+    let serialized = serde_json::to_string(&settings)
+        .map_err(|e| format!("Could not serialize equalizer settings: {}", e))?;
+
+    sqlx::query(
+        "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now')) \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+    )
+    .bind(PLAYER_EQ_BANDS_KEY)
+    .bind(&serialized)
+    .execute(db)
+    .await
+    .map_err(|e| format!("Failed to save equalizer settings: {}", e))?;
+
+    tracing::info!(bands = settings.bands.len(), "Equalizer settings updated");
+    Ok(settings)
+}
+
+/// Get the persisted player equalizer (flat when unset).
+#[tauri::command]
+pub async fn get_player_eq_settings(
+    state: State<'_, AppState>,
+) -> Result<PlayerEqSettings, String> {
+    perform_get_player_eq_settings(&state.db).await
+}
+
+/// Persist the player equalizer and apply it to the current playback.
+///
+/// El guardado y el swap de la fuente corren fuera del hilo de UI (comando
+/// asíncrono). Si la pista actual ya no se puede reabrir, el ajuste queda
+/// persistido para la próxima carga y se registra el fallo de aplicación.
+#[tauri::command]
+pub async fn set_player_eq_settings(
+    state: State<'_, AppState>,
+    player: State<'_, crate::services::playback_session::PlayerState>,
+    settings: PlayerEqSettings,
+) -> Result<PlayerEqSettings, String> {
+    let saved = perform_set_player_eq_settings(&state.db, settings).await?;
+    if let Err(error) = player.apply_eq(saved.to_engine()) {
+        tracing::warn!(
+            "Equalizer saved but could not be applied to the current track; it will apply on the next load: {error}"
+        );
+    }
+    Ok(saved)
+}
+
 /// Statistics on library audio loudness normalization
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct LoudnessStats {
