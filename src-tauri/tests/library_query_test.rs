@@ -1249,6 +1249,8 @@ async fn contador_de_albumes_cuenta_distintos_con_pistas_vivas() {
 ///   T3 «Gone Source»     — aparición en una playlist cuya fuente está marcada.
 ///   T4 «Gone Account»    — aparición de una cuenta desvinculada (logged_out).
 ///   T5 «Local List»      — fila de playlist local sin aparición (legacy).
+///   T6 «Mixed Evidence»  — una aparición viva y otra en cuarentena: el badge
+///                          y la cuenta solo cuentan la viva.
 async fn seed_appearances() -> SqlitePool {
     let pool = fresh_pool().await;
 
@@ -1263,7 +1265,7 @@ async fn seed_appearances() -> SqlitePool {
     sqlx::query(
         "INSERT INTO tracks (id, title) VALUES \
          (1, 'Only Appearance'), (2, 'Two Lists'), (3, 'Gone Source'), \
-         (4, 'Gone Account'), (5, 'Local List')",
+         (4, 'Gone Account'), (5, 'Local List'), (6, 'Mixed Evidence')",
     )
     .execute(&pool)
     .await
@@ -1306,7 +1308,9 @@ async fn seed_appearances() -> SqlitePool {
          (2, 1, 2, 2, 1, '2026-02-01', '2026-03-01'), \
          (2, 2, 1, 1, 7, '2026-02-02', '2026-03-02'), \
          (3, 3, 1, 1, 2, '2026-02-03', '2026-03-03'), \
-         (4, 4, 3, 2, 4, '2026-02-04', '2026-03-04')",
+         (4, 4, 3, 2, 4, '2026-02-04', '2026-03-04'), \
+         (6, 1, 2, 2, 2, '2026-02-05', '2026-03-05'), \
+         (6, 3, 1, 1, 9, '2026-02-06', '2026-03-06')",
     )
     .execute(&pool)
     .await
@@ -1352,7 +1356,7 @@ async fn pista_solo_en_aparicion_aparece_con_su_cuenta_y_coleccion() {
     // cuarentena por su origen (#77) y fuera por defecto.
     assert_eq!(
         appearance_ids(&pool, q()).await,
-        vec![1, 2, 5],
+        vec![1, 2, 5, 6],
         "total={}",
         result.total
     );
@@ -1373,11 +1377,11 @@ async fn pista_solo_en_aparicion_aparece_con_su_cuenta_y_coleccion() {
     // aparición, y el de colección playlist también.
     let mut by_account = q();
     by_account.account_ids = vec![2];
-    assert_eq!(appearance_ids(&pool, by_account).await, vec![1, 2]);
+    assert_eq!(appearance_ids(&pool, by_account).await, vec![1, 2, 6]);
 
     let mut by_collection = q();
     by_collection.collections = vec![CollectionFilter::Playlist];
-    assert_eq!(appearance_ids(&pool, by_collection).await, vec![1, 2, 5]);
+    assert_eq!(appearance_ids(&pool, by_collection).await, vec![1, 2, 5, 6]);
 }
 
 #[tokio::test]
@@ -1394,7 +1398,7 @@ async fn badge_de_playlist_cuenta_distintas_y_no_duplica_evidencia() {
     in_playlist.in_playlists = Some(true);
     assert_eq!(
         appearance_ids(&pool, in_playlist.clone()).await,
-        vec![1, 2, 5]
+        vec![1, 2, 5, 6]
     );
     assert_eq!(
         query_library(&pool, in_playlist)
@@ -1403,8 +1407,28 @@ async fn badge_de_playlist_cuenta_distintas_y_no_duplica_evidencia() {
             .counts
             .unwrap()
             .in_playlists,
-        3,
+        4,
         "el chip cuenta las pistas con al menos una playlist viva"
+    );
+}
+
+#[tokio::test]
+async fn aparicion_mixta_solo_cuenta_la_viva() {
+    let pool = seed_appearances().await;
+    let result = query_library(&pool, q()).await.unwrap();
+    let mixed = result
+        .tracks
+        .iter()
+        .find(|track| track.id == 6)
+        .expect("T6 tiene una aparición viva");
+    assert_eq!(
+        mixed.playlist_count, 1,
+        "la aparición en cuarentena no cuenta en modo Live"
+    );
+    assert_eq!(
+        mixed.imported_from.as_deref(),
+        Some("qobuz"),
+        "la cuenta de la aparición en cuarentena no se cuela en el badge"
     );
 }
 
@@ -1434,7 +1458,10 @@ async fn apariciones_en_cuarentena_se_excluyen_y_se_restauran() {
     let mut include_filtered = q();
     include_filtered.quarantine = QuarantineMode::Include;
     include_filtered.in_playlists = Some(true);
-    assert_eq!(appearance_ids(&pool, include_filtered).await, vec![1, 2, 5]);
+    assert_eq!(
+        appearance_ids(&pool, include_filtered).await,
+        vec![1, 2, 5, 6]
+    );
 
     // El origen reaparece: se retira la marca de la playlist y la cuenta se
     // reautentica. Sin tocar las apariciones, ambas vuelven.
@@ -1448,7 +1475,7 @@ async fn apariciones_en_cuarentena_se_excluyen_y_se_restauran() {
     .execute(&pool)
     .await
     .unwrap();
-    assert_eq!(appearance_ids(&pool, q()).await, vec![1, 2, 3, 4, 5]);
+    assert_eq!(appearance_ids(&pool, q()).await, vec![1, 2, 3, 4, 5, 6]);
 }
 
 #[tokio::test]

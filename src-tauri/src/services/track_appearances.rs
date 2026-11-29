@@ -255,8 +255,9 @@ pub fn appearance_row_matches_filter_sql(appearance: &str, filter: QuarantineFil
 }
 
 /// Condición SQL «la pista `track_alias` tiene alguna aparición que encaja con
-/// el modo de cuarentena» (viva, en cuarentena o cualquiera).
-pub fn appearance_matches_filter_sql(track_alias: &str, filter: QuarantineFilter) -> String {
+/// el modo de cuarentena» (viva, en cuarentena o cualquiera). Es distinta de
+/// [`appearance_row_matches_filter_sql`], que decide sobre UNA fila.
+pub fn track_has_matching_appearance_sql(track_alias: &str, filter: QuarantineFilter) -> String {
     match filter {
         QuarantineFilter::Live => live_appearance_sql(track_alias),
         QuarantineFilter::Gone => format!(

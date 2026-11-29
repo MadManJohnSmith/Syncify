@@ -569,7 +569,7 @@ fn live_playlist_sql(track_alias: &str) -> String {
 /// DISTINTAS, sin duplicar la misma playlist aunque la evidencia venga de una
 /// aparición, una fila legacy y una pertenencia a la vez.
 fn playlist_count_sql(track_alias: &str, filter: QuarantineFilter) -> String {
-    let appearance = track_appearances::appearance_matches_filter_sql(track_alias, filter);
+    let appearance = track_appearances::appearance_row_matches_filter_sql("ta_pc", filter);
     let playlist_match =
         sync_quarantine::playlist_track_matches_filter_sql("pl_pc", "pt_pc", filter);
     let membership_match = sync_quarantine::membership_matches_filter_sql("lm_pc", filter);
@@ -745,7 +745,7 @@ fn build_where(query: &LibraryQuery, skip: Dimension) -> Result<(String, Vec<Str
                     let membership_match =
                         sync_quarantine::membership_matches_filter_sql("lm_k", filter);
                     let appearance_match =
-                        track_appearances::appearance_matches_filter_sql("t", filter);
+                        track_appearances::track_has_matching_appearance_sql("t", filter);
                     kinds.push(format!(
                         "(EXISTS (SELECT 1 FROM playlist_tracks pt_k \
                                   JOIN playlists pl_k ON pl_k.id = pt_k.playlist_id \
@@ -996,7 +996,7 @@ const ROW_COLUMNS_SQL: &str = "
 fn imported_from_sql(filter: QuarantineFilter) -> String {
     let entry = sync_quarantine::favorite_entry_matches_filter_sql("le", filter);
     let membership = sync_quarantine::membership_matches_filter_sql("lm_imp", filter);
-    let appearance = track_appearances::appearance_matches_filter_sql("t", filter);
+    let appearance = track_appearances::appearance_row_matches_filter_sql("ta_imp", filter);
     format!(
         "(SELECT GROUP_CONCAT(DISTINCT s_imp.name) \
           FROM (SELECT le.account_id AS account_id FROM library_entries le \
