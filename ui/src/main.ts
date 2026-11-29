@@ -19,11 +19,11 @@ export const routes: RouteRecordRaw[] = [
     // T08b (#383): cola humana de identidades ambiguas que el sync no fusionó.
     { path: '/reviews', name: 'IdentityReviews', component: () => import('./views/IdentityReviewsView.vue') },
     // L03 (#100): armazón de pestañas de la biblioteca (spec #96). L07 (#104)
-    // completa álbumes y L08 (#105) artistas con sus listas de servidor;
-    // duplicados (L10) sigue en el placeholder con su motivo.
+    // completa álbumes, L08 (#105) artistas y 107b (#447) duplicados con su
+    // vista de grupos, diff y fusión manual.
     { path: '/library/albums', name: 'LibraryAlbums', component: () => import('./views/LibraryAlbumsView.vue'), meta: { libraryTab: 'albums' } },
     { path: '/library/artists', name: 'LibraryArtists', component: () => import('./views/LibraryArtistsView.vue'), meta: { libraryTab: 'artists' } },
-    { path: '/library/duplicates', name: 'LibraryDuplicates', component: () => import('./views/LibraryTabPlaceholder.vue'), meta: { libraryTab: 'duplicates' } },
+    { path: '/library/duplicates', name: 'LibraryDuplicates', component: () => import('./views/LibraryDuplicatesView.vue'), meta: { libraryTab: 'duplicates' } },
     // P16 (#147): vista de Favoritos — rejillas de álbumes y artistas
     // favoritos sobre los comandos reales del backend.
     { path: '/favorites', name: 'Favorites', component: () => import('./views/FavoritesView.vue') },

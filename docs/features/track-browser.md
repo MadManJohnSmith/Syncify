@@ -116,6 +116,20 @@ pertenencia y evidencia de edición; es por pista y pide confirmación
 (`delete_track_audio`, L04). La biblioteca no decide calidad ni fallback de
 edición: solo encola, muestra estado y borra audio.
 
+## Duplicados (107b, #447)
+
+`/library/duplicates` es la vista de grupos por ISRC canónico o huella
+acústica; nunca agrupa por título ni artista. La agrupación es la vista SQL
+`track_duplicate_clusters` de 0131, la MISMA que alimentan el filtro
+`duplicates` de `query_library` y el chip de la cabecera: la UI no
+reimplementa la identidad. Cada grupo muestra motivos, claves, pistas, diff
+campo a campo, fuentes, cuentas, descarga y calidad. La fusión es manual: se
+elige origen y destino, se revisa el diff, se confirma en un diálogo y solo
+entonces se llama a `merge_track_duplicates`. Deshacer consulta antes
+`get_track_merge_undo_blockers`; si hay cambios posteriores la vista los
+muestra y no fuerza la restauración. El registro (`get_track_merges`) conserva
+origen, destino, motivo y lo movido/absorbido/kept.
+
 ## Rutas
 
 Las vistas leen la ruta y pocas la escriben: el deep-link de `LibraryView`

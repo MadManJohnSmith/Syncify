@@ -1239,6 +1239,14 @@ fn main() {
             // #75: casi duplicados de playlist (diff y fusión manual)
             commands::get_playlist_duplicates,
             commands::resolve_playlist_duplicate,
+            // #447: duplicados de biblioteca por ISRC/huella (grupos, diff,
+            // fusión manual y deshacer; la vista vive en /library/duplicates)
+            commands::get_track_duplicate_clusters,
+            commands::get_track_duplicate_diff,
+            commands::merge_track_duplicates,
+            commands::get_track_merge_undo_blockers,
+            commands::undo_track_merge,
+            commands::get_track_merges,
             // #422: push opt-in por playlist y fuente (modo, estado y reintento)
             commands::get_playlist_push_state,
             commands::set_playlist_push_mode,

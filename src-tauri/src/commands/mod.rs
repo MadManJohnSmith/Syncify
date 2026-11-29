@@ -111,6 +111,11 @@ pub use playlist_conflicts::*;
 pub mod playlist_duplicates;
 pub use playlist_duplicates::*;
 
+/// 107b (#447): IPC de la vista de duplicados por ISRC/huella — grupos,
+/// diff campo a campo y fusión/deshacer sobre `services::track_duplicates`.
+pub mod track_duplicates;
+pub use track_duplicates::*;
+
 /// #422: modo y estado del push opt-in por playlist y fuente.
 pub mod playlist_push;
 pub use playlist_push::*;

@@ -32,9 +32,12 @@
 //! del filtro entran por `library_memberships`.
 //!
 //! Piezas deshabilitadas con su motivo (no inventadas):
-//! - filtro `duplicates`: la identidad ISRC∪huella llega con L10 (#73);
 //! - cuarentena `only`/`include`: no hay tabla de cuarentena hasta #72/L09;
 //!   `exclude` (por defecto) es hoy un no-op honesto.
+//!
+//! Duplicados (107b, #447): el filtro `only`/`exclude` y el contador del chip
+//! leen `track_duplicate_clusters` (migración 0131), la MISMA vista que
+//! `/library/duplicates`; la agrupación no se reimplementa aquí.
 //!
 //! Búsqueda de texto (L02, issue #99): FTS5 sobre `library_fts` (migración
 //! 0107: título, artista, álbum, género e ISRC) combinada con los filtros
@@ -181,9 +184,10 @@ pub enum CollectionFilter {
     Artist,
 }
 
-/// Filtro de duplicados. Solo contrato: la identidad ISRC∪huella que lo hace
-/// real llega con L10 (#73). Cualquier valor enviado hoy produce un error
-/// explícito en vez de una semántica inventada.
+/// Filtro de duplicados (107b, #447): usa las vistas de 0131, la MISMA
+/// definición de clúster que la vista `/library/duplicates` y el contador de
+/// la cabecera. `only` deja las pistas que comparten ISRC canónico o huella
+/// con otra; `exclude` las quita. Título y artista nunca agrupan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DuplicatesFilter {
@@ -218,7 +222,8 @@ pub struct LibraryQuery {
     pub quality_buckets: Vec<QualityBucketFilter>,
     /// «En playlist»: `Some(true)` exige pertenencia, `Some(false)` la excluye.
     pub in_playlists: Option<bool>,
-    /// Contrato únicamente; L10 (#73) la completa. Error si se envía.
+    /// «Duplicados» (107b, #447): `only` deja las pistas que comparten una
+    /// clave fuerte; `exclude` las quita. Misma definición que la vista.
     pub duplicates: Option<DuplicatesFilter>,
     /// Modo de cuarentena; por defecto `exclude` (no-op honesto hoy).
     pub quarantine: QuarantineMode,
@@ -251,6 +256,10 @@ pub struct LibraryQueryCounts {
     /// #105): pistas de `track_artists`, nunca ids de artista repetidos ni
     /// artistas sin pistas vivas.
     pub artists: i64,
+    /// Pistas que comparten ISRC o huella con otra (107b, #447): el contador
+    /// del chip «Duplicados», calculado sin su propia dimensión para que
+    /// coincida con el total al aplicar el filtro.
+    pub duplicates: i64,
     /// Pistas distintas con fuente en cada servicio (badges: track_sources).
     pub by_service: Vec<ServiceCount>,
     /// Pistas distintas por cuenta (pertenencias: library_entries +
@@ -471,6 +480,7 @@ enum Dimension {
     Favorites,
     DownloadStatus,
     InPlaylists,
+    Duplicates,
 }
 
 /// WHERE dinámico con binds de texto. Los ids (`i64` del contrato serde) se
@@ -513,13 +523,6 @@ fn build_where(query: &LibraryQuery, skip: Dimension) -> Result<(String, Vec<Str
     let mut w = WhereBuilder::new();
 
     // Contrato deshabilitado, explícito con su motivo (no inventado).
-    if query.duplicates.is_some() {
-        return Err(
-            "El filtro de duplicados es contrato pendiente: se completa en L10 (#73) \
-             con la identidad ISRC/huella. No disponible todavía."
-                .to_owned(),
-        );
-    }
     match query.quarantine {
         QuarantineMode::Exclude => {
             // No-op honesto: sin #72 no hay tabla de cuarentena y no hay nada
@@ -672,6 +675,23 @@ fn build_where(query: &LibraryQuery, skip: Dimension) -> Result<(String, Vec<Str
                 ),
                 false => w.fragments.push(
                     "NOT EXISTS (SELECT 1 FROM playlist_tracks pt_i WHERE pt_i.track_id = t.id)"
+                        .to_owned(),
+                ),
+            }
+        }
+    }
+
+    // Duplicados (107b, #447): la vista `track_duplicate_clusters` es la
+    // única definición del clúster; el filtro no agrupa por título/artista.
+    if let Some(duplicates) = query.duplicates {
+        if skip != Dimension::Duplicates {
+            match duplicates {
+                DuplicatesFilter::Only => w.fragments.push(
+                    "EXISTS (SELECT 1 FROM track_duplicate_clusters dc WHERE dc.track_id = t.id)"
+                        .to_owned(),
+                ),
+                DuplicatesFilter::Exclude => w.fragments.push(
+                    "NOT EXISTS (SELECT 1 FROM track_duplicate_clusters dc WHERE dc.track_id = t.id)"
                         .to_owned(),
                 ),
             }
@@ -1078,6 +1098,13 @@ async fn build_counts(
     .await?;
     let albums = count_albums(db, query).await?;
     let artists = count_artists(db, query).await?;
+    let duplicates = count_matching(
+        db,
+        query,
+        Dimension::Duplicates,
+        "EXISTS (SELECT 1 FROM track_duplicate_clusters dc WHERE dc.track_id = t.id)",
+    )
+    .await?;
 
     // Por servicio (badges: track_sources), sin el propio filtro de servicios.
     let (where_svc, binds_svc) = build_where(query, Dimension::Services)?;
@@ -1146,6 +1173,7 @@ async fn build_counts(
         in_playlists,
         albums,
         artists,
+        duplicates,
         by_service,
         by_account,
     })

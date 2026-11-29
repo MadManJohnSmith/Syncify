@@ -3,8 +3,9 @@
  * LibraryTabPlaceholder.vue — L03 (#100, spec #96): armazón de las pestañas
  * /library/albums, /library/artists y /library/duplicates. El contenido NO
  * se simula: cada pestaña muestra deshabilitado el motivo de su carril
- * (álbumes → L07, artistas → L08, duplicados → L10) y un enlace de vuelta a
- * la vista de pistas. No llama a `invoke`: no lee la biblioteca.
+ * (álbumes → L07, artistas → L08) y un enlace de vuelta a la vista de pistas.
+ * Desde 107b (#447) duplicados tiene su vista real en
+ * `LibraryDuplicatesView.vue`; esta pieza no la sirve. No llama a `invoke`.
  */
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
@@ -22,7 +23,7 @@ const PLACEHOLDER_REASONS: Record<LibraryTabId, string> = {
   artists:
     'The artists tab has its own view since L08 (#105). This placeholder is not used for artists.',
   duplicates:
-    'The duplicates view arrives with L10 (#73): clusters over ISRC and acoustic fingerprint identity, with manual merge, record and undo. Nothing is simulated here.',
+    'The duplicates tab has its own view since #447: groups over ISRC and acoustic fingerprint identity, with field-by-field diff and manual merge/undo. This placeholder is not used for duplicates.',
 }
 
 const tabId = computed<LibraryTabId>(() => {

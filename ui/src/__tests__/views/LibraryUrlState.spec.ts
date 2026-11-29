@@ -91,6 +91,7 @@ describe('libraryUrlState — parse y build (módulo puro)', () => {
             downloadStatuses: ['downloaded', 'queued'],
             qualityBuckets: ['lossy'],
             favoritesOnly: true,
+            duplicates: null,
         });
         expect(buildLibraryUrlQuery(state)).toEqual({
             q: 'daft punk',
@@ -153,15 +154,30 @@ describe('libraryUrlState — parse y build (módulo puro)', () => {
     it('reporta las dimensiones pendientes como unsupported sin aplicarlas', () => {
         const { unsupported, state } = parseLibraryUrlQuery({
             quarantine: 'only',
-            duplicates: 'only',
             collections: 'album',
             inPlaylist: '1',
             services: '1',
             accounts: '2',
-            filter: 'duplicates',
         });
-        expect(unsupported).toEqual(expect.arrayContaining(['quarantine', 'duplicates', 'collections', 'inPlaylist', 'services', 'accounts', 'filter']));
+        expect(unsupported).toEqual(expect.arrayContaining(['quarantine', 'collections', 'inPlaylist', 'services', 'accounts']));
+        expect(unsupported).not.toContain('duplicates');
         expect('quarantine' in state).toBe(false);
+    });
+
+    it('duplicados ya se parsea y se escribe en la URL (107b #447)', () => {
+        const only = parseLibraryUrlQuery({ duplicates: 'only' });
+        expect(only.state.duplicates).toBe('only');
+        expect(only.unsupported).toEqual([]);
+        expect(buildLibraryUrlQuery(only.state).duplicates).toBe('only');
+
+        const legacy = parseLibraryUrlQuery({ filter: 'duplicates' });
+        expect(legacy.state.duplicates).toBe('only');
+        expect(legacy.unsupported).not.toContain('filter');
+
+        // La vista solo dirige «solo duplicados»; un exclude a mano no se
+        // inventa como píldora que no existe.
+        const excluded = parseLibraryUrlQuery({ duplicates: 'exclude' });
+        expect(excluded.state.duplicates).toBeNull();
     });
 
     it('el deep-link legacy filter=<pill> se mapea a la dimensión equivalente', () => {
@@ -239,13 +255,28 @@ describe('LibraryView — estado en la URL (integración)', () => {
             return null;
         });
 
-        await mountLibrary({ quarantine: 'only', duplicates: 'only' });
+        await mountLibrary({ quarantine: 'only' });
 
         const first = queries[0] as Record<string, unknown>;
         expect(first.quarantine).toBe('exclude');
         expect(first.duplicates).toBeNull();
         expect(warn).toHaveBeenCalled();
         warn.mockRestore();
+    });
+
+    it('el filtro de duplicados llega a la consulta del servidor', async () => {
+        const queries: Record<string, unknown>[] = [];
+        mockInvoke((cmd, args) => {
+            if (cmd === 'query_library') {
+                queries.push((args?.query ?? {}) as Record<string, unknown>);
+                return { tracks: [], total: 0, offset: 0, limit: 100, has_more: false };
+            }
+            return null;
+        });
+
+        await mountLibrary({ duplicates: 'only' });
+
+        expect((queries[0] as Record<string, unknown>).duplicates).toBe('only');
     });
 
     it('aplicar un filtro escribe la URL y atrás restaura el estado anterior', async () => {
