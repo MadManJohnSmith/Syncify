@@ -372,6 +372,125 @@ pub async fn preview_migration(
     })
 }
 
+/// Cancelaciones de previews paginados en vuelo (M03a). El cursor estable
+/// frena la siguiente página; este registro permite además que una página en
+/// curso abandone antes de leer la siguiente colección.
+static PREVIEW_CANCEL_TOKENS: std::sync::LazyLock<
+    std::sync::Mutex<
+        std::collections::HashMap<String, std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    >,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+fn preview_cancel_token(preview_id: &str) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+    let mut tokens = PREVIEW_CANCEL_TOKENS
+        .lock()
+        .expect("preview cancellation registry poisoned");
+    if tokens.len() >= 64 {
+        tokens.retain(|_, token| !token.load(std::sync::atomic::Ordering::Relaxed));
+    }
+    tokens
+        .entry(preview_id.to_string())
+        .or_insert_with(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)))
+        .clone()
+}
+
+/// Preflight antes de arrancar (M03a): esquema de migración, credenciales
+/// almacenadas y capacidades de cada destino. Devuelve todos los motivos, no
+/// solo el primero, para que la vista explique el bloqueo completo.
+#[tauri::command]
+pub async fn preflight_migration(
+    state: State<'_, AppState>,
+    source_service: String,
+    destinations: Vec<crate::services::migration_preview::MigrationPreviewDestination>,
+    options: MigrationOptions,
+    source_account_id: Option<i64>,
+    collections: Option<Vec<String>>,
+) -> Result<crate::services::migration_preview::MigrationPreflightReport, String> {
+    let collections =
+        crate::services::migration_preview::parse_preview_collections(collections.as_deref())?;
+    let request = crate::services::migration_preview::MigrationPreviewRequest {
+        source_service,
+        source_account_id,
+        playlist_ids: None,
+        collections,
+        destinations,
+    };
+    crate::services::migration_preview::preflight_migration(
+        &state.db,
+        &request,
+        &options,
+        crate::services::migration_preview::MissingDestinationAccount::Block,
+    )
+    .await
+}
+
+/// Primera página (cursor `None`) con los conteos por colección y por destino;
+/// las siguientes solo llevan ítems. Cancelable por `preview_id` mediante
+/// `cancel_migration_preview`, y sin materializar el universo.
+#[tauri::command]
+pub async fn preview_migration_page(
+    state: State<'_, AppState>,
+    source_service: String,
+    destinations: Vec<crate::services::migration_preview::MigrationPreviewDestination>,
+    playlist_ids: Option<Vec<String>>,
+    collections: Option<Vec<String>>,
+    source_account_id: Option<i64>,
+    cursor: Option<String>,
+    limit: Option<u32>,
+    preview_id: Option<String>,
+) -> Result<crate::services::migration_preview::MigrationPreviewPage, String> {
+    let collections =
+        crate::services::migration_preview::parse_preview_collections(collections.as_deref())?;
+    let request = crate::services::migration_preview::MigrationPreviewRequest {
+        source_service,
+        source_account_id,
+        playlist_ids,
+        collections,
+        destinations,
+    };
+    let cancel = preview_id
+        .as_deref()
+        .map(preview_cancel_token)
+        .unwrap_or_else(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
+    let outcome = crate::services::migration_preview::preview_migration_page(
+        &state.db,
+        &request,
+        cursor.as_deref(),
+        limit,
+        &cancel,
+    )
+    .await;
+    if let Some(preview_id) = preview_id.as_deref() {
+        let finished = outcome
+            .as_ref()
+            .map(|page| page.next_cursor.is_none() || page.cancelled)
+            .unwrap_or(true);
+        if finished {
+            PREVIEW_CANCEL_TOKENS
+                .lock()
+                .expect("preview cancellation registry poisoned")
+                .remove(preview_id);
+        }
+    }
+    outcome
+}
+
+/// Marca un preview como cancelado. Devuelve `true` si había una sesión de
+/// preview registrada; una página ya terminada responde `false`.
+#[tauri::command]
+pub async fn cancel_migration_preview(preview_id: String) -> Result<bool, String> {
+    let tokens = PREVIEW_CANCEL_TOKENS
+        .lock()
+        .expect("preview cancellation registry poisoned");
+    match tokens.get(&preview_id) {
+        Some(token) => {
+            token.store(true, std::sync::atomic::Ordering::Relaxed);
+            Ok(true)
+        }
+        None => Ok(false),
+    }
+}
+
 /// Services the wizard may offer as migration destinations (data-driven:
 /// derived from MIGRATION_CAPABILITIES, so a new backend destination appears
 /// in the UI without any frontend change).
@@ -941,7 +1060,7 @@ async fn preinsert_migration_items(
 /// Collections the migration engine can transfer into a destination, in the
 /// order the wizard presents them. The wire names are the matrix's contract
 /// with the UI (`get_migration_capabilities`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MigrationCollection {
     /// Saved tracks (track favorites).
@@ -1015,7 +1134,7 @@ migration_capability_matrix! {
 /// Wire name of a collection — the same strings the capability matrix serves
 /// the UI (`get_migration_capabilities`) and the ones `start_migration`
 /// accepts in its `collections` argument.
-fn migration_collection_wire_name(collection: MigrationCollection) -> &'static str {
+pub(crate) fn migration_collection_wire_name(collection: MigrationCollection) -> &'static str {
     match collection {
         MigrationCollection::Tracks => "tracks",
         MigrationCollection::Albums => "albums",
@@ -1026,7 +1145,7 @@ fn migration_collection_wire_name(collection: MigrationCollection) -> &'static s
 
 /// Inverse of `migration_collection_wire_name`, case-insensitive so a stale
 /// or hand-written caller cannot fail on capitalization.
-fn parse_migration_collection(name: &str) -> Option<MigrationCollection> {
+pub(crate) fn parse_migration_collection(name: &str) -> Option<MigrationCollection> {
     match name.trim().to_lowercase().as_str() {
         "tracks" => Some(MigrationCollection::Tracks),
         "albums" => Some(MigrationCollection::Albums),
@@ -1050,7 +1169,7 @@ pub struct MigrationSourceAlbum {
 /// services with a canonical-id column (0036 spotify, 0037 tidal,
 /// 0063 qobuz) can seed the legacy service-wide album read or match a
 /// destination album from the mirror; the rest have no mirror to consult.
-fn album_mirror_column(service: &str) -> Option<&'static str> {
+pub(crate) fn album_mirror_column(service: &str) -> Option<&'static str> {
     match service.to_lowercase().as_str() {
         "spotify" => Some("spotify_id"),
         "tidal" => Some("tidal_id"),
@@ -1155,7 +1274,7 @@ pub struct MigrationSourceArtist {
 /// services whose canonical artist row carries an id column (0002 spotify,
 /// 0038 tidal, 0065 qobuz) can seed the service-wide artist read or match a
 /// destination artist from the mirror; the rest have no mirror to consult.
-fn artist_mirror_column(service: &str) -> Option<&'static str> {
+pub(crate) fn artist_mirror_column(service: &str) -> Option<&'static str> {
     match service.to_lowercase().as_str() {
         "spotify" => Some("spotify_id"),
         "tidal" => Some("tidal_id"),
@@ -3932,6 +4051,36 @@ pub async fn start_migration<R: tauri::Runtime>(
     resolve_migration_account(&state.db, &source_service, source_account_id).await?;
     let effective_destination =
         resolve_migration_account(&state.db, &destination_service, destination_account_id).await?;
+    // M03a: schema, stored credentials and capabilities are checked before the
+    // first INSERT. A failure leaves no job row behind and returns the readable
+    // reason. The legacy no-account path keeps running in its simulated mode
+    // (characterization relies on it); a configured account that lost its
+    // credentials still blocks.
+    let preflight_request = crate::services::migration_preview::MigrationPreviewRequest {
+        source_service: source_service.clone(),
+        source_account_id,
+        playlist_ids: playlist_ids.clone(),
+        collections: requested_collections.clone(),
+        destinations: vec![
+            crate::services::migration_preview::MigrationPreviewDestination {
+                service: destination_service.clone(),
+                account_id: effective_destination,
+            },
+        ],
+    };
+    let preflight = crate::services::migration_preview::preflight_migration(
+        &state.db,
+        &preflight_request,
+        &options,
+        crate::services::migration_preview::MissingDestinationAccount::AllowLegacy,
+    )
+    .await?;
+    if !preflight.ready {
+        return Err(format!(
+            "Migration preflight failed: {}",
+            preflight.reason()
+        ));
+    }
     let job_id = uuid::Uuid::new_v4().to_string();
     // Retry and startup resume take this same per-job lock. Keep it for the
     // whole initial run so a Re-run request cannot reset rows underneath it.

@@ -109,6 +109,61 @@ export async function previewMigration(
     }).then(normalizePreviewMigration);
 }
 
+/**
+ * M03a backend bridge: preflight de esquema, credenciales y capacidades antes
+ * de arrancar. La vista paginada (M03b) consumirá estos wrappers; de momento
+ * solo se expone el contrato.
+ */
+export async function preflightMigration(
+    sourceService: string,
+    destinations: Array<{ service: string; accountId?: number | null }>,
+    options?: MigrationOptions,
+    sourceAccountId?: number | null,
+    collections?: string[]
+): Promise<unknown> {
+    return invoke('preflight_migration', {
+        sourceService,
+        destinations,
+        sourceAccountId: sourceAccountId ?? null,
+        collections,
+        options: options || {
+            match_threshold: 0.80,
+            skip_unmatched: true,
+            create_playlists: true,
+            merge_existing: false,
+            download_matched: true
+        }
+    });
+}
+
+/** M03a backend bridge: una página del preview con cursor estable. */
+export async function previewMigrationPage(
+    sourceService: string,
+    destinations: Array<{ service: string; accountId?: number | null }>,
+    playlistIds?: string[],
+    collections?: string[],
+    sourceAccountId?: number | null,
+    cursor?: string | null,
+    limit?: number,
+    previewId?: string | null
+): Promise<unknown> {
+    return invoke('preview_migration_page', {
+        sourceService,
+        destinations,
+        playlistIds,
+        collections,
+        sourceAccountId: sourceAccountId ?? null,
+        cursor: cursor ?? null,
+        limit,
+        previewId: previewId ?? null
+    });
+}
+
+/** M03a backend bridge: cancela la sesión de preview en curso. */
+export async function cancelMigrationPreview(previewId: string): Promise<boolean> {
+    return invoke('cancel_migration_preview', { previewId });
+}
+
 function normalizePreviewMigration(raw: unknown): MigrationPreviewResult {
     const rec = asRecord(raw);
     return {
