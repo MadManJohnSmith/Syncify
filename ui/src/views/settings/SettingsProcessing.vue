@@ -108,9 +108,11 @@
           </div>
         </div>
 
-        <!-- P07b (#415): ganancia de reproducción. Ajuste propio, separado del
-             etiquetado de descarga de arriba: el motor (#408) aplica las
-             columnas replaygain_* de tracks, con target LUFS y limiter. -->
+        <!-- P07b (#415) y P08 (#139): ganancia de reproducción. Ajuste propio,
+             separado del etiquetado de descarga de arriba: el motor (#408)
+             aplica las columnas replaygain_* de tracks; el motor AGC (#139)
+             nivela midiendo el audio. El modo es único: AGC y ReplayGain son
+             excluyentes. -->
         <div class="p-4 bg-white dark:bg-surface-dark rounded-xl border border-gray-200 dark:border-border-dark space-y-4">
           <div class="flex items-center justify-between pb-2 border-b border-gray-100 dark:border-border-dark">
             <div>
@@ -120,7 +122,7 @@
                   Playback
                 </span>
               </h4>
-              <p class="text-xs text-text-secondary mt-0.5">Applies the library ReplayGain tags to what you hear. It is separate from download tagging and never rewrites files.</p>
+              <p class="text-xs text-text-secondary mt-0.5">Levels what you hear with the library ReplayGain tags or dynamic AGC. ReplayGain and AGC are mutually exclusive and never rewrite files.</p>
             </div>
           </div>
 
@@ -136,7 +138,11 @@
               <option value="off">Off (disabled)</option>
               <option value="track">Track gain</option>
               <option value="album">Album gain</option>
+              <option value="agc">AGC (dynamic leveling)</option>
             </select>
+            <p data-testid="playback-gain-exclusive-hint" class="mt-1 text-[11px] text-text-secondary">
+              AGC and ReplayGain are alternatives: only the selected mode is applied.
+            </p>
           </div>
 
           <div v-if="playbackGain.mode !== 'off'" class="pt-3 border-t border-gray-100 dark:border-gray-700">
