@@ -3099,10 +3099,7 @@ impl QobuzDownloader {
                 release_type: resolved_release_type.as_deref(),
                 media: resolved_media.as_deref(),
                 composer: composer.as_deref(),
-                conductor: None,
-                orchestra: None,
                 work: work_val.as_deref(),
-                opus: None,
             };
 
             let resolution = layout.resolve_track_path_report(&layout_ctx);

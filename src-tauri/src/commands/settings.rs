@@ -768,10 +768,7 @@ pub async fn preview_folder_path(
         release_type: None,
         media: None,
         composer: None,
-        conductor: None,
-        orchestra: None,
         work: None,
-        opus: None,
     };
 
     let resolution = layout.resolve_track_path_report(&layout_ctx);

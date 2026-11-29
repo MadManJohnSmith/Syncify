@@ -164,10 +164,7 @@ pub struct TrackLayoutContext<'a> {
     pub release_type: Option<&'a str>,
     pub media: Option<&'a str>,
     pub composer: Option<&'a str>,
-    pub conductor: Option<&'a str>,
-    pub orchestra: Option<&'a str>,
     pub work: Option<&'a str>,
-    pub opus: Option<&'a str>,
 }
 
 /// Resultado de resolver una ruta con las plantillas configuradas.
@@ -410,10 +407,7 @@ impl LibraryLayout {
             ("ReleaseType", sanitized_template_value(ctx.release_type)),
             ("Media", sanitized_template_value(ctx.media)),
             ("Composer", sanitized_template_value(ctx.composer)),
-            ("Conductor", sanitized_template_value(ctx.conductor)),
-            ("Orchestra", sanitized_template_value(ctx.orchestra)),
             ("Work", sanitized_template_value(ctx.work)),
-            ("Opus", sanitized_template_value(ctx.opus)),
             ("FirstLetter", first_letter),
             ("FirstLetter:upper", first_letter_upper.clone()),
             ("ArtistInitial", first_letter_upper),
@@ -930,10 +924,7 @@ mod tests {
             release_type: Some("Album"),
             media: Some("CD"),
             composer: Some("Thomas Bangalter"),
-            conductor: Some("Daft Punk"),
-            orchestra: Some("London Philharmonic Orchestra"),
             work: Some("Discovery"),
-            opus: Some("Op. 1"),
         }
     }
 
