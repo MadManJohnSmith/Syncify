@@ -1065,7 +1065,7 @@ pub async fn save_auth_result(
         format!("{} User", service)
     });
 
-    let account_id = upsert_service_account(
+    let resolved = upsert_service_account_resolved(
         db,
         service_id,
         &final_display_name,
@@ -1079,12 +1079,14 @@ pub async fn save_auth_result(
         },
     )
     .await?;
+    let account_id = resolved.account_id;
 
     tracing::info!(
-        "Saved {} account: {} (account_id={})",
+        "Saved {} account: {} (account_id={}, outcome={})",
         service,
         final_display_name,
-        account_id
+        account_id,
+        resolved.outcome()
     );
 
     // Re-queue de descargas: por SERVICIO, no por cuenta — download_queue no
@@ -1124,16 +1126,17 @@ pub async fn save_auth_result(
     crate::commands::emit_auth_state_updated(&service, "connected", Some(&final_display_name));
 
     // Return success with saved info
+    let mut saved = serde_json::json!({
+        "message": format!("Connected as {}", final_display_name),
+        "display_name": final_display_name,
+        "email": email,
+        "user_id": user_id,
+        "requeued_downloads": re_queued,
+    });
+    merge_json_fields(&mut saved, resolved.outcome_fields());
     Ok(AuthResult {
         success: true,
-        data: Some(serde_json::json!({
-            "message": format!("Connected as {}", final_display_name),
-            "display_name": final_display_name,
-            "email": email,
-            "user_id": user_id,
-            "account_id": account_id,
-            "requeued_downloads": re_queued,
-        })),
+        data: Some(saved),
         error: None,
     })
 }
@@ -1171,7 +1174,9 @@ pub async fn save_auth_result(
 ///      conserva su estado `requires_auth` histórico para cuando vuelva a
 ///      activarse.
 ///
-/// Devuelve el `account_id` de la fila insertada o actualizada.
+/// Devuelve el `account_id` de la fila insertada o actualizada; quien necesite
+/// saber si fue una reconexión o una cuenta nueva usa
+/// [`upsert_service_account_resolved`].
 pub async fn upsert_service_account(
     db: &sqlx::SqlitePool,
     service_id: i64,
@@ -1181,6 +1186,88 @@ pub async fn upsert_service_account(
     encrypted_credentials: &str,
     streaming_entitled: Option<bool>,
 ) -> Result<i64, String> {
+    upsert_service_account_resolved(
+        db,
+        service_id,
+        display_name,
+        email,
+        external_user_id,
+        encrypted_credentials,
+        streaming_entitled,
+    )
+    .await
+    .map(|resolved| resolved.account_id)
+}
+
+/// Por qué identidad casó un login con una cuenta ya guardada (ADR-0007,
+/// decisiones 6 y 13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccountMatch {
+    /// Mismo `external_user_id` del proveedor: la identidad estable.
+    ExternalUserId,
+    /// Mismo email normalizado (`LOWER(TRIM(email))`).
+    Email,
+    /// El login no trajo identidad (Deezer): se reutiliza la fila más nueva
+    /// del servicio, como siempre.
+    NoIdentity,
+}
+
+impl AccountMatch {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AccountMatch::ExternalUserId => "external_user_id",
+            AccountMatch::Email => "email",
+            AccountMatch::NoIdentity => "no_identity",
+        }
+    }
+}
+
+/// Resultado de guardar un login: la cuenta destino y, si ya existía, por qué
+/// identidad se reconoció. `matched_by == None` es una cuenta nueva.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AccountUpsert {
+    pub account_id: i64,
+    pub matched_by: Option<AccountMatch>,
+}
+
+impl AccountUpsert {
+    /// `true` si el login actualizó una cuenta existente en vez de añadir una.
+    pub fn reconnected(&self) -> bool {
+        self.matched_by.is_some()
+    }
+
+    /// `reconnected` (cuenta existente actualizada) o `added` (cuenta nueva).
+    pub fn outcome(&self) -> &'static str {
+        if self.reconnected() {
+            "reconnected"
+        } else {
+            "added"
+        }
+    }
+
+    /// Campos que el resultado del login lleva a la UI para explicar qué pasó:
+    /// `account_outcome` es `reconnected` o `added`, y `matched_by` la
+    /// identidad que casó (o `null` en una cuenta nueva).
+    pub fn outcome_fields(&self) -> serde_json::Value {
+        serde_json::json!({
+            "account_id": self.account_id,
+            "account_outcome": self.outcome(),
+            "matched_by": self.matched_by.map(AccountMatch::as_str),
+        })
+    }
+}
+
+/// Igual que [`upsert_service_account`], pero informa de si la cuenta ya
+/// existía y por qué identidad se reconoció.
+pub async fn upsert_service_account_resolved(
+    db: &sqlx::SqlitePool,
+    service_id: i64,
+    display_name: &str,
+    email: Option<&str>,
+    external_user_id: Option<&str>,
+    encrypted_credentials: &str,
+    streaming_entitled: Option<bool>,
+) -> Result<AccountUpsert, String> {
     let mut tx = db
         .begin_with("BEGIN IMMEDIATE")
         .await
@@ -1272,12 +1359,13 @@ pub async fn upsert_service_account(
     //    * no identity at all (no email AND no user_id) → newest row for legacy
     //      services such as Deezer. SoundCloud's user_id=0 means profile lookup
     //      failed, so each such login must insert rather than overwrite.
-    let target_id = match (email_match, user_match) {
-        (Some(email_id), Some(user_id)) if email_id != user_id => user_id,
-        (Some(email_id), _) => email_id,
-        (None, Some(user_id)) => user_id,
+    let (target_id, matched_by) = match (email_match, user_match) {
+        // Con las dos identidades, el user_id manda (también cuando casan la
+        // misma fila): es la identidad estable del proveedor.
+        (_, Some(user_id)) => (user_id, Some(AccountMatch::ExternalUserId)),
+        (Some(email_id), None) => (email_id, Some(AccountMatch::Email)),
         (None, None) if email_ref.is_none() && user_ref.is_none() && !anonymous_soundcloud => {
-            sqlx::query_scalar(
+            let newest: Option<i64> = sqlx::query_scalar(
                 r#"
                 SELECT id FROM accounts
                 WHERE service_id = ?
@@ -1287,10 +1375,13 @@ pub async fn upsert_service_account(
             .bind(service_id)
             .fetch_optional(&mut *tx)
             .await
-            .map_err(|e| format!("Failed to look up account: {}", e))?
-            .unwrap_or(0)
+            .map_err(|e| format!("Failed to look up account: {}", e))?;
+            match newest {
+                Some(id) => (id, Some(AccountMatch::NoIdentity)),
+                None => (0, None),
+            }
         }
-        (None, None) => 0,
+        (None, None) => (0, None),
     };
 
     // 0 = identity that matches nothing → a genuinely new account (multi-account).
@@ -1438,7 +1529,10 @@ pub async fn upsert_service_account(
         .await
         .map_err(|e| format!("Failed to commit account upsert: {}", e))?;
 
-    Ok(resolved_id)
+    Ok(AccountUpsert {
+        account_id: resolved_id,
+        matched_by,
+    })
 }
 
 /// Resolve a provider identity without confusing a bridge session marker with
@@ -2143,7 +2237,7 @@ async fn spotify_pkce_inner(
     // y fallaba el login entero, y con una sola le pisaba el email.
     let final_display_name = display_name;
 
-    let account_id = upsert_service_account(
+    let resolved = upsert_service_account_resolved(
         &db,
         service_id,
         &final_display_name,
@@ -2153,6 +2247,7 @@ async fn spotify_pkce_inner(
         None,
     )
     .await?;
+    let account_id = resolved.account_id;
 
     tracing::info!(
         "Spotify PKCE auth: saved account {} for {}",
@@ -2188,15 +2283,24 @@ async fn spotify_pkce_inner(
 
     crate::commands::emit_auth_state_updated("spotify", "connected", Some(&final_display_name));
 
+    let mut saved = serde_json::json!({
+        "service": "spotify",
+        "display_name": final_display_name,
+        "email": email,
+    });
+    merge_json_fields(&mut saved, resolved.outcome_fields());
     Ok(AuthResult {
         success: true,
-        data: Some(serde_json::json!({
-            "service": "spotify",
-            "display_name": final_display_name,
-            "email": email,
-        })),
+        data: Some(saved),
         error: None,
     })
+}
+
+/// Copia las claves de `extra` (un objeto) sobre `target` (otro objeto).
+fn merge_json_fields(target: &mut serde_json::Value, extra: serde_json::Value) {
+    if let (Some(target), serde_json::Value::Object(extra)) = (target.as_object_mut(), extra) {
+        target.extend(extra);
+    }
 }
 
 #[cfg(test)]

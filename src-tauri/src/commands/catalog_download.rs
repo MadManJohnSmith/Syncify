@@ -304,7 +304,8 @@ fn validated_items(
 }
 
 /// Resuelve la cuenta que va a descargar y aplica la regla de derecho:
-/// una cuenta sin streaming (Qobuz sirve previews de 30 s) no encola nada.
+/// una cuenta sin streaming (Qobuz sirve previews de 30 s) o sin suscripción
+/// vigente (#443) no encola nada.
 async fn resolve_download_account(
     db: &DbPool,
     requested_account_id: Option<i64>,
@@ -322,17 +323,26 @@ async fn resolve_download_account(
         }
     };
 
-    let row: Option<(i64, i64, Option<String>, String, Option<i64>)> = sqlx::query_as(
-        "SELECT service_id, COALESCE(credentials_invalid, 0), invalid_reason, \
-                COALESCE(state, 'enabled'), streaming_entitled \
-         FROM accounts WHERE id = ?",
-    )
-    .bind(account_id)
-    .fetch_optional(db)
-    .await
-    .map_err(|error| format!("Failed to resolve download account: {error}"))?;
+    let query = format!(
+        "SELECT a.service_id, COALESCE(a.credentials_invalid, 0), a.invalid_reason, \
+                COALESCE(a.state, 'enabled'), a.streaming_entitled, {routes} \
+         FROM accounts a WHERE a.id = ?",
+        routes = crate::services::account_subscription::ROUTES_DOWNLOADS_SQL,
+    );
+    let row: Option<(i64, i64, Option<String>, String, Option<i64>, bool)> = sqlx::query_as(&query)
+        .bind(account_id)
+        .fetch_optional(db)
+        .await
+        .map_err(|error| format!("Failed to resolve download account: {error}"))?;
 
-    let Some((account_service_id, credentials_invalid, invalid_reason, state, entitled)) = row
+    let Some((
+        account_service_id,
+        credentials_invalid,
+        invalid_reason,
+        state,
+        entitled,
+        subscription_current,
+    )) = row
     else {
         return Err(format!(
             "AccountNotFound: account {account_id} does not exist"
@@ -357,6 +367,12 @@ async fn resolve_download_account(
     if entitled == Some(0) {
         return Err(format!(
             "NotEntitled: account {account_id} has no streaming entitlement for '{service_name}'"
+        ));
+    }
+    // #443: una suscripción caducada no recibe descargas, tampoco pedida a mano.
+    if !subscription_current {
+        return Err(format!(
+            "SubscriptionExpired: account {account_id} has no current subscription for '{service_name}'"
         ));
     }
 
@@ -550,6 +566,38 @@ mod tests {
             .await
             .unwrap();
         assert_eq!((tracks, jobs), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn account_without_current_subscription_creates_nothing() {
+        let pool = db().await;
+        let account_id = account(&pool, 12, 1).await;
+        crate::services::account_subscription::record_subscription(
+            &pool,
+            account_id,
+            crate::services::account_subscription::SubscriptionStatus::Expired,
+            None,
+        )
+        .await
+        .unwrap();
+
+        let error = perform_create_catalog_download_job(&pool, &request(Some(account_id)))
+            .await
+            .unwrap_err();
+        assert!(
+            error.starts_with("SubscriptionExpired:"),
+            "typed error: {error}"
+        );
+
+        let error = perform_create_catalog_download_job(&pool, &request(None))
+            .await
+            .unwrap_err();
+        assert!(error.starts_with("NoAccount:"), "typed error: {error}");
+        let jobs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM download_jobs")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(jobs, 0);
     }
 
     #[tokio::test]

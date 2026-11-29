@@ -1010,7 +1010,9 @@ fn main() {
             commands::sync_playlists,
             commands::sanitize_playlists,
             commands::preview_smart_playlist_count,
+            commands::preview_smart_playlist,
             commands::create_smart_playlist,
+            commands::update_smart_playlist,
             commands::remove_track,
             commands::bulk_remove_tracks,
             commands::toggle_favorite,
@@ -1301,6 +1303,9 @@ fn main() {
             commands::get_audio_processing_settings,
             commands::get_available_qualities_for_service,
             commands::update_audio_processing_settings,
+            // P06b (#414): ajuste de crossfade (KV; 0 = gapless).
+            commands::get_crossfade_settings,
+            commands::set_crossfade_settings,
             commands::get_loudness_stats,
             commands::get_download_settings,
             commands::save_download_settings,
@@ -1357,6 +1362,8 @@ fn main() {
             commands::use_migration_template,
             commands::search_destination_track,
             commands::manual_match_item,
+            commands::review_migration_candidates,
+            commands::decide_migration_review_item,
             commands::run_migration_audit,
             // Metadata Tab
             commands::update_track_metadata,

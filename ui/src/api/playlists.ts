@@ -16,6 +16,8 @@ import type {
     PlaylistConflictReviewStatus,
     PlaylistConflictState,
     PlaylistConflictResolution,
+    SmartPlaylistPreview,
+    SmartPlaylistPreviewTrack,
 } from './types';
 
 /**
@@ -446,6 +448,74 @@ export async function previewSmartPlaylistCount(rulesJson: string): Promise<numb
     return asNumber(raw, 0);
 }
 
+function optionalPreviewString(value: unknown): string | null {
+    return typeof value === 'string' ? value : null;
+}
+
+function optionalPreviewNumber(value: unknown): number | null {
+    return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function normalizeSmartPreviewTrack(raw: unknown): SmartPlaylistPreviewTrack {
+    const rec = asRecord(raw);
+    return {
+        id: asNumber(rec?.id),
+        title: asString(rec?.title),
+        artistName: optionalPreviewString(rec?.artistName ?? rec?.artist_name),
+        albumName: optionalPreviewString(rec?.albumName ?? rec?.album_name),
+        durationMs: optionalPreviewNumber(rec?.durationMs ?? rec?.duration_ms),
+        genre: optionalPreviewString(rec?.genre),
+        releaseYear: optionalPreviewNumber(rec?.releaseYear ?? rec?.release_year),
+        playCount: asNumber(rec?.playCount ?? rec?.play_count),
+        lastPlayed: optionalPreviewString(rec?.lastPlayed ?? rec?.last_played),
+        isFavorite: (rec?.isFavorite ?? rec?.is_favorite) === true,
+        downloaded: rec?.downloaded === true,
+    };
+}
+
+/**
+ * Preview v2: recuento y primera página del resultado de las reglas, sin
+ * persistir nada. El mismo JSON que se manda aquí es el que se guarda, así que
+ * el preview y la playlist materializada comparten WHERE/ORDER BY.
+ */
+export async function previewSmartPlaylist(
+    rulesJson: string,
+    offset: number = 0,
+    limit?: number | null
+): Promise<SmartPlaylistPreview> {
+    const safeOffset = Number.isSafeInteger(offset) ? Math.max(0, offset) : 0;
+    const raw = await invokeCommand<unknown>('preview_smart_playlist', {
+        rulesJson,
+        offset: safeOffset,
+        limit: limit ?? null,
+    });
+    const rec = asRecord(raw);
+    return {
+        count: asNumber(rec?.count),
+        offset: asNumber(rec?.offset, safeOffset),
+        limit: asNumber(rec?.limit),
+        tracks: asArray(rec?.tracks).map(normalizeSmartPreviewTrack),
+    };
+}
+
+/**
+ * Edita las reglas (y opcionalmente el nombre) de una smart playlist. El
+ * backend re-materializa `playlist_tracks` y devuelve la playlist actualizada.
+ */
+export async function updateSmartPlaylist(params: {
+    playlistId: number;
+    name?: string;
+    rulesJson: string;
+}): Promise<Playlist> {
+    const playlist = await invokeCommand<Playlist>('update_smart_playlist', {
+        playlistId: params.playlistId,
+        name: params.name ?? null,
+        rulesJson: params.rulesJson,
+    });
+    invalidateLibraryPages('playlist');
+    return playlist;
+}
+
 /**
  * Create a smart playlist, evaluate its rules against library tracks, and persist it
  */
@@ -639,7 +709,9 @@ export const playlistsApi = {
     exportPlaylistM3u,
     syncPlaylists,
     previewSmartPlaylistCount,
+    previewSmartPlaylist,
     createSmartPlaylist,
+    updateSmartPlaylist,
     fetchRemotePlaylistTracks,
     matchPlaylistToService,
     sanitizePlaylists,

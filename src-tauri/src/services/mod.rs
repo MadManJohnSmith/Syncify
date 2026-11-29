@@ -2,6 +2,7 @@
 //!
 //! OAuth and API integration for streaming services.
 
+pub mod account_subscription;
 pub mod animated_cover;
 pub mod apple_music;
 pub mod catalog_identity_audit;
@@ -22,9 +23,11 @@ pub mod lyrics_negative_cache;
 pub mod lyrics_versions;
 pub mod manifest_writer;
 pub mod mb_dump_import;
+pub mod metadata_refresh;
 pub mod metadata_review;
 pub mod migration_journal;
 pub mod migration_preview;
+pub mod migration_review;
 pub mod mp4_writer;
 pub mod mpris;
 pub mod musicbrainz;

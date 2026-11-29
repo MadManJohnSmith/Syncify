@@ -72,7 +72,9 @@ pub async fn get_playlist_detail_core(
             p.owner_name,
             p.track_count,
             p.image_url,
-            s.name as service_name
+            s.name as service_name,
+            p.is_smart,
+            p.rules_json
         FROM playlists p
         LEFT JOIN accounts a ON a.id = p.account_id
         LEFT JOIN services s ON s.id = a.service_id
@@ -3087,6 +3089,86 @@ pub async fn preview_smart_playlist_core(
         tracks,
     })
 }
+/// Evalúa el documento y devuelve los ids de pista en el orden/límite del
+/// documento. Sin condiciones no materializa nada (una playlist vacía).
+async fn evaluate_smart_track_ids(
+    pool: &sqlx::SqlitePool,
+    document: &SmartRulesDocument,
+) -> Result<Vec<i64>, String> {
+    let mut select_qb = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+        "SELECT t.id FROM tracks t LEFT JOIN albums al ON al.id = t.album_id",
+    );
+    let has_cond = apply_smart_document(&mut select_qb, document)?;
+    if !has_cond {
+        return Ok(Vec::new());
+    }
+    select_qb.push(" ORDER BY ");
+    select_qb.push(smart_order_clause(document.sort.as_ref()));
+    if let Some(limit) = document.limit {
+        select_qb.push(" LIMIT ");
+        select_qb.push_bind(limit);
+    }
+    select_qb
+        .build_query_scalar::<i64>()
+        .fetch_all(pool)
+        .await
+        .map_err(|e| format!("Failed to evaluate smart rules: {}", e))
+}
+
+/// Reemplaza la pertenencia materializada de una smart playlist con posiciones
+/// contiguas 1..N dentro de la transacción del guardado.
+async fn replace_smart_playlist_tracks(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    playlist_id: i64,
+    track_ids: &[i64],
+) -> Result<(), String> {
+    sqlx::query("DELETE FROM playlist_tracks WHERE playlist_id = ?")
+        .bind(playlist_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| format!("Failed to clear smart playlist tracks: {}", e))?;
+    for (idx, track_id) in track_ids.iter().enumerate() {
+        sqlx::query(
+            r#"
+            INSERT INTO playlist_tracks (playlist_id, track_id, position, added_at)
+            VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+            "#,
+        )
+        .bind(playlist_id)
+        .bind(track_id)
+        .bind((idx + 1) as i64)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| format!("Failed to add track to smart playlist: {}", e))?;
+    }
+    Ok(())
+}
+
+async fn fetch_playlist_row(pool: &sqlx::SqlitePool, playlist_id: i64) -> Result<Playlist, String> {
+    sqlx::query_as::<_, Playlist>(
+        r#"
+        SELECT
+            p.id,
+            p.name,
+            p.description,
+            p.owner_name,
+            p.track_count,
+            p.image_url,
+            s.name as service_name,
+            p.is_smart,
+            p.rules_json
+        FROM playlists p
+        LEFT JOIN accounts a ON a.id = p.account_id
+        LEFT JOIN services s ON s.id = a.service_id
+        WHERE p.id = ?
+        "#,
+    )
+    .bind(playlist_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| format!("Failed to fetch smart playlist {}: {}", playlist_id, e))
+}
+
 pub async fn create_smart_playlist_core(
     pool: &sqlx::SqlitePool,
     name: &str,
@@ -3094,26 +3176,7 @@ pub async fn create_smart_playlist_core(
     account_id: Option<i64>,
 ) -> Result<Playlist, String> {
     let document = parse_smart_rules_document(rules_json)?;
-    let mut select_qb = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-        "SELECT t.id FROM tracks t LEFT JOIN albums al ON al.id = t.album_id",
-    );
-    let has_cond = apply_smart_document(&mut select_qb, &document)?;
-
-    let track_ids: Vec<i64> = if has_cond {
-        select_qb.push(" ORDER BY ");
-        select_qb.push(smart_order_clause(document.sort.as_ref()));
-        if let Some(limit) = document.limit {
-            select_qb.push(" LIMIT ");
-            select_qb.push_bind(limit);
-        }
-        select_qb
-            .build_query_scalar::<i64>()
-            .fetch_all(pool)
-            .await
-            .map_err(|e| format!("Failed to evaluate smart rules: {}", e))?
-    } else {
-        Vec::new()
-    };
+    let track_ids = evaluate_smart_track_ids(pool, &document).await?;
 
     let playlist_name = if name.trim().is_empty() {
         "Smart Playlist".to_string()
@@ -3148,49 +3211,74 @@ pub async fn create_smart_playlist_core(
     .await
     .map_err(|e| format!("Failed to insert smart playlist: {}", e))?;
 
-    for (idx, track_id) in track_ids.iter().enumerate() {
-        sqlx::query(
-            r#"
-            INSERT INTO playlist_tracks (playlist_id, track_id, position, added_at)
-            VALUES (?, ?, ?, CURRENT_TIMESTAMP)
-            "#,
-        )
-        .bind(playlist_id)
-        .bind(track_id)
-        .bind((idx + 1) as i64)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| format!("Failed to add track to smart playlist: {}", e))?;
-    }
+    replace_smart_playlist_tracks(&mut tx, playlist_id, &track_ids).await?;
 
     tx.commit()
         .await
         .map_err(|e| format!("Failed to commit smart playlist: {}", e))?;
 
-    let playlist = sqlx::query_as::<_, Playlist>(
+    fetch_playlist_row(pool, playlist_id).await
+}
+
+/// Edita una smart playlist existente: valida el documento, re-materializa la
+/// pertenencia y persiste nombre/reglas/recuento en la misma transacción. Una
+/// playlist que no sea smart (o tenga tombstone) se rechaza.
+pub async fn update_smart_playlist_core(
+    pool: &sqlx::SqlitePool,
+    playlist_id: i64,
+    name: Option<&str>,
+    rules_json: &str,
+) -> Result<Playlist, String> {
+    let document = parse_smart_rules_document(rules_json)?;
+
+    let existing: Option<(String, i64)> =
+        sqlx::query_as("SELECT name, is_smart FROM playlists WHERE id = ? AND deleted_at IS NULL")
+            .bind(playlist_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| format!("Failed to read playlist {}: {}", playlist_id, e))?;
+
+    let Some((current_name, is_smart)) = existing else {
+        return Err(format!("Playlist {} not found", playlist_id));
+    };
+    if is_smart == 0 {
+        return Err(format!("Playlist {} is not a smart playlist", playlist_id));
+    }
+
+    let playlist_name = match name.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(value) => value.to_string(),
+        None => current_name,
+    };
+    let track_ids = evaluate_smart_track_ids(pool, &document).await?;
+    let track_count = track_ids.len() as i64;
+
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| format!("Failed to start transaction: {}", e))?;
+
+    sqlx::query(
         r#"
-        SELECT
-            p.id,
-            p.name,
-            p.description,
-            p.owner_name,
-            p.track_count,
-            p.image_url,
-            s.name as service_name,
-            p.is_smart,
-            p.rules_json
-        FROM playlists p
-        LEFT JOIN accounts a ON a.id = p.account_id
-        LEFT JOIN services s ON s.id = a.service_id
-        WHERE p.id = ?
+        UPDATE playlists
+        SET name = ?, rules_json = ?, track_count = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ? AND deleted_at IS NULL AND is_smart = 1
         "#,
     )
+    .bind(&playlist_name)
+    .bind(rules_json)
+    .bind(track_count)
     .bind(playlist_id)
-    .fetch_one(pool)
+    .execute(&mut *tx)
     .await
-    .map_err(|e| format!("Failed to fetch created smart playlist: {}", e))?;
+    .map_err(|e| format!("Failed to update smart playlist: {}", e))?;
 
-    Ok(playlist)
+    replace_smart_playlist_tracks(&mut tx, playlist_id, &track_ids).await?;
+
+    tx.commit()
+        .await
+        .map_err(|e| format!("Failed to commit smart playlist update: {}", e))?;
+
+    fetch_playlist_row(pool, playlist_id).await
 }
 
 /// Calculate dynamic count of tracks matching smart playlist rules
@@ -3200,6 +3288,28 @@ pub async fn preview_smart_playlist_count(
     rules_json: String,
 ) -> Result<i64, String> {
     preview_smart_playlist_count_core(&state.db, &rules_json).await
+}
+
+/// Recuento y primera página del resultado de las reglas, sin persistir nada.
+#[tauri::command]
+pub async fn preview_smart_playlist(
+    state: State<'_, AppState>,
+    rules_json: String,
+    offset: Option<i64>,
+    limit: Option<i64>,
+) -> Result<SmartPlaylistPreview, String> {
+    preview_smart_playlist_core(&state.db, &rules_json, offset.unwrap_or(0), limit).await
+}
+
+/// Edita una smart playlist existente y vuelve a materializar sus pistas.
+#[tauri::command]
+pub async fn update_smart_playlist(
+    state: State<'_, AppState>,
+    playlist_id: i64,
+    name: Option<String>,
+    rules_json: String,
+) -> Result<Playlist, String> {
+    update_smart_playlist_core(&state.db, playlist_id, name.as_deref(), &rules_json).await
 }
 
 /// Create a smart playlist, evaluate its rules against library tracks, and persist it

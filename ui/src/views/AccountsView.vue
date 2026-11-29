@@ -53,6 +53,49 @@
           </p>
         </div>
 
+        <!-- Reconectar sin duplicar (issue #94, ADR-0007 decisión 13): tras un
+             login, explica si se actualizó una cuenta existente o se añadió una
+             nueva, y ofrece abrir su ficha. -->
+        <div
+          v-if="loginResolution"
+          data-testid="login-resolution-notice"
+          :data-outcome="loginResolution.outcome"
+          role="status"
+          :class="[
+            'mb-4 rounded-xl border px-4 py-3 flex items-start gap-3',
+            loginResolution.outcome === 'reconnected' ? 'border-primary/30 bg-primary/5' : 'border-emerald-500/30 bg-emerald-500/5',
+          ]"
+        >
+          <span class="material-symbols-outlined text-[20px] text-primary">
+            {{ loginResolution.outcome === 'reconnected' ? 'sync_saved_locally' : 'person_add' }}
+          </span>
+          <div class="flex-1 min-w-0">
+            <p class="text-sm font-medium text-gray-900 dark:text-white">
+              {{ loginResolution.outcome === 'reconnected' ? 'Existing account reconnected' : 'New account added' }}
+            </p>
+            <p class="text-xs text-text-secondary mt-1" data-testid="login-resolution-message">{{ loginResolution.message }}</p>
+          </div>
+          <div class="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              data-testid="login-resolution-open"
+              class="px-3 py-1.5 rounded-lg text-xs font-medium bg-primary text-on-accent hover:bg-primary-hover transition-colors"
+              @click="openLoginResolutionAccount"
+            >
+              Open account
+            </button>
+            <button
+              type="button"
+              data-testid="login-resolution-dismiss"
+              aria-label="Dismiss"
+              class="p-1 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
+              @click="loginResolution = null"
+            >
+              <span class="material-symbols-outlined text-[18px]">close</span>
+            </button>
+          </div>
+        </div>
+
         <div class="service-cards grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           
           <!-- Service Card Component -->
@@ -1750,7 +1793,60 @@ type AccountLoginOutcome = 'completed' | 'failed' | 'cancelled'
 interface AccountLoginPayload {
   profile_key?: string
   account_id?: number
+  /** `reconnected`: the login matched an existing account and refreshed it;
+   *  `added`: a different user of the service, saved as a new account. */
+  account_outcome?: 'reconnected' | 'added'
+  /** Identity that matched an existing account (ADR-0007, decision 13). */
+  matched_by?: 'external_user_id' | 'email' | 'no_identity' | null
+  display_name?: string
   error?: string | null
+}
+
+// Reconnect vs new account (issue #94): the completed login says which case
+// happened and the view explains it, with a shortcut to the account's card.
+interface LoginResolution {
+  outcome: 'reconnected' | 'added'
+  serviceId: string
+  accountId: number | null
+  message: string
+}
+const loginResolution = ref<LoginResolution | null>(null)
+
+function describeLoginResolution(serviceId: string, payload: AccountLoginPayload): LoginResolution {
+  const accountId = typeof payload.account_id === 'number' ? payload.account_id : null
+  const serviceName = services.value.find(s => s.id === serviceId)?.name ?? serviceId
+  const account = accountId == null ? undefined : rawAccounts.value.find(a => a.id === accountId)
+  const label = account ? formatAccountLabel(account) : payload.display_name || 'This account'
+  if (payload.account_outcome === 'reconnected') {
+    const how = payload.matched_by === 'email'
+      ? 'the same email'
+      : payload.matched_by === 'no_identity'
+        ? `the existing ${serviceName} account (the provider reports no user id)`
+        : `the same ${serviceName} user`
+    return {
+      outcome: 'reconnected',
+      serviceId,
+      accountId,
+      message: `${label} was already connected: Syncify recognised ${how} and refreshed its session. No duplicate was created and its library is kept.`,
+    }
+  }
+  const siblings = rawAccounts.value.filter(a => a.id !== accountId && findServiceIdForAccount(a) === serviceId).length
+  return {
+    outcome: 'added',
+    serviceId,
+    accountId,
+    message: siblings > 0
+      ? `${label} is a different ${serviceName} user, so it was added as a new account. Your other ${serviceName} accounts are unchanged.`
+      : `${label} was added as a new ${serviceName} account.`,
+  }
+}
+
+function openLoginResolutionAccount() {
+  const resolution = loginResolution.value
+  if (!resolution) return
+  const service = services.value.find(s => s.id === resolution.serviceId)
+  if (service) void openServiceSettings(service)
+  loginResolution.value = null
 }
 
 let loginOutcomeUnlisteners: UnlistenFn[] = []
@@ -2011,7 +2107,17 @@ async function connectServiceFromCard(serviceId: string) {
       // without reloading the view (ADR-0007 decision 15).
       await fetchData()
       highlightedAccountId.value = typeof payload.account_id === 'number' ? payload.account_id : null
-      showToast(`Connected to ${serviceId} successfully!`, 'success')
+      if (payload.account_outcome) {
+        loginResolution.value = describeLoginResolution(serviceId, payload)
+        showToast(
+          payload.account_outcome === 'reconnected'
+            ? `Reconnected existing ${serviceId} account`
+            : `Added a new ${serviceId} account`,
+          'success',
+        )
+      } else {
+        showToast(`Connected to ${serviceId} successfully!`, 'success')
+      }
     } else if (outcome === 'failed') {
       const error = payload.error ?? 'Authentication failed'
       showToast(`Failed to connect: ${safeAuthError(error)}`, 'error')

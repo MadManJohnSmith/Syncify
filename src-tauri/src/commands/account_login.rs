@@ -478,9 +478,14 @@ async fn discard_attempt_row(db: &sqlx::SqlitePool, profile_key: &str) {
 async fn finalize_attempt(
     profile_key: &str,
     outcome: AttemptOutcome,
-    account_id: Option<i64>,
+    saved: Option<&Value>,
     error: Option<&str>,
 ) -> bool {
+    // `saved` es el `AuthResult.data` del camino de guardado: trae la cuenta
+    // destino y si el login la reconectó o la añadió (ADR-0007, decisión 13).
+    let account_id = saved
+        .and_then(|d| d.get("account_id"))
+        .and_then(Value::as_i64);
     let Some(record) = take_attempt(profile_key) else {
         // Otro camino ya finalizó (p. ej. cancel_account_login).
         return false;
@@ -557,6 +562,13 @@ async fn finalize_attempt(
         });
         if let Some(id) = account_id {
             payload["account_id"] = Value::from(id);
+        }
+        if let Some(saved) = saved {
+            for key in ["account_outcome", "matched_by", "display_name"] {
+                if let Some(value) = saved.get(key).filter(|v| !v.is_null()) {
+                    payload[key] = value.clone();
+                }
+            }
         }
         if let Some(err) = error {
             // Redactado por la misma regla que el resto del auth: el error puede
@@ -777,12 +789,13 @@ async fn run_web_artifact_attempt(
     match crate::commands::auth::save_auth_result(service, payload, &db).await {
         Ok(result) => {
             if result.success {
-                let account_id = result
-                    .data
-                    .as_ref()
-                    .and_then(|d| d.get("account_id"))
-                    .and_then(Value::as_i64);
-                finalize_attempt(&profile_key, AttemptOutcome::Completed, account_id, None).await;
+                finalize_attempt(
+                    &profile_key,
+                    AttemptOutcome::Completed,
+                    result.data.as_ref(),
+                    None,
+                )
+                .await;
             } else {
                 finalize_attempt(
                     &profile_key,
@@ -947,12 +960,7 @@ async fn run_tidal_device_code_attempt(
                     let payload = result.data.clone().unwrap_or(Value::Null);
                     match crate::commands::auth::save_auth_result("tidal", payload, &db).await {
                         Ok(saved) if saved.success => {
-                            let account_id = saved
-                                .data
-                                .as_ref()
-                                .and_then(|d| d.get("account_id"))
-                                .and_then(Value::as_i64);
-                            finalize_attempt(&profile_key, AttemptOutcome::Completed, account_id, None).await;
+                            finalize_attempt(&profile_key, AttemptOutcome::Completed, saved.data.as_ref(), None).await;
                         }
                         Ok(saved) => {
                             finalize_attempt(
@@ -1003,6 +1011,11 @@ async fn run_spotify_attempt(
     emit_login_started("spotify", &profile_key);
 
     let result = crate::commands::auth::run_spotify_pkce_login(app.clone(), db, spec).await;
+    let saved = result
+        .as_ref()
+        .ok()
+        .filter(|r| r.success)
+        .and_then(|r| r.data.clone());
     let outcome = match result {
         Ok(result) if result.success => AttemptOutcome::Completed,
         Ok(_) => AttemptOutcome::Failed,
@@ -1015,7 +1028,13 @@ async fn run_spotify_attempt(
     };
     match outcome {
         AttemptOutcome::Completed => {
-            finalize_attempt(&profile_key, AttemptOutcome::Completed, None, None).await;
+            finalize_attempt(
+                &profile_key,
+                AttemptOutcome::Completed,
+                saved.as_ref(),
+                None,
+            )
+            .await;
         }
         AttemptOutcome::Cancelled => {
             finalize_attempt(&profile_key, AttemptOutcome::Cancelled, None, None).await;

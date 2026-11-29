@@ -125,6 +125,16 @@ export interface AudioProcessingSettings {
     artwork_max_size: number;
 }
 
+/**
+ * P06b (#414): ajuste de crossfade entre pistas.
+ *
+ * `seconds` va de 0 a 12; `0` desactiva la mezcla y deja la reproducción
+ * gapless. Espeja `CrossfadeSettings` de Rust.
+ */
+export interface CrossfadeSettings {
+    seconds: number;
+}
+
 // ==============================================
 // SPRINT 5: ADVANCED SETTINGS & POLISH
 // ==============================================

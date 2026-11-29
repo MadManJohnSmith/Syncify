@@ -107,6 +107,57 @@
             >
           </div>
         </div>
+
+        <!-- P06b (#414): crossfade entre pistas. El motor (#407) solo conoce
+             la duración de la mezcla; 0 s deja la reproducción gapless. -->
+        <div class="p-4 bg-white dark:bg-surface-dark rounded-xl border border-gray-200 dark:border-border-dark space-y-4">
+          <div class="flex items-center justify-between pb-2 border-b border-gray-100 dark:border-border-dark">
+            <div>
+              <h4 class="text-sm font-semibold text-gray-900 dark:text-white flex items-center gap-2">
+                <span>Crossfade</span>
+                <span class="px-2 py-0.5 text-[10px] font-bold rounded-full bg-sky-500/10 text-sky-600 dark:text-sky-400 border border-sky-500/20">
+                  Playback
+                </span>
+              </h4>
+              <p class="text-xs text-text-secondary mt-0.5">Blends the end of one track into the next. 0 s keeps gapless playback.</p>
+            </div>
+            <span
+              data-testid="crossfade-state"
+              class="text-xs font-semibold text-primary"
+            >{{ crossfadeStateLabel }}</span>
+          </div>
+
+          <BaseToggle
+            test-id="crossfade-toggle"
+            title="Enable crossfade"
+            subtitle="Smooth the transition between consecutive tracks"
+            tooltip="Only the natural end of a track blends; manual skips, pauses and stops stay gapless."
+            :checked="crossfadeSeconds > 0"
+            @click="toggleCrossfade"
+          />
+
+          <div v-if="crossfadeSeconds > 0" class="pt-3 border-t border-gray-100 dark:border-gray-700">
+            <div class="flex justify-between items-center text-xs mb-1">
+              <label for="crossfade-duration" class="font-medium text-gray-700 dark:text-gray-300">Duration</label>
+              <span class="text-primary font-bold">{{ crossfadeSeconds.toFixed(1) }} s</span>
+            </div>
+            <input
+              id="crossfade-duration"
+              type="range"
+              min="0"
+              :max="CROSSFADE_MAX_SECONDS"
+              step="0.5"
+              :value="crossfadeSeconds"
+              aria-label="Crossfade duration"
+              @input="setCrossfade(Number(getEventValue($event)))"
+              class="w-full h-1.5 bg-gray-200 dark:bg-gray-700 rounded-lg appearance-none cursor-pointer accent-primary mt-1"
+            >
+            <div class="flex justify-between text-[10px] text-text-secondary mt-0.5">
+              <span>Off (0 s)</span>
+              <span>{{ CROSSFADE_MAX_SECONDS }} s</span>
+            </div>
+          </div>
+        </div>
       </div>
     </section>
   </div>
@@ -115,12 +166,20 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useDownloadSettings } from '@/composables/useDownloadSettings'
+import { CROSSFADE_MAX_SECONDS } from '@/api/settings'
 import BaseToggle from '@/components/settings/BaseToggle.vue'
 
 const getEventValue = (e: any) => e.target?.value || ''
 
+// P06b (#414): duración usada al reactivar el crossfade si no había ninguna.
+const DEFAULT_CROSSFADE_SECONDS = 6
+
 const downloadSettings = useDownloadSettings()
 const audioProcessing = computed(() => downloadSettings.audioProcessingSettings)
+const crossfadeSeconds = computed(() => downloadSettings.crossfadeSettings.seconds)
+const crossfadeStateLabel = computed(() =>
+  crossfadeSeconds.value > 0 ? `${crossfadeSeconds.value.toFixed(1)} s` : 'Off · gapless'
+)
 
 async function toggleEmbedLyrics() {
   downloadSettings.audioProcessingSettings.embed_lyrics = !downloadSettings.audioProcessingSettings.embed_lyrics
@@ -140,5 +199,15 @@ async function setReplayGainMode(mode: string) {
 async function setTargetLoudness(lufs: number) {
   downloadSettings.audioProcessingSettings.target_loudness_lufs = lufs
   await downloadSettings.saveAudioProcessingSettings()
+}
+
+async function toggleCrossfade() {
+  const next = crossfadeSeconds.value > 0 ? 0 : DEFAULT_CROSSFADE_SECONDS
+  await downloadSettings.setCrossfadeSeconds(next)
+}
+
+async function setCrossfade(seconds: number) {
+  if (!Number.isFinite(seconds)) return
+  await downloadSettings.setCrossfadeSeconds(seconds)
 }
 </script>

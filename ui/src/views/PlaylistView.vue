@@ -39,7 +39,7 @@
             <span class="material-symbols-outlined text-sm">link</span>
             Import URL
           </button>
-          <button @click="showSmartModal = true" class="flex-1 py-1.5 text-xs text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-surface-highlight rounded-lg flex items-center justify-center gap-1">
+          <button @click="openSmartBuilder()" class="flex-1 py-1.5 text-xs text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-surface-highlight rounded-lg flex items-center justify-center gap-1">
             <span class="material-symbols-outlined text-sm">auto_awesome</span>
             Smart
           </button>
@@ -262,7 +262,7 @@
             <div class="flex items-start justify-between">
               <div>
                 <p class="text-xs text-gray-500 uppercase tracking-wide mb-1">
-                  {{ selectedPlaylist.smart ? 'Smart Playlist' : selectedPlaylistServiceName ? `Imported from ${selectedPlaylistServiceName}` : 'Playlist' }}
+                  {{ isSelectedSmartPlaylist ? 'Smart Playlist' : selectedPlaylistServiceName ? `Imported from ${selectedPlaylistServiceName}` : 'Playlist' }}
                 </p>
                 <h1 
                   v-if="!isEditingName"
@@ -343,6 +343,15 @@
               <button @click="playAll" :disabled="isPlaylistPlaybackBusy" class="px-5 py-2 bg-primary hover:bg-primary-hover text-on-accent font-medium rounded-full flex items-center gap-2 disabled:opacity-50">
                 <span class="material-symbols-outlined">{{ isPlaylistPlaybackBusy ? 'progress_activity' : 'play_arrow' }}</span>
                 {{ isPlaylistPlaybackBusy ? 'Loading…' : 'Play All' }}
+              </button>
+              <button
+                v-if="isSelectedSmartPlaylist"
+                @click="openSmartBuilder(selectedPlaylist)"
+                class="px-5 py-2 border border-gray-300 dark:border-border-dark text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-surface-highlight rounded-full flex items-center gap-2"
+                data-testid="smart-playlist-edit"
+              >
+                <span class="material-symbols-outlined">tune</span>
+                Edit rules
               </button>
               <button @click="openDownloadModal" class="px-5 py-2 border border-gray-300 dark:border-border-dark text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-surface-highlight rounded-full flex items-center gap-2">
                 <span class="material-symbols-outlined">download</span>
@@ -623,87 +632,56 @@
       </Transition>
     </Teleport>
     
-    <!-- Smart Playlist Modal -->
+    <!-- Smart Playlist Modal (builder v2, #430) -->
     <Teleport to="body">
       <Transition name="fade">
-        <div v-if="showSmartModal" class="fixed inset-0 bg-black/60 flex items-center justify-center z-[200] p-8" @click.self="showSmartModal = false">
-          <div class="bg-white dark:bg-surface-dark rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl">
-            <div class="px-6 py-4 border-b border-gray-200 dark:border-border-dark">
-              <h3 class="text-lg font-semibold text-gray-900 dark:text-white">Create Smart Playlist</h3>
+        <div v-if="showSmartModal" class="fixed inset-0 bg-black/60 flex items-center justify-center z-[200] p-4 sm:p-8" @click.self="closeSmartBuilder">
+          <div class="bg-white dark:bg-surface-dark rounded-2xl w-full max-w-3xl max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">
+            <div class="px-6 py-4 border-b border-gray-200 dark:border-border-dark flex items-start justify-between gap-4">
+              <div>
+                <h3 class="text-lg font-semibold text-gray-900 dark:text-white">
+                  {{ smartEditingPlaylist ? 'Edit Smart Playlist' : 'Create Smart Playlist' }}
+                </h3>
+                <p class="text-xs text-gray-500 mt-1">
+                  Groups combine with AND/OR. The preview evaluates exactly the rules that get saved.
+                </p>
+              </div>
+              <button type="button" class="p-1 hover:bg-gray-100 dark:hover:bg-surface-highlight rounded" aria-label="Close" @click="closeSmartBuilder">
+                <span class="material-symbols-outlined text-gray-500">close</span>
+              </button>
             </div>
-            <div class="p-6 space-y-4">
+            <div class="p-6 space-y-4 overflow-y-auto custom-scrollbar">
               <div>
                 <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Name</label>
-                <input 
-                  v-model="smartPlaylist.name"
+                <input
+                  v-model="smartPlaylistName"
                   type="text"
                   placeholder="Smart Playlist"
                   class="w-full px-3 py-2 bg-gray-100 dark:bg-surface-highlight rounded-lg text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary/50"
+                  data-testid="smart-playlist-name"
                 >
               </div>
-              
-              <!-- Rules -->
-              <div>
-                <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Match tracks where:</label>
-                <div class="space-y-2">
-                  <div v-for="(rule, index) in smartPlaylist.rules" :key="index" class="rule-builder flex items-center gap-2">
-                    <select v-model="rule.field" class="px-3 py-2 bg-gray-100 dark:bg-surface-highlight rounded-lg text-sm text-gray-900 dark:text-white">
-                      <option value="genre">Genre</option>
-                      <option value="quality">Quality</option>
-                      <option value="service">Service</option>
-                      <option value="addedDate">Added Date</option>
-                      <option value="hasLyrics">Has Lyrics</option>
-                      <option value="artist">Artist</option>
-                      <option value="year">Year</option>
-                    </select>
-                    <select v-model="rule.operator" class="px-3 py-2 bg-gray-100 dark:bg-surface-highlight rounded-lg text-sm text-gray-900 dark:text-white">
-                      <option value="contains">contains</option>
-                      <option value="is">is</option>
-                      <option value="isNot">is not</option>
-                      <option value="greaterThan">greater than</option>
-                      <option value="lessThan">less than</option>
-                    </select>
-                    <input 
-                      v-model="rule.value"
-                      type="text"
-                      class="flex-1 px-3 py-2 bg-gray-100 dark:bg-surface-highlight rounded-lg text-sm text-gray-900 dark:text-white"
-                    >
-                    <button @click="removeRule(index)" class="p-1 text-red-500 hover:bg-red-50 dark:hover:bg-red-500/10 rounded">
-                      <span class="material-symbols-outlined text-lg">close</span>
-                    </button>
-                  </div>
-                </div>
-                <button @click="addRule" class="mt-2 text-sm text-primary hover:underline flex items-center gap-1">
-                  <span class="material-symbols-outlined text-sm">add</span>
-                  Add Rule
-                </button>
-              </div>
-              
-              <!-- Preview -->
-              <div class="p-3 bg-gray-50 dark:bg-surface-highlight rounded-lg">
-                <p class="text-sm text-gray-600 dark:text-gray-400">
-                  <span class="font-medium text-gray-900 dark:text-white">Preview:</span> {{ smartPreviewCount }} tracks match
-                </p>
-              </div>
-              
-              <label class="flex items-center gap-3 cursor-pointer">
-                <input type="checkbox" v-model="smartPlaylist.autoUpdate" checked class="w-4 h-4 rounded border-gray-300 text-primary focus:ring-primary">
-                <span class="text-sm text-gray-600 dark:text-gray-400">Auto-update when library changes</span>
-              </label>
+
+              <SmartPlaylistBuilder v-model="smartRulesDocument" />
             </div>
-            <div class="px-6 pb-6 flex gap-3">
-              <button @click="showSmartModal = false" class="flex-1 py-2 border border-gray-300 dark:border-border-dark text-gray-700 dark:text-gray-300 rounded-lg">
+            <div class="px-6 py-4 border-t border-gray-200 dark:border-border-dark flex gap-3">
+              <button @click="closeSmartBuilder" class="flex-1 py-2 border border-gray-300 dark:border-border-dark text-gray-700 dark:text-gray-300 rounded-lg">
                 Cancel
               </button>
-              <button @click="createSmartPlaylist" class="flex-1 py-2 bg-primary hover:bg-primary-hover text-on-accent rounded-lg font-medium">
-                Create
+              <button
+                @click="saveSmartPlaylist"
+                :disabled="isSavingSmartPlaylist"
+                class="flex-1 py-2 bg-primary hover:bg-primary-hover text-on-accent rounded-lg font-medium disabled:opacity-50"
+                data-testid="smart-playlist-save"
+              >
+                {{ isSavingSmartPlaylist ? 'Saving…' : smartEditingPlaylist ? 'Save changes' : 'Create' }}
               </button>
             </div>
           </div>
         </div>
       </Transition>
     </Teleport>
-    
+
     <!-- Import Playlist Modal -->
     <Teleport to="body">
       <Transition name="fade">
@@ -804,6 +782,15 @@
           <span>Open</span>
         </button>
         <button
+          v-if="playlistMenu?.playlist?.is_smart"
+          class="w-full flex items-center gap-3 px-4 py-2 text-sm text-left hover:bg-gray-100 dark:hover:bg-surface-dark"
+          data-testid="playlist-menu-edit-smart"
+          @click="menuEditSmartPlaylist"
+        >
+          <span class="material-symbols-outlined text-base">tune</span>
+          <span>Edit rules</span>
+        </button>
+        <button
           class="w-full flex items-center gap-3 px-4 py-2 text-sm text-left hover:bg-gray-100 dark:hover:bg-surface-dark"
           :disabled="!canMutateMenuPlaylist"
           :class="{ 'opacity-40 pointer-events-none': !canMutateMenuPlaylist }"
@@ -847,7 +834,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
+import { ref, computed, nextTick, onMounted, onUnmounted } from 'vue'
 import { useRouter, useRoute, type LocationQueryRaw } from 'vue-router'
 import { save as saveDialog } from '@tauri-apps/plugin-dialog'
 import { libraryApi } from '@/api/library'
@@ -861,6 +848,7 @@ import type {
   PlaylistConflictResolution,
   PlaylistConflictReview,
   PlaylistConflictState,
+  SmartPlaylistRulesDocument,
 } from '@/api/types'
 // R13: unified `confirm`/`prompt` (in-app dialog) instead of
 // `window.confirm`/`window.prompt`, which open outside the window.
@@ -871,6 +859,7 @@ import TrackCover from '@/components/TrackCover.vue'
 import PlaylistCover from '@/components/PlaylistCover.vue'
 import PlaylistConflictModeDialog from '@/components/PlaylistConflictModeDialog.vue'
 import PlaylistConflictReviewsDialog from '@/components/PlaylistConflictReviewsDialog.vue'
+import SmartPlaylistBuilder from '@/components/playlists/SmartPlaylistBuilder.vue'
 import {
     aggregatePlaylists,
     formatPlaylistServiceName,
@@ -880,6 +869,11 @@ import {
     type PlaylistCoverTrack,
     type PlaylistPresentation,
 } from '@/utils/playlistCatalog'
+import {
+    emptySmartPlaylistRules,
+    parseSmartPlaylistRules,
+    serializeSmartPlaylistRules,
+} from '@/utils/smartPlaylistRules'
 
 /** Synthetic Favorites entry ID: it does not exist in the `playlists` table. */
 const FAVORITES_PLAYLIST_ID = -1
@@ -941,12 +935,11 @@ const newPlaylist = ref({
   public: false,
 })
 
-// Smart playlist form
-const smartPlaylist = ref({
-  name: '',
-  rules: [{ field: 'genre', operator: 'contains', value: '' }],
-  autoUpdate: true,
-})
+// Smart playlist builder (#430): create and edit share the same document.
+const smartEditingPlaylist = ref<Playlist | null>(null)
+const smartPlaylistName = ref('')
+const smartRulesDocument = ref<SmartPlaylistRulesDocument>(emptySmartPlaylistRules())
+const isSavingSmartPlaylist = ref(false)
 
 // Import
 const importUrl = ref('')
@@ -1044,6 +1037,12 @@ const canDeleteSelectedPlaylist = computed(() => {
   return Boolean(playlist && typeof playlist.id === 'number' && playlist.id > 0)
 })
 
+const isSelectedSmartPlaylist = computed(() =>
+  selectedPlaylist.value?.is_smart === true ||
+  selectedPlaylist.value?.category === 'smart' ||
+  selectedPlaylist.value?.smart === true
+)
+
 const selectedConflictState = computed(() => {
   const state = conflictState.value
   const playlist = selectedPlaylist.value
@@ -1126,53 +1125,14 @@ const filteredImportedServices = computed(() => {
     .filter(service => service.playlists.length > 0)
 })
 
-const smartPreviewCount = ref(0)
-let previewDebounceTimer: ReturnType<typeof setTimeout> | null = null
-
-async function updateSmartPreview() {
-  try {
-    const rules = smartPlaylist.value.rules || []
-    const rulesJson = JSON.stringify(rules)
-    const count = await playlistsApi.previewSmartPlaylistCount(rulesJson)
-    smartPreviewCount.value = count
-  } catch (err) {
-    console.error('Failed to preview smart playlist count', err)
-    smartPreviewCount.value = 0
-  }
-}
-
-watch(
-  () => smartPlaylist.value.rules,
-  () => {
-    if (previewDebounceTimer) clearTimeout(previewDebounceTimer)
-    previewDebounceTimer = setTimeout(() => {
-      updateSmartPreview()
-    }, 250)
-  },
-  { deep: true, immediate: true }
-)
-
 onUnmounted(() => {
   playlistLoadSeq += 1
   playlistCatalogLoadSeq += 1
   playlistMosaicCache.clear()
   cancelPendingPlaylistPlayback()
-  if (previewDebounceTimer) {
-    clearTimeout(previewDebounceTimer)
-    previewDebounceTimer = null
-  }
   document.removeEventListener('click', closePlaylistMenu)
   document.removeEventListener('keydown', onMenuKeydown)
 })
-
-watch(
-  () => showSmartModal.value,
-  (isOpen) => {
-    if (isOpen) {
-      updateSmartPreview()
-    }
-  }
-)
 
 // Methods
 async function fetchPlaylistPage(playlistId: number, offset: number, limit: number): Promise<LibraryPage> {
@@ -1680,35 +1640,40 @@ async function createPlaylist() {
   }
 }
 
-async function createSmartPlaylist() {
-  const name = smartPlaylist.value.name.trim() || 'Smart Playlist'
-  const rules = smartPlaylist.value.rules || []
-  const rulesJson = JSON.stringify(rules)
+function openSmartBuilder(playlist?: Playlist | null) {
+  const target = playlist ?? (isSelectedSmartPlaylist.value ? selectedPlaylist.value : null)
+  smartEditingPlaylist.value = target ?? null
+  smartPlaylistName.value = target?.name ?? ''
+  smartRulesDocument.value = parseSmartPlaylistRules(target?.rules_json ?? null)
+  showSmartModal.value = true
+}
+
+function closeSmartBuilder() {
+  if (isSavingSmartPlaylist.value) return
+  showSmartModal.value = false
+}
+
+async function saveSmartPlaylist() {
+  const editing = smartEditingPlaylist.value
+  const name = smartPlaylistName.value.trim() || 'Smart Playlist'
+  const rulesJson = serializeSmartPlaylistRules(smartRulesDocument.value)
+  isSavingSmartPlaylist.value = true
 
   try {
-    const created = await playlistsApi.createSmartPlaylist({
-      name,
-      rulesJson,
-    })
-    toast.success(`Smart playlist "${created.name}" created`)
+    const saved = editing
+      ? await playlistsApi.updateSmartPlaylist({ playlistId: editing.id, name, rulesJson })
+      : await playlistsApi.createSmartPlaylist({ name, rulesJson })
+    toast.success(editing ? `Smart playlist "${saved.name}" updated` : `Smart playlist "${saved.name}" created`)
     showSmartModal.value = false
-    smartPlaylist.value = { name: '', rules: [{ field: 'genre', operator: 'contains', value: '' }], autoUpdate: true }
+    smartEditingPlaylist.value = null
     await loadPlaylists()
-    const found = smartPlaylists.value.find(p => p.id === created.id)
-    if (found) {
-      selectPlaylist(found)
-    }
+    const found = smartPlaylists.value.find(p => p.id === saved.id)
+    if (found) await selectPlaylist(found)
   } catch (err) {
-    toast.error('Failed to create smart playlist', String(err))
+    toast.error(editing ? 'Failed to update smart playlist' : 'Failed to create smart playlist', String(err))
+  } finally {
+    isSavingSmartPlaylist.value = false
   }
-}
-
-function addRule() {
-  smartPlaylist.value.rules.push({ field: 'genre', operator: 'contains', value: '' })
-}
-
-function removeRule(index: number) {
-  smartPlaylist.value.rules.splice(index, 1)
 }
 
 function serviceFromPlaylistUrl(rawUrl: string): string | null {
@@ -2058,6 +2023,14 @@ async function menuStartEditName() {
   if (!playlist) return
   await selectPlaylist(playlist)
   startEditName()
+}
+
+async function menuEditSmartPlaylist() {
+  const playlist = playlistMenu.value?.playlist
+  closePlaylistMenu()
+  if (!playlist) return
+  await selectPlaylist(playlist)
+  openSmartBuilder(playlist)
 }
 
 async function menuDeletePlaylist() {

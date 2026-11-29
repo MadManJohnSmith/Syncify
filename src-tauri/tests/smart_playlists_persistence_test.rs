@@ -12,7 +12,7 @@ use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
 use std::time::Instant;
 use syncify_tauri_lib::commands::{
     create_smart_playlist_core, preview_smart_playlist_core, preview_smart_playlist_count_core,
-    Playlist,
+    update_smart_playlist_core, Playlist,
 };
 
 async fn create_test_db() -> SqlitePool {
@@ -788,4 +788,141 @@ async fn test_v2_preview_30k_items_under_threshold() {
         "30k por debajo del umbral de 5 s (fue {:.3} s)",
         elapsed.as_secs_f64()
     );
+}
+
+#[tokio::test]
+async fn test_update_smart_playlist_rematerializes_and_preview_matches_saved_result() {
+    let pool = create_test_db().await;
+    seed_test_catalog(&pool).await;
+    seed_v2_fields(&pool).await;
+
+    // Una v1 (AND plano) se crea y luego se edita a v2 anidado sin migración.
+    let legacy = r#"[{"field": "genre", "operator": "contains", "value": "Rock"}]"#;
+    let created = create_smart_playlist_core(&pool, "Rock v1", legacy, Some(1))
+        .await
+        .expect("create v1 smart playlist");
+    assert_eq!(created.track_count, 2);
+
+    let edited_rules = r#"{
+        "version": 2,
+        "rules": [
+            {"field": "genre", "operator": "contains", "value": "Rock"},
+            {"match": "any", "rules": [
+                {"field": "quality", "operator": "is", "value": "hires"},
+                {"field": "favorite", "operator": "is", "value": "true"}
+            ]}
+        ],
+        "sort": {"field": "playCount", "direction": "desc"},
+        "limit": 1
+    }"#;
+
+    let updated = update_smart_playlist_core(&pool, created.id, Some("Rock v2"), edited_rules)
+        .await
+        .expect("update smart playlist");
+
+    assert_eq!(updated.name, "Rock v2");
+    assert_eq!(updated.id, created.id, "la identidad no cambia al editar");
+    assert!(updated.is_smart);
+    assert_eq!(
+        updated.rules_json.as_deref(),
+        Some(edited_rules),
+        "las reglas v2 quedan persistidas tal cual"
+    );
+    assert_eq!(
+        updated.track_count, 1,
+        "el límite recorta la materialización"
+    );
+
+    let materialized: Vec<(i64,)> = sqlx::query_as(
+        "SELECT track_id FROM playlist_tracks WHERE playlist_id = ? ORDER BY position ASC",
+    )
+    .bind(created.id)
+    .fetch_all(&pool)
+    .await
+    .expect("playlist_tracks");
+    assert_eq!(
+        materialized.into_iter().map(|(id,)| id).collect::<Vec<_>>(),
+        vec![1],
+        "playCount desc pone Bohemian Rhapsody delante y el límite deja una"
+    );
+
+    let preview = preview_smart_playlist_core(&pool, edited_rules, 0, Some(100))
+        .await
+        .expect("preview after update");
+    assert_eq!(
+        preview.count, updated.track_count,
+        "preview coincide guardado"
+    );
+    assert_eq!(
+        preview.tracks.first().map(|track| track.id),
+        Some(1),
+        "la primera página coincide con la fila materializada"
+    );
+
+    let stored_count: (i64,) = sqlx::query_as("SELECT track_count FROM playlists WHERE id = ?")
+        .bind(created.id)
+        .fetch_one(&pool)
+        .await
+        .expect("stored track_count");
+    assert_eq!(stored_count.0, 1);
+}
+
+#[tokio::test]
+async fn test_update_smart_playlist_accepts_v1_edits() {
+    let pool = create_test_db().await;
+    seed_test_catalog(&pool).await;
+
+    let created = create_smart_playlist_core(
+        &pool,
+        "Rock",
+        r#"[{"field": "genre", "operator": "contains", "value": "Rock"}]"#,
+        Some(1),
+    )
+    .await
+    .expect("create v1 smart playlist");
+
+    let updated = update_smart_playlist_core(
+        &pool,
+        created.id,
+        None,
+        r#"[{"field": "genre", "operator": "is", "value": "Pop"}]"#,
+    )
+    .await
+    .expect("edit v1 smart playlist");
+
+    assert_eq!(updated.name, "Rock", "sin nombre se conserva el actual");
+    assert_eq!(updated.track_count, 1);
+    let materialized: Vec<(i64,)> = sqlx::query_as(
+        "SELECT track_id FROM playlist_tracks WHERE playlist_id = ? ORDER BY position ASC",
+    )
+    .bind(created.id)
+    .fetch_all(&pool)
+    .await
+    .expect("playlist_tracks");
+    assert_eq!(
+        materialized.into_iter().map(|(id,)| id).collect::<Vec<_>>(),
+        vec![4]
+    );
+}
+
+#[tokio::test]
+async fn test_update_smart_playlist_rejects_non_smart_and_unknown() {
+    let pool = create_test_db().await;
+    seed_test_catalog(&pool).await;
+
+    sqlx::query(
+        "INSERT INTO playlists (id, account_id, service_playlist_id, name, is_smart) \
+         VALUES (50, 1, 'local-50', 'Local', 0)",
+    )
+    .execute(&pool)
+    .await
+    .expect("seed local playlist");
+
+    let legacy = r#"[{"field": "genre", "operator": "contains", "value": "Rock"}]"#;
+    assert!(update_smart_playlist_core(&pool, 50, None, legacy)
+        .await
+        .is_err());
+    assert!(update_smart_playlist_core(&pool, 999, None, legacy)
+        .await
+        .is_err());
 }

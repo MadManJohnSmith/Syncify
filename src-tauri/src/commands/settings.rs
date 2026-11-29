@@ -798,6 +798,127 @@ pub async fn update_audio_processing_settings(
     get_audio_processing_settings(state).await
 }
 
+// ==============================================
+// P06b (#414): CROSSFADE SETTING (KV)
+// ==============================================
+//
+// El motor de crossfade (#407, `syncify_player::crossfade`) tiene un único
+// parámetro: la duración de la mezcla, con 0 = gapless. El ajuste se guarda en
+// la KV `settings` —el mismo patrón que `global_max_quality`— en vez de abrir
+// una migración por un escalar. La lectura satura (un valor corrupto nunca
+// rompe la reproducción); la escritura rechaza lo que quede fuera de [0, 12].
+
+/// Clave KV del ajuste de crossfade, en segundos decimales.
+pub const CROSSFADE_SECONDS_KEY: &str = "player_crossfade_seconds";
+
+/// Máximo admitido, en segundos. Espejo de
+/// `syncify_player::crossfade::MAX_CROSSFADE_DURATION`; el test
+/// `crossfade_max_matches_engine` impide que las dos definiciones se separen.
+pub const MAX_CROSSFADE_SECONDS: f64 = 12.0;
+
+/// Ajuste de crossfade expuesto a la UI y persistido en SQLite.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct CrossfadeSettings {
+    /// Segundos de mezcla; `0.0` desactiva el crossfade (gapless).
+    pub seconds: f64,
+}
+
+impl Default for CrossfadeSettings {
+    fn default() -> Self {
+        Self { seconds: 0.0 }
+    }
+}
+
+/// Satura un valor leído a `[0, 12]`: no finito o negativo degrada a apagado
+/// (gapless), y por encima del máximo se recorta al máximo, igual que el motor.
+pub fn normalize_crossfade_seconds(raw: f64) -> f64 {
+    if !raw.is_finite() || raw <= 0.0 {
+        0.0
+    } else {
+        raw.min(MAX_CROSSFADE_SECONDS)
+    }
+}
+
+/// Valida un valor recibido por IPC. No satura: un valor fuera de rango es un
+/// error del llamador, no un ajuste silencioso.
+pub fn validate_crossfade_seconds(raw: f64) -> Result<f64, String> {
+    if !raw.is_finite() || !(0.0..=MAX_CROSSFADE_SECONDS).contains(&raw) {
+        return Err(format!(
+            "Invalid crossfade seconds '{}': must be between 0 and {} seconds",
+            raw, MAX_CROSSFADE_SECONDS
+        ));
+    }
+    Ok(raw)
+}
+
+/// Lee el ajuste de crossfade; ausente, vacío o corrupto significa apagado.
+pub async fn perform_get_crossfade_settings(
+    db: &crate::DbPool,
+) -> Result<CrossfadeSettings, String> {
+    let row: Option<(String,)> = sqlx::query_as("SELECT value FROM settings WHERE key = ? LIMIT 1")
+        .bind(CROSSFADE_SECONDS_KEY)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| format!("Database error reading {}: {}", CROSSFADE_SECONDS_KEY, e))?;
+
+    let raw = match row {
+        None => 0.0,
+        Some((value,)) => match value.trim().parse::<f64>() {
+            Ok(parsed) => parsed,
+            Err(_) => {
+                tracing::warn!(
+                    key = CROSSFADE_SECONDS_KEY,
+                    raw_value = %value,
+                    "Unparseable crossfade setting; treating it as off"
+                );
+                0.0
+            }
+        },
+    };
+
+    Ok(CrossfadeSettings {
+        seconds: normalize_crossfade_seconds(raw),
+    })
+}
+
+/// Persiste el ajuste de crossfade tras validarlo.
+pub async fn perform_set_crossfade_settings(
+    db: &crate::DbPool,
+    seconds: f64,
+) -> Result<CrossfadeSettings, String> {
+    let seconds = validate_crossfade_seconds(seconds)?;
+
+    sqlx::query(
+        "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now')) \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+    )
+    .bind(CROSSFADE_SECONDS_KEY)
+    .bind(seconds.to_string())
+    .execute(db)
+    .await
+    .map_err(|e| format!("Failed to save {}: {}", CROSSFADE_SECONDS_KEY, e))?;
+
+    tracing::info!(seconds, "Crossfade setting updated");
+    Ok(CrossfadeSettings { seconds })
+}
+
+/// Get the crossfade setting (0–12 s; 0 = gapless).
+#[tauri::command]
+pub async fn get_crossfade_settings(
+    state: State<'_, AppState>,
+) -> Result<CrossfadeSettings, String> {
+    perform_get_crossfade_settings(&state.db).await
+}
+
+/// Persist the crossfade setting; rejects values outside 0–12 s.
+#[tauri::command]
+pub async fn set_crossfade_settings(
+    state: State<'_, AppState>,
+    seconds: f64,
+) -> Result<CrossfadeSettings, String> {
+    perform_set_crossfade_settings(&state.db, seconds).await
+}
+
 /// Statistics on library audio loudness normalization
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct LoudnessStats {

@@ -14,7 +14,9 @@ import {
     reorderPlaylistTracks,
     importPlaylists,
     previewSmartPlaylistCount,
+    previewSmartPlaylist,
     createSmartPlaylist,
+    updateSmartPlaylist,
     getPlaylistConflictState,
     setPlaylistConflictMode,
     listPlaylistConflictReviews,
@@ -485,5 +487,89 @@ describe('refresh_playlist_ipc_contract_test (#78)', () => {
         expect(captured).toEqual({ cmd: 'refresh_playlist', args: { playlistId: 7 } });
         expect(res.scope).toBe('playlist');
         expect(res.sources.map((s) => s.status)).toEqual(['completed', 'unsupported']);
+    });
+});
+
+
+describe('smart_playlist_v2_api_test', () => {
+    beforeEach(() => {
+        resetMocks();
+        vi.clearAllMocks();
+    });
+
+    it('#430 previewSmartPlaylist sends offset/limit and normalizes the first page', async () => {
+        let capturedArgs: any = null;
+
+        mockInvoke((cmd, args) => {
+            if (cmd === 'preview_smart_playlist') {
+                capturedArgs = args;
+                return {
+                    count: 42,
+                    offset: 10,
+                    limit: 20,
+                    tracks: [
+                        {
+                            id: 7,
+                            title: 'Song',
+                            artistName: 'Artist',
+                            albumName: 'Album',
+                            durationMs: 123000,
+                            genre: 'Rock',
+                            releaseYear: 1975,
+                            playCount: 9,
+                            lastPlayed: null,
+                            isFavorite: true,
+                            downloaded: false,
+                        },
+                    ],
+                };
+            }
+            return null;
+        });
+
+        const rulesJson = '{"version":2,"match":"all","rules":[]}';
+        const preview = await previewSmartPlaylist(rulesJson, 10, 20);
+
+        expect(capturedArgs).toEqual({ rulesJson, offset: 10, limit: 20 });
+        expect(preview.count).toBe(42);
+        expect(preview.offset).toBe(10);
+        expect(preview.limit).toBe(20);
+        expect(preview.tracks[0]).toMatchObject({
+            id: 7,
+            title: 'Song',
+            artistName: 'Artist',
+            playCount: 9,
+            isFavorite: true,
+            downloaded: false,
+        });
+    });
+
+    it('#430 updateSmartPlaylist invokes update_smart_playlist with the same rules JSON', async () => {
+        let capturedCmd: string | null = null;
+        let capturedArgs: any = null;
+
+        mockInvoke((cmd, args) => {
+            capturedCmd = cmd;
+            capturedArgs = args;
+            if (cmd === 'update_smart_playlist') {
+                return {
+                    id: 99,
+                    name: 'Edited',
+                    description: null,
+                    track_count: 2,
+                    is_smart: true,
+                    rules_json: (args as any).rulesJson,
+                };
+            }
+            return null;
+        });
+
+        const rulesJson = '{"version":2,"match":"any","rules":[]}';
+        const updated = await updateSmartPlaylist({ playlistId: 99, name: 'Edited', rulesJson });
+
+        expect(capturedCmd).toBe('update_smart_playlist');
+        expect(capturedArgs).toEqual({ playlistId: 99, name: 'Edited', rulesJson });
+        expect(updated.id).toBe(99);
+        expect(updated.rules_json).toBe(rulesJson);
     });
 });

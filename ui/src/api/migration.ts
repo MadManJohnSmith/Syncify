@@ -23,6 +23,10 @@ import type {
     MigrationPreflightReport,
     MigrationPreflightIssue,
     MigrationPreflightCheck,
+    MigrationReviewAction,
+    MigrationReviewDecision,
+    MigrationReviewItem,
+    MigrationReviewQueue,
     DestinationTrackMatch,
     PlaylistPreview
 } from './types';
@@ -476,6 +480,107 @@ export async function manualMatchItem(
     return invoke('manual_match_item', { itemId, destinationTrackId });
 }
 
+/**
+ * M04 (#169): una página de dudosos. El backend solo devuelve los ítems sin
+ * match o por debajo del umbral; el resto lo procesa el job automáticamente.
+ */
+export async function reviewMigrationCandidates(
+    sourceService: string,
+    destinationService: string,
+    playlistIds: string[] | null,
+    options: MigrationOptions | undefined,
+    sourceAccountId: number | null,
+    destinationAccountId: number | null,
+    offset?: number,
+    limit?: number
+): Promise<MigrationReviewQueue> {
+    validateMigrationAccounts(sourceService, destinationService, sourceAccountId, destinationAccountId);
+    const raw = await invoke<unknown>('review_migration_candidates', {
+        sourceService,
+        destinationService,
+        playlistIds,
+        options: options || {
+            match_threshold: 0.80,
+            skip_unmatched: true,
+            create_playlists: true,
+            merge_existing: false,
+            download_matched: true
+        },
+        sourceAccountId,
+        destinationAccountId,
+        offset: offset ?? 0,
+        limit: limit ?? null,
+    });
+    return normalizeReviewQueue(raw);
+}
+
+/**
+ * M04 (#169): acepta un destino, omite el ítem o borra la decisión. Queda
+ * ligada a la ruta exacta origen → destino y el siguiente job la aplica.
+ */
+export async function decideMigrationReviewItem(
+    sourceService: string,
+    destinationService: string,
+    sourceAccountId: number | null,
+    destinationAccountId: number | null,
+    sourceExternalId: string,
+    action: MigrationReviewAction,
+    destinationTrackId?: string | null
+): Promise<MigrationReviewDecision> {
+    validateMigrationAccounts(sourceService, destinationService, sourceAccountId, destinationAccountId);
+    const raw = await invoke<unknown>('decide_migration_review_item', {
+        sourceService,
+        destinationService,
+        sourceAccountId,
+        destinationAccountId,
+        sourceExternalId,
+        action,
+        destinationTrackId: destinationTrackId ?? null,
+    });
+    return normalizeReviewDecision(raw);
+}
+
+function normalizeReviewAction(value: unknown): MigrationReviewAction | null {
+    return value === 'match' || value === 'skip' || value === 'clear' ? value : null;
+}
+
+function normalizeReviewItem(raw: unknown): MigrationReviewItem {
+    const rec = asRecord(raw);
+    return {
+        source_external_id: asString(rec?.source_external_id),
+        title: asString(rec?.title),
+        artist: asString(rec?.artist),
+        album: optionalString(rec?.album),
+        playlist_id: optionalString(rec?.playlist_id),
+        playlist_name: optionalString(rec?.playlist_name),
+        match_confidence: asNumber(rec?.match_confidence),
+        match_method: asString(rec?.match_method),
+        suggested_destination_track_id: optionalString(rec?.suggested_destination_track_id),
+        decision_action: normalizeReviewAction(rec?.decision_action),
+        decision_destination_track_id: optionalString(rec?.decision_destination_track_id),
+    };
+}
+
+function normalizeReviewQueue(raw: unknown): MigrationReviewQueue {
+    const rec = asRecord(raw);
+    return {
+        items: asArray<Record<string, unknown>>(rec?.items).map(normalizeReviewItem),
+        scanned: asNumber(rec?.scanned),
+        total: asNumber(rec?.total),
+        threshold: asNumber(rec?.threshold),
+        next_offset: optionalNumber(rec?.next_offset) ?? null,
+    };
+}
+
+function normalizeReviewDecision(raw: unknown): MigrationReviewDecision {
+    const rec = asRecord(raw);
+    return {
+        source_external_id: asString(rec?.source_external_id),
+        action: normalizeReviewAction(rec?.action) ?? 'match',
+        destination_track_id: optionalString(rec?.destination_track_id),
+    };
+}
+
 /** Migration schema/state audit report (matches Rust MigrationReport). */
 export interface MigrationReport {
     schema_version: number;
@@ -523,5 +628,7 @@ export const migrationApi = {
     useMigrationTemplate,
     searchDestinationTrack,
     manualMatchItem,
+    reviewMigrationCandidates,
+    decideMigrationReviewItem,
     runMigrationAudit,
 };

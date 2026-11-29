@@ -4,9 +4,9 @@
 > sigue en español; no hay traducción de este documento todavía. El índice
 > que marca su estado está en `docs/README.en.md`.
 
-**Estado de revisión:** 2026-11-28 — PL04a (#429): reglas smart v2 versionadas con grupos AND/OR anidados, campos de álbum/duración/playCount/último play/favorito/descargado, orden y límite 1..10.000; las reglas v1 siguen leyéndose como AND plano y sin migración. Antes: 2026-11-22 — #362: la regla smart `has_lyrics` evalúa `lyrics.content` (columnas reales) en vez de columnas inexistentes. Antes: 2026-11-21 — PL02 (#155) sobre el modelo de ocurrencias de PL00 (#153): añadir una pista ya presente crea otra ocurrencia, quitar quita una, reordenar mapea cada entrada a su ocurrencia y persiste posiciones contiguas 1..N, `track_count` cuenta ocurrencias y el import de archivo conserva repeticiones. Antes: PL01 (#154) — CRUD local, identidad estable y borrado con tombstone. Sin verificar: importaciones contra servicios reales en vivo.
+**Estado de revisión:** 2026-11-28 — PL04b (#430): builder visual de reglas smart v2 con grupos AND/OR anidados, preview de recuento y primera página cancelable, edición de orden y límite 1..10.000, y compatibilidad de apertura/edición con v1 (se muestra como AND plano y se reescribe v2 al guardar). Antes: PL04a (#429): reglas smart v2 versionadas con grupos AND/OR anidados, campos de álbum/duración/playCount/último play/favorito/descargado, orden y límite 1..10.000; las reglas v1 siguen leyéndose como AND plano y sin migración. Antes: 2026-11-22 — #362: la regla smart `has_lyrics` evalúa `lyrics.content` (columnas reales) en vez de columnas inexistentes. Antes: 2026-11-21 — PL02 (#155) sobre el modelo de ocurrencias de PL00 (#153): añadir una pista ya presente crea otra ocurrencia, quitar quita una, reordenar mapea cada entrada a su ocurrencia y persiste posiciones contiguas 1..N, `track_count` cuenta ocurrencias y el import de archivo conserva repeticiones. Antes: PL01 (#154) — CRUD local, identidad estable y borrado con tombstone. Sin verificar: importaciones contra servicios reales en vivo.
 
-**Último cambio:** 2026-11-28 — reglas smart v2 y preview backend (#429). Antes: 2026-11-22 — regla smart `has_lyrics` corregida (#362). Antes: 2026-11-21 — ocurrencias y posiciones de PL02 (#155). Antes: 2026-11-18 — CRUD local y borrado de PL01 (#154). Antes: re-revisión 2026-10-25 — símbolos en lugar de números de línea y razonamiento de SoundCloud corregido. Antes: ítem 9.1 del plan post-auditoría (2026-10-02) — estado real de la importación de playlists por servicio. Antes: S40 — 2026-03-30 — archivos: `migrations/0006_playlists.sql`, `commands/library.rs`, `commands/service.rs`
+**Último cambio:** 2026-11-28 — builder UI y edición de reglas smart v2 (#430). Antes: reglas smart v2 y preview backend (#429). Antes: 2026-11-22 — regla smart `has_lyrics` corregida (#362). Antes: 2026-11-21 — ocurrencias y posiciones de PL02 (#155). Antes: 2026-11-18 — CRUD local y borrado de PL01 (#154). Antes: re-revisión 2026-10-25 — símbolos en lugar de números de línea y razonamiento de SoundCloud corregido. Antes: ítem 9.1 del plan post-auditoría (2026-10-02) — estado real de la importación de playlists por servicio. Antes: S40 — 2026-03-30 — archivos: `migrations/0006_playlists.sql`, `commands/library.rs`, `commands/service.rs`
 **Leer antes de modificar:** `commands/tools.rs` (Python bridge playlist commands), `scripts/playlist_bridge.py`
 **Archivos core:**
 - `migrations/0006_playlists.sql` (schema), `migrations/0048_playlist_sync.sql` (identidad remota `playlist_sources`) y `migrations/0110_pl00_local_playlist_model.sql` (modelo local: `local_uuid`, tombstone `deleted_at`, unicidad por posición)
@@ -233,6 +233,34 @@ campos, operadores, campos de orden y direcciones se validan contra listas
 blancas y un valor fuera de ellas devuelve `Err`. En v2 los numéricos y
 booleanos deben parsear. Un valor con SQL (`' OR 1=1 --`) se liga como texto y
 no altera el resultado. El JSON versionado no cambia el esquema.
+
+**Builder UI (#430).** La edición vive en
+`ui/src/components/playlists/SmartPlaylistBuilder.vue` y
+`ui/src/components/playlists/SmartRuleGroupEditor.vue` (recursivo). La vista
+`ui/src/views/PlaylistView.vue` solo abre/cierra el modal y llama a los
+wrappers; no usa `invoke`. Los tipos y wrappers están en
+`ui/src/api/types/playlists.ts` y `ui/src/api/playlists.ts`, con el
+parseo/serializado del documento en `ui/src/utils/smartPlaylistRules.ts`.
+
+IPC aditivo del dominio `playlists`:
+
+- `preview_smart_playlist(rulesJson, offset?, limit?)` → `{count, offset, limit,
+  tracks}` con la primera página, sin persistir.
+- `update_smart_playlist(playlistId, name?, rulesJson)` → `Playlist`; valida el
+  documento, rechaza una playlist que no sea smart y re-materializa
+  `playlist_tracks` + `track_count` en la misma transacción.
+
+El preview y el guardado envían **el mismo** `rulesJson`: el builder serializa
+siempre v2 (`version`, `match`, grupos anidados, `sort` y `limit` opcionales).
+Una v1 se abre como AND plano (`match: all`) y, al guardar, se reescribe v2;
+no hay migración de esquema. El preview se puede cancelar: la respuesta en
+vuelo se descarta por secuencia y no pisa el recuento mostrado. Orden y límite
+se editan con topes 1..10.000; el backend vuelve a validarlos.
+
+Regresión UI: `ui/src/__tests__/components/SmartPlaylistBuilder.spec.ts`,
+`ui/src/__tests__/utils/smartPlaylistRules.spec.ts`,
+`ui/src/__tests__/api/playlists.spec.ts` y
+`ui/src/__tests__/views/PlaylistView.spec.ts`.
 
 La regla `has_lyrics` (verdadera o falsa) se apoya en la tabla `lyrics` de
 `migrations/0002_normalize_schema.sql`: el texto vive en `content` (con

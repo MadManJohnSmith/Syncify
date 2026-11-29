@@ -21,6 +21,11 @@ use crate::services::migration_journal::{
     execute_undo, list_journal, record_journal_entry, JournalCollection, JournalEntry,
     NewJournalEntry, Preexistence, UndoGateway, UndoReport,
 };
+use crate::services::migration_review::{
+    clear_decision, collect_review_page, decisions_for_job, decisions_for_scope, record_decision,
+    split_decisions, MigrationReviewDecision, MigrationReviewRequest, MigrationReviewScope,
+    NewMigrationReviewDecision, REVIEW_ACTION_CLEAR,
+};
 use crate::services::playlist_migration::{
     mirror_playlist, ExistingPlaylist, PlaylistMirrorOptions, PlaylistMirrorRequest,
     PlaylistMirrorStatus, DEFAULT_PLAYLIST_MIRROR_CHUNK,
@@ -185,7 +190,7 @@ pub async fn get_migration_items_by_status(
 
 /// Preview a migration before starting.
 ///
-async fn prefetch_isrc_map(
+pub(crate) async fn prefetch_isrc_map(
     db: &sqlx::SqlitePool,
     tracks: &[MigrationSourceTrack],
 ) -> std::collections::HashMap<String, String> {
@@ -208,7 +213,7 @@ async fn prefetch_isrc_map(
     map
 }
 
-async fn prefetch_local_destination_matches(
+pub(crate) async fn prefetch_local_destination_matches(
     db: &sqlx::SqlitePool,
     destination_service: &str,
     tracks: &[MigrationSourceTrack],
@@ -311,8 +316,20 @@ pub async fn preview_migration(
     let isrc_map = prefetch_isrc_map(&state.db, &tracks).await;
     let local_dest_matches =
         prefetch_local_destination_matches(&state.db, &destination_service, &tracks).await;
-    let manual_matches =
+    let mut manual_matches =
         prefetch_manual_matches(&state.db, &destination_service, effective_destination).await;
+    // M04: a pre-start manual decision is the newest explicit choice, so it
+    // wins over a manual match attached to an older job. A skip removes the
+    // item from the matched count: the job will not write it.
+    let review_scope = MigrationReviewScope::new(
+        &source_service,
+        source_account_id,
+        &destination_service,
+        effective_destination,
+    );
+    let (review_matches, review_skips) =
+        split_decisions(decisions_for_scope(&state.db, &review_scope).await?);
+    manual_matches.extend(review_matches);
 
     let mut matched_tracks = 0i64;
     // Per-playlist aggregation: (external id, real name, track_count, matched_count)
@@ -320,7 +337,9 @@ pub async fn preview_migration(
 
     for track in &tracks {
         let (match_confidence, _method, dest_track_id, _error) =
-            if let Some(dest_id) = manual_matches.get(&track.external_id) {
+            if review_skips.contains(&track.external_id) {
+                (0.0, "skipped", None, None)
+            } else if let Some(dest_id) = manual_matches.get(&track.external_id) {
                 (1.0, "manual", Some(dest_id.clone()), None)
             } else if let Some(dest_id) = local_dest_matches.get(&track.external_id) {
                 (1.0, "isrc", Some(dest_id.clone()), None)
@@ -683,19 +702,49 @@ pub async fn fetch_migration_source_tracks(
     playlist_ids: Option<&[String]>,
     source_account_id: Option<i64>,
 ) -> Result<Vec<MigrationSourceTrack>, String> {
+    let mut tracks: Vec<MigrationSourceTrack> = Vec::new();
+    let mut offset = 0i64;
+    loop {
+        let page = fetch_migration_source_tracks_page(
+            db,
+            source_service,
+            playlist_ids,
+            source_account_id,
+            offset,
+            MIGRATION_SOURCE_PAGE_SIZE,
+        )
+        .await?;
+        let fetched = page.len();
+        tracks.extend(page);
+        if (fetched as i64) < MIGRATION_SOURCE_PAGE_SIZE {
+            break;
+        }
+        offset += MIGRATION_SOURCE_PAGE_SIZE;
+    }
+    Ok(tracks)
+}
+
+/// One page of the same source selection `fetch_migration_source_tracks`
+/// walks. M04 uses it to review doubtful matches without materializing the
+/// whole library; the stable order of each branch (a total order, see above)
+/// makes `offset` safe across calls.
+pub async fn fetch_migration_source_tracks_page(
+    db: &sqlx::SqlitePool,
+    source_service: &str,
+    playlist_ids: Option<&[String]>,
+    source_account_id: Option<i64>,
+    offset: i64,
+    limit: i64,
+) -> Result<Vec<MigrationSourceTrack>, String> {
     let playlist_scoped = playlist_ids.is_some();
     let ids: &[String] = playlist_ids.unwrap_or(&[]);
     if playlist_scoped && ids.is_empty() {
         return Ok(Vec::new());
     }
 
-    let mut tracks: Vec<MigrationSourceTrack> = Vec::new();
-    let mut offset = 0i64;
-
-    loop {
-        let page = if playlist_scoped {
-            let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-                r#"SELECT DISTINCT ts.service_track_id AS external_id, li.title, li.artist, li.album,
+    let page = if playlist_scoped {
+        let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+            r#"SELECT DISTINCT ts.service_track_id AS external_id, li.title, li.artist, li.album,
                           COALESCE(p.external_id, CAST(p.id AS TEXT)) AS playlist_id,
                           p.name AS playlist_name
                    FROM library_items li
@@ -704,110 +753,102 @@ pub async fn fetch_migration_source_tracks(
                    JOIN playlist_tracks pt ON pt.track_id = li.id
                    JOIN playlists p ON p.id = pt.playlist_id
                    WHERE s.name = "#,
-            );
-            query.push_bind(source_service);
-            query.push(" AND p.source_service = ");
-            query.push_bind(source_service);
-            if let Some(account_id) = source_account_id {
-                query.push(" AND p.account_id = ").push_bind(account_id);
-            }
-            query.push(" AND p.external_id IN (");
-            let mut separated = query.separated(", ");
-            for id in ids {
-                separated.push_bind(id);
-            }
-            query
-                .push(")")
-                // Ordering by every selected column gives the pages a total
-                // order, so no row is read twice or skipped across page bounds.
-                .push(
-                    " ORDER BY external_id, title, artist, album, playlist_id, playlist_name
+        );
+        query.push_bind(source_service);
+        query.push(" AND p.source_service = ");
+        query.push_bind(source_service);
+        if let Some(account_id) = source_account_id {
+            query.push(" AND p.account_id = ").push_bind(account_id);
+        }
+        query.push(" AND p.external_id IN (");
+        let mut separated = query.separated(", ");
+        for id in ids {
+            separated.push_bind(id);
+        }
+        query
+            .push(")")
+            // Ordering by every selected column gives the pages a total
+            // order, so no row is read twice or skipped across page bounds.
+            .push(
+                " ORDER BY external_id, title, artist, album, playlist_id, playlist_name
                       LIMIT ",
-                )
-                .push_bind(MIGRATION_SOURCE_PAGE_SIZE)
-                .push(" OFFSET ")
-                .push_bind(offset);
+            )
+            .push_bind(limit)
+            .push(" OFFSET ")
+            .push_bind(offset);
 
-            let rows: Vec<(
-                String,
-                String,
-                String,
-                Option<String>,
-                Option<String>,
-                Option<String>,
-            )> = query
-                .build_query_as()
-                .fetch_all(db)
-                .await
-                .map_err(|e| format!("Failed to load migration tracks: {}", e))?;
+        let rows: Vec<(
+            String,
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        )> = query
+            .build_query_as()
+            .fetch_all(db)
+            .await
+            .map_err(|e| format!("Failed to load migration tracks: {}", e))?;
 
-            rows.into_iter()
-                .map(
-                    |(external_id, title, artist, album, playlist_id, playlist_name)| {
-                        MigrationSourceTrack {
-                            external_id,
-                            title,
-                            artist,
-                            album,
-                            playlist_id,
-                            playlist_name,
-                        }
-                    },
-                )
-                .collect::<Vec<_>>()
-        } else {
-            let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-                r#"SELECT ts.service_track_id, li.title, li.artist, li.album
+        rows.into_iter()
+            .map(
+                |(external_id, title, artist, album, playlist_id, playlist_name)| {
+                    MigrationSourceTrack {
+                        external_id,
+                        title,
+                        artist,
+                        album,
+                        playlist_id,
+                        playlist_name,
+                    }
+                },
+            )
+            .collect::<Vec<_>>()
+    } else {
+        let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+            r#"SELECT ts.service_track_id, li.title, li.artist, li.album
                    FROM library_items li
                    JOIN track_sources ts ON ts.track_id = li.id
                    JOIN services s ON s.id = ts.service_id
                    WHERE s.name = "#,
-            );
-            query.push_bind(source_service);
-            // library_items and track_sources are a service-wide mirror. For an
-            // explicit account only library_entries identifies its own tracks.
-            // Tracks without an entry deliberately disappear; None preserves
-            // the legacy full-mirror read.
-            if let Some(account_id) = source_account_id {
-                query.push(" AND EXISTS (SELECT 1 FROM library_entries le WHERE le.track_id = li.id AND le.is_liked = 1 AND le.account_id = ")
+        );
+        query.push_bind(source_service);
+        // library_items and track_sources are a service-wide mirror. For an
+        // explicit account only library_entries identifies its own tracks.
+        // Tracks without an entry deliberately disappear; None preserves
+        // the legacy full-mirror read.
+        if let Some(account_id) = source_account_id {
+            query.push(" AND EXISTS (SELECT 1 FROM library_entries le WHERE le.track_id = li.id AND le.is_liked = 1 AND le.account_id = ")
                     .push_bind(account_id)
                     .push(")");
-            }
-            query
-                // `track_sources` is UNIQUE on (service_id, service_track_id),
-                // so the service_track_id order is already a total order.
-                .push(" ORDER BY ts.service_track_id LIMIT ")
-                .push_bind(MIGRATION_SOURCE_PAGE_SIZE)
-                .push(" OFFSET ")
-                .push_bind(offset);
-
-            let rows: Vec<(String, String, String, Option<String>)> = query
-                .build_query_as()
-                .fetch_all(db)
-                .await
-                .map_err(|e| format!("Failed to load migration tracks: {}", e))?;
-
-            rows.into_iter()
-                .map(|(external_id, title, artist, album)| MigrationSourceTrack {
-                    external_id,
-                    title,
-                    artist,
-                    album,
-                    playlist_id: None,
-                    playlist_name: None,
-                })
-                .collect::<Vec<_>>()
-        };
-
-        let fetched = page.len();
-        tracks.extend(page);
-        if (fetched as i64) < MIGRATION_SOURCE_PAGE_SIZE {
-            break;
         }
-        offset += MIGRATION_SOURCE_PAGE_SIZE;
-    }
+        query
+            // `track_sources` is UNIQUE on (service_id, service_track_id),
+            // so the service_track_id order is already a total order.
+            .push(" ORDER BY ts.service_track_id LIMIT ")
+            .push_bind(limit)
+            .push(" OFFSET ")
+            .push_bind(offset);
 
-    Ok(tracks)
+        let rows: Vec<(String, String, String, Option<String>)> = query
+            .build_query_as()
+            .fetch_all(db)
+            .await
+            .map_err(|e| format!("Failed to load migration tracks: {}", e))?;
+
+        rows.into_iter()
+            .map(|(external_id, title, artist, album)| MigrationSourceTrack {
+                external_id,
+                title,
+                artist,
+                album,
+                playlist_id: None,
+                playlist_name: None,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    Ok(page)
 }
 
 /// Resolve the durable identity of one item without creating another row.
@@ -2154,6 +2195,20 @@ impl PlaylistWriteProvider for DestinationPlaylistProvider<'_> {
     }
 }
 
+/// M04 (#169): la revisión de dudosos reutiliza el matcher del motor sin
+/// escribir nada. El adaptador real solo lee del destino; los tests inyectan
+/// su propio `TrackMatchGateway`.
+impl crate::services::migration_review::TrackMatchGateway for DestinationClients {
+    async fn match_track(
+        &self,
+        isrc: Option<&str>,
+        title: &str,
+        artist: &str,
+    ) -> (f64, &'static str, Option<String>, Option<String>) {
+        self.search_match(isrc, title, artist).await
+    }
+}
+
 /// Destination seam for track favorites (M05). Matching is side-effect free;
 /// the engine checks the destination membership snapshot before every write.
 /// Tests inject a fake through the same trait used by `DestinationClients`.
@@ -3013,6 +3068,9 @@ struct TrackBatchContext<'a, G: TrackTransferGateway> {
     options: &'a MigrationOptions,
     isrc_map: &'a std::collections::HashMap<String, String>,
     manual_matches: &'a std::collections::HashMap<String, String>,
+    /// M04: ítems que la revisión previa marcó como omitidos. Se evalúan
+    /// antes que cualquier match; un `skip` no escribe en el destino.
+    review_skips: &'a std::collections::HashSet<String>,
     local_matches: &'a std::collections::HashMap<String, String>,
     membership: &'a MembershipSnapshot,
     retry: &'a RetryPolicy,
@@ -3036,6 +3094,20 @@ async fn process_track_item<G: TrackTransferGateway>(
     let persisted_destination = durable.destination_id;
     let persisted_confidence = durable.match_confidence;
     let persisted_method = durable.match_method;
+
+    if context.review_skips.contains(&track.external_id) {
+        record_migration_item_result(
+            context.db,
+            item_id,
+            "skipped",
+            0.0,
+            "manual",
+            None,
+            Some("Skipped during migration review"),
+        )
+        .await?;
+        return Ok(Some("skipped"));
+    }
 
     let manual_dest_id = context.manual_matches.get(&track.external_id).cloned();
     let local_dest_id = context.local_matches.get(&track.external_id).cloned();
@@ -3268,8 +3340,13 @@ pub async fn run_track_collection_with_policy<G: TrackTransferGateway, R: tauri:
     let isrc_map = prefetch_isrc_map(db, tracks).await;
     let local_dest_matches =
         prefetch_local_destination_matches(db, destination_service, tracks).await;
-    let manual_matches =
+    let mut manual_matches =
         prefetch_manual_matches(db, destination_service, destination_account_id).await;
+    // M04: the pre-start review decisions apply to this exact job scope and
+    // win over manual matches attached to older jobs. The skip set is checked
+    // before matching so an omitted item is never written.
+    let (review_matches, review_skips) = split_decisions(decisions_for_job(db, job_id).await?);
+    manual_matches.extend(review_matches);
     // One membership snapshot per phase: loaded on the first match that may
     // write and extended after each successful one (M05's no-duplicate rule).
     let membership: MembershipSnapshot = tokio::sync::Mutex::new(None);
@@ -3294,6 +3371,7 @@ pub async fn run_track_collection_with_policy<G: TrackTransferGateway, R: tauri:
             options,
             isrc_map: &isrc_map,
             manual_matches: &manual_matches,
+            review_skips: &review_skips,
             local_matches: &local_dest_matches,
             membership: &membership,
             retry: &policy.retry,
@@ -5458,6 +5536,107 @@ pub async fn manual_match_item(
     .await
     .map_err(|e| format!("Failed to match item: {}", e))?;
     Ok("Item matched".to_string())
+}
+
+/// M04 (#169): página de dudosos antes de empezar. Solo devuelve los ítems
+/// cuyo match automático quedó por debajo del umbral o no existe; usa el mismo
+/// matcher que el job y no escribe nada.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn review_migration_candidates(
+    state: State<'_, AppState>,
+    source_service: String,
+    destination_service: String,
+    playlist_ids: Option<Vec<String>>,
+    options: MigrationOptions,
+    source_account_id: Option<i64>,
+    destination_account_id: Option<i64>,
+    offset: Option<u32>,
+    limit: Option<u32>,
+) -> Result<crate::services::migration_review::MigrationReviewQueue, String> {
+    validate_migration_account_pair(
+        &source_service,
+        &destination_service,
+        source_account_id,
+        destination_account_id,
+    )?;
+    resolve_migration_account(&state.db, &source_service, source_account_id).await?;
+    let effective_destination =
+        resolve_migration_account(&state.db, &destination_service, destination_account_id).await?;
+    let clients =
+        DestinationClients::for_destination(&state.db, &destination_service, effective_destination)
+            .await;
+    if !clients.available() {
+        return Err(match destination_account_id {
+            Some(id) => format!(
+                "No usable {destination_service} destination account {id} is available to review matches"
+            ),
+            None => format!(
+                "No connected {destination_service} account is available to review matches"
+            ),
+        });
+    }
+    let request = MigrationReviewRequest {
+        scope: MigrationReviewScope::new(
+            source_service,
+            source_account_id,
+            destination_service,
+            effective_destination,
+        ),
+        playlist_ids,
+        threshold: options.match_threshold,
+    };
+    collect_review_page(&state.db, &request, &clients, offset.unwrap_or(0), limit).await
+}
+
+/// M04 (#169): acepta (`match`), omite (`skip`) o borra (`clear`) la decisión
+/// de un ítem dudoso. Queda ligada a la ruta exacta origen → destino para que
+/// el siguiente job la aplique sin volver a buscar.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn decide_migration_review_item(
+    state: State<'_, AppState>,
+    source_service: String,
+    destination_service: String,
+    source_account_id: Option<i64>,
+    destination_account_id: Option<i64>,
+    source_external_id: String,
+    action: String,
+    destination_track_id: Option<String>,
+) -> Result<MigrationReviewDecision, String> {
+    validate_migration_account_pair(
+        &source_service,
+        &destination_service,
+        source_account_id,
+        destination_account_id,
+    )?;
+    resolve_migration_account(&state.db, &source_service, source_account_id).await?;
+    let effective_destination =
+        resolve_migration_account(&state.db, &destination_service, destination_account_id).await?;
+    let scope = MigrationReviewScope::new(
+        source_service,
+        source_account_id,
+        destination_service,
+        effective_destination,
+    );
+    if action == REVIEW_ACTION_CLEAR {
+        clear_decision(&state.db, &scope, &source_external_id).await?;
+        return Ok(MigrationReviewDecision {
+            source_external_id,
+            action: action.clone(),
+            destination_track_id: None,
+        });
+    }
+    record_decision(
+        &state.db,
+        NewMigrationReviewDecision {
+            scope,
+            source_external_id,
+            action,
+            destination_track_id,
+        },
+    )
+    .await
 }
 
 #[cfg(test)]
