@@ -23,6 +23,7 @@ pub mod lyrics_versions;
 pub mod manifest_writer;
 pub mod mb_dump_import;
 pub mod migration_journal;
+pub mod migration_preview;
 pub mod mp4_writer;
 pub mod mpris;
 pub mod musicbrainz;
