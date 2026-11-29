@@ -33,12 +33,14 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use sqlx::{SqliteConnection, SqlitePool};
+use serde_json::Value;
+use sqlx::{FromRow, QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
 use tauri::{Emitter, Runtime, State};
 
 use crate::commands::library_query::{filter_where, LibraryQuery};
 use crate::commands::queue::normalize_quality_preference;
 use crate::services::library_membership::LIBRARY_ADDED_AT_SET_SQL;
+use crate::services::metadata_review::{resolve_reviews, MetadataResolution};
 use crate::AppState;
 
 /// Tamaño de bloque del runner (criterio del issue #102). Publicado para que
@@ -119,6 +121,15 @@ pub enum LibraryBatchAction {
     /// Añade a una playlist local/sincronizada. Ignora lo que ya está en la
     /// playlist y no duplica pertenencias de playlists con dueño.
     AddToPlaylist { playlist_id: i64 },
+    /// Edita en bloque solo los campos presentes en `fields`. Las claves
+    /// protegidas (ISRC, MusicBrainz e ids de proveedor) se aceptan en el
+    /// contrato pero nunca se escriben: la vista previa las omite con su
+    /// motivo. Los campos materiales con una contradicción pendiente de #80
+    /// no se pisan a ciegas (ver [`plan_metadata_edit`]).
+    EditMetadata {
+        #[serde(default)]
+        fields: BTreeMap<String, Value>,
+    },
     /// Solo por pista (`delete_track_audio`), nunca por lote.
     DeleteAudio,
     /// Solo por pista (restauración de cuarentena, #72/L09).
@@ -133,6 +144,7 @@ impl LibraryBatchAction {
             LibraryBatchAction::QueueDownload { .. } => "queue_download",
             LibraryBatchAction::SetFavorite { .. } => "set_favorite",
             LibraryBatchAction::AddToPlaylist { .. } => "add_to_playlist",
+            LibraryBatchAction::EditMetadata { .. } => "edit_metadata",
             LibraryBatchAction::DeleteAudio => "delete_audio",
             LibraryBatchAction::Restore => "restore",
             LibraryBatchAction::QuarantineTouch => "quarantine_touch",
@@ -147,6 +159,7 @@ impl LibraryBatchAction {
                 favorite: false, ..
             } => "Remove from favorites",
             LibraryBatchAction::AddToPlaylist { .. } => "Add to playlist",
+            LibraryBatchAction::EditMetadata { .. } => "Edit metadata",
             LibraryBatchAction::DeleteAudio => "Delete audio",
             LibraryBatchAction::Restore => "Restore",
             LibraryBatchAction::QuarantineTouch => "Touch quarantine",
@@ -738,6 +751,10 @@ async fn classify_block(
         });
     }
 
+    if let LibraryBatchAction::EditMetadata { fields } = action {
+        return classify_metadata_edit(conn, fields, ids).await;
+    }
+
     let sql = classification_sql(action, ids);
     let mut query = sqlx::query_as::<_, (i64, Option<String>)>(&sql);
     if let Some(playlist_id) = action.playlist_id() {
@@ -804,11 +821,624 @@ fn classification_sql(action: &LibraryBatchAction, ids: &[i64]) -> String {
              ) THEN 'already_in_playlist' ELSE NULL END \
              FROM tracks t WHERE t.id IN ({ids})"
         ),
+        // `classify_block` delega esta acción en `classify_metadata_edit`.
+        LibraryBatchAction::EditMetadata { .. } => String::new(),
         // `validate_action` los rechaza antes de llegar aquí.
         LibraryBatchAction::DeleteAudio
         | LibraryBatchAction::Restore
         | LibraryBatchAction::QuarantineTouch => String::new(),
     }
+}
+
+// ==========================================================================
+// Edición de metadatos por lotes (L06, issue #456)
+// ==========================================================================
+
+/// Bloqueo manual de #80: el sync consulta `enrichment_status = 'manual'`
+/// antes de tocar una pista (`services/enrichment.rs`). Escribirlo es parte
+/// de aplicar una edición, no una acción aparte.
+const MANUAL_METADATA_LOCK_SQL: &str = "enrichment_status = 'manual'";
+
+/// Campos del catálogo que la acción de lote puede escribir.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum EditableMetadataField {
+    Title,
+    Artist,
+    Album,
+    Year,
+    Genre,
+    Label,
+    TrackNumber,
+    DiscNumber,
+    Explicit,
+}
+
+impl EditableMetadataField {
+    fn as_str(self) -> &'static str {
+        match self {
+            EditableMetadataField::Title => "title",
+            EditableMetadataField::Artist => "artist",
+            EditableMetadataField::Album => "album",
+            EditableMetadataField::Year => "year",
+            EditableMetadataField::Genre => "genre",
+            EditableMetadataField::Label => "label",
+            EditableMetadataField::TrackNumber => "track_number",
+            EditableMetadataField::DiscNumber => "disc_number",
+            EditableMetadataField::Explicit => "explicit",
+        }
+    }
+
+    /// Campo material del contrato de #80 (ADR-0006 decisión 8). Solo estos
+    /// pueden tener una contradicción pendiente en `metadata_reviews`.
+    fn material_field(self) -> Option<&'static str> {
+        match self {
+            EditableMetadataField::Artist => Some("artist"),
+            EditableMetadataField::Album => Some("album"),
+            EditableMetadataField::Year => Some("year"),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MetadataFieldRule {
+    Editable(EditableMetadataField),
+    Protected,
+    Unknown,
+}
+
+/// La ÚNICA función que clasifica un campo como protegido. ISRC, MusicBrainz
+/// e ids de proveedor (y cualquier otro `*_id`) nunca se escriben desde esta
+/// acción; añadir un campo nuevo es tocar esta función, no cada acción.
+pub fn is_protected_metadata_field(field: &str) -> bool {
+    let field = normalize_metadata_field_key(field);
+    matches!(field.as_str(), "isrc" | "id") || field.ends_with("_id")
+}
+
+fn metadata_field_rule(field: &str) -> MetadataFieldRule {
+    let field = normalize_metadata_field_key(field);
+    match field.as_str() {
+        "title" => MetadataFieldRule::Editable(EditableMetadataField::Title),
+        "artist" | "artist_name" => MetadataFieldRule::Editable(EditableMetadataField::Artist),
+        "album" | "album_name" => MetadataFieldRule::Editable(EditableMetadataField::Album),
+        "year" | "release_year" => MetadataFieldRule::Editable(EditableMetadataField::Year),
+        "genre" => MetadataFieldRule::Editable(EditableMetadataField::Genre),
+        "label" | "record_label" => MetadataFieldRule::Editable(EditableMetadataField::Label),
+        "track_number" => MetadataFieldRule::Editable(EditableMetadataField::TrackNumber),
+        "disc_number" => MetadataFieldRule::Editable(EditableMetadataField::DiscNumber),
+        "explicit" => MetadataFieldRule::Editable(EditableMetadataField::Explicit),
+        _ if is_protected_metadata_field(&field) => MetadataFieldRule::Protected,
+        _ => MetadataFieldRule::Unknown,
+    }
+}
+
+/// Normaliza `artistName`, `artist_name` y `artist` a la misma clave.
+fn normalize_metadata_field_key(field: &str) -> String {
+    let mut normalized = String::with_capacity(field.len() + 4);
+    let mut previous_was_lower = false;
+    for character in field.chars() {
+        if character.is_ascii_uppercase() {
+            if previous_was_lower && !normalized.ends_with('_') {
+                normalized.push('_');
+            }
+            normalized.push(character.to_ascii_lowercase());
+            previous_was_lower = false;
+        } else if character.is_ascii_alphanumeric() {
+            normalized.push(character.to_ascii_lowercase());
+            previous_was_lower = character.is_ascii_lowercase() || character.is_ascii_digit();
+        } else {
+            if !normalized.is_empty() && !normalized.ends_with('_') {
+                normalized.push('_');
+            }
+            previous_was_lower = false;
+        }
+    }
+    normalized.trim_matches('_').to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum MetadataFieldValue {
+    Text(String),
+    Number(i64),
+    Bool(bool),
+}
+
+/// Petición ya validada: solo los campos editables, con su valor tipado.
+#[derive(Debug, Default)]
+struct ParsedMetadataEdit {
+    fields: BTreeMap<EditableMetadataField, MetadataFieldValue>,
+    protected: Vec<String>,
+}
+
+/// Valida y tipa el mapa de campos. Un campo desconocido rechaza la acción
+/// entera; uno protegido se acepta pero se ignora (la vista previa lo explica).
+fn parse_metadata_edit(fields: &BTreeMap<String, Value>) -> Result<ParsedMetadataEdit, String> {
+    let mut parsed = ParsedMetadataEdit::default();
+    for (key, value) in fields {
+        // `null` y texto en blanco significan «no elegido»: la UI puede
+        // mandar el formulario completo y el servidor aplica solo lo que
+        // tiene valor.
+        if value.is_null() || value.as_str().is_some_and(|text| text.trim().is_empty()) {
+            continue;
+        }
+        match metadata_field_rule(key) {
+            MetadataFieldRule::Editable(field) => {
+                let value = parse_metadata_field_value(field, key, value)?;
+                if parsed.fields.insert(field, value).is_some() {
+                    return Err(format!(
+                        "el campo '{}' llega más de una vez con alias distintos",
+                        field.as_str()
+                    ));
+                }
+            }
+            MetadataFieldRule::Protected => parsed.protected.push(key.clone()),
+            MetadataFieldRule::Unknown => {
+                return Err(format!(
+                    "campo de metadatos desconocido '{key}'; la edición por lotes solo acepta \
+                     title, artist, album, year, genre, label, track_number, disc_number y explicit"
+                ));
+            }
+        }
+    }
+    Ok(parsed)
+}
+
+fn parse_metadata_field_value(
+    field: EditableMetadataField,
+    key: &str,
+    value: &Value,
+) -> Result<MetadataFieldValue, String> {
+    match field {
+        EditableMetadataField::Title
+        | EditableMetadataField::Artist
+        | EditableMetadataField::Album
+        | EditableMetadataField::Genre
+        | EditableMetadataField::Label => {
+            let text = value
+                .as_str()
+                .ok_or_else(|| format!("el campo '{key}' debe ser texto"))?
+                .trim();
+            if text.is_empty() {
+                return Err(format!("el campo '{key}' no puede quedar vacío"));
+            }
+            Ok(MetadataFieldValue::Text(text.to_string()))
+        }
+        EditableMetadataField::Year => {
+            let year = metadata_integer(value)
+                .ok_or_else(|| format!("el campo '{key}' debe ser un año numérico"))?;
+            if !(1000..=9999).contains(&year) {
+                return Err(format!("el año {year} está fuera de 1000..=9999"));
+            }
+            Ok(MetadataFieldValue::Number(year))
+        }
+        EditableMetadataField::TrackNumber | EditableMetadataField::DiscNumber => {
+            let number = metadata_integer(value)
+                .ok_or_else(|| format!("el campo '{key}' debe ser un número entero"))?;
+            if !(0..=i32::MAX as i64).contains(&number) {
+                return Err(format!("el campo '{key}' está fuera de rango: {number}"));
+            }
+            Ok(MetadataFieldValue::Number(number))
+        }
+        EditableMetadataField::Explicit => match value {
+            Value::Bool(flag) => Ok(MetadataFieldValue::Bool(*flag)),
+            Value::Number(number) if number.as_i64().is_some_and(|n| n == 0 || n == 1) => {
+                Ok(MetadataFieldValue::Bool(number.as_i64() == Some(1)))
+            }
+            Value::String(text) => match text.trim().to_ascii_lowercase().as_str() {
+                "true" | "1" => Ok(MetadataFieldValue::Bool(true)),
+                "false" | "0" => Ok(MetadataFieldValue::Bool(false)),
+                _ => Err(format!("el campo '{key}' debe ser booleano")),
+            },
+            _ => Err(format!("el campo '{key}' debe ser booleano")),
+        },
+    }
+}
+
+fn metadata_integer(value: &Value) -> Option<i64> {
+    value
+        .as_i64()
+        .or_else(|| value.as_str().and_then(|text| text.trim().parse().ok()))
+}
+
+#[derive(Debug, FromRow)]
+struct TrackMetadataSnapshot {
+    title: String,
+    album_title: Option<String>,
+    release_year: Option<i32>,
+    genre: Option<String>,
+    record_label: Option<String>,
+    track_number: Option<i32>,
+    disc_number: Option<i32>,
+    explicit: Option<i64>,
+    artist: Option<String>,
+}
+
+#[derive(Debug, FromRow)]
+struct PendingMetadataReview {
+    id: i64,
+    field: String,
+    provider_value: String,
+}
+
+#[derive(Debug)]
+enum MetadataChange {
+    Title(String),
+    Artist(String),
+    Album(String),
+    Year(i32),
+    Genre(String),
+    Label(String),
+    TrackNumber(i32),
+    DiscNumber(i32),
+    Explicit(bool),
+}
+
+#[derive(Debug, Default)]
+struct MetadataEditPlan {
+    changes: Vec<MetadataChange>,
+    /// Revisiones de #80 que la edición resuelve con `accept_provider` porque
+    /// la persona eligió exactamente el valor del proveedor. Se cierran con
+    /// su fila como rastro; el resto de contradicciones siguen pendientes.
+    reviews: Vec<(i64, MetadataResolution)>,
+}
+
+impl MetadataEditPlan {
+    fn is_empty(&self) -> bool {
+        self.changes.is_empty() && self.reviews.is_empty()
+    }
+}
+
+#[derive(Debug)]
+enum MetadataEditDecision {
+    Missing,
+    Omit(&'static str),
+    Apply(MetadataEditPlan),
+}
+
+async fn classify_metadata_edit(
+    conn: &mut SqliteConnection,
+    fields: &BTreeMap<String, Value>,
+    ids: &[i64],
+) -> Result<BlockClassification, String> {
+    let edit = parse_metadata_edit(fields)?;
+    let mut eligible = Vec::with_capacity(ids.len());
+    let mut omissions = OmissionCounts::new();
+    for track_id in ids {
+        match plan_metadata_edit(conn, *track_id, &edit).await? {
+            MetadataEditDecision::Apply(_) => eligible.push(*track_id),
+            MetadataEditDecision::Omit(reason) => {
+                *omissions.entry(reason.to_string()).or_insert(0) += 1;
+            }
+            MetadataEditDecision::Missing => {
+                *omissions.entry("not_in_library".to_string()).or_insert(0) += 1;
+            }
+        }
+    }
+    Ok(BlockClassification {
+        eligible,
+        omissions,
+    })
+}
+
+async fn plan_metadata_edit(
+    conn: &mut SqliteConnection,
+    track_id: i64,
+    edit: &ParsedMetadataEdit,
+) -> Result<MetadataEditDecision, String> {
+    let snapshot: Option<TrackMetadataSnapshot> = sqlx::query_as(
+        "SELECT t.title, \
+                (SELECT al.title FROM albums al WHERE al.id = t.album_id) AS album_title, \
+                t.release_year, t.genre, t.record_label, t.track_number, t.disc_number, \
+                t.explicit, \
+                (SELECT a.name FROM track_artists ta JOIN artists a ON a.id = ta.artist_id \
+                 WHERE ta.track_id = t.id AND COALESCE(ta.role, 'primary') = 'primary' \
+                 ORDER BY a.id LIMIT 1) AS artist \
+         FROM tracks t WHERE t.id = ?",
+    )
+    .bind(track_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(|e| format!("metadata edit: no se pudo leer la pista {track_id}: {e}"))?;
+    let Some(snapshot) = snapshot else {
+        return Ok(MetadataEditDecision::Missing);
+    };
+
+    if edit.fields.is_empty() {
+        return Ok(MetadataEditDecision::Omit(if edit.protected.is_empty() {
+            "no_field_to_edit"
+        } else {
+            "locked_field"
+        }));
+    }
+
+    let pending: Vec<PendingMetadataReview> = sqlx::query_as(
+        "SELECT id, field, provider_value FROM metadata_reviews \
+         WHERE track_id = ? AND status = 'pending'",
+    )
+    .bind(track_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(|e| format!("metadata edit: no se pudieron leer las revisiones: {e}"))?;
+
+    let mut plan = MetadataEditPlan::default();
+    let mut blocked_review = false;
+    for (field, value) in &edit.fields {
+        if let Some(material) = field.material_field() {
+            let reviews: Vec<&PendingMetadataReview> = pending
+                .iter()
+                .filter(|review| review.field == material)
+                .collect();
+            if !reviews.is_empty() {
+                if reviews.iter().all(|review| {
+                    metadata_value_matches_provider(*field, value, &review.provider_value)
+                }) {
+                    // Solo se cierra la contradicción si el valor elegido es
+                    // el del proveedor en TODAS las revisiones pendientes de
+                    // ese campo; si alguna discrepa, se deja revisable.
+                    for review in reviews {
+                        plan.reviews
+                            .push((review.id, MetadataResolution::AcceptProvider));
+                    }
+                } else {
+                    // Una tercera versión no resuelve la contradicción: se
+                    // deja revisable en vez de pisar la evidencia congelada.
+                    blocked_review = true;
+                }
+                continue;
+            }
+        }
+        if let Some(change) = metadata_change(*field, value, &snapshot) {
+            plan.changes.push(change);
+        }
+    }
+
+    if !plan.is_empty() {
+        Ok(MetadataEditDecision::Apply(plan))
+    } else if blocked_review {
+        Ok(MetadataEditDecision::Omit("metadata_review_pending"))
+    } else {
+        Ok(MetadataEditDecision::Omit("no_field_to_edit"))
+    }
+}
+
+fn metadata_value_matches_provider(
+    field: EditableMetadataField,
+    value: &MetadataFieldValue,
+    provider_value: &str,
+) -> bool {
+    match (field, value) {
+        (EditableMetadataField::Year, MetadataFieldValue::Number(year)) => provider_value
+            .trim()
+            .parse::<i64>()
+            .is_ok_and(|provider_year| provider_year == *year),
+        (_, MetadataFieldValue::Text(text)) => {
+            normalize_metadata_text(text) == normalize_metadata_text(provider_value)
+        }
+        _ => false,
+    }
+}
+
+fn normalize_metadata_text(value: &str) -> String {
+    value
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn metadata_change(
+    field: EditableMetadataField,
+    value: &MetadataFieldValue,
+    snapshot: &TrackMetadataSnapshot,
+) -> Option<MetadataChange> {
+    match (field, value) {
+        (EditableMetadataField::Title, MetadataFieldValue::Text(text))
+            if text != &snapshot.title =>
+        {
+            Some(MetadataChange::Title(text.clone()))
+        }
+        (EditableMetadataField::Artist, MetadataFieldValue::Text(text))
+            if snapshot.artist.as_deref().map(str::trim) != Some(text.as_str()) =>
+        {
+            Some(MetadataChange::Artist(text.clone()))
+        }
+        (EditableMetadataField::Album, MetadataFieldValue::Text(text))
+            if snapshot.album_title.as_deref().map(str::trim) != Some(text.as_str()) =>
+        {
+            Some(MetadataChange::Album(text.clone()))
+        }
+        (EditableMetadataField::Year, MetadataFieldValue::Number(year))
+            if snapshot.release_year.map(i64::from) != Some(*year) =>
+        {
+            Some(MetadataChange::Year(*year as i32))
+        }
+        (EditableMetadataField::Genre, MetadataFieldValue::Text(text))
+            if snapshot.genre.as_deref().map(str::trim) != Some(text.as_str()) =>
+        {
+            Some(MetadataChange::Genre(text.clone()))
+        }
+        (EditableMetadataField::Label, MetadataFieldValue::Text(text))
+            if snapshot.record_label.as_deref().map(str::trim) != Some(text.as_str()) =>
+        {
+            Some(MetadataChange::Label(text.clone()))
+        }
+        (EditableMetadataField::TrackNumber, MetadataFieldValue::Number(number))
+            if snapshot.track_number.map(i64::from) != Some(*number) =>
+        {
+            Some(MetadataChange::TrackNumber(*number as i32))
+        }
+        (EditableMetadataField::DiscNumber, MetadataFieldValue::Number(number))
+            if snapshot.disc_number.map(i64::from) != Some(*number) =>
+        {
+            Some(MetadataChange::DiscNumber(*number as i32))
+        }
+        (EditableMetadataField::Explicit, MetadataFieldValue::Bool(flag))
+            if snapshot.explicit.unwrap_or(0) != i64::from(*flag) =>
+        {
+            Some(MetadataChange::Explicit(*flag))
+        }
+        _ => None,
+    }
+}
+
+async fn apply_metadata_edit(
+    conn: &mut SqliteConnection,
+    fields: &BTreeMap<String, Value>,
+    ids: &[i64],
+) -> Result<i64, String> {
+    let edit = parse_metadata_edit(fields)?;
+    let mut applied = 0i64;
+    for track_id in ids {
+        let plan = match plan_metadata_edit(conn, *track_id, &edit).await? {
+            MetadataEditDecision::Apply(plan) => plan,
+            MetadataEditDecision::Omit(_) | MetadataEditDecision::Missing => continue,
+        };
+        apply_metadata_plan(conn, *track_id, &plan).await?;
+        applied += 1;
+    }
+    Ok(applied)
+}
+
+async fn apply_metadata_plan(
+    conn: &mut SqliteConnection,
+    track_id: i64,
+    plan: &MetadataEditPlan,
+) -> Result<(), String> {
+    let mut artist = None;
+    let mut album = None;
+
+    let mut update = QueryBuilder::<Sqlite>::new("UPDATE tracks SET ");
+    update.push(MANUAL_METADATA_LOCK_SQL);
+    update.push(", updated_at = CURRENT_TIMESTAMP");
+    for change in &plan.changes {
+        match change {
+            MetadataChange::Title(value) => {
+                update.push(", title = ").push_bind(value.clone());
+            }
+            MetadataChange::Artist(value) => artist = Some(value.clone()),
+            MetadataChange::Album(value) => album = Some(value.clone()),
+            MetadataChange::Year(value) => {
+                update.push(", release_year = ").push_bind(*value);
+            }
+            MetadataChange::Genre(value) => {
+                update.push(", genre = ").push_bind(value.clone());
+            }
+            MetadataChange::Label(value) => {
+                update.push(", record_label = ").push_bind(value.clone());
+            }
+            MetadataChange::TrackNumber(value) => {
+                update.push(", track_number = ").push_bind(*value);
+            }
+            MetadataChange::DiscNumber(value) => {
+                update.push(", disc_number = ").push_bind(*value);
+            }
+            MetadataChange::Explicit(value) => {
+                update.push(", explicit = ").push_bind(i64::from(*value));
+            }
+        }
+    }
+    update.push(" WHERE id = ").push_bind(track_id);
+    let updated =
+        update.build().execute(&mut *conn).await.map_err(|e| {
+            format!("metadata edit: no se pudo actualizar la pista {track_id}: {e}")
+        })?;
+    if updated.rows_affected() == 0 {
+        return Err(format!("metadata edit: la pista {track_id} ya no existe"));
+    }
+
+    if let Some(name) = artist {
+        apply_metadata_artist(conn, track_id, &name).await?;
+    }
+    if let Some(title) = album {
+        apply_metadata_album(conn, track_id, &title).await?;
+    }
+    if !plan.reviews.is_empty() {
+        resolve_reviews(conn, &plan.reviews).await?;
+    }
+    Ok(())
+}
+
+async fn apply_metadata_artist(
+    conn: &mut SqliteConnection,
+    track_id: i64,
+    name: &str,
+) -> Result<(), String> {
+    let artist_id = find_or_create_metadata_artist(conn, name).await?;
+    sqlx::query(
+        "DELETE FROM track_artists WHERE track_id = ? \
+         AND COALESCE(role, 'primary') = 'primary'",
+    )
+    .bind(track_id)
+    .execute(&mut *conn)
+    .await
+    .map_err(|e| format!("metadata edit: no se pudo reemplazar el artista: {e}"))?;
+    sqlx::query("INSERT INTO track_artists (track_id, artist_id, role) VALUES (?, ?, 'primary')")
+        .bind(track_id)
+        .bind(artist_id)
+        .execute(&mut *conn)
+        .await
+        .map_err(|e| format!("metadata edit: no se pudo guardar el artista: {e}"))?;
+    Ok(())
+}
+
+async fn find_or_create_metadata_artist(
+    conn: &mut SqliteConnection,
+    name: &str,
+) -> Result<i64, String> {
+    let existing: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM artists WHERE LOWER(TRIM(name)) = LOWER(TRIM(?)) ORDER BY id LIMIT 1",
+    )
+    .bind(name)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(|e| format!("metadata edit: no se pudo buscar el artista: {e}"))?;
+    if let Some(id) = existing {
+        return Ok(id);
+    }
+    sqlx::query_scalar("INSERT INTO artists (name) VALUES (?) RETURNING id")
+        .bind(name)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(|e| format!("metadata edit: no se pudo crear el artista: {e}"))
+}
+
+async fn apply_metadata_album(
+    conn: &mut SqliteConnection,
+    track_id: i64,
+    title: &str,
+) -> Result<(), String> {
+    let album_id = find_or_create_metadata_album(conn, title).await?;
+    let updated = sqlx::query("UPDATE tracks SET album_id = ? WHERE id = ?")
+        .bind(album_id)
+        .bind(track_id)
+        .execute(&mut *conn)
+        .await
+        .map_err(|e| format!("metadata edit: no se pudo guardar el álbum: {e}"))?;
+    if updated.rows_affected() == 0 {
+        return Err(format!("metadata edit: la pista {track_id} ya no existe"));
+    }
+    Ok(())
+}
+
+async fn find_or_create_metadata_album(
+    conn: &mut SqliteConnection,
+    title: &str,
+) -> Result<i64, String> {
+    let existing: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM albums WHERE LOWER(TRIM(title)) = LOWER(TRIM(?)) ORDER BY id LIMIT 1",
+    )
+    .bind(title)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(|e| format!("metadata edit: no se pudo buscar el álbum: {e}"))?;
+    if let Some(id) = existing {
+        return Ok(id);
+    }
+    sqlx::query_scalar("INSERT INTO albums (title) VALUES (?) RETURNING id")
+        .bind(title)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(|e| format!("metadata edit: no se pudo crear el álbum: {e}"))
 }
 
 // ==========================================================================
@@ -845,6 +1475,7 @@ async fn apply_action(
         LibraryBatchAction::AddToPlaylist { playlist_id } => {
             apply_add_to_playlist(conn, ids, *playlist_id).await
         }
+        LibraryBatchAction::EditMetadata { fields } => apply_metadata_edit(conn, fields, ids).await,
         LibraryBatchAction::DeleteAudio
         | LibraryBatchAction::Restore
         | LibraryBatchAction::QuarantineTouch => {
@@ -1077,6 +1708,9 @@ fn validate_action(action: &LibraryBatchAction) -> Result<(), String> {
             action.id()
         ));
     }
+    if let LibraryBatchAction::EditMetadata { fields } = action {
+        parse_metadata_edit(fields)?;
+    }
     Ok(())
 }
 
@@ -1251,6 +1885,9 @@ fn omission_message(reason: &str) -> &'static str {
         "already_favorite" => "Already a favorite",
         "not_favorite" => "Not a favorite",
         "already_in_playlist" => "Already in the playlist",
+        "no_field_to_edit" => "No field to edit",
+        "locked_field" => "Protected metadata field (ISRC, MusicBrainz or provider id)",
+        "metadata_review_pending" => "Metadata contradiction pending review",
         "not_in_library" => "No longer in the library",
         "no_longer_in_library" => "Left the library while the action was running",
         "state_changed" => "Changed while the action was running",

@@ -350,6 +350,26 @@ export type LibrarySelection =
     | { mode: 'filter'; query: LibraryQuery; excludedIds: number[] };
 
 /**
+ * Campos que la edición por lotes puede escribir. Las claves protegidas
+ * (ISRC, MusicBrainz e ids de proveedor) no se ofrecen: el servidor las
+ * ignora y la vista previa las explica. Un campo ausente no se toca.
+ */
+export type LibraryMetadataEditField =
+    | 'title'
+    | 'artist'
+    | 'album'
+    | 'year'
+    | 'genre'
+    | 'label'
+    | 'trackNumber'
+    | 'discNumber'
+    | 'explicit';
+
+export type LibraryMetadataEditFields = Partial<
+    Record<LibraryMetadataEditField, string | number | boolean>
+>;
+
+/**
  * Acciones por lotes. Las destructivas (`delete_audio`, `restore`,
  * `quarantine_touch`) existen solo en el contrato del servidor para rechazarlas:
  * son por pista y con confirmación, nunca por lote.
@@ -362,7 +382,8 @@ export type LibraryBatchAction =
           allowFallback?: boolean | null;
       }
     | { action: 'set_favorite'; favorite: boolean; accountId?: number | null }
-    | { action: 'add_to_playlist'; playlistId: number };
+    | { action: 'add_to_playlist'; playlistId: number }
+    | { action: 'edit_metadata'; fields: LibraryMetadataEditFields };
 
 export interface LibraryActionOmission {
     /** Clave estable (`already_downloaded`, `already_queued`, ...). */
