@@ -21,6 +21,7 @@ use anyhow::{anyhow, Result};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 use syncify_core_domain::errors::ErrorTaxonomy;
 use syncify_core_domain::quality::QualityPolicy;
 use tokio_util::sync::CancellationToken;
@@ -29,6 +30,11 @@ use tracing::{debug, info, warn};
 /// Antigüedad máxima de un veredicto `credentials_invalid` para seguir creyéndolo.
 /// Superada, el latch deja de deny-by-default y la descarga vuelve a intentarlo.
 pub const AUTH_LATCH_MAX_AGE_HOURS: i64 = 24;
+
+/// Tope duro de la descarga de portada del hook MP3. El cliente compartido
+/// tiene un timeout de 60 s; una URL de portada lenta no debe retener la
+/// entrega ese tiempo.
+const COVER_FETCH_TIMEOUT: Duration = Duration::from_secs(15);
 
 // Only categorical outcomes cross the retry boundary. Provider responses may
 // contain account identifiers, track IDs, or credentials and must not enter the
@@ -475,13 +481,26 @@ impl DownloadOrchestrator {
     ///
     /// Es el ÚNICO enganche en el camino de entrega: cualquier adaptador
     /// futuro de Deezer/SoundCloud (D11/D12) que produzca `.mp3` pasa por aquí
-    /// sin una segunda implementación. La portada no viaja en
-    /// `DownloadRequest`; si el adaptador ya incrustó un APIC, el parche de
-    /// texto lo conserva.
+    /// sin una segunda implementación. La portada viaja en
+    /// `DownloadRequest::cover_url` (nunca como bytes) y solo se descarga si
+    /// `embed_artwork` está activo; un APIC que el adaptador ya hubiera
+    /// incrustado se conserva por la semántica de parche del escritor.
     async fn tag_mp3_delivery(
         request: &DownloadRequest,
         res: DownloadResult,
         cancel_token: Option<&CancellationToken>,
+    ) -> Result<DownloadResult> {
+        Self::tag_mp3_delivery_with_timeout(request, res, cancel_token, COVER_FETCH_TIMEOUT).await
+    }
+
+    /// Cuerpo del hook con el timeout de portada inyectable: producción usa
+    /// [`COVER_FETCH_TIMEOUT`] y los tests pueden fijar un tope corto sin
+    /// esperar 15 s.
+    async fn tag_mp3_delivery_with_timeout(
+        request: &DownloadRequest,
+        res: DownloadResult,
+        cancel_token: Option<&CancellationToken>,
+        cover_timeout: Duration,
     ) -> Result<DownloadResult> {
         let path = std::path::PathBuf::from(&res.file_path);
         if !crate::download::id3_writer::is_mp3_file(&path) {
@@ -489,47 +508,65 @@ impl DownloadOrchestrator {
         }
         let mut tags = crate::download::id3_writer::Mp3Tags::from_download_request(request);
         // La portada no viaja en `DownloadRequest`, solo su URL: se descarga
-        // aquí, en el único enganche de entrega MP3. Un fallo de red no tumba
-        // la entrega; solo deja el APIC sin escribir. La cancelación sí aborta.
-        if let Some(url) = request
-            .cover_url
-            .as_deref()
-            .map(str::trim)
-            .filter(|url| !url.is_empty())
-        {
-            let client = crate::download::http_client::shared_http_client();
-            let cover_identity = request.service_name.as_deref().and_then(|provider| {
-                let account_id = request
-                    .resolution_plan
-                    .as_ref()
-                    .and_then(|plan| plan.primary())
-                    .and_then(|candidate| candidate.account.as_ref())
-                    .map(|account| account.account_id)?;
-                request.service_album_id.as_deref().and_then(|edition_id| {
-                    crate::download::cover_art::CoverIdentity::new(provider, account_id, edition_id)
-                })
-            });
-            match crate::download::cover_art::fetch_cover(
-                client,
-                url,
-                cover_identity.as_ref(),
-                cancel_token,
-            )
-            .await
+        // aquí, en el único enganche de entrega MP3, y SOLO si el usuario pidió
+        // incrustarla. Con `embed_artwork=false` no hay petición de red ni
+        // APIC escrito. La descarga respeta la cancelación del carril y tiene
+        // un tope duro (`cover_timeout`). Un fallo se registra y deja el APIC
+        // sin escribir: el hook no tumba la entrega, pero el gate D05 la
+        // rechaza después si el worker marcó `cover_expected` (URL presente).
+        if request.embed_artwork {
+            if let Some(url) = request
+                .cover_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|url| !url.is_empty())
             {
-                Ok(cover) => {
-                    match crate::download::id3_writer::Mp3Cover::from_bytes(cover.bytes.to_vec()) {
-                        Ok(cover) => tags = tags.with_cover(cover),
-                        Err(error) => {
-                            warn!(url, %error, "[D16] portada no válida; se omite el APIC")
+                let client = crate::download::http_client::shared_http_client();
+                let cover_identity = request.service_name.as_deref().and_then(|provider| {
+                    let account_id = request
+                        .resolution_plan
+                        .as_ref()
+                        .and_then(|plan| plan.primary())
+                        .and_then(|candidate| candidate.account.as_ref())
+                        .map(|account| account.account_id)?;
+                    request.service_album_id.as_deref().and_then(|edition_id| {
+                        crate::download::cover_art::CoverIdentity::new(
+                            provider, account_id, edition_id,
+                        )
+                    })
+                });
+                let fetched = tokio::time::timeout(
+                    cover_timeout,
+                    crate::download::cover_art::fetch_cover(
+                        client,
+                        url,
+                        cover_identity.as_ref(),
+                        cancel_token,
+                    ),
+                )
+                .await;
+                match fetched {
+                    Ok(Ok(cover)) => {
+                        match crate::download::id3_writer::Mp3Cover::from_bytes(
+                            cover.bytes.to_vec(),
+                        ) {
+                            Ok(cover) => tags = tags.with_cover(cover),
+                            Err(error) => {
+                                warn!(url, %error, "[D16] portada no válida; se omite el APIC")
+                            }
                         }
                     }
-                }
-                Err(crate::download::cover_art::CoverError::Cancelled) => {
-                    return Err(anyhow!("Download cancelled by user"));
-                }
-                Err(error) => {
-                    warn!(url, %error, "[D16] no se pudo obtener la portada; se omite el APIC")
+                    Ok(Err(crate::download::cover_art::CoverError::Cancelled)) => {
+                        return Err(anyhow!("Download cancelled by user"));
+                    }
+                    Ok(Err(error)) => {
+                        warn!(url, %error, "[D16] no se pudo obtener la portada; se omite el APIC")
+                    }
+                    Err(_) => warn!(
+                        url,
+                        timeout_ms = cover_timeout.as_millis(),
+                        "[D16] la descarga de portada superó el tope; se omite el APIC"
+                    ),
                 }
             }
         }
@@ -5620,6 +5657,7 @@ mod tests {
             artist_name: "Artista".to_string(),
             album_name: "Álbum".to_string(),
             cover_url: Some("http://127.0.0.1:9/cover.jpg".to_string()),
+            embed_artwork: true,
             ..DownloadRequest::default()
         };
         let delivered = DownloadResult {
@@ -5635,5 +5673,183 @@ mod tests {
 
         assert!(error.to_string().contains("Download cancelled by user"));
         assert_eq!(std::fs::read(&mp3).unwrap(), original);
+    }
+
+    /// D16 (#376): con `embed_artwork=false` no se pide la portada ni se
+    /// escribe APIC. El listener local permite detectar la petición: si el
+    /// hook intentara descargar, la conexión quedaría en el backlog.
+    #[tokio::test]
+    async fn d16_embed_artwork_disabled_skips_cover_request_and_apic() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mp3 = dir.path().join("sin-portada.mp3");
+        std::fs::write(&mp3, [0xFF, 0xFB, 0x90, 0x64, 0, 0, 0, 0]).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}/cover.png", listener.local_addr().unwrap());
+        let request = DownloadRequest {
+            track_name: "Tema".to_string(),
+            artist_name: "Artista".to_string(),
+            album_name: "Álbum".to_string(),
+            cover_url: Some(url),
+            embed_artwork: false,
+            ..DownloadRequest::default()
+        };
+        let delivered = DownloadResult {
+            file_path: mp3.to_string_lossy().into_owned(),
+            ..DownloadResult::default()
+        };
+
+        DownloadOrchestrator::tag_mp3_delivery(&request, delivered, None)
+            .await
+            .expect("la entrega sigue sin portada");
+
+        assert!(
+            matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
+            "embed_artwork=false no debe hacer ninguna petición de portada"
+        );
+        assert!(
+            crate::download::id3_writer::read_mp3_tags(&mp3)
+                .unwrap()
+                .cover
+                .is_none(),
+            "embed_artwork=false no debe escribir APIC"
+        );
+    }
+
+    /// D16 (#376): una `cover_url` vacía o en blanco no es una portada
+    /// prometida: con `embed_artwork=true` tampoco se pide ni se escribe APIC.
+    /// El worker usa el mismo filtro para `cover_expected`.
+    #[tokio::test]
+    async fn d16_blank_cover_url_is_not_requested() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mp3 = dir.path().join("url-en-blanco.mp3");
+        std::fs::write(&mp3, [0xFF, 0xFB, 0x90, 0x64, 0, 0, 0, 0]).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let request = DownloadRequest {
+            track_name: "Tema".to_string(),
+            artist_name: "Artista".to_string(),
+            album_name: "Álbum".to_string(),
+            cover_url: Some("   ".to_string()),
+            embed_artwork: true,
+            ..DownloadRequest::default()
+        };
+        let delivered = DownloadResult {
+            file_path: mp3.to_string_lossy().into_owned(),
+            ..DownloadResult::default()
+        };
+
+        DownloadOrchestrator::tag_mp3_delivery(&request, delivered, None)
+            .await
+            .expect("una URL en blanco no impide etiquetar el MP3");
+
+        assert!(
+            matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
+            "una cover_url en blanco no debe hacer ninguna petición"
+        );
+        assert!(
+            crate::download::id3_writer::read_mp3_tags(&mp3)
+                .unwrap()
+                .cover
+                .is_none(),
+            "una cover_url en blanco no debe escribir APIC"
+        );
+    }
+
+    /// D16 (#376): con `embed_artwork=true` y URL, el hook descarga la portada
+    /// y escribe el APIC que el gate D05 exigirá.
+    #[tokio::test]
+    async fn d16_embed_artwork_fetches_and_writes_apic() {
+        let png = b"\x89PNG\r\n\x1a\nportada-de-prueba".to_vec();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/cover.png", listener.local_addr().unwrap());
+        let served = png.clone();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 1024];
+            let _ = socket.read(&mut request).await;
+            let headers = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                served.len()
+            );
+            socket.write_all(headers.as_bytes()).await.unwrap();
+            socket.write_all(&served).await.unwrap();
+        });
+        let dir = tempfile::TempDir::new().unwrap();
+        let mp3 = dir.path().join("con-portada.mp3");
+        std::fs::write(&mp3, [0xFF, 0xFB, 0x90, 0x64, 0, 0, 0, 0]).unwrap();
+        let request = DownloadRequest {
+            track_name: "Tema".to_string(),
+            artist_name: "Artista".to_string(),
+            album_name: "Álbum".to_string(),
+            cover_url: Some(url),
+            embed_artwork: true,
+            ..DownloadRequest::default()
+        };
+        let delivered = DownloadResult {
+            file_path: mp3.to_string_lossy().into_owned(),
+            ..DownloadResult::default()
+        };
+
+        DownloadOrchestrator::tag_mp3_delivery(&request, delivered, None)
+            .await
+            .expect("la portada se descarga y se incrusta");
+
+        let cover = crate::download::id3_writer::read_mp3_tags(&mp3)
+            .unwrap()
+            .cover
+            .expect("APIC escrito desde la URL");
+        assert_eq!(cover.mime_type, "image/png");
+        assert_eq!(cover.data, png);
+    }
+
+    /// D16 (#376): una portada que no responde no retiene la entrega: el tope
+    /// corto inyectado la omite y el MP3 se etiqueta igualmente.
+    #[tokio::test]
+    async fn d16_cover_download_timeout_still_delivers() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/cover.png", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (_socket, _) = listener.accept().await.unwrap();
+            std::future::pending::<()>().await;
+        });
+        let dir = tempfile::TempDir::new().unwrap();
+        let mp3 = dir.path().join("portada-lenta.mp3");
+        std::fs::write(&mp3, [0xFF, 0xFB, 0x90, 0x64, 0, 0, 0, 0]).unwrap();
+        let request = DownloadRequest {
+            track_name: "Tema".to_string(),
+            artist_name: "Artista".to_string(),
+            album_name: "Álbum".to_string(),
+            cover_url: Some(url),
+            embed_artwork: true,
+            ..DownloadRequest::default()
+        };
+        let delivered = DownloadResult {
+            file_path: mp3.to_string_lossy().into_owned(),
+            ..DownloadResult::default()
+        };
+
+        let started = std::time::Instant::now();
+        DownloadOrchestrator::tag_mp3_delivery_with_timeout(
+            &request,
+            delivered,
+            None,
+            Duration::from_millis(150),
+        )
+        .await
+        .expect("el timeout de portada no tumba la entrega");
+
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "la entrega no puede quedar bloqueada esperando al servidor de portada"
+        );
+        assert!(
+            crate::download::id3_writer::read_mp3_tags(&mp3)
+                .unwrap()
+                .cover
+                .is_none(),
+            "sin respuesta no se escribe APIC"
+        );
     }
 }

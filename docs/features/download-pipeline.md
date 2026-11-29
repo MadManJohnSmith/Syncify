@@ -212,7 +212,8 @@ la costura única gate → `mark_complete`:
   (`download/id3_writer.rs`, D16): un MP3 sin tag ya no se salta, sus tags son
   evidencia y se exigen los que el catálogo declara.
 - **Portada válida** (datos presentes con magia JPEG/PNG) solo cuando el
-  usuario pidió incrustarla (`embed_artwork`).
+  usuario pidió incrustarla (`embed_artwork`); en MP3, además, solo cuando el
+  adaptador aportó `cover_url` (ver D16 más abajo).
 - **Calidad física manda**: una decisión `RejectedQuality` de la política
   compartida, o una entrega por debajo de lo pedido bajo política estricta,
   rechaza la entrega. La política estricta es `fallback_action = 'skip'` de
@@ -325,11 +326,19 @@ engancha en el orquestador, no en cada adaptador:
   salga del orquestador. Para FLAC/M4A es un no-op. Deezer/SoundCloud (D11,
   D12) **aún no tienen adaptador nativo**: cuando lo tengan, cualquier `.mp3`
   que produzcan pasa por este mismo paso sin una segunda implementación. La
-  portada viaja como `cover_url`, no como bytes: el hook la descarga y la
-  añade con `Mp3Tags::with_cover`. Si la URL falta o la descarga falla, se omite
-  el APIC y no se tumba la entrega; el gate **no exige** portada en MP3 hasta
-  que un adaptador (D11/D12) aporte la URL. FLAC/M4A conservan su gate de
-  portada sin cambios.
+  portada viaja como `cover_url`, no como bytes, y el hook solo la busca si
+  `embed_artwork` está activo: con la preferencia apagada no hay petición de
+  red ni APIC. La descarga tiene un tope de 15 s (`COVER_FETCH_TIMEOUT`),
+  respeta la cancelación del carril y alimenta `Mp3Tags::with_cover`.
+  - **Sin URL** (ausente, vacía o en blanco): no se descarga nada y, en MP3,
+    el gate D05 **no exige** APIC (no hay nada que incrustar). FLAC/M4A
+    conservan su gate de portada de siempre.
+  - **URL con descarga correcta**: se escribe el APIC y el gate lo exige.
+  - **URL con descarga fallida o APIC inválido**: se omite el APIC y el hook
+    no tumba el paso de entrega, pero el gate D05 —`require_cover =
+    embed_artwork && (!is_mp3 || cover_expected)`— **rechaza** la entrega
+    porque el adaptador prometió portada. El fichero va a cuarentena como
+    cualquier rechazo de D05.
 - **Relectura de parche**: la comparación solo exige los campos pedidos
   (`Some`). Un `None` conserva el frame existente y no se compara, para que un
   MP3 ya etiquetado no se rechace por no repetir todos los campos.
