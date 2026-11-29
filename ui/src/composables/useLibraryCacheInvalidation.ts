@@ -11,9 +11,9 @@
  *    evento de progreso cada pocos píxeles no invalida nada
  *  - metadatos: `update_track_metadata` y los enriquecimientos, desde el
  *    wrapper de la API
- *  - cuarentena: #72/L09 todavía no existe. Cuando exista debe emitir
- *    `library-updated` o llamar a `invalidateLibraryPages('quarantine')`; no
- *    se inventa un evento ahora.
+ *  - cuarentena: #72/L09 emite `library-updated` al retirar una marca y la
+ *    restauración manual del panel llama a
+ *    `invalidateLibraryPages('quarantine')` desde el wrapper de la API.
  */
 import { TauriEvents, useEventBus } from './useEventBus'
 import { invalidateLibraryPages } from './libraryCacheInvalidation'

@@ -256,7 +256,9 @@ async fn el_avance_emite_player_advanced_con_la_generacion_nueva() {
         .unwrap();
     });
 
-    let ended = tick_step(&state, &clock, 6.0).ended.expect("fin natural");
+    let ended = (0..80)
+        .find_map(|_| tick_step(&state, &clock, 0.25).ended)
+        .expect("fin natural");
     super::spawn_auto_advance(app.handle().clone(), ended.seq);
 
     let (seq, track_id, entry_id) = rx
@@ -285,7 +287,9 @@ async fn repeat_one_repite_la_actual_con_sesion_nueva_y_sin_duplicar_historial()
     perform_set_modes(&db, false, "one").await.unwrap();
     load_playing(&app, a).await;
 
-    let ended = tick_step(&state, &clock, 6.0).ended.expect("fin natural");
+    let ended = (0..80)
+        .find_map(|_| tick_step(&state, &clock, 0.25).ended)
+        .expect("fin natural");
     let payload = run_auto_advance(app.handle(), ended.seq)
         .await
         .expect("avance sin error")
@@ -362,7 +366,9 @@ async fn repeat_off_con_cola_vacia_deja_la_reproduccion_parada() {
     perform_set_current(&db, &ids[0], a).await.unwrap();
     load_playing(&app, a).await;
 
-    let ended = tick_step(&state, &clock, 6.0).ended.expect("fin natural");
+    let ended = (0..80)
+        .find_map(|_| tick_step(&state, &clock, 0.25).ended)
+        .expect("fin natural");
     let result = run_auto_advance(app.handle(), ended.seq).await.unwrap();
     assert!(
         result.is_none(),
@@ -424,7 +430,9 @@ async fn el_volumen_del_avance_es_el_estado_persistido() {
     let _ = load_playing(&app, a).await;
 
     // Avance con silencio persistido: el motor se carga con volumen 0.
-    let ended = tick_step(&state, &clock, 11.0).ended.expect("fin de A");
+    let ended = (0..80)
+        .find_map(|_| tick_step(&state, &clock, 0.25).ended)
+        .expect("fin de A");
     let payload = run_auto_advance(app.handle(), ended.seq)
         .await
         .unwrap()
@@ -438,7 +446,9 @@ async fn el_volumen_del_avance_es_el_estado_persistido() {
 
     // Sin silencio: el volumen persistido (0.42) viaja al motor.
     perform_set_volume(&db, 0.42, false).await.unwrap();
-    let ended_b = tick_step(&state, &clock, 6.0).ended.expect("fin de B");
+    let ended_b = (0..80)
+        .find_map(|_| tick_step(&state, &clock, 0.25).ended)
+        .expect("fin de B");
     let payload_c = run_auto_advance(app.handle(), ended_b.seq)
         .await
         .unwrap()
@@ -597,7 +607,9 @@ async fn cada_pista_avanzada_abre_sesion_de_escucha_nueva() {
     assert_eq!(credit_track_id(&credit_a), a);
 
     // A termina y el backend avanza a B; nueva sesión de escucha.
-    let ended = tick_step(&state, &clock, 11.0).ended.expect("fin de A");
+    let ended = (0..80)
+        .find_map(|_| tick_step(&state, &clock, 0.25).ended)
+        .expect("fin de A");
     let payload = run_auto_advance(app.handle(), ended.seq)
         .await
         .unwrap()

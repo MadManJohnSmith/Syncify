@@ -226,6 +226,49 @@ async fn spotify_uses_its_preferred_account_like_any_other_provider() {
 }
 
 #[tokio::test]
+async fn tidal_uses_its_preferred_account_like_any_other_provider() {
+    let pool = setup_db().await;
+    let tidal_service: i64 = sqlx::query_scalar("SELECT id FROM services WHERE name = 'tidal'")
+        .fetch_one(&pool)
+        .await
+        .expect("tidal service row");
+    let preferred: i64 = sqlx::query_scalar(
+        "INSERT INTO accounts (service_id, display_name, is_active) VALUES (?, 'fixture', 0) RETURNING id",
+    )
+    .bind(tidal_service)
+    .fetch_one(&pool)
+    .await
+    .expect("preferred tidal account");
+    let _active: i64 = sqlx::query_scalar(
+        "INSERT INTO accounts (service_id, display_name, is_active) VALUES (?, 'active', 1) RETURNING id",
+    )
+    .bind(tidal_service)
+    .fetch_one(&pool)
+    .await
+    .expect("active tidal account");
+    sqlx::query(
+        "INSERT INTO service_preferred_accounts (service_name, account_id) VALUES ('tidal', ?)",
+    )
+    .bind(preferred)
+    .execute(&pool)
+    .await
+    .expect("tidal preferred account");
+
+    let (provider, calls) = FakeProvider::new("tidal", false);
+    let mut gateway = CatalogSearchGateway::without_providers(pool);
+    gateway.register_provider(Arc::new(provider));
+
+    let response = gateway.search(&request()).await;
+
+    assert_eq!(response.providers.len(), 1);
+    let tidal = &response.providers[0];
+    assert_eq!(tidal.account_id, Some(preferred));
+    assert!(tidal.supports_stream);
+    let recorded = calls.lock().expect("recorded calls").clone();
+    assert_eq!(recorded, vec![Some(preferred); 3]);
+}
+
+#[tokio::test]
 async fn falls_back_to_the_first_active_account_when_there_is_no_preference() {
     let pool = setup_db().await;
     let _inactive = seed_qobuz_account(&pool, false).await;

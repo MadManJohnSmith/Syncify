@@ -190,6 +190,12 @@ export interface LibraryQueryCounts {
     artists: number;
     /** Pistas con ISRC o huella compartidos (107b, #447): chip Duplicados. */
     duplicates: number;
+    /**
+     * Pistas que el modo `only` devolvería con el resto del filtro actual
+     * (L09, #457/#466): chip Cuarentena. Se calcula siempre en `only`, así
+     * que no depende del modo visible y coincide con el total al aplicarlo.
+     */
+    quarantine: number;
     byService: LibraryServiceCount[];
     byAccount: LibraryAccountCount[];
 }

@@ -911,6 +911,10 @@ async fn cuarentena_exclude_only_include_en_listas_y_contadores() {
     assert_eq!(counts.total, 4);
     assert_eq!(counts.favorites, 1, "el favorito marcado no cuenta");
     assert_eq!(
+        counts.quarantine, 4,
+        "el chip cuenta las ocultas aunque el modo por defecto las excluya"
+    );
+    assert_eq!(
         counts.by_account.len(),
         1,
         "la cuenta A2 solo tenía la marca"
@@ -980,6 +984,10 @@ async fn cuarentena_exclude_only_include_en_listas_y_contadores() {
     let counts = only.counts.as_ref().unwrap();
     assert_eq!(counts.total, 4);
     assert_eq!(counts.favorites, 1);
+    assert_eq!(
+        counts.quarantine, 4,
+        "el contador no cambia al aplicar el modo only"
+    );
     assert_eq!(counts.by_account.len(), 1);
     assert_eq!(counts.by_account[0].account_id, 1);
     assert_eq!(counts.by_account[0].count, 4);
@@ -1028,6 +1036,11 @@ async fn cuarentena_exclude_only_include_en_listas_y_contadores() {
     let include = query_library(&pool, include_query).await.unwrap();
     assert_eq!(include.total, 8);
     assert_eq!(include.counts.as_ref().unwrap().favorites, 2);
+    assert_eq!(
+        include.counts.as_ref().unwrap().quarantine,
+        4,
+        "el chip sigue contando solo el conjunto `only` en include"
+    );
     let marked: Vec<i64> = include
         .tracks
         .iter()
