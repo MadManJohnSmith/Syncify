@@ -19,15 +19,17 @@
 //!   scheduler pauses. The next tick after reconnection resumes dispatching,
 //!   including any account whose interval elapsed while offline.
 //! - **Per-service queue:** accounts of the same service are drained serially;
-//!   different services are dispatched in parallel. The canonical engine
-//!   additionally shares `acquire_service_sync_gate` with manual syncs, so a
-//!   manual and a scheduled run of the same service never overlap either.
+//!   different services are dispatched in parallel ([`drain_by_service`]). The
+//!   canonical engine additionally shares `acquire_service_sync_gate` with
+//!   manual syncs, so a manual and a scheduled run of the same service never
+//!   overlap either.
+//! - **Manual requests (#463):** the `sync_service` command, the manual sync
+//!   scopes and the tray's "Sync All Services" ask for their turn through
+//!   [`request_manual_turn`]: a request that shares a service with a running
+//!   sync is announced as `queued` and waits behind it instead of running in
+//!   parallel; requests for other services still run at once.
 //! - **Observable state:** [`scheduler_snapshot`] exposes, per account, the
 //!   next turn and whether the scheduler is paused (with its cause).
-//!
-//! The previous global `SYNC_IN_PROGRESS` guard remains only for the tray's
-//! manual "sync all services" entry until #463 moves that entry onto the
-//! service queue; scheduled runs never take it.
 
 use futures::future::BoxFuture;
 use std::collections::{BTreeMap, HashSet};
@@ -36,28 +38,89 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::Manager;
 
-/// Guard shared with the tray's manual "Sync All Services" entry: a CAS flag
-/// so two manual syncs can never run at the same time.
+/// Group accounts by service (case-insensitive, like the service gate) while
+/// keeping each account's original service name and the input order.
+fn group_by_service(accounts: Vec<(i64, String)>) -> BTreeMap<String, Vec<(i64, String)>> {
+    let mut groups: BTreeMap<String, Vec<(i64, String)>> = BTreeMap::new();
+    for (account_id, service) in accounts {
+        groups
+            .entry(service.to_lowercase())
+            .or_default()
+            .push((account_id, service));
+    }
+    groups
+}
+
+/// The per-service queue: accounts of the same service run one after another,
+/// different services run in parallel. Results come back grouped by service.
 ///
-/// Scheduled runs use the per-service queue instead (see the module docs).
-static SYNC_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
-
-/// Whether a manual sync is currently running.
-pub fn is_sync_in_progress() -> bool {
-    SYNC_IN_PROGRESS.load(Ordering::SeqCst)
+/// Shared by the scheduler tick and the tray's manual "Sync All Services", so
+/// both drain a set of accounts the same way.
+pub async fn drain_by_service<'a, T, F>(
+    accounts: Vec<(i64, String)>,
+    run: F,
+) -> Vec<(i64, String, T)>
+where
+    F: Fn(i64, String) -> BoxFuture<'a, T>,
+    T: 'a,
+{
+    let run = &run;
+    futures::future::join_all(group_by_service(accounts).into_values().map(
+        |service_accounts| async move {
+            let mut service_results = Vec::with_capacity(service_accounts.len());
+            for (account_id, service) in service_accounts {
+                let outcome = run(account_id, service.clone()).await;
+                service_results.push((account_id, service, outcome));
+            }
+            service_results
+        },
+    ))
+    .await
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
-/// Try to acquire the manual sync slot. Returns `false` if one is already
-/// running.
-pub fn try_begin_sync() -> bool {
-    SYNC_IN_PROGRESS
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_ok()
-}
-
-/// Release the manual sync slot.
-pub fn end_sync() {
-    SYNC_IN_PROGRESS.store(false, Ordering::SeqCst);
+/// Entry point of a manual sync request onto the per-service queue (#463).
+///
+/// `run` is the canonical engine call, which takes the service gate itself.
+/// When that service already has a run in flight (scheduled or manual), the
+/// request first announces the `queued` phase on `sync-progress` and then
+/// waits its turn behind it; it never cancels the running sync. A request for
+/// a different service does not wait.
+///
+/// The busy check is a hint, not a reservation: the gate inside the engine is
+/// what actually serializes the runs.
+pub async fn request_manual_turn<E, Fut, T>(
+    service: &str,
+    account_id: Option<i64>,
+    emitter: Option<&E>,
+    run: Fut,
+) -> T
+where
+    E: crate::commands::SyncProgressEmitter + ?Sized,
+    Fut: std::future::Future<Output = T>,
+{
+    if let Some(emitter) = emitter {
+        if crate::services::concurrency_manager::service_sync_gate_busy(service) {
+            tracing::info!(
+                service,
+                account_id,
+                "Manual sync queued behind a running sync of the same service"
+            );
+            emitter.emit_sync_progress(&crate::commands::SyncProgressEvent::running(
+                service,
+                account_id,
+                "queued",
+                0,
+                None,
+                format!("Waiting for the running {} sync to finish...", service),
+                0,
+                0,
+            ));
+        }
+    }
+    run.await
 }
 
 /// How often the scheduler re-evaluates the persisted schedule and profiles.
@@ -423,38 +486,29 @@ impl<C: Clock, P: SyncProvider, N: NetworkProbe> SchedulerCore<C, P, N> {
         }
 
         let now = self.clock.now();
-        let mut groups: BTreeMap<String, Vec<i64>> = BTreeMap::new();
-        for (account_id, state) in &self.accounts {
-            if state.next_run <= now {
-                groups
-                    .entry(state.service.clone())
-                    .or_default()
-                    .push(*account_id);
-            }
-        }
+        let due: Vec<(i64, String)> = self
+            .accounts
+            .iter()
+            .filter(|(_, state)| state.next_run <= now)
+            .map(|(account_id, state)| (*account_id, state.service.clone()))
+            .collect();
 
-        if groups.is_empty() {
+        if due.is_empty() {
             return 0;
         }
 
         // Un servicio se drena en serie; los servicios corren en paralelo. El
         // motor canónico toma además `acquire_service_sync_gate`, así que esto
-        // se compone con los syncs manuales de #463.
+        // se compone con las peticiones manuales (#463).
         let provider = &self.provider;
-        let results =
-            futures::future::join_all(groups.into_iter().map(|(service, accounts)| async move {
-                let mut service_results = Vec::with_capacity(accounts.len());
-                for account_id in accounts {
-                    let outcome = provider.sync_account(account_id, &service).await;
-                    service_results.push((account_id, outcome));
-                }
-                service_results
-            }))
-            .await;
+        let results = drain_by_service(due, |account_id, service| {
+            Box::pin(async move { provider.sync_account(account_id, &service).await })
+        })
+        .await;
 
         let finished_at = self.clock.now();
         let mut attempted = 0usize;
-        for (account_id, outcome) in results.into_iter().flatten() {
+        for (account_id, _service, outcome) in results {
             attempted += 1;
             let Some(state) = self.accounts.get_mut(&account_id) else {
                 continue;
@@ -877,21 +931,6 @@ mod tests {
     }
 
     #[test]
-    fn sync_guard_is_exclusive() {
-        // Estado limpio al entrar (el test corre en un solo proceso por hilo,
-        // pero por si acaso liberamos primero).
-        end_sync();
-        assert!(!is_sync_in_progress());
-        assert!(try_begin_sync(), "first acquire must succeed");
-        assert!(is_sync_in_progress());
-        assert!(!try_begin_sync(), "second acquire must be rejected");
-        end_sync();
-        assert!(!is_sync_in_progress());
-        assert!(try_begin_sync(), "acquire works again after release");
-        end_sync();
-    }
-
-    #[test]
     fn interval_duration_maps_persisted_units() {
         assert_eq!(interval_duration(15, "minutes"), Duration::from_secs(900));
         assert_eq!(interval_duration(2, "hours"), Duration::from_secs(7200));
@@ -1251,5 +1290,230 @@ mod tests {
         assert!(is_auto_sync_paused());
         resume_auto_sync();
         assert!(!is_auto_sync_paused());
+    }
+
+    // ----- Cola de peticiones manuales (#463) -----
+
+    #[derive(Default)]
+    struct PhaseRecorder {
+        phases: Mutex<Vec<(String, Option<i64>, String)>>,
+    }
+
+    impl PhaseRecorder {
+        fn phases(&self) -> Vec<(String, Option<i64>, String)> {
+            self.phases.lock().unwrap().clone()
+        }
+    }
+
+    impl crate::commands::SyncProgressEmitter for PhaseRecorder {
+        fn emit_sync_progress(&self, event: &crate::commands::SyncProgressEvent) {
+            self.phases.lock().unwrap().push((
+                event.service.clone(),
+                event.account_id,
+                event.phase.clone(),
+            ));
+        }
+    }
+
+    /// Simula el motor canónico: toma la puerta por servicio y la retiene.
+    async fn gated_engine_run(service: &str, hold: Duration, order: &Mutex<Vec<String>>) {
+        let _gate = crate::services::concurrency_manager::acquire_service_sync_gate(service).await;
+        order.lock().unwrap().push(format!("start:{service}"));
+        tokio::time::sleep(hold).await;
+        order.lock().unwrap().push(format!("end:{service}"));
+    }
+
+    #[tokio::test]
+    async fn drain_by_service_serializes_a_service_and_parallelizes_services() {
+        let active_by_service: Mutex<std::collections::HashMap<String, usize>> = Mutex::default();
+        let max_by_service: Mutex<std::collections::HashMap<String, usize>> = Mutex::default();
+        let active = AtomicUsize::new(0);
+        let max_active = AtomicUsize::new(0);
+
+        let accounts = vec![
+            (1, "qobuz".to_string()),
+            (2, "deezer".to_string()),
+            (3, "Qobuz".to_string()),
+            (4, "tidal".to_string()),
+        ];
+        let results = drain_by_service(accounts, |account_id, service| {
+            let active_by_service = &active_by_service;
+            let max_by_service = &max_by_service;
+            let active = &active;
+            let max_active = &max_active;
+            Box::pin(async move {
+                let key = service.to_lowercase();
+                {
+                    let mut by_service = active_by_service.lock().unwrap();
+                    let now = by_service.entry(key.clone()).or_default();
+                    *now += 1;
+                    let mut max = max_by_service.lock().unwrap();
+                    let peak = max.entry(key.clone()).or_default();
+                    *peak = (*peak).max(*now);
+                }
+                let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                max_active.fetch_max(now, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(40)).await;
+                active.fetch_sub(1, Ordering::SeqCst);
+                *active_by_service.lock().unwrap().get_mut(&key).unwrap() -= 1;
+                account_id * 10
+            })
+        })
+        .await;
+
+        let mut seen: Vec<(i64, String, i64)> = results;
+        seen.sort();
+        assert_eq!(
+            seen,
+            vec![
+                (1, "qobuz".to_string(), 10),
+                (2, "deezer".to_string(), 20),
+                (3, "Qobuz".to_string(), 30),
+                (4, "tidal".to_string(), 40),
+            ],
+            "cada cuenta corre una vez y conserva su servicio original"
+        );
+        let max = max_by_service.lock().unwrap().clone();
+        assert_eq!(max.get("qobuz"), Some(&1), "qobuz/Qobuz comparten cola");
+        assert!(
+            max_active.load(Ordering::SeqCst) >= 2,
+            "servicios distintos corren en paralelo"
+        );
+    }
+
+    #[tokio::test]
+    async fn manual_turn_runs_at_once_when_the_service_is_idle() {
+        let recorder = PhaseRecorder::default();
+        let value =
+            request_manual_turn("manual-turn-idle", Some(7), Some(&recorder), async { 42 }).await;
+        assert_eq!(value, 42);
+        assert!(recorder.phases().is_empty(), "sin cola no hay aviso");
+    }
+
+    #[tokio::test]
+    async fn manual_turn_announces_queued_when_the_service_is_busy() {
+        let busy =
+            crate::services::concurrency_manager::acquire_service_sync_gate("manual-turn-busy")
+                .await;
+        let recorder = PhaseRecorder::default();
+        request_manual_turn("Manual-Turn-Busy", Some(9), Some(&recorder), async {}).await;
+        assert_eq!(
+            recorder.phases(),
+            vec![(
+                "Manual-Turn-Busy".to_string(),
+                Some(9),
+                "queued".to_string()
+            )]
+        );
+        drop(busy);
+
+        // Sin emisor no hay a quién avisar, pero la corrida sigue su curso.
+        let busy =
+            crate::services::concurrency_manager::acquire_service_sync_gate("manual-turn-busy")
+                .await;
+        let ran = request_manual_turn("manual-turn-busy", None, None::<&PhaseRecorder>, async {
+            true
+        })
+        .await;
+        assert!(ran);
+        drop(busy);
+    }
+
+    #[tokio::test]
+    async fn concurrent_manual_request_of_the_same_service_waits_its_turn() {
+        let order: Arc<Mutex<Vec<String>>> = Arc::default();
+        let first_recorder = Arc::new(PhaseRecorder::default());
+        let second_recorder = Arc::new(PhaseRecorder::default());
+
+        let first = {
+            let order = Arc::clone(&order);
+            let recorder = Arc::clone(&first_recorder);
+            tokio::spawn(async move {
+                request_manual_turn(
+                    "manual-queue-qobuz",
+                    Some(1),
+                    Some(&*recorder),
+                    gated_engine_run("manual-queue-qobuz", Duration::from_millis(200), &order),
+                )
+                .await
+            })
+        };
+        // El primero ya tiene la puerta antes de que llegue el segundo.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        let second = {
+            let order = Arc::clone(&order);
+            let recorder = Arc::clone(&second_recorder);
+            tokio::spawn(async move {
+                request_manual_turn(
+                    "manual-queue-qobuz",
+                    Some(2),
+                    Some(&*recorder),
+                    gated_engine_run("manual-queue-qobuz", Duration::from_millis(10), &order),
+                )
+                .await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(!second.is_finished(), "la segunda petición sigue en cola");
+
+        first.await.unwrap();
+        second.await.unwrap();
+
+        assert!(first_recorder.phases().is_empty());
+        assert_eq!(
+            second_recorder.phases(),
+            vec![(
+                "manual-queue-qobuz".to_string(),
+                Some(2),
+                "queued".to_string()
+            )],
+            "la petición concurrente del mismo servicio se anuncia en cola"
+        );
+        assert_eq!(
+            order.lock().unwrap().clone(),
+            vec![
+                "start:manual-queue-qobuz".to_string(),
+                "end:manual-queue-qobuz".to_string(),
+                "start:manual-queue-qobuz".to_string(),
+                "end:manual-queue-qobuz".to_string(),
+            ],
+            "la segunda corrida no se solapa con la primera"
+        );
+    }
+
+    #[tokio::test]
+    async fn manual_request_of_another_service_runs_in_parallel() {
+        let order: Arc<Mutex<Vec<String>>> = Arc::default();
+        let recorder = Arc::new(PhaseRecorder::default());
+
+        let long_run = {
+            let order = Arc::clone(&order);
+            tokio::spawn(async move {
+                request_manual_turn(
+                    "manual-parallel-qobuz",
+                    Some(1),
+                    None::<&PhaseRecorder>,
+                    gated_engine_run("manual-parallel-qobuz", Duration::from_millis(300), &order),
+                )
+                .await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        tokio::time::timeout(
+            Duration::from_millis(200),
+            request_manual_turn(
+                "manual-parallel-deezer",
+                Some(2),
+                Some(&*recorder),
+                gated_engine_run("manual-parallel-deezer", Duration::from_millis(10), &order),
+            ),
+        )
+        .await
+        .expect("otro servicio no espera la corrida en curso");
+        assert!(recorder.phases().is_empty(), "otro servicio no se encola");
+        assert!(!long_run.is_finished(), "la corrida larga sigue en curso");
+        long_run.await.unwrap();
     }
 }
