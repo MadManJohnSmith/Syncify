@@ -7912,6 +7912,9 @@ async fn sync_qobuz_arm<E: SyncProgressEmitter>(
             arm.favorite_tracks_total,
         ));
 
+        // #82 (decisión 32): cada pista distinta se persiste una vez por
+        // corrida aunque aparezca en muchas playlists.
+        let mut track_memo = crate::sync::batch::RunTrackMemo::new();
         let mut offset = 0;
         let limit = 50;
         loop {
@@ -8003,6 +8006,9 @@ async fn sync_qobuz_arm<E: SyncProgressEmitter>(
                                 )
                                 .await?;
                             let mut provider_track_ids: Vec<i64> = Vec::new();
+                            // #82: pertenencias por lote al cerrar la playlist.
+                            let mut memberships =
+                                crate::sync::batch::PlaylistMembershipBatch::new(account_id, p_id);
                             loop {
                                 let t_exp = std::time::Instant::now();
                                 let detail = match qobuz_sync_with_retry(|| {
@@ -8159,45 +8165,21 @@ async fn sync_qobuz_arm<E: SyncProgressEmitter>(
                                     };
 
                                     let t_enrich = std::time::Instant::now();
-                                    if let Ok(res) = enrich_persist_with_locked_retry(
-                                        &enrichment_engine,
-                                        db,
-                                        sync_input,
-                                    )
-                                    .await
+                                    if let Ok(res) =
+                                        track_memo.persist(enrichment_engine, db, sync_input).await
                                     {
                                         arm.enrichment_ms += t_enrich.elapsed().as_millis() as u64;
-                                        let t_pl_track = std::time::Instant::now();
-                                        let _ = crate::db::write_or_log("perform_sync_service_with_emitter_inner", sqlx::query(
-                                            "INSERT OR IGNORE INTO playlist_tracks (playlist_id, track_id, position) VALUES (?, ?, ?)"
-                                        )
-                                        .bind(p_id)
-                                        .bind(res.track_id)
-                                        .bind(pos as i32 + 1)
-                                        .execute(db)).await;
+                                        // L00 (#97): fila de playlist y
+                                        // pertenencia de la colección con su
+                                        // id local y el ítem del proveedor
+                                        // (Qobuz no trae added_at por ítem).
+                                        memberships.push(
+                                            res.track_id,
+                                            pos as i64 + 1,
+                                            Some(track.id.to_string()),
+                                            None,
+                                        );
                                         provider_track_ids.push(res.track_id);
-                                        arm.persistence_ms +=
-                                            t_pl_track.elapsed().as_millis() as u64;
-                                        // L00 (#97): pertenencia de la
-                                        // colección playlist con su id local
-                                        // y el ítem del proveedor (Qobuz no
-                                        // trae added_at por ítem).
-                                        let _ = crate::db::write_or_log(
-                                            "perform_sync_service_with_emitter_inner",
-                                            crate::services::library_membership::record_membership(
-                                                db,
-                                                &crate::services::library_membership::MembershipWrite {
-                                                    account_id,
-                                                    track_id: res.track_id,
-                                                    collection:
-                                                        crate::services::library_membership::MembershipCollection::Playlist,
-                                                    collection_id: Some(p_id),
-                                                    provider_item: Some(track.id.to_string()),
-                                                    added_at: None,
-                                                },
-                                            ),
-                                        )
-                                        .await;
 
                                         if res.is_new_global_track {
                                             arm.tracks_new_global += 1;
@@ -8240,6 +8222,21 @@ async fn sync_qobuz_arm<E: SyncProgressEmitter>(
                                     None => break,
                                 }
                             }
+                            let t_pl_tracks = std::time::Instant::now();
+                            if let Err(e) = memberships.flush(db).await {
+                                // Un lote perdido es un hueco de la corrida
+                                // (decisión 17), no un éxito mudo.
+                                tracing::warn!(
+                                    "Qobuz playlist '{}': membership batch write failed: {}",
+                                    pl.name,
+                                    e
+                                );
+                                arm.errors.push(format!(
+                                    "Qobuz playlist '{}' memberships not written: {}",
+                                    pl.name, e
+                                ));
+                            }
+                            arm.persistence_ms += t_pl_tracks.elapsed().as_millis() as u64;
                             // TASK-79: Recompact positions sequentially 1..N and reconcile track_count
                             let _ =
                                 crate::commands::playlists::recompact_playlist_positions(db, p_id)
