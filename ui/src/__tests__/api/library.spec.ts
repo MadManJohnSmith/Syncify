@@ -22,7 +22,9 @@ import {
     queryLibraryAlbums,
     queryLibraryArtists,
     queryLibraryArtistTracks,
-    getArtist
+    getArtist,
+    previewLibraryMetadataEdit,
+    runLibraryMetadataEdit
 } from '@/api/library';
 import { resetMocks, mockInvoke } from '../setup';
 
@@ -790,6 +792,82 @@ describe('libraryApi', () => {
             expect(track.albumId).toBeNull();
             expect(track.durationMs).toBeNull();
             expect(track.sources).toEqual([{ serviceId: 0, serviceName: '' }]);
+        });
+    });
+
+    describe('edición de metadatos por lotes (L06, #465)', () => {
+        it('previsualiza edit_metadata con solo los campos elegidos', async () => {
+            mockInvoke((cmd) => {
+                if (cmd === 'preview_library_action') {
+                    return {
+                        action: 'edit_metadata',
+                        label: 'Edit metadata',
+                        selectionMode: 'ids',
+                        total: 2,
+                        eligible: 1,
+                        omitted: 1,
+                        omissions: [
+                            { reason: 'no_field_to_edit', message: 'No field to edit', count: 1 },
+                        ],
+                    };
+                }
+                return null;
+            });
+
+            const preview = await previewLibraryMetadataEdit(
+                { mode: 'ids', ids: [1, 2] },
+                { title: 'New title', year: 1999 }
+            );
+
+            expect(preview.eligible).toBe(1);
+            expect(preview.omissions[0].reason).toBe('no_field_to_edit');
+            expect(invoke).toHaveBeenCalledWith('preview_library_action', {
+                selection: { mode: 'ids', ids: [1, 2] },
+                action: {
+                    action: 'edit_metadata',
+                    fields: { title: 'New title', year: 1999 },
+                },
+            });
+        });
+
+        it('ejecuta por bloques y devuelve el resumen de L05 con los recuentos esperados', async () => {
+            mockInvoke((cmd) => {
+                if (cmd === 'run_library_action') {
+                    return {
+                        action: 'edit_metadata',
+                        label: 'Edit metadata',
+                        selectionMode: 'ids',
+                        total: 2,
+                        processed: 2,
+                        eligible: 2,
+                        succeeded: 1,
+                        failed: 1,
+                        skipped: 0,
+                        omissions: [],
+                        blocks: 1,
+                        blocksFailed: 1,
+                        errors: [{ block: 1, message: 'boom', tracks: 1 }],
+                        recalculated: false,
+                    };
+                }
+                return null;
+            });
+
+            const summary = await runLibraryMetadataEdit(
+                { mode: 'ids', ids: [1, 2] },
+                { explicit: true },
+                2,
+                2
+            );
+
+            expect(summary.blocks).toBe(1);
+            expect(summary.blocksFailed).toBe(1);
+            expect(invoke).toHaveBeenCalledWith('run_library_action', {
+                selection: { mode: 'ids', ids: [1, 2] },
+                action: { action: 'edit_metadata', fields: { explicit: true } },
+                expectedTotal: 2,
+                expectedEligible: 2,
+            });
         });
     });
 });
