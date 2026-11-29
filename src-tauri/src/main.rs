@@ -1357,6 +1357,8 @@ fn main() {
             commands::use_migration_template,
             commands::search_destination_track,
             commands::manual_match_item,
+            commands::review_migration_candidates,
+            commands::decide_migration_review_item,
             commands::run_migration_audit,
             // Metadata Tab
             commands::update_track_metadata,

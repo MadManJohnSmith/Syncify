@@ -356,6 +356,17 @@ async fn count_tracks(
         .map_err(|e| format!("Failed to count migration tracks: {e}"))
 }
 
+/// Número de pistas que el preview cuenta para el origen. La revisión de
+/// dudosos (M04) usa el mismo recuento para saber cuánto le queda por escanear.
+pub async fn count_migration_source_tracks(
+    db: &SqlitePool,
+    source_service: &str,
+    source_account_id: Option<i64>,
+    playlist_ids: Option<&[String]>,
+) -> Result<i64, String> {
+    count_tracks(db, source_service, source_account_id, playlist_ids).await
+}
+
 async fn count_albums(
     db: &SqlitePool,
     source_service: &str,

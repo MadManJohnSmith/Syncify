@@ -220,6 +220,45 @@ export interface MigrationPreflightReport {
     destinations: MigrationPreflightDestination[];
 }
 
+// ==============================================
+// M04 (#169): revisión de dudosos y match manual pre-start
+// ==============================================
+
+/** Acción durable de revisión: aceptar un destino, omitir o borrar. */
+export type MigrationReviewAction = 'match' | 'skip' | 'clear';
+
+/** Decisión ya persistida para un ítem de la ruta origen → destino. */
+export interface MigrationReviewDecision {
+    source_external_id: string;
+    action: MigrationReviewAction;
+    destination_track_id: string | null;
+}
+
+/** Un ítem dudoso: sin match o por debajo del umbral. */
+export interface MigrationReviewItem {
+    source_external_id: string;
+    title: string;
+    artist: string;
+    album: string | null;
+    playlist_id: string | null;
+    playlist_name: string | null;
+    match_confidence: number;
+    match_method: string;
+    /** Mejor candidato automático, aunque no llegue al umbral. */
+    suggested_destination_track_id: string | null;
+    decision_action: MigrationReviewAction | null;
+    decision_destination_track_id: string | null;
+}
+
+/** Una página de la cola de revisión, con lo escaneado y el total del origen. */
+export interface MigrationReviewQueue {
+    items: MigrationReviewItem[];
+    scanned: number;
+    total: number;
+    threshold: number;
+    next_offset: number | null;
+}
+
 export interface PlaylistPreview {
     id: string;
     name: string;
