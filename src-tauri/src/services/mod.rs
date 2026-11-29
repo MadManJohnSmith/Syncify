@@ -26,6 +26,7 @@ pub mod mb_dump_import;
 pub mod metadata_review;
 pub mod migration_journal;
 pub mod migration_preview;
+pub mod migration_review;
 pub mod mp4_writer;
 pub mod mpris;
 pub mod musicbrainz;

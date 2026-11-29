@@ -13,6 +13,8 @@ import {
     previewMigration,
     startMigration,
     searchDestinationTrack,
+    reviewMigrationCandidates,
+    decideMigrationReviewItem,
 } from '@/api/migration';
 import { mockInvoke, resetMocks } from '../setup';
 
@@ -99,6 +101,43 @@ describe('migration_handles_missing_fields_test', () => {
         expect(zeroed.matched_tracks).toBe(0);
         expect(zeroed.unmatched_tracks).toBe(0);
         expect(zeroed.playlists).toEqual([]);
+    });
+
+    it('asks for a review page and stores the manual decision with the exact route', async () => {
+        const calls: Array<[string, Record<string, unknown> | undefined]> = [];
+        mockInvoke((cmd, args) => {
+            calls.push([cmd, args]);
+            if (cmd === 'review_migration_candidates') {
+                return {
+                    items: [{ source_external_id: 'sp-2', title: 'Doubtful', artist: 'A', match_confidence: 0.4, suggested_destination_track_id: 'qb-1' }],
+                    scanned: 1,
+                    total: 3,
+                    threshold: 0.8,
+                    next_offset: 1,
+                };
+            }
+            if (cmd === 'decide_migration_review_item') {
+                return { source_external_id: 'sp-2', action: 'match', destination_track_id: 'qb-1' };
+            }
+            return null;
+        });
+
+        const queue = await reviewMigrationCandidates(
+            'spotify', 'qobuz', ['pl-1'], undefined, 5, 8, 2, 25,
+        );
+        expect(queue.items).toHaveLength(1);
+        expect(queue.items[0]).toMatchObject({ source_external_id: 'sp-2', match_confidence: 0.4, suggested_destination_track_id: 'qb-1' });
+        expect(queue.next_offset).toBe(1);
+        expect(calls.find(([cmd]) => cmd === 'review_migration_candidates')?.[1]).toMatchObject({
+            sourceService: 'spotify', sourceAccountId: 5, destinationService: 'qobuz',
+            destinationAccountId: 8, playlistIds: ['pl-1'], offset: 2, limit: 25,
+        });
+
+        const decision = await decideMigrationReviewItem('spotify', 'qobuz', 5, 8, 'sp-2', 'match', 'qb-1');
+        expect(decision).toMatchObject({ source_external_id: 'sp-2', action: 'match', destination_track_id: 'qb-1' });
+        expect(calls.find(([cmd]) => cmd === 'decide_migration_review_item')?.[1]).toMatchObject({
+            sourceExternalId: 'sp-2', action: 'match', destinationTrackId: 'qb-1',
+        });
     });
 
     it('lists the job journal with destination, account and preexistence', async () => {

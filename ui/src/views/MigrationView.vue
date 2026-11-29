@@ -353,6 +353,17 @@
                     <p class="text-sm text-text-secondary">No tracks found in your {{ getServiceName(svcSource) }} library. Go to Accounts to sync your {{ getServiceName(svcSource) }} account and import your tracks into Syncify before migrating.</p>
                   </div>
 
+                  <!-- M04 (#169): dudosos y match manual antes de empezar -->
+                  <MigrationReviewPanel
+                    v-if="previewSummary.total !== null && previewSummary.total > 0"
+                    :active="assistantMode === 'service' && svcStep === 2"
+                    :source-service="svcSource"
+                    :source-account-id="svcSourceAccount"
+                    :destination-service="svcDestination"
+                    :destination-account-id="svcDestinationAccount"
+                    :options="migration.defaultOptions"
+                  />
+
                   <!-- Reviewable matches: real items of the last migration on this route -->
                   <div v-if="reviewJob" class="mb-2">
                     <p class="text-xs text-text-secondary mb-2">Matches from your last {{ reviewJob.source_service }} → {{ reviewJob.destination_service }} migration. Attach a match manually — the next migration applies your manual matches instead of re-searching.</p>
@@ -681,6 +692,17 @@
                     <span class="material-symbols-outlined text-4xl text-gray-400 mb-2">library_music</span>
                     <p class="text-sm text-text-secondary">No tracks found in your {{ getServiceName(sourceService) }} library. Go to Accounts to sync your {{ getServiceName(sourceService) }} account and import your tracks into Syncify before migrating.</p>
                   </div>
+
+                  <!-- M04 (#169): dudosos y match manual antes de empezar -->
+                  <MigrationReviewPanel
+                    v-if="previewSummary.total !== null && previewSummary.total > 0"
+                    :active="assistantMode !== 'service' && currentStep === 3"
+                    :source-service="sourceService"
+                    :source-account-id="sourceAccount"
+                    :destination-service="destinationServices[0] || ''"
+                    :destination-account-id="destinationAccounts[destinationServices[0]] ?? null"
+                    :options="migration.defaultOptions"
+                  />
 
                   <!-- Playlist previews (real, from the backend preview) -->
                   <div v-if="previewPlaylists.length > 0" class="border border-gray-200 dark:border-border-dark rounded-xl overflow-hidden mb-6">
@@ -1294,6 +1316,7 @@ import { accountsApi } from '../api/accounts'
 import { getMigrationItemsByStatus, getMigrationJournal, migrationPreflightReason, undoMigration } from '../api/migration'
 import MigrationTransferPanel, { type MigrationActivityEntry, type MigrationProgressDisplay } from '../components/MigrationTransferPanel.vue'
 import MigrationPreviewPanel from '../components/MigrationPreviewPanel.vue'
+import MigrationReviewPanel from '../components/MigrationReviewPanel.vue'
 import type { MigrationItem, MigrationOptions, MigrationTemplate, ServiceStatus, Account, DestinationTrackMatch, MigrationJournalEntry, MigrationJournalCollection, MigrationUndoReport, MigrationPreflightReport, MigrationPreviewDestination } from '../api/types'
 // The account label in a migration dropdown must be the SAME identity the
 // Accounts and Settings screens show, never the raw backend string (which can be
