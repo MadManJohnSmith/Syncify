@@ -1,4 +1,4 @@
-//! P10a (#402): gateway de búsqueda de catálogo y adaptador Qobuz.
+//! P10a (#402): gateway de búsqueda de catálogo y adaptadores Qobuz y Spotify.
 //!
 //! Este módulo es solo servicio: no registra comandos IPC ni conoce la UI. La
 //! interfaz [`CatalogSearchProvider`] cubre los tres tipos de entidad que la
@@ -14,6 +14,12 @@
 //! contrato de T02 (#66): `401/403` es credencial inválida y no se reintenta;
 //! `429` respeta `Retry-After` y reintenta con backoff; un `5xx`, un `408` o un
 //! fallo de transporte también reintenta, y cualquier otro `4xx` es permanente.
+//!
+//! El adaptador Spotify (#146) añade la búsqueda de listas que el servicio no
+//! tenía (solo existía `search_track`) con los mismos tres tipos, paginación y
+//! política de errores. Declara `supports_stream = false`: Spotify es catálogo
+//! puro, no entrega stream, y la UI usa esa capacidad para no ofrecer
+//! reproducir ni encolar.
 //!
 //! La costura `SYNCIFY_QOBUZ_API_BASE` (la misma que usan el resto de brazos
 //! Qobuz) permite apuntar el adaptador a un proveedor simulado en los tests.
@@ -35,6 +41,7 @@ use super::qobuz::{
     get_qobuz_app_id, QobuzArtist, QobuzImage, QobuzTrack, QOBUZ_API_BASE, QOBUZ_API_BASE_ENV,
 };
 use super::rate_limiter::{penalize_on_rate_limit, DEFAULT_429_PENALTY, GLOBAL_RATE_LIMITER};
+use super::spotify::{SpotifyAlbum, SpotifyImage, SpotifyTrack, SPOTIFY_API_BASE};
 
 /// Tamaño de página que se usa cuando el llamador no fija uno.
 pub const DEFAULT_CATALOG_PAGE_SIZE: u32 = 20;
@@ -110,7 +117,7 @@ pub struct CatalogAlbum {
     pub title: String,
     pub artist: Option<String>,
     pub track_count: Option<i64>,
-    /// Marca temporal Unix que publica Qobuz; `None` si no la trae.
+    /// Marca temporal Unix que publica el proveedor; `None` si no la trae.
     pub released_at: Option<i64>,
     pub cover_url: Option<String>,
 }
@@ -264,6 +271,9 @@ impl<T> CatalogSection<T> {
 pub struct CatalogProviderResponse {
     pub provider: String,
     pub account_id: Option<i64>,
+    /// Capacidad declarada por el adaptador. Spotify es catálogo puro: no
+    /// entrega stream, así que la UI no debe ofrecer reproducir ni encolar.
+    pub supports_stream: bool,
     pub tracks: CatalogSection<CatalogTrack>,
     pub albums: CatalogSection<CatalogAlbum>,
     pub artists: CatalogSection<CatalogArtist>,
@@ -318,6 +328,14 @@ pub trait CatalogSearchProvider: Send + Sync {
     /// Nombre canónico del servicio (minúsculas, el mismo de `services.name`).
     fn service_name(&self) -> &'static str;
 
+    /// `true` si el adaptador puede entregar una entrada efímera reproducible.
+    /// Un proveedor de catálogo puro (Spotify) devuelve `false`: sus resultados
+    /// se pueden ver y descargar por el flujo que corresponda, pero no suenan
+    /// porque no hay stream. Por defecto se asume que el proveedor sí suena.
+    fn supports_stream(&self) -> bool {
+        true
+    }
+
     fn search_tracks<'a>(
         &'a self,
         account_id: Option<i64>,
@@ -351,14 +369,27 @@ pub struct CatalogSearchGateway {
 }
 
 impl CatalogSearchGateway {
-    /// Gateway de producción: Qobuz registrado de fábrica.
+    /// Gateway de producción: Qobuz y Spotify registrados de fábrica. Los
+    /// adaptadores resuelven su cuenta y sus credenciales por servicio, así
+    /// que un proveedor sin cuenta aparece como fallo visible en su entrada,
+    /// nunca se omite.
     pub fn new(db: SqlitePool) -> Self {
         let mut gateway = Self {
             db: Some(db.clone()),
             providers: BTreeMap::new(),
         };
-        gateway.register_provider(Arc::new(QobuzCatalogProvider::new(db)));
+        gateway.register_provider(Arc::new(QobuzCatalogProvider::new(db.clone())));
+        gateway.register_provider(Arc::new(SpotifyCatalogProvider::new(db)));
         gateway
+    }
+
+    /// Gateway sin proveedores de fábrica. Las pruebas de contrato registran
+    /// solo sus dobles; producción usa [`Self::new`].
+    pub fn without_providers(db: SqlitePool) -> Self {
+        Self {
+            db: Some(db),
+            providers: BTreeMap::new(),
+        }
     }
 
     /// Añade o sustituye un proveedor por su `service_name`. Es el punto de
@@ -468,6 +499,7 @@ async fn search_provider(
             return CatalogProviderResponse {
                 provider: provider_name,
                 account_id: None,
+                supports_stream: provider.supports_stream(),
                 tracks: CatalogSection::failed(failure.clone()),
                 albums: CatalogSection::failed(failure.clone()),
                 artists: CatalogSection::failed(failure),
@@ -484,6 +516,7 @@ async fn search_provider(
     CatalogProviderResponse {
         provider: provider_name.clone(),
         account_id,
+        supports_stream: provider.supports_stream(),
         tracks: to_section(&provider_name, tracks),
         albums: to_section(&provider_name, albums),
         artists: to_section(&provider_name, artists),
@@ -541,8 +574,11 @@ fn classify_token_error(message: String) -> CatalogSearchError {
         || message.contains("403")
         || message.contains("login rejected")
         || message.contains("Login rejected")
+        || message.contains("reauthentication required")
     {
         CatalogSearchError::auth_expired(message)
+    } else if message.contains("transient") || message.contains("retry later") {
+        CatalogSearchError::retryable(message)
     } else {
         CatalogSearchError::permanent(message)
     }
@@ -810,6 +846,507 @@ impl CatalogSearchProvider for QobuzCatalogProvider {
     }
 }
 
+/// Credenciales de una cuenta Spotify. Se inyecta para que el adaptador se
+/// pueda probar con un token fijo y sin base de datos.
+trait SpotifyAccountTokenSource: Send + Sync {
+    fn token_for_account<'a>(&'a self, account_id: i64) -> CatalogSearchFuture<'a, String>;
+}
+
+struct DbSpotifyAccountTokenSource {
+    db: SqlitePool,
+}
+
+impl SpotifyAccountTokenSource for DbSpotifyAccountTokenSource {
+    fn token_for_account<'a>(&'a self, account_id: i64) -> CatalogSearchFuture<'a, String> {
+        Box::pin(async move {
+            // La misma puerta de refresco que el resto de brazos Spotify:
+            // credencial cifrada de la cuenta concreta y renovación A03-ter.
+            let (_, credentials) = crate::commands::service::load_service_credentials_for_account(
+                &self.db, "spotify", account_id,
+            )
+            .await
+            .map_err(classify_token_error)?;
+
+            crate::commands::service::get_or_refresh_spotify_token(
+                &self.db,
+                account_id,
+                &credentials,
+            )
+            .await
+            .map_err(classify_token_error)
+        })
+    }
+}
+
+/// Tope de `limit` del endpoint `/search` de Spotify. El gateway admite
+/// páginas de hasta [`MAX_CATALOG_PAGE_SIZE`]; aquí se recorta al máximo real
+/// de la API para no recibir un 400.
+const SPOTIFY_MAX_SEARCH_LIMIT: u32 = 50;
+
+/// Adaptador Spotify de búsqueda de catálogo (#146).
+///
+/// Reutiliza los tipos de respuesta de [`crate::services::spotify`] y la misma
+/// política de límites y errores transitorios que el adaptador Qobuz. Spotify
+/// no entrega stream a la app, así que `supports_stream` es `false`; el
+/// adaptador no inventa URLs de reproducción ni campos de calidad.
+pub struct SpotifyCatalogProvider {
+    client: Client,
+    base_url: String,
+    tokens: Arc<dyn SpotifyAccountTokenSource>,
+    /// Una búsqueda abre tres peticiones en paralelo; sin esta caché cada una
+    /// volvería a leer credenciales y podría disparar tres refrescos.
+    cached_token: tokio::sync::Mutex<Option<(i64, String)>>,
+    retry_base_delay: Duration,
+}
+
+impl SpotifyCatalogProvider {
+    pub fn new(db: SqlitePool) -> Self {
+        Self {
+            client: Self::build_client(),
+            base_url: SPOTIFY_API_BASE.to_string(),
+            tokens: Arc::new(DbSpotifyAccountTokenSource { db }),
+            cached_token: tokio::sync::Mutex::new(None),
+            retry_base_delay: Duration::from_millis(500),
+        }
+    }
+
+    fn build_client() -> Client {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(
+            reqwest::header::USER_AGENT,
+            reqwest::header::HeaderValue::from_static(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36",
+            ),
+        );
+        headers.insert(
+            "App-Platform",
+            reqwest::header::HeaderValue::from_static("WebPlayer"),
+        );
+        Client::builder()
+            .timeout(Duration::from_secs(30))
+            .connect_timeout(Duration::from_secs(10))
+            .default_headers(headers)
+            .build()
+            .unwrap_or_else(|_| Client::new())
+    }
+
+    async fn token_for(&self, account_id: Option<i64>) -> Result<String, CatalogSearchError> {
+        let account_id =
+            account_id.ok_or_else(|| CatalogSearchError::no_account(self.service_name()))?;
+
+        let mut cached = self.cached_token.lock().await;
+        if let Some((cached_account, token)) = cached.as_ref() {
+            if *cached_account == account_id {
+                return Ok(token.clone());
+            }
+        }
+
+        let token = self.tokens.token_for_account(account_id).await?;
+        *cached = Some((account_id, token.clone()));
+        Ok(token)
+    }
+
+    async fn forget_token(&self) {
+        *self.cached_token.lock().await = None;
+    }
+
+    fn retry_delay(&self, attempt: u32) -> Duration {
+        self.retry_base_delay * 2u32.pow(attempt)
+    }
+
+    /// `GET /search?type=…`: reintento acotado para 429/5xx/timeout, sin
+    /// reintento para 401/403 (solo un re-login los arregla).
+    async fn fetch_search_page(
+        &self,
+        entity: &str,
+        token: &str,
+        query: &str,
+        page: CatalogPageRequest,
+    ) -> Result<String, CatalogSearchError> {
+        let url = format!("{}/search", self.base_url.trim_end_matches('/'));
+        let limit = page.limit.to_string();
+        let offset = page.offset.to_string();
+        let mut attempt = 0u32;
+
+        loop {
+            GLOBAL_RATE_LIMITER.acquire("spotify").await;
+
+            let response = self
+                .client
+                .get(&url)
+                .bearer_auth(token)
+                .query(&[
+                    ("q", query),
+                    ("type", entity),
+                    ("limit", limit.as_str()),
+                    ("offset", offset.as_str()),
+                ])
+                .send()
+                .await;
+
+            let response = match response {
+                Ok(response) => response,
+                Err(error) => {
+                    if attempt + 1 < MAX_SEARCH_ATTEMPTS {
+                        let delay = self.retry_delay(attempt);
+                        attempt += 1;
+                        tracing::warn!(
+                            "[catalog_search] Spotify {} transport failure (attempt {}/{}), retrying in {:?}: {}",
+                            entity,
+                            attempt + 1,
+                            MAX_SEARCH_ATTEMPTS,
+                            delay,
+                            error
+                        );
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
+                    return Err(CatalogSearchError::retryable(format!(
+                        "Spotify {} request failed after {} attempts: {}",
+                        entity, MAX_SEARCH_ATTEMPTS, error
+                    )));
+                }
+            };
+
+            let status = response.status();
+            let headers = response.headers().clone();
+
+            if status == StatusCode::TOO_MANY_REQUESTS {
+                let retry_after = penalize_on_rate_limit("spotify", status, &headers)
+                    .await
+                    .unwrap_or(DEFAULT_429_PENALTY);
+                if attempt + 1 < MAX_SEARCH_ATTEMPTS {
+                    attempt += 1;
+                    tracing::warn!(
+                        "[catalog_search] Spotify {} rate limited (attempt {}/{}), retry after {:?}",
+                        entity,
+                        attempt,
+                        MAX_SEARCH_ATTEMPTS,
+                        retry_after
+                    );
+                    continue;
+                }
+                return Err(CatalogSearchError::rate_limited(
+                    format!(
+                        "Spotify {} stayed rate limited after {} attempts",
+                        entity, MAX_SEARCH_ATTEMPTS
+                    ),
+                    retry_after,
+                ));
+            }
+
+            let body = response.text().await.map_err(|error| {
+                CatalogSearchError::retryable(format!(
+                    "Failed to read the Spotify {} response: {}",
+                    entity, error
+                ))
+            })?;
+
+            if status.is_success() {
+                return Ok(body);
+            }
+
+            if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+                self.forget_token().await;
+                return Err(CatalogSearchError::auth_expired(format!(
+                    "Spotify {} rejected the account credentials (HTTP {})",
+                    entity, status
+                )));
+            }
+
+            if is_transient_status(status) && attempt + 1 < MAX_SEARCH_ATTEMPTS {
+                let delay = self.retry_delay(attempt);
+                attempt += 1;
+                tracing::warn!(
+                    "[catalog_search] Spotify {} transient status {} (attempt {}/{}), retrying in {:?}",
+                    entity,
+                    status,
+                    attempt + 1,
+                    MAX_SEARCH_ATTEMPTS,
+                    delay
+                );
+                tokio::time::sleep(delay).await;
+                continue;
+            }
+
+            if is_transient_status(status) {
+                return Err(CatalogSearchError::retryable(format!(
+                    "Spotify {} failed with HTTP {} after {} attempts",
+                    entity, status, MAX_SEARCH_ATTEMPTS
+                )));
+            }
+
+            return Err(CatalogSearchError::permanent(format!(
+                "Spotify {} failed with HTTP {}: {}",
+                entity,
+                status,
+                truncate_for_error(&body)
+            )));
+        }
+    }
+
+    async fn search_page(
+        &self,
+        entity: &str,
+        account_id: Option<i64>,
+        query: &str,
+        page: CatalogPageRequest,
+    ) -> Result<String, CatalogSearchError> {
+        let token = self.token_for(account_id).await?;
+        // El recorte se hace antes de abrir red y la página devuelta refleja el
+        // límite efectivo, no el pedido.
+        let effective = CatalogPageRequest {
+            offset: page.offset,
+            limit: page.limit.min(SPOTIFY_MAX_SEARCH_LIMIT),
+        };
+        self.fetch_search_page(entity, &token, query, effective)
+            .await
+    }
+}
+
+impl CatalogSearchProvider for SpotifyCatalogProvider {
+    fn service_name(&self) -> &'static str {
+        "spotify"
+    }
+
+    fn supports_stream(&self) -> bool {
+        false
+    }
+
+    fn search_tracks<'a>(
+        &'a self,
+        account_id: Option<i64>,
+        query: &'a str,
+        page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogTrack>> {
+        Box::pin(async move {
+            let effective = CatalogPageRequest {
+                offset: page.offset,
+                limit: page.limit.min(SPOTIFY_MAX_SEARCH_LIMIT),
+            };
+            let body = self.search_page("track", account_id, query, page).await?;
+            parse_spotify_track_page(&body, effective)
+        })
+    }
+
+    fn search_albums<'a>(
+        &'a self,
+        account_id: Option<i64>,
+        query: &'a str,
+        page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogAlbum>> {
+        Box::pin(async move {
+            let effective = CatalogPageRequest {
+                offset: page.offset,
+                limit: page.limit.min(SPOTIFY_MAX_SEARCH_LIMIT),
+            };
+            let body = self.search_page("album", account_id, query, page).await?;
+            parse_spotify_album_page(&body, effective)
+        })
+    }
+
+    fn search_artists<'a>(
+        &'a self,
+        account_id: Option<i64>,
+        query: &'a str,
+        page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogArtist>> {
+        Box::pin(async move {
+            let effective = CatalogPageRequest {
+                offset: page.offset,
+                limit: page.limit.min(SPOTIFY_MAX_SEARCH_LIMIT),
+            };
+            let body = self.search_page("artist", account_id, query, page).await?;
+            parse_spotify_artist_page(&body, effective)
+        })
+    }
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct SpotifySearchContainer<T> {
+    #[serde(default)]
+    items: Vec<T>,
+    #[serde(default)]
+    total: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct SpotifyTrackSearchEnvelope {
+    #[serde(default)]
+    tracks: Option<SpotifySearchContainer<SpotifyTrack>>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct SpotifyAlbumSearchEnvelope {
+    #[serde(default)]
+    albums: Option<SpotifySearchContainer<SpotifyAlbum>>,
+}
+
+/// El artista de `/search` incluye imágenes; el `SpotifyArtist` compartido
+/// describe el artista acreditado de una pista y no las trae.
+#[derive(Debug, Deserialize, Default)]
+struct SpotifyArtistSearchItem {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    images: Vec<SpotifyImage>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct SpotifyArtistSearchEnvelope {
+    #[serde(default)]
+    artists: Option<SpotifySearchContainer<SpotifyArtistSearchItem>>,
+}
+
+fn parse_spotify_track_page(
+    body: &str,
+    page: CatalogPageRequest,
+) -> Result<CatalogPage<CatalogTrack>, CatalogSearchError> {
+    let envelope: SpotifyTrackSearchEnvelope = serde_json::from_str(body).map_err(|error| {
+        CatalogSearchError::permanent(format!(
+            "Spotify track search payload is invalid: {}",
+            error
+        ))
+    })?;
+    let container = envelope.tracks.unwrap_or_default();
+
+    let items = container
+        .items
+        .into_iter()
+        .map(|track| CatalogTrack {
+            id: track.id,
+            title: track.name,
+            artist: track
+                .artists
+                .first()
+                .map(|artist| artist.name.clone())
+                .unwrap_or_default(),
+            album: track.album.map(|album| album.name),
+            isrc: track
+                .external_ids
+                .and_then(|external| external.isrc)
+                .map(normalize_isrc)
+                .filter(|isrc| !isrc.is_empty()),
+            duration_ms: track.duration_ms,
+            // Spotify no publica profundidad de bits ni frecuencia: no se
+            // inventan. La calidad real de una descarga la decide el proveedor
+            // que finalmente entregue el audio.
+            bit_depth: None,
+            sample_rate: None,
+        })
+        .collect();
+
+    Ok(CatalogPage {
+        items,
+        total: container.total.map(|total| total.max(0) as u64),
+        offset: page.offset,
+        limit: page.limit,
+    })
+}
+
+fn parse_spotify_album_page(
+    body: &str,
+    page: CatalogPageRequest,
+) -> Result<CatalogPage<CatalogAlbum>, CatalogSearchError> {
+    let envelope: SpotifyAlbumSearchEnvelope = serde_json::from_str(body).map_err(|error| {
+        CatalogSearchError::permanent(format!(
+            "Spotify album search payload is invalid: {}",
+            error
+        ))
+    })?;
+    let container = envelope.albums.unwrap_or_default();
+
+    let items = container
+        .items
+        .into_iter()
+        .map(|album| CatalogAlbum {
+            id: album.id,
+            title: album.name,
+            artist: album
+                .artists
+                .first()
+                .map(|artist| artist.name.clone())
+                .filter(|name| !name.is_empty()),
+            track_count: album.total_tracks.map(i64::from),
+            released_at: album
+                .release_date
+                .as_deref()
+                .and_then(spotify_release_timestamp),
+            cover_url: album
+                .images
+                .into_iter()
+                .map(|image| image.url)
+                .find(|url| !url.trim().is_empty()),
+        })
+        .collect();
+
+    Ok(CatalogPage {
+        items,
+        total: container.total.map(|total| total.max(0) as u64),
+        offset: page.offset,
+        limit: page.limit,
+    })
+}
+
+fn parse_spotify_artist_page(
+    body: &str,
+    page: CatalogPageRequest,
+) -> Result<CatalogPage<CatalogArtist>, CatalogSearchError> {
+    let envelope: SpotifyArtistSearchEnvelope = serde_json::from_str(body).map_err(|error| {
+        CatalogSearchError::permanent(format!(
+            "Spotify artist search payload is invalid: {}",
+            error
+        ))
+    })?;
+    let container = envelope.artists.unwrap_or_default();
+
+    let items = container
+        .items
+        .into_iter()
+        .map(|artist| CatalogArtist {
+            id: artist.id.unwrap_or_default(),
+            name: artist.name.unwrap_or_default(),
+            image_url: artist
+                .images
+                .into_iter()
+                .map(|image| image.url)
+                .find(|url| !url.trim().is_empty()),
+            // El buscador de Spotify no publica el número de álbumes.
+            album_count: None,
+        })
+        .collect();
+
+    Ok(CatalogPage {
+        items,
+        total: container.total.map(|total| total.max(0) as u64),
+        offset: page.offset,
+        limit: page.limit,
+    })
+}
+
+fn normalize_isrc(isrc: String) -> String {
+    isrc.trim().replace('-', "").to_uppercase()
+}
+
+/// `release_date` de Spotify llega como `YYYY`, `YYYY-MM` o `YYYY-MM-DD`.
+/// Se normaliza a la medianoche UTC de la fecha conocida; los tramos que el
+/// proveedor no publica no se rellenan con datos inventados.
+fn spotify_release_timestamp(release_date: &str) -> Option<i64> {
+    use chrono::{NaiveDate, TimeZone, Utc};
+
+    let mut parts = release_date.trim().split('-');
+    let year: i32 = parts.next()?.parse().ok()?;
+    let month: u32 = parts.next().and_then(|part| part.parse().ok()).unwrap_or(1);
+    let day: u32 = parts.next().and_then(|part| part.parse().ok()).unwrap_or(1);
+    let date = NaiveDate::from_ymd_opt(year, month, day)?;
+    Some(
+        Utc.from_utc_datetime(&date.and_hms_opt(0, 0, 0)?)
+            .timestamp(),
+    )
+}
+
 fn qobuz_base_from_env() -> String {
     // Mismo contrato que el helper privado de `services/qobuz.rs`; este módulo
     // solo puede añadir su propio fichero, así que replica las cuatro líneas
@@ -1072,6 +1609,66 @@ mod tests {
       }
     }"#;
 
+    const SPOTIFY_TRACKS_FIXTURE: &str = r#"
+    {
+      "tracks": {
+        "total": 41,
+        "items": [
+          {
+            "id": "sp-track-1",
+            "name": "One More Time",
+            "duration_ms": 320000,
+            "external_ids": { "isrc": "GB-DUW-00-00059" },
+            "artists": [{ "id": "sp-art-1", "name": "Daft Punk" }],
+            "album": { "id": "sp-alb-1", "name": "Discovery" }
+          },
+          {
+            "id": "sp-track-2",
+            "name": "Aerodynamic",
+            "duration_ms": 212000,
+            "artists": [{ "id": "sp-art-1", "name": "Daft Punk" }]
+          }
+        ]
+      }
+    }"#;
+
+    const SPOTIFY_ALBUMS_FIXTURE: &str = r#"
+    {
+      "albums": {
+        "total": 7,
+        "items": [
+          {
+            "id": "sp-alb-1",
+            "name": "Discovery",
+            "release_date": "2001-03-12",
+            "total_tracks": 14,
+            "album_type": "album",
+            "artists": [{ "id": "sp-art-1", "name": "Daft Punk" }],
+            "images": [
+              { "url": "https://example.invalid/discovery-l.jpg", "width": 640, "height": 640 },
+              { "url": "https://example.invalid/discovery-s.jpg", "width": 64, "height": 64 }
+            ]
+          }
+        ]
+      }
+    }"#;
+
+    const SPOTIFY_ARTISTS_FIXTURE: &str = r#"
+    {
+      "artists": {
+        "total": 2,
+        "items": [
+          {
+            "id": "sp-art-1",
+            "name": "Daft Punk",
+            "images": [
+              { "url": "https://example.invalid/daft-l.jpg", "width": 640, "height": 640 }
+            ]
+          }
+        ]
+      }
+    }"#;
+
     type Seen = Arc<Mutex<Vec<String>>>;
     type Responder = Arc<dyn Fn(&str) -> (u16, &'static str) + Send + Sync>;
 
@@ -1150,6 +1747,27 @@ mod tests {
             client: QobuzCatalogProvider::build_client(),
             base_url: base,
             app_id: "test-app".to_string(),
+            tokens: Arc::new(FixedToken("fixed-token".to_string())),
+            cached_token: tokio::sync::Mutex::new(None),
+            retry_base_delay: Duration::from_millis(1),
+        }
+    }
+
+    fn fixed_spotify_provider(base: String) -> SpotifyCatalogProvider {
+        struct FixedToken(String);
+
+        impl SpotifyAccountTokenSource for FixedToken {
+            fn token_for_account<'a>(&'a self, account_id: i64) -> CatalogSearchFuture<'a, String> {
+                Box::pin(async move {
+                    assert_eq!(account_id, 7, "fixture account");
+                    Ok(self.0.clone())
+                })
+            }
+        }
+
+        SpotifyCatalogProvider {
+            client: SpotifyCatalogProvider::build_client(),
+            base_url: base,
             tokens: Arc::new(FixedToken("fixed-token".to_string())),
             cached_token: tokio::sync::Mutex::new(None),
             retry_base_delay: Duration::from_millis(1),
@@ -1291,6 +1909,144 @@ mod tests {
             .expect("503 then 200");
         assert_eq!(page_result.total, Some(12));
         assert_eq!(mock.targets().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn spotify_parses_the_three_kinds_and_forwards_pagination() {
+        let mock = spawn_mock(Arc::new(|target| {
+            if target.contains("type=track") {
+                (200, SPOTIFY_TRACKS_FIXTURE)
+            } else if target.contains("type=album") {
+                (200, SPOTIFY_ALBUMS_FIXTURE)
+            } else if target.contains("type=artist") {
+                (200, SPOTIFY_ARTISTS_FIXTURE)
+            } else {
+                (404, "{}")
+            }
+        }))
+        .await;
+        let provider = fixed_spotify_provider(mock.base.clone());
+
+        assert!(
+            !provider.supports_stream(),
+            "Spotify es catálogo puro: no hay stream que reproducir"
+        );
+
+        let tracks = provider
+            .search_tracks(Some(7), "daft punk", page())
+            .await
+            .expect("spotify track page");
+        assert_eq!(tracks.total, Some(41));
+        assert_eq!(tracks.offset, 20);
+        assert_eq!(tracks.limit, 10);
+        assert_eq!(tracks.items.len(), 2);
+        assert_eq!(tracks.items[0].id, "sp-track-1");
+        assert_eq!(tracks.items[0].artist, "Daft Punk");
+        assert_eq!(tracks.items[0].album.as_deref(), Some("Discovery"));
+        assert_eq!(tracks.items[0].duration_ms, 320_000);
+        assert_eq!(tracks.items[0].isrc.as_deref(), Some("GBDUW0000059"));
+        // Spotify no publica calidad física; el adaptador no la inventa.
+        assert_eq!(tracks.items[0].bit_depth, None);
+        assert_eq!(tracks.items[0].sample_rate, None);
+        assert_eq!(tracks.items[1].album, None);
+
+        let albums = provider
+            .search_albums(Some(7), "daft punk", page())
+            .await
+            .expect("spotify album page");
+        assert_eq!(albums.total, Some(7));
+        assert_eq!(albums.items[0].id, "sp-alb-1");
+        assert_eq!(albums.items[0].artist.as_deref(), Some("Daft Punk"));
+        assert_eq!(albums.items[0].track_count, Some(14));
+        assert_eq!(
+            albums.items[0].cover_url.as_deref(),
+            Some("https://example.invalid/discovery-l.jpg")
+        );
+        assert_eq!(albums.items[0].released_at, Some(984_355_200));
+
+        let artists = provider
+            .search_artists(Some(7), "daft punk", page())
+            .await
+            .expect("spotify artist page");
+        assert_eq!(artists.total, Some(2));
+        assert_eq!(artists.items[0].name, "Daft Punk");
+        assert_eq!(
+            artists.items[0].image_url.as_deref(),
+            Some("https://example.invalid/daft-l.jpg")
+        );
+        // El buscador no publica el número de álbumes.
+        assert_eq!(artists.items[0].album_count, None);
+
+        let targets = mock.targets();
+        assert_eq!(targets.len(), 3);
+        for target in targets {
+            assert!(target.starts_with("/search?"), "target: {target}");
+            assert!(target.contains("q=daft"), "target: {target}");
+            assert!(target.contains("limit=10"), "target: {target}");
+            assert!(target.contains("offset=20"), "target: {target}");
+        }
+    }
+
+    #[tokio::test]
+    async fn spotify_clamps_the_limit_to_the_api_maximum() {
+        let mock = spawn_mock(Arc::new(|_| (200, SPOTIFY_TRACKS_FIXTURE))).await;
+        let provider = fixed_spotify_provider(mock.base.clone());
+
+        let tracks = provider
+            .search_tracks(Some(7), "daft punk", CatalogPageRequest::new(0, 100))
+            .await
+            .expect("spotify track page");
+
+        assert_eq!(tracks.limit, SPOTIFY_MAX_SEARCH_LIMIT);
+        let target = mock.targets().into_iter().next().expect("one request");
+        assert!(target.contains("limit=50"), "target: {target}");
+    }
+
+    #[tokio::test]
+    async fn spotify_401_is_auth_expired_without_retrying() {
+        let mock = spawn_mock(Arc::new(|_| (401, r#"{"error":"unauthorized"}"#))).await;
+        let provider = fixed_spotify_provider(mock.base.clone());
+
+        let error = provider
+            .search_albums(Some(7), "daft punk", page())
+            .await
+            .expect_err("401 must fail");
+        assert_eq!(error.kind, CatalogSearchErrorKind::AuthExpired);
+        assert_eq!(mock.targets().len(), 1, "401 must not be retried");
+    }
+
+    #[tokio::test]
+    async fn spotify_persistent_429_surfaces_rate_limited() {
+        let mock = spawn_mock(Arc::new(|_| (429, r#"{"error":"rate limited"}"#))).await;
+        let provider = fixed_spotify_provider(mock.base.clone());
+
+        let error = provider
+            .search_artists(Some(7), "daft punk", page())
+            .await
+            .expect_err("persistent 429 must fail");
+        assert_eq!(error.kind, CatalogSearchErrorKind::RateLimited);
+        assert_eq!(error.retry_after_sec, Some(0));
+        assert_eq!(mock.targets().len(), MAX_SEARCH_ATTEMPTS as usize);
+    }
+
+    #[tokio::test]
+    async fn spotify_missing_account_fails_before_opening_network() {
+        let provider = fixed_spotify_provider("http://127.0.0.1:9".to_string());
+
+        let error = provider
+            .search_tracks(None, "daft punk", page())
+            .await
+            .expect_err("no account must fail");
+        assert_eq!(error.kind, CatalogSearchErrorKind::NoAccount);
+    }
+
+    #[test]
+    fn spotify_release_dates_normalize_without_inventing_unpublished_parts() {
+        assert_eq!(spotify_release_timestamp("2001-03-12"), Some(984_355_200));
+        assert_eq!(spotify_release_timestamp("2001-03"), Some(983_404_800));
+        assert_eq!(spotify_release_timestamp("2001"), Some(978_307_200));
+        assert_eq!(spotify_release_timestamp("not-a-date"), None);
+        assert_eq!(spotify_release_timestamp(""), None);
     }
 
     #[tokio::test]

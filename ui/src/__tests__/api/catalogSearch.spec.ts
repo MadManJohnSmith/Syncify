@@ -45,6 +45,8 @@ describe('catalogSearch API', () => {
                     provider: 'qobuz',
                     service_id: 2,
                     account_id: 7,
+                    supports_playback: true,
+                    supports_download: true,
                     tracks: { page: { items: [], total: null, offset: 40, limit: 10 } },
                     albums: { page: { items: [], total: null, offset: 40, limit: 10 } },
                     artists: { page: { items: [], total: null, offset: 40, limit: 10 } },

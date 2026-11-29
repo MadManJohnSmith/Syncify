@@ -55,7 +55,7 @@ export interface CatalogAlbum {
     title: string;
     artist: string | null;
     track_count: number | null;
-    /** Marca temporal Unix que publica Qobuz; `null` si no la trae. */
+    /** Marca temporal Unix que publica el proveedor; `null` si no la trae. */
     released_at: number | null;
     cover_url: string | null;
 }
@@ -73,6 +73,14 @@ export interface CatalogProviderSearch {
     /** Id de `services`; la entrada efímera de cola lo necesita. */
     service_id: number | null;
     account_id: number | null;
+    /**
+     * Capacidad real declarada por el backend: `false` para Spotify, que solo
+     * cataloga (no entrega stream). Sin stream no se ofrece reproducir ni
+     * encolar; la vista lo muestra en vez de fallar al pulsar.
+     */
+    supports_playback: boolean;
+    /** `services.supports_download`: Spotify no entrega descargas. */
+    supports_download: boolean;
     tracks: CatalogSection<CatalogTrack>;
     albums: CatalogSection<CatalogAlbum>;
     artists: CatalogSection<CatalogArtist>;

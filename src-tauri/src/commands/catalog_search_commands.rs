@@ -31,6 +31,10 @@ pub struct CatalogProviderSearchDto {
     /// `None` si el nombre del proveedor no tiene fila en `services`.
     pub service_id: Option<i64>,
     pub account_id: Option<i64>,
+    /// Capacidad real: `false` para Spotify, que solo cataloga (no hay stream).
+    pub supports_playback: bool,
+    /// Capacidad real de descarga declarada en `services.supports_download`.
+    pub supports_download: bool,
     pub tracks: CatalogSection<CatalogTrack>,
     pub albums: CatalogSection<CatalogAlbum>,
     pub artists: CatalogSection<CatalogArtist>,
@@ -43,8 +47,9 @@ pub struct CatalogSearchResponseDto {
     pub providers: Vec<CatalogProviderSearchDto>,
 }
 
-/// Busca en todos los proveedores registrados (Qobuz hoy) y devuelve las tres
-/// secciones de cada uno, con sus fallos parciales.
+/// Busca en todos los proveedores registrados (Qobuz y Spotify) y devuelve las
+/// tres secciones de cada uno, con sus fallos parciales y su capacidad real:
+/// Spotify es catálogo puro, sin reproducción.
 #[tauri::command]
 pub async fn catalog_search(
     state: State<'_, AppState>,
@@ -68,13 +73,13 @@ pub async fn perform_catalog_search(
     page: CatalogPageRequest,
 ) -> Result<CatalogSearchResponseDto, String> {
     let request = CatalogSearchRequest::new(query, page).map_err(|error| error.to_string())?;
-    let service_ids = load_service_ids(db).await?;
+    let services = load_services(db).await?;
     let response = gateway.search(&request).await;
 
     let providers = response
         .providers
         .into_iter()
-        .map(|provider| to_provider_dto(provider, &service_ids))
+        .map(|provider| to_provider_dto(provider, &services))
         .collect();
 
     Ok(CatalogSearchResponseDto {
@@ -86,27 +91,45 @@ pub async fn perform_catalog_search(
 
 fn to_provider_dto(
     provider: CatalogProviderResponse,
-    service_ids: &std::collections::BTreeMap<String, i64>,
+    services: &std::collections::BTreeMap<String, CatalogServiceRow>,
 ) -> CatalogProviderSearchDto {
-    let service_id = service_ids.get(&provider.provider.to_lowercase()).copied();
+    let service = services.get(&provider.provider.to_lowercase());
     CatalogProviderSearchDto {
         provider: provider.provider,
-        service_id,
+        service_id: service.map(|service| service.id),
         account_id: provider.account_id,
+        supports_playback: provider.supports_stream,
+        supports_download: service.is_some_and(|service| service.supports_download != 0),
         tracks: provider.tracks,
         albums: provider.albums,
         artists: provider.artists,
     }
 }
 
-async fn load_service_ids(db: &DbPool) -> Result<std::collections::BTreeMap<String, i64>, String> {
-    let rows: Vec<(i64, String)> = sqlx::query_as("SELECT id, name FROM services")
-        .fetch_all(db)
-        .await
-        .map_err(|error| format!("Failed to resolve catalog provider ids: {error}"))?;
+struct CatalogServiceRow {
+    id: i64,
+    supports_download: i64,
+}
+
+async fn load_services(
+    db: &DbPool,
+) -> Result<std::collections::BTreeMap<String, CatalogServiceRow>, String> {
+    let rows: Vec<(i64, String, i64)> =
+        sqlx::query_as("SELECT id, name, COALESCE(supports_download, 0) FROM services")
+            .fetch_all(db)
+            .await
+            .map_err(|error| format!("Failed to resolve catalog provider ids: {error}"))?;
     Ok(rows
         .into_iter()
-        .map(|(id, name)| (name.to_lowercase(), id))
+        .map(|(id, name, supports_download)| {
+            (
+                name.to_lowercase(),
+                CatalogServiceRow {
+                    id,
+                    supports_download,
+                },
+            )
+        })
         .collect())
 }
 
