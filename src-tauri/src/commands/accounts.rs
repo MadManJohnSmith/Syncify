@@ -352,6 +352,138 @@ pub async fn perform_get_accounts_subscription_validity(
     crate::services::account_subscription::accounts_subscription_validity(db).await
 }
 
+/// Estado de pausa/backoff de una cuenta (87b, #449).
+///
+/// La ficha necesita distinguir una credencial rechazada (la cuenta está
+/// pausada hasta reautenticar) de un proveedor no disponible (la cuenta sigue
+/// válida y solo espera el backoff). `reason` es el literal estable que pinta
+/// la vista; `failure` conserva la taxonomía de #448 para diagnóstico y
+/// `retry_at` solo existe cuando hay un reintento programado.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct AccountPauseInfo {
+    pub account_id: i64,
+    pub service: String,
+    /// `true` solo cuando el trabajo de la cuenta está detenido hasta
+    /// reautenticar.
+    pub paused: bool,
+    /// `invalid_credentials` | `provider_unavailable` | `network`, o `None`.
+    pub reason: Option<String>,
+    /// Literal de [`syncify_core_domain::account_failure::AccountFailure`].
+    pub failure: Option<String>,
+    /// Próximo reintento programado, en RFC 3339 UTC.
+    pub retry_at: Option<String>,
+}
+
+const PAUSE_REASON_INVALID_CREDENTIALS: &str = "invalid_credentials";
+const PAUSE_REASON_PROVIDER_UNAVAILABLE: &str = "provider_unavailable";
+const PAUSE_REASON_NETWORK: &str = "network";
+
+/// Consulta aditiva de la pausa por cuenta (87b, #449).
+#[tauri::command]
+pub async fn get_account_pauses(
+    state: State<'_, AppState>,
+) -> Result<Vec<AccountPauseInfo>, String> {
+    let snapshot = crate::sync_scheduler::scheduler_snapshot();
+    perform_get_account_pauses(&state.db, &snapshot.accounts).await
+}
+
+/// Núcleo testeable de `get_account_pauses`: cruza la marca persistida de
+/// credencial inválida con el último fallo del scheduler. La BD manda: una
+/// cuenta marcada está pausada aunque el scheduler ya no la tenga en su
+/// universo de participación (#448 la excluye hasta reautenticar).
+pub async fn perform_get_account_pauses(
+    db: &sqlx::SqlitePool,
+    scheduled: &[crate::sync_scheduler::AccountScheduleState],
+) -> Result<Vec<AccountPauseInfo>, String> {
+    use syncify_core_domain::account_failure::AccountFailure;
+
+    let rows: Vec<(i64, String, i64)> = sqlx::query_as(
+        r#"SELECT a.id, s.name, IFNULL(a.credentials_invalid, 0)
+           FROM accounts a
+           JOIN services s ON s.id = a.service_id
+           ORDER BY a.id"#,
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| format!("Failed to read account pauses: {e}"))?;
+
+    let schedule_by_account: std::collections::HashMap<
+        i64,
+        &crate::sync_scheduler::AccountScheduleState,
+    > = scheduled
+        .iter()
+        .map(|state| (state.account_id, state))
+        .collect();
+
+    Ok(rows
+        .into_iter()
+        .map(|(account_id, service, credentials_invalid)| {
+            if credentials_invalid != 0 {
+                return AccountPauseInfo {
+                    account_id,
+                    service,
+                    paused: true,
+                    reason: Some(PAUSE_REASON_INVALID_CREDENTIALS.to_string()),
+                    failure: Some(AccountFailure::AuthExpired.as_str().to_string()),
+                    retry_at: None,
+                };
+            }
+
+            let Some(state) = schedule_by_account.get(&account_id).copied() else {
+                return AccountPauseInfo {
+                    account_id,
+                    service,
+                    paused: false,
+                    reason: None,
+                    failure: None,
+                    retry_at: None,
+                };
+            };
+            let Some(failure) = state.last_failure else {
+                return AccountPauseInfo {
+                    account_id,
+                    service,
+                    paused: false,
+                    reason: None,
+                    failure: None,
+                    retry_at: None,
+                };
+            };
+
+            // Un 401 visto por el scheduler antes de que el marcado llegue a
+            // la BD también es una credencial rechazada: se presenta con la
+            // misma acción de reautenticar, nunca como una caída del proveedor.
+            let (paused, reason) = match failure {
+                AccountFailure::AuthExpired => {
+                    (true, Some(PAUSE_REASON_INVALID_CREDENTIALS.to_string()))
+                }
+                AccountFailure::ProviderUnavailable => {
+                    (false, Some(PAUSE_REASON_PROVIDER_UNAVAILABLE.to_string()))
+                }
+                AccountFailure::Network => (false, Some(PAUSE_REASON_NETWORK.to_string())),
+                AccountFailure::Permanent => (false, None),
+            };
+
+            AccountPauseInfo {
+                account_id,
+                service,
+                paused,
+                reason,
+                failure: Some(failure.as_str().to_string()),
+                retry_at: if paused {
+                    None
+                } else {
+                    state.next_run.map(rfc3339_utc)
+                },
+            }
+        })
+        .collect())
+}
+
+fn rfc3339_utc(time: std::time::SystemTime) -> String {
+    chrono::DateTime::<chrono::Utc>::from(time).to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
 /// Add a new account with encrypted credentials
 ///
 /// Multi-cuenta: la fila se inserta SIEMPRE con `is_active = 1` (import y
