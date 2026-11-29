@@ -22,7 +22,8 @@
 //!     contradicción.
 //!   * **La evidencia es la del proveedor.** Se guarda el valor local con el
 //!     que se comparó y el valor del proveedor, tal y como llegan del ítem; la
-//!     resolución aplicada al catálogo es de #437.
+//!     resolución humana que aplica un valor al catálogo vive en
+//!     `metadata_review` (#437).
 //!
 //! No hay migración: la cola es `metadata_reviews` (0126, #435). Este módulo
 //! decide huecos y contradicciones; `metadata_review` sigue siendo la única

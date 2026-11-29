@@ -692,4 +692,169 @@ describe('MET-01 & MT-02: Lifecycle, Virtualization & Refresh behavior', () => {
         expect(rows.length).toBeGreaterThan(0);
         expect(wrapper.text()).toContain('Virtual Track 1');
     });
+
+    it('80c: shows both frozen values and never invents absent fields', async () => {
+        mockInvoke((cmd) => {
+            if (cmd === 'get_library') return {
+                tracks: [createTestTrack({ id: 1, title: 'Review Track' })],
+                total: 1, offset: 0, limit: 500, has_more: false,
+            };
+            if (cmd === 'get_metadata_stats') return STATS;
+            if (cmd === 'get_metadata_preferences') return PREFS;
+            if (cmd === 'list_metadata_reviews') return [
+                {
+                    id: 10,
+                    track_id: 1,
+                    field: 'artist',
+                    service_id: 2,
+                    service_name: 'deezer',
+                    account_id: null,
+                    account_name: null,
+                    service_track_id: 'dz-10',
+                    local_value: 'Local Artist',
+                    provider_value: 'Provider Artist',
+                    status: 'pending',
+                    resolved_value: null,
+                    created_at: '2026-11-28 10:00:00',
+                    updated_at: '2026-11-28 10:00:00',
+                    resolved_at: null,
+                },
+                {
+                    id: 11,
+                    track_id: 1,
+                    field: 'year',
+                    service_id: 3,
+                    service_name: 'qobuz',
+                    account_id: 4,
+                    account_name: 'Main account',
+                    service_track_id: 'qb-11',
+                    local_value: '1999',
+                    provider_value: '2005',
+                    status: 'pending',
+                    resolved_value: null,
+                    created_at: '2026-11-28 10:00:00',
+                    updated_at: '2026-11-28 10:00:00',
+                    resolved_at: null,
+                },
+            ];
+            return null;
+        });
+
+        const wrapper = mount(MetadataView);
+        await flushPromises();
+        expect(wrapper.find('[data-testid="metadata-review-count"]').text()).toBe('2');
+
+        await wrapper.find('[data-testid="open-metadata-reviews"]').trigger('click');
+        await flushPromises();
+
+        const modal = document.body.querySelector('[data-testid="metadata-reviews-modal"]');
+        expect(modal).not.toBeNull();
+        const text = modal?.textContent ?? '';
+        expect(text).toContain('Artist');
+        expect(text).toContain('Year');
+        expect(text).toContain('Local Artist');
+        expect(text).toContain('Provider Artist');
+        expect(text).toContain('1999');
+        expect(text).toContain('2005');
+        expect(text).toContain('deezer');
+        expect(text).toContain('qobuz');
+        expect(text).toContain('Main account');
+        // Ni cuentas ausentes ni valores de decisión se inventan.
+        expect(text).not.toContain('null');
+        expect(text).not.toContain('undefined');
+    });
+
+    it('80c: accepting the provider rewrites the catalog and keeps the trace visible', async () => {
+        let libraryCalls = 0;
+        let resolveArgs: unknown = null;
+        let pendingReviews: Array<Record<string, unknown>> = [
+            {
+                id: 12,
+                track_id: 1,
+                field: 'album',
+                service_id: 2,
+                service_name: 'deezer',
+                account_id: null,
+                account_name: null,
+                service_track_id: 'dz-12',
+                local_value: 'Local Album',
+                provider_value: 'Provider Album',
+                status: 'pending',
+                resolved_value: null,
+                created_at: '2026-11-28 10:00:00',
+                updated_at: '2026-11-28 10:00:00',
+                resolved_at: null,
+            },
+        ];
+        const closedReview = {
+            ...pendingReviews[0],
+            status: 'resolved_provider',
+            resolved_value: 'Provider Album',
+            resolved_at: '2026-11-28 10:05:00',
+        };
+
+        mockInvoke((cmd, args) => {
+            if (cmd === 'get_library') {
+                libraryCalls++;
+                return {
+                    tracks: [createTestTrack({ id: 1, title: 'Review Track' })],
+                    total: 1, offset: 0, limit: 500, has_more: false,
+                };
+            }
+            if (cmd === 'get_metadata_stats') return STATS;
+            if (cmd === 'get_metadata_preferences') return PREFS;
+            if (cmd === 'list_metadata_reviews') {
+                const status = (args as { status?: string } | undefined)?.status ?? 'pending';
+                if (status === 'closed') return [closedReview];
+                return pendingReviews;
+            }
+            if (cmd === 'resolve_metadata_reviews') {
+                resolveArgs = args;
+                pendingReviews = [];
+                return [{
+                    id: 12,
+                    track_id: 1,
+                    field: 'album',
+                    status: 'resolved_provider',
+                    resolved_value: 'Provider Album',
+                }];
+            }
+            return null;
+        });
+
+        const wrapper = mount(MetadataView);
+        await flushPromises();
+        const callsBeforeOpen = libraryCalls;
+
+        await wrapper.find('[data-testid="open-metadata-reviews"]').trigger('click');
+        await flushPromises();
+
+        const accept = document.body.querySelector(
+            '[data-testid="metadata-review-accept-provider"]',
+        ) as HTMLButtonElement;
+        accept.click();
+        await flushPromises();
+        await flushPromises();
+
+        expect(resolveArgs).toEqual({
+            decisions: [{ reviewId: 12, resolution: 'accept_provider' }],
+        });
+        expect(libraryCalls).toBe(callsBeforeOpen + 1);
+        expect(document.body.textContent).toContain(
+            'Review #12 — Accepted provider value: Provider Album',
+        );
+
+        const filter = document.body.querySelector(
+            '[data-testid="metadata-review-filter"]',
+        ) as HTMLSelectElement;
+        filter.value = 'closed';
+        filter.dispatchEvent(new Event('change'));
+        await flushPromises();
+
+        const trace = document.body.querySelector('[data-testid="metadata-review-trace"]');
+        expect(trace?.textContent).toContain('Accepted provider value');
+        expect(trace?.textContent).toContain('Provider Album');
+        expect(trace?.textContent).toContain('2026-11-28 10:05:00');
+        expect(document.body.querySelector('[data-testid="metadata-review-accept-provider"]')).toBeNull();
+    });
 });
