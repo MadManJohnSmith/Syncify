@@ -1,4 +1,4 @@
--- Migration 0127 (M04, issue #169): decisiones de revisión de dudosos.
+-- Migration 0128 (M04, issue #169): decisiones de revisión de dudosos.
 --
 -- Antes de empezar, la vista de migración muestra los ítems cuyo match quedó
 -- por debajo del umbral (o no existe) y permite resolverlos de dos formas:
