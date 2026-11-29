@@ -156,8 +156,13 @@ playlist, metadatos, descarga, acción por lotes, importación de catálogo).
 `ui/src/composables/useLibraryCacheInvalidation.ts` traduce los eventos de la app:
 `library-updated`, `import-complete`, `sync-complete`, `sync-run-finished`,
 `favorites_sync_completed` y `download_progress` SOLO cuando el estado es
-terminal. La cuarentena (#72/L09) todavía no existe; cuando llegue debe emitir
-`library-updated` o llamar a `invalidateLibraryPages('quarantine')`.
+terminal. La cuarentena (#72/L09) usa esa misma vía: la restauración por pista
+invalida con `invalidateLibraryPages('quarantine')` y la retirada de la marca
+por la conciliación llega en el siguiente `library-updated` o refresco, sin
+reimportar. El chip de cuarentena cuenta el conjunto `only` con el filtro
+actual (también en el modo por defecto `exclude`) y su selector permite
+`exclude`, `only` e `include`; bajo `only`/`include` las filas marcadas llevan
+badge y el panel dice qué cuenta o playlist ya no devuelve la pista.
 
 `useTrackBrowser` añade un token de secuencia de carga: una recarga descarta la
 página de `loadMore` que estaba en vuelo, en vez de concatenarla a la consulta

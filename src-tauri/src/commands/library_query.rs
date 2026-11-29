@@ -276,6 +276,12 @@ pub struct LibraryQueryCounts {
     /// del chip «Duplicados», calculado sin su propia dimensión para que
     /// coincida con el total al aplicar el filtro.
     pub duplicates: i64,
+    /// Pistas que el modo `only` devuelve con el resto del filtro actual
+    /// (L09, #457/#466). Es el contador del chip «Cuarentena»: se calcula
+    /// SIEMPRE en `only`, sin la dimensión de cuarentena, para que el número
+    /// coincida con el total al aplicar el filtro, también con el modo
+    /// `exclude` (por defecto) o `include` activo.
+    pub quarantine: i64,
     /// Pistas distintas con fuente en cada servicio (badges: track_sources).
     pub by_service: Vec<ServiceCount>,
     /// Pistas distintas por cuenta (pertenencias: library_entries +
@@ -1179,6 +1185,14 @@ async fn build_counts(
     )
     .await?;
 
+    // Contador del chip de cuarentena: SIEMPRE el conjunto `only` (pistas sin
+    // pertenencia viva y con al menos una marca), con el resto del filtro
+    // actual intacto. Así el número no depende del modo visible (por defecto
+    // `exclude`, que las oculta) y coincide con el total al aplicar `only`.
+    let mut quarantine_query = query.clone();
+    quarantine_query.quarantine = QuarantineMode::Only;
+    let quarantine = count_matching(db, &quarantine_query, Dimension::All, "1 = 1").await?;
+
     // Por servicio (badges: track_sources), sin el propio filtro de servicios.
     let (where_svc, binds_svc) = build_where(query, Dimension::Services)?;
     let by_service_sql = format!(
@@ -1252,6 +1266,7 @@ async fn build_counts(
         albums,
         artists,
         duplicates,
+        quarantine,
         by_service,
         by_account,
     })

@@ -9,8 +9,8 @@
  * - el deep link ?track=<id> abre el panel, hace scroll a la fila, la
  *   resalta y consume el parámetro (contrato del ítem 45 intacto);
  * - Escape, el fondo y un cambio de ruta cierran el panel;
- * - cuarentena y duplicados deshabilitados con su motivo (#72/#73): no se
- *   simulan.
+ * - cuarentena (L09, #457/#466) muestra evidencia real y restaura por pista;
+ *   duplicados sigue deshabilitado con su motivo (#73): no se simula.
  */
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
@@ -210,11 +210,12 @@ describe('LibraryView panel lateral de detalle (L04, #101)', () => {
         expect(quality?.textContent).toContain('FLAC · 24/96');
         const path = document.querySelector('[data-testid="track-detail-download-path"]');
         expect(path?.textContent).toContain('/music/qobuz/Target Track.flac');
-        // Cuarentena y duplicados deshabilitados con su motivo (#72/#73):
-        // secciones presentes, sin datos inventados.
-        expect(document.querySelector('[data-testid="track-detail-quarantine-disabled"]')).not.toBeNull();
+        // Cuarentena (L09, #457/#466): sin evidencia, no se inventa un motivo;
+        // duplicados sigue deshabilitado hasta #73.
+        expect(document.querySelector('[data-testid="track-detail-quarantine"]')).not.toBeNull();
+        expect(document.querySelector('[data-testid="track-detail-quarantine-none"]')).not.toBeNull();
         expect(document.querySelector('[data-testid="track-detail-duplicates-disabled"]')).not.toBeNull();
-        expect(text).toContain('arrives with #72/L09');
+        expect(text).toContain('No quarantine evidence');
         expect(text).toContain('arrives with #73/L10');
         wrapper.unmount();
     })
