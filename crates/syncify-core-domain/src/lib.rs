@@ -11,6 +11,7 @@
 //! standard library, so the crate still depends on nothing beyond `serde`,
 //! `serde_json`, `chrono` and `regex`.
 
+pub mod account_failure;
 pub mod byte_validators;
 pub mod concurrency;
 pub mod cover_rules;
@@ -27,6 +28,9 @@ pub mod quality;
 pub mod repair;
 pub mod version_derivation;
 
+pub use account_failure::{
+    AccountDisposition, AccountFailure, BACKOFF_BASE_SECS, BACKOFF_MAX_SECS,
+};
 pub use byte_validators::{
     AudioByteValidator, FlacStreamInfo, ImageByteValidator, ImageDimensions, WebpByteValidator,
     WebpStructureInfo, WebpValidationError,

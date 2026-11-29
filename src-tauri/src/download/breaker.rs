@@ -20,6 +20,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use syncify_core_domain::account_failure::AccountFailure;
 use syncify_core_domain::errors::ErrorTaxonomy;
 
 /// Fallos de transporte consecutivos de un proveedor que abren el circuito.
@@ -33,15 +34,10 @@ pub const OPEN_MAX: Duration = Duration::from_secs(30 * 60);
 /// por-elemento)? Las clases que el reintento automático trataría como
 /// transporte — más `AuthRefreshable`, que también es estado del proveedor y
 /// no de la pista — cuentan; una respuesta definitiva prueba que el proveedor
-/// responde y reinicia la racha.
+/// responde y reinicia la racha. La decisión la comparte la taxonomía por
+/// cuenta (#448) para que el breaker y el resto del orquestador no se separen.
 fn is_transport_failure(class: &ErrorTaxonomy) -> bool {
-    matches!(
-        class,
-        ErrorTaxonomy::RateLimited { .. }
-            | ErrorTaxonomy::TemporaryNetworkFailure { .. }
-            | ErrorTaxonomy::Timeout { .. }
-            | ErrorTaxonomy::AuthRefreshable { .. }
-    )
+    AccountFailure::from_taxonomy(class).is_retryable()
 }
 
 /// Duración de una apertura de generación `generation` (1 = la primera).
