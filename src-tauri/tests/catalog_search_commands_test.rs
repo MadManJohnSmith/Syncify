@@ -162,6 +162,49 @@ impl CatalogSearchProvider for FakeTidal {
     }
 }
 
+struct FakeDeezer;
+
+impl CatalogSearchProvider for FakeDeezer {
+    fn service_name(&self) -> &'static str {
+        "deezer"
+    }
+
+    fn supports_stream(&self) -> bool {
+        false
+    }
+
+    fn supports_download(&self) -> bool {
+        false
+    }
+
+    fn search_tracks<'a>(
+        &'a self,
+        _account_id: Option<i64>,
+        _query: &'a str,
+        _page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogTrack>> {
+        Box::pin(async move { Ok(page_of(vec![track("dz-1", Some("Discovery"))])) })
+    }
+
+    fn search_albums<'a>(
+        &'a self,
+        _account_id: Option<i64>,
+        _query: &'a str,
+        _page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogAlbum>> {
+        Box::pin(async move { Ok(page_of(vec![album("dz-alb-1", Some("Daft Punk"))])) })
+    }
+
+    fn search_artists<'a>(
+        &'a self,
+        _account_id: Option<i64>,
+        _query: &'a str,
+        _page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogArtist>> {
+        Box::pin(async move { Ok(page_of(vec![artist("dz-art-1", "Daft Punk")])) })
+    }
+}
+
 async fn gateway_with_fake(
     db: &SqlitePool,
     tracks: Result<CatalogPage<CatalogTrack>, CatalogSearchError>,
@@ -313,6 +356,36 @@ async fn tidal_reports_stream_and_download_capability_like_qobuz() {
     assert!(tidal.tracks.is_ok(), "pistas");
     assert!(tidal.albums.is_ok(), "álbumes");
     assert!(tidal.artists.is_ok(), "artistas");
+}
+
+#[tokio::test]
+async fn deezer_returns_the_three_kinds_but_reports_no_stream_or_download() {
+    let db = test_db().await;
+    let mut gateway = CatalogSearchGateway::without_providers(db.clone());
+    gateway.register_provider(Arc::new(FakeDeezer));
+
+    let response =
+        perform_catalog_search(&db, &gateway, "daft punk", CatalogPageRequest::default())
+            .await
+            .expect("search response");
+
+    let deezer = response.providers.first().expect("deezer entry");
+    assert_eq!(deezer.provider, "deezer");
+    assert!(
+        deezer.service_id.is_some_and(|id| id > 0),
+        "deezer tiene fila en services"
+    );
+    assert!(deezer.tracks.is_ok(), "pistas");
+    assert!(deezer.albums.is_ok(), "álbumes");
+    assert!(deezer.artists.is_ok(), "artistas");
+    assert!(
+        !deezer.supports_playback,
+        "Deezer no entrega stream: la UI no debe ofrecer reproducir ni encolar"
+    );
+    assert!(
+        !deezer.supports_download,
+        "aunque la semilla marca deezer con supports_download = 1, el adaptador no tiene motor de descarga"
+    );
 }
 
 #[tokio::test]
