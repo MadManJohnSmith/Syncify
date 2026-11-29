@@ -1267,6 +1267,8 @@ fn main() {
             // Account Management
             commands::get_services,
             commands::get_accounts,
+            // #445: vigencia de suscripción por cuenta (lectura aditiva).
+            commands::get_accounts_subscription_validity,
             commands::add_account,
             commands::remove_account,
             commands::set_account_state,

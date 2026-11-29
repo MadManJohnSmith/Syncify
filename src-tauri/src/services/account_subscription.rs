@@ -25,8 +25,9 @@
 //!     leería como NULL y la cuenta pasaría por vigente sin fecha.
 //!
 //! El refresco al sincronizar y al reautenticar (#444) vive en
-//! `commands::account_subscription_refresh` y escribe por estas puertas; la
-//! ficha y su aviso visible son de #445.
+//! `commands::account_subscription_refresh` y escribe por estas puertas. La
+//! ficha consume [`accounts_subscription_validity`] por IPC aditivo y pinta el
+//! aviso con la acción de reautenticar (#445).
 
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, SqlitePool};
@@ -204,6 +205,21 @@ pub async fn service_subscription_validity(
     .fetch_all(pool)
     .await
     .map_err(|e| format!("vigencia de suscripción: {e}"))?;
+    rows.into_iter()
+        .map(SubscriptionValidity::try_from)
+        .collect()
+}
+
+/// Vigencia de todas las cuentas, en orden de id. Es la lectura que la ficha
+/// usa para una sola llamada IPC (#445); incluye las cuentas caducadas porque
+/// siguen visibles y se pueden renovar.
+pub async fn accounts_subscription_validity(
+    pool: &SqlitePool,
+) -> Result<Vec<SubscriptionValidity>, String> {
+    let rows: Vec<ValidityRow> = sqlx::query_as(&validity_select("ORDER BY a.id"))
+        .fetch_all(pool)
+        .await
+        .map_err(|e| format!("vigencia de suscripción: {e}"))?;
     rows.into_iter()
         .map(SubscriptionValidity::try_from)
         .collect()

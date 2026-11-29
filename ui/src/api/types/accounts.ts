@@ -77,6 +77,27 @@ export interface Account {
     streaming_entitled?: boolean | null;
 }
 
+/** Estado de suscripción que el backend leyó del proveedor (90a, #443). */
+export type SubscriptionStatus = 'unknown' | 'active' | 'expired'
+
+/**
+ * Vigencia de la suscripción de UNA cuenta (90c, #445).
+ *
+ * `valid_until` y `checked_at` son `null` cuando el proveedor no los dio: la
+ * UI no debe convertirlos en una fecha. `routes_downloads` es la decisión del
+ * backend (el mismo predicado que corta el enrutado), no una conjetura.
+ */
+export interface SubscriptionValidity {
+    account_id: number
+    status: SubscriptionStatus
+    /** Instante UTC del proveedor, o null si no lo publicó. */
+    valid_until: string | null
+    /** Última lectura del proveedor, o null si nunca se leyó. */
+    checked_at: string | null
+    /** Falso cuando la cuenta ya no recibe descargas por vigencia. */
+    routes_downloads: boolean
+}
+
 export interface ServiceStatus {
     name: string;
     connected: boolean;
