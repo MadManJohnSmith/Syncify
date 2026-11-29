@@ -12,3 +12,4 @@ export * from './types/composition';
 export * from './types/migration';
 export * from './types/quality';
 export * from './types/playbackQueue';
+export * from './types/syncScheduler';

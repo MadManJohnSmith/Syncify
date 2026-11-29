@@ -147,6 +147,11 @@ pub use manual_sync::*;
 pub mod sync_profile;
 pub use sync_profile::*;
 
+/// #464: estado del scheduler de auto-sync y pausa manual sobre la superficie
+/// IPC. La lógica de disparo vive en `crate::sync_scheduler` (#455).
+pub mod sync_scheduler;
+pub use sync_scheduler::*;
+
 pub mod tags;
 pub use tags::*;
 
