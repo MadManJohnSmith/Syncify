@@ -21,9 +21,16 @@
 //! puro, no entrega stream, y la UI usa esa capacidad para no ofrecer
 //! reproducir ni encolar.
 //!
+//! El adaptador Tidal (#142) cubre los tres tipos con los endpoints
+//! `/search/tracks`, `/search/albums` y `/search/artists`, resuelve el token de
+//! la cuenta preferida con el mismo cargador/renovador que la reproducción y
+//! declara `supports_stream = true`: sus resultados se pueden reproducir y
+//! encolar como entradas efímeras.
+//!
 //! La costura `SYNCIFY_QOBUZ_API_BASE` (la misma que usan el resto de brazos
 //! Qobuz) permite apuntar el adaptador a un proveedor simulado en los tests.
-//! Los fixtures viven en este fichero: ninguna prueba sale a la red.
+//! Tidal usa `TIDAL_API_BASE_URL`, la misma variable que los demás brazos del
+//! servicio. Los fixtures viven en este fichero: ninguna prueba sale a la red.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -42,6 +49,8 @@ use super::qobuz::{
 };
 use super::rate_limiter::{penalize_on_rate_limit, DEFAULT_429_PENALTY, GLOBAL_RATE_LIMITER};
 use super::spotify::{SpotifyAlbum, SpotifyImage, SpotifyTrack, SPOTIFY_API_BASE};
+use super::tidal::{get_tidal_cover_url, TidalAlbum, TidalTrack};
+use super::tidal_pipeline::TidalGuiCredentials;
 
 /// Tamaño de página que se usa cuando el llamador no fija uno.
 pub const DEFAULT_CATALOG_PAGE_SIZE: u32 = 20;
@@ -369,8 +378,8 @@ pub struct CatalogSearchGateway {
 }
 
 impl CatalogSearchGateway {
-    /// Gateway de producción: Qobuz y Spotify registrados de fábrica. Los
-    /// adaptadores resuelven su cuenta y sus credenciales por servicio, así
+    /// Gateway de producción: Qobuz, Spotify y Tidal registrados de fábrica.
+    /// Los adaptadores resuelven su cuenta y sus credenciales por servicio, así
     /// que un proveedor sin cuenta aparece como fallo visible en su entrada,
     /// nunca se omite.
     pub fn new(db: SqlitePool) -> Self {
@@ -379,7 +388,8 @@ impl CatalogSearchGateway {
             providers: BTreeMap::new(),
         };
         gateway.register_provider(Arc::new(QobuzCatalogProvider::new(db.clone())));
-        gateway.register_provider(Arc::new(SpotifyCatalogProvider::new(db)));
+        gateway.register_provider(Arc::new(SpotifyCatalogProvider::new(db.clone())));
+        gateway.register_provider(Arc::new(TidalCatalogProvider::new(db)));
         gateway
     }
 
@@ -1334,6 +1344,11 @@ fn normalize_isrc(isrc: String) -> String {
 /// Se normaliza a la medianoche UTC de la fecha conocida; los tramos que el
 /// proveedor no publica no se rellenan con datos inventados.
 fn spotify_release_timestamp(release_date: &str) -> Option<i64> {
+    release_date_timestamp(release_date)
+}
+
+/// Fecha ISO `YYYY[-MM[-DD]]` del proveedor normalizada a medianoche UTC.
+fn release_date_timestamp(release_date: &str) -> Option<i64> {
     use chrono::{NaiveDate, TimeZone, Utc};
 
     let mut parts = release_date.trim().split('-');
@@ -1345,6 +1360,540 @@ fn spotify_release_timestamp(release_date: &str) -> Option<i64> {
         Utc.from_utc_datetime(&date.and_hms_opt(0, 0, 0)?)
             .timestamp(),
     )
+}
+
+/// Base de la API de Tidal: el mismo endpoint que usan el resto de brazos.
+const TIDAL_API_BASE: &str = "https://api.tidal.com/v1";
+
+/// Costura de tests que ya usan los demás brazos Tidal. Producción no la
+/// define y el adaptador consulta la API real.
+const TIDAL_API_BASE_ENV: &str = "TIDAL_API_BASE_URL";
+
+/// País con el que se consulta si la cuenta no declara uno propio.
+const TIDAL_DEFAULT_COUNTRY_CODE: &str = "US";
+
+/// Credenciales mínimas para una búsqueda Tidal: token de usuario y país del
+/// catálogo. El país cambia los resultados (disponibilidad regional), así que
+/// se toma de la cuenta y solo cae al valor por defecto si no está.
+#[derive(Debug, Clone)]
+struct TidalSearchCredentials {
+    access_token: String,
+    country_code: String,
+}
+
+impl TidalSearchCredentials {
+    fn from_gui(credentials: TidalGuiCredentials) -> Self {
+        let country_code = credentials
+            .country_code
+            .map(|country| country.trim().to_string())
+            .filter(|country| !country.is_empty())
+            .unwrap_or_else(|| TIDAL_DEFAULT_COUNTRY_CODE.to_string());
+        Self {
+            access_token: credentials.access_token,
+            country_code,
+        }
+    }
+}
+
+/// Credenciales de una cuenta Tidal inyectables, para que el adaptador se
+/// pueda probar con un token fijo y sin base de datos.
+trait TidalAccountTokenSource: Send + Sync {
+    fn credentials_for_account<'a>(
+        &'a self,
+        account_id: i64,
+    ) -> CatalogSearchFuture<'a, TidalSearchCredentials>;
+}
+
+struct DbTidalAccountTokenSource {
+    db: SqlitePool,
+    client: Client,
+}
+
+impl TidalAccountTokenSource for DbTidalAccountTokenSource {
+    fn credentials_for_account<'a>(
+        &'a self,
+        account_id: i64,
+    ) -> CatalogSearchFuture<'a, TidalSearchCredentials> {
+        Box::pin(async move {
+            // La misma puerta que la reproducción y las descargas: cargador
+            // multi-cuenta, descifrado y refresco de sesión si está caducada.
+            let (credentials, name) =
+                crate::services::tidal_pipeline::resolve_and_refresh_gui_credentials_for_account(
+                    &self.db,
+                    &self.client,
+                    Some(account_id),
+                    false,
+                )
+                .await;
+            let credentials = credentials.ok_or_else(|| match name {
+                Some(_) => CatalogSearchError::auth_expired(format!(
+                    "Tidal account {account_id} has no usable credentials; reconnect it"
+                )),
+                None => CatalogSearchError::no_account("tidal"),
+            })?;
+            let credentials = TidalSearchCredentials::from_gui(credentials);
+            if credentials.access_token.trim().is_empty() {
+                return Err(CatalogSearchError::auth_expired(format!(
+                    "Tidal account {account_id} has an empty access token; reconnect it"
+                )));
+            }
+            Ok(credentials)
+        })
+    }
+}
+
+/// Adaptador Tidal de búsqueda de catálogo (#142): tres endpoints
+/// (`/search/tracks`, `/search/albums`, `/search/artists`) con paginación
+/// `offset`/`limit`, el `countryCode` de la cuenta y la misma política de
+/// errores que Qobuz y Spotify. Tidal sí entrega stream, así que conserva la
+/// capacidad por defecto (`supports_stream = true`): sus resultados se pueden
+/// reproducir y encolar como entradas efímeras.
+pub struct TidalCatalogProvider {
+    client: Client,
+    base_url: String,
+    tokens: Arc<dyn TidalAccountTokenSource>,
+    /// Una búsqueda abre tres peticiones en paralelo; sin esta caché cada una
+    /// volvería a leer credenciales y podría disparar tres refrescos.
+    cached_credentials: tokio::sync::Mutex<Option<(i64, TidalSearchCredentials)>>,
+    retry_base_delay: Duration,
+}
+
+impl TidalCatalogProvider {
+    pub fn new(db: SqlitePool) -> Self {
+        let client = Self::build_client();
+        Self {
+            tokens: Arc::new(DbTidalAccountTokenSource {
+                db,
+                client: client.clone(),
+            }),
+            client,
+            base_url: std::env::var(TIDAL_API_BASE_ENV)
+                .ok()
+                .map(|base| base.trim().trim_end_matches('/').to_string())
+                .filter(|base| !base.is_empty())
+                .unwrap_or_else(|| TIDAL_API_BASE.to_string()),
+            cached_credentials: tokio::sync::Mutex::new(None),
+            retry_base_delay: Duration::from_millis(500),
+        }
+    }
+
+    fn build_client() -> Client {
+        Client::builder()
+            .timeout(Duration::from_secs(30))
+            .connect_timeout(Duration::from_secs(10))
+            .build()
+            .unwrap_or_else(|_| Client::new())
+    }
+
+    async fn credentials_for(
+        &self,
+        account_id: Option<i64>,
+    ) -> Result<TidalSearchCredentials, CatalogSearchError> {
+        let account_id =
+            account_id.ok_or_else(|| CatalogSearchError::no_account(self.service_name()))?;
+
+        let mut cached = self.cached_credentials.lock().await;
+        if let Some((cached_account, credentials)) = cached.as_ref() {
+            if *cached_account == account_id {
+                return Ok(credentials.clone());
+            }
+        }
+
+        let credentials = self.tokens.credentials_for_account(account_id).await?;
+        *cached = Some((account_id, credentials.clone()));
+        Ok(credentials)
+    }
+
+    /// Tras un 401/403 las credenciales cacheadas ya no sirven: la siguiente
+    /// búsqueda vuelve a resolverlas (y puede refrescar la sesión).
+    async fn forget_credentials(&self) {
+        *self.cached_credentials.lock().await = None;
+    }
+
+    fn retry_delay(&self, attempt: u32) -> Duration {
+        self.retry_base_delay * 2u32.pow(attempt)
+    }
+
+    /// Petición GET con la política de T02: límite compartido, reintento
+    /// acotado para 5xx/timeout/transporte, `Retry-After` para 429 y sin
+    /// reintento para 401/403.
+    async fn fetch_search_page(
+        &self,
+        entity: &str,
+        credentials: &TidalSearchCredentials,
+        query: &str,
+        page: CatalogPageRequest,
+    ) -> Result<String, CatalogSearchError> {
+        let url = format!("{}/search/{}", self.base_url.trim_end_matches('/'), entity);
+        let limit = page.limit.to_string();
+        let offset = page.offset.to_string();
+        let mut attempt = 0u32;
+
+        loop {
+            GLOBAL_RATE_LIMITER.acquire("tidal").await;
+
+            // Los endpoints de búsqueda de Tidal se autentican con el bearer
+            // del usuario, igual que `TidalClient::search_track`; el país es
+            // obligatorio para que el catálogo no mezcle regiones.
+            let response = self
+                .client
+                .get(&url)
+                .bearer_auth(&credentials.access_token)
+                .query(&[
+                    ("query", query),
+                    ("limit", limit.as_str()),
+                    ("offset", offset.as_str()),
+                    ("countryCode", credentials.country_code.as_str()),
+                ])
+                .send()
+                .await;
+
+            let response = match response {
+                Ok(response) => response,
+                Err(error) => {
+                    if attempt + 1 < MAX_SEARCH_ATTEMPTS {
+                        let delay = self.retry_delay(attempt);
+                        attempt += 1;
+                        tracing::warn!(
+                            "[catalog_search] Tidal {} transport failure (attempt {}/{}), retrying in {:?}: {}",
+                            entity,
+                            attempt + 1,
+                            MAX_SEARCH_ATTEMPTS,
+                            delay,
+                            error
+                        );
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
+                    return Err(CatalogSearchError::retryable(format!(
+                        "Tidal {} request failed after {} attempts: {}",
+                        entity, MAX_SEARCH_ATTEMPTS, error
+                    )));
+                }
+            };
+
+            let status = response.status();
+            let headers = response.headers().clone();
+
+            if status == StatusCode::TOO_MANY_REQUESTS {
+                let retry_after = penalize_on_rate_limit("tidal", status, &headers)
+                    .await
+                    .unwrap_or(DEFAULT_429_PENALTY);
+                if attempt + 1 < MAX_SEARCH_ATTEMPTS {
+                    // La penalización del limitador compartido se respeta en
+                    // el siguiente `acquire`; no se duerme dos veces.
+                    attempt += 1;
+                    tracing::warn!(
+                        "[catalog_search] Tidal {} rate limited (attempt {}/{}), retry after {:?}",
+                        entity,
+                        attempt,
+                        MAX_SEARCH_ATTEMPTS,
+                        retry_after
+                    );
+                    continue;
+                }
+                return Err(CatalogSearchError::rate_limited(
+                    format!(
+                        "Tidal {} stayed rate limited after {} attempts",
+                        entity, MAX_SEARCH_ATTEMPTS
+                    ),
+                    retry_after,
+                ));
+            }
+
+            let body = response.text().await.map_err(|error| {
+                CatalogSearchError::retryable(format!(
+                    "Failed to read the Tidal {} response: {}",
+                    entity, error
+                ))
+            })?;
+
+            if status.is_success() {
+                return Ok(body);
+            }
+
+            if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+                self.forget_credentials().await;
+                // El cuerpo de un 401 puede repetir el token; solo se
+                // propaga el estado.
+                return Err(CatalogSearchError::auth_expired(format!(
+                    "Tidal {} rejected the account credentials (HTTP {})",
+                    entity, status
+                )));
+            }
+
+            if is_transient_status(status) && attempt + 1 < MAX_SEARCH_ATTEMPTS {
+                let delay = self.retry_delay(attempt);
+                attempt += 1;
+                tracing::warn!(
+                    "[catalog_search] Tidal {} transient status {} (attempt {}/{}), retrying in {:?}",
+                    entity,
+                    status,
+                    attempt + 1,
+                    MAX_SEARCH_ATTEMPTS,
+                    delay
+                );
+                tokio::time::sleep(delay).await;
+                continue;
+            }
+
+            if is_transient_status(status) {
+                return Err(CatalogSearchError::retryable(format!(
+                    "Tidal {} failed with HTTP {} after {} attempts",
+                    entity, status, MAX_SEARCH_ATTEMPTS
+                )));
+            }
+
+            return Err(CatalogSearchError::permanent(format!(
+                "Tidal {} failed with HTTP {}: {}",
+                entity,
+                status,
+                truncate_for_error(&body)
+            )));
+        }
+    }
+
+    async fn search_page(
+        &self,
+        entity: &str,
+        account_id: Option<i64>,
+        query: &str,
+        page: CatalogPageRequest,
+    ) -> Result<String, CatalogSearchError> {
+        let credentials = self.credentials_for(account_id).await?;
+        self.fetch_search_page(entity, &credentials, query, page)
+            .await
+    }
+}
+
+impl CatalogSearchProvider for TidalCatalogProvider {
+    fn service_name(&self) -> &'static str {
+        "tidal"
+    }
+
+    fn search_tracks<'a>(
+        &'a self,
+        account_id: Option<i64>,
+        query: &'a str,
+        page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogTrack>> {
+        Box::pin(async move {
+            let body = self.search_page("tracks", account_id, query, page).await?;
+            parse_tidal_track_page(&body, page)
+        })
+    }
+
+    fn search_albums<'a>(
+        &'a self,
+        account_id: Option<i64>,
+        query: &'a str,
+        page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogAlbum>> {
+        Box::pin(async move {
+            let body = self.search_page("albums", account_id, query, page).await?;
+            parse_tidal_album_page(&body, page)
+        })
+    }
+
+    fn search_artists<'a>(
+        &'a self,
+        account_id: Option<i64>,
+        query: &'a str,
+        page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogArtist>> {
+        Box::pin(async move {
+            let body = self.search_page("artists", account_id, query, page).await?;
+            parse_tidal_artist_page(&body, page)
+        })
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(bound(deserialize = "T: Deserialize<'de>"))]
+struct TidalSearchContainer<T> {
+    #[serde(default)]
+    items: Vec<T>,
+    #[serde(rename = "totalNumberOfItems", default)]
+    total: Option<i64>,
+}
+
+impl<T> TidalSearchContainer<T> {
+    fn empty() -> Self {
+        Self {
+            items: Vec::new(),
+            total: None,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct TidalTrackSearchEnvelope {
+    #[serde(default)]
+    tracks: Option<TidalSearchContainer<TidalTrack>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TidalAlbumSearchEnvelope {
+    #[serde(default)]
+    albums: Option<TidalSearchContainer<TidalAlbum>>,
+}
+
+/// El artista de `/search/artists` trae `picture`; el `TidalArtist` compartido
+/// describe el artista acreditado de una pista y no la incluye.
+#[derive(Debug, Deserialize)]
+struct TidalArtistSearchItem {
+    id: i64,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    picture: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TidalArtistSearchEnvelope {
+    #[serde(default)]
+    artists: Option<TidalSearchContainer<TidalArtistSearchItem>>,
+}
+
+fn parse_tidal_track_page(
+    body: &str,
+    page: CatalogPageRequest,
+) -> Result<CatalogPage<CatalogTrack>, CatalogSearchError> {
+    let envelope: TidalTrackSearchEnvelope = serde_json::from_str(body).map_err(|error| {
+        CatalogSearchError::permanent(format!("Tidal track search payload is invalid: {}", error))
+    })?;
+    let container = envelope.tracks.unwrap_or_else(TidalSearchContainer::empty);
+
+    let items = container
+        .items
+        .into_iter()
+        .map(|track| {
+            let artist = track
+                .artist
+                .as_ref()
+                .map(|artist| artist.name.clone())
+                .or_else(|| {
+                    track
+                        .album
+                        .as_ref()
+                        .and_then(|album| album.artist.as_ref())
+                        .map(|artist| artist.name.clone())
+                })
+                .unwrap_or_default();
+            let album = track.album.as_ref().map(|album| album.title.clone());
+            let (bit_depth, sample_rate) = tidal_quality(&track.audio_quality);
+            CatalogTrack {
+                id: track.id.to_string(),
+                title: track.title,
+                artist,
+                album,
+                isrc: track
+                    .isrc
+                    .map(normalize_isrc)
+                    .filter(|isrc| !isrc.is_empty()),
+                duration_ms: track.duration.saturating_mul(1000),
+                bit_depth,
+                sample_rate,
+            }
+        })
+        .collect();
+
+    Ok(CatalogPage {
+        items,
+        total: container.total.map(|total| total.max(0) as u64),
+        offset: page.offset,
+        limit: page.limit,
+    })
+}
+
+fn parse_tidal_album_page(
+    body: &str,
+    page: CatalogPageRequest,
+) -> Result<CatalogPage<CatalogAlbum>, CatalogSearchError> {
+    let envelope: TidalAlbumSearchEnvelope = serde_json::from_str(body).map_err(|error| {
+        CatalogSearchError::permanent(format!("Tidal album search payload is invalid: {}", error))
+    })?;
+    let container = envelope.albums.unwrap_or_else(TidalSearchContainer::empty);
+
+    let items = container
+        .items
+        .into_iter()
+        .map(|album| {
+            let artist = album
+                .artist
+                .as_ref()
+                .map(|artist| artist.name.clone())
+                .or_else(|| {
+                    album
+                        .artists
+                        .as_ref()
+                        .and_then(|artists| artists.first())
+                        .map(|artist| artist.name.clone())
+                });
+            let released_at = album
+                .release_date
+                .as_deref()
+                .and_then(release_date_timestamp);
+            let cover_url = album.cover_url_with_dimensions(640, 640);
+            CatalogAlbum {
+                id: album.tidal_id.to_string(),
+                title: album.title,
+                artist,
+                track_count: album.total_tracks.map(i64::from),
+                released_at,
+                cover_url,
+            }
+        })
+        .collect();
+
+    Ok(CatalogPage {
+        items,
+        total: container.total.map(|total| total.max(0) as u64),
+        offset: page.offset,
+        limit: page.limit,
+    })
+}
+
+fn parse_tidal_artist_page(
+    body: &str,
+    page: CatalogPageRequest,
+) -> Result<CatalogPage<CatalogArtist>, CatalogSearchError> {
+    let envelope: TidalArtistSearchEnvelope = serde_json::from_str(body).map_err(|error| {
+        CatalogSearchError::permanent(format!("Tidal artist search payload is invalid: {}", error))
+    })?;
+    let container = envelope.artists.unwrap_or_else(TidalSearchContainer::empty);
+
+    let items = container
+        .items
+        .into_iter()
+        .map(|artist| CatalogArtist {
+            id: artist.id.to_string(),
+            name: artist.name.unwrap_or_default(),
+            image_url: artist
+                .picture
+                .as_deref()
+                .map(|picture| get_tidal_cover_url(picture, 640, 640)),
+            // El buscador de Tidal no publica el número de álbumes.
+            album_count: None,
+        })
+        .collect();
+
+    Ok(CatalogPage {
+        items,
+        total: container.total.map(|total| total.max(0) as u64),
+        offset: page.offset,
+        limit: page.limit,
+    })
+}
+
+/// Tidal declara la calidad de la pista, no sus parámetros físicos. Se mapean
+/// las etiquetas conocidas y lo desconocido queda en `None`, sin inventar.
+fn tidal_quality(quality: &Option<String>) -> (Option<i32>, Option<f64>) {
+    match quality.as_deref() {
+        Some("HI_RES") | Some("HI_RES_LOSSLESS") => (Some(24), Some(96_000.0)),
+        Some("LOSSLESS") | Some("HIGH") => (Some(16), Some(44_100.0)),
+        _ => (None, None),
+    }
 }
 
 fn qobuz_base_from_env() -> String {
@@ -1669,6 +2218,72 @@ mod tests {
       }
     }"#;
 
+    const TIDAL_TRACKS_FIXTURE: &str = r#"
+    {
+      "tracks": {
+        "totalNumberOfItems": 57,
+        "items": [
+          {
+            "id": 4001,
+            "title": "One More Time",
+            "duration": 320,
+            "isrc": "GB-DUW-00-00059",
+            "audioQuality": "LOSSLESS",
+            "artist": { "id": 501, "name": "Daft Punk" },
+            "album": {
+              "id": 3001,
+              "title": "Discovery",
+              "cover": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+              "releaseDate": "2001-03-12",
+              "numberOfTracks": 14
+            }
+          },
+          {
+            "id": 4002,
+            "title": "Aerodynamic",
+            "duration": 212,
+            "audioQuality": "HI_RES",
+            "album": {
+              "id": 3001,
+              "title": "Discovery",
+              "artist": { "id": 501, "name": "Daft Punk" }
+            }
+          }
+        ]
+      }
+    }"#;
+
+    const TIDAL_ALBUMS_FIXTURE: &str = r#"
+    {
+      "albums": {
+        "totalNumberOfItems": 12,
+        "items": [
+          {
+            "id": 3001,
+            "title": "Discovery",
+            "cover": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+            "releaseDate": "2001-03-12",
+            "numberOfTracks": 14,
+            "artist": { "id": 501, "name": "Daft Punk" }
+          }
+        ]
+      }
+    }"#;
+
+    const TIDAL_ARTISTS_FIXTURE: &str = r#"
+    {
+      "artists": {
+        "totalNumberOfItems": 3,
+        "items": [
+          {
+            "id": 501,
+            "name": "Daft Punk",
+            "picture": "e5f6a7b8-c9d0-1234-5678-90abcdef1234"
+          }
+        ]
+      }
+    }"#;
+
     type Seen = Arc<Mutex<Vec<String>>>;
     type Responder = Arc<dyn Fn(&str) -> (u16, &'static str) + Send + Sync>;
 
@@ -1770,6 +2385,33 @@ mod tests {
             base_url: base,
             tokens: Arc::new(FixedToken("fixed-token".to_string())),
             cached_token: tokio::sync::Mutex::new(None),
+            retry_base_delay: Duration::from_millis(1),
+        }
+    }
+
+    fn fixed_tidal_provider(base: String) -> TidalCatalogProvider {
+        struct FixedCredentials(TidalSearchCredentials);
+
+        impl TidalAccountTokenSource for FixedCredentials {
+            fn credentials_for_account<'a>(
+                &'a self,
+                account_id: i64,
+            ) -> CatalogSearchFuture<'a, TidalSearchCredentials> {
+                Box::pin(async move {
+                    assert_eq!(account_id, 7, "fixture account");
+                    Ok(self.0.clone())
+                })
+            }
+        }
+
+        TidalCatalogProvider {
+            client: TidalCatalogProvider::build_client(),
+            base_url: base,
+            tokens: Arc::new(FixedCredentials(TidalSearchCredentials {
+                access_token: "fixed-token".to_string(),
+                country_code: "MX".to_string(),
+            })),
+            cached_credentials: tokio::sync::Mutex::new(None),
             retry_base_delay: Duration::from_millis(1),
         }
     }
@@ -2047,6 +2689,151 @@ mod tests {
         assert_eq!(spotify_release_timestamp("2001"), Some(978_307_200));
         assert_eq!(spotify_release_timestamp("not-a-date"), None);
         assert_eq!(spotify_release_timestamp(""), None);
+    }
+
+    #[tokio::test]
+    async fn tidal_parses_the_three_kinds_and_forwards_pagination() {
+        let mock = spawn_mock(Arc::new(|target| {
+            if target.starts_with("/search/tracks") {
+                (200, TIDAL_TRACKS_FIXTURE)
+            } else if target.starts_with("/search/albums") {
+                (200, TIDAL_ALBUMS_FIXTURE)
+            } else if target.starts_with("/search/artists") {
+                (200, TIDAL_ARTISTS_FIXTURE)
+            } else {
+                (404, "{}")
+            }
+        }))
+        .await;
+        let provider = fixed_tidal_provider(mock.base.clone());
+
+        assert!(
+            provider.supports_stream(),
+            "Tidal entrega stream: sus resultados se pueden reproducir y encolar"
+        );
+
+        let tracks = provider
+            .search_tracks(Some(7), "daft punk", page())
+            .await
+            .expect("tidal track page");
+        assert_eq!(tracks.total, Some(57));
+        assert_eq!(tracks.offset, 20);
+        assert_eq!(tracks.limit, 10);
+        assert_eq!(tracks.items.len(), 2);
+        assert_eq!(tracks.items[0].id, "4001");
+        assert_eq!(tracks.items[0].artist, "Daft Punk");
+        assert_eq!(tracks.items[0].album.as_deref(), Some("Discovery"));
+        assert_eq!(tracks.items[0].duration_ms, 320_000);
+        assert_eq!(
+            tracks.items[0].isrc.as_deref(),
+            Some("GBDUW0000059"),
+            "el ISRC se normaliza como en el resto del catálogo"
+        );
+        assert_eq!(tracks.items[0].bit_depth, Some(16));
+        assert_eq!(tracks.items[0].sample_rate, Some(44_100.0));
+        // Sin `artist` de pista, el artista del álbum es el fallback honesto.
+        assert_eq!(tracks.items[1].artist, "Daft Punk");
+        assert_eq!(tracks.items[1].bit_depth, Some(24));
+        assert_eq!(tracks.items[1].sample_rate, Some(96_000.0));
+
+        let albums = provider
+            .search_albums(Some(7), "daft punk", page())
+            .await
+            .expect("tidal album page");
+        assert_eq!(albums.total, Some(12));
+        assert_eq!(albums.items[0].id, "3001");
+        assert_eq!(albums.items[0].title, "Discovery");
+        assert_eq!(albums.items[0].artist.as_deref(), Some("Daft Punk"));
+        assert_eq!(albums.items[0].track_count, Some(14));
+        assert_eq!(albums.items[0].released_at, Some(984_355_200));
+        assert_eq!(
+            albums.items[0].cover_url.as_deref(),
+            Some("https://resources.tidal.com/images/a1b2c3d4/e5f6/7890/abcd/ef1234567890/640x640.jpg")
+        );
+
+        let artists = provider
+            .search_artists(Some(7), "daft punk", page())
+            .await
+            .expect("tidal artist page");
+        assert_eq!(artists.total, Some(3));
+        assert_eq!(artists.items[0].id, "501");
+        assert_eq!(artists.items[0].name, "Daft Punk");
+        assert_eq!(
+            artists.items[0].image_url.as_deref(),
+            Some("https://resources.tidal.com/images/e5f6a7b8/c9d0/1234/5678/90abcdef1234/640x640.jpg")
+        );
+        // El buscador no publica el número de álbumes.
+        assert_eq!(artists.items[0].album_count, None);
+
+        let targets = mock.targets();
+        assert_eq!(targets.len(), 3);
+        assert!(targets.iter().any(|t| t.starts_with("/search/tracks")));
+        assert!(targets.iter().any(|t| t.starts_with("/search/albums")));
+        assert!(targets.iter().any(|t| t.starts_with("/search/artists")));
+        for target in targets {
+            assert!(target.contains("query=daft"), "target: {target}");
+            assert!(target.contains("limit=10"), "target: {target}");
+            assert!(target.contains("offset=20"), "target: {target}");
+            assert!(target.contains("countryCode=MX"), "target: {target}");
+        }
+    }
+
+    #[tokio::test]
+    async fn tidal_401_is_auth_expired_without_retrying() {
+        let mock = spawn_mock(Arc::new(|_| (401, r#"{"error":"unauthorized"}"#))).await;
+        let provider = fixed_tidal_provider(mock.base.clone());
+
+        let error = provider
+            .search_tracks(Some(7), "daft punk", page())
+            .await
+            .expect_err("401 must fail");
+        assert_eq!(error.kind, CatalogSearchErrorKind::AuthExpired);
+        assert_eq!(mock.targets().len(), 1, "401 must not be retried");
+    }
+
+    #[tokio::test]
+    async fn tidal_persistent_429_surfaces_rate_limited() {
+        let mock = spawn_mock(Arc::new(|_| (429, r#"{"error":"rate limited"}"#))).await;
+        let provider = fixed_tidal_provider(mock.base.clone());
+
+        let error = provider
+            .search_artists(Some(7), "daft punk", page())
+            .await
+            .expect_err("persistent 429 must fail");
+        assert_eq!(error.kind, CatalogSearchErrorKind::RateLimited);
+        assert_eq!(error.retry_after_sec, Some(0));
+        assert_eq!(mock.targets().len(), MAX_SEARCH_ATTEMPTS as usize);
+    }
+
+    #[tokio::test]
+    async fn tidal_missing_account_fails_before_opening_network() {
+        let provider = fixed_tidal_provider("http://127.0.0.1:9".to_string());
+
+        let error = provider
+            .search_tracks(None, "daft punk", page())
+            .await
+            .expect_err("no account must fail");
+        assert_eq!(error.kind, CatalogSearchErrorKind::NoAccount);
+    }
+
+    #[tokio::test]
+    async fn production_gateway_registers_tidal_next_to_qobuz_and_spotify() {
+        // `new` solo construye clientes y adaptadores; no consulta la base ni
+        // abre red, así que un pool sin migraciones basta para el contrato.
+        let db = SqlitePool::connect("sqlite::memory:")
+            .await
+            .expect("in-memory pool");
+        let gateway = CatalogSearchGateway::new(db);
+
+        let providers: Vec<&str> = gateway.providers.keys().map(String::as_str).collect();
+        assert_eq!(providers, vec!["qobuz", "spotify", "tidal"]);
+        assert!(
+            gateway
+                .providers
+                .get("tidal")
+                .is_some_and(|provider| provider.supports_stream()),
+            "Tidal debe conservar la reproducción por entrada efímera"
+        );
     }
 
     #[tokio::test]
