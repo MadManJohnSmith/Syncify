@@ -642,6 +642,25 @@ impl TidalClient {
             .map_err(|e| format!("Failed to parse user profile: {}", e))
     }
 
+    /// Subscription behind the stored session (`GET /users/{id}/subscription`),
+    /// for the subscription refresh (#444). The body (`status`, `validUntil`)
+    /// is interpreted by `commands::account_subscription_refresh`.
+    pub async fn get_subscription(&self) -> Result<serde_json::Value, String> {
+        let user_id = self.user_id.as_ref().ok_or("User ID not set")?;
+        let url = format!("{}/users/{}/subscription", self.base_url, user_id);
+        let response = self
+            .send_get_with_429_retry(
+                "subscription",
+                &url,
+                &[("countryCode", self.country_code.as_str())],
+            )
+            .await?;
+        response
+            .json()
+            .await
+            .map_err(|e| format!("Failed to parse subscription: {}", e))
+    }
+
     /// GET a Tidal page honoring `Retry-After` on 429.
     ///
     /// The client used to fail the whole page on the first 429. The contract

@@ -864,6 +864,22 @@ pub async fn save_auth_result(
     data: serde_json::Value,
     db: &sqlx::SqlitePool,
 ) -> Result<AuthResult, String> {
+    save_auth_result_with(
+        service,
+        data,
+        db,
+        &crate::commands::account_subscription_refresh::ProductionSubscriptionReader,
+    )
+    .await
+}
+
+/// [`save_auth_result`] con el lector de suscripción inyectado (#444).
+pub async fn save_auth_result_with(
+    service: &str,
+    data: serde_json::Value,
+    db: &sqlx::SqlitePool,
+    subscription_reader: &dyn crate::commands::account_subscription_refresh::SubscriptionReader,
+) -> Result<AuthResult, String> {
     let mut credentials_payload = data.clone();
 
     if service.eq_ignore_ascii_case("qobuz") {
@@ -1088,6 +1104,18 @@ pub async fn save_auth_result(
         account_id,
         resolved.outcome()
     );
+
+    // #444: reautenticar refresca la suscripción de la cuenta guardada, sin
+    // esperar al intervalo del sync (ADR-0007 decisión 8). Va antes del
+    // re-encolado para que una cuenta que el proveedor da por caducada ya no
+    // reciba las descargas que se re-encolan. Best effort: nunca falla el login.
+    crate::commands::account_subscription_refresh::refresh_subscription_best_effort(
+        db,
+        account_id,
+        crate::commands::account_subscription_refresh::RefreshTrigger::Reauth,
+        subscription_reader,
+    )
+    .await;
 
     // Re-queue de descargas: por SERVICIO, no por cuenta — download_queue no
     // tiene dimensión de cuenta en esta iteración, así que las descargas
