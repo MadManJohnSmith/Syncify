@@ -301,6 +301,8 @@ export const TauriEvents = {
     PLAYER_MODES_CHANGED: 'player:modes-changed',
     // P03 (#134): una entrada efímera cambió de identidad o de promoción
     PLAYER_QUEUE_ENTRY_CHANGED: 'player:queue-entry-changed',
+    // P05 (#136): estado honesto del prefetch gapless (queued/unavailable/failed)
+    PLAYER_PREFETCH_STATE: 'player:prefetch-state',
 } as const;
 
 export type TauriEventName = typeof TauriEvents[keyof typeof TauriEvents];

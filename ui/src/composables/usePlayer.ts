@@ -40,6 +40,7 @@ import {
     onPlayerAdvanced,
     onPlayerEnded,
     onPlayerModesChanged,
+    onPlayerPrefetchState,
     onPlayerQueueEntryChanged,
     onPlayerStreamState,
     onPlayerTick,
@@ -524,6 +525,19 @@ function bindEngineEvents(): void {
         setMediaSessionPlaybackState('paused');
     }).catch((err: unknown) => {
         console.warn(`[player] could not subscribe to player:ended: ${messageOf(err)}`);
+    });
+    void onPlayerPrefetchState(state => {
+        // #136: el backend publica si la siguiente quedó encadenada o si habrá
+        // hueco (unavailable/failed). No fingimos continuidad.
+        if (state.seq !== engineSeq) return;
+        if (state.state !== 'queued') {
+            console.info(
+                `[player] gapless ${state.state}${state.entryId ? ` (${state.entryId})` : ''}` +
+                    (state.error ? `: ${state.error}` : ''),
+            );
+        }
+    }).catch((err: unknown) => {
+        console.warn(`[player] could not subscribe to player:prefetch-state: ${messageOf(err)}`);
     });
     void onPlayerAdvanced(advanced => {
         syncFromBackendAdvance(advanced);

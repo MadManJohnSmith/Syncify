@@ -46,6 +46,10 @@ pub enum EngineError {
     /// No hay pista cargada sobre la que actuar.
     #[error("no track is loaded")]
     NothingLoaded,
+    /// Ya hay una pista encadenada esperando su turno: no se puede precargar
+    /// una segunda sin hueco (el encadenado es de una pista).
+    #[error("a next track is already prefetched")]
+    PrefetchAlreadyQueued,
 }
 
 /// Información de la pista cargada.
@@ -94,6 +98,9 @@ pub trait PlaybackBackend: Send {
     fn get_pos(&self) -> Duration;
     /// `true` cuando no queda ninguna fuente en cola (parada o fin natural).
     fn empty(&self) -> bool;
+    /// Fuentes todavía encoladas, incluida la que suena: `0` = fin natural o
+    /// parada, `1` = la actual, `2` = actual + siguiente encadenada.
+    fn queued_sources(&self) -> usize;
 }
 
 /// Fuente decodificada que el motor entrega al backend (symphonia vía rodio).
@@ -165,6 +172,26 @@ impl PlaybackBackend for RodioBackend {
     fn empty(&self) -> bool {
         self.player.empty()
     }
+
+    fn queued_sources(&self) -> usize {
+        self.player.len()
+    }
+}
+
+/// Estado del encadenado gapless de la pista siguiente.
+///
+/// El motor solo conoce el fichero siguiente que el llamador precargó: la
+/// decisión de qué entrada de la cola toca vive en la capa que conoce la cola.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GaplessState {
+    /// No hay siguiente precargada.
+    Idle,
+    /// La siguiente fuente ya está encolada en el backend: el encadenado no
+    /// abrirá otro dispositivo ni pasará por silencio.
+    Queued { path: PathBuf },
+    /// El último prefetch falló; al terminar la pista actual habrá un hueco
+    /// (la cola sigue intacta y el avance normal decide qué suena después).
+    Failed { reason: String },
 }
 
 /// Motor de reproducción. Mantiene un único stream de salida abierto durante
@@ -172,6 +199,11 @@ impl PlaybackBackend for RodioBackend {
 pub struct PlayerEngine {
     backend: Box<dyn PlaybackBackend>,
     loaded: Option<LoadedTrack>,
+    /// Siguiente pista ya encolada en el backend. Mientras exista, la cola del
+    /// backend tiene dos fuentes y la transición es continua.
+    chained: Option<LoadedTrack>,
+    /// Último fallo de prefetch, para publicar un estado honesto (habrá hueco).
+    prefetch_failure: Option<String>,
     volume: f32,
     rate: f32,
     eq: EqSettings,
@@ -189,16 +221,19 @@ impl PlayerEngine {
         Self {
             backend,
             loaded: None,
+            chained: None,
+            prefetch_failure: None,
             volume: 1.0,
             rate: 1.0,
             eq: EqSettings::flat(),
         }
     }
 
-    /// Carga un archivo local sustituyendo cualquier pista anterior (cola
-    /// vaciada, posición a cero). Con `autoplay = false` la fuente queda
-    /// cargada y **pausada** en la posición 0 (restauración de sesión).
-    pub fn load(&mut self, path: &Path, autoplay: bool) -> Result<LoadedTrack, EngineError> {
+    /// Abre y decodifica un fichero con el EQ vigente, sin tocar el backend.
+    ///
+    /// La usan [`PlayerEngine::load`] y [`PlayerEngine::prefetch_next`]: la
+    /// única diferencia entre ambas es cuándo y cómo se encola la fuente.
+    fn decode_source(&self, path: &Path) -> Result<(EngineSource, Option<Duration>), EngineError> {
         if !path.is_file() {
             tracing::warn!("player: file not found: {}", path.display());
             return Err(EngineError::FileNotFound);
@@ -218,11 +253,19 @@ impl PlayerEngine {
         } else {
             Box::new(EqSource::new(decoder, self.eq))
         };
+        Ok((source, duration))
+    }
 
-        // Sustituir la pista anterior: `stop()` vacía la cola del reproductor.
-        // La pausa se fija ANTES del `append` para que la fuente nazca en pausa;
-        // el volumen y el ritmo se reaplican porque `append` envuelve cada
-        // fuente con sus propios factores.
+    /// Carga un archivo local sustituyendo cualquier pista anterior (cola
+    /// vaciada, posición a cero). Con `autoplay = false` la fuente queda
+    /// cargada y **pausada** en la posición 0 (restauración de sesión).
+    pub fn load(&mut self, path: &Path, autoplay: bool) -> Result<LoadedTrack, EngineError> {
+        let (source, duration) = self.decode_source(path)?;
+
+        // Sustituir la pista anterior: `stop()` vacía la cola del reproductor,
+        // incluida cualquier siguiente encadenada.
+        self.chained = None;
+        self.prefetch_failure = None;
         self.backend.stop();
         if !autoplay {
             self.backend.pause();
@@ -257,6 +300,95 @@ impl PlayerEngine {
     /// Carga y reproduce (equivale a `load(path, true)`).
     pub fn load_and_play(&mut self, path: &Path) -> Result<LoadedTrack, EngineError> {
         self.load(path, true)
+    }
+
+    /// Precarga la pista siguiente y la encola en el backend **sin parar** la
+    /// actual: rodio la reproducirá en el mismo sink, sin abrir otro
+    /// dispositivo ni pasar por silencio (gapless).
+    ///
+    /// La capa que conoce la cola decide qué fichero toca y llama aquí antes
+    /// de que la pista actual termine. El fichero puede ser local o la caché
+    /// local de un stream: el motor solo ve audio decodificable.
+    ///
+    /// Un fallo (fichero ausente, decodificación imposible) deja la pista
+    /// actual intacta, registra [`GaplessState::Failed`] y devuelve el error:
+    /// habrá hueco al terminar, y la cola seguirá su avance normal.
+    pub fn prefetch_next(&mut self, path: &Path) -> Result<LoadedTrack, EngineError> {
+        if self.loaded.is_none() {
+            return Err(EngineError::NothingLoaded);
+        }
+        if self.chained.is_some() {
+            return Err(EngineError::PrefetchAlreadyQueued);
+        }
+        let (source, duration) = match self.decode_source(path) {
+            Ok(decoded) => decoded,
+            Err(err) => {
+                self.prefetch_failure = Some(err.to_string());
+                tracing::warn!(
+                    "player: gapless prefetch failed for {}: {err}",
+                    path.display()
+                );
+                return Err(err);
+            }
+        };
+        self.backend.append(source);
+        // El sink conserva volumen y ritmo entre fuentes, pero se reaplican
+        // para que un backend que los guarde por fuente no los pierda.
+        self.backend.set_volume(self.volume);
+        self.backend.set_speed(self.rate);
+        let info = LoadedTrack {
+            path: path.to_path_buf(),
+            duration,
+        };
+        self.chained = Some(info.clone());
+        self.prefetch_failure = None;
+        tracing::info!(
+            "player: gapless prefetch queued {} ({:?})",
+            info.path.display(),
+            info.duration
+        );
+        Ok(info)
+    }
+
+    /// Estado del encadenado gapless (para publicar el hueco de forma honesta).
+    pub fn gapless_state(&self) -> GaplessState {
+        if let Some(info) = &self.chained {
+            GaplessState::Queued {
+                path: info.path.clone(),
+            }
+        } else if let Some(reason) = &self.prefetch_failure {
+            GaplessState::Failed {
+                reason: reason.clone(),
+            }
+        } else {
+            GaplessState::Idle
+        }
+    }
+
+    /// Comprueba si la pista encadenada ya tomó el relevo y actualiza
+    /// [`PlayerEngine::loaded`] a la nueva pista. Devuelve la pista que acaba
+    /// de empezar, o `None` si la actual sigue sonando.
+    ///
+    /// El encadenado de rodio mantiene las dos fuentes en la misma cola: la
+    /// posición del backend salta a la nueva sin silencio, pero el motor
+    /// necesita este paso para que `loaded`, `duration` y `state` describan la
+    /// pista que realmente suena. El ticker de la capa Tauri lo llama en cada
+    /// paso; sin él, `track_ended` nunca sería cierto con una siguiente
+    /// encolada.
+    pub fn poll_gapless(&mut self) -> Option<LoadedTrack> {
+        self.chained.as_ref()?;
+        if self.backend.queued_sources() > 1 {
+            return None;
+        }
+        let info = self.chained.take()?;
+        self.loaded = Some(info.clone());
+        self.prefetch_failure = None;
+        tracing::info!(
+            "player: gapless advanced to {} ({:?})",
+            info.path.display(),
+            info.duration
+        );
+        Some(info)
     }
 
     /// Ajuste de EQ que se aplicará en la próxima carga.
@@ -331,6 +463,8 @@ impl PlayerEngine {
     pub fn stop(&mut self) {
         self.backend.stop();
         self.loaded = None;
+        self.chained = None;
+        self.prefetch_failure = None;
     }
 
     /// Busca una posición absoluta. Fuera de rango se acota a `[0, duración]`
@@ -416,6 +550,7 @@ impl std::fmt::Debug for PlayerEngine {
             .field("state", &self.state())
             .field("position", &self.position())
             .field("loaded", &self.loaded)
+            .field("gapless", &self.gapless_state())
             .field("volume", &self.volume)
             .finish()
     }

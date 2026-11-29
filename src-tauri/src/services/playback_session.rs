@@ -24,7 +24,7 @@
 //!   final natural (no con `player_stop`).
 
 use std::future::Future;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -35,7 +35,7 @@ use sqlx::SqlitePool;
 use syncify_player::eq::EqSettings;
 use syncify_player::{EngineError, EngineState, PlayerEngine};
 use tauri::async_runtime::JoinHandle;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::AsyncWriteExt;
 
 use super::mpris::PlaybackStatus;
@@ -150,6 +150,59 @@ pub struct PlayerLoadResult {
     pub stream: Option<StreamSourceInfo>,
 }
 
+/// Payload de `player:prefetch-state`: el encadenado gapless es honesto.
+///
+/// `queued` = la siguiente ya está en la cola del motor (sin hueco);
+/// `unavailable` = no hay fichero local/caché completa todavía; `failed` = el
+/// prefetch se intentó y falló. En los dos últimos casos habrá hueco y el
+/// avance normal decidirá la siguiente pista: la cola no se rompe.
+#[derive(Debug, Clone, Serialize)]
+pub struct PrefetchStatePayload {
+    /// Generación de la pista que sonaba cuando se intentó el prefetch.
+    pub seq: u64,
+    /// `queued | unavailable | failed`.
+    pub state: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entry_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Evento del estado del prefetch gapless.
+pub const PLAYER_PREFETCH_STATE_EVENT: &str = "player:prefetch-state";
+
+/// Pista siguiente ya encadenada en el motor y la entrada de cola a la que
+/// corresponde. El ticker la consume cuando el motor cruza el final.
+#[derive(Debug, Clone)]
+pub(crate) struct PendingGapless {
+    pub(crate) entry_id: String,
+    pub(crate) path: PathBuf,
+    pub(crate) target: StreamTarget,
+}
+
+/// Relevo gapless observado por el ticker: generación nueva y entrada activa.
+#[derive(Debug, Clone)]
+pub struct GaplessAdvanced {
+    pub seq: u64,
+    pub entry_id: String,
+}
+
+/// Resultado de intentar precargar la siguiente entrada de la cola.
+pub(crate) enum PrefetchOutcome {
+    Queued {
+        entry_id: String,
+    },
+    Unavailable {
+        entry_id: Option<String>,
+        reason: String,
+    },
+    Failed {
+        entry_id: String,
+        reason: String,
+    },
+    Skipped,
+}
+
 #[derive(Default)]
 pub(crate) struct PlayerCore {
     pub(crate) engine: Option<PlayerEngine>,
@@ -176,6 +229,9 @@ pub(crate) struct PlayerCore {
     /// `None` re-ancla sin acreditar: arranque, reanudación tras pausa/buffer
     /// y seek (cualquier salto de posición no acredita el tramo saltado).
     pub(crate) listen_anchor: Option<f64>,
+    /// Siguiente pista ya encadenada en el motor (#136): su entrada de cola,
+    /// el fichero que suena y el target para la nueva sesión de escucha.
+    pub(crate) gapless_next: Option<PendingGapless>,
 }
 
 /// Resolución de streaming inyectable (ADR-0024): producción delega en
@@ -243,6 +299,9 @@ pub struct TickOutput {
     pub ended: Option<PlayerEndedPayload>,
     pub stall_refill: Option<Arc<StreamSession>>,
     pub listen_credit: Option<ListenCredit>,
+    /// El motor cruzó a la pista encadenada sin hueco (#136): el ticker debe
+    /// aplicar la transición de cola y emitir `player:advanced`.
+    pub gapless_advanced: Option<GaplessAdvanced>,
 }
 
 fn state_str(state: EngineState) -> &'static str {
@@ -284,6 +343,7 @@ pub(crate) fn load_path_into_core(
     };
     engine.set_volume(volume.clamp(0.0, 1.0) as f32);
     let loaded = engine.load(path, autoplay).map_err(engine_error)?;
+    core.gapless_next = None;
     core.ended_reported = false;
     core.dirty = true;
     Ok(loaded.duration)
@@ -384,7 +444,6 @@ impl PlayerState {
     }
 
     /// Posición actual del motor, si hay algo cargado.
-    #[cfg(target_os = "linux")]
     pub fn position(&self) -> Option<Duration> {
         self.core
             .lock()
@@ -736,6 +795,7 @@ impl PlayerState {
         if let Some(engine) = core.engine.as_mut() {
             engine.stop();
         }
+        core.gapless_next = None;
         core.ended_reported = false;
         core.dirty = true;
         Ok(())
@@ -856,6 +916,11 @@ impl PlayerState {
         core.eq = settings;
         if let Some(engine) = core.engine.as_mut() {
             engine.apply_eq(settings).map_err(engine_error)?;
+            // El EQ reconstruye la fuente y vacía la cola del backend: la
+            // siguiente encadenada ya no existe. El fin de pista volverá a
+            // decidir con la cola real (puede haber hueco, nunca una cola
+            // desincronizada).
+            core.gapless_next = None;
             core.dirty = true;
         }
         Ok(())
@@ -870,6 +935,27 @@ impl PlayerState {
         let Ok(mut core) = self.core.lock() else {
             return TickOutput::default();
         };
+        // #136: si la pista encadenada tomó el relevo, la generación avanza y
+        // la sesión de escucha es nueva. El tick que sigue ya describe la
+        // pista nueva (el ticker aplicará la transición de cola).
+        let mut gapless_advanced = None;
+        let advanced = core.engine.as_mut().and_then(PlayerEngine::poll_gapless);
+        if let Some(track) = advanced {
+            if let Some(next) = core.gapless_next.take() {
+                if next.path == track.path {
+                    core.seq += 1;
+                    begin_listen_session(&mut core, next.target.clone());
+                    core.ended_reported = false;
+                    core.dirty = true;
+                    gapless_advanced = Some(GaplessAdvanced {
+                        seq: core.seq,
+                        entry_id: next.entry_id,
+                    });
+                } else {
+                    core.gapless_next = Some(next);
+                }
+            }
+        }
         // Destructurar el guard: los préstamos disjuntos de campos no funcionan a
         // través de `DerefMut` del MutexGuard (presta el guard entero).
         let PlayerCore {
@@ -882,6 +968,7 @@ impl PlayerState {
             listen_accum_sec,
             listen_credited,
             listen_anchor,
+            gapless_next: _,
             eq: _,
         } = &mut *core;
         let Some(engine) = engine.as_mut() else {
@@ -974,8 +1061,217 @@ impl PlayerState {
             ended,
             stall_refill,
             listen_credit,
+            gapless_advanced,
         }
     }
+
+    /// Intenta precargar la siguiente entrada de la cola en el motor (#136).
+    ///
+    /// Usa la misma decisión pura que el avance natural, pero solo encadena
+    /// audio ya reproducible en disco: el fichero descargado de biblioteca o
+    /// la caché completa de un stream. No fuerza una descarga nueva: si no
+    /// está, devuelve `unavailable` y el fin de pista sigue el camino normal
+    /// (habrá hueco, nunca se finge continuidad).
+    pub(crate) async fn prefetch_for_queue<R: tauri::Runtime>(
+        &self,
+        app: &AppHandle<R>,
+        db: &SqlitePool,
+        after_seq: u64,
+    ) -> Result<PrefetchOutcome, String> {
+        use crate::services::playback_advance::{decide_auto_advance, AdvanceDecision};
+
+        let snapshot = crate::commands::playback_queue::perform_get_playback_queue(db).await?;
+        let (entry_id, track_id) = match decide_auto_advance(&snapshot) {
+            AdvanceDecision::PlayHead { entry_id, track_id } => (entry_id, track_id),
+            AdvanceDecision::ReplayCurrent { entry_id, track_id } => (entry_id, track_id),
+            AdvanceDecision::RebuildCycle {
+                head_entry_id,
+                head_track_id,
+                ..
+            } => (head_entry_id, head_track_id),
+            AdvanceDecision::Stop => return Ok(PrefetchOutcome::Skipped),
+        };
+        let entry = snapshot
+            .pending
+            .iter()
+            .chain(snapshot.history.iter())
+            .chain(snapshot.current.iter())
+            .find(|entry| entry.entry_id == entry_id);
+        let target = if track_id > 0 {
+            StreamTarget::Library(track_id)
+        } else {
+            let Some(entry) = entry else {
+                return Ok(PrefetchOutcome::Unavailable {
+                    entry_id: Some(entry_id),
+                    reason: "la entrada de cola ya no existe".to_string(),
+                });
+            };
+            let (Some(service_id), Some(service_track_id)) =
+                (entry.service_id, entry.service_track_id.clone())
+            else {
+                return Ok(PrefetchOutcome::Unavailable {
+                    entry_id: Some(entry_id),
+                    reason: "la entrada efímera no tiene identidad de proveedor".to_string(),
+                });
+            };
+            StreamTarget::Provider(ProviderStreamItem {
+                entry_id: entry_id.clone(),
+                service_id,
+                service_track_id,
+            })
+        };
+
+        // 1) Biblioteca descargada: el camino natural de `open`.
+        let local = if let StreamTarget::Library(library_id) = &target {
+            sqlx::query_scalar::<_, String>(
+                "SELECT file_path FROM downloads WHERE track_id = ? LIMIT 1",
+            )
+            .bind(library_id)
+            .fetch_optional(db)
+            .await
+            .map_err(|e| e.to_string())?
+            .filter(|path| Path::new(path).is_file())
+        } else {
+            None
+        };
+        let path = match local {
+            Some(path) => PathBuf::from(path),
+            None => {
+                // 2) Caché completa de un stream: el motor la ve como un
+                // fichero local más y el encadenado es idéntico.
+                match Self::complete_cache_for_target(app, &target) {
+                    Ok(Some(path)) => path,
+                    Ok(None) => {
+                        return Ok(PrefetchOutcome::Unavailable {
+                            entry_id: Some(entry_id),
+                            reason: "sin fichero local ni caché completa del stream".to_string(),
+                        })
+                    }
+                    Err(reason) => {
+                        return Ok(PrefetchOutcome::Unavailable {
+                            entry_id: Some(entry_id),
+                            reason,
+                        })
+                    }
+                }
+            }
+        };
+
+        let mut core = lock_core(self)?;
+        // Si el motor ya cargó otra pista mientras resolvíamos, el prefetch
+        // pertenece a una generación muerta.
+        if core.seq != after_seq {
+            return Ok(PrefetchOutcome::Skipped);
+        }
+        if core.gapless_next.is_some() {
+            // Otra tarea ya encadenó la siguiente para esta generación.
+            return Ok(PrefetchOutcome::Skipped);
+        }
+        let Some(engine) = core.engine.as_mut() else {
+            return Ok(PrefetchOutcome::Skipped);
+        };
+        match engine.prefetch_next(&path) {
+            Ok(_) => {
+                core.gapless_next = Some(PendingGapless {
+                    entry_id: entry_id.clone(),
+                    path,
+                    target,
+                });
+                Ok(PrefetchOutcome::Queued { entry_id })
+            }
+            Err(err) => Ok(PrefetchOutcome::Failed {
+                entry_id,
+                reason: err.to_string(),
+            }),
+        }
+    }
+
+    /// Localiza en la caché la copia completa de un target de streaming.
+    ///
+    /// Busca por el prefijo de identidad que usa `cache_file_path_for_target`
+    /// (track o proveedor) y valida el marcador `.done`: solo se encadena
+    /// audio íntegro, nunca un parcial creciendo. No resuelve red.
+    fn complete_cache_for_target<R: tauri::Runtime>(
+        app: &AppHandle<R>,
+        target: &StreamTarget,
+    ) -> Result<Option<PathBuf>, String> {
+        use sha2::Digest;
+
+        let dir = stream_cache::cache_dir(app)?;
+        let prefix = match target {
+            StreamTarget::Library(track_id) => format!("track-{track_id}-"),
+            StreamTarget::Provider(item) => {
+                let digest = sha2::Sha256::digest(item.service_track_id.as_bytes());
+                format!("provider-{}-{:x}-", item.service_id, digest)
+            }
+        };
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return Ok(None);
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            if !name.starts_with(&prefix) || name.ends_with(".done") || name.ends_with(".partial") {
+                continue;
+            }
+            if stream_cache::read_complete_cache(&path).is_some() {
+                return Ok(Some(path));
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// Lanza el prefetch de la siguiente entrada sin bloquear la carga actual.
+/// El evento `player:prefetch-state` publica `queued`, `unavailable` o
+/// `failed`: nunca se pretende que hubo encadenado cuando no lo hubo.
+pub fn spawn_gapless_prefetch<R: tauri::Runtime + 'static>(app: AppHandle<R>, seq: u64) {
+    tauri::async_runtime::spawn(async move {
+        let Some(app_state) = app.try_state::<crate::AppState>() else {
+            return;
+        };
+        let db = app_state.db.clone();
+        let outcome = {
+            let state = app.state::<PlayerState>();
+            state.prefetch_for_queue(&app, &db, seq).await
+        };
+        let payload = match outcome {
+            Ok(PrefetchOutcome::Queued { entry_id }) => PrefetchStatePayload {
+                seq,
+                state: "queued",
+                entry_id: Some(entry_id),
+                error: None,
+            },
+            Ok(PrefetchOutcome::Unavailable { entry_id, reason }) => PrefetchStatePayload {
+                seq,
+                state: "unavailable",
+                entry_id,
+                error: Some(reason),
+            },
+            Ok(PrefetchOutcome::Failed { entry_id, reason }) => PrefetchStatePayload {
+                seq,
+                state: "failed",
+                entry_id: Some(entry_id),
+                error: Some(reason),
+            },
+            Ok(PrefetchOutcome::Skipped) => return,
+            Err(error) => {
+                tracing::warn!("gapless: no se pudo preparar la siguiente pista: {error}");
+                PrefetchStatePayload {
+                    seq,
+                    state: "failed",
+                    entry_id: None,
+                    error: Some(error),
+                }
+            }
+        };
+        let _ = app.emit(PLAYER_PREFETCH_STATE_EVENT, payload);
+    });
 }
 
 /// Cliente HTTP para streaming: sin timeout global (una pista puede tardar
