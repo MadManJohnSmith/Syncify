@@ -25,6 +25,7 @@ vi.mock('../../api/player', () => ({
     onPlayerStreamState: vi.fn(),
     onPlayerEnded: vi.fn(),
     onPlayerAdvanced: vi.fn(),
+    onPlayerPrefetchState: vi.fn(() => Promise.resolve(() => {})),
     onPlayerQueueEntryChanged: vi.fn(),
     onPlayerModesChanged: vi.fn(),
 }));

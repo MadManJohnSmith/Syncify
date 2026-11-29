@@ -210,6 +210,49 @@ pub async fn reconcile_playlists(
     })
 }
 
+/// Marca UNA fuente de playlist como ausente (PL08 #161): el refresco manual
+/// de una playlist sabe que el proveedor ya no la lista sin necesitar el
+/// barrido completo de la cuenta. Devuelve `false` si la fuente no existe o ya
+/// estaba marcada.
+pub async fn mark_playlist_source_absent(
+    db: &SqlitePool,
+    account_id: i64,
+    service_playlist_id: &str,
+) -> Result<bool, sqlx::Error> {
+    let affected = sqlx::query(
+        "INSERT INTO sync_quarantine (playlist_source_id) \
+         SELECT ps.id FROM playlist_sources ps \
+         WHERE ps.account_id = ?1 AND ps.service_playlist_id = ?2 \
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(account_id)
+    .bind(service_playlist_id)
+    .execute(db)
+    .await?
+    .rows_affected();
+    Ok(affected > 0)
+}
+
+/// Retira la marca de ausencia de UNA fuente que el proveedor volvió a listar
+/// (PL08 #161). Es la operación inversa de [`mark_playlist_source_absent`].
+pub async fn mark_playlist_source_present(
+    db: &SqlitePool,
+    account_id: i64,
+    service_playlist_id: &str,
+) -> Result<bool, sqlx::Error> {
+    let affected = sqlx::query(
+        "DELETE FROM sync_quarantine WHERE playlist_source_id IN ( \
+             SELECT ps.id FROM playlist_sources ps \
+             WHERE ps.account_id = ?1 AND ps.service_playlist_id = ?2)",
+    )
+    .bind(account_id)
+    .bind(service_playlist_id)
+    .execute(db)
+    .await?
+    .rows_affected();
+    Ok(affected > 0)
+}
+
 /// Predicado SQL «la pertenencia `alias` está viva», para que los listados
 /// de otros módulos compartan la misma definición en vez de reescribirla.
 pub fn live_membership_sql(alias: &str) -> String {

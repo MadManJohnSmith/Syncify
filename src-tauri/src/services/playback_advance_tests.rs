@@ -32,6 +32,7 @@ use crate::commands::playback_queue::{
 use crate::commands::player::{
     player_load_track, player_pause, player_resume, player_seek, player_set_rate,
 };
+use crate::services::playback_session::PrefetchOutcome;
 use crate::services::playback_session::{
     begin_listen_session, lock_core, ListenCredit, PlayerState, LISTEN_THRESHOLD_SEC,
 };
@@ -677,4 +678,82 @@ async fn una_efimera_cruza_el_umbral_con_su_identidad_de_entrada() {
             service_track_id: "qobuz-preview-2".into(),
         })
     );
+}
+
+// ---------------------------------------------------------------------------
+// 5. Gapless (#136): el motor encadena y el ticker aplica la transición
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn el_relevo_gapless_avanza_la_cola_sin_player_ended_ni_recarga() {
+    let db = memory_pool().await;
+    let dir = tempfile::tempdir().expect("tmp");
+    let a = seed_track_with_file(&db, dir.path(), "A", 5.0).await;
+    let b = seed_track_with_file(&db, dir.path(), "B", 5.0).await;
+    let clock = VirtualClock::new();
+    let app = mock_advance_app_with_handle(db.clone(), &clock).await;
+    let (app, handle) = app;
+    let state = app.state::<PlayerState>();
+    let cache = app.state::<StreamCacheState>();
+
+    let ids = perform_enqueue(&db, &[a, b], false).await.unwrap();
+    perform_set_current(&db, &ids[0], a).await.unwrap();
+    // `state.open` (no el comando) evita el prefetch asíncrono del comando:
+    // el test controla cuándo se prepara la siguiente.
+    let seq_a = state
+        .open(app.handle(), &cache, &db, a, true, 1.0)
+        .await
+        .expect("carga A")
+        .seq;
+    let log_after_load = handle.log().len();
+
+    let outcome = state
+        .prefetch_for_queue(app.handle(), &db, seq_a)
+        .await
+        .expect("prefetch de B");
+    let PrefetchOutcome::Queued { entry_id } = outcome else {
+        panic!("la siguiente entrada debía quedar encadenada");
+    };
+    assert_eq!(entry_id, ids[1]);
+    // Encadenar no paró el transporte: solo se añadió una fuente al sink.
+    assert!(
+        !handle.log()[log_after_load..].iter().any(|op| op == "stop"),
+        "el prefetch no debe reiniciar el dispositivo ni vaciar la cola"
+    );
+
+    // A (5 s) termina en plena pista B: no hay `player:ended`, hay relevo.
+    let out = tick_step(&state, &clock, 6.0);
+    assert!(
+        out.ended.is_none(),
+        "el encadenado no debe reportar un fin con hueco"
+    );
+    let advanced = out.gapless_advanced.expect("relevo gapless");
+    assert_eq!(advanced.entry_id, ids[1]);
+    assert!(advanced.seq > seq_a, "el relevo abre una generación nueva");
+    let tick = out.tick.expect("tick de la pista encadenada");
+    assert_eq!(tick.seq, advanced.seq);
+    assert_eq!(tick.state, "playing");
+    assert!((tick.position_sec - 1.0).abs() < 1e-6, "B lleva ~1 s");
+
+    // La transición del agregado se aplica sin volver a cargar el motor.
+    let payload = super::run_gapless_advance(app.handle(), advanced.seq, &advanced.entry_id)
+        .await
+        .expect("avance gapless")
+        .expect("payload de avance");
+    assert_eq!(payload.seq, advanced.seq);
+    assert_eq!(payload.track_id, b);
+    assert_eq!(payload.entry_id, ids[1]);
+    assert!(
+        !handle.log()[log_after_load..].iter().any(|op| op == "stop"),
+        "aplicar la transición no debe recargar ni parar el motor"
+    );
+
+    let snapshot = perform_get_playback_queue(&db).await.unwrap();
+    assert_eq!(
+        snapshot.current.as_ref().expect("current B").entry_id,
+        ids[1]
+    );
+    assert_eq!(snapshot.pending.len(), 0);
+    assert_eq!(snapshot.history.last().expect("A").track_id, a);
+    assert!((snapshot.position_sec - 1.0).abs() < 1e-6);
 }

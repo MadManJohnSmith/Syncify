@@ -316,7 +316,7 @@ pub async fn remove_from_playlist(
 
 /// Núcleo testeable de `remove_from_playlist`: quita exactamente las
 /// ocurrencias indicadas por `(playlist_id, position)` —comprobando también el
-/// `track_id`— y deja las posiciones contiguas 1..N y `track_count` al día en
+/// `track_id`— y deja las posiciones contiguas 0..n-1 y `track_count` al día en
 /// la MISMA transacción (si la recompactación fallara, el borrado no se
 /// confirma).
 pub async fn remove_from_playlist_core(
@@ -392,7 +392,7 @@ pub struct PlaylistSanitizationStats {
 }
 
 /// TASK-107 / PL00: Transactionally sanitizes a single playlist:
-/// 1. Recompactar position secuencialmente 1..N usando técnica segura contra colisiones transitorias UNIQUE (staging negativo).
+/// 1. Recompactar position secuencialmente 0..n-1 usando técnica segura contra colisiones transitorias UNIQUE (staging negativo).
 /// 2. Sincronizar playlists.track_count = (SELECT COUNT(*) FROM playlist_tracks pt WHERE pt.playlist_id = playlists.id).
 ///
 /// PL00 (#153): las playlists admiten la misma pista repetida, así que la
@@ -422,16 +422,14 @@ pub async fn sanitize_single_playlist(
 }
 
 /// Recompacta las pistas de UNA playlist dentro de una conexión/transacción ya
-/// abierta: posiciones contiguas 1..N en el orden actual, y
+/// abierta: posiciones contiguas 0..n-1 en el orden actual, y
 /// `playlists.track_count` = número de OCURRENCIAS.
 ///
-/// PL02 (#155, #367): punto compartido de recompactación (quitar, sanear,
-/// alta). No es el ÚNICO sitio que escribe `position`: el reorden aplica su
-/// propia secuencia 1..N y las rutas de import pueden dejar posiciones
-/// 0-based (Apple Music) hasta la siguiente recompactación. Por eso
-/// `reconcile_playlist_track_counts` detecta también una playlist que empieza
-/// en 0. El staging negativo evita colisiones transitorias con
-/// `UNIQUE(playlist_id, position)` mientras se reasigna.
+/// PL08 (#161): el modelo canónico fija posiciones base 0 (ADR-0012, decisión
+/// 2). Es el punto compartido de recompactación (quitar, sanear, alta, pull);
+/// el reorden aplica su propia secuencia 0..n-1. El staging negativo evita
+/// colisiones transitorias con `UNIQUE(playlist_id, position)` mientras se
+/// reasigna.
 pub async fn recompact_playlist_tracks_in_conn(
     conn: &mut sqlx::SqliteConnection,
     playlist_id: i64,
@@ -452,9 +450,9 @@ pub async fn recompact_playlist_tracks_in_conn(
         .await
         .map_err(|e| format!("Failed to stage playlist track positions: {}", e))?;
 
-    // 3. Sequentially assign 1-indexed positions (1, 2, 3... N)
+    // 3. Sequentially assign 0-indexed positions (0, 1, 2... N-1)
     for (idx, (row_id,)) in remaining.iter().enumerate() {
-        let canonical_pos = (idx + 1) as i64;
+        let canonical_pos = idx as i64;
         sqlx::query("UPDATE playlist_tracks SET position = ? WHERE id = ?")
             .bind(canonical_pos)
             .bind(row_id)
@@ -485,7 +483,7 @@ pub async fn recompact_playlist_tracks_in_conn(
 /// y el contador que la UI lee en `get_playlists` (`p.track_count`) se queda
 /// congelado. La cascada además deja huecos en `position` (1, 3, 4…), que es
 /// la otra mitad del mismo defecto: por eso delega en `sanitize_single_playlist`,
-/// que deduplica, recompacta 1..N y sincroniza el contador en una transacción.
+/// que recompacta 0..n-1 y sincroniza el contador en una transacción.
 ///
 /// Devuelve cuántas playlists corrigió.
 pub async fn reconcile_playlist_track_counts(pool: &sqlx::SqlitePool) -> Result<usize, String> {
@@ -496,8 +494,8 @@ pub async fn reconcile_playlist_track_counts(pool: &sqlx::SqlitePool) -> Result<
         LEFT JOIN playlist_tracks pt ON pt.playlist_id = p.id
         GROUP BY p.id
         HAVING p.track_count != COUNT(pt.id)
-            OR COALESCE(MAX(pt.position), 0) != COUNT(pt.id)
-            OR COALESCE(MIN(pt.position), 1) != 1
+            OR COALESCE(MAX(pt.position), -1) != COUNT(pt.id) - 1
+            OR COALESCE(MIN(pt.position), 0) != 0
         "#,
     )
     .fetch_all(pool)
@@ -513,7 +511,7 @@ pub async fn reconcile_playlist_track_counts(pool: &sqlx::SqlitePool) -> Result<
     Ok(reconciled)
 }
 
-/// TASK-79 & TASK-107: Recompact playlist positions to be strictly 1-indexed, sequential, and gap-free (1, 2, 3... N).
+/// PL08 (#161): Recompact playlist positions to be strictly 0-indexed, sequential, and gap-free (0, 1, 2... N-1).
 /// Atomically purges duplicate tracks within the playlist, recompacts positions, and reconciles `playlists.track_count`.
 pub async fn recompact_playlist_positions(
     pool: &sqlx::SqlitePool,
@@ -525,7 +523,7 @@ pub async fn recompact_playlist_positions(
 }
 
 /// TASK-107: Transactionally sanitizes all playlists across the library:
-/// 1. Recompactar position a secuencia contigua 1..N sin huecos para todas las playlists.
+/// 1. Recompactar position a secuencia contigua 0..n-1 sin huecos para todas las playlists.
 /// 2. Sincronizar playlists.track_count con el conteo real en playlist_tracks.
 /// 3. Desambiguar colisiones de nombres de playlists bajo la misma cuenta (account_id, LOWER(TRIM(name))).
 ///
@@ -542,8 +540,8 @@ pub async fn sanitize_playlists_in_pool(
 
     let duplicate_tracks_purged: usize = 0;
 
-    // 1. Recompactar position a secuencia contigua 1..N sin huecos
-    // 1a. Crear staging temporal con nueva posición 1-indexed
+    // 1. Recompactar position a secuencia contigua 0..n-1 sin huecos
+    // 1a. Crear staging temporal con nueva posición 0-indexed
     sqlx::query("DROP TABLE IF EXISTS _playlist_tracks_recompact")
         .execute(&mut *tx)
         .await
@@ -569,7 +567,7 @@ pub async fn sanitize_playlists_in_pool(
             ROW_NUMBER() OVER (
                 PARTITION BY playlist_id
                 ORDER BY position ASC, added_at ASC, id ASC
-            )
+            ) - 1
         FROM playlist_tracks
         "#,
     )
@@ -583,7 +581,7 @@ pub async fn sanitize_playlists_in_pool(
         .await
         .map_err(|e| format!("Failed to stage playlist positions to negative: {}", e))?;
 
-    // 1c. Aplicar nuevas posiciones 1-indexed desde la tabla staging
+    // 1c. Aplicar nuevas posiciones 0-indexed desde la tabla staging
     sqlx::query(
         r#"
         UPDATE playlist_tracks
@@ -785,9 +783,9 @@ pub async fn reorder_playlist_tracks(
 /// Núcleo testeable de `reorder_playlist_tracks`.
 ///
 /// Contrato único: el payload enumera TODAS las ocurrencias actuales de la
-/// playlist y `new_position` es su destino 1..N. Cada entrada se mapea a una
+/// playlist y `new_position` es su destino 0..n-1. Cada entrada se mapea a una
 /// fila concreta de `playlist_tracks` (no a un `track_id`, que puede repetirse)
-/// y la base queda en la secuencia contigua 1..N con `track_count` igual al
+/// y la base queda en la secuencia contigua 0..n-1 con `track_count` igual al
 /// número de ocurrencias. Un payload incompleto, con pistas de más o con
 /// `new_position` duplicada/fuera de rango no toca nada y devuelve error.
 pub async fn reorder_playlist_tracks_core(
@@ -831,15 +829,17 @@ pub async fn reorder_playlist_tracks_core(
         ));
     }
 
-    // `new_position` es el destino 1..N, no solo una clave de orden: debe ser
+    // `new_position` es el destino 0..n-1, no solo una clave de orden: debe ser
     // único y cubrir exactamente el rango.
     let total = rows.len() as i64;
     let mut seen_positions: std::collections::HashSet<i64> = std::collections::HashSet::new();
     for item in positions {
-        if item.new_position < 1 || item.new_position > total {
+        if item.new_position < 0 || item.new_position >= total {
             return Err(format!(
-                "new_position {} is out of range 1..={} for playlist {}",
-                item.new_position, total, playlist_id
+                "new_position {} is out of range 0..{} for playlist {}",
+                item.new_position,
+                total - 1,
+                playlist_id
             ));
         }
         if !seen_positions.insert(item.new_position) {
@@ -875,7 +875,7 @@ pub async fn reorder_playlist_tracks_core(
         desired.push(row_id);
     }
 
-    // Staging negativo → asignación canónica 1..N en una sola pasada.
+    // Staging negativo → asignación canónica 0..n-1 en una sola pasada.
     sqlx::query("UPDATE playlist_tracks SET position = -(id + 1) WHERE playlist_id = ?")
         .bind(playlist_id)
         .execute(&mut *tx)
@@ -884,7 +884,7 @@ pub async fn reorder_playlist_tracks_core(
 
     for (index, row_id) in desired.iter().enumerate() {
         sqlx::query("UPDATE playlist_tracks SET position = ? WHERE id = ?")
-            .bind(index as i64 + 1)
+            .bind(index as i64)
             .bind(row_id)
             .execute(&mut *tx)
             .await
@@ -1947,8 +1947,8 @@ async fn match_entry_to_track(
 
 /// Núcleo testeable del import FE-6: parsea `content` según la extensión de
 /// `file_name`, hace matching contra la biblioteca local y crea la playlist
-/// con las pistas enlazadas (posiciones 1..N). NO inventa pistas: las entradas
-/// sin match se reportan en `unmatched`.
+/// con las pistas enlazadas (posiciones 0..n-1). NO inventa pistas: las
+/// entradas sin match se reportan en `unmatched`.
 pub async fn import_playlist_from_file_core(
     pool: &sqlx::SqlitePool,
     file_name: &str,
@@ -2046,7 +2046,7 @@ pub async fn import_playlist_from_file_core(
         )
         .bind(playlist_id)
         .bind(track_id)
-        .bind((idx + 1) as i64)
+        .bind(idx as i64)
         .execute(&mut *tx)
         .await
         .map_err(|e| format!("Failed to add imported track to playlist: {}", e))?;
@@ -3164,7 +3164,7 @@ async fn evaluate_smart_track_ids(
 }
 
 /// Reemplaza la pertenencia materializada de una smart playlist con posiciones
-/// contiguas 1..N dentro de la transacción del guardado.
+/// contiguas 0..n-1 dentro de la transacción del guardado.
 async fn replace_smart_playlist_tracks(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     playlist_id: i64,
@@ -3184,7 +3184,7 @@ async fn replace_smart_playlist_tracks(
         )
         .bind(playlist_id)
         .bind(track_id)
-        .bind((idx + 1) as i64)
+        .bind(idx as i64)
         .execute(&mut **tx)
         .await
         .map_err(|e| format!("Failed to add track to smart playlist: {}", e))?;

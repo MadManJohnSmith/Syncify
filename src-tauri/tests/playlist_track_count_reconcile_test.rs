@@ -119,8 +119,8 @@ async fn cascade_delete_leaves_track_count_stale() {
     let playlist_id = add_playlist(&pool, "Stale").await;
     let t1 = add_track(&pool, "Track 1").await;
     let t2 = add_track(&pool, "Track 2").await;
-    add_to_playlist(&pool, playlist_id, t1, 1).await;
-    add_to_playlist(&pool, playlist_id, t2, 2).await;
+    add_to_playlist(&pool, playlist_id, t1, 0).await;
+    add_to_playlist(&pool, playlist_id, t2, 1).await;
     sqlx::query("UPDATE playlists SET track_count = 2 WHERE id = ?")
         .bind(playlist_id)
         .execute(&pool)
@@ -146,8 +146,8 @@ async fn reconcile_restores_count_after_cascade_delete() {
     let playlist_id = add_playlist(&pool, "Cascade").await;
     let t1 = add_track(&pool, "Track 1").await;
     let t2 = add_track(&pool, "Track 2").await;
-    add_to_playlist(&pool, playlist_id, t1, 1).await;
-    add_to_playlist(&pool, playlist_id, t2, 2).await;
+    add_to_playlist(&pool, playlist_id, t1, 0).await;
+    add_to_playlist(&pool, playlist_id, t2, 1).await;
     sqlx::query("UPDATE playlists SET track_count = 2 WHERE id = ?")
         .bind(playlist_id)
         .execute(&pool)
@@ -163,8 +163,8 @@ async fn reconcile_restores_count_after_cascade_delete() {
     let fixed = reconcile_playlist_track_counts(&pool).await.unwrap();
     assert_eq!(fixed, 1);
     assert_eq!(stored_count(&pool, playlist_id).await, 1);
-    // La cascada dejó un hueco: la posición debe volver a ser 1..N.
-    assert_eq!(stored_positions(&pool, playlist_id).await, vec![1]);
+    // La cascada dejó un hueco: la posición debe volver a 0..n-1.
+    assert_eq!(stored_positions(&pool, playlist_id).await, vec![0]);
 }
 
 #[tokio::test]
@@ -173,7 +173,7 @@ async fn reconcile_zeroes_a_playlist_emptied_by_cascade() {
 
     let playlist_id = add_playlist(&pool, "Emptied").await;
     let t1 = add_track(&pool, "Only track").await;
-    add_to_playlist(&pool, playlist_id, t1, 1).await;
+    add_to_playlist(&pool, playlist_id, t1, 0).await;
     sqlx::query("UPDATE playlists SET track_count = 1 WHERE id = ?")
         .bind(playlist_id)
         .execute(&pool)
@@ -198,8 +198,8 @@ async fn reconcile_is_idempotent_on_healthy_playlists() {
     let playlist_id = add_playlist(&pool, "Healthy").await;
     let t1 = add_track(&pool, "A").await;
     let t2 = add_track(&pool, "B").await;
-    add_to_playlist(&pool, playlist_id, t1, 1).await;
-    add_to_playlist(&pool, playlist_id, t2, 2).await;
+    add_to_playlist(&pool, playlist_id, t1, 0).await;
+    add_to_playlist(&pool, playlist_id, t2, 1).await;
     sqlx::query("UPDATE playlists SET track_count = 2 WHERE id = ?")
         .bind(playlist_id)
         .execute(&pool)
@@ -208,7 +208,7 @@ async fn reconcile_is_idempotent_on_healthy_playlists() {
 
     assert_eq!(reconcile_playlist_track_counts(&pool).await.unwrap(), 0);
     assert_eq!(stored_count(&pool, playlist_id).await, 2);
-    assert_eq!(stored_positions(&pool, playlist_id).await, vec![1, 2]);
+    assert_eq!(stored_positions(&pool, playlist_id).await, vec![0, 1]);
 }
 
 #[tokio::test]
@@ -220,8 +220,8 @@ async fn reconcile_only_repairs_the_broken_playlist() {
 
     let h1 = add_track(&pool, "H1").await;
     let h2 = add_track(&pool, "H2").await;
-    add_to_playlist(&pool, healthy_id, h1, 1).await;
-    add_to_playlist(&pool, healthy_id, h2, 2).await;
+    add_to_playlist(&pool, healthy_id, h1, 0).await;
+    add_to_playlist(&pool, healthy_id, h2, 1).await;
     sqlx::query("UPDATE playlists SET track_count = 2 WHERE id = ?")
         .bind(healthy_id)
         .execute(&pool)
@@ -229,7 +229,7 @@ async fn reconcile_only_repairs_the_broken_playlist() {
         .unwrap();
 
     let b1 = add_track(&pool, "B1").await;
-    add_to_playlist(&pool, broken_id, b1, 1).await;
+    add_to_playlist(&pool, broken_id, b1, 0).await;
     sqlx::query("UPDATE playlists SET track_count = 7 WHERE id = ?")
         .bind(broken_id)
         .execute(&pool)
@@ -240,5 +240,5 @@ async fn reconcile_only_repairs_the_broken_playlist() {
     assert_eq!(fixed, 1);
     assert_eq!(stored_count(&pool, broken_id).await, 1);
     assert_eq!(stored_count(&pool, healthy_id).await, 2);
-    assert_eq!(stored_positions(&pool, healthy_id).await, vec![1, 2]);
+    assert_eq!(stored_positions(&pool, healthy_id).await, vec![0, 1]);
 }

@@ -85,6 +85,8 @@ function searchResponse(): CatalogSearchResponse {
                 provider: 'qobuz',
                 service_id: 2,
                 account_id: 7,
+                supports_playback: true,
+                supports_download: true,
                 tracks: page([discoveryTrack, homeworkTrack]),
                 albums: page([discoveryAlbum]),
                 artists: page([daftPunk]),
@@ -93,6 +95,8 @@ function searchResponse(): CatalogSearchResponse {
                 provider: 'tidal',
                 service_id: 3,
                 account_id: null,
+                supports_playback: true,
+                supports_download: true,
                 tracks: page([] as CatalogTrack[]),
                 albums: {
                     error: {
@@ -102,6 +106,32 @@ function searchResponse(): CatalogSearchResponse {
                     },
                 },
                 artists: page([] as CatalogArtist[]),
+            },
+        ],
+    };
+}
+
+const spotifyTrack: CatalogTrack = {
+    ...discoveryTrack,
+    id: 'sp-track-1',
+    isrc: 'GBDUW0000059',
+};
+
+function searchResponseWithSpotify(): CatalogSearchResponse {
+    return {
+        query: 'daft punk',
+        page: { offset: 0, limit: 20 },
+        providers: [
+            ...searchResponse().providers,
+            {
+                provider: 'spotify',
+                service_id: 6,
+                account_id: 9,
+                supports_playback: false,
+                supports_download: false,
+                tracks: page([spotifyTrack]),
+                albums: page([discoveryAlbum]),
+                artists: page([daftPunk]),
             },
         ],
     };
@@ -117,10 +147,14 @@ const artistAlbums: CatalogSection<CatalogAlbum> = {
 
 type Call = { cmd: string; args: Record<string, unknown> | undefined };
 
-async function openProviders(query: string, calls: Call[] = []) {
+async function openProviders(
+    query: string,
+    calls: Call[] = [],
+    response: CatalogSearchResponse = searchResponse(),
+) {
     mockInvoke((cmd, args) => {
         calls.push({ cmd, args });
-        if (cmd === 'catalog_search') return searchResponse();
+        if (cmd === 'catalog_search') return response;
         if (cmd === 'catalog_album_tracks') return albumTracks;
         if (cmd === 'catalog_artist_albums') return artistAlbums;
         return null;
@@ -272,6 +306,42 @@ describe('SearchView — pestaña Proveedores (P10b #409)', () => {
 
         expect(calls.filter(call => call.cmd === 'catalog_album_tracks')).toHaveLength(1);
         expect(first('catalog-album-title')?.textContent).toContain('Discovery');
+    });
+
+    it('no ofrece reproducir en Spotify y muestra su capacidad real', async () => {
+        await openProviders('daft punk', [], searchResponseWithSpotify());
+
+        const spotify = document.body.querySelector('[data-provider="spotify"]') as HTMLElement;
+        expect(spotify).not.toBeNull();
+        expect(
+            spotify.querySelector('[data-testid="catalog-provider-capability"]')?.textContent,
+        ).toContain('catalog only');
+        expect(spotify.querySelector('[data-testid="catalog-play-track"]')).toBeNull();
+        expect(spotify.querySelector('[data-testid="catalog-queue-track"]')).toBeNull();
+        const download = spotify.querySelector(
+            '[data-testid="catalog-download-track"]',
+        ) as HTMLButtonElement;
+        expect(download.disabled).toBe(true);
+        expect(download.getAttribute('title')).toContain("can't deliver downloads");
+
+        // El proveedor con stream conserva sus acciones.
+        const qobuz = document.body.querySelector('[data-provider="qobuz"]') as HTMLElement;
+        expect(qobuz.querySelector('[data-testid="catalog-play-track"]')).not.toBeNull();
+    });
+
+    it('la ficha de un álbum Spotify no ofrece reproducir y marca la descarga como no disponible', async () => {
+        await openProviders('daft punk', [], searchResponseWithSpotify());
+
+        const spotify = document.body.querySelector('[data-provider="spotify"]') as HTMLElement;
+        (spotify.querySelector('[data-testid="catalog-album"]') as HTMLElement).click();
+        await flushPromises();
+        await flushPromises();
+
+        expect(first('catalog-detail-capability')?.textContent).toContain('catalog only');
+        expect(first('catalog-detail-play')).toBeNull();
+        expect(first('catalog-detail-queue')).toBeNull();
+        expect((first('catalog-detail-download') as HTMLButtonElement).disabled).toBe(true);
+        expect((first('catalog-detail-download-album') as HTMLButtonElement).disabled).toBe(true);
     });
 
     it('muestra un fallo completo como error y permite reintentar', async () => {

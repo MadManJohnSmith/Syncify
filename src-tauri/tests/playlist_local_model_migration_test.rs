@@ -450,7 +450,7 @@ async fn las_consultas_del_modelo_local_conservan_repeticiones_y_sin_cuenta() {
     .expect("repetición insertada");
 
     // La sanitización global ya no purga duplicados: conserva ambas
-    // ocurrencias, recompacta 1..N y sincroniza el contador.
+    // ocurrencias, recompacta 0..n-1 y sincroniza el contador.
     let stats = sanitize_playlists_in_pool(&pool)
         .await
         .expect("sanitización global");
@@ -467,7 +467,7 @@ async fn las_consultas_del_modelo_local_conservan_repeticiones_y_sin_cuenta() {
     .expect("filas de la local tras sanitizar");
     assert_eq!(
         rows,
-        vec![(track_a, 1), (track_a, 2)],
+        vec![(track_a, 0), (track_a, 1)],
         "la repetición sobrevive"
     );
     let count: i64 = sqlx::query_scalar("SELECT track_count FROM playlists WHERE id = ?")

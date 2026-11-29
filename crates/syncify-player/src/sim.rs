@@ -10,11 +10,15 @@
 //! - el seek satura en el final de la pista (y es un no-op `Ok` sin fuente);
 //! - llegar al final «vacía la cola» (`empty`) sin descargar la pista, que es
 //!   como el motor distingue el fin natural (`track_ended`) del `stop()`;
-//! - la posición se congela en la duración al llegar al final.
+//! - la posición se congela en la duración al llegar al final;
+//! - `append` añade la fuente DETRÁS de la actual, como el `Player` de rodio:
+//!   con dos fuentes encoladas la primera termina y la segunda empieza en el
+//!   mismo reloj, sin hueco. [`SimHandle::queued`] expone cuántas quedan.
 //!
 //! No decodifica en streaming ni produce audio: la fuente entregada por el
 //! motor se consume para leer su duración declarada y nada más.
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -49,14 +53,14 @@ impl VirtualClock {
 
 /// Estado del backend simulado.
 struct SimState {
-    /// Posición latcheada (segundos de pista, ya con la velocidad aplicada).
+    /// Fuentes encoladas en orden de reproducción (la primera es la actual).
+    /// `None` = duración desconocida (nunca termina en el reloj virtual).
+    queue: VecDeque<Option<f64>>,
+    /// Posición latcheada dentro de la fuente actual (ya con la velocidad).
     pos_secs: f64,
     /// Hora virtual en la que empezó el tramo en reproducción actual.
     anchor_secs: f64,
     paused: bool,
-    has_source: bool,
-    /// Duración declarada por la fuente (`None` = sin duración conocida).
-    duration: Option<f64>,
     speed: f32,
     /// Registro de operaciones de transporte, para congelar la coreografía del
     /// motor en los tests (`log()`).
@@ -64,19 +68,56 @@ struct SimState {
 }
 
 impl SimState {
-    /// Incorpora el avance virtual pendiente a la posición latcheada.
+    /// Consume las fuentes que ya llegaron a su final (incluido el caso de un
+    /// seek exacto al final) y deja la posición del último en su duración.
+    fn prune_finished(&mut self) {
+        while let Some(Some(duration)) = self.queue.front().copied() {
+            if self.pos_secs < duration {
+                break;
+            }
+            self.queue.pop_front();
+            if self.queue.is_empty() {
+                self.pos_secs = duration;
+                break;
+            }
+            self.pos_secs = 0.0;
+        }
+    }
+
+    /// Incorpora el avance virtual pendiente a la posición latcheada. Si la
+    /// pista actual termina y hay otra encolada, la consume y sigue contando
+    /// el resto del intervalo en la siguiente (encadenado sin silencio).
     fn fold(&mut self, now: f64) {
-        if self.has_source && !self.paused {
-            self.pos_secs += (now - self.anchor_secs) * self.speed as f64;
-            if let Some(d) = self.duration {
-                self.pos_secs = self.pos_secs.min(d);
+        self.prune_finished();
+        if !self.paused && !self.queue.is_empty() {
+            let mut delta = ((now - self.anchor_secs) * self.speed as f64).max(0.0);
+            while delta > 0.0 {
+                let Some(head) = self.queue.front().copied() else {
+                    break;
+                };
+                let Some(duration) = head else {
+                    self.pos_secs += delta;
+                    break;
+                };
+                let remaining = (duration - self.pos_secs).max(0.0);
+                if delta < remaining {
+                    self.pos_secs += delta;
+                    delta = 0.0;
+                } else {
+                    delta -= remaining;
+                    self.queue.pop_front();
+                    if self.queue.is_empty() {
+                        // Como el `Player` real: la última fuente deja la
+                        // posición congelada en su duración.
+                        self.pos_secs = duration;
+                        break;
+                    } else {
+                        self.pos_secs = 0.0;
+                    }
+                }
             }
         }
         self.anchor_secs = now;
-    }
-
-    fn ended(&self) -> bool {
-        self.duration.is_some_and(|d| self.pos_secs >= d)
     }
 }
 
@@ -91,11 +132,10 @@ impl SimulatedBackend {
         Self {
             clock,
             state: Arc::new(Mutex::new(SimState {
+                queue: VecDeque::new(),
                 pos_secs: 0.0,
                 anchor_secs: 0.0,
                 paused: false,
-                has_source: false,
-                duration: None,
                 speed: 1.0,
                 log: Vec::new(),
             })),
@@ -133,6 +173,15 @@ impl SimHandle {
     pub fn speed(&self) -> f32 {
         self.state.lock().map(|state| state.speed).unwrap_or(1.0)
     }
+
+    /// Fuentes que siguen encoladas (la actual incluida), como `Player::len`.
+    pub fn queued(&self) -> usize {
+        let Ok(mut state) = self.state.lock() else {
+            return 0;
+        };
+        state.prune_finished();
+        state.queue.len()
+    }
 }
 
 impl PlaybackBackend for SimulatedBackend {
@@ -142,9 +191,13 @@ impl PlaybackBackend for SimulatedBackend {
         let now = self.clock.now();
         if let Ok(mut state) = self.state.lock() {
             state.fold(now);
-            state.has_source = true;
-            state.pos_secs = 0.0;
-            state.duration = duration;
+            // Solo resetear la posición si la cola estaba vacía: encadenar la
+            // siguiente NO debe rebobinar la pista que está sonando.
+            let was_empty = state.queue.is_empty();
+            state.queue.push_back(duration);
+            if was_empty {
+                state.pos_secs = 0.0;
+            }
             state.log.push("append".to_string());
         }
     }
@@ -175,7 +228,8 @@ impl PlaybackBackend for SimulatedBackend {
         let now = self.clock.now();
         if let Ok(mut state) = self.state.lock() {
             state.fold(now);
-            state.has_source = false;
+            state.queue.clear();
+            state.pos_secs = 0.0;
             state.log.push("stop".to_string());
         }
     }
@@ -198,13 +252,11 @@ impl PlaybackBackend for SimulatedBackend {
     fn try_seek(&self, pos: Duration) -> Result<(), SeekError> {
         let now = self.clock.now();
         if let Ok(mut state) = self.state.lock() {
-            if state.has_source {
-                state.fold(now);
-                let target = pos.as_secs_f64();
-                state.pos_secs = match state.duration {
-                    Some(d) => target.min(d),
-                    None => target,
-                };
+            state.fold(now);
+            if let Some(Some(duration)) = state.queue.front().copied() {
+                state.pos_secs = pos.as_secs_f64().min(duration);
+            } else if !state.queue.is_empty() {
+                state.pos_secs = pos.as_secs_f64();
             }
             // Sin fuente en cola rodio no hace nada y devuelve Ok.
             state.log.push(format!("try_seek({})", pos.as_secs_f64()));
@@ -231,8 +283,19 @@ impl PlaybackBackend for SimulatedBackend {
             .lock()
             .map(|mut state| {
                 state.fold(now);
-                !state.has_source || state.ended()
+                state.queue.is_empty()
             })
             .unwrap_or(true)
+    }
+
+    fn queued_sources(&self) -> usize {
+        let now = self.clock.now();
+        self.state
+            .lock()
+            .map(|mut state| {
+                state.fold(now);
+                state.queue.len()
+            })
+            .unwrap_or(0)
     }
 }

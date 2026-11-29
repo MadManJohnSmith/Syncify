@@ -51,6 +51,11 @@
               :class="statusClass(provider)"
               data-testid="catalog-provider-status"
             >{{ statusLabel(provider) }}</span>
+            <span
+              class="text-[11px] px-1.5 py-0.5 rounded-full border border-gray-300/60 dark:border-border-dark text-text-secondary shrink-0"
+              :title="`Capabilities: ${capabilityLabel(provider)}`"
+              data-testid="catalog-provider-capability"
+            >{{ capabilityLabel(provider) }}</span>
           </div>
           <span v-if="provider.account_id !== null" class="text-[11px] text-text-secondary shrink-0">
             account #{{ provider.account_id }}
@@ -91,6 +96,7 @@
                 <span class="text-xs text-text-secondary font-mono shrink-0">{{ formatDuration(track.duration_ms) }}</span>
                 <div class="flex items-center gap-1 shrink-0 opacity-0 group-hover:opacity-100 focus-within:opacity-100">
                   <button
+                    v-if="provider.supports_playback"
                     @click="emit('play', track, provider)"
                     class="p-1.5 rounded-full hover:bg-gray-100 dark:hover:bg-surface-highlight/60 text-text-secondary hover:text-primary"
                     title="Play from catalog"
@@ -99,6 +105,7 @@
                     <span class="material-symbols-outlined text-[18px]">play_arrow</span>
                   </button>
                   <button
+                    v-if="provider.supports_playback"
                     @click="emit('queue', track, provider)"
                     class="p-1.5 rounded-full hover:bg-gray-100 dark:hover:bg-surface-highlight/60 text-text-secondary hover:text-primary"
                     title="Add to play queue"
@@ -108,8 +115,9 @@
                   </button>
                   <button
                     @click="emit('download', track, provider)"
-                    class="p-1.5 rounded-full hover:bg-gray-100 dark:hover:bg-surface-highlight/60 text-text-secondary hover:text-primary"
-                    title="Download from catalog"
+                    :disabled="!provider.supports_download"
+                    class="p-1.5 rounded-full hover:bg-gray-100 dark:hover:bg-surface-highlight/60 text-text-secondary hover:text-primary disabled:opacity-40 disabled:cursor-not-allowed"
+                    :title="downloadTitle(provider)"
                     data-testid="catalog-download-track"
                   >
                     <span class="material-symbols-outlined text-[18px]">download</span>
@@ -151,8 +159,9 @@
                 </span>
                 <button
                   @click.stop="emit('downloadAlbum', album, provider)"
-                  class="p-1.5 rounded-full shrink-0 hover:bg-gray-100 dark:hover:bg-surface-highlight/60 text-text-secondary hover:text-primary"
-                  title="Download album from catalog"
+                  :disabled="!provider.supports_download"
+                  class="p-1.5 rounded-full shrink-0 hover:bg-gray-100 dark:hover:bg-surface-highlight/60 text-text-secondary hover:text-primary disabled:opacity-40 disabled:cursor-not-allowed"
+                  :title="downloadTitle(provider)"
                   data-testid="catalog-download-album"
                 >
                   <span class="material-symbols-outlined text-[18px]">download</span>
@@ -217,6 +226,7 @@
  * resultados» (ADR-0010, decisión 5 y enmienda 6).
  */
 import TrackCover from '@/components/TrackCover.vue'
+import { catalogCapabilityLabel, catalogDownloadTitle } from '@/utils/catalogCapability'
 import { catalogFailureLabel } from '@/utils/catalogFailure'
 import type {
   CatalogAlbum,
@@ -293,6 +303,15 @@ function hasSection<T>(section: CatalogSection<T>): boolean {
 function isEmptyAndHealthy(provider: CatalogProviderSearch): boolean {
   return failures(provider).length === 0
     && sections(provider).every(section => (section.page?.items.length ?? 0) === 0)
+}
+
+/** Capacidad real del proveedor; Spotify se muestra como catálogo puro. */
+function capabilityLabel(provider: CatalogProviderSearch): string {
+  return catalogCapabilityLabel(provider)
+}
+
+function downloadTitle(provider: CatalogProviderSearch): string {
+  return catalogDownloadTitle(provider)
 }
 
 function formatDuration(ms: number | null): string {

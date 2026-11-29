@@ -49,9 +49,12 @@ pub async fn player_load_track<R: tauri::Runtime>(
     autoplay: bool,
     volume: f64,
 ) -> Result<PlayerLoadResult, String> {
-    state
+    let result = state
         .open(&app, &cache, &app_state.db, track_id, autoplay, volume)
-        .await
+        .await?;
+    // #136: con la pista ya sonando, deja preparada la siguiente de la cola.
+    crate::services::playback_session::spawn_gapless_prefetch(app.clone(), result.seq);
+    Ok(result)
 }
 
 /// Carga una entrada de cola por su identidad, sea de biblioteca o efímera.
@@ -67,7 +70,7 @@ pub async fn player_load_queue_entry<R: tauri::Runtime>(
 ) -> Result<PlayerLoadResult, String> {
     let entry =
         crate::commands::playback_queue::perform_get_queue_entry(&app_state.db, &entry_id).await?;
-    if entry.track_id > 0 {
+    let result = if entry.track_id > 0 {
         state
             .open(
                 &app,
@@ -77,7 +80,7 @@ pub async fn player_load_queue_entry<R: tauri::Runtime>(
                 autoplay,
                 volume,
             )
-            .await
+            .await?
     } else {
         let service_id = entry
             .service_id
@@ -98,8 +101,10 @@ pub async fn player_load_queue_entry<R: tauri::Runtime>(
                 autoplay,
                 volume,
             )
-            .await
-    }
+            .await?
+    };
+    crate::services::playback_session::spawn_gapless_prefetch(app.clone(), result.seq);
+    Ok(result)
 }
 
 /// Pausa (no-op si no hay nada sonando).
@@ -227,6 +232,11 @@ pub fn spawn_player_ticker<R: tauri::Runtime>(app: &AppHandle<R>) {
                 // La UI ya no orquesta el fin de pista; sincroniza su vista
                 // con `player:advanced`.
                 crate::services::playback_advance::spawn_auto_advance(app.clone(), payload.seq);
+            }
+            if let Some(advanced) = out.gapless_advanced {
+                // #136: el motor ya encadenó la siguiente sin hueco; aquí solo
+                // se aplica la transición del agregado y se publica el avance.
+                crate::services::playback_advance::spawn_gapless_advance(app.clone(), advanced);
             }
             if let Some(credit) = out.listen_credit {
                 // P01/P03: el backend acumula 30 s reales. Una efímera se

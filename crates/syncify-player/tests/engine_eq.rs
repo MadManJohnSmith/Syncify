@@ -98,6 +98,10 @@ impl PlaybackBackend for CapturingBackend {
     fn empty(&self) -> bool {
         !self.state.lock().expect("capture state").has_source
     }
+
+    fn queued_sources(&self) -> usize {
+        usize::from(self.state.lock().expect("capture state").has_source)
+    }
 }
 
 fn rms(samples: &[f32]) -> f32 {

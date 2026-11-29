@@ -85,6 +85,22 @@ pub enum PlaylistConflictOutcome {
     LocalKept,
     /// Se dejó evidencia `needs_review` y no se pisó el valor local.
     ReviewQueued,
+    /// La playlist tiene tombstone: el pull no escribe nada (PL08 #161).
+    SkippedDeleted,
+}
+
+/// Un tombstone (`playlists.deleted_at`) gana sobre cualquier pull: la fila
+/// sigue ocupando su identidad remota para que el sync no la recree, pero su
+/// contenido ya no existe para el usuario. Todo punto de entrada del pull lo
+/// consulta antes de escribir pistas, fuentes o metadatos (PL08 #161).
+pub async fn playlist_is_tombstoned(db: &SqlitePool, playlist_id: i64) -> Result<bool, String> {
+    let deleted_at: Option<Option<String>> =
+        sqlx::query_scalar("SELECT deleted_at FROM playlists WHERE id = ?")
+            .bind(playlist_id)
+            .fetch_optional(db)
+            .await
+            .map_err(|e| format!("Failed to read playlist tombstone: {e}"))?;
+    Ok(deleted_at.flatten().is_some())
 }
 
 /// Una fila de la cola de revisión de conflictos de playlist (#403).
@@ -513,6 +529,17 @@ pub async fn apply_provider_playlist_membership_from_local_snapshot(
     local_tracks_before_sync: &[i64],
     observation_complete: bool,
 ) -> Result<PlaylistConflictOutcome, String> {
+    // PL08 (#161): el tombstone gana antes que cualquier modo de conflicto.
+    // Un pull que llegue después del borrado no debe resucitar ni el contenido
+    // ni la huella del proveedor.
+    if playlist_is_tombstoned(db, playlist_id).await? {
+        tracing::debug!(
+            playlist_id,
+            "pull: playlist tombstoneada; no se aplica la pertenencia del proveedor"
+        );
+        return Ok(PlaylistConflictOutcome::SkippedDeleted);
+    }
+
     let mode = get_playlist_conflict_mode(db, playlist_id).await?;
     let current_tracks = read_playlist_track_ids(db, playlist_id).await?;
 
@@ -646,7 +673,7 @@ async fn replace_playlist_tracks(
         )
         .bind(playlist_id)
         .bind(track_id)
-        .bind((index + 1) as i64)
+        .bind(index as i64)
         .bind(added_at)
         .execute(&mut *tx)
         .await
@@ -714,6 +741,29 @@ pub async fn finish_playlist_import(
     provider_track_ids: &[i64],
     local_tracks_before_sync: &[i64],
 ) -> bool {
+    // PL08 (#161): deletion wins. El upsert ya devuelve `None` para una
+    // playlist tombstoneada, pero este cierre también lo comprueba: cualquier
+    // ruta que llegue aquí con un id borrado no escribe pertenencia, huella,
+    // estado de expansión ni canónica.
+    match playlist_is_tombstoned(db, playlist_id).await {
+        Ok(true) => {
+            tracing::debug!(
+                playlist_id,
+                "pull: playlist tombstoneada; se omite el cierre de la importación"
+            );
+            return false;
+        }
+        Ok(false) => {}
+        Err(error) => {
+            tracing::warn!(
+                playlist_id,
+                %error,
+                "pull: no se pudo comprobar el tombstone; se omite el cierre"
+            );
+            return false;
+        }
+    }
+
     // Restaurar pertenencia con una lista a la que le falta una pista
     // (enriquecimiento fallido o página caída) borraría una fila que el
     // proveedor sí tiene. La observación solo se considera completa cuando el
@@ -778,7 +828,109 @@ pub async fn finish_playlist_import(
             "playlist conflict mode could not be applied; local membership is kept"
         );
     }
+
+    // PL08 (#161): el pull deja SIEMPRE posiciones canónicas 0..n-1, sea cual
+    // sea el brazo del proveedor y aunque su expansión sea parcial. Es
+    // idempotente y no cambia el recuento de ocurrencias.
+    if let Err(error) = normalize_pulled_playlist_positions(db, playlist_id).await {
+        tracing::warn!(
+            playlist_id,
+            %error,
+            "pull: no se pudieron canonizar las posiciones de la playlist"
+        );
+    }
+
+    // El proveedor volvió a listar la fuente: retira la marca de huérfana.
+    if let Err(error) = clear_playlist_source_orphan(db, playlist_id, account_id).await {
+        tracing::warn!(
+            playlist_id,
+            %error,
+            "pull: no se pudo retirar la marca de playlist huérfana"
+        );
+    }
+
     finish_playlist_expansion(db, playlist_id, expansion_failed).await
+}
+
+/// Renumera las ocurrencias de una playlist a 0..n-1 conservando su orden
+/// actual. Es la normalización del pull (PL08 #161): el modelo canónico fija
+/// posiciones base 0 y los proveedores no tienen por qué publicarlas así.
+pub async fn normalize_pulled_playlist_positions(
+    db: &SqlitePool,
+    playlist_id: i64,
+) -> Result<usize, String> {
+    let mut conn = db
+        .acquire()
+        .await
+        .map_err(|e| format!("Failed to acquire connection to normalize positions: {e}"))?;
+    crate::commands::playlists::recompact_playlist_tracks_in_conn(&mut conn, playlist_id).await
+}
+
+/// Marca una fuente ausente como huérfana (PL08 #161). La playlist local se
+/// conserva: el proveedor ya no la lista, así que no vuelve a empujarse y la
+/// vista lo puede avisar con `playlist_push_state.last_error`. La marca de
+/// cuarentena (misma tabla que el modo espejo) deja constancia de la ausencia
+/// de la fuente sin borrar la playlist ni sus pistas.
+///
+/// Devuelve `false` si no existe la fuente.
+pub async fn mark_playlist_source_orphaned(
+    db: &SqlitePool,
+    playlist_id: i64,
+    account_id: i64,
+    reason: &str,
+) -> Result<bool, String> {
+    if playlist_is_tombstoned(db, playlist_id).await? {
+        return Ok(false);
+    }
+    let provider_playlist_id: Option<String> = sqlx::query_scalar(
+        "SELECT service_playlist_id FROM playlist_sources
+         WHERE playlist_id = ? AND account_id = ?",
+    )
+    .bind(playlist_id)
+    .bind(account_id)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| format!("Failed to read playlist source: {e}"))?;
+    let Some(provider_playlist_id) = provider_playlist_id else {
+        return Ok(false);
+    };
+
+    crate::services::sync_quarantine::mark_playlist_source_absent(
+        db,
+        account_id,
+        &provider_playlist_id,
+    )
+    .await
+    .map_err(|e| format!("Failed to quarantine absent playlist source: {e}"))?;
+    crate::services::playlist_push::mark_push_orphaned(db, playlist_id, account_id, reason).await?;
+    Ok(true)
+}
+
+/// Retira la marca de huérfana cuando el proveedor vuelve a listar la fuente.
+pub async fn clear_playlist_source_orphan(
+    db: &SqlitePool,
+    playlist_id: i64,
+    account_id: i64,
+) -> Result<(), String> {
+    let provider_playlist_id: Option<String> = sqlx::query_scalar(
+        "SELECT service_playlist_id FROM playlist_sources
+         WHERE playlist_id = ? AND account_id = ?",
+    )
+    .bind(playlist_id)
+    .bind(account_id)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| format!("Failed to read playlist source: {e}"))?;
+    if let Some(provider_playlist_id) = provider_playlist_id {
+        crate::services::sync_quarantine::mark_playlist_source_present(
+            db,
+            account_id,
+            &provider_playlist_id,
+        )
+        .await
+        .map_err(|e| format!("Failed to restore playlist source quarantine: {e}"))?;
+    }
+    crate::services::playlist_push::clear_push_orphan(db, playlist_id, account_id).await
 }
 
 async fn read_reported_track_count(

@@ -2,7 +2,7 @@
 //!
 //! Validates:
 //! 1. Repeated tracks inside a playlist are KEPT (PL00 #153 allows duplicates) and
-//!    positions are recompacted to strictly 1-indexed, sequential, gap-free (1..N).
+//!    positions are recompacted to strictly 0-indexed, sequential, gap-free (0..n-1).
 //! 2. `playlists.track_count` is synchronized to match exact `COUNT(*)` in `playlist_tracks`
 //!    (duplicates counted).
 //! 3. Duplicate playlist names within the same account are disambiguated with `(2)`, `(3)`, etc.
@@ -138,8 +138,8 @@ async fn test_repeated_tracks_are_kept_and_recompacted() {
     assert_eq!(rows.len(), 6, "Every occurrence stays in the playlist");
     assert_eq!(
         rows,
-        vec![(t1, 1), (t2, 2), (t1, 3), (t3, 4), (t2, 5), (t1, 6)],
-        "Recompacted 1..N in original order, repetitions preserved"
+        vec![(t1, 0), (t2, 1), (t1, 2), (t3, 3), (t2, 4), (t1, 5)],
+        "Recompacted 0..n-1 in original order, repetitions preserved"
     );
 
     // Verify track_count synchronization
@@ -258,20 +258,20 @@ async fn test_sanitize_all_playlists_global() {
         .unwrap();
     assert_eq!(name_p4.0, "Workout Beats");
 
-    // Verify p1 positions: repetitions preserved, recompacted 1..3
+    // Verify p1 positions: repetitions preserved, recompacted 0..2
     let p1_tracks: Vec<(i64, i64)> = sqlx::query_as("SELECT track_id, position FROM playlist_tracks WHERE playlist_id = ? ORDER BY position ASC")
         .bind(p1).fetch_all(&pool).await.unwrap();
-    assert_eq!(p1_tracks, vec![(t1, 1), (t2, 2), (t1, 3)]);
+    assert_eq!(p1_tracks, vec![(t1, 0), (t2, 1), (t1, 2)]);
 
-    // Verify p2 positions: 1, 2
+    // Verify p2 positions: 0, 1
     let p2_tracks: Vec<(i64, i64)> = sqlx::query_as("SELECT track_id, position FROM playlist_tracks WHERE playlist_id = ? ORDER BY position ASC")
         .bind(p2).fetch_all(&pool).await.unwrap();
-    assert_eq!(p2_tracks, vec![(t2, 1), (t3, 2)]);
+    assert_eq!(p2_tracks, vec![(t2, 0), (t3, 1)]);
 
-    // Verify p3 positions: 1
+    // Verify p3 positions: 0
     let p3_tracks: Vec<(i64, i64)> = sqlx::query_as("SELECT track_id, position FROM playlist_tracks WHERE playlist_id = ? ORDER BY position ASC")
         .bind(p3).fetch_all(&pool).await.unwrap();
-    assert_eq!(p3_tracks, vec![(t3, 1)]);
+    assert_eq!(p3_tracks, vec![(t3, 0)]);
 
     // Verify track_count synchronization
     let cnt_p1: (i64,) = sqlx::query_as("SELECT track_count FROM playlists WHERE id = ?")
@@ -380,7 +380,7 @@ async fn test_recompact_playlist_positions_keeps_repeated_tracks() {
         .bind(pl).fetch_all(&pool).await.unwrap();
 
     assert_eq!(rows.len(), 3, "recompaction does not purge repetitions");
-    assert_eq!(rows, vec![(t1, 1), (t2, 2), (t1, 3)]);
+    assert_eq!(rows, vec![(t1, 0), (t2, 1), (t1, 2)]);
 
     let count: (i64,) = sqlx::query_as("SELECT track_count FROM playlists WHERE id = ?")
         .bind(pl)

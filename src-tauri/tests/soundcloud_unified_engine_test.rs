@@ -668,7 +668,7 @@ async fn test_playlists_reach_the_catalog_through_the_engine() {
     assert_eq!(playlist.0, "Late Night Drive");
     assert_eq!(playlist.1, 2, "track_count is reconciled");
 
-    // Membership rows keep the collection order (1..N).
+    // Membership rows keep the collection order (0..N-1, canonical since #161).
     let membership: Vec<(String, i32)> = sqlx::query_as(
         "SELECT t.title, pt.position FROM playlist_tracks pt \
          JOIN tracks t ON t.id = pt.track_id \
@@ -682,7 +682,7 @@ async fn test_playlists_reach_the_catalog_through_the_engine() {
     .expect("membership rows");
     assert_eq!(
         membership,
-        vec![("Nightcall".to_string(), 1), ("Resonance".to_string(), 2),],
+        vec![("Nightcall".to_string(), 0), ("Resonance".to_string(), 1),],
         "playlist tracks keep the order the user saved them in"
     );
 
