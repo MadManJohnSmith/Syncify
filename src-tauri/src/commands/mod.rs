@@ -106,6 +106,8 @@ pub use playlists::*;
 /// `services::playlist_canonical` (#403).
 pub mod playlist_conflicts;
 pub use playlist_conflicts::*;
+pub mod playlist_duplicates;
+pub use playlist_duplicates::*;
 
 pub mod queue;
 pub use queue::*;
