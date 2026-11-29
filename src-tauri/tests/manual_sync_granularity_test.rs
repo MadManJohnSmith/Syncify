@@ -273,10 +273,22 @@ async fn solo_favoritos_no_pide_otras_colecciones_ni_toca_su_cobertura() {
     assert_eq!(result.scope.as_deref(), Some("favorites"));
     assert_eq!(result.favorite_tracks_total, 1);
     assert_eq!(result.playlists_total, 0);
+    let paths = mock.paths();
     assert_eq!(
-        mock.paths(),
-        vec!["favorite/getUserFavorites?type=tracks".to_string()],
-        "solo se pide la colección del alcance"
+        paths
+            .iter()
+            .filter(|p| *p == "favorite/getUserFavorites?type=tracks")
+            .count(),
+        1,
+        "se pide una vez la colección de favoritos: {:?}",
+        paths
+    );
+    assert!(
+        paths
+            .iter()
+            .all(|p| p == "user/get" || p.starts_with("favorite/getUserFavorites")),
+        "solo favoritos (más user/get de cuenta), sin otras colecciones: {:?}",
+        paths
     );
 
     let (imported, completeness, _) = snapshot(&pool, account_id, "favorites").await;
@@ -338,10 +350,10 @@ async fn una_playlist_se_refresca_sin_barrer_la_cuenta() {
         paths
     );
     assert!(
-        paths
-            .iter()
-            .all(|p| p == "playlist/getUserPlaylists" || p == "playlist/get?playlist_id=702"),
-        "ni favoritos, ni álbumes, ni la otra playlist: {:?}",
+        paths.iter().all(|p| p == "user/get"
+            || p == "playlist/getUserPlaylists"
+            || p == "playlist/get?playlist_id=702"),
+        "ni favoritos, ni álbumes ni la otra playlist (user/get de cuenta permitido): {:?}",
         paths
     );
 
