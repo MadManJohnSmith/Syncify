@@ -13,6 +13,16 @@ import type {
     MigrationPreviewResult,
     MigrationDestinationCapability,
     MigrationCollectionSupport,
+    MigrationCollection,
+    MigrationPreviewDestination,
+    MigrationPreviewPage,
+    MigrationPreviewItem,
+    MigrationCollectionCount,
+    MigrationDestinationCount,
+    MigrationDestinationCollectionCount,
+    MigrationPreflightReport,
+    MigrationPreflightIssue,
+    MigrationPreflightCheck,
     DestinationTrackMatch,
     PlaylistPreview
 } from './types';
@@ -112,20 +122,24 @@ export async function previewMigration(
 }
 
 /**
- * M03a backend bridge: preflight de esquema, credenciales y capacidades antes
- * de arrancar. La vista paginada (M03b) consumirá estos wrappers; de momento
- * solo se expone el contrato.
+ * M03a (#423): preflight de esquema, credenciales y capacidades antes de
+ * arrancar. Devuelve todos los motivos del bloqueo, listos para mostrar. Una
+ * respuesta que no sea un informe (p. ej. un backend anterior) resuelve
+ * `null`: la vista no inventa un veredicto.
  */
 export async function preflightMigration(
     sourceService: string,
-    destinations: Array<{ service: string; accountId?: number | null }>,
+    destinations: MigrationPreviewDestination[],
     options?: MigrationOptions,
     sourceAccountId?: number | null,
     collections?: string[]
-): Promise<unknown> {
-    return invoke('preflight_migration', {
+): Promise<MigrationPreflightReport | null> {
+    const raw = await invoke<unknown>('preflight_migration', {
         sourceService,
-        destinations,
+        destinations: destinations.map(destination => ({
+            service: destination.service,
+            accountId: destination.accountId ?? null
+        })),
         sourceAccountId: sourceAccountId ?? null,
         collections,
         options: options || {
@@ -136,22 +150,29 @@ export async function preflightMigration(
             download_matched: true
         }
     });
+    return normalizePreflightReport(raw);
 }
 
-/** M03a backend bridge: una página del preview con cursor estable. */
+/**
+ * M03b (#424): una página del preview con cursor estable. La primera página
+ * (cursor `null`) trae además los conteos por colección y por destino.
+ */
 export async function previewMigrationPage(
     sourceService: string,
-    destinations: Array<{ service: string; accountId?: number | null }>,
+    destinations: MigrationPreviewDestination[],
     playlistIds?: string[],
     collections?: string[],
     sourceAccountId?: number | null,
     cursor?: string | null,
     limit?: number,
     previewId?: string | null
-): Promise<unknown> {
-    return invoke('preview_migration_page', {
+): Promise<MigrationPreviewPage> {
+    const raw = await invoke<unknown>('preview_migration_page', {
         sourceService,
-        destinations,
+        destinations: destinations.map(destination => ({
+            service: destination.service,
+            accountId: destination.accountId ?? null
+        })),
         playlistIds,
         collections,
         sourceAccountId: sourceAccountId ?? null,
@@ -159,11 +180,36 @@ export async function previewMigrationPage(
         limit,
         previewId: previewId ?? null
     });
+    return normalizePreviewPage(raw);
 }
 
-/** M03a backend bridge: cancela la sesión de preview en curso. */
+/** M03b (#424): cancela la sesión de preview en curso. */
 export async function cancelMigrationPreview(previewId: string): Promise<boolean> {
-    return invoke('cancel_migration_preview', { previewId });
+    const raw = await invoke<unknown>('cancel_migration_preview', { previewId });
+    return raw === true;
+}
+
+/**
+ * Motivo legible de un preflight fallido, con el mismo orden y prefijos que
+ * el backend usa en `start_migration`: esquema, cuenta de origen y un bloque
+ * por destino. Un informe listo devuelve "preflight passed".
+ */
+export function migrationPreflightReason(report: MigrationPreflightReport): string {
+    const parts: string[] = [];
+    for (const issue of report.schema_issues) parts.push(`schema: ${issue.message}`);
+    for (const issue of report.source_issues) parts.push(`credentials: ${issue.message}`);
+    for (const destination of report.destinations) {
+        for (const issue of destination.issues) {
+            if (issue.check === 'credentials') {
+                parts.push(`${destination.destination_service} credentials: ${issue.message}`);
+            } else if (issue.check === 'capability') {
+                parts.push(`${destination.destination_service} capability: ${issue.message}`);
+            } else {
+                parts.push(`${destination.destination_service}: ${issue.message}`);
+            }
+        }
+    }
+    return parts.length > 0 ? parts.join('; ') : 'preflight passed';
 }
 
 function normalizePreviewMigration(raw: unknown): MigrationPreviewResult {
@@ -173,6 +219,107 @@ function normalizePreviewMigration(raw: unknown): MigrationPreviewResult {
         matched_tracks: asNumber(rec?.matched_tracks),
         unmatched_tracks: asNumber(rec?.unmatched_tracks),
         playlists: asArray<PlaylistPreview>(rec?.playlists),
+    };
+}
+
+const MIGRATION_COLLECTION_NAMES: readonly MigrationCollection[] = ['tracks', 'albums', 'artists', 'playlists'];
+
+/** Unknown collection names are dropped, never relabeled as another one. */
+function normalizeCollection(value: unknown): MigrationCollection | null {
+    const name = asString(value) as MigrationCollection;
+    return MIGRATION_COLLECTION_NAMES.includes(name) ? name : null;
+}
+
+function normalizeCollectionCounts(raw: unknown): MigrationCollectionCount[] {
+    return asArray<unknown>(raw).flatMap(entry => {
+        const rec = asRecord(entry);
+        const collection = normalizeCollection(rec?.collection);
+        if (!collection) return [];
+        return [{ collection, total: asNumber(rec?.total) }];
+    });
+}
+
+function normalizeDestinationCounts(raw: unknown): MigrationDestinationCount[] {
+    return asArray<unknown>(raw).map(entry => {
+        const rec = asRecord(entry);
+        return {
+            destination_service: asString(rec?.destination_service),
+            destination_account_id: optionalNumber(rec?.destination_account_id) ?? null,
+            total: asNumber(rec?.total),
+            collections: asArray<unknown>(rec?.collections).flatMap(cell => {
+                const cellRec = asRecord(cell);
+                const collection = normalizeCollection(cellRec?.collection);
+                if (!collection) return [];
+                const normalized: MigrationDestinationCollectionCount = {
+                    collection,
+                    total: asNumber(cellRec?.total),
+                    supported: cellRec?.supported === true,
+                    requested: cellRec?.requested === true,
+                    reason: optionalString(cellRec?.reason),
+                };
+                return [normalized];
+            }),
+        };
+    });
+}
+
+function normalizePreviewItems(raw: unknown): MigrationPreviewItem[] {
+    return asArray<unknown>(raw).flatMap(entry => {
+        const rec = asRecord(entry);
+        const collection = normalizeCollection(rec?.collection);
+        if (!collection) return [];
+        return [{
+            collection,
+            external_id: asString(rec?.external_id),
+            title: asString(rec?.title),
+            subtitle: optionalString(rec?.subtitle),
+            playlist_id: optionalString(rec?.playlist_id),
+            playlist_name: optionalString(rec?.playlist_name),
+        }];
+    });
+}
+
+function normalizePreviewPage(raw: unknown): MigrationPreviewPage {
+    const rec = asRecord(raw);
+    return {
+        items: normalizePreviewItems(rec?.items),
+        next_cursor: optionalString(rec?.next_cursor),
+        cancelled: rec?.cancelled === true,
+        counts: normalizeCollectionCounts(rec?.counts),
+        destinations: normalizeDestinationCounts(rec?.destinations),
+    };
+}
+
+function normalizePreflightIssue(raw: unknown): MigrationPreflightIssue {
+    const rec = asRecord(raw);
+    const check = asString(rec?.check) as MigrationPreflightCheck;
+    return {
+        check: check === 'credentials' || check === 'capability' ? check : 'schema',
+        message: asString(rec?.message),
+    };
+}
+
+function normalizePreflightIssues(raw: unknown): MigrationPreflightIssue[] {
+    return asArray<unknown>(raw).map(normalizePreflightIssue);
+}
+
+function normalizePreflightReport(raw: unknown): MigrationPreflightReport | null {
+    const rec = asRecord(raw);
+    if (!rec) return null;
+    return {
+        schema_version: asNumber(rec.schema_version),
+        ready: rec.ready === true,
+        schema_issues: normalizePreflightIssues(rec.schema_issues),
+        source_issues: normalizePreflightIssues(rec.source_issues),
+        destinations: asArray<unknown>(rec.destinations).map(entry => {
+            const destination = asRecord(entry);
+            return {
+                destination_service: asString(destination?.destination_service),
+                destination_account_id: optionalNumber(destination?.destination_account_id) ?? null,
+                ready: destination?.ready === true,
+                issues: normalizePreflightIssues(destination?.issues),
+            };
+        }),
     };
 }
 
@@ -361,6 +508,10 @@ export const migrationApi = {
     deleteMigration,
     getMigrationDestinations,
     previewMigration,
+    preflightMigration,
+    previewMigrationPage,
+    cancelMigrationPreview,
+    migrationPreflightReason,
     startMigration,
     cancelMigration,
     retryFailedItems,

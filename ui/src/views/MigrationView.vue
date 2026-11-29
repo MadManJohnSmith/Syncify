@@ -427,6 +427,16 @@
                   </div>
                 </template>
 
+                <!-- M03b (#424): paginated, cancellable preview + preflight gate -->
+                <MigrationPreviewPanel
+                  :source-service="svcSource"
+                  :source-account-id="svcSourceAccount"
+                  :destinations="servicePreviewDestinations"
+                  :collections="['tracks']"
+                  :options="migration.defaultOptions"
+                  @preflight="onServicePreflight"
+                />
+
                 <!-- Skip Toggle -->
                 <div class="flex items-center gap-3 mt-4 pt-4 border-t border-gray-200 dark:border-border-dark">
                   <button
@@ -759,6 +769,16 @@
                     <p class="text-sm text-text-secondary">This will be the first migration from {{ getServiceName(sourceService) }} to {{ destinationNames }}. Track-level matches are computed and reviewed once the transfer starts.</p>
                   </div>
                 </template>
+
+                <!-- M03b (#424): paginated, cancellable preview + preflight gate -->
+                <MigrationPreviewPanel
+                  :source-service="sourceService"
+                  :source-account-id="sourceAccount"
+                  :destinations="transferPreviewDestinations"
+                  :collections="selectedCollections"
+                  :options="migration.defaultOptions"
+                  @preflight="onTransferPreflight"
+                />
 
                 <!-- Skip Toggle -->
                 <div class="flex items-center gap-3 mt-4 pt-4 border-t border-gray-200 dark:border-border-dark">
@@ -1271,9 +1291,10 @@ import { useMigration } from '../composables/useMigration'
 // R13: unified confirm; previously relied on the native global window.confirm.
 import { useToast, confirm } from '../composables/useToast'
 import { accountsApi } from '../api/accounts'
-import { getMigrationItemsByStatus, getMigrationJournal, undoMigration } from '../api/migration'
+import { getMigrationItemsByStatus, getMigrationJournal, migrationPreflightReason, undoMigration } from '../api/migration'
 import MigrationTransferPanel, { type MigrationActivityEntry, type MigrationProgressDisplay } from '../components/MigrationTransferPanel.vue'
-import type { MigrationItem, MigrationOptions, MigrationTemplate, ServiceStatus, Account, DestinationTrackMatch, MigrationJournalEntry, MigrationJournalCollection, MigrationUndoReport } from '../api/types'
+import MigrationPreviewPanel from '../components/MigrationPreviewPanel.vue'
+import type { MigrationItem, MigrationOptions, MigrationTemplate, ServiceStatus, Account, DestinationTrackMatch, MigrationJournalEntry, MigrationJournalCollection, MigrationUndoReport, MigrationPreflightReport, MigrationPreviewDestination } from '../api/types'
 // The account label in a migration dropdown must be the SAME identity the
 // Accounts and Settings screens show, never the raw backend string (which can be
 // an opaque provider id or a session placeholder).
@@ -1808,6 +1829,54 @@ const destinationServices = ref<string[]>([])
 const sourceAccount = ref<number | null>(null)
 const destinationAccounts = ref<Record<string, number | null>>({})
 
+// M03b (#424): preflight del preview paginado. Un informe no listo bloquea el
+// arranque con su motivo; sin informe (backend sin el contrato) se conserva el
+// flujo previo para no inventar un veredicto.
+const transferPreflight = ref<MigrationPreflightReport | null>(null)
+const transferPreflightError = ref<string | null>(null)
+const svcPreflight = ref<MigrationPreflightReport | null>(null)
+const svcPreflightError = ref<string | null>(null)
+
+function preflightBlockReason(report: MigrationPreflightReport | null, error: string | null): string | null {
+  if (error) return error
+  if (!report || report.ready) return null
+  const reason = migrationPreflightReason(report)
+  // A not-ready report with no issue must still read as a block, not "passed".
+  return reason === 'preflight passed' ? 'the preflight reported the migration as not ready' : reason
+}
+
+function onTransferPreflight(report: MigrationPreflightReport | null, error: string | null): void {
+  transferPreflight.value = report
+  transferPreflightError.value = error
+}
+
+function onServicePreflight(report: MigrationPreflightReport | null, error: string | null): void {
+  svcPreflight.value = report
+  svcPreflightError.value = error
+}
+
+const transferPreflightBlock = computed(() =>
+  preflightBlockReason(transferPreflight.value, transferPreflightError.value)
+)
+const servicePreflightBlock = computed(() =>
+  preflightBlockReason(svcPreflight.value, svcPreflightError.value)
+)
+
+/** Destinations the paginated preview and preflight receive in wizard mode. */
+const transferPreviewDestinations = computed<MigrationPreviewDestination[]>(() =>
+  destinationServices.value.map(service => ({
+    service,
+    accountId: destinationAccounts.value[service] ?? null
+  }))
+)
+
+/** The service → service mode moves saved tracks to exactly one destination. */
+const servicePreviewDestinations = computed<MigrationPreviewDestination[]>(() =>
+  svcDestination.value
+    ? [{ service: svcDestination.value, accountId: svcDestinationAccount.value }]
+    : []
+)
+
 // Content types for migration (M-05). What is offered is decided by the
 // backend capability matrix (M00): a collection card is only enabled when a
 // supported destination declares it; the rest render as not available.
@@ -1919,6 +1988,8 @@ const canProceed = computed(() => {
     switch (svcStep.value) {
       case 0: return svcSource.value !== '' && accountSelectionValid(svcSource.value, svcSourceAccount.value)
       case 1: return svcDestination.value !== '' && accountSelectionValid(svcDestination.value, svcDestinationAccount.value) && !unsafeSameServicePair(svcDestination.value, svcSource.value, svcSourceAccount.value, svcDestinationAccount.value)
+      // The review step cannot advance into the job while preflight blocks it.
+      case 2: return servicePreflightBlock.value === null
       default: return true
     }
   }
@@ -1926,6 +1997,8 @@ const canProceed = computed(() => {
     case 0: return sourceService.value !== '' && accountSelectionValid(sourceService.value, sourceAccount.value)
     case 1: return selectedContent.value.length > 0
     case 2: return destinationServices.value.length > 0 && destinationServices.value.every(id => accountSelectionValid(id, destinationAccounts.value[id] ?? null)) && !destinationServices.value.some(id => unsafeSameServicePair(id, sourceService.value, sourceAccount.value, destinationAccounts.value[id] ?? null)) && capabilityConflicts.value.length === 0
+    // A failed preflight on the preview step must not advance to the job.
+    case 3: return transferPreflightBlock.value === null
     default: return true
   }
 })
@@ -1936,6 +2009,9 @@ function nextStep() {
       stepDirection.value = 'slide-left'
       svcStep.value++
       if (svcStep.value === 2) {
+        // The report from a previous review must not gate the new one.
+        svcPreflight.value = null
+        svcPreflightError.value = null
         loadServicePreview()
       }
     }
@@ -1945,6 +2021,9 @@ function nextStep() {
     stepDirection.value = 'slide-left'
     currentStep.value++
     if (currentStep.value === 3) {
+      // The report from a previous review must not gate the new one.
+      transferPreflight.value = null
+      transferPreflightError.value = null
       loadPreview()
     }
   }
@@ -2218,6 +2297,10 @@ async function startTransfer(): Promise<void> {
     transferError.value = `No transfer started. ${capabilityConflictText()} — the engine only starts collections its capability matrix declares.`
     return
   }
+  if (transferPreflightBlock.value) {
+    transferError.value = `No transfer started. ${transferPreflightBlock.value}`
+    return
+  }
   if (!sourceService.value || !accountSelectionValid(sourceService.value, sourceAccount.value) || destinationServices.value.length !== 1 ||
       destinationServices.value.some(id => !accountSelectionValid(id, destinationAccounts.value[id] ?? null) || unsafeSameServicePair(id, sourceService.value, sourceAccount.value, destinationAccounts.value[id] ?? null)) ||
       !transferConfirmed.value || !previewedPairMatches(destinationServices.value[0])) {
@@ -2285,6 +2368,10 @@ async function startServiceMigration(): Promise<void> {
   if (!svcSource.value || !svcDestination.value || !accountSelectionValid(svcSource.value, svcSourceAccount.value) ||
       !accountSelectionValid(svcDestination.value, svcDestinationAccount.value) ||
       unsafeSameServicePair(svcDestination.value, svcSource.value, svcSourceAccount.value, svcDestinationAccount.value)) return
+  if (servicePreflightBlock.value) {
+    svcError.value = `No migration started. ${servicePreflightBlock.value}`
+    return
+  }
 
   svcError.value = null
   svcComplete.value = false
