@@ -332,7 +332,7 @@ export async function getPlaylistTracks(
         return page.tracks.map((t, idx) => ({
             id: asNumber(t.id),
             track_id: asNumber(t.track_id, asNumber(t.id)),
-            position: asNumber(t.position, asNumber(t.track_number, idx + 1)),
+            position: asNumber(t.position, asNumber(t.track_number, idx)),
             title: asString(t.title),
             artist_name: asString(t.artist_name, 'Unknown Artist'),
             album_name: typeof t.album_name === 'string' ? t.album_name : null,

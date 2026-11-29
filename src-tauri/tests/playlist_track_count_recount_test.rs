@@ -124,8 +124,8 @@ async fn test_remove_track_recounts_the_playlists_it_belonged_to() {
     let playlist = seed_playlist(&pool, "Removal").await;
     let doomed = seed_track(&pool, "Doomed").await;
     let survivor = seed_track(&pool, "Survivor").await;
-    link(&pool, playlist, doomed, 1).await;
-    link(&pool, playlist, survivor, 2).await;
+    link(&pool, playlist, doomed, 0).await;
+    link(&pool, playlist, survivor, 1).await;
     set_count(&pool, playlist, 2).await;
 
     let app = test_app(pool.clone());
@@ -139,10 +139,10 @@ async fn test_remove_track_recounts_the_playlists_it_belonged_to() {
         "BD-6: the playlist counter must follow the removal"
     );
     // The cascade leaves a hole in `position`; the reconciliation the removal
-    // now calls also recompacts the sequence to 1..N.
+    // now calls also recompacts the sequence to 0..n-1.
     assert_eq!(
         position_of(&pool, playlist, survivor).await,
-        1,
+        0,
         "BD-6: the positions left with a hole must be recompacted"
     );
 }
@@ -157,11 +157,11 @@ async fn test_bulk_remove_tracks_recounts_every_affected_playlist() {
     let a = seed_track(&pool, "A").await;
     let b = seed_track(&pool, "B").await;
     let c = seed_track(&pool, "C").await;
-    link(&pool, first, a, 1).await;
-    link(&pool, first, b, 2).await;
-    link(&pool, second, b, 1).await;
-    link(&pool, second, c, 2).await;
-    link(&pool, untouched, c, 1).await;
+    link(&pool, first, a, 0).await;
+    link(&pool, first, b, 1).await;
+    link(&pool, second, b, 0).await;
+    link(&pool, second, c, 1).await;
+    link(&pool, untouched, c, 0).await;
     set_count(&pool, first, 2).await;
     set_count(&pool, second, 2).await;
     set_count(&pool, untouched, 1).await;
@@ -195,7 +195,7 @@ async fn test_removing_a_track_that_is_in_no_playlist_leaves_the_counters_alone(
     let playlist = seed_playlist(&pool, "Kept").await;
     let kept = seed_track(&pool, "Kept").await;
     let loose = seed_track(&pool, "Loose").await;
-    link(&pool, playlist, kept, 1).await;
+    link(&pool, playlist, kept, 0).await;
     set_count(&pool, playlist, 1).await;
 
     let app = test_app(pool.clone());

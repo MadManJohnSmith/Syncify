@@ -3,7 +3,7 @@
 //! Cubre la semántica de ocurrencias sobre el modelo de 0110:
 //! - añadir una pista que ya está crea una ocurrencia nueva;
 //! - quitar una entrada del payload quita UNA ocurrencia, no todas;
-//! - reordenar mapea cada entrada a su ocurrencia y persiste 1..N;
+//! - reordenar mapea cada entrada a su ocurrencia y persiste 0..n-1;
 //! - `track_count` cuenta ocurrencias, no pistas distintas;
 //! - el import de archivo conserva las repeticiones.
 //!
@@ -82,7 +82,7 @@ async fn seed_occurrences(pool: &SqlitePool, playlist_id: i64, track_ids: &[i64]
         )
         .bind(playlist_id)
         .bind(track_id)
-        .bind(index as i64 + 1)
+        .bind(index as i64)
         .execute(pool)
         .await
         .unwrap();
@@ -144,7 +144,7 @@ async fn anadir_la_misma_pista_otra_vez_ya_crea_una_ocurrencia() {
     );
     assert_eq!(
         rows.iter().map(|(_, _, pos)| *pos).collect::<Vec<_>>(),
-        vec![1, 2],
+        vec![0, 1],
         "las posiciones siguen siendo contiguas"
     );
     assert_eq!(
@@ -155,8 +155,7 @@ async fn anadir_la_misma_pista_otra_vez_ya_crea_una_ocurrencia() {
 }
 
 /// #367: un import 0-based (Apple Music escribe el índice de la relación) deja
-/// `0..N`; el alta debe recompactar la playlist entera a 1..N, no solo añadir
-/// en `MAX(position)+1`.
+/// `0..n-1`; el alta debe conservar esa base y añadir al final.
 #[tokio::test]
 async fn el_alta_recompacta_una_playlist_importada_0_based() {
     let pool = migrated_pool().await;
@@ -190,8 +189,8 @@ async fn el_alta_recompacta_una_playlist_importada_0_based() {
         rows.iter()
             .map(|(_, track, position)| (*track, *position))
             .collect::<Vec<_>>(),
-        vec![(track_a, 1), (track_b, 2), (track_c, 3), (track_d, 4)],
-        "el alta recompacta el import 0-based a 1..N y deja la nueva al final"
+        vec![(track_a, 0), (track_b, 1), (track_c, 2), (track_d, 3)],
+        "el alta conserva posiciones canónicas 0..n-1 y deja la nueva al final"
     );
     assert_eq!(track_count(&pool, playlist_id).await, 4);
 }
@@ -268,7 +267,7 @@ async fn quitar_una_ocurrencia_deja_la_otra() {
         playlist_id,
         vec![PlaylistTrackOccurrence {
             track_id: track_a,
-            position: 1,
+            position: 0,
         }],
     )
     .await
@@ -284,7 +283,7 @@ async fn quitar_una_ocurrencia_deja_la_otra() {
             .iter()
             .map(|(_, track, pos)| (*track, *pos))
             .collect::<Vec<_>>(),
-        vec![(track_b, 1), (track_a, 2)],
+        vec![(track_b, 0), (track_a, 1)],
         "queda la otra ocurrencia y las posiciones se recompactan"
     );
     assert_eq!(
@@ -313,11 +312,11 @@ async fn quitar_la_misma_pista_dos_veces_quita_dos_ocurrencias() {
         vec![
             PlaylistTrackOccurrence {
                 track_id: track_a,
-                position: 1,
+                position: 0,
             },
             PlaylistTrackOccurrence {
                 track_id: track_a,
-                position: 2,
+                position: 1,
             },
         ],
     )
@@ -328,8 +327,8 @@ async fn quitar_la_misma_pista_dos_veces_quita_dos_ocurrencias() {
     assert_eq!(removed, 2);
     assert_eq!(remaining.len(), 1);
     assert_eq!(
-        remaining[0].2, 1,
-        "la ocurrencia que queda vuelve a la posición 1"
+        remaining[0].2, 0,
+        "la ocurrencia que queda vuelve a la posición 0"
     );
     assert_eq!(track_count(&pool, playlist_id).await, 1);
 }
@@ -352,7 +351,7 @@ async fn quitar_la_ocurrencia_clicada_usa_su_posicion() {
         playlist_id,
         vec![PlaylistTrackOccurrence {
             track_id: track_a,
-            position: 3,
+            position: 2,
         }],
     )
     .await
@@ -365,8 +364,8 @@ async fn quitar_la_ocurrencia_clicada_usa_su_posicion() {
             .iter()
             .map(|(_, track, pos)| (*track, *pos))
             .collect::<Vec<_>>(),
-        vec![(track_a, 1), (track_b, 2)],
-        "desaparece la ocurrencia de posición 3 y la de posición 1 sigue ahí"
+        vec![(track_a, 0), (track_b, 1)],
+        "desaparece la ocurrencia de posición 2 y la de posición 0 sigue ahí"
     );
     assert_eq!(track_count(&pool, playlist_id).await, 2);
 }
@@ -393,15 +392,15 @@ async fn reordenar_con_repeticiones_persiste_el_orden_pedido() {
         vec![
             syncify_tauri_lib::commands::PlaylistTrackPosition {
                 track_id: track_b,
+                new_position: 0,
+            },
+            syncify_tauri_lib::commands::PlaylistTrackPosition {
+                track_id: track_a,
                 new_position: 1,
             },
             syncify_tauri_lib::commands::PlaylistTrackPosition {
                 track_id: track_a,
                 new_position: 2,
-            },
-            syncify_tauri_lib::commands::PlaylistTrackPosition {
-                track_id: track_a,
-                new_position: 3,
             },
         ],
     )
@@ -416,8 +415,8 @@ async fn reordenar_con_repeticiones_persiste_el_orden_pedido() {
     );
     assert_eq!(
         rows.iter().map(|(_, _, pos)| *pos).collect::<Vec<_>>(),
-        vec![1, 2, 3],
-        "posiciones contiguas 1..N"
+        vec![0, 1, 2],
+        "posiciones contiguas 0..n-1"
     );
     assert_eq!(
         rows.iter().map(|(id, _, _)| *id).collect::<Vec<_>>(),
@@ -447,7 +446,7 @@ async fn el_reorden_parcial_se_rechaza_sin_tocar_la_playlist() {
         playlist_id,
         vec![PlaylistTrackPosition {
             track_id: track_c,
-            new_position: 1,
+            new_position: 0,
         }],
     )
     .await
@@ -464,7 +463,7 @@ async fn el_reorden_parcial_se_rechaza_sin_tocar_la_playlist() {
     );
 }
 
-/// #367: `new_position` es el destino 1..N, no una clave libre: duplicarla o
+/// PL08 (#161): `new_position` es el destino 0..n-1, no una clave libre: duplicarla o
 /// salirse del rango se rechaza antes de escribir.
 #[tokio::test]
 async fn el_reorden_rechaza_posiciones_duplicadas_o_fuera_de_rango() {
@@ -485,11 +484,11 @@ async fn el_reorden_rechaza_posiciones_duplicadas_o_fuera_de_rango() {
         vec![
             PlaylistTrackPosition {
                 track_id: track_a,
-                new_position: 1,
+                new_position: 0,
             },
             PlaylistTrackPosition {
                 track_id: track_b,
-                new_position: 1,
+                new_position: 0,
             },
         ],
     )
@@ -506,11 +505,11 @@ async fn el_reorden_rechaza_posiciones_duplicadas_o_fuera_de_rango() {
         vec![
             PlaylistTrackPosition {
                 track_id: track_a,
-                new_position: 1,
+                new_position: 0,
             },
             PlaylistTrackPosition {
                 track_id: track_b,
-                new_position: 3,
+                new_position: 2,
             },
         ],
     )
@@ -562,15 +561,15 @@ async fn el_orden_reordenado_persiste_al_reabrir_la_base() {
             vec![
                 syncify_tauri_lib::commands::PlaylistTrackPosition {
                     track_id: track_b,
+                    new_position: 0,
+                },
+                syncify_tauri_lib::commands::PlaylistTrackPosition {
+                    track_id: track_a,
                     new_position: 1,
                 },
                 syncify_tauri_lib::commands::PlaylistTrackPosition {
                     track_id: track_a,
                     new_position: 2,
-                },
-                syncify_tauri_lib::commands::PlaylistTrackPosition {
-                    track_id: track_a,
-                    new_position: 3,
                 },
             ],
         )
@@ -589,7 +588,7 @@ async fn el_orden_reordenado_persiste_al_reabrir_la_base() {
         rows.iter()
             .map(|(_, track, pos)| (*track, *pos))
             .collect::<Vec<_>>(),
-        vec![(track_b, 1), (track_a, 2), (track_a, 3)],
+        vec![(track_b, 0), (track_a, 1), (track_a, 2)],
         "el orden pedido sigue ahí tras reabrir"
     );
     reopened.close().await;

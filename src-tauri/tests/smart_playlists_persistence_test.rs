@@ -286,13 +286,13 @@ async fn test_create_smart_playlist_persistence_and_tracks_population() {
     );
     assert_eq!(
         playlist_tracks[0],
-        (created.id, 1, 1),
-        "Track 1 at position 1"
+        (created.id, 1, 0),
+        "Track 1 at position 0"
     );
     assert_eq!(
         playlist_tracks[1],
-        (created.id, 2, 2),
-        "Track 2 at position 2"
+        (created.id, 2, 1),
+        "Track 2 at position 1"
     );
 
     // Verify reading back with get_playlist query pattern

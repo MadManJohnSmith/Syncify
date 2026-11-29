@@ -751,6 +751,28 @@ pub async fn mark_push_orphaned(
     mark_push_given_up(db, playlist_id, account_id, &message).await
 }
 
+/// El proveedor volvió a listar la playlist: retira SOLO la marca de huérfana.
+/// Un error de push que no sea de huérfana, o un `synced` con su fecha, no se
+/// toca; un pull correcto no debe inventar un estado de push.
+pub async fn clear_push_orphan(
+    db: &SqlitePool,
+    playlist_id: i64,
+    account_id: i64,
+) -> Result<(), String> {
+    sqlx::query(
+        "UPDATE playlist_push_state
+         SET status = 'idle', last_error = NULL, updated_at = CURRENT_TIMESTAMP
+         WHERE playlist_id = ? AND account_id = ? AND last_error LIKE ?",
+    )
+    .bind(playlist_id)
+    .bind(account_id)
+    .bind(format!("{ORPHAN_ERROR_PREFIX}%"))
+    .execute(db)
+    .await
+    .map_err(|e| format!("Failed to clear playlist orphan mark: {e}"))?;
+    Ok(())
+}
+
 /// Un trabajo reclamado dejó de ser elegible antes de escribir (modo apagado,
 /// playlist borrada o paso a `gana_proveedor`): se retira sin retry.
 pub async fn release_push_claim(

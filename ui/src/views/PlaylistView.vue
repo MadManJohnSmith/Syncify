@@ -2387,7 +2387,7 @@ async function onTrackDrop(event: DragEvent, newIndex: number) {
     // las ocurrencias en el orden del payload.
     await playlistsApi.reorderPlaylistTracks(
       selectedPlaylist.value.id,
-      tracks.map((item, index) => ({ trackId: item.id, newPosition: index + 1 })),
+      tracks.map((item, index) => ({ trackId: item.id, newPosition: index })),
     )
     updateLoadedPlaylistMosaic()
   } catch (error) {
