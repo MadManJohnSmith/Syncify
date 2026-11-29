@@ -739,6 +739,24 @@ pub async fn finish_playlist_import(
         }
     };
 
+    // Toda pista vista es evidencia para el enrutado (#77), con o sin modo
+    // de conflicto que la aplique a la playlist local.
+    if let Err(error) = crate::services::track_appearances::record_playlist_appearances(
+        db,
+        account_id,
+        service_playlist_id,
+        provider_track_ids,
+        observation_complete,
+    )
+    .await
+    {
+        tracing::warn!(
+            playlist_id,
+            %error,
+            "playlist appearances could not be recorded"
+        );
+    }
+
     if let Err(error) = apply_provider_playlist_membership_from_local_snapshot(
         db,
         playlist_id,

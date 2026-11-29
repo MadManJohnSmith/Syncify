@@ -59,6 +59,7 @@ pub const TRACK_REFERENCE_TABLES: &[(&str, &str)] = &[
     ("playback_listens", "track_id"),
     ("player_queue_entries", "track_id"),
     ("playlist_tracks", "track_id"),
+    ("track_appearances", "track_id"),
     ("track_artists", "track_id"),
     ("track_credits", "track_id"),
     ("track_identity_review_candidates", "track_id"),
@@ -1179,7 +1180,43 @@ async fn merge_supporting_rows(
     )
     .await?;
     merge_lyrics_versions(tx, source_track_id, target_track_id).await?;
+    merge_appearances(tx, source_track_id, target_track_id).await?;
 
+    Ok(())
+}
+
+/// Las apariciones (#77) son evidencia del enrutado y no se pierden al
+/// fusionar: una por (origen, pista). Si las dos pistas aparecían en el mismo
+/// origen, queda la primera vista más antigua, la última más reciente y la
+/// posición de esa última observación.
+async fn merge_appearances(
+    tx: &mut Transaction<'_, Sqlite>,
+    source_track_id: i64,
+    target_track_id: i64,
+) -> Result<(), String> {
+    sqlx::query(
+        "INSERT INTO track_appearances
+             (track_id, playlist_source_id, account_id, service_id, position,
+              first_seen_at, last_seen_at)
+         SELECT ?, playlist_source_id, account_id, service_id, position,
+                first_seen_at, last_seen_at
+         FROM track_appearances WHERE track_id = ?
+         ON CONFLICT (playlist_source_id, track_id) DO UPDATE SET
+             first_seen_at = MIN(track_appearances.first_seen_at, excluded.first_seen_at),
+             last_seen_at = MAX(track_appearances.last_seen_at, excluded.last_seen_at),
+             position = CASE WHEN excluded.last_seen_at > track_appearances.last_seen_at
+                             THEN excluded.position ELSE track_appearances.position END",
+    )
+    .bind(target_track_id)
+    .bind(source_track_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| format!("identity review track_appearances merge failed: {e}"))?;
+    sqlx::query("DELETE FROM track_appearances WHERE track_id = ?")
+        .bind(source_track_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| format!("identity review track_appearances cleanup failed: {e}"))?;
     Ok(())
 }
 
@@ -2203,6 +2240,112 @@ mod tests {
         assert_eq!(
             edition_links_to_target, 0,
             "el enlace de edición creado antes del fallo también se revierte"
+        );
+    }
+
+    /// El merge conserva la evidencia de enrutado de las dos pistas (#77).
+    #[tokio::test]
+    async fn el_merge_conserva_las_apariciones_de_las_dos_pistas() {
+        let pool = pool().await;
+        let (_, account_id) = account(&pool, "deezer").await;
+        let imported = track(&pool, "Artist", "Imported", 200_000, None).await;
+        let target = track(&pool, "Artist", "Target", 200_000, None).await;
+        let mut sources = Vec::new();
+        for remote in ["shared", "only-imported"] {
+            let playlist_id: i64 = sqlx::query_scalar(
+                "INSERT INTO playlists (account_id, service_playlist_id, name)
+                 VALUES (?, ?, ?) RETURNING id",
+            )
+            .bind(account_id)
+            .bind(remote)
+            .bind(remote)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            let source_id: i64 = sqlx::query_scalar(
+                "INSERT INTO playlist_sources (playlist_id, account_id, service_id, service_playlist_id)
+                 SELECT ?, id, service_id, ? FROM accounts WHERE id = ? RETURNING id",
+            )
+            .bind(playlist_id)
+            .bind(remote)
+            .bind(account_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            sources.push(source_id);
+        }
+        let (shared, only_imported) = (sources[0], sources[1]);
+        for (track_id, source_id, position, first, last) in [
+            (
+                target,
+                shared,
+                4,
+                "2026-02-01 00:00:00",
+                "2026-03-01 00:00:00",
+            ),
+            (
+                imported,
+                shared,
+                7,
+                "2026-01-01 00:00:00",
+                "2026-04-01 00:00:00",
+            ),
+            (
+                imported,
+                only_imported,
+                2,
+                "2026-01-05 00:00:00",
+                "2026-01-06 00:00:00",
+            ),
+        ] {
+            sqlx::query(
+                "INSERT INTO track_appearances
+                     (track_id, playlist_source_id, account_id, service_id, position,
+                      first_seen_at, last_seen_at)
+                 SELECT ?, ?, id, service_id, ?, ?, ? FROM accounts WHERE id = ?",
+            )
+            .bind(track_id)
+            .bind(source_id)
+            .bind(position)
+            .bind(first)
+            .bind(last)
+            .bind(account_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        let mut tx = pool.begin().await.unwrap();
+        merge_supporting_rows(&mut tx, imported, target)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+
+        let rows: Vec<(i64, i64, i64, String, String)> = sqlx::query_as(
+            "SELECT track_id, playlist_source_id, position, first_seen_at, last_seen_at
+             FROM track_appearances ORDER BY playlist_source_id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                (
+                    target,
+                    shared,
+                    7,
+                    "2026-01-01 00:00:00".to_string(),
+                    "2026-04-01 00:00:00".to_string()
+                ),
+                (
+                    target,
+                    only_imported,
+                    2,
+                    "2026-01-05 00:00:00".to_string(),
+                    "2026-01-06 00:00:00".to_string()
+                ),
+            ]
         );
     }
 
