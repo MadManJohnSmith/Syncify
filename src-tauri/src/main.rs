@@ -699,89 +699,52 @@ fn main() {
                 }
 
                 // ═══════════════════════════════════════════════════════
-                // STALE CREDENTIAL PURGE
-                // Detect and remove accounts whose credentials were
-                // encrypted with a different machine's keychain key.
+                // STALE CREDENTIAL DETECTION
+                // Una clave distinta (base restaurada en otra máquina) o una
+                // ausente (se generó una clave nueva) no bloquea el arranque:
+                // se detecta, la cuenta queda «sin sesión» y su biblioteca se
+                // conserva para reautenticar (ADR-0007 decisión 10).
                 // ═══════════════════════════════════════════════════════
-                let rows: Vec<(i64, String, String)> = sqlx::query_as(
-                    r#"SELECT a.id, s.name, a.credentials_json
-                       FROM accounts a
-                       JOIN services s ON s.id = a.service_id
-                       WHERE a.credentials_json IS NOT NULL"#,
+                match crate::commands::accounts::detect_undecryptable_credentials(
+                    &db_for_migration,
                 )
-                .fetch_all(&db_for_migration)
                 .await
-                .unwrap_or_default();
-
-                let mut purged = 0u32;
-                let mut restored = Vec::new();
-                let mut purged_names: Vec<String> = Vec::new();
-                for (account_id, service_name, ciphertext) in &rows {
-                    match crate::crypto::decrypt(ciphertext) {
-                        // La clave actual descifra: si la cuenta venía marcada
-                        // por un arranque donde el keyring no estaba disponible,
-                        // la marca era transitoria y la cuenta vuelve a estar viva.
-                        Ok(_) => {
-                            let _ = crate::db::write_or_log(
-                                "startup_restore_account_credentials",
-                                sqlx::query(
-                                    "UPDATE accounts SET credentials_invalid = 0, invalid_reason = NULL WHERE id = ? AND credentials_invalid = 1",
-                                )
-                                .bind(account_id)
-                                .execute(&db_for_migration),
-                            )
-                            .await;
-                            restored.push(service_name.clone());
-                        }
-                        Err(_) => {
-                            tracing::warn!(
-                                "Startup purge: marking account {} ({}) as needing re-auth — \
-                                 credentials could not be decrypted with the current key",
-                                account_id,
-                                service_name
+                {
+                    Ok(report) => {
+                        if !report.recovered_services.is_empty() {
+                            tracing::info!(
+                                "Startup check: {} account(s) recovered after the key became \
+                                 readable again ({:?}).",
+                                report.recovered_services.len(),
+                                report.recovered_services
                             );
-                            // Sin `last_auth_error_at`: esto NO es un rechazo del proveedor sino una
-                            // credencial irrecuperable (cifrada con otra clave de
-                            // keychain). El decay por antigüedad de
-                            // `auth_latch_is_stale` no aplica: reintentar no la
-                            // reconstruye, solo exigiría un login que el usuario
-                            // no puede evitar. Los rechazos de proveedor (Tidal,
-                            // worker) sí lo sellan.
-                            let _ = crate::db::write_or_log(
-                                "startup_purge_account_credentials",
-                                sqlx::query("UPDATE accounts SET credentials_invalid = 1 WHERE id = ?")
-                                    .bind(account_id)
-                                    .execute(&db_for_migration),
-                            )
-                            .await;
-                            purged += 1;
-                            purged_names.push(service_name.clone());
+                        }
+                        if !report.undecryptable_account_ids.is_empty() {
+                            tracing::warn!(
+                                "Startup check: {} account(s) are «sin sesión» because their \
+                                 credentials cannot be decrypted on this machine ({:?}). \
+                                 Re-authentication required.",
+                                report.undecryptable_account_ids.len(),
+                                report.undecryptable_services
+                            );
+                            use tauri::Emitter;
+                            let _ = migration_handle.emit(
+                                "stale_credentials_purged",
+                                serde_json::json!({
+                                    "purged_count": report.undecryptable_account_ids.len(),
+                                    "services": report.undecryptable_services,
+                                    "message": "Some service accounts were encrypted with a different machine's key and can no longer be decrypted. They are now without session; reconnect your accounts to keep syncing."
+                                }),
+                            );
                         }
                     }
-                }
-                if !restored.is_empty() {
-                    tracing::info!(
-                        "Startup check: {} account(s) recovered after the key became readable \
-                         again ({:?}).",
-                        restored.len(),
-                        restored
-                    );
-                }
-                if purged > 0 {
-                    tracing::info!(
-                        "Startup purge: marked {} account(s) needing re-auth ({:?}).",
-                        purged,
-                        purged_names
-                    );
-                    use tauri::Emitter;
-                    let _ = migration_handle.emit(
-                        "stale_credentials_purged",
-                        serde_json::json!({
-                            "purged_count": purged,
-                            "services": purged_names,
-                            "message": "Some service accounts were encrypted with a different machine's key and have been removed. Please reconnect your accounts."
-                        }),
-                    );
+                    // Un fallo de la comprobación no puede impedir usar la app:
+                    // las credenciales ilegibles se quedarán como estén y la
+                    // ficha de cada cuenta seguirá guiando la reautenticación.
+                    Err(e) => tracing::warn!(
+                        "Startup credential detection failed without blocking startup: {}",
+                        e
+                    ),
                 }
 
                 // If valid QOBUZ_USER_TOKEN is in environment, ensure active Qobuz account row uses it

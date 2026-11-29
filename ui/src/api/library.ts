@@ -1030,6 +1030,15 @@ export interface ImportLibraryResult {
     artists_imported: number;
     playlists_imported: number;
     favorites_restored: number;
+    /** Filas de ajustes restauradas del manifest v2 (0 en manifests v1). */
+    settings_rows_restored: number;
+    /** Cuentas aplicadas desde el manifest v2, siempre sin sesión. */
+    accounts_restored: number;
+    /**
+     * Servicios de las cuentas restauradas sin credenciales: piden
+     * reautenticar al terminar la restauración (ADR-0007 decisión 11).
+     */
+    accounts_awaiting_reauth: string[];
     message: string;
 }
 
@@ -1060,6 +1069,10 @@ export async function importLibrary(filePath: string, ignoreChecksumError?: bool
         artists_imported: pickNumber(raw, ['artists_imported', 'artistsImported']),
         playlists_imported: pickNumber(raw, ['playlists_imported', 'playlistsImported']),
         favorites_restored: pickNumber(raw, ['favorites_restored', 'favoritesRestored']),
+        settings_rows_restored: pickNumber(raw, ['settings_rows_restored', 'settingsRowsRestored']),
+        accounts_restored: pickNumber(raw, ['accounts_restored', 'accountsRestored']),
+        accounts_awaiting_reauth: pickArray<string>(raw, ['accounts_awaiting_reauth', 'accountsAwaitingReauth'])
+            .filter((service): service is string => typeof service === 'string' && service.trim().length > 0),
         message: asString(pick(raw, ['message'])),
     };
 }
