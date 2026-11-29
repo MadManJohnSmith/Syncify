@@ -477,6 +477,114 @@
                 </div>
               </template>
             </div>
+
+            <!-- #422: push opt-in y estado; en gana_proveedor es solo lectura -->
+            <section
+              v-if="selectedPushState?.is_remote"
+              data-testid="playlist-push-panel"
+              class="mt-4 p-3 rounded-lg border border-gray-200 dark:border-border-dark bg-gray-50 dark:bg-surface-highlight"
+            >
+              <div class="flex items-start justify-between gap-3">
+                <div class="min-w-0">
+                  <p class="text-sm font-medium text-gray-900 dark:text-white flex items-center gap-1">
+                    <span class="material-symbols-outlined text-base">cloud_upload</span>
+                    Push to provider
+                  </p>
+                  <p class="text-xs text-gray-500">
+                    Write local changes back to the provider. The playlist and each source must both be on.
+                  </p>
+                </div>
+                <label
+                  v-if="!selectedPushState.read_only"
+                  class="flex items-center gap-2 text-xs text-gray-700 dark:text-gray-300 shrink-0 cursor-pointer"
+                >
+                  <input
+                    type="checkbox"
+                    data-testid="playlist-push-toggle"
+                    class="h-4 w-4 accent-primary"
+                    :checked="selectedPushState.playlist_mode === 'push'"
+                    :disabled="isSavingPush"
+                    @change="onPlaylistPushToggle"
+                  >
+                  <span data-testid="playlist-push-mode">{{ selectedPushState.playlist_mode === 'push' ? 'On' : 'Off' }}</span>
+                </label>
+              </div>
+
+              <div
+                v-if="selectedPushState.read_only"
+                data-testid="playlist-push-readonly"
+                class="mt-3 flex items-start gap-2 text-xs text-amber-800 dark:text-amber-300"
+              >
+                <span class="material-symbols-outlined text-base">lock</span>
+                <span>
+                  Provider wins is read-only: this playlist follows the provider, so Syncify will
+                  not write to it. Change Conflict mode to Editable or Local wins to enable push.
+                </span>
+              </div>
+
+              <div v-else class="mt-3 space-y-2">
+                <div
+                  v-for="source in selectedPushState.sources"
+                  :key="source.account_id"
+                  :data-testid="`playlist-push-source-${source.account_id}`"
+                  class="flex items-start justify-between gap-3 rounded-lg bg-white dark:bg-surface-dark px-3 py-2"
+                >
+                  <div class="min-w-0">
+                    <p class="text-xs font-medium text-gray-900 dark:text-white truncate">
+                      {{ source.service_name }} · {{ source.account_label }}
+                    </p>
+                    <p class="text-xs mt-0.5">
+                      <span :class="pushStatusClass(source.status)" :data-testid="`playlist-push-source-status-${source.account_id}`">
+                        {{ pushStatusLabel(source.status) }}
+                      </span>
+                      <span v-if="source.last_synced_at" class="text-gray-500">
+                        · last sync {{ source.last_synced_at }}
+                      </span>
+                      <span v-else-if="source.status === 'pending' || source.status === 'in_progress'" class="text-gray-500">
+                        · waiting for the sync worker
+                      </span>
+                    </p>
+                    <p
+                      v-if="source.last_error"
+                      :data-testid="`playlist-push-source-error-${source.account_id}`"
+                      class="text-xs mt-1 text-red-600 dark:text-red-400 break-words"
+                    >
+                      {{ source.last_error }}
+                    </p>
+                  </div>
+                  <div class="flex items-center gap-2 shrink-0">
+                    <button
+                      v-if="source.can_retry"
+                      type="button"
+                      :data-testid="`playlist-push-retry-${source.account_id}`"
+                      class="px-2 py-1 text-xs rounded-lg bg-red-600 text-white hover:bg-red-700 disabled:opacity-50"
+                      :disabled="isRetryingPush"
+                      @click="retrySourcePush(source)"
+                    >
+                      Retry
+                    </button>
+                    <label class="flex items-center gap-1.5 text-xs text-gray-600 dark:text-gray-400 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        :data-testid="`playlist-push-source-toggle-${source.account_id}`"
+                        class="h-4 w-4 accent-primary"
+                        :checked="source.push_mode === 'push'"
+                        :disabled="isSavingPush"
+                        @change="onSourcePushToggle(source, $event)"
+                      >
+                      {{ source.push_mode === 'push' ? 'On' : 'Off' }}
+                    </label>
+                  </div>
+                </div>
+                <p
+                  v-if="selectedPushState.playlist_mode !== 'push'"
+                  data-testid="playlist-push-off-hint"
+                  class="text-xs text-gray-500"
+                >
+                  Turn playlist push on to start writing local changes.
+                </p>
+              </div>
+            </section>
           </div>
         </div>
       </div>
@@ -891,6 +999,10 @@ import type {
   PlaylistConflictState,
   PlaylistDuplicateCandidate,
   PlaylistDuplicateDecision,
+  PlaylistPushMode,
+  PlaylistPushSourceState,
+  PlaylistPushState,
+  PlaylistPushStatus,
   SmartPlaylistRulesDocument,
 } from '@/api/types'
 // R13: unified `confirm`/`prompt` (in-app dialog) instead of
@@ -945,6 +1057,11 @@ const showConflictModeDialog = ref(false)
 const isResolvingConflict = ref(false)
 const isSavingConflictMode = ref(false)
 let conflictModeResolver: ((allowed: boolean) => void) | null = null
+
+// #422: push opt-in por playlist y por fuente, con su estado visible.
+const pushState = ref<PlaylistPushState | null>(null)
+const isSavingPush = ref(false)
+const isRetryingPush = ref(false)
 
 // #75: casi duplicados de la playlist seleccionada (pendientes y fusionados).
 const playlistDuplicates = ref<PlaylistDuplicateCandidate[]>([])
@@ -1103,6 +1220,29 @@ const selectedConflictState = computed(() => {
 
 const selectedConflictReviews = computed(() => selectedConflictState.value?.pending_reviews ?? [])
 
+const selectedPushState = computed(() => {
+  const state = pushState.value
+  const playlist = selectedPlaylist.value
+  return state && playlist && state.playlist_id === playlist.id ? state : null
+})
+
+function pushStatusLabel(status: PlaylistPushStatus): string {
+  switch (status) {
+    case 'pending': return 'Pending'
+    case 'in_progress': return 'In progress'
+    case 'error': return 'Error'
+    case 'synced': return 'Synced'
+    default: return 'Idle'
+  }
+}
+
+function pushStatusClass(status: PlaylistPushStatus): string {
+  if (status === 'synced') return 'text-green-600 dark:text-green-400'
+  if (status === 'error') return 'text-red-600 dark:text-red-400'
+  if (status === 'pending' || status === 'in_progress') return 'text-amber-600 dark:text-amber-400'
+  return 'text-gray-500'
+}
+
 // Map LibraryTrack to UI Track
 function mapToTrack(item: LibraryTrack, index: number) {
   const durationSec = (item.duration_ms ?? 0) / 1000;
@@ -1209,6 +1349,7 @@ async function selectPlaylist(playlist: any) {
   isLoadingMore.value = false
   resetPlaylistVirtualScroll()
   await loadPlaylistConflictState(playlist.id)
+  void loadPlaylistPushState(playlist.id)
   void loadPendingConflictReviews()
   void loadPlaylistDuplicates(playlist.id)
 
@@ -1453,6 +1594,72 @@ async function loadPlaylistConflictState(playlistId: number) {
   }
 }
 
+async function loadPlaylistPushState(playlistId: number) {
+  if (!Number.isSafeInteger(playlistId) || playlistId <= 0) {
+    pushState.value = null
+    return
+  }
+  try {
+    pushState.value = await playlistsApi.getPlaylistPushState(playlistId)
+  } catch (error) {
+    pushState.value = null
+    console.error('Failed to load playlist push state', error)
+  }
+}
+
+/**
+ * #422: el control de push escribe el opt-in y devuelve la ficha completa, así
+ * que el estado que se ve es el persistido, no una suposición local.
+ */
+async function onPlaylistPushToggle(event: Event) {
+  const playlist = selectedPlaylist.value
+  const state = selectedPushState.value
+  if (!playlist || !state || isSavingPush.value) return
+  const input = event.target as HTMLInputElement
+  const mode: PlaylistPushMode = input.checked ? 'push' : 'off'
+  isSavingPush.value = true
+  try {
+    pushState.value = await playlistsApi.setPlaylistPushMode(playlist.id, mode)
+    toast.success(mode === 'push' ? 'Push enabled for this playlist' : 'Push disabled for this playlist')
+  } catch (error) {
+    input.checked = mode !== 'push'
+    toast.error('Failed to update playlist push', String(error))
+  } finally {
+    isSavingPush.value = false
+  }
+}
+
+async function onSourcePushToggle(source: PlaylistPushSourceState, event: Event) {
+  const playlist = selectedPlaylist.value
+  if (!playlist || isSavingPush.value) return
+  const input = event.target as HTMLInputElement
+  const mode: PlaylistPushMode = input.checked ? 'push' : 'off'
+  isSavingPush.value = true
+  try {
+    pushState.value = await playlistsApi.setPlaylistSourcePushMode(playlist.id, source.account_id, mode)
+    toast.success(mode === 'push' ? 'Push enabled for this source' : 'Push disabled for this source')
+  } catch (error) {
+    input.checked = mode !== 'push'
+    toast.error('Failed to update source push', String(error))
+  } finally {
+    isSavingPush.value = false
+  }
+}
+
+async function retrySourcePush(source: PlaylistPushSourceState) {
+  const playlist = selectedPlaylist.value
+  if (!playlist || isRetryingPush.value) return
+  isRetryingPush.value = true
+  try {
+    pushState.value = await playlistsApi.retryPlaylistPush(playlist.id, source.account_id)
+    toast.success('Push retry queued')
+  } catch (error) {
+    toast.error('Failed to retry push', String(error))
+  } finally {
+    isRetryingPush.value = false
+  }
+}
+
 /**
  * #410: la primera edición local de una playlist remota en el modo de fábrica
  * «gana el proveedor» pregunta si pasa a editable o a local. Cancelar aborta la
@@ -1486,6 +1693,7 @@ async function onConflictModeChosen(mode: 'editable' | 'gana_local') {
   isSavingConflictMode.value = true
   try {
     conflictState.value = await playlistsApi.setPlaylistConflictMode(playlist.id, mode)
+    void loadPlaylistPushState(playlist.id)
     toast.success(
       mode === 'editable'
         ? 'Playlist is now editable; conflicts will go to review'
@@ -1515,6 +1723,7 @@ async function onConflictModeSelected(event: Event) {
   const mode = select.value as PlaylistConflictMode
   try {
     conflictState.value = await playlistsApi.setPlaylistConflictMode(playlist.id, mode)
+    void loadPlaylistPushState(playlist.id)
     toast.success('Conflict mode updated')
   } catch (error) {
     select.value = conflictState.value?.conflict_mode ?? 'gana_proveedor'

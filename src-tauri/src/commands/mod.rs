@@ -111,6 +111,10 @@ pub use playlist_conflicts::*;
 pub mod playlist_duplicates;
 pub use playlist_duplicates::*;
 
+/// #422: modo y estado del push opt-in por playlist y fuente.
+pub mod playlist_push;
+pub use playlist_push::*;
+
 pub mod queue;
 pub use queue::*;
 

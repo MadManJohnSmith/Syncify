@@ -94,6 +94,46 @@ export interface PlaylistConflictState {
 export type PlaylistConflictResolution = 'local' | 'provider' | 'dismiss';
 
 // ==============================================
+// PLAYLIST PUSH (#422)
+// ==============================================
+
+/** Opt-in de escritura en el proveedor. Arranca en `off` en los dos niveles. */
+export type PlaylistPushMode = 'off' | 'push';
+
+/** Estado visible del push de una fuente. */
+export type PlaylistPushStatus = 'idle' | 'pending' | 'in_progress' | 'error' | 'synced';
+
+/** Modo y estado de una fuente remota de la playlist. */
+export interface PlaylistPushSourceState {
+    account_id: number;
+    service_name: string;
+    account_label: string;
+    push_mode: PlaylistPushMode;
+    status: PlaylistPushStatus;
+    last_synced_at: string | null;
+    last_error: string | null;
+    /** Intentos fallidos acumulados; el reintento manual lo vuelve a 0. */
+    attempts: number;
+    next_attempt_at: string | null;
+    /** El proveedor ya no tiene la playlist; reintentar no la resucita. */
+    orphaned: boolean;
+    can_retry: boolean;
+}
+
+/**
+ * Ficha de push de la playlist. En `gana_proveedor` `read_only` es verdadero:
+ * la UI no ofrece control de push y explica por qué.
+ */
+export interface PlaylistPushState {
+    playlist_id: number;
+    playlist_mode: PlaylistPushMode;
+    conflict_mode: PlaylistConflictMode;
+    is_remote: boolean;
+    read_only: boolean;
+    sources: PlaylistPushSourceState[];
+}
+
+// ==============================================
 // PLAYLIST NEAR-DUPLICATES (#75)
 // ==============================================
 

@@ -20,6 +20,10 @@ import type {
     PlaylistDuplicateCandidate,
     PlaylistDuplicateDecision,
     PlaylistDuplicateDiffTrack,
+    PlaylistPushMode,
+    PlaylistPushSourceState,
+    PlaylistPushState,
+    PlaylistPushStatus,
     SmartPlaylistPreview,
     SmartPlaylistPreviewTrack,
 } from './types';
@@ -133,6 +137,103 @@ export async function resolvePlaylistConflictReview(
     });
     if (resolution === 'provider') invalidateLibraryPages('playlist');
     return normalizeConflictReview(raw);
+}
+
+// ==============================================
+// PLAYLIST PUSH (#422)
+// ==============================================
+
+const PUSH_STATUSES: readonly PlaylistPushStatus[] = [
+    'idle',
+    'pending',
+    'in_progress',
+    'error',
+    'synced',
+];
+
+function normalizePushMode(raw: unknown): PlaylistPushMode {
+    return asString(raw) === 'push' ? 'push' : 'off';
+}
+
+function normalizePushStatus(raw: unknown): PlaylistPushStatus {
+    const value = asString(raw, 'idle') as PlaylistPushStatus;
+    return PUSH_STATUSES.includes(value) ? value : 'idle';
+}
+
+function normalizePushSource(raw: unknown): PlaylistPushSourceState {
+    const rec = asRecord(raw);
+    const status = normalizePushStatus(rec?.status);
+    const orphaned = rec?.orphaned === true;
+    return {
+        account_id: asNumber(rec?.account_id),
+        service_name: asString(rec?.service_name),
+        account_label: asString(rec?.account_label),
+        push_mode: normalizePushMode(rec?.push_mode),
+        status,
+        last_synced_at: typeof rec?.last_synced_at === 'string' ? rec.last_synced_at : null,
+        last_error: typeof rec?.last_error === 'string' ? rec.last_error : null,
+        attempts: asNumber(rec?.attempts),
+        next_attempt_at: typeof rec?.next_attempt_at === 'string' ? rec.next_attempt_at : null,
+        orphaned,
+        // Reintentar solo tiene sentido con un error real que no sea huérfana.
+        can_retry: status === 'error' && !orphaned && rec?.can_retry === true,
+    };
+}
+
+function normalizePushState(raw: unknown, playlistId: number): PlaylistPushState {
+    const rec = asRecord(raw);
+    return {
+        playlist_id: asNumber(rec?.playlist_id, playlistId),
+        playlist_mode: normalizePushMode(rec?.playlist_mode),
+        conflict_mode: normalizeConflictMode(rec?.conflict_mode),
+        is_remote: rec?.is_remote === true,
+        read_only: rec?.read_only === true,
+        sources: asArray(rec?.sources).map(normalizePushSource),
+    };
+}
+
+/**
+ * Modo y estado del push de una playlist y de cada fuente. En `gana_proveedor`
+ * llega `read_only: true` y la ficha no ofrece control.
+ */
+export async function getPlaylistPushState(playlistId: number): Promise<PlaylistPushState> {
+    const raw = await invokeCommand<unknown>('get_playlist_push_state', { playlistId });
+    return normalizePushState(raw, playlistId);
+}
+
+/** Persiste el opt-in de la playlist (`off` o `push`). */
+export async function setPlaylistPushMode(
+    playlistId: number,
+    mode: PlaylistPushMode
+): Promise<PlaylistPushState> {
+    const raw = await invokeCommand<unknown>('set_playlist_push_mode', { playlistId, mode });
+    return normalizePushState(raw, playlistId);
+}
+
+/** Persiste el opt-in de una fuente concreta (playlist, cuenta). */
+export async function setPlaylistSourcePushMode(
+    playlistId: number,
+    accountId: number,
+    mode: PlaylistPushMode
+): Promise<PlaylistPushState> {
+    const raw = await invokeCommand<unknown>('set_playlist_source_push_mode', {
+        playlistId,
+        accountId,
+        mode,
+    });
+    return normalizePushState(raw, playlistId);
+}
+
+/**
+ * Reintenta un push fallido: el backend lo vuelve a encolar con el backoff
+ * reseteado y devuelve la ficha en `pending`.
+ */
+export async function retryPlaylistPush(
+    playlistId: number,
+    accountId: number
+): Promise<PlaylistPushState> {
+    const raw = await invokeCommand<unknown>('retry_playlist_push', { playlistId, accountId });
+    return normalizePushState(raw, playlistId);
 }
 
 // ==============================================
@@ -783,6 +884,10 @@ export const playlistsApi = {
     setPlaylistConflictMode,
     listPlaylistConflictReviews,
     resolvePlaylistConflictReview,
+    getPlaylistPushState,
+    setPlaylistPushMode,
+    setPlaylistSourcePushMode,
+    retryPlaylistPush,
     getPlaylistDuplicates,
     resolvePlaylistDuplicate,
 };
