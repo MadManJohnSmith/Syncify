@@ -1165,6 +1165,9 @@ fn main() {
             commands::resolve_track_lyrics,
             commands::get_lyrics,
             commands::get_all_lyrics,
+            commands::get_lyrics_versions,
+            commands::pin_lyrics_version,
+            commands::unpin_lyrics_version,
             commands::get_lyrics_stats,
             commands::save_lyrics,
             commands::import_lyrics_file,
@@ -1278,6 +1281,12 @@ fn main() {
             commands::set_global_max_quality,
             commands::save_setting,
             commands::save_settings_batch,
+            // WK03b (#434): composición de WebKitGTK (solo Linux). La política
+            // de los tres modos vive en `webkit_probe::policy` (#433).
+            #[cfg(target_os = "linux")]
+            commands::get_composition_mode,
+            #[cfg(target_os = "linux")]
+            commands::set_composition_mode,
             // Health Check
             commands::run_health_check,
             // Account Management
@@ -1361,11 +1370,16 @@ fn main() {
             commands::get_migration_details,
             commands::get_migration_items_by_status,
             commands::preview_migration,
+            commands::preflight_migration,
+            commands::preview_migration_page,
+            commands::cancel_migration_preview,
             commands::get_migration_destinations,
             commands::get_migration_capabilities,
             commands::start_migration,
             commands::cancel_migration,
             commands::retry_failed_items,
+            commands::get_migration_journal,
+            commands::undo_migration,
             commands::delete_migration,
             commands::get_migration_templates,
             commands::save_migration_template,

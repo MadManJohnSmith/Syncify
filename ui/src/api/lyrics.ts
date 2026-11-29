@@ -6,7 +6,7 @@
 
 import { invokeCommand } from './tauri';
 import { asArray, asNumber, asRecord, asString } from './normalize';
-import type { BatchLyricsResult, Lyrics, LyricsSearchResult } from './types';
+import type { BatchLyricsResult, Lyrics, LyricsSearchResult, LyricsVersion } from './types';
 
 /**
  * Normalize a raw provider hit from `search_lyrics` into the documented wire
@@ -54,6 +54,32 @@ export async function getLyrics(trackId: number): Promise<Lyrics | null> {
 }
 
 /**
+ * Normalize one persisted version of the listing. Source, language and format
+ * are the values the backend stored; they are never invented here.
+ */
+function normalizeLyricsVersion(raw: unknown): LyricsVersion {
+    const rec = asRecord(raw) ?? {};
+    return {
+        id: asNumber(rec.id),
+        track_id: asNumber(rec.track_id),
+        provider_id: asString(rec.provider_id),
+        source: asString(rec.source),
+        language: typeof rec.language === 'string' && rec.language.length > 0 ? rec.language : null,
+        format: asString(rec.format),
+        sync_level: asString(rec.sync_level, 'none'),
+        embedded_in_file: rec.embedded_in_file === true,
+        obtained_at: typeof rec.obtained_at === 'string' ? rec.obtained_at : null,
+        pinned: rec.pinned === true,
+        pinned_at: typeof rec.pinned_at === 'string' ? rec.pinned_at : null,
+        active: rec.active === true,
+    };
+}
+
+function normalizeLyricsVersions(raw: unknown): LyricsVersion[] {
+    return asArray<unknown>(raw).map(normalizeLyricsVersion);
+}
+
+/**
  * Get all lyrics (for batch processing)
  */
 export async function getAllLyrics(options?: {
@@ -63,6 +89,30 @@ export async function getAllLyrics(options?: {
 }): Promise<Lyrics[]> {
     const raw = await invokeCommand<unknown>('get_all_lyrics', options || {});
     return asArray<Lyrics>(raw);
+}
+
+/**
+ * Persisted versions of one track: identity, pin and active state.
+ */
+export async function getLyricsVersions(trackId: number): Promise<LyricsVersion[]> {
+    return normalizeLyricsVersions(await invokeCommand<unknown>('get_lyrics_versions', { trackId }));
+}
+
+/**
+ * Pin one listed version. The backend returns the refreshed listing so the UI
+ * badge reflects the persisted state immediately.
+ */
+export async function pinLyricsVersion(trackId: number, versionId: number): Promise<LyricsVersion[]> {
+    return normalizeLyricsVersions(
+        await invokeCommand<unknown>('pin_lyrics_version', { trackId, versionId }),
+    );
+}
+
+/**
+ * Remove the track pin. Without a pin the active version follows the rule.
+ */
+export async function unpinLyricsVersion(trackId: number): Promise<LyricsVersion[]> {
+    return normalizeLyricsVersions(await invokeCommand<unknown>('unpin_lyrics_version', { trackId }));
 }
 
 /**
@@ -438,6 +488,9 @@ export async function resolveTrackLyrics(params: ResolveTrackLyricsParams): Prom
 export const lyricsApi = {
     getLyrics,
     getAllLyrics,
+    getLyricsVersions,
+    pinLyricsVersion,
+    unpinLyricsVersion,
     searchLyrics,
     fetchLyrics,
     batchFetchLyrics,

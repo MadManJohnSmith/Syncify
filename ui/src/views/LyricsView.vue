@@ -269,6 +269,20 @@
                 :lyrics-type="currentTrack?.lyrics_type ?? null"
                 :has-content="activeLyrics ? activeLyrics.content.trim().length > 0 : null"
               />
+              <!-- Persisted active version: the pin (or the rule) is read from
+                   the backend listing, never from session-only state. -->
+              <span
+                v-if="activePersistedVersion"
+                data-testid="active-version-badge"
+                :class="[
+                  'flex items-center gap-1 px-2 py-1 text-xs font-medium rounded truncate max-w-[240px]',
+                  activePersistedVersion.pinned ? 'bg-amber-500/10 text-amber-500' : 'bg-primary/10 text-primary'
+                ]"
+                :title="`${activePersistedVersion.source} · ${activePersistedVersion.language ?? 'und'} · ${activePersistedVersion.format}`"
+              >
+                <span class="material-symbols-outlined text-[12px]">{{ activePersistedVersion.pinned ? 'push_pin' : 'check_circle' }}</span>
+                {{ activePersistedVersion.pinned ? 'Pinned' : 'Active' }} · {{ versionSourceLabel(activePersistedVersion) }} · {{ activePersistedVersion.format }}
+              </span>
               <span v-if="currentTrack?.source" class="px-2 py-1 bg-purple-500/10 text-purple-500 text-xs font-medium rounded truncate max-w-[160px]" :title="currentTrack?.source">
                 {{ currentTrack?.source }}
               </span>
@@ -1099,26 +1113,53 @@
               </button>
             </div>
             
-            <div class="p-6 space-y-3 overflow-y-auto custom-scrollbar max-h-[calc(70vh-80px)]">
+            <div class="p-6 space-y-3 overflow-y-auto custom-scrollbar max-h-[calc(70vh-80px)]" data-testid="lyrics-version-list">
               <p v-if="trackVersions.length === 0" class="text-sm text-text-secondary italic text-center py-6">
                 This track has only one stored version (or none).
               </p>
-              <div v-for="version in trackVersions" :key="version.id" :class="['p-4 border rounded-xl transition-colors', version.id === currentLyrics?.id ? 'border-primary/60 bg-primary/5' : 'border-gray-200 dark:border-border-dark hover:border-primary/50']">
-                <div class="flex items-start justify-between mb-2">
-                  <div>
-                    <span class="text-sm font-medium text-gray-900 dark:text-white">{{ version.source || 'unknown' }}</span>
+              <div
+                v-for="version in trackVersions"
+                :key="version.id"
+                data-testid="lyrics-version-row"
+                :class="['p-4 border rounded-xl transition-colors', version.active ? 'border-primary/60 bg-primary/5' : 'border-gray-200 dark:border-border-dark hover:border-primary/50']"
+              >
+                <div class="flex items-start justify-between gap-2 mb-2">
+                  <div class="flex flex-wrap items-center gap-1.5 min-w-0">
+                    <span class="text-sm font-medium text-gray-900 dark:text-white truncate" :title="version.provider_id">
+                      {{ versionSourceLabel(version) }}
+                    </span>
                     <span :class="[
-                      'ml-2 px-2 py-0.5 text-[10px] font-medium rounded',
+                      'px-2 py-0.5 text-[10px] font-medium rounded',
                       version.format === 'lrc' || version.format === 'ttml' ? 'bg-blue-500/10 text-blue-500' : 'bg-gray-500/10 text-gray-500'
-                    ]">{{ version.format }} · {{ version.sync_level ?? 'none' }}</span>
+                    ]">{{ version.format }} · {{ version.sync_level }}</span>
+                    <span class="px-2 py-0.5 text-[10px] font-medium rounded bg-green-500/10 text-green-500 uppercase" :title="version.language ?? 'und'">
+                      {{ version.language ?? 'und' }}
+                    </span>
+                    <span v-if="version.pinned" data-testid="version-pinned" class="flex items-center gap-0.5 px-2 py-0.5 text-[10px] font-medium rounded bg-amber-500/10 text-amber-500">
+                      <span class="material-symbols-outlined text-[11px]">push_pin</span> Pinned
+                    </span>
+                    <span v-if="version.active" data-testid="version-active" class="px-2 py-0.5 text-[10px] font-medium rounded bg-primary/10 text-primary">Current</span>
                   </div>
-                  <span class="text-xs text-text-secondary">{{ version.created_at?.slice(0, 19).replace('T', ' ') }}</span>
+                  <span class="text-xs text-text-secondary shrink-0">{{ version.obtained_at?.slice(0, 19).replace('T', ' ') }}</span>
                 </div>
-                <p class="text-xs text-text-secondary mb-3 line-clamp-2 whitespace-pre-line">{{ version.content.slice(0, 140) }}</p>
-                <button v-if="version.id !== currentLyrics?.id" @click="restoreVersion(version)" class="w-full py-2 bg-primary/10 hover:bg-primary/20 text-primary rounded-lg text-xs font-medium transition-colors">
-                  Use this version
+                <button
+                  v-if="version.pinned"
+                  data-testid="unpin-version"
+                  :disabled="isPinningVersion"
+                  @click="unpinVersion(version)"
+                  class="w-full py-2 bg-amber-500/10 hover:bg-amber-500/20 text-amber-500 rounded-lg text-xs font-medium transition-colors disabled:opacity-50"
+                >
+                  Unpin (use the rule)
                 </button>
-                <p v-else class="text-center text-xs text-primary font-medium py-1">Current version</p>
+                <button
+                  v-else
+                  data-testid="pin-version"
+                  :disabled="isPinningVersion"
+                  @click="pinVersion(version)"
+                  class="w-full py-2 bg-primary/10 hover:bg-primary/20 text-primary rounded-lg text-xs font-medium transition-colors disabled:opacity-50"
+                >
+                  Pin this version
+                </button>
               </div>
             </div>
           </div>
@@ -1255,7 +1296,7 @@ import { TauriEvents } from '@/api/tauri'
 import { usePlayer } from '../composables/usePlayer'
 import { useGlobalTasks } from '../composables/useGlobalTasks'
 import LyricsTypeBadge from '../components/LyricsTypeBadge.vue'
-import type { LibraryTrack, Lyrics, LyricsConfig, LyricsProviderSetting, LyricsSearchResult } from '../api/types'
+import type { LibraryTrack, Lyrics, LyricsConfig, LyricsProviderSetting, LyricsSearchResult, LyricsVersion } from '../api/types'
 
 // ==============================================
 // SEARCH AND FILTER
@@ -1739,6 +1780,7 @@ async function loadTrackLyrics(trackId: number) {
     } else {
       editableLyrics.value = ''
     }
+    await loadTrackVersions(trackId)
   } catch (err) {
     console.error('Failed to load lyrics for track:', trackId, err)
     currentLyrics.value = null
@@ -2880,40 +2922,78 @@ async function saveProviderSettings() {
 }
 
 // ==============================================
-// HISTORY (stored versions across formats)
+// VERSIONS + PIN (persisted, not session state)
 // ==============================================
 
-const trackVersions = computed<Lyrics[]>(() => {
-  if (!selectedTrackId.value) return []
-  return allLyrics.value
-    .filter(l => l.track_id === selectedTrackId.value)
-    .sort((a, b) => (b.created_at ?? '').localeCompare(a.created_at ?? ''))
-})
+/**
+ * Persisted versions of the selected track, as returned by the backend. The
+ * listing is the source of truth for the pin and for the active-version badge:
+ * it is re-read after every pin/unpin instead of trusting the row just clicked.
+ */
+const trackVersions = ref<LyricsVersion[]>([])
+const isPinningVersion = ref(false)
+
+const activePersistedVersion = computed<LyricsVersion | null>(() => (
+  trackVersions.value.find(version => version.active) ?? null
+))
+
+function versionSourceLabel(version: LyricsVersion): string {
+  const provider = providers.value.find(p => p.provider_id === version.provider_id)
+  return provider?.provider_name || version.source || version.provider_id || 'unknown'
+}
+
+async function loadTrackVersions(trackId: number | null = selectedTrackId.value) {
+  if (!trackId) {
+    trackVersions.value = []
+    return
+  }
+  try {
+    const versions = await lyricsApi.getLyricsVersions(trackId)
+    // A slower response for a previous selection must not overwrite the badge.
+    if (selectedTrackId.value === trackId) trackVersions.value = versions
+  } catch (err) {
+    console.error('Failed to load lyrics versions:', err)
+    if (selectedTrackId.value === trackId) trackVersions.value = []
+  }
+}
 
 async function openHistory() {
   showLyricsHistory.value = true
-  if (allLyrics.value.length === 0) await loadAllLyrics()
+  await loadTrackVersions()
 }
 
-async function restoreVersion(version: Lyrics) {
+/** Re-read the active version so the badge and editor show persisted state. */
+async function refreshPersistedActiveVersion(trackId: number) {
+  await loadTrackLyrics(trackId)
+}
+
+async function pinVersion(version: LyricsVersion) {
+  if (!selectedTrackId.value || isPinningVersion.value) return
+  isPinningVersion.value = true
   try {
-    await lyricsApi.saveLyrics({
-      trackId: version.track_id,
-      format: version.format,
-      content: version.content,
-      syncLevel: version.sync_level ?? undefined,
-      source: version.source ?? undefined,
-      language: version.language ?? undefined,
-    })
-    currentLyrics.value = version
-    editableLyrics.value = version.content
-    isEditing.value = false
-    showLyricsHistory.value = false
-    await Promise.all([loadTracks(), loadLyricsStats()])
-    notify(`Version ${version.format} from ${version.created_at?.slice(0, 10) ?? 'file'} activated and persisted`, 'success')
+    trackVersions.value = await lyricsApi.pinLyricsVersion(version.track_id, version.id)
+    await refreshPersistedActiveVersion(version.track_id)
+    notify('Version pinned: it is now the active version', 'success')
   } catch (err) {
-    console.error('Failed to persist restored version:', err)
-    notify('Failed to persist the restored version', 'error')
+    console.error('Failed to pin lyrics version:', err)
+    notify(err instanceof Error ? err.message : String(err), 'error')
+  } finally {
+    isPinningVersion.value = false
+  }
+}
+
+async function unpinVersion(version: LyricsVersion) {
+  if (!selectedTrackId.value || isPinningVersion.value) return
+  isPinningVersion.value = true
+  try {
+    trackVersions.value = await lyricsApi.unpinLyricsVersion(version.track_id)
+    await refreshPersistedActiveVersion(version.track_id)
+    notify('Version unpinned: the rule chooses the active version again', 'success')
+  } catch (err) {
+    console.error('Failed to unpin lyrics version:', err)
+    notify(err instanceof Error ? err.message : String(err), 'error')
+  } finally {
+    isPinningVersion.value = false
   }
 }
 

@@ -154,6 +154,32 @@ pub async fn query_nm_metered() -> Option<u32> {
     parse_first_number(&out).map(|v| v as u32)
 }
 
+/// NetworkManager `Connectivity` values that mean "there is no usable network":
+/// 1 = none, 2 = portal (captive portal, no direct internet). 3 = limited and
+/// 4 = full still allow a sync attempt; 0 = unknown cannot be classified.
+pub fn nm_connectivity_is_online(value: u32) -> Option<bool> {
+    match value {
+        0 => None,
+        1 | 2 => Some(false),
+        3 | 4 => Some(true),
+        _ => None,
+    }
+}
+
+/// Queries NetworkManager's `Connectivity` property. `None` = service
+/// unavailable or unknown (silent fallback: treat the network as online and
+/// let the sync itself decide).
+pub async fn query_nm_connectivity() -> Option<u32> {
+    let out = dbus_get_property(
+        "org.freedesktop.NetworkManager",
+        "/org/freedesktop/NetworkManager",
+        "org.freedesktop.NetworkManager",
+        &["Connectivity"],
+    )
+    .await?;
+    parse_first_number(&out).map(|v| v as u32)
+}
+
 /// Queries UPower's aggregated `DisplayDevice`: `(percentage, type, state)`.
 /// `None` = UPower unavailable or no battery data (silent fallback: battery OK).
 pub async fn query_upower_battery() -> Option<(f64, u32, u32)> {
@@ -293,6 +319,27 @@ mod tests {
         assert!(!nm_metered_is_metered(0), "unknown does not pause");
         assert!(!nm_metered_is_metered(2), "no does not pause");
         assert!(!nm_metered_is_metered(4), "guess-no does not pause");
+    }
+
+    #[test]
+    fn nm_connectivity_maps_only_no_network_to_offline() {
+        assert_eq!(nm_connectivity_is_online(1), Some(false), "none is offline");
+        assert_eq!(
+            nm_connectivity_is_online(2),
+            Some(false),
+            "captive portal cannot reach the providers"
+        );
+        assert_eq!(
+            nm_connectivity_is_online(3),
+            Some(true),
+            "limited is online"
+        );
+        assert_eq!(nm_connectivity_is_online(4), Some(true), "full is online");
+        assert_eq!(
+            nm_connectivity_is_online(0),
+            None,
+            "unknown is inconclusive"
+        );
     }
 
     #[test]
