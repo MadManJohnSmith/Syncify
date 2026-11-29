@@ -1,0 +1,194 @@
+//! Suscripción y vigencia por cuenta (90a, issue #443; ADR-0007 decisión 8).
+//!
+//! Única puerta de escritura de `accounts.subscription_status`,
+//! `subscription_valid_until` y `subscription_checked_at` (migración 0127),
+//! y dueño del predicado que corta el enrutado de descargas.
+//!
+//! ```text
+//! estado     valid_until           ¿enruta descargas?
+//! unknown    NULL                  sí  (default del upgrade: no sabemos)
+//! unknown    futura                sí
+//! active     NULL o futura         sí
+//! cualquiera ya pasada             no  (la fecha manda sobre el estado)
+//! expired    cualquiera            no
+//! ```
+//!
+//! Reglas que fija:
+//!
+//!   * **No saber no es caducar.** Una cuenta sin estado leído sigue
+//!     enrutando, igual que `streaming_entitled = -1`: el upgrade no puede
+//!     dejar a nadie sin descargas.
+//!   * **Caducar no oculta la cuenta.** El corte solo la saca del enrutado de
+//!     descargas; la fila, su biblioteca y su ficha siguen. Registrar una
+//!     suscripción renovada la devuelve al enrutado sin más pasos.
+//!   * **Una fecha ilegible se rechaza.** Si se guardara, `julianday()` la
+//!     leería como NULL y la cuenta pasaría por vigente sin fecha.
+//!
+//! El refresco al sincronizar y al reautenticar es de #444; la ficha y el
+//! aviso, de #445.
+
+use serde::{Deserialize, Serialize};
+use sqlx::{FromRow, SqlitePool};
+
+/// Predicado SQL «esta cuenta enruta descargas por vigencia». Espera la tabla
+/// `accounts` con el alias `a`. Es el único sitio donde se decide el corte:
+/// lo usan `get_service_fallback_account_ids`, el resolver de descargas y la
+/// descarga de catálogo, y [`subscription_validity`] lo devuelve tal cual.
+pub const ROUTES_DOWNLOADS_SQL: &str = "(a.subscription_status <> 'expired' \
+     AND (a.subscription_valid_until IS NULL \
+          OR julianday(a.subscription_valid_until) > julianday('now')))";
+
+/// Estado de suscripción leído del proveedor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubscriptionStatus {
+    /// Nunca leído, o el proveedor no lo dijo. Enruta.
+    Unknown,
+    /// El proveedor confirma una suscripción que permite transmitir y descargar.
+    Active,
+    /// El proveedor dice que la suscripción terminó. No enruta.
+    Expired,
+}
+
+impl SubscriptionStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SubscriptionStatus::Unknown => "unknown",
+            SubscriptionStatus::Active => "active",
+            SubscriptionStatus::Expired => "expired",
+        }
+    }
+
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value.trim() {
+            "unknown" => Ok(Self::Unknown),
+            "active" => Ok(Self::Active),
+            "expired" => Ok(Self::Expired),
+            other => Err(format!("estado de suscripción desconocido: {other:?}")),
+        }
+    }
+}
+
+/// Vigencia de una cuenta tal como la ve el enrutado.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubscriptionValidity {
+    pub account_id: i64,
+    pub status: SubscriptionStatus,
+    /// Instante UTC `YYYY-MM-DDTHH:MM:SSZ`; `None` = sin fecha del proveedor.
+    pub valid_until: Option<String>,
+    /// Última lectura del proveedor; `None` = nunca leída.
+    pub checked_at: Option<String>,
+    /// Resultado de [`ROUTES_DOWNLOADS_SQL`] en el momento de la consulta.
+    pub routes_downloads: bool,
+}
+
+#[derive(FromRow)]
+struct ValidityRow {
+    id: i64,
+    subscription_status: String,
+    subscription_valid_until: Option<String>,
+    subscription_checked_at: Option<String>,
+    routes_downloads: bool,
+}
+
+impl TryFrom<ValidityRow> for SubscriptionValidity {
+    type Error = String;
+
+    fn try_from(row: ValidityRow) -> Result<Self, String> {
+        Ok(Self {
+            account_id: row.id,
+            status: SubscriptionStatus::parse(&row.subscription_status)?,
+            valid_until: row.subscription_valid_until,
+            checked_at: row.subscription_checked_at,
+            routes_downloads: row.routes_downloads,
+        })
+    }
+}
+
+fn validity_select(filter: &str) -> String {
+    format!(
+        "SELECT a.id, a.subscription_status, a.subscription_valid_until, \
+                a.subscription_checked_at, {ROUTES_DOWNLOADS_SQL} AS routes_downloads \
+         FROM accounts a {filter}"
+    )
+}
+
+/// Guarda lo que el proveedor dijo de la suscripción de una cuenta y sella
+/// `subscription_checked_at`. `valid_until` se normaliza a UTC; un texto que
+/// SQLite no lee como instante se rechaza sin escribir nada.
+pub async fn record_subscription(
+    pool: &SqlitePool,
+    account_id: i64,
+    status: SubscriptionStatus,
+    valid_until: Option<&str>,
+) -> Result<SubscriptionValidity, String> {
+    let normalized = match valid_until {
+        None => None,
+        Some(raw) => {
+            let instant: Option<String> =
+                sqlx::query_scalar("SELECT strftime('%Y-%m-%dT%H:%M:%SZ', ?)")
+                    .bind(raw.trim())
+                    .fetch_one(pool)
+                    .await
+                    .map_err(|e| format!("vigencia de suscripción: {e}"))?;
+            Some(instant.ok_or_else(|| format!("fecha de vigencia ilegible: {raw:?}"))?)
+        }
+    };
+
+    let updated = sqlx::query(
+        "UPDATE accounts \
+         SET subscription_status = ?, \
+             subscription_valid_until = ?, \
+             subscription_checked_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') \
+         WHERE id = ?",
+    )
+    .bind(status.as_str())
+    .bind(normalized)
+    .bind(account_id)
+    .execute(pool)
+    .await
+    .map_err(|e| format!("vigencia de suscripción: {e}"))?;
+    if updated.rows_affected() == 0 {
+        return Err(format!("la cuenta {account_id} no existe"));
+    }
+
+    subscription_validity(pool, account_id)
+        .await?
+        .ok_or_else(|| format!("la cuenta {account_id} no existe"))
+}
+
+/// Vigencia de una cuenta, o `None` si la cuenta no existe.
+pub async fn subscription_validity(
+    pool: &SqlitePool,
+    account_id: i64,
+) -> Result<Option<SubscriptionValidity>, String> {
+    let row: Option<ValidityRow> = sqlx::query_as(&validity_select("WHERE a.id = ?"))
+        .bind(account_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| format!("vigencia de suscripción: {e}"))?;
+    row.map(SubscriptionValidity::try_from).transpose()
+}
+
+/// Vigencia de todas las cuentas de un servicio, en orden de id. Incluye las
+/// caducadas: dejar de enrutar no es desaparecer de la ficha.
+pub async fn service_subscription_validity(
+    pool: &SqlitePool,
+    service_name: &str,
+) -> Result<Vec<SubscriptionValidity>, String> {
+    let rows: Vec<ValidityRow> = sqlx::query_as(&validity_select(
+        "JOIN services s ON s.id = a.service_id \
+         WHERE LOWER(s.name) = LOWER(?) ORDER BY a.id",
+    ))
+    .bind(service_name)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| format!("vigencia de suscripción: {e}"))?;
+    rows.into_iter()
+        .map(SubscriptionValidity::try_from)
+        .collect()
+}
+
+#[cfg(test)]
+#[path = "account_subscription_tests.rs"]
+mod tests;

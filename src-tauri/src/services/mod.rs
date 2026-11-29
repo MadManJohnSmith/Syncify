@@ -2,6 +2,7 @@
 //!
 //! OAuth and API integration for streaming services.
 
+pub mod account_subscription;
 pub mod animated_cover;
 pub mod apple_music;
 pub mod catalog_identity_audit;
