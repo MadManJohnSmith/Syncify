@@ -291,10 +291,15 @@ pub struct LibraryTrack {
     pub isrc: Option<String>,
     pub services: Option<String>, // Comma-separated service names (historical or all linked)
     pub imported_from: Option<String>, // Historical import provenance (e.g. "Spotify", "Qobuz")
+    /// #108: número de playlists vivas a las que pertenece la pista (badge
+    /// «en playlist»). Lo proyecta `query_library`; las demás consultas lo
+    /// dejan en 0.
+    #[sqlx(default)]
+    pub playlist_count: i64,
     pub downloaded_from: Option<String>, // Effective download provider (e.g. "Tidal")
     pub available_services: Option<String>, // Services verified available
     pub availability_summary: Option<String>, // JSON or summary of source statuses
-    pub quality: Option<String>,  // e.g. "24/96", "16/44.1", "320kbps"
+    pub quality: Option<String>,         // e.g. "24/96", "16/44.1", "320kbps"
     // L14 (#109): calidad efectiva del fichero descargado ('FLAC 24/96',
     // 'MP3'); `None` si la pista no está descargada. Solo la proyecta
     // `query_library`; las demás consultas la dejan en su default.

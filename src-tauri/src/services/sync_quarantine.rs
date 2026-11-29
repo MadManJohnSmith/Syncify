@@ -41,6 +41,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 use sqlx::{Connection, FromRow, SqliteConnection, SqlitePool};
 
+use crate::commands::accounts::INVALID_REASON_LOGGED_OUT;
 use crate::services::library_membership::MembershipCollection;
 
 /// Qué parte de un listado se pide. El defecto oculta la cuarentena; `Gone`
@@ -429,7 +430,27 @@ pub fn track_quarantine_evidence_sql(track_id_expr: &str) -> String {
          WHERE lm.track_id = {track_id_expr} \
             OR (ps.id IS NOT NULL AND EXISTS ( \
                 SELECT 1 FROM playlist_tracks pt_q \
-                WHERE pt_q.playlist_id = ps.playlist_id AND pt_q.track_id = {track_id_expr}))"
+                WHERE pt_q.playlist_id = ps.playlist_id AND pt_q.track_id = {track_id_expr})) \
+         UNION ALL \
+         SELECT CASE WHEN a_e.invalid_reason = '{INVALID_REASON_LOGGED_OUT}' \
+                     THEN 'account_unlinked' ELSE 'playlist_gone' END AS reason, \
+             'playlist' AS collection, \
+             ps_e.playlist_id AS collection_id, \
+             ta_e.account_id AS account_id, \
+             sv_e.name AS service_name, \
+             (SELECT p.name FROM playlists p WHERE p.id = ps_e.playlist_id) AS collection_name, \
+             CASE WHEN a_e.invalid_reason = '{INVALID_REASON_LOGGED_OUT}' \
+                  THEN a_e.last_auth_error_at ELSE q_e.quarantined_at END AS last_seen_at \
+         FROM track_appearances ta_e \
+         JOIN playlist_sources ps_e ON ps_e.id = ta_e.playlist_source_id \
+         JOIN accounts a_e ON a_e.id = ta_e.account_id \
+         JOIN services sv_e ON sv_e.id = a_e.service_id \
+         LEFT JOIN sync_quarantine q_e ON q_e.playlist_source_id = ta_e.playlist_source_id \
+         WHERE ta_e.track_id = {track_id_expr} \
+           AND (a_e.invalid_reason = '{INVALID_REASON_LOGGED_OUT}' OR (q_e.id IS NOT NULL \
+                AND NOT EXISTS (SELECT 1 FROM playlist_tracks pt_e \
+                                WHERE pt_e.playlist_id = ps_e.playlist_id \
+                                  AND pt_e.track_id = ta_e.track_id)))"
     )
 }
 
@@ -512,7 +533,9 @@ pub async fn restore_track(
             "DELETE FROM sync_quarantine WHERE playlist_source_id IN ( \
                  SELECT ps.id FROM playlist_sources ps \
                  WHERE ps.playlist_id IN ( \
-                     SELECT playlist_id FROM playlist_tracks WHERE track_id = ?1))",
+                     SELECT playlist_id FROM playlist_tracks WHERE track_id = ?1) \
+                    OR ps.id IN ( \
+                     SELECT playlist_source_id FROM track_appearances WHERE track_id = ?1))",
         )
         .bind(track_id)
         .execute(&mut *tx)
