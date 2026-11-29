@@ -36,6 +36,8 @@ describe('SettingsView', () => {
             if (command === 'get_lyrics_config') return null;
             // Advanced settings composable
             if (command === 'get_advanced_settings') return null;
+            // WK03b (#434): composition preference
+            if (command === 'get_composition_mode') return 'compatible';
             // Health check
             if (command === 'health_check') return {
                 database_ok: true,
@@ -113,6 +115,22 @@ describe('SettingsView', () => {
         // Should now show Services content
         expect(wrapper.text()).toContain('Services & Priorities');
         expect(wrapper.text()).toContain('Manage connections');
+    });
+
+    it('renders the composition controls in the Appearance category (#434)', async () => {
+        const wrapper = mount(SettingsView);
+        await flushPromises();
+
+        const buttons = wrapper.findAll('button');
+        const appearanceButton = buttons.find(b => b.text().includes('Appearance'));
+        expect(appearanceButton).toBeDefined();
+
+        await appearanceButton!.trigger('click');
+        await flushPromises();
+
+        expect(wrapper.text()).toContain('Rendering composition');
+        expect(wrapper.find('[data-testid="composition-settings"]').exists()).toBe(true);
+        expect(wrapper.get('[data-testid="composition-mode-accelerated"]').text()).toContain('Accelerated');
     });
 
     it('navigates to Advanced category when clicked', async () => {

@@ -14,6 +14,7 @@ export * from './queue';
 export * from './playbackQueue';
 export * from './accounts';
 export * from './settings';
+export * from './composition';
 export * from './dashboard';
 export * from './lyrics';
 export * from './metadata';

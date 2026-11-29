@@ -128,6 +128,13 @@ pub use service::*;
 pub mod settings;
 pub use settings::*;
 
+/// WK03b (#434): preferencia de composición de WebKitGTK. La política vive en
+/// `webkit_probe::policy` (#433); aquí solo se persiste el modo elegido.
+#[cfg(target_os = "linux")]
+pub mod composition;
+#[cfg(target_os = "linux")]
+pub use composition::*;
+
 pub mod storage;
 pub use storage::*;
 
