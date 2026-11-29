@@ -286,7 +286,7 @@ verification ticket:
   [lyrics matrix](docs/LYRICS_PROVIDER_MATRIX.md) §4). The credential-dependent
   sources and Tidal's native lyrics endpoint remain unconfirmed (#182), and the
   released build did not exercise in-app resolution against real services.
-- **Ignored Rust tests.** The 15 ignored tests — kept out of CI because they
+- **Ignored Rust tests.** The 17 ignored tests — kept out of CI because they
   need live network, real credentials, a runtime SQLite database, physical
   storage or wall-clock timing — have not been exercised.
 - **Windows.** The cross-check for the `x86_64-pc-windows-msvc` target has not

@@ -10,6 +10,7 @@ use syncify_tauri_lib::download::progress::{
 use syncify_tauri_lib::services::animated_cover::{
     clear_animated_cover_cache, clear_apple_music_token_cache, extract_apple_music_token,
     get_cached_apple_music_token, resolve_and_download_animated_cover,
+    set_cached_apple_music_token,
 };
 use syncify_tauri_lib::services::enrichment::{EnrichmentEngine, OriginTrackMetadata};
 use syncify_tauri_lib::services::musicbrainz::{
@@ -17,8 +18,41 @@ use syncify_tauri_lib::services::musicbrainz::{
 };
 use tempfile::TempDir;
 
+/// The Apple Music token cache is process-global; `cargo test` runs this
+/// binary's tests on parallel threads, so every test that seeds or clears it
+/// holds this lock.
+static APPLE_TOKEN_CACHE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[tokio::test]
 async fn test_apple_music_token_session_caching() {
+    let _cache = APPLE_TOKEN_CACHE.lock().await;
+    let client = syncify_tauri_lib::download::http_client::create_http_client();
+
+    // 1. A seeded token is served from the session cache: no network involved.
+    clear_apple_music_token_cache();
+    set_cached_apple_music_token("seeded-test-token");
+    let token1 = extract_apple_music_token(&client).await;
+    assert_eq!(token1.as_deref(), Some("seeded-test-token"));
+    assert_eq!(get_cached_apple_music_token(), token1);
+
+    // 2. A second call stays on the cache (< 50ms).
+    let start = Instant::now();
+    let token2 = extract_apple_music_token(&client).await;
+    let elapsed = start.elapsed();
+
+    assert_eq!(token2, token1);
+    assert!(
+        elapsed.as_millis() < 50,
+        "Cached token lookup must be sub-50ms (took {:?})",
+        elapsed
+    );
+    clear_apple_music_token_cache();
+}
+
+#[tokio::test]
+#[ignore = "red: extrae el token real del reproductor web de music.apple.com"]
+async fn test_apple_music_token_live_extraction_is_cached() {
+    let _cache = APPLE_TOKEN_CACHE.lock().await;
     let client = syncify_tauri_lib::download::http_client::create_http_client();
 
     // 1. Extract token (either already cached or fetched live)
@@ -47,6 +81,7 @@ async fn test_apple_music_token_session_caching() {
 
 #[tokio::test]
 async fn test_animated_cover_album_caching() {
+    let _cache = APPLE_TOKEN_CACHE.lock().await;
     clear_animated_cover_cache();
     clear_apple_music_token_cache();
 
@@ -286,6 +321,7 @@ fn test_cli_flags_parity_matrix() {
 network/CPU bound and blows past it on shared CI runners (like its physical \
 sibling). Cache correctness stays covered by the sub-50ms cached-lookup tests."]
 async fn test_in_memory_cache_benchmark_20_tracks() {
+    let _cache = APPLE_TOKEN_CACHE.lock().await;
     clear_musicbrainz_cache();
     clear_lyrics_cache();
     clear_animated_cover_cache();
@@ -444,6 +480,7 @@ async fn test_physical_batch_benchmark_20_tracks_comparison() {
     use syncify_flac_writer::{apply_and_verify_flac_tags, FlacMetadata};
     use tokio::sync::Semaphore;
 
+    let _cache = APPLE_TOKEN_CACHE.lock().await;
     clear_musicbrainz_cache();
     clear_lyrics_cache();
     clear_animated_cover_cache();
