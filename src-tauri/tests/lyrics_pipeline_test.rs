@@ -913,6 +913,7 @@ async fn test_five_track_sample_physical_validation_and_staging_lifecycle() {
             format: "flac",
             bit_depth: Some(24),
             sample_rate: Some(96000.0),
+            ..Default::default()
         };
 
         let raw_dest = layout.resolve_track_path(&layout_ctx);

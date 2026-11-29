@@ -25,6 +25,7 @@ fn test_default_layout_cli_parity() {
         format: "flac",
         bit_depth: Some(24),
         sample_rate: Some(96000.0),
+        ..Default::default()
     };
 
     let path = layout.resolve_track_path(&ctx);
@@ -54,6 +55,7 @@ fn test_windows_forbidden_chars_and_reserved_names() {
         format: "flac",
         bit_depth: Some(16),
         sample_rate: Some(44100.0),
+        ..Default::default()
     };
 
     let path = layout.resolve_track_path(&ctx);
@@ -89,6 +91,7 @@ fn test_custom_templates_and_space_replacement() {
         format: "flac",
         bit_depth: Some(16),
         sample_rate: Some(44100.0),
+        ..Default::default()
     };
 
     let path = layout.resolve_track_path(&ctx);
@@ -118,6 +121,7 @@ fn test_various_artists_layout() {
         format: "flac",
         bit_depth: Some(16),
         sample_rate: Some(44100.0),
+        ..Default::default()
     };
 
     let path = layout.resolve_track_path(&ctx);
@@ -154,6 +158,7 @@ fn test_max_path_length_truncation() {
         format: "flac",
         bit_depth: None,
         sample_rate: None,
+        ..Default::default()
     };
 
     let path = layout.resolve_track_path(&ctx);

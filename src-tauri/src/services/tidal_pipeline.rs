@@ -2812,6 +2812,8 @@ where
         format: &stream_res.extension,
         bit_depth: None,
         sample_rate: None,
+        source: Some("Tidal"),
+        ..Default::default()
     };
 
     let (target_dir, mut final_path) = if is_partial_metadata {
@@ -4087,6 +4089,8 @@ pub async fn compute_download_repair_dry_run(
             format: ext,
             bit_depth: None,
             sample_rate: None,
+            source: Some("Tidal"),
+            ..Default::default()
         };
 
         let proposed_path =
@@ -4335,6 +4339,8 @@ pub async fn plan_repair_corrupt_downloads(
             format: ext,
             bit_depth: None,
             sample_rate: None,
+            source: Some("Tidal"),
+            ..Default::default()
         };
 
         let proposed_path =
@@ -4679,6 +4685,8 @@ pub async fn reenrich_download_file_with_baseline(
         format: &ext_lower,
         bit_depth: None,
         sample_rate: None,
+        source: Some("Tidal"),
+        ..Default::default()
     };
 
     let proposed_final_path =

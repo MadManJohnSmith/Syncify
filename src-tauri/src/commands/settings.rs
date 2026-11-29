@@ -665,10 +665,30 @@ pub async fn preview_folder_path(
 ) -> Result<String, String> {
     tracing::info!("preview_folder_path: track_id={}", track_id);
 
+    #[derive(sqlx::FromRow)]
+    struct PreviewTrack {
+        title: String,
+        artist: String,
+        album: String,
+        release_date: Option<String>,
+        disc_number: Option<i32>,
+        track_number: i64,
+        format: String,
+        isrc: Option<String>,
+        release_mbid: Option<String>,
+        label: Option<String>,
+        genre: Option<String>,
+        download_mbid: Option<String>,
+        source: Option<String>,
+        bit_depth: Option<i32>,
+        sample_rate: Option<i64>,
+        track_mbid: Option<String>,
+    }
+
     let settings = get_folder_settings(state.clone()).await?;
 
     // Get track info
-    let track: (String, String, String, Option<String>, Option<i32>, i64, String) = sqlx::query_as(
+    let track: PreviewTrack = sqlx::query_as(
         r#"
         SELECT
             t.title,
@@ -681,7 +701,16 @@ pub async fn preview_folder_path(
             alb.release_date,
             t.disc_number,
             COALESCE(CAST(t.track_number AS INTEGER), 1) as track_number,
-            COALESCE(LOWER(d.file_format), 'flac') as format
+            COALESCE(LOWER(d.file_format), 'flac') as format,
+            t.isrc,
+            alb.musicbrainz_id as release_mbid,
+            alb.label,
+            t.genre,
+            d.musicbrainz_release_id as download_mbid,
+            COALESCE(d.effective_service, d.origin_service) as source,
+            d.bit_depth,
+            d.sample_rate,
+            t.musicbrainz_id as track_mbid
         FROM tracks t
         LEFT JOIN albums alb ON t.album_id = alb.id
         LEFT JOIN downloads d ON d.track_id = t.id
@@ -693,8 +722,8 @@ pub async fn preview_folder_path(
     .await
     .map_err(|e| format!("Track not found: {}", e))?;
 
-    let (title, artist, album, rel_date, disc_number, track_number, format) = track;
-    let rel_year = rel_date
+    let rel_year = track
+        .release_date
         .as_deref()
         .and_then(|d| d.split('-').next().and_then(|y| y.parse::<i32>().ok()));
 
@@ -712,23 +741,48 @@ pub async fn preview_folder_path(
     );
 
     let layout_ctx = syncify_core_domain::TrackLayoutContext {
-        artist: &artist,
-        album_artist: Some(&artist),
-        album: &album,
-        title: &title,
+        artist: &track.artist,
+        album_artist: Some(&track.artist),
+        album: &track.album,
+        title: &track.title,
         year: rel_year,
-        original_date: rel_date.as_deref(),
-        track_number: track_number as u32,
+        original_date: track.release_date.as_deref(),
+        track_number: track.track_number as u32,
         track_total: None,
-        disc_number: disc_number.unwrap_or(1) as u32,
+        disc_number: track.disc_number.unwrap_or(1) as u32,
         total_discs: 1,
-        format: &format,
-        bit_depth: None,
-        sample_rate: None,
+        format: &track.format,
+        bit_depth: track.bit_depth,
+        sample_rate: track.sample_rate.map(|rate| rate as f64),
+        source: track.source.as_deref(),
+        isrc: track.isrc.as_deref(),
+        mb_track_id: track.track_mbid.as_deref(),
+        mb_release_id: track
+            .download_mbid
+            .as_deref()
+            .or(track.release_mbid.as_deref()),
+        barcode: None,
+        catalog_number: None,
+        label: track.label.as_deref(),
+        genre: track.genre.as_deref(),
+        release_type: None,
+        media: None,
+        composer: None,
+        conductor: None,
+        orchestra: None,
+        work: None,
+        opus: None,
     };
 
-    let resolved = layout.resolve_track_path(&layout_ctx);
-    Ok(resolved.to_string_lossy().to_string())
+    let resolution = layout.resolve_track_path_report(&layout_ctx);
+    for variable in &resolution.unknown_variables {
+        tracing::warn!(
+            track_id,
+            variable = %variable,
+            "Variable de plantilla desconocida retirada de la ruta de vista previa"
+        );
+    }
+    Ok(resolution.path.to_string_lossy().to_string())
 }
 
 // #197 (SB02): `get_duplicate_settings`/`update_duplicate_settings` retirados.
