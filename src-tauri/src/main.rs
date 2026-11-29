@@ -1278,6 +1278,12 @@ fn main() {
             commands::set_global_max_quality,
             commands::save_setting,
             commands::save_settings_batch,
+            // WK03b (#434): composición de WebKitGTK (solo Linux). La política
+            // de los tres modos vive en `webkit_probe::policy` (#433).
+            #[cfg(target_os = "linux")]
+            commands::get_composition_mode,
+            #[cfg(target_os = "linux")]
+            commands::set_composition_mode,
             // Health Check
             commands::run_health_check,
             // Account Management

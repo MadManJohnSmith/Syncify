@@ -65,6 +65,7 @@
         <template v-else>
           <SettingsGeneral v-if="activeCategory === 'general'" />
           <SettingsAppearance v-if="activeCategory === 'appearance'" />
+          <SettingsComposition v-if="activeCategory === 'appearance'" />
           <SettingsServices v-if="activeCategory === 'services'" />
           <SettingsQuality v-if="activeCategory === 'quality'" />
           <SettingsMetadata v-if="activeCategory === 'metadata'" />
@@ -105,6 +106,7 @@ import SettingsDownloads from './settings/SettingsDownloads.vue'
 import SettingsQuality from './settings/SettingsQuality.vue'
 import SettingsGeneral from './settings/SettingsGeneral.vue'
 import SettingsAppearance from './settings/SettingsAppearance.vue'
+import SettingsComposition from './settings/SettingsComposition.vue'
 import SettingsServices from './settings/SettingsServices.vue'
 import SettingsLyrics from './settings/SettingsLyrics.vue'
 import SettingsLyricsCredentials from './settings/SettingsLyricsCredentials.vue'
@@ -194,7 +196,7 @@ async function handleResetToDefaults() {
 
 const settingsCategories = [
   { id: 'general', name: 'General', icon: 'tune', desc: 'Application behavior and storage paths' },
-  { id: 'appearance', name: 'Appearance', icon: 'palette', desc: 'Color themes and interface tint' },
+  { id: 'appearance', name: 'Appearance', icon: 'palette', desc: 'Color themes, interface tint and WebKit rendering' },
   { id: 'services', name: 'Services & Priorities', icon: 'hub', desc: 'Manage connections and download order' },
   { id: 'quality', name: 'Audio Quality', icon: 'high_quality', desc: 'Format preferences and limits' },
   { id: 'metadata', name: 'Metadata & Tags', icon: 'tag', desc: 'Tagging sources and rules' },
