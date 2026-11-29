@@ -324,6 +324,39 @@
                         >Reconnect</button>
                       </div>
                     </template>
+                    <!-- Pausa/backoff de ESTA cuenta (87b, #449). El aviso
+                         distingue credencial rechazada (acción de reautenticar)
+                         de proveedor/red no disponibles (solo espera backoff):
+                         reautenticar no arregla una caída del proveedor. -->
+                    <div
+                      v-if="accountPauseNotice(account.id)"
+                      class="mt-1 flex items-start gap-1 rounded px-1.5 py-1 text-[11px]"
+                      :class="accountPauseNotice(account.id)?.tone === 'error'
+                        ? 'bg-error/10 text-error'
+                        : 'bg-amber-500/10 text-amber-600 dark:text-amber-400'"
+                      role="alert"
+                      :data-testid="`account-pause-${account.id}`"
+                      :data-pause-reason="accountPauseFor(account.id)?.reason ?? ''"
+                      :data-paused="accountPauseFor(account.id)?.paused ? 'true' : 'false'"
+                      :data-failure="accountPauseFor(account.id)?.failure ?? ''"
+                      :data-retry-at="accountPauseFor(account.id)?.retry_at ?? ''"
+                    >
+                      <span class="material-symbols-outlined text-[13px] shrink-0 mt-0.5" aria-hidden="true">{{ accountPauseNotice(account.id)?.icon }}</span>
+                      <div class="min-w-0 flex-1">
+                        <p class="font-medium">{{ accountPauseNotice(account.id)?.title }}</p>
+                        <p class="opacity-90">
+                          {{ accountPauseNotice(account.id)?.detail }}<template v-if="accountPauseNotice(account.id)?.retryAt"> Retry {{ accountPauseNotice(account.id)?.retryAt }}.</template>
+                        </p>
+                      </div>
+                      <button
+                        v-if="accountPauseFor(account.id)?.reason === 'invalid_credentials' || accountPauseFor(account.id)?.paused"
+                        type="button"
+                        :data-testid="`account-pause-reauth-${account.id}`"
+                        :disabled="authLoading !== null"
+                        class="shrink-0 rounded bg-error/15 px-1.5 py-0.5 font-medium text-error hover:bg-error/25 disabled:opacity-50"
+                        @click="reauthenticateAccount(account)"
+                      >Reconnect</button>
+                    </div>
                   </div>
                   <div class="flex items-center gap-1.5 shrink-0">
                     <span
@@ -1857,6 +1890,9 @@ const {
   // y la fecha REALES que leyó el backend; si faltan, lo dice sin inventarlas.
   subscriptionValidityFor,
   describeSubscription,
+  // Pausa/backoff por cuenta (87b, #449): la fila distingue credencial
+  // rechazada de proveedor/red no disponibles.
+  accountPauseFor,
 } = useAccountsStatus()
 const highlightedAccountId = ref<number | null>(null)
 
@@ -1984,6 +2020,60 @@ function subscriptionDisplay(accountId: number) {
   return describeSubscription(subscriptionValidityFor(accountId))
 }
 
+/**
+ * Aviso de pausa/backoff de una cuenta (87b, #449).
+ *
+ * `invalid_credentials` detiene la cuenta hasta reautenticar y ofrece la
+ * acción; `provider_unavailable`/`network` solo esperan backoff y NO ofrecen
+ * reautenticar, porque la credencial sigue siendo válida (ADR-0007, 12).
+ */
+function accountPauseNotice(accountId: number): {
+  tone: 'error' | 'warning'
+  icon: string
+  title: string
+  detail: string
+  retryAt: string
+} | null {
+  const pause = accountPauseFor(accountId)
+  if (!pause) return null
+  if (pause.reason === 'invalid_credentials' || (pause.paused && pause.failure === 'auth_expired')) {
+    return {
+      tone: 'error',
+      icon: 'key_off',
+      title: 'Reconnect required',
+      detail: 'The provider rejected this account\'s credential. Sync and downloads are paused for this account only.',
+      retryAt: '',
+    }
+  }
+  if (pause.reason === 'provider_unavailable') {
+    return {
+      tone: 'warning',
+      icon: 'cloud_off',
+      title: 'Provider unavailable',
+      detail: 'The provider is not responding. This account stays connected and sync retries automatically.',
+      retryAt: formatPauseRetry(pause.retry_at),
+    }
+  }
+  if (pause.reason === 'network') {
+    return {
+      tone: 'warning',
+      icon: 'wifi_off',
+      title: 'Network unavailable',
+      detail: 'No connection to the provider. Sync retries automatically when the network returns.',
+      retryAt: formatPauseRetry(pause.retry_at),
+    }
+  }
+  return null
+}
+
+/** Instante de reintento legible; vacío si el backend no lo dio. */
+function formatPauseRetry(value: string | null): string {
+  if (!value) return ''
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  return `${date.toISOString().slice(0, 16).replace('T', ' ')} UTC`
+}
+
 function formatAccountUser(service?: any): string {
   if (!service) return NO_IDENTITY_LABEL
   const acct = pickPrimaryAccount(service.accounts)
@@ -2012,6 +2102,40 @@ async function reconnectAccount(account: any) {
   // Same auth flow as connecting: re-do the provider login for this service.
   const serviceId = findServiceIdForAccount(account)
   if (serviceId) await connectServiceFromCard(serviceId)
+}
+
+/**
+ * Reautentica UNA cuenta desde su aviso de pausa (87b, #449).
+ *
+ * Usa el comando aditivo que resuelve el servicio en el backend desde la fila
+ * de la cuenta, espera el resultado del webview y recarga. Al completar, el
+ * guardado limpia `credentials_invalid` solo en la fila que casa por identidad:
+ * las demás cuentas conservan su estado y su biblioteca.
+ */
+async function reauthenticateAccount(account: any) {
+  const accountId = typeof account?.id === 'number' ? account.id : null
+  if (accountId == null) return
+  const serviceId = findServiceIdForAccount(account)
+  authLoading.value = serviceId ?? 'reauth'
+  try {
+    const started = await accountsApi.reauthenticateAccount(accountId)
+    const { outcome, payload } = await awaitLoginOutcome(started.profile_key)
+    if (outcome === 'completed') {
+      await fetchData()
+      highlightedAccountId.value = accountId
+      showToast(
+        `Reconnected ${formatAccountLabel(account)}: sync and downloads resumed for this account`,
+        'success',
+      )
+    } else if (outcome === 'failed') {
+      showToast(`Failed to reconnect: ${safeAuthError(payload.error ?? 'Authentication failed')}`, 'error')
+    }
+    // `cancelled`: no account, no half profile; the pause stays as it was.
+  } catch (e) {
+    showToast(`Connection error: ${safeAuthError(e)}`, 'error')
+  } finally {
+    authLoading.value = null
+  }
 }
 
 /** Resolve the service id (string) for an account row coming from either view. */

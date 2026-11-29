@@ -30,6 +30,7 @@ fn account(
         paused: false,
         pause_cause: None,
         consecutive_failures: 0,
+        last_failure: None,
     }
 }
 

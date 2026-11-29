@@ -23,6 +23,8 @@ import type {
     ServiceAuthStatus,
     SubscriptionStatus,
     SubscriptionValidity,
+    AccountPause,
+    AccountPauseReason,
 } from './types';
 
 /**
@@ -121,6 +123,57 @@ export async function getAccountsSubscriptionValidity(): Promise<SubscriptionVal
     return asArray<unknown>(raw)
         .map(normalizeSubscriptionValidity)
         .filter((row): row is SubscriptionValidity => row !== null);
+}
+
+const ACCOUNT_PAUSE_REASONS: readonly AccountPauseReason[] = [
+    'invalid_credentials',
+    'provider_unavailable',
+    'network',
+]
+
+function normalizeAccountPause(raw: unknown): AccountPause | null {
+    const rec = asRecord(raw);
+    if (!rec) return null;
+    const accountId = asNumber(rec.account_id, Number.NaN);
+    if (!Number.isFinite(accountId)) return null;
+    const rawReason = asString(rec.reason);
+    const reason = ACCOUNT_PAUSE_REASONS.includes(rawReason as AccountPauseReason)
+        ? (rawReason as AccountPauseReason)
+        : null;
+    return {
+        account_id: accountId,
+        service: asString(rec.service),
+        paused: rec.paused === true,
+        reason,
+        failure: optionalString(rec.failure),
+        retry_at: optionalString(rec.retry_at),
+    };
+}
+
+/**
+ * Pausa/backoff por cuenta (87b, #449).
+ *
+ * Superficie aditiva sobre `get_account_pauses`: la ficha distingue una
+ * credencial rechazada (pausada, acción de reautenticar) de un proveedor o una
+ * red no disponibles (la cuenta se reintenta con backoff y `retry_at` lo dice).
+ * Un payload ilegible se descarta en vez de inventar un estado.
+ */
+export async function getAccountPauses(): Promise<AccountPause[]> {
+    const raw = await invokeCommand<unknown>('get_account_pauses');
+    return asArray<unknown>(raw)
+        .map(normalizeAccountPause)
+        .filter((row): row is AccountPause => row !== null);
+}
+
+/**
+ * Reautentica UNA cuenta concreta desde su ficha (87b, #449).
+ *
+ * Abre el mismo webview del login, pero resolviendo el servicio en el backend
+ * desde la fila de la cuenta. La vista espera los eventos `account-login-*` y,
+ * al completar, el guardado existente limpia la pausa solo en esa cuenta.
+ */
+export async function reauthenticateAccount(accountId: number): Promise<AccountLoginStart> {
+    return invokeCommand<AccountLoginStart>('reauthenticate_account', { accountId });
 }
 
 /**
@@ -354,6 +407,8 @@ export interface AccountLoginStart {
     service: string;
     /** Identifies the attempt's temporary webview profile and the window. */
     profile_key: string;
+    /** Cuenta objetivo cuando el intento vino de `reauthenticate_account`. */
+    account_id?: number;
 }
 
 /**
@@ -632,6 +687,8 @@ export const accountsApi = {
     // Accounts
     getAccounts,
     getAccountsSubscriptionValidity,
+    getAccountPauses,
+    reauthenticateAccount,
     addAccount,
     removeAccount,
     setAccountState,
