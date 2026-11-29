@@ -438,6 +438,79 @@ pub async fn enqueue_push(
     Ok(())
 }
 
+/// Reintento manual desde la ficha (#422): devuelve el trabajo al frente con
+/// el presupuesto de intentos intacto. No empuja desde aquí; el gateway lo
+/// reclama como cualquier otro pendiente. Mantiene `last_synced_at` como
+/// historial y rechaza el push huérfano igual que [`enqueue_push`].
+pub async fn retry_push(db: &SqlitePool, playlist_id: i64, account_id: i64) -> Result<(), String> {
+    let eligibility = push_eligibility(db, playlist_id, account_id)
+        .await?
+        .ok_or_else(|| {
+            format!("no hay fuente de push para la playlist {playlist_id} y la cuenta {account_id}")
+        })?;
+
+    if !eligibility.playlist_mode.is_push() {
+        return Err("la playlist no tiene el push activado".to_string());
+    }
+    if !eligibility.source_mode.is_push() {
+        return Err("la fuente no tiene el push activado".to_string());
+    }
+    if !eligibility.allows_push() {
+        return Err("el modo de conflicto no permite escribir en el proveedor".to_string());
+    }
+
+    let state = get_push_state(db, playlist_id, account_id).await?;
+    if state
+        .as_ref()
+        .is_some_and(|state| is_orphan_error(state.last_error.as_deref()))
+    {
+        return Err(
+            "la playlist está huérfana: el proveedor ya no la tiene; apagar y reactivar el \
+             push antes de reintentar"
+                .to_string(),
+        );
+    }
+
+    let mut tx = db
+        .begin()
+        .await
+        .map_err(|e| format!("Failed to open push retry transaction: {e}"))?;
+
+    sqlx::query(
+        "INSERT INTO playlist_push_queue (playlist_id, account_id, attempts, next_attempt_at)
+         VALUES (?, ?, 0, CURRENT_TIMESTAMP)
+         ON CONFLICT(playlist_id, account_id) DO UPDATE SET
+             attempts = 0,
+             next_attempt_at = CURRENT_TIMESTAMP,
+             last_error = NULL,
+             updated_at = CURRENT_TIMESTAMP",
+    )
+    .bind(playlist_id)
+    .bind(account_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| format!("Failed to requeue push: {e}"))?;
+
+    sqlx::query(
+        "INSERT INTO playlist_push_state (playlist_id, account_id, status)
+         VALUES (?, ?, 'pending')
+         ON CONFLICT(playlist_id, account_id) DO UPDATE SET
+             status = 'pending',
+             last_error = NULL,
+             updated_at = CURRENT_TIMESTAMP",
+    )
+    .bind(playlist_id)
+    .bind(account_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| format!("Failed to mark push pending after retry: {e}"))?;
+
+    tx.commit()
+        .await
+        .map_err(|e| format!("Failed to commit push retry: {e}"))?;
+    Ok(())
+}
+
 /// Reclama el próximo push vencido (`next_attempt_at <= now`) que siga siendo
 /// elegible y lo marca `in_progress`. Las filas cuya playlist perdió el opt-in
 /// o pasó a `gana_proveedor` se ignoran sin borrarse. Un trabajo en curso no se
