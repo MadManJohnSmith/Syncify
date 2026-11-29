@@ -24,25 +24,8 @@ vi.mock('../../api/tauri', () => ({
     invokeCommand: vi.fn(),
 }));
 
-vi.mock('../../api/player', () => ({
-    playerLoadTrack: vi.fn(),
-    playerLoadQueueEntry: vi.fn(),
-    playerPause: vi.fn(),
-    playerResume: vi.fn(),
-    playerStop: vi.fn(),
-    playerSeek: vi.fn(),
-    playerSetVolume: vi.fn(),
-    playerSetRate: vi.fn(),
-    onPlayerTick: vi.fn(),
-    onPlayerStreamState: vi.fn(),
-    onPlayerEnded: vi.fn(),
-    onPlayerAdvanced: vi.fn(),
-    onPlayerPrefetchState: vi.fn(() => Promise.resolve(() => {})),
-    onPlayerQueueEntryChanged: vi.fn(),
-    onPlayerModesChanged: vi.fn(() => Promise.resolve()),
-    playerMprisUpdate: vi.fn(() => Promise.resolve()),
-    onMprisAction: vi.fn(() => Promise.resolve()),
-}));
+vi.mock('../../api/player', async (importOriginal) =>
+    (await import('../mocks/playerApi')).stubPlayerApi(await importOriginal()));
 
 type TauriModule = typeof import('../../api/tauri');
 type PlayerModule = typeof import('../../api/player');
