@@ -567,19 +567,24 @@ impl LibraryLayout {
         let base_path = self.resolve_track_path(ctx);
         if let Some(dis) = disambiguator {
             if !dis.trim().is_empty() {
-                let parent = base_path.parent().unwrap_or_else(|| Path::new(""));
-                let stem = base_path
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("track");
-                let ext = ctx.format.trim_start_matches('.');
-                let safe_dis = sanitize_filename(dis);
-                let safe_dis = self.apply_space_replacement(&safe_dis);
-                let new_filename = format!("{} [{}].{}", stem, safe_dis, ext);
-                return parent.join(new_filename);
+                return self.with_disambiguator(&base_path, dis);
             }
         }
         self.resolve_unique_path(&base_path)
+    }
+
+    /// Inserta `[disambiguator]` entre el nombre y la extensión de `path`,
+    /// saneado igual que el resto de la ruta. Es puro: no mira el disco, así
+    /// que el mismo desambiguador produce siempre la misma ruta (#459).
+    pub fn with_disambiguator(&self, path: &Path, disambiguator: &str) -> PathBuf {
+        let parent = path.parent().unwrap_or_else(|| Path::new(""));
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("track");
+        let safe_dis = self.apply_space_replacement(&sanitize_filename(disambiguator.trim()));
+        let file_name = match path.extension().and_then(|e| e.to_str()) {
+            Some(ext) if !ext.is_empty() => format!("{} [{}].{}", stem, safe_dis, ext),
+            _ => format!("{} [{}]", stem, safe_dis),
+        };
+        parent.join(file_name)
     }
 
     fn apply_space_replacement(&self, text: &str) -> String {

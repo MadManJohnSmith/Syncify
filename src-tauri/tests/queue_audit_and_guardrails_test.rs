@@ -688,3 +688,189 @@ async fn test_guardrail_c3_isrc_and_canonical_signature() {
         "Candidate C with Δdur > 2000 ms must not match"
     );
 }
+
+/// #459: un fichero por `track_id`. El guardrail compara la calidad del
+/// fichero existente con la pedida: igual o peor se omite, mejor se encola
+/// una sola vez, y una mejora que ya se intentó no se repite.
+#[tokio::test]
+async fn test_guardrail_quality_upgrade_dedupe_per_track_id() {
+    use syncify_tauri_lib::commands::queue::perform_add_to_queue;
+    use syncify_tauri_lib::commands::{check_queue_guardrail_for_quality, QueueGuardrailMatch};
+
+    let db = create_test_db().await;
+    let music_dir = tempfile::tempdir().unwrap();
+
+    let track: i64 = sqlx::query_scalar(
+        "INSERT INTO tracks (title, duration_ms, isrc) VALUES ('Upgrade Me', 200000, 'USUP10000001') RETURNING id",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let cd_file = music_dir.path().join("Upgrade Me.flac");
+    std::fs::write(&cd_file, b"fLaC").unwrap();
+    sqlx::query(
+        "INSERT INTO downloads (track_id, file_path, source_service_id, file_format, bit_depth, sample_rate) VALUES (?, ?, 2, 'FLAC', 16, 44100)",
+    )
+    .bind(track)
+    .bind(cd_file.to_str().unwrap())
+    .execute(&db)
+    .await
+    .unwrap();
+    let original_row: i64 = sqlx::query_scalar(
+        "INSERT INTO download_queue (track_id, status, priority, position, quality_preference) VALUES (?, 'complete', 50, 1, 'lossless') RETURNING id",
+    )
+    .bind(track)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+
+    for same_or_worse in [
+        None,
+        Some("any"),
+        Some("lossless"),
+        Some("high"),
+        Some("mp3"),
+    ] {
+        let result = check_queue_guardrail_for_quality(&db, track, None, None, None, same_or_worse)
+            .await
+            .unwrap();
+        assert!(
+            matches!(result, Some(QueueGuardrailMatch::AlreadyDownloaded { track_id, .. }) if track_id == track),
+            "{same_or_worse:?} does not improve a 16-bit FLAC and must be skipped, got {result:?}"
+        );
+    }
+
+    let upgrade = check_queue_guardrail_for_quality(&db, track, None, None, None, Some("hires"))
+        .await
+        .unwrap();
+    assert_eq!(
+        upgrade, None,
+        "hi-res improves the CD file: neither the file nor its complete queue row may block"
+    );
+
+    let upgrade_row = perform_add_to_queue(
+        &db,
+        track,
+        Some(50),
+        Some("hires".to_string()),
+        None,
+        Some(2),
+        Some("qobuz".to_string()),
+        None,
+        Some("qobuz_upgrade_1".to_string()),
+        None,
+        Some("Upgrade Me".to_string()),
+        Some("Upgrade Artist".to_string()),
+        None,
+        None,
+        Some(false),
+        Some(true),
+        None,
+        None,
+    )
+    .await
+    .expect("an upgrade must be enqueued");
+    assert_ne!(upgrade_row, original_row, "the upgrade is a new queue row");
+    let (status, preference): (String, Option<String>) =
+        sqlx::query_as("SELECT status, quality_preference FROM download_queue WHERE id = ?")
+            .bind(upgrade_row)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(status, "queued");
+    assert_eq!(preference.as_deref(), Some("hires"));
+
+    // Pedirla otra vez reutiliza la fila: no hay dos mejoras de la misma pista.
+    let again = check_queue_guardrail_for_quality(&db, track, None, None, None, Some("hires"))
+        .await
+        .unwrap();
+    assert!(
+        matches!(again, Some(QueueGuardrailMatch::AlreadyQueued { queue_id, .. }) if queue_id == upgrade_row),
+        "a pending upgrade must dedupe, got {again:?}"
+    );
+
+    // El proveedor solo entregó CD: la mejora ya se intentó y no se repite.
+    sqlx::query("UPDATE download_queue SET status = 'complete' WHERE id = ?")
+        .bind(upgrade_row)
+        .execute(&db)
+        .await
+        .unwrap();
+    let retried = check_queue_guardrail_for_quality(&db, track, None, None, None, Some("hires"))
+        .await
+        .unwrap();
+    assert!(
+        matches!(retried, Some(QueueGuardrailMatch::AlreadyDownloaded { .. })),
+        "an attempted upgrade must not loop, got {retried:?}"
+    );
+
+    // La mejora completada a hi-res deja de ser mejorable.
+    sqlx::query("UPDATE downloads SET bit_depth = 24, sample_rate = 96000 WHERE track_id = ?")
+        .bind(track)
+        .execute(&db)
+        .await
+        .unwrap();
+    let hires_done = check_queue_guardrail_for_quality(&db, track, None, None, None, Some("hires"))
+        .await
+        .unwrap();
+    assert!(matches!(
+        hires_done,
+        Some(QueueGuardrailMatch::AlreadyDownloaded { .. })
+    ));
+}
+
+/// #459: filas antiguas sin formato. La extensión decide el nivel; una
+/// extensión ambigua no se trata como mejorable.
+#[tokio::test]
+async fn test_guardrail_quality_upgrade_uses_extension_for_legacy_rows() {
+    use syncify_tauri_lib::commands::{check_queue_guardrail_for_quality, QueueGuardrailMatch};
+
+    let db = create_test_db().await;
+    let music_dir = tempfile::tempdir().unwrap();
+
+    let lossy: i64 =
+        sqlx::query_scalar("INSERT INTO tracks (title) VALUES ('Legacy MP3') RETURNING id")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    let mp3 = music_dir.path().join("Legacy.mp3");
+    std::fs::write(&mp3, b"ID3").unwrap();
+    sqlx::query("INSERT INTO downloads (track_id, file_path) VALUES (?, ?)")
+        .bind(lossy)
+        .bind(mp3.to_str().unwrap())
+        .execute(&db)
+        .await
+        .unwrap();
+    assert_eq!(
+        check_queue_guardrail_for_quality(&db, lossy, None, None, None, Some("lossless"))
+            .await
+            .unwrap(),
+        None,
+        "a lossless request improves a legacy MP3"
+    );
+    assert!(matches!(
+        check_queue_guardrail_for_quality(&db, lossy, None, None, None, Some("high"))
+            .await
+            .unwrap(),
+        Some(QueueGuardrailMatch::AlreadyDownloaded { .. })
+    ));
+
+    let ambiguous: i64 =
+        sqlx::query_scalar("INSERT INTO tracks (title) VALUES ('Legacy M4A') RETURNING id")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    let m4a = music_dir.path().join("Legacy.m4a");
+    std::fs::write(&m4a, b"ftyp").unwrap();
+    sqlx::query("INSERT INTO downloads (track_id, file_path) VALUES (?, ?)")
+        .bind(ambiguous)
+        .bind(m4a.to_str().unwrap())
+        .execute(&db)
+        .await
+        .unwrap();
+    assert!(matches!(
+        check_queue_guardrail_for_quality(&db, ambiguous, None, None, None, Some("hires"))
+            .await
+            .unwrap(),
+        Some(QueueGuardrailMatch::AlreadyDownloaded { .. })
+    ));
+}

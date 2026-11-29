@@ -1408,6 +1408,22 @@ impl DownloadWorker {
         let delivering_account_id = res
             .account_id
             .or(entitlement_owner.as_ref().and_then(|(_, account)| *account));
+        // #459: la ruta que el ledger asigna hoy a la pista. Si la mejora la
+        // cambia, el fichero anterior se retira tras el upsert.
+        let previous_file_path =
+            match crate::download::file_identity::current_file_for_queue_row(&self.db, queue_id)
+                .await
+            {
+                Ok(path) => path,
+                Err(error) => {
+                    tracing::warn!(
+                        queue_id,
+                        %error,
+                        "[Worker] Could not read the track's previous file; it will not be retired"
+                    );
+                    None
+                }
+            };
         let ledger_written = match sqlx::query(
             r#"
             INSERT INTO downloads (
@@ -1482,6 +1498,32 @@ impl DownloadWorker {
                 false
             }
         };
+
+        if ledger_written {
+            if let Some(previous) = previous_file_path.as_deref() {
+                match crate::download::file_identity::retire_replaced_file(
+                    &self.db,
+                    previous,
+                    &res.file_path,
+                )
+                .await
+                {
+                    Ok(true) => tracing::info!(
+                        queue_id,
+                        previous = %previous,
+                        current = %res.file_path,
+                        "[Worker] Retired the file replaced by this download"
+                    ),
+                    Ok(false) => {}
+                    Err(error) => tracing::warn!(
+                        queue_id,
+                        previous = %previous,
+                        %error,
+                        "[Worker] Could not retire the replaced file"
+                    ),
+                }
+            }
+        }
 
         // D04: una entrega correcta es evidencia reutilizable durante 30 días,
         // con la calidad FÍSICA verificada en este mismo método.

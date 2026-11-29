@@ -3111,7 +3111,17 @@ impl QobuzDownloader {
                 );
             }
             let raw_final_path = resolution.path;
-            let final_path = layout.resolve_unique_path(&raw_final_path);
+            // #459: un fichero por `track_id`. La ruta de la misma pista se
+            // sobrescribe; si es de otra, desambigua edición o servicio.
+            let service_tag = format!("Qobuz {}", track.id);
+            let final_path = crate::download::file_identity::resolve_destination(
+                db_opt,
+                &layout,
+                &raw_final_path,
+                lyrics_identity.track_id(),
+                Some(&service_tag),
+            )
+            .await;
             let target_dir = final_path.parent().unwrap_or(&out_dir);
             tokio::fs::create_dir_all(target_dir).await?;
 
