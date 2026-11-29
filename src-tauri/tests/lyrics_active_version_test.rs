@@ -11,10 +11,13 @@ use std::sync::Arc;
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{Pool, Sqlite};
-use syncify_tauri_lib::commands::lyrics::{get_all_lyrics, get_lyrics};
+use syncify_tauri_lib::commands::lyrics::{
+    get_all_lyrics, get_lyrics, get_lyrics_versions, pin_lyrics_version, unpin_lyrics_version,
+};
 use syncify_tauri_lib::services::lyrics_versions::{
     active_lyrics_type_sql, active_version, legacy_provider_id, list_unified_versions, pin_version,
-    record_version, unified_distinct_tracks_sql, LyricsVersionOrigin, NewLyricsVersion,
+    pinned_version, record_version, unified_distinct_tracks_sql, LyricsVersionOrigin,
+    NewLyricsVersion,
 };
 use syncify_tauri_lib::services::ConcurrencyManager;
 use syncify_tauri_lib::worker::DownloadWorkerState;
@@ -511,4 +514,363 @@ async fn test_unified_counts_see_versions_without_legacy_rows() {
         .await
         .expect("recuento de la unión");
     assert_eq!(tracks, 1);
+}
+
+// ==============================================
+// LY09b (#439) — IPC del listado y del Pin
+// ==============================================
+
+/// `get_lyrics_versions` expone la identidad persistida de cada candidata
+/// (Fuente canónica, etiqueta histórica, idioma y formato) y marca la Versión
+/// activa que resuelve el backend.
+#[tokio::test]
+async fn test_get_lyrics_versions_exposes_real_identity_and_active_version() {
+    let pool = setup_db().await;
+    let track = seed_track(&pool, "IPC Listing").await;
+    seed_legacy(
+        &pool,
+        track,
+        "lrc",
+        "line",
+        "LRCLIB",
+        "en",
+        "[00:01.00]historical line",
+    )
+    .await;
+    record(
+        &pool,
+        track,
+        "apple_music_ttml",
+        "en",
+        "ttml",
+        "word",
+        "<00:01.00>apple <00:02.00>word",
+    )
+    .await;
+    record(
+        &pool,
+        track,
+        "musixmatch_plain",
+        "",
+        "plain",
+        "none",
+        "plain words",
+    )
+    .await;
+
+    let app = test_app(&pool);
+    let listing = get_lyrics_versions(app.state::<AppState>(), track)
+        .await
+        .expect("get_lyrics_versions");
+    assert_eq!(listing.len(), 3, "la unión ve fila histórica y versiones");
+
+    let historical = listing
+        .iter()
+        .find(|version| version.provider_id == "lrclib_synced")
+        .expect("fila histórica traducida");
+    assert_eq!(historical.source, "LRCLIB");
+    assert_eq!(historical.language.as_deref(), Some("en"));
+    assert_eq!(historical.format, "lrc");
+    assert!(!historical.active);
+    assert!(!historical.pinned);
+
+    let active = listing
+        .iter()
+        .find(|version| version.active)
+        .expect("versión activa");
+    assert_eq!(active.provider_id, "apple_music_ttml");
+    assert_eq!(active.format, "ttml");
+    assert_eq!(active.sync_level, "word");
+    assert!(active.pinned_at.is_none());
+
+    let unknown = listing
+        .iter()
+        .find(|version| version.provider_id == "musixmatch_plain")
+        .expect("versión sin idioma");
+    assert_eq!(
+        unknown.language, None,
+        "el idioma desconocido persistido como und se expone ausente"
+    );
+}
+
+/// `pin_lyrics_version` fija la versión pedida y devuelve el listado ya
+/// refrescado; el Pin sobrevive a una lectura nueva y manda en `get_lyrics`.
+#[tokio::test]
+async fn test_pin_lyrics_version_persists_and_wins_the_active_version() {
+    let pool = setup_db().await;
+    let track = seed_track(&pool, "IPC Pin").await;
+    record(
+        &pool,
+        track,
+        "lrclib_synced",
+        "en",
+        "lrc",
+        "line",
+        "[00:01.00]line version",
+    )
+    .await;
+    record(
+        &pool,
+        track,
+        "apple_music_ttml",
+        "en",
+        "ttml",
+        "word",
+        "<00:01.00>word version",
+    )
+    .await;
+
+    let app = test_app(&pool);
+    let before = get_lyrics_versions(app.state::<AppState>(), track)
+        .await
+        .expect("listado previo");
+    let line_id = before
+        .iter()
+        .find(|version| version.format == "lrc")
+        .expect("versión lrc")
+        .id;
+    assert!(
+        !before
+            .iter()
+            .find(|version| version.id == line_id)
+            .expect("versión lrc")
+            .active,
+        "sin pin la regla prefiere la versión de palabra"
+    );
+
+    let after = pin_lyrics_version(app.state::<AppState>(), track, line_id)
+        .await
+        .expect("pin_lyrics_version");
+    let pinned = after
+        .iter()
+        .find(|version| version.id == line_id)
+        .expect("versión fijada");
+    assert!(pinned.pinned, "la respuesta refleja el pin persistido");
+    assert!(pinned.active, "con pin manda el pin");
+    assert!(pinned.pinned_at.is_some());
+    assert_eq!(
+        after.iter().filter(|version| version.pinned).count(),
+        1,
+        "como mucho un Pin por pista"
+    );
+
+    // Persistencia: una lectura nueva y el resolutor ven el mismo Pin.
+    let fresh = get_lyrics_versions(app.state::<AppState>(), track)
+        .await
+        .expect("listado nuevo");
+    assert!(
+        fresh
+            .iter()
+            .find(|version| version.id == line_id)
+            .expect("versión fijada")
+            .pinned
+    );
+    let resolved = get_lyrics(app.state::<AppState>(), track)
+        .await
+        .expect("get_lyrics")
+        .expect("hay letra activa");
+    assert_eq!(resolved.id, line_id);
+    assert_eq!(resolved.format, "lrc");
+
+    let stored = pinned_version(&pool, track)
+        .await
+        .expect("lectura del pin")
+        .expect("hay pin en el almacén");
+    assert_eq!(
+        stored.id, -line_id,
+        "el id de frontera negativo es una versión"
+    );
+}
+
+/// `unpin_lyrics_version` retira el Pin y la regla vuelve a resolver la activa.
+#[tokio::test]
+async fn test_unpin_lyrics_version_returns_control_to_the_rule() {
+    let pool = setup_db().await;
+    let track = seed_track(&pool, "IPC Unpin").await;
+    record(
+        &pool,
+        track,
+        "lrclib_synced",
+        "en",
+        "lrc",
+        "line",
+        "[00:01.00]line version",
+    )
+    .await;
+    record(
+        &pool,
+        track,
+        "apple_music_ttml",
+        "en",
+        "ttml",
+        "word",
+        "<00:01.00>word version",
+    )
+    .await;
+
+    let app = test_app(&pool);
+    let listed = get_lyrics_versions(app.state::<AppState>(), track)
+        .await
+        .expect("listado");
+    let line_id = listed
+        .iter()
+        .find(|version| version.format == "lrc")
+        .expect("versión lrc")
+        .id;
+    pin_lyrics_version(app.state::<AppState>(), track, line_id)
+        .await
+        .expect("pin");
+
+    let after = unpin_lyrics_version(app.state::<AppState>(), track)
+        .await
+        .expect("unpin_lyrics_version");
+    assert!(after.iter().all(|version| !version.pinned));
+    let active = after
+        .iter()
+        .find(|version| version.active)
+        .expect("versión activa tras afijar");
+    assert_eq!(active.format, "ttml");
+    assert_eq!(active.provider_id, "apple_music_ttml");
+
+    assert!(pinned_version(&pool, track)
+        .await
+        .expect("lectura del pin")
+        .is_none());
+    let resolved = get_lyrics(app.state::<AppState>(), track)
+        .await
+        .expect("get_lyrics")
+        .expect("hay letra activa");
+    assert_eq!(resolved.format, "ttml");
+}
+
+/// Fijar una fila histórica desde IPC la materializa como versión: el Pin
+/// congela el contenido elegido aunque la regla prefiera otra candidata.
+#[tokio::test]
+async fn test_pin_lyrics_version_materialises_a_historical_row() {
+    let pool = setup_db().await;
+    let track = seed_track(&pool, "IPC Legacy Pin").await;
+    let legacy_content = "[00:01.00]legacy frozen";
+    seed_legacy(&pool, track, "lrc", "line", "LRCLIB", "en", legacy_content).await;
+    record(
+        &pool,
+        track,
+        "apple_music_ttml",
+        "en",
+        "ttml",
+        "word",
+        "<00:01.00>word version",
+    )
+    .await;
+
+    let app = test_app(&pool);
+    let listing = get_lyrics_versions(app.state::<AppState>(), track)
+        .await
+        .expect("listado");
+    let historical = listing
+        .iter()
+        .find(|version| version.id > 0)
+        .expect("fila histórica con id positivo");
+    assert_eq!(historical.format, "lrc");
+    assert_eq!(historical.source, "LRCLIB");
+
+    let after = pin_lyrics_version(app.state::<AppState>(), track, historical.id)
+        .await
+        .expect("pin de fila histórica");
+    let pinned = after
+        .iter()
+        .find(|version| version.pinned)
+        .expect("pin materializado");
+    assert!(
+        pinned.id < 0,
+        "la fila histórica pasa a ser una versión del almacén nuevo"
+    );
+    assert!(pinned.active, "el Pin materializado manda");
+    assert_eq!(pinned.format, "lrc");
+    assert_eq!(pinned.language.as_deref(), Some("en"));
+
+    let resolved = get_lyrics(app.state::<AppState>(), track)
+        .await
+        .expect("get_lyrics")
+        .expect("hay letra activa");
+    assert_eq!(resolved.content, legacy_content);
+    assert_eq!(resolved.id, pinned.id);
+}
+
+/// Un id de otra pista no cambia el Pin: la comprobación de pertenencia y la
+/// escritura comparten transacción y el Pin anterior sigue intacto.
+#[tokio::test]
+async fn test_pin_lyrics_version_rejects_a_foreign_version_without_losing_the_pin() {
+    let pool = setup_db().await;
+    let track = seed_track(&pool, "IPC Owner").await;
+    let other = seed_track(&pool, "IPC Other").await;
+    record(
+        &pool,
+        track,
+        "lrclib_synced",
+        "en",
+        "lrc",
+        "line",
+        "[00:01.00]own line",
+    )
+    .await;
+    record(
+        &pool,
+        track,
+        "apple_music_ttml",
+        "en",
+        "ttml",
+        "word",
+        "<00:01.00>own word",
+    )
+    .await;
+    record(
+        &pool,
+        other,
+        "lrclib_synced",
+        "en",
+        "lrc",
+        "line",
+        "[00:01.00]foreign line",
+    )
+    .await;
+
+    let app = test_app(&pool);
+    let own = get_lyrics_versions(app.state::<AppState>(), track)
+        .await
+        .expect("listado propio");
+    let own_line = own
+        .iter()
+        .find(|version| version.format == "lrc")
+        .expect("versión propia")
+        .id;
+    pin_lyrics_version(app.state::<AppState>(), track, own_line)
+        .await
+        .expect("pin propio");
+
+    let foreign = get_lyrics_versions(app.state::<AppState>(), other)
+        .await
+        .expect("listado ajeno")
+        .into_iter()
+        .find(|version| version.active)
+        .expect("versión ajena")
+        .id;
+    let error = pin_lyrics_version(app.state::<AppState>(), track, foreign)
+        .await
+        .expect_err("una versión de otra pista no se fija");
+    assert!(
+        error.contains("does not belong"),
+        "el error explica la pertenencia: {error}"
+    );
+
+    let after = get_lyrics_versions(app.state::<AppState>(), track)
+        .await
+        .expect("listado tras el rechazo");
+    assert_eq!(after.iter().filter(|version| version.pinned).count(), 1);
+    assert!(
+        after
+            .iter()
+            .find(|version| version.id == own_line)
+            .expect("versión propia")
+            .pinned
+    );
 }

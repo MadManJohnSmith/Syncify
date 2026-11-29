@@ -58,6 +58,32 @@ pub struct Lyrics {
     pub created_at: Option<String>,
 }
 
+/// One row of the persisted version listing (`get_lyrics_versions`).
+///
+/// The wire id is the frontier id the domain uses: negative for a row of
+/// `lyrics_versions`, positive for a historical row of `lyrics`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LyricsVersionInfo {
+    pub id: i64,
+    pub track_id: i64,
+    /// Canonical id of the lyrics source catalog (`lrclib_synced`, ...).
+    pub provider_id: String,
+    /// Label the source store persisted (canonical id for a version, the
+    /// historical label for a legacy row).
+    pub source: String,
+    /// BCP 47 language; `None` when the store has no evidence (`und`).
+    pub language: Option<String>,
+    pub format: String,
+    pub sync_level: String,
+    pub embedded_in_file: bool,
+    pub obtained_at: Option<String>,
+    /// `pinned_at` is set: the user fixed this version.
+    pub pinned: bool,
+    pub pinned_at: Option<String>,
+    /// The version the resolver returns now (pin first, then the rule).
+    pub active: bool,
+}
+
 /// Lyrics statistics
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LyricsStats {
@@ -747,6 +773,87 @@ pub async fn get_all_lyrics(
     .await?;
 
     Ok(versions.into_iter().map(unified_to_lyrics).collect())
+}
+
+/// Persisted listing of one track's lyrics versions. Reads the same union as
+/// the resolver so the UI sees every candidate, its real source/language/format
+/// and which one is active right now.
+async fn lyrics_version_infos(
+    db: &crate::DbPool,
+    track_id: i64,
+) -> Result<Vec<LyricsVersionInfo>, String> {
+    let versions = crate::services::lyrics_versions::list_unified_versions(db, track_id).await?;
+    let active_id = crate::services::lyrics_versions::active_version(db, track_id)
+        .await?
+        .map(|active| active.wire_id());
+    Ok(versions
+        .into_iter()
+        .map(|version| {
+            let wire_id = version.wire_id();
+            LyricsVersionInfo {
+                id: wire_id,
+                track_id: version.track_id,
+                provider_id: version.provider_id,
+                source: version.source,
+                language: when_known_language(&version.language),
+                format: version.format,
+                sync_level: version.sync_level,
+                embedded_in_file: version.embedded_in_file != 0,
+                obtained_at: if version.obtained_at.is_empty() {
+                    None
+                } else {
+                    Some(version.obtained_at)
+                },
+                pinned: version.pinned_at.is_some(),
+                pinned_at: version.pinned_at,
+                active: Some(wire_id) == active_id,
+            }
+        })
+        .collect())
+}
+
+/// List the persisted versions of a track, including the active one and the pin.
+#[tauri::command]
+pub async fn get_lyrics_versions(
+    state: State<'_, AppState>,
+    track_id: i64,
+) -> Result<Vec<LyricsVersionInfo>, String> {
+    tracing::info!("get_lyrics_versions: track_id={}", track_id);
+    lyrics_version_infos(&state.db, track_id).await
+}
+
+/// Pin one listed version. The wire id comes from [`LyricsVersionInfo::id`]:
+/// a version is pinned in place and a historical row is materialised as a
+/// version first, so the pin freezes the chosen content.
+///
+/// Returns the refreshed listing so the UI badge reflects the persisted state
+/// without a second round trip.
+#[tauri::command]
+pub async fn pin_lyrics_version(
+    state: State<'_, AppState>,
+    track_id: i64,
+    version_id: i64,
+) -> Result<Vec<LyricsVersionInfo>, String> {
+    tracing::info!(
+        "pin_lyrics_version: track_id={}, version_id={}",
+        track_id,
+        version_id
+    );
+    crate::services::lyrics_versions::pin_candidate(&state.db, track_id, version_id).await?;
+    lyrics_version_infos(&state.db, track_id).await
+}
+
+/// Remove the pin of a track. The active version falls back to the rule.
+///
+/// Returns the refreshed listing so the UI can show the new active version.
+#[tauri::command]
+pub async fn unpin_lyrics_version(
+    state: State<'_, AppState>,
+    track_id: i64,
+) -> Result<Vec<LyricsVersionInfo>, String> {
+    tracing::info!("unpin_lyrics_version: track_id={}", track_id);
+    crate::services::lyrics_versions::clear_pin(&state.db, track_id).await?;
+    lyrics_version_infos(&state.db, track_id).await
 }
 
 /// Get lyrics coverage statistics

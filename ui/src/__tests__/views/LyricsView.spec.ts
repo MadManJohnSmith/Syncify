@@ -703,3 +703,102 @@ describe('S200: local lyrics harvest', () => {
         expect(wrapper.text()).toContain('Scan: 5 lyrics recovered (3 sidecar, 2 embedded) from 12 tracks');
     });
 });
+
+describe('LY09b: persisted version listing and pin', () => {
+    function persistedVersions(pinnedId: number | null) {
+        const activeId = pinnedId ?? -6;
+        return [
+            {
+                id: -5, track_id: 1, provider_id: 'lrclib_synced', source: 'lrclib_synced',
+                language: 'en', format: 'lrc', sync_level: 'line', embedded_in_file: false,
+                obtained_at: '2026-08-25T10:00:00Z', pinned: pinnedId === -5,
+                pinned_at: pinnedId === -5 ? '2026-08-26 10:00:00' : null, active: activeId === -5,
+            },
+            {
+                id: -6, track_id: 1, provider_id: 'apple_music_ttml', source: 'apple_music_ttml',
+                language: 'es', format: 'ttml', sync_level: 'word', embedded_in_file: false,
+                obtained_at: '2026-08-24T10:00:00Z', pinned: pinnedId === -6,
+                pinned_at: pinnedId === -6 ? '2026-08-26 10:00:00' : null, active: activeId === -6,
+            },
+        ];
+    }
+
+    it('shows the persisted source, language and format, and pins/unpins from the UI', async () => {
+        const lrc = lrcLyrics(1);
+        const ttml = {
+            ...lrcLyrics(1),
+            id: -6,
+            format: 'ttml' as const,
+            sync_level: 'word' as const,
+            source: 'apple_music_ttml',
+            language: 'es',
+            content: '<00:01.00>hola',
+        };
+        const providerList = [
+            { ...PROVIDERS[0], provider_id: 'lrclib_synced', provider_name: 'LRCLIB (synced)' },
+            { id: 3, provider_id: 'apple_music_ttml', provider_name: 'Apple Music', enabled: true, priority: 2, sync_level: 'word' },
+        ];
+        let pinnedId: number | null = null;
+        const pinCalls: Array<Record<string, unknown>> = [];
+        const unpinCalls: Array<Record<string, unknown>> = [];
+
+        mockInvoke((cmd, args) => {
+            if (cmd === 'get_library') return { tracks: [createTestTrack({ id: 1, lyrics_type: 'synced' })], total: 1, offset: 0, limit: 500, has_more: false };
+            if (cmd === 'get_lyrics') return pinnedId === -5 ? lrc : ttml;
+            if (cmd === 'get_lyrics_versions') return persistedVersions(pinnedId);
+            if (cmd === 'pin_lyrics_version') {
+                pinCalls.push(args ?? {});
+                pinnedId = (args as { versionId: number }).versionId;
+                return persistedVersions(pinnedId);
+            }
+            if (cmd === 'unpin_lyrics_version') {
+                unpinCalls.push(args ?? {});
+                pinnedId = null;
+                return persistedVersions(pinnedId);
+            }
+            if (cmd === 'get_lyrics_stats') return { total_tracks: 1, with_lyrics: 1, synced_lyrics: 1, embedded_lyrics: 0 };
+            if (cmd === 'get_lyrics_providers') return providerList;
+            if (cmd === 'get_lyrics_config') return CONFIG;
+            return null;
+        });
+
+        const wrapper = mount(LyricsView);
+        await flushPromises();
+        await wrapper.findAll('.lyrics-track-list .cursor-pointer')[0].trigger('click');
+        await flushPromises();
+
+        // The badge reads the persisted listing, not the row the user clicked.
+        expect(wrapper.find('[data-testid="active-version-badge"]').text()).toContain('Active · Apple Music · ttml');
+
+        await wrapper.find('button[title="Saved versions of these lyrics"]').trigger('click');
+        await flushPromises();
+
+        const rows = () => Array.from(document.body.querySelectorAll('[data-testid="lyrics-version-row"]'));
+        expect(rows()).toHaveLength(2);
+        const listingText = rows().map(row => row.textContent ?? '').join(' ');
+        expect(listingText).toContain('LRCLIB (synced)');
+        expect(listingText).toContain('Apple Music');
+        expect(listingText).toContain('es');
+        expect(listingText).toContain('lrc');
+        expect(listingText).toContain('ttml');
+        expect(listingText).toContain('Current');
+        expect(document.body.querySelector('[data-testid="version-pinned"]')).toBeNull();
+
+        const lrcRow = rows().find(row => row.textContent?.includes('LRCLIB (synced)'))!;
+        (lrcRow.querySelector('[data-testid="pin-version"]') as HTMLButtonElement).click();
+        await flushPromises();
+
+        expect(pinCalls).toEqual([{ trackId: 1, versionId: -5 }]);
+        expect(wrapper.find('[data-testid="active-version-badge"]').text()).toContain('Pinned · LRCLIB (synced) · lrc');
+        const pinnedRow = rows().find(row => row.querySelector('[data-testid="version-pinned"]'))!;
+        expect(pinnedRow.textContent).toContain('LRCLIB (synced)');
+
+        (pinnedRow.querySelector('[data-testid="unpin-version"]') as HTMLButtonElement).click();
+        await flushPromises();
+
+        expect(unpinCalls).toEqual([{ trackId: 1 }]);
+        expect(wrapper.find('[data-testid="active-version-badge"]').text()).toContain('Active · Apple Music · ttml');
+        expect(document.body.querySelector('[data-testid="version-pinned"]')).toBeNull();
+        expect(rows()).toHaveLength(2);
+    });
+});
