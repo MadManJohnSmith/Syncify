@@ -86,3 +86,110 @@ export interface PlaylistConflictState {
 
 /** Acción explícita al resolver una revisión. Nunca se resuelve sola. */
 export type PlaylistConflictResolution = 'local' | 'provider' | 'dismiss';
+
+
+// ==============================================
+// SMART PLAYLISTS V2 (#430, builder UI)
+// ==============================================
+
+/** Modo de combinación de un grupo. v1 se lee siempre como `all`. */
+export type SmartPlaylistMatch = 'all' | 'any';
+
+/** Campos de regla aceptados por el backend v2 (lista blanca). */
+export type SmartPlaylistField =
+    | 'genre'
+    | 'quality'
+    | 'artist'
+    | 'album'
+    | 'year'
+    | 'service'
+    | 'hasLyrics'
+    | 'addedDate'
+    | 'title'
+    | 'duration'
+    | 'playCount'
+    | 'lastPlayed'
+    | 'favorite'
+    | 'downloaded';
+
+/** Operadores de regla aceptados por el backend v2. */
+export type SmartPlaylistOperator =
+    | 'contains'
+    | 'is'
+    | 'isNot'
+    | 'greaterThan'
+    | 'greaterThanOrEqual'
+    | 'lessThan'
+    | 'lessThanOrEqual';
+
+/** Campos de orden aceptados por el backend v2. */
+export type SmartPlaylistSortField =
+    | 'title'
+    | 'artist'
+    | 'album'
+    | 'genre'
+    | 'year'
+    | 'duration'
+    | 'quality'
+    | 'addedDate'
+    | 'playCount'
+    | 'lastPlayed'
+    | 'favorite'
+    | 'downloaded';
+
+export type SmartPlaylistSortDirection = 'asc' | 'desc';
+
+export interface SmartPlaylistRule {
+    field: SmartPlaylistField;
+    operator: SmartPlaylistOperator;
+    value: string;
+}
+
+export interface SmartPlaylistRuleGroup {
+    match: SmartPlaylistMatch;
+    rules: SmartPlaylistRuleNode[];
+}
+
+export type SmartPlaylistRuleNode = SmartPlaylistRule | SmartPlaylistRuleGroup;
+
+export interface SmartPlaylistSort {
+    field: SmartPlaylistSortField;
+    direction: SmartPlaylistSortDirection;
+}
+
+/**
+ * Documento que la UI envía a `preview_smart_playlist` y guarda con
+ * `create_smart_playlist` / `update_smart_playlist`. Siempre v2: una v1 se
+ * abre como un AND plano y, al guardar, se reescribe versionada (sin migración
+ * de esquema).
+ */
+export interface SmartPlaylistRulesDocument {
+    version: 2;
+    match: SmartPlaylistMatch;
+    rules: SmartPlaylistRuleNode[];
+    sort?: SmartPlaylistSort | null;
+    limit?: number | null;
+}
+
+/** Pista del preview; el backend la serializa en camelCase. */
+export interface SmartPlaylistPreviewTrack {
+    id: number;
+    title: string;
+    artistName: string | null;
+    albumName: string | null;
+    durationMs: number | null;
+    genre: string | null;
+    releaseYear: number | null;
+    playCount: number;
+    lastPlayed: string | null;
+    isFavorite: boolean;
+    downloaded: boolean;
+}
+
+/** Recuento y primera página del resultado, sin persistir. */
+export interface SmartPlaylistPreview {
+    count: number;
+    offset: number;
+    limit: number;
+    tracks: SmartPlaylistPreviewTrack[];
+}
