@@ -699,6 +699,7 @@ describe('AccountsSyncRunCard: la corrida de Apple usa la misma tarjeta (#68)', 
   ]
 
   let runInvoked: Array<{ command: string; args: any }> = []
+  let resolveScopedSync: ((value: unknown) => void) | null = null
 
   function installRunBackend(
     syncServiceResult: Record<string, unknown> = {},
@@ -768,6 +769,11 @@ describe('AccountsSyncRunCard: la corrida de Apple usa la misma tarjeta (#68)', 
       }
       if (command === 'list_sync_runs') return []
       if (command === 'start_sync_run') return { run_id: 70, status: 'running' }
+      if (command === 'sync_account_scope') {
+        return new Promise(resolve => {
+          resolveScopedSync = resolve
+        })
+      }
       if (command === 'sync_service') {
         return {
           service: args.service,
@@ -1055,6 +1061,63 @@ describe('AccountsSyncRunCard: la corrida de Apple usa la misma tarjeta (#68)', 
 
     expect(modalText()).not.toContain('importing_playlists')
     expect(modalText()).toContain('Importing playlists…')
+
+    wrapper.unmount()
+  })
+
+  it('#78: syncs one collection of an account and shows it queued while the service is busy', async () => {
+    installRunBackend()
+    const wrapper = await mountRunAccounts()
+    await openAccountTab(wrapper, 'Qobuz')
+
+    const select = document.body.querySelector('[data-testid="sync-scope-select-2"]') as HTMLSelectElement
+    expect(select).not.toBeNull()
+    const offered = Array.from(select.options).map(option => option.value).filter(Boolean)
+    expect(offered).toEqual(['account', 'favorites', 'playlists', 'albums', 'artists'])
+
+    select.value = 'albums'
+    select.dispatchEvent(new Event('change'))
+    await flushPromises()
+
+    const call = runInvoked.find(c => c.command === 'sync_account_scope')
+    expect(call?.args).toEqual({ accountId: 2, scope: 'albums' })
+    expect(runInvoked.some(c => c.command === 'sync_service')).toBe(false)
+    expect(document.body.querySelector('[data-testid="sync-scope-status-2"]')?.textContent).toContain('Syncing: albums only')
+
+    const eventBus = useEventBus()
+    await eventBus.emit(TauriEvents.SYNC_PROGRESS, {
+      service: 'qobuz', account_id: 2, operation: 'sync', phase: 'queued', status: 'running',
+      current: 0, total: null, message: 'Waiting for the running qobuz sync to finish...',
+      imported_tracks_total: 0, terminal: false,
+    })
+    await flushPromises()
+    expect(document.body.querySelector('[data-testid="sync-scope-status-2"]')?.textContent).toContain('Queued: albums only')
+
+    await eventBus.emit(TauriEvents.SYNC_PROGRESS, {
+      service: 'qobuz', account_id: 2, operation: 'sync', phase: 'importing_favorite_albums', status: 'running',
+      current: 1, total: 3, message: 'Importing albums', imported_tracks_total: 0, terminal: false,
+    })
+    await flushPromises()
+    expect(document.body.querySelector('[data-testid="sync-scope-status-2"]')?.textContent).toContain('Syncing: albums only')
+
+    resolveScopedSync?.({ service: 'qobuz', account_id: 2, success: true, message: 'ok', errors: [], scope: 'albums' })
+    await flushPromises()
+    expect(document.body.querySelector('[data-testid="sync-scope-status-2"]')).toBeNull()
+    expect(document.body.querySelector('[data-testid="sync-scope-select-2"]')).not.toBeNull()
+
+    wrapper.unmount()
+  })
+
+  it('#78: does not offer collections the provider does not expose', async () => {
+    installRunBackend()
+    const wrapper = await mountRunAccounts()
+    await openAccountTab(wrapper, 'Apple_music')
+
+    const select = document.body.querySelector('[data-testid="sync-scope-select-4"]') as HTMLSelectElement
+    expect(select).not.toBeNull()
+    const offered = Array.from(select.options).map(option => option.value).filter(Boolean)
+    expect(offered).not.toContain('artists')
+    expect(offered).toContain('albums')
 
     wrapper.unmount()
   })

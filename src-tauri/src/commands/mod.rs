@@ -141,6 +141,9 @@ pub use storage::*;
 pub mod sync_run;
 pub use sync_run::*;
 
+pub mod manual_sync;
+pub use manual_sync::*;
+
 pub mod sync_profile;
 pub use sync_profile::*;
 

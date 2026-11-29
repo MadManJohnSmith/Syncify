@@ -191,6 +191,8 @@ export interface ImportPreferences {
     purchases: boolean;
     library_history: boolean;
     include_appearances: boolean;
+    /** #78: refresco de playlists individuales (ids del proveedor); ausente = todas. */
+    only_playlist_ids?: string[] | null;
 }
 
 export interface ServiceSyncResult {
@@ -246,6 +248,8 @@ export interface ServiceSyncResult {
     tracks_expansion_failed?: number;
     tracksExpansionFailed?: number;
     errors: string[];
+    /** #78: alcance de la corrida manual (`account`, una colección o `playlist`). */
+    scope?: string | null;
 }
 
 export interface ServiceAuthStatus {

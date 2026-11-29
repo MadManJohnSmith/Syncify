@@ -355,6 +355,7 @@ fn test_import_preferences_supports_force_retry_unavailable() {
         library_history: false,
         include_appearances: false,
         force_retry_unavailable: true,
+        only_playlist_ids: None,
     };
 
     assert!(prefs.force_retry_unavailable);
