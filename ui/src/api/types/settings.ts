@@ -149,6 +149,31 @@ export interface PlaybackGainSettings {
     target_lufs: number;
 }
 
+/**
+ * P09b (#428): tipo de banda del EQ paramétrico. Espeja
+ * `PlayerEqBandKind` de Rust y el motor de #427.
+ */
+export type PlayerEqBandKind = 'peak' | 'low_shelf' | 'high_shelf' | 'low_pass' | 'high_pass';
+
+/**
+ * Una banda del EQ. La frecuencia va en Hz, la Q u pendiente de estantería
+ * en el rango del motor y la ganancia en dB (ignorada en paso bajo/alto).
+ */
+export interface PlayerEqBand {
+    kind: PlayerEqBandKind;
+    frequency_hz: number;
+    q: number;
+    gain_db: number;
+}
+
+/**
+ * Ajuste de EQ completo: de 0 a 10 bandas; vacío = plano. Espeja
+ * `PlayerEqSettings` de Rust.
+ */
+export interface PlayerEqSettings {
+    bands: PlayerEqBand[];
+}
+
 // ==============================================
 // SPRINT 5: ADVANCED SETTINGS & POLISH
 // ==============================================

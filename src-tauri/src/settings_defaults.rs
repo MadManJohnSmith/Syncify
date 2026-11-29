@@ -213,6 +213,7 @@ pub const SETTINGS_KV_KEYS: &[&str] = &[
     "dl_analyze_bpm_on_download",
     "preferred_quality",
     "global_max_quality",
+    "player_eq_bands",
     "close_to_tray",
     "start_on_boot",
     "start_minimized",

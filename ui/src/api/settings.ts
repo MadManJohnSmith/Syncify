@@ -5,7 +5,7 @@
  */
 
 import { invokeCommand } from './tauri';
-import { asArray, asRecord } from './normalize';
+import { asArray, asNumber, asRecord } from './normalize';
 import type {
     AppSettings,
     HealthCheck,
@@ -20,6 +20,9 @@ import type {
     CrossfadeSettings,
     PlaybackGainMode,
     PlaybackGainSettings,
+    PlayerEqBand,
+    PlayerEqBandKind,
+    PlayerEqSettings,
     LyricsProviderSetting,
     LyricsConfig,
     MetadataPreferences,
@@ -412,6 +415,110 @@ export async function setPlaybackGainSettings(
         settings: payload,
     });
     return normalizePlaybackGainSettings(raw ?? payload);
+}
+
+// ==============================================
+// P09b (#428): PLAYER EQUALIZER
+// ==============================================
+
+/** Máximo de bandas que admite el motor (#427) y la persistencia. */
+export const EQ_MAX_BANDS = 10;
+/** Rango de frecuencia editable, en Hz (el motor satura al diseñar). */
+export const EQ_MIN_FREQUENCY_HZ = 10;
+/** Techo de frecuencia editable, en Hz. */
+export const EQ_MAX_FREQUENCY_HZ = 20_000;
+/** Rango de Q editable. */
+export const EQ_MIN_Q = 0.1;
+/** Techo de Q editable. */
+export const EQ_MAX_Q = 10;
+/** Ganancia máxima por banda, en dB (simétrica). */
+export const EQ_MAX_GAIN_DB = 24;
+/** Frecuencia de una banda nueva hasta que el usuario la mueva. */
+export const EQ_DEFAULT_FREQUENCY_HZ = 1_000;
+/** Q de una banda nueva: respuesta máximamente plana. */
+export const EQ_DEFAULT_Q = Math.SQRT1_2;
+
+const EQ_BAND_KINDS: readonly PlayerEqBandKind[] = [
+    'peak',
+    'low_shelf',
+    'high_shelf',
+    'low_pass',
+    'high_pass',
+];
+
+export function isPlayerEqBandKind(value: unknown): value is PlayerEqBandKind {
+    return typeof value === 'string' && (EQ_BAND_KINDS as readonly string[]).includes(value);
+}
+
+function clampEqNumber(value: unknown, min: number, max: number, fallback: number): number {
+    const parsed = asNumber(value, fallback);
+    return Math.min(max, Math.max(min, parsed));
+}
+
+/**
+ * Normaliza una banda suelta. Un payload ausente o con un tipo desconocido
+ * cae a una campana; el resto se acota al rango del motor.
+ */
+export function normalizePlayerEqBand(raw: unknown): PlayerEqBand {
+    const record = asRecord(raw);
+    const kind = isPlayerEqBandKind(record?.kind) ? record.kind : 'peak';
+    const gain = kind === 'low_pass' || kind === 'high_pass'
+        ? 0
+        : clampEqNumber(record?.gain_db, -EQ_MAX_GAIN_DB, EQ_MAX_GAIN_DB, 0);
+    return {
+        kind,
+        frequency_hz: clampEqNumber(
+            record?.frequency_hz,
+            EQ_MIN_FREQUENCY_HZ,
+            EQ_MAX_FREQUENCY_HZ,
+            EQ_DEFAULT_FREQUENCY_HZ,
+        ),
+        q: clampEqNumber(record?.q, EQ_MIN_Q, EQ_MAX_Q, EQ_DEFAULT_Q),
+        gain_db: gain,
+    };
+}
+
+/**
+ * Normaliza el ajuste completo: descarta lo que no sea una banda, acota cada
+ * valor y recorta a diez. Un payload nulo equivale al plano.
+ */
+export function normalizePlayerEqSettings(raw: unknown): PlayerEqSettings {
+    const record = asRecord(raw);
+    const bands = asArray(record?.bands)
+        .slice(0, EQ_MAX_BANDS)
+        .map(normalizePlayerEqBand);
+    return { bands };
+}
+
+/** Banda inicial de una fila nueva del editor. */
+export function createDefaultEqBand(frequency_hz: number = EQ_DEFAULT_FREQUENCY_HZ): PlayerEqBand {
+    return normalizePlayerEqBand({
+        kind: 'peak',
+        frequency_hz,
+        q: EQ_DEFAULT_Q,
+        gain_db: 0,
+    });
+}
+
+/**
+ * Get the persisted player equalizer (flat when unset). The wrapper
+ * normalizes every field so a corrupt row can never crash the editor.
+ */
+export async function getPlayerEqSettings(): Promise<PlayerEqSettings> {
+    const raw = await invokeCommand<PlayerEqSettings | null>('get_player_eq_settings');
+    return normalizePlayerEqSettings(raw);
+}
+
+/**
+ * Persist the player equalizer. The payload is normalized and bounded here and
+ * validated again by the backend; the returned value is what SQLite holds.
+ */
+export async function setPlayerEqSettings(settings: PlayerEqSettings): Promise<PlayerEqSettings> {
+    const payload = normalizePlayerEqSettings(settings);
+    const raw = await invokeCommand<PlayerEqSettings | null>('set_player_eq_settings', {
+        settings: payload,
+    });
+    return normalizePlayerEqSettings(raw ?? payload);
 }
 
 /** Library loudness normalization statistics (matches Rust LoudnessStats). */
@@ -826,6 +933,8 @@ export const settingsApi = {
     setCrossfadeSettings,
     getPlaybackGainSettings,
     setPlaybackGainSettings,
+    getPlayerEqSettings,
+    setPlayerEqSettings,
     getDownloadSettings,
     getUnifiedDownloadSettings,
     getEffectiveDownloadPreferences,

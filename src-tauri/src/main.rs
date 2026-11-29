@@ -1314,6 +1314,9 @@ fn main() {
             // P07b (#415): ganancia de reproducción, separada del etiquetado.
             commands::get_playback_gain_settings,
             commands::set_playback_gain_settings,
+            // P09b (#428): EQ paramétrico persistido y aplicado al motor.
+            commands::get_player_eq_settings,
+            commands::set_player_eq_settings,
             commands::get_loudness_stats,
             commands::get_download_settings,
             commands::save_download_settings,

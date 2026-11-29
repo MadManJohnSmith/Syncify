@@ -19,7 +19,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rodio::stream::{DeviceSinkBuilder, MixerDeviceSink};
-use rodio::{Decoder, Player};
+use rodio::{Decoder, Player, Source};
+
+use crate::eq::{EqSettings, EqSource};
 
 pub mod crossfade;
 pub mod sim;
@@ -75,8 +77,9 @@ pub enum EngineState {
 /// Todas las operaciones son `&self` con mutación interior, igual que el
 /// `Player` de rodio que envuelve la implementación de producción.
 pub trait PlaybackBackend: Send {
-    /// Encola una fuente ya decodificada, sustituyendo a la anterior.
-    fn append(&self, source: EngineDecoder);
+    /// Encola una fuente (decodificador o decodificador filtrado por el EQ),
+    /// sustituyendo a la anterior.
+    fn append(&self, source: EngineSource);
     fn play(&self);
     fn pause(&self);
     fn is_paused(&self) -> bool;
@@ -94,6 +97,12 @@ pub trait PlaybackBackend: Send {
 
 /// Fuente decodificada que el motor entrega al backend (symphonia vía rodio).
 pub type EngineDecoder = Decoder<BufReader<std::fs::File>>;
+
+/// Fuente que el motor entrega al backend: el decodificador, con o sin la
+/// cascada de EQ delante. Se borra el tipo para que el backend no dependa de la
+/// configuración de EQ vigente; el adaptador `EqSource` ya reenvía canales,
+/// frecuencia, duración, span y seek.
+pub type EngineSource = Box<dyn Source<Item = f32> + Send>;
 
 /// Salida de producción: rodio + cpal sobre el sink por defecto.
 struct RodioBackend {
@@ -116,7 +125,7 @@ impl RodioBackend {
 }
 
 impl PlaybackBackend for RodioBackend {
-    fn append(&self, source: EngineDecoder) {
+    fn append(&self, source: EngineSource) {
         self.player.append(source);
     }
 
@@ -164,6 +173,7 @@ pub struct PlayerEngine {
     loaded: Option<LoadedTrack>,
     volume: f32,
     rate: f32,
+    eq: EqSettings,
 }
 
 impl PlayerEngine {
@@ -180,6 +190,7 @@ impl PlayerEngine {
             loaded: None,
             volume: 1.0,
             rate: 1.0,
+            eq: EqSettings::flat(),
         }
     }
 
@@ -201,6 +212,11 @@ impl PlayerEngine {
         // como MP4 cuyo `moov` puede estar al final del archivo.
         let decoder = Decoder::try_from(file).map_err(|e| EngineError::Decode(e.to_string()))?;
         let duration = rodio::Source::total_duration(&decoder);
+        let source: EngineSource = if self.eq.is_flat() {
+            Box::new(decoder)
+        } else {
+            Box::new(EqSource::new(decoder, self.eq))
+        };
 
         // Sustituir la pista anterior: `stop()` vacía la cola del reproductor.
         // La pausa se fija ANTES del `append` para que la fuente nazca en pausa;
@@ -210,7 +226,7 @@ impl PlayerEngine {
         if !autoplay {
             self.backend.pause();
         }
-        self.backend.append(decoder);
+        self.backend.append(source);
         self.backend.set_volume(self.volume);
         self.backend.set_speed(self.rate);
         // La posición latcheada por rodio (cada ~5 ms) puede devolver todavía el
@@ -240,6 +256,44 @@ impl PlayerEngine {
     /// Carga y reproduce (equivale a `load(path, true)`).
     pub fn load_and_play(&mut self, path: &Path) -> Result<LoadedTrack, EngineError> {
         self.load(path, true)
+    }
+
+    /// Ajuste de EQ que se aplicará en la próxima carga.
+    ///
+    /// No toca la reproducción en curso: es la vía de la capa Tauri para que el
+    /// ajuste persistido esté listo antes de abrir la pista. Para aplicar el
+    /// cambio a lo que ya suena, usar [`PlayerEngine::apply_eq`].
+    pub fn set_eq(&mut self, settings: EqSettings) {
+        self.eq = settings;
+    }
+
+    /// Ajuste de EQ vigente.
+    pub fn eq(&self) -> &EqSettings {
+        &self.eq
+    }
+
+    /// Aplica un ajuste nuevo reconstruyendo la fuente si hay una pista activa.
+    ///
+    /// El EQ no tiene estado compartido con el hilo de audio: el adaptador se
+    /// construye de nuevo. Se conserva la posición y el estado pausa/reproducción
+    /// para que el cambio no reinicie la escucha. Si el archivo ya no se puede
+    /// abrir, el motor conserva la pista anterior y devuelve el error.
+    pub fn apply_eq(&mut self, settings: EqSettings) -> Result<(), EngineError> {
+        self.eq = settings;
+        let Some(loaded) = self.loaded.clone() else {
+            return Ok(());
+        };
+        // Una pista terminada no se reabre: el ajuste espera a la próxima carga.
+        if !matches!(self.state(), EngineState::Playing | EngineState::Paused) {
+            return Ok(());
+        }
+        let position = self.position();
+        let was_playing = matches!(self.state(), EngineState::Playing);
+        self.load(&loaded.path, was_playing)?;
+        if position > Duration::ZERO {
+            self.seek(position)?;
+        }
+        Ok(())
     }
 
     /// Pausa si está reproduciendo (no-op en cualquier otro estado).
