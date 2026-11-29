@@ -320,7 +320,9 @@ async fn repeat_all_reconstruye_el_ciclo_completo_y_lo_vuelve_a_recorrer() {
     load_playing(&app, a).await;
 
     // A termina → suena B.
-    let ended_a = tick_step(&state, &clock, 6.0).ended.expect("fin de A");
+    let ended_a = (0..40)
+        .find_map(|_| tick_step(&state, &clock, 0.25).ended)
+        .expect("fin de A");
     let payload_b = run_auto_advance(app.handle(), ended_a.seq)
         .await
         .unwrap()
@@ -328,7 +330,9 @@ async fn repeat_all_reconstruye_el_ciclo_completo_y_lo_vuelve_a_recorrer() {
     assert_eq!(payload_b.track_id, b);
 
     // B termina → repeat all reconstruye el ciclo [A, B] y arranca por A.
-    let ended_b = tick_step(&state, &clock, 6.0).ended.expect("fin de B");
+    let ended_b = (0..40)
+        .find_map(|_| tick_step(&state, &clock, 0.25).ended)
+        .expect("fin de B");
     let payload_a = run_auto_advance(app.handle(), ended_b.seq)
         .await
         .unwrap()
