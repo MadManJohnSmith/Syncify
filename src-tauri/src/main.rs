@@ -993,6 +993,8 @@ fn main() {
             commands::run_library_action,
             commands::get_library_track_detail,
             commands::delete_track_audio,
+            // L09 (#457): restauración manual por pista desde cuarentena.
+            commands::restore_track_from_quarantine,
             commands::reset_database,
             commands::search_tracks,
             commands::search_library,

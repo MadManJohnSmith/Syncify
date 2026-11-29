@@ -74,6 +74,12 @@ export interface LibraryTrack {
     display_title?: string | null;
     source_title?: string | null;
     file_disambiguator?: string | null;
+    // L09 (#457): la pista tiene alguna pertenencia en cuarentena (directa o
+    // por una fuente de playlist ausente). `quarantineReason` es el motivo
+    // estable más reciente y `quarantineLastSeenAt` la fecha de la evidencia.
+    quarantined?: boolean;
+    quarantine_reason?: string | null;
+    quarantine_last_seen_at?: string | null;
 }
 
 export interface LibraryPage {
@@ -108,6 +114,13 @@ export type LibrarySortKey =
 
 export type SortDirection = 'asc' | 'desc';
 
+/**
+ * Modo de cuarentena (L09, #457). `exclude` (por defecto) oculta las
+ * pertenencias marcadas en `sync_quarantine`; `only` deja solo pistas sin
+ * pertenencia viva que tienen alguna en cuarentena; `include` mezcla ambas
+ * y las marca en cada fila (`quarantined`, `quarantine_reason`,
+ * `quarantine_last_seen_at`).
+ */
 export type QuarantineMode = 'exclude' | 'only' | 'include';
 
 export type CollectionFilter = 'favorite' | 'playlist' | 'album' | 'artist';
@@ -124,9 +137,8 @@ export type DuplicatesFilter = 'only' | 'exclude';
  * Consulta de biblioteca: AND entre dimensiones, OR dentro de cada lista.
  * Cuenta y servicio se evalúan sobre la misma pertenencia cuando ambos
  * vienen. `album`/`artist` en `collections` y cuarentena `only`/`include`
- * siguen siendo contrato pendiente (L00/#97, L09/#72): el servidor responde
- * con error explícito, no con semántica inventada. `duplicates` ya está
- * activo (107b, #447) sobre las vistas de clústeres de 0131.
+ * son contrato real desde L09 (#457). `duplicates` ya está activo (107b,
+ * #447) sobre las vistas de clústeres de 0131.
  */
 export interface LibraryQuery {
     /** Texto libre (título, artista, álbum). Se combina con los filtros. */
@@ -185,6 +197,34 @@ export interface LibraryQueryCounts {
 export interface LibraryQueryResult extends LibraryPage {
     /** `null` al paginar: la vista conserva los de la primera página. */
     counts: LibraryQueryCounts | null;
+}
+
+/**
+ * Causa de cuarentena de una pista (L09, #457): la evidencia más reciente.
+ * `reason` es estable (`favorite_removed`, `playlist_track_removed`,
+ * `playlist_removed`, `album_removed`, `artist_removed`, …).
+ */
+export interface TrackDetailQuarantine {
+    reason: string;
+    collection: string;
+    collectionId: number | null;
+    accountId: number | null;
+    serviceName: string | null;
+    collectionName: string | null;
+    /** Fecha de la evidencia (`sync_quarantine.quarantined_at`). */
+    lastSeenAt: string | null;
+}
+
+/** Restauración manual de UNA pista; exige confirmación explícita. */
+export interface RestoreTrackQuarantineParams {
+    trackId: number;
+    confirm: boolean;
+}
+
+export interface RestoreTrackQuarantineResult {
+    trackId: number;
+    membershipsRestored: number;
+    playlistSourcesRestored: number;
 }
 
 // ==========================================================================

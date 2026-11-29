@@ -13,9 +13,11 @@
 
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
+use syncify_tauri_lib::commands::library::restore_track_from_quarantine_inner;
 use syncify_tauri_lib::commands::library_query::{
-    query_library, query_plan, CollectionFilter, DownloadStatusFilter, DuplicatesFilter,
-    LibraryQuery, LibrarySortKey, QualityBucketFilter, QuarantineMode, SortDirection,
+    get_track_detail, query_library, query_plan, CollectionFilter, DownloadStatusFilter,
+    DuplicatesFilter, LibraryQuery, LibrarySortKey, QualityBucketFilter, QuarantineMode,
+    SortDirection,
 };
 
 /// Crea un pool `:memory:` recién migrado.
@@ -744,27 +746,421 @@ async fn contadores_solo_en_la_primera_pagina() {
 }
 
 // ==========================================================================
-// Contrato deshabilitado (no inventado)
+// Cuarentena (L09, #457): exclude / only / include, cuarentena parcial y
+// restauración por pista.
+// ==========================================================================
+
+/// Fixture con los tres estados que la cuarentena debe distinguir:
+///   T1 "Live Favorite"     — favorito vivo de A1.
+///   T2 "Gone Favorite"     — favorito de A1 con la marca de pertenencia.
+///   T3 "Partial"           — favorito vivo de A1 y favorito marcado de A2:
+///                            cuarentena PARCIAL, sigue visible y marcada.
+///   T4 "Gone Playlist Row" — pertenencia de playlist marcada (la playlist
+///                            sigue viva); no queda nada que la sostenga.
+///   T5 "Gone Playlist"     — pertenencia viva de una playlist cuya fuente
+///                            está marcada: la pista ya no está.
+///   T6 "Legacy Playlist"   — fila de playlist sin pertenencia L00: legacy,
+///                            siempre viva.
+///   T7 "Legacy Favorite"   — library_entries sin pertenencia L00: legacy.
+///   T8 "Gone Multiple"     — dos marcas (favorito y álbum); la evidencia más
+///                            reciente manda en el motivo.
+async fn seed_quarantine() -> SqlitePool {
+    let pool = fresh_pool().await;
+
+    sqlx::query(
+        "INSERT INTO accounts (id, service_id, display_name, email) VALUES \
+         (1, 1, 'A1', 'a1@x'), (2, 2, 'A2', 'a2@x')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO albums (id, title) VALUES (2, 'Gone Album')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO tracks (id, title, is_favorite) VALUES \
+         (1, 'Live Favorite', 1), (2, 'Gone Favorite', 1), (3, 'Partial', 0), \
+         (4, 'Gone Playlist Row', 0), (5, 'Gone Playlist', 0), \
+         (6, 'Legacy Playlist', 0), (7, 'Legacy Favorite', 0), \
+         (8, 'Gone Multiple', 0)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO track_sources (track_id, service_id, service_track_id) VALUES (2, 1, 'sp-2')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "INSERT INTO playlists (id, account_id, service_playlist_id, name) VALUES \
+         (1, 1, 'pl-alive', 'Alive list'), (2, 1, 'pl-gone', 'Gone list')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO playlist_sources (id, playlist_id, account_id, service_id, service_playlist_id) \
+         SELECT 1, 1, 1, service_id, 'pl-alive' FROM accounts WHERE id = 1 \
+         UNION ALL \
+         SELECT 2, 2, 1, service_id, 'pl-gone' FROM accounts WHERE id = 1",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES \
+         (1, 4, 1), (2, 5, 1), (1, 6, 2)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "INSERT INTO library_entries (account_id, track_id, added_at, is_liked) VALUES \
+         (1, 1, '2026-01-01', 1), (1, 2, '2026-01-01', 1), (1, 7, '2026-01-01', 1)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO library_memberships (account_id, track_id, collection_type, collection_id, added_at) VALUES \
+         (1, 1, 'favorite', NULL, '2026-01-01'), \
+         (1, 2, 'favorite', NULL, '2026-01-01'), \
+         (1, 3, 'favorite', NULL, '2026-01-01'), \
+         (2, 3, 'favorite', NULL, '2026-01-01'), \
+         (1, 4, 'playlist', 1, '2026-01-01'), \
+         (1, 5, 'playlist', 2, '2026-01-01'), \
+         (1, 8, 'favorite', NULL, '2026-01-10'), \
+         (1, 8, 'album', 2, '2026-01-12')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO sync_quarantine (membership_id, quarantined_at) \
+         SELECT id, CASE \
+             WHEN track_id = 8 AND collection_type = 'favorite' THEN '2026-01-10' \
+             WHEN track_id = 8 AND collection_type = 'album' THEN '2026-01-12' \
+             ELSE '2026-01-01' END \
+         FROM library_memberships \
+         WHERE (track_id = 2 AND account_id = 1 AND collection_type = 'favorite') \
+            OR (track_id = 3 AND account_id = 2 AND collection_type = 'favorite') \
+            OR (track_id = 4 AND collection_type = 'playlist') \
+            OR (track_id = 8)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO sync_quarantine (playlist_source_id, quarantined_at) VALUES (2, '2026-01-05')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    for track_id in 1..=8 {
+        syncify_tauri_lib::services::library_membership::refresh_track_library_added_at(
+            &pool, track_id,
+        )
+        .await
+        .unwrap();
+    }
+
+    pool
+}
+
+async fn ids_in_mode(pool: &SqlitePool, mode: QuarantineMode) -> Vec<i64> {
+    let mut query = q();
+    query.quarantine = mode;
+    ids_for_query(pool, query).await
+}
+
+async fn ids_in_any_mode(pool: &SqlitePool, query: LibraryQuery) -> Vec<i64> {
+    ids_for_query(pool, query).await
+}
+
+async fn ids_for_query(pool: &SqlitePool, query: LibraryQuery) -> Vec<i64> {
+    let mut ids: Vec<i64> = query_library(pool, query)
+        .await
+        .unwrap()
+        .tracks
+        .into_iter()
+        .map(|t| t.id)
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
+#[tokio::test]
+async fn cuarentena_exclude_only_include_en_listas_y_contadores() {
+    let pool = seed_quarantine().await;
+
+    // exclude (por defecto): fuera T2 (favorito marcado), T4 (pertenencia de
+    // playlist marcada), T5 (fuente de playlist marcada) y T8 (dos marcas).
+    // T3 sigue visible porque conserva una pertenencia viva.
+    assert_eq!(
+        ids_in_mode(&pool, QuarantineMode::Exclude).await,
+        vec![1, 3, 6, 7]
+    );
+    let excluded = query_library(&pool, q()).await.unwrap();
+    let counts = excluded.counts.as_ref().unwrap();
+    assert_eq!(counts.total, 4);
+    assert_eq!(counts.favorites, 1, "el favorito marcado no cuenta");
+    assert_eq!(
+        counts.by_account.len(),
+        1,
+        "la cuenta A2 solo tenía la marca"
+    );
+    assert_eq!(counts.by_account[0].account_id, 1);
+    assert_eq!(counts.by_account[0].count, 4);
+    // La cuarentena parcial se marca aunque la pista siga viva.
+    let partial = excluded.tracks.iter().find(|t| t.id == 3).unwrap();
+    assert!(partial.quarantined);
+    assert_eq!(
+        partial.quarantine_reason.as_deref(),
+        Some("favorite_removed")
+    );
+    assert_eq!(
+        partial.quarantine_last_seen_at.as_deref(),
+        Some("2026-01-01")
+    );
+    assert!(
+        !excluded
+            .tracks
+            .iter()
+            .find(|t| t.id == 1)
+            .unwrap()
+            .quarantined
+    );
+
+    // El filtro de cuenta y los de colección respetan el modo: una
+    // pertenencia marcada no atribuye la pista a esa cuenta ni la ofrece
+    // como miembro de la colección.
+    let mut by_a2 = q();
+    by_a2.account_ids = vec![2];
+    assert_eq!(
+        query_library(&pool, by_a2).await.unwrap().total,
+        0,
+        "la única pertenencia de A2 está en cuarentena"
+    );
+    let mut favorite = q();
+    favorite.collections = vec![CollectionFilter::Favorite];
+    assert_eq!(
+        ids_in_any_mode(&pool, favorite).await,
+        vec![1, 3, 7],
+        "el favorito marcado no cuenta como colección"
+    );
+    let mut playlist = q();
+    playlist.collections = vec![CollectionFilter::Playlist];
+    assert_eq!(
+        ids_in_any_mode(&pool, playlist).await,
+        vec![6],
+        "la playlist marcada o con fuente marcada no cuenta"
+    );
+    let mut in_playlist = q();
+    in_playlist.in_playlists = Some(true);
+    assert_eq!(
+        ids_in_any_mode(&pool, in_playlist).await,
+        vec![6],
+        "solo la fila legacy sigue viva"
+    );
+
+    // only: pistas sin pertenencia viva y con al menos una marca.
+    assert_eq!(
+        ids_in_mode(&pool, QuarantineMode::Only).await,
+        vec![2, 4, 5, 8]
+    );
+    let mut only_query = q();
+    only_query.quarantine = QuarantineMode::Only;
+    let only = query_library(&pool, only_query).await.unwrap();
+    let counts = only.counts.as_ref().unwrap();
+    assert_eq!(counts.total, 4);
+    assert_eq!(counts.favorites, 1);
+    assert_eq!(counts.by_account.len(), 1);
+    assert_eq!(counts.by_account[0].account_id, 1);
+    assert_eq!(counts.by_account[0].count, 4);
+    for track in &only.tracks {
+        assert!(track.quarantined, "t{} debe ir marcada", track.id);
+        assert!(
+            track.quarantine_reason.is_some(),
+            "t{} sin motivo",
+            track.id
+        );
+        assert!(
+            track.quarantine_last_seen_at.is_some(),
+            "t{} sin fecha",
+            track.id
+        );
+    }
+    let gone_fav = only.tracks.iter().find(|t| t.id == 2).unwrap();
+    assert_eq!(
+        gone_fav.quarantine_reason.as_deref(),
+        Some("favorite_removed")
+    );
+    let gone_row = only.tracks.iter().find(|t| t.id == 4).unwrap();
+    assert_eq!(
+        gone_row.quarantine_reason.as_deref(),
+        Some("playlist_track_removed")
+    );
+    let gone_playlist = only.tracks.iter().find(|t| t.id == 5).unwrap();
+    assert_eq!(
+        gone_playlist.quarantine_reason.as_deref(),
+        Some("playlist_removed")
+    );
+    let multiple = only.tracks.iter().find(|t| t.id == 8).unwrap();
+    assert_eq!(multiple.quarantine_reason.as_deref(), Some("album_removed"));
+    assert_eq!(
+        multiple.quarantine_last_seen_at.as_deref(),
+        Some("2026-01-12"),
+        "manda la evidencia más reciente"
+    );
+
+    // include: mezcla las ocho y marca las que tienen cuarentena (T3 parcial
+    // incluida).
+    let all_ids = ids_in_mode(&pool, QuarantineMode::Include).await;
+    assert_eq!(all_ids, (1..=8).collect::<Vec<_>>());
+    let mut include_query = q();
+    include_query.quarantine = QuarantineMode::Include;
+    let include = query_library(&pool, include_query).await.unwrap();
+    assert_eq!(include.total, 8);
+    assert_eq!(include.counts.as_ref().unwrap().favorites, 2);
+    let marked: Vec<i64> = include
+        .tracks
+        .iter()
+        .filter(|t| t.quarantined)
+        .map(|t| t.id)
+        .collect();
+    let mut marked = marked;
+    marked.sort_unstable();
+    assert_eq!(marked, vec![2, 3, 4, 5, 8]);
+}
+
+#[tokio::test]
+async fn cuarentena_parcial_se_ve_en_el_detalle_y_no_oculta_la_pista() {
+    let pool = seed_quarantine().await;
+    let detail = get_track_detail(&pool, 3).await.unwrap();
+
+    let cause = detail.quarantine.as_ref().expect("evidencia de cuarentena");
+    assert_eq!(cause.reason, "favorite_removed");
+    assert_eq!(cause.collection, "favorite");
+    assert_eq!(cause.account_id, Some(2));
+    assert_eq!(cause.service_name.as_deref(), Some("qobuz"));
+    assert_eq!(cause.last_seen_at.as_deref(), Some("2026-01-01"));
+    assert!(
+        detail
+            .memberships
+            .iter()
+            .any(|m| m.account_id == 2 && m.quarantined),
+        "la pertenencia de A2 está marcada"
+    );
+    assert!(
+        detail
+            .memberships
+            .iter()
+            .any(|m| m.account_id == 1 && !m.quarantined),
+        "la pertenencia de A1 sigue viva"
+    );
+}
+
+#[tokio::test]
+async fn restaurar_pista_no_borra_catalogo_y_exige_confirmacion() {
+    let pool = seed_quarantine().await;
+
+    async fn catalog_rows(pool: &SqlitePool) -> Vec<(String, i64)> {
+        let mut rows = Vec::new();
+        for table in [
+            "tracks",
+            "track_sources",
+            "library_entries",
+            "library_memberships",
+            "playlist_tracks",
+            "playlist_sources",
+        ] {
+            let count: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
+                .fetch_one(pool)
+                .await
+                .unwrap();
+            rows.push((table.to_string(), count));
+        }
+        rows
+    }
+
+    let before = catalog_rows(&pool).await;
+    let marks_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sync_quarantine")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(marks_before, 6);
+
+    // Sin confirmación no se toca nada.
+    let err = restore_track_from_quarantine_inner(&pool, 2, false)
+        .await
+        .unwrap_err();
+    assert!(err.contains("confirm"), "err={err}");
+    let marks_after_refusal: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sync_quarantine")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(marks_after_refusal, marks_before);
+
+    // Restaurar el favorito marcado: retira su marca y la pista vuelve.
+    let restored = restore_track_from_quarantine_inner(&pool, 2, true)
+        .await
+        .unwrap();
+    assert_eq!(restored.track_id, 2);
+    assert_eq!(restored.memberships_restored, 1);
+    assert_eq!(restored.playlist_sources_restored, 0);
+    assert_eq!(
+        ids_in_mode(&pool, QuarantineMode::Exclude).await,
+        vec![1, 2, 3, 6, 7]
+    );
+    assert_eq!(
+        ids_in_mode(&pool, QuarantineMode::Only).await,
+        vec![4, 5, 8]
+    );
+    assert_eq!(catalog_rows(&pool).await, before, "nada se borra");
+
+    // Restaurar una pista oculta por una fuente de playlist: la marca de la
+    // fuente es la única evidencia y se retira para devolverla; las filas de
+    // playlist siguen ahí.
+    let restored = restore_track_from_quarantine_inner(&pool, 5, true)
+        .await
+        .unwrap();
+    assert_eq!(restored.memberships_restored, 0);
+    assert_eq!(restored.playlist_sources_restored, 1);
+    assert_eq!(
+        ids_in_mode(&pool, QuarantineMode::Exclude).await,
+        vec![1, 2, 3, 5, 6, 7]
+    );
+    assert_eq!(ids_in_mode(&pool, QuarantineMode::Only).await, vec![4, 8]);
+    assert_eq!(catalog_rows(&pool).await, before, "nada se borra");
+
+    // Restaurar la cuarentena parcial de T3 retira solo la marca de A2: no
+    // hay fuente de playlist que tocar.
+    let restored = restore_track_from_quarantine_inner(&pool, 3, true)
+        .await
+        .unwrap();
+    assert_eq!(restored.memberships_restored, 1);
+    assert_eq!(restored.playlist_sources_restored, 0);
+    assert!(get_track_detail(&pool, 3)
+        .await
+        .unwrap()
+        .quarantine
+        .is_none());
+    assert_eq!(catalog_rows(&pool).await, before, "nada se borra");
+}
+
+// ==========================================================================
+// Duplicados activos (107b, #447)
 // ==========================================================================
 
 #[tokio::test]
-async fn cuarentena_pendiente_y_duplicados_activos() {
+async fn duplicados_filtro_y_contador_activos() {
     let pool = seed().await;
-    // exclude (default): no-op honesto, funciona.
-    let mut query = q();
-    query.quarantine = QuarantineMode::Exclude;
-    assert_eq!(query_library(&pool, query).await.unwrap().total, 5);
-
-    let mut query = q();
-    query.quarantine = QuarantineMode::Only;
-    let err = query_library(&pool, query).await.unwrap_err();
-    assert!(err.contains("L09"), "err={err}");
-
-    let mut query = q();
-    query.quarantine = QuarantineMode::Include;
-    let err = query_library(&pool, query).await.unwrap_err();
-    assert!(err.contains("L09"), "err={err}");
-
     // 107b (#447): duplicados ya es un filtro real sobre las vistas de
     // 0131. El fixture no comparte ISRC ni huella, así que `only` no deja
     // ninguna pista y `exclude` las conserva todas; el contador es 0.

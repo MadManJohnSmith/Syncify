@@ -25,6 +25,9 @@ import type {
     LibraryBatchAction,
     LibraryActionPreview,
     LibraryActionSummary,
+    TrackDetailQuarantine,
+    RestoreTrackQuarantineParams,
+    RestoreTrackQuarantineResult,
 } from './types';
 
 // ==============================================
@@ -1716,16 +1719,16 @@ export const libraryApi = {
     reconcileDownloadsFromStorage,
     getTrackDetail,
     deleteTrackAudio,
+    restoreTrackFromQuarantine,
 };
 
 // ==============================================
 // TRACK DETAIL (L04, issue #101)
 // ==============================================
 // Panel lateral de detalle: UNA llamada IPC con el Track canónico, sus
-// TrackSource por servicio, sus LibraryItem por cuenta y colección y la
-// descarga. Las facetas de cuarentena y duplicados son contrato pendiente
-// (#72/#73): el backend las devuelve null y la vista muestra la sección
-// deshabilitada con su motivo — no se simulan.
+// TrackSource por servicio, sus LibraryItem por cuenta y colección, la
+// descarga y la evidencia de cuarentena (L09, #457). La faceta de duplicados
+// sigue pendiente (#73): el backend la devuelve null y no se simula.
 
 export interface TrackDetailSource {
     serviceId: number;
@@ -1746,10 +1749,12 @@ export interface TrackDetailMembership {
     accountId: number;
     displayName: string | null;
     serviceName: string;
-    collection: 'favorite' | 'playlist';
+    collection: 'favorite' | 'playlist' | 'album' | 'artist' | 'purchase' | 'library';
     collectionId: number | null;
     collectionName: string | null;
     addedAt: string | null;
+    /** L09 (#457): esta pertenencia está en cuarentena. */
+    quarantined: boolean;
 }
 
 export interface TrackDetailDownload {
@@ -1767,8 +1772,8 @@ export interface TrackDetail {
     sources: TrackDetailSource[];
     memberships: TrackDetailMembership[];
     download: TrackDetailDownload | null;
-    /** `null` hasta #72/L09 (no hay tabla de cuarentena). */
-    quarantine: null;
+    /** L09 (#457): causa de cuarentena más reciente, si la hay. */
+    quarantine: TrackDetailQuarantine | null;
     /** `null` hasta #73/L10 (identidad ISRC∪huella). */
     duplicateGroup: null;
 }
@@ -1820,15 +1825,32 @@ function normalizeTrackDetailSource(item: unknown): TrackDetailSource {
 
 function normalizeTrackDetailMembership(item: unknown): TrackDetailMembership {
     const rec = asRecord(item) ?? {};
-    const collection = asString(rec.collection, 'favorite');
+    const rawCollection = asString(rec.collection, 'favorite');
+    const collections = ['favorite', 'playlist', 'album', 'artist', 'purchase', 'library'] as const;
+    const collection = collections.find((value) => value === rawCollection) ?? 'favorite';
     return {
         accountId: asNumber(rec.accountId ?? rec.account_id),
         displayName: (rec.displayName ?? rec.display_name) === undefined || (rec.displayName ?? rec.display_name) === null ? null : asString(rec.displayName ?? rec.display_name),
         serviceName: asString(rec.serviceName ?? rec.service_name, ''),
-        collection: collection === 'playlist' ? 'playlist' : 'favorite',
+        collection,
         collectionId: optionalNumber(rec.collectionId ?? rec.collection_id) ?? null,
         collectionName: (rec.collectionName ?? rec.collection_name) === undefined || (rec.collectionName ?? rec.collection_name) === null ? null : asString(rec.collectionName ?? rec.collection_name),
         addedAt: (rec.addedAt ?? rec.added_at) === undefined || (rec.addedAt ?? rec.added_at) === null ? null : asString(rec.addedAt ?? rec.added_at),
+        quarantined: rec.quarantined === true,
+    };
+}
+
+function normalizeTrackDetailQuarantine(rec: unknown): TrackDetailQuarantine | null {
+    const q = asRecord(rec);
+    if (!q) return null;
+    return {
+        reason: asString(q.reason, 'membership_removed'),
+        collection: asString(q.collection, 'favorite'),
+        collectionId: optionalNumber(q.collectionId ?? q.collection_id) ?? null,
+        accountId: optionalNumber(q.accountId ?? q.account_id) ?? null,
+        serviceName: (q.serviceName ?? q.service_name) === undefined || (q.serviceName ?? q.service_name) === null ? null : asString(q.serviceName ?? q.service_name),
+        collectionName: (q.collectionName ?? q.collection_name) === undefined || (q.collectionName ?? q.collection_name) === null ? null : asString(q.collectionName ?? q.collection_name),
+        lastSeenAt: (q.lastSeenAt ?? q.last_seen_at) === undefined || (q.lastSeenAt ?? q.last_seen_at) === null ? null : asString(q.lastSeenAt ?? q.last_seen_at),
     };
 }
 
@@ -1866,7 +1888,7 @@ export async function getTrackDetail(trackId: number): Promise<TrackDetail> {
             sources: asArray(raw?.sources).map(normalizeTrackDetailSource),
             memberships: asArray(raw?.memberships).map(normalizeTrackDetailMembership),
             download: normalizeTrackDetailDownload(raw?.download),
-            quarantine: null,
+            quarantine: normalizeTrackDetailQuarantine(raw?.quarantine),
             duplicateGroup: null,
         };
     } catch (error) {
@@ -1886,6 +1908,27 @@ export async function deleteTrackAudio(trackId: number): Promise<DeleteTrackAudi
         queueEntriesDeleted: asNumber(raw?.queueEntriesDeleted ?? raw?.queue_entries_deleted),
         downloadDeleted: raw?.downloadDeleted === true || raw?.download_deleted === true,
         audioFileDeleted: raw?.audioFileDeleted === true || raw?.audio_file_deleted === true,
+    };
+}
+
+/**
+ * L09 (#457): restaura UNA pista desde cuarentena. La confirmación viaja al
+ * servidor (`confirm: true`): sin ella no se toca ninguna marca. Solo borra
+ * filas de `sync_quarantine`; el Track, sus TrackSource, sus pertenencias y
+ * el audio sobreviven. No existe una acción de vaciado en bloque.
+ */
+export async function restoreTrackFromQuarantine(
+    params: RestoreTrackQuarantineParams,
+): Promise<RestoreTrackQuarantineResult> {
+    const raw = asRecord(await invokeCommand<unknown>('restore_track_from_quarantine', {
+        trackId: params.trackId,
+        confirm: params.confirm,
+    }));
+    invalidateLibraryPages('quarantine');
+    return {
+        trackId: asNumber(raw?.trackId ?? raw?.track_id, params.trackId),
+        membershipsRestored: asNumber(raw?.membershipsRestored ?? raw?.memberships_restored),
+        playlistSourcesRestored: asNumber(raw?.playlistSourcesRestored ?? raw?.playlist_sources_restored),
     };
 }
 
