@@ -1368,6 +1368,9 @@ fn main() {
             // Metadata Tab
             commands::update_track_metadata,
             commands::get_metadata_stats,
+            // 80c (#437): revisión y resolución de contradicciones de metadatos.
+            commands::list_metadata_reviews,
+            commands::resolve_metadata_reviews,
             commands::ediciones_de_pista,
             commands::resolver_aparicion_de_pista,
             commands::get_tracks_needing_metadata,

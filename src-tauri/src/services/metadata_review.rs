@@ -17,9 +17,10 @@
 //!
 //! Reglas que fija:
 //!
-//!   * **Marcar no toca el catálogo ni el audio.** Abrir y resolver solo
-//!     escriben `metadata_reviews`. Aplicar el valor elegido a `tracks`,
-//!     `albums` o `track_artists` es de la resolución con rastro (#437).
+//!   * **Marcar no toca el catálogo ni el audio.** Abrir solo escribe
+//!     `metadata_reviews`. Resolver con `accept_provider` aplica el valor
+//!     elegido al catálogo (`track_artists`, `albums` o `tracks`) y conserva la
+//!     fila de la revisión como rastro; `keep_local` y `dismiss` no lo tocan.
 //!   * **Un hueco no es contradicción.** Una entrada con un lado vacío o con
 //!     los dos valores iguales se rechaza: el relleno no pasa por revisión.
 //!   * **Una decisión no se reabre sola.** Volver a detectar la misma
@@ -27,7 +28,7 @@
 //!     que una persona ya resolvió no abre otra revisión. Si el proveedor
 //!     publica otro valor, es evidencia nueva y se abre.
 //!   * **Resolver es todo o nada.** Si alguna revisión del lote no existe o ya
-//!     está cerrada, no se cierra ninguna.
+//!     está cerrada, no se cierra ninguna y no se aplica ningún valor.
 
 use std::collections::BTreeSet;
 
@@ -121,6 +122,17 @@ pub enum ReviewStatusFilter {
 }
 
 impl ReviewStatusFilter {
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value.trim() {
+            "pending" => Ok(Self::Pending),
+            "closed" => Ok(Self::Closed),
+            "all" => Ok(Self::All),
+            other => Err(format!(
+                "unknown metadata review status '{other}'; expected pending, closed or all"
+            )),
+        }
+    }
+
     fn clause(self) -> &'static str {
         match self {
             ReviewStatusFilter::Pending => "r.status = 'pending'",
@@ -200,6 +212,14 @@ struct PendingEvidence {
     account_id: Option<i64>,
     service_track_id: String,
     local_value: String,
+    provider_value: String,
+}
+
+/// Evidencia congelada que hace falta para aplicar la decisión al catálogo.
+#[derive(FromRow)]
+struct PendingResolution {
+    track_id: i64,
+    field: String,
     provider_value: String,
 }
 
@@ -330,11 +350,15 @@ pub async fn list_reviews(
     .map_err(|e| format!("metadata review list failed: {e}"))
 }
 
-/// Cierra cada revisión del lote con su decisión. Solo escribe
-/// `metadata_reviews`: el catálogo queda como estaba.
+/// Cierra cada revisión del lote con su decisión. `accept_provider` aplica
+/// además el valor del proveedor al catálogo (`track_artists`, `albums` o
+/// `tracks`); `keep_local` y `dismiss` lo dejan como estaba. La fila de la
+/// revisión se conserva con `status`, `resolved_value` y `resolved_at` como
+/// rastro de la decisión.
 ///
 /// Todo o nada: una revisión repetida en el lote, inexistente o ya cerrada
-/// revierte el lote entero con un error que nombra cada una.
+/// revierte el lote entero con un error que nombra cada una, incluidos los
+/// valores ya aplicados al catálogo.
 pub async fn resolve_reviews(
     conn: &mut SqliteConnection,
     decisions: &[(i64, MetadataResolution)],
@@ -361,6 +385,40 @@ pub async fn resolve_reviews(
     let mut closed = BTreeSet::new();
 
     for (review_id, resolution) in decisions {
+        let pending: Option<PendingResolution> = sqlx::query_as(
+            "SELECT track_id, field, provider_value FROM metadata_reviews \
+             WHERE id = ? AND status = 'pending'",
+        )
+        .bind(review_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| format!("metadata review resolve lookup failed: {e}"))?;
+
+        let Some(pending) = pending else {
+            let exists: bool =
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM metadata_reviews WHERE id = ?)")
+                    .bind(review_id)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(|e| format!("metadata review lookup failed: {e}"))?;
+            if exists {
+                closed.insert(*review_id);
+            } else {
+                missing.insert(*review_id);
+            }
+            continue;
+        };
+
+        if *resolution == MetadataResolution::AcceptProvider {
+            apply_provider_value(
+                &mut tx,
+                pending.track_id,
+                &pending.field,
+                &pending.provider_value,
+            )
+            .await?;
+        }
+
         let row: Option<ResolvedReview> = sqlx::query_as(
             "UPDATE metadata_reviews SET status = ?1, \
                  resolved_value = CASE ?1 \
@@ -376,21 +434,13 @@ pub async fn resolve_reviews(
         .fetch_optional(&mut *tx)
         .await
         .map_err(|e| format!("metadata review resolve failed: {e}"))?;
+
         match row {
             Some(row) => resolved.push(row),
             None => {
-                let exists: bool = sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM metadata_reviews WHERE id = ?)",
-                )
-                .bind(review_id)
-                .fetch_one(&mut *tx)
-                .await
-                .map_err(|e| format!("metadata review lookup failed: {e}"))?;
-                if exists {
-                    closed.insert(*review_id);
-                } else {
-                    missing.insert(*review_id);
-                }
+                return Err(format!(
+                    "metadata review resolve: review {review_id} stopped being pending inside the transaction"
+                ));
             }
         }
     }
@@ -413,6 +463,135 @@ pub async fn resolve_reviews(
         .await
         .map_err(|e| format!("metadata review resolve commit failed: {e}"))?;
     Ok(resolved)
+}
+
+/// Aplica el valor del proveedor al catálogo. Solo lo llama `accept_provider`:
+/// es la escritura que una persona pidió explícitamente y por eso puede pisar
+/// el valor local, a diferencia del refresco automático.
+async fn apply_provider_value(
+    conn: &mut SqliteConnection,
+    track_id: i64,
+    field: &str,
+    value: &str,
+) -> Result<(), String> {
+    match MetadataField::parse(field)? {
+        MetadataField::Artist => apply_artist(conn, track_id, value).await,
+        MetadataField::Album => apply_album(conn, track_id, value).await,
+        MetadataField::Year => apply_year(conn, track_id, value).await,
+    }
+}
+
+async fn apply_artist(
+    conn: &mut SqliteConnection,
+    track_id: i64,
+    name: &str,
+) -> Result<(), String> {
+    ensure_track(conn, track_id).await?;
+    let artist_id = find_or_create_artist(conn, name).await?;
+    sqlx::query(
+        "DELETE FROM track_artists WHERE track_id = ? \
+         AND COALESCE(role, 'primary') = 'primary'",
+    )
+    .bind(track_id)
+    .execute(&mut *conn)
+    .await
+    .map_err(|e| format!("metadata review artist replace failed: {e}"))?;
+    sqlx::query("INSERT INTO track_artists (track_id, artist_id, role) VALUES (?, ?, 'primary')")
+        .bind(track_id)
+        .bind(artist_id)
+        .execute(&mut *conn)
+        .await
+        .map_err(|e| format!("metadata review artist apply failed: {e}"))?;
+    Ok(())
+}
+
+async fn find_or_create_artist(conn: &mut SqliteConnection, name: &str) -> Result<i64, String> {
+    let existing: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM artists WHERE LOWER(TRIM(name)) = LOWER(TRIM(?)) ORDER BY id LIMIT 1",
+    )
+    .bind(name)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(|e| format!("metadata review artist lookup failed: {e}"))?;
+    if let Some(id) = existing {
+        return Ok(id);
+    }
+    sqlx::query_scalar("INSERT INTO artists (name) VALUES (?) RETURNING id")
+        .bind(name)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(|e| format!("metadata review artist insert failed: {e}"))
+}
+
+async fn apply_album(
+    conn: &mut SqliteConnection,
+    track_id: i64,
+    title: &str,
+) -> Result<(), String> {
+    let existing: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM albums WHERE LOWER(TRIM(title)) = LOWER(TRIM(?)) ORDER BY id LIMIT 1",
+    )
+    .bind(title)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(|e| format!("metadata review album lookup failed: {e}"))?;
+    let album_id = match existing {
+        Some(id) => id,
+        None => sqlx::query_scalar("INSERT INTO albums (title) VALUES (?) RETURNING id")
+            .bind(title)
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(|e| format!("metadata review album insert failed: {e}"))?,
+    };
+    let updated = sqlx::query("UPDATE tracks SET album_id = ? WHERE id = ?")
+        .bind(album_id)
+        .bind(track_id)
+        .execute(&mut *conn)
+        .await
+        .map_err(|e| format!("metadata review album apply failed: {e}"))?;
+    if updated.rows_affected() == 0 {
+        return Err(format!(
+            "metadata review resolve: track {track_id} not found"
+        ));
+    }
+    Ok(())
+}
+
+async fn apply_year(conn: &mut SqliteConnection, track_id: i64, value: &str) -> Result<(), String> {
+    let year: i32 = value
+        .parse()
+        .map_err(|_| format!("metadata review resolve: invalid year '{value}'"))?;
+    if !(1000..=9999).contains(&year) {
+        return Err(format!(
+            "metadata review resolve: year '{year}' is outside 1000..=9999"
+        ));
+    }
+    let updated = sqlx::query("UPDATE tracks SET release_year = ? WHERE id = ?")
+        .bind(year)
+        .bind(track_id)
+        .execute(&mut *conn)
+        .await
+        .map_err(|e| format!("metadata review year apply failed: {e}"))?;
+    if updated.rows_affected() == 0 {
+        return Err(format!(
+            "metadata review resolve: track {track_id} not found"
+        ));
+    }
+    Ok(())
+}
+
+async fn ensure_track(conn: &mut SqliteConnection, track_id: i64) -> Result<(), String> {
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tracks WHERE id = ?)")
+        .bind(track_id)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(|e| format!("metadata review track lookup failed: {e}"))?;
+    if !exists {
+        return Err(format!(
+            "metadata review resolve: track {track_id} not found"
+        ));
+    }
+    Ok(())
 }
 
 /// La fusión de identidad pliega `source` en `target`: las revisiones

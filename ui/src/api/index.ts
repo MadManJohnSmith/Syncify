@@ -18,6 +18,7 @@ export * from './composition';
 export * from './dashboard';
 export * from './lyrics';
 export * from './metadata';
+export * from './metadataReviews';
 export * from './migration';
 export * from './notifications';
 export * from './logs';

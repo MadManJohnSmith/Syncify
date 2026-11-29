@@ -176,6 +176,11 @@ fn los_vocabularios_desconocidos_no_se_aceptan() {
         MetadataResolution::KeepLocal
     );
     assert!(MetadataResolution::parse("resolved_local").is_err());
+    assert_eq!(
+        ReviewStatusFilter::parse("closed").unwrap(),
+        ReviewStatusFilter::Closed
+    );
+    assert!(ReviewStatusFilter::parse("resolved").is_err());
 }
 
 #[tokio::test]
@@ -431,11 +436,12 @@ async fn resolver_es_todo_o_nada() {
     resolve(&pool, &[(closed_id, MetadataResolution::Dismiss)])
         .await
         .unwrap();
+    let before = catalog_snapshot(&pool).await;
 
     let error = resolve(
         &pool,
         &[
-            (open_id, MetadataResolution::KeepLocal),
+            (open_id, MetadataResolution::AcceptProvider),
             (closed_id, MetadataResolution::KeepLocal),
             (9_999, MetadataResolution::Dismiss),
         ],
@@ -447,6 +453,8 @@ async fn resolver_es_todo_o_nada() {
         error.contains(&format!("already closed: {closed_id}")),
         "{error}"
     );
+    // El valor aceptado no se aplicó: la transacción revirtió con el lote.
+    assert_eq!(catalog_snapshot(&pool).await, before);
 
     let repeated = resolve(
         &pool,
@@ -468,7 +476,7 @@ async fn resolver_es_todo_o_nada() {
 }
 
 #[tokio::test]
-async fn abrir_y_resolver_no_tocan_catalogo_ni_audio() {
+async fn abrir_y_decidir_sin_aceptar_no_tocan_catalogo_ni_audio() {
     let pool = migrated_pool().await;
     let track_id = seed_track(&pool, "intact").await;
     let other_track = seed_track(&pool, "neighbour").await;
@@ -511,17 +519,138 @@ async fn abrir_y_resolver_no_tocan_catalogo_ni_audio() {
         .fetch_all(&pool)
         .await
         .unwrap();
+    // Conservar lo local o descartar la evidencia no reescribe el catálogo.
     resolve(
         &pool,
         &[
-            (ids[0], MetadataResolution::AcceptProvider),
             (ids[1], MetadataResolution::KeepLocal),
-            (ids[2], MetadataResolution::AcceptProvider),
+            (ids[2], MetadataResolution::Dismiss),
         ],
     )
     .await
     .unwrap();
     assert_eq!(catalog_snapshot(&pool).await, before);
+}
+
+#[tokio::test]
+async fn aceptar_el_proveedor_actualiza_el_catalogo_y_deja_rastro() {
+    let pool = migrated_pool().await;
+    let track_id = seed_track(&pool, "apply").await;
+    sqlx::query("UPDATE tracks SET release_year = 1990 WHERE id = ?")
+        .bind(track_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let deezer = service_id(&pool, "deezer").await;
+
+    open(
+        &pool,
+        &[
+            conflict(
+                track_id,
+                MetadataField::Artist,
+                deezer,
+                None,
+                "apply artist",
+                "Provider Artist",
+            ),
+            conflict(
+                track_id,
+                MetadataField::Album,
+                deezer,
+                None,
+                "apply album",
+                "Provider Album",
+            ),
+            conflict(track_id, MetadataField::Year, deezer, None, "1990", "2005"),
+        ],
+    )
+    .await;
+    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM metadata_reviews ORDER BY id")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+
+    let resolved = resolve(
+        &pool,
+        &ids.iter()
+            .map(|id| (*id, MetadataResolution::AcceptProvider))
+            .collect::<Vec<_>>(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resolved.len(), 3);
+    assert!(resolved
+        .iter()
+        .all(|review| review.status == "resolved_provider"));
+
+    let artist: String = sqlx::query_scalar(
+        "SELECT a.name FROM track_artists ta \
+         JOIN artists a ON a.id = ta.artist_id \
+         WHERE ta.track_id = ? AND COALESCE(ta.role, 'primary') = 'primary'",
+    )
+    .bind(track_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(artist, "Provider Artist");
+
+    let album: String = sqlx::query_scalar(
+        "SELECT al.title FROM tracks t JOIN albums al ON al.id = t.album_id WHERE t.id = ?",
+    )
+    .bind(track_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(album, "Provider Album");
+
+    let year: i32 = sqlx::query_scalar("SELECT release_year FROM tracks WHERE id = ?")
+        .bind(track_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(year, 2005);
+
+    // La fila conserva la evidencia congelada y el rastro de la decisión.
+    let trace: Vec<(String, String, String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT field, local_value, provider_value, resolved_value, resolved_at \
+         FROM metadata_reviews WHERE track_id = ? ORDER BY id",
+    )
+    .bind(track_id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(trace.len(), 3);
+    assert!(trace.iter().all(|row| row.4.is_some()));
+    let provider_of = |field: &str| {
+        trace
+            .iter()
+            .find(|row| row.0 == field)
+            .map(|row| (row.2.clone(), row.3.clone()))
+            .unwrap()
+    };
+    assert_eq!(
+        provider_of("artist"),
+        (
+            "Provider Artist".to_string(),
+            Some("Provider Artist".to_string())
+        )
+    );
+    assert_eq!(
+        provider_of("album"),
+        (
+            "Provider Album".to_string(),
+            Some("Provider Album".to_string())
+        )
+    );
+    assert_eq!(
+        provider_of("year"),
+        ("2005".to_string(), Some("2005".to_string()))
+    );
+    let pending = list_reviews(&pool, ReviewStatusFilter::Pending, Some(track_id))
+        .await
+        .unwrap();
+    assert!(pending.is_empty());
 }
 
 #[tokio::test]
