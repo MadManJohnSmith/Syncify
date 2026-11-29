@@ -3,7 +3,7 @@
  * Regression tests: get_download_settings tolerates every legacy payload shape.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { getDownloadSettings, deriveStagingRoot, determinePathStatus, getServicePreferredAccounts, setServicePreferredAccount } from '@/api/settings';
+import { getDownloadSettings, deriveStagingRoot, determinePathStatus, getServicePreferredAccounts, setServicePreferredAccount, getCrossfadeSettings, setCrossfadeSettings, clampCrossfadeSeconds, CROSSFADE_MAX_SECONDS } from '@/api/settings';
 import { invoke } from '@tauri-apps/api/core';
 import { mockInvoke, resetMocks } from '../setup';
 
@@ -106,5 +106,60 @@ describe('settings_handles_missing_fields_test', () => {
             serviceName: 'qobuz',
             accountId: null,
         });
+    });
+});
+
+// P06b (#414): the crossfade setting is 0–12 s and 0 means gapless.
+describe('crossfade settings wrappers', () => {
+    beforeEach(() => {
+        resetMocks();
+        vi.clearAllMocks();
+    });
+
+    it('reads the persisted value and clamps corrupt payloads to the legal range', async () => {
+        mockInvoke((cmd) => (cmd === 'get_crossfade_settings' ? { seconds: 7.5 } : null));
+        await expect(getCrossfadeSettings()).resolves.toEqual({ seconds: 7.5 });
+
+        mockInvoke((cmd) => (cmd === 'get_crossfade_settings' ? { seconds: 99 } : null));
+        await expect(getCrossfadeSettings()).resolves.toEqual({ seconds: CROSSFADE_MAX_SECONDS });
+
+        mockInvoke((cmd) => (cmd === 'get_crossfade_settings' ? { seconds: -2 } : null));
+        await expect(getCrossfadeSettings()).resolves.toEqual({ seconds: 0 });
+
+        // A missing/null payload (e.g. an older backend) means off, not a crash.
+        mockInvoke((cmd) => (cmd === 'get_crossfade_settings' ? null : null));
+        await expect(getCrossfadeSettings()).resolves.toEqual({ seconds: 0 });
+    });
+
+    it('persists the value through the typed command with camelCase args', async () => {
+        mockInvoke((cmd, args) => (cmd === 'set_crossfade_settings'
+            ? { seconds: (args as { seconds: number }).seconds }
+            : null));
+
+        await expect(setCrossfadeSettings(9.5)).resolves.toEqual({ seconds: 9.5 });
+        expect(invoke).toHaveBeenCalledWith('set_crossfade_settings', { seconds: 9.5 });
+    });
+
+    it('never emits a value outside 0–12 s', async () => {
+        mockInvoke((cmd, args) => (cmd === 'set_crossfade_settings'
+            ? { seconds: (args as { seconds: number }).seconds }
+            : null));
+
+        await setCrossfadeSettings(20);
+        expect(invoke).toHaveBeenLastCalledWith('set_crossfade_settings', { seconds: 12 });
+
+        await setCrossfadeSettings(-3);
+        expect(invoke).toHaveBeenLastCalledWith('set_crossfade_settings', { seconds: 0 });
+
+        await setCrossfadeSettings(Number.NaN);
+        expect(invoke).toHaveBeenLastCalledWith('set_crossfade_settings', { seconds: 0 });
+    });
+
+    it('clampCrossfadeSeconds covers the boundaries', () => {
+        expect(clampCrossfadeSeconds(0)).toBe(0);
+        expect(clampCrossfadeSeconds(12)).toBe(12);
+        expect(clampCrossfadeSeconds(12.5)).toBe(12);
+        expect(clampCrossfadeSeconds(-0.5)).toBe(0);
+        expect(clampCrossfadeSeconds(Number.POSITIVE_INFINITY)).toBe(0);
     });
 });

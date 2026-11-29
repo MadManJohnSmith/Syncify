@@ -1301,6 +1301,9 @@ fn main() {
             commands::get_audio_processing_settings,
             commands::get_available_qualities_for_service,
             commands::update_audio_processing_settings,
+            // P06b (#414): ajuste de crossfade (KV; 0 = gapless).
+            commands::get_crossfade_settings,
+            commands::set_crossfade_settings,
             commands::get_loudness_stats,
             commands::get_download_settings,
             commands::save_download_settings,
