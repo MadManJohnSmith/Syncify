@@ -129,6 +129,7 @@ export async function queryLibrary(query: LibraryQuery): Promise<LibraryQueryRes
               inPlaylists: asNumber(counts.inPlaylists, asNumber(counts.in_playlists)),
               albums: asNumber(counts.albums),
               artists: asNumber(counts.artists),
+              duplicates: asNumber(counts.duplicates),
               byService: asArray(counts.byService ?? counts.by_service).map((s) => {
                   const rec = asRecord(s) ?? {};
                   return {

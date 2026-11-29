@@ -123,9 +123,10 @@ export type DuplicatesFilter = 'only' | 'exclude';
 /**
  * Consulta de biblioteca: AND entre dimensiones, OR dentro de cada lista.
  * Cuenta y servicio se evalúan sobre la misma pertenencia cuando ambos
- * vienen. `album`/`artist` en `collections`, `duplicates` y cuarentena
- * `only`/`include` son contrato pendiente (L00/#97, L10/#73, L09/#72): el
- * servidor responde con error explícito, no con semántica inventada.
+ * vienen. `album`/`artist` en `collections` y cuarentena `only`/`include`
+ * siguen siendo contrato pendiente (L00/#97, L09/#72): el servidor responde
+ * con error explícito, no con semántica inventada. `duplicates` ya está
+ * activo (107b, #447) sobre las vistas de clústeres de 0131.
  */
 export interface LibraryQuery {
     /** Texto libre (título, artista, álbum). Se combina con los filtros. */
@@ -175,6 +176,8 @@ export interface LibraryQueryCounts {
     albums: number;
     /** Artistas distintos con al menos una pista viva en el filtro (L08). */
     artists: number;
+    /** Pistas con ISRC o huella compartidos (107b, #447): chip Duplicados. */
+    duplicates: number;
     byService: LibraryServiceCount[];
     byAccount: LibraryAccountCount[];
 }

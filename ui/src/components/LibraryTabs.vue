@@ -1,10 +1,9 @@
 <script setup lang="ts">
 /**
  * LibraryTabs.vue — L03 (#100, spec #96): armazón de pestañas de la
- * biblioteca. Solo navegación: las pestañas de álbumes, artistas y
- * duplicados apuntan a sus rutas de armazón, cuyo contenido completan
- * L07, L08 y L10. El cambio de pestaña conserva los filtros compatibles
- * (`libraryTabQuery`) y descarta los que no aplican.
+ * biblioteca. Solo navegación: álbumes, artistas y duplicados apuntan a sus
+ * vistas (L07, L08 y 107b/#447). El cambio de pestaña conserva los filtros
+ * compatibles (`libraryTabQuery`) y descarta los que no aplican.
  */
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
