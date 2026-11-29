@@ -3,7 +3,7 @@
  * Regression tests: get_download_settings tolerates every legacy payload shape.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { getDownloadSettings, deriveStagingRoot, determinePathStatus, getServicePreferredAccounts, setServicePreferredAccount, getCrossfadeSettings, setCrossfadeSettings, clampCrossfadeSeconds, CROSSFADE_MAX_SECONDS } from '@/api/settings';
+import { getDownloadSettings, deriveStagingRoot, determinePathStatus, getServicePreferredAccounts, setServicePreferredAccount, getCrossfadeSettings, setCrossfadeSettings, clampCrossfadeSeconds, CROSSFADE_MAX_SECONDS, getPlaybackGainSettings, setPlaybackGainSettings, clampPlaybackGainTargetLufs, PLAYBACK_GAIN_TARGET_MIN_LUFS, PLAYBACK_GAIN_TARGET_MAX_LUFS, PLAYBACK_GAIN_TARGET_DEFAULT_LUFS } from '@/api/settings';
 import { invoke } from '@tauri-apps/api/core';
 import { mockInvoke, resetMocks } from '../setup';
 
@@ -161,5 +161,93 @@ describe('crossfade settings wrappers', () => {
         expect(clampCrossfadeSeconds(12.5)).toBe(12);
         expect(clampCrossfadeSeconds(-0.5)).toBe(0);
         expect(clampCrossfadeSeconds(Number.POSITIVE_INFINITY)).toBe(0);
+    });
+});
+// P07b (#415): the playback gain setting is off/track/album plus a -35..-6 LUFS
+// target, persisted separately from the download ReplayGain tagging mode.
+describe('playback gain settings wrappers', () => {
+    beforeEach(() => {
+        resetMocks();
+        vi.clearAllMocks();
+    });
+
+    it('reads the persisted mode and target', async () => {
+        mockInvoke((cmd) => (cmd === 'get_playback_gain_settings'
+            ? { mode: 'album', target_lufs: -14 }
+            : null));
+
+        await expect(getPlaybackGainSettings()).resolves.toEqual({
+            mode: 'album',
+            target_lufs: -14,
+        });
+    });
+
+    it('sanitizes corrupt payloads instead of leaking them to the view', async () => {
+        mockInvoke((cmd) => (cmd === 'get_playback_gain_settings' ? null : null));
+        await expect(getPlaybackGainSettings()).resolves.toEqual({
+            mode: 'off',
+            target_lufs: PLAYBACK_GAIN_TARGET_DEFAULT_LUFS,
+        });
+
+        mockInvoke((cmd) => (cmd === 'get_playback_gain_settings'
+            ? { mode: 'both', target_lufs: 99 }
+            : null));
+        await expect(getPlaybackGainSettings()).resolves.toEqual({
+            mode: 'off',
+            target_lufs: PLAYBACK_GAIN_TARGET_MAX_LUFS,
+        });
+
+        mockInvoke((cmd) => (cmd === 'get_playback_gain_settings'
+            ? { mode: 'track', target_lufs: -99 }
+            : null));
+        await expect(getPlaybackGainSettings()).resolves.toEqual({
+            mode: 'track',
+            target_lufs: PLAYBACK_GAIN_TARGET_MIN_LUFS,
+        });
+    });
+
+    it('persists through the typed command with the settings payload', async () => {
+        mockInvoke((cmd, args) => (cmd === 'set_playback_gain_settings'
+            ? (args as { settings: unknown }).settings
+            : null));
+
+        await expect(setPlaybackGainSettings({ mode: 'track', target_lufs: -14 }))
+            .resolves.toEqual({ mode: 'track', target_lufs: -14 });
+        expect(invoke).toHaveBeenCalledWith('set_playback_gain_settings', {
+            settings: { mode: 'track', target_lufs: -14 },
+        });
+    });
+
+    it('never emits a mode or target outside the legal range', async () => {
+        mockInvoke((cmd, args) => (cmd === 'set_playback_gain_settings'
+            ? (args as { settings: unknown }).settings
+            : null));
+
+        // Los tipos impiden un modo inválido; el wrapper se defiende igual.
+        await setPlaybackGainSettings({ mode: 'both' as 'off', target_lufs: 30 });
+        expect(invoke).toHaveBeenLastCalledWith('set_playback_gain_settings', {
+            settings: { mode: 'off', target_lufs: PLAYBACK_GAIN_TARGET_MAX_LUFS },
+        });
+
+        await setPlaybackGainSettings({ mode: 'album', target_lufs: -99 });
+        expect(invoke).toHaveBeenLastCalledWith('set_playback_gain_settings', {
+            settings: { mode: 'album', target_lufs: PLAYBACK_GAIN_TARGET_MIN_LUFS },
+        });
+
+        await setPlaybackGainSettings({ mode: 'track', target_lufs: Number.NaN });
+        expect(invoke).toHaveBeenLastCalledWith('set_playback_gain_settings', {
+            settings: { mode: 'track', target_lufs: PLAYBACK_GAIN_TARGET_DEFAULT_LUFS },
+        });
+    });
+
+    it('clampPlaybackGainTargetLufs covers the boundaries', () => {
+        expect(clampPlaybackGainTargetLufs(PLAYBACK_GAIN_TARGET_MIN_LUFS)).toBe(-35);
+        expect(clampPlaybackGainTargetLufs(PLAYBACK_GAIN_TARGET_MAX_LUFS)).toBe(-6);
+        expect(clampPlaybackGainTargetLufs(-40)).toBe(-35);
+        expect(clampPlaybackGainTargetLufs(-1)).toBe(-6);
+        expect(clampPlaybackGainTargetLufs(Number.NaN)).toBe(PLAYBACK_GAIN_TARGET_DEFAULT_LUFS);
+        expect(clampPlaybackGainTargetLufs(Number.POSITIVE_INFINITY)).toBe(
+            PLAYBACK_GAIN_TARGET_DEFAULT_LUFS,
+        );
     });
 });

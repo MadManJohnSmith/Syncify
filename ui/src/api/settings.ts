@@ -18,6 +18,8 @@ import type {
     FolderSettings,
     AudioProcessingSettings,
     CrossfadeSettings,
+    PlaybackGainMode,
+    PlaybackGainSettings,
     LyricsProviderSetting,
     LyricsConfig,
     MetadataPreferences,
@@ -346,6 +348,70 @@ export async function setCrossfadeSettings(seconds: number): Promise<CrossfadeSe
     });
     const persisted = typeof raw?.seconds === 'number' ? raw.seconds : clamped;
     return { seconds: clampCrossfadeSeconds(persisted) };
+}
+
+// ==============================================
+// P07b (#415): PLAYBACK GAIN
+// ==============================================
+
+/** Suelo del target de reproducción, en LUFS (espejo de Rust). */
+export const PLAYBACK_GAIN_TARGET_MIN_LUFS = -35;
+/** Techo del target de reproducción, en LUFS (espejo de Rust). */
+export const PLAYBACK_GAIN_TARGET_MAX_LUFS = -6;
+/**
+ * Target por defecto: la referencia ReplayGain 2.0 (-18 LUFS), igual que el
+ * motor de #408; con ella la etiqueta se aplica sin desplazamiento.
+ */
+export const PLAYBACK_GAIN_TARGET_DEFAULT_LUFS = -18;
+
+export function isPlaybackGainMode(value: unknown): value is PlaybackGainMode {
+    return value === 'off' || value === 'track' || value === 'album';
+}
+
+/**
+ * Acota el target a -35..-6 LUFS. Un valor no finito cae al target por
+ * defecto; la vista usa esta función antes de persistir para que un arrastre
+ * o un payload inesperado no pueda salir del rango. El backend revalida.
+ */
+export function clampPlaybackGainTargetLufs(value: number): number {
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+        return PLAYBACK_GAIN_TARGET_DEFAULT_LUFS;
+    }
+    return Math.min(
+        PLAYBACK_GAIN_TARGET_MAX_LUFS,
+        Math.max(PLAYBACK_GAIN_TARGET_MIN_LUFS, value),
+    );
+}
+
+function normalizePlaybackGainSettings(raw: unknown): PlaybackGainSettings {
+    const record = asRecord(raw);
+    const mode = isPlaybackGainMode(record?.mode) ? record.mode : 'off';
+    const target = typeof record?.target_lufs === 'number'
+        ? clampPlaybackGainTargetLufs(record.target_lufs)
+        : PLAYBACK_GAIN_TARGET_DEFAULT_LUFS;
+    return { mode, target_lufs: target };
+}
+
+/**
+ * Get the playback gain setting (off/track/album and target LUFS).
+ */
+export async function getPlaybackGainSettings(): Promise<PlaybackGainSettings> {
+    const raw = await invokeCommand<PlaybackGainSettings | null>('get_playback_gain_settings');
+    return normalizePlaybackGainSettings(raw);
+}
+
+/**
+ * Persist the playback gain setting. Mode and target are normalized here and
+ * validated again by the backend; the returned value is what SQLite holds.
+ */
+export async function setPlaybackGainSettings(
+    settings: PlaybackGainSettings,
+): Promise<PlaybackGainSettings> {
+    const payload = normalizePlaybackGainSettings(settings);
+    const raw = await invokeCommand<PlaybackGainSettings | null>('set_playback_gain_settings', {
+        settings: payload,
+    });
+    return normalizePlaybackGainSettings(raw ?? payload);
 }
 
 /** Library loudness normalization statistics (matches Rust LoudnessStats). */
@@ -758,6 +824,8 @@ export const settingsApi = {
     updateAudioProcessingSettings,
     getCrossfadeSettings,
     setCrossfadeSettings,
+    getPlaybackGainSettings,
+    setPlaybackGainSettings,
     getDownloadSettings,
     getUnifiedDownloadSettings,
     getEffectiveDownloadPreferences,

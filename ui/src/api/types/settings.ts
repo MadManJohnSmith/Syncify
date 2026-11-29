@@ -135,6 +135,20 @@ export interface CrossfadeSettings {
     seconds: number;
 }
 
+/**
+ * P07b (#415): ganancia de reproducción.
+ *
+ * Ajuste propio (modo + target LUFS), separado del `replay_gain_mode` de
+ * `AudioProcessingSettings`, que etiqueta las descargas. Espeja
+ * `PlaybackGainMode`/`PlaybackGainSettings` de Rust.
+ */
+export type PlaybackGainMode = 'off' | 'track' | 'album';
+
+export interface PlaybackGainSettings {
+    mode: PlaybackGainMode;
+    target_lufs: number;
+}
+
 // ==============================================
 // SPRINT 5: ADVANCED SETTINGS & POLISH
 // ==============================================
