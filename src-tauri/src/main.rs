@@ -993,6 +993,8 @@ fn main() {
             commands::run_library_action,
             commands::get_library_track_detail,
             commands::delete_track_audio,
+            // L09 (#457): restauración manual por pista desde cuarentena.
+            commands::restore_track_from_quarantine,
             commands::reset_database,
             commands::search_tracks,
             commands::search_library,
@@ -1133,6 +1135,8 @@ fn main() {
             // Login dentro de la app por cuenta (issue #84)
             commands::start_account_login,
             commands::cancel_account_login,
+            // #449: reautenticar UNA cuenta desde su ficha (mismo webview).
+            commands::reauthenticate_account,
             // Lyrics
             commands::resolve_track_lyrics,
             commands::get_lyrics,
@@ -1282,6 +1286,8 @@ fn main() {
             commands::get_accounts,
             // #445: vigencia de suscripción por cuenta (lectura aditiva).
             commands::get_accounts_subscription_validity,
+            // #449: pausa/backoff por cuenta (lectura aditiva).
+            commands::get_account_pauses,
             commands::add_account,
             commands::remove_account,
             commands::set_account_state,

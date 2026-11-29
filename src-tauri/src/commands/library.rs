@@ -646,6 +646,88 @@ pub async fn delete_track_audio(
     delete_track_audio_inner(&state.db, track_id).await
 }
 
+/// Resumen de la restauración manual de una pista desde cuarentena (L09,
+/// #457), seguro para IPC.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreTrackQuarantineResult {
+    pub track_id: i64,
+    /// Marcas de pertenencia retiradas.
+    pub memberships_restored: u64,
+    /// Marcas de fuente de playlist retiradas para que la pista vuelva.
+    pub playlist_sources_restored: u64,
+}
+
+/// Acción por pista de L09 (#457): restaura UNA pista retirando sus marcas de
+/// cuarentena. Exige confirmación explícita (`confirm: true`); no existe una
+/// acción de vaciado en bloque. Solo borra filas de `sync_quarantine`: el
+/// Track, sus TrackSource, sus pertenencias y el audio sobreviven.
+///
+/// Separado del comando para la suite de pruebas, como la costura de
+/// `delete_track_audio_inner`.
+pub async fn restore_track_from_quarantine_inner(
+    db: &sqlx::SqlitePool,
+    track_id: i64,
+    confirm: bool,
+) -> Result<RestoreTrackQuarantineResult, String> {
+    if !confirm {
+        return Err(
+            "restore_track_from_quarantine: exige confirmación explícita (confirm: true)"
+                .to_string(),
+        );
+    }
+    if track_id <= 0 {
+        return Err(format!("Invalid track_id: {}", track_id));
+    }
+
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tracks WHERE id = ?)")
+        .bind(track_id)
+        .fetch_one(db)
+        .await
+        .map_err(|e| format!("Failed to check track {}: {}", track_id, e))?;
+    if !exists {
+        return Err(format!("Track {} not found", track_id));
+    }
+
+    let outcome = crate::services::sync_quarantine::restore_track(db, track_id)
+        .await
+        .map_err(|e| {
+            format!(
+                "Failed to restore track {} from quarantine: {}",
+                track_id, e
+            )
+        })?;
+
+    tracing::info!(
+        "restore_track_from_quarantine: track_id={} memberships={} playlist_sources={}",
+        track_id,
+        outcome.memberships,
+        outcome.playlist_sources
+    );
+
+    Ok(RestoreTrackQuarantineResult {
+        track_id,
+        memberships_restored: outcome.memberships,
+        playlist_sources_restored: outcome.playlist_sources,
+    })
+}
+
+/// Restaura UNA pista desde la cuarentena (L09, #457). La confirmación es del
+/// servidor: sin `confirm: true` no se toca ninguna marca.
+#[tauri::command]
+pub async fn restore_track_from_quarantine(
+    state: State<'_, AppState>,
+    track_id: i64,
+    confirm: bool,
+) -> Result<RestoreTrackQuarantineResult, String> {
+    tracing::info!(
+        "restore_track_from_quarantine called: track_id={} confirm={}",
+        track_id,
+        confirm
+    );
+    restore_track_from_quarantine_inner(&state.db, track_id, confirm).await
+}
+
 /// Get library statistics
 #[tauri::command]
 pub async fn get_library_stats(state: State<'_, AppState>) -> Result<LibraryStats, String> {

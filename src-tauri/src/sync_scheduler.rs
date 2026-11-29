@@ -340,6 +340,11 @@ pub struct AccountScheduleState {
     pub paused: bool,
     pub pause_cause: Option<PauseCause>,
     pub consecutive_failures: u32,
+    /// Clase del ÚLTIMO fallo del sync programado (#449). `None` cuando el
+    /// último turno terminó bien o la cuenta aún no se ha intentado. Permite
+    /// que la ficha distinga una credencial rechazada de un proveedor caído
+    /// sin volver a clasificar el mensaje en la UI.
+    pub last_failure: Option<AccountFailure>,
 }
 
 /// Observable scheduler state. Empty until the scheduler starts.
@@ -358,6 +363,7 @@ struct AccountRuntime {
     last_synced: Option<SystemTime>,
     next_run: SystemTime,
     consecutive_failures: u32,
+    last_failure: Option<AccountFailure>,
 }
 
 impl AccountRuntime {
@@ -368,6 +374,7 @@ impl AccountRuntime {
             last_synced: input.last_synced,
             next_run: initial_next_run(now, input.last_synced, input.interval),
             consecutive_failures: 0,
+            last_failure: None,
         }
     }
 }
@@ -520,6 +527,7 @@ impl<C: Clock, P: SyncProvider, N: NetworkProbe> SchedulerCore<C, P, N> {
             match outcome {
                 Ok(()) => {
                     state.consecutive_failures = 0;
+                    state.last_failure = None;
                     state.next_run = finished_at
                         .checked_add(state.interval)
                         .unwrap_or(finished_at);
@@ -538,6 +546,7 @@ impl<C: Clock, P: SyncProvider, N: NetworkProbe> SchedulerCore<C, P, N> {
                     // techo de backoff es la red de seguridad para que un
                     // marcado que no persistió tampoco entre en bucle.
                     let failure = AccountFailure::classify(&error);
+                    state.last_failure = Some(failure);
                     let (backoff, action) = match failure.disposition(state.consecutive_failures) {
                         AccountDisposition::PauseForReauth => (BACKOFF_MAX, "pause_for_reauth"),
                         AccountDisposition::RetryAfter(delay) => (delay, "retry_after"),
@@ -580,6 +589,7 @@ impl<C: Clock, P: SyncProvider, N: NetworkProbe> SchedulerCore<C, P, N> {
                     paused: cause.is_some(),
                     pause_cause: cause,
                     consecutive_failures: state.consecutive_failures,
+                    last_failure: state.last_failure,
                 })
                 .collect(),
         }
@@ -1118,6 +1128,11 @@ mod tests {
             Some(start + BACKOFF_BASE),
             "un 5xx es proveedor no disponible: reintenta con backoff"
         );
+        assert_eq!(
+            state.last_failure,
+            Some(AccountFailure::ProviderUnavailable),
+            "#449: la ficha distingue proveedor no disponible de credencial inválida"
+        );
 
         clock.advance(BACKOFF_BASE);
         assert_eq!(core.tick().await, 1, "el proveedor vuelve a intentarse");
@@ -1150,6 +1165,11 @@ mod tests {
             state.next_run,
             Some(start + BACKOFF_MAX),
             "una credencial rechazada no se reintenta al ritmo de un fallo de red"
+        );
+        assert_eq!(
+            state.last_failure,
+            Some(AccountFailure::AuthExpired),
+            "#449: el aviso sabe que fue la credencial, no el proveedor"
         );
 
         clock.advance(BACKOFF_MAX - Duration::from_secs(1));

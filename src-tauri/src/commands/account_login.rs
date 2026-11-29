@@ -1101,7 +1101,49 @@ pub async fn start_account_login(
     app: tauri::AppHandle,
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<Value, String> {
-    let Some(descriptor) = login_descriptor(&service) else {
+    begin_login_for_service(&service, app, state).await
+}
+
+/// Reautentica UNA cuenta concreta desde su ficha (87b, #449).
+///
+/// Es el mismo webview del login (ADR-0007, decisión 4), pero resolviendo el
+/// servicio desde la fila de la cuenta: la vista no tiene que adivinar qué
+/// servicio corresponde y la acción queda acotada a esa cuenta. Al completar,
+/// el camino de guardado existente limpia `credentials_invalid` solo en la
+/// fila que casa por identidad; las hermanas conservan su pausa y su
+/// biblioteca.
+#[tauri::command]
+pub async fn reauthenticate_account(
+    account_id: i64,
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<Value, String> {
+    let row: Option<(String,)> = sqlx::query_as(
+        "SELECT s.name FROM accounts a JOIN services s ON s.id = a.service_id WHERE a.id = ?",
+    )
+    .bind(account_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| format!("Failed to resolve account {account_id}: {e}"))?;
+    let (service,) = row.ok_or_else(|| format!("Account {account_id} not found"))?;
+
+    let mut started = begin_login_for_service(&service, app, state).await?;
+    if let Some(object) = started.as_object_mut() {
+        object.insert(
+            "account_id".to_string(),
+            serde_json::Value::from(account_id),
+        );
+    }
+    Ok(started)
+}
+
+/// Body shared by both login entry points: opens the attempt for `service`.
+async fn begin_login_for_service(
+    service: &str,
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<Value, String> {
+    let Some(descriptor) = login_descriptor(service) else {
         return Err(format!(
             "No login descriptor for service '{}': in-app login is only available for the six integrated services",
             service

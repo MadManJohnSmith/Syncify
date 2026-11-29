@@ -20,7 +20,7 @@
 import { ref, computed } from 'vue'
 import { accountsApi } from '@/api/accounts'
 import { useToast } from '@/composables/useToast'
-import type { Service, Account, ServiceStatus, StoredCredentialState, SubscriptionValidity } from '@/api/types'
+import type { Service, Account, ServiceStatus, StoredCredentialState, SubscriptionValidity, AccountPause } from '@/api/types'
 
 // Service icon/style mappings.
 // Icons use the canonical Material Symbols set (the same vocabulary used by
@@ -469,6 +469,8 @@ export function useAccountsStatus(customToast?: ReturnType<typeof useToast>) {
   // aditiva y best effort: un backend que aún no la publique deja la ficha sin
   // estado de suscripción, nunca inventado.
   const subscriptionValidities = ref<SubscriptionValidity[]>([])
+  /** Pausa/backoff por cuenta (87b, #449): aditiva y best effort. */
+  const accountPauses = ref<AccountPause[]>([])
 
   // Computed services with UI styling
   const services = computed<ServiceCardData[]>(() => {
@@ -566,18 +568,21 @@ export function useAccountsStatus(customToast?: ReturnType<typeof useToast>) {
     isLoading.value = true
     error.value = null
     try {
-      const [servicesData, accountsData, statusesData, validityData] = await Promise.all([
+      const [servicesData, accountsData, statusesData, validityData, pauseData] = await Promise.all([
         accountsApi.getServices(),
         accountsApi.getAccounts(),
         accountsApi.getServiceStatuses(),
         // Best effort: the subscription surface must not take the whole card
         // down if this one read fails.
         accountsApi.getAccountsSubscriptionValidity().catch((): SubscriptionValidity[] => []),
+        // #449: la pausa/backoff tampoco puede tumbar la tarjeta si falla.
+        accountsApi.getAccountPauses().catch((): AccountPause[] => []),
       ])
       rawServices.value = servicesData
       rawAccounts.value = accountsData
       serviceStatuses.value = statusesData
       subscriptionValidities.value = validityData
+      accountPauses.value = pauseData
       error.value = null
     } catch (e: unknown) {
       const errorMessage = e instanceof Error 
@@ -611,6 +616,11 @@ export function useAccountsStatus(customToast?: ReturnType<typeof useToast>) {
     return subscriptionValidities.value.find(row => row.account_id === accountId) ?? null
   }
 
+  /** Pausa/backoff de una cuenta, o null cuando el backend no la reportó. */
+  function accountPauseFor(accountId: number): AccountPause | null {
+    return accountPauses.value.find(row => row.account_id === accountId) ?? null
+  }
+
   return {
     loading,
     isLoading,
@@ -620,12 +630,14 @@ export function useAccountsStatus(customToast?: ReturnType<typeof useToast>) {
     rawAccounts,
     serviceStatuses,
     subscriptionValidities,
+    accountPauses,
     services,
     fetchData,
     refreshAccounts,
     retry,
     findAccountForService,
     subscriptionValidityFor,
+    accountPauseFor,
     accountsForService,
     getServiceIcon,
     getServiceBgClass,

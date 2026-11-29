@@ -370,4 +370,27 @@ describe('LibraryView panel lateral de detalle (L04, #101)', () => {
         expect(detailCalls.filter((c) => c.command === 'delete_track_audio')).toEqual([]);
         wrapper.unmount();
     })
+
+    it('L06 (#465): el panel sigue en solo lectura y enlaza la edición a /metadata', async () => {
+        installDefaultDetailMocks()
+        const { wrapper, router } = await mountLibrary()
+        await openPanelForTrack1()
+
+        const panel = document.querySelector('[data-testid="track-detail-panel"]');
+        expect(panel).not.toBeNull();
+        // Ningún campo editable de metadatos en el panel: la edición vive en /metadata.
+        expect(panel!.querySelectorAll('input, textarea').length).toBe(0);
+        expect(panel!.textContent).not.toContain('Edit metadata');
+
+        const metadataButton = document.querySelector('[data-testid="track-detail-open-metadata"]') as HTMLButtonElement | null;
+        expect(metadataButton).not.toBeNull();
+        expect(metadataButton!.textContent).toContain('Abrir ficha');
+        metadataButton!.click();
+        await flushPromises();
+        await flushPromises();
+
+        expect(router.currentRoute.value.path).toBe('/metadata');
+        expect(router.currentRoute.value.query.trackId).toBe('1');
+        wrapper.unmount();
+    })
 })

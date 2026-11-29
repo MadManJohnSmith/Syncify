@@ -98,6 +98,28 @@ export interface SubscriptionValidity {
     routes_downloads: boolean
 }
 
+/** Por qué una cuenta está esperando o detenida (87b, #449). */
+export type AccountPauseReason = 'invalid_credentials' | 'provider_unavailable' | 'network'
+
+/**
+ * Pausa/backoff de UNA cuenta (87b, #449).
+ *
+ * `paused` es `true` solo cuando el trabajo de la cuenta está detenido hasta
+ * reautenticar. Un proveedor no disponible o una red caída NO pausan la
+ * cuenta: se reintentan con backoff y `retry_at` dice cuándo. La vista debe
+ * distinguir ambos casos y no ofrecer reautenticar como remedio de una caída.
+ */
+export interface AccountPause {
+    account_id: number
+    service: string
+    paused: boolean
+    reason: AccountPauseReason | null
+    /** Taxonomía de #448: `auth_expired` | `provider_unavailable` | `network` | `permanent`. */
+    failure: string | null
+    /** Próximo reintento en RFC 3339 UTC, o null si no hay reintento programado. */
+    retry_at: string | null
+}
+
 export interface ServiceStatus {
     name: string;
     connected: boolean;

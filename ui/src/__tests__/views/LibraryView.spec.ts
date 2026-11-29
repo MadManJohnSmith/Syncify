@@ -1404,4 +1404,193 @@ describe('LibraryView performance and UI improvements (PR-01, PR-02, L-11, L-12)
         expect(wrapper.text()).toContain('Respuesta Rapida');
         expect(wrapper.text()).not.toContain('Respuesta Lenta');
     });
+
+    it('L06 (#465): la selección elige solo los campos a editar y previsualiza el lote', async () => {
+        const previewCalls: Array<{ selection: unknown; action: unknown }> = [];
+        mockInvoke((cmd, args) => {
+            if (cmd === 'query_library') {
+                return {
+                    tracks: [createTestTrack({ id: 1, title: 'One' }), createTestTrack({ id: 2, title: 'Two' })],
+                    total: 2,
+                    offset: 0,
+                    limit: 100,
+                    has_more: false,
+                };
+            }
+            if (cmd === 'preview_library_action') {
+                previewCalls.push(args as { selection: unknown; action: unknown });
+                return {
+                    action: 'edit_metadata',
+                    label: 'Edit metadata',
+                    selectionMode: 'ids',
+                    total: 1,
+                    eligible: 1,
+                    omitted: 0,
+                    omissions: [],
+                };
+            }
+            return null;
+        });
+
+        const wrapper = mount(LibraryView);
+        await flushPromises();
+        // Índice 0 es «todo el filtro»; la fila 1 es una selección por ids.
+        await wrapper.findAll('input[type="checkbox"]')[1].trigger('click');
+        await flushPromises();
+        expect(wrapper.get('.batch-bar').text()).toContain('Edit metadata');
+
+        await wrapper.get('[data-testid="library-batch-edit-metadata"]').trigger('click');
+        await flushPromises();
+        expect(wrapper.find('[data-testid="library-metadata-edit-dialog"]').exists()).toBe(true);
+        // ISRC/MusicBrainz/ids no se ofrecen: el servidor los bloquea y la
+        // vista lo explica, pero no los convierte en campos editables.
+        expect(wrapper.find('[data-testid="metadata-edit-row-isrc"]').exists()).toBe(false);
+        expect(wrapper.find('[data-testid="metadata-edit-row-musicbrainzId"]').exists()).toBe(false);
+
+        // Sin campos marcados no se puede previsualizar.
+        const previewButton = wrapper.get('[data-testid="metadata-edit-preview"]');
+        expect((previewButton.element as HTMLButtonElement).disabled).toBe(true);
+
+        await wrapper.get('[data-testid="metadata-edit-toggle-title"]').setValue(true);
+        await wrapper.get('[data-testid="metadata-edit-value-title"]').setValue('New title');
+
+        // Un campo marcado pero vacío se valida en la vista, sin llamar al servidor.
+        await wrapper.get('[data-testid="metadata-edit-toggle-genre"]').setValue(true);
+        await previewButton.trigger('click');
+        await flushPromises();
+        expect(wrapper.get('[data-testid="metadata-edit-error"]').text()).toContain('Enter a value for Genre.');
+        expect(previewCalls).toHaveLength(0);
+
+        await wrapper.get('[data-testid="metadata-edit-toggle-genre"]').setValue(false);
+        await wrapper.get('[data-testid="metadata-edit-preview"]').trigger('click');
+        await flushPromises();
+
+        expect(previewCalls).toHaveLength(1);
+        expect(previewCalls[0]).toMatchObject({
+            selection: { mode: 'ids', ids: [1] },
+            action: { action: 'edit_metadata', fields: { title: 'New title' } },
+        });
+        expect(wrapper.get('[data-testid="metadata-edit-preview-count"]').text()).toContain('1 of 1');
+        wrapper.unmount();
+    });
+
+    it('L06 (#465): la vista previa explica cada omisión con su motivo', async () => {
+        mockInvoke((cmd) => {
+            if (cmd === 'query_library') {
+                return { tracks: [createTestTrack({ id: 1 })], total: 1, offset: 0, limit: 100, has_more: false };
+            }
+            if (cmd === 'preview_library_action') {
+                return {
+                    action: 'edit_metadata',
+                    label: 'Edit metadata',
+                    selectionMode: 'ids',
+                    total: 3,
+                    eligible: 0,
+                    omitted: 3,
+                    omissions: [
+                        { reason: 'no_field_to_edit', message: 'No field to edit', count: 2 },
+                        {
+                            reason: 'locked_field',
+                            message: 'Protected metadata field (ISRC, MusicBrainz or provider id)',
+                            count: 1,
+                        },
+                    ],
+                };
+            }
+            return null;
+        });
+
+        const wrapper = mount(LibraryView);
+        await flushPromises();
+        await wrapper.findAll('input[type="checkbox"]')[1].trigger('click');
+        await flushPromises();
+        await wrapper.get('[data-testid="library-batch-edit-metadata"]').trigger('click');
+        await flushPromises();
+        await wrapper.get('[data-testid="metadata-edit-toggle-title"]').setValue(true);
+        await wrapper.get('[data-testid="metadata-edit-value-title"]').setValue('New title');
+        await wrapper.get('[data-testid="metadata-edit-preview"]').trigger('click');
+        await flushPromises();
+
+        const omissions = wrapper.get('[data-testid="metadata-edit-omissions"]');
+        expect(omissions.text()).toContain('No field to edit');
+        expect(omissions.text()).toContain('Protected metadata field (ISRC, MusicBrainz or provider id)');
+        expect(omissions.text()).toContain('2 · no_field_to_edit');
+        expect(omissions.text()).toContain('1 · locked_field');
+        // Con 0 elegibles no se puede ejecutar, pero la explicación sigue visible.
+        const runButton = wrapper.get('[data-testid="metadata-edit-run"]');
+        expect((runButton.element as HTMLButtonElement).disabled).toBe(true);
+        wrapper.unmount();
+    });
+
+    it('L06 (#465): ejecuta por bloques y muestra el resumen de L05', async () => {
+        const runCalls: Array<Record<string, unknown>> = [];
+        mockInvoke((cmd, args) => {
+            if (cmd === 'query_library') {
+                return { tracks: [createTestTrack({ id: 1 })], total: 1, offset: 0, limit: 100, has_more: false };
+            }
+            if (cmd === 'preview_library_action') {
+                return {
+                    action: 'edit_metadata',
+                    label: 'Edit metadata',
+                    selectionMode: 'ids',
+                    total: 3,
+                    eligible: 2,
+                    omitted: 1,
+                    omissions: [{ reason: 'no_field_to_edit', message: 'No field to edit', count: 1 }],
+                };
+            }
+            if (cmd === 'run_library_action') {
+                runCalls.push(args as Record<string, unknown>);
+                return {
+                    action: 'edit_metadata',
+                    label: 'Edit metadata',
+                    selectionMode: 'ids',
+                    total: 3,
+                    processed: 2,
+                    eligible: 2,
+                    succeeded: 1,
+                    failed: 1,
+                    skipped: 1,
+                    omissions: [{ reason: 'metadata_review_pending', message: 'Metadata contradiction pending review', count: 1 }],
+                    blocks: 2,
+                    blocksFailed: 1,
+                    errors: [{ block: 2, message: 'boom', tracks: 1 }],
+                    recalculated: true,
+                };
+            }
+            return null;
+        });
+
+        const wrapper = mount(LibraryView);
+        await flushPromises();
+        await wrapper.findAll('input[type="checkbox"]')[1].trigger('click');
+        await flushPromises();
+        await wrapper.get('[data-testid="library-batch-edit-metadata"]').trigger('click');
+        await flushPromises();
+        await wrapper.get('[data-testid="metadata-edit-toggle-title"]').setValue(true);
+        await wrapper.get('[data-testid="metadata-edit-value-title"]').setValue('New title');
+        await wrapper.get('[data-testid="metadata-edit-preview"]').trigger('click');
+        await flushPromises();
+        await wrapper.get('[data-testid="metadata-edit-run"]').trigger('click');
+        await flushPromises();
+
+        expect(runCalls).toHaveLength(1);
+        expect(runCalls[0]).toMatchObject({
+            selection: { mode: 'ids', ids: [1] },
+            action: { action: 'edit_metadata', fields: { title: 'New title' } },
+            expectedTotal: 3,
+            expectedEligible: 2,
+        });
+        expect(wrapper.get('[data-testid="metadata-edit-summary-processed"]').text()).toContain('2 of 3');
+        expect(wrapper.get('[data-testid="metadata-edit-summary-succeeded"]').text()).toBe('1');
+        expect(wrapper.get('[data-testid="metadata-edit-summary-failed"]').text()).toBe('1');
+        expect(wrapper.get('[data-testid="metadata-edit-summary-skipped"]').text()).toBe('1');
+        expect(wrapper.get('[data-testid="metadata-edit-summary-blocks"]').text()).toContain('2 (1 failed)');
+        expect(wrapper.get('[data-testid="metadata-edit-recalculated"]').text()).toContain('summary was recalculated');
+        expect(wrapper.get('[data-testid="metadata-edit-summary-errors"]').text()).toContain('Block 2: boom (1 tracks)');
+        expect(wrapper.get('[data-testid="metadata-edit-summary-omission-metadata_review_pending"]').text()).toContain('Metadata contradiction pending review');
+        // L05: la selección se limpia al terminar.
+        expect(wrapper.find('.batch-bar').exists()).toBe(false);
+        wrapper.unmount();
+    });
 });
