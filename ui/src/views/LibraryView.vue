@@ -459,6 +459,15 @@
             <span class="material-symbols-outlined text-[16px]">favorite</span>
             Favorite
           </button>
+          <button
+            @click="openBulkMetadataEdit"
+            :disabled="isBulkRunning"
+            class="px-3.5 py-1.5 bg-transparent hover:bg-primary/10 text-primary border border-primary/40 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+            data-testid="library-batch-edit-metadata"
+          >
+            <span class="material-symbols-outlined text-[16px]">edit_note</span>
+            Edit metadata
+          </button>
           <select
             v-model="bulkPlaylistId"
             :disabled="isBulkRunning"
@@ -518,6 +527,168 @@
             {{ isBulkRunning ? 'Running…' : `Run on ${bulkDialog.preview.eligible}` }}
           </button>
         </div>
+      </div>
+    </div>
+
+    <!-- L06 (#465): edición de metadatos por lotes. La selección elige SOLO
+         los campos a escribir; la vista previa explica cada omisión y la
+         ejecución devuelve el resumen por bloques de L05. Ni la lista ni el
+         panel de detalle editan metadatos: esta acción vive aquí y el panel
+         enlaza a /metadata. -->
+    <div
+      v-if="metadataEditOpen"
+      class="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-4"
+      data-testid="library-metadata-edit-dialog"
+      @click.self="closeMetadataEdit"
+    >
+      <div class="w-full max-w-lg rounded-xl bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark shadow-2xl p-5 space-y-3">
+        <div class="flex items-start justify-between gap-3">
+          <div>
+            <h3 class="text-sm font-bold text-ink">
+              {{ metadataEditSummary ? 'Batch metadata edit finished' : metadataEditPreview ? metadataEditPreview.label : 'Edit metadata' }}
+            </h3>
+            <p class="text-[11px] text-text-secondary">
+              {{ metadataEditSummary ? 'Read-only summary returned by the server (L05).' : metadataEditPreview ? 'Nothing has been written yet.' : 'Choose only the fields this batch should write. Unchecked fields are left untouched.' }}
+            </p>
+          </div>
+          <button type="button" class="p-1 text-text-secondary hover:text-ink transition-colors" aria-label="Close metadata edit" data-testid="library-metadata-edit-close" @click="closeMetadataEdit">
+            <span class="material-symbols-outlined text-[18px]">close</span>
+          </button>
+        </div>
+
+        <!-- Paso 1: elegir campos y valores -->
+        <template v-if="!metadataEditPreview && !metadataEditSummary">
+          <div class="space-y-2 max-h-[19rem] overflow-y-auto custom-scrollbar pr-1">
+            <div
+              v-for="field in METADATA_EDIT_FIELD_OPTIONS"
+              :key="field.key"
+              class="grid grid-cols-[auto_7.5rem_1fr] items-center gap-2"
+              :data-testid="`metadata-edit-row-${field.key}`"
+            >
+              <input
+                :id="`metadata-edit-toggle-${field.key}`"
+                type="checkbox"
+                :checked="metadataEditEnabled[field.key]"
+                :data-testid="`metadata-edit-toggle-${field.key}`"
+                class="rounded text-primary focus:ring-primary bg-gray-100 dark:bg-surface-highlight border-gray-300 dark:border-gray-600"
+                @change="toggleMetadataEditField(field.key, ($event.target as HTMLInputElement).checked)"
+              />
+              <label :for="`metadata-edit-toggle-${field.key}`" class="text-xs text-ink cursor-pointer">{{ field.label }}</label>
+              <select
+                v-if="field.input === 'boolean'"
+                v-model="metadataEditValues[field.key]"
+                :disabled="!metadataEditEnabled[field.key]"
+                :data-testid="`metadata-edit-value-${field.key}`"
+                class="w-full px-2 py-1.5 bg-gray-100 dark:bg-surface-highlight border border-gray-300 dark:border-gray-600 rounded-lg text-xs text-ink disabled:opacity-50"
+              >
+                <option value="true">Yes</option>
+                <option value="false">No</option>
+              </select>
+              <input
+                v-else
+                v-model="metadataEditValues[field.key]"
+                :type="field.input === 'number' ? 'number' : 'text'"
+                :min="field.min"
+                :max="field.max"
+                step="1"
+                :disabled="!metadataEditEnabled[field.key]"
+                :placeholder="field.placeholder"
+                :data-testid="`metadata-edit-value-${field.key}`"
+                class="w-full px-2 py-1.5 bg-gray-100 dark:bg-surface-highlight border border-gray-300 dark:border-gray-600 rounded-lg text-xs text-ink disabled:opacity-50"
+              />
+            </div>
+          </div>
+          <p class="text-[11px] text-text-secondary" data-testid="metadata-edit-locked-note">
+            ISRC, MusicBrainz and provider ids are locked. They are never part of a batch edit.
+          </p>
+          <p v-if="metadataEditError" class="text-xs text-error" data-testid="metadata-edit-error">{{ metadataEditError }}</p>
+          <div class="flex justify-end gap-2 pt-1">
+            <button type="button" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold border border-gray-300 dark:border-gray-600 text-ink" @click="closeMetadataEdit">Cancel</button>
+            <button
+              type="button"
+              class="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-primary hover:bg-primary-hover text-on-accent disabled:opacity-60"
+              :disabled="metadataEditBusy || metadataEditSelectedCount === 0"
+              data-testid="metadata-edit-preview"
+              @click="previewBulkMetadataEdit"
+            >
+              {{ metadataEditBusy ? 'Checking…' : 'Preview' }}
+            </button>
+          </div>
+        </template>
+
+        <!-- Paso 2: vista previa; cada omisión conserva el motivo del servidor -->
+        <template v-else-if="metadataEditPreview && !metadataEditSummary">
+          <p class="text-sm text-ink" data-testid="metadata-edit-preview-count">
+            <strong>{{ metadataEditPreview.eligible }}</strong> of
+            <strong>{{ metadataEditPreview.total }}</strong> selected tracks are eligible.
+          </p>
+          <div v-if="metadataEditPreview.omissions.length" class="space-y-1" data-testid="metadata-edit-omissions">
+            <p class="text-xs font-semibold text-ink">Omitted tracks</p>
+            <ul class="text-xs text-text-secondary space-y-1 max-h-40 overflow-y-auto">
+              <li v-for="omission in metadataEditPreview.omissions" :key="omission.reason" class="flex items-start justify-between gap-3" :data-testid="`metadata-edit-omission-${omission.reason}`">
+                <span>{{ omission.message }}</span>
+                <span class="shrink-0 font-mono text-[10px] text-text-secondary">{{ omission.count }} · {{ omission.reason }}</span>
+              </li>
+            </ul>
+            <p class="text-[11px] text-text-secondary">Each omitted track stays untouched; the count and the reason come from the server-side classification.</p>
+          </div>
+          <p v-else class="text-xs text-text-secondary">No tracks omitted.</p>
+          <p class="text-[11px] text-text-secondary">
+            The server re-checks the selection when it runs. If sync changed the library, the summary is recalculated.
+          </p>
+          <p v-if="metadataEditError" class="text-xs text-error" data-testid="metadata-edit-error">{{ metadataEditError }}</p>
+          <div class="flex justify-end gap-2 pt-1">
+            <button type="button" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold border border-gray-300 dark:border-gray-600 text-ink" @click="backToMetadataEditForm">Back</button>
+            <button type="button" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold border border-gray-300 dark:border-gray-600 text-ink" @click="closeMetadataEdit">Cancel</button>
+            <button
+              type="button"
+              class="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-primary hover:bg-primary-hover text-on-accent disabled:opacity-60"
+              :disabled="metadataEditBusy || metadataEditPreview.eligible === 0"
+              data-testid="metadata-edit-run"
+              @click="runBulkMetadataEdit"
+            >
+              {{ metadataEditBusy ? 'Running…' : `Run on ${metadataEditPreview.eligible}` }}
+            </button>
+          </div>
+        </template>
+
+        <!-- Paso 3: resumen por bloques de L05, con omisiones y recálculo -->
+        <template v-else-if="metadataEditSummary">
+          <dl class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs" data-testid="metadata-edit-summary">
+            <dt class="text-text-secondary">Processed</dt>
+            <dd data-testid="metadata-edit-summary-processed">{{ metadataEditSummary.processed }} of {{ metadataEditSummary.total }}</dd>
+            <dt class="text-text-secondary">Succeeded</dt>
+            <dd data-testid="metadata-edit-summary-succeeded">{{ metadataEditSummary.succeeded }}</dd>
+            <dt class="text-text-secondary">Failed</dt>
+            <dd data-testid="metadata-edit-summary-failed">{{ metadataEditSummary.failed }}</dd>
+            <dt class="text-text-secondary">Omitted</dt>
+            <dd data-testid="metadata-edit-summary-skipped">{{ metadataEditSummary.skipped }}</dd>
+            <dt class="text-text-secondary">Blocks</dt>
+            <dd data-testid="metadata-edit-summary-blocks">{{ metadataEditSummary.blocks }} ({{ metadataEditSummary.blocksFailed }} failed)</dd>
+          </dl>
+          <p v-if="metadataEditSummary.recalculated" class="text-[11px] text-warning" data-testid="metadata-edit-recalculated">
+            The library changed while previewing; the summary was recalculated.
+          </p>
+          <div v-if="metadataEditSummary.errors.length" class="space-y-1" data-testid="metadata-edit-summary-errors">
+            <p class="text-xs font-semibold text-ink">Block errors</p>
+            <ul class="text-xs text-error space-y-1 max-h-32 overflow-y-auto">
+              <li v-for="error in metadataEditSummary.errors" :key="`${error.block}-${error.message}`">
+                Block {{ error.block }}: {{ error.message }} ({{ error.tracks }} tracks)
+              </li>
+            </ul>
+          </div>
+          <div v-if="metadataEditSummary.omissions.length" class="space-y-1" data-testid="metadata-edit-summary-omissions">
+            <p class="text-xs font-semibold text-ink">Omitted after the run</p>
+            <ul class="text-xs text-text-secondary space-y-1 max-h-32 overflow-y-auto">
+              <li v-for="omission in metadataEditSummary.omissions" :key="omission.reason" :data-testid="`metadata-edit-summary-omission-${omission.reason}`">
+                {{ omission.count }} · {{ omission.message }} <span class="font-mono text-[10px]">({{ omission.reason }})</span>
+              </li>
+            </ul>
+          </div>
+          <div class="flex justify-end gap-2 pt-1">
+            <button type="button" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-primary hover:bg-primary-hover text-on-accent" data-testid="metadata-edit-done" @click="closeMetadataEdit">Close</button>
+          </div>
+        </template>
       </div>
     </div>
 
@@ -1367,6 +1538,8 @@ import type {
   LibraryActionPreview,
   LibraryActionProgress,
   LibraryActionSummary,
+  LibraryMetadataEditField,
+  LibraryMetadataEditFields,
 } from '@/api/types'
 import { addToQueue, addBatchToQueue, enqueueEligibleBatch, queueApi } from '@/api/queue'
 import { playlistsApi } from '@/api/playlists'
@@ -2637,6 +2810,193 @@ async function confirmBulkAction() {
     isBulkRunning.value = false
     bulkProgress.value = null
   }
+}
+
+// L06 (#465): edición de metadatos por lotes desde la selección. La vista
+// solo compone los campos elegidos; el wrapper de `@/api/library` habla con
+// la acción `edit_metadata` de #456 y el servidor decide elegibilidad,
+// bloqueos y contradicciones. No hay `invoke` aquí.
+type MetadataEditInputKind = 'text' | 'number' | 'boolean'
+
+interface MetadataEditFieldOption {
+  key: LibraryMetadataEditField
+  label: string
+  input: MetadataEditInputKind
+  placeholder: string
+  min?: number
+  max?: number
+}
+
+const METADATA_EDIT_FIELD_OPTIONS: MetadataEditFieldOption[] = [
+  { key: 'title', label: 'Title', input: 'text', placeholder: 'New title' },
+  { key: 'artist', label: 'Artist', input: 'text', placeholder: 'New artist' },
+  { key: 'album', label: 'Album', input: 'text', placeholder: 'New album' },
+  { key: 'year', label: 'Year', input: 'number', placeholder: '1999', min: 1000, max: 9999 },
+  { key: 'genre', label: 'Genre', input: 'text', placeholder: 'New genre' },
+  { key: 'label', label: 'Label', input: 'text', placeholder: 'New label' },
+  { key: 'trackNumber', label: 'Track number', input: 'number', placeholder: '1', min: 0 },
+  { key: 'discNumber', label: 'Disc number', input: 'number', placeholder: '1', min: 0 },
+  { key: 'explicit', label: 'Explicit', input: 'boolean', placeholder: '' },
+]
+
+function emptyMetadataEditEnabled(): Record<LibraryMetadataEditField, boolean> {
+  return Object.fromEntries(
+    METADATA_EDIT_FIELD_OPTIONS.map((option) => [option.key, false])
+  ) as Record<LibraryMetadataEditField, boolean>
+}
+
+function emptyMetadataEditValues(): Record<LibraryMetadataEditField, string> {
+  return Object.fromEntries(
+    METADATA_EDIT_FIELD_OPTIONS.map((option) => [
+      option.key,
+      option.input === 'boolean' ? 'true' : '',
+    ])
+  ) as Record<LibraryMetadataEditField, string>
+}
+
+const metadataEditOpen = ref(false)
+const metadataEditBusy = ref(false)
+const metadataEditError = ref('')
+const metadataEditEnabled = ref(emptyMetadataEditEnabled())
+const metadataEditValues = ref(emptyMetadataEditValues())
+const metadataEditFields = ref<LibraryMetadataEditFields | null>(null)
+const metadataEditPreview = ref<LibraryActionPreview | null>(null)
+const metadataEditSummary = ref<LibraryActionSummary | null>(null)
+const metadataEditSelectedCount = computed(
+  () => METADATA_EDIT_FIELD_OPTIONS.filter((option) => metadataEditEnabled.value[option.key]).length
+)
+
+function metadataEditErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function toggleMetadataEditField(key: LibraryMetadataEditField, enabled: boolean): void {
+  metadataEditEnabled.value[key] = enabled
+  metadataEditError.value = ''
+}
+
+/** Solo los campos marcados y con valor viajan al servidor. */
+function collectMetadataEditFields(): LibraryMetadataEditFields {
+  const fields: LibraryMetadataEditFields = {}
+  for (const option of METADATA_EDIT_FIELD_OPTIONS) {
+    if (!metadataEditEnabled.value[option.key]) continue
+    const raw = metadataEditValues.value[option.key].trim()
+    if (!raw) throw new Error(`Enter a value for ${option.label}.`)
+    if (option.input === 'boolean') {
+      fields[option.key] = raw === 'true'
+      continue
+    }
+    if (option.input === 'number') {
+      const value = Number(raw)
+      if (!Number.isInteger(value)) throw new Error(`${option.label} must be a whole number.`)
+      if (option.min !== undefined && value < option.min) {
+        throw new Error(`${option.label} must be at least ${option.min}.`)
+      }
+      if (option.max !== undefined && value > option.max) {
+        throw new Error(`${option.label} must be at most ${option.max}.`)
+      }
+      fields[option.key] = value
+      continue
+    }
+    fields[option.key] = raw
+  }
+  if (Object.keys(fields).length === 0) throw new Error('Choose at least one field to edit.')
+  return fields
+}
+
+function openBulkMetadataEdit(): void {
+  if (isBulkRunning.value) return
+  showBulkMenu.value = false
+  metadataEditEnabled.value = emptyMetadataEditEnabled()
+  metadataEditValues.value = emptyMetadataEditValues()
+  metadataEditFields.value = null
+  metadataEditPreview.value = null
+  metadataEditSummary.value = null
+  metadataEditError.value = ''
+  metadataEditOpen.value = true
+}
+
+async function previewBulkMetadataEdit(): Promise<void> {
+  if (metadataEditBusy.value) return
+  metadataEditError.value = ''
+  let fields: LibraryMetadataEditFields
+  try {
+    fields = collectMetadataEditFields()
+  } catch (error) {
+    metadataEditError.value = metadataEditErrorMessage(error)
+    return
+  }
+  const selection = currentSelection()
+  if (selection.mode === 'ids' && selection.ids.length === 0) {
+    metadataEditError.value = 'The current selection has no tracks.'
+    return
+  }
+
+  metadataEditBusy.value = true
+  try {
+    const preview = await libraryApi.previewLibraryMetadataEdit(selection, fields)
+    if (preview.total === 0) {
+      metadataEditError.value = 'The current selection has no tracks.'
+      return
+    }
+    metadataEditFields.value = fields
+    metadataEditPreview.value = preview
+  } catch (error) {
+    console.error('Failed to preview metadata edit:', error)
+    toast.error('Could not preview the metadata edit', String(error))
+  } finally {
+    metadataEditBusy.value = false
+  }
+}
+
+function backToMetadataEditForm(): void {
+  if (metadataEditBusy.value) return
+  metadataEditPreview.value = null
+  metadataEditFields.value = null
+  metadataEditError.value = ''
+}
+
+async function runBulkMetadataEdit(): Promise<void> {
+  const preview = metadataEditPreview.value
+  const fields = metadataEditFields.value
+  if (!preview || !fields || metadataEditBusy.value) return
+  const selection = currentSelection()
+  if (selection.mode === 'ids' && selection.ids.length === 0) {
+    closeMetadataEdit()
+    return
+  }
+
+  metadataEditBusy.value = true
+  isBulkRunning.value = true
+  metadataEditError.value = ''
+  try {
+    const summary = await libraryApi.runLibraryMetadataEdit(
+      selection,
+      fields,
+      preview.total,
+      preview.eligible
+    )
+    metadataEditSummary.value = summary
+    // Como en L05, la selección se limpia al terminar; el diálogo conserva
+    // el resumen del servidor para leerlo antes de cerrar.
+    clearSelection()
+    await loadLibrary()
+  } catch (error) {
+    console.error('Failed to run metadata edit:', error)
+    toast.error('Batch metadata edit failed', String(error))
+  } finally {
+    metadataEditBusy.value = false
+    isBulkRunning.value = false
+  }
+}
+
+function closeMetadataEdit(): void {
+  if (metadataEditBusy.value) return
+  metadataEditOpen.value = false
+  metadataEditPreview.value = null
+  metadataEditSummary.value = null
+  metadataEditFields.value = null
+  metadataEditError.value = ''
 }
 
 function clearSelection() {

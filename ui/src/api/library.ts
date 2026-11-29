@@ -28,6 +28,7 @@ import type {
     TrackDetailQuarantine,
     RestoreTrackQuarantineParams,
     RestoreTrackQuarantineResult,
+    LibraryMetadataEditFields,
 } from './types';
 
 // ==============================================
@@ -331,6 +332,33 @@ export async function runLibraryAction(
     // L13 (#110): el lote puede cambiar favoritos, playlists o descargas.
     invalidateLibraryPages('library-action');
     return summary;
+}
+
+/**
+ * Edición de metadatos por lotes (L06, #465): la vista solo elige los campos
+ * y valores; el servidor valida, protege ISRC/MusicBrainz/ids y resuelve las
+ * contradicciones de #80 antes de escribir el bloque.
+ */
+export async function previewLibraryMetadataEdit(
+    selection: LibrarySelection,
+    fields: LibraryMetadataEditFields
+): Promise<LibraryActionPreview> {
+    return previewLibraryAction(selection, { action: 'edit_metadata', fields });
+}
+
+/** Ejecuta la edición por bloques y devuelve el resumen de L05. */
+export async function runLibraryMetadataEdit(
+    selection: LibrarySelection,
+    fields: LibraryMetadataEditFields,
+    expectedTotal?: number | null,
+    expectedEligible?: number | null
+): Promise<LibraryActionSummary> {
+    return runLibraryAction(
+        selection,
+        { action: 'edit_metadata', fields },
+        expectedTotal,
+        expectedEligible
+    );
 }
 
 /**
@@ -1667,6 +1695,8 @@ export const libraryApi = {
     queryLibraryArtistTracks,
     previewLibraryAction,
     runLibraryAction,
+    previewLibraryMetadataEdit,
+    runLibraryMetadataEdit,
     getFavoriteTracks,
     getFavoritesTracks,
     getFavoritesAlbums,
