@@ -9,6 +9,8 @@ pub mod breaker;
 pub mod cover_art;
 // D04 (#116): evidencia de entrega por cuenta (granted/denied/stale).
 pub mod entitlements;
+// #459: un fichero por `track_id`; destino y retirada del fichero anterior.
+pub mod file_identity;
 pub mod http_client;
 pub mod identity;
 // D16 (#128): escritor ID3v2 compartido para entregas MP3.

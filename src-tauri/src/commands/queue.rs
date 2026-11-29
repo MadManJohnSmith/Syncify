@@ -163,12 +163,87 @@ pub enum QueueGuardrailMatch {
 /// 1. El mismo track_id
 /// 2. El mismo ISRC (comparando UPPER y sin guiones)
 /// 3. O la misma firma canónica: LOWER(title) + mismo artista principal + |Δdur| <= 2000 ms.
+///
+/// Sin calidad pedida, cualquier fichero existente bloquea. Para comparar la
+/// calidad existente con la pedida usa [`check_queue_guardrail_for_quality`].
 pub async fn check_queue_guardrail(
     db: &crate::DbPool,
     candidate_track_id: i64,
     fallback_title: Option<&str>,
     fallback_artist: Option<&str>,
     fallback_isrc: Option<&str>,
+) -> Result<Option<QueueGuardrailMatch>, sqlx::Error> {
+    check_queue_guardrail_for_quality(
+        db,
+        candidate_track_id,
+        fallback_title,
+        fallback_artist,
+        fallback_isrc,
+        None,
+    )
+    .await
+}
+
+/// Nivel pedido por una preferencia de calidad de cola. `any` o una
+/// preferencia desconocida no piden nivel: cualquier fichero la satisface.
+fn requested_audio_tier(raw: Option<&str>) -> Option<syncify_core_domain::quality::AudioTier> {
+    use syncify_core_domain::quality::AudioTier;
+    match normalize_quality_preference(raw)?.as_str() {
+        "hires" => Some(AudioTier::HiRes),
+        "lossless" => Some(AudioTier::Lossless),
+        "high" => Some(AudioTier::Lossy),
+        _ => None,
+    }
+}
+
+/// Nivel del fichero descargado según el ledger. Sin formato ni profundidad
+/// se mira la extensión; si sigue siendo ambiguo (`.m4a`) devuelve `None` y el
+/// fichero no se trata como mejorable.
+fn existing_audio_tier(
+    file_format: Option<&str>,
+    bit_depth: Option<i64>,
+    sample_rate: Option<i64>,
+    file_path: &str,
+) -> Option<syncify_core_domain::quality::AudioTier> {
+    let extension = std::path::Path::new(file_path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.to_ascii_uppercase());
+    let codec = file_format
+        .map(str::to_string)
+        .filter(|fmt| !fmt.trim().is_empty())
+        .or_else(|| match extension.as_deref() {
+            Some("FLAC" | "WAV" | "AIFF" | "AIF" | "APE" | "MP3" | "OGG" | "OPUS" | "AAC") => {
+                extension.clone()
+            }
+            _ => None,
+        });
+    if codec.is_none() && bit_depth.is_none() {
+        return None;
+    }
+    Some(classify_audio_tier(
+        bit_depth.map(|v| v as i32),
+        sample_rate.map(|v| v as i32),
+        None,
+        codec.as_deref(),
+    ))
+}
+
+/// Guardrail C3 con mejora de calidad (#459): un fichero por `track_id`.
+///
+/// Si el fichero existente ya alcanza `requested_quality` se omite
+/// (`AlreadyDownloaded`). Si es peor, la petición es una mejora: el fichero no
+/// bloquea y la fila `complete` que lo produjo tampoco cuenta como encolada.
+/// Una mejora a un nivel que ya se pidió y no se obtuvo (una fila `complete`
+/// de esa pista con preferencia igual o mayor) se omite, para que un
+/// proveedor que no la sirve no re-descargue la pista en cada pasada.
+pub async fn check_queue_guardrail_for_quality(
+    db: &crate::DbPool,
+    candidate_track_id: i64,
+    fallback_title: Option<&str>,
+    fallback_artist: Option<&str>,
+    fallback_isrc: Option<&str>,
+    requested_quality: Option<&str>,
 ) -> Result<Option<QueueGuardrailMatch>, sqlx::Error> {
     #[derive(sqlx::FromRow)]
     struct TrackMeta {
@@ -230,9 +305,10 @@ pub async fn check_queue_guardrail(
     let t_art_id = None::<i64>;
 
     // A download row may outlive its file; check every equivalent row before skipping.
-    let dl_matches: Vec<(i64, String)> = sqlx::query_as(
+    #[allow(clippy::type_complexity)]
+    let dl_matches: Vec<(i64, String, Option<String>, Option<i64>, Option<i64>)> = sqlx::query_as(
         r#"
-        SELECT COALESCE(d.track_id, 0), d.file_path
+        SELECT COALESCE(d.track_id, 0), d.file_path, d.file_format, d.bit_depth, d.sample_rate
         FROM downloads d
         LEFT JOIN tracks t ON t.id = d.track_id
         WHERE d.file_path IS NOT NULL AND TRIM(d.file_path) != ''
@@ -268,9 +344,24 @@ pub async fn check_queue_guardrail(
     .fetch_all(db)
     .await?;
 
-    for (matched_track_id, file_path) in dl_matches {
+    let requested_tier = requested_audio_tier(requested_quality);
+    let mut upgrade_pending = false;
+    for (matched_track_id, file_path, file_format, bit_depth, sample_rate) in dl_matches {
         match tokio::fs::metadata(&file_path).await {
             Ok(metadata) if metadata.is_file() => {
+                let existing_tier =
+                    existing_audio_tier(file_format.as_deref(), bit_depth, sample_rate, &file_path);
+                let is_upgrade = match (requested_tier, existing_tier) {
+                    (Some(requested), Some(existing)) => {
+                        requested > existing
+                            && !upgrade_already_attempted(db, matched_track_id, requested).await?
+                    }
+                    _ => false,
+                };
+                if is_upgrade {
+                    upgrade_pending = true;
+                    continue;
+                }
                 return Ok(Some(QueueGuardrailMatch::AlreadyDownloaded {
                     track_id: matched_track_id,
                     file_path,
@@ -289,6 +380,7 @@ pub async fn check_queue_guardrail(
         FROM download_queue dq
         LEFT JOIN tracks t ON t.id = dq.track_id
         WHERE dq.status NOT IN ('cancelled', 'failed')
+          AND NOT (?7 AND dq.status = 'complete')
           AND (
               dq.track_id = ?1
               OR (
@@ -331,6 +423,7 @@ pub async fn check_queue_guardrail(
     .bind(t_dur)
     .bind(t_art_id)
     .bind(&norm_artist)
+    .bind(upgrade_pending)
     .fetch_optional(db)
     .await?;
 
@@ -343,6 +436,25 @@ pub async fn check_queue_guardrail(
     }
 
     Ok(None)
+}
+
+/// Una fila `complete` de la pista que ya pidió `requested` o más: esa
+/// calidad se intentó y el proveedor entregó menos.
+async fn upgrade_already_attempted(
+    db: &crate::DbPool,
+    track_id: i64,
+    requested: syncify_core_domain::quality::AudioTier,
+) -> Result<bool, sqlx::Error> {
+    let preferences: Vec<Option<String>> = sqlx::query_scalar(
+        "SELECT quality_preference FROM download_queue WHERE track_id = ? AND status = 'complete'",
+    )
+    .bind(track_id)
+    .fetch_all(db)
+    .await?;
+    Ok(preferences
+        .iter()
+        .filter_map(|preference| requested_audio_tier(preference.as_deref()))
+        .any(|attempted| attempted >= requested))
 }
 
 /// Perform add a track to the download queue with source identity locking
@@ -389,13 +501,15 @@ pub async fn perform_add_to_queue(
         track_id, eff_service, passed_service_track_id, target_title, eff_quality
     );
 
-    // Guardrail C3: Check if already downloaded or in queue via ISRC (NOCASE) or canonical signature
-    match check_queue_guardrail(
+    // Guardrail C3: Check if already downloaded or in queue via ISRC (NOCASE) or canonical signature.
+    // #459: a better requested quality than the file on disk is an upgrade, not a duplicate.
+    match check_queue_guardrail_for_quality(
         db,
         track_id,
         target_title.as_deref(),
         target_artist.as_deref(),
         target_isrc.as_deref(),
+        eff_quality.as_deref(),
     )
     .await
     {
@@ -999,12 +1113,14 @@ async fn evaluate_track_preflight_inner(
     let mbid = meta.musicbrainz_id.filter(|s| !s.trim().is_empty());
 
     // 2 & 3. Check AlreadyDownloaded & AlreadyQueued via Guardrail C3
-    match check_queue_guardrail(
+    // (#459: an upgrade over the downloaded quality is not AlreadyDownloaded).
+    match check_queue_guardrail_for_quality(
         db,
         track_id,
         Some(&title),
         artist.as_deref(),
         isrc.as_deref(),
+        requested_quality,
     )
     .await
     {
