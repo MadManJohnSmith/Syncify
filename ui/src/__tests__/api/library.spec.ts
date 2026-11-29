@@ -19,9 +19,11 @@ import {
     normalizeQualityPreference,
     syncLocalLibrary,
     getTrackMetadata,
+    queryLibrary,
     queryLibraryAlbums,
     queryLibraryArtists,
     queryLibraryArtistTracks,
+    restoreTrackFromQuarantine,
     getArtist,
     previewLibraryMetadataEdit,
     runLibraryMetadataEdit
@@ -527,6 +529,80 @@ describe('libraryApi', () => {
             expect(meta.track_id).toBe(7);
             expect(meta.title).toBe('T');
             expect(meta.file_path).toBe('/x.flac');
+        });
+    });
+
+    describe('queryLibrary (L09 #457/#466)', () => {
+        const query = {
+            text: null,
+            serviceIds: [],
+            accountIds: [],
+            collections: [],
+            favoritesOnly: false,
+            downloadStatuses: [],
+            qualityBuckets: [],
+            inPlaylists: null,
+            duplicates: null,
+            quarantine: 'exclude' as const,
+            genre: [],
+            sort: 'dateAdded' as const,
+            direction: 'desc' as const,
+            offset: 0,
+            limit: 100,
+        };
+
+        it('normaliza el contador de cuarentena de la cabecera', async () => {
+            mockInvoke((cmd) => {
+                if (cmd === 'query_library') {
+                    return {
+                        tracks: [],
+                        total: 2,
+                        offset: 0,
+                        limit: 100,
+                        has_more: false,
+                        counts: {
+                            total: 2,
+                            favorites: 0,
+                            downloaded: 0,
+                            inPlaylists: 0,
+                            albums: 0,
+                            artists: 0,
+                            duplicates: 0,
+                            quarantine: 5,
+                            byService: [],
+                            byAccount: [],
+                        },
+                    };
+                }
+                return null;
+            });
+
+            const result = await queryLibrary(query);
+
+            expect(result.counts?.quarantine).toBe(5);
+            expect(invoke).toHaveBeenCalledWith('query_library', { query });
+        });
+
+        it('restaura por pista con confirmación explícita y normaliza el resumen', async () => {
+            mockInvoke((cmd, args) => {
+                if (cmd === 'restore_track_from_quarantine') {
+                    expect(args).toEqual({ trackId: 42, confirm: true });
+                    return {
+                        trackId: 42,
+                        membershipsRestored: 2,
+                        playlistSourcesRestored: 1,
+                    };
+                }
+                return null;
+            });
+
+            const result = await restoreTrackFromQuarantine({ trackId: 42, confirm: true });
+
+            expect(result).toEqual({
+                trackId: 42,
+                membershipsRestored: 2,
+                playlistSourcesRestored: 1,
+            });
         });
     });
 
