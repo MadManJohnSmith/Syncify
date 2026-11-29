@@ -205,6 +205,69 @@ pub async fn list_valid_appearances(
     list_track_appearances(db, track_id, Some(service_name), QuarantineFilter::Live).await
 }
 
+// ==========================================================================
+// Predicados SQL de pertenencia de playlist (#108)
+// ==========================================================================
+
+/// Condición SQL sobre UNA fila de `track_appearances` (alias `appearance`):
+/// la aparición está viva si su fuente de playlist no está marcada en
+/// `sync_quarantine` y la cuenta no está desvinculada por cierre de sesión.
+/// Es la MISMA regla que [`TrackAppearance::quarantine`], pero en SQL para
+/// que la biblioteca filtre y cuente sin reimplementarla.
+fn live_appearance_row_sql(appearance: &str) -> String {
+    format!(
+        "(NOT EXISTS (SELECT 1 FROM sync_quarantine q_ta \
+                      WHERE q_ta.playlist_source_id = {appearance}.playlist_source_id) \
+          AND COALESCE((SELECT a_ta.invalid_reason FROM accounts a_ta \
+                        WHERE a_ta.id = {appearance}.account_id), '') <> '{INVALID_REASON_LOGGED_OUT}')"
+    )
+}
+
+/// Condición SQL «la pista `track_alias` tiene al menos una aparición viva».
+/// Es la definición que consume la biblioteca (#108) para que una pista que
+/// solo vive en una playlist aparezca y la cuarentena de #77 la excluya.
+pub fn live_appearance_sql(track_alias: &str) -> String {
+    let live = live_appearance_row_sql("ta_live");
+    format!(
+        "EXISTS (SELECT 1 FROM track_appearances ta_live \
+                 WHERE ta_live.track_id = {track_alias}.id AND {live})"
+    )
+}
+
+/// Condición SQL «la pista `track_alias` tiene alguna aparición registrada».
+pub fn any_appearance_sql(track_alias: &str) -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM track_appearances ta_any \
+                 WHERE ta_any.track_id = {track_alias}.id)"
+    )
+}
+
+/// Condición SQL sobre una fila de `track_appearances` según el modo de
+/// cuarentena. `Gone` es «tiene aparición y no está viva»: los dos motivos de
+/// #77 (playlist ausente o cuenta desvinculada) son toda la cuarentena.
+pub fn appearance_row_matches_filter_sql(appearance: &str, filter: QuarantineFilter) -> String {
+    let live = live_appearance_row_sql(appearance);
+    match filter {
+        QuarantineFilter::Live => live,
+        QuarantineFilter::Gone => format!("(NOT {live})"),
+        QuarantineFilter::All => "1 = 1".to_string(),
+    }
+}
+
+/// Condición SQL «la pista `track_alias` tiene alguna aparición que encaja con
+/// el modo de cuarentena» (viva, en cuarentena o cualquiera).
+pub fn appearance_matches_filter_sql(track_alias: &str, filter: QuarantineFilter) -> String {
+    match filter {
+        QuarantineFilter::Live => live_appearance_sql(track_alias),
+        QuarantineFilter::Gone => format!(
+            "({} AND NOT {})",
+            any_appearance_sql(track_alias),
+            live_appearance_sql(track_alias)
+        ),
+        QuarantineFilter::All => any_appearance_sql(track_alias),
+    }
+}
+
 #[cfg(test)]
 #[path = "track_appearances_tests.rs"]
 mod tests;

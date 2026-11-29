@@ -1083,6 +1083,15 @@
                       data-testid="track-quarantine-badge"
                       :title="[quarantineReasonLabel(track.quarantineReason), track.quarantineLastSeenAt ? `Last seen ${track.quarantineLastSeenAt}` : null].filter(Boolean).join(' · ')"
                     >Quarantined</span>
+                    <!-- #108: badge «en playlist» con el número de playlists
+                         vivas; los nombres y cuentas viven en el panel. -->
+                    <span
+                      v-if="track.playlistCount > 0"
+                      class="px-1.5 py-0.2 text-[9px] font-bold rounded bg-primary/10 text-primary border border-primary/20 shrink-0"
+                      data-testid="track-in-playlist-badge"
+                      :data-playlist-count="track.playlistCount"
+                      :title="`In ${track.playlistCount} playlist${track.playlistCount === 1 ? '' : 's'}`"
+                    >{{ track.playlistCount }} <span class="material-symbols-outlined text-[10px] align-middle">queue_music</span></span>
                   </div>
                 </div>
               </div>
@@ -1472,9 +1481,16 @@
               <h3 class="text-[11px] font-bold uppercase tracking-wider text-text-secondary mb-2">Accounts &amp; collections</h3>
               <p v-if="detailData.memberships.length === 0" class="text-xs text-gray-400 italic">No library memberships recorded.</p>
               <ul v-else class="space-y-1.5">
-                <li v-for="(membership, idx) in detailData.memberships" :key="`${membership.accountId}-${membership.collection}-${membership.collectionId ?? 'fav'}-${idx}`" class="flex items-center justify-between gap-2 text-xs">
+                <li v-for="(membership, idx) in detailData.memberships" :key="`${membership.accountId}-${membership.collection}-${membership.collectionId ?? 'fav'}-${idx}`" class="flex items-center justify-between gap-2 text-xs" data-testid="track-detail-membership">
                   <span class="truncate">{{ membership.displayName || `Account ${membership.accountId}` }} <span class="text-text-secondary">({{ membership.serviceName }})</span></span>
-                  <span class="text-text-secondary text-right shrink-0">{{ membership.collection === 'playlist' ? `playlist: ${membership.collectionName ?? ''}` : 'favorite' }}</span>
+                  <span class="text-text-secondary text-right shrink-0">
+                    {{ membership.collection === 'playlist' ? `playlist: ${membership.collectionName ?? ''}` : 'favorite' }}
+                    <!-- #108: posición y fechas de la aparición de #77. -->
+                    <span v-if="membership.position !== null" class="ml-1 text-text-secondary" data-testid="track-detail-membership-position">#{{ membership.position }}</span>
+                    <span v-if="membership.firstSeenAt || membership.lastSeenAt" class="block text-[10px]" data-testid="track-detail-membership-dates">
+                      {{ [membership.firstSeenAt ? `first ${membership.firstSeenAt}` : null, membership.lastSeenAt ? `last ${membership.lastSeenAt}` : null].filter(Boolean).join(' · ') }}
+                    </span>
+                  </span>
                 </li>
               </ul>
             </section>
@@ -1801,6 +1817,9 @@ const filterPills: Array<{ id: string; label: string; disabled?: boolean; reason
   { id: 'failed', label: 'Failed' },
   { id: 'notDownloaded', label: 'Not Downloaded' },
   { id: 'favorites', label: 'Favorites' },
+  // #108: pertenencia viva a una playlist (aparición de #77, fila legacy o
+  // pertenencia L00). La píldora escribe `inPlaylists=true` en el contrato.
+  { id: 'inPlaylist', label: 'In Playlist' },
   { id: 'flac', label: 'Hi-Res (FLAC)' },
   { id: 'mp3', label: 'Lossy (MP3)' },
   { id: 'multiSource', label: 'Multi-Source', disabled: true, reason: 'Not available: the server query (L01) has no multi-source dimension; service badges arrive with L03' },
@@ -1995,6 +2014,8 @@ interface Track {
   artGradient: string
   services: string[]
   importedFrom: string | null
+  /** #108: número de playlists vivas a las que pertenece la pista. */
+  playlistCount: number
   downloadedFrom: string | null
   availableServices: string[]
   availabilitySummary: string | null
@@ -2055,6 +2076,7 @@ function mapToTrack(item: LibraryTrack, index: number): Track {
     artGradient: artDisplay,
     services: servicesList,
     importedFrom: item.imported_from || null,
+    playlistCount: item.playlist_count ?? 0,
     downloadedFrom: item.downloaded_from || null,
     availableServices: availableList,
     availabilitySummary: item.availability_summary || null,
@@ -2178,6 +2200,7 @@ function currentLibraryState(): LibraryUrlState {
     qualityBuckets,
     favoritesOnly: filters.includes('favorites'),
     duplicates: filters.includes('duplicates') ? 'only' : null,
+    inPlaylists: filters.includes('inPlaylist') ? true : null,
   };
 }
 
@@ -2192,7 +2215,7 @@ function buildLibraryQuery(offset: number, limit: number | null): LibraryQuery {
     favoritesOnly: state.favoritesOnly,
     downloadStatuses: state.downloadStatuses,
     qualityBuckets: state.qualityBuckets,
-    inPlaylists: null,
+    inPlaylists: state.inPlaylists,
     duplicates: state.duplicates,
     quarantine: quarantineMode.value,
     genre: [],
@@ -2300,6 +2323,7 @@ function filtersFromState(state: LibraryUrlState, legacyLabel: string | null): s
   if (state.downloadStatuses.includes('not_downloaded')) filters.push('notDownloaded');
   if (state.favoritesOnly) filters.push('favorites');
   if (state.duplicates === 'only') filters.push('duplicates');
+  if (state.inPlaylists === true) filters.push('inPlaylist');
   let buckets = state.qualityBuckets;
   if (legacyLabel !== null) {
     // FE-10 legacy con etiqueta: representación exacta, sin colapsar los
@@ -2622,11 +2646,22 @@ loadPlaylists();
 async function addTrackToPlaylist(playlistId: number, trackId: number) {
   try {
     const track = tracks.value.find(t => t.id === trackId);
-    await libraryApi.addToPlaylist(playlistId, [trackId]);
+    // #108: añadir desde la biblioteca pasa por el runner de acciones (L05),
+    // que es idempotente y no duplica la pista en la playlist. No hay un
+    // camino de escritura paralelo desde la vista.
+    const summary = await libraryApi.runLibraryAction(
+      { mode: 'ids', ids: [trackId] },
+      { action: 'add_to_playlist', playlistId }
+    );
     closeContextMenu();
     await reconcilePlaylistCounts();
-    // L-02: the track was indeed added, but the user got no feedback.
-    toast.success('Added to playlist', `"${track?.title ?? 'Track'}" added`);
+    if (summary.succeeded > 0) {
+      toast.success('Added to playlist', `"${track?.title ?? 'Track'}" added`);
+    } else if (summary.skipped > 0) {
+      toast.info('Already in playlist', `"${track?.title ?? 'Track'}" is already in that playlist`);
+    } else {
+      toast.error('Failed to add to playlist', summary.errors[0]?.message ?? 'No track was added');
+    }
   } catch (error) {
     console.error('Failed to add to playlist:', error);
     toast.error('Failed to add to playlist', String(error));

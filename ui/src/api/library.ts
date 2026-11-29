@@ -1784,6 +1784,10 @@ export interface TrackDetailMembership {
     collectionId: number | null;
     collectionName: string | null;
     addedAt: string | null;
+    /** #108: posición y fechas de la aparición de #77 que sostiene la playlist. */
+    position: number | null;
+    firstSeenAt: string | null;
+    lastSeenAt: string | null;
     /** L09 (#457): esta pertenencia está en cuarentena. */
     quarantined: boolean;
 }
@@ -1867,6 +1871,9 @@ function normalizeTrackDetailMembership(item: unknown): TrackDetailMembership {
         collectionId: optionalNumber(rec.collectionId ?? rec.collection_id) ?? null,
         collectionName: (rec.collectionName ?? rec.collection_name) === undefined || (rec.collectionName ?? rec.collection_name) === null ? null : asString(rec.collectionName ?? rec.collection_name),
         addedAt: (rec.addedAt ?? rec.added_at) === undefined || (rec.addedAt ?? rec.added_at) === null ? null : asString(rec.addedAt ?? rec.added_at),
+        position: optionalNumber(rec.position) ?? null,
+        firstSeenAt: (rec.firstSeenAt ?? rec.first_seen_at) === undefined || (rec.firstSeenAt ?? rec.first_seen_at) === null ? null : asString(rec.firstSeenAt ?? rec.first_seen_at),
+        lastSeenAt: (rec.lastSeenAt ?? rec.last_seen_at) === undefined || (rec.lastSeenAt ?? rec.last_seen_at) === null ? null : asString(rec.lastSeenAt ?? rec.last_seen_at),
         quarantined: rec.quarantined === true,
     };
 }
