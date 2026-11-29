@@ -351,6 +351,19 @@
               <button @click="shufflePlay" :disabled="isPlaylistPlaybackBusy" class="p-2 hover:bg-gray-100 dark:hover:bg-surface-highlight rounded-full disabled:opacity-50">
                 <span class="material-symbols-outlined">shuffle</span>
               </button>
+              <!-- #78 (ADR-0006, decisión 25): refresca solo esta playlist
+                   desde su proveedor, sin barrer la cuenta. -->
+              <button
+                v-if="selectedConflictState?.is_remote"
+                @click="refreshSelectedPlaylist"
+                :disabled="isRefreshingPlaylist"
+                class="p-2 hover:bg-gray-100 dark:hover:bg-surface-highlight rounded-full disabled:opacity-50"
+                aria-label="Refresh from provider"
+                title="Refresh this playlist from its provider"
+                data-testid="playlist-refresh-button"
+              >
+                <span class="material-symbols-outlined" :class="{ 'animate-spin': isRefreshingPlaylist }">sync</span>
+              </button>
               <button v-if="canDeleteSelectedPlaylist" @click="deleteSelectedPlaylist" class="p-2 hover:bg-red-50 dark:hover:bg-red-500/10 rounded-full text-red-500" aria-label="Delete playlist" title="Delete playlist">
                 <span class="material-symbols-outlined">delete</span>
               </button>
@@ -838,7 +851,7 @@ import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import { useRouter, useRoute, type LocationQueryRaw } from 'vue-router'
 import { save as saveDialog } from '@tauri-apps/plugin-dialog'
 import { libraryApi } from '@/api/library'
-import { playlistsApi, exportPlaylistM3u, importPlaylists, type MissingPlaylistFile } from '@/api/playlists'
+import { playlistsApi, exportPlaylistM3u, importPlaylists, type MissingPlaylistFile, type PlaylistRefreshResult } from '@/api/playlists'
 import { addToQueue, addBatchToQueue } from '@/api/queue'
 import type {
   Playlist,
@@ -1343,6 +1356,43 @@ async function loadPendingConflictReviews() {
     pendingConflictReviews.value = await playlistsApi.listPlaylistConflictReviews()
   } catch (error) {
     console.error('Failed to load playlist conflict reviews', error)
+  }
+}
+
+const isRefreshingPlaylist = ref(false)
+
+/** #78: una línea por fuente que no quedó completa; nada se oculta. */
+function describePlaylistRefresh(result: PlaylistRefreshResult): { ok: boolean; message: string } {
+  const failed = result.sources.filter(source => source.status !== 'completed')
+  if (failed.length === 0) {
+    const tracks = result.sources.reduce((sum, source) => sum + source.tracks_imported, 0)
+    return { ok: true, message: `Playlist refreshed (${tracks} new track${tracks === 1 ? '' : 's'})` }
+  }
+  const detail = failed
+    .map(source => `${source.service}: ${source.status === 'unsupported' ? source.message : source.errors[0] ?? source.status}`)
+    .join('; ')
+  return { ok: false, message: detail }
+}
+
+async function refreshSelectedPlaylist() {
+  const playlist = selectedPlaylist.value
+  if (!playlist || typeof playlist.id !== 'number' || playlist.id <= 0 || isRefreshingPlaylist.value) return
+  isRefreshingPlaylist.value = true
+  try {
+    const result = await playlistsApi.refreshPlaylist(playlist.id)
+    const summary = describePlaylistRefresh(result)
+    if (summary.ok) {
+      toast.success(summary.message)
+    } else {
+      toast.error('Playlist refresh incomplete', summary.message)
+    }
+    if (selectedPlaylist.value?.id === playlist.id) {
+      await selectPlaylist(selectedPlaylist.value)
+    }
+  } catch (error) {
+    toast.error('Failed to refresh playlist', String(error))
+  } finally {
+    isRefreshingPlaylist.value = false
   }
 }
 

@@ -19,6 +19,7 @@ import {
     setPlaylistConflictMode,
     listPlaylistConflictReviews,
     resolvePlaylistConflictReview,
+    refreshPlaylist,
 } from '@/api/playlists';
 import { mockInvoke, resetMocks } from '../setup';
 
@@ -454,5 +455,35 @@ describe('playlist_conflict_api_test', () => {
         expect(capturedArgs).toEqual({ reviewId: 11, resolution: 'provider' });
         expect(review.status).toBe('resolved_provider');
         expect(review.resolved_at).toBe('now');
+    });
+});
+
+describe('refresh_playlist_ipc_contract_test (#78)', () => {
+    beforeEach(() => {
+        resetMocks();
+        vi.clearAllMocks();
+    });
+
+    it('refreshPlaylist envía solo el id de la playlist y devuelve una fila por fuente', async () => {
+        let captured: { cmd: string; args: any } | null = null;
+        mockInvoke((cmd, args) => {
+            captured = { cmd, args };
+            return cmd === 'refresh_playlist'
+                ? {
+                      playlist_id: 7,
+                      scope: 'playlist',
+                      sources: [
+                          { account_id: 1, service: 'qobuz', status: 'completed', message: 'ok', playlists_refreshed: 1, tracks_imported: 2, errors: [] },
+                          { account_id: 2, service: 'apple_music', status: 'unsupported', message: 'no', playlists_refreshed: 0, tracks_imported: 0, errors: [] },
+                      ],
+                  }
+                : null;
+        });
+
+        const res = await refreshPlaylist(7);
+
+        expect(captured).toEqual({ cmd: 'refresh_playlist', args: { playlistId: 7 } });
+        expect(res.scope).toBe('playlist');
+        expect(res.sources.map((s) => s.status)).toEqual(['completed', 'unsupported']);
     });
 });

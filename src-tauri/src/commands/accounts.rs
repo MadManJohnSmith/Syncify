@@ -1312,14 +1312,112 @@ pub async fn update_account_sync_time(
     Ok(())
 }
 
+/// Resultado de la comprobación de credenciales al arrancar (ADR-0007
+/// decisión 10): cuentas que quedan «sin sesión» y cuentas que recuperan la
+/// sesión porque la clave volvió a estar disponible.
+#[derive(Debug, Default, Clone, serde::Serialize)]
+pub struct CredentialHealthReport {
+    /// Cuentas cuyas credenciales no descifran con la clave activa.
+    pub undecryptable_account_ids: Vec<i64>,
+    pub undecryptable_services: Vec<String>,
+    /// Cuentas que vuelven a descifrar y recuperan la sesión. Solo se
+    /// recuperan marcas de daño de clave, nunca rechazos del proveedor.
+    pub recovered_account_ids: Vec<i64>,
+    pub recovered_services: Vec<String>,
+}
+
+/// Detecta credenciales que no descifran con la clave activa sin borrar nada.
+///
+/// Es el camino único que comparten el arranque (`main.rs`) y el comando
+/// [`purge_stale_credentials`]. Una clave distinta (base de datos restaurada en
+/// otra máquina) o una ausente (el keychain no devuelve la clave y el arranque
+/// genera una nueva) se traducen en un fallo de descifrado por cuenta: la app
+/// sigue usable, la fila y su biblioteca se conservan y la cuenta queda «sin
+/// sesión» (`credentials_invalid = 1`) a la espera de reautenticar. No se
+/// inventan credenciales ni se borran.
+///
+/// La recuperación solo levanta marcas de daño de clave (`invalid_reason` y
+/// `last_auth_error` nulos). Un 401/403 del proveedor también deja la cuenta
+/// «sin sesión», pero su credencial SÍ descifra y ese latch no se toca aquí.
+pub async fn detect_undecryptable_credentials(
+    db: &sqlx::SqlitePool,
+) -> Result<CredentialHealthReport, String> {
+    let rows: Vec<(i64, String, String, i64, Option<String>, Option<String>)> = sqlx::query_as(
+        r#"SELECT a.id, s.name, a.credentials_json, IFNULL(a.credentials_invalid, 0),
+                  a.invalid_reason, a.last_auth_error
+           FROM accounts a
+           JOIN services s ON s.id = a.service_id
+           WHERE a.credentials_json IS NOT NULL AND TRIM(a.credentials_json) != ''"#,
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| format!("Database error while checking credentials: {}", e))?;
+
+    let mut report = CredentialHealthReport::default();
+
+    for (account_id, service_name, ciphertext, invalid, invalid_reason, last_auth_error) in rows {
+        match crypto::decrypt(&ciphertext) {
+            Ok(_) => {
+                // Solo se recupera lo que marcó un daño de clave. Un rechazo
+                // del proveedor tiene last_auth_error/invalid_reason y su
+                // credencial descifra igualmente: no debe des-marcarse aquí.
+                if invalid == 0 || invalid_reason.is_some() || last_auth_error.is_some() {
+                    continue;
+                }
+                let applied = crate::db::write_or_log(
+                    "detect_undecryptable_credentials::recover",
+                    sqlx::query("UPDATE accounts SET credentials_invalid = 0 WHERE id = ?")
+                        .bind(account_id)
+                        .execute(db),
+                )
+                .await;
+                if applied.is_some() {
+                    tracing::info!(
+                        "Account {} ({}) credentials decrypt again; session recovered",
+                        account_id,
+                        service_name
+                    );
+                    report.recovered_account_ids.push(account_id);
+                    report.recovered_services.push(service_name);
+                }
+            }
+            Err(e) => {
+                if invalid == 0 {
+                    let applied = crate::db::write_or_log(
+                        "detect_undecryptable_credentials::flag",
+                        sqlx::query("UPDATE accounts SET credentials_invalid = 1 WHERE id = ?")
+                            .bind(account_id)
+                            .execute(db),
+                    )
+                    .await;
+                    if applied.is_none() {
+                        continue;
+                    }
+                }
+                tracing::warn!(
+                    "Account {} ({}) cannot be decrypted with the active key: {}. \
+                     It stays without session and can re-authenticate.",
+                    account_id,
+                    service_name,
+                    e
+                );
+                report.undecryptable_account_ids.push(account_id);
+                report.undecryptable_services.push(service_name);
+            }
+        }
+    }
+
+    Ok(report)
+}
+
 /// Purge accounts with irrecoverable credentials (aeadError).
 ///
 /// Called at startup and available as a Tauri command.
 /// When switching machines, the OS Keychain key changes, making all
 /// credentials encrypted on the old machine undecryptable.
-/// This function detects and removes those stale accounts so the UI
-/// correctly shows services as "disconnected" instead of "connected"
-/// with aeadError on every import attempt.
+/// This function detects and flags those accounts so the UI correctly shows
+/// them as «sin sesión» (reauth needed) instead of "connected" with an
+/// aeadError on every import attempt. The account and its library are kept.
 ///
 /// Returns: (purged_count, vec of purged service names)
 #[tauri::command]
@@ -1328,76 +1426,30 @@ pub async fn purge_stale_credentials(
 ) -> Result<(u32, Vec<String>), String> {
     tracing::info!("purge_stale_credentials: checking for irrecoverable credentials");
 
-    let rows: Vec<(i64, String, String)> = sqlx::query_as(
-        r#"SELECT a.id, s.name, a.credentials_json
-           FROM accounts a
-           JOIN services s ON s.id = a.service_id
-           WHERE a.credentials_json IS NOT NULL"#,
-    )
-    .fetch_all(&state.db)
-    .await
-    .map_err(|e| format!("Database error: {}", e))?;
+    let report = detect_undecryptable_credentials(&state.db).await?;
 
-    let mut purged_count: u32 = 0;
-    let mut purged_services: Vec<String> = Vec::new();
-
-    for (account_id, service_name, ciphertext) in &rows {
-        match crypto::decrypt(ciphertext) {
-            Ok(_) => {
-                // Credentials are valid — this account's encryption key matches
-                tracing::debug!("Account {} ({}) credentials OK", account_id, service_name);
-            }
-            Err(e) if e.contains("Decryption error") || e.contains("aead") => {
-                // Key mismatch — credentials are from a different machine's keychain
-                tracing::warn!(
-                    "Purging stale account {} ({}) — credentials irrecoverable: {}",
-                    account_id,
-                    service_name,
-                    e
-                );
-                let _ = crate::db::write_or_log(
-                    "purge_stale_credentials",
-                    sqlx::query("UPDATE accounts SET credentials_invalid = 1 WHERE id = ?")
-                        .bind(account_id)
-                        .execute(&state.db),
-                )
-                .await;
-                purged_count += 1;
-                purged_services.push(service_name.clone());
-            }
-            Err(e) => {
-                // Other error (Base64, UTF-8, etc.) — also stale, purge
-                tracing::warn!(
-                    "Purging account {} ({}) — credential error: {}",
-                    account_id,
-                    service_name,
-                    e
-                );
-                let _ = crate::db::write_or_log(
-                    "purge_stale_credentials",
-                    sqlx::query("UPDATE accounts SET credentials_invalid = 1 WHERE id = ?")
-                        .bind(account_id)
-                        .execute(&state.db),
-                )
-                .await;
-                purged_count += 1;
-                purged_services.push(service_name.clone());
-            }
-        }
-    }
-
-    if purged_count > 0 {
+    if !report.recovered_services.is_empty() {
         tracing::info!(
-            "Purged {} stale accounts: {:?}. Re-authentication required.",
-            purged_count,
-            purged_services
+            "Recovered {} account(s) whose credentials decrypt again ({:?}).",
+            report.recovered_services.len(),
+            report.recovered_services
         );
-        emit_auth_state_updated("all", "stale_credentials_purged", None);
-    } else {
-        tracing::info!("All account credentials are valid — no purge needed");
     }
 
-    Ok((purged_count, purged_services))
+    if report.undecryptable_account_ids.is_empty() {
+        tracing::info!("All account credentials are valid — no purge needed");
+        return Ok((0, Vec::new()));
+    }
+
+    let purged_count = report.undecryptable_account_ids.len() as u32;
+    tracing::info!(
+        "Flagged {} stale account(s): {:?}. Re-authentication required.",
+        purged_count,
+        report.undecryptable_services
+    );
+    emit_auth_state_updated("all", "stale_credentials_purged", None);
+
+    Ok((purged_count, report.undecryptable_services))
 }
 
 /// Toggle account active status

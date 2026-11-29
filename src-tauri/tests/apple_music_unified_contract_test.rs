@@ -189,6 +189,7 @@ fn songs_only_prefs() -> ImportPreferences {
         library_history: false,
         include_appearances: false,
         force_retry_unavailable: false,
+        only_playlist_ids: None,
     }
 }
 
@@ -349,6 +350,7 @@ async fn apple_run_respects_the_activated_collections() {
         library_history: false,
         include_appearances: false,
         force_retry_unavailable: false,
+        only_playlist_ids: None,
     };
 
     let result = perform_sync_service_with_emitter(
@@ -450,6 +452,7 @@ async fn apple_gaps_are_reported_as_partial() {
         library_history: false,
         include_appearances: false,
         force_retry_unavailable: false,
+        only_playlist_ids: None,
     };
 
     let result = perform_sync_service_with_emitter(
@@ -639,6 +642,7 @@ async fn apple_library_ids_are_not_stored_as_catalog_ids() {
         library_history: false,
         include_appearances: false,
         force_retry_unavailable: false,
+        only_playlist_ids: None,
     };
 
     perform_sync_service_with_emitter(

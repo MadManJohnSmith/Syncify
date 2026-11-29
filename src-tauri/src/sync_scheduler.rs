@@ -523,12 +523,40 @@ fn publish_snapshot(snapshot: SchedulerSnapshot) {
     *snapshot_cell().lock().expect("scheduler snapshot poisoned") = snapshot;
 }
 
+/// Superpone la pausa manual a una instantánea publicada. El bucle publica
+/// cada [`SCHEDULER_TICK_SECS`], pero pausar o reanudar desde IPC (#464) debe
+/// verse de inmediato y no hasta el siguiente tick.
+fn snapshot_with_user_pause(mut snapshot: SchedulerSnapshot) -> SchedulerSnapshot {
+    if USER_PAUSED.load(Ordering::SeqCst) {
+        snapshot.paused = true;
+        snapshot.pause_cause = Some(PauseCause::User);
+    } else if snapshot.pause_cause == Some(PauseCause::User) {
+        // La última publicación ocurrió con la pausa manual activa. Sin las
+        // causas internas solo se puede conservar la que la instantánea sí
+        // conoce; el siguiente tick republica la causa real (offline, entorno).
+        snapshot.pause_cause = if snapshot.auto_sync_enabled {
+            None
+        } else {
+            Some(PauseCause::AutoSyncDisabled)
+        };
+        snapshot.paused = snapshot.pause_cause.is_some();
+    }
+
+    for account in &mut snapshot.accounts {
+        account.paused = snapshot.paused;
+        account.pause_cause = snapshot.pause_cause;
+    }
+    snapshot
+}
+
 /// Latest scheduler state: next turn per account plus the pause cause.
 pub fn scheduler_snapshot() -> SchedulerSnapshot {
-    snapshot_cell()
-        .lock()
-        .expect("scheduler snapshot poisoned")
-        .clone()
+    snapshot_with_user_pause(
+        snapshot_cell()
+            .lock()
+            .expect("scheduler snapshot poisoned")
+            .clone(),
+    )
 }
 
 /// Next turn of one account, if the scheduler already knows it.

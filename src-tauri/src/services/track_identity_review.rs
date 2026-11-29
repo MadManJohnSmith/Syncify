@@ -56,6 +56,7 @@ pub const TRACK_REFERENCE_TABLES: &[(&str, &str)] = &[
     ("lyrics_resolution_failures", "track_id"),
     ("lyrics_restored_formats", "track_id"),
     ("lyrics_versions", "track_id"),
+    ("metadata_reviews", "track_id"),
     ("playback_listens", "track_id"),
     ("player_queue_entries", "track_id"),
     ("playlist_tracks", "track_id"),
@@ -1181,6 +1182,7 @@ async fn merge_supporting_rows(
     .await?;
     merge_lyrics_versions(tx, source_track_id, target_track_id).await?;
     merge_appearances(tx, source_track_id, target_track_id).await?;
+    crate::services::metadata_review::fold_track(tx, source_track_id, target_track_id).await?;
 
     Ok(())
 }
@@ -2347,6 +2349,45 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn el_merge_traslada_las_revisiones_de_metadatos_a_la_pista_elegida() {
+        use crate::services::metadata_review::{open_reviews, MetadataConflict, MetadataField};
+
+        let pool = pool().await;
+        let (service_id, account_id) = account(&pool, "deezer").await;
+        let target = track(&pool, "Twice", "Same Song", 200_000, None).await;
+        let imported = track(&pool, "Twice", "Same Song", 200_400, None).await;
+        let mut conn = pool.acquire().await.unwrap();
+        open_reviews(
+            &mut conn,
+            &[MetadataConflict {
+                track_id: imported,
+                field: MetadataField::Year,
+                service_id,
+                account_id: Some(account_id),
+                service_track_id: "item-1".to_string(),
+                local_value: "1999".to_string(),
+                provider_value: "2001".to_string(),
+            }],
+        )
+        .await
+        .unwrap();
+        drop(conn);
+
+        let mut tx = pool.begin().await.unwrap();
+        merge_supporting_rows(&mut tx, imported, target)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+
+        let rows: Vec<(i64, String)> =
+            sqlx::query_as("SELECT track_id, status FROM metadata_reviews")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(rows, vec![(target, "dismissed".to_string())]);
     }
 
     fn lyrics_version(track_id: i64, content: &str) -> NewLyricsVersion {

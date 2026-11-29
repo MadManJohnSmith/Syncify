@@ -8,7 +8,7 @@
         </div>
         <div>
           <h3 class="text-lg font-bold text-gray-900 dark:text-white">Export Library Backup</h3>
-          <p class="text-sm text-text-secondary">Export your complete library, favorites, playlists, and metadata to a portable JSON backup file.</p>
+          <p class="text-sm text-text-secondary">Export your complete library, favorites, playlists, settings, and account metadata to a portable JSON backup file.</p>
         </div>
       </div>
 
@@ -22,6 +22,10 @@
           {{ isExporting ? 'Exporting...' : 'Export Backup File' }}
         </button>
       </div>
+
+      <p class="text-xs text-text-secondary" data-testid="backup-secrets-note">
+        The backup never contains credentials or webview profiles. Restoring it on another machine keeps your accounts, but you must reconnect each service to start a new session.
+      </p>
 
       <div v-if="lastExportResult" class="p-4 bg-emerald-500/10 border border-emerald-500/30 rounded-xl space-y-1">
         <p class="text-sm font-semibold text-emerald-600 dark:text-emerald-400 flex items-center gap-2">
@@ -43,7 +47,7 @@
         </div>
         <div>
           <h3 class="text-lg font-bold text-gray-900 dark:text-white">Import Library Backup</h3>
-          <p class="text-sm text-text-secondary">Restore your library from a previous Syncify backup file (.json) with integrity verification and atomic rollback.</p>
+          <p class="text-sm text-text-secondary">Restore your library, settings, and accounts from a previous Syncify backup file (.json) with integrity verification and atomic rollback. Credentials and profiles are never restored: reconnect each account afterwards.</p>
         </div>
       </div>
 
@@ -98,6 +102,36 @@
           <span class="material-symbols-outlined text-[18px]">check_circle</span>
           {{ lastImportResult.message }}
         </p>
+        <p v-if="lastImportResult.settings_rows_restored > 0 || lastImportResult.accounts_restored > 0" class="text-xs text-text-secondary">
+          Restored {{ lastImportResult.accounts_restored }} account(s) and {{ lastImportResult.settings_rows_restored }} settings row(s).
+        </p>
+
+        <!-- ADR-0007 decisión 11: las cuentas viajan sin credenciales ni
+             perfiles; tras restaurar hay que reautenticar. -->
+        <div
+          v-if="accountsAwaitingReauth.length > 0"
+          class="mt-2 p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 space-y-1.5"
+          data-testid="backup-awaiting-reauth"
+          role="status"
+        >
+          <p class="text-xs font-semibold text-amber-600 dark:text-amber-400 flex items-center gap-1.5">
+            <span class="material-symbols-outlined text-[16px]">key_off</span>
+            {{ accountsAwaitingReauth.length }} account(s) are without session
+          </p>
+          <p class="text-xs text-text-secondary">
+            No credentials or profiles were restored for
+            <span class="font-medium">{{ accountsAwaitingReauth.join(', ') }}</span>.
+            Your library is intact; reconnect each account to start a new session.
+          </p>
+          <RouterLink
+            to="/accounts"
+            data-testid="backup-reauth-link"
+            class="inline-flex items-center gap-1 text-xs font-semibold text-primary hover:underline"
+          >
+            Re-authenticate accounts
+            <span class="material-symbols-outlined text-[14px]">arrow_forward</span>
+          </RouterLink>
+        </div>
       </div>
     </div>
 
@@ -322,7 +356,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive } from 'vue'
+import { ref, reactive, computed } from 'vue'
 import {
   exportLibrary,
   importLibrary,
@@ -366,6 +400,10 @@ function saveStoredJson(key: string, val: any) {
 const lastExportResult = ref<ExportLibraryResult | null>(loadStoredJson<ExportLibraryResult>(STORAGE_EXPORT_KEY))
 const lastImportResult = ref<ImportLibraryResult | null>(loadStoredJson<ImportLibraryResult>(STORAGE_IMPORT_KEY))
 const lastReconcileReport = ref<LibraryReconciliationReport | null>(loadStoredJson<LibraryReconciliationReport>(STORAGE_RECONCILE_KEY))
+
+// Un resultado persistido por una versión anterior no trae el campo nuevo:
+// normalizar aquí evita romper el render con un `undefined.length`.
+const accountsAwaitingReauth = computed(() => lastImportResult.value?.accounts_awaiting_reauth ?? [])
 
 const reconcileOptions = reactive<ReconciliationOptions>({
   dryRun: true,

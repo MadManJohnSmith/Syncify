@@ -97,17 +97,27 @@ fn service_sync_gates() -> &'static std::sync::Mutex<HashMap<String, Arc<Mutex<(
 /// ya impide que dos instancias escriban la misma cuenta a la vez; la puerta
 /// no sustituye ese `flock`, lo complementa.
 pub async fn acquire_service_sync_gate(service: &str) -> OwnedMutexGuard<()> {
-    let gate = {
-        let mut gates = service_sync_gates()
-            .lock()
-            .expect("service sync gate registry poisoned");
-        Arc::clone(
-            gates
-                .entry(service.to_lowercase())
-                .or_insert_with(|| Arc::new(Mutex::new(()))),
-        )
-    };
-    gate.lock_owned().await
+    service_sync_gate(service).lock_owned().await
+}
+
+fn service_sync_gate(service: &str) -> Arc<Mutex<()>> {
+    let mut gates = service_sync_gates()
+        .lock()
+        .expect("service sync gate registry poisoned");
+    Arc::clone(
+        gates
+            .entry(service.to_lowercase())
+            .or_insert_with(|| Arc::new(Mutex::new(()))),
+    )
+}
+
+/// ¿Tiene el servicio una corrida activa en este momento? (#78)
+///
+/// Es un aviso, no una reserva: no toma la puerta, así que la respuesta puede
+/// quedar vieja en cuanto vuelve. El sync manual lo usa para decir «en cola»
+/// antes de esperar su turno en [`acquire_service_sync_gate`].
+pub fn service_sync_gate_busy(service: &str) -> bool {
+    service_sync_gate(service).try_lock().is_err()
 }
 
 /// Centralized Concurrency Manager
@@ -409,6 +419,20 @@ mod tests {
             vec!["primera".to_string(), "segunda".to_string()],
             "la puerta encola: la primera termina antes de que arranque la segunda"
         );
+    }
+
+    #[tokio::test]
+    async fn test_service_sync_gate_busy_refleja_la_corrida_activa() {
+        assert!(!service_sync_gate_busy("gate-test-qobuz-3"));
+        let first = acquire_service_sync_gate("gate-test-qobuz-3").await;
+        assert!(service_sync_gate_busy("gate-test-qobuz-3"));
+        assert!(
+            service_sync_gate_busy("GATE-TEST-QOBUZ-3"),
+            "la clave no distingue mayúsculas"
+        );
+        assert!(!service_sync_gate_busy("gate-test-deezer-3"));
+        drop(first);
+        assert!(!service_sync_gate_busy("gate-test-qobuz-3"));
     }
 
     #[tokio::test]

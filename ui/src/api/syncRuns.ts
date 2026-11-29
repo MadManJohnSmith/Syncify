@@ -8,6 +8,7 @@
  */
 
 import { invokeCommand } from './tauri';
+import type { ServiceSyncResult } from './types/migration';
 
 /** Una corrida de sincronización tal como la devuelve el backend. */
 export interface SyncRunRecord {
@@ -107,7 +108,23 @@ export async function getSyncRunCoverage(runId: number): Promise<SyncRunCollecti
     return invokeCommand<SyncRunCollectionCoverage[]>('get_sync_run_coverage', { runId });
 }
 
+/**
+ * Alcances del sync manual de una cuenta (issue #78, ADR-0006 decisión 25):
+ * la cuenta entera o una sola colección.
+ */
+export type ManualSyncScope = 'account' | 'favorites' | 'playlists' | 'albums' | 'artists';
+
+/**
+ * Sincroniza una cuenta con el alcance pedido por el orquestador común. Si el
+ * servicio ya tiene una corrida activa, la petición espera su turno (fase
+ * `queued` en `sync-progress`); otro servicio corre en paralelo.
+ */
+export async function syncAccountScope(accountId: number, scope: ManualSyncScope): Promise<ServiceSyncResult> {
+    return invokeCommand<ServiceSyncResult>('sync_account_scope', { accountId, scope });
+}
+
 export const syncRunsApi = {
+    syncAccountScope,
     startSyncRun,
     cancelSyncRun,
     getSyncRun,

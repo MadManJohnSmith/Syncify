@@ -530,6 +530,43 @@ pub struct ImportPreferences {
     pub include_appearances: bool,
     #[serde(default)]
     pub force_retry_unavailable: bool,
+    /// #78 (ADR-0006, decisión 25): refresco de playlists individuales. `None`
+    /// recorre todas las playlists de la cuenta; `Some(ids)` expande solo las
+    /// playlists con esos ids del proveedor y no barre el resto.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only_playlist_ids: Option<Vec<String>>,
+}
+
+impl ImportPreferences {
+    /// ¿Entra esta playlist del proveedor en el alcance de la corrida? Sin
+    /// filtro entran todas; con filtro, solo los ids pedidos.
+    pub fn includes_playlist(&self, provider_playlist_id: &str) -> bool {
+        match &self.only_playlist_ids {
+            None => true,
+            Some(ids) => ids
+                .iter()
+                .any(|id| id.trim() == provider_playlist_id.trim()),
+        }
+    }
+
+    /// Colecciones de `account_import_counts` que esta corrida recorre
+    /// enteras. Solo esas pueden degradarse a parcial al empezar y
+    /// certificarse al terminar: una corrida de alcance parcial no toca la
+    /// cobertura de lo que no barrió, y refrescar una playlist no es barrer
+    /// la colección de playlists.
+    pub fn swept_count_collections(&self) -> Vec<&'static str> {
+        let mut swept = Vec::new();
+        if self.favorite_tracks {
+            swept.push("favorites");
+        }
+        if self.favorite_albums {
+            swept.push("albums");
+        }
+        if self.playlists && self.only_playlist_ids.is_none() {
+            swept.push("playlists");
+        }
+        swept
+    }
 }
 
 /// Honest, secret-free summary of WHAT KIND of credential an account has stored.
@@ -608,6 +645,7 @@ impl Default for ImportPreferences {
             library_history: false,
             include_appearances: false,
             force_retry_unavailable: false,
+            only_playlist_ids: None,
         }
     }
 }
@@ -750,6 +788,10 @@ pub struct ServiceSyncResult {
     #[serde(default, alias = "warnings")]
     pub warnings: Vec<String>,
     pub errors: Vec<String>,
+    /// #78: alcance de la corrida manual (`account`, una colección o
+    /// `playlist`). `None` en las corridas que no pasan por ese contrato.
+    #[serde(default)]
+    pub scope: Option<String>,
 }
 
 /// Parsed URL result from streaming service, including enqueued item info

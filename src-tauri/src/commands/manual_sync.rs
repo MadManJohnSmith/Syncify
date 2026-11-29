@@ -1,0 +1,534 @@
+//! Granularidad del sync manual (issue #78, ADR-0006 decisiones 25 y 31).
+//!
+//! Tres alcances, todos por el orquestador común
+//! (`perform_sync_service_with_emitter`):
+//!
+//! - **cuenta**: las colecciones que el servicio tiene activadas;
+//! - **colección**: solo favoritos, solo playlists, solo álbumes o solo
+//!   artistas de una cuenta;
+//! - **playlist individual**: el listado de playlists se recorre, pero solo se
+//!   expande la pedida, en cada cuenta que la aporta.
+//!
+//! El encolado no vive aquí: la puerta por servicio del orquestador serializa
+//! las peticiones del mismo servicio y deja correr en paralelo las de
+//! servicios distintos. Lo que este módulo decide es el alcance: qué
+//! preferencias ve la corrida y qué colecciones puede certificar al terminar
+//! (`ImportPreferences::swept_count_collections`).
+
+use crate::commands::{
+    perform_get_service_import_preferences, perform_sync_service_with_emitter, AppState,
+    ImportPreferences, ServiceSyncResult, SyncProgressEmitter, SyncProgressEvent,
+};
+use crate::sync::source::SyncScope;
+use serde::Serialize;
+use tauri::State;
+
+/// Alcance de una petición manual sobre una cuenta.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManualSyncScope {
+    Account,
+    Collection(SyncScope),
+}
+
+impl ManualSyncScope {
+    /// `account` o el literal de una colección del contrato.
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        let raw = raw.trim();
+        if raw == "account" {
+            return Ok(ManualSyncScope::Account);
+        }
+        SyncScope::parse(raw)
+            .map(ManualSyncScope::Collection)
+            .ok_or_else(|| format!("Unsupported: unknown sync scope '{}'", raw))
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ManualSyncScope::Account => "account",
+            ManualSyncScope::Collection(scope) => scope.as_str(),
+        }
+    }
+}
+
+/// Alcance del refresco de una playlist en el resultado.
+pub const PLAYLIST_SCOPE: &str = "playlist";
+
+/// Colecciones que un proveedor no expone: pedirlas sería simular una
+/// colección que no existe (ADR-0006, decisión 7). SoundCloud solo publica
+/// likes y playlists propias; el importador de Apple Music no recorre
+/// artistas.
+fn collection_unsupported(service: &str, scope: SyncScope) -> bool {
+    matches!(
+        (service, scope),
+        ("soundcloud", SyncScope::Albums)
+            | ("soundcloud", SyncScope::Artists)
+            | ("apple_music", SyncScope::Artists)
+    )
+}
+
+/// Proveedores cuyo importador de playlists no admite expandir una sola.
+fn playlist_refresh_unsupported(service: &str) -> bool {
+    service == "apple_music"
+}
+
+/// Preferencias de la corrida para un alcance. La cuenta conserva las del
+/// servicio; una colección enciende solo su interruptor (y nada de compras ni
+/// historial). Las apariciones siguen la preferencia del servicio porque son
+/// evidencia de playlists, no una colección aparte.
+pub fn scoped_preferences(base: ImportPreferences, scope: ManualSyncScope) -> ImportPreferences {
+    let collection = match scope {
+        ManualSyncScope::Account => return base,
+        ManualSyncScope::Collection(collection) => collection,
+    };
+    ImportPreferences {
+        favorite_tracks: collection == SyncScope::Favorites,
+        playlists: collection == SyncScope::Playlists,
+        favorite_albums: collection == SyncScope::Albums,
+        favorite_artists: collection == SyncScope::Artists,
+        purchases: false,
+        library_history: false,
+        only_playlist_ids: None,
+        ..base
+    }
+}
+
+/// Preferencias para refrescar solo estas playlists del proveedor.
+pub fn playlist_preferences(
+    base: ImportPreferences,
+    provider_playlist_ids: Vec<String>,
+) -> ImportPreferences {
+    ImportPreferences {
+        favorite_tracks: false,
+        playlists: true,
+        favorite_albums: false,
+        favorite_artists: false,
+        purchases: false,
+        library_history: false,
+        only_playlist_ids: Some(provider_playlist_ids),
+        ..base
+    }
+}
+
+async fn service_of_account(db: &sqlx::SqlitePool, account_id: i64) -> Result<String, String> {
+    let name: Option<String> = sqlx::query_scalar(
+        "SELECT s.name FROM accounts a JOIN services s ON s.id = a.service_id WHERE a.id = ?",
+    )
+    .bind(account_id)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| format!("Account lookup error: {}", e))?;
+    name.map(|n| n.to_lowercase())
+        .ok_or_else(|| format!("AccountNotFound: account {} does not exist", account_id))
+}
+
+/// Lanza la corrida por el orquestador. Si el servicio ya tiene una corrida
+/// activa, primero avisa con la fase `queued` de `sync-progress`: la petición
+/// espera su turno en la puerta del orquestador y no cancela a la que corre
+/// (ADR-0006, decisión 31). El aviso sale de aquí y no del orquestador para
+/// no alterar la secuencia de eventos de los demás llamadores.
+async fn run_or_queue<E: SyncProgressEmitter>(
+    db: &sqlx::SqlitePool,
+    service: &str,
+    account_id: i64,
+    prefs: ImportPreferences,
+    emitter: Option<&E>,
+) -> Result<ServiceSyncResult, String> {
+    if let Some(emitter) = emitter {
+        if crate::services::concurrency_manager::service_sync_gate_busy(service) {
+            emitter.emit_sync_progress(&SyncProgressEvent::running(
+                service,
+                Some(account_id),
+                "queued",
+                0,
+                None,
+                format!("Waiting for the running {} sync to finish...", service),
+                0,
+                0,
+            ));
+        }
+    }
+    perform_sync_service_with_emitter(db, service, Some(account_id), Some(prefs), emitter).await
+}
+
+/// Sincroniza una cuenta con el alcance pedido. La participación de la
+/// cuenta no se consulta: un sync manual siempre puede forzar una corrida
+/// (ADR-0006, decisión 4).
+pub async fn perform_sync_account_scope<E: SyncProgressEmitter>(
+    db: &sqlx::SqlitePool,
+    account_id: i64,
+    scope: ManualSyncScope,
+    emitter: Option<&E>,
+) -> Result<ServiceSyncResult, String> {
+    let service = service_of_account(db, account_id).await?;
+    if let ManualSyncScope::Collection(collection) = scope {
+        if collection_unsupported(&service, collection) {
+            return Err(format!(
+                "Unsupported: {} does not expose the {} collection",
+                service,
+                collection.as_str()
+            ));
+        }
+    }
+    let base = perform_get_service_import_preferences(db, &service).await?;
+    let prefs = scoped_preferences(base, scope);
+    let mut result = run_or_queue(db, &service, account_id, prefs, emitter).await?;
+    result.scope = Some(scope.as_str().to_string());
+    Ok(result)
+}
+
+/// Una fuente remota de la playlist: la cuenta que la aporta y su id en el
+/// proveedor.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct PlaylistRefreshTarget {
+    pub account_id: i64,
+    pub service: String,
+    pub provider_playlist_id: String,
+}
+
+/// Fuentes remotas de una playlist local. Una playlist canónica puede tener
+/// varias (ADR-0006, decisión 34); las filas legadas sin `playlist_sources`
+/// aportan la suya desde `playlists`.
+pub async fn playlist_refresh_targets(
+    db: &sqlx::SqlitePool,
+    playlist_id: i64,
+) -> Result<Vec<PlaylistRefreshTarget>, String> {
+    let live: Option<i64> =
+        sqlx::query_scalar("SELECT id FROM playlists WHERE id = ? AND deleted_at IS NULL")
+            .bind(playlist_id)
+            .fetch_optional(db)
+            .await
+            .map_err(|e| format!("Playlist lookup error: {}", e))?;
+    if live.is_none() {
+        return Err(format!(
+            "PlaylistNotFound: playlist {} does not exist",
+            playlist_id
+        ));
+    }
+    sqlx::query_as(
+        "SELECT ps.account_id AS account_id, LOWER(s.name) AS service,
+                TRIM(ps.service_playlist_id) AS provider_playlist_id
+         FROM playlist_sources ps
+         JOIN accounts a ON a.id = ps.account_id
+         JOIN services s ON s.id = a.service_id
+         WHERE ps.playlist_id = ? AND TRIM(ps.service_playlist_id) <> ''
+         UNION
+         SELECT p.account_id, LOWER(s.name), TRIM(p.service_playlist_id)
+         FROM playlists p
+         JOIN accounts a ON a.id = p.account_id
+         JOIN services s ON s.id = a.service_id
+         WHERE p.id = ? AND TRIM(IFNULL(p.service_playlist_id, '')) <> ''
+         ORDER BY 1, 3",
+    )
+    .bind(playlist_id)
+    .bind(playlist_id)
+    .fetch_all(db)
+    .await
+    .map_err(|e| format!("Playlist source lookup error: {}", e))
+}
+
+/// Resultado del refresco en una cuenta.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct PlaylistSourceRefresh {
+    pub account_id: i64,
+    pub service: String,
+    /// `completed` | `partial` | `failed` | `unsupported`.
+    pub status: String,
+    pub message: String,
+    /// Playlists expandidas en esta cuenta (0 si el proveedor ya no la lista).
+    pub playlists_refreshed: u64,
+    pub tracks_imported: u64,
+    pub errors: Vec<String>,
+}
+
+/// Resultado del refresco de una playlist en todas sus fuentes.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct PlaylistRefreshResult {
+    pub playlist_id: i64,
+    pub scope: String,
+    pub sources: Vec<PlaylistSourceRefresh>,
+}
+
+fn source_outcome(
+    account_id: i64,
+    service: &str,
+    result: ServiceSyncResult,
+) -> PlaylistSourceRefresh {
+    let mut errors = result.errors;
+    if result.playlists_total == 0 {
+        errors.push(format!(
+            "PlaylistNotFound: {} no longer lists this playlist for account {}",
+            service, account_id
+        ));
+    }
+    let status = if result.playlists_total == 0 || !result.success {
+        "failed"
+    } else if errors.is_empty() {
+        "completed"
+    } else {
+        "partial"
+    };
+    PlaylistSourceRefresh {
+        account_id,
+        service: service.to_string(),
+        status: status.to_string(),
+        message: result.message,
+        playlists_refreshed: result.playlists_total,
+        tracks_imported: result.imported_tracks_total,
+        errors,
+    }
+}
+
+/// Refresca una playlist en cada cuenta que la aporta, sin barrer esas
+/// cuentas. Las fuentes de servicios distintos corren en paralelo; las del
+/// mismo servicio esperan su turno en la puerta del orquestador.
+pub async fn perform_refresh_playlist<E: SyncProgressEmitter + Sync>(
+    db: &sqlx::SqlitePool,
+    playlist_id: i64,
+    emitter: Option<&E>,
+) -> Result<PlaylistRefreshResult, String> {
+    let targets = playlist_refresh_targets(db, playlist_id).await?;
+    if targets.is_empty() {
+        return Err(format!(
+            "NotRemote: playlist {} has no provider source to refresh",
+            playlist_id
+        ));
+    }
+
+    // Una corrida por cuenta, con todos los ids que esa cuenta aporta.
+    let mut by_account: Vec<(i64, String, Vec<String>)> = Vec::new();
+    for target in targets {
+        match by_account
+            .iter_mut()
+            .find(|(id, _, _)| *id == target.account_id)
+        {
+            Some((_, _, ids)) => ids.push(target.provider_playlist_id),
+            None => by_account.push((
+                target.account_id,
+                target.service,
+                vec![target.provider_playlist_id],
+            )),
+        }
+    }
+
+    let runs = by_account.into_iter().map(|(account_id, service, ids)| async move {
+        if playlist_refresh_unsupported(&service) {
+            return PlaylistSourceRefresh {
+                account_id,
+                service: service.clone(),
+                status: "unsupported".to_string(),
+                message: format!(
+                    "{} cannot refresh a single playlist yet; sync the playlists collection instead",
+                    service
+                ),
+                playlists_refreshed: 0,
+                tracks_imported: 0,
+                errors: Vec::new(),
+            };
+        }
+        let outcome = async {
+            let base = perform_get_service_import_preferences(db, &service).await?;
+            let prefs = playlist_preferences(base, ids);
+            run_or_queue(db, &service, account_id, prefs, emitter).await
+        }
+        .await;
+        match outcome {
+            Ok(result) => source_outcome(account_id, &service, result),
+            Err(error) => PlaylistSourceRefresh {
+                account_id,
+                service: service.clone(),
+                status: "failed".to_string(),
+                message: error.clone(),
+                playlists_refreshed: 0,
+                tracks_imported: 0,
+                errors: vec![error],
+            },
+        }
+    });
+    let sources = futures::future::join_all(runs).await;
+
+    Ok(PlaylistRefreshResult {
+        playlist_id,
+        scope: PLAYLIST_SCOPE.to_string(),
+        sources,
+    })
+}
+
+/// «Sync ahora» de una cuenta con alcance: `account`, `favorites`,
+/// `playlists`, `albums` o `artists`.
+#[tauri::command]
+pub async fn sync_account_scope(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    account_id: i64,
+    scope: String,
+) -> Result<ServiceSyncResult, String> {
+    let scope = ManualSyncScope::parse(&scope)?;
+    perform_sync_account_scope(&state.db, account_id, scope, Some(&app)).await
+}
+
+/// Refresco de una playlist individual desde su ficha.
+#[tauri::command]
+pub async fn refresh_playlist(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    playlist_id: i64,
+) -> Result<PlaylistRefreshResult, String> {
+    perform_refresh_playlist(&state.db, playlist_id, Some(&app)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn all_on() -> ImportPreferences {
+        ImportPreferences {
+            service_name: "qobuz".to_string(),
+            favorite_tracks: true,
+            favorite_albums: true,
+            favorite_artists: true,
+            playlists: true,
+            purchases: true,
+            library_history: true,
+            include_appearances: true,
+            force_retry_unavailable: false,
+            only_playlist_ids: None,
+        }
+    }
+
+    #[test]
+    fn parse_acepta_cuenta_y_las_cuatro_colecciones() {
+        assert_eq!(
+            ManualSyncScope::parse("account"),
+            Ok(ManualSyncScope::Account)
+        );
+        for (raw, scope) in [
+            ("favorites", SyncScope::Favorites),
+            ("playlists", SyncScope::Playlists),
+            ("albums", SyncScope::Albums),
+            ("artists", SyncScope::Artists),
+        ] {
+            assert_eq!(
+                ManualSyncScope::parse(raw),
+                Ok(ManualSyncScope::Collection(scope))
+            );
+            assert_eq!(ManualSyncScope::Collection(scope).as_str(), raw);
+        }
+        assert!(ManualSyncScope::parse("purchases")
+            .unwrap_err()
+            .starts_with("Unsupported:"));
+    }
+
+    #[test]
+    fn la_cuenta_conserva_las_preferencias_del_servicio() {
+        let prefs = scoped_preferences(all_on(), ManualSyncScope::Account);
+        assert!(prefs.favorite_tracks && prefs.playlists && prefs.purchases);
+        assert_eq!(
+            prefs.swept_count_collections(),
+            vec!["favorites", "albums", "playlists"]
+        );
+    }
+
+    #[test]
+    fn cada_coleccion_enciende_solo_su_interruptor() {
+        let cases = [
+            (
+                SyncScope::Favorites,
+                [true, false, false, false],
+                vec!["favorites"],
+            ),
+            (
+                SyncScope::Playlists,
+                [false, true, false, false],
+                vec!["playlists"],
+            ),
+            (
+                SyncScope::Albums,
+                [false, false, true, false],
+                vec!["albums"],
+            ),
+            (SyncScope::Artists, [false, false, false, true], vec![]),
+        ];
+        for (scope, [fav, pl, alb, art], swept) in cases {
+            let prefs = scoped_preferences(all_on(), ManualSyncScope::Collection(scope));
+            assert_eq!(
+                [
+                    prefs.favorite_tracks,
+                    prefs.playlists,
+                    prefs.favorite_albums,
+                    prefs.favorite_artists
+                ],
+                [fav, pl, alb, art],
+                "{:?}",
+                scope
+            );
+            assert!(!prefs.purchases && !prefs.library_history);
+            assert!(
+                prefs.include_appearances,
+                "las apariciones siguen al servicio"
+            );
+            assert_eq!(prefs.swept_count_collections(), swept, "{:?}", scope);
+        }
+    }
+
+    #[test]
+    fn una_playlist_no_certifica_la_coleccion_de_playlists() {
+        let prefs = playlist_preferences(all_on(), vec!["702".to_string()]);
+        assert!(prefs.playlists && !prefs.favorite_tracks && !prefs.favorite_albums);
+        assert!(prefs.includes_playlist("702"));
+        assert!(prefs.includes_playlist(" 702 "));
+        assert!(!prefs.includes_playlist("701"));
+        assert!(prefs.swept_count_collections().is_empty());
+        assert!(all_on().includes_playlist("cualquiera"));
+    }
+
+    #[test]
+    fn colecciones_que_el_proveedor_no_expone() {
+        assert!(collection_unsupported("soundcloud", SyncScope::Albums));
+        assert!(collection_unsupported("soundcloud", SyncScope::Artists));
+        assert!(!collection_unsupported("soundcloud", SyncScope::Playlists));
+        assert!(collection_unsupported("apple_music", SyncScope::Artists));
+        assert!(!collection_unsupported("qobuz", SyncScope::Artists));
+        assert!(playlist_refresh_unsupported("apple_music"));
+        assert!(!playlist_refresh_unsupported("spotify"));
+    }
+
+    #[test]
+    fn una_fuente_que_ya_no_lista_la_playlist_falla_con_motivo() {
+        let missing = source_outcome(
+            7,
+            "qobuz",
+            ServiceSyncResult {
+                success: true,
+                playlists_total: 0,
+                ..Default::default()
+            },
+        );
+        assert_eq!(missing.status, "failed");
+        assert!(missing.errors[0].starts_with("PlaylistNotFound:"));
+
+        let refreshed = source_outcome(
+            7,
+            "qobuz",
+            ServiceSyncResult {
+                success: true,
+                playlists_total: 1,
+                imported_tracks_total: 3,
+                ..Default::default()
+            },
+        );
+        assert_eq!(refreshed.status, "completed");
+        assert_eq!(refreshed.tracks_imported, 3);
+
+        let gaps = source_outcome(
+            7,
+            "qobuz",
+            ServiceSyncResult {
+                success: true,
+                playlists_total: 1,
+                errors: vec!["page 2 failed".to_string()],
+                ..Default::default()
+            },
+        );
+        assert_eq!(gaps.status, "partial");
+    }
+}

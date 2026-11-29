@@ -161,6 +161,7 @@ fn prefs_solo_favoritos() -> ImportPreferences {
         library_history: false,
         include_appearances: false,
         force_retry_unavailable: false,
+        only_playlist_ids: None,
     }
 }
 

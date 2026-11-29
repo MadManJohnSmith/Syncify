@@ -134,6 +134,92 @@ export interface MigrationPreviewResult {
     playlists: PlaylistPreview[];
 }
 
+// ==============================================
+// M03a/M03b (#423/#424): preview paginado y preflight
+// ==============================================
+
+/** One destination and the account chosen for it (`null` = backend default). */
+export interface MigrationPreviewDestination {
+    service: string;
+    accountId: number | null;
+}
+
+/** Source count of one collection. */
+export interface MigrationCollectionCount {
+    collection: MigrationCollection;
+    total: number;
+}
+
+/** One collection × destination cell of the preview projection. */
+export interface MigrationDestinationCollectionCount {
+    collection: MigrationCollection;
+    /** Items the destination would receive; zero when unsupported or not requested. */
+    total: number;
+    supported: boolean;
+    requested: boolean;
+    /** Readable explanation when the cell cannot be transferred. */
+    reason: string | null;
+}
+
+/** Projection of the source collections over one destination. */
+export interface MigrationDestinationCount {
+    destination_service: string;
+    destination_account_id: number | null;
+    total: number;
+    collections: MigrationDestinationCollectionCount[];
+}
+
+/** One item of a preview page. */
+export interface MigrationPreviewItem {
+    collection: MigrationCollection;
+    external_id: string;
+    title: string;
+    subtitle: string | null;
+    playlist_id: string | null;
+    playlist_name: string | null;
+}
+
+/**
+ * One page of the paginated preview. `counts` and `destinations` only come on
+ * the first page (cursor `None`); later pages carry items only.
+ */
+export interface MigrationPreviewPage {
+    items: MigrationPreviewItem[];
+    next_cursor: string | null;
+    cancelled: boolean;
+    counts: MigrationCollectionCount[];
+    destinations: MigrationDestinationCount[];
+}
+
+/** What a preflight issue checks. */
+export type MigrationPreflightCheck = 'schema' | 'credentials' | 'capability';
+
+/** One readable preflight blocking reason. */
+export interface MigrationPreflightIssue {
+    check: MigrationPreflightCheck;
+    message: string;
+}
+
+/** Preflight of one destination: resolved account and what blocks it. */
+export interface MigrationPreflightDestination {
+    destination_service: string;
+    destination_account_id: number | null;
+    ready: boolean;
+    issues: MigrationPreflightIssue[];
+}
+
+/**
+ * Full preflight result. `ready` is the conjunction of schema, source account
+ * and every destination; `schema_issues`/`source_issues` carry their reasons.
+ */
+export interface MigrationPreflightReport {
+    schema_version: number;
+    ready: boolean;
+    schema_issues: MigrationPreflightIssue[];
+    source_issues: MigrationPreflightIssue[];
+    destinations: MigrationPreflightDestination[];
+}
+
 export interface PlaylistPreview {
     id: string;
     name: string;
@@ -191,6 +277,8 @@ export interface ImportPreferences {
     purchases: boolean;
     library_history: boolean;
     include_appearances: boolean;
+    /** #78: refresco de playlists individuales (ids del proveedor); ausente = todas. */
+    only_playlist_ids?: string[] | null;
 }
 
 export interface ServiceSyncResult {
@@ -246,6 +334,8 @@ export interface ServiceSyncResult {
     tracks_expansion_failed?: number;
     tracksExpansionFailed?: number;
     errors: string[];
+    /** #78: alcance de la corrida manual (`account`, una colección o `playlist`). */
+    scope?: string | null;
 }
 
 export interface ServiceAuthStatus {
