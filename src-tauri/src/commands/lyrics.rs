@@ -231,15 +231,197 @@ pub async fn perform_test_lyrics_source(
 /// Sonda tipada de una Fuente de letras (LY04a): `ok`, `missing_credential` o
 /// `source_unavailable` con el detalle del fallo.
 ///
-/// El registro en `generate_handler!` y el consumidor de UI aterrizan con
-/// LY04b (#419): registrar el comando antes de que `ui/src` lo invoque rompería
-/// la puerta IN-5 de comandos huérfanos (`dead_commands_hygiene_test`).
+/// Registrado y consumido por Ajustes desde LY04b (#419).
 #[tauri::command]
 pub async fn test_lyrics_source(
     state: State<'_, AppState>,
     provider_id: String,
 ) -> Result<syncify_lyrics_engine::LyricsSourceProbe, String> {
     perform_test_lyrics_source(&state.db, &provider_id).await
+}
+
+// ==============================================
+// LYRICS SOURCE CREDENTIALS (LY04b, #419)
+// ==============================================
+
+/// Estado público de la credencial de una Fuente de letras. Nunca transporta el
+/// secreto: solo si hay credencial utilizable, una máscara y su procedencia.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LyricsSourceCredentialStatus {
+    pub provider_id: String,
+    pub setting_key: String,
+    pub credential_required: bool,
+    pub configured: bool,
+    /// Máscara del tipo `••••ab12`; `None` cuando no hay credencial.
+    pub masked: Option<String>,
+    /// `settings` (guardada), `env` (variable de respaldo) o `none`.
+    pub source: String,
+}
+
+const LYRICS_CREDENTIAL_MASK_PREFIX: &str = "••••";
+
+/// Máscara de una credencial; nunca expone más de los últimos cuatro caracteres.
+fn mask_lyrics_source_credential(secret: &str) -> String {
+    let chars: Vec<char> = secret.trim().chars().collect();
+    if chars.is_empty() {
+        return String::new();
+    }
+    if chars.len() <= 4 {
+        return LYRICS_CREDENTIAL_MASK_PREFIX.to_string();
+    }
+    let tail: String = chars[chars.len() - 4..].iter().collect();
+    format!("{}{}", LYRICS_CREDENTIAL_MASK_PREFIX, tail)
+}
+
+/// Un formulario que reenvía la máscara no puede borrar el secreto guardado.
+fn is_masked_lyrics_source_credential(value: &str) -> bool {
+    value.trim().starts_with(LYRICS_CREDENTIAL_MASK_PREFIX)
+}
+
+fn lyrics_source_credential_status(
+    spec: &syncify_lyrics_engine::LyricsSourceProbeSpec,
+    plaintext: Option<&str>,
+    source: &str,
+) -> LyricsSourceCredentialStatus {
+    let masked = plaintext.map(mask_lyrics_source_credential);
+    LyricsSourceCredentialStatus {
+        provider_id: spec.provider_id.to_string(),
+        setting_key: spec.setting_key.to_string(),
+        credential_required: spec.credential_required,
+        configured: masked.is_some(),
+        masked,
+        source: source.to_string(),
+    }
+}
+
+fn lyrics_source_spec(
+    provider_id: &str,
+) -> Result<&'static syncify_lyrics_engine::LyricsSourceProbeSpec, String> {
+    syncify_lyrics_engine::lyrics_source_probe_spec(provider_id).ok_or_else(|| {
+        format!(
+            "Lyrics source '{}' declares no credential probe",
+            provider_id
+        )
+    })
+}
+
+/// Presencia y máscara de la credencial de una Fuente. Resolución
+/// «guardada > entorno», la misma que aplica la sonda de LY04a.
+pub async fn perform_get_lyrics_source_credential_status(
+    db: &crate::DbPool,
+    provider_id: &str,
+) -> Result<LyricsSourceCredentialStatus, String> {
+    let spec = lyrics_source_spec(provider_id)?;
+    if let Some(stored) = load_lyrics_source_credential(db, spec.setting_key).await? {
+        return Ok(lyrics_source_credential_status(
+            spec,
+            Some(&stored),
+            "settings",
+        ));
+    }
+    if let Ok(env) = std::env::var(spec.env_var) {
+        let env = env.trim();
+        if !env.is_empty() {
+            return Ok(lyrics_source_credential_status(spec, Some(env), "env"));
+        }
+    }
+    Ok(lyrics_source_credential_status(spec, None, "none"))
+}
+
+/// Guarda la credencial de una Fuente cifrada en la tabla `settings`.
+///
+/// Un valor vacío se rechaza: para borrar existe el comando de limpieza, y así
+/// un envío accidental del formulario no destruye una credencial válida.
+pub async fn perform_save_lyrics_source_credential(
+    db: &crate::DbPool,
+    provider_id: &str,
+    credential: &str,
+) -> Result<LyricsSourceCredentialStatus, String> {
+    let spec = lyrics_source_spec(provider_id)?;
+    let credential = credential.trim();
+    if credential.is_empty() {
+        return Err(format!(
+            "Credential for '{}' cannot be empty; clear it explicitly instead",
+            provider_id
+        ));
+    }
+    if is_masked_lyrics_source_credential(credential) {
+        tracing::debug!(
+            "save ignored for '{}': value is the masked placeholder",
+            provider_id
+        );
+        return perform_get_lyrics_source_credential_status(db, provider_id).await;
+    }
+
+    let encrypted = crate::crypto::encrypt(credential).map_err(|error| {
+        format!(
+            "Could not encrypt the credential for '{}': {}",
+            provider_id, error
+        )
+    })?;
+    sqlx::query(
+        "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now'))",
+    )
+    .bind(spec.setting_key)
+    .bind(&encrypted)
+    .execute(db)
+    .await
+    .map_err(|error| format!("Failed to save credential for '{}': {}", provider_id, error))?;
+
+    // A new credential invalidates the failures recorded when the old one was
+    // in place; otherwise a stale rejection would keep suppressing the source.
+    crate::services::lyrics_negative_cache::clear_all(db).await?;
+    perform_get_lyrics_source_credential_status(db, provider_id).await
+}
+
+/// Borra la credencial guardada de una Fuente. La variable de entorno de
+/// respaldo, si existe, sigue aplicando: el estado devuelto lo refleja.
+pub async fn perform_clear_lyrics_source_credential(
+    db: &crate::DbPool,
+    provider_id: &str,
+) -> Result<LyricsSourceCredentialStatus, String> {
+    let spec = lyrics_source_spec(provider_id)?;
+    sqlx::query("DELETE FROM settings WHERE key = ?")
+        .bind(spec.setting_key)
+        .execute(db)
+        .await
+        .map_err(|error| {
+            format!(
+                "Failed to clear credential for '{}': {}",
+                provider_id, error
+            )
+        })?;
+
+    crate::services::lyrics_negative_cache::clear_all(db).await?;
+    perform_get_lyrics_source_credential_status(db, provider_id).await
+}
+
+/// Presencia y máscara de la credencial de una Fuente de letras (LY04b).
+#[tauri::command]
+pub async fn get_lyrics_source_credential_status(
+    state: State<'_, AppState>,
+    provider_id: String,
+) -> Result<LyricsSourceCredentialStatus, String> {
+    perform_get_lyrics_source_credential_status(&state.db, &provider_id).await
+}
+
+/// Guarda (cifrada) la credencial de una Fuente de letras (LY04b).
+#[tauri::command]
+pub async fn save_lyrics_source_credential(
+    state: State<'_, AppState>,
+    provider_id: String,
+    credential: String,
+) -> Result<LyricsSourceCredentialStatus, String> {
+    perform_save_lyrics_source_credential(&state.db, &provider_id, &credential).await
+}
+
+/// Limpia la credencial guardada de una Fuente de letras (LY04b).
+#[tauri::command]
+pub async fn clear_lyrics_source_credential(
+    state: State<'_, AppState>,
+    provider_id: String,
+) -> Result<LyricsSourceCredentialStatus, String> {
+    perform_clear_lyrics_source_credential(&state.db, &provider_id).await
 }
 
 /// Command: Resolve lyrics for a track using domain contract orchestrator.
@@ -4944,5 +5126,170 @@ mod s202_tests {
             out[0].2,
             std::path::PathBuf::from("/m/Radiohead/OK Computer")
         );
+    }
+}
+
+#[cfg(test)]
+mod lyrics_source_credentials_tests {
+    use super::*;
+
+    async fn memory_pool() -> sqlx::SqlitePool {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("in-memory pool");
+        sqlx::migrate!("./migrations")
+            .run(&pool)
+            .await
+            .expect("migrations");
+        pool
+    }
+
+    fn init_test_crypto() {
+        // Another test may have won the race to initialize the process key.
+        let _ = crate::crypto::init_crypto(crate::crypto::generate_random_key());
+    }
+
+    #[tokio::test]
+    async fn save_encrypts_at_rest_and_status_never_returns_the_secret() {
+        init_test_crypto();
+        let pool = memory_pool().await;
+        let secret = "AQB_super_secret_sp_dc_value_9876";
+
+        let status = perform_save_lyrics_source_credential(&pool, "spotify_color", secret)
+            .await
+            .expect("save credential");
+
+        assert!(status.configured);
+        assert_eq!(status.source, "settings");
+        assert_eq!(status.setting_key, "lyrics_source_spotify_sp_dc");
+        assert!(status.credential_required);
+        let masked = status.masked.clone().expect("mask");
+        assert_eq!(masked, "••••9876");
+        assert!(!masked.contains(secret));
+        let serialized = serde_json::to_string(&status).unwrap();
+        assert!(!serialized.contains(secret));
+
+        let stored: String = sqlx::query_scalar(
+            "SELECT value FROM settings WHERE key = 'lyrics_source_spotify_sp_dc'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("stored row");
+        assert_ne!(stored, secret);
+        assert_eq!(crate::crypto::decrypt(&stored).unwrap(), secret);
+
+        let status = perform_get_lyrics_source_credential_status(&pool, "spotify_color")
+            .await
+            .expect("status");
+        assert!(status.configured);
+        assert_eq!(status.masked.as_deref(), Some("••••9876"));
+    }
+
+    #[tokio::test]
+    async fn save_rejects_empty_values_and_unknown_sources() {
+        init_test_crypto();
+        let pool = memory_pool().await;
+
+        let empty = perform_save_lyrics_source_credential(&pool, "spotify_color", "   ").await;
+        assert!(empty.is_err());
+        let unknown = perform_save_lyrics_source_credential(&pool, "not_a_source", "abc").await;
+        assert!(unknown.is_err());
+
+        let env_present = std::env::var("SPOTIFY_SP_DC")
+            .map(|value| !value.trim().is_empty())
+            .unwrap_or(false);
+        let status = perform_get_lyrics_source_credential_status(&pool, "spotify_color")
+            .await
+            .expect("status");
+        assert_eq!(status.source, if env_present { "env" } else { "none" });
+        if !env_present {
+            assert!(!status.configured);
+            assert!(status.masked.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn saving_the_mask_back_is_a_no_op() {
+        init_test_crypto();
+        let pool = memory_pool().await;
+        let saved = perform_save_lyrics_source_credential(&pool, "spotify_color", "keep_me_1234")
+            .await
+            .expect("save");
+        let before: String = sqlx::query_scalar(
+            "SELECT value FROM settings WHERE key = 'lyrics_source_spotify_sp_dc'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let round_trip = perform_save_lyrics_source_credential(
+            &pool,
+            "spotify_color",
+            saved.masked.as_deref().unwrap(),
+        )
+        .await
+        .expect("masked save is accepted as unchanged");
+
+        assert!(round_trip.configured);
+        assert_eq!(round_trip.masked, saved.masked);
+        let after: String = sqlx::query_scalar(
+            "SELECT value FROM settings WHERE key = 'lyrics_source_spotify_sp_dc'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            before, after,
+            "stored ciphertext must survive the round-trip"
+        );
+    }
+
+    #[tokio::test]
+    async fn clear_removes_the_stored_credential() {
+        init_test_crypto();
+        let pool = memory_pool().await;
+        perform_save_lyrics_source_credential(
+            &pool,
+            "musixmatch_richsync",
+            "mxm_user_token_abcdef",
+        )
+        .await
+        .expect("save");
+
+        let status = perform_clear_lyrics_source_credential(&pool, "musixmatch_richsync")
+            .await
+            .expect("clear");
+
+        assert_eq!(status.setting_key, "lyrics_source_musixmatch_usertoken");
+        assert!(!status.credential_required);
+        let row: Option<String> = sqlx::query_scalar(
+            "SELECT value FROM settings WHERE key = 'lyrics_source_musixmatch_usertoken'",
+        )
+        .fetch_optional(&pool)
+        .await
+        .unwrap();
+        assert!(row.is_none());
+        let env_present = std::env::var("MUSIXMATCH_USER_TOKEN")
+            .map(|value| !value.trim().is_empty())
+            .unwrap_or(false);
+        assert_eq!(status.source, if env_present { "env" } else { "none" });
+        assert_ne!(status.masked.as_deref(), Some("mxm_user_token_abcdef"));
+    }
+
+    #[tokio::test]
+    async fn status_prefers_the_stored_credential_over_the_environment() {
+        init_test_crypto();
+        let pool = memory_pool().await;
+        perform_save_lyrics_source_credential(&pool, "spotify_color", "stored_secret_4321")
+            .await
+            .expect("save");
+
+        let status = perform_get_lyrics_source_credential_status(&pool, "spotify_color")
+            .await
+            .expect("status");
+        assert_eq!(status.source, "settings");
+        assert_eq!(status.masked.as_deref(), Some("••••4321"));
     }
 }

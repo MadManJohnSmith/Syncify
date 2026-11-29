@@ -69,6 +69,9 @@
           <SettingsQuality v-if="activeCategory === 'quality'" />
           <SettingsMetadata v-if="activeCategory === 'metadata'" />
           <SettingsLyrics v-if="activeCategory === 'lyrics'" />
+          <!-- LY04b (#419): credenciales por Fuente de letras, sección aparte
+               para no tocar la composición de #434. -->
+          <SettingsLyricsCredentials v-if="activeCategory === 'lyrics'" />
           <SettingsProcessing v-if="activeCategory === 'processing'" />
           <SettingsDownloads v-if="activeCategory === 'folders'" />
           <SettingsSync v-if="activeCategory === 'sync'" />
@@ -104,6 +107,7 @@ import SettingsGeneral from './settings/SettingsGeneral.vue'
 import SettingsAppearance from './settings/SettingsAppearance.vue'
 import SettingsServices from './settings/SettingsServices.vue'
 import SettingsLyrics from './settings/SettingsLyrics.vue'
+import SettingsLyricsCredentials from './settings/SettingsLyricsCredentials.vue'
 import SettingsProcessing from './settings/SettingsProcessing.vue'
 import SettingsBackup from './settings/SettingsBackup.vue'
 import SettingsAdvanced from './settings/SettingsAdvanced.vue'

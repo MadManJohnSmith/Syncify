@@ -102,7 +102,10 @@ describe('LyricsView (fully wired tab)', () => {
         await flushPromises();
         await wrapper.findAll('.lyrics-track-list .cursor-pointer')[0].trigger('click');
         await flushPromises();
-        expect(wrapper.text()).toContain(`Sync · ${level}`);
+        const badge = wrapper.find('[data-testid="active-lyrics-type"]');
+        expect(badge.attributes('data-lyrics-type')).toBe('synced');
+        expect(badge.text()).toContain('Synced');
+        expect(wrapper.text()).not.toContain('Synced · line');
         await wrapper.find('button[title="Edit"]').trigger('click');
         expect(wrapper.find('[data-testid="token-editor"]').exists()).toBe(true);
         await wrapper.find('input[aria-label="Text token 1-1"]').setValue('改 ');
@@ -146,6 +149,13 @@ describe('LyricsView (fully wired tab)', () => {
         expect(wrapper.text()).toContain('Song Three');
         // Real stats strip
         expect(wrapper.text()).toContain('1 synced');
+        // Each row labels the type derived from the active version; no row
+        // claims a type it does not have.
+        const rows = wrapper.findAll('.lyrics-track-list .cursor-pointer');
+        expect(rows[0].find('[data-lyrics-type]').attributes('data-lyrics-type')).toBe('synced');
+        expect(rows[1].find('[data-lyrics-type]').attributes('data-lyrics-type')).toBe('plain');
+        expect(rows[2].find('[data-lyrics-type]').attributes('data-lyrics-type')).toBe('unknown');
+        expect(rows[2].text()).toContain('Unknown');
     });
 
     it('shows the empty-library state when there are no tracks', async () => {
@@ -179,6 +189,11 @@ describe('LyricsView (fully wired tab)', () => {
         await flushPromises();
 
         expect(wrapper.text()).toContain('Second line');
+        // The active version is line-synced: the type field says Timed even
+        // though the list projection only knew `synced`.
+        const badge = wrapper.find('[data-testid="active-lyrics-type"]');
+        expect(badge.attributes('data-lyrics-type')).toBe('timed');
+        expect(badge.text()).toContain('Timed');
         // LY-01: In listening mode timestamps are hidden by default
         expect(wrapper.text()).not.toContain('00:05.50');
         // When toggle button is clicked, timestamps are rendered
@@ -232,6 +247,9 @@ describe('LyricsView (fully wired tab)', () => {
 
         expect(wrapper.text()).toContain('Unsynced');
         expect(wrapper.text()).toContain('Chorus text');
+        const badge = wrapper.find('[data-testid="active-lyrics-type"]');
+        expect(badge.attributes('data-lyrics-type')).toBe('plain');
+        expect(badge.text()).toContain('Plain');
     });
 
     it('auto-fetch on the no-lyrics state calls fetch_and_save_lyrics and applies the result', async () => {
@@ -254,6 +272,8 @@ describe('LyricsView (fully wired tab)', () => {
         await flushPromises();
 
         expect(wrapper.text()).toContain('No Lyrics Available');
+        // No active version yet: the type field says Unknown, not None.
+        expect(wrapper.find('[data-testid="active-lyrics-type"]').attributes('data-lyrics-type')).toBe('unknown');
 
         const searchBtn = wrapper.findAll('button').find(b => b.text().includes('Search for Lyrics'))!;
         await searchBtn.trigger('click');
@@ -261,6 +281,7 @@ describe('LyricsView (fully wired tab)', () => {
 
         expect(fetchCalled).toBe(true);
         expect(wrapper.text()).toContain('Lyrics fetched from lrclib');
+        expect(wrapper.find('[data-testid="active-lyrics-type"]').attributes('data-lyrics-type')).toBe('plain');
     });
 
     it('quality report computes its numbers from real stats, not placeholders', async () => {

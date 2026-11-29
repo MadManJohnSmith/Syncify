@@ -14,9 +14,8 @@ use tauri::{
 // Real commands executed by the tray menu (IN-4) and the sync engine shared
 // with the `sync_service` Tauri command, plus the canonical notification
 // payload published on `syncify:notification`.
-use crate::commands::{
-    perform_sync_service_with_emitter, AppNotification, NotificationCategory, NotificationKind,
-};
+use crate::commands::{perform_sync_service_with_emitter, AppNotification, NotificationCategory};
+use crate::sync::outcome::{summarize_alerts, AccountSyncReport};
 // `reg.exe` es un binario de consola: sin `CREATE_NO_WINDOW` Windows le abre una
 // ventana propia encima de la app cada vez que se consulta o cambia el autoinicio.
 use crate::cmd_utils::create_std_command;
@@ -804,8 +803,9 @@ pub fn handle_menu_click<R: Runtime>(app: &AppHandle<R>, id: &str) {
 ///
 /// Uses the same engine as the `sync_service` Tauri command
 /// (`perform_sync_service_with_emitter`), so progress events reach the UI
-/// through the canonical channels. A summary notification is published on
-/// the canonical `syncify:notification` channel consumed by the UI toasts.
+/// through the canonical channels. When an account fails, ends partial or needs
+/// reauthentication, a summary notification is published on
+/// the canonical `syncify:notification` channel; a clean sync stays silent.
 ///
 /// Both the tray entry and the scheduled-sync scheduler (ítem 29) funnel
 /// through this exclusive guard: a sync never starts while another runs.
@@ -831,48 +831,35 @@ async fn sync_all_services_inner<R: Runtime>(app: &AppHandle<R>) -> Result<usize
         return Ok(0);
     }
 
+    // Cada cuenta corre por separado: un fallo o un 401/403 detiene solo esa
+    // cuenta y las demás continúan (ADR-0006, decisión 20).
     let mut synced = 0usize;
-    let mut failed: Vec<String> = Vec::new();
+    let mut reports = Vec::with_capacity(accounts.len());
     for (account_id, service) in &accounts {
         // La cuenta va explícita: el motor no la adivina por `is_active`, así
         // que una cuenta pausada nunca entra por la puerta de atrás.
-        match perform_sync_service_with_emitter(&db, service, Some(*account_id), None, Some(app))
-            .await
-        {
+        let result =
+            perform_sync_service_with_emitter(&db, service, Some(*account_id), None, Some(app))
+                .await;
+        match &result {
             Ok(_) => synced += 1,
-            Err(e) => {
-                tracing::warn!("Tray sync of '{}' failed: {}", service, e);
-                failed.push(format!("{}: {}", service, e));
-            }
+            Err(e) => tracing::warn!("Tray sync of '{}' failed: {}", service, e),
         }
+        reports.push(AccountSyncReport::from_result(service, &result));
     }
 
-    let (kind, title, message) = if failed.is_empty() {
-        (
-            NotificationKind::Success,
-            "Sync complete".to_string(),
-            format!("{} account(s) synchronized.", synced),
-        )
-    } else if synced == 0 {
-        (
-            NotificationKind::Error,
-            "Sync failed".to_string(),
-            failed.join(", "),
-        )
-    } else {
-        (
-            NotificationKind::Warning,
-            "Sync completed with errors".to_string(),
-            format!(
-                "{} account(s) synchronized; failed: {}",
-                synced,
-                failed.join(", ")
-            ),
-        )
-    };
-
-    let notification = AppNotification::new(kind, title, message, NotificationCategory::Sync, None);
-    let _ = app.emit("syncify:notification", &notification);
+    // Solo avisan fallos, parciales y reautenticación (decisión 21, #79): un
+    // sync correcto no interrumpe.
+    if let Some(summary) = summarize_alerts(&reports) {
+        let notification = AppNotification::new(
+            summary.kind,
+            summary.title,
+            summary.message,
+            NotificationCategory::Sync,
+            None,
+        );
+        let _ = app.emit("syncify:notification", &notification);
+    }
 
     Ok(synced)
 }

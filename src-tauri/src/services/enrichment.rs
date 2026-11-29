@@ -2245,6 +2245,14 @@ impl EnrichmentEngine {
         } else {
             syncify_core_domain::metadata::sanitize_artist_name(&raw_artist)
         };
+        // Q-13 (#265): el invitado del crédito de artista es un crédito, no
+        // parte del nombre del artista primario. Guardarlo dentro del nombre
+        // creaba un artista —y un álbum— nuevos para cada variante del crédito
+        // y rompía la huella contra las pistas guardadas sin él. Se registra
+        // abajo en `track_artists` con rol `featured`, igual que el que llega
+        // en el título.
+        let (artist_name, feat_from_artist) =
+            syncify_core_domain::metadata::clean_title_and_extract_featured(&artist_name);
         let raw_album = input.origin_meta.album.clone().unwrap_or_default();
         let album_title = syncify_core_domain::metadata::clean_mojibake(
             &syncify_core_domain::metadata::decode_html_entities(&raw_album),
@@ -3414,7 +3422,7 @@ impl EnrichmentEngine {
         let (_, feat_from_title) = syncify_core_domain::metadata::clean_title_and_extract_featured(
             effective_title_for_feat,
         );
-        for feat_name in &feat_from_title {
+        for feat_name in feat_from_artist.iter().chain(feat_from_title.iter()) {
             let clean_feat = syncify_core_domain::metadata::sanitize_artist_name(feat_name);
             let clean_feat = clean_feat.trim();
             if clean_feat.is_empty() {
@@ -5870,5 +5878,156 @@ mod tests {
             Some("standard"),
         );
         assert_eq!(t6, Some(AudioTier::HiRes));
+    }
+
+    /// Q-13 (#265): el sync repetido no crea un Track por cada variante del
+    /// crédito de invitados. El motor guarda el título sin «(feat. …)» y el
+    /// invitado como artista `featured`; la identidad compara esa misma forma,
+    /// así que el mismo recording importado desde otro ítem (otra release u
+    /// otra cuenta) enlaza con el Track que ya existe en vez de duplicarlo.
+    #[tokio::test]
+    async fn q13_el_sync_repetido_no_duplica_por_el_credito_de_invitado() {
+        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::query("PRAGMA foreign_keys = ON")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        let tidal = servicio_de_prueba(&pool, "tidal").await;
+        let qobuz = servicio_de_prueba(&pool, "qobuz").await;
+        let tidal_account: i64 = sqlx::query_scalar(
+            "INSERT INTO accounts (service_id, display_name) VALUES (?, 'fixture') RETURNING id",
+        )
+        .bind(tidal)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let qobuz_account: i64 = sqlx::query_scalar(
+            "INSERT INTO accounts (service_id, display_name) VALUES (?, 'fixture') RETURNING id",
+        )
+        .bind(qobuz)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let item = |service: &'static str,
+                    service_id: i64,
+                    account_id: i64,
+                    item: &'static str,
+                    artist: &'static str,
+                    title: &'static str,
+                    duration_ms: Option<i64>,
+                    is_favorite: bool| SyncTrackInput {
+            origin_meta: OriginTrackMetadata {
+                title: Some(title.to_string()),
+                artist: Some(artist.to_string()),
+                album: Some("Discovery".to_string()),
+                source_name: service.to_string(),
+                ..Default::default()
+            },
+            service_track_id: item.to_string(),
+            service_name: service.to_string(),
+            service_id,
+            account_id,
+            include_appearances: false,
+            is_favorite,
+            is_purchased: false,
+            format: None,
+            bit_depth: None,
+            sample_rate: None,
+            quality_score: None,
+            audio_quality: None,
+            cover_art_url: None,
+            duration_ms,
+            query_musicbrainz: false,
+            album_is_favorite: false,
+            album_provider_track_id: None,
+        };
+
+        // La misma grabación llega como tres ítems distintos: la expansión del
+        // álbum de Tidal con el crédito en artista y título (primera, como en
+        // una lista de favoritos que empieza por esa release), el favorito de
+        // Tidal sin crédito, y el favorito de Qobuz.
+        let batch = [
+            item(
+                "tidal",
+                tidal,
+                tidal_account,
+                "tidal-album-1",
+                "Daft Punk feat. Guest",
+                "Aerodynamic (feat. Guest)",
+                Some(211_700),
+                false,
+            ),
+            item(
+                "tidal",
+                tidal,
+                tidal_account,
+                "tidal-1",
+                "Daft Punk",
+                "Aerodynamic",
+                Some(212_000),
+                true,
+            ),
+            item(
+                "qobuz",
+                qobuz,
+                qobuz_account,
+                "qobuz-1",
+                "Daft Punk",
+                "Aerodynamic",
+                Some(212_400),
+                true,
+            ),
+        ];
+        let engine = EnrichmentEngine::new();
+
+        for pass in 0..2 {
+            for input in &batch {
+                engine
+                    .enrich_and_persist_sync_track(&pool, input.clone())
+                    .await
+                    .unwrap();
+            }
+            let tracks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracks")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(
+                tracks, 1,
+                "pasada {pass}: una sola grabación, no una por variante del crédito"
+            );
+            let sources: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM track_sources WHERE track_id = 1")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(sources, 2, "pasada {pass}: una fuente por servicio");
+        }
+
+        let artistas: Vec<(String, String)> = sqlx::query_as(
+            "SELECT a.name, ta.role FROM track_artists ta
+             JOIN artists a ON a.id = ta.artist_id
+             WHERE ta.track_id = 1 ORDER BY ta.role, a.name",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            artistas,
+            vec![
+                ("Guest".to_string(), "featured".to_string()),
+                ("Daft Punk".to_string(), "primary".to_string()),
+            ],
+            "el invitado es un crédito `featured`, no el artista primario"
+        );
+        let albums: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM albums")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            albums, 1,
+            "el álbum no se duplica por la variante del crédito"
+        );
     }
 }
