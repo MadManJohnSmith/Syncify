@@ -1088,6 +1088,44 @@
                   </div>
                 </div>
               </div>
+
+              <!-- Journal and best-effort undo (M07b #426) -->
+              <div v-if="migrationJournal.length > 0" class="mt-4" data-testid="migration-journal">
+                <div class="flex items-start justify-between gap-3 mb-2">
+                  <div>
+                    <h4 class="font-medium text-gray-900 dark:text-white">Created on the destination</h4>
+                    <p class="text-xs text-text-secondary mt-0.5">What this job wrote, with its destination account. Undo only removes objects this job created; anything that already existed stays.</p>
+                    <p v-if="journalLoading" class="text-xs text-text-secondary mt-1">Loading journal…</p>
+                  </div>
+                  <button
+                    data-testid="undo-migration-btn"
+                    :disabled="undoBusy || undoableJournal.length === 0"
+                    @click="handleUndoMigration"
+                    class="shrink-0 px-3 py-1.5 bg-error/10 text-error hover:bg-error/20 disabled:opacity-40 disabled:cursor-not-allowed rounded-lg text-xs font-medium transition-colors"
+                  >
+                    {{ undoBusy ? 'Undoing…' : `Undo created (${undoableJournal.length})` }}
+                  </button>
+                </div>
+                <div v-if="undoReport" class="mb-2 px-4 py-3 rounded-lg text-xs" :class="undoReport.failed + undoReport.unsupported > 0 ? 'bg-amber-500/10 text-amber-600' : 'bg-success/10 text-success'" data-testid="undo-report">
+                  <p class="font-medium">Undo result: {{ undoReport.undone }} removed · {{ undoReport.failed }} not removed · {{ undoReport.unsupported }} not supported by the provider · {{ undoReport.skipped_preexisting + undoReport.skipped_unknown }} kept because they already existed.</p>
+                </div>
+                <div class="border border-gray-200 dark:border-border-dark rounded-lg overflow-hidden">
+                  <div v-for="entry in migrationJournal" :key="entry.id" class="px-4 py-3 border-b border-gray-100 dark:border-border-dark/50 last:border-0 flex items-center justify-between" :data-testid="`journal-entry-${entry.id}`">
+                    <div class="min-w-0">
+                      <p class="text-sm font-medium text-gray-900 dark:text-white">
+                        {{ journalCollectionLabel(entry.collection) }}
+                        <span class="font-mono text-xs text-text-secondary ml-1">{{ entry.destination_id }}</span>
+                        <span v-if="entry.container_id" class="text-xs text-text-secondary ml-1">· playlist {{ entry.container_id }}</span>
+                      </p>
+                      <p class="text-xs text-text-secondary mt-0.5">{{ getServiceName(entry.destination_service) }} · {{ journalAccountLabel(entry) }}</p>
+                      <p v-if="entry.undo_error" class="text-xs text-error mt-1">{{ entry.undo_error }}</p>
+                    </div>
+                    <span :class="['shrink-0 ml-3 px-2 py-1 rounded-full text-[10px] font-bold', journalStateClass(entry)]" data-testid="journal-state">
+                      {{ journalStateLabel(entry) }}
+                    </span>
+                  </div>
+                </div>
+              </div>
             </div>
 
             <!-- Modal Footer -->
@@ -1233,9 +1271,9 @@ import { useMigration } from '../composables/useMigration'
 // R13: unified confirm; previously relied on the native global window.confirm.
 import { useToast, confirm } from '../composables/useToast'
 import { accountsApi } from '../api/accounts'
-import { getMigrationItemsByStatus } from '../api/migration'
+import { getMigrationItemsByStatus, getMigrationJournal, undoMigration } from '../api/migration'
 import MigrationTransferPanel, { type MigrationActivityEntry, type MigrationProgressDisplay } from '../components/MigrationTransferPanel.vue'
-import type { MigrationItem, MigrationOptions, MigrationTemplate, ServiceStatus, Account, DestinationTrackMatch } from '../api/types'
+import type { MigrationItem, MigrationOptions, MigrationTemplate, ServiceStatus, Account, DestinationTrackMatch, MigrationJournalEntry, MigrationJournalCollection, MigrationUndoReport } from '../api/types'
 // The account label in a migration dropdown must be the SAME identity the
 // Accounts and Settings screens show, never the raw backend string (which can be
 // an opaque provider id or a session placeholder).
@@ -1489,14 +1527,113 @@ const selectedMigration = ref<MigrationDetailsCard | null>(null)
 const showFailedTracks = ref(false)
 const showSkippedTracks = ref(false)
 
+// M07b (#426): journal of what the selected job wrote on the destination and
+// the best-effort undo over it. The journal is read through the API wrapper,
+// never with invoke from this view.
+const migrationJournal = ref<MigrationJournalEntry[]>([])
+const journalLoading = ref(false)
+const undoBusy = ref(false)
+const undoReport = ref<MigrationUndoReport | null>(null)
+
+async function loadMigrationJournal(jobId: string): Promise<void> {
+  journalLoading.value = true
+  try {
+    migrationJournal.value = await getMigrationJournal(jobId)
+  } catch (e) {
+    console.error('Failed to load migration journal:', e)
+    migrationJournal.value = []
+  } finally {
+    journalLoading.value = false
+  }
+}
+
+/** Rows a new undo can still attempt: created by the job, account present, not
+ *  already removed or declared unsupported by the provider. */
+const undoableJournal = computed(() => migrationJournal.value.filter(entry =>
+  entry.preexistence === 'created'
+  && entry.destination_account_id !== null
+  && (entry.state === 'active' || entry.state === 'undo_failed')
+))
+
+const JOURNAL_COLLECTION_LABELS: Record<MigrationJournalCollection, string> = {
+  tracks: 'Favorite track',
+  albums: 'Favorite album',
+  artists: 'Followed artist',
+  playlists: 'Playlist',
+  playlist_tracks: 'Playlist track',
+}
+
+function journalCollectionLabel(collection: MigrationJournalCollection): string {
+  return JOURNAL_COLLECTION_LABELS[collection] ?? collection
+}
+
+function journalAccountLabel(entry: MigrationJournalEntry): string {
+  if (entry.destination_account_id === null) return 'account removed — not undoable'
+  const account = migrationAccounts.value.find(a => a.id === entry.destination_account_id)
+  return account ? formatAccountLabel(account) : `account ${entry.destination_account_id}`
+}
+
+/** Honest per-item state: a refusal or an unsupported collection is never
+ *  shown as deleted. */
+function journalStateLabel(entry: MigrationJournalEntry): string {
+  if (entry.state === 'undone') return 'Removed'
+  if (entry.state === 'undo_failed') return 'Not removed'
+  if (entry.state === 'undo_unsupported') return 'Not supported'
+  if (entry.preexistence === 'preexisting') return 'Already existed — kept'
+  if (entry.preexistence === 'unknown') return 'Existing membership — kept'
+  if (entry.destination_account_id === null) return 'Not undoable — account removed'
+  return 'Created'
+}
+
+function journalStateClass(entry: MigrationJournalEntry): string {
+  if (entry.state === 'undone') return 'bg-success/10 text-success'
+  if (entry.state === 'undo_failed') return 'bg-error/10 text-error'
+  if (entry.state === 'undo_unsupported') return 'bg-amber-500/10 text-amber-600'
+  if (entry.preexistence === 'preexisting' || entry.preexistence === 'unknown') return 'bg-gray-500/10 text-gray-500'
+  if (entry.destination_account_id === null) return 'bg-amber-500/10 text-amber-600'
+  return 'bg-primary/10 text-primary'
+}
+
+async function handleUndoMigration(): Promise<void> {
+  const jobId = selectedMigration.value?.id
+  if (!jobId || undoBusy.value || undoableJournal.value.length === 0) return
+  const count = undoableJournal.value.length
+  const confirmed = await confirm(
+    `Undo ${count} item(s) this migration created? Only objects created by this job are removed; anything that already existed stays. The provider may refuse some items, and those will be reported as not removed.`,
+    { title: 'Undo Migration', variant: 'danger', confirmLabel: 'Undo' }
+  )
+  if (!confirmed) return
+
+  undoBusy.value = true
+  try {
+    const report = await undoMigration(String(jobId))
+    undoReport.value = report
+    const notRemoved = report.failed + report.unsupported
+    if (notRemoved > 0) {
+      toast.warning('Undo partially applied', `${report.undone} removed, ${notRemoved} not removed by the provider.`)
+    } else {
+      toast.success('Undo completed', `${report.undone} item(s) removed; ${report.skipped_preexisting + report.skipped_unknown} kept because they already existed.`)
+    }
+    await loadMigrationJournal(String(jobId))
+  } catch (e) {
+    undoReport.value = null
+    toast.error('Undo failed', String(e))
+  } finally {
+    undoBusy.value = false
+  }
+}
+
 function openMigrationDetails(mig: MigrationDetailsCard) {
   selectedMigration.value = mig
   showDetailsModal.value = true
   showFailedTracks.value = false
   showSkippedTracks.value = false
   showRecentDropdown.value = false
+  migrationJournal.value = []
+  undoReport.value = null
   if (mig.id) {
     migration.loadJobDetails(String(mig.id))
+    void loadMigrationJournal(String(mig.id))
   }
 }
 
@@ -1524,7 +1661,10 @@ function openCurrentJobDetails(expandFailed: boolean): void {
   }
   selectedMigration.value = card
   showDetailsModal.value = true
+  migrationJournal.value = []
+  undoReport.value = null
   migration.loadJobDetails(String(jobId))
+  void loadMigrationJournal(String(jobId))
 }
 
 // Real failed/skipped items of the job shown in the details modal

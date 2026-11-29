@@ -44,6 +44,55 @@ export interface MigrationItem {
     created_at: string;
 }
 
+/** Destination collection of one journal row (M07b #426). */
+export type MigrationJournalCollection = 'tracks' | 'albums' | 'artists' | 'playlists' | 'playlist_tracks';
+
+/** Whether the destination object existed before the job. */
+export type MigrationJournalPreexistence = 'created' | 'preexisting' | 'unknown';
+
+/** Last known state of one journal row: active or the result of an undo. */
+export type MigrationJournalState = 'active' | 'undone' | 'undo_failed' | 'undo_unsupported';
+
+/** One destination object a migration job wrote, as listed by the journal. */
+export interface MigrationJournalEntry {
+    id: number;
+    job_id: string;
+    item_id: number | null;
+    destination_service: string;
+    destination_account_id: number | null;
+    collection: MigrationJournalCollection;
+    /** Playlist that contains the object; only for `playlist_tracks`. */
+    container_id: string | null;
+    destination_id: string;
+    preexistence: MigrationJournalPreexistence;
+    state: MigrationJournalState;
+    undo_error: string | null;
+    undo_attempted_at: string | null;
+    created_at: string;
+}
+
+/** Outcome of an undo attempt on one journal row. */
+export interface MigrationUndoItemOutcome {
+    journal_id: number;
+    collection: MigrationJournalCollection;
+    destination_id: string;
+    state: MigrationJournalState;
+    error: string | null;
+}
+
+/** Aggregated best-effort undo report, with the detail per attempted item. */
+export interface MigrationUndoReport {
+    job_id: string;
+    undone: number;
+    failed: number;
+    unsupported: number;
+    skipped_preexisting: number;
+    skipped_unknown: number;
+    skipped_already_undone: number;
+    skipped_account_missing: number;
+    items: MigrationUndoItemOutcome[];
+}
+
 export interface MigrationTemplate {
     id: number;
     name: string;

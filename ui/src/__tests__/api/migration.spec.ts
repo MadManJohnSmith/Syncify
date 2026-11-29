@@ -7,6 +7,8 @@ import {
     getMigrationHistory,
     getMigrationTemplates,
     getMigrationDestinations,
+    getMigrationJournal,
+    undoMigration,
     retryFailedItems,
     previewMigration,
     startMigration,
@@ -97,5 +99,102 @@ describe('migration_handles_missing_fields_test', () => {
         expect(zeroed.matched_tracks).toBe(0);
         expect(zeroed.unmatched_tracks).toBe(0);
         expect(zeroed.playlists).toEqual([]);
+    });
+
+    it('lists the job journal with destination, account and preexistence', async () => {
+        const calls: Array<[string, Record<string, unknown> | undefined]> = [];
+        mockInvoke((cmd, args) => {
+            calls.push([cmd, args]);
+            if (cmd !== 'get_migration_journal') return null;
+            return [
+                {
+                    id: 7,
+                    job_id: 'job-1',
+                    item_id: null,
+                    destination_service: 'qobuz',
+                    destination_account_id: 3,
+                    collection: 'tracks',
+                    container_id: null,
+                    destination_id: 'qb-1',
+                    preexistence: 'created',
+                    state: 'active',
+                    undo_error: null,
+                    undo_attempted_at: null,
+                    created_at: '2026-01-01',
+                },
+                {
+                    id: 8,
+                    job_id: 'job-1',
+                    item_id: 2,
+                    destination_service: 'qobuz',
+                    destination_account_id: null,
+                    collection: 'albums',
+                    container_id: '',
+                    destination_id: 'qb-album',
+                    preexistence: 'preexisting',
+                    state: 'active',
+                },
+            ];
+        });
+
+        const journal = await getMigrationJournal('job-1');
+        expect(calls).toEqual([['get_migration_journal', { jobId: 'job-1' }]]);
+        expect(journal).toHaveLength(2);
+        expect(journal[0].destination_service).toBe('qobuz');
+        expect(journal[0].destination_account_id).toBe(3);
+        expect(journal[0].preexistence).toBe('created');
+        expect(journal[1].destination_account_id).toBeNull();
+        expect(journal[1].container_id).toBeNull();
+        expect(journal[1].undo_error).toBeNull();
+        expect(journal[1].created_at).toBe('');
+    });
+
+    it('coerces a missing journal response to an empty list', async () => {
+        mockInvoke(() => null);
+        expect(await getMigrationJournal('job-1')).toEqual([]);
+    });
+
+    it('executes the best-effort undo and normalizes the per-item report', async () => {
+        const calls: Array<[string, Record<string, unknown> | undefined]> = [];
+        mockInvoke((cmd, args) => {
+            calls.push([cmd, args]);
+            if (cmd !== 'undo_migration') return null;
+            return {
+                job_id: 'job-1',
+                undone: 1,
+                failed: 1,
+                unsupported: 1,
+                skipped_preexisting: 2,
+                skipped_unknown: 1,
+                skipped_already_undone: 0,
+                skipped_account_missing: 0,
+                items: [
+                    { journal_id: 7, collection: 'tracks', destination_id: 'qb-1', state: 'undone', error: null },
+                    { journal_id: 8, collection: 'albums', destination_id: 'qb-2', state: 'undo_failed', error: 'provider rejected' },
+                    { journal_id: 9, collection: 'playlists', destination_id: 'pl-1', state: 'undo_unsupported', error: 'not allowed' },
+                ],
+            };
+        });
+
+        const report = await undoMigration('job-1');
+        expect(calls).toEqual([['undo_migration', { jobId: 'job-1' }]]);
+        expect(report).toMatchObject({
+            job_id: 'job-1',
+            undone: 1,
+            failed: 1,
+            unsupported: 1,
+            skipped_preexisting: 2,
+            skipped_unknown: 1,
+        });
+        expect(report.items).toHaveLength(3);
+        expect(report.items[1]).toMatchObject({ journal_id: 8, state: 'undo_failed', error: 'provider rejected' });
+        expect(report.items[2].state).toBe('undo_unsupported');
+    });
+
+    it('defaults a missing undo report instead of fabricating success', async () => {
+        mockInvoke(() => null);
+        const report = await undoMigration('job-1');
+        expect(report).toMatchObject({ undone: 0, failed: 0, unsupported: 0, items: [] });
+        expect(report.items).toEqual([]);
     });
 });
