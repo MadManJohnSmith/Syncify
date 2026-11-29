@@ -284,6 +284,46 @@
                       <span class="material-symbols-outlined text-[12px]" aria-hidden="true">warning</span>
                       <span class="truncate">No streaming on this plan — downloads may be 30-second previews</span>
                     </div>
+                    <!-- Vigencia de suscripción (90c, #445). Solo se pinta
+                         cuando el backend devolvió la fila de esa cuenta; sin
+                         fecha, lo dice en vez de inventar una. -->
+                    <template v-if="subscriptionDisplay(account.id)">
+                      <div
+                        class="mt-0.5 flex items-center gap-1 text-[11px]"
+                        :class="subscriptionDisplay(account.id)?.expired
+                          ? 'text-error'
+                          : subscriptionDisplay(account.id)?.status === 'active'
+                            ? 'text-success'
+                            : 'text-text-secondary'"
+                        :data-testid="`account-subscription-${account.id}`"
+                        :data-status="subscriptionDisplay(account.id)?.status"
+                        :data-valid-until="subscriptionFor(account.id)?.valid_until ?? ''"
+                        :data-checked-at="subscriptionFor(account.id)?.checked_at ?? ''"
+                        :data-routes-downloads="subscriptionFor(account.id)?.routes_downloads ? 'true' : 'false'"
+                      >
+                        <span class="material-symbols-outlined text-[12px]" aria-hidden="true">
+                          {{ subscriptionDisplay(account.id)?.expired ? 'error' : subscriptionDisplay(account.id)?.status === 'active' ? 'verified' : 'help' }}
+                        </span>
+                        <span class="truncate">
+                          {{ subscriptionDisplay(account.id)?.label }}<template v-if="subscriptionDisplay(account.id)?.detail"> · {{ subscriptionDisplay(account.id)?.detail }}</template>
+                        </span>
+                      </div>
+                      <div
+                        v-if="subscriptionDisplay(account.id)?.warning"
+                        class="mt-1 flex items-start gap-1 text-[11px] text-error"
+                        role="alert"
+                        :data-testid="`account-subscription-warning-${account.id}`"
+                      >
+                        <span class="material-symbols-outlined text-[12px] shrink-0" aria-hidden="true">warning</span>
+                        <span class="flex-1">{{ subscriptionDisplay(account.id)?.warning }}</span>
+                        <button
+                          type="button"
+                          class="shrink-0 rounded bg-error/10 px-1.5 py-0.5 font-medium text-error hover:bg-error/20"
+                          :data-testid="`account-subscription-reauth-${account.id}`"
+                          @click="reconnectAccount(account)"
+                        >Reconnect</button>
+                      </div>
+                    </template>
                   </div>
                   <div class="flex items-center gap-1.5 shrink-0">
                     <span
@@ -384,6 +424,45 @@
                       <span class="material-symbols-outlined text-[12px]" aria-hidden="true">warning</span>
                       <span class="truncate">No streaming on this plan — downloads may be 30-second previews</span>
                     </div>
+                    <!-- Misma vigencia que la fila principal, para que una
+                         cuenta secundaria caducada también avise y se pueda
+                         reautenticar desde aquí. -->
+                    <template v-if="subscriptionDisplay(account.id)">
+                      <div
+                        class="flex items-center gap-1 truncate"
+                        :class="subscriptionDisplay(account.id)?.expired
+                          ? 'text-error'
+                          : subscriptionDisplay(account.id)?.status === 'active'
+                            ? 'text-success'
+                            : 'text-text-secondary'"
+                        :data-testid="`manage-account-subscription-${account.id}`"
+                        :data-status="subscriptionDisplay(account.id)?.status"
+                        :data-valid-until="subscriptionFor(account.id)?.valid_until ?? ''"
+                        :data-routes-downloads="subscriptionFor(account.id)?.routes_downloads ? 'true' : 'false'"
+                      >
+                        <span class="material-symbols-outlined text-[12px]" aria-hidden="true">
+                          {{ subscriptionDisplay(account.id)?.expired ? 'error' : subscriptionDisplay(account.id)?.status === 'active' ? 'verified' : 'help' }}
+                        </span>
+                        <span class="truncate">
+                          {{ subscriptionDisplay(account.id)?.label }}<template v-if="subscriptionDisplay(account.id)?.detail"> · {{ subscriptionDisplay(account.id)?.detail }}</template>
+                        </span>
+                      </div>
+                      <div
+                        v-if="subscriptionDisplay(account.id)?.warning"
+                        class="flex items-start gap-1 text-error"
+                        role="alert"
+                        :data-testid="`manage-account-subscription-warning-${account.id}`"
+                      >
+                        <span class="material-symbols-outlined text-[12px] shrink-0" aria-hidden="true">warning</span>
+                        <span class="flex-1">{{ subscriptionDisplay(account.id)?.warning }}</span>
+                        <button
+                          type="button"
+                          class="shrink-0 rounded bg-error/10 px-1.5 py-0.5 font-medium text-error hover:bg-error/20"
+                          :data-testid="`manage-account-subscription-reauth-${account.id}`"
+                          @click="reconnectAccount(account)"
+                        >Reconnect</button>
+                      </div>
+                    </template>
                     <div class="flex flex-wrap gap-3 mt-1">
                       <span v-if="accountState(account) === 'archived'" class="text-gray-400 font-medium">Archived</span>
                       <span v-else-if="accountState(account) === 'disabled'" class="text-warning font-medium">Disabled</span>
@@ -1774,6 +1853,10 @@ const {
   describeCredentialState,
   credentialStateIcon,
   storedCredentialState,
+  // Vigencia de suscripción por cuenta (90c, #445): la fila muestra el estado
+  // y la fecha REALES que leyó el backend; si faltan, lo dice sin inventarlas.
+  subscriptionValidityFor,
+  describeSubscription,
 } = useAccountsStatus()
 const highlightedAccountId = ref<number | null>(null)
 
@@ -1889,6 +1972,16 @@ function accountCount(service: { accountCounts: { accountId: number; reported: s
 
 function accountLabelCollision(accounts: { id: number; display_name?: string | null; email?: string | null }[], account: { id: number; display_name?: string | null; email?: string | null }) {
   return accounts.filter(item => formatAccountLabel(item) === formatAccountLabel(account)).length > 1
+}
+
+/** Validity row of one account, or null when the backend did not report it. */
+function subscriptionFor(accountId: number) {
+  return subscriptionValidityFor(accountId)
+}
+
+/** What the card may render for that account's subscription (or null). */
+function subscriptionDisplay(accountId: number) {
+  return describeSubscription(subscriptionValidityFor(accountId))
 }
 
 function formatAccountUser(service?: any): string {

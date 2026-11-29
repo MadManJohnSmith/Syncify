@@ -20,7 +20,7 @@
 import { ref, computed } from 'vue'
 import { accountsApi } from '@/api/accounts'
 import { useToast } from '@/composables/useToast'
-import type { Service, Account, ServiceStatus, StoredCredentialState } from '@/api/types'
+import type { Service, Account, ServiceStatus, StoredCredentialState, SubscriptionValidity } from '@/api/types'
 
 // Service icon/style mappings.
 // Icons use the canonical Material Symbols set (the same vocabulary used by
@@ -382,6 +382,79 @@ export function credentialStateIcon(account: AccountIdentityInput | null | undef
   }
 }
 
+// ==============================================
+// SUBSCRIPTION VALIDITY (90c, #445)
+// ==============================================
+
+/**
+ * Render an instant the backend stored in UTC as `YYYY-MM-DD HH:MM UTC`.
+ *
+ * Returns `null` for an absent or unreadable value: a missing validity is
+ * never formatted into a made-up date.
+ */
+export function formatSubscriptionInstant(value: string | null | undefined): string | null {
+  if (!value) return null
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return null
+  const iso = date.toISOString()
+  return `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`
+}
+
+export interface SubscriptionDisplay {
+  status: 'unknown' | 'active' | 'expired'
+  /** Short label for the card badge. */
+  label: string
+  /** Real detail (validity/check instant), or an explicit absence. */
+  detail: string | null
+  /** True when the backend no longer routes downloads to this account. */
+  expired: boolean
+  /** Warning copy when downloads are cut; null otherwise. */
+  warning: string | null
+}
+
+/**
+ * Turn the backend validity into exactly what the card may render.
+ *
+ * `routes_downloads` is the backend's own decision (status plus date), so the
+ * warning never re-derives expiry from the clock. When the provider gave no
+ * date, `detail` says so instead of inventing one.
+ */
+export function describeSubscription(
+  validity: SubscriptionValidity | null | undefined,
+): SubscriptionDisplay | null {
+  if (!validity) return null
+  const instant = formatSubscriptionInstant(validity.valid_until)
+  const checked = formatSubscriptionInstant(validity.checked_at)
+  const expired = !validity.routes_downloads || validity.status === 'expired'
+  if (expired) {
+    return {
+      status: 'expired',
+      label: 'Expired',
+      detail: instant ? `Ended ${instant}` : 'No end date reported',
+      expired: true,
+      warning: 'This subscription has ended: downloads are no longer routed to this account. Reconnect to refresh it.',
+    }
+  }
+  if (validity.status === 'active') {
+    return {
+      status: 'active',
+      label: 'Active',
+      detail: instant ? `Valid until ${instant}` : 'No expiration date reported',
+      expired: false,
+      warning: null,
+    }
+  }
+  return {
+    status: 'unknown',
+    label: 'Not reported',
+    detail: checked
+      ? `Provider has not reported a subscription (checked ${checked})`
+      : 'Not checked yet',
+    expired: false,
+    warning: null,
+  }
+}
+
 export function useAccountsStatus(customToast?: ReturnType<typeof useToast>) {
   const toast = customToast ?? useToast()
   const loading = ref(false)
@@ -392,6 +465,10 @@ export function useAccountsStatus(customToast?: ReturnType<typeof useToast>) {
   const rawServices = ref<Service[]>([])
   const rawAccounts = ref<Account[]>([])
   const serviceStatuses = ref<ServiceStatus[]>([])
+  // #445: vigencia real por cuenta, indexada por `account_id`. La llamada es
+  // aditiva y best effort: un backend que aún no la publique deja la ficha sin
+  // estado de suscripción, nunca inventado.
+  const subscriptionValidities = ref<SubscriptionValidity[]>([])
 
   // Computed services with UI styling
   const services = computed<ServiceCardData[]>(() => {
@@ -489,14 +566,18 @@ export function useAccountsStatus(customToast?: ReturnType<typeof useToast>) {
     isLoading.value = true
     error.value = null
     try {
-      const [servicesData, accountsData, statusesData] = await Promise.all([
+      const [servicesData, accountsData, statusesData, validityData] = await Promise.all([
         accountsApi.getServices(),
         accountsApi.getAccounts(),
         accountsApi.getServiceStatuses(),
+        // Best effort: the subscription surface must not take the whole card
+        // down if this one read fails.
+        accountsApi.getAccountsSubscriptionValidity().catch((): SubscriptionValidity[] => []),
       ])
       rawServices.value = servicesData
       rawAccounts.value = accountsData
       serviceStatuses.value = statusesData
+      subscriptionValidities.value = validityData
       error.value = null
     } catch (e: unknown) {
       const errorMessage = e instanceof Error 
@@ -525,6 +606,11 @@ export function useAccountsStatus(customToast?: ReturnType<typeof useToast>) {
     return matches.find(a => a.is_active) ?? matches[0]
   }
 
+  /** Validity row for one account, or null when the backend did not report it. */
+  function subscriptionValidityFor(accountId: number): SubscriptionValidity | null {
+    return subscriptionValidities.value.find(row => row.account_id === accountId) ?? null
+  }
+
   return {
     loading,
     isLoading,
@@ -533,11 +619,13 @@ export function useAccountsStatus(customToast?: ReturnType<typeof useToast>) {
     rawServices,
     rawAccounts,
     serviceStatuses,
+    subscriptionValidities,
     services,
     fetchData,
     refreshAccounts,
     retry,
     findAccountForService,
+    subscriptionValidityFor,
     accountsForService,
     getServiceIcon,
     getServiceBgClass,
@@ -549,6 +637,9 @@ export function useAccountsStatus(customToast?: ReturnType<typeof useToast>) {
     hasMultipleAccounts,
     orderedAccounts,
     accountRowEmail,
+    // Subscription presentation helpers (90c, #445).
+    describeSubscription,
+    formatSubscriptionInstant,
     isOpaqueIdentityString,
     isValidEmail,
     safeEmail,
