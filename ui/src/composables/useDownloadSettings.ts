@@ -21,6 +21,7 @@ import type {
     FolderSettings,
     AudioProcessingSettings,
     CrossfadeSettings,
+    PlaybackGainSettings,
 } from '@/api/types'
 
 // Singleton reactive state
@@ -71,6 +72,12 @@ const audioProcessingSettings = reactive<AudioProcessingSettings>({
 // Crossfade setting (P06b, #414): 0 s = gapless.
 const crossfadeSettings = reactive<CrossfadeSettings>({
     seconds: 0,
+})
+
+// Playback gain setting (P07b, #415): separada del etiquetado de descarga.
+const playbackGainSettings = reactive<PlaybackGainSettings>({
+    mode: 'off',
+    target_lufs: -18,
 })
 
 // General download KV settings (singleton)
@@ -244,12 +251,14 @@ async function loadFromBackendInner() {
                 }
 
                 // Also load auxiliary singleton tables
-                const [audio, crossfade] = await Promise.all([
+                const [audio, crossfade, playbackGain] = await Promise.all([
                     settingsApi.getAudioProcessingSettings().catch(() => null),
                     settingsApi.getCrossfadeSettings().catch(() => null),
+                    settingsApi.getPlaybackGainSettings().catch(() => null),
                 ])
                 if (audio) Object.assign(audioProcessingSettings, audio)
                 if (crossfade) crossfadeSettings.seconds = crossfade.seconds
+                if (playbackGain) Object.assign(playbackGainSettings, playbackGain)
 
                 return
             }
@@ -268,7 +277,7 @@ async function loadFromBackendInner() {
             'dl_create_album_folder'
         ]
 
-        const [quality, folder, audio, generalKV, defaultDownloadPath, unifiedDto, crossfade] = await Promise.all([
+        const [quality, folder, audio, generalKV, defaultDownloadPath, unifiedDto, crossfade, playbackGain] = await Promise.all([
             settingsApi.getQualityPreferences().catch(() => []),
             settingsApi.getFolderSettings().catch(() => null),
             settingsApi.getAudioProcessingSettings().catch(() => null),
@@ -276,6 +285,7 @@ async function loadFromBackendInner() {
             settingsApi.getDefaultDownloadPath().catch(() => ''),
             settingsApi.getUnifiedDownloadSettings().catch(() => null),
             settingsApi.getCrossfadeSettings().catch(() => null),
+            settingsApi.getPlaybackGainSettings().catch(() => null),
         ])
 
         // Update quality preferences
@@ -292,6 +302,9 @@ async function loadFromBackendInner() {
 
         // Update crossfade setting
         if (crossfade) crossfadeSettings.seconds = crossfade.seconds
+
+        // Update playback gain setting
+        if (playbackGain) Object.assign(playbackGainSettings, playbackGain)
 
         // Update general settings
         const kv = (generalKV || {}) as Record<string, string>
@@ -646,6 +659,23 @@ async function setCrossfadeSeconds(seconds: number) {
     }
 }
 
+// Persist the playback gain setting (P07b, #415). The wrapper normalizes mode
+// and target; state rolls back if the backend rejects the write so the view
+// never shows a value that is not in SQLite.
+async function setPlaybackGainSettings(next: Partial<PlaybackGainSettings>) {
+    const previous = { ...playbackGainSettings }
+    Object.assign(playbackGainSettings, next)
+    try {
+        const updated = await settingsApi.setPlaybackGainSettings({ ...playbackGainSettings })
+        Object.assign(playbackGainSettings, updated)
+        return updated
+    } catch (e) {
+        Object.assign(playbackGainSettings, previous)
+        console.error('Failed to save playback gain setting:', e)
+        throw e
+    }
+}
+
 // Preview folder path for a track
 async function previewPath(trackId: number): Promise<string> {
     try {
@@ -678,6 +708,7 @@ export function useDownloadSettings() {
         temporaryPath,
         audioProcessingSettings,
         crossfadeSettings,
+        playbackGainSettings,
 
         // Computed
         libraryRoot,
@@ -712,5 +743,6 @@ export function useDownloadSettings() {
         // Audio Processing
         saveAudioProcessingSettings,
         setCrossfadeSeconds,
+        setPlaybackGainSettings,
     }
 }

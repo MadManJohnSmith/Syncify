@@ -919,6 +919,218 @@ pub async fn set_crossfade_settings(
     perform_set_crossfade_settings(&state.db, seconds).await
 }
 
+// ==============================================
+// P07b (#415): PLAYBACK GAIN SETTINGS (KV)
+// ==============================================
+//
+// Ajuste propio de ganancia de reproducción, separado del `replay_gain_mode`
+// de `audio_processing_settings`, que gobierna el etiquetado de descarga
+// (ADR-0011). El motor (#408) entiende tres modos y un target LUFS; aquí se
+// persisten ambos en la KV `settings` —el mismo patrón que el crossfade de
+// #414— en vez de abrir una migración por dos escalares. La lectura satura
+// (un valor corrupto no rompe la reproducción) y la escritura rechaza lo que
+// quede fuera del rango admitido.
+
+/// Clave KV del modo de ganancia de reproducción (`off`, `track`, `album`).
+pub const PLAYBACK_GAIN_MODE_KEY: &str = "player_gain_mode";
+/// Clave KV del target de reproducción, en LUFS.
+pub const PLAYBACK_GAIN_TARGET_LUFS_KEY: &str = "player_gain_target_lufs";
+
+/// Suelo inclusivo del target de reproducción, en LUFS.
+pub const MIN_PLAYBACK_GAIN_TARGET_LUFS: f64 = -35.0;
+/// Techo inclusivo del target de reproducción, en LUFS.
+pub const MAX_PLAYBACK_GAIN_TARGET_LUFS: f64 = -6.0;
+
+/// Target por defecto: la referencia ReplayGain 2.0 del motor, de modo que la
+/// etiqueta se aplica sin desplazamiento hasta que el usuario elija otro.
+pub const DEFAULT_PLAYBACK_GAIN_TARGET_LUFS: f64 =
+    syncify_player::gain::REPLAYGAIN_REFERENCE_LUFS as f64;
+
+/// Modo de ganancia de reproducción. Es un enum y no una cadena libre: un
+/// payload IPC inválido no puede entrar al comando.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PlaybackGainMode {
+    /// Sin ganancia: la etiqueta se ignora.
+    #[default]
+    Off,
+    /// Ganancia por pista.
+    Track,
+    /// Ganancia por álbum, con caída a pista si falta la de álbum.
+    Album,
+}
+
+impl PlaybackGainMode {
+    /// Forma persistida en la KV.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Track => "track",
+            Self::Album => "album",
+        }
+    }
+
+    /// Interpreta una fila KV; `None` para valores fuera del contrato.
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "off" => Some(Self::Off),
+            "track" => Some(Self::Track),
+            "album" => Some(Self::Album),
+            _ => None,
+        }
+    }
+}
+
+/// Ajuste de ganancia de reproducción expuesto a la UI y persistido en SQLite.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PlaybackGainSettings {
+    /// Modo de ganancia; `off` por defecto.
+    pub mode: PlaybackGainMode,
+    /// Target de reproducción en LUFS.
+    pub target_lufs: f64,
+}
+
+impl Default for PlaybackGainSettings {
+    fn default() -> Self {
+        Self {
+            mode: PlaybackGainMode::default(),
+            target_lufs: DEFAULT_PLAYBACK_GAIN_TARGET_LUFS,
+        }
+    }
+}
+
+/// Satura un target leído a `[-35, -6]`: no finito cae al valor por defecto y
+/// lo que se sale del rango se recorta. Es la lectura, no la escritura.
+pub fn normalize_playback_gain_target_lufs(raw: f64) -> f64 {
+    if !raw.is_finite() {
+        DEFAULT_PLAYBACK_GAIN_TARGET_LUFS
+    } else {
+        raw.clamp(MIN_PLAYBACK_GAIN_TARGET_LUFS, MAX_PLAYBACK_GAIN_TARGET_LUFS)
+    }
+}
+
+/// Valida un target recibido por IPC. No satura: un valor fuera de rango es un
+/// error del llamador, no un ajuste silencioso.
+pub fn validate_playback_gain_target_lufs(raw: f64) -> Result<f64, String> {
+    if !raw.is_finite()
+        || !(MIN_PLAYBACK_GAIN_TARGET_LUFS..=MAX_PLAYBACK_GAIN_TARGET_LUFS).contains(&raw)
+    {
+        return Err(format!(
+            "Invalid target_lufs '{}': must be between {} and {} LUFS",
+            raw, MIN_PLAYBACK_GAIN_TARGET_LUFS, MAX_PLAYBACK_GAIN_TARGET_LUFS
+        ));
+    }
+    Ok(raw)
+}
+
+/// Lee el ajuste de ganancia; ausente o corrupto significa `off` y el target
+/// por defecto. Una fila corrupta se registra, nunca se reescribe al leer.
+pub async fn perform_get_playback_gain_settings(
+    db: &crate::DbPool,
+) -> Result<PlaybackGainSettings, String> {
+    let rows: Vec<(String, String)> =
+        sqlx::query_as("SELECT key, value FROM settings WHERE key IN (?, ?)")
+            .bind(PLAYBACK_GAIN_MODE_KEY)
+            .bind(PLAYBACK_GAIN_TARGET_LUFS_KEY)
+            .fetch_all(db)
+            .await
+            .map_err(|e| {
+                format!(
+                    "Database error reading playback gain settings ({} / {}): {}",
+                    PLAYBACK_GAIN_MODE_KEY, PLAYBACK_GAIN_TARGET_LUFS_KEY, e
+                )
+            })?;
+
+    let mut settings = PlaybackGainSettings::default();
+    for (key, value) in rows {
+        if key == PLAYBACK_GAIN_MODE_KEY {
+            settings.mode = PlaybackGainMode::parse(&value).unwrap_or_else(|| {
+                tracing::warn!(
+                    key = PLAYBACK_GAIN_MODE_KEY,
+                    raw_value = %value,
+                    "Unrecognized playback gain mode; treating it as off"
+                );
+                PlaybackGainMode::Off
+            });
+        } else if key == PLAYBACK_GAIN_TARGET_LUFS_KEY {
+            match value.trim().parse::<f64>() {
+                Ok(parsed) => {
+                    settings.target_lufs = normalize_playback_gain_target_lufs(parsed);
+                }
+                Err(_) => {
+                    tracing::warn!(
+                        key = PLAYBACK_GAIN_TARGET_LUFS_KEY,
+                        raw_value = %value,
+                        "Unparseable playback gain target; using the default"
+                    );
+                }
+            }
+        }
+    }
+
+    Ok(settings)
+}
+
+/// Persiste el ajuste de ganancia tras validar el target. Las dos claves se
+/// escriben en una transacción: modo y target no pueden quedar desparejados.
+pub async fn perform_set_playback_gain_settings(
+    db: &crate::DbPool,
+    settings: PlaybackGainSettings,
+) -> Result<PlaybackGainSettings, String> {
+    let target_lufs = validate_playback_gain_target_lufs(settings.target_lufs)?;
+
+    let mut tx = db
+        .begin()
+        .await
+        .map_err(|e| format!("Failed to begin playback gain transaction: {}", e))?;
+
+    for (key, value) in [
+        (PLAYBACK_GAIN_MODE_KEY, settings.mode.as_str().to_string()),
+        (PLAYBACK_GAIN_TARGET_LUFS_KEY, target_lufs.to_string()),
+    ] {
+        sqlx::query(
+            "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now')) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        )
+        .bind(key)
+        .bind(&value)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("Failed to save {}: {}", key, e))?;
+    }
+
+    tx.commit()
+        .await
+        .map_err(|e| format!("Failed to commit playback gain settings: {}", e))?;
+
+    tracing::info!(
+        mode = settings.mode.as_str(),
+        target_lufs,
+        "Playback gain settings updated"
+    );
+    Ok(PlaybackGainSettings {
+        mode: settings.mode,
+        target_lufs,
+    })
+}
+
+/// Get the playback gain setting (off/track/album and target LUFS).
+#[tauri::command]
+pub async fn get_playback_gain_settings(
+    state: State<'_, AppState>,
+) -> Result<PlaybackGainSettings, String> {
+    perform_get_playback_gain_settings(&state.db).await
+}
+
+/// Persist the playback gain setting; rejects targets outside -35..=-6 LUFS.
+#[tauri::command]
+pub async fn set_playback_gain_settings(
+    state: State<'_, AppState>,
+    settings: PlaybackGainSettings,
+) -> Result<PlaybackGainSettings, String> {
+    perform_set_playback_gain_settings(&state.db, settings).await
+}
+
 /// Statistics on library audio loudness normalization
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct LoudnessStats {
