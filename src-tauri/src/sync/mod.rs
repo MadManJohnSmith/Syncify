@@ -10,6 +10,7 @@
 //!   ([`qobuz_source`]); el resto de proveedores siguen por el camino antiguo
 //!   hasta sus tickets.
 
+pub mod batch;
 pub mod collection;
 pub mod deezer_source;
 pub mod events;

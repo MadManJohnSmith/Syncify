@@ -607,3 +607,144 @@ async fn upgrade_from_0121_keeps_everything_visible() {
         0
     );
 }
+
+// ── #82: planes de consulta del sync a escala (migración 0132) ──────────
+
+async fn query_plan(pool: &Pool<Sqlite>, sql: &str, binds: &[i64]) -> String {
+    let mut query = sqlx::query_as::<_, (i64, i64, i64, String)>(sql);
+    for bind in binds {
+        query = query.bind(*bind);
+    }
+    query
+        .fetch_all(pool)
+        .await
+        .expect("EXPLAIN QUERY PLAN")
+        .into_iter()
+        .map(|(_, _, _, detail)| detail)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// La marca de hueco de una fila de playlist busca la pertenencia de ESA
+/// pista en ESA playlist: con 0132 es una búsqueda puntual por
+/// (collection_type, collection_id, track_id), no un recorrido de todas las
+/// pertenencias de la playlist por cada fila.
+#[tokio::test]
+async fn el_listado_de_una_playlist_usa_el_indice_de_pertenencia_por_pista() {
+    let pool = migrated_pool().await;
+    let plan = query_plan(
+        &pool,
+        &format!("EXPLAIN QUERY PLAN {PLAYLIST_ENTRIES_BASE}"),
+        &[1],
+    )
+    .await;
+    assert!(
+        plan.contains(
+            "idx_library_memberships_collection_track (collection_type=? AND collection_id=? AND track_id=?)"
+        ),
+        "plan sin el índice de 0132:\n{plan}"
+    );
+    assert!(
+        !plan
+            .contains("idx_library_memberships_collection (collection_type=? AND collection_id=?)"),
+        "el plan sigue recorriendo la playlist entera por fila:\n{plan}"
+    );
+}
+
+/// El listado de biblioteca (lo que la UI pide tras la corrida) decide si una
+/// fila de playlist local tiene pertenencia con la misma búsqueda puntual.
+#[tokio::test]
+async fn el_listado_de_biblioteca_usa_el_indice_de_pertenencia_por_pista() {
+    let pool = migrated_pool().await;
+    let plan = query_plan(
+        &pool,
+        &format!("EXPLAIN QUERY PLAN {}", library_tracks_base()),
+        &[],
+    )
+    .await;
+    assert!(
+        plan.contains("idx_library_memberships_collection_track"),
+        "plan sin el índice de 0132:\n{plan}"
+    );
+}
+
+/// La poda de corridas (decisión 22) borra en cascada sus errores: SQLite
+/// localiza los hijos de la FK con `run_id = ?`, que con 0132 usa índice.
+#[tokio::test]
+async fn los_errores_de_una_corrida_se_localizan_por_indice() {
+    let pool = migrated_pool().await;
+    let plan = query_plan(
+        &pool,
+        "EXPLAIN QUERY PLAN SELECT 1 FROM sync_run_errors WHERE run_id = ?",
+        &[1],
+    )
+    .await;
+    assert!(
+        plan.contains("idx_sync_run_errors_run (run_id=?)"),
+        "plan sin el índice de 0132:\n{plan}"
+    );
+}
+
+/// Upgrade desde 0131 con datos: los índices se construyen sobre filas ya
+/// escritas y la conciliación sigue dando lo mismo.
+#[tokio::test]
+async fn la_migracion_0132_se_aplica_sobre_datos_de_0131() {
+    let pool = pool_through(Some(131)).await;
+    let account = seed_account(&pool, "upgrade-0132").await;
+    let kept = seed_track(&pool, "kept").await;
+    let dropped = seed_track(&pool, "dropped").await;
+    let playlist: i64 =
+        sqlx::query_scalar("INSERT INTO playlists (name) VALUES ('Upgrade') RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .expect("playlist");
+    for track in [kept, dropped] {
+        record_membership(
+            &pool,
+            &MembershipWrite {
+                account_id: account,
+                track_id: track,
+                collection: crate::services::library_membership::MembershipCollection::Playlist,
+                collection_id: Some(playlist),
+                provider_item: None,
+                added_at: None,
+            },
+        )
+        .await
+        .expect("pertenencia previa a 0132");
+    }
+
+    MIGRATOR.run(&pool).await.expect("upgrade a 0132");
+    let indexes: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'index' \
+         AND name IN ('idx_library_memberships_collection_track', 'idx_sync_run_errors_run') \
+         ORDER BY name",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("índices");
+    assert_eq!(
+        indexes,
+        vec![
+            "idx_library_memberships_collection_track".to_string(),
+            "idx_sync_run_errors_run".to_string()
+        ]
+    );
+
+    let mut conn = pool.acquire().await.expect("conexión");
+    let outcome = reconcile_collection(
+        &mut conn,
+        account,
+        CollectionScope::Playlist(playlist),
+        &BTreeSet::from([kept]),
+    )
+    .await
+    .expect("conciliación tras el upgrade");
+    assert_eq!(
+        outcome,
+        ReconcileOutcome {
+            quarantined: 1,
+            restored: 0
+        }
+    );
+}
