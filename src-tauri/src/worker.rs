@@ -315,6 +315,16 @@ fn should_live_resolve_missing_source(
         )
 }
 
+/// D16: ¿exige el gate D05 una portada válida en esta entrega?
+///
+/// `embed_artwork` manda siempre: apagado, no se pidió APIC y no se exige.
+/// Encendido, FLAC/M4A conservan su gate de portada de siempre; MP3 solo la
+/// exige cuando el adaptador aportó `cover_url`, porque sin URL el hook no
+/// tiene nada que descargar y exigirla rechazaría una entrega correcta.
+fn require_cover_art(embed_artwork: bool, is_mp3: bool, cover_expected: bool) -> bool {
+    embed_artwork && (!is_mp3 || cover_expected)
+}
+
 /// Punto 3: resuelve una fuente viva por ISRC con el core verificado del
 /// preflight (S197: Tidal y luego Qobuz, coincidencia de identidad obligatoria)
 /// y, si persistió una fila en `track_sources`, recalcula el plan UNA vez.
@@ -2790,7 +2800,7 @@ impl DownloadWorker {
                 // en las dos ramas de este worker). Exigir APIC aquí rechazaría
                 // una entrega correcta; el escritor sí soporta APIC y el hook de
                 // entrega lo incrusta si un adaptador (D11/D12) aporta la URL.
-                let require_cover = embed_artwork && (!is_mp3 || cover_expected);
+                let require_cover = require_cover_art(embed_artwork, is_mp3, cover_expected);
                 let delivery_gate = self
                     .verify_then_complete(
                         queue_id,
@@ -4101,6 +4111,27 @@ mod embed_preferences_tests {
             .await
             .unwrap();
         assert!(worker.resolve_embed_preferences().await.is_err());
+    }
+}
+
+#[cfg(test)]
+mod cover_gate_tests {
+    use super::require_cover_art;
+
+    /// D16 (#376): fija la matriz del gate de portada. MP3 sin URL no la exige
+    /// (el hook no tiene de dónde descargar el APIC); MP3 con URL sí; FLAC/M4A
+    /// conservan el comportamiento previo; apagar `embed_artwork` la retira en
+    /// todos los formatos.
+    #[test]
+    fn require_cover_follows_embed_artwork_and_mp3_cover_url() {
+        assert!(!require_cover_art(true, true, false));
+        assert!(require_cover_art(true, true, true));
+        assert!(require_cover_art(true, false, false));
+        assert!(require_cover_art(true, false, true));
+        assert!(!require_cover_art(false, true, false));
+        assert!(!require_cover_art(false, true, true));
+        assert!(!require_cover_art(false, false, false));
+        assert!(!require_cover_art(false, false, true));
     }
 }
 
