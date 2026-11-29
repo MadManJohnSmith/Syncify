@@ -16,6 +16,7 @@
  *             failed, not_downloaded)
  *   quality — buckets de calidad (coma: hi_res, cd_quality, lossy)
  *   fav     — solo favoritos («1»)
+ *   duplicates — solo duplicados («only»; 107b/#447)
  *
  * Dimensiones FUERA de URL a propósito (no se simula): servicios, cuentas,
  * colecciones (más allá de favoritos), «en playlist», cuarentena y género.
@@ -27,14 +28,15 @@
  *
  * Compatibilidad FE-10: los deep-links del dashboard
  * `/library?filter=quality&quality=<etiqueta>` y `/library?filter=duplicates`
- * se siguen parseando (la etiqueta de calidad se mapea a bucket; la de
- * duplicados se reporta como unsupported, como hasta ahora).
+ * se siguen parseando (la etiqueta de calidad se mapea a bucket y desde
+ * 107b/#447 el filtro de duplicados se aplica).
  *
  * El deep-link `?track=<id>` es de L04 (panel): esta capa lo ignora y la
  * vista lo consume aparte, sin duplicar esa lógica.
  */
 import type {
     DownloadStatusFilter,
+    DuplicatesFilter,
     LibrarySortKey,
     QualityBucketFilter,
     SortDirection,
@@ -48,6 +50,7 @@ export const LIBRARY_URL_KEYS = {
     downloadStatuses: 'dl',
     qualityBuckets: 'quality',
     favoritesOnly: 'fav',
+    duplicates: 'duplicates',
 } as const;
 
 export type LibraryUrlKey = (typeof LIBRARY_URL_KEYS)[keyof typeof LIBRARY_URL_KEYS];
@@ -60,6 +63,8 @@ export interface LibraryUrlState {
     downloadStatuses: DownloadStatusFilter[];
     qualityBuckets: QualityBucketFilter[];
     favoritesOnly: boolean;
+    /** 107b (#447): `only` deja las pistas duplicadas; `null` sin filtro. */
+    duplicates: DuplicatesFilter | null;
 }
 
 export const LIBRARY_URL_DEFAULTS: LibraryUrlState = {
@@ -69,6 +74,7 @@ export const LIBRARY_URL_DEFAULTS: LibraryUrlState = {
     downloadStatuses: [],
     qualityBuckets: [],
     favoritesOnly: false,
+    duplicates: null,
 };
 
 const DOWNLOAD_STATUS_VALUES: readonly DownloadStatusFilter[] = [
@@ -123,7 +129,6 @@ const PENDING_DIMENSION_KEYS = [
     'pl',
     'quarantine',
     'genre',
-    'duplicates',
 ] as const;
 
 export interface ParsedLibraryUrl {
@@ -194,11 +199,16 @@ export function parseLibraryUrlQuery(query: Record<string, unknown> | null | und
 
     // Compatibilidad FE-10: `?filter=<pill-id>` con ids de píldora vigentes.
     // `filter=quality` ya se resolvió arriba (calidad comparte la clave
-    // `quality`); los ids de píldoras deshabilitadas se reportan.
+    // `quality`); `filter=duplicates` (107b, #447) entra por la misma
+    // dimensión que la píldora y el chip.
     const legacyFilter = firstString(query?.filter as QueryValue);
-    if (['duplicates', 'multiSource'].includes(legacyFilter)) {
+    if (legacyFilter === 'multiSource') {
         if (!unsupported.includes('filter')) unsupported.push('filter');
     }
+
+    const duplicatesRaw = firstString(query?.[LIBRARY_URL_KEYS.duplicates] as QueryValue);
+    const duplicates: DuplicatesFilter | null =
+        duplicatesRaw === 'only' || legacyFilter === 'duplicates' ? 'only' : null;
 
     const downloadRaw = parseList(query?.[LIBRARY_URL_KEYS.downloadStatuses] as QueryValue, DOWNLOAD_STATUS_VALUES);
     if (legacyFilter === 'downloaded' && !downloadRaw.includes('downloaded')) {
@@ -241,6 +251,7 @@ export function parseLibraryUrlQuery(query: Record<string, unknown> | null | und
             // URL → vista → URL sea estable.
             qualityBuckets: QUALITY_BUCKET_VALUES.filter((b) => qualityBuckets.includes(b)),
             favoritesOnly: favRaw === '1' || favRaw === 'true' || legacyFavorites,
+            duplicates,
         },
         unsupported,
         legacyQualityLabel: legacyLabel,
@@ -260,6 +271,7 @@ export function buildLibraryUrlQuery(state: LibraryUrlState): Record<string, str
     if (state.downloadStatuses.length) out[LIBRARY_URL_KEYS.downloadStatuses] = state.downloadStatuses.join(',');
     if (state.qualityBuckets.length) out[LIBRARY_URL_KEYS.qualityBuckets] = state.qualityBuckets.join(',');
     if (state.favoritesOnly) out[LIBRARY_URL_KEYS.favoritesOnly] = '1';
+    if (state.duplicates === 'only') out[LIBRARY_URL_KEYS.duplicates] = 'only';
     return out;
 }
 
@@ -281,7 +293,7 @@ export const LIBRARY_TABS: readonly LibraryTabMeta[] = [
     { id: 'tracks', path: '/library', label: 'Tracks', completesWith: '' },
     { id: 'albums', path: '/library/albums', label: 'Albums', completesWith: '' },
     { id: 'artists', path: '/library/artists', label: 'Artists', completesWith: '' },
-    { id: 'duplicates', path: '/library/duplicates', label: 'Duplicates', completesWith: 'L10 (#73)' },
+    { id: 'duplicates', path: '/library/duplicates', label: 'Duplicates', completesWith: '' },
 ];
 
 /**

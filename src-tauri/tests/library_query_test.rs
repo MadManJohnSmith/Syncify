@@ -748,7 +748,7 @@ async fn contadores_solo_en_la_primera_pagina() {
 // ==========================================================================
 
 #[tokio::test]
-async fn cuarentena_y_duplicados_contrato_pendiente() {
+async fn cuarentena_pendiente_y_duplicados_activos() {
     let pool = seed().await;
     // exclude (default): no-op honesto, funciona.
     let mut query = q();
@@ -765,10 +765,20 @@ async fn cuarentena_y_duplicados_contrato_pendiente() {
     let err = query_library(&pool, query).await.unwrap_err();
     assert!(err.contains("L09"), "err={err}");
 
+    // 107b (#447): duplicados ya es un filtro real sobre las vistas de
+    // 0131. El fixture no comparte ISRC ni huella, así que `only` no deja
+    // ninguna pista y `exclude` las conserva todas; el contador es 0.
     let mut query = q();
     query.duplicates = Some(DuplicatesFilter::Only);
-    let err = query_library(&pool, query).await.unwrap_err();
-    assert!(err.contains("L10"), "err={err}");
+    let only = query_library(&pool, query).await.unwrap();
+    assert_eq!(only.total, 0);
+    assert_eq!(only.counts.as_ref().unwrap().duplicates, 0);
+
+    let mut query = q();
+    query.duplicates = Some(DuplicatesFilter::Exclude);
+    let excluded = query_library(&pool, query).await.unwrap();
+    assert_eq!(excluded.total, 5);
+    assert_eq!(excluded.counts.as_ref().unwrap().duplicates, 0);
 }
 
 // ==========================================================================

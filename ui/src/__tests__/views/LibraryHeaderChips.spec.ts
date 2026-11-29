@@ -12,8 +12,9 @@
  *   a su pestaña;
  * - Artistas (L08, #105) cuenta artistas distintos con pistas vivas y navega
  *   a su pestaña;
- * - los chips cuya dependencia no existe (#72 cuarentena, #73 duplicados)
- *   van DESHABILITADOS con su motivo y su contador no se inventa ('—');
+ * - los chips cuya dependencia no existe (#72 cuarentena) van DESHABILITADOS
+ *   con su motivo y su contador no se inventa ('—');
+ * - duplicados (107b/#447) aplica su filtro y cuenta pistas con ISRC/huella;
  * - los contadores se conservan al paginar (no se recalculan con scroll).
  */
 import { describe, it, expect, beforeEach } from 'vitest'
@@ -233,13 +234,13 @@ describe('LibraryHeaderChips — cinco chips de estado (L03 #100)', () => {
         expect(artists.attributes('title')).not.toContain('current filter');
     });
 
-    it('los chips sin dependencia van deshabilitados con su motivo y no alteran la consulta', async () => {
+    it('cuarentena sigue deshabilitada y duplicados filtra con su contador real', async () => {
         const queries: Record<string, unknown>[] = [];
         mockInvoke((cmd, args) => {
             if (cmd === 'query_library') {
                 queries.push((args?.query ?? {}) as Record<string, unknown>);
                 return pageWithCounts([createTestTrack(1, 'One')], {
-                    total: 1, favorites: 0, downloaded: 0, inPlaylists: 0, albums: 0, artists: 0, byService: [], byAccount: [],
+                    total: 1, favorites: 0, downloaded: 0, inPlaylists: 0, albums: 0, artists: 0, duplicates: 2, byService: [], byAccount: [],
                 });
             }
             return null;
@@ -248,24 +249,31 @@ describe('LibraryHeaderChips — cinco chips de estado (L03 #100)', () => {
         const { wrapper, router } = await mountLibrary();
         const callsBefore = queries.length;
 
-        // Cuarentena (#72/L09) y duplicados (#73/L10): deshabilitados con
-        // motivo, contador no inventado.
+        // Cuarentena (#72/L09) sigue sin dependencia: deshabilitada y con el
+        // contador no inventado. Duplicados (107b/#447) ya es real: cuenta
+        // las pistas con ISRC/huella compartidos y aplica su filtro.
         const quarantine = wrapper.find('[data-testid="library-chip-quarantine"]');
         const duplicates = wrapper.find('[data-testid="library-chip-duplicates"]');
-        for (const chip of [quarantine, duplicates]) {
-            expect(chip.attributes('disabled')).toBeDefined();
-            expect(chip.attributes('title')).toBeTruthy();
-            expect(chip.text()).toContain('—');
-        }
+        expect(quarantine.attributes('disabled')).toBeDefined();
         expect(quarantine.attributes('title')).toContain('#72');
-        expect(duplicates.attributes('title')).toContain('#73');
+        expect(quarantine.text()).toContain('—');
 
-        // Un click en un chip deshabilitado no filtra ni navega.
+        expect(duplicates.attributes('disabled')).toBeUndefined();
+        expect(duplicates.attributes('title')).toContain('ISRC');
+        expect(duplicates.text()).toContain('2');
+
+        // La cuarentena deshabilitada no filtra ni navega.
         await quarantine.trigger('click');
-        await duplicates.trigger('click');
         await flushPromises();
         expect(queries.length).toBe(callsBefore);
         expect(router.currentRoute.value.query).toEqual({});
+
+        // Duplicados escribe la dimensión en la consulta y en la URL.
+        await duplicates.trigger('click');
+        await flushPromises();
+        await flushPromises();
+        expect((queries[queries.length - 1] as Record<string, unknown>).duplicates).toBe('only');
+        expect(router.currentRoute.value.query.duplicates).toBe('only');
     });
 
     it('el contador del chip aparece como — hasta que la primera página trae contadores', async () => {

@@ -3,9 +3,8 @@
  * la biblioteca.
  *
  * - /library sigue siendo la vista de pistas;
- * - /library/albums ya es la lista real de L07 (#104) y /library/artists la
- *   de L08 (#105); /library/duplicates muestra un placeholder deshabilitado
- *   CON SU MOTIVO (L10) — el contenido no se simula;
+ * - /library/albums ya es la lista real de L07 (#104), /library/artists la
+ *   de L08 (#105) y /library/duplicates la vista real de 107b (#447);
  * - el cambio de pestaña conserva los filtros compatibles (texto y orden)
  *   y descarta los que no aplican;
  * - Playlists y descargas conservan sus vistas y rutas actuales.
@@ -110,20 +109,13 @@ describe('LibraryTabRoutes — armazón de pestañas (L03 #100)', () => {
         expect(library.name).toBe('Library');
     });
 
-    it('las pestañas sin carril muestran un placeholder con su motivo y sin contenido simulado', async () => {
-        const expectations: Array<[string, string]> = [
-            ['/library/duplicates', 'L10 (#73)'],
-        ];
-        for (const [path, reason] of expectations) {
-            const { wrapper } = await mountAt(path);
-            const placeholder = wrapper.find('[data-testid="library-tab-placeholder"]');
-            expect(placeholder.exists()).toBe(true);
-            expect(placeholder.attributes('data-tab')).toBe(path.replace('/library/', ''));
-            expect(wrapper.find('[data-testid="library-tab-reason"]').text()).toContain(reason);
-            // El armazón no inventa listas: no hay filas de pista.
-            expect(wrapper.findAll('.track-row').length).toBe(0);
-            wrapper.unmount();
-        }
+    it('/library/duplicates es la vista real de duplicados (107b #447), no el placeholder', async () => {
+        const { wrapper } = await mountAt('/library/duplicates');
+        expect(wrapper.find('[data-testid="library-tab-placeholder"]').exists()).toBe(false);
+        expect(wrapper.find('[data-testid="library-duplicates-view"]').exists()).toBe(true);
+        // Sin clústeres en el mock, la vista no inventa filas de pista.
+        expect(wrapper.find('[data-testid="duplicates-empty"]').exists()).toBe(true);
+        expect(wrapper.findAll('.track-row').length).toBe(0);
     });
 
     it('/library/albums es la lista real de álbumes (L07), no el placeholder', async () => {
@@ -151,9 +143,9 @@ describe('LibraryTabRoutes — armazón de pestañas (L03 #100)', () => {
         }
     });
 
-    it('volver a pistas desde el placeholder restaura la vista de biblioteca', async () => {
+    it('volver a pistas desde la pestaña de duplicados restaura la vista de biblioteca', async () => {
         const { wrapper, router } = await mountAt('/library/duplicates');
-        await wrapper.find('[data-testid="library-tab-back"]').trigger('click');
+        await wrapper.find('[data-testid="library-tab-tracks"]').trigger('click');
         await waitForNavigation(router, '/library');
         expect(router.currentRoute.value.path).toBe('/library');
         expect(wrapper.find('[data-testid="library-tabs"]').exists()).toBe(true);

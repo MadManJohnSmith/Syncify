@@ -13,3 +13,4 @@ export * from './types/migration';
 export * from './types/quality';
 export * from './types/playbackQueue';
 export * from './types/syncScheduler';
+export * from './types/duplicates';

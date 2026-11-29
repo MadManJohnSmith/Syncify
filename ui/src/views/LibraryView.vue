@@ -1552,7 +1552,9 @@ const filterPills: Array<{ id: string; label: string; disabled?: boolean; reason
   { id: 'flac', label: 'Hi-Res (FLAC)' },
   { id: 'mp3', label: 'Lossy (MP3)' },
   { id: 'multiSource', label: 'Multi-Source', disabled: true, reason: 'Not available: the server query (L01) has no multi-source dimension; service badges arrive with L03' },
-  { id: 'duplicates', label: 'Duplicates', disabled: true, reason: 'Not available: duplicates arrive with L10 (#73) over ISRC/fingerprint identity' },
+  // 107b (#447): las pistas que comparten ISRC canónico o huella con otra.
+  // La vista agrupada vive en /library/duplicates y lee la misma vista SQL.
+  { id: 'duplicates', label: 'Duplicates' },
 ]
 
 const activeFilters = ref(['all'])
@@ -1905,6 +1907,7 @@ function currentLibraryState(): LibraryUrlState {
     downloadStatuses,
     qualityBuckets,
     favoritesOnly: filters.includes('favorites'),
+    duplicates: filters.includes('duplicates') ? 'only' : null,
   };
 }
 
@@ -1920,7 +1923,7 @@ function buildLibraryQuery(offset: number, limit: number | null): LibraryQuery {
     downloadStatuses: state.downloadStatuses,
     qualityBuckets: state.qualityBuckets,
     inPlaylists: null,
-    duplicates: null,
+    duplicates: state.duplicates,
     quarantine: 'exclude',
     genre: [],
     sort: state.sort,
@@ -2026,6 +2029,7 @@ function filtersFromState(state: LibraryUrlState, legacyLabel: string | null): s
   if (state.downloadStatuses.includes('failed')) filters.push('failed');
   if (state.downloadStatuses.includes('not_downloaded')) filters.push('notDownloaded');
   if (state.favoritesOnly) filters.push('favorites');
+  if (state.duplicates === 'only') filters.push('duplicates');
   let buckets = state.qualityBuckets;
   if (legacyLabel !== null) {
     // FE-10 legacy con etiqueta: representación exacta, sin colapsar los
@@ -2059,8 +2063,8 @@ function filtersFromState(state: LibraryUrlState, legacyLabel: string | null): s
 // primera página y la vista los conserva al paginar): el número del chip
 // coincide con el total que se ve al aplicarlo. El chip Álbumes (L07, #104)
 // cuenta álbumes distintos con pistas vivas y navega a su lista. Artistas,
-// cuarentena y duplicados siguen deshabilitados con su motivo (#105, #72,
-// #73) — el contador que no existe se muestra como '—', nunca inventado.
+// descargadas y duplicados aplican o navegan; cuarentena sigue deshabilitada
+// con su motivo (#72) — el contador que no existe se muestra como '—'.
 type HeaderChipId = 'albums' | 'artists' | 'downloaded' | 'quarantine' | 'duplicates';
 
 interface HeaderChip {
@@ -2123,10 +2127,10 @@ const headerChips = computed<HeaderChip[]>(() => [
     id: 'duplicates',
     label: 'Duplicates',
     icon: 'content_copy',
-    disabled: true,
-    reason: 'Pending: #73 defines ISRC/fingerprint identity and L10 wires the duplicates view',
-    count: null,
-    active: false,
+    disabled: false,
+    reason: 'Filter tracks that share a canonical ISRC or acoustic fingerprint with another track',
+    count: libraryCounts.value?.duplicates ?? null,
+    active: activeFilters.value.includes('duplicates'),
   },
 ]);
 
@@ -2141,8 +2145,8 @@ function toggleHeaderChip(chip: HeaderChip) {
     });
     return;
   }
-  if (chip.id === 'downloaded') {
-    toggleFilter('downloaded');
+  if (chip.id === 'downloaded' || chip.id === 'duplicates') {
+    toggleFilter(chip.id);
   }
 }
 
@@ -3423,12 +3427,13 @@ function handleKeydown(event: KeyboardEvent) {
 }
 
 // FE-10 / L03 (#100): consume los deep-links de la biblioteca. El legacy del
-// dashboard (`?filter=quality&quality=<bucket>`; `?filter=duplicates` sin
-// semántica) y las claves nuevas (q, sort, dir, dl, quality, fav) los
-// parsea `applyUrlState` (composables/libraryUrlState.ts). Leerlo solo al
-// montar dejaba un filtro viejo cuando el query cambia en el sitio
-// (back/forward u otro deep-link a la misma ruta), así que el watcher de
-// ruta de abajo re-aplica el estado serializado.
+// dashboard (`?filter=quality&quality=<bucket>`; desde #447 `filter=duplicates`
+// activa el mismo filtro que el chip) y las claves nuevas (q, sort, dir, dl,
+// quality, fav, duplicates) los parsea `applyUrlState`
+// (composables/libraryUrlState.ts). Leerlo solo al montar dejaba un filtro
+// viejo cuando el query cambia en el sitio (back/forward u otro deep-link a la
+// misma ruta), así que el watcher de ruta de abajo re-aplica el estado
+// serializado.
 
 // ==============================================
 // Item 45: deep-link /library?track=<id>

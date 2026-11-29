@@ -123,9 +123,10 @@ export type DuplicatesFilter = 'only' | 'exclude';
 /**
  * Consulta de biblioteca: AND entre dimensiones, OR dentro de cada lista.
  * Cuenta y servicio se evalúan sobre la misma pertenencia cuando ambos
- * vienen. `album`/`artist` en `collections`, `duplicates` y cuarentena
- * `only`/`include` son contrato pendiente (L00/#97, L10/#73, L09/#72): el
- * servidor responde con error explícito, no con semántica inventada.
+ * vienen. `album`/`artist` en `collections` y cuarentena `only`/`include`
+ * siguen siendo contrato pendiente (L00/#97, L09/#72): el servidor responde
+ * con error explícito, no con semántica inventada. `duplicates` ya está
+ * activo (107b, #447) sobre las vistas de clústeres de 0131.
  */
 export interface LibraryQuery {
     /** Texto libre (título, artista, álbum). Se combina con los filtros. */
@@ -175,6 +176,8 @@ export interface LibraryQueryCounts {
     albums: number;
     /** Artistas distintos con al menos una pista viva en el filtro (L08). */
     artists: number;
+    /** Pistas con ISRC o huella compartidos (107b, #447): chip Duplicados. */
+    duplicates: number;
     byService: LibraryServiceCount[];
     byAccount: LibraryAccountCount[];
 }
@@ -350,6 +353,26 @@ export type LibrarySelection =
     | { mode: 'filter'; query: LibraryQuery; excludedIds: number[] };
 
 /**
+ * Campos que la edición por lotes puede escribir. Las claves protegidas
+ * (ISRC, MusicBrainz e ids de proveedor) no se ofrecen: el servidor las
+ * ignora y la vista previa las explica. Un campo ausente no se toca.
+ */
+export type LibraryMetadataEditField =
+    | 'title'
+    | 'artist'
+    | 'album'
+    | 'year'
+    | 'genre'
+    | 'label'
+    | 'trackNumber'
+    | 'discNumber'
+    | 'explicit';
+
+export type LibraryMetadataEditFields = Partial<
+    Record<LibraryMetadataEditField, string | number | boolean>
+>;
+
+/**
  * Acciones por lotes. Las destructivas (`delete_audio`, `restore`,
  * `quarantine_touch`) existen solo en el contrato del servidor para rechazarlas:
  * son por pista y con confirmación, nunca por lote.
@@ -362,7 +385,8 @@ export type LibraryBatchAction =
           allowFallback?: boolean | null;
       }
     | { action: 'set_favorite'; favorite: boolean; accountId?: number | null }
-    | { action: 'add_to_playlist'; playlistId: number };
+    | { action: 'add_to_playlist'; playlistId: number }
+    | { action: 'edit_metadata'; fields: LibraryMetadataEditFields };
 
 export interface LibraryActionOmission {
     /** Clave estable (`already_downloaded`, `already_queued`, ...). */
