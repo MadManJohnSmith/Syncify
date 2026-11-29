@@ -17,6 +17,7 @@ import type {
     QualityPreference,
     FolderSettings,
     AudioProcessingSettings,
+    CrossfadeSettings,
     LyricsProviderSetting,
     LyricsConfig,
     MetadataPreferences,
@@ -305,6 +306,46 @@ export async function updateAudioProcessingSettings(
     settings: AudioProcessingSettings
 ): Promise<AudioProcessingSettings> {
     return invokeCommand<AudioProcessingSettings>('update_audio_processing_settings', { settings });
+}
+
+// ==============================================
+// P06b (#414): CROSSFADE
+// ==============================================
+
+/** Tope del ajuste de crossfade, en segundos (espejo del motor de #407). */
+export const CROSSFADE_MAX_SECONDS = 12;
+
+/**
+ * Acota un valor al rango que admite el ajuste (0–12 s).
+ *
+ * La vista usa esta función antes de persistir para que un arrastre o un
+ * payload inesperado no pueda salir del rango; el backend vuelve a validar.
+ */
+export function clampCrossfadeSeconds(value: number): number {
+    if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return 0;
+    return Math.min(CROSSFADE_MAX_SECONDS, value);
+}
+
+/**
+ * Get the crossfade setting (0–12 s; 0 = gapless).
+ */
+export async function getCrossfadeSettings(): Promise<CrossfadeSettings> {
+    const raw = await invokeCommand<CrossfadeSettings | null>('get_crossfade_settings');
+    const seconds = typeof raw?.seconds === 'number' ? raw.seconds : 0;
+    return { seconds: clampCrossfadeSeconds(seconds) };
+}
+
+/**
+ * Persist the crossfade setting. The value is clamped to 0–12 s here and
+ * validated again by the backend.
+ */
+export async function setCrossfadeSettings(seconds: number): Promise<CrossfadeSettings> {
+    const clamped = clampCrossfadeSeconds(seconds);
+    const raw = await invokeCommand<CrossfadeSettings | null>('set_crossfade_settings', {
+        seconds: clamped,
+    });
+    const persisted = typeof raw?.seconds === 'number' ? raw.seconds : clamped;
+    return { seconds: clampCrossfadeSeconds(persisted) };
 }
 
 /** Library loudness normalization statistics (matches Rust LoudnessStats). */
@@ -715,6 +756,8 @@ export const settingsApi = {
     previewFolderPath,
     getAudioProcessingSettings,
     updateAudioProcessingSettings,
+    getCrossfadeSettings,
+    setCrossfadeSettings,
     getDownloadSettings,
     getUnifiedDownloadSettings,
     getEffectiveDownloadPreferences,

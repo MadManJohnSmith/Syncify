@@ -9,6 +9,7 @@ import {
     type PathStatus,
     type DownloadSettingsDto,
     type EffectiveDownloadPreferences,
+    clampCrossfadeSeconds,
     deriveStagingRoot,
     determinePathStatus,
     normalizeFallbackAction,
@@ -19,6 +20,7 @@ import type {
     QualityPreference,
     FolderSettings,
     AudioProcessingSettings,
+    CrossfadeSettings,
 } from '@/api/types'
 
 // Singleton reactive state
@@ -64,6 +66,11 @@ const audioProcessingSettings = reactive<AudioProcessingSettings>({
     embed_lyrics: true,
     embed_artwork: true,
     artwork_max_size: 1200,
+})
+
+// Crossfade setting (P06b, #414): 0 s = gapless.
+const crossfadeSettings = reactive<CrossfadeSettings>({
+    seconds: 0,
 })
 
 // General download KV settings (singleton)
@@ -237,8 +244,12 @@ async function loadFromBackendInner() {
                 }
 
                 // Also load auxiliary singleton tables
-                const audio = await settingsApi.getAudioProcessingSettings().catch(() => null)
+                const [audio, crossfade] = await Promise.all([
+                    settingsApi.getAudioProcessingSettings().catch(() => null),
+                    settingsApi.getCrossfadeSettings().catch(() => null),
+                ])
                 if (audio) Object.assign(audioProcessingSettings, audio)
+                if (crossfade) crossfadeSettings.seconds = crossfade.seconds
 
                 return
             }
@@ -257,13 +268,14 @@ async function loadFromBackendInner() {
             'dl_create_album_folder'
         ]
 
-        const [quality, folder, audio, generalKV, defaultDownloadPath, unifiedDto] = await Promise.all([
+        const [quality, folder, audio, generalKV, defaultDownloadPath, unifiedDto, crossfade] = await Promise.all([
             settingsApi.getQualityPreferences().catch(() => []),
             settingsApi.getFolderSettings().catch(() => null),
             settingsApi.getAudioProcessingSettings().catch(() => null),
             settingsApi.getSettingsByKeys(generalKeys).catch(() => ({} as Record<string, string>)),
             settingsApi.getDefaultDownloadPath().catch(() => ''),
             settingsApi.getUnifiedDownloadSettings().catch(() => null),
+            settingsApi.getCrossfadeSettings().catch(() => null),
         ])
 
         // Update quality preferences
@@ -277,6 +289,9 @@ async function loadFromBackendInner() {
 
         // Update audio processing settings
         if (audio) Object.assign(audioProcessingSettings, audio)
+
+        // Update crossfade setting
+        if (crossfade) crossfadeSettings.seconds = crossfade.seconds
 
         // Update general settings
         const kv = (generalKV || {}) as Record<string, string>
@@ -613,6 +628,24 @@ async function saveAudioProcessingSettings() {
     }
 }
 
+// Persist the crossfade setting. The wrapper clamps to 0–12 s; state rolls
+// back if the backend rejects the write so the view never shows a value that
+// is not in SQLite.
+async function setCrossfadeSeconds(seconds: number) {
+    const previous = crossfadeSettings.seconds
+    const clamped = clampCrossfadeSeconds(seconds)
+    crossfadeSettings.seconds = clamped
+    try {
+        const updated = await settingsApi.setCrossfadeSettings(clamped)
+        crossfadeSettings.seconds = updated.seconds
+        return updated
+    } catch (e) {
+        crossfadeSettings.seconds = previous
+        console.error('Failed to save crossfade setting:', e)
+        throw e
+    }
+}
+
 // Preview folder path for a track
 async function previewPath(trackId: number): Promise<string> {
     try {
@@ -644,6 +677,7 @@ export function useDownloadSettings() {
         generalSettings,
         temporaryPath,
         audioProcessingSettings,
+        crossfadeSettings,
 
         // Computed
         libraryRoot,
@@ -677,5 +711,6 @@ export function useDownloadSettings() {
 
         // Audio Processing
         saveAudioProcessingSettings,
+        setCrossfadeSeconds,
     }
 }
