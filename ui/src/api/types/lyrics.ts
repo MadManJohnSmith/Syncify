@@ -41,6 +41,28 @@ export interface Lyrics {
 }
 
 /**
+ * Wire contract of `get_lyrics_versions` / `pin_lyrics_version` /
+ * `unpin_lyrics_version` (commands/lyrics.rs). `id` is the frontier id:
+ * negative for a row of `lyrics_versions`, positive for a historical `lyrics`
+ * row. `active` and `pinned` come from the persisted store, not from the
+ * session.
+ */
+export interface LyricsVersion {
+    id: number;
+    track_id: number;
+    provider_id: string;
+    source: string;
+    language: string | null;
+    format: string;
+    sync_level: string;
+    embedded_in_file: boolean;
+    obtained_at: string | null;
+    pinned: boolean;
+    pinned_at: string | null;
+    active: boolean;
+}
+
+/**
  * Wire contract of the Rust `LyricsSearchResult` (commands/lyrics.rs).
  * One entry per provider response returned by `search_lyrics`.
  */
