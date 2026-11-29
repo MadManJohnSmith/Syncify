@@ -673,3 +673,104 @@ describe('PlaylistView', () => {
     });
 
 });
+
+describe('PlaylistView smart playlist builder (#430)', () => {
+    beforeEach(() => {
+        resetMocks();
+        vi.clearAllMocks();
+        document.body.innerHTML = '';
+    });
+
+    const smartPlaylist = {
+        id: 99,
+        name: 'Old Smart',
+        track_count: 2,
+        is_smart: true,
+        rules_json: JSON.stringify([
+            { field: 'genre', operator: 'contains', value: 'Rock' },
+            { field: 'year', operator: 'greaterThan', value: '1980' },
+        ]),
+    };
+
+    it('abre una v1 como AND plano y guarda el mismo JSON que previsualiza', async () => {
+        const invokeCalls: { cmd: string; args: any }[] = [];
+        let previewArgs: any = null;
+
+        mockInvoke((cmd, args) => {
+            invokeCalls.push({ cmd, args });
+            if (cmd === 'get_playlists') return [smartPlaylist];
+            if (cmd === 'get_local_playlist_tracks') {
+                return { tracks: [], total: 0, offset: 0, limit: 100, has_more: false };
+            }
+            if (cmd === 'preview_smart_playlist') {
+                previewArgs = args;
+                return {
+                    count: 2,
+                    offset: 0,
+                    limit: 20,
+                    tracks: [{ id: 1, title: 'Previewed', artistName: 'Queen', playCount: 4 }],
+                };
+            }
+            if (cmd === 'update_smart_playlist') {
+                return { ...smartPlaylist, name: (args as any).name, rules_json: (args as any).rulesJson };
+            }
+            return null;
+        });
+
+        const wrapper = mount(PlaylistView);
+        await flushPromises();
+
+        const smartItem = wrapper.findAll('.playlist-item').find((el: any) => el.text().includes('Old Smart'));
+        expect(smartItem).toBeDefined();
+        await smartItem!.trigger('click');
+        await flushPromises();
+
+        const editButton = wrapper.find('[data-testid="smart-playlist-edit"]');
+        expect(editButton.exists()).toBe(true);
+        await editButton.trigger('click');
+        await flushPromises();
+
+        const nameInput = document.body.querySelector('[data-testid="smart-playlist-name"]') as HTMLInputElement;
+        expect(nameInput.value).toBe('Old Smart');
+
+        // v1 se ve como un único grupo AND plano.
+        expect(document.body.querySelectorAll('[data-testid="smart-rule-group"]')).toHaveLength(1);
+        expect(document.body.querySelectorAll('[data-testid="smart-rule-row"]')).toHaveLength(2);
+
+        // Añade un grupo anidado OR con una condición.
+        const root = document.body.querySelector('[data-testid="smart-rule-group"]') as HTMLElement;
+        (root.querySelector('[data-testid="smart-add-group"]') as HTMLButtonElement).click();
+        await flushPromises();
+
+        const groups = Array.from(document.body.querySelectorAll('[data-testid="smart-rule-group"]'));
+        expect(groups).toHaveLength(2);
+        (groups[1].querySelector('[data-testid="smart-add-rule"]') as HTMLButtonElement).click();
+        await flushPromises();
+
+        const nestedMatch = document.body.querySelectorAll('[data-testid="smart-group-match"]')[1] as HTMLSelectElement;
+        nestedMatch.value = 'any';
+        nestedMatch.dispatchEvent(new Event('change'));
+        await flushPromises();
+
+        nameInput.value = 'Edited Smart';
+        nameInput.dispatchEvent(new Event('input'));
+        await flushPromises();
+
+        (document.body.querySelector('[data-testid="smart-preview-refresh"]') as HTMLButtonElement).click();
+        await flushPromises();
+
+        const previewed = JSON.parse(previewArgs.rulesJson);
+        expect(previewed.version).toBe(2);
+        expect(previewed.match).toBe('all');
+        expect(previewed.rules).toHaveLength(3);
+        expect(previewed.rules[2].match).toBe('any');
+
+        (document.body.querySelector('[data-testid="smart-playlist-save"]') as HTMLButtonElement).click();
+        await flushPromises();
+
+        const updateCall = invokeCalls.find(call => call.cmd === 'update_smart_playlist');
+        expect(updateCall).toBeDefined();
+        expect(updateCall!.args).toMatchObject({ playlistId: 99, name: 'Edited Smart' });
+        expect(updateCall!.args.rulesJson).toBe(previewArgs.rulesJson);
+    });
+});
