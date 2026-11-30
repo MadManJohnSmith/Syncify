@@ -964,7 +964,9 @@ fn main() {
         })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if tray::is_close_to_tray_enabled() {
+                // Solo la ventana principal va a la bandeja (#486): ocultar una
+                // ventana de login la dejaba viva y el intento no se cancelaba.
+                if tray::should_hide_on_close(window.label()) {
                     let _ = window.hide();
                     api.prevent_close();
                 }

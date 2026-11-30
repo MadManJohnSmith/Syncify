@@ -588,6 +588,16 @@
                   {{ authLoading === service.id ? 'Connecting...' : 'Connect' }}
                 </button>
               </template>
+              <!-- #486: salida explícita mientras la ventana de login está abierta. -->
+              <button
+                v-if="authLoading === service.id && activeLoginProfileKey"
+                type="button"
+                @click="cancelActiveLogin"
+                :data-testid="`cancel-login-${service.id}`"
+                class="px-4 py-2.5 rounded-lg text-sm font-medium text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-surface-highlight transition-colors"
+              >
+                Cancel
+              </button>
             </div>
           </div>
           
@@ -1969,6 +1979,18 @@ function openLoginResolutionAccount() {
 }
 
 let loginOutcomeUnlisteners: UnlistenFn[] = []
+/** Intento de login en curso: habilita «Cancel» mientras su ventana sigue abierta (#486). */
+const activeLoginProfileKey = ref<string | null>(null)
+
+async function cancelActiveLogin() {
+  const profileKey = activeLoginProfileKey.value
+  if (!profileKey) return
+  try {
+    await accountsApi.cancelAccountLogin(profileKey)
+  } catch (e) {
+    showToast(`Could not cancel the login: ${safeAuthError(e)}`, 'error')
+  }
+}
 
 function unlistenLoginOutcome() {
   loginOutcomeUnlisteners.forEach(unlisten => unlisten())
@@ -1976,6 +1998,7 @@ function unlistenLoginOutcome() {
 }
 
 function awaitLoginOutcome(profileKey: string): Promise<{ outcome: AccountLoginOutcome; payload: AccountLoginPayload }> {
+  activeLoginProfileKey.value = profileKey
   return new Promise(resolve => {
     let settled = false
     const settle = (outcome: AccountLoginOutcome) => async (event: { payload?: AccountLoginPayload }) => {
@@ -1984,6 +2007,7 @@ function awaitLoginOutcome(profileKey: string): Promise<{ outcome: AccountLoginO
       // cuando el payload lo trae.
       if (settled || (payload.profile_key && payload.profile_key !== profileKey)) return
       settled = true
+      if (activeLoginProfileKey.value === profileKey) activeLoginProfileKey.value = null
       unlistenLoginOutcome()
       resolve({ outcome, payload })
     }
