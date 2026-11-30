@@ -83,6 +83,17 @@ function normalizeLibraryPage(raw: unknown, offset?: number, limit?: number): Li
 /**
  * Get tracks in the library (paginated)
  */
+/**
+ * Vacía la biblioteca (pistas, álbumes, artistas, playlists, descargas, sync
+ * y revisiones) conservando cuentas y ajustes (#490). Invalida las páginas de
+ * biblioteca antes de devolver el control a la vista.
+ */
+export async function resetLibraryDatabase(): Promise<string> {
+    const message = await invokeCommand<string>('reset_database');
+    invalidateLibraryPages('library-reset');
+    return typeof message === 'string' ? message : 'Library data has been reset.';
+}
+
 export async function getLibrary(offset?: number, limit?: number): Promise<LibraryPage> {
     return normalizeLibraryPage(await invokeCommand<unknown>('get_library', { offset, limit }), offset, limit);
 }

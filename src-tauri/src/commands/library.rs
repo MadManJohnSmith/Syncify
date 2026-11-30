@@ -1595,109 +1595,154 @@ pub async fn repair_artist_links(state: State<'_, AppState>) -> Result<serde_jso
     }))
 }
 
+/// Tablas que vacía el reset de biblioteca (#490): biblioteca, descargas,
+/// sync, identidad/ediciones, reproducción y journals derivados de ellas.
+/// Se borran con `defer_foreign_keys`, así que el orden no importa; las hijas
+/// con `ON DELETE CASCADE` se listan igualmente para que la clasificación sea
+/// explícita.
+pub const RESET_CLEARED_TABLES: &[&str] = &[
+    // Biblioteca y pertenencia
+    "library_entries",
+    "library_memberships",
+    "library_items",
+    "library_snapshots",
+    "account_import_counts",
+    "favorites",
+    "favorites_cache",
+    "sync_quarantine",
+    "track_appearances",
+    // Playlists
+    "playlist_tracks",
+    "playlist_sources",
+    "playlist_push_queue",
+    "playlist_push_state",
+    "playlist_conflict_reviews",
+    "playlist_duplicate_reviews",
+    "playlist_canonical_members",
+    "playlist_canonicals",
+    "playlists",
+    // Descargas
+    "download_jobs",
+    "download_queue",
+    "downloads",
+    "download_entitlements",
+    "repair_history",
+    // Metadatos, letras y enriquecimiento
+    "lyrics_versions",
+    "lyrics",
+    "lyrics_deletion_marks",
+    "lyrics_resolution_failures",
+    "lyrics_restored_formats",
+    "metadata_reviews",
+    "enrichment_progress",
+    "mb_library_index",
+    "track_credits",
+    // Identidad, ediciones y fusiones
+    "track_identity_review_candidates",
+    "track_identity_reviews",
+    "track_merge_items",
+    "track_merges",
+    "edition_item_tracks",
+    "edition_provider_items",
+    "edition_releases",
+    "edition_recordings",
+    "edition_legacy_collisions",
+    "service_album_availability",
+    // Sync y journals de operaciones
+    "sync_run_errors",
+    "sync_run_collections",
+    "sync_runs",
+    "operation_recovery_audit",
+    "operation_journal",
+    // Reproducción ligada a pistas
+    "player_queue_entries",
+    "playback_listens",
+    // Entidades núcleo
+    "track_sources",
+    "track_artists",
+    "album_artists",
+    "tracks",
+    "albums",
+    "artists",
+];
+
+/// Tablas que el reset conserva: cuentas, ajustes, catálogos externos
+/// (volcado MusicBrainz y cachés) y el historial de migraciones entre
+/// servicios, cuyo journal permite deshacer cambios hechos en el proveedor.
+pub const RESET_PRESERVED_TABLES: &[&str] = &[
+    "accounts",
+    "account_profiles",
+    "login_attempts",
+    "services",
+    "settings",
+    "advanced_settings",
+    "audio_processing_settings",
+    "duplicate_settings",
+    "folder_settings",
+    "lyrics_config",
+    "lyrics_provider_settings",
+    "metadata_preferences",
+    "quality_preferences",
+    "service_preferences",
+    "service_preferred_accounts",
+    "service_sync_settings",
+    "sync_settings",
+    "service_health_cache",
+    "player_state",
+    "mb_dump_artist",
+    "mb_dump_artist_credit_name",
+    "mb_dump_recording",
+    "mb_dump_recording_isrc",
+    "mb_dump_state",
+    "mb_query_cache",
+    "migration_jobs",
+    "migration_items",
+    "migration_journal",
+    "migration_review_decisions",
+    "migration_templates",
+];
+
 /// Helper function to reset/delete the entire library database transactionally
 pub async fn perform_reset_database(db: &sqlx::SqlitePool) -> Result<String, String> {
     tracing::warn!("perform_reset_database called - clearing library data!");
 
-    // Execute deletions in a transaction to ensure atomicity
     let mut tx = db
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| format!("Failed to start transaction: {}", e))?;
-
-    // Order matters (referential integrity), though defer_foreign_keys could be used.
-    // We delete leaf nodes first, then parents.
-
-    // 1. Delete user library and playlist data
-    sqlx::query("DELETE FROM library_entries")
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?;
-    sqlx::query("DELETE FROM playlist_tracks")
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?;
-    sqlx::query("DELETE FROM playlists")
+    // Las FK se comprueban al confirmar: el orden de borrado deja de importar.
+    sqlx::query("PRAGMA defer_foreign_keys = ON")
         .execute(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
 
-    // 1b. Favorites, import bookkeeping and dashboard history. These tables are
-    // not children of tracks/albums, so deleting the library would leave stale
-    // favorites, cached totals and import counters behind (0045/0099/0015).
-    sqlx::query("DELETE FROM favorites")
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?;
-    sqlx::query("DELETE FROM favorites_cache")
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?;
-    sqlx::query("DELETE FROM account_import_counts")
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?;
-    sqlx::query("DELETE FROM library_snapshots")
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?;
+    for table in RESET_CLEARED_TABLES {
+        sqlx::query(&format!("DELETE FROM {table}"))
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| format!("Failed to clear {table}: {e}"))?;
+    }
 
-    // 2. Delete downloads and queue
-    sqlx::query("DELETE FROM download_queue")
+    // Reiniciar los contadores de las tablas vaciadas.
+    let placeholders = vec!["?"; RESET_CLEARED_TABLES.len()].join(",");
+    let sequence_sql = format!("DELETE FROM sqlite_sequence WHERE name IN ({placeholders})");
+    let mut reset_sequences = sqlx::query(&sequence_sql);
+    for table in RESET_CLEARED_TABLES {
+        reset_sequences = reset_sequences.bind(*table);
+    }
+    reset_sequences
         .execute(&mut *tx)
         .await
         .map_err(|e| e.to_string())?;
-    sqlx::query("DELETE FROM downloads")
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?;
-
-    // 3. Delete metadata and relationships
-    sqlx::query("DELETE FROM lyrics_versions")
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?;
-    sqlx::query("DELETE FROM lyrics")
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?;
-    sqlx::query("DELETE FROM track_sources")
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?;
-    sqlx::query("DELETE FROM track_artists")
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?;
-    sqlx::query("DELETE FROM album_artists")
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?;
-
-    // 4. Delete core entities (Tracks -> Albums -> Artists)
-    sqlx::query("DELETE FROM tracks")
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?;
-    sqlx::query("DELETE FROM albums")
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?;
-    sqlx::query("DELETE FROM artists")
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?;
-
-    // 5. Reset auto-increment counters for cleanliness (optional but nice)
-    // (the sync_log cleanup step was removed: 0085 dropped the dead table)
-    sqlx::query("DELETE FROM sqlite_sequence WHERE name IN ('tracks', 'albums', 'artists', 'playlists', 'download_queue', 'favorites', 'library_snapshots')")
-        .execute(&mut *tx).await.map_err(|e| e.to_string())?;
 
     tx.commit()
         .await
         .map_err(|e| format!("Failed to commit transaction: {}", e))?;
 
-    tracing::info!("Library data cleared successfully");
+    tracing::info!(
+        tables = RESET_CLEARED_TABLES.len(),
+        "Library data cleared successfully"
+    );
     Ok("Library data has been reset. Accounts and settings were preserved.".to_string())
 }
 
