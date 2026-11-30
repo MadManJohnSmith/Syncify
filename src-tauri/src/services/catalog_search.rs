@@ -2456,15 +2456,17 @@ fn soundcloud_catalog_base_from_env() -> String {
 /// Token OAuth de SoundCloud que ya valida el resto de brazos: `oauth_token`
 /// y, en credenciales antiguas, `access_token`.
 fn soundcloud_oauth_token(credentials: &serde_json::Value) -> Result<String, String> {
-    credentials["oauth_token"]
+    let oauth = credentials["oauth_token"]
         .as_str()
-        .or_else(|| credentials["access_token"].as_str())
         .map(str::trim)
-        .filter(|token| !token.is_empty())
-        .map(str::to_string)
-        .ok_or_else(|| {
-            "RequiresAuth: SoundCloud OAuth token missing from stored credentials".to_string()
-        })
+        .filter(|token| !token.is_empty());
+    let access = credentials["access_token"]
+        .as_str()
+        .map(str::trim)
+        .filter(|token| !token.is_empty());
+    oauth.or(access).map(str::to_string).ok_or_else(|| {
+        "RequiresAuth: SoundCloud OAuth token missing from stored credentials".to_string()
+    })
 }
 
 /// Credenciales de una cuenta SoundCloud. Se inyecta para que el adaptador se
@@ -2641,17 +2643,8 @@ impl SoundCloudCatalogProvider {
                 ));
             }
 
-            let body = response.text().await.map_err(|error| {
-                CatalogSearchError::retryable(format!(
-                    "Failed to read the SoundCloud {} response: {}",
-                    endpoint, error
-                ))
-            })?;
-
-            if status.is_success() {
-                return Ok(body);
-            }
-
+            // Auth primero: un 401/403 con el cuerpo ilegible sigue siendo
+            // sesión caducada, no un fallo reintentable.
             if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
                 self.forget_token().await;
                 return Err(CatalogSearchError::auth_expired(format!(
@@ -2660,26 +2653,55 @@ impl SoundCloudCatalogProvider {
                 )));
             }
 
-            if is_transient_status(status) && attempt + 1 < MAX_SEARCH_ATTEMPTS {
-                let delay = self.retry_delay(attempt);
-                attempt += 1;
-                tracing::warn!(
-                    "[catalog_search] SoundCloud {} transient status {} (attempt {}/{}), retrying in {:?}",
-                    endpoint,
-                    status,
-                    attempt + 1,
-                    MAX_SEARCH_ATTEMPTS,
-                    delay
-                );
-                tokio::time::sleep(delay).await;
-                continue;
-            }
-
             if is_transient_status(status) {
+                if attempt + 1 < MAX_SEARCH_ATTEMPTS {
+                    let delay = self.retry_delay(attempt);
+                    attempt += 1;
+                    tracing::warn!(
+                        "[catalog_search] SoundCloud {} transient status {} (attempt {}/{}), retrying in {:?}",
+                        endpoint,
+                        status,
+                        attempt + 1,
+                        MAX_SEARCH_ATTEMPTS,
+                        delay
+                    );
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
                 return Err(CatalogSearchError::retryable(format!(
                     "SoundCloud {} search failed with HTTP {} after {} attempts",
                     endpoint, status, MAX_SEARCH_ATTEMPTS
                 )));
+            }
+
+            // Un 200 con el cuerpo truncado es un fallo de transporte: se
+            // reintenta en vez de devolver la respuesta a medias.
+            let body = match response.text().await {
+                Ok(body) => body,
+                Err(error) => {
+                    if attempt + 1 < MAX_SEARCH_ATTEMPTS {
+                        let delay = self.retry_delay(attempt);
+                        attempt += 1;
+                        tracing::warn!(
+                            "[catalog_search] SoundCloud {} body read failed (attempt {}/{}), retrying in {:?}: {}",
+                            endpoint,
+                            attempt + 1,
+                            MAX_SEARCH_ATTEMPTS,
+                            delay,
+                            error
+                        );
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
+                    return Err(CatalogSearchError::retryable(format!(
+                        "SoundCloud {} response body failed after {} attempts: {}",
+                        endpoint, MAX_SEARCH_ATTEMPTS, error
+                    )));
+                }
+            };
+
+            if status.is_success() {
+                return Ok(body);
             }
 
             return Err(CatalogSearchError::permanent(format!(
@@ -4294,8 +4316,17 @@ mod tests {
                 .expect("access token"),
             "access"
         );
-        let error = soundcloud_oauth_token(&serde_json::json!({ "oauth_token": "   " }))
-            .expect_err("missing token");
+        assert_eq!(
+            soundcloud_oauth_token(&serde_json::json!({
+                "oauth_token": "   ", "access_token": " access "
+            }))
+            .expect("blank oauth falls back to access"),
+            "access"
+        );
+        let error = soundcloud_oauth_token(&serde_json::json!({
+            "oauth_token": "   ", "access_token": "  "
+        }))
+        .expect_err("missing token");
         assert!(error.contains("RequiresAuth"));
     }
 
