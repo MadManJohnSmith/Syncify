@@ -1,10 +1,11 @@
-name: diagrams-pages
+name: pages
 
 'on':
   push:
     branches: [main]
     paths:
       - 'docs/diagrams/**'
+      - 'website/**'
       - '.github/workflows/diagrams-pages.yml'
   workflow_dispatch:
 
@@ -26,10 +27,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/configure-pages@v5
-      # upload-pages-artifact sirve su contenido en la raíz del sitio; copiar
-      # con la estructura del repo para que las URLs mantengan /docs/diagrams/
-      # (así las enlazan las README).
-      - run: mkdir -p site/docs && cp -r docs/diagrams site/docs/diagrams
+      # El sitio de producto vive en la raíz; los diagramas conservan la ruta
+      # /docs/diagrams/ que ya enlazan los README y los documentos.
+      - run: |
+          mkdir -p site/docs
+          cp -r docs/diagrams site/docs/diagrams
+          cp -r website/. site/
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site
