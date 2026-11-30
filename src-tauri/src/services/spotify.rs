@@ -173,11 +173,17 @@ pub struct SpotifyAlbum {
 
 impl SpotifyAlbum {
     /// Returns true if this album represents a compilation or multi-artist release.
+    /// `album_type == "compilation"` solo cuenta si el álbum no trae un único
+    /// artista propio: Spotify marca así los «best of» de un solo artista, y
+    /// tratarlos como Various Artists fundía todos los «The Best Of» en una
+    /// fila (#488).
     pub fn is_compilation(&self) -> bool {
-        self.album_type
+        (self
+            .album_type
             .as_deref()
             .map(|t| t.eq_ignore_ascii_case("compilation"))
             .unwrap_or(false)
+            && self.artists.is_empty())
             || self
                 .artists
                 .iter()

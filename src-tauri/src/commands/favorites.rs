@@ -1196,6 +1196,29 @@ async fn persist_favorite_track_via_engine(
     enrich_persist_with_locked_retry(engine, db, input).await
 }
 
+/// Álbum con el mismo título (sin distinguir mayúsculas) enlazado al artista;
+/// si hay varios, el que más pistas tiene. `None` si el artista no tiene
+/// ninguno con ese título.
+async fn find_album_by_title_and_artist(
+    db: &sqlx::Pool<sqlx::Sqlite>,
+    title: &str,
+    artist_id: i64,
+) -> Result<Option<i64>, sqlx::Error> {
+    sqlx::query_scalar::<_, i64>(
+        "SELECT a.id
+         FROM albums a
+         JOIN album_artists aa ON aa.album_id = a.id
+         WHERE LOWER(TRIM(a.title)) = LOWER(TRIM(?)) AND aa.artist_id = ?
+         GROUP BY a.id
+         ORDER BY (SELECT COUNT(*) FROM tracks t WHERE t.album_id = a.id) DESC, a.id ASC
+         LIMIT 1",
+    )
+    .bind(title)
+    .bind(artist_id)
+    .fetch_optional(db)
+    .await
+}
+
 pub async fn upsert_canonical_favorite_album(
     db: &sqlx::Pool<sqlx::Sqlite>,
     service_id: i64,
@@ -1232,68 +1255,50 @@ pub async fn upsert_canonical_favorite_album(
         .await?
     };
 
-    let album_id: i64 = if let Some(upc_val) = upc.filter(|s| !s.trim().is_empty()) {
-        let existing = sqlx::query_scalar::<_, i64>("SELECT id FROM albums WHERE upc = ?")
-            .bind(upc_val)
-            .fetch_optional(db)
-            .await?;
-
-        if let Some(aid) = existing {
-            let has_tracks: bool =
-                sqlx::query_scalar("SELECT COUNT(*) > 0 FROM tracks WHERE album_id = ?")
-                    .bind(aid)
-                    .fetch_one(db)
-                    .await
-                    .unwrap_or(false);
-            let is_stub = if has_tracks { 0 } else { 1 };
-            sqlx::query("UPDATE albums SET is_favorite = 1, favorite_at = COALESCE(favorite_at, datetime('now')), cover_art_url = COALESCE(cover_art_url, ?), is_stub = ? WHERE id = ?")
-                .bind(image_url)
-                .bind(is_stub)
-                .bind(aid)
-                .execute(db)
-                .await?;
-            aid
-        } else {
-            sqlx::query_scalar(
-                "INSERT INTO albums (title, upc, cover_art_url, is_favorite, favorite_at, is_stub) VALUES (?, ?, ?, 1, datetime('now'), 1) RETURNING id"
-            )
-            .bind(title)
-            .bind(upc_val)
-            .bind(image_url)
-            .fetch_one(db)
-            .await?
-        }
-    } else {
-        let existing =
-            sqlx::query_scalar::<_, i64>("SELECT id FROM albums WHERE title = ? LIMIT 1")
-                .bind(title)
+    // #488: la identidad del álbum favorito es UPC o título + artista; nunca
+    // el título solo (pegaba el favorito al primer álbum homónimo de otro
+    // artista y le añadía este artista). Con UPC sin coincidencia se intenta
+    // título + artista antes de crear un stub vacío.
+    let upc_val = upc.map(str::trim).filter(|s| !s.is_empty());
+    let by_upc = match upc_val {
+        Some(code) => {
+            sqlx::query_scalar::<_, i64>("SELECT id FROM albums WHERE upc = ? LIMIT 1")
+                .bind(code)
                 .fetch_optional(db)
-                .await?;
-
-        if let Some(aid) = existing {
-            let has_tracks: bool =
-                sqlx::query_scalar("SELECT COUNT(*) > 0 FROM tracks WHERE album_id = ?")
-                    .bind(aid)
-                    .fetch_one(db)
-                    .await
-                    .unwrap_or(false);
-            let is_stub = if has_tracks { 0 } else { 1 };
-            sqlx::query("UPDATE albums SET is_favorite = 1, favorite_at = COALESCE(favorite_at, datetime('now')), cover_art_url = COALESCE(cover_art_url, ?), is_stub = ? WHERE id = ?")
-                .bind(image_url)
-                .bind(is_stub)
-                .bind(aid)
-                .execute(db)
-                .await?;
-            aid
-        } else {
-            sqlx::query_scalar(
-                "INSERT INTO albums (title, cover_art_url, is_favorite, favorite_at, is_stub) VALUES (?, ?, 1, datetime('now'), 1) RETURNING id"
-            )
-            .bind(title)
-            .bind(image_url)
-            .fetch_one(db)
-            .await?
+                .await?
         }
+        None => None,
+    };
+    let existing = match by_upc {
+        Some(aid) => Some(aid),
+        None => find_album_by_title_and_artist(db, title, artist_id).await?,
+    };
+
+    let album_id: i64 = if let Some(aid) = existing {
+        let has_tracks: bool =
+            sqlx::query_scalar("SELECT COUNT(*) > 0 FROM tracks WHERE album_id = ?")
+                .bind(aid)
+                .fetch_one(db)
+                .await
+                .unwrap_or(false);
+        let is_stub = if has_tracks { 0 } else { 1 };
+        sqlx::query("UPDATE albums SET is_favorite = 1, favorite_at = COALESCE(favorite_at, datetime('now')), cover_art_url = COALESCE(cover_art_url, ?), upc = COALESCE(upc, ?), is_stub = ? WHERE id = ?")
+            .bind(image_url)
+            .bind(upc_val)
+            .bind(is_stub)
+            .bind(aid)
+            .execute(db)
+            .await?;
+        aid
+    } else {
+        sqlx::query_scalar(
+            "INSERT INTO albums (title, upc, cover_art_url, is_favorite, favorite_at, is_stub) VALUES (?, ?, ?, 1, datetime('now'), 1) RETURNING id"
+        )
+        .bind(title)
+        .bind(upc_val)
+        .bind(image_url)
+        .fetch_one(db)
+        .await?
     };
 
     let _ = crate::db::write_or_log("upsert_canonical_favorite_album", sqlx::query(
