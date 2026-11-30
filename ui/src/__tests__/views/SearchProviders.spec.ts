@@ -137,6 +137,26 @@ function searchResponseWithSpotify(): CatalogSearchResponse {
     };
 }
 
+function searchResponseWithAppleMusic(): CatalogSearchResponse {
+    return {
+        query: 'daft punk',
+        page: { offset: 0, limit: 20 },
+        providers: [
+            ...searchResponse().providers,
+            {
+                provider: 'apple_music',
+                service_id: 7,
+                account_id: 12,
+                supports_playback: false,
+                supports_download: false,
+                tracks: page([{ ...discoveryTrack, id: 'am-track-1' }]),
+                albums: page([{ ...discoveryAlbum, id: 'am-alb-1' }]),
+                artists: page([{ ...daftPunk, id: 'am-art-1' }]),
+            },
+        ],
+    };
+}
+
 const albumTracks: CatalogSection<CatalogTrack> = {
     page: { items: [discoveryTrack, homeworkTrack], total: null, offset: 0, limit: 100 },
 };
@@ -327,6 +347,26 @@ describe('SearchView — pestaña Proveedores (P10b #409)', () => {
         // El proveedor con stream conserva sus acciones.
         const qobuz = document.body.querySelector('[data-provider="qobuz"]') as HTMLElement;
         expect(qobuz.querySelector('[data-testid="catalog-play-track"]')).not.toBeNull();
+    });
+
+    it('muestra Apple Music con sus tres tipos y sin acciones que la beta no puede ejecutar', async () => {
+        await openProviders('daft punk', [], searchResponseWithAppleMusic());
+
+        const apple = document.body.querySelector('[data-provider="apple_music"]') as HTMLElement;
+        expect(apple).not.toBeNull();
+        expect(
+            apple.querySelector('[data-testid="catalog-provider-capability"]')?.textContent,
+        ).toContain('catalog only');
+        expect(apple.querySelector('[data-testid="catalog-section-tracks"]')?.textContent).toContain('One More Time');
+        expect(apple.querySelector('[data-testid="catalog-section-albums"]')?.textContent).toContain('Discovery');
+        expect(apple.querySelector('[data-testid="catalog-section-artists"]')?.textContent).toContain('Daft Punk');
+        expect(apple.querySelector('[data-testid="catalog-play-track"]')).toBeNull();
+        expect(apple.querySelector('[data-testid="catalog-queue-track"]')).toBeNull();
+        const download = apple.querySelector(
+            '[data-testid="catalog-download-track"]',
+        ) as HTMLButtonElement;
+        expect(download.disabled).toBe(true);
+        expect(download.getAttribute('title')).toContain("can't deliver downloads");
     });
 
     it('la ficha de un álbum Spotify no ofrece reproducir y marca la descarga como no disponible', async () => {

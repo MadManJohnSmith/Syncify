@@ -127,6 +127,43 @@ impl CatalogSearchProvider for FakeSpotify {
     }
 }
 
+/// Un proveedor que no debe tocarse en las fichas: si la ficha vuelve a
+/// despachar a todos los proveedores, el test revienta aquí.
+struct PanicSpotify;
+
+impl CatalogSearchProvider for PanicSpotify {
+    fn service_name(&self) -> &'static str {
+        "spotify"
+    }
+
+    fn search_tracks<'a>(
+        &'a self,
+        _account_id: Option<i64>,
+        _query: &'a str,
+        _page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogTrack>> {
+        Box::pin(async move { panic!("spotify must not be queried by a Qobuz album ficha") })
+    }
+
+    fn search_albums<'a>(
+        &'a self,
+        _account_id: Option<i64>,
+        _query: &'a str,
+        _page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogAlbum>> {
+        Box::pin(async move { panic!("spotify must not be queried by a Qobuz album ficha") })
+    }
+
+    fn search_artists<'a>(
+        &'a self,
+        _account_id: Option<i64>,
+        _query: &'a str,
+        _page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogArtist>> {
+        Box::pin(async move { panic!("spotify must not be queried by a Qobuz album ficha") })
+    }
+}
+
 struct FakeTidal;
 
 impl CatalogSearchProvider for FakeTidal {
@@ -245,6 +282,49 @@ impl CatalogSearchProvider for FakeSoundCloud {
         _page: CatalogPageRequest,
     ) -> CatalogSearchFuture<'a, CatalogPage<CatalogArtist>> {
         Box::pin(async move { Ok(page_of(vec![artist("sc-art-1", "Daft Punk")])) })
+    }
+}
+
+struct FakeAppleMusic;
+
+impl CatalogSearchProvider for FakeAppleMusic {
+    fn service_name(&self) -> &'static str {
+        "apple_music"
+    }
+
+    fn supports_stream(&self) -> bool {
+        false
+    }
+
+    fn supports_download(&self) -> bool {
+        false
+    }
+
+    fn search_tracks<'a>(
+        &'a self,
+        _account_id: Option<i64>,
+        _query: &'a str,
+        _page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogTrack>> {
+        Box::pin(async move { Ok(page_of(vec![track("am-1", Some("Discovery"))])) })
+    }
+
+    fn search_albums<'a>(
+        &'a self,
+        _account_id: Option<i64>,
+        _query: &'a str,
+        _page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogAlbum>> {
+        Box::pin(async move { Ok(page_of(vec![album("am-alb-1", Some("Daft Punk"))])) })
+    }
+
+    fn search_artists<'a>(
+        &'a self,
+        _account_id: Option<i64>,
+        _query: &'a str,
+        _page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogArtist>> {
+        Box::pin(async move { Ok(page_of(vec![artist("am-art-1", "Daft Punk")])) })
     }
 }
 
@@ -462,6 +542,36 @@ async fn soundcloud_returns_the_three_kinds_but_reports_no_stream_or_download() 
 }
 
 #[tokio::test]
+async fn apple_music_returns_the_three_kinds_but_reports_no_stream_or_download() {
+    let db = test_db().await;
+    let mut gateway = CatalogSearchGateway::without_providers(db.clone());
+    gateway.register_provider(Arc::new(FakeAppleMusic));
+
+    let response =
+        perform_catalog_search(&db, &gateway, "daft punk", CatalogPageRequest::default())
+            .await
+            .expect("search response");
+
+    let apple_music = response.providers.first().expect("apple music entry");
+    assert_eq!(apple_music.provider, "apple_music");
+    assert!(
+        apple_music.service_id.is_some_and(|id| id > 0),
+        "apple_music tiene fila en services"
+    );
+    assert!(apple_music.tracks.is_ok(), "pistas");
+    assert!(apple_music.albums.is_ok(), "álbumes");
+    assert!(apple_music.artists.is_ok(), "artistas");
+    assert!(
+        !apple_music.supports_playback,
+        "Apple Music no entrega stream: la UI no debe ofrecer reproducir ni encolar"
+    );
+    assert!(
+        !apple_music.supports_download,
+        "apple_music está sembrado con supports_download = 0: la UI no ofrece descargar"
+    );
+}
+
+#[tokio::test]
 async fn empty_query_is_rejected_before_reaching_a_provider() {
     let db = test_db().await;
     let gateway = gateway_with_fake(
@@ -505,6 +615,24 @@ async fn album_tracks_filter_the_page_to_the_open_album() {
         .iter()
         .all(|item| item.album.as_deref() == Some("Discovery")));
     assert_eq!(page.total, None, "la ficha no hereda el total textual");
+}
+
+#[tokio::test]
+async fn album_tracks_only_dispatch_to_the_selected_provider() {
+    let db = test_db().await;
+    let mut gateway = CatalogSearchGateway::without_providers(db.clone());
+    gateway.register_provider(Arc::new(FakeQobuz {
+        tracks: Ok(page_of(vec![track("1", Some("Discovery"))])),
+        albums: Ok(page_of(Vec::new())),
+        artists: Ok(page_of(Vec::new())),
+    }));
+    gateway.register_provider(Arc::new(PanicSpotify));
+
+    let section = perform_catalog_album_tracks(&gateway, "qobuz", "Discovery", None)
+        .await
+        .expect("album ficha");
+    let page = section.page.expect("tracks");
+    assert_eq!(page.items.len(), 1);
 }
 
 #[tokio::test]

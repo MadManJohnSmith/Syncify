@@ -31,13 +31,13 @@ pub struct CatalogProviderSearchDto {
     /// `None` si el nombre del proveedor no tiene fila en `services`.
     pub service_id: Option<i64>,
     pub account_id: Option<i64>,
-    /// Capacidad real: `false` para Spotify, Deezer y SoundCloud, que solo
-    /// catalogan (no hay stream ejecutable por el motor nativo).
+    /// Capacidad real: `false` para Spotify, Deezer, SoundCloud y Apple Music,
+    /// que solo catalogan (no hay stream ejecutable por el motor nativo).
     pub supports_playback: bool,
     /// Capacidad real de descarga: la del adaptador y la de
-    /// `services.supports_download`. Deezer y SoundCloud siguen marcados como
-    /// destinos en la semilla, pero aún no tienen motor nativo y el adaptador
-    /// lo desactiva.
+    /// `services.supports_download`. Deezer, SoundCloud y Apple Music siguen
+    /// marcados como destinos en la semilla, pero aún no tienen motor nativo y
+    /// el adaptador lo desactiva (ADR-0009).
     pub supports_download: bool,
     pub tracks: CatalogSection<CatalogTrack>,
     pub albums: CatalogSection<CatalogAlbum>,
@@ -51,10 +51,10 @@ pub struct CatalogSearchResponseDto {
     pub providers: Vec<CatalogProviderSearchDto>,
 }
 
-/// Busca en todos los proveedores registrados (Qobuz, Spotify, Tidal, Deezer y
-/// SoundCloud) y devuelve las tres secciones de cada uno, con sus fallos
-/// parciales y su capacidad real: Spotify, Deezer y SoundCloud son catálogo
-/// puro, sin reproducción.
+/// Busca en todos los proveedores registrados (Qobuz, Spotify, Tidal, Deezer,
+/// SoundCloud y Apple Music) y devuelve las tres secciones de cada uno, con sus
+/// fallos parciales y su capacidad real: Spotify, Deezer, SoundCloud y Apple
+/// Music son catálogo puro, sin reproducción ni descarga en esta beta.
 #[tauri::command]
 pub async fn catalog_search(
     state: State<'_, AppState>,
@@ -171,10 +171,12 @@ pub async fn perform_catalog_album_tracks(
     let request =
         CatalogSearchRequest::new(query, CatalogPageRequest::new(0, MAX_CATALOG_PAGE_SIZE))
             .map_err(|error| error.to_string())?;
-    let response = gateway.search(&request).await;
-    let provider_response = provider_response(&response, provider)?;
+    let provider_response = gateway
+        .search_one(provider, &request)
+        .await
+        .ok_or_else(|| format!("Catalog provider '{}' is not registered", provider.trim()))?;
 
-    Ok(filter_album_tracks(provider_response.tracks.clone(), title))
+    Ok(filter_album_tracks(provider_response.tracks, title))
 }
 
 /// Álbumes de un artista del catálogo: primera página acotada del gateway,
@@ -203,21 +205,12 @@ pub async fn perform_catalog_artist_albums(
     let request =
         CatalogSearchRequest::new(name, CatalogPageRequest::new(0, MAX_CATALOG_PAGE_SIZE))
             .map_err(|error| error.to_string())?;
-    let response = gateway.search(&request).await;
-    let provider_response = provider_response(&response, provider)?;
+    let provider_response = gateway
+        .search_one(provider, &request)
+        .await
+        .ok_or_else(|| format!("Catalog provider '{}' is not registered", provider.trim()))?;
 
-    Ok(filter_artist_albums(provider_response.albums.clone(), name))
-}
-
-fn provider_response<'a>(
-    response: &'a crate::services::catalog_search::CatalogSearchResponse,
-    provider: &str,
-) -> Result<&'a CatalogProviderResponse, String> {
-    response
-        .providers
-        .iter()
-        .find(|entry| entry.provider.eq_ignore_ascii_case(provider.trim()))
-        .ok_or_else(|| format!("Catalog provider '{provider}' is not registered"))
+    Ok(filter_artist_albums(provider_response.albums, name))
 }
 
 /// Recorta la sección a las pistas cuyo álbum declarado es el de la ficha. Si
