@@ -682,14 +682,20 @@ pub fn get_logging_status() -> LoggingStatusDto {
 }
 
 /// Keep dependency internals quiet unless explicitly selected for diagnosis.
+///
+/// The `syncify` directive matches every workspace crate by target prefix
+/// (`syncify_tauri_lib`, `syncify_tidal_downloader`, `syncify_player`, …).
+/// With only `syncify_tauri` the crates stayed at WARN: the Tidal downloader's
+/// per-endpoint INFO lines (which tier answered, with which codec) never
+/// reached the log, so an AAC download left no trace of why (#493).
 pub fn effective_target_filter(level: Level) -> tracing_subscriber::EnvFilter {
-    let default = format!("warn,syncify_tauri={level}");
+    let default = format!("warn,syncify={level}");
     let fallback = default.clone();
     let requested = std::env::var("RUST_LOG").unwrap_or_default();
     let directives = if requested.trim().is_empty() {
         default
     } else if let Some(simple_level) = parse_level_from_str(&requested) {
-        format!("warn,syncify_tauri={simple_level}")
+        format!("warn,syncify={simple_level}")
     } else {
         format!("{default},{requested}")
     };
