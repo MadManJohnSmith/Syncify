@@ -164,7 +164,12 @@ describe('DownloadsView Quality Decision & Policy Transparency', () => {
     expect(text).toContain('Reason:')
     expect(text).toContain('Provider returned AAC; lossy fallback is enabled')
 
-    // 6. Accessible aria-label present
+    // 6. #493: the row badge shows what was delivered, never the request
+    const completedText = wrapper.find('.completed-section').text()
+    expect(completedText).toContain('Downloaded AAC 320 kbps')
+    expect(completedText).not.toContain('Downloaded HI_RES_LOSSLESS')
+
+    // 7. Accessible aria-label present
     const decisionBox = wrapper.find('.quality-decision-box')
     expect(decisionBox.exists()).toBe(true)
     expect(decisionBox.attributes('aria-label')).toContain('Quality decision for Tidal AAC Fallback Track')
