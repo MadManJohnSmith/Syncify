@@ -21,9 +21,44 @@
 //! puro, no entrega stream, y la UI usa esa capacidad para no ofrecer
 //! reproducir ni encolar.
 //!
+//! El adaptador Tidal (#142) cubre los tres tipos con los endpoints
+//! `/search/tracks`, `/search/albums` y `/search/artists`, resuelve el token de
+//! la cuenta preferida con el mismo cargador/renovador que la reproducción y
+//! declara `supports_stream = true`: sus resultados se pueden reproducir y
+//! encolar como entradas efímeras.
+//!
+//! El adaptador Deezer (#143) usa la API pública
+//! (`/search/track`, `/search/album`, `/search/artist`) y resuelve la misma
+//! cuenta preferida/activa que el resto. Declara `supports_stream = false` y
+//! `supports_download = false`: en esta beta Deezer solo cataloga, así que la
+//! UI no ofrece reproducir, encolar ni descargar sus resultados.
+//!
+//! El adaptador SoundCloud (#144) usa el token OAuth de la cuenta resuelta y
+//! los endpoints `/search/tracks`, `/search/albums` y `/search/users` (las
+//! «artistas» de SoundCloud son cuentas de usuario). Reutiliza el track del
+//! cliente [`crate::services::soundcloud`], que ya conoce la atribución de
+//! sello/subidor y el ISRC de `publisher_metadata`. Declara
+//! `supports_stream = false` y `supports_download = false`: el motor nativo de
+//! stream y descarga de SoundCloud sigue pendiente (D12, #124), así que la UI
+//! muestra sus resultados como catálogo y no ofrece acciones que la beta no
+//! puede ejecutar.
+//!
+//! El adaptador Apple Music (#145) cubre los tres tipos con el endpoint
+//! `/catalog/{storefront}/search?types=songs|albums|artists`, la cuenta
+//! preferida/activa y las credenciales `developer_token` +
+//! `music_user_token` que ya usa el importador. Declara
+//! `supports_stream = false` y `supports_download = false`: la beta no tiene
+//! motor de stream ni adaptador nativo de descarga de Apple Music (ADR-0009),
+//! así que la UI muestra sus resultados como catálogo y no ofrece reproducir,
+//! encolar ni descargar.
+//!
 //! La costura `SYNCIFY_QOBUZ_API_BASE` (la misma que usan el resto de brazos
 //! Qobuz) permite apuntar el adaptador a un proveedor simulado en los tests.
-//! Los fixtures viven en este fichero: ninguna prueba sale a la red.
+//! Tidal usa `TIDAL_API_BASE_URL`, la misma variable que los demás brazos del
+//! servicio, Deezer `SYNCIFY_DEEZER_PUBLIC_API_BASE`, SoundCloud
+//! `SYNCIFY_SOUNDCLOUD_API_BASE` (la del cliente del servicio) y Apple Music
+//! `SYNCIFY_APPLE_MUSIC_BASE_URL` (la de `AppleMusicClient`). Los fixtures
+//! viven en este fichero: ninguna prueba sale a la red.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -35,13 +70,23 @@ use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
+use super::apple_music::{
+    base_url_from_env as apple_music_base_url_from_env,
+    resolve_storefront as resolve_apple_music_storefront, AppleMusicMeta, AppleMusicTrack,
+};
+use super::deezer::{DEEZER_PUBLIC_API, DEEZER_PUBLIC_API_BASE_ENV};
 use super::http_retry::is_transient_status;
 use super::qobuz::{
     deserialize_artist, deserialize_id, deserialize_id_i64, deserialize_opt_id_i64,
     get_qobuz_app_id, QobuzArtist, QobuzImage, QobuzTrack, QOBUZ_API_BASE, QOBUZ_API_BASE_ENV,
 };
 use super::rate_limiter::{penalize_on_rate_limit, DEFAULT_429_PENALTY, GLOBAL_RATE_LIMITER};
+use super::soundcloud::{
+    normalize_soundcloud_artwork_url, SoundCloudTrack, SoundCloudUser, SOUNDCLOUD_API_BASE_ENV,
+};
 use super::spotify::{SpotifyAlbum, SpotifyImage, SpotifyTrack, SPOTIFY_API_BASE};
+use super::tidal::{get_tidal_cover_url, TidalAlbum, TidalTrack};
+use super::tidal_pipeline::TidalGuiCredentials;
 
 /// Tamaño de página que se usa cuando el llamador no fija uno.
 pub const DEFAULT_CATALOG_PAGE_SIZE: u32 = 20;
@@ -271,9 +316,14 @@ impl<T> CatalogSection<T> {
 pub struct CatalogProviderResponse {
     pub provider: String,
     pub account_id: Option<i64>,
-    /// Capacidad declarada por el adaptador. Spotify es catálogo puro: no
-    /// entrega stream, así que la UI no debe ofrecer reproducir ni encolar.
+    /// Capacidad declarada por el adaptador. Spotify, Deezer, SoundCloud y
+    /// Apple Music son catálogo puro: no entregan stream, así que la UI no
+    /// debe ofrecer reproducir ni encolar.
     pub supports_stream: bool,
+    /// `true` solo si el adaptador puede entregar una descarga. Spotify,
+    /// Deezer, SoundCloud y Apple Music la desactivan aunque su fila de
+    /// `services` diga lo contrario: sin adaptador nativo no hay descarga.
+    pub supports_download: bool,
     pub tracks: CatalogSection<CatalogTrack>,
     pub albums: CatalogSection<CatalogAlbum>,
     pub artists: CatalogSection<CatalogArtist>,
@@ -329,10 +379,20 @@ pub trait CatalogSearchProvider: Send + Sync {
     fn service_name(&self) -> &'static str;
 
     /// `true` si el adaptador puede entregar una entrada efímera reproducible.
-    /// Un proveedor de catálogo puro (Spotify) devuelve `false`: sus resultados
-    /// se pueden ver y descargar por el flujo que corresponda, pero no suenan
+    /// Un proveedor de catálogo puro (Spotify, Deezer, SoundCloud o Apple
+    /// Music) devuelve `false`: sus resultados se pueden ver, pero no suenan
     /// porque no hay stream. Por defecto se asume que el proveedor sí suena.
     fn supports_stream(&self) -> bool {
+        true
+    }
+
+    /// `true` si el adaptador puede entregar una descarga. La fila de
+    /// `services` dice si el servicio es destino de descarga en abstracto; este
+    /// método es la capacidad que el adaptador de catálogo ya puede ejecutar
+    /// hoy. Deezer, SoundCloud y Apple Music todavía no tienen motor nativo en
+    /// esta beta, así que lo declaran falso aunque su fila sembrada los marque
+    /// como destinos.
+    fn supports_download(&self) -> bool {
         true
     }
 
@@ -369,17 +429,21 @@ pub struct CatalogSearchGateway {
 }
 
 impl CatalogSearchGateway {
-    /// Gateway de producción: Qobuz y Spotify registrados de fábrica. Los
-    /// adaptadores resuelven su cuenta y sus credenciales por servicio, así
-    /// que un proveedor sin cuenta aparece como fallo visible en su entrada,
-    /// nunca se omite.
+    /// Gateway de producción: Qobuz, Spotify, Tidal, Deezer, SoundCloud y
+    /// Apple Music registrados de fábrica. Los adaptadores resuelven su cuenta
+    /// y sus credenciales por servicio, así que un proveedor sin cuenta
+    /// aparece como fallo visible en su entrada, nunca se omite.
     pub fn new(db: SqlitePool) -> Self {
         let mut gateway = Self {
             db: Some(db.clone()),
             providers: BTreeMap::new(),
         };
         gateway.register_provider(Arc::new(QobuzCatalogProvider::new(db.clone())));
-        gateway.register_provider(Arc::new(SpotifyCatalogProvider::new(db)));
+        gateway.register_provider(Arc::new(SpotifyCatalogProvider::new(db.clone())));
+        gateway.register_provider(Arc::new(TidalCatalogProvider::new(db.clone())));
+        gateway.register_provider(Arc::new(DeezerCatalogProvider::new(db.clone())));
+        gateway.register_provider(Arc::new(SoundCloudCatalogProvider::new(db.clone())));
+        gateway.register_provider(Arc::new(AppleMusicCatalogProvider::new(db.clone())));
         gateway
     }
 
@@ -393,7 +457,7 @@ impl CatalogSearchGateway {
     }
 
     /// Añade o sustituye un proveedor por su `service_name`. Es el punto de
-    /// extensión para Tidal, Deezer o un proveedor falso de test.
+    /// extensión para Tidal, Deezer, SoundCloud o un proveedor falso de test.
     pub fn register_provider(&mut self, provider: Arc<dyn CatalogSearchProvider>) {
         self.providers
             .insert(provider.service_name().to_ascii_lowercase(), provider);
@@ -413,6 +477,19 @@ impl CatalogSearchGateway {
             page: request.page,
             providers,
         }
+    }
+
+    /// Busca solo en el proveedor indicado. Las fichas de álbum/artista ya
+    /// saben de qué proveedor vienen; esperar a los demás convierte un 429 de
+    /// otro servicio en minutos de carga para una tarjeta que ya tiene datos.
+    pub async fn search_one(
+        &self,
+        service: &str,
+        request: &CatalogSearchRequest,
+    ) -> Option<CatalogProviderResponse> {
+        let provider = self.providers.get(&service.to_ascii_lowercase())?;
+        let account = self.resolve_account_id(provider.service_name()).await;
+        Some(search_provider(provider.as_ref(), account, request).await)
     }
 
     /// Cuenta de búsqueda para un servicio:
@@ -500,6 +577,7 @@ async fn search_provider(
                 provider: provider_name,
                 account_id: None,
                 supports_stream: provider.supports_stream(),
+                supports_download: provider.supports_download(),
                 tracks: CatalogSection::failed(failure.clone()),
                 albums: CatalogSection::failed(failure.clone()),
                 artists: CatalogSection::failed(failure),
@@ -517,6 +595,7 @@ async fn search_provider(
         provider: provider_name.clone(),
         account_id,
         supports_stream: provider.supports_stream(),
+        supports_download: provider.supports_download(),
         tracks: to_section(&provider_name, tracks),
         albums: to_section(&provider_name, albums),
         artists: to_section(&provider_name, artists),
@@ -1334,9 +1413,18 @@ fn normalize_isrc(isrc: String) -> String {
 /// Se normaliza a la medianoche UTC de la fecha conocida; los tramos que el
 /// proveedor no publica no se rellenan con datos inventados.
 fn spotify_release_timestamp(release_date: &str) -> Option<i64> {
+    release_date_timestamp(release_date)
+}
+
+/// Fecha ISO `YYYY[-MM[-DD]]` del proveedor normalizada a medianoche UTC.
+fn release_date_timestamp(release_date: &str) -> Option<i64> {
     use chrono::{NaiveDate, TimeZone, Utc};
 
-    let mut parts = release_date.trim().split('-');
+    // SoundCloud publica algunas fechas como `YYYY-MM-DDTHH:MM:SSZ`; el
+    // catálogo solo conserva el día, igual que con las fechas de Spotify y
+    // Deezer.
+    let date_part = release_date.trim().split('T').next().unwrap_or_default();
+    let mut parts = date_part.split('-');
     let year: i32 = parts.next()?.parse().ok()?;
     let month: u32 = parts.next().and_then(|part| part.parse().ok()).unwrap_or(1);
     let day: u32 = parts.next().and_then(|part| part.parse().ok()).unwrap_or(1);
@@ -1345,6 +1433,2149 @@ fn spotify_release_timestamp(release_date: &str) -> Option<i64> {
         Utc.from_utc_datetime(&date.and_hms_opt(0, 0, 0)?)
             .timestamp(),
     )
+}
+
+/// Base de la API de Tidal: el mismo endpoint que usan el resto de brazos.
+const TIDAL_API_BASE: &str = "https://api.tidal.com/v1";
+
+/// Costura de tests que ya usan los demás brazos Tidal. Producción no la
+/// define y el adaptador consulta la API real.
+const TIDAL_API_BASE_ENV: &str = "TIDAL_API_BASE_URL";
+
+/// País con el que se consulta si la cuenta no declara uno propio.
+const TIDAL_DEFAULT_COUNTRY_CODE: &str = "US";
+
+/// Credenciales mínimas para una búsqueda Tidal: token de usuario y país del
+/// catálogo. El país cambia los resultados (disponibilidad regional), así que
+/// se toma de la cuenta y solo cae al valor por defecto si no está.
+#[derive(Debug, Clone)]
+struct TidalSearchCredentials {
+    access_token: String,
+    country_code: String,
+}
+
+impl TidalSearchCredentials {
+    fn from_gui(credentials: TidalGuiCredentials) -> Self {
+        let country_code = credentials
+            .country_code
+            .map(|country| country.trim().to_string())
+            .filter(|country| !country.is_empty())
+            .unwrap_or_else(|| TIDAL_DEFAULT_COUNTRY_CODE.to_string());
+        Self {
+            access_token: credentials.access_token,
+            country_code,
+        }
+    }
+}
+
+/// Credenciales de una cuenta Tidal inyectables, para que el adaptador se
+/// pueda probar con un token fijo y sin base de datos.
+trait TidalAccountTokenSource: Send + Sync {
+    fn credentials_for_account<'a>(
+        &'a self,
+        account_id: i64,
+    ) -> CatalogSearchFuture<'a, TidalSearchCredentials>;
+}
+
+struct DbTidalAccountTokenSource {
+    db: SqlitePool,
+    client: Client,
+}
+
+impl TidalAccountTokenSource for DbTidalAccountTokenSource {
+    fn credentials_for_account<'a>(
+        &'a self,
+        account_id: i64,
+    ) -> CatalogSearchFuture<'a, TidalSearchCredentials> {
+        Box::pin(async move {
+            // La misma puerta que la reproducción y las descargas: cargador
+            // multi-cuenta, descifrado y refresco de sesión si está caducada.
+            let (credentials, name) =
+                crate::services::tidal_pipeline::resolve_and_refresh_gui_credentials_for_account(
+                    &self.db,
+                    &self.client,
+                    Some(account_id),
+                    false,
+                )
+                .await;
+            let credentials = credentials.ok_or_else(|| match name {
+                Some(_) => CatalogSearchError::auth_expired(format!(
+                    "Tidal account {account_id} has no usable credentials; reconnect it"
+                )),
+                None => CatalogSearchError::no_account("tidal"),
+            })?;
+            let credentials = TidalSearchCredentials::from_gui(credentials);
+            if credentials.access_token.trim().is_empty() {
+                return Err(CatalogSearchError::auth_expired(format!(
+                    "Tidal account {account_id} has an empty access token; reconnect it"
+                )));
+            }
+            Ok(credentials)
+        })
+    }
+}
+
+/// Adaptador Tidal de búsqueda de catálogo (#142): tres endpoints
+/// (`/search/tracks`, `/search/albums`, `/search/artists`) con paginación
+/// `offset`/`limit`, el `countryCode` de la cuenta y la misma política de
+/// errores que Qobuz y Spotify. Tidal sí entrega stream, así que conserva la
+/// capacidad por defecto (`supports_stream = true`): sus resultados se pueden
+/// reproducir y encolar como entradas efímeras.
+pub struct TidalCatalogProvider {
+    client: Client,
+    base_url: String,
+    tokens: Arc<dyn TidalAccountTokenSource>,
+    /// Una búsqueda abre tres peticiones en paralelo; sin esta caché cada una
+    /// volvería a leer credenciales y podría disparar tres refrescos.
+    cached_credentials: tokio::sync::Mutex<Option<(i64, TidalSearchCredentials)>>,
+    retry_base_delay: Duration,
+}
+
+impl TidalCatalogProvider {
+    pub fn new(db: SqlitePool) -> Self {
+        let client = Self::build_client();
+        Self {
+            tokens: Arc::new(DbTidalAccountTokenSource {
+                db,
+                client: client.clone(),
+            }),
+            client,
+            base_url: std::env::var(TIDAL_API_BASE_ENV)
+                .ok()
+                .map(|base| base.trim().trim_end_matches('/').to_string())
+                .filter(|base| !base.is_empty())
+                .unwrap_or_else(|| TIDAL_API_BASE.to_string()),
+            cached_credentials: tokio::sync::Mutex::new(None),
+            retry_base_delay: Duration::from_millis(500),
+        }
+    }
+
+    fn build_client() -> Client {
+        Client::builder()
+            .timeout(Duration::from_secs(30))
+            .connect_timeout(Duration::from_secs(10))
+            .build()
+            .unwrap_or_else(|_| Client::new())
+    }
+
+    async fn credentials_for(
+        &self,
+        account_id: Option<i64>,
+    ) -> Result<TidalSearchCredentials, CatalogSearchError> {
+        let account_id =
+            account_id.ok_or_else(|| CatalogSearchError::no_account(self.service_name()))?;
+
+        let mut cached = self.cached_credentials.lock().await;
+        if let Some((cached_account, credentials)) = cached.as_ref() {
+            if *cached_account == account_id {
+                return Ok(credentials.clone());
+            }
+        }
+
+        let credentials = self.tokens.credentials_for_account(account_id).await?;
+        *cached = Some((account_id, credentials.clone()));
+        Ok(credentials)
+    }
+
+    /// Tras un 401/403 las credenciales cacheadas ya no sirven: la siguiente
+    /// búsqueda vuelve a resolverlas (y puede refrescar la sesión).
+    async fn forget_credentials(&self) {
+        *self.cached_credentials.lock().await = None;
+    }
+
+    fn retry_delay(&self, attempt: u32) -> Duration {
+        self.retry_base_delay * 2u32.pow(attempt)
+    }
+
+    /// Petición GET con la política de T02: límite compartido, reintento
+    /// acotado para 5xx/timeout/transporte, `Retry-After` para 429 y sin
+    /// reintento para 401/403.
+    async fn fetch_search_page(
+        &self,
+        entity: &str,
+        credentials: &TidalSearchCredentials,
+        query: &str,
+        page: CatalogPageRequest,
+    ) -> Result<String, CatalogSearchError> {
+        let url = format!("{}/search/{}", self.base_url.trim_end_matches('/'), entity);
+        let limit = page.limit.to_string();
+        let offset = page.offset.to_string();
+        let mut attempt = 0u32;
+
+        loop {
+            GLOBAL_RATE_LIMITER.acquire("tidal").await;
+
+            // Los endpoints de búsqueda de Tidal se autentican con el bearer
+            // del usuario, igual que `TidalClient::search_track`; el país es
+            // obligatorio para que el catálogo no mezcle regiones.
+            let response = self
+                .client
+                .get(&url)
+                .bearer_auth(&credentials.access_token)
+                .query(&[
+                    ("query", query),
+                    ("limit", limit.as_str()),
+                    ("offset", offset.as_str()),
+                    ("countryCode", credentials.country_code.as_str()),
+                ])
+                .send()
+                .await;
+
+            let response = match response {
+                Ok(response) => response,
+                Err(error) => {
+                    if attempt + 1 < MAX_SEARCH_ATTEMPTS {
+                        let delay = self.retry_delay(attempt);
+                        attempt += 1;
+                        tracing::warn!(
+                            "[catalog_search] Tidal {} transport failure (attempt {}/{}), retrying in {:?}: {}",
+                            entity,
+                            attempt + 1,
+                            MAX_SEARCH_ATTEMPTS,
+                            delay,
+                            error
+                        );
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
+                    return Err(CatalogSearchError::retryable(format!(
+                        "Tidal {} request failed after {} attempts: {}",
+                        entity, MAX_SEARCH_ATTEMPTS, error
+                    )));
+                }
+            };
+
+            let status = response.status();
+            let headers = response.headers().clone();
+
+            if status == StatusCode::TOO_MANY_REQUESTS {
+                let retry_after = penalize_on_rate_limit("tidal", status, &headers)
+                    .await
+                    .unwrap_or(DEFAULT_429_PENALTY);
+                if attempt + 1 < MAX_SEARCH_ATTEMPTS {
+                    // La penalización del limitador compartido se respeta en
+                    // el siguiente `acquire`; no se duerme dos veces.
+                    attempt += 1;
+                    tracing::warn!(
+                        "[catalog_search] Tidal {} rate limited (attempt {}/{}), retry after {:?}",
+                        entity,
+                        attempt,
+                        MAX_SEARCH_ATTEMPTS,
+                        retry_after
+                    );
+                    continue;
+                }
+                return Err(CatalogSearchError::rate_limited(
+                    format!(
+                        "Tidal {} stayed rate limited after {} attempts",
+                        entity, MAX_SEARCH_ATTEMPTS
+                    ),
+                    retry_after,
+                ));
+            }
+
+            let body = response.text().await.map_err(|error| {
+                CatalogSearchError::retryable(format!(
+                    "Failed to read the Tidal {} response: {}",
+                    entity, error
+                ))
+            })?;
+
+            if status.is_success() {
+                return Ok(body);
+            }
+
+            if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+                self.forget_credentials().await;
+                // El cuerpo de un 401 puede repetir el token; solo se
+                // propaga el estado.
+                return Err(CatalogSearchError::auth_expired(format!(
+                    "Tidal {} rejected the account credentials (HTTP {})",
+                    entity, status
+                )));
+            }
+
+            if is_transient_status(status) && attempt + 1 < MAX_SEARCH_ATTEMPTS {
+                let delay = self.retry_delay(attempt);
+                attempt += 1;
+                tracing::warn!(
+                    "[catalog_search] Tidal {} transient status {} (attempt {}/{}), retrying in {:?}",
+                    entity,
+                    status,
+                    attempt + 1,
+                    MAX_SEARCH_ATTEMPTS,
+                    delay
+                );
+                tokio::time::sleep(delay).await;
+                continue;
+            }
+
+            if is_transient_status(status) {
+                return Err(CatalogSearchError::retryable(format!(
+                    "Tidal {} failed with HTTP {} after {} attempts",
+                    entity, status, MAX_SEARCH_ATTEMPTS
+                )));
+            }
+
+            return Err(CatalogSearchError::permanent(format!(
+                "Tidal {} failed with HTTP {}: {}",
+                entity,
+                status,
+                truncate_for_error(&body)
+            )));
+        }
+    }
+
+    async fn search_page(
+        &self,
+        entity: &str,
+        account_id: Option<i64>,
+        query: &str,
+        page: CatalogPageRequest,
+    ) -> Result<String, CatalogSearchError> {
+        let credentials = self.credentials_for(account_id).await?;
+        self.fetch_search_page(entity, &credentials, query, page)
+            .await
+    }
+}
+
+impl CatalogSearchProvider for TidalCatalogProvider {
+    fn service_name(&self) -> &'static str {
+        "tidal"
+    }
+
+    fn search_tracks<'a>(
+        &'a self,
+        account_id: Option<i64>,
+        query: &'a str,
+        page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogTrack>> {
+        Box::pin(async move {
+            let body = self.search_page("tracks", account_id, query, page).await?;
+            parse_tidal_track_page(&body, page)
+        })
+    }
+
+    fn search_albums<'a>(
+        &'a self,
+        account_id: Option<i64>,
+        query: &'a str,
+        page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogAlbum>> {
+        Box::pin(async move {
+            let body = self.search_page("albums", account_id, query, page).await?;
+            parse_tidal_album_page(&body, page)
+        })
+    }
+
+    fn search_artists<'a>(
+        &'a self,
+        account_id: Option<i64>,
+        query: &'a str,
+        page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogArtist>> {
+        Box::pin(async move {
+            let body = self.search_page("artists", account_id, query, page).await?;
+            parse_tidal_artist_page(&body, page)
+        })
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(bound(deserialize = "T: Deserialize<'de>"))]
+struct TidalSearchContainer<T> {
+    #[serde(default)]
+    items: Vec<T>,
+    #[serde(rename = "totalNumberOfItems", default)]
+    total: Option<i64>,
+}
+
+impl<T> TidalSearchContainer<T> {
+    fn empty() -> Self {
+        Self {
+            items: Vec::new(),
+            total: None,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct TidalTrackSearchEnvelope {
+    #[serde(default)]
+    tracks: Option<TidalSearchContainer<TidalTrack>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TidalAlbumSearchEnvelope {
+    #[serde(default)]
+    albums: Option<TidalSearchContainer<TidalAlbum>>,
+}
+
+/// El artista de `/search/artists` trae `picture`; el `TidalArtist` compartido
+/// describe el artista acreditado de una pista y no la incluye.
+#[derive(Debug, Deserialize)]
+struct TidalArtistSearchItem {
+    id: i64,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    picture: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TidalArtistSearchEnvelope {
+    #[serde(default)]
+    artists: Option<TidalSearchContainer<TidalArtistSearchItem>>,
+}
+
+fn parse_tidal_track_page(
+    body: &str,
+    page: CatalogPageRequest,
+) -> Result<CatalogPage<CatalogTrack>, CatalogSearchError> {
+    let envelope: TidalTrackSearchEnvelope = serde_json::from_str(body).map_err(|error| {
+        CatalogSearchError::permanent(format!("Tidal track search payload is invalid: {}", error))
+    })?;
+    let container = envelope.tracks.unwrap_or_else(TidalSearchContainer::empty);
+
+    let items = container
+        .items
+        .into_iter()
+        .map(|track| {
+            let artist = track
+                .artist
+                .as_ref()
+                .map(|artist| artist.name.clone())
+                .or_else(|| {
+                    track
+                        .album
+                        .as_ref()
+                        .and_then(|album| album.artist.as_ref())
+                        .map(|artist| artist.name.clone())
+                })
+                .unwrap_or_default();
+            let album = track.album.as_ref().map(|album| album.title.clone());
+            let (bit_depth, sample_rate) = tidal_quality(&track.audio_quality);
+            CatalogTrack {
+                id: track.id.to_string(),
+                title: track.title,
+                artist,
+                album,
+                isrc: track
+                    .isrc
+                    .map(normalize_isrc)
+                    .filter(|isrc| !isrc.is_empty()),
+                duration_ms: track.duration.saturating_mul(1000),
+                bit_depth,
+                sample_rate,
+            }
+        })
+        .collect();
+
+    Ok(CatalogPage {
+        items,
+        total: container.total.map(|total| total.max(0) as u64),
+        offset: page.offset,
+        limit: page.limit,
+    })
+}
+
+fn parse_tidal_album_page(
+    body: &str,
+    page: CatalogPageRequest,
+) -> Result<CatalogPage<CatalogAlbum>, CatalogSearchError> {
+    let envelope: TidalAlbumSearchEnvelope = serde_json::from_str(body).map_err(|error| {
+        CatalogSearchError::permanent(format!("Tidal album search payload is invalid: {}", error))
+    })?;
+    let container = envelope.albums.unwrap_or_else(TidalSearchContainer::empty);
+
+    let items = container
+        .items
+        .into_iter()
+        .map(|album| {
+            let artist = album
+                .artist
+                .as_ref()
+                .map(|artist| artist.name.clone())
+                .or_else(|| {
+                    album
+                        .artists
+                        .as_ref()
+                        .and_then(|artists| artists.first())
+                        .map(|artist| artist.name.clone())
+                });
+            let released_at = album
+                .release_date
+                .as_deref()
+                .and_then(release_date_timestamp);
+            let cover_url = album.cover_url_with_dimensions(640, 640);
+            CatalogAlbum {
+                id: album.tidal_id.to_string(),
+                title: album.title,
+                artist,
+                track_count: album.total_tracks.map(i64::from),
+                released_at,
+                cover_url,
+            }
+        })
+        .collect();
+
+    Ok(CatalogPage {
+        items,
+        total: container.total.map(|total| total.max(0) as u64),
+        offset: page.offset,
+        limit: page.limit,
+    })
+}
+
+fn parse_tidal_artist_page(
+    body: &str,
+    page: CatalogPageRequest,
+) -> Result<CatalogPage<CatalogArtist>, CatalogSearchError> {
+    let envelope: TidalArtistSearchEnvelope = serde_json::from_str(body).map_err(|error| {
+        CatalogSearchError::permanent(format!("Tidal artist search payload is invalid: {}", error))
+    })?;
+    let container = envelope.artists.unwrap_or_else(TidalSearchContainer::empty);
+
+    let items = container
+        .items
+        .into_iter()
+        .map(|artist| CatalogArtist {
+            id: artist.id.to_string(),
+            name: artist.name.unwrap_or_default(),
+            image_url: artist
+                .picture
+                .as_deref()
+                .map(|picture| get_tidal_cover_url(picture, 640, 640)),
+            // El buscador de Tidal no publica el número de álbumes.
+            album_count: None,
+        })
+        .collect();
+
+    Ok(CatalogPage {
+        items,
+        total: container.total.map(|total| total.max(0) as u64),
+        offset: page.offset,
+        limit: page.limit,
+    })
+}
+
+/// Tidal declara la calidad de la pista, no sus parámetros físicos. Se mapean
+/// las etiquetas conocidas y lo desconocido queda en `None`, sin inventar.
+fn tidal_quality(quality: &Option<String>) -> (Option<i32>, Option<f64>) {
+    match quality.as_deref() {
+        Some("HI_RES") | Some("HI_RES_LOSSLESS") => (Some(24), Some(96_000.0)),
+        Some("LOSSLESS") | Some("HIGH") => (Some(16), Some(44_100.0)),
+        _ => (None, None),
+    }
+}
+
+/// Base pública de Deezer: el mismo endpoint que `DeezerClient::search_track`.
+/// La costura `SYNCIFY_DEEZER_PUBLIC_API_BASE` permite apuntar el adaptador a
+/// un servidor simulado en los tests; producción no la define.
+fn deezer_base_from_env() -> String {
+    std::env::var(DEEZER_PUBLIC_API_BASE_ENV)
+        .ok()
+        .map(|base| base.trim().trim_end_matches('/').to_string())
+        .filter(|base| !base.is_empty())
+        .unwrap_or_else(|| DEEZER_PUBLIC_API.to_string())
+}
+
+/// Adaptador Deezer de búsqueda de catálogo (#143): los tres endpoints
+/// públicos (`/search/track`, `/search/album`, `/search/artist`), paginación
+/// por `limit`/`offset` y la misma política de errores que los demás
+/// adaptadores.
+///
+/// La búsqueda pública no consume el ARL de la cuenta, pero sí exige una
+/// cuenta preferida/activa: el gateway la resuelve y sin ella el adaptador
+/// devuelve `NoAccount`, igual que el resto de proveedores. Deezer no entrega
+/// stream ni descarga en esta beta, así que declara ambas capacidades falsas.
+pub struct DeezerCatalogProvider {
+    client: Client,
+    base_url: String,
+    retry_base_delay: Duration,
+}
+
+impl DeezerCatalogProvider {
+    pub fn new(_db: SqlitePool) -> Self {
+        Self {
+            client: Self::build_client(),
+            base_url: deezer_base_from_env(),
+            retry_base_delay: Duration::from_millis(500),
+        }
+    }
+
+    fn build_client() -> Client {
+        Client::builder()
+            .timeout(Duration::from_secs(30))
+            .connect_timeout(Duration::from_secs(10))
+            .build()
+            .unwrap_or_else(|_| Client::new())
+    }
+
+    fn retry_delay(&self, attempt: u32) -> Duration {
+        self.retry_base_delay * 2u32.pow(attempt)
+    }
+
+    /// Petición GET con la política de T02: límite compartido, reintento
+    /// acotado para 5xx/timeout/transporte, `Retry-After` para 429 y sin
+    /// reintento para 401/403.
+    async fn fetch_search_page(
+        &self,
+        entity: &str,
+        query: &str,
+        page: CatalogPageRequest,
+    ) -> Result<String, CatalogSearchError> {
+        let url = format!("{}/search/{}", self.base_url.trim_end_matches('/'), entity);
+        let limit = page.limit.to_string();
+        let offset = page.offset.to_string();
+        let mut attempt = 0u32;
+
+        loop {
+            GLOBAL_RATE_LIMITER.acquire("deezer").await;
+
+            let response = self
+                .client
+                .get(&url)
+                .query(&[
+                    ("q", query),
+                    ("limit", limit.as_str()),
+                    ("offset", offset.as_str()),
+                ])
+                .send()
+                .await;
+
+            let response = match response {
+                Ok(response) => response,
+                Err(error) => {
+                    if attempt + 1 < MAX_SEARCH_ATTEMPTS {
+                        let delay = self.retry_delay(attempt);
+                        attempt += 1;
+                        tracing::warn!(
+                            "[catalog_search] Deezer {} transport failure (attempt {}/{}), retrying in {:?}: {}",
+                            entity,
+                            attempt + 1,
+                            MAX_SEARCH_ATTEMPTS,
+                            delay,
+                            error
+                        );
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
+                    return Err(CatalogSearchError::retryable(format!(
+                        "Deezer {} request failed after {} attempts: {}",
+                        entity, MAX_SEARCH_ATTEMPTS, error
+                    )));
+                }
+            };
+
+            let status = response.status();
+            let headers = response.headers().clone();
+
+            if status == StatusCode::TOO_MANY_REQUESTS {
+                let retry_after = penalize_on_rate_limit("deezer", status, &headers)
+                    .await
+                    .unwrap_or(DEFAULT_429_PENALTY);
+                if attempt + 1 < MAX_SEARCH_ATTEMPTS {
+                    attempt += 1;
+                    tracing::warn!(
+                        "[catalog_search] Deezer {} rate limited (attempt {}/{}), retry after {:?}",
+                        entity,
+                        attempt,
+                        MAX_SEARCH_ATTEMPTS,
+                        retry_after
+                    );
+                    continue;
+                }
+                return Err(CatalogSearchError::rate_limited(
+                    format!(
+                        "Deezer {} stayed rate limited after {} attempts",
+                        entity, MAX_SEARCH_ATTEMPTS
+                    ),
+                    retry_after,
+                ));
+            }
+
+            let body = response.text().await.map_err(|error| {
+                CatalogSearchError::retryable(format!(
+                    "Failed to read the Deezer {} response: {}",
+                    entity, error
+                ))
+            })?;
+
+            if status.is_success() {
+                return Ok(body);
+            }
+
+            // La búsqueda pública no manda token, pero un 401/403 sigue siendo
+            // un rechazo de credenciales: se muestra como sesión y no se
+            // reintenta.
+            if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+                return Err(CatalogSearchError::auth_expired(format!(
+                    "Deezer {} search rejected the request (HTTP {})",
+                    entity, status
+                )));
+            }
+
+            if is_transient_status(status) && attempt + 1 < MAX_SEARCH_ATTEMPTS {
+                let delay = self.retry_delay(attempt);
+                attempt += 1;
+                tracing::warn!(
+                    "[catalog_search] Deezer {} transient status {} (attempt {}/{}), retrying in {:?}",
+                    entity,
+                    status,
+                    attempt + 1,
+                    MAX_SEARCH_ATTEMPTS,
+                    delay
+                );
+                tokio::time::sleep(delay).await;
+                continue;
+            }
+
+            if is_transient_status(status) {
+                return Err(CatalogSearchError::retryable(format!(
+                    "Deezer {} search failed with HTTP {} after {} attempts",
+                    entity, status, MAX_SEARCH_ATTEMPTS
+                )));
+            }
+
+            return Err(CatalogSearchError::permanent(format!(
+                "Deezer {} search failed with HTTP {}: {}",
+                entity,
+                status,
+                truncate_for_error(&body)
+            )));
+        }
+    }
+
+    async fn search_page(
+        &self,
+        entity: &str,
+        account_id: Option<i64>,
+        query: &str,
+        page: CatalogPageRequest,
+    ) -> Result<String, CatalogSearchError> {
+        if account_id.is_none() {
+            return Err(CatalogSearchError::no_account(self.service_name()));
+        }
+        self.fetch_search_page(entity, query, page).await
+    }
+}
+
+impl CatalogSearchProvider for DeezerCatalogProvider {
+    fn service_name(&self) -> &'static str {
+        "deezer"
+    }
+
+    fn supports_stream(&self) -> bool {
+        false
+    }
+
+    fn supports_download(&self) -> bool {
+        false
+    }
+
+    fn search_tracks<'a>(
+        &'a self,
+        account_id: Option<i64>,
+        query: &'a str,
+        page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogTrack>> {
+        Box::pin(async move {
+            let body = self.search_page("track", account_id, query, page).await?;
+            parse_deezer_track_page(&body, page)
+        })
+    }
+
+    fn search_albums<'a>(
+        &'a self,
+        account_id: Option<i64>,
+        query: &'a str,
+        page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogAlbum>> {
+        Box::pin(async move {
+            let body = self.search_page("album", account_id, query, page).await?;
+            parse_deezer_album_page(&body, page)
+        })
+    }
+
+    fn search_artists<'a>(
+        &'a self,
+        account_id: Option<i64>,
+        query: &'a str,
+        page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogArtist>> {
+        Box::pin(async move {
+            let body = self.search_page("artist", account_id, query, page).await?;
+            parse_deezer_artist_page(&body, page)
+        })
+    }
+}
+
+/// Sobre común de la API pública de Deezer: página de datos y, cuando el
+/// proveedor rechaza la consulta, un objeto `error` que no se debe confundir
+/// con «sin resultados».
+#[derive(Debug, Deserialize)]
+#[serde(bound(deserialize = "T: Deserialize<'de>"))]
+struct DeezerSearchEnvelope<T> {
+    #[serde(default)]
+    data: Vec<T>,
+    #[serde(default)]
+    total: Option<i64>,
+    #[serde(default)]
+    error: Option<DeezerApiError>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DeezerApiError {
+    #[serde(default)]
+    code: Option<i64>,
+    #[serde(default)]
+    message: Option<String>,
+}
+
+impl<T> DeezerSearchEnvelope<T> {
+    fn into_page(self, entity: &str) -> Result<Vec<T>, CatalogSearchError> {
+        if let Some(error) = self.error {
+            return Err(deezer_api_error(entity, error));
+        }
+        Ok(self.data)
+    }
+}
+
+fn deezer_api_error(entity: &str, error: DeezerApiError) -> CatalogSearchError {
+    let message = error
+        .message
+        .unwrap_or_else(|| "unknown Deezer error".to_string());
+    // Código 4 es el agotamiento de cuota documentado por la API pública.
+    let quota = error.code == Some(4) || message.to_ascii_lowercase().contains("quota");
+    if quota {
+        CatalogSearchError::rate_limited(
+            format!("Deezer {entity} search was rate limited: {message}"),
+            DEFAULT_429_PENALTY,
+        )
+    } else {
+        CatalogSearchError::permanent(format!(
+            "Deezer {entity} search rejected the request: {message}"
+        ))
+    }
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct DeezerArtistRef {
+    #[serde(default)]
+    name: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct DeezerAlbumRef {
+    #[serde(default)]
+    title: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DeezerTrackItem {
+    #[serde(deserialize_with = "deserialize_id_i64")]
+    id: i64,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    duration: i64,
+    #[serde(default)]
+    isrc: Option<String>,
+    #[serde(default)]
+    artist: Option<DeezerArtistRef>,
+    #[serde(default)]
+    album: Option<DeezerAlbumRef>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DeezerAlbumItem {
+    #[serde(deserialize_with = "deserialize_id_i64")]
+    id: i64,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    nb_tracks: Option<i64>,
+    #[serde(default)]
+    release_date: Option<String>,
+    #[serde(default)]
+    cover_xl: Option<String>,
+    #[serde(default)]
+    cover_big: Option<String>,
+    #[serde(default)]
+    cover_medium: Option<String>,
+    #[serde(default)]
+    cover: Option<String>,
+    #[serde(default)]
+    artist: Option<DeezerArtistRef>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DeezerArtistItem {
+    #[serde(deserialize_with = "deserialize_id_i64")]
+    id: i64,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    nb_album: Option<i64>,
+    #[serde(default)]
+    picture_xl: Option<String>,
+    #[serde(default)]
+    picture_big: Option<String>,
+    #[serde(default)]
+    picture_medium: Option<String>,
+    #[serde(default)]
+    picture: Option<String>,
+}
+
+fn deezer_cover_url(album: &DeezerAlbumItem) -> Option<String> {
+    album
+        .cover_xl
+        .as_deref()
+        .or(album.cover_big.as_deref())
+        .or(album.cover_medium.as_deref())
+        .or(album.cover.as_deref())
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .map(str::to_string)
+}
+
+fn deezer_artist_image(artist: &DeezerArtistItem) -> Option<String> {
+    artist
+        .picture_xl
+        .as_deref()
+        .or(artist.picture_big.as_deref())
+        .or(artist.picture_medium.as_deref())
+        .or(artist.picture.as_deref())
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .map(str::to_string)
+}
+
+fn parse_deezer_track_page(
+    body: &str,
+    page: CatalogPageRequest,
+) -> Result<CatalogPage<CatalogTrack>, CatalogSearchError> {
+    let envelope: DeezerSearchEnvelope<DeezerTrackItem> =
+        serde_json::from_str(body).map_err(|error| {
+            CatalogSearchError::permanent(format!(
+                "Deezer track search payload is invalid: {}",
+                error
+            ))
+        })?;
+    let total = envelope.total.map(|total| total.max(0) as u64);
+    let items = envelope
+        .into_page("track")?
+        .into_iter()
+        .map(|track| CatalogTrack {
+            id: track.id.to_string(),
+            title: track.title.unwrap_or_default(),
+            artist: track
+                .artist
+                .and_then(|artist| artist.name)
+                .unwrap_or_default(),
+            album: track.album.and_then(|album| album.title),
+            isrc: track
+                .isrc
+                .map(normalize_isrc)
+                .filter(|isrc| !isrc.is_empty()),
+            duration_ms: track.duration.saturating_mul(1000),
+            // La API pública de Deezer no publica parámetros físicos por
+            // pista; no se inventan.
+            bit_depth: None,
+            sample_rate: None,
+        })
+        .collect();
+
+    Ok(CatalogPage {
+        items,
+        total,
+        offset: page.offset,
+        limit: page.limit,
+    })
+}
+
+fn parse_deezer_album_page(
+    body: &str,
+    page: CatalogPageRequest,
+) -> Result<CatalogPage<CatalogAlbum>, CatalogSearchError> {
+    let envelope: DeezerSearchEnvelope<DeezerAlbumItem> =
+        serde_json::from_str(body).map_err(|error| {
+            CatalogSearchError::permanent(format!(
+                "Deezer album search payload is invalid: {}",
+                error
+            ))
+        })?;
+    let total = envelope.total.map(|total| total.max(0) as u64);
+    let items = envelope
+        .into_page("album")?
+        .into_iter()
+        .map(|album| {
+            let cover_url = deezer_cover_url(&album);
+            CatalogAlbum {
+                id: album.id.to_string(),
+                title: album.title.unwrap_or_default(),
+                artist: album.artist.and_then(|artist| artist.name),
+                track_count: album.nb_tracks,
+                released_at: album
+                    .release_date
+                    .as_deref()
+                    .and_then(release_date_timestamp),
+                cover_url,
+            }
+        })
+        .collect();
+
+    Ok(CatalogPage {
+        items,
+        total,
+        offset: page.offset,
+        limit: page.limit,
+    })
+}
+
+fn parse_deezer_artist_page(
+    body: &str,
+    page: CatalogPageRequest,
+) -> Result<CatalogPage<CatalogArtist>, CatalogSearchError> {
+    let envelope: DeezerSearchEnvelope<DeezerArtistItem> =
+        serde_json::from_str(body).map_err(|error| {
+            CatalogSearchError::permanent(format!(
+                "Deezer artist search payload is invalid: {}",
+                error
+            ))
+        })?;
+    let total = envelope.total.map(|total| total.max(0) as u64);
+    let items = envelope
+        .into_page("artist")?
+        .into_iter()
+        .map(|artist| {
+            let image_url = deezer_artist_image(&artist);
+            CatalogArtist {
+                id: artist.id.to_string(),
+                name: artist.name.unwrap_or_default(),
+                image_url,
+                album_count: artist.nb_album,
+            }
+        })
+        .collect();
+
+    Ok(CatalogPage {
+        items,
+        total,
+        offset: page.offset,
+        limit: page.limit,
+    })
+}
+
+/// Base de la API pública de SoundCloud. Es la misma que usa
+/// [`crate::services::soundcloud::SoundCloudClient`]; se declara aquí para no
+/// exponer constantes privadas del servicio.
+const SOUNDCLOUD_CATALOG_API_BASE: &str = "https://api-v2.soundcloud.com";
+
+fn soundcloud_catalog_base_from_env() -> String {
+    std::env::var(SOUNDCLOUD_API_BASE_ENV)
+        .ok()
+        .map(|base| base.trim().trim_end_matches('/').to_string())
+        .filter(|base| !base.is_empty())
+        .unwrap_or_else(|| SOUNDCLOUD_CATALOG_API_BASE.to_string())
+}
+
+/// Token OAuth de SoundCloud que ya valida el resto de brazos: `oauth_token`
+/// y, en credenciales antiguas, `access_token`.
+fn soundcloud_oauth_token(credentials: &serde_json::Value) -> Result<String, String> {
+    let oauth = credentials["oauth_token"]
+        .as_str()
+        .map(str::trim)
+        .filter(|token| !token.is_empty());
+    let access = credentials["access_token"]
+        .as_str()
+        .map(str::trim)
+        .filter(|token| !token.is_empty());
+    oauth.or(access).map(str::to_string).ok_or_else(|| {
+        "RequiresAuth: SoundCloud OAuth token missing from stored credentials".to_string()
+    })
+}
+
+/// Credenciales de una cuenta SoundCloud. Se inyecta para que el adaptador se
+/// pueda probar con un token fijo y sin base de datos.
+trait SoundCloudAccountTokenSource: Send + Sync {
+    fn token_for_account<'a>(&'a self, account_id: i64) -> CatalogSearchFuture<'a, String>;
+}
+
+struct DbSoundCloudAccountTokenSource {
+    db: SqlitePool,
+}
+
+impl SoundCloudAccountTokenSource for DbSoundCloudAccountTokenSource {
+    fn token_for_account<'a>(&'a self, account_id: i64) -> CatalogSearchFuture<'a, String> {
+        Box::pin(async move {
+            // `load_service_credentials_for_account` ya valida pertenencia al
+            // servicio y el flag `credentials_invalid`; el token no se renueva
+            // aquí porque SoundCloud no publica refresh token en este flujo.
+            let (_, credentials) = crate::commands::service::load_service_credentials_for_account(
+                &self.db,
+                "soundcloud",
+                account_id,
+            )
+            .await
+            .map_err(classify_token_error)?;
+
+            soundcloud_oauth_token(&credentials).map_err(classify_token_error)
+        })
+    }
+}
+
+/// Adaptador SoundCloud de búsqueda de catálogo (#144).
+///
+/// Los tres tipos del catálogo se resuelven con los endpoints de búsqueda del
+/// servicio: `/search/tracks`, `/search/albums` y `/search/users` (SoundCloud
+/// llama «people» a lo que el catálogo llama artistas). La paginación es
+/// `limit`/`offset` y la política de fallos es la misma que la del resto:
+/// `401/403` cierra la sesión sin reintento, `429` respeta `Retry-After`,
+/// `5xx`/`408`/transporte reintentan y el resto es permanente.
+///
+/// El motor nativo de stream y descarga de SoundCloud todavía no existe (D12,
+/// #124), así que declara ambas capacidades falsas: la UI muestra los
+/// resultados como catálogo y no ofrece reproducir, encolar ni descargar.
+pub struct SoundCloudCatalogProvider {
+    client: Client,
+    base_url: String,
+    tokens: Arc<dyn SoundCloudAccountTokenSource>,
+    /// Una búsqueda abre tres peticiones en paralelo; sin esta caché cada una
+    /// volvería a leer y descifrar credenciales.
+    cached_token: tokio::sync::Mutex<Option<(i64, String)>>,
+    retry_base_delay: Duration,
+}
+
+impl SoundCloudCatalogProvider {
+    pub fn new(db: SqlitePool) -> Self {
+        Self {
+            client: Self::build_client(),
+            base_url: soundcloud_catalog_base_from_env(),
+            tokens: Arc::new(DbSoundCloudAccountTokenSource { db }),
+            cached_token: tokio::sync::Mutex::new(None),
+            retry_base_delay: Duration::from_millis(500),
+        }
+    }
+
+    fn build_client() -> Client {
+        Client::builder()
+            .timeout(Duration::from_secs(30))
+            .connect_timeout(Duration::from_secs(10))
+            .build()
+            .unwrap_or_else(|_| Client::new())
+    }
+
+    async fn token_for(&self, account_id: Option<i64>) -> Result<String, CatalogSearchError> {
+        let account_id =
+            account_id.ok_or_else(|| CatalogSearchError::no_account(self.service_name()))?;
+
+        let mut cached = self.cached_token.lock().await;
+        if let Some((cached_account, token)) = cached.as_ref() {
+            if *cached_account == account_id {
+                return Ok(token.clone());
+            }
+        }
+
+        let token = self.tokens.token_for_account(account_id).await?;
+        *cached = Some((account_id, token.clone()));
+        Ok(token)
+    }
+
+    async fn forget_token(&self) {
+        *self.cached_token.lock().await = None;
+    }
+
+    fn retry_delay(&self, attempt: u32) -> Duration {
+        self.retry_base_delay * 2u32.pow(attempt)
+    }
+
+    /// `GET /search/{entity}` con el token OAuth de la cuenta y la misma
+    /// política de T02 que el resto de adaptadores.
+    async fn fetch_search_page(
+        &self,
+        endpoint: &str,
+        token: &str,
+        query: &str,
+        page: CatalogPageRequest,
+    ) -> Result<String, CatalogSearchError> {
+        let url = format!("{}/{}", self.base_url.trim_end_matches('/'), endpoint);
+        let limit = page.limit.to_string();
+        let offset = page.offset.to_string();
+        let mut attempt = 0u32;
+
+        loop {
+            GLOBAL_RATE_LIMITER.acquire("soundcloud").await;
+
+            let response = self
+                .client
+                .get(&url)
+                .header("Authorization", format!("OAuth {}", token))
+                .query(&[
+                    ("q", query),
+                    ("limit", limit.as_str()),
+                    ("offset", offset.as_str()),
+                ])
+                .send()
+                .await;
+
+            let response = match response {
+                Ok(response) => response,
+                Err(error) => {
+                    if attempt + 1 < MAX_SEARCH_ATTEMPTS {
+                        let delay = self.retry_delay(attempt);
+                        attempt += 1;
+                        tracing::warn!(
+                            "[catalog_search] SoundCloud {} transport failure (attempt {}/{}), retrying in {:?}: {}",
+                            endpoint,
+                            attempt + 1,
+                            MAX_SEARCH_ATTEMPTS,
+                            delay,
+                            error
+                        );
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
+                    return Err(CatalogSearchError::retryable(format!(
+                        "SoundCloud {} request failed after {} attempts: {}",
+                        endpoint, MAX_SEARCH_ATTEMPTS, error
+                    )));
+                }
+            };
+
+            let status = response.status();
+            let headers = response.headers().clone();
+
+            if status == StatusCode::TOO_MANY_REQUESTS {
+                let retry_after = penalize_on_rate_limit("soundcloud", status, &headers)
+                    .await
+                    .unwrap_or(DEFAULT_429_PENALTY);
+                if attempt + 1 < MAX_SEARCH_ATTEMPTS {
+                    attempt += 1;
+                    tracing::warn!(
+                        "[catalog_search] SoundCloud {} rate limited (attempt {}/{}), retry after {:?}",
+                        endpoint,
+                        attempt,
+                        MAX_SEARCH_ATTEMPTS,
+                        retry_after
+                    );
+                    continue;
+                }
+                return Err(CatalogSearchError::rate_limited(
+                    format!(
+                        "SoundCloud {} stayed rate limited after {} attempts",
+                        endpoint, MAX_SEARCH_ATTEMPTS
+                    ),
+                    retry_after,
+                ));
+            }
+
+            // Auth primero: un 401/403 con el cuerpo ilegible sigue siendo
+            // sesión caducada, no un fallo reintentable.
+            if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+                self.forget_token().await;
+                return Err(CatalogSearchError::auth_expired(format!(
+                    "SoundCloud {} rejected the account credentials (HTTP {})",
+                    endpoint, status
+                )));
+            }
+
+            if is_transient_status(status) {
+                if attempt + 1 < MAX_SEARCH_ATTEMPTS {
+                    let delay = self.retry_delay(attempt);
+                    attempt += 1;
+                    tracing::warn!(
+                        "[catalog_search] SoundCloud {} transient status {} (attempt {}/{}), retrying in {:?}",
+                        endpoint,
+                        status,
+                        attempt + 1,
+                        MAX_SEARCH_ATTEMPTS,
+                        delay
+                    );
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
+                return Err(CatalogSearchError::retryable(format!(
+                    "SoundCloud {} search failed with HTTP {} after {} attempts",
+                    endpoint, status, MAX_SEARCH_ATTEMPTS
+                )));
+            }
+
+            // Un 200 con el cuerpo truncado es un fallo de transporte: se
+            // reintenta en vez de devolver la respuesta a medias.
+            let body = match response.text().await {
+                Ok(body) => body,
+                Err(error) => {
+                    if attempt + 1 < MAX_SEARCH_ATTEMPTS {
+                        let delay = self.retry_delay(attempt);
+                        attempt += 1;
+                        tracing::warn!(
+                            "[catalog_search] SoundCloud {} body read failed (attempt {}/{}), retrying in {:?}: {}",
+                            endpoint,
+                            attempt + 1,
+                            MAX_SEARCH_ATTEMPTS,
+                            delay,
+                            error
+                        );
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
+                    return Err(CatalogSearchError::retryable(format!(
+                        "SoundCloud {} response body failed after {} attempts: {}",
+                        endpoint, MAX_SEARCH_ATTEMPTS, error
+                    )));
+                }
+            };
+
+            if status.is_success() {
+                return Ok(body);
+            }
+
+            return Err(CatalogSearchError::permanent(format!(
+                "SoundCloud {} search failed with HTTP {}: {}",
+                endpoint,
+                status,
+                truncate_for_error(&body)
+            )));
+        }
+    }
+
+    async fn search_page(
+        &self,
+        endpoint: &str,
+        account_id: Option<i64>,
+        query: &str,
+        page: CatalogPageRequest,
+    ) -> Result<String, CatalogSearchError> {
+        let token = self.token_for(account_id).await?;
+        self.fetch_search_page(endpoint, &token, query, page).await
+    }
+}
+
+impl CatalogSearchProvider for SoundCloudCatalogProvider {
+    fn service_name(&self) -> &'static str {
+        "soundcloud"
+    }
+
+    fn supports_stream(&self) -> bool {
+        false
+    }
+
+    fn supports_download(&self) -> bool {
+        false
+    }
+
+    fn search_tracks<'a>(
+        &'a self,
+        account_id: Option<i64>,
+        query: &'a str,
+        page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogTrack>> {
+        Box::pin(async move {
+            let body = self
+                .search_page("search/tracks", account_id, query, page)
+                .await?;
+            parse_soundcloud_track_page(&body, page)
+        })
+    }
+
+    fn search_albums<'a>(
+        &'a self,
+        account_id: Option<i64>,
+        query: &'a str,
+        page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogAlbum>> {
+        Box::pin(async move {
+            let body = self
+                .search_page("search/albums", account_id, query, page)
+                .await?;
+            parse_soundcloud_album_page(&body, page)
+        })
+    }
+
+    fn search_artists<'a>(
+        &'a self,
+        account_id: Option<i64>,
+        query: &'a str,
+        page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogArtist>> {
+        Box::pin(async move {
+            let body = self
+                .search_page("search/users", account_id, query, page)
+                .await?;
+            parse_soundcloud_artist_page(&body, page)
+        })
+    }
+}
+
+/// Sobre común de los endpoints de búsqueda de SoundCloud. El servicio pagina
+/// con `next_href`, pero el catálogo pide `offset`/`limit` explícitos, así que
+/// no se sigue la URL opaca.
+#[derive(Debug, Deserialize)]
+#[serde(bound(deserialize = "T: Deserialize<'de>"))]
+struct SoundCloudSearchEnvelope<T> {
+    #[serde(default)]
+    collection: Vec<T>,
+    #[serde(default)]
+    total_results: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SoundCloudAlbumItem {
+    id: i64,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    track_count: Option<i64>,
+    #[serde(default)]
+    release_date: Option<String>,
+    #[serde(default)]
+    artwork_url: Option<String>,
+    #[serde(default)]
+    user: Option<SoundCloudUser>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SoundCloudArtistItem {
+    id: i64,
+    #[serde(default)]
+    username: Option<String>,
+    #[serde(default)]
+    avatar_url: Option<String>,
+}
+
+fn parse_soundcloud_track_page(
+    body: &str,
+    page: CatalogPageRequest,
+) -> Result<CatalogPage<CatalogTrack>, CatalogSearchError> {
+    let envelope: SoundCloudSearchEnvelope<SoundCloudTrack> =
+        serde_json::from_str(body).map_err(|error| {
+            CatalogSearchError::permanent(format!(
+                "SoundCloud track search payload is invalid: {}",
+                error
+            ))
+        })?;
+
+    let items = envelope
+        .collection
+        .into_iter()
+        .map(|track| {
+            let id = track.id.to_string();
+            let artist = track.attributed_artist().unwrap_or_default().to_string();
+            let album = track.album_title().map(str::to_string);
+            let isrc = track
+                .isrc()
+                .map(|isrc| normalize_isrc(isrc.to_string()))
+                .filter(|isrc| !isrc.is_empty());
+            CatalogTrack {
+                id,
+                title: track.title,
+                artist,
+                album,
+                isrc,
+                // `SoundCloudTrack::duration` ya viene en milisegundos.
+                duration_ms: track.duration.max(0),
+                // SoundCloud solo entrega audio con pérdida y no publica
+                // parámetros físicos por pista; no se inventan.
+                bit_depth: None,
+                sample_rate: None,
+            }
+        })
+        .collect();
+
+    Ok(CatalogPage {
+        items,
+        total: envelope.total_results.map(|total| total.max(0) as u64),
+        offset: page.offset,
+        limit: page.limit,
+    })
+}
+
+fn parse_soundcloud_album_page(
+    body: &str,
+    page: CatalogPageRequest,
+) -> Result<CatalogPage<CatalogAlbum>, CatalogSearchError> {
+    let envelope: SoundCloudSearchEnvelope<SoundCloudAlbumItem> = serde_json::from_str(body)
+        .map_err(|error| {
+            CatalogSearchError::permanent(format!(
+                "SoundCloud album search payload is invalid: {}",
+                error
+            ))
+        })?;
+
+    let items = envelope
+        .collection
+        .into_iter()
+        .map(|album| {
+            let artist = album
+                .user
+                .map(|user| user.username.trim().to_string())
+                .filter(|name| !name.is_empty());
+            CatalogAlbum {
+                id: album.id.to_string(),
+                title: album.title.unwrap_or_default(),
+                artist,
+                track_count: album.track_count.filter(|count| *count >= 0),
+                released_at: album
+                    .release_date
+                    .as_deref()
+                    .and_then(release_date_timestamp),
+                cover_url: normalize_soundcloud_artwork_url(album.artwork_url.as_deref()),
+            }
+        })
+        .collect();
+
+    Ok(CatalogPage {
+        items,
+        total: envelope.total_results.map(|total| total.max(0) as u64),
+        offset: page.offset,
+        limit: page.limit,
+    })
+}
+
+fn parse_soundcloud_artist_page(
+    body: &str,
+    page: CatalogPageRequest,
+) -> Result<CatalogPage<CatalogArtist>, CatalogSearchError> {
+    let envelope: SoundCloudSearchEnvelope<SoundCloudArtistItem> = serde_json::from_str(body)
+        .map_err(|error| {
+            CatalogSearchError::permanent(format!(
+                "SoundCloud artist search payload is invalid: {}",
+                error
+            ))
+        })?;
+
+    let items = envelope
+        .collection
+        .into_iter()
+        .map(|artist| CatalogArtist {
+            id: artist.id.to_string(),
+            name: artist.username.unwrap_or_default().trim().to_string(),
+            image_url: normalize_soundcloud_artwork_url(artist.avatar_url.as_deref()),
+            // SoundCloud publica playlists y tracks por cuenta, no un número de
+            // álbumes; no se rellena con un contador que signifique otra cosa.
+            album_count: None,
+        })
+        .collect();
+
+    Ok(CatalogPage {
+        items,
+        total: envelope.total_results.map(|total| total.max(0) as u64),
+        offset: page.offset,
+        limit: page.limit,
+    })
+}
+
+/// Tope real de `limit` del endpoint de búsqueda de Apple Music. El gateway
+/// admite páginas de hasta [`MAX_CATALOG_PAGE_SIZE`]; aquí se recorta al
+/// máximo de la API para no recibir un 400.
+const APPLE_MUSIC_MAX_SEARCH_LIMIT: u32 = 25;
+
+/// Credenciales mínimas para buscar en el catálogo de Apple Music. El
+/// `storefront` decide el catálogo regional y sale de las credenciales de la
+/// cuenta (o de `APPLE_MUSIC_STOREFRONT` como respaldo).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AppleMusicSearchCredentials {
+    developer_token: String,
+    music_user_token: String,
+    storefront: String,
+}
+
+/// Valida las dos credenciales que exige MusicKit y resuelve el storefront con
+/// la misma normalización que el importador.
+fn apple_music_search_credentials(
+    credentials: &serde_json::Value,
+) -> Result<AppleMusicSearchCredentials, String> {
+    let developer_token = credentials["developer_token"]
+        .as_str()
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+        .ok_or_else(|| {
+            "RequiresAuth: Apple Music developer_token missing from stored credentials".to_string()
+        })?;
+    let music_user_token = credentials["music_user_token"]
+        .as_str()
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+        .ok_or_else(|| {
+            "RequiresAuth: Apple Music music_user_token missing from stored credentials".to_string()
+        })?;
+
+    Ok(AppleMusicSearchCredentials {
+        developer_token: developer_token.to_string(),
+        music_user_token: music_user_token.to_string(),
+        storefront: resolve_apple_music_storefront(
+            credentials
+                .get("storefront")
+                .and_then(serde_json::Value::as_str),
+        ),
+    })
+}
+
+/// Credenciales de una cuenta Apple Music. Se inyecta para que el adaptador se
+/// pueda probar con tokens fijos y sin base de datos.
+trait AppleMusicAccountCredentialsSource: Send + Sync {
+    fn credentials_for_account<'a>(
+        &'a self,
+        account_id: i64,
+    ) -> CatalogSearchFuture<'a, AppleMusicSearchCredentials>;
+}
+
+struct DbAppleMusicAccountCredentialsSource {
+    db: SqlitePool,
+}
+
+impl AppleMusicAccountCredentialsSource for DbAppleMusicAccountCredentialsSource {
+    fn credentials_for_account<'a>(
+        &'a self,
+        account_id: i64,
+    ) -> CatalogSearchFuture<'a, AppleMusicSearchCredentials> {
+        Box::pin(async move {
+            let (_, credentials) = crate::commands::service::load_service_credentials_for_account(
+                &self.db,
+                "apple_music",
+                account_id,
+            )
+            .await
+            .map_err(classify_token_error)?;
+
+            apple_music_search_credentials(&credentials).map_err(classify_token_error)
+        })
+    }
+}
+
+/// Adaptador Apple Music de búsqueda de catálogo (#145).
+///
+/// MusicKit expone los tres tipos con una sola ruta
+/// (`/catalog/{storefront}/search`) y el parámetro `types`. Cada sección pide
+/// su tipo (`songs`, `albums`, `artists`) con `term`, `limit` y `offset`, y
+/// hereda la política de T02 del resto de adaptadores: `401/403` es
+/// credenciales caducadas sin reintento, `429` respeta `Retry-After`,
+/// `5xx`/`408`/transporte reintentan y el resto es permanente.
+///
+/// La beta no tiene stream ni adaptador nativo de descarga de Apple Music
+/// (ADR-0009), así que declara ambas capacidades falsas: la UI muestra los
+/// resultados como catálogo y no ofrece reproducir, encolar ni descargar.
+pub struct AppleMusicCatalogProvider {
+    client: Client,
+    base_url: String,
+    credentials: Arc<dyn AppleMusicAccountCredentialsSource>,
+    /// Una búsqueda abre tres peticiones en paralelo; sin esta caché cada una
+    /// volvería a leer y descifrar credenciales.
+    cached_credentials: tokio::sync::Mutex<Option<(i64, AppleMusicSearchCredentials)>>,
+    retry_base_delay: Duration,
+}
+
+impl AppleMusicCatalogProvider {
+    pub fn new(db: SqlitePool) -> Self {
+        Self {
+            client: Self::build_client(),
+            base_url: apple_music_base_url_from_env(),
+            credentials: Arc::new(DbAppleMusicAccountCredentialsSource { db }),
+            cached_credentials: tokio::sync::Mutex::new(None),
+            retry_base_delay: Duration::from_millis(500),
+        }
+    }
+
+    fn build_client() -> Client {
+        Client::builder()
+            .timeout(Duration::from_secs(30))
+            .connect_timeout(Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap_or_else(|_| {
+                Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()
+                    .unwrap_or_else(|_| Client::new())
+            })
+    }
+
+    async fn credentials_for(
+        &self,
+        account_id: Option<i64>,
+    ) -> Result<AppleMusicSearchCredentials, CatalogSearchError> {
+        let account_id =
+            account_id.ok_or_else(|| CatalogSearchError::no_account(self.service_name()))?;
+
+        let mut cached = self.cached_credentials.lock().await;
+        if let Some((cached_account, credentials)) = cached.as_ref() {
+            if *cached_account == account_id {
+                return Ok(credentials.clone());
+            }
+        }
+
+        let credentials = self.credentials.credentials_for_account(account_id).await?;
+        *cached = Some((account_id, credentials.clone()));
+        Ok(credentials)
+    }
+
+    async fn forget_credentials(&self) {
+        *self.cached_credentials.lock().await = None;
+    }
+
+    fn retry_delay(&self, attempt: u32) -> Duration {
+        self.retry_base_delay * 2u32.pow(attempt)
+    }
+
+    /// La página normalizada declara el límite realmente pedido a MusicKit, no
+    /// el que el gateway aceptó: si se pidió 100 y la API solo sirve 25, la
+    /// página se describe con 25.
+    fn effective_page(page: CatalogPageRequest) -> CatalogPageRequest {
+        CatalogPageRequest {
+            offset: page.offset,
+            limit: page.limit.min(APPLE_MUSIC_MAX_SEARCH_LIMIT),
+        }
+    }
+
+    /// `GET /catalog/{storefront}/search` con las cabeceras de MusicKit y la
+    /// misma política de T02 que el resto de adaptadores.
+    async fn fetch_search_page(
+        &self,
+        entity: &str,
+        credentials: &AppleMusicSearchCredentials,
+        query: &str,
+        page: CatalogPageRequest,
+    ) -> Result<String, CatalogSearchError> {
+        let url = format!(
+            "{}/catalog/{}/search",
+            self.base_url.trim_end_matches('/'),
+            credentials.storefront
+        );
+        let limit = page.limit.to_string();
+        let offset = page.offset.to_string();
+        let mut attempt = 0u32;
+
+        // `AppleMusicClient` solo expone `search_track` y devuelve `String` en
+        // los fallos; el gateway necesita los tres tipos y la clasificación de
+        // estados. Igual que el adaptador Qobuz, este brazo reutiliza la
+        // costura y los tipos del servicio sin reescribir su cliente.
+        loop {
+            GLOBAL_RATE_LIMITER.acquire("apple_music").await;
+
+            let response = self
+                .client
+                .get(&url)
+                .header(
+                    "Authorization",
+                    format!("Bearer {}", credentials.developer_token),
+                )
+                .header("media-user-token", &credentials.music_user_token)
+                .header("Origin", "https://music.apple.com")
+                .header(
+                    "User-Agent",
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                )
+                .query(&[
+                    ("term", query),
+                    ("types", entity),
+                    ("limit", limit.as_str()),
+                    ("offset", offset.as_str()),
+                ])
+                .send()
+                .await;
+
+            let response = match response {
+                Ok(response) => response,
+                Err(error) => {
+                    if attempt + 1 < MAX_SEARCH_ATTEMPTS {
+                        let delay = self.retry_delay(attempt);
+                        attempt += 1;
+                        tracing::warn!(
+                            "[catalog_search] Apple Music {} transport failure (attempt {}/{}), retrying in {:?}: {}",
+                            entity,
+                            attempt + 1,
+                            MAX_SEARCH_ATTEMPTS,
+                            delay,
+                            error
+                        );
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
+                    return Err(CatalogSearchError::retryable(format!(
+                        "Apple Music {} request failed after {} attempts: {}",
+                        entity, MAX_SEARCH_ATTEMPTS, error
+                    )));
+                }
+            };
+
+            let status = response.status();
+            let headers = response.headers().clone();
+
+            if status == StatusCode::TOO_MANY_REQUESTS {
+                let retry_after = penalize_on_rate_limit("apple_music", status, &headers)
+                    .await
+                    .unwrap_or(DEFAULT_429_PENALTY);
+                if attempt + 1 < MAX_SEARCH_ATTEMPTS {
+                    attempt += 1;
+                    tracing::warn!(
+                        "[catalog_search] Apple Music {} rate limited (attempt {}/{}), retry after {:?}",
+                        entity,
+                        attempt,
+                        MAX_SEARCH_ATTEMPTS,
+                        retry_after
+                    );
+                    continue;
+                }
+                return Err(CatalogSearchError::rate_limited(
+                    format!(
+                        "Apple Music {} stayed rate limited after {} attempts",
+                        entity, MAX_SEARCH_ATTEMPTS
+                    ),
+                    retry_after,
+                ));
+            }
+
+            // Auth primero: un 401/403 con el cuerpo ilegible sigue siendo
+            // sesión caducada, no un fallo reintentable.
+            if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+                self.forget_credentials().await;
+                return Err(CatalogSearchError::auth_expired(format!(
+                    "Apple Music {} rejected the account credentials (HTTP {})",
+                    entity, status
+                )));
+            }
+
+            if is_transient_status(status) {
+                if attempt + 1 < MAX_SEARCH_ATTEMPTS {
+                    let delay = self.retry_delay(attempt);
+                    attempt += 1;
+                    tracing::warn!(
+                        "[catalog_search] Apple Music {} transient status {} (attempt {}/{}), retrying in {:?}",
+                        entity,
+                        status,
+                        attempt + 1,
+                        MAX_SEARCH_ATTEMPTS,
+                        delay
+                    );
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
+                return Err(CatalogSearchError::retryable(format!(
+                    "Apple Music {} failed with HTTP {} after {} attempts",
+                    entity, status, MAX_SEARCH_ATTEMPTS
+                )));
+            }
+
+            // Un 200 con el cuerpo truncado es un fallo de transporte: se
+            // reintenta en vez de devolver la respuesta a medias.
+            let body = match response.text().await {
+                Ok(body) => body,
+                Err(error) => {
+                    if attempt + 1 < MAX_SEARCH_ATTEMPTS {
+                        let delay = self.retry_delay(attempt);
+                        attempt += 1;
+                        tracing::warn!(
+                            "[catalog_search] Apple Music {} body read failed (attempt {}/{}), retrying in {:?}: {}",
+                            entity,
+                            attempt + 1,
+                            MAX_SEARCH_ATTEMPTS,
+                            delay,
+                            error
+                        );
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
+                    return Err(CatalogSearchError::retryable(format!(
+                        "Apple Music {} response body failed after {} attempts: {}",
+                        entity, MAX_SEARCH_ATTEMPTS, error
+                    )));
+                }
+            };
+
+            if status.is_success() {
+                return Ok(body);
+            }
+
+            return Err(CatalogSearchError::permanent(format!(
+                "Apple Music {} failed with HTTP {}: {}",
+                entity,
+                status,
+                truncate_for_error(&body)
+            )));
+        }
+    }
+
+    async fn search_page(
+        &self,
+        entity: &str,
+        account_id: Option<i64>,
+        query: &str,
+        page: CatalogPageRequest,
+    ) -> Result<String, CatalogSearchError> {
+        let credentials = self.credentials_for(account_id).await?;
+        self.fetch_search_page(entity, &credentials, query, page)
+            .await
+    }
+}
+
+impl CatalogSearchProvider for AppleMusicCatalogProvider {
+    fn service_name(&self) -> &'static str {
+        "apple_music"
+    }
+
+    fn supports_stream(&self) -> bool {
+        false
+    }
+
+    fn supports_download(&self) -> bool {
+        false
+    }
+
+    fn search_tracks<'a>(
+        &'a self,
+        account_id: Option<i64>,
+        query: &'a str,
+        page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogTrack>> {
+        Box::pin(async move {
+            let effective = AppleMusicCatalogProvider::effective_page(page);
+            let body = self
+                .search_page("songs", account_id, query, effective)
+                .await?;
+            parse_apple_music_track_page(&body, effective)
+        })
+    }
+
+    fn search_albums<'a>(
+        &'a self,
+        account_id: Option<i64>,
+        query: &'a str,
+        page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogAlbum>> {
+        Box::pin(async move {
+            let effective = AppleMusicCatalogProvider::effective_page(page);
+            let body = self
+                .search_page("albums", account_id, query, effective)
+                .await?;
+            parse_apple_music_album_page(&body, effective)
+        })
+    }
+
+    fn search_artists<'a>(
+        &'a self,
+        account_id: Option<i64>,
+        query: &'a str,
+        page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogArtist>> {
+        Box::pin(async move {
+            let effective = AppleMusicCatalogProvider::effective_page(page);
+            let body = self
+                .search_page("artists", account_id, query, effective)
+                .await?;
+            parse_apple_music_artist_page(&body, effective)
+        })
+    }
+}
+
+/// Sobre común de `/catalog/{storefront}/search`. Cada petición pide un solo
+/// tipo, pero el parser tolera que falte la colección (sin resultados).
+#[derive(Debug, Deserialize, Default)]
+struct AppleMusicSearchEnvelope {
+    #[serde(default)]
+    results: Option<AppleMusicSearchResults>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct AppleMusicSearchResults {
+    #[serde(default)]
+    songs: Option<AppleMusicSearchContainer<AppleMusicTrack>>,
+    #[serde(default)]
+    albums: Option<AppleMusicSearchContainer<AppleMusicSearchAlbum>>,
+    #[serde(default)]
+    artists: Option<AppleMusicSearchContainer<AppleMusicSearchArtist>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(bound(deserialize = "T: Deserialize<'de>"))]
+struct AppleMusicSearchContainer<T> {
+    data: Vec<T>,
+    #[serde(default)]
+    meta: Option<AppleMusicMeta>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AppleMusicSearchAlbum {
+    id: String,
+    #[serde(default)]
+    attributes: Option<AppleMusicSearchAlbumAttributes>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct AppleMusicSearchAlbumAttributes {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    artist_name: Option<String>,
+    #[serde(default)]
+    track_count: Option<i64>,
+    #[serde(default)]
+    release_date: Option<String>,
+    #[serde(default)]
+    artwork: Option<AppleMusicSearchArtwork>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AppleMusicSearchArtist {
+    id: String,
+    #[serde(default)]
+    attributes: Option<AppleMusicSearchArtistAttributes>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct AppleMusicSearchArtistAttributes {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    artwork: Option<AppleMusicSearchArtwork>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct AppleMusicSearchArtwork {
+    #[serde(default)]
+    url: Option<String>,
+}
+
+/// Apple publica la portada con marcadores `{w}`/`{h}`; se pide un cuadrado de
+/// 300 px para las fichas y se deja la URL original si no trae marcadores.
+fn apple_music_artwork_url(artwork: Option<&AppleMusicSearchArtwork>) -> Option<String> {
+    let raw = artwork?.url.as_deref()?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    Some(raw.replace("{w}", "300").replace("{h}", "300"))
+}
+
+fn parse_apple_music_envelope(
+    body: &str,
+    entity: &str,
+) -> Result<AppleMusicSearchResults, CatalogSearchError> {
+    let envelope: AppleMusicSearchEnvelope = serde_json::from_str(body).map_err(|error| {
+        CatalogSearchError::permanent(format!(
+            "Apple Music {} search payload is invalid: {}",
+            entity, error
+        ))
+    })?;
+    Ok(envelope.results.unwrap_or_default())
+}
+
+fn apple_music_total(meta: Option<AppleMusicMeta>) -> Option<u64> {
+    meta.and_then(|meta| meta.total)
+        .map(|total| total.max(0) as u64)
+}
+
+fn parse_apple_music_track_page(
+    body: &str,
+    page: CatalogPageRequest,
+) -> Result<CatalogPage<CatalogTrack>, CatalogSearchError> {
+    let results = parse_apple_music_envelope(body, "track")?;
+    let (data, meta) = match results.songs {
+        Some(container) => (container.data, container.meta),
+        None => (Vec::new(), None),
+    };
+
+    let items = data
+        .into_iter()
+        .filter_map(|track| {
+            let attrs = track.attributes?;
+            Some(CatalogTrack {
+                id: track.id,
+                title: attrs.name,
+                artist: attrs.artist_name,
+                album: attrs.album_name,
+                isrc: attrs
+                    .isrc
+                    .map(normalize_isrc)
+                    .filter(|isrc| !isrc.is_empty()),
+                // MusicKit no publica la profundidad ni la frecuencia reales en
+                // la búsqueda: se dejan vacías en vez de inventarlas.
+                duration_ms: attrs.duration_in_millis.unwrap_or(0).max(0),
+                bit_depth: None,
+                sample_rate: None,
+            })
+        })
+        .collect();
+
+    Ok(CatalogPage {
+        items,
+        total: apple_music_total(meta),
+        offset: page.offset,
+        limit: page.limit,
+    })
+}
+
+fn parse_apple_music_album_page(
+    body: &str,
+    page: CatalogPageRequest,
+) -> Result<CatalogPage<CatalogAlbum>, CatalogSearchError> {
+    let results = parse_apple_music_envelope(body, "album")?;
+    let (data, meta) = match results.albums {
+        Some(container) => (container.data, container.meta),
+        None => (Vec::new(), None),
+    };
+
+    let items = data
+        .into_iter()
+        .filter_map(|album| {
+            let attrs = album.attributes?;
+            Some(CatalogAlbum {
+                id: album.id,
+                title: attrs.name,
+                artist: attrs
+                    .artist_name
+                    .map(|artist| artist.trim().to_string())
+                    .filter(|artist| !artist.is_empty()),
+                track_count: attrs.track_count.filter(|count| *count >= 0),
+                released_at: attrs
+                    .release_date
+                    .as_deref()
+                    .and_then(release_date_timestamp),
+                cover_url: apple_music_artwork_url(attrs.artwork.as_ref()),
+            })
+        })
+        .collect();
+
+    Ok(CatalogPage {
+        items,
+        total: apple_music_total(meta),
+        offset: page.offset,
+        limit: page.limit,
+    })
+}
+
+fn parse_apple_music_artist_page(
+    body: &str,
+    page: CatalogPageRequest,
+) -> Result<CatalogPage<CatalogArtist>, CatalogSearchError> {
+    let results = parse_apple_music_envelope(body, "artist")?;
+    let (data, meta) = match results.artists {
+        Some(container) => (container.data, container.meta),
+        None => (Vec::new(), None),
+    };
+
+    let items = data
+        .into_iter()
+        .filter_map(|artist| {
+            let attrs = artist.attributes?;
+            Some(CatalogArtist {
+                id: artist.id,
+                name: attrs.name.trim().to_string(),
+                image_url: apple_music_artwork_url(attrs.artwork.as_ref()),
+                // La búsqueda de artistas de MusicKit no publica el número de
+                // álbumes; no se rellena con un contador de otro significado.
+                album_count: None,
+            })
+        })
+        .collect();
+
+    Ok(CatalogPage {
+        items,
+        total: apple_music_total(meta),
+        offset: page.offset,
+        limit: page.limit,
+    })
 }
 
 fn qobuz_base_from_env() -> String {
@@ -1669,21 +3900,297 @@ mod tests {
       }
     }"#;
 
+    const TIDAL_TRACKS_FIXTURE: &str = r#"
+    {
+      "tracks": {
+        "totalNumberOfItems": 57,
+        "items": [
+          {
+            "id": 4001,
+            "title": "One More Time",
+            "duration": 320,
+            "isrc": "GB-DUW-00-00059",
+            "audioQuality": "LOSSLESS",
+            "artist": { "id": 501, "name": "Daft Punk" },
+            "album": {
+              "id": 3001,
+              "title": "Discovery",
+              "cover": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+              "releaseDate": "2001-03-12",
+              "numberOfTracks": 14
+            }
+          },
+          {
+            "id": 4002,
+            "title": "Aerodynamic",
+            "duration": 212,
+            "audioQuality": "HI_RES",
+            "album": {
+              "id": 3001,
+              "title": "Discovery",
+              "artist": { "id": 501, "name": "Daft Punk" }
+            }
+          }
+        ]
+      }
+    }"#;
+
+    const TIDAL_ALBUMS_FIXTURE: &str = r#"
+    {
+      "albums": {
+        "totalNumberOfItems": 12,
+        "items": [
+          {
+            "id": 3001,
+            "title": "Discovery",
+            "cover": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+            "releaseDate": "2001-03-12",
+            "numberOfTracks": 14,
+            "artist": { "id": 501, "name": "Daft Punk" }
+          }
+        ]
+      }
+    }"#;
+
+    const TIDAL_ARTISTS_FIXTURE: &str = r#"
+    {
+      "artists": {
+        "totalNumberOfItems": 3,
+        "items": [
+          {
+            "id": 501,
+            "name": "Daft Punk",
+            "picture": "e5f6a7b8-c9d0-1234-5678-90abcdef1234"
+          }
+        ]
+      }
+    }"#;
+
+    const DEEZER_TRACKS_FIXTURE: &str = r#"
+    {
+      "data": [
+        {
+          "id": 3135556,
+          "title": "One More Time",
+          "duration": 320,
+          "isrc": "GB-DUW-00-00059",
+          "artist": { "id": 27, "name": "Daft Punk" },
+          "album": { "id": 302127, "title": "Discovery" }
+        },
+        {
+          "id": 3135557,
+          "title": "Aerodynamic",
+          "duration": 212
+        }
+      ],
+      "total": 57
+    }"#;
+
+    const DEEZER_ALBUMS_FIXTURE: &str = r#"
+    {
+      "data": [
+        {
+          "id": 302127,
+          "title": "Discovery",
+          "nb_tracks": 14,
+          "release_date": "2001-03-12",
+          "cover_medium": "https://example.invalid/discovery-m.jpg",
+          "cover_xl": "https://example.invalid/discovery-xl.jpg",
+          "artist": { "id": 27, "name": "Daft Punk" }
+        }
+      ],
+      "total": 12
+    }"#;
+
+    const DEEZER_ARTISTS_FIXTURE: &str = r#"
+    {
+      "data": [
+        {
+          "id": 27,
+          "name": "Daft Punk",
+          "nb_album": 8,
+          "picture_medium": "https://example.invalid/daft-m.jpg",
+          "picture_xl": "https://example.invalid/daft-xl.jpg"
+        }
+      ],
+      "total": 3
+    }"#;
+
+    const SOUNDCLOUD_TRACKS_FIXTURE: &str = r#"
+    {
+      "collection": [
+        {
+          "id": 4001,
+          "title": "One More Time",
+          "duration": 320000,
+          "user": { "id": 501, "username": "daftpunk" },
+          "publisher_metadata": {
+            "artist": "Daft Punk",
+            "album_title": "Discovery",
+            "isrc": "GB-DUW-00-00059",
+            "label_name": "Virgin",
+            "year": 2001
+          },
+          "artwork_url": "https://i1.sndcdn.com/artworks-discovery-t500x500.jpg"
+        },
+        {
+          "id": 4002,
+          "title": "Aerodynamic (Remix)",
+          "duration": 212000,
+          "user": { "id": 502, "username": "remixer" }
+        }
+      ],
+      "total_results": 57
+    }"#;
+
+    const SOUNDCLOUD_ALBUMS_FIXTURE: &str = r#"
+    {
+      "collection": [
+        {
+          "id": 3001,
+          "title": "Discovery",
+          "track_count": 14,
+          "release_date": "2001-03-12T00:00:00Z",
+          "artwork_url": "https://i1.sndcdn.com/artworks-discovery-t500x500.jpg",
+          "user": { "id": 501, "username": "Daft Punk" }
+        }
+      ],
+      "total_results": 12
+    }"#;
+
+    const SOUNDCLOUD_USERS_FIXTURE: &str = r#"
+    {
+      "collection": [
+        {
+          "id": 501,
+          "username": "Daft Punk",
+          "avatar_url": "https://i1.sndcdn.com/avatars-daftpunk-t500x500.jpg"
+        }
+      ],
+      "total_results": 3
+    }"#;
+
+    const APPLE_MUSIC_TRACKS_FIXTURE: &str = r#"
+    {
+      "results": {
+        "songs": {
+          "href": "/v1/catalog/us/search?term=daft&types=songs",
+          "data": [
+            {
+              "id": "1440857781",
+              "type": "songs",
+              "attributes": {
+                "name": "One More Time",
+                "artistName": "Daft Punk",
+                "albumName": "Discovery",
+                "durationInMillis": 320000,
+                "isrc": "GBDUW0000059",
+                "playParams": { "id": "1440857781", "kind": "song" }
+              }
+            },
+            {
+              "id": "1440857782",
+              "type": "songs",
+              "attributes": {
+                "name": "Aerodynamic",
+                "artistName": "Daft Punk",
+                "albumName": "Discovery",
+                "durationInMillis": 212000
+              }
+            }
+          ]
+        }
+      }
+    }"#;
+
+    const APPLE_MUSIC_ALBUMS_FIXTURE: &str = r#"
+    {
+      "results": {
+        "albums": {
+          "href": "/v1/catalog/us/search?term=daft&types=albums",
+          "data": [
+            {
+              "id": "1440857780",
+              "type": "albums",
+              "attributes": {
+                "name": "Discovery",
+                "artistName": "Daft Punk",
+                "trackCount": 14,
+                "releaseDate": "2001-03-12",
+                "upc": "724384960625",
+                "artwork": {
+                  "width": 3000,
+                  "height": 3000,
+                  "url": "https://is1-ssl.mzstatic.com/image/thumb/Music124/v4/abc/def/{w}x{h}bb.jpg"
+                }
+              }
+            }
+          ]
+        }
+      }
+    }"#;
+
+    const APPLE_MUSIC_ARTISTS_FIXTURE: &str = r#"
+    {
+      "results": {
+        "artists": {
+          "href": "/v1/catalog/us/search?term=daft&types=artists",
+          "data": [
+            {
+              "id": "938278290",
+              "type": "artists",
+              "attributes": {
+                "name": "Daft Punk",
+                "genreNames": ["Electronic"],
+                "artwork": {
+                  "width": 1080,
+                  "height": 1080,
+                  "url": "https://is1-ssl.mzstatic.com/image/thumb/Music124/v4/xyz/{w}x{h}bb.jpg"
+                }
+              }
+            }
+          ]
+        }
+      }
+    }"#;
+
     type Seen = Arc<Mutex<Vec<String>>>;
     type Responder = Arc<dyn Fn(&str) -> (u16, &'static str) + Send + Sync>;
 
     struct MockServer {
         base: String,
         seen: Seen,
+        authorizations: Seen,
+        media_user_tokens: Seen,
     }
 
     impl MockServer {
         fn targets(&self) -> Vec<String> {
             self.seen.lock().expect("mock recorder").clone()
         }
+
+        fn authorizations(&self) -> Vec<String> {
+            self.authorizations
+                .lock()
+                .expect("mock authorization recorder")
+                .clone()
+        }
+
+        fn media_user_tokens(&self) -> Vec<String> {
+            self.media_user_tokens
+                .lock()
+                .expect("mock media-user-token recorder")
+                .clone()
+        }
     }
 
-    async fn serve_one(mut socket: tokio::net::TcpStream, responder: Responder, seen: Seen) {
+    async fn serve_one(
+        mut socket: tokio::net::TcpStream,
+        responder: Responder,
+        seen: Seen,
+        authorizations: Seen,
+        media_user_tokens: Seen,
+    ) {
         let mut buf = vec![0u8; 16384];
         let n = socket.read(&mut buf).await.unwrap_or(0);
         let raw = String::from_utf8_lossy(&buf[..n]).to_string();
@@ -1694,6 +4201,26 @@ mod tests {
             .unwrap_or("")
             .to_string();
         seen.lock().expect("mock recorder").push(target.clone());
+        let authorization = raw
+            .lines()
+            .find(|line| line.to_ascii_lowercase().starts_with("authorization:"))
+            .and_then(|line| line.split_once(':'))
+            .map(|(_, value)| value.trim().to_string())
+            .unwrap_or_default();
+        authorizations
+            .lock()
+            .expect("mock authorization recorder")
+            .push(authorization);
+        let media_user_token = raw
+            .lines()
+            .find(|line| line.to_ascii_lowercase().starts_with("media-user-token:"))
+            .and_then(|line| line.split_once(':'))
+            .map(|(_, value)| value.trim().to_string())
+            .unwrap_or_default();
+        media_user_tokens
+            .lock()
+            .expect("mock media-user-token recorder")
+            .push(media_user_token);
 
         let (status, body) = responder(&target);
         let retry_after = if status == 429 {
@@ -1717,17 +4244,31 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
         let addr = listener.local_addr().expect("mock address");
         let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let authorizations: Seen = Arc::new(Mutex::new(Vec::new()));
+        let media_user_tokens: Seen = Arc::new(Mutex::new(Vec::new()));
         let seen_for_accept = seen.clone();
+        let authorizations_for_accept = authorizations.clone();
+        let media_user_tokens_for_accept = media_user_tokens.clone();
         tokio::spawn(async move {
             while let Ok((socket, _)) = listener.accept().await {
                 let responder = responder.clone();
                 let seen = seen_for_accept.clone();
-                tokio::spawn(serve_one(socket, responder, seen));
+                let authorizations = authorizations_for_accept.clone();
+                let media_user_tokens = media_user_tokens_for_accept.clone();
+                tokio::spawn(serve_one(
+                    socket,
+                    responder,
+                    seen,
+                    authorizations,
+                    media_user_tokens,
+                ));
             }
         });
         MockServer {
             base: format!("http://{}", addr),
             seen,
+            authorizations,
+            media_user_tokens,
         }
     }
 
@@ -1770,6 +4311,92 @@ mod tests {
             base_url: base,
             tokens: Arc::new(FixedToken("fixed-token".to_string())),
             cached_token: tokio::sync::Mutex::new(None),
+            retry_base_delay: Duration::from_millis(1),
+        }
+    }
+
+    fn fixed_tidal_provider(base: String) -> TidalCatalogProvider {
+        struct FixedCredentials(TidalSearchCredentials);
+
+        impl TidalAccountTokenSource for FixedCredentials {
+            fn credentials_for_account<'a>(
+                &'a self,
+                account_id: i64,
+            ) -> CatalogSearchFuture<'a, TidalSearchCredentials> {
+                Box::pin(async move {
+                    assert_eq!(account_id, 7, "fixture account");
+                    Ok(self.0.clone())
+                })
+            }
+        }
+
+        TidalCatalogProvider {
+            client: TidalCatalogProvider::build_client(),
+            base_url: base,
+            tokens: Arc::new(FixedCredentials(TidalSearchCredentials {
+                access_token: "fixed-token".to_string(),
+                country_code: "MX".to_string(),
+            })),
+            cached_credentials: tokio::sync::Mutex::new(None),
+            retry_base_delay: Duration::from_millis(1),
+        }
+    }
+
+    fn fixed_deezer_provider(base: String) -> DeezerCatalogProvider {
+        DeezerCatalogProvider {
+            client: DeezerCatalogProvider::build_client(),
+            base_url: base,
+            retry_base_delay: Duration::from_millis(1),
+        }
+    }
+
+    fn fixed_soundcloud_provider(base: String) -> SoundCloudCatalogProvider {
+        struct FixedToken(String);
+
+        impl SoundCloudAccountTokenSource for FixedToken {
+            fn token_for_account<'a>(&'a self, account_id: i64) -> CatalogSearchFuture<'a, String> {
+                Box::pin(async move {
+                    assert_eq!(account_id, 7, "fixture account");
+                    Ok(self.0.clone())
+                })
+            }
+        }
+
+        SoundCloudCatalogProvider {
+            client: SoundCloudCatalogProvider::build_client(),
+            base_url: base,
+            tokens: Arc::new(FixedToken("fixed-token".to_string())),
+            cached_token: tokio::sync::Mutex::new(None),
+            retry_base_delay: Duration::from_millis(1),
+        }
+    }
+
+    fn fixed_apple_music_provider(base: String) -> AppleMusicCatalogProvider {
+        struct FixedCredentials(AppleMusicSearchCredentials);
+
+        impl AppleMusicAccountCredentialsSource for FixedCredentials {
+            fn credentials_for_account<'a>(
+                &'a self,
+                account_id: i64,
+            ) -> CatalogSearchFuture<'a, AppleMusicSearchCredentials> {
+                Box::pin(async move {
+                    assert_eq!(account_id, 7, "fixture account");
+                    Ok(self.0.clone())
+                })
+            }
+        }
+
+        AppleMusicCatalogProvider {
+            client: AppleMusicCatalogProvider::build_client(),
+            // Producción usa `https://amp-api.music.apple.com/v1`; el mock
+            // reproduce la misma forma para que el path sea el real.
+            base_url: format!("{}/v1", base.trim_end_matches('/')),
+            credentials: Arc::new(FixedCredentials(AppleMusicSearchCredentials {
+                developer_token: "fixed-dev-token".to_string(),
+                music_user_token: "fixed-user-token".to_string(),
+                storefront: "us".to_string(),
+            })),
+            cached_credentials: tokio::sync::Mutex::new(None),
             retry_base_delay: Duration::from_millis(1),
         }
     }
@@ -2047,6 +4674,705 @@ mod tests {
         assert_eq!(spotify_release_timestamp("2001"), Some(978_307_200));
         assert_eq!(spotify_release_timestamp("not-a-date"), None);
         assert_eq!(spotify_release_timestamp(""), None);
+    }
+
+    #[tokio::test]
+    async fn tidal_parses_the_three_kinds_and_forwards_pagination() {
+        let mock = spawn_mock(Arc::new(|target| {
+            if target.starts_with("/search/tracks") {
+                (200, TIDAL_TRACKS_FIXTURE)
+            } else if target.starts_with("/search/albums") {
+                (200, TIDAL_ALBUMS_FIXTURE)
+            } else if target.starts_with("/search/artists") {
+                (200, TIDAL_ARTISTS_FIXTURE)
+            } else {
+                (404, "{}")
+            }
+        }))
+        .await;
+        let provider = fixed_tidal_provider(mock.base.clone());
+
+        assert!(
+            provider.supports_stream(),
+            "Tidal entrega stream: sus resultados se pueden reproducir y encolar"
+        );
+
+        let tracks = provider
+            .search_tracks(Some(7), "daft punk", page())
+            .await
+            .expect("tidal track page");
+        assert_eq!(tracks.total, Some(57));
+        assert_eq!(tracks.offset, 20);
+        assert_eq!(tracks.limit, 10);
+        assert_eq!(tracks.items.len(), 2);
+        assert_eq!(tracks.items[0].id, "4001");
+        assert_eq!(tracks.items[0].artist, "Daft Punk");
+        assert_eq!(tracks.items[0].album.as_deref(), Some("Discovery"));
+        assert_eq!(tracks.items[0].duration_ms, 320_000);
+        assert_eq!(
+            tracks.items[0].isrc.as_deref(),
+            Some("GBDUW0000059"),
+            "el ISRC se normaliza como en el resto del catálogo"
+        );
+        assert_eq!(tracks.items[0].bit_depth, Some(16));
+        assert_eq!(tracks.items[0].sample_rate, Some(44_100.0));
+        // Sin `artist` de pista, el artista del álbum es el fallback honesto.
+        assert_eq!(tracks.items[1].artist, "Daft Punk");
+        assert_eq!(tracks.items[1].bit_depth, Some(24));
+        assert_eq!(tracks.items[1].sample_rate, Some(96_000.0));
+
+        let albums = provider
+            .search_albums(Some(7), "daft punk", page())
+            .await
+            .expect("tidal album page");
+        assert_eq!(albums.total, Some(12));
+        assert_eq!(albums.items[0].id, "3001");
+        assert_eq!(albums.items[0].title, "Discovery");
+        assert_eq!(albums.items[0].artist.as_deref(), Some("Daft Punk"));
+        assert_eq!(albums.items[0].track_count, Some(14));
+        assert_eq!(albums.items[0].released_at, Some(984_355_200));
+        assert_eq!(
+            albums.items[0].cover_url.as_deref(),
+            Some("https://resources.tidal.com/images/a1b2c3d4/e5f6/7890/abcd/ef1234567890/640x640.jpg")
+        );
+
+        let artists = provider
+            .search_artists(Some(7), "daft punk", page())
+            .await
+            .expect("tidal artist page");
+        assert_eq!(artists.total, Some(3));
+        assert_eq!(artists.items[0].id, "501");
+        assert_eq!(artists.items[0].name, "Daft Punk");
+        assert_eq!(
+            artists.items[0].image_url.as_deref(),
+            Some("https://resources.tidal.com/images/e5f6a7b8/c9d0/1234/5678/90abcdef1234/640x640.jpg")
+        );
+        // El buscador no publica el número de álbumes.
+        assert_eq!(artists.items[0].album_count, None);
+
+        let targets = mock.targets();
+        assert_eq!(targets.len(), 3);
+        assert!(targets.iter().any(|t| t.starts_with("/search/tracks")));
+        assert!(targets.iter().any(|t| t.starts_with("/search/albums")));
+        assert!(targets.iter().any(|t| t.starts_with("/search/artists")));
+        for target in targets {
+            assert!(target.contains("query=daft"), "target: {target}");
+            assert!(target.contains("limit=10"), "target: {target}");
+            assert!(target.contains("offset=20"), "target: {target}");
+            assert!(target.contains("countryCode=MX"), "target: {target}");
+        }
+    }
+
+    #[tokio::test]
+    async fn tidal_401_is_auth_expired_without_retrying() {
+        let mock = spawn_mock(Arc::new(|_| (401, r#"{"error":"unauthorized"}"#))).await;
+        let provider = fixed_tidal_provider(mock.base.clone());
+
+        let error = provider
+            .search_tracks(Some(7), "daft punk", page())
+            .await
+            .expect_err("401 must fail");
+        assert_eq!(error.kind, CatalogSearchErrorKind::AuthExpired);
+        assert_eq!(mock.targets().len(), 1, "401 must not be retried");
+    }
+
+    #[tokio::test]
+    async fn tidal_persistent_429_surfaces_rate_limited() {
+        let mock = spawn_mock(Arc::new(|_| (429, r#"{"error":"rate limited"}"#))).await;
+        let provider = fixed_tidal_provider(mock.base.clone());
+
+        let error = provider
+            .search_artists(Some(7), "daft punk", page())
+            .await
+            .expect_err("persistent 429 must fail");
+        assert_eq!(error.kind, CatalogSearchErrorKind::RateLimited);
+        assert_eq!(error.retry_after_sec, Some(0));
+        assert_eq!(mock.targets().len(), MAX_SEARCH_ATTEMPTS as usize);
+    }
+
+    #[tokio::test]
+    async fn tidal_missing_account_fails_before_opening_network() {
+        let provider = fixed_tidal_provider("http://127.0.0.1:9".to_string());
+
+        let error = provider
+            .search_tracks(None, "daft punk", page())
+            .await
+            .expect_err("no account must fail");
+        assert_eq!(error.kind, CatalogSearchErrorKind::NoAccount);
+    }
+
+    #[tokio::test]
+    async fn deezer_parses_the_three_kinds_and_forwards_pagination() {
+        let mock = spawn_mock(Arc::new(|target| {
+            if target.starts_with("/search/track") {
+                (200, DEEZER_TRACKS_FIXTURE)
+            } else if target.starts_with("/search/album") {
+                (200, DEEZER_ALBUMS_FIXTURE)
+            } else if target.starts_with("/search/artist") {
+                (200, DEEZER_ARTISTS_FIXTURE)
+            } else {
+                (404, "{}")
+            }
+        }))
+        .await;
+        let provider = fixed_deezer_provider(mock.base.clone());
+
+        assert!(
+            !provider.supports_stream(),
+            "Deezer no entrega stream en esta beta"
+        );
+        assert!(
+            !provider.supports_download(),
+            "Deezer no tiene motor nativo de descarga todavía"
+        );
+
+        let tracks = provider
+            .search_tracks(Some(7), "daft punk", page())
+            .await
+            .expect("deezer track page");
+        assert_eq!(tracks.total, Some(57));
+        assert_eq!(tracks.offset, 20);
+        assert_eq!(tracks.limit, 10);
+        assert_eq!(tracks.items.len(), 2);
+        assert_eq!(tracks.items[0].id, "3135556");
+        assert_eq!(tracks.items[0].artist, "Daft Punk");
+        assert_eq!(tracks.items[0].album.as_deref(), Some("Discovery"));
+        assert_eq!(tracks.items[0].duration_ms, 320_000);
+        assert_eq!(
+            tracks.items[0].isrc.as_deref(),
+            Some("GBDUW0000059"),
+            "el ISRC se normaliza como en el resto del catálogo"
+        );
+        // La API pública no publica calidad física por pista: no se inventa.
+        assert_eq!(tracks.items[0].bit_depth, None);
+        assert_eq!(tracks.items[0].sample_rate, None);
+        // Sin artista/álbum, los campos quedan vacíos en vez de inventados.
+        assert_eq!(tracks.items[1].artist, "");
+        assert_eq!(tracks.items[1].album, None);
+
+        let albums = provider
+            .search_albums(Some(7), "daft punk", page())
+            .await
+            .expect("deezer album page");
+        assert_eq!(albums.total, Some(12));
+        assert_eq!(albums.items[0].id, "302127");
+        assert_eq!(albums.items[0].title, "Discovery");
+        assert_eq!(albums.items[0].artist.as_deref(), Some("Daft Punk"));
+        assert_eq!(albums.items[0].track_count, Some(14));
+        assert_eq!(albums.items[0].released_at, Some(984_355_200));
+        assert_eq!(
+            albums.items[0].cover_url.as_deref(),
+            Some("https://example.invalid/discovery-xl.jpg")
+        );
+
+        let artists = provider
+            .search_artists(Some(7), "daft punk", page())
+            .await
+            .expect("deezer artist page");
+        assert_eq!(artists.total, Some(3));
+        assert_eq!(artists.items[0].id, "27");
+        assert_eq!(artists.items[0].name, "Daft Punk");
+        assert_eq!(artists.items[0].album_count, Some(8));
+        assert_eq!(
+            artists.items[0].image_url.as_deref(),
+            Some("https://example.invalid/daft-xl.jpg")
+        );
+
+        let targets = mock.targets();
+        assert_eq!(targets.len(), 3);
+        assert!(targets.iter().any(|t| t.starts_with("/search/track")));
+        assert!(targets.iter().any(|t| t.starts_with("/search/album")));
+        assert!(targets.iter().any(|t| t.starts_with("/search/artist")));
+        for target in targets {
+            assert!(target.contains("q=daft"), "target: {target}");
+            assert!(target.contains("limit=10"), "target: {target}");
+            assert!(target.contains("offset=20"), "target: {target}");
+        }
+    }
+
+    #[tokio::test]
+    async fn deezer_missing_account_fails_before_opening_network() {
+        let provider = fixed_deezer_provider("http://127.0.0.1:9".to_string());
+
+        let error = provider
+            .search_tracks(None, "daft punk", page())
+            .await
+            .expect_err("no account must fail");
+        assert_eq!(error.kind, CatalogSearchErrorKind::NoAccount);
+    }
+
+    #[tokio::test]
+    async fn deezer_quota_error_is_rate_limited_instead_of_empty_results() {
+        let mock = spawn_mock(Arc::new(|_| {
+            (
+                200,
+                r#"{"error":{"type":"Exception","message":"Quota limit exceeded","code":4}}"#,
+            )
+        }))
+        .await;
+        let provider = fixed_deezer_provider(mock.base.clone());
+
+        let error = provider
+            .search_artists(Some(7), "daft punk", page())
+            .await
+            .expect_err("quota error must fail");
+        assert_eq!(error.kind, CatalogSearchErrorKind::RateLimited);
+        assert_eq!(error.retry_after_sec, Some(5));
+    }
+
+    #[tokio::test]
+    async fn deezer_malformed_payload_is_permanent() {
+        let mock = spawn_mock(Arc::new(|_| (200, "not-json"))).await;
+        let provider = fixed_deezer_provider(mock.base.clone());
+
+        let error = provider
+            .search_albums(Some(7), "daft punk", page())
+            .await
+            .expect_err("invalid JSON must fail");
+        assert_eq!(error.kind, CatalogSearchErrorKind::Permanent);
+        assert_eq!(mock.targets().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn soundcloud_parses_the_three_kinds_and_forwards_pagination() {
+        let mock = spawn_mock(Arc::new(|target| {
+            if target.starts_with("/search/tracks") {
+                (200, SOUNDCLOUD_TRACKS_FIXTURE)
+            } else if target.starts_with("/search/albums") {
+                (200, SOUNDCLOUD_ALBUMS_FIXTURE)
+            } else if target.starts_with("/search/users") {
+                (200, SOUNDCLOUD_USERS_FIXTURE)
+            } else {
+                (404, "{}")
+            }
+        }))
+        .await;
+        let provider = fixed_soundcloud_provider(mock.base.clone());
+
+        assert!(
+            !provider.supports_stream(),
+            "SoundCloud todavía no tiene motor nativo de stream (D12)"
+        );
+        assert!(
+            !provider.supports_download(),
+            "SoundCloud todavía no tiene adaptador nativo de descarga (D12)"
+        );
+
+        let tracks = provider
+            .search_tracks(Some(7), "daft punk", page())
+            .await
+            .expect("soundcloud track page");
+        assert_eq!(tracks.total, Some(57));
+        assert_eq!(tracks.offset, 20);
+        assert_eq!(tracks.limit, 10);
+        assert_eq!(tracks.items.len(), 2);
+        assert_eq!(tracks.items[0].id, "4001");
+        assert_eq!(tracks.items[0].artist, "Daft Punk");
+        assert_eq!(tracks.items[0].album.as_deref(), Some("Discovery"));
+        assert_eq!(tracks.items[0].duration_ms, 320_000);
+        assert_eq!(
+            tracks.items[0].isrc.as_deref(),
+            Some("GBDUW0000059"),
+            "el ISRC del sello se normaliza como en el resto del catálogo"
+        );
+        assert_eq!(tracks.items[0].bit_depth, None);
+        assert_eq!(tracks.items[0].sample_rate, None);
+        // Sin publisher_metadata, la atribución cae a la cuenta que subió el
+        // audio y no se inventa álbum ni ISRC.
+        assert_eq!(tracks.items[1].artist, "remixer");
+        assert_eq!(tracks.items[1].album, None);
+        assert_eq!(tracks.items[1].isrc, None);
+
+        let albums = provider
+            .search_albums(Some(7), "daft punk", page())
+            .await
+            .expect("soundcloud album page");
+        assert_eq!(albums.total, Some(12));
+        assert_eq!(albums.items[0].id, "3001");
+        assert_eq!(albums.items[0].title, "Discovery");
+        assert_eq!(albums.items[0].artist.as_deref(), Some("Daft Punk"));
+        assert_eq!(albums.items[0].track_count, Some(14));
+        assert_eq!(albums.items[0].released_at, Some(984_355_200));
+        assert_eq!(
+            albums.items[0].cover_url.as_deref(),
+            Some("https://i1.sndcdn.com/artworks-discovery-large.jpg")
+        );
+
+        let artists = provider
+            .search_artists(Some(7), "daft punk", page())
+            .await
+            .expect("soundcloud artist page");
+        assert_eq!(artists.total, Some(3));
+        assert_eq!(artists.items[0].id, "501");
+        assert_eq!(artists.items[0].name, "Daft Punk");
+        // SoundCloud publica playlists por cuenta, no un número de álbumes.
+        assert_eq!(artists.items[0].album_count, None);
+        assert_eq!(
+            artists.items[0].image_url.as_deref(),
+            Some("https://i1.sndcdn.com/avatars-daftpunk-large.jpg")
+        );
+
+        let targets = mock.targets();
+        assert_eq!(targets.len(), 3);
+        assert!(targets.iter().any(|t| t.starts_with("/search/tracks")));
+        assert!(targets.iter().any(|t| t.starts_with("/search/albums")));
+        assert!(targets.iter().any(|t| t.starts_with("/search/users")));
+        for target in targets {
+            assert!(target.contains("q=daft"), "target: {target}");
+            assert!(target.contains("limit=10"), "target: {target}");
+            assert!(target.contains("offset=20"), "target: {target}");
+        }
+
+        let authorizations = mock.authorizations();
+        assert_eq!(authorizations.len(), 3);
+        assert!(
+            authorizations
+                .iter()
+                .all(|value| value == "OAuth fixed-token"),
+            "cada búsqueda usa el token OAuth de la cuenta: {authorizations:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn soundcloud_missing_account_fails_before_opening_network() {
+        let provider = fixed_soundcloud_provider("http://127.0.0.1:9".to_string());
+
+        let error = provider
+            .search_tracks(None, "daft punk", page())
+            .await
+            .expect_err("no account must fail");
+        assert_eq!(error.kind, CatalogSearchErrorKind::NoAccount);
+    }
+
+    #[tokio::test]
+    async fn soundcloud_401_is_auth_expired_without_retrying() {
+        let mock = spawn_mock(Arc::new(|_| (401, r#"{"error":"unauthorized"}"#))).await;
+        let provider = fixed_soundcloud_provider(mock.base.clone());
+
+        let error = provider
+            .search_albums(Some(7), "daft punk", page())
+            .await
+            .expect_err("401 must fail");
+        assert_eq!(error.kind, CatalogSearchErrorKind::AuthExpired);
+        assert_eq!(mock.targets().len(), 1, "401 must not be retried");
+    }
+
+    #[tokio::test]
+    async fn soundcloud_persistent_429_surfaces_rate_limited() {
+        let mock = spawn_mock(Arc::new(|_| (429, r#"{"error":"rate limited"}"#))).await;
+        let provider = fixed_soundcloud_provider(mock.base.clone());
+
+        let error = provider
+            .search_artists(Some(7), "daft punk", page())
+            .await
+            .expect_err("persistent 429 must fail");
+        assert_eq!(error.kind, CatalogSearchErrorKind::RateLimited);
+        assert_eq!(error.retry_after_sec, Some(0));
+        assert_eq!(mock.targets().len(), MAX_SEARCH_ATTEMPTS as usize);
+    }
+
+    #[tokio::test]
+    async fn soundcloud_malformed_payload_is_permanent() {
+        let mock = spawn_mock(Arc::new(|_| (200, "not-json"))).await;
+        let provider = fixed_soundcloud_provider(mock.base.clone());
+
+        let error = provider
+            .search_albums(Some(7), "daft punk", page())
+            .await
+            .expect_err("invalid JSON must fail");
+        assert_eq!(error.kind, CatalogSearchErrorKind::Permanent);
+        assert_eq!(mock.targets().len(), 1);
+    }
+
+    #[test]
+    fn soundcloud_token_prefers_oauth_and_falls_back_to_access_token() {
+        assert_eq!(
+            soundcloud_oauth_token(&serde_json::json!({
+                "oauth_token": " oauth ", "access_token": "access"
+            }))
+            .expect("oauth token"),
+            "oauth"
+        );
+        assert_eq!(
+            soundcloud_oauth_token(&serde_json::json!({ "access_token": "access" }))
+                .expect("access token"),
+            "access"
+        );
+        assert_eq!(
+            soundcloud_oauth_token(&serde_json::json!({
+                "oauth_token": "   ", "access_token": " access "
+            }))
+            .expect("blank oauth falls back to access"),
+            "access"
+        );
+        let error = soundcloud_oauth_token(&serde_json::json!({
+            "oauth_token": "   ", "access_token": "  "
+        }))
+        .expect_err("missing token");
+        assert!(error.contains("RequiresAuth"));
+    }
+
+    #[test]
+    fn apple_music_credentials_require_both_tokens_and_normalize_the_storefront() {
+        let credentials = apple_music_search_credentials(&serde_json::json!({
+            "developer_token": " dev ",
+            "music_user_token": " user ",
+            "storefront": "MX"
+        }))
+        .expect("apple music credentials");
+        assert_eq!(credentials.developer_token, "dev");
+        assert_eq!(credentials.music_user_token, "user");
+        assert_eq!(credentials.storefront, "mx");
+
+        let error = apple_music_search_credentials(&serde_json::json!({
+            "music_user_token": "user"
+        }))
+        .expect_err("missing developer token");
+        assert!(error.contains("RequiresAuth"));
+        assert!(error.contains("developer_token"));
+
+        let error = apple_music_search_credentials(&serde_json::json!({
+            "developer_token": "dev"
+        }))
+        .expect_err("missing music user token");
+        assert!(error.contains("RequiresAuth"));
+        assert!(error.contains("music_user_token"));
+    }
+
+    #[tokio::test]
+    async fn apple_music_parses_the_three_kinds_and_forwards_pagination() {
+        let mock = spawn_mock(Arc::new(|target| {
+            if !target.starts_with("/v1/catalog/us/search?") {
+                return (404, "{}");
+            }
+            if target.contains("types=songs") {
+                (200, APPLE_MUSIC_TRACKS_FIXTURE)
+            } else if target.contains("types=albums") {
+                (200, APPLE_MUSIC_ALBUMS_FIXTURE)
+            } else if target.contains("types=artists") {
+                (200, APPLE_MUSIC_ARTISTS_FIXTURE)
+            } else {
+                (404, "{}")
+            }
+        }))
+        .await;
+        let provider = fixed_apple_music_provider(mock.base.clone());
+
+        assert!(
+            !provider.supports_stream(),
+            "Apple Music no entrega stream al motor nativo"
+        );
+        assert!(
+            !provider.supports_download(),
+            "Apple Music no es destino de descarga en esta beta (ADR-0009)"
+        );
+
+        let tracks = provider
+            .search_tracks(Some(7), "daft punk", page())
+            .await
+            .expect("apple music track page");
+        assert_eq!(
+            tracks.total, None,
+            "MusicKit no publica un total por tipo en la búsqueda"
+        );
+        assert_eq!(tracks.offset, 20);
+        assert_eq!(tracks.limit, 10);
+        assert_eq!(tracks.items.len(), 2);
+        assert_eq!(tracks.items[0].id, "1440857781");
+        assert_eq!(tracks.items[0].title, "One More Time");
+        assert_eq!(tracks.items[0].artist, "Daft Punk");
+        assert_eq!(tracks.items[0].album.as_deref(), Some("Discovery"));
+        assert_eq!(tracks.items[0].duration_ms, 320_000);
+        assert_eq!(tracks.items[0].isrc.as_deref(), Some("GBDUW0000059"));
+        assert_eq!(tracks.items[0].bit_depth, None);
+        assert_eq!(tracks.items[0].sample_rate, None);
+        assert_eq!(tracks.items[1].isrc, None);
+
+        let albums = provider
+            .search_albums(Some(7), "daft punk", page())
+            .await
+            .expect("apple music album page");
+        assert_eq!(albums.total, None);
+        assert_eq!(albums.items[0].id, "1440857780");
+        assert_eq!(albums.items[0].title, "Discovery");
+        assert_eq!(albums.items[0].artist.as_deref(), Some("Daft Punk"));
+        assert_eq!(albums.items[0].track_count, Some(14));
+        assert_eq!(albums.items[0].released_at, Some(984_355_200));
+        assert_eq!(
+            albums.items[0].cover_url.as_deref(),
+            Some("https://is1-ssl.mzstatic.com/image/thumb/Music124/v4/abc/def/300x300bb.jpg")
+        );
+
+        let artists = provider
+            .search_artists(Some(7), "daft punk", page())
+            .await
+            .expect("apple music artist page");
+        assert_eq!(artists.total, None);
+        assert_eq!(artists.items[0].id, "938278290");
+        assert_eq!(artists.items[0].name, "Daft Punk");
+        assert_eq!(artists.items[0].album_count, None);
+        assert_eq!(
+            artists.items[0].image_url.as_deref(),
+            Some("https://is1-ssl.mzstatic.com/image/thumb/Music124/v4/xyz/300x300bb.jpg")
+        );
+
+        let targets = mock.targets();
+        assert_eq!(targets.len(), 3);
+        assert!(targets.iter().any(|t| t.contains("types=songs")));
+        assert!(targets.iter().any(|t| t.contains("types=albums")));
+        assert!(targets.iter().any(|t| t.contains("types=artists")));
+        for target in targets {
+            assert!(
+                target.starts_with("/v1/catalog/us/search?"),
+                "target: {target}"
+            );
+            assert!(target.contains("term=daft"), "target: {target}");
+            assert!(target.contains("limit=10"), "target: {target}");
+            assert!(target.contains("offset=20"), "target: {target}");
+        }
+
+        let authorizations = mock.authorizations();
+        assert_eq!(authorizations.len(), 3);
+        assert!(
+            authorizations
+                .iter()
+                .all(|value| value == "Bearer fixed-dev-token"),
+            "cada búsqueda usa el developer token de la cuenta: {authorizations:?}"
+        );
+        let media_user_tokens = mock.media_user_tokens();
+        assert_eq!(media_user_tokens.len(), 3);
+        assert!(
+            media_user_tokens
+                .iter()
+                .all(|value| value == "fixed-user-token"),
+            "cada búsqueda usa el music-user-token de la cuenta: {media_user_tokens:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn apple_music_clamps_the_page_to_its_search_maximum() {
+        let mock = spawn_mock(Arc::new(|_| (200, APPLE_MUSIC_TRACKS_FIXTURE))).await;
+        let provider = fixed_apple_music_provider(mock.base.clone());
+
+        let result = provider
+            .search_tracks(
+                Some(7),
+                "daft punk",
+                CatalogPageRequest::new(0, MAX_CATALOG_PAGE_SIZE),
+            )
+            .await
+            .expect("apple music track page");
+
+        assert_eq!(result.limit, APPLE_MUSIC_MAX_SEARCH_LIMIT);
+        let targets = mock.targets();
+        assert_eq!(targets.len(), 1);
+        assert!(
+            targets[0].contains("limit=25"),
+            "MusicKit rechaza páginas mayores: {}",
+            targets[0]
+        );
+    }
+
+    #[tokio::test]
+    async fn apple_music_missing_account_fails_before_opening_network() {
+        let provider = fixed_apple_music_provider("http://127.0.0.1:9".to_string());
+
+        let error = provider
+            .search_tracks(None, "daft punk", page())
+            .await
+            .expect_err("no account must fail");
+        assert_eq!(error.kind, CatalogSearchErrorKind::NoAccount);
+    }
+
+    #[tokio::test]
+    async fn apple_music_401_is_auth_expired_without_retrying() {
+        let mock = spawn_mock(Arc::new(|_| (401, r#"{"errors":[]}"#))).await;
+        let provider = fixed_apple_music_provider(mock.base.clone());
+
+        let error = provider
+            .search_albums(Some(7), "daft punk", page())
+            .await
+            .expect_err("401 must fail");
+        assert_eq!(error.kind, CatalogSearchErrorKind::AuthExpired);
+        assert_eq!(mock.targets().len(), 1, "401 must not be retried");
+    }
+
+    #[tokio::test]
+    async fn apple_music_persistent_429_surfaces_rate_limited() {
+        let mock = spawn_mock(Arc::new(|_| (429, r#"{"errors":[]}"#))).await;
+        let provider = fixed_apple_music_provider(mock.base.clone());
+
+        let error = provider
+            .search_artists(Some(7), "daft punk", page())
+            .await
+            .expect_err("persistent 429 must fail");
+        assert_eq!(error.kind, CatalogSearchErrorKind::RateLimited);
+        assert_eq!(error.retry_after_sec, Some(0));
+        assert_eq!(mock.targets().len(), MAX_SEARCH_ATTEMPTS as usize);
+    }
+
+    #[tokio::test]
+    async fn apple_music_malformed_payload_is_permanent() {
+        let mock = spawn_mock(Arc::new(|_| (200, "not-json"))).await;
+        let provider = fixed_apple_music_provider(mock.base.clone());
+
+        let error = provider
+            .search_tracks(Some(7), "daft punk", page())
+            .await
+            .expect_err("invalid JSON must fail");
+        assert_eq!(error.kind, CatalogSearchErrorKind::Permanent);
+        assert_eq!(mock.targets().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn production_gateway_registers_every_provider_with_its_capabilities() {
+        // `new` solo construye clientes y adaptadores; no consulta la base ni
+        // abre red, así que un pool sin migraciones basta para el contrato.
+        let db = SqlitePool::connect("sqlite::memory:")
+            .await
+            .expect("in-memory pool");
+        let gateway = CatalogSearchGateway::new(db);
+
+        let providers: Vec<&str> = gateway.providers.keys().map(String::as_str).collect();
+        assert_eq!(
+            providers,
+            vec![
+                "apple_music",
+                "deezer",
+                "qobuz",
+                "soundcloud",
+                "spotify",
+                "tidal"
+            ]
+        );
+        assert!(
+            gateway
+                .providers
+                .get("tidal")
+                .is_some_and(|provider| provider.supports_stream()),
+            "Tidal debe conservar la reproducción por entrada efímera"
+        );
+        assert!(
+            gateway.providers.get("deezer").is_some_and(
+                |provider| !provider.supports_stream() && !provider.supports_download()
+            ),
+            "Deezer solo cataloga: ni stream ni descarga"
+        );
+        assert!(
+            gateway.providers.get("soundcloud").is_some_and(
+                |provider| !provider.supports_stream() && !provider.supports_download()
+            ),
+            "SoundCloud solo cataloga hasta que aterrice su motor nativo (D12)"
+        );
+        assert!(
+            gateway
+                .providers
+                .get("apple_music")
+                .is_some_and(
+                    |provider| !provider.supports_stream() && !provider.supports_download()
+                ),
+            "Apple Music solo cataloga: sin stream ni adaptador de descarga (ADR-0009)"
+        );
     }
 
     #[tokio::test]

@@ -17,14 +17,15 @@
  *   quality — buckets de calidad (coma: hi_res, cd_quality, lossy)
  *   fav     — solo favoritos («1»)
  *   duplicates — solo duplicados («only»; 107b/#447)
+ *   pl      — «en playlist» («1»; #108). `0` expresa la exclusión que el
+ *             contrato admite aunque la vista no la ofrezca como píldora.
  *
  * Dimensiones FUERA de URL a propósito (no se simula): servicios, cuentas,
- * colecciones (más allá de favoritos), «en playlist», cuarentena y género.
- * No tienen control en la vista todavía —llegan con L00/#97, L09/#72 y
- * L11/#77— y el servidor responde con error explícito si se envían las
- * pendientes; escribir el parámetro sin semántica sería inventar estado.
- * Sus parámetros, si alguien los enlaza a mano, se recogen en
- * `unsupported` y NO se aplican.
+ * colecciones (más allá de favoritos), cuarentena y género. No tienen
+ * control en la vista todavía —llegan con L00/#97 y L09/#72— y el servidor
+ * responde con error explícito si se envían las pendientes; escribir el
+ * parámetro sin semántica sería inventar estado. Sus parámetros, si alguien
+ * los enlaza a mano, se recogen en `unsupported` y NO se aplican.
  *
  * Compatibilidad FE-10: los deep-links del dashboard
  * `/library?filter=quality&quality=<etiqueta>` y `/library?filter=duplicates`
@@ -51,6 +52,7 @@ export const LIBRARY_URL_KEYS = {
     qualityBuckets: 'quality',
     favoritesOnly: 'fav',
     duplicates: 'duplicates',
+    inPlaylists: 'pl',
 } as const;
 
 export type LibraryUrlKey = (typeof LIBRARY_URL_KEYS)[keyof typeof LIBRARY_URL_KEYS];
@@ -65,6 +67,8 @@ export interface LibraryUrlState {
     favoritesOnly: boolean;
     /** 107b (#447): `only` deja las pistas duplicadas; `null` sin filtro. */
     duplicates: DuplicatesFilter | null;
+    /** #108: «en playlist»; `null` sin filtro, `true` exige pertenencia viva. */
+    inPlaylists: boolean | null;
 }
 
 export const LIBRARY_URL_DEFAULTS: LibraryUrlState = {
@@ -75,6 +79,7 @@ export const LIBRARY_URL_DEFAULTS: LibraryUrlState = {
     qualityBuckets: [],
     favoritesOnly: false,
     duplicates: null,
+    inPlaylists: null,
 };
 
 const DOWNLOAD_STATUS_VALUES: readonly DownloadStatusFilter[] = [
@@ -124,9 +129,6 @@ const PENDING_DIMENSION_KEYS = [
     'services',
     'accounts',
     'collections',
-    'inPlaylist',
-    'in_playlist',
-    'pl',
     'quarantine',
     'genre',
 ] as const;
@@ -240,6 +242,21 @@ export function parseLibraryUrlQuery(query: Record<string, unknown> | null | und
     const favRaw = firstString(query?.[LIBRARY_URL_KEYS.favoritesOnly] as QueryValue);
     const legacyFavorites = legacyFilter === 'favorites';
 
+    // #108: la píldora escribe `pl=1`; se aceptan también los nombres largos
+    // que circularon en enlaces manuales. Cualquier otro valor cae a sin
+    // filtro: no se inventa una semántica.
+    const inPlaylistRaw = firstString(
+        (query?.[LIBRARY_URL_KEYS.inPlaylists] ??
+            query?.inPlaylist ??
+            query?.in_playlist) as QueryValue
+    );
+    const inPlaylists: boolean | null =
+        inPlaylistRaw === '1' || inPlaylistRaw === 'true'
+            ? true
+            : inPlaylistRaw === '0' || inPlaylistRaw === 'false'
+              ? false
+              : null;
+
     return {
         state: {
             text: firstString(query?.[LIBRARY_URL_KEYS.text] as QueryValue),
@@ -252,6 +269,7 @@ export function parseLibraryUrlQuery(query: Record<string, unknown> | null | und
             qualityBuckets: QUALITY_BUCKET_VALUES.filter((b) => qualityBuckets.includes(b)),
             favoritesOnly: favRaw === '1' || favRaw === 'true' || legacyFavorites,
             duplicates,
+            inPlaylists,
         },
         unsupported,
         legacyQualityLabel: legacyLabel,
@@ -272,6 +290,7 @@ export function buildLibraryUrlQuery(state: LibraryUrlState): Record<string, str
     if (state.qualityBuckets.length) out[LIBRARY_URL_KEYS.qualityBuckets] = state.qualityBuckets.join(',');
     if (state.favoritesOnly) out[LIBRARY_URL_KEYS.favoritesOnly] = '1';
     if (state.duplicates === 'only') out[LIBRARY_URL_KEYS.duplicates] = 'only';
+    if (state.inPlaylists !== null) out[LIBRARY_URL_KEYS.inPlaylists] = state.inPlaylists ? '1' : '0';
     return out;
 }
 

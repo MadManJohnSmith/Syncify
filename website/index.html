@@ -1,0 +1,372 @@
+<!doctype html>
+<html lang="en" data-theme="tinta">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Syncify — Your music, finally yours</title>
+  <meta name="description" content="Syncify is a local-first music library for Windows and Linux. Sync six services, download the best available quality, and keep real files organized for any player.">
+  <meta property="og:title" content="Syncify — Your music, finally yours">
+  <meta property="og:description" content="Sync six services. Download lossless when available. Keep a library that is actually yours.">
+  <meta property="og:type" content="website">
+  <meta property="og:image" content="assets/dashboard.png">
+  <meta name="theme-color" content="#0b0b0c">
+  <link rel="icon" href="assets/icon.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <a class="brand" href="#top" aria-label="Syncify home">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+        <rect x="1" y="1" width="30" height="30" rx="9" fill="none" stroke="currentColor" stroke-width="1.5" opacity=".55"/>
+        <path d="M8 19v-6M12 22V10M16 24V8M20 20v-8M24 18v-4" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>
+      </svg>
+      <span class="brand-name">Syncify</span>
+    </a>
+
+    <nav class="nav-links" aria-label="Primary">
+      <a href="#features">Features</a>
+      <a href="#library">Library</a>
+      <a href="#themes">Themes</a>
+      <a href="#install">Install</a>
+      <a href="https://github.com/MadManJohnSmith/Syncify" rel="noreferrer">GitHub</a>
+    </nav>
+
+    <div class="nav-actions">
+      <label class="theme-picker">
+        <span class="sr-only">Choose a theme</span>
+        <span class="swatch" data-swatch aria-hidden="true"></span>
+        <select id="theme-select" aria-label="Theme">
+          <optgroup label="Standard">
+            <option value="tinta">Ink</option>
+            <option value="camaleon">Chameleon</option>
+            <option value="consola">Console</option>
+            <option value="riso">Riso</option>
+          </optgroup>
+          <optgroup label="Service">
+            <option value="spotify">Spotify</option>
+            <option value="apple_music">Apple Music</option>
+            <option value="tidal">Tidal</option>
+            <option value="qobuz">Qobuz</option>
+            <option value="deezer">Deezer</option>
+            <option value="soundcloud">SoundCloud</option>
+          </optgroup>
+        </select>
+      </label>
+      <a class="btn btn-small" href="#install">Download</a>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero" id="top">
+      <div class="hero-copy">
+        <p class="eyebrow"><span class="pulse"></span> Local-first music library</p>
+        <h1>Your music,<br><em>finally yours.</em></h1>
+        <p class="lede">Sync six services, download the best quality available, and keep a real, organized library that works with the players you already love.</p>
+        <div class="cta-row">
+          <a class="btn btn-primary" href="https://github.com/MadManJohnSmith/Syncify/releases/latest" rel="noreferrer">Download for free</a>
+          <a class="btn btn-ghost" href="#features">See what it does <span aria-hidden="true">→</span></a>
+        </div>
+        <dl class="stats">
+          <div><dt>6</dt><dd>services connected</dd></div>
+          <div><dt>Lossless</dt><dd>when available</dd></div>
+          <div><dt>10</dt><dd>themes included</dd></div>
+        </dl>
+      </div>
+
+      <div class="hero-visual">
+        <div class="app-frame">
+          <div class="frame-bar">
+            <span class="dot dot-red"></span><span class="dot dot-yellow"></span><span class="dot dot-green"></span>
+            <span class="frame-title">Syncify · Library</span>
+          </div>
+          <img src="assets/library.png" width="1440" height="900" alt="Syncify library with filters, a track list and the detail panel open">
+        </div>
+        <div class="floating-card floating-a">
+          <span class="mini-label">Library health</span>
+          <strong>Quarantine handled</strong>
+          <span class="mini-meta">No silent gaps</span>
+        </div>
+        <div class="floating-card floating-b">
+          <span class="mini-label">Native downloads</span>
+          <strong>Qobuz + Tidal</strong>
+          <span class="mini-meta">Best available quality</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="service-strip" aria-label="Supported services">
+      <span class="strip-label">Built for the services you use</span>
+      <div class="service-names">
+        <span>Qobuz</span><span>Tidal</span><span>Spotify</span><span>Deezer</span><span>SoundCloud</span><span>Apple Music</span>
+      </div>
+    </section>
+
+    <section class="section" id="features">
+      <header class="section-head">
+        <p class="eyebrow">Everything in one place</p>
+        <h2>A library that stays <em>yours</em>.</h2>
+        <p class="section-lede">No lock-in, no shadow copies, no surprises. Syncify keeps the files and the data on your machine, and tells you the truth about what it found.</p>
+      </header>
+
+      <div class="feature-grid">
+        <article class="feature">
+          <span class="feature-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M4 7h11M4 12h8M4 17h11M18 5v14M21 9v6"/></svg>
+          </span>
+          <h3>Six services, one library</h3>
+          <p>Bring Qobuz, Tidal, Spotify, Deezer, SoundCloud and Apple Music into a single, deduplicated view with canonical track identity.</p>
+        </article>
+        <article class="feature">
+          <span class="feature-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>
+          </span>
+          <h3>Real files, best quality</h3>
+          <p>Native Qobuz and Tidal download engines verify what arrived, preserve tags and covers, and refuse to pretend a lossy file is lossless.</p>
+        </article>
+        <article class="feature">
+          <span class="feature-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M12 3l8 4v5c0 5-3.4 8-8 9-4.6-1-8-4-8-9V7l8-4z"/><path d="M9 12l2 2 4-4"/></svg>
+          </span>
+          <h3>Library care, not guesswork</h3>
+          <p>Quarantine missing sources, review ambiguous identities and duplicate clusters, and restore a track only when the evidence is back.</p>
+        </article>
+        <article class="feature">
+          <span class="feature-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M9 18V5l10-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="16" cy="16" r="3"/></svg>
+          </span>
+          <h3>A player that belongs here</h3>
+          <p>A native Rust engine with gapless playback, crossfade, EQ, ReplayGain and a queue that understands your library.</p>
+        </article>
+        <article class="feature">
+          <span class="feature-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 010 18M3 12h18"/></svg>
+          </span>
+          <h3>Ten ways to feel at home</h3>
+          <p>Four editorial themes and six service-inspired palettes. Switch in a click; the whole interface follows, including the website.</p>
+        </article>
+        <article class="feature">
+          <span class="feature-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01"/></svg>
+          </span>
+          <h3>Your files, your rules</h3>
+          <p>Everything lives in a local SQLite database and folders you choose. Point Symfonium, Plexamp or any player at the result.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="section split-section" id="library">
+      <div class="split-copy">
+        <p class="eyebrow">The library</p>
+        <h2>Clean on the surface.<br><em>Rigorous underneath.</em></h2>
+        <p>Filter by service, account, quality, playlist or quarantine state. Open any track to see where it came from, which playlist it belongs to and what changed.</p>
+        <ul class="check-list">
+          <li>Virtualized track browser for very large libraries</li>
+          <li>Duplicate clusters with a reversible merge record</li>
+          <li>Batch metadata edits with protected fields</li>
+          <li>Playlist appearances with account and position</li>
+        </ul>
+        <a class="text-link" href="https://github.com/MadManJohnSmith/Syncify/blob/main/docs/features/track-browser.md" rel="noreferrer">Read the library spec <span aria-hidden="true">→</span></a>
+      </div>
+      <figure class="split-media">
+        <img src="assets/library.png" width="1440" height="900" alt="Library view with service filters and track details">
+        <figcaption>The library keeps the evidence, not just the list.</figcaption>
+      </figure>
+    </section>
+
+    <section class="section" id="downloads">
+      <header class="section-head compact">
+        <p class="eyebrow">Downloads</p>
+        <h2>Quality you can <em>verify</em>.</h2>
+        <p class="section-lede">The pipeline chooses an eligible account, checks the delivered file, and records the real quality. If something does not match, it fails honestly instead of filling your library with noise.</p>
+      </header>
+      <div class="gallery">
+        <figure class="shot shot-wide">
+          <img src="assets/downloads.png" width="1440" height="900" alt="Download queue with phases, quality and account routing">
+          <figcaption><strong>Download queue</strong><span>Phases, retries and account routing in one view.</span></figcaption>
+        </figure>
+        <figure class="shot">
+          <img src="assets/services.png" width="1440" height="900" alt="Service accounts and capabilities">
+          <figcaption><strong>Accounts</strong><span>Per-service sessions, health and preferences.</span></figcaption>
+        </figure>
+        <figure class="shot">
+          <img src="assets/lyrics.png" width="1440" height="900" alt="Lyrics view with synced lyrics">
+          <figcaption><strong>Lyrics</strong><span>Synced, word-level or plain, from a source cascade.</span></figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="section" id="services">
+      <header class="section-head compact">
+        <p class="eyebrow">Capabilities, told straight</p>
+        <h2>Every service has a <em>real</em> role.</h2>
+        <p class="section-lede">Not every provider can do everything. Syncify exposes the actual capability so you never queue a download that was never going to work.</p>
+      </header>
+      <div class="service-grid">
+        <article class="service-card">
+          <div class="service-top"><span class="service-dot" style="--dot:#3b82f6"></span><h3>Qobuz</h3><span class="tag tag-strong">Download</span></div>
+          <p>Native lossless downloads, streaming and catalog search.</p>
+        </article>
+        <article class="service-card">
+          <div class="service-top"><span class="service-dot" style="--dot:#22d3ee"></span><h3>Tidal</h3><span class="tag tag-strong">Download</span></div>
+          <p>Native lossless downloads, streaming and catalog search.</p>
+        </article>
+        <article class="service-card">
+          <div class="service-top"><span class="service-dot" style="--dot:#1ed760"></span><h3>Spotify</h3><span class="tag">Import + catalog</span></div>
+          <p>Import your library and playlists; catalog search without native download.</p>
+        </article>
+        <article class="service-card">
+          <div class="service-top"><span class="service-dot" style="--dot:#a86bff"></span><h3>Deezer</h3><span class="tag">Import + catalog</span></div>
+          <p>Import favorites and playlists; catalog search, catalog-only actions.</p>
+        </article>
+        <article class="service-card">
+          <div class="service-top"><span class="service-dot" style="--dot:#ff6a2b"></span><h3>SoundCloud</h3><span class="tag">Import + catalog</span></div>
+          <p>Import likes and playlists; catalog search while the native engine is pending.</p>
+        </article>
+        <article class="service-card">
+          <div class="service-top"><span class="service-dot" style="--dot:#fa2d48"></span><h3>Apple Music</h3><span class="tag">Catalog</span></div>
+          <p>Catalog search for songs, albums and artists. Catalog-only by design.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="section theme-section" id="themes">
+      <div class="theme-copy">
+        <p class="eyebrow">Make it yours</p>
+        <h2>One app.<br><em>Ten atmospheres.</em></h2>
+        <p>Ink, Chameleon, Console and Riso set the tone. Six service palettes bring a familiar accent when you want it. Pick one here; the site and the app share the same palette language.</p>
+        <div class="theme-chips" role="group" aria-label="Choose a site theme">
+          <button class="theme-chip" data-theme="tinta" type="button"><span class="chip-swatch"></span>Ink</button>
+          <button class="theme-chip" data-theme="camaleon" type="button"><span class="chip-swatch"></span>Chameleon</button>
+          <button class="theme-chip" data-theme="consola" type="button"><span class="chip-swatch"></span>Console</button>
+          <button class="theme-chip" data-theme="riso" type="button"><span class="chip-swatch"></span>Riso</button>
+          <button class="theme-chip" data-theme="spotify" type="button"><span class="chip-swatch"></span>Spotify</button>
+          <button class="theme-chip" data-theme="apple_music" type="button"><span class="chip-swatch"></span>Apple Music</button>
+          <button class="theme-chip" data-theme="tidal" type="button"><span class="chip-swatch"></span>Tidal</button>
+          <button class="theme-chip" data-theme="qobuz" type="button"><span class="chip-swatch"></span>Qobuz</button>
+          <button class="theme-chip" data-theme="deezer" type="button"><span class="chip-swatch"></span>Deezer</button>
+          <button class="theme-chip" data-theme="soundcloud" type="button"><span class="chip-swatch"></span>SoundCloud</button>
+        </div>
+        <p class="theme-note">Service names and marks belong to their owners. Syncify is not affiliated with them.</p>
+      </div>
+
+      <div class="theme-preview" aria-live="polite">
+        <div class="preview-window">
+          <div class="preview-top">
+            <span class="preview-logo"></span>
+            <span class="preview-title">Syncify</span>
+            <span class="preview-dots">•••</span>
+          </div>
+          <div class="preview-body">
+            <div class="preview-cover" aria-hidden="true"><span></span></div>
+            <div class="preview-info">
+              <span class="preview-kicker">Now playing</span>
+              <strong id="theme-name">Ink</strong>
+              <p id="theme-description">Monochrome. The only color comes from the cover art.</p>
+              <div class="preview-bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+            </div>
+          </div>
+          <div class="preview-controls" aria-hidden="true">
+            <span>◀◀</span><span class="play">▶</span><span>▶▶</span>
+          </div>
+        </div>
+        <div class="preview-caption">
+          <span class="mini-label">Live preview</span>
+          <span>Every color updates the page, not just a thumbnail.</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="section install" id="install">
+      <header class="section-head compact">
+        <p class="eyebrow">Install</p>
+        <h2>Bring your library <em>home</em>.</h2>
+        <p class="section-lede">Download the latest release from GitHub. The installers bundle the runtime and the tools Syncify needs, so there is no Python or FFmpeg setup waiting for you.</p>
+      </header>
+      <div class="install-grid">
+        <a class="install-card" href="https://github.com/MadManJohnSmith/Syncify/releases/latest" rel="noreferrer">
+          <span class="os-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M3 5.5l8-1.1v7.1H3V5.5zM12 4.2l9-1.2v8.5h-9V4.2zM3 12.5h8v7.1l-8-1.1v-6zM12 12.5h9v8.5l-9-1.2v-7.3z"/></svg>
+          </span>
+          <span class="install-copy"><strong>Windows</strong><span>Installer and portable · x64</span></span>
+          <span class="install-arrow" aria-hidden="true">↓</span>
+        </a>
+        <a class="install-card" href="https://github.com/MadManJohnSmith/Syncify/releases/latest" rel="noreferrer">
+          <span class="os-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M12 3c2.5 2.7 3.8 5.8 3.8 9.2 0 2.2-.7 4.3-2 6.3l2.7 2.2-1.3 1.3-2.6-2.1c-.8.5-1.7.8-2.6.8s-1.8-.3-2.6-.8l-2.6 2.1-1.3-1.3 2.7-2.2a11 11 0 01-2-6.3C8.2 8.8 9.5 5.7 12 3z"/><circle cx="9.6" cy="10" r="1"/><circle cx="14.4" cy="10" r="1"/></svg>
+          </span>
+          <span class="install-copy"><strong>Linux</strong><span>AppImage, DEB and tarball · x86_64</span></span>
+          <span class="install-arrow" aria-hidden="true">↓</span>
+        </a>
+      </div>
+      <div class="install-foot">
+        <span>Prefer to build it yourself?</span>
+        <a class="text-link" href="https://github.com/MadManJohnSmith/Syncify#building-from-source" rel="noreferrer">Build from source <span aria-hidden="true">→</span></a>
+        <span class="install-sep">·</span>
+        <a class="text-link" href="https://github.com/MadManJohnSmith/Syncify/blob/main/docs/README.en.md" rel="noreferrer">Read the docs <span aria-hidden="true">→</span></a>
+      </div>
+    </section>
+
+    <section class="section faq" id="faq">
+      <header class="section-head compact">
+        <p class="eyebrow">Questions</p>
+        <h2>No fine print.</h2>
+      </header>
+      <div class="faq-grid">
+        <details>
+          <summary>Which services can actually download?</summary>
+          <p>Native lossless downloads are available for <strong>Qobuz</strong> and <strong>Tidal</strong>. Spotify, Deezer, SoundCloud and Apple Music are used for imports and catalog search. Apple Music is catalog-only by design (ADR-0009), and SoundCloud's native engine is still pending.</p>
+        </details>
+        <details>
+          <summary>Where do my files and data live?</summary>
+          <p>Wherever you choose. Syncify writes real audio files and sidecars to your folders and keeps its library in a local SQLite database. There is no Syncify cloud and no account to create.</p>
+        </details>
+        <details>
+          <summary>Does it work offline?</summary>
+          <p>Your local library, playlists and player work offline. Syncing, catalog search and downloads need a connection to the provider.</p>
+        </details>
+        <details>
+          <summary>Is Syncify open source?</summary>
+          <p>The source is public on GitHub, but the repository does not currently grant an open-source license; all rights are reserved. See <a href="https://github.com/MadManJohnSmith/Syncify#license" rel="noreferrer">License</a> for the current terms.</p>
+        </details>
+        <details>
+          <summary>Windows, Linux, macOS?</summary>
+          <p>Windows and Linux are the supported desktop targets today. macOS is not shipped.</p>
+        </details>
+        <details>
+          <summary>Is Syncify affiliated with the music services?</summary>
+          <p>No. Qobuz, Tidal, Spotify, Deezer, SoundCloud and Apple Music are trademarks of their respective owners. Syncify is an independent local-first client.</p>
+        </details>
+      </div>
+    </section>
+
+    <section class="cta-banner">
+      <div>
+        <p class="eyebrow">Ready when you are</p>
+        <h2>Stop renting your library.</h2>
+      </div>
+      <div class="cta-actions">
+        <a class="btn btn-primary" href="https://github.com/MadManJohnSmith/Syncify/releases/latest" rel="noreferrer">Download Syncify</a>
+        <a class="btn btn-ghost" href="https://github.com/MadManJohnSmith/Syncify" rel="noreferrer">Star on GitHub</a>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-brand">
+      <span class="brand-name">Syncify</span>
+      <p>Local-first music library for people who keep their files.</p>
+    </div>
+    <div class="footer-links">
+      <a href="https://github.com/MadManJohnSmith/Syncify" rel="noreferrer">GitHub</a>
+      <a href="https://github.com/MadManJohnSmith/Syncify/releases/latest" rel="noreferrer">Releases</a>
+      <a href="https://github.com/MadManJohnSmith/Syncify/blob/main/docs/README.en.md" rel="noreferrer">Documentation</a>
+      <a href="https://github.com/MadManJohnSmith/Syncify/blob/main/README.es.md" rel="noreferrer">Español</a>
+    </div>
+    <p class="footer-note">© <span id="year"></span> Syncify. Service names and marks belong to their owners. Built with Tauri, Rust and Vue.</p>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>

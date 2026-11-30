@@ -409,24 +409,31 @@ impl SoundCloudTrack {
     /// API devuelve `-t500x500`; `-large` es la misma imagen a resolución
     /// completa y es lo que persisten el resto de brazos del motor.
     pub fn cover_art_url(&self) -> Option<String> {
-        let raw = self.artwork_url.as_deref()?.trim();
-        if raw.is_empty() {
-            return None;
-        }
-        let (stem, extension) = match raw.rsplit_once('.') {
-            Some((stem, ext)) => (stem, Some(ext)),
-            None => (raw, None),
-        };
-        for rendition in ["-t500x500", "-t67x67", "-badge", "-small"] {
-            if let Some(bigger) = stem.strip_suffix(rendition) {
-                return Some(match extension {
-                    Some(ext) => format!("{}-large.{}", bigger, ext),
-                    None => format!("{}-large", bigger),
-                });
-            }
-        }
-        Some(raw.to_string())
+        normalize_soundcloud_artwork_url(self.artwork_url.as_deref())
     }
+}
+
+/// Normaliza una URL de artwork de SoundCloud (portada de pista/álbum o avatar
+/// de artista) a la rendición `-large`. La comparten el modelo de track y el
+/// adaptador de búsqueda de catálogo (#144), para no tener dos reglas.
+pub fn normalize_soundcloud_artwork_url(raw: Option<&str>) -> Option<String> {
+    let raw = raw?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let (stem, extension) = match raw.rsplit_once('.') {
+        Some((stem, ext)) => (stem, Some(ext)),
+        None => (raw, None),
+    };
+    for rendition in ["-t500x500", "-t67x67", "-badge", "-small"] {
+        if let Some(bigger) = stem.strip_suffix(rendition) {
+            return Some(match extension {
+                Some(ext) => format!("{}-large.{}", bigger, ext),
+                None => format!("{}-large", bigger),
+            });
+        }
+    }
+    Some(raw.to_string())
 }
 
 /// SoundCloud API client

@@ -92,6 +92,7 @@ describe('libraryUrlState — parse y build (módulo puro)', () => {
             qualityBuckets: ['lossy'],
             favoritesOnly: true,
             duplicates: null,
+            inPlaylists: null,
         });
         expect(buildLibraryUrlQuery(state)).toEqual({
             q: 'daft punk',
@@ -159,9 +160,23 @@ describe('libraryUrlState — parse y build (módulo puro)', () => {
             services: '1',
             accounts: '2',
         });
-        expect(unsupported).toEqual(expect.arrayContaining(['quarantine', 'collections', 'inPlaylist', 'services', 'accounts']));
+        expect(unsupported).toEqual(expect.arrayContaining(['quarantine', 'collections', 'services', 'accounts']));
         expect(unsupported).not.toContain('duplicates');
+        expect(unsupported).not.toContain('inPlaylist');
         expect('quarantine' in state).toBe(false);
+    });
+
+    it('#108: «en playlist» vive en la URL y hace round-trip', () => {
+        const { state, unsupported } = parseLibraryUrlQuery({ inPlaylist: '1' });
+        expect(state.inPlaylists).toBe(true);
+        expect(unsupported).toEqual([]);
+        expect(buildLibraryUrlQuery(state)).toEqual({ pl: '1' });
+
+        // Los alias largos también se aceptan; cualquier valor desconocido
+        // cae a sin filtro en vez de inventar semántica.
+        expect(parseLibraryUrlQuery({ pl: '0' }).state.inPlaylists).toBe(false);
+        expect(parseLibraryUrlQuery({ in_playlist: '1' }).state.inPlaylists).toBe(true);
+        expect(parseLibraryUrlQuery({ pl: 'quizá' }).state.inPlaylists).toBeNull();
     });
 
     it('duplicados ya se parsea y se escribe en la URL (107b #447)', () => {

@@ -911,6 +911,10 @@ async fn cuarentena_exclude_only_include_en_listas_y_contadores() {
     assert_eq!(counts.total, 4);
     assert_eq!(counts.favorites, 1, "el favorito marcado no cuenta");
     assert_eq!(
+        counts.quarantine, 4,
+        "el chip cuenta las ocultas aunque el modo por defecto las excluya"
+    );
+    assert_eq!(
         counts.by_account.len(),
         1,
         "la cuenta A2 solo tenía la marca"
@@ -980,6 +984,10 @@ async fn cuarentena_exclude_only_include_en_listas_y_contadores() {
     let counts = only.counts.as_ref().unwrap();
     assert_eq!(counts.total, 4);
     assert_eq!(counts.favorites, 1);
+    assert_eq!(
+        counts.quarantine, 4,
+        "el contador no cambia al aplicar el modo only"
+    );
     assert_eq!(counts.by_account.len(), 1);
     assert_eq!(counts.by_account[0].account_id, 1);
     assert_eq!(counts.by_account[0].count, 4);
@@ -1028,6 +1036,11 @@ async fn cuarentena_exclude_only_include_en_listas_y_contadores() {
     let include = query_library(&pool, include_query).await.unwrap();
     assert_eq!(include.total, 8);
     assert_eq!(include.counts.as_ref().unwrap().favorites, 2);
+    assert_eq!(
+        include.counts.as_ref().unwrap().quarantine,
+        4,
+        "el chip sigue contando solo el conjunto `only` en include"
+    );
     let marked: Vec<i64> = include
         .tracks
         .iter()
@@ -1221,4 +1234,276 @@ async fn contador_de_albumes_cuenta_distintos_con_pistas_vivas() {
     let result = query_library(&pool, query).await.unwrap();
     assert!(result.total > 0);
     assert_eq!(result.counts.unwrap().albums, 0);
+}
+
+// ==========================================================================
+// Playlists y apariciones en la biblioteca (#108)
+// ==========================================================================
+
+/// Fixture de #108: la evidencia de pertenencia de playlist es la aparición
+/// de #77, no una suposición de la vista.
+///   T1 «Only Appearance» — SOLO una aparición viva en la playlist de A2
+///                          (qobuz), sin playlist_tracks ni pertenencia L00.
+///   T2 «Two Lists»       — aparición viva en dos playlists (A2 y A1) y una
+///                          fila legacy en la primera: el badge cuenta 2, no 3.
+///   T3 «Gone Source»     — aparición en una playlist cuya fuente está marcada.
+///   T4 «Gone Account»    — aparición de una cuenta desvinculada (logged_out).
+///   T5 «Local List»      — fila de playlist local sin aparición (legacy).
+///   T6 «Mixed Evidence»  — una aparición viva y otra en cuarentena: el badge
+///                          y la cuenta solo cuentan la viva.
+async fn seed_appearances() -> SqlitePool {
+    let pool = fresh_pool().await;
+
+    sqlx::query(
+        "INSERT INTO accounts (id, service_id, display_name, email) VALUES \
+         (1, 1, 'A1', 'a1@x'), (2, 2, 'A2', 'a2@x'), (3, 2, 'A3', 'a3@x')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "INSERT INTO tracks (id, title) VALUES \
+         (1, 'Only Appearance'), (2, 'Two Lists'), (3, 'Gone Source'), \
+         (4, 'Gone Account'), (5, 'Local List'), (6, 'Mixed Evidence')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "INSERT INTO playlists (id, account_id, service_playlist_id, name) VALUES \
+         (1, 2, 'pl-a2', 'A2 list'), (2, 1, 'pl-a1', 'A1 list'), \
+         (3, 1, 'pl-gone', 'Gone list'), (4, 3, 'pl-unlinked', 'Unlinked list'), \
+         (5, NULL, 'local-list', 'Local list')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "INSERT INTO playlist_sources (id, playlist_id, account_id, service_id, service_playlist_id) VALUES \
+         (1, 1, 2, 2, 'pl-a2'), (2, 2, 1, 1, 'pl-a1'), \
+         (3, 3, 1, 1, 'pl-gone'), (4, 4, 3, 2, 'pl-unlinked')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // La fila legacy de T2 en la playlist 1 convive con su aparición: el
+    // badge no debe contar la misma playlist dos veces.
+    sqlx::query("INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES (1, 2, 0)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES (5, 5, 0)")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    sqlx::query(
+        "INSERT INTO track_appearances \
+             (track_id, playlist_source_id, account_id, service_id, position, first_seen_at, last_seen_at) VALUES \
+         (1, 1, 2, 2, 3, '2026-02-01', '2026-03-01'), \
+         (2, 1, 2, 2, 1, '2026-02-01', '2026-03-01'), \
+         (2, 2, 1, 1, 7, '2026-02-02', '2026-03-02'), \
+         (3, 3, 1, 1, 2, '2026-02-03', '2026-03-03'), \
+         (4, 4, 3, 2, 4, '2026-02-04', '2026-03-04'), \
+         (6, 1, 2, 2, 2, '2026-02-05', '2026-03-05'), \
+         (6, 3, 1, 1, 9, '2026-02-06', '2026-03-06')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // #77: la playlist 3 desapareció del proveedor y la cuenta 3 cerró
+    // sesión. La biblioteca debe excluir sus apariciones por defecto.
+    sqlx::query(
+        "INSERT INTO sync_quarantine (playlist_source_id, quarantined_at) VALUES (3, '2026-03-10')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE accounts SET invalid_reason = 'logged_out', \
+         last_auth_error_at = '2026-03-11' WHERE id = 3",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    pool
+}
+
+async fn appearance_ids(pool: &SqlitePool, query: LibraryQuery) -> Vec<i64> {
+    let mut ids: Vec<i64> = query_library(pool, query)
+        .await
+        .unwrap()
+        .tracks
+        .into_iter()
+        .map(|track| track.id)
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
+#[tokio::test]
+async fn pista_solo_en_aparicion_aparece_con_su_cuenta_y_coleccion() {
+    let pool = seed_appearances().await;
+    let result = query_library(&pool, q()).await.unwrap();
+
+    // Vivas: T1 y T2 (solo apariciones) y T5 (fila local). T3/T4 en
+    // cuarentena por su origen (#77) y fuera por defecto.
+    assert_eq!(
+        appearance_ids(&pool, q()).await,
+        vec![1, 2, 5, 6],
+        "total={}",
+        result.total
+    );
+
+    let only = result
+        .tracks
+        .iter()
+        .find(|track| track.id == 1)
+        .expect("T1 aparece aunque solo viva en una playlist");
+    assert_eq!(only.playlist_count, 1, "badge «en playlist»");
+    assert_eq!(
+        only.imported_from.as_deref(),
+        Some("qobuz"),
+        "la cuenta del badge sale de la aparición, no de una suposición"
+    );
+
+    // Cuenta y colección: el filtro de A2 encuentra la pista solo por su
+    // aparición, y el de colección playlist también.
+    let mut by_account = q();
+    by_account.account_ids = vec![2];
+    assert_eq!(appearance_ids(&pool, by_account).await, vec![1, 2, 6]);
+
+    let mut by_collection = q();
+    by_collection.collections = vec![CollectionFilter::Playlist];
+    assert_eq!(appearance_ids(&pool, by_collection).await, vec![1, 2, 5, 6]);
+}
+
+#[tokio::test]
+async fn badge_de_playlist_cuenta_distintas_y_no_duplica_evidencia() {
+    let pool = seed_appearances().await;
+    let result = query_library(&pool, q()).await.unwrap();
+    let two = result.tracks.iter().find(|track| track.id == 2).unwrap();
+    assert_eq!(
+        two.playlist_count, 2,
+        "T2 está en dos playlists aunque tenga aparición y fila legacy de la primera"
+    );
+
+    let mut in_playlist = q();
+    in_playlist.in_playlists = Some(true);
+    assert_eq!(
+        appearance_ids(&pool, in_playlist.clone()).await,
+        vec![1, 2, 5, 6]
+    );
+    assert_eq!(
+        query_library(&pool, in_playlist)
+            .await
+            .unwrap()
+            .counts
+            .unwrap()
+            .in_playlists,
+        4,
+        "el chip cuenta las pistas con al menos una playlist viva"
+    );
+}
+
+#[tokio::test]
+async fn aparicion_mixta_solo_cuenta_la_viva() {
+    let pool = seed_appearances().await;
+    let result = query_library(&pool, q()).await.unwrap();
+    let mixed = result
+        .tracks
+        .iter()
+        .find(|track| track.id == 6)
+        .expect("T6 tiene una aparición viva");
+    assert_eq!(
+        mixed.playlist_count, 1,
+        "la aparición en cuarentena no cuenta en modo Live"
+    );
+    assert_eq!(
+        mixed.imported_from.as_deref(),
+        Some("qobuz"),
+        "la cuenta de la aparición en cuarentena no se cuela en el badge"
+    );
+}
+
+#[tokio::test]
+async fn apariciones_en_cuarentena_se_excluyen_y_se_restauran() {
+    let pool = seed_appearances().await;
+
+    // Include: las dos apariciones en cuarentena aparecen marcadas con el
+    // motivo derivado de #77.
+    let mut include = q();
+    include.quarantine = QuarantineMode::Include;
+    let result = query_library(&pool, include).await.unwrap();
+    let gone_source = result.tracks.iter().find(|track| track.id == 3).unwrap();
+    assert!(gone_source.quarantined);
+    assert_eq!(
+        gone_source.quarantine_reason.as_deref(),
+        Some("playlist_gone")
+    );
+    let gone_account = result.tracks.iter().find(|track| track.id == 4).unwrap();
+    assert!(gone_account.quarantined);
+    assert_eq!(
+        gone_account.quarantine_reason.as_deref(),
+        Some("account_unlinked")
+    );
+
+    // «En playlist» exige pertenencia VIVA también en modo include.
+    let mut include_filtered = q();
+    include_filtered.quarantine = QuarantineMode::Include;
+    include_filtered.in_playlists = Some(true);
+    assert_eq!(
+        appearance_ids(&pool, include_filtered).await,
+        vec![1, 2, 5, 6]
+    );
+
+    // El origen reaparece: se retira la marca de la playlist y la cuenta se
+    // reautentica. Sin tocar las apariciones, ambas vuelven.
+    sqlx::query("DELETE FROM sync_quarantine WHERE playlist_source_id = 3")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE accounts SET invalid_reason = NULL, last_auth_error_at = NULL WHERE id = 3",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(appearance_ids(&pool, q()).await, vec![1, 2, 3, 4, 5, 6]);
+}
+
+#[tokio::test]
+async fn panel_de_detalle_lista_nombres_cuentas_y_aparicion() {
+    let pool = seed_appearances().await;
+
+    let detail = get_track_detail(&pool, 1).await.unwrap();
+    let playlist = detail
+        .memberships
+        .iter()
+        .find(|membership| membership.collection == "playlist")
+        .expect("la aparición sostiene la pertenencia de playlist");
+    assert_eq!(playlist.collection_name.as_deref(), Some("A2 list"));
+    assert_eq!(playlist.display_name.as_deref(), Some("A2"));
+    assert_eq!(playlist.service_name, "qobuz");
+    assert_eq!(playlist.position, Some(3));
+    assert_eq!(playlist.first_seen_at.as_deref(), Some("2026-02-01"));
+    assert_eq!(playlist.last_seen_at.as_deref(), Some("2026-03-01"));
+    assert!(!playlist.quarantined);
+
+    // T2 tiene dos playlists y una fila legacy para la primera: la lista no
+    // duplica la misma pertenencia.
+    let detail = get_track_detail(&pool, 2).await.unwrap();
+    let playlists: Vec<&str> = detail
+        .memberships
+        .iter()
+        .filter(|membership| membership.collection == "playlist")
+        .map(|membership| membership.collection_name.as_deref().unwrap_or(""))
+        .collect();
+    assert_eq!(playlists, vec!["A2 list", "A1 list"]);
 }

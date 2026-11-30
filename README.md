@@ -327,14 +327,76 @@ npm run dev
 npm run build
 ```
 
-## Documentation
+## Documentation index
 
-- [`docs/`](docs/README.en.md) — documentation index (English), with the
-  language status of every document; the design specs under `docs/features/`
-  are Spanish-only today
-- [`docs/MATRIZ_PARIDAD_IMPORTACION.md`](docs/MATRIZ_PARIDAD_IMPORTACION.md) — the living import-parity matrix (Spanish)
-- [`docs/LYRICS_PROVIDER_MATRIX.md`](docs/LYRICS_PROVIDER_MATRIX.md) — the lyrics cascade, audited (English)
-- [`docs/Deuda_Tecnica_y_UX.md`](docs/Deuda_Tecnica_y_UX.md) — open technical debt, tracked in the open (Spanish)
+Everything consultable, grouped by what it answers. The master index is
+[`docs/README.en.md`](docs/README.en.md) (the Spanish one is
+[`docs/README.md`](docs/README.md)). Docs marked **ES** are Spanish-only today.
+
+### Start here
+
+| Document | What it answers |
+|---|---|
+| [`docs/README.en.md`](docs/README.en.md) | The documentation map: what is current, what is evidence, and which file is the reference for what |
+| [`AGENTS.md`](AGENTS.md) | Repository map for agents: surfaces, deterministic commands, gates and mines |
+| [`GLOSSARY.md`](GLOSSARY.md) | Domain vocabulary: track vs. source vs. edition, and the two meanings of “migration” |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | Exact check commands, CI paths, and how to keep docs in step with code |
+
+### Product and feature specs
+
+| Spec | What it covers |
+|---|---|
+| [`docs/features/auth-flow.md`](docs/features/auth-flow.md) | OAuth, PKCE and session-scraping login flows; multi-account reconciliation |
+| [`docs/features/authentication.md`](docs/features/authentication.md) | The debug-only Deezer login diagnostic probe (AUTH-WV-01) |
+| [`docs/features/download-pipeline.md`](docs/features/download-pipeline.md) | Queue, orchestrator and native per-provider download engines |
+| [`docs/features/track-browser.md`](docs/features/track-browser.md) | Virtualized track browser, library composable and detail panel (ADR-0025) |
+| [`docs/features/library-import.md`](docs/features/library-import.md) | Import algorithms, deduplication and canonical track identity |
+| [`docs/features/track-identity-review.md`](docs/features/track-identity-review.md) | The human queue for ambiguous identities, IPC and the reversible merge |
+| [`docs/features/metadata-enrichment.md`](docs/features/metadata-enrichment.md) | MusicBrainz, Last.fm and AcoustID enrichment and the background worker |
+| [`docs/features/lyrics.md`](docs/features/lyrics.md) | Lyrics sources, selection, negative cache, deletion marks and karaoke |
+| [`docs/features/playlist-system.md`](docs/features/playlist-system.md) | Playlist sync, canonical positions, tombstones and pull reconciliation |
+| [`docs/features/settings-system.md`](docs/features/settings-system.md) | Hierarchical settings, SQLite persistence and reset semantics |
+| [`docs/features/backup.md`](docs/features/backup.md) | Backup manifest v2: export/import, secrets, reauthentication and version safety |
+| [`docs/features/PLAYER_PHASE1_MPRIS.md`](docs/features/PLAYER_PHASE1_MPRIS.md) | Native player, MediaSession and MPRIS; what is not verified in a real desktop session |
+
+### Architecture and decisions
+
+| Document | What it answers |
+|---|---|
+| [`docs/adr/`](docs/adr/) | The 25 architecture decision records: identity, beta scope, editions, download routing, sync contract, multi-account, library model and native adapters |
+| [`docs/APP_FLOW.en.md`](docs/APP_FLOW.en.md) | End-to-end application flow |
+| [`docs/design-system.md`](docs/design-system.md) | Visual language, themes and component rules |
+| [`docs/diagrams/`](docs/diagrams/) | Architecture, download journey, library care and user-journey diagrams (PNG + interactive HTML) |
+| [`crates/README.md`](crates/README.md) | What each workspace crate does |
+
+### Operations, triage and current work
+
+| Document | What it answers |
+|---|---|
+| [`docs/Deuda_Tecnica_y_UX.md`](docs/Deuda_Tecnica_y_UX.md) | Open technical debt and its priority (**ES**) |
+| [`docs/COLA_FLUJO_DESCARGAS_PRE_BETA.md`](docs/COLA_FLUJO_DESCARGAS_PRE_BETA.md) | Download-flow queue before beta (**ES**) |
+| [`docs/COLA_WEBKIT_COMPOSICION_ACELERADA.md`](docs/COLA_WEBKIT_COMPOSICION_ACELERADA.md) | WebKitGTK accelerated-composition queue (**ES**) |
+| [`docs/PLAN_MEJORA_POST_BETA.md`](docs/PLAN_MEJORA_POST_BETA.md) | Post-beta improvement plan (**ES**) |
+| [`docs/PLAN_UNIFICACION_IMPORTACION.md`](docs/PLAN_UNIFICACION_IMPORTACION.md) | Import-unification plan (**ES**) |
+| [`docs/MATRIZ_PARIDAD_IMPORTACION.md`](docs/MATRIZ_PARIDAD_IMPORTACION.md) | Living import-parity matrix (**ES**) |
+| [`docs/LYRICS_PROVIDER_MATRIX.md`](docs/LYRICS_PROVIDER_MATRIX.md) | The lyrics cascade, audited |
+| [`docs/auditoria/matriz-ajustes.md`](docs/auditoria/matriz-ajustes.md) | The living adjustments ledger, with evidence and status per row (**ES**) |
+| [`docs/agents/`](docs/agents/) | Issue tracker, triage labels and domain-doc rules for agents |
+
+### Historical evidence
+
+| Document | What it answers |
+|---|---|
+| [`docs/historico/`](docs/historico/) | Dated handoffs, test-error logs, performance notes and release notes. Evidence, **not** current state |
+| [`docs/design-mockups/`](docs/design-mockups/) | Early visual explorations that informed the current themes |
+| [`docs/screenshots/`](docs/screenshots/) | Application screenshots used by the README and the product site |
+
+### Product site
+
+The marketing site lives in [`website/`](website/index.html). It is a
+self-contained static page with the same ten palettes as the app, and the
+`pages` workflow publishes it to GitHub Pages together with the diagrams.
+
 
 ## Contributing
 

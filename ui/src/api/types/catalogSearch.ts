@@ -74,12 +74,17 @@ export interface CatalogProviderSearch {
     service_id: number | null;
     account_id: number | null;
     /**
-     * Capacidad real declarada por el backend: `false` para Spotify, que solo
-     * cataloga (no entrega stream). Sin stream no se ofrece reproducir ni
-     * encolar; la vista lo muestra en vez de fallar al pulsar.
+     * Capacidad real declarada por el backend: `false` para Spotify, Deezer,
+     * SoundCloud y Apple Music, que solo catalogan (no entregan stream
+     * ejecutable). Sin stream no se ofrece reproducir ni encolar; la vista lo
+     * muestra en vez de fallar al pulsar.
      */
     supports_playback: boolean;
-    /** `services.supports_download`: Spotify no entrega descargas. */
+    /**
+     * Capacidad real de descarga: el adaptador y `services.supports_download`.
+     * Deezer, SoundCloud y Apple Music todavía no tienen motor nativo y el
+     * backend la desactiva (ADR-0009).
+     */
     supports_download: boolean;
     tracks: CatalogSection<CatalogTrack>;
     albums: CatalogSection<CatalogAlbum>;

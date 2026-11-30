@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
 const DEEZER_API_BASE: &str = "https://www.deezer.com/ajax/gw-light.php";
-const DEEZER_PUBLIC_API: &str = "https://api.deezer.com";
+pub const DEEZER_PUBLIC_API: &str = "https://api.deezer.com";
 
 /// Environment variables that redirect a [`DeezerClient`] at a local mock
 /// server. Test seams only (same pattern as `SYNCIFY_S197_TIDAL_BASE_URL`):

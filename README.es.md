@@ -342,12 +342,77 @@ npm run dev
 npm run build
 ```
 
-## Documentación
+## Índice de documentación
 
-- [`docs/`](docs/README.md) — arquitectura y features · [índice en inglés](docs/README.en.md)
-- [`docs/MATRIZ_PARIDAD_IMPORTACION.md`](docs/MATRIZ_PARIDAD_IMPORTACION.md) — matriz viva de paridad de importación
-- [`docs/LYRICS_PROVIDER_MATRIX.md`](docs/LYRICS_PROVIDER_MATRIX.md) — la cascada de letras, auditada
-- [`docs/Deuda_Tecnica_y_UX.md`](docs/Deuda_Tecnica_y_UX.md) — deuda técnica abierta, rastreada a la vista
+Todo lo consultable, agrupado por lo que responde. El índice maestro es
+[`docs/README.md`](docs/README.md) (la versión inglesa es
+[`docs/README.en.md`](docs/README.en.md)). Los documentos marcados **EN** solo
+están en inglés hoy.
+
+### Empieza aquí
+
+| Documento | Qué responde |
+|---|---|
+| [`docs/README.md`](docs/README.md) | El mapa de la documentación: qué está vigente, qué es evidencia y qué fichero es la referencia de qué |
+| [`AGENTS.md`](AGENTS.md) | Mapa del repositorio para agentes: superficies, comandos deterministas, puertas y minas |
+| [`GLOSSARY.md`](GLOSSARY.md) | Vocabulario de dominio: pista vs. fuente vs. edición y los dos sentidos de «migración» |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | Comandos exactos de los checks, rutas que CI ignora y cómo mantener los docs al día |
+
+### Especificaciones de producto
+
+| Especificación | Qué cubre |
+|---|---|
+| [`docs/features/auth-flow.md`](docs/features/auth-flow.md) | Flujos OAuth, PKCE y scraping de sesión; reconciliación multi-cuenta |
+| [`docs/features/authentication.md`](docs/features/authentication.md) | Sonda de diagnóstico solo-debug del login de Deezer (AUTH-WV-01) |
+| [`docs/features/download-pipeline.md`](docs/features/download-pipeline.md) | Cola, orquestador y motores nativos de descarga por proveedor |
+| [`docs/features/track-browser.md`](docs/features/track-browser.md) | Navegador virtualizado de pistas, composable de biblioteca y panel de detalle (ADR-0025) |
+| [`docs/features/library-import.md`](docs/features/library-import.md) | Algoritmos de importación, deduplicación e identidad canónica |
+| [`docs/features/track-identity-review.md`](docs/features/track-identity-review.md) | Cola humana de identidades ambiguas, IPC y merge reversible |
+| [`docs/features/metadata-enrichment.md`](docs/features/metadata-enrichment.md) | Enriquecimiento con MusicBrainz, Last.fm y AcoustID; worker de fondo |
+| [`docs/features/lyrics.md`](docs/features/lyrics.md) | Fuentes de letras, selección, caché negativa, marcas de borrado y karaoke |
+| [`docs/features/playlist-system.md`](docs/features/playlist-system.md) | Sync de playlists, posiciones canónicas, tombstones y pull |
+| [`docs/features/settings-system.md`](docs/features/settings-system.md) | Ajustes jerárquicos, persistencia SQLite y reset |
+| [`docs/features/backup.md`](docs/features/backup.md) | Manifest v2: export/import, secretos, reautenticación y seguridad de versión |
+| [`docs/features/PLAYER_PHASE1_MPRIS.md`](docs/features/PLAYER_PHASE1_MPRIS.md) | Reproductor nativo, MediaSession y MPRIS; lo que no se ha verificado en escritorio real |
+
+### Arquitectura y decisiones
+
+| Documento | Qué responde |
+|---|---|
+| [`docs/adr/`](docs/adr/) | Los 25 ADR: identidad, alcance beta, ediciones, enrutado de descargas, contrato de sync, multi-cuenta, modelo de biblioteca y adaptadores nativos |
+| [`docs/APP_FLOW.en.md`](docs/APP_FLOW.en.md) | Flujo de aplicación de extremo a extremo (**EN**) |
+| [`docs/design-system.md`](docs/design-system.md) | Lenguaje visual, temas y reglas de componentes |
+| [`docs/diagrams/`](docs/diagrams/) | Diagramas de arquitectura, descarga, cuidado de biblioteca y viaje de usuario (PNG + HTML interactivo) |
+| [`crates/README.md`](crates/README.md) | Qué hace cada crate del workspace |
+
+### Operación, triaje y trabajo actual
+
+| Documento | Qué responde |
+|---|---|
+| [`docs/Deuda_Tecnica_y_UX.md`](docs/Deuda_Tecnica_y_UX.md) | Deuda técnica abierta y su prioridad |
+| [`docs/COLA_FLUJO_DESCARGAS_PRE_BETA.md`](docs/COLA_FLUJO_DESCARGAS_PRE_BETA.md) | Cola del flujo de descargas antes de beta |
+| [`docs/COLA_WEBKIT_COMPOSICION_ACELERADA.md`](docs/COLA_WEBKIT_COMPOSICION_ACELERADA.md) | Cola de composición acelerada con WebKitGTK |
+| [`docs/PLAN_MEJORA_POST_BETA.md`](docs/PLAN_MEJORA_POST_BETA.md) | Plan de mejora post-beta |
+| [`docs/PLAN_UNIFICACION_IMPORTACION.md`](docs/PLAN_UNIFICACION_IMPORTACION.md) | Plan de unificación de importación |
+| [`docs/MATRIZ_PARIDAD_IMPORTACION.md`](docs/MATRIZ_PARIDAD_IMPORTACION.md) | Matriz viva de paridad de importación |
+| [`docs/LYRICS_PROVIDER_MATRIX.md`](docs/LYRICS_PROVIDER_MATRIX.md) | La cascada de letras, auditada (**EN**) |
+| [`docs/auditoria/matriz-ajustes.md`](docs/auditoria/matriz-ajustes.md) | Ledger vivo de ajustes, con evidencia y estado por fila |
+| [`docs/agents/`](docs/agents/) | Issue tracker, etiquetas de triaje y reglas de documentación para agentes |
+
+### Evidencia histórica
+
+| Documento | Qué responde |
+|---|---|
+| [`docs/historico/`](docs/historico/) | Handoffs fechados, errores de pruebas, notas de rendimiento y release notes. Evidencia, **no** estado actual |
+| [`docs/design-mockups/`](docs/design-mockups/) | Exploraciones visuales tempranas que informaron los temas actuales |
+| [`docs/screenshots/`](docs/screenshots/) | Capturas de la aplicación usadas por el README y la web de producto |
+
+### Web de producto
+
+La web de marketing vive en [`website/`](website/index.html). Es una página
+estática autocontenida con las mismas diez paletas que la app, y el workflow
+`pages` la publica en GitHub Pages junto con los diagramas.
+
 
 ## Contribuir
 

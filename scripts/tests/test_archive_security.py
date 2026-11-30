@@ -99,6 +99,26 @@ class TestArchiveSecurity(unittest.TestCase):
         success = extract_archive(tar_path, self.dest_dir)
         self.assertFalse(success, "Escaping symlink in tar should be blocked")
 
+    def test_extract_archive_allows_safe_relative_symlink_in_tar(self):
+        """A symlink may use `..` while its resolved target stays inside."""
+        tar_path = self.base_dir / "safe_symlink.tar.gz"
+        with tarfile.open(tar_path, "w:gz") as tf:
+            payload = b"TERMINFO_ENTRY"
+            body = tarfile.TarInfo(name="share/terminfo/a/adm1178")
+            body.size = len(payload)
+            tf.addfile(body, io.BytesIO(payload))
+
+            link = tarfile.TarInfo(name="share/terminfo/1/1178")
+            link.type = tarfile.SYMTYPE
+            link.linkname = "../a/adm1178"
+            tf.addfile(link)
+
+        success = extract_archive(tar_path, self.dest_dir)
+        self.assertTrue(success, "A relative symlink inside dest_dir should be allowed")
+        link_path = self.dest_dir / "share/terminfo/1/1178"
+        self.assertTrue(link_path.is_symlink())
+        self.assertEqual(link_path.resolve(), (self.dest_dir / "share/terminfo/a/adm1178").resolve())
+
     def test_extract_archive_allows_safe_zip(self):
         """Verify legitimate zip archives extract without errors."""
         zip_path = self.base_dir / "safe.zip"

@@ -398,15 +398,37 @@ def extract_archive(
                     if not is_safe_path(dest_dir, target):
                         raise RuntimeError(f"TarBomb / Path traversal attempt detected: {member.name}")
                     if member.issym() or member.islnk():
-                        if os.path.isabs(member.linkname) or member.linkname.startswith(("/", "\\")) or ".." in Path(member.linkname).parts:
+                        if os.path.isabs(member.linkname) or member.linkname.startswith(("/", "\\")):
                             raise RuntimeError(f"TarBomb / Symlink traversal attempt detected: {member.name} -> {member.linkname}")
-                        link_target = (dest_dir / member.linkname).resolve()
+                        # Un symlink relativo se resuelve desde su propio
+                        # directorio; un hardlink, desde la raíz del archivo.
+                        # `..` es legítimo mientras el destino resuelto siga
+                        # dentro de dest_dir (p. ej. los enlaces de terminfo).
+                        link_base = (dest_dir / member.name).parent if member.issym() else dest_dir
+                        link_target = (link_base / member.linkname).resolve()
                         if not is_safe_path(dest_dir, link_target):
                             raise RuntimeError(f"TarBomb / Symlink traversal attempt detected: {member.name} -> {member.linkname}")
+                # `data_filter` resuelve los symlinks con `..` desde la raíz
+                # del archivo y rechaza enlaces legítimos de terminfo. El
+                # filtro propio valida el destino real (desde el directorio
+                # del enlace) y delega el resto de la política a `data_filter`.
+                def _filter(member, dest_path):
+                    if member.issym() or member.islnk():
+                        if os.path.isabs(member.linkname) or member.linkname.startswith(("/", "\\")):
+                            raise RuntimeError(f"TarBomb / Symlink traversal attempt detected: {member.name} -> {member.linkname}")
+                        base = Path(dest_path)
+                        if member.issym():
+                            base = base / Path(member.name).parent
+                        link_target = (base / member.linkname).resolve()
+                        if not is_safe_path(Path(dest_path), link_target):
+                            raise RuntimeError(f"TarBomb / Symlink traversal attempt detected: {member.name} -> {member.linkname}")
+                        return member
+                    if hasattr(tarfile, "data_filter"):
+                        return tarfile.data_filter(member, dest_path)
+                    return member
+
                 if hasattr(tarfile, "data_filter"):
-                    tf.extractall(dest_dir, filter="data")
-                elif sys.version_info >= (3, 12):
-                    tf.extractall(dest_dir, filter="data")
+                    tf.extractall(dest_dir, filter=_filter)
                 else:
                     tf.extractall(dest_dir)
         else:

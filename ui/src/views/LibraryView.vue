@@ -107,30 +107,49 @@
          aplica y retira su filtro; su contador viene de los contadores que
          L01 pide con la primera página. L07 (#104) activa el chip Álbumes:
          muestra los álbumes distintos con al menos una pista viva y navega a
-         su pestaña. Artistas, cuarentena y duplicados siguen deshabilitados
-         con su motivo (L08, #72, #73): no se simula una dependencia. -->
+         su pestaña. L08 (#105) activa Artistas y L09 (#457/#466) activa
+         Cuarentena (contador + selector de modo); Duplicados sigue con su
+         motivo (#73). -->
     <div class="library-chips px-8 py-2 flex items-center gap-2 flex-wrap shrink-0" data-testid="library-chips">
-      <button
-        v-for="chip in headerChips"
-        :key="chip.id"
-        :disabled="chip.disabled"
-        :title="chip.reason"
-        :aria-pressed="chip.disabled ? undefined : chip.active"
-        :data-testid="`library-chip-${chip.id}`"
-        @click="toggleHeaderChip(chip)"
-        :class="[
-          'flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold transition-all',
-          chip.disabled
-            ? 'opacity-40 cursor-not-allowed border border-gray-200 dark:border-border-dark text-text-secondary bg-white dark:bg-surface-dark'
-            : chip.active
-            ? 'bg-primary/15 border border-primary/40 text-primary shadow-xs cursor-pointer'
-            : 'bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark text-text-secondary hover:text-ink hover:border-gray-300 dark:hover:border-gray-600 cursor-pointer'
-        ]"
-      >
-        <span class="material-symbols-outlined text-[15px]" aria-hidden="true">{{ chip.icon }}</span>
-        <span>{{ chip.label }}</span>
-        <strong class="font-bold" data-testid="library-chip-count">{{ chip.count === null ? '—' : chip.count.toLocaleString() }}</strong>
-      </button>
+      <template v-for="chip in headerChips" :key="chip.id">
+        <button
+          :disabled="chip.disabled"
+          :title="chip.reason"
+          :aria-pressed="chip.disabled ? undefined : chip.active"
+          :data-testid="`library-chip-${chip.id}`"
+          @click="toggleHeaderChip(chip)"
+          :class="[
+            'flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold transition-all',
+            chip.disabled
+              ? 'opacity-40 cursor-not-allowed border border-gray-200 dark:border-border-dark text-text-secondary bg-white dark:bg-surface-dark'
+              : chip.active
+              ? 'bg-primary/15 border border-primary/40 text-primary shadow-xs cursor-pointer'
+              : 'bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark text-text-secondary hover:text-ink hover:border-gray-300 dark:hover:border-gray-600 cursor-pointer'
+          ]"
+        >
+          <span class="material-symbols-outlined text-[15px]" aria-hidden="true">{{ chip.icon }}</span>
+          <span>{{ chip.label }}</span>
+          <strong class="font-bold" data-testid="library-chip-count">{{ chip.count === null ? '—' : chip.count.toLocaleString() }}</strong>
+        </button>
+
+        <!-- L09 (#457/#466): el chip aplica `only`; este selector permite el
+             modo `include` (mezclar con badge) y volver al defecto `exclude`. -->
+        <label
+          v-if="chip.id === 'quarantine'"
+          class="flex items-center gap-1.5 text-[11px] font-semibold text-text-secondary"
+          title="How quarantine affects the library list and counters"
+        >
+          <span class="sr-only">Quarantine mode</span>
+          <span class="material-symbols-outlined text-[15px]" aria-hidden="true">tune</span>
+          <select
+            v-model="quarantineMode"
+            class="rounded-full border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark px-2 py-1 text-[11px] font-semibold text-text-secondary cursor-pointer"
+            data-testid="library-quarantine-mode"
+          >
+            <option v-for="mode in quarantineModeOptions" :key="mode.value" :value="mode.value">{{ mode.label }}</option>
+          </select>
+        </label>
+      </template>
     </div>
 
     <!-- Collapsible Queue Details Panel (Reconciliation Strip) -->
@@ -1056,6 +1075,23 @@
                   <div class="flex items-center gap-1.5 text-xs text-text-secondary truncate">
                     <span class="truncate">{{ track.artist }} · {{ track.album }}</span>
                     <span v-if="track.bpm" class="px-1.5 py-0.2 text-[9px] font-bold rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 shrink-0" :title="'BPM: ' + Math.round(track.bpm)">{{ Math.round(track.bpm) }} BPM</span>
+                    <!-- L09 (#457/#466): badge bajo `only`/`include`; en el
+                         defecto `exclude` la cuarentena no se lista. -->
+                    <span
+                      v-if="quarantineMode !== 'exclude' && track.quarantined"
+                      class="px-1.5 py-0.2 text-[9px] font-bold rounded bg-warning/10 text-warning border border-warning/30 shrink-0"
+                      data-testid="track-quarantine-badge"
+                      :title="[quarantineReasonLabel(track.quarantineReason), track.quarantineLastSeenAt ? `Last seen ${track.quarantineLastSeenAt}` : null].filter(Boolean).join(' · ')"
+                    >Quarantined</span>
+                    <!-- #108: badge «en playlist» con el número de playlists
+                         vivas; los nombres y cuentas viven en el panel. -->
+                    <span
+                      v-if="track.playlistCount > 0"
+                      class="px-1.5 py-0.2 text-[9px] font-bold rounded bg-primary/10 text-primary border border-primary/20 shrink-0"
+                      data-testid="track-in-playlist-badge"
+                      :data-playlist-count="track.playlistCount"
+                      :title="`In ${track.playlistCount} playlist${track.playlistCount === 1 ? '' : 's'}`"
+                    >{{ track.playlistCount }} <span class="material-symbols-outlined text-[10px] align-middle">queue_music</span></span>
                   </div>
                 </div>
               </div>
@@ -1394,10 +1430,10 @@
 
       <!-- L04 (#101): panel lateral de detalle de pista. Solo lectura de
            metadatos; una sola consulta al abrirse (get_library_track_detail).
-           Escape, el fondo o un cambio de ruta lo cierran. Las secciones de
-           cuarentena y duplicados van deshabilitadas con su motivo mientras
-           #72/#73 no existan: no se simulan. La edición de metadatos vive en
-           /metadata («Abrir ficha»). -->
+           Escape, el fondo o un cambio de ruta lo cierran. La cuarentena
+           muestra su evidencia y permite restaurar la pista; duplicados sigue
+           deshabilitado hasta #73. La edición de metadatos vive en /metadata
+           («Abrir ficha»). -->
       <div v-if="detailTrackId !== null" role="dialog" aria-label="Track detail" class="fixed inset-0 z-50 bg-black/40" data-testid="track-detail-backdrop" @click.self="closeTrackDetail">
         <aside class="absolute right-0 top-0 h-full w-[400px] max-w-full bg-white dark:bg-surface-dark border-l border-gray-200 dark:border-border-dark shadow-xl overflow-y-auto custom-scrollbar text-ink" data-testid="track-detail-panel">
           <div class="sticky top-0 z-10 bg-white dark:bg-surface-dark border-b border-gray-200 dark:border-border-dark px-4 py-3 flex items-start justify-between gap-2">
@@ -1445,9 +1481,16 @@
               <h3 class="text-[11px] font-bold uppercase tracking-wider text-text-secondary mb-2">Accounts &amp; collections</h3>
               <p v-if="detailData.memberships.length === 0" class="text-xs text-gray-400 italic">No library memberships recorded.</p>
               <ul v-else class="space-y-1.5">
-                <li v-for="(membership, idx) in detailData.memberships" :key="`${membership.accountId}-${membership.collection}-${membership.collectionId ?? 'fav'}-${idx}`" class="flex items-center justify-between gap-2 text-xs">
+                <li v-for="(membership, idx) in detailData.memberships" :key="`${membership.accountId}-${membership.collection}-${membership.collectionId ?? 'fav'}-${idx}`" class="flex items-center justify-between gap-2 text-xs" data-testid="track-detail-membership">
                   <span class="truncate">{{ membership.displayName || `Account ${membership.accountId}` }} <span class="text-text-secondary">({{ membership.serviceName }})</span></span>
-                  <span class="text-text-secondary text-right shrink-0">{{ membership.collection === 'playlist' ? `playlist: ${membership.collectionName ?? ''}` : 'favorite' }}</span>
+                  <span class="text-text-secondary text-right shrink-0">
+                    {{ membership.collection === 'playlist' ? `playlist: ${membership.collectionName ?? ''}` : 'favorite' }}
+                    <!-- #108: posición y fechas de la aparición de #77. -->
+                    <span v-if="membership.position !== null" class="ml-1 text-text-secondary" data-testid="track-detail-membership-position">#{{ membership.position }}</span>
+                    <span v-if="membership.firstSeenAt || membership.lastSeenAt" class="block text-[10px]" data-testid="track-detail-membership-dates">
+                      {{ [membership.firstSeenAt ? `first ${membership.firstSeenAt}` : null, membership.lastSeenAt ? `last ${membership.lastSeenAt}` : null].filter(Boolean).join(' · ') }}
+                    </span>
+                  </span>
                 </li>
               </ul>
             </section>
@@ -1474,10 +1517,61 @@
               </dl>
             </section>
 
-            <!-- Facetas deshabilitadas con su motivo (#72/#73): no se simulan -->
-            <section class="px-4 py-3 border-b border-gray-100 dark:border-border-dark/50 opacity-60" data-testid="track-detail-quarantine-disabled">
-              <h3 class="text-[11px] font-bold uppercase tracking-wider text-text-secondary mb-1">Quarantine</h3>
-              <p class="text-xs text-gray-400 italic">Unavailable: sync quarantine (reason and last seen) arrives with #72/L09.</p>
+            <!-- L09 (#457/#466): evidencia de cuarentena y restauración por
+                 pista. Con una pertenencia viva y otra marcada, la pista sigue
+                 visible y aquí se dice qué cuenta/playlist ya no la devuelve. -->
+            <section class="px-4 py-3 border-b border-gray-100 dark:border-border-dark/50" data-testid="track-detail-quarantine">
+              <h3 class="text-[11px] font-bold uppercase tracking-wider text-text-secondary mb-2">Quarantine</h3>
+              <template v-if="detailHasQuarantine">
+                <p
+                  v-if="detailQuarantinePartial"
+                  class="text-xs text-warning mb-2"
+                  data-testid="track-detail-quarantine-partial"
+                >
+                  Still live in {{ detailLiveMemberships.length }} account(s)/collection(s), but these no longer return it:
+                </p>
+                <p v-else class="text-xs text-warning mb-2" data-testid="track-detail-quarantine-summary">
+                  No live membership remains; these accounts or playlists no longer return it:
+                </p>
+                <ul
+                  v-if="detailQuarantinedMemberships.length"
+                  class="space-y-1.5 mb-2"
+                  data-testid="track-detail-quarantine-memberships"
+                >
+                  <li
+                    v-for="(membership, idx) in detailQuarantinedMemberships"
+                    :key="`${membership.accountId}-${membership.collection}-${membership.collectionId ?? 'fav'}-${idx}`"
+                    class="flex items-start justify-between gap-2 text-xs"
+                    data-testid="track-detail-quarantine-membership"
+                  >
+                    <span class="min-w-0 truncate">
+                      {{ membership.displayName || `Account ${membership.accountId}` }}
+                      <span class="text-text-secondary">({{ membership.serviceName }})</span>
+                    </span>
+                    <span class="text-text-secondary text-right shrink-0">
+                      {{ membershipCollectionLabel(membership) }} no longer returns this track
+                    </span>
+                  </li>
+                </ul>
+                <p v-if="detailData.quarantine" class="text-xs text-text-secondary mb-2" data-testid="track-detail-quarantine-reason">
+                  {{ quarantineReasonLabel(detailData.quarantine.reason) }}
+                  <template v-if="detailData.quarantine.collectionName"> · {{ detailData.quarantine.collectionName }}</template>
+                  <template v-if="detailData.quarantine.lastSeenAt"> · last seen {{ detailData.quarantine.lastSeenAt }}</template>
+                </p>
+                <button
+                  type="button"
+                  class="w-full px-3 py-1.5 rounded-lg text-xs font-medium bg-warning/10 text-warning hover:bg-warning/20 transition-colors flex items-center justify-center gap-1 disabled:opacity-50"
+                  data-testid="track-detail-restore-quarantine"
+                  :disabled="restoringQuarantine"
+                  @click="panelRestoreQuarantine"
+                >
+                  <span class="material-symbols-outlined text-[16px]">restore</span>
+                  {{ restoringQuarantine ? 'Restoring…' : 'Restore from quarantine' }}
+                </button>
+              </template>
+              <p v-else class="text-xs text-gray-400 italic" data-testid="track-detail-quarantine-none">
+                No quarantine evidence: the provider still returns every account and collection listed here.
+              </p>
             </section>
             <section class="px-4 py-3 border-b border-gray-100 dark:border-border-dark/50 opacity-60" data-testid="track-detail-duplicates-disabled">
               <h3 class="text-[11px] font-bold uppercase tracking-wider text-text-secondary mb-1">Duplicates</h3>
@@ -1540,6 +1634,7 @@ import type {
   LibraryActionSummary,
   LibraryMetadataEditField,
   LibraryMetadataEditFields,
+  QuarantineMode,
 } from '@/api/types'
 import { addToQueue, addBatchToQueue, enqueueEligibleBatch, queueApi } from '@/api/queue'
 import { playlistsApi } from '@/api/playlists'
@@ -1722,6 +1817,9 @@ const filterPills: Array<{ id: string; label: string; disabled?: boolean; reason
   { id: 'failed', label: 'Failed' },
   { id: 'notDownloaded', label: 'Not Downloaded' },
   { id: 'favorites', label: 'Favorites' },
+  // #108: pertenencia viva a una playlist (aparición de #77, fila legacy o
+  // pertenencia L00). La píldora escribe `inPlaylists=true` en el contrato.
+  { id: 'inPlaylist', label: 'In Playlist' },
   { id: 'flac', label: 'Hi-Res (FLAC)' },
   { id: 'mp3', label: 'Lossy (MP3)' },
   { id: 'multiSource', label: 'Multi-Source', disabled: true, reason: 'Not available: the server query (L01) has no multi-source dimension; service badges arrive with L03' },
@@ -1731,6 +1829,17 @@ const filterPills: Array<{ id: string; label: string; disabled?: boolean; reason
 ]
 
 const activeFilters = ref(['all'])
+
+// L09 (#457/#466): la cuarentena tiene su propio chip y selector de modo. El
+// defecto `exclude` la mantiene fuera del total y de los contadores; `only`
+// pide el conjunto «ya no está» y `include` mezcla ambas con badge. La
+// dimensión viaja en cada LibraryQuery construida por la vista.
+const quarantineMode = ref<QuarantineMode>('exclude')
+const quarantineModeOptions: Array<{ value: QuarantineMode; label: string }> = [
+  { value: 'exclude', label: 'Hide quarantined' },
+  { value: 'only', label: 'Only quarantined' },
+  { value: 'include', label: 'Show all' },
+]
 
 // FE-10: the deep-link 'quality' filter is not a pill, so the pills row cannot
 // show it as selected — and any single active filter was hidden from the bar
@@ -1905,6 +2014,8 @@ interface Track {
   artGradient: string
   services: string[]
   importedFrom: string | null
+  /** #108: número de playlists vivas a las que pertenece la pista. */
+  playlistCount: number
   downloadedFrom: string | null
   availableServices: string[]
   availabilitySummary: string | null
@@ -1925,6 +2036,10 @@ interface Track {
   duration: string
   isFavorite: boolean
   isPlaying: boolean
+  /** L09 (#457): alguna pertenencia de esta pista está en cuarentena. */
+  quarantined: boolean
+  quarantineReason: string | null
+  quarantineLastSeenAt: string | null
   // Route 2 (2026-10-18): identifies the favorited release when the same track
   // appears once per release in the expanded favorites list.
   editionItemId?: string | null
@@ -1961,6 +2076,7 @@ function mapToTrack(item: LibraryTrack, index: number): Track {
     artGradient: artDisplay,
     services: servicesList,
     importedFrom: item.imported_from || null,
+    playlistCount: item.playlist_count ?? 0,
     downloadedFrom: item.downloaded_from || null,
     availableServices: availableList,
     availabilitySummary: item.availability_summary || null,
@@ -1980,6 +2096,9 @@ function mapToTrack(item: LibraryTrack, index: number): Track {
     duration: `${mins}:${secs.toString().padStart(2, '0')}`,
     isFavorite: !!item.is_favorite,
     isPlaying: false,
+    quarantined: item.quarantined === true,
+    quarantineReason: item.quarantine_reason ?? null,
+    quarantineLastSeenAt: item.quarantine_last_seen_at ?? null,
     editionItemId: item.edition_item_id ?? null,
   };
 }
@@ -2081,6 +2200,7 @@ function currentLibraryState(): LibraryUrlState {
     qualityBuckets,
     favoritesOnly: filters.includes('favorites'),
     duplicates: filters.includes('duplicates') ? 'only' : null,
+    inPlaylists: filters.includes('inPlaylist') ? true : null,
   };
 }
 
@@ -2095,9 +2215,9 @@ function buildLibraryQuery(offset: number, limit: number | null): LibraryQuery {
     favoritesOnly: state.favoritesOnly,
     downloadStatuses: state.downloadStatuses,
     qualityBuckets: state.qualityBuckets,
-    inPlaylists: null,
+    inPlaylists: state.inPlaylists,
     duplicates: state.duplicates,
-    quarantine: 'exclude',
+    quarantine: quarantineMode.value,
     genre: [],
     sort: state.sort,
     direction: state.direction,
@@ -2203,6 +2323,7 @@ function filtersFromState(state: LibraryUrlState, legacyLabel: string | null): s
   if (state.downloadStatuses.includes('not_downloaded')) filters.push('notDownloaded');
   if (state.favoritesOnly) filters.push('favorites');
   if (state.duplicates === 'only') filters.push('duplicates');
+  if (state.inPlaylists === true) filters.push('inPlaylist');
   let buckets = state.qualityBuckets;
   if (legacyLabel !== null) {
     // FE-10 legacy con etiqueta: representación exacta, sin colapsar los
@@ -2235,9 +2356,9 @@ function filtersFromState(state: LibraryUrlState, legacyLabel: string | null): s
 // SIN la condición del propio chip (los contadores de L01 vienen con la
 // primera página y la vista los conserva al paginar): el número del chip
 // coincide con el total que se ve al aplicarlo. El chip Álbumes (L07, #104)
-// cuenta álbumes distintos con pistas vivas y navega a su lista. Artistas,
-// descargadas y duplicados aplican o navegan; cuarentena sigue deshabilitada
-// con su motivo (#72) — el contador que no existe se muestra como '—'.
+// cuenta álbumes distintos con pistas vivas y navega a su lista. Artistas y
+// duplicados aplican o navegan; cuarentena (L09, #457/#466) aplica `only` y
+// comparte su dimensión con el selector de modo de al lado.
 type HeaderChipId = 'albums' | 'artists' | 'downloaded' | 'quarantine' | 'duplicates';
 
 interface HeaderChip {
@@ -2291,10 +2412,16 @@ const headerChips = computed<HeaderChip[]>(() => [
     id: 'quarantine',
     label: 'Quarantine',
     icon: 'rule',
-    disabled: true,
-    reason: 'Pending: #72 defines the quarantine table and L09 wires the library to it',
-    count: null,
-    active: false,
+    // L09 (#457/#466): el contador es el conjunto `only` con el filtro
+    // actual; el chip aplica ese modo y el selector de al lado permite
+    // mezclar (`include`) o volver al defecto (`exclude`).
+    disabled: false,
+    reason:
+      quarantineMode.value === 'exclude'
+        ? 'Show the tracks the provider no longer returns (quarantine is hidden by default)'
+        : 'Quarantine filter is on; use the mode selector to hide it again',
+    count: libraryCounts.value?.quarantine ?? null,
+    active: quarantineMode.value !== 'exclude',
   },
   {
     id: 'duplicates',
@@ -2320,6 +2447,11 @@ function toggleHeaderChip(chip: HeaderChip) {
   }
   if (chip.id === 'downloaded' || chip.id === 'duplicates') {
     toggleFilter(chip.id);
+  }
+  if (chip.id === 'quarantine') {
+    // El clic del chip aplica/retira `only`; el selector de al lado cubre
+    // `include`. Ambos escriben la MISMA dimensión de la consulta.
+    quarantineMode.value = quarantineMode.value === 'exclude' ? 'only' : 'exclude';
   }
 }
 
@@ -2514,11 +2646,22 @@ loadPlaylists();
 async function addTrackToPlaylist(playlistId: number, trackId: number) {
   try {
     const track = tracks.value.find(t => t.id === trackId);
-    await libraryApi.addToPlaylist(playlistId, [trackId]);
+    // #108: añadir desde la biblioteca pasa por el runner de acciones (L05),
+    // que es idempotente y no duplica la pista en la playlist. No hay un
+    // camino de escritura paralelo desde la vista.
+    const summary = await libraryApi.runLibraryAction(
+      { mode: 'ids', ids: [trackId] },
+      { action: 'add_to_playlist', playlistId }
+    );
     closeContextMenu();
     await reconcilePlaylistCounts();
-    // L-02: the track was indeed added, but the user got no feedback.
-    toast.success('Added to playlist', `"${track?.title ?? 'Track'}" added`);
+    if (summary.succeeded > 0) {
+      toast.success('Added to playlist', `"${track?.title ?? 'Track'}" added`);
+    } else if (summary.skipped > 0) {
+      toast.info('Already in playlist', `"${track?.title ?? 'Track'}" is already in that playlist`);
+    } else {
+      toast.error('Failed to add to playlist', summary.errors[0]?.message ?? 'No track was added');
+    }
   } catch (error) {
     console.error('Failed to add to playlist:', error);
     toast.error('Failed to add to playlist', String(error));
@@ -3250,6 +3393,33 @@ function downloadStatusLabel(status: Track['downloadStatus']): string {
   }
 }
 
+/** L09 (#457): motivos estables de `sync_quarantine` → texto del panel. */
+function quarantineReasonLabel(reason: string | null | undefined): string {
+  switch (reason) {
+    case 'favorite_removed': return 'No longer in favorites'
+    case 'playlist_track_removed': return 'No longer in the playlist'
+    case 'playlist_removed': return 'Playlist no longer returned'
+    case 'album_removed': return 'Album no longer returned'
+    case 'artist_removed': return 'Artist no longer returned'
+    case 'purchase_removed': return 'Purchase no longer returned'
+    case 'library_removed': return 'Library no longer returned'
+    default: return reason ? `No longer returned (${reason})` : 'No longer returned'
+  }
+}
+
+/** Colección de una pertenencia con su nombre local, para el panel. */
+function membershipCollectionLabel(membership: { collection: string; collectionName: string | null }): string {
+  const name = membership.collectionName ? ` "${membership.collectionName}"` : ''
+  switch (membership.collection) {
+    case 'playlist': return `playlist${name}`
+    case 'album': return `album${name}`
+    case 'artist': return `artist${name}`
+    case 'purchase': return 'purchases'
+    case 'library': return 'library'
+    default: return 'favorites'
+  }
+}
+
 /** Calidad efectiva del fichero; si el backend aún no la proyecta (filas
  * antiguas o fixtures), cae al formato que ya mostraba la columna. */
 function effectiveQuality(track: Track): string {
@@ -3729,6 +3899,12 @@ watch(() => activeFilters.value.includes('quality'), (hasQuality) => {
   }
 })
 
+// El modo de cuarentena es una dimensión más de la consulta: cambiarlo pide
+// la primera página (contadores incluidos) y conserva el resto del filtro.
+watch(quarantineMode, () => {
+  scheduleLibraryReload()
+})
+
 function handleKeydown(event: KeyboardEvent) {
   const target = event.target as HTMLElement
   if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
@@ -3894,6 +4070,62 @@ const panelHasDownload = computed<boolean>(() => {
   const download = detailData.value?.download
   return !!download && (download.status === 'downloaded' || !!download.filePath)
 })
+
+// L09 (#457/#466): el panel distingue las pertenencias vivas de las que el
+// proveedor ya no devuelve. Con una viva y otra marcada la pista sigue
+// visible y el panel dice QUÉ cuenta o playlist dejó de devolverla.
+const detailQuarantinedMemberships = computed(() =>
+  (detailData.value?.memberships ?? []).filter((membership) => membership.quarantined)
+)
+const detailLiveMemberships = computed(() =>
+  (detailData.value?.memberships ?? []).filter((membership) => !membership.quarantined)
+)
+const detailHasQuarantine = computed(() => {
+  const detail = detailData.value
+  return !!detail && (detail.quarantine !== null || detailQuarantinedMemberships.value.length > 0)
+})
+const detailQuarantinePartial = computed(
+  () => detailLiveMemberships.value.length > 0 && detailQuarantinedMemberships.value.length > 0
+)
+const restoringQuarantine = ref(false)
+
+/** Restaura UNA pista desde la cuarentena. La confirmación es explícita y
+ * nombra las cuentas/playlists afectadas; el servidor recibe `confirm: true`.
+ * Solo retira marcas de `sync_quarantine`: ni pista, ni fuentes, ni
+ * pertenencias, ni audio. */
+async function panelRestoreQuarantine() {
+  const track = panelTrack.value
+  const detail = detailData.value
+  if (!track || !detail || restoringQuarantine.value) return
+  const affected = detailQuarantinedMemberships.value.map(
+    (membership) =>
+      `${membership.displayName || `Account ${membership.accountId}`} (${membership.serviceName}) — ${membershipCollectionLabel(membership)}`
+  )
+  const cause = detail.quarantine
+    ? `${quarantineReasonLabel(detail.quarantine.reason)}${detail.quarantine.collectionName ? `: ${detail.quarantine.collectionName}` : ''}`
+    : 'Quarantine marks recorded by the provider'
+  const affectedText = affected.length
+    ? `\n\nNo longer returned by:\n${affected.map((line) => `• ${line}`).join('\n')}`
+    : ''
+  const message =
+    `Restore "${track.title}" from quarantine?\n\n` +
+    `Cause: ${cause}${affectedText}\n\n` +
+    'Only the quarantine marks are removed. The track, its sources, its memberships and its audio are kept.'
+  if (!window.confirm(message)) return
+  restoringQuarantine.value = true
+  try {
+    const result = await libraryApi.restoreTrackFromQuarantine({ trackId: track.id, confirm: true })
+    toast.success(
+      'Restored from quarantine',
+      `${result.membershipsRestored} membership mark(s) and ${result.playlistSourcesRestored} playlist source mark(s) removed`
+    )
+    await refreshPanelAndList()
+  } catch (error) {
+    toast.error('Could not restore from quarantine', String(error))
+  } finally {
+    restoringQuarantine.value = false
+  }
+}
 
 async function openTrackDetail(trackId: number) {
   detailTrackId.value = trackId
