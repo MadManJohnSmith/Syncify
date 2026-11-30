@@ -25,7 +25,11 @@ pub const APPLE_MUSIC_BASE_URL_ENV: &str = "SYNCIFY_APPLE_MUSIC_BASE_URL";
 
 /// Base URL every client starts from: the mock server when the test seam is
 /// set, the public MusicKit API otherwise.
-fn base_url_from_env() -> String {
+///
+/// Público porque el adaptador de búsqueda de catálogo (`services::
+/// catalog_search`) firma sus propias peticiones con la misma costura, igual
+/// que el resto de adaptadores: así el mock de los tests sirve a ambos.
+pub fn base_url_from_env() -> String {
     std::env::var(APPLE_MUSIC_BASE_URL_ENV)
         .ok()
         .map(|base| base.trim().trim_end_matches('/').to_string())
