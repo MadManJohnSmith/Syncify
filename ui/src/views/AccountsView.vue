@@ -854,8 +854,8 @@
             <!-- Modal Header -->
             <div class="px-6 py-4 border-b border-gray-200 dark:border-border-dark flex items-center justify-between">
               <div class="flex items-center gap-3">
-                <div :class="['h-10 w-10 rounded-xl flex items-center justify-center text-xl', selectedService?.bgClass]">
-                  {{ selectedService?.icon }}
+                <div :class="['h-10 w-10 rounded-xl flex items-center justify-center shrink-0', selectedService?.bgClass]">
+                  <span class="material-symbols-outlined text-[22px]">{{ selectedService?.icon }}</span>
                 </div>
                 <h3 class="font-semibold text-gray-900 dark:text-white text-lg">{{ selectedService?.name }} Settings</h3>
               </div>
