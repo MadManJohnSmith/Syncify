@@ -2,7 +2,7 @@
 # prepush-check.sh — puerta previa al push: las banderas de CI, en caliente.
 #
 #   tools/prepush-check.sh               fmt + clippy (~2 min con caché caliente)
-#   tools/prepush-check.sh --with-tests  añade cargo test completo (~15 min)
+#   tools/prepush-check.sh --with-tests  añade la suite completa con nextest y los doctests
 #   tools/prepush-check.sh --force       no salta cargo aunque el diff sea solo docs
 #
 # Si el diff contra el upstream (o contra origin/dev si la rama no tiene
@@ -95,8 +95,10 @@ echo "==> cargo clippy --workspace --all-targets --locked -- -D warnings"
 cargo clippy --workspace --all-targets --locked -- -D warnings
 
 if [ "$run_tests" -eq 1 ]; then
-    echo "==> cargo test --workspace --locked --no-fail-fast"
-    cargo test --workspace --locked --no-fail-fast
+    echo "==> cargo nextest run --workspace --locked --no-fail-fast"
+    cargo nextest run --workspace --locked --no-fail-fast
+    echo "==> cargo test --workspace --locked --doc"
+    cargo test --workspace --locked --doc
 fi
 
 echo "Puerta pre-push en verde."

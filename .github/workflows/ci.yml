@@ -176,6 +176,11 @@ jobs:
       with:
         components: clippy, rustfmt
       if: contains(fromJSON(needs.changed.outputs.areas), 'rust')
+    - name: Instalar cargo-nextest fijado
+      uses: taiki-e/install-action@v2
+      with:
+        tool: cargo-nextest@0.9.151
+      if: contains(fromJSON(needs.changed.outputs.areas), 'rust')
     - name: Cache de artefactos cargo (workspace virtual de la raiz)
       uses: Swatinem/rust-cache@v2
       with:
@@ -222,8 +227,10 @@ jobs:
     # (SetWindowSubclass y compania, via tao/wry). Mismo problema y misma cura
     # que la guardia del keyring en build-windows.yml: compilar sin ejecutar,
     # embeber el manifiesto v6 con mt.exe en cada exe de deps/ y correr.
+    # En Linux el mismo paso compila con red antes de que la suite corra en un
+    # namespace sin red (ver «Suite de tests completa (sin red)»).
     - name: Compilar binarios de test sin ejecutar (base del manifiesto comctl32)
-      if: contains(fromJSON(needs.changed.outputs.areas), 'rust') && runner.os == 'Windows'
+      if: contains(fromJSON(needs.changed.outputs.areas), 'rust')
       run: cargo test --workspace --locked --no-run
     - name: Embeber manifiesto comctl32 v6 en los exe de test
       if: contains(fromJSON(needs.changed.outputs.areas), 'rust') && runner.os == 'Windows'
@@ -247,13 +254,30 @@ jobs:
           $patched++
         }
         Write-Host "Manifiesto embebido en $patched exe de test"
+    # La suite corre con cargo-nextest: los mismos tests que `cargo test
+    # --workspace`, pero los binarios en paralelo (con `cargo test` iban uno
+    # tras otro: 35 de los 40 min de la pata ubuntu). batch_50 va serializado
+    # por `.config/nextest.toml`. --workspace: desde `src-tauri` sin la bandera
+    # solo se ejecutaba ese paquete. --no-fail-fast: un binario rojo no tapa a
+    # los demas. --failure-output final: la salida de los tests que fallan
+    # queda al final del log, donde la ve quien lee la cola.
+    - name: Abrir namespaces de usuario sin privilegios
+      if: contains(fromJSON(needs.changed.outputs.areas), 'rust') && runner.os == 'Linux'
+      # Ubuntu 24.04 los restringe con AppArmor; `unshare -rn` los necesita.
+      run: sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+    - name: Suite de tests completa (sin red)
+      # AGENTS.md: todo corre sin red salvo los tests `#[ignore]`. Aqui se
+      # comprueba: la suite corre en un network namespace con solo loopback
+      # (los mocks HTTP locales siguen funcionando) y un test que salga a la
+      # red falla siempre en Linux, no a veces en Windows.
+      if: contains(fromJSON(needs.changed.outputs.areas), 'rust') && runner.os == 'Linux'
+      run: unshare -rn sh -c 'ip link set lo up && exec cargo nextest run --workspace --locked --no-fail-fast --failure-output final --status-level fail --offline'
     - name: Suite de tests completa
-      # --workspace (el comando canonico del AGENTS.md): desde `src-tauri` el
-      # `cargo test` sin bandera solo ejecutaba ese paquete; los tests de los
-      # crates/ del workspace nunca llegaban a CI. --no-fail-fast: un binario
-      # de test que falle no tapa el resultado de los demas, la evidencia es
-      # completa por corrida en las dos patas del matrix.
-      run: cargo test --workspace --locked --no-fail-fast
+      if: contains(fromJSON(needs.changed.outputs.areas), 'rust') && runner.os == 'Windows'
+      run: cargo nextest run --workspace --locked --no-fail-fast --failure-output final --status-level fail
+    - name: Doctests
+      # nextest no ejecuta doctests; `cargo test --workspace` si lo hacia.
+      run: cargo test --workspace --locked --doc
       if: contains(fromJSON(needs.changed.outputs.areas), 'rust')
     - name: batch_50_audit_test serializado (--test-threads=1)
       timeout-minutes: 10

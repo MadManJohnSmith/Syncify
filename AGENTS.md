@@ -27,15 +27,20 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/syncify-target-$(basen
 cargo check --workspace --all-targets --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo fmt --all -- --check
-cargo test --workspace --locked --no-fail-fast   # 416 objetivos de test: recuento real
+cargo nextest run --workspace --locked --no-fail-fast   # 416 objetivos de test: recuento real
+cargo test --workspace --locked --doc   # nextest no corre doctests
 cargo test --locked --test batch_50_audit_test -- --test-threads=1
 npm --prefix ui run build && npm --prefix ui run test:run                  # 196 ficheros de test UI
-.venv/bin/python -m unittest discover -s scripts/tests                    # 499 tests (2 skipped)
+.venv/bin/python -m unittest discover -s scripts/tests                    # 503 tests (2 skipped)
 
 ```
 
-Todo corre sin red salvo los 15 tests `#[ignore]`, que necesitan servicios reales.
-No los des-ignores en CI ni añadas `--skip`.
+Todo corre sin red salvo los 17 tests `#[ignore]`, que necesitan servicios reales.
+No los des-ignores en CI ni añadas `--skip`. La pata Ubuntu del CI lo comprueba:
+corre la suite en un namespace sin red (`unshare -rn`, solo loopback), así que un
+test que salga a la red sin `#[ignore]` falla ahí. En local:
+`unshare -rn sh -c 'ip link set lo up && exec cargo nextest run --workspace --locked --offline'`
+tras compilar con red.
 
 ### Cifras del AGENTS.md
 

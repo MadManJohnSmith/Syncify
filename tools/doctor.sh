@@ -19,6 +19,12 @@ else
   warn "cargo no esta en PATH: fmt, check, clippy y tests corren solo en CI"
 fi
 
+if cargo nextest --version >/dev/null 2>&1; then
+  ok "cargo-nextest instalado ($(cargo nextest --version 2>/dev/null | head -1))"
+else
+  warn "cargo-nextest no esta instalado: la suite (cargo nextest run) corre solo en CI; instala con 'cargo install cargo-nextest --locked'"
+fi
+
 if pkg-config --exists webkit2gtk-4.1 2>/dev/null && pkg-config --exists javascriptcoregtk-4.1 2>/dev/null; then
   ok "webkit2gtk-4.1 y javascriptcoregtk-4.1: check/clippy locales posibles"
 else
