@@ -2,8 +2,8 @@
  * Etiqueta humana de la capacidad real de un proveedor de catálogo (#146).
  *
  * El backend decide qué puede hacer cada servicio; la vista solo lo muestra.
- * Spotify, Deezer y SoundCloud, por ejemplo, son catálogo puro: buscar y abrir
- * fichas sí, reproducir y descargar no.
+ * Spotify, Deezer, SoundCloud y Apple Music, por ejemplo, son catálogo puro:
+ * buscar y abrir fichas sí, reproducir y descargar no.
  */
 import type { CatalogProviderSearch } from '@/api/types/catalogSearch'
 

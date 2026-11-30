@@ -248,6 +248,49 @@ impl CatalogSearchProvider for FakeSoundCloud {
     }
 }
 
+struct FakeAppleMusic;
+
+impl CatalogSearchProvider for FakeAppleMusic {
+    fn service_name(&self) -> &'static str {
+        "apple_music"
+    }
+
+    fn supports_stream(&self) -> bool {
+        false
+    }
+
+    fn supports_download(&self) -> bool {
+        false
+    }
+
+    fn search_tracks<'a>(
+        &'a self,
+        _account_id: Option<i64>,
+        _query: &'a str,
+        _page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogTrack>> {
+        Box::pin(async move { Ok(page_of(vec![track("am-1", Some("Discovery"))])) })
+    }
+
+    fn search_albums<'a>(
+        &'a self,
+        _account_id: Option<i64>,
+        _query: &'a str,
+        _page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogAlbum>> {
+        Box::pin(async move { Ok(page_of(vec![album("am-alb-1", Some("Daft Punk"))])) })
+    }
+
+    fn search_artists<'a>(
+        &'a self,
+        _account_id: Option<i64>,
+        _query: &'a str,
+        _page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogArtist>> {
+        Box::pin(async move { Ok(page_of(vec![artist("am-art-1", "Daft Punk")])) })
+    }
+}
+
 async fn gateway_with_fake(
     db: &SqlitePool,
     tracks: Result<CatalogPage<CatalogTrack>, CatalogSearchError>,
@@ -458,6 +501,36 @@ async fn soundcloud_returns_the_three_kinds_but_reports_no_stream_or_download() 
     assert!(
         !soundcloud.supports_download,
         "aunque la semilla marca soundcloud con supports_download = 1, el adaptador no tiene motor de descarga"
+    );
+}
+
+#[tokio::test]
+async fn apple_music_returns_the_three_kinds_but_reports_no_stream_or_download() {
+    let db = test_db().await;
+    let mut gateway = CatalogSearchGateway::without_providers(db.clone());
+    gateway.register_provider(Arc::new(FakeAppleMusic));
+
+    let response =
+        perform_catalog_search(&db, &gateway, "daft punk", CatalogPageRequest::default())
+            .await
+            .expect("search response");
+
+    let apple_music = response.providers.first().expect("apple music entry");
+    assert_eq!(apple_music.provider, "apple_music");
+    assert!(
+        apple_music.service_id.is_some_and(|id| id > 0),
+        "apple_music tiene fila en services"
+    );
+    assert!(apple_music.tracks.is_ok(), "pistas");
+    assert!(apple_music.albums.is_ok(), "álbumes");
+    assert!(apple_music.artists.is_ok(), "artistas");
+    assert!(
+        !apple_music.supports_playback,
+        "Apple Music no entrega stream: la UI no debe ofrecer reproducir ni encolar"
+    );
+    assert!(
+        !apple_music.supports_download,
+        "apple_music está sembrado con supports_download = 0: la UI no ofrece descargar"
     );
 }
 

@@ -305,7 +305,7 @@ function isEmptyAndHealthy(provider: CatalogProviderSearch): boolean {
     && sections(provider).every(section => (section.page?.items.length ?? 0) === 0)
 }
 
-/** Capacidad real del proveedor; Spotify se muestra como catálogo puro. */
+/** Capacidad real del proveedor; Spotify y Apple Music se muestran como catálogo puro. */
 function capabilityLabel(provider: CatalogProviderSearch): string {
   return catalogCapabilityLabel(provider)
 }
