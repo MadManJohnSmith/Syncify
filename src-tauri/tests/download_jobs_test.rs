@@ -722,3 +722,23 @@ async fn clear_terminal_jobs_keeps_running_ones() {
         "el terminal cayó"
     );
 }
+
+// ── #487: lotes enumerados con kind de colección ─────────────────────────────
+
+#[tokio::test]
+async fn enumerated_collection_kinds_create_and_enqueue_track_ids() {
+    for kind in ["album", "artist", "playlist"] {
+        let pool = migrated_pool().await;
+        let ids = insert_tracks(&pool, 2).await;
+        let mut req = selection_request(ids.clone());
+        req.kind = kind.to_string();
+
+        let (job_id, rows) = enqueue_job(&pool, &req).await;
+        assert_eq!(
+            rows, ids,
+            "{kind}: encola exactamente las pistas enumeradas"
+        );
+        let row = jobs::get_job(&pool, job_id).await.expect("job row");
+        assert_eq!(row.kind, kind, "el job conserva su semántica");
+    }
+}
