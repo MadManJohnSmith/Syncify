@@ -33,11 +33,22 @@
 //! `supports_download = false`: en esta beta Deezer solo cataloga, así que la
 //! UI no ofrece reproducir, encolar ni descargar sus resultados.
 //!
+//! El adaptador SoundCloud (#144) usa el token OAuth de la cuenta resuelta y
+//! los endpoints `/search/tracks`, `/search/albums` y `/search/users` (las
+//! «artistas» de SoundCloud son cuentas de usuario). Reutiliza el track del
+//! cliente [`crate::services::soundcloud`], que ya conoce la atribución de
+//! sello/subidor y el ISRC de `publisher_metadata`. Declara
+//! `supports_stream = false` y `supports_download = false`: el motor nativo de
+//! stream y descarga de SoundCloud sigue pendiente (D12, #124), así que la UI
+//! muestra sus resultados como catálogo y no ofrece acciones que la beta no
+//! puede ejecutar.
+//!
 //! La costura `SYNCIFY_QOBUZ_API_BASE` (la misma que usan el resto de brazos
 //! Qobuz) permite apuntar el adaptador a un proveedor simulado en los tests.
 //! Tidal usa `TIDAL_API_BASE_URL`, la misma variable que los demás brazos del
-//! servicio, y Deezer `SYNCIFY_DEEZER_PUBLIC_API_BASE`. Los fixtures viven en
-//! este fichero: ninguna prueba sale a la red.
+//! servicio, Deezer `SYNCIFY_DEEZER_PUBLIC_API_BASE` y SoundCloud
+//! `SYNCIFY_SOUNDCLOUD_API_BASE` (la del cliente del servicio). Los fixtures
+//! viven en este fichero: ninguna prueba sale a la red.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -56,6 +67,9 @@ use super::qobuz::{
     get_qobuz_app_id, QobuzArtist, QobuzImage, QobuzTrack, QOBUZ_API_BASE, QOBUZ_API_BASE_ENV,
 };
 use super::rate_limiter::{penalize_on_rate_limit, DEFAULT_429_PENALTY, GLOBAL_RATE_LIMITER};
+use super::soundcloud::{
+    normalize_soundcloud_artwork_url, SoundCloudTrack, SoundCloudUser, SOUNDCLOUD_API_BASE_ENV,
+};
 use super::spotify::{SpotifyAlbum, SpotifyImage, SpotifyTrack, SPOTIFY_API_BASE};
 use super::tidal::{get_tidal_cover_url, TidalAlbum, TidalTrack};
 use super::tidal_pipeline::TidalGuiCredentials;
@@ -288,12 +302,13 @@ impl<T> CatalogSection<T> {
 pub struct CatalogProviderResponse {
     pub provider: String,
     pub account_id: Option<i64>,
-    /// Capacidad declarada por el adaptador. Spotify y Deezer son catálogo
-    /// puro: no entregan stream, así que la UI no debe ofrecer reproducir ni
-    /// encolar.
+    /// Capacidad declarada por el adaptador. Spotify, Deezer y SoundCloud
+    /// son catálogo puro: no entregan stream, así que la UI no debe ofrecer
+    /// reproducir ni encolar.
     pub supports_stream: bool,
-    /// `true` solo si el adaptador puede entregar una descarga. Deezer y
-    /// Spotify la desactivan aunque su fila de `services` diga lo contrario.
+    /// `true` solo si el adaptador puede entregar una descarga. Spotify,
+    /// Deezer y SoundCloud la desactivan aunque su fila de `services` diga lo
+    /// contrario.
     pub supports_download: bool,
     pub tracks: CatalogSection<CatalogTrack>,
     pub albums: CatalogSection<CatalogAlbum>,
@@ -350,9 +365,9 @@ pub trait CatalogSearchProvider: Send + Sync {
     fn service_name(&self) -> &'static str;
 
     /// `true` si el adaptador puede entregar una entrada efímera reproducible.
-    /// Un proveedor de catálogo puro (Spotify o Deezer) devuelve `false`: sus
-    /// resultados se pueden ver, pero no suenan porque no hay stream. Por
-    /// defecto se asume que el proveedor sí suena.
+    /// Un proveedor de catálogo puro (Spotify, Deezer o SoundCloud) devuelve
+    /// `false`: sus resultados se pueden ver, pero no suenan porque no hay
+    /// stream. Por defecto se asume que el proveedor sí suena.
     fn supports_stream(&self) -> bool {
         true
     }
@@ -360,8 +375,9 @@ pub trait CatalogSearchProvider: Send + Sync {
     /// `true` si el adaptador puede entregar una descarga. La fila de
     /// `services` dice si el servicio es destino de descarga en abstracto; este
     /// método es la capacidad que el adaptador de catálogo ya puede ejecutar
-    /// hoy. Deezer todavía no tiene motor nativo en esta beta, así que lo
-    /// declara falso aunque su fila sembrada lo marque como destino.
+    /// hoy. Deezer y SoundCloud todavía no tienen motor nativo en esta beta,
+    /// así que lo declaran falso aunque su fila sembrada los marque como
+    /// destinos.
     fn supports_download(&self) -> bool {
         true
     }
@@ -399,10 +415,10 @@ pub struct CatalogSearchGateway {
 }
 
 impl CatalogSearchGateway {
-    /// Gateway de producción: Qobuz, Spotify, Tidal y Deezer registrados de
-    /// fábrica. Los adaptadores resuelven su cuenta y sus credenciales por
-    /// servicio, así que un proveedor sin cuenta aparece como fallo visible en
-    /// su entrada, nunca se omite.
+    /// Gateway de producción: Qobuz, Spotify, Tidal, Deezer y SoundCloud
+    /// registrados de fábrica. Los adaptadores resuelven su cuenta y sus
+    /// credenciales por servicio, así que un proveedor sin cuenta aparece como
+    /// fallo visible en su entrada, nunca se omite.
     pub fn new(db: SqlitePool) -> Self {
         let mut gateway = Self {
             db: Some(db.clone()),
@@ -412,6 +428,7 @@ impl CatalogSearchGateway {
         gateway.register_provider(Arc::new(SpotifyCatalogProvider::new(db.clone())));
         gateway.register_provider(Arc::new(TidalCatalogProvider::new(db.clone())));
         gateway.register_provider(Arc::new(DeezerCatalogProvider::new(db.clone())));
+        gateway.register_provider(Arc::new(SoundCloudCatalogProvider::new(db.clone())));
         gateway
     }
 
@@ -425,7 +442,7 @@ impl CatalogSearchGateway {
     }
 
     /// Añade o sustituye un proveedor por su `service_name`. Es el punto de
-    /// extensión para Tidal, Deezer o un proveedor falso de test.
+    /// extensión para Tidal, Deezer, SoundCloud o un proveedor falso de test.
     pub fn register_provider(&mut self, provider: Arc<dyn CatalogSearchProvider>) {
         self.providers
             .insert(provider.service_name().to_ascii_lowercase(), provider);
@@ -1375,7 +1392,11 @@ fn spotify_release_timestamp(release_date: &str) -> Option<i64> {
 fn release_date_timestamp(release_date: &str) -> Option<i64> {
     use chrono::{NaiveDate, TimeZone, Utc};
 
-    let mut parts = release_date.trim().split('-');
+    // SoundCloud publica algunas fechas como `YYYY-MM-DDTHH:MM:SSZ`; el
+    // catálogo solo conserva el día, igual que con las fechas de Spotify y
+    // Deezer.
+    let date_part = release_date.trim().split('T').next().unwrap_or_default();
+    let mut parts = date_part.split('-');
     let year: i32 = parts.next()?.parse().ok()?;
     let month: u32 = parts.next().and_then(|part| part.parse().ok()).unwrap_or(1);
     let day: u32 = parts.next().and_then(|part| part.parse().ok()).unwrap_or(1);
@@ -2419,6 +2440,505 @@ fn parse_deezer_artist_page(
     })
 }
 
+/// Base de la API pública de SoundCloud. Es la misma que usa
+/// [`crate::services::soundcloud::SoundCloudClient`]; se declara aquí para no
+/// exponer constantes privadas del servicio.
+const SOUNDCLOUD_CATALOG_API_BASE: &str = "https://api-v2.soundcloud.com";
+
+fn soundcloud_catalog_base_from_env() -> String {
+    std::env::var(SOUNDCLOUD_API_BASE_ENV)
+        .ok()
+        .map(|base| base.trim().trim_end_matches('/').to_string())
+        .filter(|base| !base.is_empty())
+        .unwrap_or_else(|| SOUNDCLOUD_CATALOG_API_BASE.to_string())
+}
+
+/// Token OAuth de SoundCloud que ya valida el resto de brazos: `oauth_token`
+/// y, en credenciales antiguas, `access_token`.
+fn soundcloud_oauth_token(credentials: &serde_json::Value) -> Result<String, String> {
+    let oauth = credentials["oauth_token"]
+        .as_str()
+        .map(str::trim)
+        .filter(|token| !token.is_empty());
+    let access = credentials["access_token"]
+        .as_str()
+        .map(str::trim)
+        .filter(|token| !token.is_empty());
+    oauth.or(access).map(str::to_string).ok_or_else(|| {
+        "RequiresAuth: SoundCloud OAuth token missing from stored credentials".to_string()
+    })
+}
+
+/// Credenciales de una cuenta SoundCloud. Se inyecta para que el adaptador se
+/// pueda probar con un token fijo y sin base de datos.
+trait SoundCloudAccountTokenSource: Send + Sync {
+    fn token_for_account<'a>(&'a self, account_id: i64) -> CatalogSearchFuture<'a, String>;
+}
+
+struct DbSoundCloudAccountTokenSource {
+    db: SqlitePool,
+}
+
+impl SoundCloudAccountTokenSource for DbSoundCloudAccountTokenSource {
+    fn token_for_account<'a>(&'a self, account_id: i64) -> CatalogSearchFuture<'a, String> {
+        Box::pin(async move {
+            // `load_service_credentials_for_account` ya valida pertenencia al
+            // servicio y el flag `credentials_invalid`; el token no se renueva
+            // aquí porque SoundCloud no publica refresh token en este flujo.
+            let (_, credentials) = crate::commands::service::load_service_credentials_for_account(
+                &self.db,
+                "soundcloud",
+                account_id,
+            )
+            .await
+            .map_err(classify_token_error)?;
+
+            soundcloud_oauth_token(&credentials).map_err(classify_token_error)
+        })
+    }
+}
+
+/// Adaptador SoundCloud de búsqueda de catálogo (#144).
+///
+/// Los tres tipos del catálogo se resuelven con los endpoints de búsqueda del
+/// servicio: `/search/tracks`, `/search/albums` y `/search/users` (SoundCloud
+/// llama «people» a lo que el catálogo llama artistas). La paginación es
+/// `limit`/`offset` y la política de fallos es la misma que la del resto:
+/// `401/403` cierra la sesión sin reintento, `429` respeta `Retry-After`,
+/// `5xx`/`408`/transporte reintentan y el resto es permanente.
+///
+/// El motor nativo de stream y descarga de SoundCloud todavía no existe (D12,
+/// #124), así que declara ambas capacidades falsas: la UI muestra los
+/// resultados como catálogo y no ofrece reproducir, encolar ni descargar.
+pub struct SoundCloudCatalogProvider {
+    client: Client,
+    base_url: String,
+    tokens: Arc<dyn SoundCloudAccountTokenSource>,
+    /// Una búsqueda abre tres peticiones en paralelo; sin esta caché cada una
+    /// volvería a leer y descifrar credenciales.
+    cached_token: tokio::sync::Mutex<Option<(i64, String)>>,
+    retry_base_delay: Duration,
+}
+
+impl SoundCloudCatalogProvider {
+    pub fn new(db: SqlitePool) -> Self {
+        Self {
+            client: Self::build_client(),
+            base_url: soundcloud_catalog_base_from_env(),
+            tokens: Arc::new(DbSoundCloudAccountTokenSource { db }),
+            cached_token: tokio::sync::Mutex::new(None),
+            retry_base_delay: Duration::from_millis(500),
+        }
+    }
+
+    fn build_client() -> Client {
+        Client::builder()
+            .timeout(Duration::from_secs(30))
+            .connect_timeout(Duration::from_secs(10))
+            .build()
+            .unwrap_or_else(|_| Client::new())
+    }
+
+    async fn token_for(&self, account_id: Option<i64>) -> Result<String, CatalogSearchError> {
+        let account_id =
+            account_id.ok_or_else(|| CatalogSearchError::no_account(self.service_name()))?;
+
+        let mut cached = self.cached_token.lock().await;
+        if let Some((cached_account, token)) = cached.as_ref() {
+            if *cached_account == account_id {
+                return Ok(token.clone());
+            }
+        }
+
+        let token = self.tokens.token_for_account(account_id).await?;
+        *cached = Some((account_id, token.clone()));
+        Ok(token)
+    }
+
+    async fn forget_token(&self) {
+        *self.cached_token.lock().await = None;
+    }
+
+    fn retry_delay(&self, attempt: u32) -> Duration {
+        self.retry_base_delay * 2u32.pow(attempt)
+    }
+
+    /// `GET /search/{entity}` con el token OAuth de la cuenta y la misma
+    /// política de T02 que el resto de adaptadores.
+    async fn fetch_search_page(
+        &self,
+        endpoint: &str,
+        token: &str,
+        query: &str,
+        page: CatalogPageRequest,
+    ) -> Result<String, CatalogSearchError> {
+        let url = format!("{}/{}", self.base_url.trim_end_matches('/'), endpoint);
+        let limit = page.limit.to_string();
+        let offset = page.offset.to_string();
+        let mut attempt = 0u32;
+
+        loop {
+            GLOBAL_RATE_LIMITER.acquire("soundcloud").await;
+
+            let response = self
+                .client
+                .get(&url)
+                .header("Authorization", format!("OAuth {}", token))
+                .query(&[
+                    ("q", query),
+                    ("limit", limit.as_str()),
+                    ("offset", offset.as_str()),
+                ])
+                .send()
+                .await;
+
+            let response = match response {
+                Ok(response) => response,
+                Err(error) => {
+                    if attempt + 1 < MAX_SEARCH_ATTEMPTS {
+                        let delay = self.retry_delay(attempt);
+                        attempt += 1;
+                        tracing::warn!(
+                            "[catalog_search] SoundCloud {} transport failure (attempt {}/{}), retrying in {:?}: {}",
+                            endpoint,
+                            attempt + 1,
+                            MAX_SEARCH_ATTEMPTS,
+                            delay,
+                            error
+                        );
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
+                    return Err(CatalogSearchError::retryable(format!(
+                        "SoundCloud {} request failed after {} attempts: {}",
+                        endpoint, MAX_SEARCH_ATTEMPTS, error
+                    )));
+                }
+            };
+
+            let status = response.status();
+            let headers = response.headers().clone();
+
+            if status == StatusCode::TOO_MANY_REQUESTS {
+                let retry_after = penalize_on_rate_limit("soundcloud", status, &headers)
+                    .await
+                    .unwrap_or(DEFAULT_429_PENALTY);
+                if attempt + 1 < MAX_SEARCH_ATTEMPTS {
+                    attempt += 1;
+                    tracing::warn!(
+                        "[catalog_search] SoundCloud {} rate limited (attempt {}/{}), retry after {:?}",
+                        endpoint,
+                        attempt,
+                        MAX_SEARCH_ATTEMPTS,
+                        retry_after
+                    );
+                    continue;
+                }
+                return Err(CatalogSearchError::rate_limited(
+                    format!(
+                        "SoundCloud {} stayed rate limited after {} attempts",
+                        endpoint, MAX_SEARCH_ATTEMPTS
+                    ),
+                    retry_after,
+                ));
+            }
+
+            // Auth primero: un 401/403 con el cuerpo ilegible sigue siendo
+            // sesión caducada, no un fallo reintentable.
+            if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+                self.forget_token().await;
+                return Err(CatalogSearchError::auth_expired(format!(
+                    "SoundCloud {} rejected the account credentials (HTTP {})",
+                    endpoint, status
+                )));
+            }
+
+            if is_transient_status(status) {
+                if attempt + 1 < MAX_SEARCH_ATTEMPTS {
+                    let delay = self.retry_delay(attempt);
+                    attempt += 1;
+                    tracing::warn!(
+                        "[catalog_search] SoundCloud {} transient status {} (attempt {}/{}), retrying in {:?}",
+                        endpoint,
+                        status,
+                        attempt + 1,
+                        MAX_SEARCH_ATTEMPTS,
+                        delay
+                    );
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
+                return Err(CatalogSearchError::retryable(format!(
+                    "SoundCloud {} search failed with HTTP {} after {} attempts",
+                    endpoint, status, MAX_SEARCH_ATTEMPTS
+                )));
+            }
+
+            // Un 200 con el cuerpo truncado es un fallo de transporte: se
+            // reintenta en vez de devolver la respuesta a medias.
+            let body = match response.text().await {
+                Ok(body) => body,
+                Err(error) => {
+                    if attempt + 1 < MAX_SEARCH_ATTEMPTS {
+                        let delay = self.retry_delay(attempt);
+                        attempt += 1;
+                        tracing::warn!(
+                            "[catalog_search] SoundCloud {} body read failed (attempt {}/{}), retrying in {:?}: {}",
+                            endpoint,
+                            attempt + 1,
+                            MAX_SEARCH_ATTEMPTS,
+                            delay,
+                            error
+                        );
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
+                    return Err(CatalogSearchError::retryable(format!(
+                        "SoundCloud {} response body failed after {} attempts: {}",
+                        endpoint, MAX_SEARCH_ATTEMPTS, error
+                    )));
+                }
+            };
+
+            if status.is_success() {
+                return Ok(body);
+            }
+
+            return Err(CatalogSearchError::permanent(format!(
+                "SoundCloud {} search failed with HTTP {}: {}",
+                endpoint,
+                status,
+                truncate_for_error(&body)
+            )));
+        }
+    }
+
+    async fn search_page(
+        &self,
+        endpoint: &str,
+        account_id: Option<i64>,
+        query: &str,
+        page: CatalogPageRequest,
+    ) -> Result<String, CatalogSearchError> {
+        let token = self.token_for(account_id).await?;
+        self.fetch_search_page(endpoint, &token, query, page).await
+    }
+}
+
+impl CatalogSearchProvider for SoundCloudCatalogProvider {
+    fn service_name(&self) -> &'static str {
+        "soundcloud"
+    }
+
+    fn supports_stream(&self) -> bool {
+        false
+    }
+
+    fn supports_download(&self) -> bool {
+        false
+    }
+
+    fn search_tracks<'a>(
+        &'a self,
+        account_id: Option<i64>,
+        query: &'a str,
+        page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogTrack>> {
+        Box::pin(async move {
+            let body = self
+                .search_page("search/tracks", account_id, query, page)
+                .await?;
+            parse_soundcloud_track_page(&body, page)
+        })
+    }
+
+    fn search_albums<'a>(
+        &'a self,
+        account_id: Option<i64>,
+        query: &'a str,
+        page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogAlbum>> {
+        Box::pin(async move {
+            let body = self
+                .search_page("search/albums", account_id, query, page)
+                .await?;
+            parse_soundcloud_album_page(&body, page)
+        })
+    }
+
+    fn search_artists<'a>(
+        &'a self,
+        account_id: Option<i64>,
+        query: &'a str,
+        page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogArtist>> {
+        Box::pin(async move {
+            let body = self
+                .search_page("search/users", account_id, query, page)
+                .await?;
+            parse_soundcloud_artist_page(&body, page)
+        })
+    }
+}
+
+/// Sobre común de los endpoints de búsqueda de SoundCloud. El servicio pagina
+/// con `next_href`, pero el catálogo pide `offset`/`limit` explícitos, así que
+/// no se sigue la URL opaca.
+#[derive(Debug, Deserialize)]
+#[serde(bound(deserialize = "T: Deserialize<'de>"))]
+struct SoundCloudSearchEnvelope<T> {
+    #[serde(default)]
+    collection: Vec<T>,
+    #[serde(default)]
+    total_results: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SoundCloudAlbumItem {
+    id: i64,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    track_count: Option<i64>,
+    #[serde(default)]
+    release_date: Option<String>,
+    #[serde(default)]
+    artwork_url: Option<String>,
+    #[serde(default)]
+    user: Option<SoundCloudUser>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SoundCloudArtistItem {
+    id: i64,
+    #[serde(default)]
+    username: Option<String>,
+    #[serde(default)]
+    avatar_url: Option<String>,
+}
+
+fn parse_soundcloud_track_page(
+    body: &str,
+    page: CatalogPageRequest,
+) -> Result<CatalogPage<CatalogTrack>, CatalogSearchError> {
+    let envelope: SoundCloudSearchEnvelope<SoundCloudTrack> =
+        serde_json::from_str(body).map_err(|error| {
+            CatalogSearchError::permanent(format!(
+                "SoundCloud track search payload is invalid: {}",
+                error
+            ))
+        })?;
+
+    let items = envelope
+        .collection
+        .into_iter()
+        .map(|track| {
+            let id = track.id.to_string();
+            let artist = track.attributed_artist().unwrap_or_default().to_string();
+            let album = track.album_title().map(str::to_string);
+            let isrc = track
+                .isrc()
+                .map(|isrc| normalize_isrc(isrc.to_string()))
+                .filter(|isrc| !isrc.is_empty());
+            CatalogTrack {
+                id,
+                title: track.title,
+                artist,
+                album,
+                isrc,
+                // `SoundCloudTrack::duration` ya viene en milisegundos.
+                duration_ms: track.duration.max(0),
+                // SoundCloud solo entrega audio con pérdida y no publica
+                // parámetros físicos por pista; no se inventan.
+                bit_depth: None,
+                sample_rate: None,
+            }
+        })
+        .collect();
+
+    Ok(CatalogPage {
+        items,
+        total: envelope.total_results.map(|total| total.max(0) as u64),
+        offset: page.offset,
+        limit: page.limit,
+    })
+}
+
+fn parse_soundcloud_album_page(
+    body: &str,
+    page: CatalogPageRequest,
+) -> Result<CatalogPage<CatalogAlbum>, CatalogSearchError> {
+    let envelope: SoundCloudSearchEnvelope<SoundCloudAlbumItem> = serde_json::from_str(body)
+        .map_err(|error| {
+            CatalogSearchError::permanent(format!(
+                "SoundCloud album search payload is invalid: {}",
+                error
+            ))
+        })?;
+
+    let items = envelope
+        .collection
+        .into_iter()
+        .map(|album| {
+            let artist = album
+                .user
+                .map(|user| user.username.trim().to_string())
+                .filter(|name| !name.is_empty());
+            CatalogAlbum {
+                id: album.id.to_string(),
+                title: album.title.unwrap_or_default(),
+                artist,
+                track_count: album.track_count.filter(|count| *count >= 0),
+                released_at: album
+                    .release_date
+                    .as_deref()
+                    .and_then(release_date_timestamp),
+                cover_url: normalize_soundcloud_artwork_url(album.artwork_url.as_deref()),
+            }
+        })
+        .collect();
+
+    Ok(CatalogPage {
+        items,
+        total: envelope.total_results.map(|total| total.max(0) as u64),
+        offset: page.offset,
+        limit: page.limit,
+    })
+}
+
+fn parse_soundcloud_artist_page(
+    body: &str,
+    page: CatalogPageRequest,
+) -> Result<CatalogPage<CatalogArtist>, CatalogSearchError> {
+    let envelope: SoundCloudSearchEnvelope<SoundCloudArtistItem> = serde_json::from_str(body)
+        .map_err(|error| {
+            CatalogSearchError::permanent(format!(
+                "SoundCloud artist search payload is invalid: {}",
+                error
+            ))
+        })?;
+
+    let items = envelope
+        .collection
+        .into_iter()
+        .map(|artist| CatalogArtist {
+            id: artist.id.to_string(),
+            name: artist.username.unwrap_or_default().trim().to_string(),
+            image_url: normalize_soundcloud_artwork_url(artist.avatar_url.as_deref()),
+            // SoundCloud publica playlists y tracks por cuenta, no un número de
+            // álbumes; no se rellena con un contador que signifique otra cosa.
+            album_count: None,
+        })
+        .collect();
+
+    Ok(CatalogPage {
+        items,
+        total: envelope.total_results.map(|total| total.max(0) as u64),
+        offset: page.offset,
+        limit: page.limit,
+    })
+}
+
 fn qobuz_base_from_env() -> String {
     // Mismo contrato que el helper privado de `services/qobuz.rs`; este módulo
     // solo puede añadir su propio fichero, así que replica las cuatro líneas
@@ -2857,21 +3377,88 @@ mod tests {
       "total": 3
     }"#;
 
+    const SOUNDCLOUD_TRACKS_FIXTURE: &str = r#"
+    {
+      "collection": [
+        {
+          "id": 4001,
+          "title": "One More Time",
+          "duration": 320000,
+          "user": { "id": 501, "username": "daftpunk" },
+          "publisher_metadata": {
+            "artist": "Daft Punk",
+            "album_title": "Discovery",
+            "isrc": "GB-DUW-00-00059",
+            "label_name": "Virgin",
+            "year": 2001
+          },
+          "artwork_url": "https://i1.sndcdn.com/artworks-discovery-t500x500.jpg"
+        },
+        {
+          "id": 4002,
+          "title": "Aerodynamic (Remix)",
+          "duration": 212000,
+          "user": { "id": 502, "username": "remixer" }
+        }
+      ],
+      "total_results": 57
+    }"#;
+
+    const SOUNDCLOUD_ALBUMS_FIXTURE: &str = r#"
+    {
+      "collection": [
+        {
+          "id": 3001,
+          "title": "Discovery",
+          "track_count": 14,
+          "release_date": "2001-03-12T00:00:00Z",
+          "artwork_url": "https://i1.sndcdn.com/artworks-discovery-t500x500.jpg",
+          "user": { "id": 501, "username": "Daft Punk" }
+        }
+      ],
+      "total_results": 12
+    }"#;
+
+    const SOUNDCLOUD_USERS_FIXTURE: &str = r#"
+    {
+      "collection": [
+        {
+          "id": 501,
+          "username": "Daft Punk",
+          "avatar_url": "https://i1.sndcdn.com/avatars-daftpunk-t500x500.jpg"
+        }
+      ],
+      "total_results": 3
+    }"#;
+
     type Seen = Arc<Mutex<Vec<String>>>;
     type Responder = Arc<dyn Fn(&str) -> (u16, &'static str) + Send + Sync>;
 
     struct MockServer {
         base: String,
         seen: Seen,
+        authorizations: Seen,
     }
 
     impl MockServer {
         fn targets(&self) -> Vec<String> {
             self.seen.lock().expect("mock recorder").clone()
         }
+
+        fn authorizations(&self) -> Vec<String> {
+            self.authorizations
+                .lock()
+                .expect("mock authorization recorder")
+                .clone()
+        }
     }
 
-    async fn serve_one(mut socket: tokio::net::TcpStream, responder: Responder, seen: Seen) {
+    async fn serve_one(
+        mut socket: tokio::net::TcpStream,
+        responder: Responder,
+        seen: Seen,
+        authorizations: Seen,
+    ) {
         let mut buf = vec![0u8; 16384];
         let n = socket.read(&mut buf).await.unwrap_or(0);
         let raw = String::from_utf8_lossy(&buf[..n]).to_string();
@@ -2882,6 +3469,16 @@ mod tests {
             .unwrap_or("")
             .to_string();
         seen.lock().expect("mock recorder").push(target.clone());
+        let authorization = raw
+            .lines()
+            .find(|line| line.to_ascii_lowercase().starts_with("authorization:"))
+            .and_then(|line| line.split_once(':'))
+            .map(|(_, value)| value.trim().to_string())
+            .unwrap_or_default();
+        authorizations
+            .lock()
+            .expect("mock authorization recorder")
+            .push(authorization);
 
         let (status, body) = responder(&target);
         let retry_after = if status == 429 {
@@ -2905,17 +3502,21 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
         let addr = listener.local_addr().expect("mock address");
         let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let authorizations: Seen = Arc::new(Mutex::new(Vec::new()));
         let seen_for_accept = seen.clone();
+        let authorizations_for_accept = authorizations.clone();
         tokio::spawn(async move {
             while let Ok((socket, _)) = listener.accept().await {
                 let responder = responder.clone();
                 let seen = seen_for_accept.clone();
-                tokio::spawn(serve_one(socket, responder, seen));
+                let authorizations = authorizations_for_accept.clone();
+                tokio::spawn(serve_one(socket, responder, seen, authorizations));
             }
         });
         MockServer {
             base: format!("http://{}", addr),
             seen,
+            authorizations,
         }
     }
 
@@ -2993,6 +3594,27 @@ mod tests {
         DeezerCatalogProvider {
             client: DeezerCatalogProvider::build_client(),
             base_url: base,
+            retry_base_delay: Duration::from_millis(1),
+        }
+    }
+
+    fn fixed_soundcloud_provider(base: String) -> SoundCloudCatalogProvider {
+        struct FixedToken(String);
+
+        impl SoundCloudAccountTokenSource for FixedToken {
+            fn token_for_account<'a>(&'a self, account_id: i64) -> CatalogSearchFuture<'a, String> {
+                Box::pin(async move {
+                    assert_eq!(account_id, 7, "fixture account");
+                    Ok(self.0.clone())
+                })
+            }
+        }
+
+        SoundCloudCatalogProvider {
+            client: SoundCloudCatalogProvider::build_client(),
+            base_url: base,
+            tokens: Arc::new(FixedToken("fixed-token".to_string())),
+            cached_token: tokio::sync::Mutex::new(None),
             retry_base_delay: Duration::from_millis(1),
         }
     }
@@ -3530,6 +4152,185 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn soundcloud_parses_the_three_kinds_and_forwards_pagination() {
+        let mock = spawn_mock(Arc::new(|target| {
+            if target.starts_with("/search/tracks") {
+                (200, SOUNDCLOUD_TRACKS_FIXTURE)
+            } else if target.starts_with("/search/albums") {
+                (200, SOUNDCLOUD_ALBUMS_FIXTURE)
+            } else if target.starts_with("/search/users") {
+                (200, SOUNDCLOUD_USERS_FIXTURE)
+            } else {
+                (404, "{}")
+            }
+        }))
+        .await;
+        let provider = fixed_soundcloud_provider(mock.base.clone());
+
+        assert!(
+            !provider.supports_stream(),
+            "SoundCloud todavía no tiene motor nativo de stream (D12)"
+        );
+        assert!(
+            !provider.supports_download(),
+            "SoundCloud todavía no tiene adaptador nativo de descarga (D12)"
+        );
+
+        let tracks = provider
+            .search_tracks(Some(7), "daft punk", page())
+            .await
+            .expect("soundcloud track page");
+        assert_eq!(tracks.total, Some(57));
+        assert_eq!(tracks.offset, 20);
+        assert_eq!(tracks.limit, 10);
+        assert_eq!(tracks.items.len(), 2);
+        assert_eq!(tracks.items[0].id, "4001");
+        assert_eq!(tracks.items[0].artist, "Daft Punk");
+        assert_eq!(tracks.items[0].album.as_deref(), Some("Discovery"));
+        assert_eq!(tracks.items[0].duration_ms, 320_000);
+        assert_eq!(
+            tracks.items[0].isrc.as_deref(),
+            Some("GBDUW0000059"),
+            "el ISRC del sello se normaliza como en el resto del catálogo"
+        );
+        assert_eq!(tracks.items[0].bit_depth, None);
+        assert_eq!(tracks.items[0].sample_rate, None);
+        // Sin publisher_metadata, la atribución cae a la cuenta que subió el
+        // audio y no se inventa álbum ni ISRC.
+        assert_eq!(tracks.items[1].artist, "remixer");
+        assert_eq!(tracks.items[1].album, None);
+        assert_eq!(tracks.items[1].isrc, None);
+
+        let albums = provider
+            .search_albums(Some(7), "daft punk", page())
+            .await
+            .expect("soundcloud album page");
+        assert_eq!(albums.total, Some(12));
+        assert_eq!(albums.items[0].id, "3001");
+        assert_eq!(albums.items[0].title, "Discovery");
+        assert_eq!(albums.items[0].artist.as_deref(), Some("Daft Punk"));
+        assert_eq!(albums.items[0].track_count, Some(14));
+        assert_eq!(albums.items[0].released_at, Some(984_355_200));
+        assert_eq!(
+            albums.items[0].cover_url.as_deref(),
+            Some("https://i1.sndcdn.com/artworks-discovery-large.jpg")
+        );
+
+        let artists = provider
+            .search_artists(Some(7), "daft punk", page())
+            .await
+            .expect("soundcloud artist page");
+        assert_eq!(artists.total, Some(3));
+        assert_eq!(artists.items[0].id, "501");
+        assert_eq!(artists.items[0].name, "Daft Punk");
+        // SoundCloud publica playlists por cuenta, no un número de álbumes.
+        assert_eq!(artists.items[0].album_count, None);
+        assert_eq!(
+            artists.items[0].image_url.as_deref(),
+            Some("https://i1.sndcdn.com/avatars-daftpunk-large.jpg")
+        );
+
+        let targets = mock.targets();
+        assert_eq!(targets.len(), 3);
+        assert!(targets.iter().any(|t| t.starts_with("/search/tracks")));
+        assert!(targets.iter().any(|t| t.starts_with("/search/albums")));
+        assert!(targets.iter().any(|t| t.starts_with("/search/users")));
+        for target in targets {
+            assert!(target.contains("q=daft"), "target: {target}");
+            assert!(target.contains("limit=10"), "target: {target}");
+            assert!(target.contains("offset=20"), "target: {target}");
+        }
+
+        let authorizations = mock.authorizations();
+        assert_eq!(authorizations.len(), 3);
+        assert!(
+            authorizations
+                .iter()
+                .all(|value| value == "OAuth fixed-token"),
+            "cada búsqueda usa el token OAuth de la cuenta: {authorizations:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn soundcloud_missing_account_fails_before_opening_network() {
+        let provider = fixed_soundcloud_provider("http://127.0.0.1:9".to_string());
+
+        let error = provider
+            .search_tracks(None, "daft punk", page())
+            .await
+            .expect_err("no account must fail");
+        assert_eq!(error.kind, CatalogSearchErrorKind::NoAccount);
+    }
+
+    #[tokio::test]
+    async fn soundcloud_401_is_auth_expired_without_retrying() {
+        let mock = spawn_mock(Arc::new(|_| (401, r#"{"error":"unauthorized"}"#))).await;
+        let provider = fixed_soundcloud_provider(mock.base.clone());
+
+        let error = provider
+            .search_albums(Some(7), "daft punk", page())
+            .await
+            .expect_err("401 must fail");
+        assert_eq!(error.kind, CatalogSearchErrorKind::AuthExpired);
+        assert_eq!(mock.targets().len(), 1, "401 must not be retried");
+    }
+
+    #[tokio::test]
+    async fn soundcloud_persistent_429_surfaces_rate_limited() {
+        let mock = spawn_mock(Arc::new(|_| (429, r#"{"error":"rate limited"}"#))).await;
+        let provider = fixed_soundcloud_provider(mock.base.clone());
+
+        let error = provider
+            .search_artists(Some(7), "daft punk", page())
+            .await
+            .expect_err("persistent 429 must fail");
+        assert_eq!(error.kind, CatalogSearchErrorKind::RateLimited);
+        assert_eq!(error.retry_after_sec, Some(0));
+        assert_eq!(mock.targets().len(), MAX_SEARCH_ATTEMPTS as usize);
+    }
+
+    #[tokio::test]
+    async fn soundcloud_malformed_payload_is_permanent() {
+        let mock = spawn_mock(Arc::new(|_| (200, "not-json"))).await;
+        let provider = fixed_soundcloud_provider(mock.base.clone());
+
+        let error = provider
+            .search_albums(Some(7), "daft punk", page())
+            .await
+            .expect_err("invalid JSON must fail");
+        assert_eq!(error.kind, CatalogSearchErrorKind::Permanent);
+        assert_eq!(mock.targets().len(), 1);
+    }
+
+    #[test]
+    fn soundcloud_token_prefers_oauth_and_falls_back_to_access_token() {
+        assert_eq!(
+            soundcloud_oauth_token(&serde_json::json!({
+                "oauth_token": " oauth ", "access_token": "access"
+            }))
+            .expect("oauth token"),
+            "oauth"
+        );
+        assert_eq!(
+            soundcloud_oauth_token(&serde_json::json!({ "access_token": "access" }))
+                .expect("access token"),
+            "access"
+        );
+        assert_eq!(
+            soundcloud_oauth_token(&serde_json::json!({
+                "oauth_token": "   ", "access_token": " access "
+            }))
+            .expect("blank oauth falls back to access"),
+            "access"
+        );
+        let error = soundcloud_oauth_token(&serde_json::json!({
+            "oauth_token": "   ", "access_token": "  "
+        }))
+        .expect_err("missing token");
+        assert!(error.contains("RequiresAuth"));
+    }
+
+    #[tokio::test]
     async fn production_gateway_registers_every_provider_with_its_capabilities() {
         // `new` solo construye clientes y adaptadores; no consulta la base ni
         // abre red, así que un pool sin migraciones basta para el contrato.
@@ -3539,7 +4340,10 @@ mod tests {
         let gateway = CatalogSearchGateway::new(db);
 
         let providers: Vec<&str> = gateway.providers.keys().map(String::as_str).collect();
-        assert_eq!(providers, vec!["deezer", "qobuz", "spotify", "tidal"]);
+        assert_eq!(
+            providers,
+            vec!["deezer", "qobuz", "soundcloud", "spotify", "tidal"]
+        );
         assert!(
             gateway
                 .providers
@@ -3552,6 +4356,12 @@ mod tests {
                 |provider| !provider.supports_stream() && !provider.supports_download()
             ),
             "Deezer solo cataloga: ni stream ni descarga"
+        );
+        assert!(
+            gateway.providers.get("soundcloud").is_some_and(
+                |provider| !provider.supports_stream() && !provider.supports_download()
+            ),
+            "SoundCloud solo cataloga hasta que aterrice su motor nativo (D12)"
         );
     }
 

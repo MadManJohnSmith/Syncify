@@ -205,6 +205,49 @@ impl CatalogSearchProvider for FakeDeezer {
     }
 }
 
+struct FakeSoundCloud;
+
+impl CatalogSearchProvider for FakeSoundCloud {
+    fn service_name(&self) -> &'static str {
+        "soundcloud"
+    }
+
+    fn supports_stream(&self) -> bool {
+        false
+    }
+
+    fn supports_download(&self) -> bool {
+        false
+    }
+
+    fn search_tracks<'a>(
+        &'a self,
+        _account_id: Option<i64>,
+        _query: &'a str,
+        _page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogTrack>> {
+        Box::pin(async move { Ok(page_of(vec![track("sc-1", Some("Discovery"))])) })
+    }
+
+    fn search_albums<'a>(
+        &'a self,
+        _account_id: Option<i64>,
+        _query: &'a str,
+        _page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogAlbum>> {
+        Box::pin(async move { Ok(page_of(vec![album("sc-alb-1", Some("Daft Punk"))])) })
+    }
+
+    fn search_artists<'a>(
+        &'a self,
+        _account_id: Option<i64>,
+        _query: &'a str,
+        _page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogArtist>> {
+        Box::pin(async move { Ok(page_of(vec![artist("sc-art-1", "Daft Punk")])) })
+    }
+}
+
 async fn gateway_with_fake(
     db: &SqlitePool,
     tracks: Result<CatalogPage<CatalogTrack>, CatalogSearchError>,
@@ -385,6 +428,36 @@ async fn deezer_returns_the_three_kinds_but_reports_no_stream_or_download() {
     assert!(
         !deezer.supports_download,
         "aunque la semilla marca deezer con supports_download = 1, el adaptador no tiene motor de descarga"
+    );
+}
+
+#[tokio::test]
+async fn soundcloud_returns_the_three_kinds_but_reports_no_stream_or_download() {
+    let db = test_db().await;
+    let mut gateway = CatalogSearchGateway::without_providers(db.clone());
+    gateway.register_provider(Arc::new(FakeSoundCloud));
+
+    let response =
+        perform_catalog_search(&db, &gateway, "daft punk", CatalogPageRequest::default())
+            .await
+            .expect("search response");
+
+    let soundcloud = response.providers.first().expect("soundcloud entry");
+    assert_eq!(soundcloud.provider, "soundcloud");
+    assert!(
+        soundcloud.service_id.is_some_and(|id| id > 0),
+        "soundcloud tiene fila en services"
+    );
+    assert!(soundcloud.tracks.is_ok(), "pistas");
+    assert!(soundcloud.albums.is_ok(), "álbumes");
+    assert!(soundcloud.artists.is_ok(), "artistas");
+    assert!(
+        !soundcloud.supports_playback,
+        "SoundCloud no entrega stream al motor nativo: no se ofrece reproducir ni encolar"
+    );
+    assert!(
+        !soundcloud.supports_download,
+        "aunque la semilla marca soundcloud con supports_download = 1, el adaptador no tiene motor de descarga"
     );
 }
 
