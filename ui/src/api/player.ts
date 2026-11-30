@@ -208,6 +208,15 @@ export function onPlayerAdvanced(cb: (advanced: PlayerAdvanced) => void): Promis
     });
 }
 
+/** Suscripción a `player:advance-failed` (#492): el backend no pudo abrir la siguiente pista. */
+export function onPlayerAdvanceFailed(
+    cb: (failure: { seq: number; error: string }) => void,
+): Promise<UnlistenFn> {
+    return listen<{ seq: number; error: string }>(TauriEvents.PLAYER_ADVANCE_FAILED, (event) => {
+        cb({ seq: event.payload.seq, error: String(event.payload.error ?? '') });
+    });
+}
+
 /** Estado honesto del prefetch gapless (#136). */
 export interface PlayerPrefetchState {
     seq: number;
