@@ -31,7 +31,7 @@ cargo nextest run --workspace --locked --no-fail-fast   # 416 objetivos de test:
 cargo test --workspace --locked --doc   # nextest no corre doctests
 cargo test --locked --test batch_50_audit_test -- --test-threads=1
 npm --prefix ui run build && npm --prefix ui run test:run                  # 196 ficheros de test UI
-.venv/bin/python -m unittest discover -s scripts/tests                    # 503 tests (2 skipped)
+.venv/bin/python -m unittest discover -s scripts/tests                    # 512 tests (2 skipped)
 
 ```
 
@@ -91,6 +91,14 @@ en `origin/dev` y `--apply` los elimina junto con su target.
 
 No versiones ni compartas esos logs: pueden contener cuentas y biblioteca.
 `SYNCIFY_REPO` apunta el script a otro clon.
+
+### Depurar un fallo reportado
+
+`tools/debug-run.sh --problem "…"` reproduce con todos los crates en DEBUG y
+deja una instantánea al cerrar; `tools/debug-snapshot.sh` la saca del estado
+actual (logs, BD en solo lectura, censo de descargas; todo redactado) en
+`~/.local/state/syncify-debug/`. Flujo y mapa síntoma → código:
+`docs/agents/debug.md`.
 
 ## Puertas que no se relajan
 
