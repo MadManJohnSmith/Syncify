@@ -171,10 +171,12 @@ pub async fn perform_catalog_album_tracks(
     let request =
         CatalogSearchRequest::new(query, CatalogPageRequest::new(0, MAX_CATALOG_PAGE_SIZE))
             .map_err(|error| error.to_string())?;
-    let response = gateway.search(&request).await;
-    let provider_response = provider_response(&response, provider)?;
+    let provider_response = gateway
+        .search_one(provider, &request)
+        .await
+        .ok_or_else(|| format!("Catalog provider '{}' is not registered", provider.trim()))?;
 
-    Ok(filter_album_tracks(provider_response.tracks.clone(), title))
+    Ok(filter_album_tracks(provider_response.tracks, title))
 }
 
 /// Álbumes de un artista del catálogo: primera página acotada del gateway,
@@ -203,21 +205,12 @@ pub async fn perform_catalog_artist_albums(
     let request =
         CatalogSearchRequest::new(name, CatalogPageRequest::new(0, MAX_CATALOG_PAGE_SIZE))
             .map_err(|error| error.to_string())?;
-    let response = gateway.search(&request).await;
-    let provider_response = provider_response(&response, provider)?;
+    let provider_response = gateway
+        .search_one(provider, &request)
+        .await
+        .ok_or_else(|| format!("Catalog provider '{}' is not registered", provider.trim()))?;
 
-    Ok(filter_artist_albums(provider_response.albums.clone(), name))
-}
-
-fn provider_response<'a>(
-    response: &'a crate::services::catalog_search::CatalogSearchResponse,
-    provider: &str,
-) -> Result<&'a CatalogProviderResponse, String> {
-    response
-        .providers
-        .iter()
-        .find(|entry| entry.provider.eq_ignore_ascii_case(provider.trim()))
-        .ok_or_else(|| format!("Catalog provider '{provider}' is not registered"))
+    Ok(filter_artist_albums(provider_response.albums, name))
 }
 
 /// Recorta la sección a las pistas cuyo álbum declarado es el de la ficha. Si

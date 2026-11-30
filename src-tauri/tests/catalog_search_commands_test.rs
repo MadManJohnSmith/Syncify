@@ -127,6 +127,43 @@ impl CatalogSearchProvider for FakeSpotify {
     }
 }
 
+/// Un proveedor que no debe tocarse en las fichas: si la ficha vuelve a
+/// despachar a todos los proveedores, el test revienta aquí.
+struct PanicSpotify;
+
+impl CatalogSearchProvider for PanicSpotify {
+    fn service_name(&self) -> &'static str {
+        "spotify"
+    }
+
+    fn search_tracks<'a>(
+        &'a self,
+        _account_id: Option<i64>,
+        _query: &'a str,
+        _page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogTrack>> {
+        Box::pin(async move { panic!("spotify must not be queried by a Qobuz album ficha") })
+    }
+
+    fn search_albums<'a>(
+        &'a self,
+        _account_id: Option<i64>,
+        _query: &'a str,
+        _page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogAlbum>> {
+        Box::pin(async move { panic!("spotify must not be queried by a Qobuz album ficha") })
+    }
+
+    fn search_artists<'a>(
+        &'a self,
+        _account_id: Option<i64>,
+        _query: &'a str,
+        _page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogArtist>> {
+        Box::pin(async move { panic!("spotify must not be queried by a Qobuz album ficha") })
+    }
+}
+
 struct FakeTidal;
 
 impl CatalogSearchProvider for FakeTidal {
@@ -578,6 +615,24 @@ async fn album_tracks_filter_the_page_to_the_open_album() {
         .iter()
         .all(|item| item.album.as_deref() == Some("Discovery")));
     assert_eq!(page.total, None, "la ficha no hereda el total textual");
+}
+
+#[tokio::test]
+async fn album_tracks_only_dispatch_to_the_selected_provider() {
+    let db = test_db().await;
+    let mut gateway = CatalogSearchGateway::without_providers(db.clone());
+    gateway.register_provider(Arc::new(FakeQobuz {
+        tracks: Ok(page_of(vec![track("1", Some("Discovery"))])),
+        albums: Ok(page_of(Vec::new())),
+        artists: Ok(page_of(Vec::new())),
+    }));
+    gateway.register_provider(Arc::new(PanicSpotify));
+
+    let section = perform_catalog_album_tracks(&gateway, "qobuz", "Discovery", None)
+        .await
+        .expect("album ficha");
+    let page = section.page.expect("tracks");
+    assert_eq!(page.items.len(), 1);
 }
 
 #[tokio::test]

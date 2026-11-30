@@ -479,6 +479,19 @@ impl CatalogSearchGateway {
         }
     }
 
+    /// Busca solo en el proveedor indicado. Las fichas de álbum/artista ya
+    /// saben de qué proveedor vienen; esperar a los demás convierte un 429 de
+    /// otro servicio en minutos de carga para una tarjeta que ya tiene datos.
+    pub async fn search_one(
+        &self,
+        service: &str,
+        request: &CatalogSearchRequest,
+    ) -> Option<CatalogProviderResponse> {
+        let provider = self.providers.get(&service.to_ascii_lowercase())?;
+        let account = self.resolve_account_id(provider.service_name()).await;
+        Some(search_provider(provider.as_ref(), account, request).await)
+    }
+
     /// Cuenta de búsqueda para un servicio:
     /// 1. la preferida (#121) si sigue existiendo, pertenece al servicio y está
     ///    habilitada;
@@ -3069,8 +3082,14 @@ impl AppleMusicCatalogProvider {
         Client::builder()
             .timeout(Duration::from_secs(30))
             .connect_timeout(Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
-            .unwrap_or_else(|_| Client::new())
+            .unwrap_or_else(|_| {
+                Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()
+                    .unwrap_or_else(|_| Client::new())
+            })
     }
 
     async fn credentials_for(
@@ -3208,17 +3227,8 @@ impl AppleMusicCatalogProvider {
                 ));
             }
 
-            let body = response.text().await.map_err(|error| {
-                CatalogSearchError::retryable(format!(
-                    "Failed to read the Apple Music {} response: {}",
-                    entity, error
-                ))
-            })?;
-
-            if status.is_success() {
-                return Ok(body);
-            }
-
+            // Auth primero: un 401/403 con el cuerpo ilegible sigue siendo
+            // sesión caducada, no un fallo reintentable.
             if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
                 self.forget_credentials().await;
                 return Err(CatalogSearchError::auth_expired(format!(
@@ -3227,26 +3237,55 @@ impl AppleMusicCatalogProvider {
                 )));
             }
 
-            if is_transient_status(status) && attempt + 1 < MAX_SEARCH_ATTEMPTS {
-                let delay = self.retry_delay(attempt);
-                attempt += 1;
-                tracing::warn!(
-                    "[catalog_search] Apple Music {} transient status {} (attempt {}/{}), retrying in {:?}",
-                    entity,
-                    status,
-                    attempt + 1,
-                    MAX_SEARCH_ATTEMPTS,
-                    delay
-                );
-                tokio::time::sleep(delay).await;
-                continue;
-            }
-
             if is_transient_status(status) {
+                if attempt + 1 < MAX_SEARCH_ATTEMPTS {
+                    let delay = self.retry_delay(attempt);
+                    attempt += 1;
+                    tracing::warn!(
+                        "[catalog_search] Apple Music {} transient status {} (attempt {}/{}), retrying in {:?}",
+                        entity,
+                        status,
+                        attempt + 1,
+                        MAX_SEARCH_ATTEMPTS,
+                        delay
+                    );
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
                 return Err(CatalogSearchError::retryable(format!(
                     "Apple Music {} failed with HTTP {} after {} attempts",
                     entity, status, MAX_SEARCH_ATTEMPTS
                 )));
+            }
+
+            // Un 200 con el cuerpo truncado es un fallo de transporte: se
+            // reintenta en vez de devolver la respuesta a medias.
+            let body = match response.text().await {
+                Ok(body) => body,
+                Err(error) => {
+                    if attempt + 1 < MAX_SEARCH_ATTEMPTS {
+                        let delay = self.retry_delay(attempt);
+                        attempt += 1;
+                        tracing::warn!(
+                            "[catalog_search] Apple Music {} body read failed (attempt {}/{}), retrying in {:?}: {}",
+                            entity,
+                            attempt + 1,
+                            MAX_SEARCH_ATTEMPTS,
+                            delay,
+                            error
+                        );
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
+                    return Err(CatalogSearchError::retryable(format!(
+                        "Apple Music {} response body failed after {} attempts: {}",
+                        entity, MAX_SEARCH_ATTEMPTS, error
+                    )));
+                }
+            };
+
+            if status.is_success() {
+                return Ok(body);
             }
 
             return Err(CatalogSearchError::permanent(format!(
@@ -3351,7 +3390,6 @@ struct AppleMusicSearchResults {
 #[derive(Debug, Deserialize)]
 #[serde(bound(deserialize = "T: Deserialize<'de>"))]
 struct AppleMusicSearchContainer<T> {
-    #[serde(default)]
     data: Vec<T>,
     #[serde(default)]
     meta: Option<AppleMusicMeta>,
