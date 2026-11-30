@@ -226,6 +226,49 @@ async fn spotify_uses_its_preferred_account_like_any_other_provider() {
 }
 
 #[tokio::test]
+async fn apple_music_uses_its_preferred_account_like_any_other_provider() {
+    let pool = setup_db().await;
+    let apple_service: i64 =
+        sqlx::query_scalar("SELECT id FROM services WHERE name = 'apple_music'")
+            .fetch_one(&pool)
+            .await
+            .expect("apple music service row");
+    let preferred: i64 = sqlx::query_scalar(
+        "INSERT INTO accounts (service_id, display_name, is_active) VALUES (?, 'fixture', 0) RETURNING id",
+    )
+    .bind(apple_service)
+    .fetch_one(&pool)
+    .await
+    .expect("preferred apple music account");
+    let _active: i64 = sqlx::query_scalar(
+        "INSERT INTO accounts (service_id, display_name, is_active) VALUES (?, 'active', 1) RETURNING id",
+    )
+    .bind(apple_service)
+    .fetch_one(&pool)
+    .await
+    .expect("active apple music account");
+    sqlx::query(
+        "INSERT INTO service_preferred_accounts (service_name, account_id) VALUES ('apple_music', ?)",
+    )
+    .bind(preferred)
+    .execute(&pool)
+    .await
+    .expect("apple music preferred account");
+
+    let (provider, calls) = FakeProvider::new("apple_music", false);
+    let mut gateway = CatalogSearchGateway::without_providers(pool);
+    gateway.register_provider(Arc::new(provider));
+
+    let response = gateway.search(&request()).await;
+
+    assert_eq!(response.providers.len(), 1);
+    let apple_music = &response.providers[0];
+    assert_eq!(apple_music.account_id, Some(preferred));
+    let recorded = calls.lock().expect("recorded calls").clone();
+    assert_eq!(recorded, vec![Some(preferred); 3]);
+}
+
+#[tokio::test]
 async fn tidal_uses_its_preferred_account_like_any_other_provider() {
     let pool = setup_db().await;
     let tidal_service: i64 = sqlx::query_scalar("SELECT id FROM services WHERE name = 'tidal'")

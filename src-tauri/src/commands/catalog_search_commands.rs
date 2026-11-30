@@ -31,13 +31,13 @@ pub struct CatalogProviderSearchDto {
     /// `None` si el nombre del proveedor no tiene fila en `services`.
     pub service_id: Option<i64>,
     pub account_id: Option<i64>,
-    /// Capacidad real: `false` para Spotify, Deezer y SoundCloud, que solo
-    /// catalogan (no hay stream ejecutable por el motor nativo).
+    /// Capacidad real: `false` para Spotify, Deezer, SoundCloud y Apple Music,
+    /// que solo catalogan (no hay stream ejecutable por el motor nativo).
     pub supports_playback: bool,
     /// Capacidad real de descarga: la del adaptador y la de
-    /// `services.supports_download`. Deezer y SoundCloud siguen marcados como
-    /// destinos en la semilla, pero aún no tienen motor nativo y el adaptador
-    /// lo desactiva.
+    /// `services.supports_download`. Deezer, SoundCloud y Apple Music siguen
+    /// marcados como destinos en la semilla, pero aún no tienen motor nativo y
+    /// el adaptador lo desactiva (ADR-0009).
     pub supports_download: bool,
     pub tracks: CatalogSection<CatalogTrack>,
     pub albums: CatalogSection<CatalogAlbum>,
@@ -51,10 +51,10 @@ pub struct CatalogSearchResponseDto {
     pub providers: Vec<CatalogProviderSearchDto>,
 }
 
-/// Busca en todos los proveedores registrados (Qobuz, Spotify, Tidal, Deezer y
-/// SoundCloud) y devuelve las tres secciones de cada uno, con sus fallos
-/// parciales y su capacidad real: Spotify, Deezer y SoundCloud son catálogo
-/// puro, sin reproducción.
+/// Busca en todos los proveedores registrados (Qobuz, Spotify, Tidal, Deezer,
+/// SoundCloud y Apple Music) y devuelve las tres secciones de cada uno, con sus
+/// fallos parciales y su capacidad real: Spotify, Deezer, SoundCloud y Apple
+/// Music son catálogo puro, sin reproducción ni descarga en esta beta.
 #[tauri::command]
 pub async fn catalog_search(
     state: State<'_, AppState>,
