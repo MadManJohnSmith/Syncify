@@ -27,10 +27,17 @@
 //! declara `supports_stream = true`: sus resultados se pueden reproducir y
 //! encolar como entradas efímeras.
 //!
+//! El adaptador Deezer (#143) usa la API pública
+//! (`/search/track`, `/search/album`, `/search/artist`) y resuelve la misma
+//! cuenta preferida/activa que el resto. Declara `supports_stream = false` y
+//! `supports_download = false`: en esta beta Deezer solo cataloga, así que la
+//! UI no ofrece reproducir, encolar ni descargar sus resultados.
+//!
 //! La costura `SYNCIFY_QOBUZ_API_BASE` (la misma que usan el resto de brazos
 //! Qobuz) permite apuntar el adaptador a un proveedor simulado en los tests.
 //! Tidal usa `TIDAL_API_BASE_URL`, la misma variable que los demás brazos del
-//! servicio. Los fixtures viven en este fichero: ninguna prueba sale a la red.
+//! servicio, y Deezer `SYNCIFY_DEEZER_PUBLIC_API_BASE`. Los fixtures viven en
+//! este fichero: ninguna prueba sale a la red.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -42,6 +49,7 @@ use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
+use super::deezer::{DEEZER_PUBLIC_API, DEEZER_PUBLIC_API_BASE_ENV};
 use super::http_retry::is_transient_status;
 use super::qobuz::{
     deserialize_artist, deserialize_id, deserialize_id_i64, deserialize_opt_id_i64,
@@ -280,9 +288,13 @@ impl<T> CatalogSection<T> {
 pub struct CatalogProviderResponse {
     pub provider: String,
     pub account_id: Option<i64>,
-    /// Capacidad declarada por el adaptador. Spotify es catálogo puro: no
-    /// entrega stream, así que la UI no debe ofrecer reproducir ni encolar.
+    /// Capacidad declarada por el adaptador. Spotify y Deezer son catálogo
+    /// puro: no entregan stream, así que la UI no debe ofrecer reproducir ni
+    /// encolar.
     pub supports_stream: bool,
+    /// `true` solo si el adaptador puede entregar una descarga. Deezer y
+    /// Spotify la desactivan aunque su fila de `services` diga lo contrario.
+    pub supports_download: bool,
     pub tracks: CatalogSection<CatalogTrack>,
     pub albums: CatalogSection<CatalogAlbum>,
     pub artists: CatalogSection<CatalogArtist>,
@@ -338,10 +350,19 @@ pub trait CatalogSearchProvider: Send + Sync {
     fn service_name(&self) -> &'static str;
 
     /// `true` si el adaptador puede entregar una entrada efímera reproducible.
-    /// Un proveedor de catálogo puro (Spotify) devuelve `false`: sus resultados
-    /// se pueden ver y descargar por el flujo que corresponda, pero no suenan
-    /// porque no hay stream. Por defecto se asume que el proveedor sí suena.
+    /// Un proveedor de catálogo puro (Spotify o Deezer) devuelve `false`: sus
+    /// resultados se pueden ver, pero no suenan porque no hay stream. Por
+    /// defecto se asume que el proveedor sí suena.
     fn supports_stream(&self) -> bool {
+        true
+    }
+
+    /// `true` si el adaptador puede entregar una descarga. La fila de
+    /// `services` dice si el servicio es destino de descarga en abstracto; este
+    /// método es la capacidad que el adaptador de catálogo ya puede ejecutar
+    /// hoy. Deezer todavía no tiene motor nativo en esta beta, así que lo
+    /// declara falso aunque su fila sembrada lo marque como destino.
+    fn supports_download(&self) -> bool {
         true
     }
 
@@ -378,10 +399,10 @@ pub struct CatalogSearchGateway {
 }
 
 impl CatalogSearchGateway {
-    /// Gateway de producción: Qobuz, Spotify y Tidal registrados de fábrica.
-    /// Los adaptadores resuelven su cuenta y sus credenciales por servicio, así
-    /// que un proveedor sin cuenta aparece como fallo visible en su entrada,
-    /// nunca se omite.
+    /// Gateway de producción: Qobuz, Spotify, Tidal y Deezer registrados de
+    /// fábrica. Los adaptadores resuelven su cuenta y sus credenciales por
+    /// servicio, así que un proveedor sin cuenta aparece como fallo visible en
+    /// su entrada, nunca se omite.
     pub fn new(db: SqlitePool) -> Self {
         let mut gateway = Self {
             db: Some(db.clone()),
@@ -389,7 +410,8 @@ impl CatalogSearchGateway {
         };
         gateway.register_provider(Arc::new(QobuzCatalogProvider::new(db.clone())));
         gateway.register_provider(Arc::new(SpotifyCatalogProvider::new(db.clone())));
-        gateway.register_provider(Arc::new(TidalCatalogProvider::new(db)));
+        gateway.register_provider(Arc::new(TidalCatalogProvider::new(db.clone())));
+        gateway.register_provider(Arc::new(DeezerCatalogProvider::new(db.clone())));
         gateway
     }
 
@@ -510,6 +532,7 @@ async fn search_provider(
                 provider: provider_name,
                 account_id: None,
                 supports_stream: provider.supports_stream(),
+                supports_download: provider.supports_download(),
                 tracks: CatalogSection::failed(failure.clone()),
                 albums: CatalogSection::failed(failure.clone()),
                 artists: CatalogSection::failed(failure),
@@ -527,6 +550,7 @@ async fn search_provider(
         provider: provider_name.clone(),
         account_id,
         supports_stream: provider.supports_stream(),
+        supports_download: provider.supports_download(),
         tracks: to_section(&provider_name, tracks),
         albums: to_section(&provider_name, albums),
         artists: to_section(&provider_name, artists),
@@ -1896,6 +1920,505 @@ fn tidal_quality(quality: &Option<String>) -> (Option<i32>, Option<f64>) {
     }
 }
 
+/// Base pública de Deezer: el mismo endpoint que `DeezerClient::search_track`.
+/// La costura `SYNCIFY_DEEZER_PUBLIC_API_BASE` permite apuntar el adaptador a
+/// un servidor simulado en los tests; producción no la define.
+fn deezer_base_from_env() -> String {
+    std::env::var(DEEZER_PUBLIC_API_BASE_ENV)
+        .ok()
+        .map(|base| base.trim().trim_end_matches('/').to_string())
+        .filter(|base| !base.is_empty())
+        .unwrap_or_else(|| DEEZER_PUBLIC_API.to_string())
+}
+
+/// Adaptador Deezer de búsqueda de catálogo (#143): los tres endpoints
+/// públicos (`/search/track`, `/search/album`, `/search/artist`), paginación
+/// por `limit`/`offset` y la misma política de errores que los demás
+/// adaptadores.
+///
+/// La búsqueda pública no consume el ARL de la cuenta, pero sí exige una
+/// cuenta preferida/activa: el gateway la resuelve y sin ella el adaptador
+/// devuelve `NoAccount`, igual que el resto de proveedores. Deezer no entrega
+/// stream ni descarga en esta beta, así que declara ambas capacidades falsas.
+pub struct DeezerCatalogProvider {
+    client: Client,
+    base_url: String,
+    retry_base_delay: Duration,
+}
+
+impl DeezerCatalogProvider {
+    pub fn new(_db: SqlitePool) -> Self {
+        Self {
+            client: Self::build_client(),
+            base_url: deezer_base_from_env(),
+            retry_base_delay: Duration::from_millis(500),
+        }
+    }
+
+    fn build_client() -> Client {
+        Client::builder()
+            .timeout(Duration::from_secs(30))
+            .connect_timeout(Duration::from_secs(10))
+            .build()
+            .unwrap_or_else(|_| Client::new())
+    }
+
+    fn retry_delay(&self, attempt: u32) -> Duration {
+        self.retry_base_delay * 2u32.pow(attempt)
+    }
+
+    /// Petición GET con la política de T02: límite compartido, reintento
+    /// acotado para 5xx/timeout/transporte, `Retry-After` para 429 y sin
+    /// reintento para 401/403.
+    async fn fetch_search_page(
+        &self,
+        entity: &str,
+        query: &str,
+        page: CatalogPageRequest,
+    ) -> Result<String, CatalogSearchError> {
+        let url = format!("{}/search/{}", self.base_url.trim_end_matches('/'), entity);
+        let limit = page.limit.to_string();
+        let offset = page.offset.to_string();
+        let mut attempt = 0u32;
+
+        loop {
+            GLOBAL_RATE_LIMITER.acquire("deezer").await;
+
+            let response = self
+                .client
+                .get(&url)
+                .query(&[
+                    ("q", query),
+                    ("limit", limit.as_str()),
+                    ("offset", offset.as_str()),
+                ])
+                .send()
+                .await;
+
+            let response = match response {
+                Ok(response) => response,
+                Err(error) => {
+                    if attempt + 1 < MAX_SEARCH_ATTEMPTS {
+                        let delay = self.retry_delay(attempt);
+                        attempt += 1;
+                        tracing::warn!(
+                            "[catalog_search] Deezer {} transport failure (attempt {}/{}), retrying in {:?}: {}",
+                            entity,
+                            attempt + 1,
+                            MAX_SEARCH_ATTEMPTS,
+                            delay,
+                            error
+                        );
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
+                    return Err(CatalogSearchError::retryable(format!(
+                        "Deezer {} request failed after {} attempts: {}",
+                        entity, MAX_SEARCH_ATTEMPTS, error
+                    )));
+                }
+            };
+
+            let status = response.status();
+            let headers = response.headers().clone();
+
+            if status == StatusCode::TOO_MANY_REQUESTS {
+                let retry_after = penalize_on_rate_limit("deezer", status, &headers)
+                    .await
+                    .unwrap_or(DEFAULT_429_PENALTY);
+                if attempt + 1 < MAX_SEARCH_ATTEMPTS {
+                    attempt += 1;
+                    tracing::warn!(
+                        "[catalog_search] Deezer {} rate limited (attempt {}/{}), retry after {:?}",
+                        entity,
+                        attempt,
+                        MAX_SEARCH_ATTEMPTS,
+                        retry_after
+                    );
+                    continue;
+                }
+                return Err(CatalogSearchError::rate_limited(
+                    format!(
+                        "Deezer {} stayed rate limited after {} attempts",
+                        entity, MAX_SEARCH_ATTEMPTS
+                    ),
+                    retry_after,
+                ));
+            }
+
+            let body = response.text().await.map_err(|error| {
+                CatalogSearchError::retryable(format!(
+                    "Failed to read the Deezer {} response: {}",
+                    entity, error
+                ))
+            })?;
+
+            if status.is_success() {
+                return Ok(body);
+            }
+
+            // La búsqueda pública no manda token, pero un 401/403 sigue siendo
+            // un rechazo de credenciales: se muestra como sesión y no se
+            // reintenta.
+            if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+                return Err(CatalogSearchError::auth_expired(format!(
+                    "Deezer {} search rejected the request (HTTP {})",
+                    entity, status
+                )));
+            }
+
+            if is_transient_status(status) && attempt + 1 < MAX_SEARCH_ATTEMPTS {
+                let delay = self.retry_delay(attempt);
+                attempt += 1;
+                tracing::warn!(
+                    "[catalog_search] Deezer {} transient status {} (attempt {}/{}), retrying in {:?}",
+                    entity,
+                    status,
+                    attempt + 1,
+                    MAX_SEARCH_ATTEMPTS,
+                    delay
+                );
+                tokio::time::sleep(delay).await;
+                continue;
+            }
+
+            if is_transient_status(status) {
+                return Err(CatalogSearchError::retryable(format!(
+                    "Deezer {} search failed with HTTP {} after {} attempts",
+                    entity, status, MAX_SEARCH_ATTEMPTS
+                )));
+            }
+
+            return Err(CatalogSearchError::permanent(format!(
+                "Deezer {} search failed with HTTP {}: {}",
+                entity,
+                status,
+                truncate_for_error(&body)
+            )));
+        }
+    }
+
+    async fn search_page(
+        &self,
+        entity: &str,
+        account_id: Option<i64>,
+        query: &str,
+        page: CatalogPageRequest,
+    ) -> Result<String, CatalogSearchError> {
+        if account_id.is_none() {
+            return Err(CatalogSearchError::no_account(self.service_name()));
+        }
+        self.fetch_search_page(entity, query, page).await
+    }
+}
+
+impl CatalogSearchProvider for DeezerCatalogProvider {
+    fn service_name(&self) -> &'static str {
+        "deezer"
+    }
+
+    fn supports_stream(&self) -> bool {
+        false
+    }
+
+    fn supports_download(&self) -> bool {
+        false
+    }
+
+    fn search_tracks<'a>(
+        &'a self,
+        account_id: Option<i64>,
+        query: &'a str,
+        page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogTrack>> {
+        Box::pin(async move {
+            let body = self.search_page("track", account_id, query, page).await?;
+            parse_deezer_track_page(&body, page)
+        })
+    }
+
+    fn search_albums<'a>(
+        &'a self,
+        account_id: Option<i64>,
+        query: &'a str,
+        page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogAlbum>> {
+        Box::pin(async move {
+            let body = self.search_page("album", account_id, query, page).await?;
+            parse_deezer_album_page(&body, page)
+        })
+    }
+
+    fn search_artists<'a>(
+        &'a self,
+        account_id: Option<i64>,
+        query: &'a str,
+        page: CatalogPageRequest,
+    ) -> CatalogSearchFuture<'a, CatalogPage<CatalogArtist>> {
+        Box::pin(async move {
+            let body = self.search_page("artist", account_id, query, page).await?;
+            parse_deezer_artist_page(&body, page)
+        })
+    }
+}
+
+/// Sobre común de la API pública de Deezer: página de datos y, cuando el
+/// proveedor rechaza la consulta, un objeto `error` que no se debe confundir
+/// con «sin resultados».
+#[derive(Debug, Deserialize)]
+#[serde(bound(deserialize = "T: Deserialize<'de>"))]
+struct DeezerSearchEnvelope<T> {
+    #[serde(default)]
+    data: Vec<T>,
+    #[serde(default)]
+    total: Option<i64>,
+    #[serde(default)]
+    error: Option<DeezerApiError>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DeezerApiError {
+    #[serde(default)]
+    code: Option<i64>,
+    #[serde(default)]
+    message: Option<String>,
+}
+
+impl<T> DeezerSearchEnvelope<T> {
+    fn into_page(self, entity: &str) -> Result<Vec<T>, CatalogSearchError> {
+        if let Some(error) = self.error {
+            return Err(deezer_api_error(entity, error));
+        }
+        Ok(self.data)
+    }
+}
+
+fn deezer_api_error(entity: &str, error: DeezerApiError) -> CatalogSearchError {
+    let message = error
+        .message
+        .unwrap_or_else(|| "unknown Deezer error".to_string());
+    // Código 4 es el agotamiento de cuota documentado por la API pública.
+    let quota = error.code == Some(4) || message.to_ascii_lowercase().contains("quota");
+    if quota {
+        CatalogSearchError::rate_limited(
+            format!("Deezer {entity} search was rate limited: {message}"),
+            DEFAULT_429_PENALTY,
+        )
+    } else {
+        CatalogSearchError::permanent(format!(
+            "Deezer {entity} search rejected the request: {message}"
+        ))
+    }
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct DeezerArtistRef {
+    #[serde(default)]
+    name: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct DeezerAlbumRef {
+    #[serde(default)]
+    title: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DeezerTrackItem {
+    #[serde(deserialize_with = "deserialize_id_i64")]
+    id: i64,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    duration: i64,
+    #[serde(default)]
+    isrc: Option<String>,
+    #[serde(default)]
+    artist: Option<DeezerArtistRef>,
+    #[serde(default)]
+    album: Option<DeezerAlbumRef>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DeezerAlbumItem {
+    #[serde(deserialize_with = "deserialize_id_i64")]
+    id: i64,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    nb_tracks: Option<i64>,
+    #[serde(default)]
+    release_date: Option<String>,
+    #[serde(default)]
+    cover_xl: Option<String>,
+    #[serde(default)]
+    cover_big: Option<String>,
+    #[serde(default)]
+    cover_medium: Option<String>,
+    #[serde(default)]
+    cover: Option<String>,
+    #[serde(default)]
+    artist: Option<DeezerArtistRef>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DeezerArtistItem {
+    #[serde(deserialize_with = "deserialize_id_i64")]
+    id: i64,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    nb_album: Option<i64>,
+    #[serde(default)]
+    picture_xl: Option<String>,
+    #[serde(default)]
+    picture_big: Option<String>,
+    #[serde(default)]
+    picture_medium: Option<String>,
+    #[serde(default)]
+    picture: Option<String>,
+}
+
+fn deezer_cover_url(album: &DeezerAlbumItem) -> Option<String> {
+    album
+        .cover_xl
+        .as_deref()
+        .or(album.cover_big.as_deref())
+        .or(album.cover_medium.as_deref())
+        .or(album.cover.as_deref())
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .map(str::to_string)
+}
+
+fn deezer_artist_image(artist: &DeezerArtistItem) -> Option<String> {
+    artist
+        .picture_xl
+        .as_deref()
+        .or(artist.picture_big.as_deref())
+        .or(artist.picture_medium.as_deref())
+        .or(artist.picture.as_deref())
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .map(str::to_string)
+}
+
+fn parse_deezer_track_page(
+    body: &str,
+    page: CatalogPageRequest,
+) -> Result<CatalogPage<CatalogTrack>, CatalogSearchError> {
+    let envelope: DeezerSearchEnvelope<DeezerTrackItem> =
+        serde_json::from_str(body).map_err(|error| {
+            CatalogSearchError::permanent(format!(
+                "Deezer track search payload is invalid: {}",
+                error
+            ))
+        })?;
+    let total = envelope.total.map(|total| total.max(0) as u64);
+    let items = envelope
+        .into_page("track")?
+        .into_iter()
+        .map(|track| CatalogTrack {
+            id: track.id.to_string(),
+            title: track.title.unwrap_or_default(),
+            artist: track
+                .artist
+                .and_then(|artist| artist.name)
+                .unwrap_or_default(),
+            album: track.album.and_then(|album| album.title),
+            isrc: track
+                .isrc
+                .map(normalize_isrc)
+                .filter(|isrc| !isrc.is_empty()),
+            duration_ms: track.duration.saturating_mul(1000),
+            // La API pública de Deezer no publica parámetros físicos por
+            // pista; no se inventan.
+            bit_depth: None,
+            sample_rate: None,
+        })
+        .collect();
+
+    Ok(CatalogPage {
+        items,
+        total,
+        offset: page.offset,
+        limit: page.limit,
+    })
+}
+
+fn parse_deezer_album_page(
+    body: &str,
+    page: CatalogPageRequest,
+) -> Result<CatalogPage<CatalogAlbum>, CatalogSearchError> {
+    let envelope: DeezerSearchEnvelope<DeezerAlbumItem> =
+        serde_json::from_str(body).map_err(|error| {
+            CatalogSearchError::permanent(format!(
+                "Deezer album search payload is invalid: {}",
+                error
+            ))
+        })?;
+    let total = envelope.total.map(|total| total.max(0) as u64);
+    let items = envelope
+        .into_page("album")?
+        .into_iter()
+        .map(|album| {
+            let cover_url = deezer_cover_url(&album);
+            CatalogAlbum {
+                id: album.id.to_string(),
+                title: album.title.unwrap_or_default(),
+                artist: album.artist.and_then(|artist| artist.name),
+                track_count: album.nb_tracks,
+                released_at: album
+                    .release_date
+                    .as_deref()
+                    .and_then(release_date_timestamp),
+                cover_url,
+            }
+        })
+        .collect();
+
+    Ok(CatalogPage {
+        items,
+        total,
+        offset: page.offset,
+        limit: page.limit,
+    })
+}
+
+fn parse_deezer_artist_page(
+    body: &str,
+    page: CatalogPageRequest,
+) -> Result<CatalogPage<CatalogArtist>, CatalogSearchError> {
+    let envelope: DeezerSearchEnvelope<DeezerArtistItem> =
+        serde_json::from_str(body).map_err(|error| {
+            CatalogSearchError::permanent(format!(
+                "Deezer artist search payload is invalid: {}",
+                error
+            ))
+        })?;
+    let total = envelope.total.map(|total| total.max(0) as u64);
+    let items = envelope
+        .into_page("artist")?
+        .into_iter()
+        .map(|artist| {
+            let image_url = deezer_artist_image(&artist);
+            CatalogArtist {
+                id: artist.id.to_string(),
+                name: artist.name.unwrap_or_default(),
+                image_url,
+                album_count: artist.nb_album,
+            }
+        })
+        .collect();
+
+    Ok(CatalogPage {
+        items,
+        total,
+        offset: page.offset,
+        limit: page.limit,
+    })
+}
+
 fn qobuz_base_from_env() -> String {
     // Mismo contrato que el helper privado de `services/qobuz.rs`; este módulo
     // solo puede añadir su propio fichero, así que replica las cuatro líneas
@@ -2284,6 +2807,56 @@ mod tests {
       }
     }"#;
 
+    const DEEZER_TRACKS_FIXTURE: &str = r#"
+    {
+      "data": [
+        {
+          "id": 3135556,
+          "title": "One More Time",
+          "duration": 320,
+          "isrc": "GB-DUW-00-00059",
+          "artist": { "id": 27, "name": "Daft Punk" },
+          "album": { "id": 302127, "title": "Discovery" }
+        },
+        {
+          "id": 3135557,
+          "title": "Aerodynamic",
+          "duration": 212
+        }
+      ],
+      "total": 57
+    }"#;
+
+    const DEEZER_ALBUMS_FIXTURE: &str = r#"
+    {
+      "data": [
+        {
+          "id": 302127,
+          "title": "Discovery",
+          "nb_tracks": 14,
+          "release_date": "2001-03-12",
+          "cover_medium": "https://example.invalid/discovery-m.jpg",
+          "cover_xl": "https://example.invalid/discovery-xl.jpg",
+          "artist": { "id": 27, "name": "Daft Punk" }
+        }
+      ],
+      "total": 12
+    }"#;
+
+    const DEEZER_ARTISTS_FIXTURE: &str = r#"
+    {
+      "data": [
+        {
+          "id": 27,
+          "name": "Daft Punk",
+          "nb_album": 8,
+          "picture_medium": "https://example.invalid/daft-m.jpg",
+          "picture_xl": "https://example.invalid/daft-xl.jpg"
+        }
+      ],
+      "total": 3
+    }"#;
+
     type Seen = Arc<Mutex<Vec<String>>>;
     type Responder = Arc<dyn Fn(&str) -> (u16, &'static str) + Send + Sync>;
 
@@ -2412,6 +2985,14 @@ mod tests {
                 country_code: "MX".to_string(),
             })),
             cached_credentials: tokio::sync::Mutex::new(None),
+            retry_base_delay: Duration::from_millis(1),
+        }
+    }
+
+    fn fixed_deezer_provider(base: String) -> DeezerCatalogProvider {
+        DeezerCatalogProvider {
+            client: DeezerCatalogProvider::build_client(),
+            base_url: base,
             retry_base_delay: Duration::from_millis(1),
         }
     }
@@ -2817,7 +3398,139 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn production_gateway_registers_tidal_next_to_qobuz_and_spotify() {
+    async fn deezer_parses_the_three_kinds_and_forwards_pagination() {
+        let mock = spawn_mock(Arc::new(|target| {
+            if target.starts_with("/search/track") {
+                (200, DEEZER_TRACKS_FIXTURE)
+            } else if target.starts_with("/search/album") {
+                (200, DEEZER_ALBUMS_FIXTURE)
+            } else if target.starts_with("/search/artist") {
+                (200, DEEZER_ARTISTS_FIXTURE)
+            } else {
+                (404, "{}")
+            }
+        }))
+        .await;
+        let provider = fixed_deezer_provider(mock.base.clone());
+
+        assert!(
+            !provider.supports_stream(),
+            "Deezer no entrega stream en esta beta"
+        );
+        assert!(
+            !provider.supports_download(),
+            "Deezer no tiene motor nativo de descarga todavía"
+        );
+
+        let tracks = provider
+            .search_tracks(Some(7), "daft punk", page())
+            .await
+            .expect("deezer track page");
+        assert_eq!(tracks.total, Some(57));
+        assert_eq!(tracks.offset, 20);
+        assert_eq!(tracks.limit, 10);
+        assert_eq!(tracks.items.len(), 2);
+        assert_eq!(tracks.items[0].id, "3135556");
+        assert_eq!(tracks.items[0].artist, "Daft Punk");
+        assert_eq!(tracks.items[0].album.as_deref(), Some("Discovery"));
+        assert_eq!(tracks.items[0].duration_ms, 320_000);
+        assert_eq!(
+            tracks.items[0].isrc.as_deref(),
+            Some("GBDUW0000059"),
+            "el ISRC se normaliza como en el resto del catálogo"
+        );
+        // La API pública no publica calidad física por pista: no se inventa.
+        assert_eq!(tracks.items[0].bit_depth, None);
+        assert_eq!(tracks.items[0].sample_rate, None);
+        // Sin artista/álbum, los campos quedan vacíos en vez de inventados.
+        assert_eq!(tracks.items[1].artist, "");
+        assert_eq!(tracks.items[1].album, None);
+
+        let albums = provider
+            .search_albums(Some(7), "daft punk", page())
+            .await
+            .expect("deezer album page");
+        assert_eq!(albums.total, Some(12));
+        assert_eq!(albums.items[0].id, "302127");
+        assert_eq!(albums.items[0].title, "Discovery");
+        assert_eq!(albums.items[0].artist.as_deref(), Some("Daft Punk"));
+        assert_eq!(albums.items[0].track_count, Some(14));
+        assert_eq!(albums.items[0].released_at, Some(984_355_200));
+        assert_eq!(
+            albums.items[0].cover_url.as_deref(),
+            Some("https://example.invalid/discovery-xl.jpg")
+        );
+
+        let artists = provider
+            .search_artists(Some(7), "daft punk", page())
+            .await
+            .expect("deezer artist page");
+        assert_eq!(artists.total, Some(3));
+        assert_eq!(artists.items[0].id, "27");
+        assert_eq!(artists.items[0].name, "Daft Punk");
+        assert_eq!(artists.items[0].album_count, Some(8));
+        assert_eq!(
+            artists.items[0].image_url.as_deref(),
+            Some("https://example.invalid/daft-xl.jpg")
+        );
+
+        let targets = mock.targets();
+        assert_eq!(targets.len(), 3);
+        assert!(targets.iter().any(|t| t.starts_with("/search/track")));
+        assert!(targets.iter().any(|t| t.starts_with("/search/album")));
+        assert!(targets.iter().any(|t| t.starts_with("/search/artist")));
+        for target in targets {
+            assert!(target.contains("q=daft"), "target: {target}");
+            assert!(target.contains("limit=10"), "target: {target}");
+            assert!(target.contains("offset=20"), "target: {target}");
+        }
+    }
+
+    #[tokio::test]
+    async fn deezer_missing_account_fails_before_opening_network() {
+        let provider = fixed_deezer_provider("http://127.0.0.1:9".to_string());
+
+        let error = provider
+            .search_tracks(None, "daft punk", page())
+            .await
+            .expect_err("no account must fail");
+        assert_eq!(error.kind, CatalogSearchErrorKind::NoAccount);
+    }
+
+    #[tokio::test]
+    async fn deezer_quota_error_is_rate_limited_instead_of_empty_results() {
+        let mock = spawn_mock(Arc::new(|_| {
+            (
+                200,
+                r#"{"error":{"type":"Exception","message":"Quota limit exceeded","code":4}}"#,
+            )
+        }))
+        .await;
+        let provider = fixed_deezer_provider(mock.base.clone());
+
+        let error = provider
+            .search_artists(Some(7), "daft punk", page())
+            .await
+            .expect_err("quota error must fail");
+        assert_eq!(error.kind, CatalogSearchErrorKind::RateLimited);
+        assert_eq!(error.retry_after_sec, Some(5));
+    }
+
+    #[tokio::test]
+    async fn deezer_malformed_payload_is_permanent() {
+        let mock = spawn_mock(Arc::new(|_| (200, "not-json"))).await;
+        let provider = fixed_deezer_provider(mock.base.clone());
+
+        let error = provider
+            .search_albums(Some(7), "daft punk", page())
+            .await
+            .expect_err("invalid JSON must fail");
+        assert_eq!(error.kind, CatalogSearchErrorKind::Permanent);
+        assert_eq!(mock.targets().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn production_gateway_registers_every_provider_with_its_capabilities() {
         // `new` solo construye clientes y adaptadores; no consulta la base ni
         // abre red, así que un pool sin migraciones basta para el contrato.
         let db = SqlitePool::connect("sqlite::memory:")
@@ -2826,13 +3539,19 @@ mod tests {
         let gateway = CatalogSearchGateway::new(db);
 
         let providers: Vec<&str> = gateway.providers.keys().map(String::as_str).collect();
-        assert_eq!(providers, vec!["qobuz", "spotify", "tidal"]);
+        assert_eq!(providers, vec!["deezer", "qobuz", "spotify", "tidal"]);
         assert!(
             gateway
                 .providers
                 .get("tidal")
                 .is_some_and(|provider| provider.supports_stream()),
             "Tidal debe conservar la reproducción por entrada efímera"
+        );
+        assert!(
+            gateway.providers.get("deezer").is_some_and(
+                |provider| !provider.supports_stream() && !provider.supports_download()
+            ),
+            "Deezer solo cataloga: ni stream ni descarga"
         );
     }
 

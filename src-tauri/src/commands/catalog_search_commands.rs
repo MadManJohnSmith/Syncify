@@ -31,9 +31,12 @@ pub struct CatalogProviderSearchDto {
     /// `None` si el nombre del proveedor no tiene fila en `services`.
     pub service_id: Option<i64>,
     pub account_id: Option<i64>,
-    /// Capacidad real: `false` para Spotify, que solo cataloga (no hay stream).
+    /// Capacidad real: `false` para Spotify y Deezer, que solo catalogan (no
+    /// hay stream).
     pub supports_playback: bool,
-    /// Capacidad real de descarga declarada en `services.supports_download`.
+    /// Capacidad real de descarga: la del adaptador y la de
+    /// `services.supports_download`. Deezer sigue marcado como destino en la
+    /// semilla, pero aún no tiene motor nativo y el adaptador lo desactiva.
     pub supports_download: bool,
     pub tracks: CatalogSection<CatalogTrack>,
     pub albums: CatalogSection<CatalogAlbum>,
@@ -47,9 +50,9 @@ pub struct CatalogSearchResponseDto {
     pub providers: Vec<CatalogProviderSearchDto>,
 }
 
-/// Busca en todos los proveedores registrados (Qobuz, Spotify y Tidal) y
-/// devuelve las tres secciones de cada uno, con sus fallos parciales y su
-/// capacidad real: Spotify es catálogo puro, sin reproducción.
+/// Busca en todos los proveedores registrados (Qobuz, Spotify, Tidal y
+/// Deezer) y devuelve las tres secciones de cada uno, con sus fallos parciales
+/// y su capacidad real: Spotify y Deezer son catálogo puro, sin reproducción.
 #[tauri::command]
 pub async fn catalog_search(
     state: State<'_, AppState>,
@@ -99,7 +102,8 @@ fn to_provider_dto(
         service_id: service.map(|service| service.id),
         account_id: provider.account_id,
         supports_playback: provider.supports_stream,
-        supports_download: service.is_some_and(|service| service.supports_download != 0),
+        supports_download: provider.supports_download
+            && service.is_some_and(|service| service.supports_download != 0),
         tracks: provider.tracks,
         albums: provider.albums,
         artists: provider.artists,

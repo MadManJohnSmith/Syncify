@@ -269,6 +269,116 @@ async fn tidal_uses_its_preferred_account_like_any_other_provider() {
 }
 
 #[tokio::test]
+async fn deezer_uses_its_preferred_account_and_declares_its_real_capabilities() {
+    let pool = setup_db().await;
+    let deezer_service: i64 = sqlx::query_scalar("SELECT id FROM services WHERE name = 'deezer'")
+        .fetch_one(&pool)
+        .await
+        .expect("deezer service row");
+    let preferred: i64 = sqlx::query_scalar(
+        "INSERT INTO accounts (service_id, display_name, is_active) VALUES (?, 'fixture', 0) RETURNING id",
+    )
+    .bind(deezer_service)
+    .fetch_one(&pool)
+    .await
+    .expect("preferred deezer account");
+    let _active: i64 = sqlx::query_scalar(
+        "INSERT INTO accounts (service_id, display_name, is_active) VALUES (?, 'active', 1) RETURNING id",
+    )
+    .bind(deezer_service)
+    .fetch_one(&pool)
+    .await
+    .expect("active deezer account");
+    sqlx::query(
+        "INSERT INTO service_preferred_accounts (service_name, account_id) VALUES ('deezer', ?)",
+    )
+    .bind(preferred)
+    .execute(&pool)
+    .await
+    .expect("deezer preferred account");
+
+    struct FakeDeezer(Calls);
+
+    impl CatalogSearchProvider for FakeDeezer {
+        fn service_name(&self) -> &'static str {
+            "deezer"
+        }
+
+        fn supports_stream(&self) -> bool {
+            false
+        }
+
+        fn supports_download(&self) -> bool {
+            false
+        }
+
+        fn search_tracks<'a>(
+            &'a self,
+            account_id: Option<i64>,
+            _query: &'a str,
+            page: CatalogPageRequest,
+        ) -> Pin<
+            Box<
+                dyn Future<Output = Result<CatalogPage<CatalogTrack>, CatalogSearchError>>
+                    + Send
+                    + 'a,
+            >,
+        > {
+            self.0.lock().expect("fake provider calls").push(account_id);
+            Box::pin(async move { Ok(empty_page(page, Vec::new())) })
+        }
+
+        fn search_albums<'a>(
+            &'a self,
+            account_id: Option<i64>,
+            _query: &'a str,
+            page: CatalogPageRequest,
+        ) -> Pin<
+            Box<
+                dyn Future<Output = Result<CatalogPage<CatalogAlbum>, CatalogSearchError>>
+                    + Send
+                    + 'a,
+            >,
+        > {
+            self.0.lock().expect("fake provider calls").push(account_id);
+            Box::pin(async move { Ok(empty_page(page, Vec::new())) })
+        }
+
+        fn search_artists<'a>(
+            &'a self,
+            account_id: Option<i64>,
+            _query: &'a str,
+            page: CatalogPageRequest,
+        ) -> Pin<
+            Box<
+                dyn Future<Output = Result<CatalogPage<CatalogArtist>, CatalogSearchError>>
+                    + Send
+                    + 'a,
+            >,
+        > {
+            self.0.lock().expect("fake provider calls").push(account_id);
+            Box::pin(async move { Ok(empty_page(page, Vec::new())) })
+        }
+    }
+
+    let calls: Calls = Arc::new(Mutex::new(Vec::new()));
+    let mut gateway = CatalogSearchGateway::without_providers(pool);
+    gateway.register_provider(Arc::new(FakeDeezer(calls.clone())));
+
+    let response = gateway.search(&request()).await;
+
+    assert_eq!(response.providers.len(), 1);
+    let deezer = &response.providers[0];
+    assert_eq!(deezer.account_id, Some(preferred));
+    assert!(
+        !deezer.supports_stream && !deezer.supports_download,
+        "Deezer solo cataloga: ni stream ni descarga"
+    );
+    let recorded = calls.lock().expect("recorded calls").clone();
+    assert_eq!(recorded, vec![Some(preferred); 3]);
+}
+
+#[tokio::test]
 async fn falls_back_to_the_first_active_account_when_there_is_no_preference() {
     let pool = setup_db().await;
     let _inactive = seed_qobuz_account(&pool, false).await;
