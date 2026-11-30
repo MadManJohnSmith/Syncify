@@ -398,9 +398,14 @@ def extract_archive(
                     if not is_safe_path(dest_dir, target):
                         raise RuntimeError(f"TarBomb / Path traversal attempt detected: {member.name}")
                     if member.issym() or member.islnk():
-                        if os.path.isabs(member.linkname) or member.linkname.startswith(("/", "\\")) or ".." in Path(member.linkname).parts:
+                        if os.path.isabs(member.linkname) or member.linkname.startswith(("/", "\\")):
                             raise RuntimeError(f"TarBomb / Symlink traversal attempt detected: {member.name} -> {member.linkname}")
-                        link_target = (dest_dir / member.linkname).resolve()
+                        # Un symlink relativo se resuelve desde su propio
+                        # directorio; un hardlink, desde la raíz del archivo.
+                        # `..` es legítimo mientras el destino resuelto siga
+                        # dentro de dest_dir (p. ej. los enlaces de terminfo).
+                        link_base = (dest_dir / member.name).parent if member.issym() else dest_dir
+                        link_target = (link_base / member.linkname).resolve()
                         if not is_safe_path(dest_dir, link_target):
                             raise RuntimeError(f"TarBomb / Symlink traversal attempt detected: {member.name} -> {member.linkname}")
                 if hasattr(tarfile, "data_filter"):
