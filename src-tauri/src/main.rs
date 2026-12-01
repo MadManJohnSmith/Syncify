@@ -93,8 +93,10 @@ fn main() {
                 probe: webkit_probe_report.outcome(),
                 fingerprint_complete: webkit_probe_report.fingerprint_complete(),
                 fingerprint: webkit_probe_report.fingerprint_key(),
+                // En el primer arranque el directorio aún no existe (Tauri lo
+                // crea después): sin él, Automático caía a compatible.
                 ledger_path: data_dir
-                    .filter(|dir| dir.is_dir())
+                    .filter(|dir| std::fs::create_dir_all(dir).is_ok())
                     .map(|dir| dir.join(webkit_probe::startup::LEDGER_FILE)),
             },
         );
