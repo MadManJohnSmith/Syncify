@@ -1499,7 +1499,7 @@ function handleDownloadJobProgress(payload: DownloadJobProgress | null | undefin
   if (index === -1) {
     // A job created by another view may have started after the last fetch:
     // its rows are missing too, not only the job.
-    requestRefresh('full')
+    requestRefresh('new')
     return
   }
 
@@ -1518,7 +1518,9 @@ function handleDownloadJobProgress(payload: DownloadJobProgress | null | undefin
 
   // The terminal event carries the final counters and timestamp; refetch once
   // so the persisted job replaces the live projection.
-  if (payload.terminal) requestRefresh('full')
+  // Las filas del job ya llegaron por sus eventos de pista; faltan las nuevas
+  // (si las hubo), los contadores persistidos y el propio job.
+  if (payload.terminal) requestRefresh('new')
 }
 
 async function handleCancelJob(jobId: number) {
@@ -2074,11 +2076,15 @@ async function refreshStats() {
 // Oculta no trabaja: anota la recarga pendiente y la hace una vez al volver.
 const REFRESH_DEBOUNCE_MS = 400
 let viewActive = false
-let pendingRefresh: 'stats' | 'full' | null = null
+// 'stats': tarjetas y worker. 'new': además, las filas posteriores a la última
+// conocida y los jobs (sin releer la cola entera). 'full': todo, con auditoría.
+type RefreshKind = 'stats' | 'new' | 'full'
+const REFRESH_RANK: Record<RefreshKind, number> = { stats: 1, new: 2, full: 3 }
+let pendingRefresh: RefreshKind | null = null
 let refreshTimer: ReturnType<typeof setTimeout> | null = null
 
-function requestRefresh(kind: 'stats' | 'full') {
-  pendingRefresh = kind === 'full' || pendingRefresh === 'full' ? 'full' : 'stats'
+function requestRefresh(kind: RefreshKind) {
+  if (!pendingRefresh || REFRESH_RANK[kind] > REFRESH_RANK[pendingRefresh]) pendingRefresh = kind
   if (!viewActive || refreshTimer) return
   refreshTimer = setTimeout(() => {
     refreshTimer = null
@@ -2090,7 +2096,29 @@ async function runPendingRefresh() {
   const kind = pendingRefresh
   pendingRefresh = null
   if (kind === 'full') await fetchData()
+  else if (kind === 'new') await fetchNewRows()
   else if (kind === 'stats') await refreshStats()
+}
+
+/** Filas que la vista aún no tiene, más tarjetas y jobs. */
+async function fetchNewRows() {
+  const known = rawQueueItems.value
+  const lastKnownId = known.reduce((max, item) => (item.id > max ? item.id : max), 0)
+  try {
+    const [rows] = await Promise.all([
+      queueApi.getQueue(undefined, 50000, lastKnownId),
+      refreshStats(),
+      loadJobs(),
+    ])
+    const knownIds = new Set(known.map(item => item.id))
+    const fresh = rows.filter(item => !knownIds.has(item.id))
+    if (fresh.length > 0) {
+      rawQueueItems.value = [...known, ...fresh]
+      progressTick.value += 1
+    }
+  } catch (e) {
+    console.error('Failed to fetch new queue rows:', e)
+  }
 }
 
 function cancelScheduledRefresh() {
@@ -2188,7 +2216,7 @@ function handleProgressEvent(event: DownloadProgressEventPayload | null | undefi
   // Una fila que la vista no tiene (job lanzado desde otra vista, o encolado
   // después de la última lectura) solo aparece releyendo la cola.
   if (!item) {
-    requestRefresh('full')
+    requestRefresh('new')
   } else if (isTerminal) {
     requestRefresh('stats')
   }

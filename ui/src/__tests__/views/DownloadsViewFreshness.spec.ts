@@ -29,11 +29,14 @@ const stats = { total: 1, queued: 0, downloading: 1, completed: 0, failed: 0, pa
 const worker = { running: true, paused: false, active_downloads: 1, max_concurrent: 2 }
 
 const calls: string[] = []
+const queueArgs: Array<Record<string, unknown> | undefined> = []
 
 function installBackend() {
   calls.length = 0
-  mockInvoke((command) => {
+  queueArgs.length = 0
+  mockInvoke((command, args) => {
     calls.push(command)
+    if (command === 'get_queue') queueArgs.push(args as Record<string, unknown> | undefined)
     if (command === 'get_queue') return [queueItem]
     if (command === 'get_queue_stats') return stats
     if (command === 'get_worker_status') return worker
@@ -80,7 +83,9 @@ describe('DownloadsView freshness', () => {
     ;(wrapper.vm as unknown as { showDownloads: boolean }).showDownloads = true
     await flushPromises()
 
+    // Volver a la vista sí relee todo: la cola entera, sin afterId.
     expect(count('get_queue')).toBe(2)
+    expect(queueArgs[1]?.afterId).toBeUndefined()
     expect(count('get_queue_stats')).toBe(2)
     wrapper.unmount()
   })
@@ -95,8 +100,10 @@ describe('DownloadsView freshness', () => {
     await vi.runAllTimersAsync()
     await flushPromises()
 
-    // Dos filas desconocidas en ráfaga: una sola recarga.
+    // Dos filas desconocidas en ráfaga: una sola petición, y solo de filas nuevas.
     expect(count('get_queue')).toBe(2)
+    expect(queueArgs[1]?.afterId).toBe(1)
+    expect(count('audit_download_queue')).toBe(1)
     wrapper.unmount()
   })
 
@@ -137,6 +144,8 @@ describe('DownloadsView freshness', () => {
     await flushPromises()
 
     expect(count('get_queue')).toBe(2)
+    expect(queueArgs[1]?.afterId).toBe(1)
+    expect(count('get_queue_stats')).toBe(2)
     wrapper.unmount()
   })
 
