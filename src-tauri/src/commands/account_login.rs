@@ -216,7 +216,7 @@ pub const SERVICE_DESCRIPTORS: &[LoginDescriptor] = &[
     LoginDescriptor {
         service: "qobuz",
         window_title: "Connect Qobuz",
-        entry_url: "https://www.qobuz.com/login",
+        entry_url: "https://play.qobuz.com/login",
         artifact: ArtifactSpec::JavaScript {
             init_script: AUTH_HEADER_HOOK_INIT,
             poll_script: QOBUZ_POLL_SCRIPT,
@@ -374,6 +374,72 @@ pub fn artifact_payload(service: &str, artifact: &Value) -> Result<Value, String
 /// y el bucle de captura compitan.
 static ATTEMPTS: LazyLock<Mutex<HashMap<String, AttemptRecord>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Intentos PKCE de Tidal en curso, por `profile_key`: el enlace de autorización
+/// y el canal por el que llega la redirección. La ventana de la app empuja ahí
+/// su navegación; [`submit_tidal_login_redirect`] empuja la dirección que el
+/// usuario pega tras iniciar sesión en cualquier navegador (también en otro
+/// dispositivo). El reto anti-bot de Tidal se resuelve igual en ambos.
+static TIDAL_PKCE_LINKS: LazyLock<Mutex<HashMap<String, TidalPkceLink>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+struct TidalPkceLink {
+    authorize_url: String,
+    redirects: tokio::sync::mpsc::UnboundedSender<crate::services::tidal_pkce::RedirectOutcome>,
+}
+
+/// Retira el enlace al terminar el intento, por cualquier camino.
+struct TidalPkceLinkGuard(String);
+
+impl Drop for TidalPkceLinkGuard {
+    fn drop(&mut self) {
+        if let Ok(mut links) = TIDAL_PKCE_LINKS.lock() {
+            links.remove(&self.0);
+        }
+    }
+}
+
+/// Enlace de autorización del intento PKCE de Tidal en curso, para abrirlo en
+/// cualquier navegador.
+#[tauri::command]
+pub fn get_tidal_login_link(profile_key: String) -> Result<String, String> {
+    TIDAL_PKCE_LINKS
+        .lock()
+        .map_err(|e| format!("Tidal login registry poisoned: {e}"))?
+        .get(&profile_key)
+        .map(|link| link.authorize_url.clone())
+        .ok_or_else(|| format!("No active Tidal login for profile_key '{profile_key}'"))
+}
+
+/// Completa el intento PKCE con la dirección final que el usuario pega
+/// (`https://tidal.com/android/login/auth?code=…`). El canje y el guardado son
+/// los mismos que cuando la redirección llega por la ventana de la app.
+#[tauri::command]
+pub fn submit_tidal_login_redirect(
+    profile_key: String,
+    redirect_url: String,
+) -> Result<(), String> {
+    use crate::services::tidal_pkce::{authorization_code_from_redirect, RedirectOutcome};
+    let url = tauri::Url::parse(redirect_url.trim()).map_err(|_| {
+        "That is not a web address. Paste the full address from the browser bar.".to_string()
+    })?;
+    let outcome = authorization_code_from_redirect(&url);
+    if matches!(outcome, RedirectOutcome::Continue) {
+        return Err(
+            "That is not the final Tidal address: it must start with https://tidal.com/android/login/auth?code="
+                .into(),
+        );
+    }
+    let links = TIDAL_PKCE_LINKS
+        .lock()
+        .map_err(|e| format!("Tidal login registry poisoned: {e}"))?;
+    let link = links
+        .get(&profile_key)
+        .ok_or_else(|| "This Tidal login is no longer active. Start it again.".to_string())?;
+    link.redirects
+        .send(outcome)
+        .map_err(|_| "This Tidal login is no longer active. Start it again.".to_string())
+}
 
 struct AttemptRecord {
     window_label: String,
@@ -923,11 +989,23 @@ async fn run_tidal_pkce_attempt(
     };
 
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<RedirectOutcome>();
+    if let Ok(mut links) = TIDAL_PKCE_LINKS.lock() {
+        links.insert(
+            profile_key.clone(),
+            TidalPkceLink {
+                authorize_url: url.to_string(),
+                redirects: tx.clone(),
+            },
+        );
+    }
+    let _link_guard = TidalPkceLinkGuard(profile_key.clone());
     let built =
         tauri::WebviewWindowBuilder::new(&app, &window_label, tauri::WebviewUrl::External(url))
             .title("Connect Tidal")
-            .inner_size(500.0, 700.0)
-            .resizable(false)
+            // El reto anti-bot de Tidal (deslizador) queda bajo los 700 px: con una
+            // ventana fija de 500×700 parecía congelada. Más alta y redimensionable.
+            .inner_size(520.0, 980.0)
+            .resizable(true)
             .closable(true)
             .data_directory(profile_dir.clone())
             .on_navigation(move |nav| match authorization_code_from_redirect(nav) {
@@ -1201,9 +1279,13 @@ async fn run_spotify_attempt(
 // ==============================================
 
 /// Tamaño inicial de las ventanas de login: las webs de Qobuz, Deezer o Apple
-/// sirven su versión de escritorio por encima de ~800 px de ancho (#486).
-pub(crate) const LOGIN_WINDOW_WIDTH: f64 = 960.0;
-pub(crate) const LOGIN_WINDOW_HEIGHT: f64 = 760.0;
+/// sirven su versión de escritorio por encima de ~800 px de ancho (#486), y el
+/// reproductor de Qobuz (`play.qobuz.com`) se niega a funcionar por debajo de
+/// 1024 px («Qobuz needs a screen size at least 1024 pixels wide»): con 960 px
+/// el login de Qobuz no tenía formulario. Lo midió el escenario e2e
+/// `live_login_pages`.
+pub(crate) const LOGIN_WINDOW_WIDTH: f64 = 1120.0;
+pub(crate) const LOGIN_WINDOW_HEIGHT: f64 = 820.0;
 
 /// Abre la ventana de webview del intento con su perfil provisional.
 fn build_login_window(
@@ -1662,5 +1744,47 @@ mod tests {
         let value: Value =
             serde_json::from_str(title.strip_prefix(ARTIFACT_TITLE_PREFIX).unwrap()).unwrap();
         assert_eq!(value["user_auth_token"], "q".repeat(20));
+    }
+
+    #[test]
+    fn pasted_tidal_redirect_reaches_the_running_attempt() {
+        use crate::services::tidal_pkce::RedirectOutcome;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let key = "pkce-paste-test".to_string();
+        TIDAL_PKCE_LINKS.lock().unwrap().insert(
+            key.clone(),
+            TidalPkceLink {
+                authorize_url: "https://login.tidal.com/authorize?x=1".into(),
+                redirects: tx,
+            },
+        );
+        let _guard = TidalPkceLinkGuard(key.clone());
+
+        assert_eq!(
+            get_tidal_login_link(key.clone()).unwrap(),
+            "https://login.tidal.com/authorize?x=1"
+        );
+        assert!(submit_tidal_login_redirect(key.clone(), "no es una url".into()).is_err());
+        assert!(
+            submit_tidal_login_redirect(key.clone(), "https://tidal.com/browse".into()).is_err(),
+            "una dirección que no es la redirección no se acepta"
+        );
+        submit_tidal_login_redirect(
+            key.clone(),
+            "  https://tidal.com/android/login/auth?code=abc123&lang=EN \n".into(),
+        )
+        .unwrap();
+        assert!(matches!(rx.try_recv(), Ok(RedirectOutcome::Code(code)) if code == "abc123"));
+    }
+
+    #[test]
+    fn pasting_into_a_finished_tidal_login_says_so() {
+        let err = submit_tidal_login_redirect(
+            "no-such-attempt".into(),
+            "https://tidal.com/android/login/auth?code=abc".into(),
+        )
+        .unwrap_err();
+        assert!(err.contains("no longer active"));
+        drop(TidalPkceLinkGuard("no-such-attempt".into()));
     }
 }

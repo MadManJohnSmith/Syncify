@@ -599,6 +599,48 @@
                 Cancel
               </button>
             </div>
+            <!-- #546: el login PKCE de Tidal se puede terminar en cualquier navegador -->
+            <div
+              v-if="service.id === 'tidal' && authLoading === 'tidal' && tidalLoginLink"
+              class="mt-3 space-y-2 text-xs text-text-secondary"
+              data-testid="tidal-login-browser"
+            >
+              <p>
+                Can't finish in the window? Open this link in any browser (your phone works too), sign in,
+                then paste the address you land on. It starts with <code>https://tidal.com/android/login/auth</code>.
+              </p>
+              <div class="flex gap-2">
+                <input
+                  :value="tidalLoginLink"
+                  readonly
+                  aria-label="Tidal sign-in link"
+                  class="flex-1 min-w-0 px-2 py-1.5 rounded bg-gray-100 dark:bg-surface-highlight text-ink"
+                  data-testid="tidal-login-link"
+                >
+                <button type="button" @click="copyTidalLoginLink" class="px-3 py-1.5 rounded border border-gray-300 dark:border-border-dark">
+                  Copy
+                </button>
+              </div>
+              <div class="flex gap-2">
+                <input
+                  v-model="tidalRedirectInput"
+                  aria-label="Address after signing in"
+                  placeholder="https://tidal.com/android/login/auth?code=…"
+                  class="flex-1 min-w-0 px-2 py-1.5 rounded bg-gray-100 dark:bg-surface-highlight text-ink"
+                  data-testid="tidal-login-redirect"
+                >
+                <button
+                  type="button"
+                  @click="submitTidalRedirect"
+                  :disabled="!tidalRedirectInput.trim()"
+                  class="px-3 py-1.5 rounded bg-primary text-on-accent disabled:opacity-50"
+                  data-testid="tidal-login-submit"
+                >
+                  Finish
+                </button>
+              </div>
+              <p v-if="tidalRedirectError" class="text-error" role="alert">{{ tidalRedirectError }}</p>
+            </div>
           </div>
           
         </div>
@@ -1982,6 +2024,49 @@ let loginOutcomeUnlisteners: UnlistenFn[] = []
 /** Intento de login en curso: habilita «Cancel» mientras su ventana sigue abierta (#486). */
 const activeLoginProfileKey = ref<string | null>(null)
 
+/** #546: enlace del login PKCE de Tidal en curso y la dirección pegada por el usuario. */
+const tidalLoginLink = ref<string | null>(null)
+const tidalRedirectInput = ref('')
+const tidalRedirectError = ref<string | null>(null)
+
+async function loadTidalLoginLink(profileKey: string) {
+  tidalLoginLink.value = null
+  tidalRedirectInput.value = ''
+  tidalRedirectError.value = null
+  // El backend registra el enlace al abrir la ventana, un instante después de
+  // `start_account_login`: unos reintentos cortos mientras el intento siga vivo.
+  for (let i = 0; i < 15 && activeLoginProfileKey.value === profileKey; i++) {
+    try {
+      tidalLoginLink.value = await accountsApi.getTidalLoginLink(profileKey)
+      return
+    } catch {
+      await new Promise(resolve => setTimeout(resolve, 300))
+    }
+  }
+  // Sin enlace (device code con SYNCIFY_TIDAL_DEVICE_LOGIN=1): no hay nada que mostrar.
+}
+
+async function copyTidalLoginLink() {
+  if (!tidalLoginLink.value) return
+  try {
+    await navigator.clipboard.writeText(tidalLoginLink.value)
+    showToast('Tidal sign-in link copied', 'success')
+  } catch {
+    showToast('Could not copy: select the link and copy it by hand', 'error')
+  }
+}
+
+async function submitTidalRedirect() {
+  const profileKey = activeLoginProfileKey.value
+  if (!profileKey) return
+  tidalRedirectError.value = null
+  try {
+    await accountsApi.submitTidalLoginRedirect(profileKey, tidalRedirectInput.value)
+  } catch (e) {
+    tidalRedirectError.value = safeAuthError(e)
+  }
+}
+
 async function cancelActiveLogin() {
   const profileKey = activeLoginProfileKey.value
   if (!profileKey) return
@@ -1999,6 +2084,7 @@ function unlistenLoginOutcome() {
 
 function awaitLoginOutcome(profileKey: string): Promise<{ outcome: AccountLoginOutcome; payload: AccountLoginPayload }> {
   activeLoginProfileKey.value = profileKey
+  if (authLoading.value === 'tidal') void loadTidalLoginLink(profileKey)
   return new Promise(resolve => {
     let settled = false
     const settle = (outcome: AccountLoginOutcome) => async (event: { payload?: AccountLoginPayload }) => {
