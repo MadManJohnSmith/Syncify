@@ -73,13 +73,15 @@ jobs:
     - name: Abrir namespaces de usuario sin privilegios
       # Ubuntu 24.04 los restringe con AppArmor; `unshare -rn` los necesita.
       run: sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+    - name: Compilar con el puente e2e
+      run: cargo build --manifest-path src-tauri/Cargo.toml --locked --features e2e
     - name: Escenarios e2e
       env:
         CARGO_TARGET_DIR: ${{ github.workspace }}/target
         TAG: ${{ github.event_name == 'pull_request' && 'smoke' || inputs.tag }}
       run: |
         set -euo pipefail
-        args=(--out "$GITHUB_WORKSPACE/e2e-out")
+        args=(--no-build --out "$GITHUB_WORKSPACE/e2e-out")
         [ -n "${TAG:-}" ] && args+=(--tag "$TAG")
         tools/e2e.sh "${args[@]}"
     - name: Informe en el resumen del job
