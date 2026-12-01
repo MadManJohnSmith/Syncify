@@ -29,10 +29,13 @@ fn src_tauri_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
+/// Lee un fuente con saltos de línea LF: en Windows el checkout los convierte
+/// a CRLF y las búsquedas de `"\n    }\n"` fallaban solo ahí.
 fn read_src(relative: &str) -> String {
     let path = src_tauri_dir().join(relative);
     fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("No se pudo leer {}: {}", path.display(), e))
+        .replace("\r\n", "\n")
 }
 
 /// Traducción del recurso de Tauri al path dentro del paquete: cada `..` del
