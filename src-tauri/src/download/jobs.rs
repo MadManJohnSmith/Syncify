@@ -547,10 +547,14 @@ pub async fn resolve_candidate_ids(
                 ordered.push(id);
             }
         }
+        // El filtro de fuente vale igual que en `estimate` y en las demás
+        // ramas: una pista sin fuente disponible del servicio pedido no entra.
+        let source_filter = source_clause(source_service_filter(req));
         let mut existing = HashSet::new();
         for chunk in ordered.chunks(ENQUEUE_BATCH_SIZE) {
             let placeholders = vec!["?"; chunk.len()].join(",");
-            let sql = format!("SELECT id FROM tracks WHERE id IN ({placeholders})");
+            let sql =
+                format!("SELECT t.id FROM tracks t WHERE t.id IN ({placeholders}){source_filter}");
             let mut query = sqlx::query_scalar::<_, i64>(&sql);
             for id in chunk {
                 query = query.bind(*id);
@@ -1195,6 +1199,44 @@ mod tests {
         let request = req("url");
         assert!(validate_request(&request).is_ok());
         assert!(candidates_sql(&request).is_err());
+    }
+
+    /// Con `track_ids` enumerados y un filtro de fuente, solo entran las
+    /// pistas con fuente disponible de ese servicio, en el orden de entrada,
+    /// igual que cuenta `estimate`.
+    #[tokio::test]
+    async fn explicit_track_ids_honour_the_source_filter() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        sqlx::query("INSERT INTO tracks (id, title) VALUES (1, 'a'), (2, 'b'), (3, 'c')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO track_sources (track_id, service_id, service_track_id, available) \
+             SELECT 3, id, 'q3', 1 FROM services WHERE name = 'qobuz' \
+             UNION ALL SELECT 1, id, 'q1', 1 FROM services WHERE name = 'qobuz'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let mut r = req("album");
+        r.filter.track_ids = Some(vec![3, 2, 1]);
+        assert_eq!(
+            resolve_candidate_ids(&pool, &r).await.unwrap(),
+            vec![3, 2, 1]
+        );
+
+        r.source_service = Some("qobuz".into());
+        assert_eq!(resolve_candidate_ids(&pool, &r).await.unwrap(), vec![3, 1]);
+
+        r.limit = Some(1);
+        assert_eq!(resolve_candidate_ids(&pool, &r).await.unwrap(), vec![3]);
     }
 
     #[test]

@@ -40,6 +40,31 @@ class RedactionTests(unittest.TestCase):
         self.assertIn("<email:", out)
         self.assertIn("https://cdn.example.com/a.flac?[query-redactada]", out)
 
+    def test_short_opaque_bearer_and_basic_credentials_are_removed(self):
+        for header in ("Authorization: Bearer opaque123", "authorization: Basic dXNlcjpwYXNz"):
+            out = SNAP.redact(header)
+            self.assertNotIn("opaque123", out)
+            self.assertNotIn("dXNlcjpwYXNz", out)
+            self.assertIn("[redactado]", out)
+        self.assertEqual(SNAP.redact("sp_dc: xyz"), "sp_dc: [redactado]")
+
+    def test_json_reports_redact_free_text_and_keep_numbers(self):
+        report = {
+            "queue_recent": [
+                {
+                    "id": 7,
+                    "last_error": "GET https://api.example.com/t?sessionId=abc failed for user@x.com",
+                }
+            ],
+            "counts": {"accounts": 3},
+        }
+        out = SNAP.redact_deep(report)
+        text = str(out)
+        self.assertNotIn("user@x.com", text)
+        self.assertNotIn("sessionId=abc", text)
+        self.assertEqual(out["queue_recent"][0]["id"], 7)
+        self.assertEqual(out["counts"]["accounts"], 3)
+
     def test_same_email_masks_to_same_token(self):
         self.assertEqual(SNAP.redact("a@b.io"), SNAP.redact("A@B.io"))
 

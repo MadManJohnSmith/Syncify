@@ -2083,7 +2083,7 @@ pub async fn perform_sync_favorites(
                     let album = saved.album;
                     let album_id_str = album.id.clone();
                     let title = album.name.clone();
-                    let artist_name = "Various Artists".to_string();
+                    let artist_name = album.favorite_artist_name();
                     let upc = album.external_ids.as_ref().and_then(|e| e.upc.clone());
                     let image_url = album.images.first().map(|i| i.url.clone());
                     let favorited_at = saved.added_at;

@@ -172,6 +172,19 @@ pub struct SpotifyAlbum {
 }
 
 impl SpotifyAlbum {
+    /// Artista con el que se guarda un álbum favorito (#488): el artista real,
+    /// y Various Artists solo para recopilaciones. Con Various Artists para
+    /// todos, la búsqueda título + artista no encontraba el álbum ya importado
+    /// y creaba un stub vacío.
+    pub fn favorite_artist_name(&self) -> String {
+        match self.artists.first() {
+            Some(artist) if !self.is_compilation() && !artist.name.trim().is_empty() => {
+                artist.name.clone()
+            }
+            _ => "Various Artists".to_string(),
+        }
+    }
+
     /// Returns true if this album represents a compilation or multi-artist release.
     /// `album_type == "compilation"` solo cuenta si el álbum no trae un único
     /// artista propio: Spotify marca así los «best of» de un solo artista, y
@@ -2073,5 +2086,49 @@ mod credentials_resolution_tests {
         // Leave the process-wide state exactly as we found it.
         set_cached_spotify_credentials(None);
         assert!(cached_spotify_credentials().is_none());
+    }
+}
+
+#[cfg(test)]
+mod favorite_album_artist_tests {
+    use super::SpotifyAlbum;
+
+    fn album(album_type: &str, artists: &[&str]) -> SpotifyAlbum {
+        serde_json::from_value(serde_json::json!({
+            "id": "x",
+            "name": "Album",
+            "album_type": album_type,
+            "artists": artists.iter().map(|n| serde_json::json!({"id": n, "name": n})).collect::<Vec<_>>(),
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_single_artist_album_keeps_its_artist() {
+        assert_eq!(
+            album("album", &["Daft Punk"]).favorite_artist_name(),
+            "Daft Punk"
+        );
+        // Un «best of» de un solo artista no es Various Artists (#488).
+        assert_eq!(
+            album("compilation", &["Queen"]).favorite_artist_name(),
+            "Queen"
+        );
+    }
+
+    #[test]
+    fn compilations_and_missing_artists_are_various_artists() {
+        assert_eq!(
+            album("compilation", &[]).favorite_artist_name(),
+            "Various Artists"
+        );
+        assert_eq!(
+            album("album", &["A", "B"]).favorite_artist_name(),
+            "Various Artists"
+        );
+        assert_eq!(
+            album("album", &[]).favorite_artist_name(),
+            "Various Artists"
+        );
     }
 }

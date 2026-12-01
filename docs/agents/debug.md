@@ -8,8 +8,14 @@ issues #486–#496).
 
 ## 1. Obtener los datos
 
-Dos herramientas, ambas en **solo lectura** sobre los datos del usuario y con
-correos, tokens, cookies y firmas de URL redactados:
+Dos herramientas. Solo `tools/debug-snapshot.sh` es de **solo lectura** y
+redacta correos, tokens, cookies y firmas de URL. `tools/debug-run.sh` arranca
+la app real contra el directorio de datos real
+(`~/.local/share/com.syncify.app`): aplica migraciones y escribe en la BD
+mientras se usa. Reproduce los flujos destructivos (reset, borrados, fusiones)
+solo con un directorio de datos desechable, por ejemplo con un `HOME`
+temporal. Su `terminal.log` y los logs nativos de `run-<fecha>/` van **sin
+redactar**; solo `snapshot/` está redactado.
 
 | Situación | Comando | Resultado |
 |---|---|---|
@@ -39,8 +45,9 @@ La lógica vive en `scripts/debug_snapshot.py` (tests en
   `sqlite3`. Es la forma de mirar datos reales sin abrir la BD viva.
 
 Reglas: no se versiona ni se pega en un issue (el repo es público) sin
-revisarlo; no se escribe nunca en `~/.local/share/com.syncify.app`, la
-biblioteca ni las descargas (AGENTS.md, «Minas»).
+revisarlo; el agente no escribe nunca en `~/.local/share/com.syncify.app`, la
+biblioteca ni las descargas (AGENTS.md, «Minas»), y `debug-run.sh` con los
+datos reales solo se usa para flujos que no los modifican.
 
 ## 2. Del síntoma al código
 

@@ -240,3 +240,28 @@ fn the_data_dir_identifier_matches_tauri_conf() {
         serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
     assert_eq!(conf["identifier"].as_str(), Some(APP_IDENTIFIER));
 }
+
+/// La recuperación `--syncify-compatible` impone sus variables aunque el
+/// entorno traiga otro valor; la preferencia compatible de Settings respeta un
+/// override explícito del operador.
+#[test]
+fn only_the_recovery_override_forces_the_compatible_environment() {
+    let dir = TempDir::new().unwrap();
+    let mut recovery = inputs(
+        Some(CompositionMode::Accelerated),
+        ProbeOutcome::Supported,
+        Some(dir.path().join(LEDGER_FILE)),
+    );
+    recovery.override_mode = Some(CompositionMode::Compatible);
+    let rendering = StartupRendering::resolve(recovery);
+    assert_eq!(rendering.decision.route, RenderingRoute::Compatible);
+    assert!(rendering.forces_environment());
+
+    let preference = StartupRendering::resolve(inputs(
+        Some(CompositionMode::Compatible),
+        ProbeOutcome::Supported,
+        Some(dir.path().join(LEDGER_FILE)),
+    ));
+    assert_eq!(preference.decision.route, RenderingRoute::Compatible);
+    assert!(!preference.forces_environment());
+}

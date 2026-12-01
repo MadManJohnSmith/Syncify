@@ -68,7 +68,7 @@ _EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 _SECRET_KV = re.compile(
     r"(?i)\b(access_token|refresh_token|id_token|token|bearer|authorization|sp_dc|sp_key|"
     r"client_secret|password|passwd|cookie|session_id|x-tidal-sessionid|user_auth_token|"
-    r"media-user-token|arl)\b(\"?\s*[:=]\s*\"?|\s+)([^\s\",;&]+)"
+    r"media-user-token|arl)\b(\"?\s*[:=]\s*\"?|\s+)((?:(?:bearer|basic)\s+)?[^\s\",;&]+)"
 )
 _JWT = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")
 _LONG_SECRET = re.compile(r"\b[A-Za-z0-9+/_-]{48,}={0,2}\b")
@@ -90,6 +90,17 @@ def redact(text: str) -> str:
     text = _SIGNED_URL_QUERY.sub(lambda m: f"{m.group(1)}?[query-redactada]", text)
     text = _LONG_SECRET.sub("[secreto-redactado]", text)
     return text
+
+
+def redact_deep(value: Any) -> Any:
+    """`redact` aplicado a cada texto de una estructura; números y nulos intactos."""
+    if isinstance(value, str):
+        return redact(value)
+    if isinstance(value, dict):
+        return {k: redact_deep(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [redact_deep(v) for v in value]
+    return value
 
 
 SECRET_COLUMN = re.compile(
@@ -573,7 +584,9 @@ def write_reports(out: Path, env: dict, logs: dict, db: dict, media: dict, probl
         nonzero = {k: v for k, v in db["counts"].items() if v}
         db_md.append("## recuentos (tablas no vacías)\n" + md_table([{"table": k, "rows": v} for k, v in nonzero.items()]))
     (out / "db.md").write_text("\n".join(db_md))
-    (out / "db.json").write_text(json.dumps(db, indent=1, default=str, ensure_ascii=False))
+    (out / "db.json").write_text(
+        json.dumps(redact_deep(db), indent=1, default=str, ensure_ascii=False), encoding="utf-8"
+    )
 
     media_md = ["# Medios descargados\n"]
     if "error" in media:
@@ -598,7 +611,9 @@ def write_reports(out: Path, env: dict, logs: dict, db: dict, media: dict, probl
             })
         media_md.append(md_table(flat))
     (out / "media.md").write_text("\n".join(media_md))
-    (out / "media.json").write_text(json.dumps(media, indent=1, default=str, ensure_ascii=False))
+    (out / "media.json").write_text(
+        json.dumps(redact_deep(media), indent=1, default=str, ensure_ascii=False), encoding="utf-8"
+    )
 
     headline = []
     if logs["problems"]:

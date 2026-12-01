@@ -228,11 +228,21 @@ impl StartupRendering {
         }
     }
 
+    /// `--syncify-compatible` es la salida de recuperación: impone sus variables
+    /// aunque el entorno traiga otro valor (`WEBKIT_DISABLE_COMPOSITING_MODE=0`
+    /// no desactiva la composición y dejaría la ventana negra).
+    #[must_use]
+    pub fn forces_environment(&self) -> bool {
+        self.decision.reason == "override-compatible"
+    }
+
     /// Aplica la ruta al proceso. Debe correr antes de construir el webview: el
-    /// proceso UI de WebKit hereda el entorno al lanzarse.
+    /// proceso UI de WebKit hereda el entorno al lanzarse. Fuera del override de
+    /// recuperación, un valor explícito del operador prevalece.
     pub fn apply_environment(&self) {
+        let forced = self.forces_environment();
         for var in self.environment() {
-            if std::env::var_os(var).is_none() {
+            if forced || std::env::var_os(var).is_none() {
                 std::env::set_var(var, "1");
             }
         }
