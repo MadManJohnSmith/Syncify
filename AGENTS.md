@@ -92,6 +92,14 @@ en `origin/dev` y `--apply` los elimina junto con su target.
 No versiones ni compartas esos logs: pueden contener cuentas y biblioteca.
 `SYNCIFY_REPO` apunta el script a otro clon.
 
+### Depurar un fallo reportado
+
+`tools/debug-run.sh --problem "…"` reproduce con todos los crates en DEBUG y
+deja una instantánea al cerrar; `tools/debug-snapshot.sh` la saca del estado
+actual (logs, BD en solo lectura, censo de descargas; todo redactado) en
+`~/.local/state/syncify-debug/`. Flujo y mapa síntoma → código:
+`docs/agents/debug.md`.
+
 ## Puertas que no se relajan
 
 El repo se vigila a sí mismo; si una falla, el fallo es el mensaje:
