@@ -605,10 +605,26 @@ export function useLogs() {
 
         // 4. Listen for download progress & completion events
         try {
+            // El canal trae hasta 4 ticks de bytes por segundo y pista: cada
+            // entrada es una búsqueda O(n) y un repintado del registro. Se
+            // anota el cambio de fase o de estado y el desenlace, no el tick.
+            const lastStepByDownload = new Map<string, string>()
             const unlistenDownloads = await listen<any>(TauriEvents.DOWNLOAD_PROGRESS, (event) => {
                 const payload = event.payload
                 if (!payload) return
                 const status = (payload.status || '').toLowerCase()
+                const downloadKey = String(payload.queue_id ?? payload.item_id ?? payload.track_id ?? '')
+                if (downloadKey) {
+                    const step = `${status}|${payload.phase ?? ''}`
+                    const isFinal = payload.terminal === true || ['complete', 'completed', 'failed', 'cancelled', 'stale_source', 'rejected_quality'].includes(status)
+                    if (isFinal) {
+                        lastStepByDownload.delete(downloadKey)
+                    } else if (lastStepByDownload.get(downloadKey) === step) {
+                        return
+                    } else {
+                        lastStepByDownload.set(downloadKey, step)
+                    }
+                }
                 const title = payload.title || payload.target_title || `Track #${payload.track_id || payload.queue_id}`
                 const level: LogEntry['level'] = 
                     status === 'complete' || status === 'completed' ? 'success' :
