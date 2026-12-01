@@ -201,7 +201,7 @@ def collect_logs(log_dirs: Iterable[Path], since: dt.datetime, out_dir: Path, ma
     first_seen: dict[str, str] = {}
     summary = []
     for path in files:
-        lines = path.read_text(errors="replace").splitlines()
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
         for line in lines:
             if _LEVEL.search(_ANSI.sub("", line)):
                 template = message_template(line)
@@ -209,7 +209,7 @@ def collect_logs(log_dirs: Iterable[Path], since: dt.datetime, out_dir: Path, ma
                 first_seen.setdefault(template, redact(_ANSI.sub("", line))[:400])
         tail = [redact(_ANSI.sub("", line)) for line in lines[-max_lines:]]
         target = logs_out / f"{path.parent.name}__{path.name}"
-        target.write_text("\n".join(tail) + "\n")
+        target.write_text("\n".join(tail) + "\n", encoding="utf-8")
         summary.append({"file": str(path), "lines": len(lines), "copied_tail": len(tail), "saved_as": target.name})
     return {
         "files": summary,
@@ -517,7 +517,7 @@ def collect_media(media_dir: Path | None, since: dt.datetime, limit: int) -> dic
         for ext in (".lrc", ".ttml", ".txt"):
             sidecar = path.with_suffix(ext)
             if sidecar.exists():
-                sidecars[ext] = classify_lyrics(sidecar.read_text(errors="replace"))
+                sidecars[ext] = classify_lyrics(sidecar.read_text(encoding="utf-8", errors="replace"))
         entry["sidecars"] = sidecars
         entry["folder_cover"] = any((path.parent / name).exists() for name in ("cover.jpg", "folder.jpg", "cover.png"))
         rows.append(entry)
@@ -559,12 +559,13 @@ def media_dir_from_db(db_path: Path) -> Path | None:
 
 def write_reports(out: Path, env: dict, logs: dict, db: dict, media: dict, problem: str, db_copy: dict | None) -> None:
     (out / "environment.md").write_text(
-        "# Entorno\n\n" + "\n".join(f"- **{k}**: {redact(str(v))}" for k, v in env.items()) + "\n"
+        "# Entorno\n\n" + "\n".join(f"- **{k}**: {redact(str(v))}" for k, v in env.items()) + "\n",
+        encoding="utf-8",
     )
 
     log_md = ["# Logs\n", "## Ficheros\n", md_table(logs["files"]), "## WARN/ERROR agrupados\n"]
     log_md.append(md_table([{"n": p["count"], "message": p["message"], "example": p["example"]} for p in logs["problems"]]))
-    (out / "logs.md").write_text("\n".join(log_md))
+    (out / "logs.md").write_text("\n".join(log_md), encoding="utf-8")
 
     db_md = ["# Base de datos (solo lectura)\n"]
     if "error" in db:
@@ -583,7 +584,7 @@ def write_reports(out: Path, env: dict, logs: dict, db: dict, media: dict, probl
         db_md.append("### título+artista repetidos\n" + md_table(anomalies.get("same_title_same_artist_groups") or []))
         nonzero = {k: v for k, v in db["counts"].items() if v}
         db_md.append("## recuentos (tablas no vacías)\n" + md_table([{"table": k, "rows": v} for k, v in nonzero.items()]))
-    (out / "db.md").write_text("\n".join(db_md))
+    (out / "db.md").write_text("\n".join(db_md), encoding="utf-8")
     (out / "db.json").write_text(
         json.dumps(redact_deep(db), indent=1, default=str, ensure_ascii=False), encoding="utf-8"
     )
@@ -610,7 +611,7 @@ def write_reports(out: Path, env: dict, logs: dict, db: dict, media: dict, probl
                 "error": row.get("error", ""),
             })
         media_md.append(md_table(flat))
-    (out / "media.md").write_text("\n".join(media_md))
+    (out / "media.md").write_text("\n".join(media_md), encoding="utf-8")
     (out / "media.json").write_text(
         json.dumps(redact_deep(media), indent=1, default=str, ensure_ascii=False), encoding="utf-8"
     )
@@ -640,7 +641,7 @@ def write_reports(out: Path, env: dict, logs: dict, db: dict, media: dict, probl
     if db_copy:
         summary.append(f"- `{Path(db_copy['path']).name}` — copia de la BD con {len(db_copy['redacted_columns'])} columnas anuladas o enmascaradas\n")
     summary.append("\nMapa síntoma → código: `docs/agents/debug.md` en el repo.\n")
-    (out / "SUMMARY.md").write_text("\n".join(summary))
+    (out / "SUMMARY.md").write_text("\n".join(summary), encoding="utf-8")
 
 
 def main(argv: list[str] | None = None) -> int:
