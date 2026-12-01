@@ -1,6 +1,7 @@
 """Upgrade real de una BD de v0.6.0 con biblioteca: migra hasta el último esquema sin perder filas."""
 
 import sqlite3
+from contextlib import closing
 
 from e2e import fixtures
 
@@ -11,7 +12,7 @@ TITLES = ["Upgrade Probe One", "Upgrade Probe Two", "Upgrade Probe Three"]
 
 def seed(session):
     fixtures.build_db(session.db_path, FROM_REF)
-    with sqlite3.connect(session.db_path) as conn:
+    with closing(sqlite3.connect(session.db_path)) as conn:
         artist = fixtures.insert(conn, "artists", {"name": "E2E Fixture Artist"})
         album = fixtures.insert(conn, "albums", {"title": "E2E Fixture Album"})
         fixtures.insert(conn, "album_artists", {"album_id": album, "artist_id": artist})
@@ -27,13 +28,13 @@ def seed(session):
             fixtures.insert(conn, "track_sources", {"track_id": track, "service_id": 1,
                                                      "service_track_id": f"e2e-upgrade-{n}"})
             fixtures.insert(conn, "library_entries", {"account_id": account, "track_id": track})
+        conn.commit()
 
 
 def run(session, app):
     app.wait_for("return document.querySelectorAll('nav a[href]').length > 5", what="barra lateral")
-    with sqlite3.connect(f"file:{session.db_path}?mode=ro", uri=True) as conn:
-        version = conn.execute("SELECT MAX(version) FROM _sqlx_migrations").fetchone()[0]
-        titles = [r[0] for r in conn.execute("SELECT title FROM tracks ORDER BY id")]
+    [(version,)] = session.query("SELECT MAX(version) FROM _sqlx_migrations")
+    titles = [r[0] for r in session.query("SELECT title FROM tracks ORDER BY id")]
     assert version == fixtures.latest_version(), f"esquema en {version}, esperado {fixtures.latest_version()}"
     assert titles == TITLES, f"pistas tras el upgrade: {titles}"
     app.click(selector="nav a[href='/library']")

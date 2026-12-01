@@ -6,6 +6,7 @@ escenarios y su lectura de logs.
 """
 
 import hashlib
+from contextlib import closing
 import json
 import socket
 import sqlite3
@@ -92,7 +93,9 @@ class FixturesTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "seed.db"
             applied = fixtures.build_db(db)
-            with sqlite3.connect(db) as conn:
+            # closing(): `with connect()` solo hace commit; en Windows la BD
+            # abierta impide borrar el directorio temporal.
+            with closing(sqlite3.connect(db)) as conn:
                 rows = conn.execute("SELECT version, checksum FROM _sqlx_migrations ORDER BY version").fetchall()
         self.assertEqual([v for v, _ in rows], [m.version for m in applied])
         first = sorted((fixtures.REPO / fixtures.MIGRATIONS).glob("*.sql"))[0]

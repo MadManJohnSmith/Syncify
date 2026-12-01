@@ -10,9 +10,11 @@ from __future__ import annotations
 import os
 import secrets
 import shutil
+import sqlite3
 import signal
 import subprocess
 import time
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -77,6 +79,11 @@ class Session:
     @property
     def db_path(self) -> Path:
         return self.data_dir / "syncify.db"
+
+    def query(self, sql: str, params: tuple = ()) -> list[tuple]:
+        """Consulta de solo lectura contra la BD de la sesión; cierra la conexión al salir."""
+        with closing(sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True)) as conn:
+            return conn.execute(sql, params).fetchall()
 
     # -- ciclo de vida ----------------------------------------------------
     def __enter__(self) -> "Session":
