@@ -184,8 +184,9 @@ que pasan de 100 ms.
 
   Cuando algo mejora, el escenario lo dice en `a11y-better.txt` y el techo se
   baja con `python -m e2e.a11y --lower-baseline <ejecución>`, que nunca sube
-  una cifra. Al adoptarlo (2026-12-01) quedan 76 nodos de `color-contrast` y
-  1 de `scrollable-region-focusable`.
+  una cifra. Se cuentan elementos distintos, no nodos: N filas iguales de una
+  lista son un solo defecto. Al adoptarlo (2026-12-01) quedan 43 elementos
+  con `color-contrast` en las 12 vistas y 1 con `scrollable-region-focusable`.
 - **`keyboard_shortcuts`**: comprueba que Ctrl+1…8 llevan a su vista, que «?»
   abre la ayuda y Escape la cierra, y que Ctrl+K deja el foco en el campo de
   búsqueda.

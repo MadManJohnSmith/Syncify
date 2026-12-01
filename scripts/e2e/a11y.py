@@ -33,8 +33,11 @@ def run_axe(app) -> dict[str, dict]:
     result = app.eval(
         "const r = await axe.run(document, {runOnly: {type: 'tag', values: " + json.dumps(TAGS) + "},"
         " resultTypes: ['violations']});"
+        # Se cuentan elementos distintos, no nodos: N filas iguales de una lista
+        # (Logs, cola) son un solo defecto. Sin esto la cifra seguía al contenido.
+        " const kind = n => n.target.join(' ').replace(/:nth-(child|of-type)\\(\\d+\\)/g, '');"
         " return r.violations.map(v => ({id: v.id, impact: v.impact, help: v.help,"
-        " nodes: v.nodes.length, sample: v.nodes.slice(0, 3).map(n => n.target.join(' '))}))",
+        " nodes: new Set(v.nodes.map(kind)).size, sample: v.nodes.slice(0, 3).map(n => n.target.join(' '))}))",
         timeout=120,
     )
     return {v["id"]: v for v in result}
