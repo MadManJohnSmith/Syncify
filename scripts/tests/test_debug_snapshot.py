@@ -139,6 +139,42 @@ class DatabaseTests(unittest.TestCase):
         conn.close()
 
 
+class JsonReportTests(unittest.TestCase):
+    """La instantánea completa: `db.json` sale redactado, no solo `db.md`."""
+
+    def test_db_json_does_not_carry_emails_or_signed_urls_from_queue_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = root / "data"
+            empty = root / "empty"
+            data.mkdir()
+            empty.mkdir()
+            conn = sqlite3.connect(data / "syncify.db")
+            conn.executescript(
+                """
+                CREATE TABLE download_queue (id INTEGER PRIMARY KEY, status TEXT, failure_class TEXT,
+                                             last_error TEXT, error_message TEXT);
+                INSERT INTO download_queue (status, failure_class, last_error) VALUES
+                    ('failed', 'network',
+                     'GET https://api.example.com/t?sessionId=abc123 failed for user@x.com');
+                """
+            )
+            conn.commit()
+            conn.close()
+
+            out = root / "out"
+            SNAP.main([
+                "--data-dir", str(data), "--log-dir", str(empty), "--media-dir", str(empty),
+                "--out", str(out),
+            ])
+
+            text = (out / "db.json").read_text(encoding="utf-8")
+            self.assertIn("network", text)
+            self.assertNotIn("user@x.com", text)
+            self.assertNotIn("sessionId=abc123", text)
+            self.assertIn("<email:", text)
+
+
 class SinceTests(unittest.TestCase):
     def test_relative_windows(self):
         import datetime as dt

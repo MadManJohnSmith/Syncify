@@ -31,7 +31,7 @@ cargo nextest run --workspace --locked --no-fail-fast   # 417 objetivos de test:
 cargo test --workspace --locked --doc   # nextest no corre doctests
 cargo test --locked --test batch_50_audit_test -- --test-threads=1
 npm --prefix ui run build && npm --prefix ui run test:run                  # 201 ficheros de test UI
-.venv/bin/python -m unittest discover -s scripts/tests                    # 514 tests (2 skipped)
+.venv/bin/python -m unittest discover -s scripts/tests                    # 515 tests (2 skipped)
 
 ```
 
