@@ -10,9 +10,10 @@
 //! ```
 //!
 //! Comandos: `ping`, `windows`, `eval` (cuerpo de una función async; el valor
-//! devuelto viaja como JSON), `screenshot` (PNG de la vista web), `set_size`
-//! y `quit`. El cliente y los escenarios viven en `e2e/` y la sesión aislada
-//! que lo lanza en `tools/e2e/`.
+//! devuelto viaja como JSON), `screenshot` (PNG de la vista web), `set_size`,
+//! `close` (cierra la ventana como el botón ✕: pasa por `CloseRequested`) y
+//! `quit`. El cliente, la sesión aislada y los escenarios viven en
+//! `scripts/e2e/`; `tools/e2e.sh` los lanza.
 //!
 //! El puerto lo elige el sistema salvo que se fije `SYNCIFY_E2E_PORT`; si
 //! existe `SYNCIFY_E2E_PORT_FILE`, se escribe ahí cuando el socket ya acepta.
@@ -151,6 +152,10 @@ async fn dispatch(app: &AppHandle, req: Request) -> Result<Value, String> {
             window
                 .set_size(tauri::LogicalSize::new(width as f64, height as f64))
                 .map_err(|e| e.to_string())?;
+            Ok(Value::Null)
+        }
+        "close" => {
+            window(app, args)?.close().map_err(|e| e.to_string())?;
             Ok(Value::Null)
         }
         "quit" => {

@@ -186,6 +186,13 @@ class App:
         self.screenshots.append(path)
         return path
 
+    def close_window(self) -> None:
+        """Cierra la ventana como el botón ✕ (pasa por `CloseRequested`)."""
+        self.bridge.call("close", window=self.window)
+
+    def window_visible(self) -> bool:
+        return any(w["label"] == self.window and w["visible"] for w in self.bridge.call("windows"))
+
     def set_size(self, width: int, height: int) -> None:
         self.bridge.call("set_size", window=self.window, width=width, height=height)
         self.wait_for(f"return window.innerWidth === {width}", timeout=5, what=f"ancho {width}")

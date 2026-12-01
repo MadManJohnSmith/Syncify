@@ -115,6 +115,28 @@ escuchaba:
 
 `audio_playback` deja sus medidas en `audio.json`.
 
+## MPRIS y bandeja
+
+Usan el D-Bus privado de la sesión y `scripts/e2e/desktop.py` (jeepney, en
+`scripts/e2e/requirements.txt`; `tools/e2e.sh` lo instala si falta).
+
+- **`mpris_control`**: comprueba que `org.mpris.MediaPlayer2.syncify` publica
+  estado y metadatos, y que `Pause`, `Play` y `Next` desde fuera mandan sobre
+  el audio grabado y sobre la UI. Es el contrato que usan las teclas
+  multimedia: la app no las captura, el escritorio las traduce a MPRIS.
+- **`tray_menu`** (`DESKTOP = True`): la sesión arranca un
+  StatusNotifierWatcher falso antes que la app, en el papel de plasmashell.
+  El escenario comprueba:
+  - que el icono se registra;
+  - qué ofrece su menú (com.canonical.dbusmenu);
+  - que cerrar la ventana la oculta sin terminar la app y «Open Syncify» la
+    devuelve;
+  - que «Quit Syncify» sale con código 0.
+
+Lo que queda fuera es cómo dibuja la bandeja un escritorio concreto y si las
+teclas físicas llegan al demonio del escritorio. Eso va en la lista de
+comprobaciones por release.
+
 ## Escribir un escenario
 
 Un módulo en `scripts/e2e/scenarios/` con:
@@ -160,6 +182,5 @@ Si una línea ERROR es la conducta esperada, el escenario la declara en
 - **Diálogos nativos.** Los de GTK (elegir carpeta) no se manejan desde el
   puente: siembra el ajuste en la BD.
 - **Pendiente** (próximas fases):
-  - MPRIS y bandeja por D-Bus;
   - `eval`/`screenshot` en Windows (WebView2);
   - la prueba nocturna contra servicios reales.

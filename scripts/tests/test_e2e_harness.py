@@ -14,6 +14,7 @@ import sqlite3
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -181,6 +182,57 @@ class AudioAnalysisTest(unittest.TestCase):
         self.assertAlmostEqual(segments[1].duration, 0.5, delta=0.04)
         self.assertAlmostEqual(segments[2].duration, 0.3, delta=0.04)
         self.assertEqual(audio.first(segments, "B").label, "B")
+
+
+def _has_jeepney():
+    try:
+        import jeepney  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+class DesktopTest(unittest.TestCase):
+    def test_unwrap_strips_nested_variants(self):
+        from e2e import desktop
+        value = {"xesam:title": ("s", "Tone A"), "xesam:artist": ("as", ["X"])}
+        self.assertEqual(desktop.unwrap(value), {"xesam:title": "Tone A", "xesam:artist": ["X"]})
+        self.assertEqual(desktop.unwrap((1, {"label": ("s", "Quit")}, [])), (1, {"label": "Quit"}, []))
+
+    @unittest.skipUnless(_has_jeepney() and shutil.which("dbus-daemon") and sys.platform.startswith("linux"),
+                         "necesita jeepney y dbus-daemon")
+    def test_fake_watcher_records_a_registration(self):
+        from e2e import desktop
+        from e2e.session import DBUS_CONFIG
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "bus.conf").write_text(DBUS_CONFIG.format(socket=tmp / "bus"), encoding="utf-8")
+            daemon = subprocess.Popen(["dbus-daemon", f"--config-file={tmp / 'bus.conf'}", "--nofork",
+                                       "--print-address=1"], stdout=subprocess.PIPE, text=True)
+            address = daemon.stdout.readline().strip()
+            out = tmp / "items.json"
+            watcher = subprocess.Popen([sys.executable, "-m", "e2e.desktop", "watcher", "--address", address,
+                                        "--out", str(out)], cwd=Path(__file__).resolve().parents[1])
+            try:
+                deadline = time.monotonic() + 10
+                while not out.exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                bus = desktop.Bus(address)
+                registered = bus.get(desktop.WATCHER_NAME, desktop.WATCHER_PATH, desktop.WATCHER_NAME,
+                                     "IsStatusNotifierHostRegistered")
+                bus.call(desktop.WATCHER_NAME, desktop.WATCHER_PATH, desktop.WATCHER_NAME,
+                         "RegisterStatusNotifierItem", "s", ("/org/ayatana/NotificationItem/test",))
+                item = desktop.wait_registration(out, timeout=5)
+                bus.close()
+            finally:
+                watcher.terminate()
+                daemon.terminate()
+                watcher.wait(5)
+                daemon.wait(5)
+                daemon.stdout.close()
+        self.assertTrue(registered)
+        self.assertEqual(item["service"], "/org/ayatana/NotificationItem/test")
+        self.assertTrue(item["sender"].startswith(":"))
 
 
 @unittest.skipUnless(shutil.which("magick") or shutil.which("compare"), "sin ImageMagick")

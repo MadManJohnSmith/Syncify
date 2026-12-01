@@ -13,6 +13,7 @@ import shutil
 import sqlite3
 import signal
 import subprocess
+import sys
 import time
 from contextlib import closing
 from dataclasses import dataclass, field
@@ -53,6 +54,7 @@ class SessionConfig:
     env: dict[str, str] = field(default_factory=dict)
     boot_timeout: float = 90.0
     audio: bool = False
+    desktop: bool = False
 
 
 class SessionError(RuntimeError):
@@ -72,6 +74,7 @@ class Session:
         self.audio: AudioStack | None = None
         self._xvfb: subprocess.Popen | None = None
         self._dbus: subprocess.Popen | None = None
+        self._watcher: subprocess.Popen | None = None
         self._proc: subprocess.Popen | None = None
         self._bridge: Bridge | None = None
         self._display: str | None = None
@@ -111,7 +114,32 @@ class Session:
         if self.config.audio:
             self.audio = AudioStack(env_with_runtime(self.base_env()), self.config.artifacts / "logs")
             self.audio.start()
+        if self.config.desktop:
+            self._start_tray_watcher()
         return self.launch()
+
+    @property
+    def tray_registrations(self) -> Path:
+        return self.root / "status-notifier-items.json"
+
+    def bus(self):
+        """Cliente D-Bus del bus privado de la sesión (`e2e.desktop.Bus`)."""
+        from .desktop import Bus
+        return Bus(self._dbus_address or "")
+
+    def _start_tray_watcher(self) -> None:
+        log = open(self.config.artifacts / "logs" / "sni-watcher.log", "w", encoding="utf-8")
+        self._watcher = subprocess.Popen(
+            [sys.executable, "-m", "e2e.desktop", "watcher", "--address", self._dbus_address or "",
+             "--out", str(self.tray_registrations)],
+            cwd=Path(__file__).resolve().parents[1], stdout=log, stderr=subprocess.STDOUT,
+        )
+        log.close()
+        deadline = time.monotonic() + 10
+        while not self.tray_registrations.exists():
+            if self._watcher.poll() is not None or time.monotonic() > deadline:
+                raise SessionError("el StatusNotifierWatcher falso no arrancó; ver logs/sni-watcher.log")
+            time.sleep(0.1)
 
     def base_env(self) -> dict[str, str]:
         keep = {k: os.environ[k] for k in ("PATH", "LANG", "LC_ALL", "TZ", "PKG_CONFIG_PATH") if k in os.environ}
@@ -188,6 +216,20 @@ class Session:
                 raise SessionError("la ventana principal no llegó a pintar la UI")
             time.sleep(0.3)
 
+    def app_running(self) -> bool:
+        return self._proc is not None and self._proc.poll() is None
+
+    def wait_exit(self, timeout: float = 15.0) -> int:
+        """Espera a que la app salga por su cuenta (p. ej. «Quit» de la bandeja)."""
+        assert self._proc is not None
+        code = self._proc.wait(timeout)
+        self._proc = None
+        if self._bridge:
+            self._bridge.close()
+            self._bridge = None
+        self.app = None
+        return code
+
     def quit_app(self, timeout: float = 15.0) -> int | None:
         """Cierra la app como lo haría el usuario y espera a que salga."""
         if self._bridge:
@@ -217,14 +259,14 @@ class Session:
         if self.audio:
             self.audio.stop()
             self.audio = None
-        for proc in (self._dbus, self._xvfb):
+        for proc in (self._watcher, self._dbus, self._xvfb):
             if proc and proc.poll() is None:
                 proc.terminate()
                 try:
                     proc.wait(5)
                 except subprocess.TimeoutExpired:
                     proc.kill()
-        self._dbus = self._xvfb = None
+        self._watcher = self._dbus = self._xvfb = None
 
     # -- servicios de la sesión -------------------------------------------
     def _start_xvfb(self) -> None:

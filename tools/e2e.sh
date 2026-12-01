@@ -39,6 +39,10 @@ if [ "$build" = 1 ]; then
   cargo build --quiet --manifest-path "$repo/src-tauri/Cargo.toml" --locked --features e2e
 fi
 
+if ! "$python" -c 'import jeepney' 2>/dev/null; then
+  "$python" -m pip install --disable-pip-version-check -q -r "$repo/scripts/e2e/requirements.txt"
+fi
+
 for tool in Xvfb dbus-daemon; do
   command -v "$tool" >/dev/null || { echo "falta $tool (ver scripts/install_native_deps.sh)" >&2; exit 2; }
 done

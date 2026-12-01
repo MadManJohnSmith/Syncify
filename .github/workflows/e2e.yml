@@ -74,7 +74,9 @@ jobs:
     - name: Entorno Python de los puentes (.venv, como en local)
       # Sin él la app intenta `pip install` al arrancar, sin red, y cada
       # puente cae al Python del sistema sin dependencias.
-      run: python3 -m venv .venv && .venv/bin/pip install --disable-pip-version-check -q -r scripts/requirements.txt
+      run: |
+        python3 -m venv .venv
+        .venv/bin/pip install --disable-pip-version-check -q -r scripts/requirements.txt -r scripts/e2e/requirements.txt
     - name: Abrir namespaces de usuario sin privilegios
       # Ubuntu 24.04 los restringe con AppArmor; `unshare -rn` los necesita.
       run: sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0 || true
