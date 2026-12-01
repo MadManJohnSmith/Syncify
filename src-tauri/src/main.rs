@@ -52,8 +52,33 @@ fn main() {
 
     // WK-02: completar la sonda antes de construir Tauri evita congelar una
     // ventana ya creada. El hijo está aislado y el supervisor acota su espera.
+    // La sonda solo corre en `Automático` y reutiliza el veredicto si el
+    // entorno no cambió (#54): por eso se leen antes override y preferencia.
     #[cfg(target_os = "linux")]
-    let webkit_probe_report = rt.block_on(webkit_probe::probe_startup());
+    let composition_data_dir = webkit_probe::startup::app_local_data_dir();
+    #[cfg(target_os = "linux")]
+    let composition_override = webkit_probe::policy::launch_override();
+    #[cfg(target_os = "linux")]
+    let composition_preference = composition_data_dir
+        .clone()
+        .and_then(|dir| db::existing_db_path_for_logging(dir, std::env::current_exe().ok()))
+        .and_then(|path| rt.block_on(webkit_probe::startup::read_persisted_mode(&path)));
+    #[cfg(target_os = "linux")]
+    // En el primer arranque el directorio aún no existe (Tauri lo crea
+    // después): sin él, Automático caía a compatible y el veredicto de la
+    // sonda no se guardaba.
+    let composition_state_dir =
+        composition_data_dir.filter(|dir| std::fs::create_dir_all(dir).is_ok());
+    #[cfg(target_os = "linux")]
+    let webkit_probe_report = {
+        let probe_cache = composition_state_dir
+            .as_ref()
+            .map(|dir| dir.join(webkit_probe::startup::PROBE_CACHE_FILE));
+        rt.block_on(webkit_probe::probe_for_mode(
+            webkit_probe::startup::requested_mode(composition_override, composition_preference),
+            probe_cache.as_deref(),
+        ))
+    };
 
     // ═══════════════════════════════════════════════════════
     // WEBKIT HARDENING (must run BEFORE the webview is created)
@@ -81,22 +106,14 @@ fn main() {
     // marcador que solo se borra cuando la página principal carga.
     #[cfg(target_os = "linux")]
     let startup_rendering = {
-        let data_dir = webkit_probe::startup::app_local_data_dir();
-        let preference = data_dir
-            .clone()
-            .and_then(|dir| db::existing_db_path_for_logging(dir, std::env::current_exe().ok()))
-            .and_then(|path| rt.block_on(webkit_probe::startup::read_persisted_mode(&path)));
         let rendering = webkit_probe::startup::StartupRendering::resolve(
             webkit_probe::startup::StartupInputs {
-                override_mode: webkit_probe::policy::launch_override(),
-                preference,
+                override_mode: composition_override,
+                preference: composition_preference,
                 probe: webkit_probe_report.outcome(),
                 fingerprint_complete: webkit_probe_report.fingerprint_complete(),
                 fingerprint: webkit_probe_report.fingerprint_key(),
-                // En el primer arranque el directorio aún no existe (Tauri lo
-                // crea después): sin él, Automático caía a compatible.
-                ledger_path: data_dir
-                    .filter(|dir| std::fs::create_dir_all(dir).is_ok())
+                ledger_path: composition_state_dir
                     .map(|dir| dir.join(webkit_probe::startup::LEDGER_FILE)),
             },
         );
@@ -125,6 +142,20 @@ fn main() {
         // Ítem 32: notificaciones nativas del escritorio, respetando la
         // preferencia del usuario (`notifications_enabled` en tray.rs).
         .plugin(tauri_plugin_notification::init())
+        // La UI necesita la ruta ANTES del primer pintado (renderLite decide
+        // si quita desenfoques y animaciones): un script de inicio la deja en
+        // `window.__SYNCIFY_RENDER_ROUTE__` antes de cualquier script de la página.
+        .plugin(
+            tauri::plugin::Builder::<tauri::Wry>::new("syncify-render-route")
+                .js_init_script({
+                    #[cfg(target_os = "linux")]
+                    let route = startup_rendering.decision.route.as_str();
+                    #[cfg(not(target_os = "linux"))]
+                    let route = "accelerated";
+                    format!("window.__SYNCIFY_RENDER_ROUTE__ = {route:?};")
+                })
+                .build(),
+        )
         // #54: la página principal cargó; un arranque acelerado llegó a la UI.
         .on_page_load(move |_webview, payload| {
             #[cfg(target_os = "linux")]

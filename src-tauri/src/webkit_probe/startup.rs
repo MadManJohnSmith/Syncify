@@ -29,6 +29,14 @@ pub const APP_IDENTIFIER: &str = "com.syncify.app";
 /// Fichero del marcador, junto a la BD.
 pub const LEDGER_FILE: &str = "webkit-composition-attempt.json";
 
+/// Último veredicto concluyente de la sonda, por clave de fingerprint.
+pub const PROBE_CACHE_FILE: &str = "webkit-probe-cache.json";
+
+/// Un `Unsupported` cacheado caduca: algo fuera del fingerprint (un paquete
+/// instalado, un arreglo de la propia sonda) puede haberlo cambiado. Un
+/// `Supported` no caduca; si deja de serlo, el marcador de intento lo corta.
+pub const UNSUPPORTED_CACHE_TTL_SECS: u64 = 7 * 24 * 60 * 60;
+
 /// Clave KV de la preferencia (misma que `commands::composition`).
 const COMPOSITION_MODE_SETTING_KEY: &str = "composition_mode";
 
@@ -59,6 +67,71 @@ pub async fn read_persisted_mode(db_path: &Path) -> Option<CompositionMode> {
         .flatten();
     connection.close().await.ok();
     row.and_then(|(raw,)| CompositionMode::parse(&raw))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct ProbeCacheEntry {
+    fingerprint: String,
+    outcome: ProbeOutcome,
+    recorded_at_unix: u64,
+}
+
+/// Veredicto reutilizable para esta clave: solo concluyentes, de la misma
+/// clave y, si es negativo, sin caducar. Cualquier otra cosa: sondear.
+#[must_use]
+pub fn cached_probe_outcome(path: &Path, fingerprint: &str, now_unix: u64) -> Option<ProbeOutcome> {
+    let entry: ProbeCacheEntry = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    if entry.fingerprint != fingerprint {
+        return None;
+    }
+    match entry.outcome {
+        ProbeOutcome::Supported => Some(ProbeOutcome::Supported),
+        ProbeOutcome::Unsupported
+            if now_unix.saturating_sub(entry.recorded_at_unix) < UNSUPPORTED_CACHE_TTL_SECS =>
+        {
+            Some(ProbeOutcome::Unsupported)
+        }
+        _ => None,
+    }
+}
+
+/// Guarda un veredicto concluyente; los inconclusos y omitidos no se cachean.
+pub fn store_probe_outcome(
+    path: &Path,
+    fingerprint: &str,
+    outcome: ProbeOutcome,
+    now_unix: u64,
+) -> std::io::Result<()> {
+    if !matches!(outcome, ProbeOutcome::Supported | ProbeOutcome::Unsupported) {
+        return Ok(());
+    }
+    let entry = ProbeCacheEntry {
+        fingerprint: fingerprint.to_string(),
+        outcome,
+        recorded_at_unix: now_unix,
+    };
+    std::fs::write(
+        path,
+        serde_json::to_vec(&entry).map_err(std::io::Error::other)?,
+    )
+}
+
+/// Segundos UNIX actuales; un reloj roto cuenta como 0 (caché caducada).
+#[must_use]
+pub fn now_unix() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+/// Modo que pedirá la política antes de mirar la sonda. Solo `Automático`
+/// consulta la sonda: en los otros dos sus ~4 s de arranque no deciden nada.
+#[must_use]
+pub fn requested_mode(
+    override_mode: Option<CompositionMode>,
+    preference: Option<CompositionMode>,
+) -> CompositionMode {
+    override_mode.or(preference).unwrap_or_default()
 }
 
 /// Un marcador ilegible no nombra ninguna clave: no bloquea.

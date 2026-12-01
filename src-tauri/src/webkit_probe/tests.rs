@@ -811,7 +811,14 @@ fn wk03a_recovery_names_and_default_are_stable() {
     assert_eq!(COMPOSITION_MODE_ARG, "--syncify-composition-mode");
     assert_eq!(COMPATIBLE_ARG, "--syncify-compatible");
     assert_eq!(COMPOSITION_MODE_ENV, "SYNCIFY_COMPOSITION_MODE");
-    assert_eq!(CompositionMode::default(), CompositionMode::Compatible);
+    // Default cambiado por decisión del dueño (2026-11-30): `Automático` en
+    // Linux. La salida de recuperación sigue siendo `--syncify-compatible`.
+    let expected = if cfg!(target_os = "linux") {
+        CompositionMode::Auto
+    } else {
+        CompositionMode::Compatible
+    };
+    assert_eq!(CompositionMode::default(), expected);
 }
 
 #[test]

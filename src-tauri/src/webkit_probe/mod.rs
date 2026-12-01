@@ -590,52 +590,116 @@ async fn run_probe(backend: Backend, fingerprint: EnvironmentFingerprint) -> Pro
 }
 
 /// Una sonda que falla, aborta o se cuelga nunca debe tumbar el arranque.
-pub async fn probe_startup() -> ProbeReport {
-    let Some(backend) = environment::select_backend(
+/// Sonda de arranque según el modo pedido (#54).
+///
+/// Fuera de `Automático` no corre: la decisión no la necesita y el arranque se
+/// ahorra el hijo. En `Automático`, un veredicto concluyente cacheado para la
+/// misma clave de fingerprint sustituye al hijo; uno nuevo se guarda.
+pub async fn probe_for_mode(
+    mode: policy::CompositionMode,
+    cache_path: Option<&Path>,
+) -> ProbeReport {
+    if mode != policy::CompositionMode::Auto {
+        return ProbeReport::not_run(
+            EnvironmentFingerprint::minimal(None),
+            None,
+            Verdict::Skipped,
+            "not-needed-for-mode",
+        );
+    }
+    let Some(backend) = startup_backend() else {
+        return no_graphical_session_report();
+    };
+    let fingerprint = collect_fingerprint(backend).await;
+    let key = fingerprint.key();
+    let complete = fingerprint.is_complete();
+    if let (true, Some(path)) = (complete, cache_path) {
+        if let Some(outcome) = startup::cached_probe_outcome(path, &key, startup::now_unix()) {
+            let verdict = match outcome {
+                policy::ProbeOutcome::Supported => Verdict::Supported,
+                _ => Verdict::Unsupported,
+            };
+            return ProbeReport::not_run(fingerprint, Some(backend), verdict, "cached-verdict");
+        }
+    }
+    let report = run_probe_guarded(backend, fingerprint).await;
+    if let (true, Some(path)) = (complete, cache_path) {
+        if let Err(error) =
+            startup::store_probe_outcome(path, &key, report.outcome(), startup::now_unix())
+        {
+            tracing::warn!(%error, "Could not cache the WebKit probe verdict");
+        }
+    }
+    report
+}
+
+impl ProbeReport {
+    fn not_run(
+        fingerprint: EnvironmentFingerprint,
+        backend: Option<Backend>,
+        verdict: Verdict,
+        reason: &'static str,
+    ) -> Self {
+        Self {
+            fingerprint,
+            backend,
+            supervision: Supervision::default(),
+            evidence: None,
+            assessment: assessment(verdict, FrameAssessment::Unknown, reason),
+            diagnostics: Vec::new(),
+            elapsed_ms: 0,
+        }
+    }
+}
+
+fn startup_backend() -> Option<Backend> {
+    environment::select_backend(
         std::env::var("GDK_BACKEND").ok().as_deref(),
         std::env::var("XDG_SESSION_TYPE").ok().as_deref(),
         std::env::var("DISPLAY").ok().as_deref(),
         std::env::var("WAYLAND_DISPLAY").ok().as_deref(),
-    ) else {
-        return ProbeReport {
-            fingerprint: EnvironmentFingerprint::minimal(None),
-            backend: None,
-            supervision: Supervision::default(),
-            evidence: None,
-            assessment: assessment(
-                Verdict::Skipped,
-                FrameAssessment::Unknown,
-                "no-graphical-session",
-            ),
-            diagnostics: Vec::new(),
-            elapsed_ms: 0,
-        };
-    };
+    )
+}
+
+fn no_graphical_session_report() -> ProbeReport {
+    ProbeReport::not_run(
+        EnvironmentFingerprint::minimal(None),
+        None,
+        Verdict::Skipped,
+        "no-graphical-session",
+    )
+}
+
+async fn collect_fingerprint(backend: Backend) -> EnvironmentFingerprint {
     let collect = std::panic::AssertUnwindSafe(environment::collect(Some(backend))).catch_unwind();
-    let fingerprint = match tokio::time::timeout(Duration::from_secs(3), collect).await {
+    match tokio::time::timeout(Duration::from_secs(3), collect).await {
         Ok(Ok(fingerprint)) => fingerprint,
         Ok(Err(_)) | Err(_) => EnvironmentFingerprint::minimal(Some(backend)),
-    };
+    }
+}
+
+async fn run_probe_guarded(backend: Backend, fingerprint: EnvironmentFingerprint) -> ProbeReport {
     let fingerprint_for_panic = fingerprint.clone();
     match std::panic::AssertUnwindSafe(run_probe(backend, fingerprint))
         .catch_unwind()
         .await
     {
         Ok(report) => report,
-        Err(_) => ProbeReport {
-            fingerprint: fingerprint_for_panic,
-            backend: Some(backend),
-            supervision: Supervision::default(),
-            evidence: None,
-            assessment: assessment(
-                Verdict::Inconclusive,
-                FrameAssessment::Unknown,
-                "probe-panicked",
-            ),
-            diagnostics: Vec::new(),
-            elapsed_ms: 0,
-        },
+        Err(_) => ProbeReport::not_run(
+            fingerprint_for_panic,
+            Some(backend),
+            Verdict::Inconclusive,
+            "probe-panicked",
+        ),
     }
+}
+
+pub async fn probe_startup() -> ProbeReport {
+    let Some(backend) = startup_backend() else {
+        return no_graphical_session_report();
+    };
+    let fingerprint = collect_fingerprint(backend).await;
+    run_probe_guarded(backend, fingerprint).await
 }
 
 pub fn log_report(report: &ProbeReport) {

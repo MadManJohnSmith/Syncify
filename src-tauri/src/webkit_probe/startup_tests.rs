@@ -6,8 +6,9 @@ use tempfile::TempDir;
 
 use super::policy::{CompositionMode, ProbeOutcome, RenderingRoute};
 use super::startup::{
-    load_ledger, read_persisted_mode, StartupInputs, StartupRendering, APP_IDENTIFIER,
-    COMPATIBLE_ENV, LEDGER_FILE,
+    cached_probe_outcome, load_ledger, read_persisted_mode, requested_mode, store_probe_outcome,
+    StartupInputs, StartupRendering, APP_IDENTIFIER, COMPATIBLE_ENV, LEDGER_FILE, PROBE_CACHE_FILE,
+    UNSUPPORTED_CACHE_TTL_SECS,
 };
 
 fn inputs(
@@ -26,16 +27,90 @@ fn inputs(
 }
 
 #[test]
-fn without_a_stored_preference_the_start_stays_compatible() {
+fn without_a_stored_preference_linux_starts_in_auto() {
     let dir = TempDir::new().unwrap();
     let rendering = StartupRendering::resolve(inputs(
         None,
         ProbeOutcome::Supported,
         Some(dir.path().join(LEDGER_FILE)),
     ));
+    assert_eq!(rendering.decision.mode, CompositionMode::default());
+    if cfg!(target_os = "linux") {
+        assert_eq!(rendering.decision.mode, CompositionMode::Auto);
+        assert_eq!(rendering.decision.route, RenderingRoute::Accelerated);
+    }
+}
+
+#[test]
+fn without_a_stored_preference_a_negative_probe_stays_compatible() {
+    let dir = TempDir::new().unwrap();
+    let rendering = StartupRendering::resolve(inputs(
+        None,
+        ProbeOutcome::Unsupported,
+        Some(dir.path().join(LEDGER_FILE)),
+    ));
     assert_eq!(rendering.decision.route, RenderingRoute::Compatible);
     assert_eq!(rendering.environment(), &COMPATIBLE_ENV);
     assert!(!dir.path().join(LEDGER_FILE).exists());
+}
+
+#[test]
+fn only_auto_needs_the_probe() {
+    assert_eq!(requested_mode(None, None), CompositionMode::default());
+    assert_eq!(
+        requested_mode(None, Some(CompositionMode::Compatible)),
+        CompositionMode::Compatible
+    );
+    assert_eq!(
+        requested_mode(
+            Some(CompositionMode::Compatible),
+            Some(CompositionMode::Auto)
+        ),
+        CompositionMode::Compatible
+    );
+}
+
+#[tokio::test]
+async fn an_explicit_mode_skips_the_probe_child() {
+    let report = super::probe_for_mode(CompositionMode::Compatible, None).await;
+    assert_eq!(report.outcome(), ProbeOutcome::Skipped);
+}
+
+#[test]
+fn a_supported_verdict_is_reused_for_the_same_environment_only() {
+    let dir = TempDir::new().unwrap();
+    let cache = dir.path().join(PROBE_CACHE_FILE);
+    store_probe_outcome(&cache, "fp-a", ProbeOutcome::Supported, 1_000).unwrap();
+    assert_eq!(
+        cached_probe_outcome(&cache, "fp-a", 1_000 + UNSUPPORTED_CACHE_TTL_SECS * 10),
+        Some(ProbeOutcome::Supported)
+    );
+    assert_eq!(cached_probe_outcome(&cache, "fp-b", 1_000), None);
+}
+
+#[test]
+fn a_negative_verdict_expires_so_a_fixed_environment_is_retried() {
+    let dir = TempDir::new().unwrap();
+    let cache = dir.path().join(PROBE_CACHE_FILE);
+    store_probe_outcome(&cache, "fp-a", ProbeOutcome::Unsupported, 1_000).unwrap();
+    assert_eq!(
+        cached_probe_outcome(&cache, "fp-a", 1_001),
+        Some(ProbeOutcome::Unsupported)
+    );
+    assert_eq!(
+        cached_probe_outcome(&cache, "fp-a", 1_000 + UNSUPPORTED_CACHE_TTL_SECS),
+        None
+    );
+}
+
+#[test]
+fn inconclusive_verdicts_and_garbage_are_never_reused() {
+    let dir = TempDir::new().unwrap();
+    let cache = dir.path().join(PROBE_CACHE_FILE);
+    store_probe_outcome(&cache, "fp-a", ProbeOutcome::Inconclusive, 1_000).unwrap();
+    assert!(!cache.exists());
+    std::fs::write(&cache, b"{not json").unwrap();
+    assert_eq!(cached_probe_outcome(&cache, "fp-a", 1_000), None);
 }
 
 #[test]
