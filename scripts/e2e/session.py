@@ -81,6 +81,7 @@ class Session:
         self._dbus_address: str | None = None
         self._token = secrets.token_urlsafe(24)
         self.launches = 0
+        self.timings: list[dict] = []
 
     @property
     def db_path(self) -> Path:
@@ -177,6 +178,7 @@ class Session:
             "SYNCIFY_E2E_PORT_FILE": str(port_file),
         }
         self.launches += 1
+        spawned = time.monotonic()
         log = open(self.terminal_log, "a", encoding="utf-8")
         log.write(f"\n===== arranque {self.launches} ({time.strftime('%H:%M:%S')}) =====\n")
         log.flush()
@@ -192,9 +194,12 @@ class Session:
             if time.monotonic() > deadline:
                 raise SessionError(f"el puente no abrió en {self.config.boot_timeout:.0f} s; ver {self.terminal_log}")
             time.sleep(0.2)
+        bridge_up = time.monotonic()
         self._bridge = Bridge(int(port_file.read_text()), self._token)
         self.app = App(self._bridge, self.config.artifacts)
         self._wait_ready(deadline)
+        self.timings.append({"bridge_s": round(bridge_up - spawned, 3),
+                             "ready_s": round(time.monotonic() - spawned, 3)})
         width, height = self.config.size
         self.app.set_size(width, height)
         return self.app
@@ -215,6 +220,32 @@ class Session:
             if time.monotonic() > deadline:
                 raise SessionError("la ventana principal no llegó a pintar la UI")
             time.sleep(0.3)
+
+    def memory_mb(self) -> float:
+        """RSS de la app y de sus descendientes (procesos de WebKit, puentes)."""
+        if not self._proc:
+            return 0.0
+        children: dict[int, list[int]] = {}
+        rss: dict[int, int] = {}
+        for entry in Path("/proc").iterdir():
+            if not entry.name.isdigit():
+                continue
+            try:
+                stat = (entry / "stat").read_text()
+                status = (entry / "status").read_text()
+            except OSError:
+                continue
+            ppid = int(stat.rsplit(")", 1)[1].split()[1])
+            children.setdefault(ppid, []).append(int(entry.name))
+            for line in status.splitlines():
+                if line.startswith("VmRSS:"):
+                    rss[int(entry.name)] = int(line.split()[1])
+        total, stack = 0, [self._proc.pid]
+        while stack:
+            pid = stack.pop()
+            total += rss.get(pid, 0)
+            stack.extend(children.get(pid, []))
+        return round(total / 1024, 1)
 
     def app_running(self) -> bool:
         return self._proc is not None and self._proc.poll() is None

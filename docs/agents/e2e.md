@@ -137,6 +137,44 @@ Lo que queda fuera es cómo dibuja la bandeja un escritorio concreto y si las
 teclas físicas llegan al demonio del escritorio. Eso va en la lista de
 comprobaciones por release.
 
+## Rendimiento
+
+Los escenarios con `PERF = True` dejan `perf.json`: métrica → valor, donde
+menos es mejor. Las unidades van en el sufijo: `_ms`, `_s`, `_mb`.
+
+- **`perf_startup`**: primer arranque con BD nueva, mediana de tres arranques
+  en caliente y memoria en reposo (RSS de la app y de sus procesos de WebKit).
+- **`perf_library_20k`**: biblioteca sintética de 20 000 pistas
+  (`fixtures.seed_bulk_library`). Mide:
+  - primeras filas de Library;
+  - scroll hasta el final;
+  - filtro;
+  - vistas Albums y Artists;
+  - memoria después de recorrerlo todo.
+
+  Los tiempos se toman dentro de la página (`App.measure`: `performance.now()`
+  hasta que la condición se cumple y el frame siguiente está pintado), así
+  que no incluyen viajes por el puente.
+
+Hay dos puertas, las dos deterministas:
+
+1. **Presupuestos** (`scripts/e2e/perf_budgets.json`): un techo absoluto por
+   métrica, unas 3 veces lo medido en Gallifrey. Lo comprueba el runner en
+   cada PR (son `smoke`). Atrapa regresiones grandes (una consulta sin índice,
+   un render sin virtualizar), no ruido. Subir un presupuesto exige explicar
+   por qué en el PR.
+2. **`--baseline`**: compara cada métrica con la de una ejecución anterior y
+   señala lo que empeora más de un 30 % y además más de un mínimo absoluto
+   (50 ms, 0,25 s, 25 MB). Escribe `PERF.md` y falla si hay regresiones.
+
+   ```bash
+   git stash; tools/e2e.sh --tag perf --out /tmp/antes; git stash pop
+   tools/e2e.sh --tag perf --baseline /tmp/antes
+   ```
+
+Dos ejecuciones seguidas en Gallifrey varían menos de un 5 % en las métricas
+que pasan de 100 ms.
+
 ## Escribir un escenario
 
 Un módulo en `scripts/e2e/scenarios/` con:

@@ -33,7 +33,7 @@ from pathlib import Path
 from types import ModuleType
 
 from . import scenarios as scenarios_pkg
-from . import visual_diff
+from . import perf, visual_diff
 from .session import Session, SessionConfig
 
 SCRIPTS = Path(__file__).resolve().parents[1]
@@ -55,6 +55,7 @@ class Result:
     log_errors: list[str] = field(default_factory=list)
     screenshots: list[str] = field(default_factory=list)
     artifacts: str = ""
+    perf: dict = field(default_factory=dict)
 
 
 def discover() -> dict[str, ModuleType]:
@@ -135,6 +136,12 @@ def run_one(name: str, module: ModuleType, binary: Path, out: Path, size: tuple[
         session.stop()
     result.duration_s = round(time.monotonic() - started, 1)
     result.log_errors = log_errors(session, list(getattr(module, "ALLOWED_LOG_ERRORS", [])))
+    if failure is None and getattr(module, "PERF", False):
+        metrics = perf.load(artifacts)
+        result.perf = metrics
+        over = perf.over_budget(name, metrics)
+        if over:
+            failure = "fuera de presupuesto de rendimiento: " + "; ".join(over)
     if failure is None and result.console_errors:
         failure = f"{len(result.console_errors)} errores en la consola de la vista web"
     if failure is None and result.log_errors:
@@ -154,6 +161,10 @@ def write_report(out: Path, results: list[Result]) -> None:
     for r in results:
         mark = "✅" if r.status == "passed" else "❌"
         lines.append(f"| `{r.name}` | {mark} {r.status} | {r.duration_s} s | {(r.error or r.description).replace('|', '/')} |")
+    measured = [r for r in results if r.perf]
+    if measured:
+        lines += ["", "## Rendimiento", "", "| Escenario | Métrica | Valor |", "|---|---|---|"]
+        lines += [f"| `{r.name}` | {k} | {v} |" for r in measured for k, v in sorted(r.perf.items())]
     for r in results:
         if r.status == "passed":
             continue
@@ -174,6 +185,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--baseline", type=Path, default=None,
                         help="ejecución anterior con la que comparar capturas (e2e.visual_diff)")
     parser.add_argument("--visual-threshold", type=float, default=0.5, help="%% de píxeles distintos tolerado")
+    parser.add_argument("--perf-tolerance", type=float, default=0.3,
+                        help="empeoramiento relativo tolerado frente a --baseline (0.3 = 30 %%)")
     args = parser.parse_args(argv)
     # La consola de Windows usa cp1252: sin esto, «→» o «✅» tumban el runner.
     for stream in (sys.stdout, sys.stderr):
@@ -206,6 +219,11 @@ def main(argv: list[str] | None = None) -> int:
         changed = visual_diff.failing(diffs)
         visual_failed = bool(changed)
         print(f"Diff visual: {len(changed)} capturas cambiadas de {len(diffs)}. Informe: {report}")
+        regressions, compared = perf.compare(args.baseline, args.out, args.perf_tolerance)
+        if compared:
+            report = perf.write_report(args.out, regressions, compared, args.perf_tolerance)
+            visual_failed = visual_failed or bool(regressions)
+            print(f"Rendimiento: {len(regressions)} regresiones de {len(compared)} métricas. Informe: {report}")
     return 1 if failed or visual_failed else 0
 
 

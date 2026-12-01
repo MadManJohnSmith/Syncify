@@ -146,3 +146,57 @@ def seed_local_library(db_path: Path, tracks: list[dict], artist: str = "E2E Fix
             ids.append(track_id)
         conn.commit()
     return ids
+
+
+def _required_filler(conn, table: str, given: set[str]) -> dict:
+    out = {}
+    for _, name, declared, notnull, default, pk in conn.execute(f"PRAGMA table_info({table})"):
+        if name not in given and notnull and default is None and not pk:
+            out[name] = _filler(declared)
+    return out
+
+
+def _bulk(conn, table: str, rows: list[dict]) -> None:
+    if not rows:
+        return
+    filler = _required_filler(conn, table, set(rows[0]))
+    cols = list(rows[0]) + list(filler)
+    sql = f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})"
+    conn.executemany(sql, ([*r.values(), *filler.values()] for r in rows))
+
+
+def seed_bulk_library(db_path: Path, tracks: int, albums: int, artists: int, ref: str | None = None) -> None:
+    """Biblioteca sintética grande para medir rendimiento: `tracks` pistas
+    repartidas en `albums` álbumes y `artists` artistas, todas en la biblioteca
+    de una cuenta sin credenciales. Títulos deterministas («Track 00042»)."""
+    import sqlite3
+    from contextlib import closing
+
+    if not db_path.exists():
+        build_db(db_path, ref)
+    with closing(sqlite3.connect(db_path)) as conn:
+        conn.execute("PRAGMA journal_mode = WAL")
+        account = insert(conn, "accounts", {"service_id": 1, "display_name": "E2E Perf",
+                                             "email": "e2e-perf@example.invalid"})
+        base_artist = conn.execute("SELECT COALESCE(MAX(id), 0) FROM artists").fetchone()[0]
+        base_album = conn.execute("SELECT COALESCE(MAX(id), 0) FROM albums").fetchone()[0]
+        base_track = conn.execute("SELECT COALESCE(MAX(id), 0) FROM tracks").fetchone()[0]
+        _bulk(conn, "artists", [{"id": base_artist + i, "name": f"Artist {i:05d}"} for i in range(1, artists + 1)])
+        _bulk(conn, "albums", [{"id": base_album + i, "title": f"Album {i:05d}"} for i in range(1, albums + 1)])
+        _bulk(conn, "album_artists", [{"album_id": base_album + i, "artist_id": base_artist + 1 + (i % artists)}
+                                      for i in range(1, albums + 1)])
+        rows, links, sources, entries = [], [], [], []
+        for i in range(1, tracks + 1):
+            track_id = base_track + i
+            album = 1 + (i % albums)
+            rows.append({"id": track_id, "title": f"Track {i:05d}", "album_id": base_album + album,
+                         "track_number": 1 + i // albums, "duration_ms": 180_000 + (i % 120) * 1000,
+                         "created_at": f"2026-01-01T00:00:{i % 60:02d}Z"})
+            links.append({"track_id": track_id, "artist_id": base_artist + 1 + (album % artists), "role": "primary"})
+            sources.append({"track_id": track_id, "service_id": 1, "service_track_id": f"e2e-perf-{track_id}"})
+            entries.append({"account_id": account, "track_id": track_id, "added_at": "2026-01-01T00:00:00Z"})
+        _bulk(conn, "tracks", rows)
+        _bulk(conn, "track_artists", links)
+        _bulk(conn, "track_sources", sources)
+        _bulk(conn, "library_entries", entries)
+        conn.commit()

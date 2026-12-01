@@ -145,6 +145,22 @@ class App:
           }});"""
         self.eval(body, timeout=15)
 
+    def measure(self, action: str, until: str, timeout: float = 30.0) -> float:
+        """Milisegundos (performance.now() en la página) desde `action` hasta que
+        `until` es verdadero y el frame siguiente está pintado. Sin viajes por el
+        puente dentro de la medida: es lo que vería el usuario."""
+        body = f"""
+          const t0 = performance.now();
+          await (async () => {{ {action} }})();
+          for (;;) {{
+            if (await (async () => {{ {until} }})()) break;
+            if (performance.now() - t0 > {int(timeout * 1000)}) throw new Error('measure: tiempo agotado');
+            await new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)));
+          }}
+          await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+          return performance.now() - t0;"""
+        return round(self.eval(body, timeout=timeout + 5), 1)
+
     def dismiss_hints(self) -> int:
         """Cierra el «Pro tip» de atajos si está a la vista; devuelve cuántos cerró."""
         closed = self.eval("return __e2e.dismissHints()")

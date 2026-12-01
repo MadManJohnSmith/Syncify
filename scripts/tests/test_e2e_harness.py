@@ -26,7 +26,7 @@ import subprocess  # noqa: E402
 import math  # noqa: E402
 import wave  # noqa: E402
 
-from e2e import audio, client, fixtures, runner, visual_diff  # noqa: E402
+from e2e import audio, client, fixtures, perf, runner, visual_diff  # noqa: E402
 
 TOKEN = "t" * 24
 
@@ -190,6 +190,33 @@ def _has_jeepney():
     except ImportError:
         return False
     return True
+
+
+class PerfTest(unittest.TestCase):
+    def test_over_budget_reports_excess_and_missing(self):
+        table = {"s": {"a_ms": 100, "b_mb": 50, "missing_s": 1}}
+        out = perf.over_budget("s", {"a_ms": 150, "b_mb": 10}, table)
+        self.assertEqual(len(out), 2)
+        self.assertIn("a_ms = 150 > presupuesto 100", out)
+        self.assertTrue(any("missing_s" in line for line in out))
+
+    def test_budget_file_covers_every_perf_scenario(self):
+        table = perf.budgets()
+        for name, module in runner.discover().items():
+            if getattr(module, "PERF", False):
+                self.assertTrue(table.get(name), f"{name} no tiene presupuestos")
+
+    def test_compare_needs_relative_and_absolute_worsening(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base, cur = Path(tmp) / "b", Path(tmp) / "c"
+            for root, values in ((base, {"x_ms": 100, "y_ms": 1000, "z_mb": 10}),
+                                 (cur, {"x_ms": 140, "y_ms": 1500, "z_mb": 20})):
+                (root / "perf_s").mkdir(parents=True)
+                perf.record(root / "perf_s", values)
+            regressions, compared = perf.compare(base, cur, tolerance=0.3)
+        # x: +40 % pero +40 ms (< 50 ms mínimo); z: +100 % pero +10 MB (< 25 MB): ruido.
+        self.assertEqual([r.metric for r in regressions], ["y_ms"])
+        self.assertEqual(len(compared), 3)
 
 
 class DesktopTest(unittest.TestCase):
