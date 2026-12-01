@@ -1160,7 +1160,7 @@
 // FE-PERF-01: nombre explícito — el `include` de <KeepAlive> (App.vue /
 // keepAliveViews.ts) filtra por `name`, y debe coincidir exactamente.
 defineOptions({ name: 'DownloadsView' })
-import { ref, shallowRef, computed, onMounted, onUnmounted } from 'vue'
+import { ref, shallowRef, computed, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useToast } from '@/composables/useToast'
 // R13: unified confirm (previously the native plugin-dialog, outside the window).
@@ -1497,8 +1497,9 @@ function handleDownloadJobProgress(payload: DownloadJobProgress | null | undefin
 
   const index = downloadJobs.value.findIndex((job) => job.id === payload.job_id)
   if (index === -1) {
-    // A job created by another view may have started after the last fetch.
-    void loadJobs()
+    // A job created by another view may have started after the last fetch:
+    // its rows are missing too, not only the job.
+    requestRefresh('full')
     return
   }
 
@@ -1517,7 +1518,7 @@ function handleDownloadJobProgress(payload: DownloadJobProgress | null | undefin
 
   // The terminal event carries the final counters and timestamp; refetch once
   // so the persisted job replaces the live projection.
-  if (payload.terminal) void loadJobs()
+  if (payload.terminal) requestRefresh('full')
 }
 
 async function handleCancelJob(jobId: number) {
@@ -2044,6 +2045,61 @@ async function onDrop(targetAbsoluteIndex: number) {
   }
 }
 
+function applyQueueStats(stats: ExtendedQueueStats | null | undefined) {
+  if (!stats) return
+  queueStats.value = stats
+  if (typeof stats.audio_count === 'number') artifactCounters.value.audio = stats.audio_count
+  else if (typeof stats.completed === 'number') artifactCounters.value.audio = stats.completed
+  if (typeof stats.lrc_count === 'number') artifactCounters.value.lrc = stats.lrc_count
+  else if (typeof stats.completed === 'number') artifactCounters.value.lrc = stats.completed
+  if (typeof stats.cover_count === 'number') artifactCounters.value.covers = stats.cover_count
+  else if (typeof stats.completed === 'number') artifactCounters.value.covers = stats.completed
+  if (typeof stats.booklet_count === 'number') artifactCounters.value.booklets = stats.booklet_count
+}
+
+/** Tarjetas y estado del worker sin releer la cola entera. */
+async function refreshStats() {
+  try {
+    const [stats, worker] = await Promise.all([queueApi.getQueueStats(), queueApi.getWorkerStatus()])
+    applyQueueStats(stats)
+    workerStatus.value = worker
+  } catch (e) {
+    console.error('Failed to refresh queue stats:', e)
+  }
+}
+
+// Frescura. La vista vive en KeepAlive (keepAliveViews.ts): onMounted corre una
+// vez y los eventos solo traen filas ya conocidas. Sin estas reglas la cola, las
+// tarjetas y los jobs se quedaban con la primera lectura (prueba 2026-11-30).
+// Oculta no trabaja: anota la recarga pendiente y la hace una vez al volver.
+const REFRESH_DEBOUNCE_MS = 400
+let viewActive = false
+let pendingRefresh: 'stats' | 'full' | null = null
+let refreshTimer: ReturnType<typeof setTimeout> | null = null
+
+function requestRefresh(kind: 'stats' | 'full') {
+  pendingRefresh = kind === 'full' || pendingRefresh === 'full' ? 'full' : 'stats'
+  if (!viewActive || refreshTimer) return
+  refreshTimer = setTimeout(() => {
+    refreshTimer = null
+    void runPendingRefresh()
+  }, REFRESH_DEBOUNCE_MS)
+}
+
+async function runPendingRefresh() {
+  const kind = pendingRefresh
+  pendingRefresh = null
+  if (kind === 'full') await fetchData()
+  else if (kind === 'stats') await refreshStats()
+}
+
+function cancelScheduledRefresh() {
+  if (refreshTimer) {
+    clearTimeout(refreshTimer)
+    refreshTimer = null
+  }
+}
+
 // Fetch data
 async function fetchData() {
   loading.value = true
@@ -2057,17 +2113,8 @@ async function fetchData() {
     ])
 
     rawQueueItems.value = queue
-    queueStats.value = stats
+    applyQueueStats(stats)
     workerStatus.value = worker
-    if (stats) {
-      if (typeof stats.audio_count === 'number') artifactCounters.value.audio = stats.audio_count
-      else if (typeof stats.completed === 'number') artifactCounters.value.audio = stats.completed
-      if (typeof stats.lrc_count === 'number') artifactCounters.value.lrc = stats.lrc_count
-      else if (typeof stats.completed === 'number') artifactCounters.value.lrc = stats.completed
-      if (typeof stats.cover_count === 'number') artifactCounters.value.covers = stats.cover_count
-      else if (typeof stats.completed === 'number') artifactCounters.value.covers = stats.completed
-      if (typeof stats.booklet_count === 'number') artifactCounters.value.booklets = stats.booklet_count
-    }
     if (audit) {
       auditReport.value = audit
     }
@@ -2138,6 +2185,13 @@ function handleProgressEvent(event: DownloadProgressEventPayload | null | undefi
   }
 
   const item = rawQueueItems.value.find(q => q.id === queueId)
+  // Una fila que la vista no tiene (job lanzado desde otra vista, o encolado
+  // después de la última lectura) solo aparece releyendo la cola.
+  if (!item) {
+    requestRefresh('full')
+  } else if (isTerminal) {
+    requestRefresh('stats')
+  }
   const prevPhase = item?.phase
   const isPhaseChange = Boolean(event.phase && event.phase !== prevPhase)
 
@@ -2481,6 +2535,8 @@ let unlistenJobProgress: (() => void) | null = null
 
 // Initialize
 onMounted(async () => {
+  // Sin KeepAlive (tests, o si sale del include) onActivated no llega nunca.
+  viewActive = true
   // FE-10: consume the /downloads?filter=failed deep-link (DashboardView
   // "Go to failed downloads") by selecting the matching view filter.
   // Optional chaining: the view can render without a router context (tests).
@@ -2495,7 +2551,29 @@ onMounted(async () => {
   unlistenJobProgress = await onDownloadJobProgress(handleDownloadJobProgress)
 })
 
+// onActivated también corre tras el primer montaje: esa lectura ya la hizo
+// onMounted, así que la primera activación solo marca la vista como visible.
+let activatedOnce = false
+onActivated(() => {
+  viewActive = true
+  if (!activatedOnce) {
+    activatedOnce = true
+    if (pendingRefresh) requestRefresh(pendingRefresh)
+    return
+  }
+  pendingRefresh = null
+  void fetchData()
+})
+
+onDeactivated(() => {
+  viewActive = false
+  cancelScheduledRefresh()
+  // La siguiente activación relee todo; nada pendiente que conservar.
+})
+
 onUnmounted(() => {
+  viewActive = false
+  cancelScheduledRefresh()
   if (unlistenProgress) {
     unlistenProgress()
     unlistenProgress = null

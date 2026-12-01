@@ -89,6 +89,24 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
         })
     })
 
+    it('recarga las rejillas cuando termina una sincronización de favoritos', async () => {
+        let albums = [favoriteAlbum(1)];
+        mockInvoke((cmd) => {
+            if (cmd === 'get_favorites_albums') return albums;
+            if (cmd === 'get_favorites_artists') return [];
+            return null;
+        });
+        const { wrapper } = await mountFavorites();
+        expect(wrapper.findAll('[data-testid="favorites-album-card"]')).toHaveLength(1);
+
+        albums = [favoriteAlbum(1), favoriteAlbum(2)];
+        emitMockEvent('syncify:favorites_sync_completed', { service: 'tidal' });
+        await flushPromises();
+        await flushPromises();
+
+        expect(wrapper.findAll('[data-testid="favorites-album-card"]')).toHaveLength(2);
+    });
+
     it('carga ambas rejillas del backend con stubs incluidos y paginación por página completa', async () => {
         const albumCalls: any[] = [];
         const artistCalls: any[] = [];

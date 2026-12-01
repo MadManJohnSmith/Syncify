@@ -1,0 +1,163 @@
+/**
+ * DownloadsView vive en KeepAlive: sin estas reglas la cola, las tarjetas y los
+ * jobs se quedaban con lo leído al primer montaje (prueba manual 2026-11-30).
+ */
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { mount, flushPromises } from '@vue/test-utils'
+import { defineComponent, h, KeepAlive, ref } from 'vue'
+import DownloadsView from '../../views/DownloadsView.vue'
+import { mockInvoke, resetMocks, emitMockEvent } from '../setup'
+
+const queueItem = {
+  id: 1,
+  track_id: 101,
+  target_title: 'Known',
+  target_artist: 'Artist',
+  target_album: 'Album',
+  service_name: 'tidal',
+  quality_preference: 'lossless',
+  status: 'downloading',
+  priority: 50,
+  progress_percent: 10,
+  error_message: null,
+  created_at: '2026-11-30T00:00:00Z',
+  started_at: '2026-11-30T00:00:01Z',
+  completed_at: null,
+}
+
+const stats = { total: 1, queued: 0, downloading: 1, completed: 0, failed: 0, paused: 0 }
+const worker = { running: true, paused: false, active_downloads: 1, max_concurrent: 2 }
+
+const calls: string[] = []
+
+function installBackend() {
+  calls.length = 0
+  mockInvoke((command) => {
+    calls.push(command)
+    if (command === 'get_queue') return [queueItem]
+    if (command === 'get_queue_stats') return stats
+    if (command === 'get_worker_status') return worker
+    if (command === 'list_download_jobs') return []
+    return undefined
+  })
+}
+
+const count = (command: string) => calls.filter((c) => c === command).length
+
+const Other = defineComponent({ name: 'OtherView', render: () => h('div', 'other') })
+
+/** Host que reproduce el KeepAlive de App.vue alternando entre dos vistas. */
+const Host = defineComponent({
+  setup() {
+    const showDownloads = ref(true)
+    return { showDownloads }
+  },
+  render() {
+    return h(KeepAlive, { include: ['DownloadsView'] }, [
+      this.showDownloads ? h(DownloadsView) : h(Other),
+    ])
+  },
+})
+
+describe('DownloadsView freshness', () => {
+  beforeEach(() => {
+    resetMocks()
+    installBackend()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('re-reads the queue when it becomes visible again', async () => {
+    const wrapper = mount(Host)
+    await flushPromises()
+    expect(count('get_queue')).toBe(1)
+
+    ;(wrapper.vm as unknown as { showDownloads: boolean }).showDownloads = false
+    await flushPromises()
+    ;(wrapper.vm as unknown as { showDownloads: boolean }).showDownloads = true
+    await flushPromises()
+
+    expect(count('get_queue')).toBe(2)
+    expect(count('get_queue_stats')).toBe(2)
+    wrapper.unmount()
+  })
+
+  it('loads the queue when progress arrives for a row it never saw', async () => {
+    const wrapper = mount(DownloadsView)
+    await flushPromises()
+    expect(count('get_queue')).toBe(1)
+
+    emitMockEvent('syncify:download_progress', { queue_id: 99, status: 'downloading', percent: 5, phase: 'transfer' })
+    emitMockEvent('syncify:download_progress', { queue_id: 98, status: 'downloading', percent: 5, phase: 'transfer' })
+    await vi.runAllTimersAsync()
+    await flushPromises()
+
+    // Dos filas desconocidas en ráfaga: una sola recarga.
+    expect(count('get_queue')).toBe(2)
+    wrapper.unmount()
+  })
+
+  it('refreshes the counters when a track finishes', async () => {
+    const wrapper = mount(DownloadsView)
+    await flushPromises()
+    expect(count('get_queue_stats')).toBe(1)
+
+    emitMockEvent('syncify:download_progress', { queue_id: 1, status: 'complete', percent: 100, terminal: true })
+    await vi.runAllTimersAsync()
+    await flushPromises()
+
+    expect(count('get_queue_stats')).toBe(2)
+    wrapper.unmount()
+  })
+
+  it('does not refetch for intermediate byte ticks of a known row', async () => {
+    const wrapper = mount(DownloadsView)
+    await flushPromises()
+
+    emitMockEvent('syncify:download_progress', { queue_id: 1, status: 'downloading', percent: 40, phase: 'transfer' })
+    await vi.runAllTimersAsync()
+    await flushPromises()
+
+    expect(count('get_queue')).toBe(1)
+    expect(count('get_queue_stats')).toBe(1)
+    wrapper.unmount()
+  })
+
+  it('reloads the queue when a job ends', async () => {
+    const wrapper = mount(DownloadsView)
+    await flushPromises()
+
+    emitMockEvent('syncify:download_job_progress', {
+      job_id: 7, status: 'partial', total: 3, completed: 2, failed: 1, skipped: 0, terminal: true,
+    })
+    await vi.runAllTimersAsync()
+    await flushPromises()
+
+    expect(count('get_queue')).toBe(2)
+    wrapper.unmount()
+  })
+
+  it('defers work while hidden and catches up once on return', async () => {
+    const wrapper = mount(Host)
+    await flushPromises()
+    ;(wrapper.vm as unknown as { showDownloads: boolean }).showDownloads = false
+    await flushPromises()
+    const before = count('get_queue')
+
+    emitMockEvent('syncify:download_progress', { queue_id: 99, status: 'complete', percent: 100, terminal: true })
+    emitMockEvent('syncify:download_progress', { queue_id: 1, status: 'complete', percent: 100, terminal: true })
+    await vi.runAllTimersAsync()
+    await flushPromises()
+    expect(count('get_queue')).toBe(before)
+
+    ;(wrapper.vm as unknown as { showDownloads: boolean }).showDownloads = true
+    await flushPromises()
+    await vi.runAllTimersAsync()
+    await flushPromises()
+    expect(count('get_queue')).toBe(before + 1)
+    wrapper.unmount()
+  })
+})
