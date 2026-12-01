@@ -297,6 +297,8 @@ export const TauriEvents = {
     PLAYER_STREAM_STATE: 'player:stream-state',
     // P01 (#132): el backend decidió la siguiente pista tras el fin natural
     PLAYER_ADVANCED: 'player:advanced',
+    // #492: el avance automático falló y la reproducción quedó parada
+    PLAYER_ADVANCE_FAILED: 'player:advance-failed',
     // P02 (#133): modos persistidos por el backend (MPRIS reordena la cola)
     PLAYER_MODES_CHANGED: 'player:modes-changed',
     // P03 (#134): una entrada efímera cambió de identidad o de promoción
