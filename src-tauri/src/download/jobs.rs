@@ -241,6 +241,11 @@ fn validate_request(req: &DownloadJobRequest) -> Result<Option<String>, JobError
             )));
         }
     }
+    // Un lote ya enumerado (#487) llega con kind album/artist/playlist y solo
+    // `track_ids`: el kind etiqueta el job y las pistas son el conjunto.
+    if uses_explicit_track_ids(req) && req.kind != "selection" {
+        return Ok(quality);
+    }
     match req.kind.as_str() {
         "album" if req.filter.album_id.is_none() => Err(JobError::Invalid(
             "album_id is required for kind=album".into(),
@@ -285,12 +290,35 @@ fn source_clause(service: Option<&str>) -> String {
 
 /// SQL de la CTE `candidates(track_id)` para el kind del request. Los ids y
 /// nombres se interpolaron solo tras validarlos (i64 / identificador seguro).
+/// `true` cuando el conjunto de candidatos son los `track_ids` del request:
+/// siempre en `selection`, y en album/artist/playlist cuando el llamador ya
+/// enumeró la colección y no manda el id de la entidad (#487).
+fn uses_explicit_track_ids(req: &DownloadJobRequest) -> bool {
+    let has_ids = req
+        .filter
+        .track_ids
+        .as_ref()
+        .is_some_and(|ids| !ids.is_empty());
+    match req.kind.as_str() {
+        "selection" => true,
+        "album" => req.filter.album_id.is_none() && has_ids,
+        "artist" => req.filter.artist_id.is_none() && has_ids,
+        "playlist" => req.filter.playlist_id.is_none() && has_ids,
+        _ => false,
+    }
+}
+
 fn candidates_sql(req: &DownloadJobRequest) -> Result<String, JobError> {
     validate_kind(&req.kind)?;
     let source = source_service_filter(req);
     let source_clause = source_clause(source);
 
-    let sql = match req.kind.as_str() {
+    let kind = if uses_explicit_track_ids(req) {
+        "selection"
+    } else {
+        req.kind.as_str()
+    };
+    let sql = match kind {
         "favorites" => {
             let item_type = req
                 .filter
@@ -510,7 +538,7 @@ pub async fn resolve_candidate_ids(
     validate_request(req)?;
     let limit = req.limit.filter(|l| *l > 0);
 
-    if req.kind == "selection" {
+    if uses_explicit_track_ids(req) {
         let input: Vec<i64> = req.filter.track_ids.clone().unwrap_or_default();
         let mut seen = HashSet::new();
         let mut ordered: Vec<i64> = Vec::with_capacity(input.len());
@@ -1146,6 +1174,20 @@ mod tests {
         assert!(validate_request(&req("album")).is_err());
         assert!(validate_request(&req("selection")).is_err());
         assert!(validate_request(&req("favorites")).is_ok());
+    }
+
+    #[test]
+    fn enumerated_collection_kinds_accept_track_ids_without_entity_id() {
+        for kind in ["album", "artist", "playlist"] {
+            let mut r = req(kind);
+            r.filter.track_ids = Some(vec![4, 5]);
+            assert!(validate_request(&r).is_ok(), "{kind} with track_ids");
+            assert!(candidates_sql(&r).unwrap().contains("IN (4,5)"), "{kind}");
+
+            let mut empty = req(kind);
+            empty.filter.track_ids = Some(vec![]);
+            assert!(validate_request(&empty).is_err(), "{kind} without ids");
+        }
     }
 
     #[test]
