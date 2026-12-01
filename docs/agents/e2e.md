@@ -1,0 +1,116 @@
+# Pruebas e2e sobre la app real
+
+Guía para el agente que quiere comprobar un cambio en la app de escritorio sin
+que nadie la abra: arrancarla, hacer clic, leer lo que pinta, capturar la
+ventana y mirar la BD. Creada el 2026-12-01.
+
+## Ejecutar
+
+```bash
+tools/e2e.sh                      # compila con --features e2e y corre todos los escenarios
+tools/e2e.sh --tag smoke          # los que corren en cada PR
+tools/e2e.sh navigate_all_views   # uno concreto
+tools/e2e.sh --no-build --list
+```
+
+Cada escenario arranca la app en una sesión aislada (`scripts/e2e/session.py`):
+
+- HOME y XDG_* desechables;
+- Xvfb;
+- un bus D-Bus privado que no activa servicios del sistema;
+- un namespace sin red (`--online` lo quita).
+
+No toca `~/.local/share/com.syncify.app`, la biblioteca, el audio ni el
+escritorio del usuario. El informe `REPORT.md` queda en el directorio de salida (por defecto
+`~/.cache/syncify-e2e/<fecha>/`). Por cada escenario hay:
+
+- capturas numeradas;
+- `terminal.log` y `logs/`;
+- si falló: `traceback.txt`, `failure-dom.txt`, `failure-route.txt`, la
+  captura del fallo, la instantánea de `scripts/debug_snapshot.py` en
+  `snapshot/` y el árbol `sandbox/` con la BD tal como quedó.
+
+Las pruebas son deterministas: asserts, logs y medidas, sin un modelo en el
+bucle. Un agente las lanza y lee la última línea; solo abre `REPORT.md` y los
+artefactos si algo falló.
+
+CI: `.github/workflows/e2e.yml` corre `smoke` en cada PR que toca código de la
+app y todo cada noche. Sube los artefactos.
+
+## Cómo funciona
+
+`src-tauri/src/e2e_bridge.rs` solo existe con la feature `e2e`, que release no
+activa. Además, solo arranca si el entorno trae `SYNCIFY_E2E_TOKEN`. Escucha en
+loopback un protocolo de líneas JSON con estos comandos:
+
+| Comando | Qué hace |
+|---|---|
+| `ping` | Responde el protocolo y el PID |
+| `windows` | Lista las ventanas |
+| `eval` | Ejecuta el cuerpo de una función async en la vista web; el valor vuelve como JSON y una excepción vuelve como error |
+| `screenshot` | Guarda un PNG de la vista web, tomado por WebKit |
+| `set_size` | Cambia el tamaño de la ventana |
+| `quit` | Cierra la app |
+
+Hoy `eval` y `screenshot` solo están en Linux. No se registra ningún comando
+IPC ni evento, así que las puertas de `dead_commands_hygiene_test.rs` y de
+simetría de eventos no lo ven.
+
+`scripts/e2e/client.py` envuelve el protocolo. Cada `eval` lleva delante
+`scripts/e2e/dom.js`, que instala `window.__e2e` con:
+
+- búsqueda por selector o por texto visible;
+- clic, escritura y teclas;
+- errores de consola;
+- `layoutIssues()`: desbordes de la ventana, texto recortado y controles
+  tapados por otro elemento en su centro.
+
+## Escribir un escenario
+
+Un módulo en `scripts/e2e/scenarios/` con:
+
+```python
+"""Qué comprueba, en una línea (sale en el informe)."""
+TAGS = {"smoke"}                      # smoke entra en cada PR
+
+def seed(session):                    # opcional: BD antes del primer arranque
+    fixtures.build_db(session.db_path, "v0.6.0")   # esquema de un tag + upgrade real
+
+def run(session, app):
+    app.click(selector="nav a[href='/library']")
+    app.wait_route("/library")
+    app.wait_text("Upgrade Probe One")
+    app.screenshot("library")
+    assert ...
+```
+
+- `session.restart()` cierra y reabre la app sobre el mismo HOME.
+- `session.db_path` permite leer la BD (ábrela en solo lectura mientras la app
+  vive).
+- `fixtures.insert(conn, tabla, valores)` rellena las columnas obligatorias que
+  el escenario no nombra.
+
+El escenario falla con un `assert` o un `StepFailure`, con cualquier error en
+la consola de la vista web o con cualquier línea ERROR/panic del log de la app.
+Si una línea ERROR es la conducta esperada, el escenario la declara en
+`ALLOWED_LOG_ERRORS` con una regex y un comentario que diga por qué.
+
+## Reproducir un fallo reportado
+
+1. Traduce el informe del humano a un escenario. Siembra el estado en `seed` y
+   escribe los pasos en `run`, con el `assert` que hoy falla.
+2. `tools/e2e.sh <escenario>` lo reproduce. Los artefactos del fallo son el
+   punto de partida de `docs/agents/debug.md` §2.
+3. Arregla y repite hasta que pase. El escenario se queda como regresión.
+
+## Límites
+
+- **Clics sintéticos.** `dom.js` despacha los eventos en JS (`isTrusted` es
+  falso). Un manejador que exija un evento de confianza no se prueba así.
+- **Diálogos nativos.** Los de GTK (elegir carpeta) no se manejan desde el
+  puente: siembra el ajuste en la BD.
+- **Pendiente** (próximas fases):
+  - audio por un sink nulo de PipeWire;
+  - MPRIS y bandeja por D-Bus;
+  - `eval`/`screenshot` en Windows (WebView2);
+  - la prueba nocturna contra servicios reales.

@@ -203,6 +203,9 @@ fn main() {
                 "Syncify starting..."
             );
 
+            #[cfg(feature = "e2e")]
+            syncify_tauri_lib::e2e_bridge::start_from_env(app.handle().clone());
+
             // Hasta `init_logging_system` no hay subscriber: un `tracing::info!` en
             // el bloque de arriba se perdía sin llegar al log de arranque.
             #[cfg(target_os = "linux")]

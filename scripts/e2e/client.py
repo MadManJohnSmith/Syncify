@@ -1,0 +1,150 @@
+"""Cliente del puente e2e (`src-tauri/src/e2e_bridge.rs`).
+
+`Bridge` habla el protocolo de líneas JSON; `App` añade las operaciones que usa
+un escenario (clic por texto, esperas, capturas, errores de consola).
+"""
+
+from __future__ import annotations
+
+import itertools
+import json
+import socket
+import time
+from pathlib import Path
+from typing import Any
+
+DOM_HELPERS = (Path(__file__).with_name("dom.js")).read_text(encoding="utf-8")
+
+
+class BridgeError(RuntimeError):
+    """El puente respondió con `ok: false` o la conexión se cortó."""
+
+
+class Bridge:
+    def __init__(self, port: int, token: str, timeout: float = 60.0) -> None:
+        self._token = token
+        self._ids = itertools.count(1)
+        self._sock = socket.create_connection(("127.0.0.1", port), timeout=timeout)
+        self._file = self._sock.makefile("rw", encoding="utf-8", newline="\n")
+
+    def call(self, cmd: str, **args: Any) -> Any:
+        request_id = next(self._ids)
+        payload = {"id": request_id, "token": self._token, "cmd": cmd, "args": args}
+        self._file.write(json.dumps(payload) + "\n")
+        self._file.flush()
+        line = self._file.readline()
+        if not line:
+            raise BridgeError(f"el puente cerró la conexión durante {cmd}")
+        response = json.loads(line)
+        if response.get("id") != request_id:
+            raise BridgeError(f"respuesta desordenada: {response}")
+        if not response.get("ok"):
+            raise BridgeError(f"{cmd}: {response.get('error')}")
+        return response.get("value")
+
+    def close(self) -> None:
+        try:
+            self._file.close()
+        finally:
+            self._sock.close()
+
+
+class StepFailure(AssertionError):
+    """Un paso del escenario no se cumplió; el runner adjunta captura y DOM."""
+
+
+class App:
+    """Operaciones de alto nivel sobre la ventana `main` de la app."""
+
+    def __init__(self, bridge: Bridge, artifacts: Path, window: str = "main") -> None:
+        self.bridge = bridge
+        self.artifacts = artifacts
+        self.window = window
+        self.screenshots: list[Path] = []
+
+    # -- primitivas -------------------------------------------------------
+    def eval(self, body: str, timeout: float = 30.0) -> Any:
+        script = DOM_HELPERS + "\n" + body
+        return self.bridge.call("eval", script=script, window=self.window, timeout_ms=int(timeout * 1000))
+
+    def wait_for(self, body: str, timeout: float = 15.0, interval: float = 0.2, what: str | None = None) -> Any:
+        """Repite `body` hasta que devuelva algo verdadero; devuelve ese valor."""
+        deadline = time.monotonic() + timeout
+        last_error: str | None = None
+        while True:
+            try:
+                value = self.eval(body)
+                if value:
+                    return value
+                last_error = None
+            except BridgeError as exc:
+                last_error = str(exc)
+            if time.monotonic() >= deadline:
+                detail = f" (último error: {last_error})" if last_error else ""
+                raise StepFailure(f"tiempo agotado esperando {what or repr(body)}{detail}")
+            time.sleep(interval)
+
+    # -- consultas --------------------------------------------------------
+    def route(self) -> str:
+        return self.eval("return location.pathname")
+
+    def text(self, selector: str = "body") -> str:
+        return self.eval(f"const el = document.querySelector({json.dumps(selector)}); return el ? el.innerText : null") or ""
+
+    def exists(self, selector: str | None = None, text: str | None = None, exact: bool = False) -> bool:
+        query = json.dumps({"selector": selector, "text": text, "exact": exact})
+        return bool(self.eval(f"return !!__e2e.find({query})"))
+
+    def console_errors(self) -> list[str]:
+        return self.eval("return __e2e.errors.slice()")
+
+    def layout_issues(self) -> list[dict]:
+        return self.eval("return __e2e.layoutIssues()")
+
+    # -- acciones ---------------------------------------------------------
+    def click(self, text: str | None = None, selector: str | None = None, exact: bool = False,
+              within: str | None = None, timeout: float = 10.0) -> dict:
+        query = json.dumps({"selector": selector, "text": text, "exact": exact, "within": within})
+        self.wait_for(f"return !!__e2e.find({query})", timeout=timeout, what=f"elemento {query}")
+        return self.eval(f"return __e2e.click({query})")
+
+    def type(self, selector: str, value: str, clear: bool = True) -> dict:
+        query = json.dumps({"selector": selector})
+        self.wait_for(f"return !!__e2e.find({query})", what=f"campo {selector}")
+        return self.eval(f"return __e2e.type({query}, {json.dumps(value)}, {{clear: {json.dumps(clear)}}})")
+
+    def press(self, key: str, selector: str | None = None) -> dict:
+        query = json.dumps({"selector": selector}) if selector else "undefined"
+        return self.eval(f"return __e2e.press({json.dumps(key)}, {query})")
+
+    def wait_text(self, text: str, timeout: float = 15.0, selector: str = "body") -> None:
+        body = (f"const el = document.querySelector({json.dumps(selector)});"
+                f" return !!el && __e2e.norm(el.innerText).toLowerCase().includes({json.dumps(text.lower())})")
+        self.wait_for(body, timeout=timeout, what=f"texto {text!r}")
+
+    def wait_route(self, prefix: str, timeout: float = 10.0) -> str:
+        return self.wait_for(f"return location.pathname.startsWith({json.dumps(prefix)}) && location.pathname",
+                             timeout=timeout, what=f"ruta {prefix}")
+
+    def settle(self, seconds: float = 0.5) -> None:
+        """Espera a que no haya peticiones pendientes de animación ni cambios en el DOM."""
+        body = f"""
+          return await new Promise((resolve) => {{
+            let timer;
+            const done = () => {{ obs.disconnect(); resolve(true); }};
+            const obs = new MutationObserver(() => {{ clearTimeout(timer); timer = setTimeout(done, {int(seconds * 1000)}); }});
+            obs.observe(document.body, {{subtree: true, childList: true, attributes: true, characterData: true}});
+            timer = setTimeout(done, {int(seconds * 1000)});
+            setTimeout(done, 8000);
+          }});"""
+        self.eval(body, timeout=15)
+
+    def screenshot(self, name: str) -> Path:
+        path = self.artifacts / f"{len(self.screenshots) + 1:02d}-{name}.png"
+        self.bridge.call("screenshot", path=str(path), window=self.window)
+        self.screenshots.append(path)
+        return path
+
+    def set_size(self, width: int, height: int) -> None:
+        self.bridge.call("set_size", window=self.window, width=width, height=height)
+        self.wait_for(f"return window.innerWidth === {width}", timeout=5, what=f"ancho {width}")

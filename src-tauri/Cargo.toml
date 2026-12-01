@@ -90,6 +90,8 @@ syncify-player = { path = "../crates/syncify-player" }
 gtk = "=0.18.2"
 webkit2gtk = { version = "=2.0.2", features = ["v2_22"] }
 javascriptcore-rs = "=1.1.2"
+# Capturas PNG del puente e2e (feature `e2e`); misma versión que trae gtk.
+cairo-rs = { version = "=0.18.5", features = ["png"], optional = true }
 # Fase 1 del player: MPRIS nativo (el WebKit MediaSession antiguo ya no existe).
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 # Keyring por target: el backend de cada SO solo en su target (ver el comentario
@@ -113,6 +115,9 @@ syncify-lyrics-domain = { path = "../crates/syncify-lyrics-domain", features = [
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
+# Puente de automatización para pruebas de extremo a extremo (src/e2e_bridge.rs).
+# Solo para builds de prueba: tools/e2e/ lo compila aparte y release nunca lo activa.
+e2e = ["webkit2gtk/v2_40", "dep:cairo-rs"]
 [lints.clippy]
 too_many_arguments = "allow"
 type_complexity = "allow"

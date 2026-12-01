@@ -1,0 +1,193 @@
+"""Runner de escenarios e2e: una sesión aislada nueva por escenario.
+
+    python -m e2e.runner --list
+    python -m e2e.runner --binary <syncify-tauri con feature e2e> [--out DIR] [--tag smoke] [nombre...]
+
+Lo normal es lanzarlo con `tools/e2e.sh`, que compila el binario y corre todo
+en un namespace sin red. Cada escenario es un módulo de `e2e/scenarios/` con:
+
+- docstring: qué comprueba (sale en el informe);
+- `TAGS`: conjunto de etiquetas (`smoke` entra en CI);
+- `seed(session)` opcional: prepara la BD antes del primer arranque;
+- `run(session, app)`: los pasos. Un `assert` o `StepFailure` lo hace fallar.
+
+Al terminar, cualquier error de consola de la vista web o línea ERROR/panic
+del log de la app también lo hace fallar. Los artefactos (capturas, logs,
+`terminal.log`, DOM al fallar e instantánea de `debug_snapshot`) quedan en
+`<out>/<escenario>/`, y el resumen en `<out>/REPORT.md` y `report.json`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib
+import json
+import pkgutil
+import re
+import subprocess
+import sys
+import time
+import traceback
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from types import ModuleType
+
+from . import scenarios as scenarios_pkg
+from .session import Session, SessionConfig
+
+SCRIPTS = Path(__file__).resolve().parents[1]
+LOG_FAILURE = re.compile(r"\b(ERROR|panicked at)\b")
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+@dataclass
+class Result:
+    name: str
+    description: str
+    status: str = "pending"
+    duration_s: float = 0.0
+    error: str | None = None
+    console_errors: list[str] = field(default_factory=list)
+    log_errors: list[str] = field(default_factory=list)
+    screenshots: list[str] = field(default_factory=list)
+    artifacts: str = ""
+
+
+def discover() -> dict[str, ModuleType]:
+    found = {}
+    for info in pkgutil.iter_modules(scenarios_pkg.__path__):
+        if not info.name.startswith("_"):
+            found[info.name] = importlib.import_module(f"{scenarios_pkg.__name__}.{info.name}")
+    return dict(sorted(found.items()))
+
+
+def select(all_scenarios: dict[str, ModuleType], names: list[str], tags: list[str]) -> dict[str, ModuleType]:
+    unknown = [n for n in names if n not in all_scenarios]
+    if unknown:
+        raise SystemExit(f"escenarios desconocidos: {', '.join(unknown)}")
+    chosen = {n: all_scenarios[n] for n in names} if names else dict(all_scenarios)
+    if tags:
+        chosen = {n: m for n, m in chosen.items() if set(tags) & set(getattr(m, "TAGS", ()))}
+    return chosen
+
+
+def log_errors(session: Session, allowed: list[str]) -> list[str]:
+    patterns = [re.compile(p) for p in allowed]
+    lines = []
+    sources = [session.terminal_log, *sorted(session.log_dir.glob("**/*.log"))]
+    for path in sources:
+        if not path.is_file():
+            continue
+        for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = ANSI.sub("", raw)
+            if LOG_FAILURE.search(line) and not any(p.search(line) for p in patterns):
+                lines.append(f"{path.name}: {line.strip()}")
+    return list(dict.fromkeys(lines))
+
+
+def capture_failure(session: Session, artifacts: Path, problem: str) -> None:
+    if session.app is not None:
+        try:
+            session.app.screenshot("failure")
+            (artifacts / "failure-dom.txt").write_text(session.app.text(), encoding="utf-8")
+            (artifacts / "failure-route.txt").write_text(session.app.route(), encoding="utf-8")
+        except Exception as exc:  # la app puede estar caída: se deja constancia y se sigue
+            (artifacts / "failure-capture-error.txt").write_text(repr(exc), encoding="utf-8")
+    subprocess.run(
+        [sys.executable, str(SCRIPTS / "debug_snapshot.py"), "--problem", problem,
+         "--data-dir", str(session.data_dir), "--log-dir", str(session.log_dir),
+         "--since", "1d", "--out", str(artifacts / "snapshot")],
+        check=False, capture_output=True, timeout=120,
+    )
+
+
+def run_one(name: str, module: ModuleType, binary: Path, out: Path, size: tuple[int, int]) -> Result:
+    artifacts = out / name
+    artifacts.mkdir(parents=True, exist_ok=True)
+    result = Result(name=name, description=(module.__doc__ or "").strip().splitlines()[0] if module.__doc__ else "",
+                    artifacts=str(artifacts))
+    session = Session(SessionConfig(binary=binary, artifacts=artifacts, root=artifacts / "sandbox", size=size,
+                                    env=dict(getattr(module, "ENV", {}))))
+    started = time.monotonic()
+    failure: str | None = None
+    try:
+        session.prepare()
+        seed = getattr(module, "seed", None)
+        if seed:
+            seed(session)
+        app = session.start()
+        module.run(session, app)
+        if session.app is not None:
+            result.console_errors = session.app.console_errors()
+    except Exception as exc:
+        failure = f"{type(exc).__name__}: {exc}"
+        (artifacts / "traceback.txt").write_text(traceback.format_exc(), encoding="utf-8")
+        capture_failure(session, artifacts, f"e2e {name}: {failure}")
+    finally:
+        if session.app is not None:
+            result.screenshots = [str(p) for p in session.app.screenshots]
+        session.stop()
+    result.duration_s = round(time.monotonic() - started, 1)
+    result.log_errors = log_errors(session, list(getattr(module, "ALLOWED_LOG_ERRORS", [])))
+    if failure is None and result.console_errors:
+        failure = f"{len(result.console_errors)} errores en la consola de la vista web"
+    if failure is None and result.log_errors:
+        failure = f"{len(result.log_errors)} líneas ERROR/panic en el log de la app"
+    result.status = "failed" if failure else "passed"
+    result.error = failure
+    if failure is None:
+        # El árbol desechable pesa (BD, caches de WebKit): solo se guarda si falló.
+        subprocess.run(["rm", "-rf", str(artifacts / "sandbox")], check=False)
+    return result
+
+
+def write_report(out: Path, results: list[Result]) -> None:
+    (out / "report.json").write_text(json.dumps([asdict(r) for r in results], indent=2, ensure_ascii=False),
+                                     encoding="utf-8")
+    lines = ["# Informe e2e", "", "| Escenario | Estado | Duración | Detalle |", "|---|---|---|---|"]
+    for r in results:
+        mark = "✅" if r.status == "passed" else "❌"
+        lines.append(f"| `{r.name}` | {mark} {r.status} | {r.duration_s} s | {(r.error or r.description).replace('|', '/')} |")
+    for r in results:
+        if r.status == "passed":
+            continue
+        lines += ["", f"## {r.name}", "", f"- Error: {r.error}", f"- Artefactos: `{r.artifacts}`"]
+        lines += [f"- Consola: {e}" for e in r.console_errors[:20]]
+        lines += [f"- Log: {e}" for e in r.log_errors[:20]]
+    (out / "REPORT.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("names", nargs="*", help="escenarios a ejecutar (por defecto, todos)")
+    parser.add_argument("--binary", type=Path, help="syncify-tauri compilado con --features e2e")
+    parser.add_argument("--out", type=Path, default=Path.home() / ".cache/syncify-e2e" / time.strftime("%Y%m%d-%H%M%S"))
+    parser.add_argument("--tag", action="append", default=[], help="filtra por etiqueta (repetible)")
+    parser.add_argument("--size", default="1600x1000", help="tamaño de la ventana, p. ej. 1280x800")
+    parser.add_argument("--list", action="store_true", help="lista los escenarios y sale")
+    args = parser.parse_args(argv)
+
+    chosen = select(discover(), args.names, args.tag)
+    if args.list:
+        for name, module in chosen.items():
+            doc = (module.__doc__ or "").strip().splitlines()
+            print(f"{name:28} [{','.join(sorted(getattr(module, 'TAGS', ())))}] {doc[0] if doc else ''}")
+        return 0
+    if not args.binary or not args.binary.is_file():
+        parser.error("--binary debe apuntar al ejecutable compilado con --features e2e")
+    width, height = (int(v) for v in args.size.lower().split("x"))
+    args.out.mkdir(parents=True, exist_ok=True)
+    results = []
+    for name, module in chosen.items():
+        print(f"→ {name} …", flush=True)
+        result = run_one(name, module, args.binary.resolve(), args.out.resolve(), (width, height))
+        print(f"  {result.status} en {result.duration_s} s" + (f": {result.error}" if result.error else ""), flush=True)
+        results.append(result)
+        write_report(args.out, results)
+    failed = [r for r in results if r.status != "passed"]
+    print(f"\n{len(results) - len(failed)}/{len(results)} escenarios correctos. Informe: {args.out / 'REPORT.md'}")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,239 @@
+"""Sesión aislada para ejecutar la app real sin tocar nada del usuario.
+
+Cada sesión tiene su propio HOME y XDG_*, un servidor X virtual (Xvfb), un bus
+D-Bus de sesión privado y la app compilada con la feature `e2e`. La BD vive en
+`<root>/home/.local/share/com.syncify.app/syncify.db`.
+"""
+
+from __future__ import annotations
+
+import os
+import secrets
+import shutil
+import signal
+import subprocess
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .client import App, Bridge, BridgeError
+
+APP_ID = "com.syncify.app"
+REPO = Path(__file__).resolve().parents[2]
+
+# Bus de sesión sin directorios de servicios: nada se activa por D-Bus (ni
+# portales ni keyring del sistema). Los escenarios que necesitan un servicio
+# (Secret Service, StatusNotifierWatcher…) lo publican ellos mismos.
+DBUS_CONFIG = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:path={socket}</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+"""
+
+
+@dataclass
+class SessionConfig:
+    binary: Path
+    artifacts: Path
+    root: Path | None = None
+    size: tuple[int, int] = (1600, 1000)
+    rust_log: str = "syncify=debug"
+    seed_db: Path | None = None
+    env: dict[str, str] = field(default_factory=dict)
+    boot_timeout: float = 90.0
+
+
+class SessionError(RuntimeError):
+    pass
+
+
+class Session:
+    def __init__(self, config: SessionConfig) -> None:
+        self.config = config
+        self.root = config.root or Path(os.environ.get("TMPDIR", "/tmp")) / f"syncify-e2e-{secrets.token_hex(4)}"
+        self.home = self.root / "home"
+        self.runtime_dir = self.root / "run"
+        self.data_dir = self.home / ".local/share" / APP_ID
+        self.log_dir = config.artifacts / "logs"
+        self.terminal_log = config.artifacts / "terminal.log"
+        self.app: App | None = None
+        self._xvfb: subprocess.Popen | None = None
+        self._dbus: subprocess.Popen | None = None
+        self._proc: subprocess.Popen | None = None
+        self._bridge: Bridge | None = None
+        self._display: str | None = None
+        self._dbus_address: str | None = None
+        self._token = secrets.token_urlsafe(24)
+        self.launches = 0
+
+    @property
+    def db_path(self) -> Path:
+        return self.data_dir / "syncify.db"
+
+    # -- ciclo de vida ----------------------------------------------------
+    def __enter__(self) -> "Session":
+        self.start()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.stop()
+
+    def prepare(self) -> None:
+        """Crea el árbol desechable; un escenario puede sembrar la BD después."""
+        for d in (self.home, self.data_dir, self.log_dir, self.runtime_dir, self.config.artifacts):
+            d.mkdir(parents=True, exist_ok=True)
+        self.runtime_dir.chmod(0o700)
+        if self.config.seed_db and not self.db_path.exists():
+            shutil.copy2(self.config.seed_db, self.db_path)
+
+    def start(self) -> App:
+        self.prepare()
+        self._start_xvfb()
+        self._start_dbus()
+        return self.launch()
+
+    def base_env(self) -> dict[str, str]:
+        keep = {k: os.environ[k] for k in ("PATH", "LANG", "LC_ALL", "TZ", "PKG_CONFIG_PATH") if k in os.environ}
+        env = {
+            **keep,
+            "HOME": str(self.home),
+            "XDG_DATA_HOME": str(self.home / ".local/share"),
+            "XDG_CONFIG_HOME": str(self.home / ".config"),
+            "XDG_CACHE_HOME": str(self.home / ".cache"),
+            "XDG_STATE_HOME": str(self.home / ".local/state"),
+            "XDG_RUNTIME_DIR": str(self.runtime_dir),
+            "DISPLAY": self._display or "",
+            "GDK_BACKEND": "x11",
+            "DBUS_SESSION_BUS_ADDRESS": self._dbus_address or "",
+            "NO_AT_BRIDGE": "1",
+            "LIBGL_ALWAYS_SOFTWARE": "1",
+            "WEBKIT_DISABLE_DMABUF_RENDERER": "1",
+            # La raíz del proyecto (scripts/, .venv, bin/) se resuelve desde aquí
+            # aunque el binario viva en un CARGO_TARGET_DIR fuera del repo.
+            "CARGO_MANIFEST_DIR": str(REPO / "src-tauri"),
+        }
+        env.setdefault("LANG", "C.UTF-8")
+        env.update(self.config.env)
+        return env
+
+    def launch(self) -> App:
+        port_file = self.root / "bridge.port"
+        port_file.unlink(missing_ok=True)
+        env = {
+            **self.base_env(),
+            "RUST_LOG": self.config.rust_log,
+            "RUST_BACKTRACE": "1",
+            "SYNCIFY_LOG_DIR": str(self.log_dir),
+            "SYNCIFY_E2E_TOKEN": self._token,
+            "SYNCIFY_E2E_PORT_FILE": str(port_file),
+        }
+        self.launches += 1
+        log = open(self.terminal_log, "a", encoding="utf-8")
+        log.write(f"\n===== arranque {self.launches} ({time.strftime('%H:%M:%S')}) =====\n")
+        log.flush()
+        self._proc = subprocess.Popen(
+            [str(self.config.binary)], env=env, cwd=REPO,
+            stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+        )
+        log.close()
+        deadline = time.monotonic() + self.config.boot_timeout
+        while not port_file.exists() or not port_file.read_text().strip():
+            if self._proc.poll() is not None:
+                raise SessionError(f"la app terminó al arrancar (código {self._proc.returncode}); ver {self.terminal_log}")
+            if time.monotonic() > deadline:
+                raise SessionError(f"el puente no abrió en {self.config.boot_timeout:.0f} s; ver {self.terminal_log}")
+            time.sleep(0.2)
+        self._bridge = Bridge(int(port_file.read_text()), self._token)
+        self.app = App(self._bridge, self.config.artifacts)
+        self._wait_ready(deadline)
+        width, height = self.config.size
+        self.app.set_size(width, height)
+        return self.app
+
+    def _wait_ready(self, deadline: float) -> None:
+        assert self._bridge is not None and self.app is not None
+        while True:
+            try:
+                windows = self._bridge.call("windows")
+                if any(w["label"] == "main" for w in windows) and self.app.eval(
+                    "return document.readyState === 'complete' && !!document.querySelector('#app *')"
+                ):
+                    return
+            except BridgeError:
+                pass
+            if self._proc and self._proc.poll() is not None:
+                raise SessionError(f"la app terminó antes de pintar; ver {self.terminal_log}")
+            if time.monotonic() > deadline:
+                raise SessionError("la ventana principal no llegó a pintar la UI")
+            time.sleep(0.3)
+
+    def quit_app(self, timeout: float = 15.0) -> int | None:
+        """Cierra la app como lo haría el usuario y espera a que salga."""
+        if self._bridge:
+            try:
+                self._bridge.call("quit")
+            except (BridgeError, OSError):
+                pass
+            self._bridge.close()
+            self._bridge = None
+        code = None
+        if self._proc:
+            try:
+                code = self._proc.wait(timeout)
+            except subprocess.TimeoutExpired:
+                os.killpg(self._proc.pid, signal.SIGKILL)
+                code = self._proc.wait()
+            self._proc = None
+        self.app = None
+        return code
+
+    def restart(self) -> App:
+        self.quit_app()
+        return self.launch()
+
+    def stop(self) -> None:
+        self.quit_app()
+        for proc in (self._dbus, self._xvfb):
+            if proc and proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+        self._dbus = self._xvfb = None
+
+    # -- servicios de la sesión -------------------------------------------
+    def _start_xvfb(self) -> None:
+        read_fd, write_fd = os.pipe()
+        self._xvfb = subprocess.Popen(
+            ["Xvfb", "-displayfd", str(write_fd), "-screen", "0", "1920x1200x24", "-nolisten", "tcp"],
+            pass_fds=(write_fd,), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        os.close(write_fd)
+        with os.fdopen(read_fd) as reader:
+            number = reader.readline().strip()
+        if not number:
+            raise SessionError("Xvfb no arrancó")
+        self._display = f":{number}"
+
+    def _start_dbus(self) -> None:
+        env = {"PATH": os.environ.get("PATH", ""), "HOME": str(self.home)}
+        config = self.root / "dbus-session.conf"
+        config.write_text(DBUS_CONFIG.format(socket=self.runtime_dir / "bus"), encoding="utf-8")
+        self._dbus = subprocess.Popen(
+            ["dbus-daemon", f"--config-file={config}", "--nofork", "--nosyslog", "--print-address=1"],
+            stdout=subprocess.PIPE, text=True, env=env,
+        )
+        assert self._dbus.stdout is not None
+        address = self._dbus.stdout.readline().strip()
+        if not address:
+            raise SessionError("dbus-daemon no arrancó")
+        self._dbus_address = address
