@@ -113,9 +113,15 @@ class App:
         self.wait_for(f"return !!__e2e.find({query})", what=f"campo {selector}")
         return self.eval(f"return __e2e.type({query}, {json.dumps(value)}, {{clear: {json.dumps(clear)}}})")
 
-    def press(self, key: str, selector: str | None = None) -> dict:
+    def press(self, key: str, selector: str | None = None, ctrl: bool = False, shift: bool = False) -> dict:
         query = json.dumps({"selector": selector}) if selector else "undefined"
-        return self.eval(f"return __e2e.press({json.dumps(key)}, {query})")
+        mods = json.dumps({"ctrl": ctrl, "shift": shift})
+        return self.eval(f"return __e2e.press({json.dumps(key)}, {query}, {mods})")
+
+    def dblclick(self, selector: str, timeout: float = 10.0) -> dict:
+        query = json.dumps({"selector": selector})
+        self.wait_for(f"return !!__e2e.find({query})", timeout=timeout, what=f"elemento {selector}")
+        return self.eval(f"return __e2e.dblclick({query})")
 
     def wait_text(self, text: str, timeout: float = 15.0, selector: str = "body") -> None:
         body = (f"const el = document.querySelector({json.dumps(selector)});"

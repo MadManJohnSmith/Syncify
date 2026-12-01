@@ -50,6 +50,11 @@ jobs:
         key: apt-v1-e2e-${{ runner.os }}-${{ hashFiles('scripts/install_native_deps.sh') }}
     - name: Instalar dependencias nativas de Tauri (GTK, WebKit2GTK, Xvfb)
       run: bash scripts/install_native_deps.sh
+    - name: PipeWire para los escenarios de audio (sink nulo privado)
+      # audio_playback levanta su propio PipeWire + WirePlumber en el
+      # XDG_RUNTIME_DIR de la sesión; pipewire-alsa enruta el ALSA «default»
+      # de rodio hacia él.
+      run: sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends pipewire pipewire-bin pipewire-alsa wireplumber
     - name: Instalar toolchain Rust fijado 1.98.1
       uses: dtolnay/rust-toolchain@1.98.1
     - name: Cache de artefactos cargo

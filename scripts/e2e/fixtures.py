@@ -110,3 +110,39 @@ def insert(conn: sqlite3.Connection, table: str, values: dict) -> int:
 
 def latest_version(repo: Path = REPO) -> int:
     return migrations_at(None, repo)[-1].version
+
+
+def seed_local_library(db_path: Path, tracks: list[dict], artist: str = "E2E Fixture Artist",
+                       album: str = "E2E Fixture Album", ref: str | None = None) -> list[int]:
+    """BD con una biblioteca de pistas ya descargadas: cada dict lleva `title`,
+    `path` (un fichero real) y opcionalmente `duration_ms`. La cuenta sin
+    credenciales y su `library_entries` hacen visibles las pistas en Library;
+    `downloads.file_path` es lo que el reproductor abre. `added_at` decrece con
+    el orden de la lista, así «Date Added» (descendente) las muestra en ese orden.
+    """
+    import sqlite3
+    from contextlib import closing
+
+    if not db_path.exists():
+        build_db(db_path, ref)
+    ids = []
+    with closing(sqlite3.connect(db_path)) as conn:
+        artist_id = insert(conn, "artists", {"name": artist})
+        album_id = insert(conn, "albums", {"title": album})
+        insert(conn, "album_artists", {"album_id": album_id, "artist_id": artist_id})
+        account = insert(conn, "accounts", {"service_id": 1, "display_name": "E2E Fixture",
+                                             "email": "e2e-local@example.invalid"})
+        for n, track in enumerate(tracks, 1):
+            added = f"2026-01-01T00:{60 - n:02d}:00Z"
+            track_id = insert(conn, "tracks", {"title": track["title"], "album_id": album_id, "track_number": n,
+                                                "duration_ms": track.get("duration_ms", 0), "created_at": added})
+            insert(conn, "track_artists", {"track_id": track_id, "artist_id": artist_id, "role": "primary"})
+            insert(conn, "track_sources", {"track_id": track_id, "service_id": 1,
+                                            "service_track_id": f"e2e-local-{track_id}"})
+            insert(conn, "library_entries", {"account_id": account, "track_id": track_id, "added_at": added})
+            insert(conn, "downloads", {"track_id": track_id, "file_path": str(track["path"]), "file_format": "FLAC",
+                                        "bit_depth": 16, "sample_rate": 44100,
+                                        "file_size_bytes": Path(track["path"]).stat().st_size})
+            ids.append(track_id)
+        conn.commit()
+    return ids

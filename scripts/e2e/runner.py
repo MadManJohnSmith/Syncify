@@ -111,7 +111,8 @@ def run_one(name: str, module: ModuleType, binary: Path, out: Path, size: tuple[
     result = Result(name=name, description=(module.__doc__ or "").strip().splitlines()[0] if module.__doc__ else "",
                     artifacts=str(artifacts))
     session = Session(SessionConfig(binary=binary, artifacts=artifacts, root=artifacts / "sandbox", size=size,
-                                    env=dict(getattr(module, "ENV", {}))))
+                                    env=dict(getattr(module, "ENV", {})),
+                                    audio=bool(getattr(module, "AUDIO", False))))
     started = time.monotonic()
     failure: str | None = None
     try:

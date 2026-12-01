@@ -18,6 +18,7 @@ from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .audio import AudioStack, env_with_runtime
 from .client import App, Bridge, BridgeError
 
 APP_ID = "com.syncify.app"
@@ -51,6 +52,7 @@ class SessionConfig:
     seed_db: Path | None = None
     env: dict[str, str] = field(default_factory=dict)
     boot_timeout: float = 90.0
+    audio: bool = False
 
 
 class SessionError(RuntimeError):
@@ -67,6 +69,7 @@ class Session:
         self.log_dir = config.artifacts / "logs"
         self.terminal_log = config.artifacts / "terminal.log"
         self.app: App | None = None
+        self.audio: AudioStack | None = None
         self._xvfb: subprocess.Popen | None = None
         self._dbus: subprocess.Popen | None = None
         self._proc: subprocess.Popen | None = None
@@ -105,6 +108,9 @@ class Session:
         self.prepare()
         self._start_xvfb()
         self._start_dbus()
+        if self.config.audio:
+            self.audio = AudioStack(env_with_runtime(self.base_env()), self.config.artifacts / "logs")
+            self.audio.start()
         return self.launch()
 
     def base_env(self) -> dict[str, str]:
@@ -208,6 +214,9 @@ class Session:
 
     def stop(self) -> None:
         self.quit_app()
+        if self.audio:
+            self.audio.stop()
+            self.audio = None
         for proc in (self._dbus, self._xvfb):
             if proc and proc.poll() is None:
                 proc.terminate()

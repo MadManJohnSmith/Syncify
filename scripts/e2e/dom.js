@@ -85,6 +85,15 @@ if (!window.__e2e) {
     return describe(el);
   }
 
+  function dblclick(q) {
+    const el = mustFind(q);
+    el.scrollIntoView({ block: 'center', inline: 'center' });
+    const r = el.getBoundingClientRect();
+    const opts = { bubbles: true, cancelable: true, composed: true, view: window, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2, button: 0, detail: 2 };
+    el.dispatchEvent(new MouseEvent('dblclick', opts));
+    return describe(el);
+  }
+
   function type(q, value, { clear = true } = {}) {
     const el = mustFind(q);
     el.focus();
@@ -96,9 +105,11 @@ if (!window.__e2e) {
     return describe(el);
   }
 
-  function press(key, q) {
+  function press(key, q, mods = {}) {
     const el = q ? mustFind(q) : document.activeElement || document.body;
-    const opts = { key, bubbles: true, cancelable: true, composed: true };
+    const code = key === ' ' ? 'Space' : key.length === 1 ? 'Key' + key.toUpperCase() : key;
+    const opts = { key, code, bubbles: true, cancelable: true, composed: true,
+      ctrlKey: !!mods.ctrl, shiftKey: !!mods.shift, altKey: !!mods.alt, metaKey: !!mods.meta };
     el.dispatchEvent(new KeyboardEvent('keydown', opts));
     el.dispatchEvent(new KeyboardEvent('keyup', opts));
     return describe(el);
@@ -168,5 +179,5 @@ if (!window.__e2e) {
     return closed;
   }
 
-  window.__e2e = { errors, visible, find, findAll, describe, click, type, press, layoutIssues, dismissHints, norm };
+  window.__e2e = { errors, visible, find, findAll, describe, click, dblclick, type, press, layoutIssues, dismissHints, norm };
 }

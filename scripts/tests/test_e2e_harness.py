@@ -9,6 +9,7 @@ import hashlib
 from contextlib import closing
 import json
 import socket
+import struct
 import sqlite3
 import sys
 import tempfile
@@ -21,7 +22,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import shutil  # noqa: E402
 import subprocess  # noqa: E402
 
-from e2e import client, fixtures, runner, visual_diff  # noqa: E402
+import math  # noqa: E402
+import wave  # noqa: E402
+
+from e2e import audio, client, fixtures, runner, visual_diff  # noqa: E402
 
 TOKEN = "t" * 24
 
@@ -152,6 +156,31 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(len(errors), 2)
         self.assertIn("ERROR db: boom", errors[0])
         self.assertIn("panicked at", errors[1])
+
+
+class AudioAnalysisTest(unittest.TestCase):
+    def _wav(self, path, parts, rate=48_000):
+        frames = bytearray()
+        for freq, seconds in parts:
+            for i in range(int(rate * seconds)):
+                v = int(12000 * math.sin(2 * math.pi * freq * i / rate)) if freq else 0
+                frames += struct.pack("<hh", v, v)
+        with wave.open(str(path), "wb") as w:
+            w.setnchannels(2)
+            w.setsampwidth(2)
+            w.setframerate(rate)
+            w.writeframes(bytes(frames))
+
+    def test_timeline_of_tones_and_silence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wav = Path(tmp) / "t.wav"
+            self._wav(wav, [(0, 0.2), (440, 0.5), (0, 0.3), (660, 0.4)])
+            segments = audio.merge_short(audio.analyze(wav, {"A": 440.0, "B": 660.0}))
+        self.assertEqual([s.label for s in segments], ["silence", "A", "silence", "B"])
+        self.assertAlmostEqual(segments[1].start, 0.2, delta=0.03)
+        self.assertAlmostEqual(segments[1].duration, 0.5, delta=0.04)
+        self.assertAlmostEqual(segments[2].duration, 0.3, delta=0.04)
+        self.assertEqual(audio.first(segments, "B").label, "B")
 
 
 @unittest.skipUnless(shutil.which("magick") or shutil.which("compare"), "sin ImageMagick")

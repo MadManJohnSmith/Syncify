@@ -91,6 +91,30 @@ modelo.
   tools/e2e.sh --tag visual --baseline /tmp/antes   # ¿mi cambio tocó otras vistas?
   ```
 
+## Audio
+
+Un escenario con `AUDIO = True` arranca, dentro de la sesión, un PipeWire y un
+WirePlumber propios (`scripts/e2e/audio.py`):
+
+- tienen un único sink nulo y ningún monitor de hardware;
+- la app suena ahí (rodio → ALSA → pipewire-alsa) y nada llega a los altavoces
+  ni al audio del usuario;
+- `session.audio.start_recording()` graba el monitor del sink;
+- `audio.analyze()` devuelve la línea de tiempo de tonos y silencios (Goertzel
+  en ventanas de 20 ms).
+
+Las pistas son FLAC sintéticos de un tono cada una
+(`audio.make_tone_flac`) y se siembran ya descargadas con
+`fixtures.seed_local_library`. Así se mide lo que antes solo comprobaba quien
+escuchaba:
+
+- qué pista sonó y en qué orden;
+- la latencia de arranque;
+- el hueco entre pistas;
+- si una pausa calla la salida y si al reanudar se pierde o repite audio.
+
+`audio_playback` deja sus medidas en `audio.json`.
+
 ## Escribir un escenario
 
 Un módulo en `scripts/e2e/scenarios/` con:
@@ -136,7 +160,6 @@ Si una línea ERROR es la conducta esperada, el escenario la declara en
 - **Diálogos nativos.** Los de GTK (elegir carpeta) no se manejan desde el
   puente: siembra el ajuste en la BD.
 - **Pendiente** (próximas fases):
-  - audio por un sink nulo de PipeWire;
   - MPRIS y bandeja por D-Bus;
   - `eval`/`screenshot` en Windows (WebView2);
   - la prueba nocturna contra servicios reales.
