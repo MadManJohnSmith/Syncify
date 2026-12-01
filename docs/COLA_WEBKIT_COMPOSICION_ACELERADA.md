@@ -258,7 +258,11 @@ de la BD en solo lectura, aplica el override de recuperación
 `SYNCIFY_COMPOSITION_MODE`), escribe el marcador
 `webkit-composition-attempt.json` junto a la BD antes de un arranque acelerado y
 lo borra cuando la página principal termina de cargar (`on_page_load`). Sin
-preferencia guardada la ruta sigue siendo compatible. Aquí se prueba que la
+preferencia guardada, el modo es `Automático` en Linux (decisión del dueño
+2026-11-30, tras el smoke del Latitude 5420). La sonda solo corre cuando el
+modo pedido es `Automático`; su veredicto concluyente se guarda en
+`webkit-probe-cache.json` por clave de fingerprint y se reutiliza (un
+`Unsupported` caduca a los 7 días), lo que ahorra ~4 s de arranque. Aquí se prueba que la
 precedencia, el fallback y el corte del bucle se comportan como se documenta. Los tests están en
 `src-tauri/src/webkit_probe/tests.rs` y corren con `nextest run -p
 syncify-tauri --lib`, sin GPU, sin webview y sin captura de pantalla.

@@ -28,13 +28,13 @@ export const COMPOSITION_MODE_OPTIONS: readonly CompositionModeOption[] = [
         id: 'compatible',
         label: 'Compatible',
         summary:
-            'Keeps WebKitGTK on the EGL-free path. The safe default, including Intel Iris Xe hosts.',
+            'Keeps WebKitGTK on the EGL-free path: everything is painted by the CPU. Use it if the accelerated window stays black or flickers.',
     },
     {
         id: 'auto',
         label: 'Automatic',
         summary:
-            'Accelerates only when the startup probe supports this environment and no previous accelerated attempt failed on it.',
+            'Default on Linux. Accelerates only when the startup probe supports this environment and no previous accelerated attempt failed on it.',
     },
     {
         id: 'accelerated',

@@ -52,8 +52,29 @@ fn main() {
 
     // WK-02: completar la sonda antes de construir Tauri evita congelar una
     // ventana ya creada. El hijo está aislado y el supervisor acota su espera.
+    // La sonda solo corre en `Automático` y reutiliza el veredicto si el
+    // entorno no cambió (#54): por eso se leen antes override y preferencia.
     #[cfg(target_os = "linux")]
-    let webkit_probe_report = rt.block_on(webkit_probe::probe_startup());
+    let composition_data_dir = webkit_probe::startup::app_local_data_dir();
+    #[cfg(target_os = "linux")]
+    let composition_override = webkit_probe::policy::launch_override();
+    #[cfg(target_os = "linux")]
+    let composition_preference = composition_data_dir
+        .clone()
+        .and_then(|dir| db::existing_db_path_for_logging(dir, std::env::current_exe().ok()))
+        .and_then(|path| rt.block_on(webkit_probe::startup::read_persisted_mode(&path)));
+    #[cfg(target_os = "linux")]
+    let composition_state_dir = composition_data_dir.filter(|dir| dir.is_dir());
+    #[cfg(target_os = "linux")]
+    let webkit_probe_report = {
+        let probe_cache = composition_state_dir
+            .as_ref()
+            .map(|dir| dir.join(webkit_probe::startup::PROBE_CACHE_FILE));
+        rt.block_on(webkit_probe::probe_for_mode(
+            webkit_probe::startup::requested_mode(composition_override, composition_preference),
+            probe_cache.as_deref(),
+        ))
+    };
 
     // ═══════════════════════════════════════════════════════
     // WEBKIT HARDENING (must run BEFORE the webview is created)
@@ -81,20 +102,14 @@ fn main() {
     // marcador que solo se borra cuando la página principal carga.
     #[cfg(target_os = "linux")]
     let startup_rendering = {
-        let data_dir = webkit_probe::startup::app_local_data_dir();
-        let preference = data_dir
-            .clone()
-            .and_then(|dir| db::existing_db_path_for_logging(dir, std::env::current_exe().ok()))
-            .and_then(|path| rt.block_on(webkit_probe::startup::read_persisted_mode(&path)));
         let rendering = webkit_probe::startup::StartupRendering::resolve(
             webkit_probe::startup::StartupInputs {
-                override_mode: webkit_probe::policy::launch_override(),
-                preference,
+                override_mode: composition_override,
+                preference: composition_preference,
                 probe: webkit_probe_report.outcome(),
                 fingerprint_complete: webkit_probe_report.fingerprint_complete(),
                 fingerprint: webkit_probe_report.fingerprint_key(),
-                ledger_path: data_dir
-                    .filter(|dir| dir.is_dir())
+                ledger_path: composition_state_dir
                     .map(|dir| dir.join(webkit_probe::startup::LEDGER_FILE)),
             },
         );
