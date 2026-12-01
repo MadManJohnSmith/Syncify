@@ -118,7 +118,7 @@ escuchaba:
 ## MPRIS y bandeja
 
 Usan el D-Bus privado de la sesión y `scripts/e2e/desktop.py` (jeepney, en
-`scripts/e2e/requirements.txt`; `tools/e2e.sh` lo instala si falta).
+`scripts/e2e/requirements.in`; `tools/e2e.sh` lo instala si falta).
 
 - **`mpris_control`**: comprueba que `org.mpris.MediaPlayer2.syncify` publica
   estado y metadatos, y que `Pause`, `Play` y `Next` desde fuera mandan sobre

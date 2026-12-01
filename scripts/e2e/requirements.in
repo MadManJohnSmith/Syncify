@@ -1,0 +1,2 @@
+# Dependencias de los escenarios e2e (no de la app; pip -r). tools/e2e.sh y CI las instalan en .venv.
+jeepney==0.9.0

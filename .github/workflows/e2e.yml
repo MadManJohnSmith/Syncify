@@ -76,7 +76,7 @@ jobs:
       # puente cae al Python del sistema sin dependencias.
       run: |
         python3 -m venv .venv
-        .venv/bin/pip install --disable-pip-version-check -q -r scripts/requirements.txt -r scripts/e2e/requirements.txt
+        .venv/bin/pip install --disable-pip-version-check -q -r scripts/requirements.txt -r scripts/e2e/requirements.in
     - name: Abrir namespaces de usuario sin privilegios
       # Ubuntu 24.04 los restringe con AppArmor; `unshare -rn` los necesita.
       run: sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0 || true

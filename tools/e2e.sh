@@ -40,7 +40,7 @@ if [ "$build" = 1 ]; then
 fi
 
 if ! "$python" -c 'import jeepney' 2>/dev/null; then
-  "$python" -m pip install --disable-pip-version-check -q -r "$repo/scripts/e2e/requirements.txt"
+  "$python" -m pip install --disable-pip-version-check -q -r "$repo/scripts/e2e/requirements.in"
 fi
 
 for tool in Xvfb dbus-daemon; do

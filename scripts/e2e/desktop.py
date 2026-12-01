@@ -22,7 +22,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-try:  # dependencia solo de los escenarios de escritorio (scripts/e2e/requirements.txt)
+try:  # dependencia solo de los escenarios de escritorio (scripts/e2e/requirements.in)
     from jeepney import (DBusAddress, HeaderFields, MessageType, Properties, new_error, new_method_call,
                          new_method_return)
     from jeepney.bus_messages import message_bus
@@ -41,7 +41,7 @@ DBUSMENU = "com.canonical.dbusmenu"
 
 def _require_jeepney() -> None:
     if open_dbus_connection is None:
-        raise RuntimeError("falta jeepney: pip install -r scripts/e2e/requirements.txt")
+        raise RuntimeError("falta jeepney: pip install -r scripts/e2e/requirements.in")
 
 
 class Bus:
