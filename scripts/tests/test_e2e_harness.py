@@ -26,7 +26,7 @@ import subprocess  # noqa: E402
 import math  # noqa: E402
 import wave  # noqa: E402
 
-from e2e import a11y, audio, client, fixtures, perf, runner, visual_diff  # noqa: E402
+from e2e import a11y, audio, client, explore, fixtures, perf, runner, visual_diff  # noqa: E402
 
 TOKEN = "t" * 24
 
@@ -196,6 +196,43 @@ def _has_jeepney():
     except ImportError:
         return False
     return True
+
+
+class ExploreTest(unittest.TestCase):
+    SNAP = {"route": "/library", "title": "Library", "dialog": False,
+            "candidates": [{"id": f"c{i}", "role": "button", "label": f"B{i}"} for i in range(1, 8)]}
+
+    def test_random_chooser_is_reproducible_by_seed(self):
+        a, b = explore.RandomChooser(7), explore.RandomChooser(7)
+        self.assertEqual([a.choose(self.SNAP, [])["id"] for _ in range(20)],
+                         [b.choose(self.SNAP, [])["id"] for _ in range(20)])
+
+    def test_expected_command_errors_and_known_findings(self):
+        self.assertTrue(explore.EXPECTED_COMMAND_ERRORS.search(
+            '[Tauri] Command "sync_service" failed: RequiresAuth: spotify account authentication required'))
+        self.assertFalse(explore.EXPECTED_COMMAND_ERRORS.search(
+            '[Tauri] Command "player_seek" failed: no track is loaded'))
+        new, issues = explore.classify(
+            ['consola: [Tauri] Command "cancel_account_login" failed: No active login attempt for x', "log: boom"],
+            explore.known_findings())
+        self.assertEqual(issues, ["#565"])
+        self.assertEqual(new, ["log: boom"])
+
+    def test_known_findings_name_issues(self):
+        for pattern, issue in explore.known_findings():
+            self.assertRegex(issue, r"^#\d+$")
+            self.assertTrue(pattern.pattern)
+
+    def test_jev_request_offers_only_observed_controls_plus_escape_and_blocked(self):
+        req = explore.JevChooser("Open an album.").request(self.SNAP, [])
+        allowed = req["state"]["allowed_actions"]
+        self.assertEqual(set(allowed), {f"c{i}" for i in range(1, 8)} | {"escape", "blocked"})
+        self.assertEqual(set(req["questions"]["action"]["criteria"]), set(allowed))
+
+    def test_denylist_blocks_destructive_and_exit_actions(self):
+        for label in ("Quit Syncify", "Delete account", "Reset to Defaults", "Clear All", "Disconnect"):
+            self.assertTrue(explore.DENY.search(label), label)
+        self.assertFalse(explore.DENY.search("Play Album"))
 
 
 class A11yTest(unittest.TestCase):

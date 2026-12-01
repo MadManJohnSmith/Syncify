@@ -37,6 +37,7 @@ from types import ModuleType
 
 from . import scenarios as scenarios_pkg
 from . import perf, visual_diff
+from .client import Skip
 from .session import Session, SessionConfig
 
 SCRIPTS = Path(__file__).resolve().parents[1]
@@ -121,6 +122,7 @@ def run_one(name: str, module: ModuleType, binary: Path, out: Path, size: tuple[
                                     data_tmpfs_kb=getattr(module, "DATA_TMPFS_KB", None)))
     started = time.monotonic()
     failure: str | None = None
+    skipped: str | None = None
     try:
         session.prepare()
         seed = getattr(module, "seed", None)
@@ -130,6 +132,11 @@ def run_one(name: str, module: ModuleType, binary: Path, out: Path, size: tuple[
         module.run(session, app)
         if session.app is not None:
             result.console_errors = session.app.console_errors()
+            ignore = getattr(module, "IGNORED_CONSOLE_ERRORS", None)
+            if ignore is not None:
+                result.console_errors = [e for e in result.console_errors if not ignore.search(e)]
+    except Skip as exc:
+        skipped = str(exc)
     except Exception as exc:
         failure = f"{type(exc).__name__}: {exc}"
         (artifacts / "traceback.txt").write_text(traceback.format_exc(), encoding="utf-8")
@@ -151,7 +158,10 @@ def run_one(name: str, module: ModuleType, binary: Path, out: Path, size: tuple[
     if failure is None and result.log_errors:
         failure = f"{len(result.log_errors)} líneas ERROR/panic en el log de la app"
     known = getattr(module, "KNOWN_ISSUE", None)
-    if known and failure:
+    if skipped and not failure:
+        result.status = "skipped"
+        result.error = skipped
+    elif known and failure:
         # Fallo conocido con issue abierto: se informa, no tumba la ejecución.
         result.status = "xfail"
         result.error = f"{known}: {failure}"
@@ -162,7 +172,7 @@ def run_one(name: str, module: ModuleType, binary: Path, out: Path, size: tuple[
     else:
         result.status = "failed" if failure else "passed"
         result.error = failure
-    if result.status == "passed":
+    if result.status in ("passed", "skipped"):
         # El árbol desechable pesa (BD, caches de WebKit): solo se guarda si falló.
         subprocess.run(["rm", "-rf", str(artifacts / "sandbox")], check=False)
     return result
@@ -173,14 +183,14 @@ def write_report(out: Path, results: list[Result]) -> None:
                                      encoding="utf-8")
     lines = ["# Informe e2e", "", "| Escenario | Estado | Duración | Detalle |", "|---|---|---|---|"]
     for r in results:
-        mark = {"passed": "✅", "xfail": "🟡"}.get(r.status, "❌")
+        mark = {"passed": "✅", "xfail": "🟡", "skipped": "⏭️"}.get(r.status, "❌")
         lines.append(f"| `{r.name}` | {mark} {r.status} | {r.duration_s} s | {(r.error or r.description).replace('|', '/')} |")
     measured = [r for r in results if r.perf]
     if measured:
         lines += ["", "## Rendimiento", "", "| Escenario | Métrica | Valor |", "|---|---|---|"]
         lines += [f"| `{r.name}` | {k} | {v} |" for r in measured for k, v in sorted(r.perf.items())]
     for r in results:
-        if r.status in ("passed", "xfail"):
+        if r.status in ("passed", "xfail", "skipped"):
             continue
         lines += ["", f"## {r.name}", "", f"- Error: {r.error}", f"- Artefactos: `{r.artifacts}`"]
         lines += [f"- Consola: {e}" for e in r.console_errors[:20]]
@@ -224,7 +234,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  {result.status} en {result.duration_s} s" + (f": {result.error}" if result.error else ""), flush=True)
         results.append(result)
         write_report(args.out, results)
-    failed = [r for r in results if r.status not in ("passed", "xfail")]
+    failed = [r for r in results if r.status not in ("passed", "xfail", "skipped")]
     known = [r for r in results if r.status == "xfail"]
     extra = f" ({len(known)} fallos conocidos con issue)" if known else ""
     print(f"\n{len(results) - len(failed)}/{len(results)} escenarios correctos{extra}. Informe: {args.out / 'REPORT.md'}")

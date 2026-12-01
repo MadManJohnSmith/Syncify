@@ -52,6 +52,10 @@ class Bridge:
             self._sock.close()
 
 
+class Skip(Exception):
+    """El escenario no puede correr aquí (falta una herramienta o una ruta configurada)."""
+
+
 class StepFailure(AssertionError):
     """Un paso del escenario no se cumplió; el runner adjunta captura y DOM."""
 

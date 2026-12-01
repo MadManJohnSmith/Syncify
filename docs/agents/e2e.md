@@ -214,6 +214,39 @@ Etiqueta `failures`: corren cada noche, salvo `crash_recovery_queue`, que va en
 - si empieza a pasar sale `xpass`, que sí la tumba, para quitar la marca y
   cerrar el issue.
 
+## Exploración
+
+`scripts/e2e/explore.py` encadena acciones válidas y vigila que nada se
+rompa. El que elige la acción y el que juzga son piezas distintas.
+
+- **Quién elige**:
+  - `explore_random` (etiqueta `explore`, cada noche): aleatorio con semilla
+    (`SYNCIFY_EXPLORE_SEED`; por defecto la fecha). 150 acciones;
+  - `explore_jev` (`explore-jev`): Jev (`jev-act`) recorre objetivos con
+    sentido, del tipo «abre un álbum y reprodúcelo». Se salta si no hay ruta de
+    Jev (`SYNCIFY_JEV_PROVIDER`).
+- **Qué ve**: solo los controles a la vista y sin tapar. Nunca pulsa nada que
+  borre, reinicie, desconecte o salga (`DENY`), ni enlaces externos.
+- **Quién juzga**: el oráculo determinista de siempre, nunca el que elige.
+  Cuenta como fallo un error nuevo en la consola o en el log (ERROR/pánico),
+  la app caída o la UI colgada.
+
+  No cuentan los fallos de comando que el sandbox provoca a propósito
+  (`EXPECTED_COMMAND_ERRORS`: cuenta sin credenciales, sin red, clave opcional
+  sin configurar).
+- **Hallazgos conocidos**: `scripts/e2e/explore_known.json` asocia una regex
+  a un issue abierto. Al coincidir se anota y la exploración sigue; algo nuevo
+  la detiene. La entrada se quita al cerrar el issue.
+- **Repetición**: cada paso queda en `trace.json`. Ante un fallo nuevo se
+  escribe `replay.py`, un escenario que repite la traza sin elegir nada: base
+  de la regresión.
+
+Primera ronda (2026-12-01, 13 semillas). El explorador encontró:
+
+- un pánico al cancelar un login web (arreglado en `read_cookies`);
+- `previous()` sin pista cargada (arreglado);
+- #563, #564, #565 y #566.
+
 ## Escribir un escenario
 
 Un módulo en `scripts/e2e/scenarios/` con:
