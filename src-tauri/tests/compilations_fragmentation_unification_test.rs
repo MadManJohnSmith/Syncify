@@ -317,6 +317,34 @@ fn test_spotify_and_tidal_compilation_detection() {
         label: None,
     };
     assert!(!tidal_mono.is_compilation());
+
+    // 8. #488: «best of» de un solo artista marcado `compilation` por el
+    //    proveedor: NO es Various Artists (fundía todos los «The Best Of»).
+    let mut spotify_best_of = SpotifyAlbum::default();
+    spotify_best_of.name = "The Best Of".to_string();
+    spotify_best_of.album_type = Some("compilation".to_string());
+    spotify_best_of.artists = vec![SpotifyArtist {
+        id: "1".to_string(),
+        name: "Single Artist".to_string(),
+    }];
+    assert!(!spotify_best_of.is_compilation());
+
+    let tidal_best_of = TidalAlbum {
+        tidal_id: 103,
+        title: "The Best Of".to_string(),
+        cover: None,
+        release_date: None,
+        total_tracks: Some(18),
+        artist: Some(TidalArtist {
+            id: 7,
+            name: "Single Artist".to_string(),
+        }),
+        artists: None,
+        album_type: Some("COMPILATION".to_string()),
+        upc: None,
+        label: None,
+    };
+    assert!(!tidal_best_of.is_compilation());
 }
 
 #[tokio::test]
