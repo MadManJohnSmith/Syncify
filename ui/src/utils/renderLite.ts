@@ -1,25 +1,33 @@
 /**
  * Modo de pintado ligero (#489).
  *
- * En Linux la app arranca hoy siempre con WebKitGTK sin composición acelerada
- * (`WEBKIT_DISABLE_COMPOSITING_MODE=1` en `src-tauri/src/main.rs`; el modo
- * persistido aún no se lee al arrancar, #54). En ese camino cairo cada
- * `backdrop-filter`, cada `filter: blur` y cada animación de opacidad se
- * repinta en CPU, y la UI va a tirones aunque no haya nada que hacer.
+ * Cuando WebKitGTK corre sin composición acelerada (ruta `compatible`), cairo
+ * repinta en CPU cada `backdrop-filter`, cada `filter: blur` y cada animación
+ * de opacidad, y la UI va a tirones aunque no haya nada que hacer.
  *
  * La clase `render-lite` en `<html>` neutraliza esos efectos desde
- * `styles/main.css`. Cuando #54 aterrice, la decisión debe salir del modo de
- * composición efectivo en vez de la plataforma.
+ * `styles/main.css`. Desde #54 la decide la ruta efectiva del arranque, que el
+ * backend publica en `window.__SYNCIFY_RENDER_ROUTE__` antes del primer
+ * pintado: con la ruta `accelerated` la GPU pinta los efectos y se conservan.
+ * Sin ruta publicada se asume CPU en Linux, el comportamiento anterior.
  */
 export const RENDER_LITE_CLASS = 'render-lite'
 
+declare global {
+    interface Window {
+        __SYNCIFY_RENDER_ROUTE__?: string
+    }
+}
+
 /** `true` si el motor de pintado corre sin composición acelerada. */
-export function shouldUseRenderLite(userAgent: string): boolean {
-    return /Linux/i.test(userAgent) && !/Android/i.test(userAgent)
+export function shouldUseRenderLite(userAgent: string, renderRoute?: string): boolean {
+    const linuxWebKitGtk = /Linux/i.test(userAgent) && !/Android/i.test(userAgent)
+    return linuxWebKitGtk && renderRoute !== 'accelerated'
 }
 
 export function applyRenderLite(root: HTMLElement, userAgent: string): boolean {
-    const lite = shouldUseRenderLite(userAgent)
+    const route = typeof window === 'undefined' ? undefined : window.__SYNCIFY_RENDER_ROUTE__
+    const lite = shouldUseRenderLite(userAgent, route)
     root.classList.toggle(RENDER_LITE_CLASS, lite)
     return lite
 }
