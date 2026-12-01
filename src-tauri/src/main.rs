@@ -5,13 +5,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 pub use syncify_tauri_lib::enrichment_worker::{EnrichmentWorker, EnrichmentWorkerState};
-#[cfg(target_os = "linux")]
-use syncify_tauri_lib::webkit_probe;
 pub use syncify_tauri_lib::{
     bridges, cmd_utils, commands, crypto, db, download, enrichment_worker, events, import_cache,
     logs_history, models, services, settings_defaults, sync, sync_scheduler, system_conditions,
     tray, worker, AppState,
 };
+#[cfg(target_os = "linux")]
+use syncify_tauri_lib::{migration_splash, webkit_probe};
 use tauri::Manager;
 use worker::DownloadWorkerState;
 
@@ -84,6 +84,11 @@ fn main() {
         }
     }
 
+    // Migraciones pendientes ANTES de crear la ventana de Tauri: `setup` las
+    // corría con el hilo principal bloqueado y la ventana en negro.
+    #[cfg(target_os = "linux")]
+    let premigration_report = migration_splash::run(&rt);
+
     // Create worker state (active by default for background queue execution)
     let worker_state = DownloadWorkerState::new(2); // 2 concurrent downloads
     let worker_state_clone = worker_state.clone();
@@ -150,6 +155,8 @@ fn main() {
             // registra su veredicto. Todavía no cambia la política Compatible (#54).
             #[cfg(target_os = "linux")]
             webkit_probe::log_report(&webkit_probe_report);
+            #[cfg(target_os = "linux")]
+            premigration_report.log();
 
             services::logging::get_global_log_buffer().set_app_handle(init_handle.clone());
             commands::set_global_app_handle(init_handle.clone());
