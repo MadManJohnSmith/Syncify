@@ -1187,8 +1187,10 @@ async function previous(): Promise<void> {
         persistQueueWrite('set-current', () => playbackQueueSetCurrentEntry(entry.entryId));
         return;
     }
-    // No history: seek(0).
-    seek(0);
+    // No history: back to the start of the loaded track. With nothing loaded
+    // there is nothing to rewind (the engine rejects the seek): the e2e
+    // explorer pressed «previous» on an idle player and got that error.
+    if (loadedPath !== null) seek(0);
 }
 
 function toggle(): void {
