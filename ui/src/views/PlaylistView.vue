@@ -88,6 +88,7 @@
               <div 
                 v-for="playlist in filteredMyPlaylists" 
                 :key="playlist.id"
+                v-on-visible="(visible: boolean) => onPlaylistRowVisibility(playlist, visible)"
                 class="playlist-item p-2 rounded-lg cursor-pointer transition-colors flex items-center gap-3 group"
                 :class="selectedPlaylist?.id === playlist.id ? 'bg-primary/10 border border-primary/20' : 'hover:bg-gray-100 dark:hover:bg-surface-highlight'"
                 @click="selectPlaylist(playlist)"
@@ -138,6 +139,7 @@
               <div
                 v-for="playlist in service.playlists"
                 :key="playlist.id"
+                v-on-visible="(visible: boolean) => onPlaylistRowVisibility(playlist, visible)"
                 class="playlist-item p-2 rounded-lg cursor-pointer transition-colors flex items-center gap-3 group"
                 :class="selectedPlaylist?.id === playlist.id ? 'bg-primary/10 border border-primary/20' : 'hover:bg-gray-100 dark:hover:bg-surface-highlight'"
                 @click="selectPlaylist(playlist)"
@@ -192,6 +194,7 @@
               <div
                 v-for="playlist in filteredSmartPlaylists"
                 :key="playlist.id"
+                v-on-visible="(visible: boolean) => onPlaylistRowVisibility(playlist, visible)"
                 class="playlist-item p-2 rounded-lg cursor-pointer transition-colors flex items-center gap-3 group"
                 :class="selectedPlaylist?.id === playlist.id ? 'bg-primary/10 border border-primary/20' : 'hover:bg-gray-100 dark:hover:bg-surface-highlight'"
                 @click="selectPlaylist(playlist)"
@@ -1010,6 +1013,7 @@ import type {
 import { useToast, confirm, prompt } from '@/composables/useToast'
 import { usePlayer } from '@/composables/usePlayer'
 import { useVirtualWindow } from '@/composables/useVirtualWindow'
+import { vOnVisible } from '@/directives/onVisible'
 import TrackCover from '@/components/TrackCover.vue'
 import PlaylistCover from '@/components/PlaylistCover.vue'
 import PlaylistConflictModeDialog from '@/components/PlaylistConflictModeDialog.vue'
@@ -1414,6 +1418,65 @@ async function loadMorePlaylistTracks() {
   }
 }
 
+const ARTWORK_CONCURRENCY = 4
+const visiblePlaylistIds = new Set<number>()
+const artworkRequested = new Set<number>()
+const artworkQueue: Array<() => Promise<void>> = []
+let artworkInFlight = 0
+
+function pumpArtworkQueue() {
+  while (artworkInFlight < ARTWORK_CONCURRENCY && artworkQueue.length > 0) {
+    const job = artworkQueue.shift()!
+    artworkInFlight += 1
+    void job().finally(() => {
+      artworkInFlight -= 1
+      pumpArtworkQueue()
+    })
+  }
+}
+
+function onPlaylistRowVisibility(playlist: Playlist, visible: boolean) {
+  if (typeof playlist.id !== 'number') return
+  if (!visible) {
+    visiblePlaylistIds.delete(playlist.id)
+    return
+  }
+  visiblePlaylistIds.add(playlist.id)
+  requestPlaylistArtwork(playlist)
+}
+
+/** Pistas de portada y detalle del proveedor de una playlist, una vez por carga. */
+function requestPlaylistArtwork(playlist: Playlist) {
+  if (typeof playlist.id !== 'number' || artworkRequested.has(playlist.id)) return
+  artworkRequested.add(playlist.id)
+  const seq = playlistCatalogLoadSeq
+  artworkQueue.push(async () => {
+    if (seq !== playlistCatalogLoadSeq) return
+    const serviceKey = playlist.is_smart ? null : getPlaylistServiceKey(playlist)
+    const [trackPage, detail] = await Promise.all([
+      libraryApi.getPlaylistTracks(playlist.id, 0, PLAYLIST_ARTWORK_PAGE_SIZE).catch(error => {
+        console.error(`Failed to load artwork for playlist ${playlist.id}:`, error)
+        return null
+      }),
+      serviceKey
+        ? playlistsApi.getPlaylist(playlist.id).catch(error => {
+            console.error(`Failed to load provider artwork for playlist ${playlist.id}:`, error)
+            return null
+          })
+        : Promise.resolve(null),
+    ])
+    if (seq !== playlistCatalogLoadSeq) return
+    if (trackPage) {
+      reconcilePlaylistCount(playlist.id, trackPage.total)
+      if (selectedPlaylist.value?.id !== playlist.id) {
+        updatePlaylistMosaic(playlist.id, trackPage.tracks)
+      }
+    }
+    if (serviceKey) updatePlaylistPresentation(playlist.id, { providerImageUrl: detail?.image_url ?? null })
+  })
+  pumpArtworkQueue()
+}
+
 async function loadPlaylists() {
   const seq = ++playlistCatalogLoadSeq
   try {
@@ -1427,32 +1490,11 @@ async function loadPlaylists() {
       updateLoadedPlaylistMosaic()
     }
 
-    const artwork = await Promise.all(loadedPlaylists.map(async playlist => {
-      const serviceKey = playlist.is_smart ? null : getPlaylistServiceKey(playlist)
-      const [trackPage, detail] = await Promise.all([
-        libraryApi.getPlaylistTracks(playlist.id, 0, PLAYLIST_ARTWORK_PAGE_SIZE).catch(error => {
-          console.error(`Failed to load artwork for playlist ${playlist.id}:`, error)
-          return null
-        }),
-        serviceKey
-          ? playlistsApi.getPlaylist(playlist.id).catch(error => {
-              console.error(`Failed to load provider artwork for playlist ${playlist.id}:`, error)
-              return null
-            })
-          : Promise.resolve(null),
-      ])
-      return { playlist, trackPage, providerImageUrl: detail?.image_url ?? null, serviceKey }
-    }))
-    if (seq !== playlistCatalogLoadSeq) return
-
-    for (const { playlist, trackPage, providerImageUrl, serviceKey } of artwork) {
-      if (trackPage) {
-        reconcilePlaylistCount(playlist.id, trackPage.total)
-        if (selectedPlaylist.value?.id !== playlist.id) {
-          updatePlaylistMosaic(playlist.id, trackPage.tracks)
-        }
-      }
-      if (serviceKey) updatePlaylistPresentation(playlist.id, { providerImageUrl })
+    // Portadas y recuentos: solo de las filas visibles (prueba 2026-11-30:
+    // con 354 playlists eran ~700 llamadas IPC a la vez al abrir la vista).
+    artworkRequested.clear()
+    for (const playlist of loadedPlaylists) {
+      if (visiblePlaylistIds.has(playlist.id)) requestPlaylistArtwork(playlist)
     }
   } catch (error) {
     console.error('Failed to load playlists:', error)
