@@ -109,3 +109,20 @@ reautenticación: la cuenta queda marcada, pero el usuario no siempre sabe qué 
 
 No quedan decisiones de contrato. Nombres de comandos, migraciones, textos y
 disposición exacta pertenecen a la spec y a los tickets.
+
+## Enmienda 2026-12-01: Tidal verifica en el navegador del sistema
+
+La decisión 5 se mantiene para cinco servicios. Para Tidal, la página de
+verificación del device code se congela dentro de WebKitGTK al segundo de
+abrirse, con la ruta de pintado acelerada y con la compatible
+(`--syncify-compatible`); en el navegador del sistema el mismo flujo completa
+(prueba en escritorio del propietario, 2026-12-01). El login de Tidal desde
+Cuentas abre por eso la URL de verificación completa en el navegador del
+sistema y sondea los tokens como antes:
+
+- La app sigue sin ver contraseña ni correo: el artefacto son los tokens que
+  entrega el puente.
+- No hay webview propio; el intento se cancela con «Cancel» en Cuentas o vence
+  con el sondeo del puente.
+- El device code entrega FLAC hasta 24-bit si se pide `HI_RES_LOSSLESS`
+  (#546), así que no hace falta otro flujo de login para la calidad.

@@ -599,6 +599,14 @@
                 Cancel
               </button>
             </div>
+            <!-- Tidal verifica en el navegador del sistema (enmienda de ADR-0007). -->
+            <p
+              v-if="authLoading === service.id && service.id === 'tidal'"
+              :data-testid="`login-browser-hint-${service.id}`"
+              class="mt-2 text-xs text-gray-500 dark:text-gray-400"
+            >
+              Continue in your browser: approve the device on the TIDAL page that just opened.
+            </p>
           </div>
           
         </div>
