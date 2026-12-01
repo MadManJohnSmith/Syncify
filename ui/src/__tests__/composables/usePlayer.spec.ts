@@ -136,6 +136,22 @@ describe('usePlayer', () => {
         expect(player.current.value).toBeNull();
     });
 
+    it('reports a failed automatic advance instead of staying in loading (#492)', async () => {
+        const player = usePlayer();
+        await player.play({ id: 11, title: 'First', artist: 'Artist' });
+        const calls = engine.onPlayerAdvanceFailed.mock.calls;
+        const onFailed = calls[calls.length - 1]?.[0] as
+            | ((failure: { seq: number; error: string }) => void)
+            | undefined;
+        expect(onFailed).toBeTypeOf('function');
+
+        onFailed!({ seq: Number.MAX_SAFE_INTEGER, error: 'tidal: stream unavailable' });
+
+        expect(player.error.value).toContain('tidal: stream unavailable');
+        expect(player.isPlaying.value).toBe(false);
+        expect(player.isLoadingSource.value).toBe(false);
+    });
+
     it('pause/resume via toggle drives the engine and the state', async () => {
         const player = usePlayer();
         await player.play({ id: 7, title: 'Song', artist: 'Artist' });

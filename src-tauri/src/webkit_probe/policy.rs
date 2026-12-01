@@ -94,10 +94,16 @@ impl CompositionMode {
 }
 
 impl Default for CompositionMode {
-    /// Hasta que una medición real autorice acelerar, un arranque sin
-    /// preferencia guardada conserva la ruta compatible que ya usa la app.
+    /// Sin preferencia guardada: `Automático` en Linux (decisión del dueño,
+    /// 2026-11-30, tras el smoke del Latitude 5420). Solo acelera con sonda
+    /// positiva y marcador de intento escrito; un fallo vuelve a compatible.
+    /// En el resto de plataformas no hay ruta WebKitGTK que elegir.
     fn default() -> Self {
-        Self::Compatible
+        if cfg!(target_os = "linux") {
+            Self::Auto
+        } else {
+            Self::Compatible
+        }
     }
 }
 

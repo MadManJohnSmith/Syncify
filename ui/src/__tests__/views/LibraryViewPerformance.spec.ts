@@ -369,6 +369,33 @@ describe('L13 — invalidación explícita de la caché por evento', () => {
         wrapper.unmount()
     })
 
+    it('el progreso intermedio de una descarga no consulta la cola; el final sí', async () => {
+        const commands: string[] = []
+        mockInvoke((cmd) => {
+            commands.push(cmd)
+            if (cmd === 'query_library') {
+                return { tracks: [], total: 0, offset: 0, limit: 100, has_more: false, counts: counts(0) }
+            }
+            return null
+        })
+        const { wrapper } = await mountLibrary()
+        const statsCalls = () => commands.filter((c) => c === 'get_queue_stats').length
+        const afterMount = statsCalls()
+        const eventBus = useEventBus()
+
+        // El backend emite hasta 4 avisos por segundo y pista: ninguno es una consulta.
+        for (let percent = 10; percent < 100; percent += 10) {
+            await eventBus.emit(TauriEvents.DOWNLOAD_PROGRESS, { queue_id: 1, status: 'downloading', percent, terminal: false })
+        }
+        await flushPromises()
+        expect(statsCalls()).toBe(afterMount)
+
+        await eventBus.emit(TauriEvents.DOWNLOAD_PROGRESS, { queue_id: 1, status: 'complete', terminal: true })
+        await flushPromises()
+        expect(statsCalls()).toBe(afterMount + 1)
+        wrapper.unmount()
+    })
+
     it('una mutación de favorito desde la API invalida la caché de la vista', async () => {
         const queries = mountCounting('Version')
         const { wrapper } = await mountLibrary()

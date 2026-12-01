@@ -285,3 +285,36 @@
     font-variation-settings: 'FILL' 1, 'wght' 400, 'GRAD' 0, 'opsz' 24;
   }
 }
+
+/* #489: pintado ligero cuando WebKitGTK corre sin composición acelerada
+   (ui/src/utils/renderLite.ts). Sin GPU, el desenfoque de fondo y las
+   animaciones de opacidad se recalculan en CPU en cada fotograma. */
+html.render-lite *,
+html.render-lite *::before,
+html.render-lite *::after {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+/* Halos decorativos: sin desenfoque son manchas; se ocultan. */
+html.render-lite .pointer-events-none.rounded-full[class*='blur-'] {
+  display: none !important;
+}
+
+/* El resto de desenfoques (portadas de fondo) se quitan sin ocultar. */
+html.render-lite [class~='blur'],
+html.render-lite [class*='blur-sm'],
+html.render-lite [class*='blur-md'],
+html.render-lite [class*='blur-lg'],
+html.render-lite [class*='blur-xl'],
+html.render-lite [class*='blur-2xl'],
+html.render-lite [class*='blur-3xl'] {
+  filter: none !important;
+}
+
+/* Animaciones infinitas de opacidad o escala: estáticas. Los spinners
+   (`animate-spin`) se conservan porque indican trabajo en curso. */
+html.render-lite .animate-pulse,
+html.render-lite .animate-ping {
+  animation: none !important;
+}

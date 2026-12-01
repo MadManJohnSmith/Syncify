@@ -121,6 +121,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { useRefreshOnReactivate } from '@/composables/useRefreshOnReactivate'
 import { useSyncSettings } from '@/composables/useSyncSettings'
 import { syncSchedulerApi } from '@/api/syncScheduler'
 import type {
@@ -207,6 +208,9 @@ const syncServicesList = [
   { key: 'soundcloud' as const, label: 'SoundCloud' },
   { key: 'apple_music' as const, label: 'Apple Music' },
 ]
+
+// Pausas, próxima corrida y errores del scheduler avanzan con la vista oculta.
+useRefreshOnReactivate(loadSchedulerState)
 
 onMounted(async () => {
   // El estado del scheduler no bloquea los ajustes por servicio: se carga en

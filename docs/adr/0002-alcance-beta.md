@@ -212,3 +212,23 @@ reproducción local está **estructuralmente rota** y no es un hueco de configur
 post-beta: su resolver no está terminado y ninguna fase de la beta depende de él), extensiones/plugins,
 Android, i18n, sincronización continua y la visión de reproductor dedicado. La tabla original de
 exclusiones sigue vigente para todo lo demás.
+
+## Enmienda 2026-11-30 — Decisiones tipadas: lo determinista entra, el modelo no
+
+**Estado:** DECIDIDO · **Fecha:** 2026-11-30 · **Autoriza:** aprobación del propietario
+sobre el corte de ADR-0026 (sesión de 2026-11-30).
+
+La capa de decisiones tipadas (ADR-0026) es alcance nuevo y queda **fuera de la beta**
+en todo lo que necesita un modelo: el puerto de decisiones, los motores y todas las
+familias `DT-00`…`DT-14` de `docs/features/decisiones-tipadas.md`. Están registradas
+en `docs/PLAN_MEJORA_POST_BETA.md`, grupo F.
+
+Entran antes del cierre solo tres piezas deterministas que corrigen o completan
+funciones que ya están en el árbol:
+
+- `DT-A`: el matcher de títulos deja de confirmar por subcadena.
+- `DT-B`: «no es duplicado» en la vista de duplicados existente.
+- `DT-C`: las decisiones humanas ya resueltas no se pierden por ninguna poda.
+
+`DT-D` y `DT-E` entran solo si el cierre va holgado. Si no, pasan al grupo F sin
+más trámite.

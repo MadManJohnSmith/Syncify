@@ -1,0 +1,196 @@
+//! Migraciones pendientes antes de crear Tauri, con una ventana de aviso.
+//!
+//! `setup` migraba la BD con el hilo principal bloqueado y la ventana de
+//! Tauri ya creada: tras una actualización con migraciones largas la ventana
+//! se quedaba en negro ~40 s (prueba manual 2026-11-30). Aquí se migra antes,
+//! en el runtime de tokio, mientras el hilo principal pinta una ventana GTK
+//! mínima. Sin migraciones pendientes no se abre nada; `init_db` sigue siendo
+//! quien crea una BD nueva y quien informa de un fallo.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use gtk::prelude::*;
+
+use crate::db;
+
+/// Una migración rápida no merece un parpadeo: la ventana solo aparece si
+/// el trabajo dura más que esto.
+pub const SHOW_AFTER: Duration = Duration::from_millis(300);
+
+/// Resultado para el log de arranque, que aún no existe cuando esto corre.
+#[derive(Debug)]
+pub enum PremigrationReport {
+    /// No hay BD (primer arranque) o no hay nada pendiente.
+    NothingPending,
+    Applied {
+        pending: usize,
+        elapsed: Duration,
+        splash_shown: bool,
+    },
+    Failed {
+        pending: usize,
+        error: String,
+    },
+}
+
+impl PremigrationReport {
+    pub fn log(&self) {
+        match self {
+            Self::NothingPending => {}
+            Self::Applied {
+                pending,
+                elapsed,
+                splash_shown,
+            } => tracing::info!(
+                pending,
+                elapsed_ms = elapsed.as_millis() as u64,
+                splash_shown,
+                "Pending migrations applied before opening the window"
+            ),
+            // `init_db` reintentará y, si vuelve a fallar, aborta como antes.
+            Self::Failed { pending, error } => tracing::warn!(
+                pending,
+                %error,
+                "Pre-window migration failed; init_db will retry"
+            ),
+        }
+    }
+}
+
+/// BD existente de la app: misma resolución que la lectura previa de ajustes
+/// de log (`existing_db_path_for_logging`). No `cmd_utils::db_path_hint`:
+/// su `SYNCIFY_DB_PATH` solo lo usan los puentes, no `init_db`.
+#[must_use]
+pub fn existing_db_path() -> Option<PathBuf> {
+    // Identificador de `tauri.conf.json`; sin AppHandle todavía.
+    let data_dir = dirs::data_local_dir()?.join("com.syncify.app");
+    db::existing_db_path_for_logging(data_dir, std::env::current_exe().ok())
+}
+
+/// Aplica lo pendiente con la ventana de aviso. Debe correr en el hilo
+/// principal, antes de construir Tauri.
+pub fn run(rt: &tokio::runtime::Runtime) -> PremigrationReport {
+    let Some(db_path) = existing_db_path() else {
+        return PremigrationReport::NothingPending;
+    };
+    run_for(rt, &db_path)
+}
+
+fn run_for(rt: &tokio::runtime::Runtime, db_path: &Path) -> PremigrationReport {
+    let pending = match rt.block_on(db::pending_migration_count(db_path)) {
+        Some(pending) if pending > 0 => pending,
+        _ => return PremigrationReport::NothingPending,
+    };
+
+    let started = Instant::now();
+    let owned_path = db_path.to_path_buf();
+    // Hilo propio con `block_on`, no `rt.spawn`: el futuro del migrador de
+    // sqlx no es `Send` para todo lifetime y no puede ir a un worker.
+    let handle = rt.handle().clone();
+    let task = std::thread::spawn(move || handle.block_on(db::premigrate(&owned_path)));
+
+    let mut splash: Option<gtk::Window> = None;
+    let gtk_ready = gtk::init().is_ok();
+    while !task.is_finished() {
+        if gtk_ready && splash.is_none() && started.elapsed() >= SHOW_AFTER {
+            splash = Some(build_splash());
+        }
+        if splash.is_some() {
+            while gtk::events_pending() {
+                gtk::main_iteration_do(false);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(16));
+    }
+    let splash_shown = splash.is_some();
+    if let Some(window) = splash {
+        window.close();
+        while gtk::events_pending() {
+            gtk::main_iteration_do(false);
+        }
+    }
+
+    match task.join() {
+        Ok(Ok(())) => PremigrationReport::Applied {
+            pending,
+            elapsed: started.elapsed(),
+            splash_shown,
+        },
+        Ok(Err(error)) => PremigrationReport::Failed {
+            pending,
+            error: error.to_string(),
+        },
+        Err(_) => PremigrationReport::Failed {
+            pending,
+            error: "migration thread panicked".to_string(),
+        },
+    }
+}
+
+fn build_splash() -> gtk::Window {
+    let window = gtk::Window::new(gtk::WindowType::Toplevel);
+    window.set_title("Syncify");
+    window.set_decorated(false);
+    window.set_resizable(false);
+    window.set_position(gtk::WindowPosition::Center);
+    window.set_default_size(360, 0);
+
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    content.set_margin_top(24);
+    content.set_margin_bottom(24);
+    content.set_margin_start(32);
+    content.set_margin_end(32);
+
+    let spinner = gtk::Spinner::new();
+    spinner.start();
+    let title = gtk::Label::new(Some("Updating the library database…"));
+    let detail = gtk::Label::new(Some("This can take a minute after an update."));
+    detail.set_opacity(0.7);
+
+    content.pack_start(&spinner, false, false, 0);
+    content.pack_start(&title, false, false, 0);
+    content.pack_start(&detail, false, false, 0);
+    window.add(&content);
+    window.show_all();
+    window
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_database_is_left_to_init_db() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("syncify.db");
+        assert!(matches!(
+            run_for(&rt, &path),
+            PremigrationReport::NothingPending
+        ));
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn an_up_to_date_database_opens_no_window() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("syncify.db");
+        rt.block_on(async {
+            let options = sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(&path)
+                .create_if_missing(true);
+            sqlx::SqlitePool::connect_with(options)
+                .await
+                .unwrap()
+                .close()
+                .await;
+            db::premigrate(&path).await.unwrap();
+        });
+        assert!(matches!(
+            run_for(&rt, &path),
+            PremigrationReport::NothingPending
+        ));
+    }
+}

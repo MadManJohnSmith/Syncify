@@ -391,6 +391,27 @@ pub async fn run_gapless_advance<R: tauri::Runtime>(
     }))
 }
 
+/// Payload de `player:advance-failed` (#492): el avance automático no pudo
+/// abrir la siguiente entrada y la reproducción quedó parada. `seq` es la
+/// generación de la pista que terminó; `error` es el mensaje saneado.
+#[derive(Debug, Clone, Serialize)]
+pub struct PlayerAdvanceFailedPayload {
+    pub seq: u64,
+    pub error: String,
+}
+
+/// Avisa a la UI de un avance fallido: antes solo quedaba en el log y la UI
+/// seguía en «cargando» sin saber que la cola se había detenido.
+fn emit_advance_failed<R: tauri::Runtime>(app: &AppHandle<R>, seq: u64, error: &str) {
+    let payload = PlayerAdvanceFailedPayload {
+        seq,
+        error: error.to_string(),
+    };
+    if let Err(e) = app.emit("player:advance-failed", &payload) {
+        tracing::warn!("no se pudo emitir player:advance-failed: {e}");
+    }
+}
+
 /// Relevo gapless lanzado por el ticker cuando el motor ya cambió de pista.
 pub fn spawn_gapless_advance<R: tauri::Runtime + 'static>(
     app: AppHandle<R>,
@@ -404,6 +425,7 @@ pub fn spawn_gapless_advance<R: tauri::Runtime + 'static>(
             Ok(None) => {}
             Err(e) => {
                 tracing::warn!("avance gapless de cola falló tras el relevo del motor: {e}");
+                emit_advance_failed(&app, advanced.seq, &e);
             }
         }
     });
@@ -411,7 +433,8 @@ pub fn spawn_gapless_advance<R: tauri::Runtime + 'static>(
 
 /// Avance automático lanzado por el ticker cuando `player:ended` se emite.
 /// Jamás escala: un fallo (sin fuente, red caída, BD ocupada) deja la
-/// reproducción parada y el fallo en el log; la cola no se corrompe porque
+/// reproducción parada, el fallo en el log y `player:advance-failed` para la
+/// UI (#492); la cola no se corrompe porque
 /// cada transición del agregado es transaccional y previa a la carga.
 pub fn spawn_auto_advance<R: tauri::Runtime + 'static>(app: AppHandle<R>, ended_seq: u64) {
     tauri::async_runtime::spawn(async move {
@@ -422,6 +445,7 @@ pub fn spawn_auto_advance<R: tauri::Runtime + 'static>(app: AppHandle<R>, ended_
             Ok(None) => {}
             Err(e) => {
                 tracing::warn!("avance automático de cola falló tras el fin de pista: {e}");
+                emit_advance_failed(&app, ended_seq, &e);
             }
         }
     });

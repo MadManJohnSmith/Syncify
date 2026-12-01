@@ -9,7 +9,7 @@
     <div
       v-if="isFullscreenOpen"
       data-testid="fullscreen-player"
-      class="fixed inset-0 z-[200] bg-shell/95 backdrop-blur-2xl flex flex-col text-ink select-none overflow-hidden"
+      class="fixed inset-0 z-[200] bg-shell flex flex-col text-ink select-none overflow-hidden"
     >
       <!-- Aura / ambient glow -->
       <div

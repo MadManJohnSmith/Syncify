@@ -2065,14 +2065,18 @@ async fn spotify_pkce_inner(
         tauri::WebviewUrl::External(parsed_url),
     )
     .title(window_spec.title)
-    .inner_size(500.0, 700.0);
+    .inner_size(
+        super::account_login::LOGIN_WINDOW_WIDTH,
+        super::account_login::LOGIN_WINDOW_HEIGHT,
+    )
+    .min_inner_size(420.0, 560.0);
     // Perfil provisional del intento: cookies y almacenamiento aislados del
     // resto de la app y del resto de intentos.
     if let Some(dir) = &window_spec.data_directory {
         builder = builder.data_directory(dir.clone());
     }
     let auth_window = builder
-    .resizable(false)
+    .resizable(true)
     .closable(true)
     .build()
     .map_err(|e| {

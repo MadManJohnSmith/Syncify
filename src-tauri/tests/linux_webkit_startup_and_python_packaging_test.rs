@@ -29,10 +29,13 @@ fn src_tauri_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
+/// Lee un fuente con saltos de línea LF: en Windows el checkout los convierte
+/// a CRLF y las búsquedas de `"\n    }\n"` fallaban solo ahí.
 fn read_src(relative: &str) -> String {
     let path = src_tauri_dir().join(relative);
     fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("No se pudo leer {}: {}", path.display(), e))
+        .replace("\r\n", "\n")
 }
 
 /// Traducción del recurso de Tauri al path dentro del paquete: cada `..` del
@@ -59,40 +62,50 @@ fn resource_relpath(path: &Path) -> PathBuf {
 
 #[test]
 fn linux_startup_disables_dmabuf_and_compositing_before_the_webview_exists() {
-    let src = read_src("src/main.rs");
+    // #54: la ruta compatible ya no es incondicional; la decide la política y
+    // la aplica `StartupRendering::apply_environment`. Lo que no cambia: las
+    // dos variables son la ruta compatible y se fijan antes del Builder.
+    let startup = read_src("src/webkit_probe/startup.rs");
+    let env_at = startup
+        .find("pub const COMPATIBLE_ENV")
+        .expect("startup.rs declara las variables de la ruta compatible");
+    let env_block = &startup[env_at..env_at + 200];
+    assert!(
+        env_block.contains("\"WEBKIT_DISABLE_DMABUF_RENDERER\""),
+        "La ruta compatible sigue desactivando el renderer DMABUF de WebKitGTK"
+    );
+    assert!(
+        env_block.contains("\"WEBKIT_DISABLE_COMPOSITING_MODE\""),
+        "La ruta compatible desactiva WEBKIT_DISABLE_COMPOSITING_MODE: sin esto WebKitGTK sigue abriendo EGL y aborta el proceso"
+    );
+    let apply_at = startup
+        .find("pub fn apply_environment")
+        .expect("startup.rs aplica la ruta al proceso");
+    assert!(
+        startup[apply_at..].contains("set_var"),
+        "Las variables se fijan con std::env::set_var"
+    );
 
-    // Se buscan las cadenas entre comillas del array: el mismo nombre aparece
-    // en el comentario que explica por qué están ahí.
-    let dmabuf_at = src
-        .find("\"WEBKIT_DISABLE_DMABUF_RENDERER\"")
-        .expect("main.rs debe seguir desactivando el renderer DMABUF de WebKitGTK");
-    let compositing_at = src
-        .find("\"WEBKIT_DISABLE_COMPOSITING_MODE\"")
-        .expect("main.rs debe desactivar WEBKIT_DISABLE_COMPOSITING_MODE: sin esto WebKitGTK sigue abriendo EGL y aborta el proceso");
+    let src = read_src("src/main.rs");
+    let applied_at = src
+        .find("rendering.apply_environment()")
+        .expect("main.rs aplica la ruta decidida");
     let builder_at = src
         .find("tauri::Builder::default()")
         .expect("main.rs debe seguir montando el Builder de Tauri");
-
     assert!(
-        dmabuf_at < builder_at && compositing_at < builder_at,
-        "Las variables de WebKitGTK se fijan en main() antes de tauri::Builder: el proceso UI de WebKit hereda el entorno al nacerse ({} / {} vs {})",
-        dmabuf_at,
-        compositing_at,
-        builder_at
+        applied_at < builder_at,
+        "Las variables de WebKitGTK se fijan en main() antes de tauri::Builder: el proceso UI de WebKit hereda el entorno al nacerse ({applied_at} vs {builder_at})"
     );
-
-    let linux_cfg_at = src[..dmabuf_at]
+    let block_at = src
+        .find("let startup_rendering =")
+        .expect("main.rs resuelve la ruta de pintado");
+    let linux_cfg_at = src[..block_at]
         .rfind("#[cfg(target_os = \"linux\")]")
         .expect("El bloque de WebKitGTK debe estar detrás de un #[cfg(target_os = \"linux\")]");
     assert!(
-        dmabuf_at - linux_cfg_at < 200,
-        "El cfg de Linux debe seguir pegado a las variables de WebKitGTK"
-    );
-
-    let block = &src[linux_cfg_at..builder_at];
-    assert!(
-        block.contains("set_var"),
-        "Las variables se fijan con std::env::set_var dentro del bloque"
+        block_at - linux_cfg_at < 100,
+        "El cfg de Linux debe seguir pegado a la resolución de la ruta"
     );
 }
 
@@ -114,18 +127,20 @@ fn linux_startup_does_not_force_software_rendering_on_every_machine() {
 
 #[test]
 fn linux_startup_preserves_explicit_webkit_overrides() {
-    let src = read_src("src/main.rs");
-    let webkit_block_end = src
-        .find("tauri::Builder::default()")
-        .expect("main.rs debe seguir montando el Builder de Tauri");
-    let webkit_block = &src[..webkit_block_end];
-
+    let startup = read_src("src/webkit_probe/startup.rs");
+    let apply_at = startup
+        .find("pub fn apply_environment")
+        .expect("startup.rs aplica la ruta al proceso");
+    let apply = &startup[apply_at..];
+    let apply = &apply[..apply
+        .find("\n    }\n")
+        .expect("cuerpo de apply_environment")];
     assert!(
-        webkit_block.contains("std::env::var_os(var).is_none()"),
+        apply.contains("std::env::var_os(var).is_none()"),
         "Un override explícito de WEBKIT_DISABLE_* debe prevalecer sobre el default de arranque"
     );
     assert!(
-        webkit_block.contains("std::env::set_var(var, \"1\")"),
+        apply.contains("std::env::set_var(var, \"1\")"),
         "El default solo se fija cuando la variable no estaba definida"
     );
 }
@@ -205,7 +220,7 @@ fn linux_probe_child_bypasses_app_initialization_and_compatibility_defaults() {
 fn linux_startup_finishes_the_probe_before_building_tauri_and_logs_it() {
     let src = read_src("src/main.rs");
     let probe_at = src
-        .find("webkit_probe::probe_startup")
+        .find("webkit_probe::probe_for_mode")
         .expect("El arranque de Linux ejecuta la sonda supervisada");
     let hardening_at = src
         .find("WEBKIT HARDENING")

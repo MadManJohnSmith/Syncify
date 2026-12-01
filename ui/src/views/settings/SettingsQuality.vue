@@ -100,6 +100,7 @@
 
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
+import { useRefreshOnReactivate } from '@/composables/useRefreshOnReactivate'
 import { useDownloadSettings } from '@/composables/useDownloadSettings'
 import {
   getGlobalMaxQuality,
@@ -163,6 +164,12 @@ async function loadAvailableQualities(serviceNames: string[]) {
   )
   availableQualities.value = result
 }
+
+// Los niveles disponibles dependen de las cuentas conectadas, que cambian fuera.
+useRefreshOnReactivate(async () => {
+  globalCeiling.value = await getGlobalMaxQuality().catch(() => globalCeiling.value)
+  await loadAvailableQualities(downloadSettings.qualityPreferences.value.map(p => p.service_name))
+})
 
 onMounted(async () => {
   if (downloadSettings.qualityPreferences.value.length === 0) {

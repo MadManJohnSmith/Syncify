@@ -240,3 +240,34 @@ la recree. PL00 solo añade la columna y filtra las lecturas por
 de la spec #152.
 _Evitar_: «borrado lógico» a secas; filtrar por «existe fila» en lugar de por
 `deleted_at IS NULL`.
+
+## Decisiones tipadas
+
+**Motor de decisiones**:
+Lo que responde las preguntas tipadas de ADR-0026: ninguno (por defecto), local,
+un endpoint en la red del usuario o una API alojada con key. Todos reciben el mismo
+estado y las mismas preguntas.
+_Evitar_: llamarlo «la IA» o «el LLM»; el motor no genera texto ni decide.
+
+**Familia de preguntas**:
+Un conjunto versionado de preguntas tipadas sobre un mismo tipo de estado (p. ej.
+`DT-00`, duplicados en zona gris), con su `question_hash`. Se calibra y se adopta
+por separado.
+_Evitar_: mezclar dominios en un solo estado.
+
+**Señal**:
+La respuesta del motor: probabilidades por pregunta, con su motor, modelo resuelto
+y `question_hash`. Ordena o propone; nunca fusiona, descarga, borra ni confirma
+identidad.
+_Evitar_: «decisión del modelo»; la decisión es de una regla o de una persona.
+
+**Decisión humana**:
+Una resolución guardada en una cola de revisión (identidad, metadatos, ediciones,
+conflictos de playlists, fusiones y descartes de duplicados). Es la etiqueta con
+la que se calibra una familia.
+_Evitar_: confundirla con la **Marca de borrado** de letras.
+
+**Modo sombra**:
+Una familia corre y registra sus señales sin mostrar nada, hasta que supera su
+línea base determinista sobre decisiones humanas.
+

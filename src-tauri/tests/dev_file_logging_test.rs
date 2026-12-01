@@ -227,8 +227,10 @@ fn test_target_filter_keeps_app_debug_but_quiets_dependency_debug() {
         .with(CountEvents(count.clone()).with_filter(effective_target_filter(Level::DEBUG)));
     tracing::subscriber::with_default(subscriber, || {
         tracing::debug!(target: "syncify_tauri::services::musicbrainz", "own diagnostic");
+        // #493: workspace crates log at the app level too.
+        tracing::debug!(target: "syncify_tidal_downloader", "endpoint answer");
         tracing::debug!(target: "hyper_util::client::legacy::pool", "pool chatter");
         tracing::warn!(target: "hyper_util::client::legacy::pool", "real warning");
     });
-    assert_eq!(count.load(Ordering::Relaxed), 2);
+    assert_eq!(count.load(Ordering::Relaxed), 3);
 }

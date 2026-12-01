@@ -446,10 +446,25 @@ pub fn tidal_quality_param_for_endpoint(endpoint_name: &str, target_quality_para
 /// endpoints (which reject any non-`HIGH` `soundQuality` for those clients), so
 /// the modern endpoint gets exactly one escalation attempt before the cascade
 /// moves on.
+///
+/// #493: the escalation must include `HI_RES_LOSSLESS`, the tier the player
+/// requests and gets FLAC with on the same session. `HI_RES` is the retired
+/// MQA label and no longer reaches the FLAC asset on every session, so a CD
+/// request used to end in AAC (`.m4a`) while streaming the same account played
+/// FLAC. The reverse also holds: a `HI_RES_LOSSLESS` request that comes back
+/// lossy retries the CD tier before the cascade gives up. The loop returns on
+/// the first lossless answer, so the extra attempts only run after a lossy one.
 pub fn quality_attempt_sequence(endpoint_name: &str, target_quality_param: &str) -> Vec<String> {
     let mut attempts = vec![target_quality_param.to_string()];
-    if endpoint_name == "playbackinfopostpaywall" && target_quality_param == "LOSSLESS" {
-        attempts.push("HI_RES".to_string());
+    if endpoint_name == "playbackinfopostpaywall" {
+        match target_quality_param {
+            "LOSSLESS" => {
+                attempts.push("HI_RES_LOSSLESS".to_string());
+                attempts.push("HI_RES".to_string());
+            }
+            "HI_RES_LOSSLESS" => attempts.push("LOSSLESS".to_string()),
+            _ => {}
+        }
     }
     attempts
 }
@@ -1728,8 +1743,27 @@ impl TidalDownloader {
                         let text = resp.text().await.unwrap_or_default();
 
                         if status.is_success() {
-                            if let Ok(parsed) = parse_tidal_playback_manifest(&text, &attempt_param)
+                            let parsed = match parse_tidal_playback_manifest(&text, &attempt_param)
                             {
+                                Ok(parsed) => Some(parsed),
+                                Err(e) => {
+                                    // #493: a 2xx whose manifest cannot be read used to
+                                    // vanish without a trace.
+                                    warn!(
+                                        account_id_anon = %account_id_anon,
+                                        provider = "tidal",
+                                        track_id = track_id,
+                                        region = %country_code,
+                                        endpoint = endpoint_name,
+                                        http_status = status.as_u16(),
+                                        audio_quality = attempt_param.as_str(),
+                                        error = %e,
+                                        "[Tidal] Official stream endpoint answered but its manifest is unusable"
+                                    );
+                                    None
+                                }
+                            };
+                            if let Some(parsed) = parsed {
                                 let obtained_q = if parsed.quality_class == QualityClass::Lossy {
                                     "320"
                                 } else if parsed.format_id_obtained == "HI_RES_LOSSLESS" {
@@ -2693,9 +2727,15 @@ mod tests {
         // HiRes-class sessions answer `audioquality=LOSSLESS` with the AAC
         // fallback while the very same session serves the real FLAC asset for
         // HI_RES: the modern endpoint must get exactly one escalation attempt.
+        // #493: the player's tier (HI_RES_LOSSLESS) comes before the retired
+        // MQA label; it is the one that reaches FLAC on current sessions.
         assert_eq!(
             quality_attempt_sequence("playbackinfopostpaywall", "LOSSLESS"),
-            vec!["LOSSLESS".to_string(), "HI_RES".to_string()]
+            vec![
+                "LOSSLESS".to_string(),
+                "HI_RES_LOSSLESS".to_string(),
+                "HI_RES".to_string()
+            ]
         );
         // The legacy endpoints reject anything above HIGH for those clients;
         // escalating them would only add another noisy 401.
@@ -2707,13 +2747,18 @@ mod tests {
             quality_attempt_sequence("url", "LOSSLESS"),
             vec!["LOSSLESS".to_string()]
         );
-        // Non-CD targets keep a single attempt.
+        // Lossy targets keep a single attempt.
         assert_eq!(
             quality_attempt_sequence("playbackinfopostpaywall", "HIGH"),
             vec!["HIGH".to_string()]
         );
+        // #493: a lossy answer to the hi-res tier retries the CD tier.
         assert_eq!(
             quality_attempt_sequence("playbackinfopostpaywall", "HI_RES_LOSSLESS"),
+            vec!["HI_RES_LOSSLESS".to_string(), "LOSSLESS".to_string()]
+        );
+        assert_eq!(
+            quality_attempt_sequence("streamUrl", "HI_RES_LOSSLESS"),
             vec!["HI_RES_LOSSLESS".to_string()]
         );
     }

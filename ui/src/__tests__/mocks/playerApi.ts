@@ -22,6 +22,7 @@ export function stubPlayerApi(
     }
     // Listeners the composable awaits and then calls as unlisten functions.
     stubs.onPlayerPrefetchState = vi.fn(() => Promise.resolve(() => {}))
+    stubs.onPlayerAdvanceFailed = vi.fn(() => Promise.resolve(() => {}))
     stubs.onPlayerModesChanged = vi.fn(() => Promise.resolve())
     return { ...stubs, ...overrides } as PlayerApi
 }

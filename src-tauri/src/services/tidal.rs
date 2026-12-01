@@ -78,11 +78,21 @@ pub struct TidalAlbum {
 
 impl TidalAlbum {
     /// Returns true if this album represents a compilation or multi-artist release.
+    /// `album_type == "COMPILATION"` solo cuenta si el álbum no trae un único
+    /// artista propio: un «best of» de un solo artista no es Various Artists
+    /// (#488).
     pub fn is_compilation(&self) -> bool {
-        self.album_type
+        let single_named_artist = match (&self.artist, &self.artists) {
+            (_, Some(list)) if !list.is_empty() => list.len() == 1,
+            (Some(_), _) => true,
+            _ => false,
+        };
+        (self
+            .album_type
             .as_deref()
             .map(|t| t.eq_ignore_ascii_case("compilation"))
             .unwrap_or(false)
+            && !single_named_artist)
             || self
                 .artist
                 .as_ref()

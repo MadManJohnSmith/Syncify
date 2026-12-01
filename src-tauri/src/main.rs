@@ -5,13 +5,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 pub use syncify_tauri_lib::enrichment_worker::{EnrichmentWorker, EnrichmentWorkerState};
-#[cfg(target_os = "linux")]
-use syncify_tauri_lib::webkit_probe;
 pub use syncify_tauri_lib::{
     bridges, cmd_utils, commands, crypto, db, download, enrichment_worker, events, import_cache,
     logs_history, models, services, settings_defaults, sync, sync_scheduler, system_conditions,
     tray, worker, AppState,
 };
+#[cfg(target_os = "linux")]
+use syncify_tauri_lib::{migration_splash, webkit_probe};
 use tauri::Manager;
 use worker::DownloadWorkerState;
 
@@ -52,8 +52,33 @@ fn main() {
 
     // WK-02: completar la sonda antes de construir Tauri evita congelar una
     // ventana ya creada. El hijo está aislado y el supervisor acota su espera.
+    // La sonda solo corre en `Automático` y reutiliza el veredicto si el
+    // entorno no cambió (#54): por eso se leen antes override y preferencia.
     #[cfg(target_os = "linux")]
-    let webkit_probe_report = rt.block_on(webkit_probe::probe_startup());
+    let composition_data_dir = webkit_probe::startup::app_local_data_dir();
+    #[cfg(target_os = "linux")]
+    let composition_override = webkit_probe::policy::launch_override();
+    #[cfg(target_os = "linux")]
+    let composition_preference = composition_data_dir
+        .clone()
+        .and_then(|dir| db::existing_db_path_for_logging(dir, std::env::current_exe().ok()))
+        .and_then(|path| rt.block_on(webkit_probe::startup::read_persisted_mode(&path)));
+    #[cfg(target_os = "linux")]
+    // En el primer arranque el directorio aún no existe (Tauri lo crea
+    // después): sin él, Automático caía a compatible y el veredicto de la
+    // sonda no se guardaba.
+    let composition_state_dir =
+        composition_data_dir.filter(|dir| std::fs::create_dir_all(dir).is_ok());
+    #[cfg(target_os = "linux")]
+    let webkit_probe_report = {
+        let probe_cache = composition_state_dir
+            .as_ref()
+            .map(|dir| dir.join(webkit_probe::startup::PROBE_CACHE_FILE));
+        rt.block_on(webkit_probe::probe_for_mode(
+            webkit_probe::startup::requested_mode(composition_override, composition_preference),
+            probe_cache.as_deref(),
+        ))
+    };
 
     // ═══════════════════════════════════════════════════════
     // WEBKIT HARDENING (must run BEFORE the webview is created)
@@ -74,15 +99,34 @@ fn main() {
     // They have to be set here, in-process: the WebKit UI process inherits the
     // environment when it is spawned, and asking users to export a variable is
     // not an acceptable install experience.
+    //
+    // #54: esa ruta compatible ya no es incondicional. La decide la política
+    // (override de recuperación > preferencia de Settings > sonda), y por
+    // defecto sigue siendo la compatible. Un arranque acelerado deja un
+    // marcador que solo se borra cuando la página principal carga.
     #[cfg(target_os = "linux")]
-    for var in [
-        "WEBKIT_DISABLE_DMABUF_RENDERER",
-        "WEBKIT_DISABLE_COMPOSITING_MODE",
-    ] {
-        if std::env::var_os(var).is_none() {
-            std::env::set_var(var, "1");
-        }
-    }
+    let startup_rendering = {
+        let rendering = webkit_probe::startup::StartupRendering::resolve(
+            webkit_probe::startup::StartupInputs {
+                override_mode: composition_override,
+                preference: composition_preference,
+                probe: webkit_probe_report.outcome(),
+                fingerprint_complete: webkit_probe_report.fingerprint_complete(),
+                fingerprint: webkit_probe_report.fingerprint_key(),
+                ledger_path: composition_state_dir
+                    .map(|dir| dir.join(webkit_probe::startup::LEDGER_FILE)),
+            },
+        );
+        rendering.apply_environment();
+        std::sync::Arc::new(rendering)
+    };
+    #[cfg(target_os = "linux")]
+    let page_load_rendering = startup_rendering.clone();
+
+    // Migraciones pendientes ANTES de crear la ventana de Tauri: `setup` las
+    // corría con el hilo principal bloqueado y la ventana en negro.
+    #[cfg(target_os = "linux")]
+    let premigration_report = migration_splash::run(&rt);
 
     // Create worker state (active by default for background queue execution)
     let worker_state = DownloadWorkerState::new(2); // 2 concurrent downloads
@@ -103,6 +147,29 @@ fn main() {
         // Ítem 32: notificaciones nativas del escritorio, respetando la
         // preferencia del usuario (`notifications_enabled` en tray.rs).
         .plugin(tauri_plugin_notification::init())
+        // La UI necesita la ruta ANTES del primer pintado (renderLite decide
+        // si quita desenfoques y animaciones): un script de inicio la deja en
+        // `window.__SYNCIFY_RENDER_ROUTE__` antes de cualquier script de la página.
+        .plugin(
+            tauri::plugin::Builder::<tauri::Wry>::new("syncify-render-route")
+                .js_init_script({
+                    #[cfg(target_os = "linux")]
+                    let route = startup_rendering.decision.route.as_str();
+                    #[cfg(not(target_os = "linux"))]
+                    let route = "accelerated";
+                    format!("window.__SYNCIFY_RENDER_ROUTE__ = {route:?};")
+                })
+                .build(),
+        )
+        // #54: la página principal cargó; un arranque acelerado llegó a la UI.
+        .on_page_load(move |_webview, payload| {
+            #[cfg(target_os = "linux")]
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
+                page_load_rendering.mark_ui_reached();
+            }
+            #[cfg(not(target_os = "linux"))]
+            let _ = payload;
+        })
         .setup(move |app| {
             // Initialize database using AppHandle inside setup
             let init_handle = app.handle().clone();
@@ -140,16 +207,21 @@ fn main() {
             // el bloque de arriba se perdía sin llegar al log de arranque.
             #[cfg(target_os = "linux")]
             tracing::info!(
+                mode = startup_rendering.decision.mode.as_str(),
+                route = startup_rendering.decision.route.as_str(),
+                reason = startup_rendering.decision.reason,
                 dmabuf_disabled = std::env::var("WEBKIT_DISABLE_DMABUF_RENDERER").as_deref() == Ok("1"),
                 compositing_disabled =
                     std::env::var("WEBKIT_DISABLE_COMPOSITING_MODE").as_deref() == Ok("1"),
-                "WebKit rendering: EGL-independent path configured"
+                "WebKit rendering: composition policy applied"
             );
 
-            // WK-02: la sonda ya terminó antes de construir Tauri; aquí solo se
-            // registra su veredicto. Todavía no cambia la política Compatible (#54).
+            // WK-02: la sonda ya terminó antes de construir Tauri; aquí se
+            // registra su veredicto, que la política de #54 ya consumió.
             #[cfg(target_os = "linux")]
             webkit_probe::log_report(&webkit_probe_report);
+            #[cfg(target_os = "linux")]
+            premigration_report.log();
 
             services::logging::get_global_log_buffer().set_app_handle(init_handle.clone());
             commands::set_global_app_handle(init_handle.clone());
@@ -964,7 +1036,9 @@ fn main() {
         })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if tray::is_close_to_tray_enabled() {
+                // Solo la ventana principal va a la bandeja (#486): ocultar una
+                // ventana de login la dejaba viva y el intento no se cancelaba.
+                if tray::should_hide_on_close(window.label()) {
                     let _ = window.hide();
                     api.prevent_close();
                 }

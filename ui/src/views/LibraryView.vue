@@ -823,7 +823,7 @@
           <!-- Metadata actions -->
           <!-- L04 (#101): panel lateral de detalle (solo lectura); la edición vive en /metadata. -->
           <button @click="openTrackDetail(contextMenu.track!.id)" class="menu-item w-full px-4 py-2 flex items-center gap-3 text-xs text-gray-200 hover:bg-accent-soft transition-colors" data-testid="context-track-detail">
-            <span class="material-symbols-outlined text-[16px]">side_pane</span>
+            <span class="material-symbols-outlined text-[16px]">right_panel_open</span>
             <span class="flex-1 text-left">Track Detail</span>
           </button>
           <button @click="handleShowMetadata(contextMenu.track!)" class="menu-item w-full px-4 py-2 flex items-center gap-3 text-xs text-gray-200 hover:bg-accent-soft transition-colors">
@@ -1071,15 +1071,23 @@
                 />
                 <div class="flex flex-col gap-0.5 overflow-hidden min-w-0">
                   <span class="font-medium text-ink truncate text-sm">{{ track.title }}</span>
-                  <button type="button" class="text-xs text-primary text-left" :aria-label="`Show known origins for ${track.title}`" @click.stop="provenanceTrack = track">Known origins</button>
-                  <div class="flex items-center gap-1.5 text-xs text-text-secondary truncate">
+                  <!-- #491: la fila virtual mide ROW_HEIGHT (dos líneas); «Known origins»
+                       vive en la línea del artista para no desbordar sobre la vecina. -->
+                  <div class="flex items-center gap-1.5 text-xs text-text-secondary min-w-0">
                     <span class="truncate">{{ track.artist }} · {{ track.album }}</span>
-                    <span v-if="track.bpm" class="px-1.5 py-0.2 text-[9px] font-bold rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 shrink-0" :title="'BPM: ' + Math.round(track.bpm)">{{ Math.round(track.bpm) }} BPM</span>
+                    <button
+                      type="button"
+                      class="shrink-0 inline-flex items-center text-primary/80 hover:text-primary"
+                      :aria-label="`Show known origins for ${track.title}`"
+                      title="Known origins"
+                      @click.stop="provenanceTrack = track"
+                    ><span class="material-symbols-outlined text-[14px] leading-none">account_tree</span></button>
+                    <span v-if="track.bpm" class="px-1.5 py-0.5 text-[9px] font-bold rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 shrink-0" :title="'BPM: ' + Math.round(track.bpm)">{{ Math.round(track.bpm) }} BPM</span>
                     <!-- L09 (#457/#466): badge bajo `only`/`include`; en el
                          defecto `exclude` la cuarentena no se lista. -->
                     <span
                       v-if="quarantineMode !== 'exclude' && track.quarantined"
-                      class="px-1.5 py-0.2 text-[9px] font-bold rounded bg-warning/10 text-warning border border-warning/30 shrink-0"
+                      class="px-1.5 py-0.5 text-[9px] font-bold rounded bg-warning/10 text-warning border border-warning/30 shrink-0"
                       data-testid="track-quarantine-badge"
                       :title="[quarantineReasonLabel(track.quarantineReason), track.quarantineLastSeenAt ? `Last seen ${track.quarantineLastSeenAt}` : null].filter(Boolean).join(' · ')"
                     >Quarantined</span>
@@ -1087,11 +1095,11 @@
                          vivas; los nombres y cuentas viven en el panel. -->
                     <span
                       v-if="track.playlistCount > 0"
-                      class="px-1.5 py-0.2 text-[9px] font-bold rounded bg-primary/10 text-primary border border-primary/20 shrink-0"
+                      class="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[9px] leading-none font-bold rounded bg-primary/10 text-primary border border-primary/20 shrink-0"
                       data-testid="track-in-playlist-badge"
                       :data-playlist-count="track.playlistCount"
                       :title="`In ${track.playlistCount} playlist${track.playlistCount === 1 ? '' : 's'}`"
-                    >{{ track.playlistCount }} <span class="material-symbols-outlined text-[10px] align-middle">queue_music</span></span>
+                    >{{ track.playlistCount }}<span class="material-symbols-outlined text-[11px] leading-none">queue_music</span></span>
                   </div>
                 </div>
               </div>
@@ -1182,7 +1190,7 @@
             <!-- S194: fixed row actions (always visible, dimmed when idle) —
                  the hover-only floating buttons rendered unreliably. -->
             <div class="track-cell track-actions w-24 shrink-0 flex justify-end items-center gap-1">
-              <button @click.stop="openTrackDetail(track.id)" class="p-1 text-gray-400 opacity-60 hover:text-primary hover:opacity-100 transition-all" title="Track detail" :data-testid="`track-detail-open-${track.id}`"><span class="material-symbols-outlined text-[18px]">side_pane</span></button>
+              <button @click.stop="openTrackDetail(track.id)" class="p-1 text-gray-400 opacity-60 hover:text-primary hover:opacity-100 transition-all" title="Track detail" :data-testid="`track-detail-open-${track.id}`"><span class="material-symbols-outlined text-[18px]">right_panel_open</span></button>
               <button
                 @click.stop="handleToggleFavorite(track)"
                 :class="[
@@ -1649,7 +1657,7 @@ import { useVirtualWindow } from '@/composables/useVirtualWindow'
 import { useTrackBrowser } from '@/composables/useTrackBrowser'
 import { pageQueryKey, usePagedQueryCache } from '@/composables/usePagedQueryCache'
 import { invalidateLibraryPages, onLibraryPagesInvalidated } from '@/composables/libraryCacheInvalidation'
-import { useLibraryCacheInvalidation } from '@/composables/useLibraryCacheInvalidation'
+import { useLibraryCacheInvalidation, isTerminalDownloadEvent } from '@/composables/useLibraryCacheInvalidation'
 import { useEnrichmentProgress } from '@/composables/useEnrichmentProgress'
 import {
   buildLibraryUrlQuery,
@@ -4309,8 +4317,10 @@ onMounted(async () => {
   eventBus.on(TauriEvents.MB_DUMP_PROGRESS, (progress: MbDumpProgress) => {
     mbDumpProgressLine.value = `${progress.table}: ${progress.rows}/${progress.expected} rows`
   })
-  eventBus.on(TauriEvents.DOWNLOAD_PROGRESS, async () => {
-    fetchQueueStats()
+  // Un tick de bytes no cambia los contadores; el sondeo de 4 s cubre el
+  // avance en vivo. Oculta, ni eso: onActivated relee.
+  eventBus.on(TauriEvents.DOWNLOAD_PROGRESS, (payload: { status?: unknown; terminal?: unknown }) => {
+    if (viewActive && isTerminalDownloadEvent(payload)) void fetchQueueStats()
   })
   // L05 (#102): los eventos del runner son agregados (uno por bloque / final);
   // la barra de lote muestra el avance sin una fila por pista.

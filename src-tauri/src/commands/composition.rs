@@ -5,7 +5,8 @@
 //! arranque la consuma antes de crear WebKit. Es aditivo (`ipc:additive`): no
 //! cambia comandos existentes ni requiere una migración nueva.
 //!
-//! La lectura tolera filas corruptas y cae a `Compatible`, el default de la
+//! Sin fila, la lectura devuelve el default de la política (`Automático` en
+//! Linux). La lectura tolera filas corruptas y cae a `Compatible`, el lado
 //! política, sin reescribirlas. La escritura valida el valor y guarda siempre la
 //! forma canónica, de modo que un cliente no pueda persistir un modo que el
 //! arranque no sepa interpretar.
@@ -18,8 +19,8 @@ use crate::{AppState, DbPool};
 /// Clave KV de la preferencia persistida de composición.
 pub const COMPOSITION_MODE_SETTING_KEY: &str = "composition_mode";
 
-/// Modo persistido; una fila ausente o desconocida resuelve el default de la
-/// política (`Compatible`).
+/// Modo persistido. Fila ausente: default de la política. Fila desconocida:
+/// `Compatible`, porque un valor ilegible no autoriza acelerar.
 pub async fn perform_get_composition_mode(db: &DbPool) -> Result<CompositionMode, String> {
     let row: Option<(String,)> = sqlx::query_as("SELECT value FROM settings WHERE key = ? LIMIT 1")
         .bind(COMPOSITION_MODE_SETTING_KEY)

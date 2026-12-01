@@ -2,6 +2,10 @@ import { createApp } from 'vue'
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import App from './App.vue'
 import './styles/main.css'
+import { applyRenderLite } from './utils/renderLite'
+
+// #489: antes del primer pintado, para que ningún efecto caro llegue a pintarse.
+applyRenderLite(document.documentElement, navigator.userAgent)
 
 // FE-PERF-03 (#50): TODAS las vistas son `import()` dinámico. Antes
 // DashboardView, AlbumDetailView y ArtistDetailView se importaban aquí de

@@ -144,7 +144,10 @@ for el in $REQUIRED; do
   # gst-inspect separa "Filename" del valor con espacios y SIN dos puntos,
   # asi que un sed que busque "Filename:" no extrae nada. Lo que funciona es
   # tomar, en esa linea, el primer token que empieza por "/".
-  lib=$(gst-inspect-1.0 "$el" 2>/dev/null | awk '/^[[:space:]]*Filename/ {for(i=1;i<=NF;i++) if($i ~ /^\//) {print $i; exit}}')
+  # awk lee toda la salida (sin `exit`): cortar la tubería mata a gst-inspect
+  # con SIGPIPE y, con pipefail, aborta el script (exit 141) cuando la salida
+  # no cabe en el búfer, como pasa en Arch/CachyOS.
+  lib=$(gst-inspect-1.0 "$el" 2>/dev/null | awk '!found && /^[[:space:]]*Filename/ {for(i=1;i<=NF;i++) if($i ~ /^\//) {print $i; found=1; break}}')
   if [ -z "$lib" ] || [ ! -f "$lib" ]; then
     die "gst-inspect no dio una ruta existente para $el (dio: ${lib:-nada})"
   fi
@@ -172,7 +175,7 @@ ls -1 "$PLUGDIR"
 # PREGUNTANDO cual es la libreria de cada sink, no comparando con un nombre
 # supuesto.
 for el in autoaudiosink autovideosink; do
-  lib=$(gst-inspect-1.0 "$el" 2>/dev/null | awk '/^[[:space:]]*Filename/ {for(i=1;i<=NF;i++) if($i ~ /^\//) {print $i; exit}}')
+  lib=$(gst-inspect-1.0 "$el" 2>/dev/null | awk '!found && /^[[:space:]]*Filename/ {for(i=1;i<=NF;i++) if($i ~ /^\//) {print $i; found=1; break}}')
   if [ ! -f "$PLUGDIR/$(basename "$lib")" ]; then
     die "la libreria de $el no llego al AppImage: ${lib:-desconocida}"
   fi

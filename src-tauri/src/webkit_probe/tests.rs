@@ -19,8 +19,8 @@ use super::policy::{
 use super::report::{assess, Assessment, Backend, FrameAssessment, ProbeEvidence, Verdict};
 use super::supervisor::{supervise, Supervision};
 use super::{
-    changed_pixels, configure_child_environment, evidence_assessment, parse_evidence_bytes,
-    pixel_stats, supervision_failure, ProbeReport,
+    changed_pixels, child_working_dir, configure_child_environment, diagnostics_from_bytes,
+    evidence_assessment, parse_evidence_bytes, pixel_stats, supervision_failure, ProbeReport,
 };
 use crate::cmd_utils::create_tokio_command;
 
@@ -811,7 +811,14 @@ fn wk03a_recovery_names_and_default_are_stable() {
     assert_eq!(COMPOSITION_MODE_ARG, "--syncify-composition-mode");
     assert_eq!(COMPATIBLE_ARG, "--syncify-compatible");
     assert_eq!(COMPOSITION_MODE_ENV, "SYNCIFY_COMPOSITION_MODE");
-    assert_eq!(CompositionMode::default(), CompositionMode::Compatible);
+    // Default cambiado por decisión del dueño (2026-11-30): `Automático` en
+    // Linux. La salida de recuperación sigue siendo `--syncify-compatible`.
+    let expected = if cfg!(target_os = "linux") {
+        CompositionMode::Auto
+    } else {
+        CompositionMode::Compatible
+    };
+    assert_eq!(CompositionMode::default(), expected);
 }
 
 #[test]
@@ -1014,4 +1021,55 @@ fn wk03a_probe_report_exposes_outcome_and_fingerprint_for_the_policy() {
     assert_eq!(report.outcome(), ProbeOutcome::Supported);
     assert_eq!(report.fingerprint_key(), key);
     assert!(!report.fingerprint_complete());
+}
+
+// Prueba manual 2026-11-30 (Iris Xe, CachyOS): en el AppImage el WebKit
+// empaquetado busca sus subprocesos en `././/lib/webkit2gtk-4.1/…`, relativo al
+// directorio de trabajo que fija AppRun (`$APPDIR/usr`). Con el workspace como
+// directorio de trabajo el hijo abortaba (SIGABRT) y la sonda declaraba la GPU
+// no soportada en toda máquina que use el AppImage.
+#[test]
+fn probe_child_keeps_the_parent_working_directory() {
+    let workspace = PathBuf::from("/run/user/1000/syncify-webkit-probe-1");
+    let appdir_usr = PathBuf::from("/tmp/.mount_SyncifX/usr");
+    assert_eq!(
+        child_working_dir(Some(appdir_usr.clone()), &workspace),
+        appdir_usr
+    );
+}
+
+#[test]
+fn probe_child_falls_back_to_the_workspace_without_a_parent_directory() {
+    let workspace = PathBuf::from("/run/user/1000/syncify-webkit-probe-1");
+    assert_eq!(child_working_dir(None, &workspace), workspace);
+}
+
+#[test]
+fn a_webkit_subprocess_that_cannot_spawn_is_named_in_the_diagnostics() {
+    let stderr = "** (syncify-tauri:34820): ERROR **: 18:27:55.167: Unable to spawn a new child process: \
+Failed to spawn child process \u{201c}././/lib/webkit2gtk-4.1/WebKitNetworkProcess\u{201d} (No such file or directory)";
+    assert_eq!(
+        diagnostics_from_bytes(stderr.as_bytes()),
+        vec!["webkit-subprocess-spawn-failed".to_string()]
+    );
+}
+
+#[test]
+fn the_appimage_mount_point_does_not_change_the_environment_key() {
+    use super::environment::stable_path_list;
+    let first = stable_path_list(
+        "/tmp/.mount_SyncifAbC/usr/lib:/usr/lib",
+        Some("/tmp/.mount_SyncifAbC"),
+    );
+    let second = stable_path_list(
+        "/tmp/.mount_SyncifXyZ/usr/lib:/usr/lib",
+        Some("/tmp/.mount_SyncifXyZ/"),
+    );
+    assert_eq!(first, second);
+    assert_eq!(first, "$APPDIR/usr/lib:/usr/lib");
+    // Fuera de un AppImage la lista se conserva entera: cambiarla sí cuenta.
+    assert_ne!(
+        stable_path_list("/opt/a/lib", None),
+        stable_path_list("/opt/b/lib", None)
+    );
 }

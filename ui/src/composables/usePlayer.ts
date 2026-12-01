@@ -37,6 +37,7 @@
 import { computed, ref } from 'vue'
 import { getTrackMetadata, type TrackMetadataWithSources } from '../api/library'
 import {
+    onPlayerAdvanceFailed,
     onPlayerAdvanced,
     onPlayerEnded,
     onPlayerModesChanged,
@@ -73,6 +74,7 @@ import {
     type PlaybackQueueEntryDto,
 } from '../api/playbackQueue'
 import { setPlayerCrossfadeState } from './playerCrossfadeState'
+import { useToast } from './useToast'
 
 /**
  * Outcome of queueing a track: 'started' means playback began right away
@@ -545,6 +547,19 @@ function bindEngineEvents(): void {
         syncFromBackendAdvance(advanced);
     }).catch((err: unknown) => {
         console.warn(`[player] could not subscribe to player:advanced: ${messageOf(err)}`);
+    });
+    void onPlayerAdvanceFailed(failure => {
+        // #492: el backend no pudo abrir la siguiente entrada. Antes solo
+        // quedaba en su log y la UI seguía «cargando» con la cola detenida.
+        if (failure.seq < engineSeq) return;
+        isLoadingSource.value = false;
+        reportEngineFailure(failure.error || 'Could not open the next track');
+        useToast().error(
+            'Playback stopped',
+            `Could not continue to the next track${failure.error ? `: ${failure.error}` : '.'}`,
+        );
+    }).catch((err: unknown) => {
+        console.warn(`[player] could not subscribe to player:advance-failed: ${messageOf(err)}`);
     });
     void onPlayerQueueEntryChanged(syncQueueEntryChanged).catch((err: unknown) => {
         console.warn(`[player] could not subscribe to player:queue-entry-changed: ${messageOf(err)}`);

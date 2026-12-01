@@ -22,6 +22,7 @@ export type LibraryCacheInvalidationReason =
     | 'metadata'
     | 'library-action'
     | 'quarantine'
+    | 'library-reset'
     | 'manual'
 
 type Listener = (reason: LibraryCacheInvalidationReason) => void

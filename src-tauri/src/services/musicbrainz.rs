@@ -242,6 +242,83 @@ pub fn set_cached_musicbrainz_recording(key: &str, recording: Option<MusicBrainz
     }
 }
 
+/// Puerta de MusicBrainz compartida por todo el proceso.
+///
+/// Antes cada `MusicBrainzClient` llevaba su propio `last_request`: con dos
+/// descargas en paralelo más el enriquecimiento, cada instancia respetaba
+/// 1 petición/s pero el proceso no, y MusicBrainz respondía 503 «server is
+/// currently busy» (su aviso de límite) a cientos de consultas seguidas
+/// (prueba manual 2026-11-30). La puerta reparte turnos entre todas las
+/// instancias y, tras un 503/429, abre un enfriamiento exponencial durante el
+/// que las consultas fallan al momento: la descarga sigue sin metadatos MB en
+/// vez de esperar y volver a recibir 503.
+#[derive(Debug)]
+pub(crate) struct MbGate {
+    next_slot: std::time::Instant,
+    cooldown_until: Option<std::time::Instant>,
+    consecutive_busy: u32,
+}
+
+pub(crate) const MB_MIN_INTERVAL: Duration = Duration::from_millis(1100);
+pub(crate) const MB_BASE_COOLDOWN: Duration = Duration::from_secs(5);
+pub(crate) const MB_MAX_COOLDOWN: Duration = Duration::from_secs(60);
+
+impl MbGate {
+    pub(crate) fn new(now: std::time::Instant) -> Self {
+        Self {
+            next_slot: now,
+            cooldown_until: None,
+            consecutive_busy: 0,
+        }
+    }
+
+    /// Reserva el siguiente turno: `Ok(espera)` hasta poder enviar, o
+    /// `Err(restante)` si hay enfriamiento activo (no se reserva turno).
+    pub(crate) fn reserve(&mut self, now: std::time::Instant) -> Result<Duration, Duration> {
+        if let Some(until) = self.cooldown_until {
+            if now < until {
+                return Err(until - now);
+            }
+            self.cooldown_until = None;
+        }
+        let slot = self.next_slot.max(now);
+        self.next_slot = slot + MB_MIN_INTERVAL;
+        Ok(slot - now)
+    }
+
+    /// Anota la respuesta: 503/429 abren o alargan el enfriamiento; cualquier
+    /// otra lo cierra.
+    pub(crate) fn observe(&mut self, busy: bool, now: std::time::Instant) {
+        if !busy {
+            self.consecutive_busy = 0;
+            return;
+        }
+        let factor = 1u32 << self.consecutive_busy.min(4);
+        let cooldown = (MB_BASE_COOLDOWN * factor).min(MB_MAX_COOLDOWN);
+        self.consecutive_busy = self.consecutive_busy.saturating_add(1);
+        self.cooldown_until = Some(now + cooldown);
+        self.next_slot = self.next_slot.max(now + cooldown);
+    }
+}
+
+static MB_GATE: std::sync::LazyLock<std::sync::Mutex<MbGate>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(MbGate::new(std::time::Instant::now())));
+
+fn mb_gate() -> std::sync::MutexGuard<'static, MbGate> {
+    MB_GATE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Pasa cada respuesta HTTP de MusicBrainz por la puerta.
+fn observe_mb_response(response: reqwest::Response) -> reqwest::Response {
+    let status = response.status().as_u16();
+    let busy = status == 503 || status == 429;
+    if busy {
+        tracing::debug!(status, "MusicBrainz busy: cooling down all lookups");
+    }
+    mb_gate().observe(busy, std::time::Instant::now());
+    response
+}
+
 /// MusicBrainz API client with rate limiting and in-memory response caching
 pub struct MusicBrainzClient {
     client: Client,
@@ -295,18 +372,22 @@ impl MusicBrainzClient {
         )
     }
 
-    /// Enforce MusicBrainz rate limit (1 request per second)
-    async fn rate_limit(&self) {
-        let elapsed = {
-            let last = self.last_request.lock().unwrap_or_else(|e| e.into_inner());
-            last.elapsed()
-        };
-
-        if elapsed < Duration::from_millis(1100) {
-            sleep(Duration::from_millis(1100) - elapsed).await;
+    /// Turno compartido de 1 petición/s (ver [`MbGate`]). Durante un
+    /// enfriamiento falla al momento en vez de esperar.
+    async fn rate_limit(&self) -> Result<(), String> {
+        let wait = mb_gate()
+            .reserve(std::time::Instant::now())
+            .map_err(|remaining| {
+                format!(
+                    "MusicBrainz busy; lookups paused for {}s",
+                    remaining.as_secs().max(1)
+                )
+            })?;
+        if !wait.is_zero() {
+            sleep(wait).await;
         }
-
         *self.last_request.lock().unwrap_or_else(|e| e.into_inner()) = std::time::Instant::now();
+        Ok(())
     }
 
     /// Read L2 only after an L1 miss. A NULL payload is a genuine negative.
@@ -514,7 +595,7 @@ impl MusicBrainzClient {
             return Ok(Some(indexed));
         }
 
-        self.rate_limit().await;
+        self.rate_limit().await?;
 
         // Use recording query with ISRC instead of /isrc/ endpoint
         let url = format!(
@@ -530,6 +611,7 @@ impl MusicBrainzClient {
             .header("User-Agent", USER_AGENT)
             .send()
             .await
+            .map(observe_mb_response)
             .map_err(|e| format!("MusicBrainz request failed: {}", e))?;
 
         if response.status() == 404 {
@@ -586,7 +668,7 @@ impl MusicBrainzClient {
             return Ok(HashMap::new());
         }
 
-        self.rate_limit().await;
+        self.rate_limit().await?;
 
         // Build OR query: isrc:(ISRC1 OR ISRC2 OR ISRC3 ...)
         let isrc_query = isrcs
@@ -608,6 +690,7 @@ impl MusicBrainzClient {
             .get(&url)
             .send()
             .await
+            .map(observe_mb_response)
             .map_err(|e| format!("MusicBrainz request failed: {}", e))?;
 
         if !response.status().is_success() {
@@ -675,7 +758,7 @@ impl MusicBrainzClient {
             return Ok(vec![rec]);
         }
 
-        self.rate_limit().await;
+        self.rate_limit().await?;
 
         let mut query = format!(
             "recording:{} AND artist:{}",
@@ -704,6 +787,7 @@ impl MusicBrainzClient {
             .header("User-Agent", USER_AGENT)
             .send()
             .await
+            .map(observe_mb_response)
             .map_err(|e| format!("MusicBrainz request failed: {}", e))?;
 
         if !response.status().is_success() {
@@ -746,10 +830,10 @@ impl MusicBrainzClient {
 
         let mut last_err = String::new();
         for attempt in 1..=3u64 {
-            self.rate_limit().await;
+            self.rate_limit().await?;
             tracing::debug!("MusicBrainz detail lookup (attempt {}): {}", attempt, url);
 
-            match self.client.get(&url).send().await {
+            match self.client.get(&url).send().await.map(observe_mb_response) {
                 Ok(response) if response.status().is_success() => {
                     return response
                         .json::<MusicBrainzRecordingDetail>()
@@ -786,7 +870,7 @@ impl MusicBrainzClient {
             return Ok(None);
         }
 
-        self.rate_limit().await;
+        self.rate_limit().await?;
 
         let query = format!("artist:\"{}\"", escape_lucene(trimmed));
         let url = format!(
@@ -801,6 +885,7 @@ impl MusicBrainzClient {
             .header("User-Agent", USER_AGENT)
             .send()
             .await
+            .map(observe_mb_response)
             .map_err(|e| format!("MusicBrainz artist search failed: {}", e))?;
 
         if !response.status().is_success() {
@@ -825,7 +910,7 @@ impl MusicBrainzClient {
             return Ok((None, None));
         }
 
-        self.rate_limit().await;
+        self.rate_limit().await?;
 
         let url = format!(
             "{}/artist/{}?inc=url-rels&fmt=json",
@@ -838,6 +923,7 @@ impl MusicBrainzClient {
             .header("User-Agent", USER_AGENT)
             .send()
             .await
+            .map(observe_mb_response)
             .map_err(|e| format!("MusicBrainz artist rels failed: {}", e))?;
 
         if !response.status().is_success() {
@@ -884,7 +970,7 @@ impl MusicBrainzClient {
             return Ok(None);
         }
 
-        self.rate_limit().await;
+        self.rate_limit().await?;
 
         let url = format!(
             "{}/release?query=barcode:{}&fmt=json&limit=5",
@@ -898,6 +984,7 @@ impl MusicBrainzClient {
             .header("User-Agent", USER_AGENT)
             .send()
             .await
+            .map(observe_mb_response)
             .map_err(|e| format!("MusicBrainz release barcode failed: {}", e))?;
 
         if !response.status().is_success() {
@@ -925,7 +1012,7 @@ impl MusicBrainzClient {
             return Ok(None);
         }
 
-        self.rate_limit().await;
+        self.rate_limit().await?;
 
         let query = if !trimmed_a.is_empty() {
             format!(
@@ -949,6 +1036,7 @@ impl MusicBrainzClient {
             .header("User-Agent", USER_AGENT)
             .send()
             .await
+            .map(observe_mb_response)
             .map_err(|e| format!("MusicBrainz release search failed: {}", e))?;
 
         if !response.status().is_success() {
@@ -973,7 +1061,7 @@ impl MusicBrainzClient {
             return Ok(None);
         }
 
-        self.rate_limit().await;
+        self.rate_limit().await?;
 
         let url = format!(
             "{}/release/{}?inc=recordings+artists+labels&fmt=json",
@@ -986,6 +1074,7 @@ impl MusicBrainzClient {
             .header("User-Agent", USER_AGENT)
             .send()
             .await
+            .map(observe_mb_response)
             .map_err(|e| format!("MusicBrainz release detail failed: {}", e))?;
 
         if !response.status().is_success() {
@@ -1718,4 +1807,57 @@ pub async fn reconcile_musicbrainz_from_physical_flacs(
     }
 
     Ok(report)
+}
+
+#[cfg(test)]
+mod mb_gate_tests {
+    use super::{MbGate, MB_BASE_COOLDOWN, MB_MAX_COOLDOWN, MB_MIN_INTERVAL};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn concurrent_clients_share_one_request_per_interval() {
+        let t0 = Instant::now();
+        let mut gate = MbGate::new(t0);
+        // Tres consultas a la vez (dos descargas + enriquecimiento): turnos
+        // escalonados, no tres peticiones en el mismo segundo.
+        assert_eq!(gate.reserve(t0), Ok(Duration::ZERO));
+        assert_eq!(gate.reserve(t0), Ok(MB_MIN_INTERVAL));
+        assert_eq!(gate.reserve(t0), Ok(MB_MIN_INTERVAL * 2));
+    }
+
+    #[test]
+    fn a_busy_answer_pauses_every_lookup_instead_of_retrying() {
+        let t0 = Instant::now();
+        let mut gate = MbGate::new(t0);
+        gate.reserve(t0).unwrap();
+        gate.observe(true, t0);
+        assert_eq!(
+            gate.reserve(t0 + Duration::from_secs(1)),
+            Err(MB_BASE_COOLDOWN - Duration::from_secs(1))
+        );
+        assert!(gate.reserve(t0 + MB_BASE_COOLDOWN).is_ok());
+    }
+
+    #[test]
+    fn repeated_busy_answers_back_off_exponentially_up_to_a_cap_and_success_resets() {
+        let t0 = Instant::now();
+        let mut gate = MbGate::new(t0);
+        let mut now = t0;
+        let mut cooldowns = Vec::new();
+        for _ in 0..7 {
+            gate.observe(true, now);
+            let Err(remaining) = gate.reserve(now) else {
+                panic!("cooldown expected")
+            };
+            cooldowns.push(remaining);
+            now += remaining;
+        }
+        assert_eq!(cooldowns[0], MB_BASE_COOLDOWN);
+        assert_eq!(cooldowns[1], MB_BASE_COOLDOWN * 2);
+        assert_eq!(*cooldowns.last().unwrap(), MB_MAX_COOLDOWN);
+
+        gate.observe(false, now);
+        gate.observe(true, now);
+        assert_eq!(gate.reserve(now), Err(MB_BASE_COOLDOWN));
+    }
 }

@@ -45,6 +45,21 @@ pub fn is_close_to_tray_enabled() -> bool {
     CLOSE_TO_TRAY.load(Ordering::Relaxed)
 }
 
+/// Label de la ventana principal (la única sin label explícito en
+/// `tauri.conf.json`).
+pub const MAIN_WINDOW_LABEL: &str = "main";
+
+/// `true` si cerrar la ventana `label` debe ocultarla en la bandeja. Solo la
+/// principal: ocultar una ventana de login la dejaba viva y su intento no se
+/// cancelaba nunca (#486).
+pub fn should_hide_on_close(label: &str) -> bool {
+    close_to_tray_applies(label, is_close_to_tray_enabled())
+}
+
+fn close_to_tray_applies(label: &str, enabled: bool) -> bool {
+    enabled && label == MAIN_WINDOW_LABEL
+}
+
 /// Sets whether desktop notifications are shown (Item 32 toggle).
 pub fn set_notifications_enabled(enabled: bool) {
     NOTIFICATIONS_ENABLED.store(enabled, Ordering::Relaxed);
@@ -1129,5 +1144,18 @@ mod tests {
         });
         let err = result.expect_err("must propagate the regular error");
         assert_eq!(err.to_string(), "menu build failed");
+    }
+}
+
+#[cfg(test)]
+mod close_to_tray_tests {
+    use super::close_to_tray_applies;
+
+    #[test]
+    fn only_the_main_window_goes_to_the_tray() {
+        assert!(close_to_tray_applies("main", true));
+        assert!(!close_to_tray_applies("main", false));
+        assert!(!close_to_tray_applies("login-0123456789ab", true));
+        assert!(!close_to_tray_applies("spotify-auth", true));
     }
 }

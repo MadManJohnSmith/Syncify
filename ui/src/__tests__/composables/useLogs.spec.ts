@@ -135,6 +135,21 @@ describe('useLogs Composable', () => {
     expect(logs.value.some(l => l.message.includes('Bohemian Rhapsody'))).toBe(true)
   })
 
+  it('logs a download per phase and outcome, not per byte tick', async () => {
+    const { logs, initLogListeners } = useLogs()
+    await initLogListeners()
+    const downloadEntries = () => logs.value.filter(l => l.category === 'Downloads').length
+
+    for (let pct = 5; pct < 100; pct += 5) {
+      emitMockEvent('syncify:download_progress', { queue_id: 7, title: 'Tick', status: 'downloading', phase: 'transfer', percent: pct, progress_percent: pct })
+    }
+    expect(downloadEntries()).toBe(1)
+
+    emitMockEvent('syncify:download_progress', { queue_id: 7, title: 'Tick', status: 'finalizing', phase: 'tagging', percent: 100, progress_percent: 100 })
+    emitMockEvent('syncify:download_progress', { queue_id: 7, title: 'Tick', status: 'complete', terminal: true, progress_percent: 100 })
+    expect(downloadEntries()).toBe(3)
+  })
+
   it('clears logs and invokes backend clear command', async () => {
     const { logs, addLog, clearLogs } = useLogs()
     addLog({

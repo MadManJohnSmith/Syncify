@@ -153,6 +153,24 @@ describe('useEventBus Composable (TASK-14)', () => {
             expect(handler).toHaveBeenNthCalledWith(2, { step: 2 });
         });
 
+        it('does not serialize payloads that arrive outside the window', async () => {
+            const handler = vi.fn();
+            await eventBus.on('test:spaced', handler);
+            const now = vi.spyOn(Date, 'now');
+            const stringify = vi.spyOn(JSON, 'stringify');
+            try {
+                for (let i = 0; i < 5; i++) {
+                    now.mockReturnValue(10_000 + i * 250);
+                    await eventBus.emit('test:spaced', { queue_id: 1, percent: i * 10 });
+                }
+                expect(handler).toHaveBeenCalledTimes(5);
+                expect(stringify).not.toHaveBeenCalled();
+            } finally {
+                stringify.mockRestore();
+                now.mockRestore();
+            }
+        });
+
         it('allows identical events after the 50ms deduplication window elapses', async () => {
             const handler = vi.fn();
             await eventBus.on(TauriEvents.PROGRESS, handler);

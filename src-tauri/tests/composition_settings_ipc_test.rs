@@ -66,13 +66,18 @@ async fn raw_value(pool: &SqlitePool) -> Option<String> {
 }
 
 #[tokio::test]
-async fn composition_defaults_to_compatible_and_round_trips_canonically() {
+async fn composition_defaults_to_the_platform_default_and_round_trips_canonically() {
     let pool = setup_pool().await;
 
+    let expected_default = if cfg!(target_os = "linux") {
+        CompositionMode::Auto
+    } else {
+        CompositionMode::Compatible
+    };
     assert_eq!(
         perform_get_composition_mode(&pool).await.unwrap(),
-        CompositionMode::Compatible,
-        "an absent preference keeps the safe default"
+        expected_default,
+        "an absent preference resolves the policy default (Auto on Linux)"
     );
     assert_eq!(raw_value(&pool).await, None, "reading must not write");
 
@@ -137,7 +142,7 @@ async fn composition_corrupt_row_falls_back_without_rewriting() {
     assert_eq!(
         perform_get_composition_mode(&pool).await.unwrap(),
         CompositionMode::Compatible,
-        "an unknown stored value resolves the policy default"
+        "an unknown stored value never authorizes acceleration"
     );
     assert_eq!(
         raw_value(&pool).await.as_deref(),

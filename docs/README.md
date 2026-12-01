@@ -25,7 +25,7 @@ relajan y las minas. Empieza por ahí. Este índice no duplica su contenido.
 ## Especificaciones de Módulos y Arquitectura Vigente
 
 - **`features/`**: especificaciones funcionales de los subsistemas principales
-  (12 ficheros). Cada una abre con un sello `**Estado de revisión:**` que dice
+  (13 ficheros). Cada una abre con un sello `**Estado de revisión:**` que dice
   cuándo se contrastó contra el árbol:
   - `auth-flow.md`: flujos de autenticación OAuth, PKCE y scraping de sesión,
     reconciliación multi-cuenta.
@@ -42,6 +42,9 @@ relajan y las minas. Empieza por ahí. Este índice no duplica su contenido.
     el merge que conserva fuentes, pertenencias, favoritos y playlists (#383).
   - `metadata-enrichment.md`: enriquecimiento con MusicBrainz, Last.fm y
     AcoustID, y el worker de fondo.
+  - `decisiones-tipadas.md`: diseño de la capa de decisiones tipadas
+    (ADR-0026) — piezas deterministas antes del cierre de la beta y familias
+    con modelo opcional después; nada implementado.
   - `lyrics.md`: el flujo LETRAS — motor por Fuentes con selección secuencial,
     caché negativa, Marcas de borrado, almacenamiento, rutas de lote
     cancelables, karaoke por palabra y el estado real de las piezas que ADR-0017
@@ -95,6 +98,9 @@ relajan y las minas. Empieza por ahí. Este índice no duplica su contenido.
     playlists; capacidad declarada por destino y revisión de dudosos (propuesto).
   - `0016-migracion-ejecucion-y-undo.md`: idempotencia, reanudación, lotes con
     rate limit, journal y undo best-effort (propuesto).
+  - `0026-capa-de-decisiones-tipadas.md`: motores de decisión opcionales
+    (ninguno, local, red propia, API key); la señal nunca decide; todo lo que
+    necesita modelo es post-beta (propuesto).
 - **`APP_FLOW.en.md`**: recorrido de extremo a extremo del flujo actual (en
   inglés): de conectar una cuenta a una descarga verificada en disco.
 - **`design-system.md`**: los 10 temas (4 estándar + 6 de servicio), tokens

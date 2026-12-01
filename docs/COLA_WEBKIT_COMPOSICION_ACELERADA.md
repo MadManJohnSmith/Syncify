@@ -251,10 +251,19 @@ Smoke del 2026-11-24:
 ## WK-04 · precedencia, fallback y bucle de arranque (2026-11-25)
 
 Esta sección fija el contrato que la política no puede invertir. El modelo puro
-vive en `src-tauri/src/webkit_probe/policy.rs` y **no está cableado**: no lee el
-entorno, no escribe ficheros ni construye el webview. #54 conecta la decisión
-antes de crear Tauri; aquí solo se prueba que la precedencia, el fallback y el
-corte del bucle se comportan como se documenta. Los tests están en
+vive en `src-tauri/src/webkit_probe/policy.rs`; desde #54 lo cablea
+`src-tauri/src/webkit_probe/startup.rs` antes de crear Tauri: lee la preferencia
+de la BD en solo lectura, aplica el override de recuperación
+(`--syncify-compatible`, `--syncify-composition-mode=…` o
+`SYNCIFY_COMPOSITION_MODE`), escribe el marcador
+`webkit-composition-attempt.json` junto a la BD antes de un arranque acelerado y
+lo borra cuando la página principal termina de cargar (`on_page_load`). Sin
+preferencia guardada, el modo es `Automático` en Linux (decisión del dueño
+2026-11-30, tras el smoke del Latitude 5420). La sonda solo corre cuando el
+modo pedido es `Automático`; su veredicto concluyente se guarda en
+`webkit-probe-cache.json` por clave de fingerprint y se reutiliza (un
+`Unsupported` caduca a los 7 días), lo que ahorra ~4 s de arranque. Aquí se prueba que la
+precedencia, el fallback y el corte del bucle se comportan como se documenta. Los tests están en
 `src-tauri/src/webkit_probe/tests.rs` y corren con `nextest run -p
 syncify-tauri --lib`, sin GPU, sin webview y sin captura de pantalla.
 
@@ -291,6 +300,7 @@ Una fila sin versión medida lo dice: no se rellena por analogía.
 | Equipo / driver | Sesión · backend | WebKitGTK · Mesa | Evidencia | Lectura para la política |
 |---|---|---|---|---|
 | Dell Latitude 5420, Intel Iris Xe (i5-1145G7); driver y kernel sin medir | KDE/Wayland; AppImage v0.3.0 | sin medir | Abort real `Could not create default EGL display: EGL_BAD_PARAMETER` (2026-10, origen del workaround) | Ruta compatible obligatoria. `Automático` solo puede acelerar allí con sonda positiva y recuperación probada; no hay ninguna medición posterior. |
+| Dell Latitude 5420, Intel Iris Xe (i915), kernel 7.3.6-1-cachyos | KDE/Wayland; AppImage 0.6.2 con `GDK_BACKEND=x11` de AppRun | 2.54.3 · Mesa 26.3.1 | 2026-11-30: la sonda abortaba (SIGABRT) por un fallo propio, no de la GPU: el hijo corría desde su workspace y el WebKit empaquetado no hallaba `././/lib/webkit2gtk-4.1/WebKitNetworkProcess`. Desde `$APPDIR/usr`, 144 frames, `acceleration_policy=always`. La app aislada con composición activa carga `libgallium` en WebKitWebProcess y no aborta en 20 s. `MiniBrowser` del sistema, acelerado en Wayland y X11, sin abort | El abort de v0.3.0 no se reproduce con este stack. Smoke visual del dueño 2026-11-30 con `Automático` (AppImage de prueba con #511/#512): «va mucho mejor» en navegación y scroll, sin parpadeo reportado. |
 | NVIDIA GTX 1050 Ti, driver 580.196.07; kernel 7.3.4-1-cachyos | X11/XWayland `:0` | 2.54.3 · sin registrar | WK-01 2026-11-21: ruta acelerada 0 frames rAF, 0 paints, ventana 0/0 px, `Failed to create GBM buffer` 3/3 | Acelerar sobre X11 en esta máquina no presenta contenido; la sonda debe devolver `Unsupported`, no confiar en `eglinfo`. |
 | NVIDIA GTX 1050 Ti, driver 580.196.07 | Wayland `wayland-1` | 2.54.3 · sin registrar | WK-01: ~58 paints/s sin errores EGL/GBM; captura de ventana no disponible | Señal de composición, no de píxel: el contrato WK-02 la clasifica `Inconclusive`, nunca `Supported`. |
 | Runner de CI con Xvfb (Mesa sin DRI3) | X11 virtual | la del runner | Smoke WK-02 2026-11-24: `supported/content_observed` con 3600 px rojos en ambas capturas | Banco de la suite, no prueba de GPU física; no autoriza aceleración en hardware real. |
