@@ -175,6 +175,24 @@ Hay dos puertas, las dos deterministas:
 Dos ejecuciones seguidas en Gallifrey varían menos de un 5 % en las métricas
 que pasan de 100 ms.
 
+## Accesibilidad y teclado
+
+- **`accessibility_views`**: ejecuta axe-core (devDependency de `ui/`, versión
+  fijada) con las reglas WCAG 2.1 A/AA en cada vista. `scripts/e2e/a11y_baseline.json`
+  es un techo que solo baja: una regla nueva o más nodos de los que había en
+  una vista hacen fallar el escenario.
+
+  Cuando algo mejora, el escenario lo dice en `a11y-better.txt` y el techo se
+  baja con `python -m e2e.a11y --lower-baseline <ejecución>`, que nunca sube
+  una cifra. Al adoptarlo (2026-12-01) quedan 76 nodos de `color-contrast` y
+  1 de `scrollable-region-focusable`.
+- **`keyboard_shortcuts`**: comprueba que Ctrl+1…8 llevan a su vista, que «?»
+  abre la ayuda y Escape la cierra, y que Ctrl+K deja el foco en el campo de
+  búsqueda.
+
+  Las teclas son eventos sintéticos: el recorrido con Tab del navegador
+  (acción por defecto de un evento de confianza) no se prueba así.
+
 ## Escribir un escenario
 
 Un módulo en `scripts/e2e/scenarios/` con:

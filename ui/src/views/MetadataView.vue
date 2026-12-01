@@ -22,7 +22,7 @@
           </div>
 
           <!-- Filter -->
-          <select v-model="filterType" class="px-3 py-2 bg-gray-100 dark:bg-surface-highlight text-gray-900 dark:text-white text-sm rounded-lg border-0 focus:outline-none focus:ring-2 focus:ring-primary/50">
+          <select v-model="filterType" aria-label="Filter tracks" class="px-3 py-2 bg-gray-100 dark:bg-surface-highlight text-gray-900 dark:text-white text-sm rounded-lg border-0 focus:outline-none focus:ring-2 focus:ring-primary/50">
             <option value="all">All Tracks</option>
             <option value="needs_work">Needs Work</option>
             <option value="downloaded">Downloaded Only</option>
@@ -32,7 +32,7 @@
           </select>
 
           <!-- Sort -->
-          <select v-model="sortBy" class="px-3 py-2 bg-gray-100 dark:bg-surface-highlight text-gray-900 dark:text-white text-sm rounded-lg border-0 focus:outline-none focus:ring-2 focus:ring-primary/50">
+          <select v-model="sortBy" aria-label="Sort tracks by" class="px-3 py-2 bg-gray-100 dark:bg-surface-highlight text-gray-900 dark:text-white text-sm rounded-lg border-0 focus:outline-none focus:ring-2 focus:ring-primary/50">
             <option value="title">Title</option>
             <option value="artist">Artist</option>
             <option value="album">Album</option>

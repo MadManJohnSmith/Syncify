@@ -26,7 +26,7 @@ import subprocess  # noqa: E402
 import math  # noqa: E402
 import wave  # noqa: E402
 
-from e2e import audio, client, fixtures, perf, runner, visual_diff  # noqa: E402
+from e2e import a11y, audio, client, fixtures, perf, runner, visual_diff  # noqa: E402
 
 TOKEN = "t" * 24
 
@@ -190,6 +190,21 @@ def _has_jeepney():
     except ImportError:
         return False
     return True
+
+
+class A11yTest(unittest.TestCase):
+    def _found(self, **nodes):
+        return {rule: {"nodes": n, "impact": "serious", "help": "h", "sample": ["x"]} for rule, n in nodes.items()}
+
+    def test_new_rule_or_more_nodes_is_worse_fewer_is_better(self):
+        baseline = {"/v": {"color-contrast": 5, "select-name": 2}}
+        worse, better = a11y.check("/v", self._found(**{"color-contrast": 6, "label": 1}), baseline)
+        self.assertEqual(len(worse), 2)
+        self.assertEqual(sorted(better), ["/v: select-name 2 → 0"])
+
+    def test_baseline_never_has_zero_entries(self):
+        for view, rules in a11y.load_baseline().items():
+            self.assertTrue(all(n > 0 for n in rules.values()), view)
 
 
 class PerfTest(unittest.TestCase):

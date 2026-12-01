@@ -25,6 +25,7 @@
     "@vitest/coverage-v8": "^4.1.11",
     "@vue/test-utils": "^2.4.6",
     "autoprefixer": "^10.4.23",
+    "axe-core": "4.10.3",
     "jsdom": "^27.3.0",
     "postcss": "^8.5.28",
     "tailwindcss": "^4.1.18",
