@@ -135,6 +135,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import { useRefreshOnReactivate } from '@/composables/useRefreshOnReactivate'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { useSyncSettings } from '@/composables/useSyncSettings'
 import { useAccountsStatus, isValidEmail } from '@/composables/useAccountsStatus'
@@ -618,6 +619,9 @@ async function handleServiceConnected(serviceName: string, _displayName: string)
     }
   }
 }
+
+// Cuentas conectadas o desconectadas en Accounts mientras Settings seguía retenida.
+useRefreshOnReactivate(loadServicesAndAccounts)
 
 onMounted(async () => {
   await loadServicesAndAccounts()

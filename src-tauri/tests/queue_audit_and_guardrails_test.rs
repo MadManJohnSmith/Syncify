@@ -874,3 +874,53 @@ async fn test_guardrail_quality_upgrade_uses_extension_for_legacy_rows() {
         Some(QueueGuardrailMatch::AlreadyDownloaded { .. })
     ));
 }
+
+/// Prueba manual 2026-11-30: Downloads releía la cola entera (hasta 50 000
+/// filas) para encontrar las pocas que añadió un job lanzado desde otra vista.
+/// Los ids de la cola son crecientes: `after_id` trae solo lo posterior.
+#[tokio::test]
+async fn get_queue_after_id_returns_only_newer_rows() {
+    use syncify_tauri_lib::commands::queue::perform_get_queue;
+    let db = create_test_db().await;
+    let mut ids = Vec::new();
+    for n in 0..5 {
+        let track_id: i64 =
+            sqlx::query_scalar("INSERT INTO tracks (title) VALUES (?) RETURNING id")
+                .bind(format!("Track {n}"))
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        let id: i64 = sqlx::query_scalar(
+            r#"INSERT INTO download_queue (
+                   track_id, priority, position, status, quality_preference, resumable,
+                   service_id, service_name, target_title, target_artist, allow_fallback
+               ) VALUES (?, 50, ?, 'queued', 'lossless', 1, 3, 'tidal', ?, 'Artist', 0)
+               RETURNING id"#,
+        )
+        .bind(track_id)
+        .bind(n)
+        .bind(format!("Track {n}"))
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        ids.push(id);
+    }
+
+    let all = perform_get_queue(&db, None, None, None).await.unwrap();
+    assert_eq!(all.len(), 5);
+
+    let newer = perform_get_queue(&db, None, None, Some(ids[2]))
+        .await
+        .unwrap();
+    let mut newer_ids: Vec<i64> = newer.iter().map(|item| item.id).collect();
+    newer_ids.sort_unstable();
+    assert_eq!(newer_ids, vec![ids[3], ids[4]]);
+
+    let filtered = perform_get_queue(&db, Some("queued".into()), None, Some(ids[3]))
+        .await
+        .unwrap();
+    assert_eq!(
+        filtered.iter().map(|item| item.id).collect::<Vec<_>>(),
+        vec![ids[4]]
+    );
+}

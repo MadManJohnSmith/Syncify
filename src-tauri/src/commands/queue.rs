@@ -2380,7 +2380,20 @@ pub async fn add_batch_to_queue(
 pub async fn get_queue(
     status_filter: Option<String>,
     limit: Option<i64>,
+    after_id: Option<i64>,
     state: State<'_, AppState>,
+) -> Result<Vec<QueueItem>, String> {
+    perform_get_queue(&state.db, status_filter, limit, after_id).await
+}
+
+/// Filas de la cola. `after_id` limita a las posteriores a ese id (los ids son
+/// crecientes): Downloads lo usa para traer solo las filas que no conoce en vez
+/// de releer la cola entera.
+pub async fn perform_get_queue(
+    db: &crate::DbPool,
+    status_filter: Option<String>,
+    limit: Option<i64>,
+    after_id: Option<i64>,
 ) -> Result<Vec<QueueItem>, String> {
     let limit = match limit {
         Some(0) | None => 50000,
@@ -2404,13 +2417,15 @@ pub async fn get_queue(
                FROM download_queue dq
                LEFT JOIN tracks t ON t.id = dq.track_id
                LEFT JOIN albums al ON al.id = t.album_id
-               WHERE dq.status = ?
+               WHERE dq.status = ? AND (? IS NULL OR dq.id > ?)
                ORDER BY dq.priority DESC, dq.position ASC, dq.created_at ASC
                LIMIT ?"#,
         )
         .bind(status)
+        .bind(after_id)
+        .bind(after_id)
         .bind(limit)
-        .fetch_all(&state.db)
+        .fetch_all(db)
         .await
         .map_err(|e| e.to_string())?
     } else {
@@ -2430,6 +2445,7 @@ pub async fn get_queue(
                FROM download_queue dq
                LEFT JOIN tracks t ON t.id = dq.track_id
                LEFT JOIN albums al ON al.id = t.album_id
+               WHERE ? IS NULL OR dq.id > ?
                ORDER BY
                    CASE dq.status
                        WHEN 'downloading' THEN 1
@@ -2440,8 +2456,10 @@ pub async fn get_queue(
                    dq.priority DESC, dq.position ASC, dq.created_at ASC
                LIMIT ?"#,
         )
+        .bind(after_id)
+        .bind(after_id)
         .bind(limit)
-        .fetch_all(&state.db)
+        .fetch_all(db)
         .await
         .map_err(|e| e.to_string())?
     };

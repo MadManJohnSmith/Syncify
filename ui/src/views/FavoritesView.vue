@@ -19,6 +19,7 @@ import { useRouter } from 'vue-router'
 import { getFavoritesAlbums, getFavoritesArtists, getAlbum } from '@/api/library'
 import type { FavoriteAlbumItem, FavoriteArtistItem } from '@/api/library'
 import { getServices } from '@/api/accounts'
+import { useEventBus, TauriEvents } from '@/composables/useEventBus'
 import type { Service } from '@/api/types'
 import {
   createDownloadJob,
@@ -277,6 +278,10 @@ onMounted(() => {
   void loadServices()
   reload()
 })
+
+// Una sincronización de favoritos lanzada desde Accounts (o la automática)
+// termina con esta vista abierta: sin esto mostraba la lista anterior.
+void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
 </script>
 
 <template>
