@@ -8,8 +8,11 @@ mod child;
 mod environment;
 pub mod policy;
 mod report;
+pub mod startup;
 mod supervisor;
 
+#[cfg(test)]
+mod startup_tests;
 #[cfg(test)]
 mod tests;
 

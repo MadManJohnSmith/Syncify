@@ -74,15 +74,35 @@ fn main() {
     // They have to be set here, in-process: the WebKit UI process inherits the
     // environment when it is spawned, and asking users to export a variable is
     // not an acceptable install experience.
+    //
+    // #54: esa ruta compatible ya no es incondicional. La decide la política
+    // (override de recuperación > preferencia de Settings > sonda), y por
+    // defecto sigue siendo la compatible. Un arranque acelerado deja un
+    // marcador que solo se borra cuando la página principal carga.
     #[cfg(target_os = "linux")]
-    for var in [
-        "WEBKIT_DISABLE_DMABUF_RENDERER",
-        "WEBKIT_DISABLE_COMPOSITING_MODE",
-    ] {
-        if std::env::var_os(var).is_none() {
-            std::env::set_var(var, "1");
-        }
-    }
+    let startup_rendering = {
+        let data_dir = webkit_probe::startup::app_local_data_dir();
+        let preference = data_dir
+            .clone()
+            .and_then(|dir| db::existing_db_path_for_logging(dir, std::env::current_exe().ok()))
+            .and_then(|path| rt.block_on(webkit_probe::startup::read_persisted_mode(&path)));
+        let rendering = webkit_probe::startup::StartupRendering::resolve(
+            webkit_probe::startup::StartupInputs {
+                override_mode: webkit_probe::policy::launch_override(),
+                preference,
+                probe: webkit_probe_report.outcome(),
+                fingerprint_complete: webkit_probe_report.fingerprint_complete(),
+                fingerprint: webkit_probe_report.fingerprint_key(),
+                ledger_path: data_dir
+                    .filter(|dir| dir.is_dir())
+                    .map(|dir| dir.join(webkit_probe::startup::LEDGER_FILE)),
+            },
+        );
+        rendering.apply_environment();
+        std::sync::Arc::new(rendering)
+    };
+    #[cfg(target_os = "linux")]
+    let page_load_rendering = startup_rendering.clone();
 
     // Create worker state (active by default for background queue execution)
     let worker_state = DownloadWorkerState::new(2); // 2 concurrent downloads
@@ -103,6 +123,15 @@ fn main() {
         // Ítem 32: notificaciones nativas del escritorio, respetando la
         // preferencia del usuario (`notifications_enabled` en tray.rs).
         .plugin(tauri_plugin_notification::init())
+        // #54: la página principal cargó; un arranque acelerado llegó a la UI.
+        .on_page_load(move |_webview, payload| {
+            #[cfg(target_os = "linux")]
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
+                page_load_rendering.mark_ui_reached();
+            }
+            #[cfg(not(target_os = "linux"))]
+            let _ = payload;
+        })
         .setup(move |app| {
             // Initialize database using AppHandle inside setup
             let init_handle = app.handle().clone();
@@ -140,14 +169,17 @@ fn main() {
             // el bloque de arriba se perdía sin llegar al log de arranque.
             #[cfg(target_os = "linux")]
             tracing::info!(
+                mode = startup_rendering.decision.mode.as_str(),
+                route = startup_rendering.decision.route.as_str(),
+                reason = startup_rendering.decision.reason,
                 dmabuf_disabled = std::env::var("WEBKIT_DISABLE_DMABUF_RENDERER").as_deref() == Ok("1"),
                 compositing_disabled =
                     std::env::var("WEBKIT_DISABLE_COMPOSITING_MODE").as_deref() == Ok("1"),
-                "WebKit rendering: EGL-independent path configured"
+                "WebKit rendering: composition policy applied"
             );
 
-            // WK-02: la sonda ya terminó antes de construir Tauri; aquí solo se
-            // registra su veredicto. Todavía no cambia la política Compatible (#54).
+            // WK-02: la sonda ya terminó antes de construir Tauri; aquí se
+            // registra su veredicto, que la política de #54 ya consumió.
             #[cfg(target_os = "linux")]
             webkit_probe::log_report(&webkit_probe_report);
 
