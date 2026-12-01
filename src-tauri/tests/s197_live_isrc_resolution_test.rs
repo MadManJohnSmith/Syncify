@@ -91,11 +91,10 @@ fn query_param(query: &str, key: &str) -> Option<String> {
     })
 }
 
-/// Search response whose single hit carries `queried_isrc` as its own ISRC, so
-/// `search_by_isrc` finds an exact identity match for whatever code the test uses.
+/// `/v1/tracks?isrc=` response whose single hit carries `queried_isrc` as its
+/// own ISRC. Real shape: `items` at the root, not under `tracks` (#543).
 fn s197_hit_body(queried_isrc: &str) -> String {
     serde_json::json!({
-        "tracks": {
             "totalNumberOfItems": 1,
             "items": [{
                 "id": 4242,
@@ -114,7 +113,6 @@ fn s197_hit_body(queried_isrc: &str) -> String {
                 "trackNumber": 1,
                 "volumeNumber": 1
             }]
-        }
     })
     .to_string()
 }
@@ -162,10 +160,8 @@ fn s197_duplicate_isrc_body(queried_isrc: &str, contradicted_only: bool) -> Stri
         }));
     }
     serde_json::json!({
-        "tracks": {
-            "totalNumberOfItems": items.len(),
-            "items": items
-        }
+        "totalNumberOfItems": items.len(),
+        "items": items
     })
     .to_string()
 }
@@ -314,12 +310,13 @@ async fn s197_live_isrc_resolution_scenarios() {
     // ---------- Phase (i): Tidal exact-ISRC hit ----------
     let hit_responder: Responder = Arc::new(|target: &str| {
         assert!(
-            split_target(target).0.ends_with("/search/tracks"),
-            "mock must only see search requests, got {}",
+            split_target(target).0.ends_with("/tracks")
+                && !split_target(target).0.ends_with("/search/tracks"),
+            "the ISRC lookup must use the catalogue filter, got {}",
             target
         );
-        // Echo the searched ISRC as the hit's own ISRC (exact identity match).
-        let queried = query_param(split_target(target).1, "query").unwrap_or_default();
+        // Echo the looked-up ISRC as the hit's own ISRC (exact identity match).
+        let queried = query_param(split_target(target).1, "isrc").unwrap_or_default();
         (200, s197_hit_body(&queried))
     });
     let (base_hit, requests_hit) = spawn_mock_tidal(hit_responder).await;
@@ -359,7 +356,7 @@ async fn s197_live_isrc_resolution_scenarios() {
 
     // ---------- Phase (i-bis): duplicate ISRC — never lock the contradicted hit (#607) ----------
     let dup_responder: Responder = Arc::new(|target: &str| {
-        let queried = query_param(split_target(target).1, "query").unwrap_or_default();
+        let queried = query_param(split_target(target).1, "isrc").unwrap_or_default();
         (200, s197_duplicate_isrc_body(&queried, false))
     });
     let (base_dup, requests_dup) = spawn_mock_tidal(dup_responder).await;
@@ -397,7 +394,7 @@ async fn s197_live_isrc_resolution_scenarios() {
 
     // ---------- Phase (i-ter): every same-ISRC hit contradicts → nothing locked ----------
     let allwrong_responder: Responder = Arc::new(|target: &str| {
-        let queried = query_param(split_target(target).1, "query").unwrap_or_default();
+        let queried = query_param(split_target(target).1, "isrc").unwrap_or_default();
         (200, s197_duplicate_isrc_body(&queried, true))
     });
     let (base_allwrong, requests_allwrong) = spawn_mock_tidal(allwrong_responder).await;
@@ -441,7 +438,7 @@ async fn s197_live_isrc_resolution_scenarios() {
     let miss_responder: Responder = Arc::new(|_target: &str| {
         (
             200,
-            serde_json::json!({"tracks": {"totalNumberOfItems": 0, "items": []}}).to_string(),
+            serde_json::json!({"totalNumberOfItems": 0, "items": []}).to_string(),
         )
     });
     let (base_miss, requests_miss) = spawn_mock_tidal(miss_responder).await;
