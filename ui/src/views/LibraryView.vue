@@ -1657,7 +1657,7 @@ import { useVirtualWindow } from '@/composables/useVirtualWindow'
 import { useTrackBrowser } from '@/composables/useTrackBrowser'
 import { pageQueryKey, usePagedQueryCache } from '@/composables/usePagedQueryCache'
 import { invalidateLibraryPages, onLibraryPagesInvalidated } from '@/composables/libraryCacheInvalidation'
-import { useLibraryCacheInvalidation } from '@/composables/useLibraryCacheInvalidation'
+import { useLibraryCacheInvalidation, isTerminalDownloadEvent } from '@/composables/useLibraryCacheInvalidation'
 import { useEnrichmentProgress } from '@/composables/useEnrichmentProgress'
 import {
   buildLibraryUrlQuery,
@@ -4317,8 +4317,10 @@ onMounted(async () => {
   eventBus.on(TauriEvents.MB_DUMP_PROGRESS, (progress: MbDumpProgress) => {
     mbDumpProgressLine.value = `${progress.table}: ${progress.rows}/${progress.expected} rows`
   })
-  eventBus.on(TauriEvents.DOWNLOAD_PROGRESS, async () => {
-    fetchQueueStats()
+  // Un tick de bytes no cambia los contadores; el sondeo de 4 s cubre el
+  // avance en vivo. Oculta, ni eso: onActivated relee.
+  eventBus.on(TauriEvents.DOWNLOAD_PROGRESS, (payload: { status?: unknown; terminal?: unknown }) => {
+    if (viewActive && isTerminalDownloadEvent(payload)) void fetchQueueStats()
   })
   // L05 (#102): los eventos del runner son agregados (uno por bloque / final);
   // la barra de lote muestra el avance sin una fila por pista.

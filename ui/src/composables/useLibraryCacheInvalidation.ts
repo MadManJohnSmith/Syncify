@@ -36,6 +36,17 @@ const TERMINAL_DOWNLOAD_STATUSES = new Set([
 ])
 
 /**
+ * `syncify:download_progress` llega hasta 4 veces por segundo y pista (ticks
+ * de bytes). Solo el aviso final cambia algo persistido: quien relea la BD o
+ * escriba en un registro debe filtrar con esto.
+ */
+export function isTerminalDownloadEvent(payload: { status?: unknown; terminal?: unknown } | null | undefined): boolean {
+    if (!payload) return false
+    if (payload.terminal === true) return true
+    return typeof payload.status === 'string' && TERMINAL_DOWNLOAD_STATUSES.has(payload.status)
+}
+
+/**
  * Registra la matriz de eventos mientras viva el componente actual (el bus
  * limpia sus listeners al desmontar). Llamarlo desde una vista de biblioteca.
  */
@@ -50,9 +61,7 @@ export function useLibraryCacheInvalidation(): void {
 
     void eventBus.on(TauriEvents.DOWNLOAD_PROGRESS, (payload: { status?: unknown; terminal?: unknown }) => {
         // El evento se emite por tick de bytes: solo un final cambia la fila.
-        const status = typeof payload?.status === 'string' ? payload.status : ''
-        const terminal = payload?.terminal === true
-        if (terminal || TERMINAL_DOWNLOAD_STATUSES.has(status)) {
+        if (isTerminalDownloadEvent(payload)) {
             invalidateLibraryPages('download')
         }
     })
