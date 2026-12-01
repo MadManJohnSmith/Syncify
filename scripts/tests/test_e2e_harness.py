@@ -131,7 +131,9 @@ class RunnerTest(unittest.TestCase):
             artifacts = Path(tmp)
             (artifacts / "logs").mkdir()
             (artifacts / "terminal.log").write_text(
-                "\x1b[31m ERROR\x1b[0m db: boom\n INFO fine\n ERROR expected: offline\n"
+                "2026-12-01T00:00:00Z \x1b[31mERROR\x1b[0m db: boom\n2026-12-01T00:00:01Z  INFO fine\n"
+                "2026-12-01T00:00:02Z ERROR expected: offline\n"
+                "2026-12-01T00:00:03Z  WARN pip auto-install failed: ERROR: No matching distribution\n"
                 "thread 'main' panicked at src/x.rs:1\n",
                 encoding="utf-8",
             )

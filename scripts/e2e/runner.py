@@ -36,7 +36,10 @@ from . import scenarios as scenarios_pkg
 from .session import Session, SessionConfig
 
 SCRIPTS = Path(__file__).resolve().parents[1]
-LOG_FAILURE = re.compile(r"\b(ERROR|panicked at)\b")
+# El nivel del evento, no la palabra suelta: un WARN que cita «ERROR:» de pip
+# no es un error de la app. Formato de terminal (`<fecha> ERROR destino: …`),
+# formato de fichero (`[ERROR]`) y pánicos.
+LOG_FAILURE = re.compile(r"^\S+\s+ERROR\s|\[ERROR\]|panicked at")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 
