@@ -379,6 +379,15 @@ async fn create_stderr(path: PathBuf) -> Result<File, String> {
     }
 }
 
+/// Directorio de trabajo del hijo: el del proceso padre. En el AppImage,
+/// AppRun deja `$APPDIR/usr` y el WebKit empaquetado resuelve sus subprocesos
+/// (`././/lib/webkit2gtk-4.1/WebKitNetworkProcess`) relativos a él; desde el
+/// workspace el hijo abortaba y la sonda negaba una GPU que funciona. El
+/// aislamiento no depende del cwd: HOME, XDG_* y TMPDIR apuntan al workspace.
+fn child_working_dir(parent: Option<PathBuf>, workspace: &Path) -> PathBuf {
+    parent.unwrap_or_else(|| workspace.to_path_buf())
+}
+
 fn diagnostics_from_bytes(bytes: &[u8]) -> Vec<String> {
     let text = String::from_utf8_lossy(bytes);
     [
@@ -386,6 +395,10 @@ fn diagnostics_from_bytes(bytes: &[u8]) -> Vec<String> {
         ("Failed to create GBM buffer", "gbm-buffer-failed"),
         ("Aborting", "webkit-abort"),
         ("Cannot open display", "display-unavailable"),
+        (
+            "Unable to spawn a new child process",
+            "webkit-subprocess-spawn-failed",
+        ),
     ]
     .into_iter()
     .filter_map(|(needle, label)| text.contains(needle).then_some(label.to_string()))
@@ -526,7 +539,10 @@ async fn run_probe(backend: Backend, fingerprint: EnvironmentFingerprint) -> Pro
         .arg(CHILD_FLAG)
         .arg(&result_path)
         .arg(backend.as_str())
-        .current_dir(&workspace.root)
+        .current_dir(child_working_dir(
+            std::env::current_dir().ok(),
+            &workspace.root,
+        ))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::from(stderr_file));
