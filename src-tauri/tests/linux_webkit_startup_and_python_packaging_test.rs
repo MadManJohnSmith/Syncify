@@ -217,7 +217,7 @@ fn linux_probe_child_bypasses_app_initialization_and_compatibility_defaults() {
 fn linux_startup_finishes_the_probe_before_building_tauri_and_logs_it() {
     let src = read_src("src/main.rs");
     let probe_at = src
-        .find("webkit_probe::probe_startup")
+        .find("webkit_probe::probe_for_mode")
         .expect("El arranque de Linux ejecuta la sonda supervisada");
     let hardening_at = src
         .find("WEBKIT HARDENING")
