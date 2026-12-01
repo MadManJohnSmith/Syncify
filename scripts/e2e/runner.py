@@ -9,7 +9,10 @@ en un namespace sin red. Cada escenario es un módulo de `e2e/scenarios/` con:
 - docstring: qué comprueba (sale en el informe);
 - `TAGS`: conjunto de etiquetas (`smoke` entra en CI);
 - `seed(session)` opcional: prepara la BD antes del primer arranque;
-- `run(session, app)`: los pasos. Un `assert` o `StepFailure` lo hace fallar.
+- `run(session, app)`: los pasos. Un `assert` o `StepFailure` lo hace fallar;
+- `KNOWN_ISSUE = "#NNN"` opcional: fallo conocido con issue abierto. Se
+  informa como `xfail` sin tumbar la ejecución, y como `xpass` (que sí la
+  tumba) cuando empieza a pasar, para que se quite la marca.
 
 Al terminar, cualquier error de consola de la vista web o línea ERROR/panic
 del log de la app también lo hace fallar. Los artefactos (capturas, logs,
@@ -114,7 +117,8 @@ def run_one(name: str, module: ModuleType, binary: Path, out: Path, size: tuple[
     session = Session(SessionConfig(binary=binary, artifacts=artifacts, root=artifacts / "sandbox", size=size,
                                     env=dict(getattr(module, "ENV", {})),
                                     audio=bool(getattr(module, "AUDIO", False)),
-                                    desktop=bool(getattr(module, "DESKTOP", False))))
+                                    desktop=bool(getattr(module, "DESKTOP", False)),
+                                    data_tmpfs_kb=getattr(module, "DATA_TMPFS_KB", None)))
     started = time.monotonic()
     failure: str | None = None
     try:
@@ -146,9 +150,19 @@ def run_one(name: str, module: ModuleType, binary: Path, out: Path, size: tuple[
         failure = f"{len(result.console_errors)} errores en la consola de la vista web"
     if failure is None and result.log_errors:
         failure = f"{len(result.log_errors)} líneas ERROR/panic en el log de la app"
-    result.status = "failed" if failure else "passed"
-    result.error = failure
-    if failure is None:
+    known = getattr(module, "KNOWN_ISSUE", None)
+    if known and failure:
+        # Fallo conocido con issue abierto: se informa, no tumba la ejecución.
+        result.status = "xfail"
+        result.error = f"{known}: {failure}"
+    elif known:
+        # Ya pasa: hay que quitar KNOWN_ISSUE y cerrar el issue.
+        result.status = "xpass"
+        result.error = f"pasa pese a KNOWN_ISSUE = {known}: quita la marca y cierra el issue"
+    else:
+        result.status = "failed" if failure else "passed"
+        result.error = failure
+    if result.status == "passed":
         # El árbol desechable pesa (BD, caches de WebKit): solo se guarda si falló.
         subprocess.run(["rm", "-rf", str(artifacts / "sandbox")], check=False)
     return result
@@ -159,14 +173,14 @@ def write_report(out: Path, results: list[Result]) -> None:
                                      encoding="utf-8")
     lines = ["# Informe e2e", "", "| Escenario | Estado | Duración | Detalle |", "|---|---|---|---|"]
     for r in results:
-        mark = "✅" if r.status == "passed" else "❌"
+        mark = {"passed": "✅", "xfail": "🟡"}.get(r.status, "❌")
         lines.append(f"| `{r.name}` | {mark} {r.status} | {r.duration_s} s | {(r.error or r.description).replace('|', '/')} |")
     measured = [r for r in results if r.perf]
     if measured:
         lines += ["", "## Rendimiento", "", "| Escenario | Métrica | Valor |", "|---|---|---|"]
         lines += [f"| `{r.name}` | {k} | {v} |" for r in measured for k, v in sorted(r.perf.items())]
     for r in results:
-        if r.status == "passed":
+        if r.status in ("passed", "xfail"):
             continue
         lines += ["", f"## {r.name}", "", f"- Error: {r.error}", f"- Artefactos: `{r.artifacts}`"]
         lines += [f"- Consola: {e}" for e in r.console_errors[:20]]
@@ -210,8 +224,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  {result.status} en {result.duration_s} s" + (f": {result.error}" if result.error else ""), flush=True)
         results.append(result)
         write_report(args.out, results)
-    failed = [r for r in results if r.status != "passed"]
-    print(f"\n{len(results) - len(failed)}/{len(results)} escenarios correctos. Informe: {args.out / 'REPORT.md'}")
+    failed = [r for r in results if r.status not in ("passed", "xfail")]
+    known = [r for r in results if r.status == "xfail"]
+    extra = f" ({len(known)} fallos conocidos con issue)" if known else ""
+    print(f"\n{len(results) - len(failed)}/{len(results)} escenarios correctos{extra}. Informe: {args.out / 'REPORT.md'}")
     visual_failed = False
     if args.baseline:
         diffs = visual_diff.diff_runs(args.baseline, args.out, args.out / "visual-diff", args.visual_threshold)

@@ -50,6 +50,6 @@ done
 cd "$repo/scripts"
 cmd=("$python" -m e2e --binary "$binary" "${runner_args[@]}")
 if [ "$offline" = 1 ]; then
-  exec unshare -rn sh -c 'ip link set lo up && exec "$@"' sh "${cmd[@]}"
+  exec unshare -rnm sh -c 'ip link set lo up && exec "$@"' sh "${cmd[@]}"
 fi
 exec "${cmd[@]}"

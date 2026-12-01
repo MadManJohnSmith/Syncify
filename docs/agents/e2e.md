@@ -194,6 +194,26 @@ que pasan de 100 ms.
   Las teclas son eventos sintéticos: el recorrido con Tab del navegador
   (acción por defecto de un evento de confianza) no se prueba así.
 
+## Fallos duros
+
+Etiqueta `failures`: corren cada noche, salvo `crash_recovery_queue`, que va en
+`smoke`.
+
+| Escenario | Qué provoca | Qué exige |
+|---|---|---|
+| `crash_recovery_queue` | Arranque con descargas en `downloading` y un journal abierto, y una fila corrupta que apunta a un fichero de la biblioteca | Ninguna fila queda colgada, el journal se cierra y **no se borra nada fuera del staging** |
+| `kill9_mid_write` | SIGKILL en mitad de `reset_database` sobre 20 000 pistas | `integrity_check` ok; la operación quedó entera o no quedó |
+| `db_locked_at_start` | Otro proceso con `BEGIN EXCLUSIVE` 8 s durante el arranque | La app espera y funciona al liberarse |
+| `db_corrupt_at_start` | Páginas de la BD sobrescritas | La app no se cae en silencio y conserva el fichero (#559) |
+| `disk_full` | Carpeta de datos en un tmpfs lleno (`DATA_TMPFS_KB`; `tools/e2e.sh` corre bajo `unshare -rnm`) | Arranca o avisa, y la BD no se corrompe (#559) |
+| `second_instance` | Otra instancia sobre el mismo perfil | No quedan dos procesos escribiendo la misma BD (#560) |
+
+`KNOWN_ISSUE = "#NNN"` marca un escenario cuyo fallo tiene issue abierto:
+
+- el informe lo muestra como `xfail` (🟡) y no tumba la ejecución;
+- si empieza a pasar sale `xpass`, que sí la tumba, para quitar la marca y
+  cerrar el issue.
+
 ## Escribir un escenario
 
 Un módulo en `scripts/e2e/scenarios/` con:

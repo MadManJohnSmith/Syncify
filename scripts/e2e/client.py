@@ -43,8 +43,11 @@ class Bridge:
         return response.get("value")
 
     def close(self) -> None:
+        # La app puede haber muerto (SIGKILL, disco lleno): cerrar nunca debe fallar.
         try:
             self._file.close()
+        except OSError:
+            pass
         finally:
             self._sock.close()
 

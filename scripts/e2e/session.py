@@ -55,6 +55,7 @@ class SessionConfig:
     boot_timeout: float = 90.0
     audio: bool = False
     desktop: bool = False
+    data_tmpfs_kb: int | None = None
 
 
 class SessionError(RuntimeError):
@@ -81,6 +82,7 @@ class Session:
         self._dbus_address: str | None = None
         self._token = secrets.token_urlsafe(24)
         self.launches = 0
+        self._tmpfs_mounted = False
         self.timings: list[dict] = []
 
     @property
@@ -105,6 +107,14 @@ class Session:
         for d in (self.home, self.data_dir, self.log_dir, self.runtime_dir, self.config.artifacts):
             d.mkdir(parents=True, exist_ok=True)
         self.runtime_dir.chmod(0o700)
+        if self.config.data_tmpfs_kb and not self._tmpfs_mounted:
+            # Disco lleno simulado: la carpeta de datos es un tmpfs diminuto. Exige un
+            # namespace de montaje propio (tools/e2e.sh corre bajo `unshare -rnm`).
+            done = subprocess.run(["mount", "-t", "tmpfs", "-o", f"size={self.config.data_tmpfs_kb}k",
+                                   "tmpfs", str(self.data_dir)], capture_output=True, text=True)
+            if done.returncode != 0:
+                raise SessionError(f"no se pudo montar el tmpfs (¿sin `unshare -m`?): {done.stderr.strip()}")
+            self._tmpfs_mounted = True
         if self.config.seed_db and not self.db_path.exists():
             shutil.copy2(self.config.seed_db, self.db_path)
 
@@ -247,6 +257,29 @@ class Session:
             stack.extend(children.get(pid, []))
         return round(total / 1024, 1)
 
+    def kill_app(self) -> None:
+        """SIGKILL a la app y a su grupo (WebKit, puentes): un corte de luz, sin cierre ordenado."""
+        if self._proc:
+            os.killpg(self._proc.pid, signal.SIGKILL)
+            self._proc.wait()
+            self._proc = None
+        if self._bridge:
+            try:
+                self._bridge.close()
+            except OSError:
+                pass
+            self._bridge = None
+        self.app = None
+
+    def spawn_extra_instance(self, log_name: str = "second-instance.log") -> subprocess.Popen:
+        """Lanza otra instancia de la app sobre el mismo HOME (sin puente)."""
+        env = {**self.base_env(), "RUST_LOG": self.config.rust_log, "SYNCIFY_LOG_DIR": str(self.log_dir)}
+        log = open(self.config.artifacts / log_name, "w", encoding="utf-8")
+        proc = subprocess.Popen([str(self.config.binary)], env=env, cwd=REPO,
+                                stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        log.close()
+        return proc
+
     def app_running(self) -> bool:
         return self._proc is not None and self._proc.poll() is None
 
@@ -286,7 +319,16 @@ class Session:
         return self.launch()
 
     def stop(self) -> None:
-        self.quit_app()
+        """Desmonta la sesión entera aunque algún paso falle: nada debe quedar vivo."""
+        try:
+            self.quit_app()
+        except Exception:  # noqa: BLE001 - el resto del desmontaje va igual
+            if self._proc:
+                try:
+                    os.killpg(self._proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                self._proc = None
         if self.audio:
             self.audio.stop()
             self.audio = None
@@ -298,6 +340,9 @@ class Session:
                 except subprocess.TimeoutExpired:
                     proc.kill()
         self._watcher = self._dbus = self._xvfb = None
+        if self._tmpfs_mounted:
+            subprocess.run(["umount", "-l", str(self.data_dir)], capture_output=True)
+            self._tmpfs_mounted = False
 
     # -- servicios de la sesión -------------------------------------------
     def _start_xvfb(self) -> None:
@@ -319,7 +364,7 @@ class Session:
         config.write_text(DBUS_CONFIG.format(socket=self.runtime_dir / "bus"), encoding="utf-8")
         self._dbus = subprocess.Popen(
             ["dbus-daemon", f"--config-file={config}", "--nofork", "--nosyslog", "--print-address=1"],
-            stdout=subprocess.PIPE, text=True, env=env,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env=env,
         )
         assert self._dbus.stdout is not None
         address = self._dbus.stdout.readline().strip()

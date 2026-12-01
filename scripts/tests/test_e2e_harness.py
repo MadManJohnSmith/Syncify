@@ -129,6 +129,12 @@ class RunnerTest(unittest.TestCase):
                 self.assertTrue(callable(getattr(module, "run", None)), "falta run()")
                 self.assertIsInstance(getattr(module, "TAGS", None), set)
 
+    def test_known_issue_marks_name_an_issue(self):
+        for name, module in runner.discover().items():
+            known = getattr(module, "KNOWN_ISSUE", None)
+            if known is not None:
+                self.assertRegex(known, r"^#\d+$", name)
+
     def test_select_by_tag_and_rejects_unknown(self):
         found = runner.discover()
         smoke = runner.select(found, [], ["smoke"])
