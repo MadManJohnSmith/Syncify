@@ -109,21 +109,23 @@ pub fn identity_score(
     score
 }
 
-/// Release agreement, `0..=3`: album title (2) and track number on that
-/// album (1). Weighted below every identity point by the caller, so it only
-/// breaks ties between copies of the same recording.
+/// Release agreement, `0..=3`. The exact expected album earns 2, plus 1 at
+/// the expected track number; a fuzzy album match (an edition or reissue such
+/// as "Supernature (20th Anniversary Deluxe Edition)") earns only 1, so it
+/// never outranks the exact album. Weighted below every identity point by the
+/// caller: it only breaks ties between copies of the same recording.
 fn release_score(expected: &IdentityCandidate, candidate: &IdentityCandidate) -> u32 {
     let (Some(want), Some(got)) = (expected.album.as_deref(), candidate.album.as_deref()) else {
         return 0;
     };
-    if !title_matches(want, got) {
-        return 0;
+    if want.trim().to_lowercase() == got.trim().to_lowercase() {
+        let same_position = matches!(
+            (expected.track_number, candidate.track_number),
+            (Some(a), Some(b)) if a == b
+        );
+        return 2 + u32::from(same_position);
     }
-    let same_position = matches!(
-        (expected.track_number, candidate.track_number),
-        (Some(a), Some(b)) if a == b
-    );
-    2 + u32::from(same_position)
+    u32::from(title_matches(want, got))
 }
 
 /// Pick the best same-ISRC catalogue hit for the expected recording.
@@ -327,5 +329,31 @@ mod tests {
         let b = IdentityCandidate::new("Intro", "The xx", 127_000)
             .with_release(Some("Coexist".into()), Some(1));
         assert_eq!(pick_identity_candidate_for(&expected, &[a, b]), Some(0));
+    }
+
+    /// Revisión de #548: una reedición en el mismo número de pista no gana a
+    /// la copia exacta del álbum aunque esta esté en otra posición.
+    #[test]
+    fn exact_album_beats_a_reissue_at_the_same_track_number() {
+        let expected = IdentityCandidate::new("Number 1", "Goldfrapp", 203_000)
+            .with_release(Some("Supernature".into()), Some(11));
+        let reissue = IdentityCandidate::new("Number 1", "Goldfrapp", 203_000).with_release(
+            Some("Supernature (20th Anniversary Deluxe Edition)".into()),
+            Some(11),
+        );
+        let exact = IdentityCandidate::new("Number 1", "Goldfrapp", 203_000)
+            .with_release(Some("Supernature".into()), Some(3));
+        let compilation = IdentityCandidate::new("Number 1", "Goldfrapp", 203_000)
+            .with_release(Some("The Singles".into()), Some(11));
+
+        assert_eq!(
+            pick_identity_candidate_for(&expected, &[reissue.clone(), exact]),
+            Some(1)
+        );
+        // Sin la copia exacta, la reedición sigue ganando a la recopilación.
+        assert_eq!(
+            pick_identity_candidate_for(&expected, &[compilation, reissue]),
+            Some(1)
+        );
     }
 }
