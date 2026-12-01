@@ -169,6 +169,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--size", default="1600x1000", help="tamaño de la ventana, p. ej. 1280x800")
     parser.add_argument("--list", action="store_true", help="lista los escenarios y sale")
     args = parser.parse_args(argv)
+    # La consola de Windows usa cp1252: sin esto, «→» o «✅» tumban el runner.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
 
     chosen = select(discover(), args.names, args.tag)
     if args.list:
