@@ -125,13 +125,25 @@ if (!window.__e2e) {
         if (!clipped) issues.push({ kind: 'overflows-viewport', el: describe(el) });
       }
       const s = getComputedStyle(el);
-      if (el.children.length === 0 && norm(el.innerText) && s.overflow === 'hidden' &&
+      if (r.width >= 4 && r.height >= 4 && el.children.length === 0 && norm(el.innerText) && s.overflow === 'hidden' &&
           s.textOverflow !== 'ellipsis' && el.scrollWidth > el.clientWidth + 2 && s.whiteSpace === 'nowrap') {
         issues.push({ kind: 'text-clipped', el: describe(el) });
       }
     }
+    // Un icono de Material Symbols cuya ligadura no existe en la fuente se
+    // pinta como su nombre en texto: mucho más ancho que alto.
+    for (const el of document.querySelectorAll('.material-symbols-outlined, .material-symbols-rounded, .material-icons')) {
+      if (!visible(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width > r.height * 1.6 && norm(el.innerText).length > 2) {
+        issues.push({ kind: 'broken-icon', el: describe(el) });
+      }
+    }
+    // Cada control se desplaza antes a la vista: uno que solo queda bajo la
+    // barra de estado hasta hacer scroll no es un fallo, uno que sigue tapado sí.
     for (const el of document.querySelectorAll('button, a, [role=button]')) {
       if (!visible(el)) continue;
+      el.scrollIntoView({ block: 'center', inline: 'nearest' });
       const r = el.getBoundingClientRect();
       const cx = r.x + r.width / 2;
       const cy = r.y + r.height / 2;
@@ -144,5 +156,17 @@ if (!window.__e2e) {
     return issues;
   }
 
-  window.__e2e = { errors, visible, find, findAll, describe, click, type, press, layoutIssues, norm };
+  // Cierra avisos transitorios (el «Pro tip» de atajos) para que no tapen
+  // controles en capturas y comprobaciones de maquetación.
+  function dismissHints() {
+    let closed = 0;
+    for (const box of document.querySelectorAll('div')) {
+      if (!visible(box) || !/Pro tip/.test(box.innerText || '') || box.innerText.length > 200) continue;
+      const button = Array.from(box.querySelectorAll('button')).find((b) => norm(b.innerText) === 'close');
+      if (button) { button.click(); closed += 1; }
+    }
+    return closed;
+  }
+
+  window.__e2e = { errors, visible, find, findAll, describe, click, type, press, layoutIssues, dismissHints, norm };
 }

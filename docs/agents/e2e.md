@@ -65,6 +65,32 @@ simetría de eventos no lo ven.
 - `layoutIssues()`: desbordes de la ventana, texto recortado y controles
   tapados por otro elemento en su centro.
 
+## Maquetación y diff visual
+
+Hay dos comprobaciones visuales y ninguna necesita a una persona ni a un
+modelo.
+
+- **`layout_responsive`**: recorre todas las vistas a 1280×800, 1600×1000 y
+  1920×1080 y falla con cualquiera de estos problemas geométricos:
+  - un control cuyo centro pertenece a otro elemento, incluso después de
+    desplazarlo a la vista;
+  - un elemento que sale de la ventana sin un contenedor con scroll;
+  - scroll horizontal en la página;
+  - un icono de Material Symbols sin glifo en la fuente.
+
+  El texto recortado sin elipsis queda en `layout.json` como aviso.
+- **`--baseline <ejecución anterior>`**: compara cada captura con la del mismo
+  nombre (`scripts/e2e/visual_diff.py`, `compare -metric AE` de ImageMagick).
+  Escribe una imagen de diferencias y el informe `VISUAL.md` (en la carpeta `visual-diff` de la salida), y falla si una
+  captura cambia más del umbral (0,5 % por defecto). Antes de cada captura se
+  congelan las animaciones. Solo es fiable entre ejecuciones de la misma
+  máquina y con el mismo tamaño de ventana.
+
+  ```bash
+  git stash; tools/e2e.sh --tag visual --out /tmp/antes; git stash pop
+  tools/e2e.sh --tag visual --baseline /tmp/antes   # ¿mi cambio tocó otras vistas?
+  ```
+
 ## Escribir un escenario
 
 Un módulo en `scripts/e2e/scenarios/` con:

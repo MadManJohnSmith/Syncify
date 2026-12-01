@@ -6,9 +6,11 @@
 
       <!-- Toolbar -->
       <div class="px-4 py-3 border-b border-gray-200 dark:border-border-dark shrink-0">
-        <div class="flex items-center gap-3">
+        <!-- #553: la columna mide 35-40 % de la ventana; sin wrap los botones se
+             salían bajo el panel derecho y no recibían el clic. -->
+        <div class="flex flex-wrap items-center gap-3">
           <!-- Search -->
-          <div class="relative flex-1">
+          <div class="relative flex-1 min-w-[10rem]">
             <span class="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 text-[18px]">search</span>
             <input
               v-model="searchQuery"

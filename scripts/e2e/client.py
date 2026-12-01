@@ -139,7 +139,42 @@ class App:
           }});"""
         self.eval(body, timeout=15)
 
+    def dismiss_hints(self) -> int:
+        """Cierra el «Pro tip» de atajos si está a la vista; devuelve cuántos cerró."""
+        closed = self.eval("return __e2e.dismissHints()")
+        if closed:
+            self.settle(0.3)
+        return closed
+
+    def nav_links(self) -> list[dict]:
+        """Entradas visibles de la barra lateral: [{href, label}]."""
+        return self.wait_for(
+            "const ls = [...document.querySelectorAll('nav a[href]')].filter(__e2e.visible)"
+            ".map(a => ({href: new URL(a.href).pathname, label: __e2e.norm(a.innerText)}));"
+            " return ls.length > 5 && ls",
+            what="barra lateral",
+        )
+
+    def goto(self, href: str) -> None:
+        """Navega como el usuario: clic en la entrada de la barra lateral y espera a que pinte."""
+        self.click(selector=f"nav a[href='{href}']")
+        self.wait_route(href)
+        self.settle()
+
+    def freeze_motion(self) -> None:
+        """Quita animaciones, transiciones y el cursor de texto: capturas repetibles."""
+        self.eval("""
+          if (!document.getElementById('__e2e_freeze')) {
+            const style = document.createElement('style');
+            style.id = '__e2e_freeze';
+            style.textContent = '*, *::before, *::after { animation: none !important;'
+              + ' transition: none !important; caret-color: transparent !important; }';
+            document.head.appendChild(style);
+          }
+          return true;""")
+
     def screenshot(self, name: str) -> Path:
+        self.freeze_motion()
         path = self.artifacts / f"{len(self.screenshots) + 1:02d}-{name}.png"
         self.bridge.call("screenshot", path=str(path), window=self.window)
         self.screenshots.append(path)

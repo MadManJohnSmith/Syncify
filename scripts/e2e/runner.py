@@ -33,6 +33,7 @@ from pathlib import Path
 from types import ModuleType
 
 from . import scenarios as scenarios_pkg
+from . import visual_diff
 from .session import Session, SessionConfig
 
 SCRIPTS = Path(__file__).resolve().parents[1]
@@ -168,6 +169,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tag", action="append", default=[], help="filtra por etiqueta (repetible)")
     parser.add_argument("--size", default="1600x1000", help="tamaño de la ventana, p. ej. 1280x800")
     parser.add_argument("--list", action="store_true", help="lista los escenarios y sale")
+    parser.add_argument("--baseline", type=Path, default=None,
+                        help="ejecución anterior con la que comparar capturas (e2e.visual_diff)")
+    parser.add_argument("--visual-threshold", type=float, default=0.5, help="%% de píxeles distintos tolerado")
     args = parser.parse_args(argv)
     # La consola de Windows usa cp1252: sin esto, «→» o «✅» tumban el runner.
     for stream in (sys.stdout, sys.stderr):
@@ -193,7 +197,14 @@ def main(argv: list[str] | None = None) -> int:
         write_report(args.out, results)
     failed = [r for r in results if r.status != "passed"]
     print(f"\n{len(results) - len(failed)}/{len(results)} escenarios correctos. Informe: {args.out / 'REPORT.md'}")
-    return 1 if failed else 0
+    visual_failed = False
+    if args.baseline:
+        diffs = visual_diff.diff_runs(args.baseline, args.out, args.out / "visual-diff", args.visual_threshold)
+        report = visual_diff.write_report(args.out / "visual-diff", diffs, args.visual_threshold)
+        changed = visual_diff.failing(diffs)
+        visual_failed = bool(changed)
+        print(f"Diff visual: {len(changed)} capturas cambiadas de {len(diffs)}. Informe: {report}")
+    return 1 if failed or visual_failed else 0
 
 
 if __name__ == "__main__":

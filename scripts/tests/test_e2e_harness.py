@@ -18,7 +18,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from e2e import client, fixtures, runner  # noqa: E402
+import shutil  # noqa: E402
+import subprocess  # noqa: E402
+
+from e2e import client, fixtures, runner, visual_diff  # noqa: E402
 
 TOKEN = "t" * 24
 
@@ -149,6 +152,32 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(len(errors), 2)
         self.assertIn("ERROR db: boom", errors[0])
         self.assertIn("panicked at", errors[1])
+
+
+@unittest.skipUnless(shutil.which("magick") or shutil.which("compare"), "sin ImageMagick")
+class VisualDiffTest(unittest.TestCase):
+    def _png(self, path, draw=None):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        cmd = ["magick"] if shutil.which("magick") else ["convert"]
+        cmd += ["-size", "100x100", "xc:black"]
+        if draw:
+            cmd += ["-fill", "white", "-draw", draw]
+        subprocess.run([*cmd, str(path)], check=True)
+
+    def test_identical_runs_are_same_and_a_changed_region_is_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base, cur = Path(tmp) / "base", Path(tmp) / "cur"
+            self._png(base / "s" / "01-a.png")
+            self._png(cur / "s" / "01-a.png")
+            self._png(base / "s" / "02-b.png")
+            self._png(cur / "s" / "02-b.png", draw="rectangle 0,0 49,49")
+            self._png(cur / "s" / "03-new.png")
+            results = {r.name: r for r in visual_diff.diff_runs(base, cur, Path(tmp) / "out", threshold=0.5)}
+        self.assertEqual(results["s/01-a.png"].status, "same")
+        self.assertEqual(results["s/02-b.png"].status, "changed")
+        self.assertAlmostEqual(results["s/02-b.png"].percent, 25.0, delta=0.5)
+        self.assertEqual(results["s/03-new.png"].status, "new")
+        self.assertEqual([r.name for r in visual_diff.failing(list(results.values()))], ["s/02-b.png"])
 
 
 if __name__ == "__main__":
