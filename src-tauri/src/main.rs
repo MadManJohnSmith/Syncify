@@ -138,6 +138,20 @@ fn main() {
         // Ítem 32: notificaciones nativas del escritorio, respetando la
         // preferencia del usuario (`notifications_enabled` en tray.rs).
         .plugin(tauri_plugin_notification::init())
+        // La UI necesita la ruta ANTES del primer pintado (renderLite decide
+        // si quita desenfoques y animaciones): un script de inicio la deja en
+        // `window.__SYNCIFY_RENDER_ROUTE__` antes de cualquier script de la página.
+        .plugin(
+            tauri::plugin::Builder::<tauri::Wry>::new("syncify-render-route")
+                .js_init_script({
+                    #[cfg(target_os = "linux")]
+                    let route = startup_rendering.decision.route.as_str();
+                    #[cfg(not(target_os = "linux"))]
+                    let route = "accelerated";
+                    format!("window.__SYNCIFY_RENDER_ROUTE__ = {route:?};")
+                })
+                .build(),
+        )
         // #54: la página principal cargó; un arranque acelerado llegó a la UI.
         .on_page_load(move |_webview, payload| {
             #[cfg(target_os = "linux")]
