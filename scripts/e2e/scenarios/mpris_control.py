@@ -10,6 +10,7 @@ from e2e import audio, fixtures
 from e2e.desktop import Mpris
 
 TAGS = {"smoke", "desktop", "audio"}
+PLATFORMS = {"linux"}  # D-Bus y PipeWire privados
 AUDIO = True
 TONES = {"A": 440.0, "B": 660.0}
 SECONDS = 6.0

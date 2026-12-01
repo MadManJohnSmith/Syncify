@@ -10,6 +10,7 @@ import time
 from e2e.desktop import Tray, wait_registration
 
 TAGS = {"smoke", "desktop"}
+PLATFORMS = {"linux"}  # StatusNotifierItem por D-Bus
 DESKTOP = True
 
 

@@ -7,6 +7,7 @@ from contextlib import closing
 from e2e import audio, fixtures
 
 TAGS = {"smoke", "failures"}
+PLATFORMS = {"linux"}  # FLAC sintéticos con ffmpeg del sistema
 
 
 def seed(session):

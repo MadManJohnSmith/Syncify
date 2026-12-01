@@ -3,6 +3,7 @@
 import time
 
 TAGS = {"failures"}
+PLATFORMS = {"linux"}  # sin HOME desechable en Windows
 KNOWN_ISSUE = "#560"
 
 

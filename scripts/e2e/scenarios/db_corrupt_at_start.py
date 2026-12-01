@@ -1,6 +1,7 @@
 """BD corrupta al arrancar: la app no se cae en silencio; arranca o explica el problema en pantalla, y no destruye el fichero dañado (queda para recuperarlo)."""
 
 TAGS = {"failures"}
+PLATFORMS = {"linux"}  # sin HOME desechable en Windows
 KNOWN_ISSUE = "#559"
 
 

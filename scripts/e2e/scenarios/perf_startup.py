@@ -6,6 +6,7 @@ import time
 from e2e import perf
 
 TAGS = {"perf", "smoke"}
+PLATFORMS = {"linux"}  # memoria por /proc
 PERF = True
 
 

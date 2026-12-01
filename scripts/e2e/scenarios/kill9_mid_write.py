@@ -10,6 +10,7 @@ import time
 from e2e import fixtures
 
 TAGS = {"failures"}
+PLATFORMS = {"linux"}  # sin HOME desechable en Windows
 TRACKS = 20_000
 
 

@@ -9,6 +9,7 @@ en un namespace sin red. Cada escenario es un módulo de `e2e/scenarios/` con:
 - docstring: qué comprueba (sale en el informe);
 - `TAGS`: conjunto de etiquetas (`smoke` entra en CI);
 - `seed(session)` opcional: prepara la BD antes del primer arranque;
+- `PLATFORMS` opcional (`{"linux"}`): dónde puede correr; fuera se salta;
 - `run(session, app)`: los pasos. Un `assert` o `StepFailure` lo hace fallar;
 - `KNOWN_ISSUE = "#NNN"` opcional: fallo conocido con issue abierto. Se
   informa como `xfail` sin tumbar la ejecución, y como `xpass` (que sí la
@@ -123,6 +124,10 @@ def run_one(name: str, module: ModuleType, binary: Path, out: Path, size: tuple[
     started = time.monotonic()
     failure: str | None = None
     skipped: str | None = None
+    platforms = getattr(module, "PLATFORMS", None)
+    if platforms and not any(sys.platform.startswith(p) for p in platforms):
+        result.status, result.error = "skipped", f"solo {', '.join(sorted(platforms))}"
+        return result
     try:
         session.prepare()
         seed = getattr(module, "seed", None)

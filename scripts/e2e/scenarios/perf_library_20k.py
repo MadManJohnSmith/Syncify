@@ -5,6 +5,7 @@ import time
 from e2e import fixtures, perf
 
 TAGS = {"perf", "smoke"}
+PLATFORMS = {"linux"}  # memoria por /proc
 PERF = True
 TRACKS, ALBUMS, ARTISTS = 20_000, 2_000, 500
 ROW = ".track-row"

@@ -9,6 +9,7 @@ import os
 from e2e import fixtures
 
 TAGS = {"failures"}
+PLATFORMS = {"linux"}  # tmpfs en un namespace de montaje
 KNOWN_ISSUE = "#559"
 DATA_TMPFS_KB = 4096
 

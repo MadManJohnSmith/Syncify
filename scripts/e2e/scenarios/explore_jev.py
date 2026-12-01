@@ -14,6 +14,7 @@ from e2e.client import Skip
 # Lo que el sandbox provoca (sin credenciales, sin red) y los hallazgos ya conocidos.
 IGNORED_CONSOLE_ERRORS = explore.ignored_console()
 TAGS = {"explore-jev"}
+PLATFORMS = {"linux"}  # nocturno en Gallifrey/Linux
 STEPS_PER_GOAL = 25
 GOALS = [
     "Open an album from the library and start playing it.",

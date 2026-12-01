@@ -5,6 +5,7 @@ import threading
 import time
 
 TAGS = {"failures"}
+PLATFORMS = {"linux"}  # sin HOME desechable en Windows
 HOLD_S = 8.0
 
 

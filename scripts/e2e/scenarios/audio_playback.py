@@ -13,6 +13,7 @@ import time
 from e2e import audio, fixtures
 
 TAGS = {"smoke", "audio"}
+PLATFORMS = {"linux"}  # PipeWire privado
 AUDIO = True
 TONES = {"A": 440.0, "B": 660.0, "C": 990.0}
 SECONDS = 4.0

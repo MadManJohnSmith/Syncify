@@ -23,6 +23,20 @@ from .audio import AudioStack, env_with_runtime
 from .client import App, Bridge, BridgeError
 
 APP_ID = "com.syncify.app"
+WINDOWS = sys.platform == "win32"
+# Spawn en su propio grupo de procesos, para poder matar la app y sus hijos.
+_GROUP = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if WINDOWS else {"start_new_session": True}
+
+
+def kill_tree(proc: subprocess.Popen) -> None:
+    """Mata la app y sus descendientes (WebKit/WebView2, puentes) sin esperar a nadie."""
+    if WINDOWS:
+        subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True)
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
 REPO = Path(__file__).resolve().parents[2]
 
 # Bus de sesión sin directorios de servicios: nada se activa por D-Bus (ni
@@ -68,7 +82,9 @@ class Session:
         self.root = config.root or Path(os.environ.get("TMPDIR", "/tmp")) / f"syncify-e2e-{secrets.token_hex(4)}"
         self.home = self.root / "home"
         self.runtime_dir = self.root / "run"
-        self.data_dir = self.home / ".local/share" / APP_ID
+        # En Windows Tauri resuelve la carpeta con SHGetKnownFolderPath, que ignora
+        # las variables de entorno: no hay HOME desechable (ver `prepare`).
+        self.data_dir = (Path(os.environ["LOCALAPPDATA"]) / APP_ID) if WINDOWS else self.home / ".local/share" / APP_ID
         self.log_dir = config.artifacts / "logs"
         self.terminal_log = config.artifacts / "terminal.log"
         self.app: App | None = None
@@ -83,6 +99,7 @@ class Session:
         self._token = secrets.token_urlsafe(24)
         self.launches = 0
         self._tmpfs_mounted = False
+        self._windows_profile_reset = False
         self.timings: list[dict] = []
 
     @property
@@ -104,9 +121,18 @@ class Session:
 
     def prepare(self) -> None:
         """Crea el árbol desechable; un escenario puede sembrar la BD después."""
+        if WINDOWS and not self._windows_profile_reset:
+            # Sin HOME desechable la app usa el perfil real de la cuenta de Windows:
+            # solo se permite en una máquina desechable (CI) o con permiso explícito.
+            if not (os.environ.get("CI") or os.environ.get("SYNCIFY_E2E_ALLOW_REAL_PROFILE") == "1"):
+                raise SessionError("en Windows el e2e usa el %LOCALAPPDATA% real: "
+                                   "solo en CI o con SYNCIFY_E2E_ALLOW_REAL_PROFILE=1")
+            shutil.rmtree(self.data_dir, ignore_errors=True)
+            self._windows_profile_reset = True
         for d in (self.home, self.data_dir, self.log_dir, self.runtime_dir, self.config.artifacts):
             d.mkdir(parents=True, exist_ok=True)
-        self.runtime_dir.chmod(0o700)
+        if not WINDOWS:
+            self.runtime_dir.chmod(0o700)
         if self.config.data_tmpfs_kb and not self._tmpfs_mounted:
             # Disco lleno simulado: la carpeta de datos es un tmpfs diminuto. Exige un
             # namespace de montaje propio (tools/e2e.sh corre bajo `unshare -rnm`).
@@ -120,6 +146,8 @@ class Session:
 
     def start(self) -> App:
         self.prepare()
+        if WINDOWS:
+            return self.launch()  # escritorio real del runner; sin Xvfb, D-Bus ni audio privados
         self._start_xvfb()
         self._start_dbus()
         if self.config.audio:
@@ -153,7 +181,11 @@ class Session:
             time.sleep(0.1)
 
     def base_env(self) -> dict[str, str]:
-        keep = {k: os.environ[k] for k in ("PATH", "LANG", "LC_ALL", "TZ", "PKG_CONFIG_PATH") if k in os.environ}
+        if WINDOWS:
+            # WebView2 necesita el entorno completo del sistema (SystemRoot, TEMP…).
+            return {**os.environ, "CARGO_MANIFEST_DIR": str(REPO / "src-tauri"), **self.config.env}
+        keep = {k: os.environ[k] for k in ("PATH", "LANG", "LC_ALL", "TZ", "PKG_CONFIG_PATH", "SYNCIFY_E2E_PORTABLE_EVAL")
+                if k in os.environ}
         env = {
             **keep,
             "HOME": str(self.home),
@@ -193,8 +225,8 @@ class Session:
         log.write(f"\n===== arranque {self.launches} ({time.strftime('%H:%M:%S')}) =====\n")
         log.flush()
         self._proc = subprocess.Popen(
-            [str(self.config.binary)], env=env, cwd=REPO,
-            stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+            [str(self.config.binary)], env=env, cwd=self.home,
+            stdout=log, stderr=subprocess.STDOUT, **_GROUP,
         )
         log.close()
         deadline = time.monotonic() + self.config.boot_timeout
@@ -232,8 +264,8 @@ class Session:
             time.sleep(0.3)
 
     def memory_mb(self) -> float:
-        """RSS de la app y de sus descendientes (procesos de WebKit, puentes)."""
-        if not self._proc:
+        """RSS de la app y de sus descendientes (procesos de WebKit, puentes). Solo Linux."""
+        if not self._proc or WINDOWS:
             return 0.0
         children: dict[int, list[int]] = {}
         rss: dict[int, int] = {}
@@ -260,7 +292,7 @@ class Session:
     def kill_app(self) -> None:
         """SIGKILL a la app y a su grupo (WebKit, puentes): un corte de luz, sin cierre ordenado."""
         if self._proc:
-            os.killpg(self._proc.pid, signal.SIGKILL)
+            kill_tree(self._proc)
             self._proc.wait()
             self._proc = None
         if self._bridge:
@@ -275,8 +307,8 @@ class Session:
         """Lanza otra instancia de la app sobre el mismo HOME (sin puente)."""
         env = {**self.base_env(), "RUST_LOG": self.config.rust_log, "SYNCIFY_LOG_DIR": str(self.log_dir)}
         log = open(self.config.artifacts / log_name, "w", encoding="utf-8")
-        proc = subprocess.Popen([str(self.config.binary)], env=env, cwd=REPO,
-                                stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        proc = subprocess.Popen([str(self.config.binary)], env=env, cwd=self.home,
+                                stdout=log, stderr=subprocess.STDOUT, **_GROUP)
         log.close()
         return proc
 
@@ -308,7 +340,7 @@ class Session:
             try:
                 code = self._proc.wait(timeout)
             except subprocess.TimeoutExpired:
-                os.killpg(self._proc.pid, signal.SIGKILL)
+                kill_tree(self._proc)
                 code = self._proc.wait()
             self._proc = None
         self.app = None
@@ -324,10 +356,7 @@ class Session:
             self.quit_app()
         except Exception:  # noqa: BLE001 - el resto del desmontaje va igual
             if self._proc:
-                try:
-                    os.killpg(self._proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+                kill_tree(self._proc)
                 self._proc = None
         if self.audio:
             self.audio.stop()

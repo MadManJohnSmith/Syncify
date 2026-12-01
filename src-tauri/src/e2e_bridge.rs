@@ -130,7 +130,11 @@ async fn dispatch(app: &AppHandle, req: Request) -> Result<Value, String> {
         "eval" => {
             let script = str_arg(args, "script")?;
             let window = window(app, args)?;
-            platform::eval(window, script.to_owned(), timeout(args)).await
+            #[cfg(target_os = "linux")]
+            if std::env::var_os("SYNCIFY_E2E_PORTABLE_EVAL").is_none() {
+                return platform::eval(window, script.to_owned(), timeout(args)).await;
+            }
+            portable::eval(window, script.to_owned(), timeout(args)).await
         }
         "screenshot" => {
             let path = str_arg(args, "path")?;
@@ -192,6 +196,7 @@ fn window(app: &AppHandle, args: &Value) -> Result<tauri::WebviewWindow, String>
 
 /// Envuelve el cuerpo del escenario en una función async y serializa su valor:
 /// así el resultado cruza como cadena aunque sea un objeto o `undefined`.
+#[cfg(any(target_os = "linux", test))]
 fn wrap_script(body: &str) -> String {
     format!(
         "const __v = await (async () => {{\n{body}\n}})();\n\
@@ -273,15 +278,99 @@ mod platform {
     }
 }
 
+/// `eval` sin API nativa de la vista web: vale en cualquier plataforma (es la
+/// de Windows/WebView2). El script corre con `WebviewWindow::eval` y devuelve
+/// su resultado como el evento `e2e:result` (permiso `core:event:allow-emit`),
+/// que un único listener reparte por id. En Linux se prueba con
+/// `SYNCIFY_E2E_PORTABLE_EVAL=1`.
+mod portable {
+    use serde_json::Value;
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Mutex, OnceLock};
+    use std::time::Duration;
+    use tauri::{Listener, Manager};
+    use tokio::sync::oneshot;
+
+    type Pending = Mutex<HashMap<u64, oneshot::Sender<Result<String, String>>>>;
+
+    static PENDING: OnceLock<Pending> = OnceLock::new();
+    static LISTENING: OnceLock<()> = OnceLock::new();
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+
+    fn pending() -> &'static Pending {
+        PENDING.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    fn ensure_listener(app: &tauri::AppHandle) {
+        LISTENING.get_or_init(|| {
+            tracing::info!("e2e bridge: eval portable (evento e2e:result)");
+            app.listen_any("e2e:result", |event| {
+                let Ok(payload) = serde_json::from_str::<Value>(event.payload()) else {
+                    return;
+                };
+                let Some(id) = payload.get("id").and_then(Value::as_u64) else {
+                    return;
+                };
+                let result = if payload.get("ok").and_then(Value::as_bool) == Some(true) {
+                    Ok(payload
+                        .get("value")
+                        .and_then(Value::as_str)
+                        .unwrap_or("null")
+                        .to_owned())
+                } else {
+                    Err(payload
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("error sin mensaje")
+                        .to_owned())
+                };
+                if let Some(tx) = pending().lock().ok().and_then(|mut p| p.remove(&id)) {
+                    let _ = tx.send(result);
+                }
+            });
+        });
+    }
+
+    pub async fn eval(
+        window: tauri::WebviewWindow,
+        body: String,
+        timeout: Duration,
+    ) -> Result<Value, String> {
+        ensure_listener(window.app_handle());
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = oneshot::channel();
+        pending()
+            .lock()
+            .map_err(|_| "registro de evals envenenado".to_string())?
+            .insert(id, tx);
+        let script = format!(
+            "(async () => {{ let r; try {{ const v = await (async () => {{\n{body}\n}})();\n\
+             r = {{ ok: true, value: v === undefined ? 'null' : JSON.stringify(v) }}; }}\n\
+             catch (e) {{ r = {{ ok: false, error: String((e && e.stack) || e) }}; }}\n\
+             window.__TAURI_INTERNALS__.invoke('plugin:event|emit',\n\
+             {{ event: 'e2e:result', payload: {{ id: {id}, ...r }} }}); }})();"
+        );
+        window.eval(&script).map_err(|e| e.to_string())?;
+        let outcome = tokio::time::timeout(timeout, rx).await;
+        let text = match outcome {
+            Ok(Ok(result)) => result?,
+            Ok(Err(_)) => return Err("el listener de e2e:result descartó la respuesta".into()),
+            Err(_) => {
+                if let Ok(mut p) = pending().lock() {
+                    p.remove(&id);
+                }
+                return Err(format!("eval superó {} ms", timeout.as_millis()));
+            }
+        };
+        serde_json::from_str(&text).map_err(|e| format!("resultado no JSON ({e}): {text}"))
+    }
+}
+
 #[cfg(not(target_os = "linux"))]
 mod platform {
-    use serde_json::Value;
     use std::path::PathBuf;
     use std::time::Duration;
-
-    pub async fn eval(_: tauri::WebviewWindow, _: String, _: Duration) -> Result<Value, String> {
-        Err("eval aún no está implementado en esta plataforma".into())
-    }
 
     pub async fn screenshot(
         _: tauri::WebviewWindow,

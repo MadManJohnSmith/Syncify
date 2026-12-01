@@ -13,6 +13,7 @@ from e2e import audio, explore, fixtures
 # Lo que el sandbox provoca (sin credenciales, sin red) y los hallazgos ya conocidos.
 IGNORED_CONSOLE_ERRORS = explore.ignored_console()
 TAGS = {"explore"}
+PLATFORMS = {"linux"}  # nocturno en Gallifrey/Linux
 STEPS = 150
 
 

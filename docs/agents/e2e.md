@@ -291,6 +291,16 @@ Si una línea ERROR es la conducta esperada, el escenario la declara en
   falso). Un manejador que exija un evento de confianza no se prueba así.
 - **Diálogos nativos.** Los de GTK (elegir carpeta) no se manejan desde el
   puente: siembra el ajuste en la BD.
-- **Pendiente** (próximas fases):
-  - `eval`/`screenshot` en Windows (WebView2);
-  - la prueba nocturna contra servicios reales.
+- **Windows**: `eval` va por el camino portable del puente. El script corre
+  con `WebviewWindow::eval` y su valor vuelve como el evento `e2e:result`; en
+  Linux se prueba con `SYNCIFY_E2E_PORTABLE_EVAL=1`.
+  - No hay capturas todavía: `App.screenshot` devuelve `None` y el escenario
+    sigue.
+  - No hay HOME desechable, porque Tauri resuelve la carpeta con
+    `SHGetKnownFolderPath`: la sesión borra `%LOCALAPPDATA%\com.syncify.app`
+    y por eso solo corre en CI o con `SYNCIFY_E2E_ALLOW_REAL_PROFILE=1`.
+  - Los escenarios que dependen de Linux lo declaran con `PLATFORMS = {"linux"}`
+    y fuera se saltan.
+  - El job `windows` de `.github/workflows/e2e.yml` corre como la pata Windows
+    de CI: en main, cada noche y en PRs con base main.
+- **Pendiente**: la prueba nocturna contra servicios reales.

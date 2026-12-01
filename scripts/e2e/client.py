@@ -202,10 +202,15 @@ class App:
           }
           return true;""")
 
-    def screenshot(self, name: str) -> Path:
+    def screenshot(self, name: str) -> Path | None:
         self.freeze_motion()
         path = self.artifacts / f"{len(self.screenshots) + 1:02d}-{name}.png"
-        self.bridge.call("screenshot", path=str(path), window=self.window)
+        try:
+            self.bridge.call("screenshot", path=str(path), window=self.window)
+        except BridgeError as exc:
+            if "no está implementado" not in str(exc):
+                raise
+            return None  # Windows: sin captura nativa todavía; el resto del escenario sigue
         self.screenshots.append(path)
         return path
 
