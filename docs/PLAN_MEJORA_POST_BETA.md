@@ -296,3 +296,33 @@ _E-04 · `parcialmente consumido` · **Vaciar la cola de triaje de pruebas manua
 (`docs/historico/Errores-Pruebas-2026-10-11.md`). *(Actualizado 2026-10-25: Q-04/Q-06/Q-07/Q-09/Q-12/Q-15/Q-16 HECHO con pruebas, Q-02/Q-03 resueltos después; siguen abiertos Q-13, Q-14 y Q-17.)* El caso general de
 overlays flotantes frente a la `.status-bar` no se ha comprobado visualmente. Al igual
 que E-03, es alcance beta y se lista aquí únicamente como referencia viva.
+
+---
+
+## Grupo F — Capa de decisiones tipadas (ADR-0026)
+
+Registrado el 2026-11-30. El diseño completo, con estado, preguntas, línea base y
+criterio de adopción por familia, está en `docs/features/decisiones-tipadas.md`.
+Las piezas deterministas `DT-A`…`DT-C` son alcance beta por la enmienda del
+2026-11-30 de ADR-0002 y no aparecen aquí. `DT-D` y `DT-E` pasan a este grupo si
+el cierre no va holgado.
+
+_F-01 · `registrado` · **Fase 1 — puerto de decisiones y primeras familias.** `DT-P1`
+(puerto, motor local, endpoint en la red del usuario, modo sombra) y las familias
+`DT-00` (duplicados en zona gris), `DT-01` (ordenar colas de revisión) y `DT-02`
+(artistas homónimos). Prerrequisito: las decisiones humanas conservadas por `DT-C`.
+
+_F-02 · `registrado` · **Fase 2 — motor alojado y familias de catálogo.** `DT-P2`
+(API key en keyring, consentimiento por familia, estimación y tope de coste,
+caché) y las familias `DT-03` (variantes de versión), `DT-04` (impostores antes
+de descargar) y `DT-06` (normalización de géneros).
+
+_F-03 · `registrado` · **Fase 3 — calidad de biblioteca.** `DT-05` (letras basura),
+`DT-07` (limpieza de etiquetas), `DT-08` (reordenar búsqueda), `DT-09` (lo que no
+es música) y `DT-10` (explicit/clean sin marca del proveedor).
+
+_F-04 · `registrado` · **Fase 4 — exploratorias.** `DT-11` (playlists en lenguaje
+natural sobre las reglas v2 de ADR-0013), `DT-12` (radio local), `DT-13` (estado
+de ánimo; depende de medidas de energía y BPM del motor de audio, ADR-0011) y
+`DT-14` (asistente de reporte).
+
