@@ -1053,3 +1053,23 @@ Failed to spawn child process \u{201c}././/lib/webkit2gtk-4.1/WebKitNetworkProce
         vec!["webkit-subprocess-spawn-failed".to_string()]
     );
 }
+
+#[test]
+fn the_appimage_mount_point_does_not_change_the_environment_key() {
+    use super::environment::stable_path_list;
+    let first = stable_path_list(
+        "/tmp/.mount_SyncifAbC/usr/lib:/usr/lib",
+        Some("/tmp/.mount_SyncifAbC"),
+    );
+    let second = stable_path_list(
+        "/tmp/.mount_SyncifXyZ/usr/lib:/usr/lib",
+        Some("/tmp/.mount_SyncifXyZ/"),
+    );
+    assert_eq!(first, second);
+    assert_eq!(first, "$APPDIR/usr/lib:/usr/lib");
+    // Fuera de un AppImage la lista se conserva entera: cambiarla sí cuenta.
+    assert_ne!(
+        stable_path_list("/opt/a/lib", None),
+        stable_path_list("/opt/b/lib", None)
+    );
+}

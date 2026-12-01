@@ -64,7 +64,11 @@ fn main() {
         .and_then(|dir| db::existing_db_path_for_logging(dir, std::env::current_exe().ok()))
         .and_then(|path| rt.block_on(webkit_probe::startup::read_persisted_mode(&path)));
     #[cfg(target_os = "linux")]
-    let composition_state_dir = composition_data_dir.filter(|dir| dir.is_dir());
+    // En el primer arranque el directorio aún no existe (Tauri lo crea
+    // después): sin él, Automático caía a compatible y el veredicto de la
+    // sonda no se guardaba.
+    let composition_state_dir =
+        composition_data_dir.filter(|dir| std::fs::create_dir_all(dir).is_ok());
     #[cfg(target_os = "linux")]
     let webkit_probe_report = {
         let probe_cache = composition_state_dir

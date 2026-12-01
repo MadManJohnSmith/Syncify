@@ -387,6 +387,25 @@ fn env_override_digest(name: &str) -> Option<String> {
     env_override(name).map(|value| short_digest(&value))
 }
 
+/// Las listas de rutas de un AppImage nombran su punto de montaje, que es
+/// aleatorio en cada arranque (`/tmp/.mount_XXXX`). Sin normalizarlo, la clave
+/// del entorno cambiaba siempre: ni la caché de la sonda ni el marcador de
+/// intento fallido reconocían el arranque anterior.
+pub(crate) fn stable_path_list(value: &str, appdir: Option<&str>) -> String {
+    match appdir
+        .map(|dir| dir.trim_end_matches('/'))
+        .filter(|dir| !dir.is_empty())
+    {
+        Some(dir) => value.replace(dir, "$APPDIR"),
+        None => value.to_string(),
+    }
+}
+
+fn path_list_digest(name: &str) -> Option<String> {
+    let appdir = env_override("APPDIR");
+    env_override(name).map(|value| short_digest(&stable_path_list(&value, appdir.as_deref())))
+}
+
 pub(crate) async fn collect(backend: Option<Backend>) -> EnvironmentFingerprint {
     let kernel_release = read_trimmed("/proc/sys/kernel/osrelease");
     let drm_devices = collect_drm_devices(&kernel_release);
@@ -422,8 +441,8 @@ pub(crate) async fn collect(backend: Option<Backend>) -> EnvironmentFingerprint 
             dri_prime: env_override_digest("DRI_PRIME"),
             glx_vendor: env_override_digest("__GLX_VENDOR_LIBRARY_NAME"),
             egl_vendor: env_override_digest("__EGL_VENDOR_LIBRARY_FILENAMES"),
-            library_path: env_override_digest("LD_LIBRARY_PATH"),
-            preload: env_override_digest("LD_PRELOAD"),
+            library_path: path_list_digest("LD_LIBRARY_PATH"),
+            preload: path_list_digest("LD_PRELOAD"),
         },
     }
 }
