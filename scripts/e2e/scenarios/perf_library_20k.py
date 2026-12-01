@@ -8,6 +8,7 @@ TAGS = {"perf", "smoke"}
 PERF = True
 TRACKS, ALBUMS, ARTISTS = 20_000, 2_000, 500
 ROW = ".track-row"
+COUNT_JS = "document.body.innerText.replace(/[\\s,.\\u00a0\\u202f]/g, '')"
 
 
 def seed(session):
@@ -22,7 +23,8 @@ def run(session, app):
         "document.querySelector(\"nav a[href='/library']\").click()",
         f"return document.querySelectorAll('{ROW}').length > 10",
     )
-    app.wait_text(f"{TRACKS:,} Tracks", timeout=30)
+    # El separador de miles depende del locale de WebKit («20,000», «20.000», «20000»): solo dígitos.
+    app.wait_for(f"return {COUNT_JS}.includes('{TRACKS}Tracks')", what=f"{TRACKS} Tracks", timeout=30)
 
     # Scroll hasta el final del contenedor virtual: las filas pintadas cambian
     # (la ventana virtual se mueve) y el contenedor queda abajo del todo.
@@ -51,11 +53,12 @@ def run(session, app):
     # El filtro viaja a las pestañas compatibles (libraryTabQuery): se vacía antes.
     app.type('input[placeholder^="Filter by title"]', "")
     app.wait_text("Track 00001", timeout=15)
-    for tab, total in (("albums", f"{ALBUMS:,} Albums"), ("artists", f"{ARTISTS:,} Artists")):
+    for tab, total in (("albums", f"{ALBUMS}Albums"), ("artists", f"{ARTISTS}Artists")):
         metrics[f"{tab}_view_ms"] = app.measure(
             f"document.querySelector(\"a[href^='/library/{tab}']\").click()",
             f"const t = document.querySelector('[data-testid=library-{tab}-total]');"
-            f" return location.pathname === '/library/{tab}' && !!t && t.innerText.includes({total!r})",
+            f" return location.pathname === '/library/{tab}' && !!t"
+            f" && t.innerText.replace(/[\\s,.\\u00a0\\u202f]/g, '').includes({total!r})",
         )
         app.screenshot(tab)
     time.sleep(2)
