@@ -1049,16 +1049,19 @@ impl DownloadWorker {
     }
 
     /// #338: aparta el fichero de una entrega rechazada sin destruir audio
-    /// válido. La cuarentena es hermana del fichero
-    /// (`<directorio>/.syncify-quarantine/`, nombre en
-    /// `syncify_core_domain::layout::REJECTION_QUARANTINE_DIR_NAME`), oculta y
+    /// válido. Dentro de la biblioteca la cuarentena es una sola carpeta oculta
+    /// en la raíz que replica la ruta relativa; fuera, la hermana del fichero
+    /// (`download::rejection_cleanup::quarantine_dir_for`; nombre en
+    /// `syncify_core_domain::layout::REJECTION_QUARANTINE_DIR_NAME`), siempre
     /// excluida del escáner de biblioteca (#370); el nombre lleva el `queue_id`
-    /// para rastrear el rechazo. Si el movimiento falla se borra el fichero
+    /// para rastrear el rechazo. Después recoge la letra y las portadas que la
+    /// entrega dejó y las carpetas que quedaron vacías. Si el movimiento falla se borra el fichero
     /// como último recurso: la invariante es que la biblioteca no lo indexe.
     async fn quarantine_rejected_file(&self, queue_id: i64, file_path: &str) -> Option<PathBuf> {
         let source = Path::new(file_path);
-        let parent = source.parent().unwrap_or_else(|| Path::new("."));
-        let quarantine_dir = syncify_core_domain::layout::rejection_quarantine_dir(parent);
+        let library_root = PathBuf::from(self.resolve_download_output_dir().await);
+        let quarantine_dir =
+            crate::download::rejection_cleanup::quarantine_dir_for(source, Some(&library_root));
         let stem = source
             .file_stem()
             .map(|stem| stem.to_string_lossy().into_owned())
@@ -1085,6 +1088,20 @@ impl DownloadWorker {
                         to = %target.display(),
                         "[Worker] Rejected delivery quarantined"
                     );
+                    let tidy = crate::download::rejection_cleanup::tidy_rejected_delivery(
+                        source,
+                        &quarantine_dir,
+                        queue_id,
+                        Some(&library_root),
+                    );
+                    if tidy != Default::default() {
+                        tracing::info!(
+                            queue_id,
+                            sidecars = tidy.moved.len(),
+                            folders_removed = tidy.removed_dirs.len(),
+                            "[Worker] Rejected delivery's sidecars and empty folders cleared"
+                        );
+                    }
                     return Some(target);
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,

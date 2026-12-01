@@ -88,8 +88,9 @@ pub fn is_various_artists(artist: &str) -> bool {
 ///
 /// Única fuente de verdad para el gate D05 (`worker::quarantine_rejected_file`)
 /// y para el escáner de biblioteca: un rechazo se aparta a
-/// `<directorio de la entrega>/.syncify-quarantine/` y la biblioteca no debe
-/// indexarlo jamás.
+/// `<raíz de la biblioteca>/.syncify-quarantine/<ruta relativa>/` (o, fuera de
+/// la biblioteca, a `<directorio de la entrega>/.syncify-quarantine/`) y la
+/// biblioteca no debe indexarlo jamás, a cualquier profundidad.
 pub const REJECTION_QUARANTINE_DIR_NAME: &str = ".syncify-quarantine";
 
 /// Directorio de cuarentena hermano de `parent`.
