@@ -60,7 +60,7 @@ def differing_pixels(tool: list[str], base: Path, current: Path, diff_out: Path,
 
 
 def screenshots(run_dir: Path) -> dict[str, Path]:
-    return {str(p.relative_to(run_dir)): p for p in sorted(run_dir.glob("*/*.png"))
+    return {p.relative_to(run_dir).as_posix(): p for p in sorted(run_dir.glob("*/*.png"))
             if "sandbox" not in p.parts and "visual-diff" not in p.parts}
 
 
