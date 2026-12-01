@@ -34,21 +34,27 @@ export function useEventBus() {
         event: string,
         handler: (payload: T) => void | Promise<void>
     ): Promise<UnlistenFn> {
+        // La clave se calcula solo si dos eventos llegan dentro de la ventana:
+        // serializar cada aviso (hasta 4/s por descarga y por oyente) era trabajo
+        // del hilo principal para descartar casi nunca nada.
+        let lastPayload: unknown = undefined;
         let lastPayloadKey: string | null = null;
-        let lastInvocationTime = 0;
+        let lastInvocationTime = Number.NEGATIVE_INFINITY;
 
         const deduplicatedHandler: LocalHandler = async (payload: any) => {
             const now = Date.now();
-            const payloadKey = serializePayload(payload);
-
-            if (
-                lastPayloadKey === payloadKey &&
-                now - lastInvocationTime < DEDUPE_WINDOW_MS
-            ) {
-                return;
+            if (now - lastInvocationTime < DEDUPE_WINDOW_MS) {
+                const previousKey = lastPayloadKey ?? serializePayload(lastPayload);
+                const payloadKey = serializePayload(payload);
+                if (payloadKey === previousKey) {
+                    lastPayloadKey = previousKey;
+                    return;
+                }
+                lastPayloadKey = payloadKey;
+            } else {
+                lastPayloadKey = null;
             }
-
-            lastPayloadKey = payloadKey;
+            lastPayload = payload;
             lastInvocationTime = now;
             await handler(payload);
         };
