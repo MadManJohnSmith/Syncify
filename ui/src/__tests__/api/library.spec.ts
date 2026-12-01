@@ -26,8 +26,10 @@ import {
     restoreTrackFromQuarantine,
     getArtist,
     previewLibraryMetadataEdit,
-    runLibraryMetadataEdit
+    runLibraryMetadataEdit,
+    resetLibraryDatabase
 } from '@/api/library';
+import { onLibraryPagesInvalidated } from '@/composables/libraryCacheInvalidation';
 import { resetMocks, mockInvoke } from '../setup';
 
 describe('libraryApi', () => {
@@ -944,6 +946,21 @@ describe('libraryApi', () => {
                 expectedTotal: 2,
                 expectedEligible: 2,
             });
+        });
+    });
+
+    describe('resetLibraryDatabase (#490)', () => {
+        it('invokes reset_database and invalidates the library pages', async () => {
+            mockInvoke((cmd) => (cmd === 'reset_database' ? 'Library data has been reset.' : null));
+            const reasons: string[] = [];
+            const stop = onLibraryPagesInvalidated(reason => reasons.push(reason));
+
+            const message = await resetLibraryDatabase();
+            stop();
+
+            expect(vi.mocked(invoke).mock.calls[0]?.[0]).toBe('reset_database');
+            expect(message).toBe('Library data has been reset.');
+            expect(reasons).toEqual(['library-reset']);
         });
     });
 });

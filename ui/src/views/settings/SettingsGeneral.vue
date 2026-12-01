@@ -62,9 +62,13 @@
            </div>
            <button 
              @click="confirmResetDatabase"
-             class="px-4 py-2 bg-red-600 hover:bg-red-700 text-white text-sm font-medium rounded-lg transition-colors"
+             :disabled="resettingDatabase"
+             :aria-busy="resettingDatabase"
+             data-testid="reset-database"
+             class="px-4 py-2 bg-red-600 hover:bg-red-700 text-white text-sm font-medium rounded-lg transition-colors inline-flex items-center gap-2 disabled:opacity-70 disabled:cursor-progress"
            >
-             Reset Database
+             <span v-if="resettingDatabase" class="material-symbols-outlined text-[18px] animate-spin">progress_activity</span>
+             {{ resettingDatabase ? 'Resetting…' : 'Reset Database' }}
            </button>
          </div>
        </div>
@@ -74,7 +78,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { invoke } from '@tauri-apps/api/core'
+import { resetLibraryDatabase } from '@/api/library'
 // R13: unified confirm/alert (previously native plugin-dialog, outside the window).
 import { confirm, alert } from '@/composables/useToast'
 import { useGeneralSettings } from '@/composables/useGeneralSettings'
@@ -161,6 +165,8 @@ watch(() => downloadSettings.downloadDto.library_root, (newRoot) => {
   }
 })
 
+const resettingDatabase = ref(false)
+
 // Reset database with confirmation (R13: unified guard in the app)
 async function confirmResetDatabase() {
   const confirmed = await confirm('Are you sure you want to reset your library? This will delete all tracks, albums, artists, and playlists. Your accounts and settings will be PRESERVED.', {
@@ -170,12 +176,16 @@ async function confirmResetDatabase() {
 
   if (confirmed !== true) return
 
+  // #490: con ~20k pistas el borrado tarda; el botón muestra que sigue trabajando.
+  resettingDatabase.value = true
   try {
-    const result = await invoke<string>('reset_database')
+    const result = await resetLibraryDatabase()
     await alert(result, { title: 'Database Reset', variant: 'info' })
   } catch (err) {
     console.error('Failed to reset database:', err)
     await alert('Failed to reset database: ' + err, { title: 'Error', variant: 'danger' })
+  } finally {
+    resettingDatabase.value = false
   }
 }
 </script>
