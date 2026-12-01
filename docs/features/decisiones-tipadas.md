@@ -19,6 +19,7 @@ persona (ADR-0026, decisión 2).
 |---|---|---|
 | Antes de cerrar la beta | Piezas deterministas, sin modelo | `DT-A`, `DT-B`, `DT-C` |
 | Antes, solo con holgura | Deterministas, más grandes | `DT-D`, `DT-E` |
+| En cualquier momento, fuera de la app | Banco de medición | `DT-M` |
 | Post-beta, fase 1 | Infraestructura y primeras familias | `DT-P1`, `DT-00`, `DT-01`, `DT-02` |
 | Post-beta, fase 2 | Motor alojado y familias de catálogo | `DT-P2`, `DT-03`, `DT-04`, `DT-06` |
 | Post-beta, fase 3 | Calidad de biblioteca | `DT-05`, `DT-07`, `DT-08`, `DT-09`, `DT-10` |
@@ -129,6 +130,40 @@ entran nunca en un clúster.
 **Aceptación.**
 - Los fixtures de variantes (directo, remaster) no aparecen como candidatos.
 - Los clústeres por clave fuerte no cambian.
+
+### DT-M — Banco de medición fuera de la app
+
+**Problema.** Las familias post-beta solo se adoptan con un backtest
+(protocolo de abajo), y no hace falta esperar al puerto de `DT-P1` para
+medirlas.
+
+**Cambio.**
+- Una herramienta de desarrollo bajo `tools/`. No es una función de la app ni
+  toca su código.
+- Lee la exportación de `DT-C`, construye los estados de `DT-00`, `DT-01` o
+  `DT-02` con las mismas reglas de este spec y llama al endpoint System One de
+  OpenCode con el modelo gratuito `jev-1.13-free`.
+- Guarda las señales en local junto a la decisión humana y la línea base
+  determinista.
+
+**Reglas.**
+- Es un servicio alojado: solo corre sobre la biblioteca de quien la ejecuta,
+  con su clave y su consentimiento.
+- La clave se lee de un fichero con permisos 600 o del entorno, y nunca se
+  imprime.
+- Los resultados no se versionan.
+- Un fallo o una abstención cuentan como `needs_review`; no hay sustituto ni
+  reintento con otro modelo.
+- Cada fila guarda el modelo resuelto y el `question_hash`.
+- Sus números no se publican como umbrales: el primer dato de referencia
+  (34,5 % de acierto sobre residuo real en otro proyecto) indica que hay que
+  calibrar por familia.
+
+**Aceptación.**
+- Un test contra un servidor falso en loopback.
+- Una corrida real con `#[ignore]` o fuera de CI.
+- Un informe por familia: acierto frente a la línea base en el punto
+  pre-registrado.
 
 ---
 
