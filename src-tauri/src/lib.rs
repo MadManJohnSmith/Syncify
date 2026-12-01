@@ -25,6 +25,8 @@ pub mod enrichment_worker;
 pub mod events;
 pub mod import_cache;
 pub mod logs_history;
+#[cfg(target_os = "linux")]
+pub mod migration_splash;
 pub mod models;
 pub mod services;
 pub mod settings_defaults;

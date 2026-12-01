@@ -53,7 +53,18 @@ pub async fn init_db(app_handle: &tauri::AppHandle) -> Result<DbPool, sqlx::Erro
 
     tracing::info!("Connecting to database: {}", db_path.display());
 
-    let pool = SqlitePoolOptions::new()
+    let pool = connect_pool(&db_url).await?;
+
+    // Run migrations if needed (con reparación de arranque BD-8; ver MIGRATOR)
+    run_migrations(&pool).await?;
+
+    tracing::info!("Database initialized successfully");
+    Ok(pool)
+}
+
+/// Pool con los pragmas de la app en cada conexión.
+async fn connect_pool(db_url: &str) -> Result<DbPool, sqlx::Error> {
+    SqlitePoolOptions::new()
         .max_connections(10) // Increase pool size for concurrent operations
         .acquire_timeout(std::time::Duration::from_secs(10)) // Timeout on pool acquire
         // Enable foreign key enforcement on EVERY connection
@@ -67,14 +78,42 @@ pub async fn init_db(app_handle: &tauri::AppHandle) -> Result<DbPool, sqlx::Erro
                 Ok(())
             })
         })
-        .connect(&db_url)
-        .await?;
+        .connect(db_url)
+        .await
+}
 
-    // Run migrations if needed (con reparación de arranque BD-8; ver MIGRATOR)
-    run_migrations(&pool).await?;
+/// Migraciones embebidas que la BD aún no registra como aplicadas. Lectura en
+/// SOLO LECTURA y sin migrar; `None` si no se puede leer (el arranque normal
+/// decidirá). Sirve para saber, antes de crear Tauri, si hay trabajo que
+/// merezca una ventana de aviso.
+pub async fn pending_migration_count(db_path: &Path) -> Option<usize> {
+    let options = SqliteConnectOptions::new()
+        .filename(db_path)
+        .read_only(true);
+    let mut connection = sqlx::SqliteConnection::connect_with(&options).await.ok()?;
+    let applied: Vec<i64> =
+        sqlx::query_scalar("SELECT version FROM _sqlx_migrations WHERE success = 1")
+            .fetch_all(&mut connection)
+            .await
+            .unwrap_or_default();
+    connection.close().await.ok();
+    let applied: std::collections::HashSet<i64> = applied.into_iter().collect();
+    Some(
+        MIGRATOR
+            .iter()
+            .filter(|migration| !applied.contains(&migration.version))
+            .count(),
+    )
+}
 
-    tracing::info!("Database initialized successfully");
-    Ok(pool)
+/// Aplica las migraciones pendientes de una BD existente antes de crear Tauri.
+/// Mismo pool, pragmas y reparación BD-8 que `init_db`, que después ya no
+/// tendrá nada que migrar.
+pub async fn premigrate(db_path: &Path) -> Result<(), sqlx::Error> {
+    let pool = connect_pool(&format!("sqlite:{}?mode=rw", db_path.display())).await?;
+    let result = run_migrations(&pool).await;
+    pool.close().await;
+    result
 }
 
 /// Ejecuta las migraciones embebidas con reparación de arranque BD-8.
@@ -623,6 +662,49 @@ mod write_boundary_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Arranque con splash: saber antes de crear Tauri si hay migraciones
+    /// pendientes, y aplicarlas con el mismo camino que `init_db`.
+    #[tokio::test]
+    async fn premigrate_applies_only_what_is_pending() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("syncify.db");
+        assert_eq!(pending_migration_count(&db_path).await, None);
+        assert!(!db_path.exists(), "la lectura no debe crear la BD");
+
+        let options = SqliteConnectOptions::new()
+            .filename(&db_path)
+            .create_if_missing(true);
+        let connection = sqlx::SqliteConnection::connect_with(&options)
+            .await
+            .expect("create");
+        connection.close().await.expect("close");
+        // BD vacía sin tabla de migraciones: todo pendiente.
+        assert_eq!(
+            pending_migration_count(&db_path).await,
+            Some(MIGRATOR.iter().count())
+        );
+
+        premigrate(&db_path).await.expect("premigrate");
+        assert_eq!(pending_migration_count(&db_path).await, Some(0));
+
+        // Simula una versión nueva del binario: la última migración sin aplicar.
+        let last = MIGRATOR
+            .iter()
+            .map(|m| m.version)
+            .max()
+            .expect("migrations");
+        let mut connection = sqlx::SqliteConnection::connect_with(&options)
+            .await
+            .expect("reopen");
+        sqlx::query("DELETE FROM _sqlx_migrations WHERE version = ?")
+            .bind(last)
+            .execute(&mut connection)
+            .await
+            .expect("delete row");
+        connection.close().await.expect("close");
+        assert_eq!(pending_migration_count(&db_path).await, Some(1));
+    }
 
     #[test]
     fn s195_classifies_sqlite_locked_errors() {
