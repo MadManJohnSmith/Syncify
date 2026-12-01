@@ -598,10 +598,35 @@ enum AttemptOutcome {
     Failed,
 }
 
-/// `true` si la ventana del intento sigue abierta.
+/// `true` si la ventana del intento sigue abierta y visible. Una ventana
+/// oculta cuenta como cerrada: el usuario ya no puede completar el login en
+/// ella (#486).
 fn window_is_open(app: &tauri::AppHandle, label: &str) -> bool {
     use tauri::Manager;
-    app.get_webview_window(label).is_some()
+    app.get_webview_window(label)
+        .is_some_and(|window| window.is_visible().unwrap_or(true))
+}
+
+/// Plazo máximo de una captura por webview. Vencido, la ventana se cierra y
+/// el intento termina como cancelado: el registro de intentos nunca queda
+/// ocupado para siempre (#486).
+const CAPTURE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+
+/// `true` mientras el intento puede seguir esperando: ventana abierta y plazo
+/// sin vencer. Al vencer cierra la ventana.
+fn attempt_alive(app: &tauri::AppHandle, label: &str, deadline: tokio::time::Instant) -> bool {
+    if !window_is_open(app, label) {
+        return false;
+    }
+    if tokio::time::Instant::now() >= deadline {
+        tracing::warn!(
+            window = label,
+            "login capture timed out; closing the window"
+        );
+        close_attempt_window(app, label);
+        return false;
+    }
+    true
 }
 
 /// Cierra la ventana de un intento si sigue abierta.
@@ -635,8 +660,9 @@ async fn capture_cookie(
     min_len: usize,
     validate: impl Fn(&str) -> bool,
 ) -> Option<String> {
+    let deadline = tokio::time::Instant::now() + CAPTURE_TIMEOUT;
     loop {
-        if !window_is_open(app, window_label) {
+        if !attempt_alive(app, window_label, deadline) {
             return None;
         }
         if let Some(window) = app.get_webview_window(window_label) {
@@ -660,8 +686,9 @@ async fn capture_js(
     poll_script: &str,
     validate: impl Fn(&Value) -> bool,
 ) -> Option<Value> {
+    let deadline = tokio::time::Instant::now() + CAPTURE_TIMEOUT;
     loop {
-        if !window_is_open(app, window_label) {
+        if !attempt_alive(app, window_label, deadline) {
             return None;
         }
         if let Some(window) = app.get_webview_window(window_label) {
@@ -826,8 +853,9 @@ async fn capture_cookie_with_js(
         return None;
     };
     let mut developer_token: Option<String> = None;
+    let deadline = tokio::time::Instant::now() + CAPTURE_TIMEOUT;
     loop {
-        if !window_is_open(app, window_label) {
+        if !attempt_alive(app, window_label, deadline) {
             return None;
         }
         if let Some(window) = app.get_webview_window(window_label) {
@@ -1049,6 +1077,11 @@ async fn run_spotify_attempt(
 // VENTANA DE LOGIN
 // ==============================================
 
+/// Tamaño inicial de las ventanas de login: las webs de Qobuz, Deezer o Apple
+/// sirven su versión de escritorio por encima de ~800 px de ancho (#486).
+pub(crate) const LOGIN_WINDOW_WIDTH: f64 = 960.0;
+pub(crate) const LOGIN_WINDOW_HEIGHT: f64 = 760.0;
+
 /// Abre la ventana de webview del intento con su perfil provisional.
 fn build_login_window(
     app: &tauri::AppHandle,
@@ -1061,8 +1094,9 @@ fn build_login_window(
     let mut builder =
         tauri::WebviewWindowBuilder::new(app, label, tauri::WebviewUrl::External(url.clone()))
             .title(title)
-            .inner_size(500.0, 700.0)
-            .resizable(false)
+            .inner_size(LOGIN_WINDOW_WIDTH, LOGIN_WINDOW_HEIGHT)
+            .min_inner_size(420.0, 560.0)
+            .resizable(true)
             .closable(true)
             .data_directory(data_directory.to_path_buf());
     if let Some(script) = init_script {
