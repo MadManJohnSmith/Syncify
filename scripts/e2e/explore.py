@@ -164,6 +164,12 @@ class JevChooser:
 
     name = "jev"
 
+    # Umbral propio de la exploración (decisión delegada por el propietario,
+    # 2026-12-01): aquí una elección dudosa no tiene coste (actúa en el sandbox y
+    # el oráculo juzga), y con 0,5 Jev se retiraba en 4 de 5 objetivos ante
+    # controles sin etiqueta clara. Por debajo de 0,3 sigue siendo needs_review.
+    MIN_CONFIDENCE = 0.3
+
     def __init__(self, goal: str, timeout: float = 30.0) -> None:
         self.goal = goal
         self.timeout = timeout
@@ -201,7 +207,7 @@ class JevChooser:
             raise ChooserUnavailable(f"needs_review: Jev no disponible ({exc})") from None
         self.calls += 1
         answer = decision.answers.get("action", {})
-        value = jev_systemone.choice(answer, set(questions["action"]["criteria"]))
+        value = jev_systemone.choice(answer, set(questions["action"]["criteria"]), self.MIN_CONFIDENCE)
         self.decisions.append({"step": len(history) + 1, "choice": answer.get("choice"),
                                "confidence": answer.get("confidence"), "accepted": value,
                                "latency_ms": decision.latency_ms, "cost": decision.cost,
