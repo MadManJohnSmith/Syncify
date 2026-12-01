@@ -1758,8 +1758,14 @@ function mapCompletedItem(item: EnrichedQueueItem) {
       effectiveService,
       serviceBadgeClass: getServiceBadgeClass(effectiveService),
       accountLabel: accountLabelForItem(item),
-      quality: rawQuality.startsWith('Downloaded') ? rawQuality : `Downloaded ${rawQuality}`,
-      qualityBadgeClass: 'bg-emerald-500/10 text-emerald-500 border border-emerald-500/20',
+      // #493: la insignia dice lo ENTREGADO, no lo pedido: una pista AAC con
+      // fallback de calidad salía «Downloaded lossless» en verde.
+      quality: qualityFallbackUsed
+        ? `Downloaded ${effectiveQualityLabel}`
+        : (rawQuality.startsWith('Downloaded') ? rawQuality : `Downloaded ${rawQuality}`),
+      qualityBadgeClass: qualityFallbackUsed
+        ? 'bg-amber-500/10 text-amber-500 border border-amber-500/30'
+        : 'bg-emerald-500/10 text-emerald-500 border border-emerald-500/20',
       completedAt: formatTime(item.completed_at ?? undefined),
       timeline: item.timeline || [],
       phaseTimings: item.phase_timings || null,
