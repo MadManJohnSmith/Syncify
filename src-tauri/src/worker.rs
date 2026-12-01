@@ -356,7 +356,8 @@ async fn resolve_plan_with_live_isrc(
         meta.title.clone().unwrap_or_default(),
         meta.artist_name.clone().unwrap_or_default(),
         meta.duration_ms.unwrap_or(0),
-    );
+    )
+    .with_release(meta.album_name.clone(), meta.track_number);
     let service =
         crate::commands::queue::s197_insert_live_isrc_source(db, track_id, isrc, &expected).await?;
 

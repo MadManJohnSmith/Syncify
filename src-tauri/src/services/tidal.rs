@@ -165,6 +165,24 @@ pub struct TidalTrack {
     pub disc_number: Option<i32>,
     #[serde(default)]
     pub explicit: Option<bool>,
+    /// Catalogue tags: `HIRES_LOSSLESS` marks the copies the device-code
+    /// client can stream as FLAC (CD-only copies come back as AAC).
+    #[serde(rename = "mediaMetadata", default)]
+    pub media_metadata: Option<TidalMediaMetadata>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TidalMediaMetadata {
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+impl TidalTrack {
+    pub fn is_hires_lossless(&self) -> bool {
+        self.media_metadata
+            .as_ref()
+            .is_some_and(|m| m.tags.iter().any(|t| t == "HIRES_LOSSLESS"))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -417,6 +435,11 @@ pub struct TidalSearchResult {
     pub isrc: Option<String>,
     pub duration_ms: i64,
     pub quality: Option<String>,
+    #[serde(default)]
+    pub track_number: Option<i32>,
+    /// Catalogue copy tagged `HIRES_LOSSLESS`.
+    #[serde(default)]
+    pub hires: bool,
 }
 
 /// Detailed report for single playlist scoped import (S164)
@@ -2736,14 +2759,19 @@ impl TidalClient {
         Ok(search_resp
             .into_items()
             .into_iter()
-            .map(|track| TidalSearchResult {
-                track_id: track.id.to_string(),
-                title: track.title.clone(),
-                artist: track.artist.map(|a| a.name).unwrap_or_default(),
-                album: track.album.map(|a| a.title),
-                isrc: track.isrc,
-                duration_ms: track.duration * 1000,
-                quality: track.audio_quality,
+            .map(|track| {
+                let hires = track.is_hires_lossless();
+                TidalSearchResult {
+                    track_id: track.id.to_string(),
+                    title: track.title.clone(),
+                    artist: track.artist.map(|a| a.name).unwrap_or_default(),
+                    album: track.album.map(|a| a.title),
+                    isrc: track.isrc,
+                    duration_ms: track.duration * 1000,
+                    hires,
+                    track_number: track.track_number,
+                    quality: track.audio_quality,
+                }
             })
             .collect())
     }
@@ -3565,6 +3593,23 @@ mod search_response_shape_tests {
             items[0].artist.as_ref().map(|a| a.name.as_str()),
             Some("THE TEMPTATIONS")
         );
+    }
+
+    /// La copia de la recopilación solo lleva `LOSSLESS`: no es hi-res, y la
+    /// sesión device-code la serviría como AAC.
+    #[test]
+    fn media_metadata_tags_mark_hires_copies() {
+        let parsed: TidalSearchResponse = serde_json::from_str(REAL_ISRC_LOOKUP).unwrap();
+        let items = parsed.into_items();
+        assert_eq!(items[0].track_number, Some(16));
+        assert!(!items[0].is_hires_lossless());
+
+        let hires: super::TidalTrack = serde_json::from_value(serde_json::json!({
+            "id": 154851042, "title": "Hot Stuff", "duration": 199,
+            "mediaMetadata": {"tags": ["LOSSLESS", "HIRES_LOSSLESS"]}
+        }))
+        .unwrap();
+        assert!(hires.is_hires_lossless());
     }
 
     /// `/v1/tracks?isrc=` y `/v1/search/tracks` devuelven `items` en la raíz

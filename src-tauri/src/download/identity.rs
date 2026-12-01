@@ -33,6 +33,11 @@ pub struct IdentityCandidate {
     pub title: String,
     pub artist: String,
     pub duration_ms: i64,
+    /// Release the hit belongs to. Never proves or disproves the recording
+    /// (one ISRC lives on the album, its reissues and every compilation); it
+    /// only ranks same-ISRC copies so the canonical release wins.
+    pub album: Option<String>,
+    pub track_number: Option<i32>,
 }
 
 impl IdentityCandidate {
@@ -41,7 +46,16 @@ impl IdentityCandidate {
             title: title.into(),
             artist: artist.into(),
             duration_ms,
+            album: None,
+            track_number: None,
         }
+    }
+
+    /// Release position used to prefer the canonical copy among same-ISRC hits.
+    pub fn with_release(mut self, album: Option<String>, track_number: Option<i32>) -> Self {
+        self.album = album.filter(|a| !a.trim().is_empty());
+        self.track_number = track_number.filter(|n| *n > 0);
+        self
     }
 }
 
@@ -95,6 +109,23 @@ pub fn identity_score(
     score
 }
 
+/// Release agreement, `0..=3`: album title (2) and track number on that
+/// album (1). Weighted below every identity point by the caller, so it only
+/// breaks ties between copies of the same recording.
+fn release_score(expected: &IdentityCandidate, candidate: &IdentityCandidate) -> u32 {
+    let (Some(want), Some(got)) = (expected.album.as_deref(), candidate.album.as_deref()) else {
+        return 0;
+    };
+    if !title_matches(want, got) {
+        return 0;
+    }
+    let same_position = matches!(
+        (expected.track_number, candidate.track_number),
+        (Some(a), Some(b)) if a == b
+    );
+    2 + u32::from(same_position)
+}
+
 /// Pick the best same-ISRC catalogue hit for the expected recording.
 ///
 /// * Candidates the provider metadata *contradicts* are never chosen.
@@ -108,17 +139,31 @@ pub fn pick_identity_candidate(
     expected_duration_ms: i64,
     candidates: &[IdentityCandidate],
 ) -> Option<usize> {
+    pick_identity_candidate_for(
+        &IdentityCandidate::new(expected_title, expected_artist, expected_duration_ms),
+        candidates,
+    )
+}
+
+/// [`pick_identity_candidate`] with the expected release too: among hits that
+/// tie on identity evidence, the one on the expected album (and then at the
+/// expected track number) wins over compilations and reissues.
+pub fn pick_identity_candidate_for(
+    expected: &IdentityCandidate,
+    candidates: &[IdentityCandidate],
+) -> Option<usize> {
     let mut best: Option<(usize, u32)> = None;
     for (idx, candidate) in candidates.iter().enumerate() {
-        if identity_conflicts(expected_title, expected_duration_ms, candidate) {
+        if identity_conflicts(&expected.title, expected.duration_ms, candidate) {
             continue;
         }
         let score = identity_score(
-            expected_title,
-            expected_artist,
-            expected_duration_ms,
+            &expected.title,
+            &expected.artist,
+            expected.duration_ms,
             candidate,
-        );
+        ) * 4
+            + release_score(expected, candidate);
         if best.map_or(true, |(_, best_score)| score > best_score) {
             best = Some((idx, score));
         }
@@ -226,5 +271,61 @@ mod tests {
             pick_identity_candidate("Target", "Artist", 180_000, &[weak, strong]),
             Some(1)
         );
+    }
+
+    /// Caso real (2026-12-01): un ISRC de Dyke & The Blazers aparece en su
+    /// recopilación propia y en «50 Top Funk Classics». Las dos copias empatan
+    /// en identidad; gana la del álbum de la biblioteca aunque el catálogo la
+    /// liste después.
+    #[test]
+    fn same_isrc_copies_prefer_the_expected_album() {
+        let expected = IdentityCandidate::new("We Got More Soul", "Dyke & The Blazers", 180_000)
+            .with_release(
+                Some("Dyke's Greatest Hits - The Complete Singles".into()),
+                Some(9),
+            );
+        let compilation = IdentityCandidate::new("We Got More Soul", "Dyke & The Blazers", 180_000)
+            .with_release(Some("50 Top Funk Classics".into()), Some(21));
+        let canonical = IdentityCandidate::new("We Got More Soul", "Dyke & The Blazers", 180_000)
+            .with_release(
+                Some("Dyke's Greatest Hits - The Complete Singles".into()),
+                Some(9),
+            );
+
+        assert_eq!(
+            pick_identity_candidate_for(&expected, &[compilation, canonical]),
+            Some(1)
+        );
+    }
+
+    /// El álbum solo desempata: una copia del álbum correcto con peor prueba
+    /// de identidad no gana a una que coincide en título y duración.
+    #[test]
+    fn album_never_outweighs_identity_evidence() {
+        let expected = IdentityCandidate::new("Number 1", "Goldfrapp", 203_000)
+            .with_release(Some("Supernature".into()), Some(11));
+        let right_recording = IdentityCandidate::new("Number 1", "Goldfrapp", 203_000)
+            .with_release(Some("The Singles".into()), Some(4));
+        let other_mix = IdentityCandidate::new("Number 1 - Alan Braxe Mix", "Goldfrapp", 209_000)
+            .with_release(
+                Some("Supernature (20th Anniversary Deluxe Edition)".into()),
+                Some(11),
+            );
+
+        assert_eq!(
+            pick_identity_candidate_for(&expected, &[other_mix, right_recording]),
+            Some(1)
+        );
+    }
+
+    /// Sin álbum esperado el orden sigue siendo el del catálogo.
+    #[test]
+    fn without_expected_album_catalogue_order_holds() {
+        let expected = IdentityCandidate::new("Intro", "The xx", 127_000);
+        let a = IdentityCandidate::new("Intro", "The xx", 127_000)
+            .with_release(Some("xx".into()), Some(1));
+        let b = IdentityCandidate::new("Intro", "The xx", 127_000)
+            .with_release(Some("Coexist".into()), Some(1));
+        assert_eq!(pick_identity_candidate_for(&expected, &[a, b]), Some(0));
     }
 }
