@@ -2,12 +2,15 @@
 
 Cada objetivo es un recorrido que el aleatorio rara vez completa. Jev solo
 elige la siguiente acción válida; los fallos los detecta el mismo oráculo
-(consola, log, caída, cuelgue) y `replay.py` los repite sin Jev. Se salta si
-no hay ruta de Jev configurada (`SYNCIFY_JEV_PROVIDER`).
+(consola, log, caída, cuelgue) y `replay.py` los repite sin Jev. Ruta única:
+OpenCode System One `jev-1.13-free` (`scripts/jev_systemone.py`); se salta sin
+clave de OpenCode o con `SYNCIFY_JEV_DISABLE=1`. Si Jev falla o duda, ese
+objetivo acaba en needs_review (`jev.json`), no en fallo.
 """
 
-import os
+import json
 
+import jev_systemone
 from e2e import audio, explore, fixtures
 from e2e.client import Skip
 
@@ -34,8 +37,8 @@ def seed(session):
 
 
 def run(session, app):
-    if not os.environ.get("SYNCIFY_JEV_PROVIDER"):
-        raise Skip("sin ruta de Jev (SYNCIFY_JEV_PROVIDER)")
+    if not jev_systemone.available():
+        raise Skip("sin clave de OpenCode para Jev (o SYNCIFY_JEV_DISABLE=1)")
     app.dismiss_hints()
     summary = []
     for i, goal in enumerate(GOALS, 1):
@@ -44,6 +47,8 @@ def run(session, app):
         artifacts.mkdir(exist_ok=True)
         chooser = explore.JevChooser(goal)
         outcome = explore.explore(session, app, chooser, STEPS_PER_GOAL, artifacts)
-        summary.append(f"{goal} → {len(outcome.steps)} pasos, rutas {sorted(outcome.routes)}, {chooser.calls} llamadas")
+        (artifacts / "jev.json").write_text(json.dumps(chooser.decisions, indent=2), encoding="utf-8")
+        summary.append(f"{goal} → {len(outcome.steps)} pasos, rutas {sorted(outcome.routes)}, "
+                       f"{chooser.calls} llamadas, fin: {outcome.stopped or 'tope de pasos'}")
         assert not outcome.problem, f"objetivo {i}: {outcome.problem}"
     (app.artifacts / "coverage.txt").write_text("\n".join(summary) + "\n", encoding="utf-8")

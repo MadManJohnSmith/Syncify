@@ -224,10 +224,25 @@ class ExploreTest(unittest.TestCase):
             self.assertTrue(pattern.pattern)
 
     def test_jev_request_offers_only_observed_controls_plus_escape_and_blocked(self):
-        req = explore.JevChooser("Open an album.").request(self.SNAP, [])
-        allowed = req["state"]["allowed_actions"]
+        state, questions = explore.JevChooser("Open an album.").request(self.SNAP, [])
+        allowed = state["allowed_actions"]
         self.assertEqual(set(allowed), {f"c{i}" for i in range(1, 8)} | {"escape", "blocked"})
-        self.assertEqual(set(req["questions"]["action"]["criteria"]), set(allowed))
+        self.assertEqual(set(questions["action"]["criteria"]), set(allowed))
+
+    def test_jev_failure_or_doubt_stops_the_goal_as_needs_review(self):
+        from unittest import mock
+        import jev_systemone
+        chooser = explore.JevChooser("Open an album.")
+        with mock.patch.object(jev_systemone, "decide", side_effect=jev_systemone.JevUnavailable("HTTP 429")):
+            with self.assertRaisesRegex(explore.ChooserUnavailable, "needs_review"):
+                chooser.choose(self.SNAP, [])
+        doubtful = jev_systemone.Decision({"action": {"type": "choice", "choice": "c1", "confidence": 0.1}}, 5, 0, "free")
+        with mock.patch.object(jev_systemone, "decide", return_value=doubtful):
+            with self.assertRaisesRegex(explore.ChooserUnavailable, "sin confianza"):
+                chooser.choose(self.SNAP, [])
+        sure = jev_systemone.Decision({"action": {"type": "choice", "choice": "c3", "confidence": 0.95}}, 5, 0, "free")
+        with mock.patch.object(jev_systemone, "decide", return_value=sure):
+            self.assertEqual(chooser.choose(self.SNAP, [])["id"], "c3")
 
     def test_denylist_blocks_destructive_and_exit_actions(self):
         for label in ("Quit Syncify", "Delete account", "Reset to Defaults", "Clear All", "Disconnect"):

@@ -223,8 +223,14 @@ rompa. El que elige la acción y el que juzga son piezas distintas.
   - `explore_random` (etiqueta `explore`, cada noche): aleatorio con semilla
     (`SYNCIFY_EXPLORE_SEED`; por defecto la fecha). 150 acciones;
   - `explore_jev` (`explore-jev`): Jev (`jev-act`) recorre objetivos con
-    sentido, del tipo «abre un álbum y reprodúcelo». Se salta si no hay ruta de
-    Jev (`SYNCIFY_JEV_PROVIDER`).
+    sentido, del tipo «abre un álbum y reprodúcelo».
+    - Ruta única: OpenCode System One con `jev-1.13-free`
+      (`scripts/jev_systemone.py`), coste 0. Recibe solo rutas y etiquetas de
+      la UI del sandbox.
+    - Clave: `OPENCODE_API_KEY` o `~/.config/opencode/oc_key.txt`. Sin clave,
+      o con `SYNCIFY_JEV_DISABLE=1`, el escenario se salta.
+    - Un fallo del servicio o una elección sin confianza cierran ese objetivo
+      como needs_review (`jev.json`), sin caer a otro elector.
 - **Qué ve**: solo los controles a la vista y sin tapar. Nunca pulsa nada que
   borre, reinicie, desconecte o salga (`DENY`), ni enlaces externos.
 - **Quién juzga**: el oráculo determinista de siempre, nunca el que elige.

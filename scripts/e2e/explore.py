@@ -6,7 +6,7 @@ Quién elige la acción es intercambiable:
   gratis; encuentra cuelgues y errores por fuerza bruta.
 - `JevChooser(goal)`: Jev (`jev-act`) elige la acción que avanza hacia un
   objetivo («abre un álbum y reprodúcelo»). Sirve para recorridos largos con
-  sentido. Necesita la ruta de Jev configurada (`SYNCIFY_JEV_PROVIDER`).
+  sentido. Ruta única: OpenCode System One `jev-1.13-free` (scripts/jev_systemone.py).
 
 Quién decide si algo está roto **no** es el que elige: el oráculo es el mismo
 determinista de siempre. Cuenta como fallo un error nuevo en la consola de la
@@ -18,16 +18,15 @@ fallo se escribe `replay.py`, que repite la traza sin elegir nada.
 from __future__ import annotations
 
 import json
-import os
 import random
 import re
-import subprocess
-import tempfile
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from .client import App, BridgeError
+
+import jev_systemone  # scripts/jev_systemone.py: scripts/ está en sys.path (python -m e2e desde scripts/)
 
 # Nunca se pulsan: terminan la sesión, borran el estado que se está explorando
 # o abren el navegador del sistema. El sandbox los haría inofensivos, pero la
@@ -116,6 +115,7 @@ class Step:
 class Outcome:
     steps: list[Step] = field(default_factory=list)
     problem: str | None = None
+    stopped: str | None = None  # el elector se retiró (Jev needs_review o bloqueado): no es un fallo
     known_hits: dict[str, int] = field(default_factory=dict)
     routes: set[str] = field(default_factory=set)
     actions: set[str] = field(default_factory=set)
@@ -154,65 +154,66 @@ class ChooserUnavailable(RuntimeError):
 
 
 class JevChooser:
-    """Pide a Jev (`jev-act`) la siguiente acción hacia `goal`."""
+    """Pide a Jev (`jev-act`, ruta OpenCode System One) la siguiente acción hacia `goal`.
+
+    Solo recibe evidencia de la UI del sandbox (rutas y etiquetas de controles
+    sobre datos sintéticos), nunca datos del usuario. Un fallo del servicio o una
+    elección sin confianza terminan el objetivo como needs_review: no se cae a
+    otro elector.
+    """
 
     name = "jev"
 
-    def __init__(self, goal: str, provider: str | None = None, timeout: float = 30.0) -> None:
+    def __init__(self, goal: str, timeout: float = 30.0) -> None:
         self.goal = goal
-        self.provider = provider or os.environ.get("SYNCIFY_JEV_PROVIDER")
         self.timeout = timeout
         self.calls = 0
+        self.decisions: list[dict] = []
 
-    def request(self, snap: dict, history: list[Step]) -> dict:
+    def request(self, snap: dict, history: list[Step]) -> tuple[dict, dict]:
         elements = {c["id"]: {"role": c["role"], "label": c["label"]} for c in snap["candidates"][:60]}
         criteria = {cid: f"Activate the observed {e['role']} «{e['label']}»." for cid, e in elements.items()}
         criteria["escape"] = "Close an open dialog or menu that blocks progress."
         criteria["blocked"] = "No observed control can advance the goal."
         recent = [f"{s.route}: {s.action.get('label')}" for s in history[-8:]]
-        return {
-            "state": {
-                "snapshot_id": f"step-{len(history)}",
-                "goal": self.goal + " Stay inside the Syncify desktop app; never delete, reset or quit.",
-                "surface": f"Syncify desktop app, route {snap['route']} «{snap['title']}»"
-                           + (", a dialog is open" if snap["dialog"] else ""),
-                "recent_actions": recent,
-                "elements": elements,
-                "allowed_actions": list(criteria),
-            },
-            "questions": {"action": {
-                "type": "choice",
-                "instructions": "Choose the allowed next step that best advances the goal using only the observed "
-                                "snapshot. Prefer controls not used in recent_actions.",
-                "criteria": criteria,
-            }},
+        state = {
+            "snapshot_id": f"step-{len(history)}",
+            "goal": self.goal + " Stay inside the Syncify desktop app; never delete, reset or quit.",
+            "surface": f"Syncify desktop app, route {snap['route']} «{snap['title']}»"
+                       + (", a dialog is open" if snap["dialog"] else ""),
+            "recent_actions": recent,
+            "elements": elements,
+            "allowed_actions": list(criteria),
         }
+        questions = {"action": {
+            "type": "choice",
+            "instructions": "Choose the allowed next step that best advances the goal using only the observed "
+                            "snapshot. Prefer controls not used in recent_actions.",
+            "criteria": criteria,
+        }}
+        return state, questions
 
     def choose(self, snap: dict, history: list[Step]) -> dict:
-        if not self.provider:
-            raise ChooserUnavailable("Jev sin ruta configurada: define SYNCIFY_JEV_PROVIDER")
-        req = self.request(snap, history)
-        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as f:
-            json.dump(req, f)
-            path = f.name
+        state, questions = self.request(snap, history)
         try:
-            done = subprocess.run(["jev-decide", "decide", path, "--provider", self.provider],
-                                  capture_output=True, text=True, timeout=self.timeout)
-        finally:
-            os.unlink(path)
+            decision = jev_systemone.decide(state, questions, timeout=self.timeout)
+        except jev_systemone.JevUnavailable as exc:
+            raise ChooserUnavailable(f"needs_review: Jev no disponible ({exc})") from None
         self.calls += 1
-        if done.returncode == 1:
-            raise ChooserUnavailable(f"jev-decide falló: {done.stderr.strip()[:300]}")
-        # Contrato de jev-decide: {"decisions": {"action": {"status", "value", …}}};
-        # salida 2 = needs_review (sin valor fiable): se trata como «bloqueado».
-        try:
-            value = json.loads(done.stdout)["decisions"]["action"]["value"] if done.returncode == 0 else "blocked"
-        except (ValueError, KeyError, TypeError):
-            value = "blocked"
+        answer = decision.answers.get("action", {})
+        value = jev_systemone.choice(answer, set(questions["action"]["criteria"]))
+        self.decisions.append({"step": len(history) + 1, "choice": answer.get("choice"),
+                               "confidence": answer.get("confidence"), "accepted": value,
+                               "latency_ms": decision.latency_ms, "cost": decision.cost,
+                               "billing": decision.billing})
+        if value is None:
+            raise ChooserUnavailable(f"needs_review: elección sin confianza ({answer.get('choice')!r}, "
+                                     f"confianza {answer.get('confidence')})")
+        if value == "blocked":
+            raise ChooserUnavailable("Jev: ningún control visible avanza hacia el objetivo")
         if value == "escape":
             return {"id": "escape", "label": "Escape"}
-        by_id = {c["id"]: c for c in snap["candidates"]}
-        return by_id.get(value) or {"id": "back", "label": "back (Jev: " + str(value) + ")"}
+        return next(c for c in snap["candidates"] if c["id"] == value)
 
 
 def _new_log_errors(session, seen: set[str]) -> list[str]:
@@ -234,7 +235,11 @@ def explore(session, app: App, chooser, steps: int, artifacts: Path) -> Outcome:
             outcome.problem = f"paso {n}: la UI no responde al observar ({exc})"
             break
         outcome.routes.add(snap["route"])
-        cand = chooser.choose(snap, outcome.steps)
+        try:
+            cand = chooser.choose(snap, outcome.steps)
+        except ChooserUnavailable as exc:
+            outcome.stopped = str(exc)
+            break
         step = Step(n, snap["route"], {k: cand.get(k) for k in ("id", "tag", "label", "testid", "href")},
                     chooser.name)
         outcome.steps.append(step)
@@ -274,7 +279,7 @@ def explore(session, app: App, chooser, steps: int, artifacts: Path) -> Outcome:
 
 
 def write_trace(artifacts: Path, outcome: Outcome) -> None:
-    data = {"problem": outcome.problem, "known_hits": outcome.known_hits,
+    data = {"problem": outcome.problem, "stopped": outcome.stopped, "known_hits": outcome.known_hits,
             "routes": sorted(outcome.routes), "distinct_actions": len(outcome.actions),
             "steps": [asdict(s) for s in outcome.steps]}
     (artifacts / "trace.json").write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
