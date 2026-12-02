@@ -23,6 +23,10 @@ use tracing::{info, warn};
 /// saturación del pool de blocking o ficheros enormes.
 const SLOW_FACTS_WARN_MS: u64 = 500;
 
+/// Mismo umbral para la pasada de purga del staging: es la otra IO de la
+/// recuperación que puede quedarse esperando a un disco lento.
+const SLOW_STAGING_PURGE_WARN_MS: u64 = 500;
+
 /// Serializes the post-crash download reconciliation across the whole process.
 ///
 /// Startup runs the reconciliation from a detached task while the download worker
@@ -99,7 +103,7 @@ pub(crate) fn is_staging_file(path: &Path, staging_root: Option<&Path>) -> bool 
 
 /// Borra un fichero de staging si lo es (ver [`is_staging_file`]); si la ruta
 /// cae fuera, lo deja y avisa. Devuelve si borró algo.
-fn remove_staging_file(path: &Path, staging_root: Option<&Path>) -> bool {
+fn remove_staging_file_blocking(path: &Path, staging_root: Option<&Path>) -> bool {
     if !path.is_file() {
         return false;
     }
@@ -111,6 +115,65 @@ fn remove_staging_file(path: &Path, staging_root: Option<&Path>) -> bool {
         return false;
     }
     std::fs::remove_file(path).is_ok()
+}
+
+/// Igual que [`remove_staging_file_blocking`], pero el `canonicalize` + stat +
+/// borrado corren en el pool de blocking: un disco que responde tarde no debe
+/// quedarse con un hilo del runtime.
+async fn remove_staging_file(path: &Path, staging_root: Option<&Path>) -> bool {
+    let path = path.to_path_buf();
+    let staging_root = staging_root.map(Path::to_path_buf);
+    tokio::task::spawn_blocking(move || {
+        remove_staging_file_blocking(&path, staging_root.as_deref())
+    })
+    .await
+    .unwrap_or(false)
+}
+
+/// Purga los restos abandonados del staging (`.part`, portadas, letras) y poda
+/// los subdirectorios vacíos. Es una pasada de `walkdir` + stat + unlink: con la
+/// cola en tormenta puede recorrer miles de ficheros, así que corre entera en el
+/// pool de blocking y no retiene un hilo del runtime.
+fn purge_abandoned_staging(canonical_staging: &Path) -> Vec<String> {
+    let mut purged = Vec::new();
+    for entry in walkdir::WalkDir::new(canonical_staging)
+        .max_depth(3)
+        .into_iter()
+        .filter_map(|e| e.ok())
+    {
+        let p = entry.path();
+        if p.is_file() {
+            let file_name = entry.file_name().to_string_lossy();
+            // Conserva los ocultos como .nomedia y .gitignore
+            if file_name.starts_with('.') {
+                continue;
+            }
+
+            // Defensa contra path traversal: el fichero debe quedar estrictamente dentro del staging canónico
+            if let Ok(canonical_file) = std::fs::canonicalize(p) {
+                if canonical_file != canonical_staging
+                    && canonical_file.starts_with(canonical_staging)
+                    && std::fs::remove_file(&canonical_file).is_ok()
+                {
+                    purged.push(canonical_file.to_string_lossy().to_string());
+                }
+            }
+        }
+    }
+
+    // Poda los subdirectorios vacíos del staging (sin tocar la raíz)
+    for entry in walkdir::WalkDir::new(canonical_staging)
+        .max_depth(3)
+        .contents_first(true)
+        .into_iter()
+        .filter_map(|e| e.ok())
+    {
+        let p = entry.path();
+        if p.is_dir() && p != canonical_staging {
+            let _ = std::fs::remove_dir(p);
+        }
+    }
+    purged
 }
 
 /// Record a new operation in the persistent journal.
@@ -954,7 +1017,8 @@ async fn reconcile_startup_operations_locked(
                 // Check Case 1: Physical file promoted to destination path but DB missing / uncommitted
                 let dest_is_valid = if let Some(ref dest) = exp_path {
                     let dest_path = PathBuf::from(dest);
-                    dest_path.exists() && is_valid_audio_file(&dest_path)
+                    tokio::fs::metadata(&dest_path).await.is_ok()
+                        && is_valid_audio_file(&dest_path).await
                 } else {
                     false
                 };
@@ -975,7 +1039,8 @@ async fn reconcile_startup_operations_locked(
                         .ok()
                         .flatten();
 
-                        let f_size = std::fs::metadata(&dest_path)
+                        let f_size = tokio::fs::metadata(&dest_path)
+                            .await
                             .map(|m| m.len() as i64)
                             .unwrap_or(0);
                         // S222-fix: metaflac lee IO sync; fuera del hilo del
@@ -1062,7 +1127,7 @@ async fn reconcile_startup_operations_locked(
 
                     // Clean up any remaining staging file if it was left
                     if let Some(ref stg) = stg_path {
-                        if remove_staging_file(Path::new(stg), None) {
+                        if remove_staging_file(Path::new(stg), None).await {
                             summary.cleaned_staging_files += 1;
                         }
                     }
@@ -1091,16 +1156,19 @@ async fn reconcile_startup_operations_locked(
                 } else if let Some(ref stg) = stg_path {
                     // Check Case 2: Audio validated in staging, but Promotion was interrupted before move
                     let stg_p = PathBuf::from(stg);
-                    if stg_p.exists() && is_valid_audio_file(&stg_p) {
+                    if tokio::fs::metadata(&stg_p).await.is_ok()
+                        && is_valid_audio_file(&stg_p).await
+                    {
                         info!(op_id = %op_id, stg = %stg, "Case 2: Staging file is complete and validated. Promoting to destination.");
                         if let Some(ref dest_str) = exp_path {
                             let dest_p = PathBuf::from(dest_str);
                             if let Some(parent) = dest_p.parent() {
-                                let _ = std::fs::create_dir_all(parent);
+                                let _ = tokio::fs::create_dir_all(parent).await;
                             }
-                            if std::fs::rename(&stg_p, &dest_p).is_ok() {
+                            if tokio::fs::rename(&stg_p, &dest_p).await.is_ok() {
                                 if let Some(tid) = track_id {
-                                    let f_size = std::fs::metadata(&dest_p)
+                                    let f_size = tokio::fs::metadata(&dest_p)
+                                        .await
                                         .map(|m| m.len() as i64)
                                         .unwrap_or(0);
                                     let dl_existing: Option<(i64, String)> = sqlx::query_as(
@@ -1177,7 +1245,7 @@ async fn reconcile_startup_operations_locked(
                     } else {
                         // Check Case 3: Incomplete transfer or corrupted .staging/.part
                         info!(op_id = %op_id, "Case 3: Incomplete staging file detected. Cleaning up.");
-                        if remove_staging_file(&stg_p, None) {
+                        if remove_staging_file(&stg_p, None).await {
                             summary.cleaned_staging_files += 1;
                         }
 
@@ -1414,20 +1482,21 @@ pub async fn get_recovery_audit_summary(db: &SqlitePool) -> Result<RecoveryAudit
     Ok(summary)
 }
 
-fn is_valid_audio_file(path: &Path) -> bool {
-    if !path.exists() {
-        return false;
-    }
+async fn is_valid_audio_file(path: &Path) -> bool {
     // S222-fix: los checks de magic solo miran el arranque del fichero (FLAC 4,
     // MP3 2-3, M4A `ftyp` en [4..8]); 16 bytes alcanzan. Antes se leía el
     // fichero ENTERO con std::fs::read, bloqueando el runtime async un tiempo
     // proporcional al tamaño por cada fila reconciliada.
-    use std::io::Read;
-    let Ok(file) = std::fs::File::open(path) else {
+    //
+    // El `open()` también puede tardar sin que el fichero sea grande (montaje
+    // de red colgado, disco saturado): tokio::fs lo ejecuta en su pool de
+    // blocking, así que la espera no retiene un hilo del runtime.
+    use tokio::io::AsyncReadExt;
+    let Ok(file) = tokio::fs::File::open(path).await else {
         return false;
     };
-    let mut prefix = Vec::new();
-    if file.take(16).read_to_end(&mut prefix).is_err() {
+    let mut prefix = Vec::with_capacity(16);
+    if file.take(16).read_to_end(&mut prefix).await.is_err() {
         return false;
     }
     if prefix.len() >= 4 {
@@ -1554,7 +1623,7 @@ async fn cleanup_staging_and_recover_stuck_queue_with_message_locked(
             Ok(eff) => Some(PathBuf::from(eff.staging_root)),
             Err(_) => {
                 let default_p = PathBuf::from(".staging");
-                if default_p.exists() {
+                if tokio::fs::metadata(&default_p).await.is_ok() {
                     Some(default_p)
                 } else {
                     None
@@ -1565,48 +1634,32 @@ async fn cleanup_staging_and_recover_stuck_queue_with_message_locked(
 
     // 2. Scan and purge abandoned staging files
     if let Some(ref s_dir) = target_staging_dir {
-        if s_dir.exists() && s_dir.is_dir() {
-            if let Ok(canonical_staging) = std::fs::canonicalize(s_dir) {
-                for entry in walkdir::WalkDir::new(&canonical_staging)
-                    .max_depth(3)
-                    .into_iter()
-                    .filter_map(|e| e.ok())
-                {
-                    let p = entry.path();
-                    if p.is_file() {
-                        let file_name = entry.file_name().to_string_lossy();
-                        // Preserve hidden files such as .nomedia and .gitignore
-                        if file_name.starts_with('.') {
-                            continue;
-                        }
-
-                        // Path traversal defense: ensure file is strictly inside canonical staging directory
-                        if let Ok(canonical_file) = std::fs::canonicalize(p) {
-                            if canonical_file != canonical_staging
-                                && canonical_file.starts_with(&canonical_staging)
-                                && std::fs::remove_file(&canonical_file).is_ok()
-                            {
-                                summary.purged_staging_files += 1;
-                                summary
-                                    .purged_files
-                                    .push(canonical_file.to_string_lossy().to_string());
-                            }
-                        }
-                    }
+        if tokio::fs::metadata(s_dir)
+            .await
+            .map(|m| m.is_dir())
+            .unwrap_or(false)
+        {
+            if let Ok(canonical_staging) = tokio::fs::canonicalize(s_dir).await {
+                let purge_start = std::time::Instant::now();
+                let root = canonical_staging.clone();
+                let purged = tokio::task::spawn_blocking(move || purge_abandoned_staging(&root))
+                    .await
+                    .unwrap_or_default();
+                let purge_elapsed_ms = purge_start.elapsed().as_millis() as u64;
+                tracing::debug!(
+                    purged = purged.len(),
+                    elapsed_ms = purge_elapsed_ms,
+                    "S222: purga de staging"
+                );
+                if purge_elapsed_ms >= SLOW_STAGING_PURGE_WARN_MS {
+                    tracing::warn!(
+                        purged = purged.len(),
+                        elapsed_ms = purge_elapsed_ms,
+                        "S222: purga de staging lenta"
+                    );
                 }
-
-                // Prune empty subdirectories inside staging root (excluding staging root itself)
-                for entry in walkdir::WalkDir::new(&canonical_staging)
-                    .max_depth(3)
-                    .contents_first(true)
-                    .into_iter()
-                    .filter_map(|e| e.ok())
-                {
-                    let p = entry.path();
-                    if p.is_dir() && p != canonical_staging {
-                        let _ = std::fs::remove_dir(p);
-                    }
-                }
+                summary.purged_staging_files += purged.len();
+                summary.purged_files.extend(purged);
             }
         }
     }
@@ -1622,11 +1675,17 @@ async fn cleanup_staging_and_recover_stuck_queue_with_message_locked(
         // If an explicit staging path was tracked on the queue item, ensure it is removed
         if let Some(ref stg_path_str) = staging_path_opt {
             let p = Path::new(stg_path_str);
-            if p.is_file() {
-                let canonical_target = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+            if tokio::fs::metadata(p)
+                .await
+                .map(|m| m.is_file())
+                .unwrap_or(false)
+            {
+                let canonical_target = tokio::fs::canonicalize(p)
+                    .await
+                    .unwrap_or_else(|_| p.to_path_buf());
                 let path_str = canonical_target.to_string_lossy().to_string();
                 if !summary.purged_files.contains(&path_str)
-                    && remove_staging_file(&canonical_target, target_staging_dir.as_deref())
+                    && remove_staging_file(&canonical_target, target_staging_dir.as_deref()).await
                 {
                     summary.purged_staging_files += 1;
                     summary.purged_files.push(path_str);
@@ -1677,7 +1736,7 @@ pub async fn sanitize_timed_out_downloads(
             Ok(eff) => Some(PathBuf::from(eff.staging_root)),
             Err(_) => {
                 let default_p = PathBuf::from(".staging");
-                if default_p.exists() {
+                if tokio::fs::metadata(&default_p).await.is_ok() {
                     Some(default_p)
                 } else {
                     None
@@ -1706,7 +1765,7 @@ pub async fn sanitize_timed_out_downloads(
     for (qid, staging_path_opt) in stuck_items {
         // 1. Purge explicit staging path if it exists
         if let Some(ref stg_path_str) = staging_path_opt {
-            remove_staging_file(Path::new(stg_path_str), target_staging_dir.as_deref());
+            remove_staging_file(Path::new(stg_path_str), target_staging_dir.as_deref()).await;
         }
 
         // 2. Purge potential staging files matching {qid}.part, {qid}.cover.jpg, {qid}.lrc in staging directory
@@ -1721,8 +1780,12 @@ pub async fn sanitize_timed_out_downloads(
                 "lrc",
             ] {
                 let candidate = s_dir.join(format!("{}.{}", qid, ext));
-                if candidate.exists() && candidate.is_file() {
-                    let _ = std::fs::remove_file(&candidate);
+                if tokio::fs::metadata(&candidate)
+                    .await
+                    .map(|m| m.is_file())
+                    .unwrap_or(false)
+                {
+                    let _ = tokio::fs::remove_file(&candidate).await;
                 }
             }
         }
@@ -1980,19 +2043,19 @@ mod staging_guard_tests {
         assert!(!is_staging_file(&temp, Some(temp.as_path())));
     }
 
-    #[test]
-    fn a_library_file_named_by_a_corrupt_row_survives() {
+    #[tokio::test]
+    async fn a_library_file_named_by_a_corrupt_row_survives() {
         let root = tempfile::tempdir().unwrap();
         let library = root.path().join("01 - Song.flac");
         std::fs::write(&library, b"audio").unwrap();
-        assert!(!remove_staging_file(&library, None));
+        assert!(!remove_staging_file(&library, None).await);
         assert!(library.exists());
 
         let staging = root.path().join(".staging");
         std::fs::create_dir_all(&staging).unwrap();
         let part = staging.join("1.part");
         std::fs::write(&part, b"partial").unwrap();
-        assert!(remove_staging_file(&part, None));
+        assert!(remove_staging_file(&part, None).await);
         assert!(!part.exists());
     }
 }

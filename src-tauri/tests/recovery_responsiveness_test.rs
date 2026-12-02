@@ -144,3 +144,100 @@ async fn recovery_keeps_the_runtime_ticking_during_reconciliation() {
          ({rate:.1} ticks/s en {elapsed:?}); IO sync bloqueando el hilo del runtime?"
     );
 }
+
+/// Un syscall de fichero puede tardar segundos sin que el fichero sea grande:
+/// un montaje de red colgado, un disco saturado o un descriptor que espera.
+/// Ese es el caso que la puerta anterior no cubre (allí el coste era el tamaño
+/// leído). Un FIFO sin escritor es la forma determinista y offline de reproducir
+/// ese `open()` bloqueado: la recuperación lo trata como la ruta de destino de
+/// una fila del journal y la task-sonda debe seguir tickeando mientras espera.
+#[cfg(unix)]
+#[tokio::test]
+async fn recovery_keeps_the_runtime_ticking_when_a_file_syscall_stalls() {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    fn make_fifo(path: &std::path::Path) {
+        let raw = CString::new(path.as_os_str().as_bytes()).expect("ruta sin NUL");
+        let rc = unsafe { libc::mkfifo(raw.as_ptr(), 0o600) };
+        assert_eq!(
+            rc,
+            0,
+            "mkfifo({}): {}",
+            path.display(),
+            std::io::Error::last_os_error()
+        );
+    }
+
+    let dir = tempfile::tempdir().expect("directorio aislado de prueba");
+    let stalled = dir.path().join("stalled.flac");
+    make_fifo(&stalled);
+
+    let pool = setup_test_db().await;
+    sqlx::query(
+        r#"
+        INSERT INTO operation_journal (
+            operation_id, operation_type, entity_id, account_id, track_id,
+            download_id, provider, phase, attempt, started_at, checkpoint_at,
+            status, input_identity, expected_output_path, staging_path,
+            file_baseline, db_transaction_state, rollback_state,
+            error_taxonomy, retry_policy, result_summary
+        ) VALUES (
+            'op-s222-stalled', 'download_qobuz', NULL, NULL, NULL,
+            NULL, 'qobuz', 'transfer', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP,
+            'started', '{}', ?, NULL,
+            NULL, NULL, NULL,
+            NULL, NULL, NULL
+        )
+        "#,
+    )
+    .bind(stalled.to_string_lossy().to_string())
+    .execute(&pool)
+    .await
+    .expect("insertar fila de journal");
+
+    // El escritor del FIFO desbloquea el `open()` a los 2 s, como un disco que
+    // responde tarde. Sin el fix, ese tiempo lo pasa el hilo del runtime dentro
+    // del syscall y el ticker no puede avanzar.
+    let writer_path = stalled.clone();
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(2));
+        let mut fifo = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&writer_path)
+            .expect("abrir FIFO para escritura");
+        fifo.write_all(b"fLaC").expect("cabecera fLaC");
+        fifo.write_all(&[0u8; 32]).expect("relleno");
+    });
+
+    let ticks = Arc::new(AtomicUsize::new(0));
+    let tick_counter = Arc::clone(&ticks);
+    // `sleep` y no `interval`: un `interval` con Burst repone de golpe los
+    // ticks perdidos al desbloquearse el hilo, que es justo lo que hay que
+    // detectar aquí.
+    let ticker = tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(TICK).await;
+            tick_counter.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+
+    let start = Instant::now();
+    let summary = reconcile_startup_operations(&pool, None)
+        .await
+        .expect("la reconciliación debe completar sin error");
+    let elapsed = start.elapsed();
+    ticker.abort();
+    writer.join().expect("el escritor del FIFO no debe fallar");
+
+    assert_eq!(summary.total_journal_scanned, 1);
+
+    let secs = elapsed.as_secs_f64().max(0.001);
+    let rate = ticks.load(Ordering::SeqCst) as f64 / secs;
+    assert!(
+        rate >= MIN_TICK_RATE,
+        "S222: un syscall de fichero bloqueado paró el runtime durante la \
+         recuperación ({rate:.1} ticks/s en {elapsed:?}); el IO sync debe correr \
+         fuera del hilo del runtime"
+    );
+}
