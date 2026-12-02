@@ -512,24 +512,49 @@ pub async fn archive_attempt_profile(
 /// borran; desactivar y archivar NO llaman aquí — criterio del issue #86).
 /// Devuelve cuántas filas se borraron.
 pub async fn delete_profiles_for_account(db: &SqlitePool, account_id: i64) -> Result<u32, String> {
+    let mut conn = db
+        .acquire()
+        .await
+        .map_err(|e| format!("Failed to read profiles of account {}: {}", account_id, e))?;
+    let archives = delete_profile_rows_for_account(&mut conn, account_id).await?;
+    let deleted = archives.len() as u32;
+    remove_profile_archives(&archives);
+    Ok(deleted)
+}
+
+/// Borra las filas de perfil de una cuenta sobre la conexión dada y devuelve
+/// las rutas de sus archivos cifrados, que el llamante borra con
+/// [`remove_profile_archives`] cuando su transacción confirme.
+///
+/// Existe para quien ya tiene una transacción abierta: pedir otra conexión al
+/// pool dentro de un `BEGIN IMMEDIATE` espera al propio cerrojo y falla tras
+/// el busy timeout con «database is locked» (borrar una cuenta tardaba 30 s
+/// y dejaba el perfil).
+pub async fn delete_profile_rows_for_account(
+    conn: &mut sqlx::SqliteConnection,
+    account_id: i64,
+) -> Result<Vec<String>, String> {
     let rows: Vec<(String,)> =
         sqlx::query_as("SELECT archive_path FROM account_profiles WHERE account_id = ?")
             .bind(account_id)
-            .fetch_all(db)
+            .fetch_all(&mut *conn)
             .await
             .map_err(|e| format!("Failed to read profiles of account {}: {}", account_id, e))?;
 
     sqlx::query("DELETE FROM account_profiles WHERE account_id = ?")
         .bind(account_id)
-        .execute(db)
+        .execute(&mut *conn)
         .await
         .map_err(|e| format!("Failed to delete profiles of account {}: {}", account_id, e))?;
 
-    let deleted = rows.len() as u32;
-    for (archive_path,) in rows {
-        remove_archive_file(&archive_path);
+    Ok(rows.into_iter().map(|(path,)| path).collect())
+}
+
+/// Borra los archivos cifrados de perfiles cuyas filas ya no existen.
+pub fn remove_profile_archives(archive_paths: &[String]) {
+    for archive_path in archive_paths {
+        remove_archive_file(archive_path);
     }
-    Ok(deleted)
 }
 
 /// Borra el archivo cifrado si existe. Un fallo de borrado NO es silencioso
