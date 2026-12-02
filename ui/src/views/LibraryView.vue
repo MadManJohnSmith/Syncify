@@ -2782,9 +2782,10 @@ async function handleAddToQueue(track: Track) {
 }
 
 /** L14 (#109): re-descargar una pista ya descargada. Reutiliza la única
- * ruta de re-descarga existente (`force_redownload_tracks`: limpia el
- * Download y las filas de cola de esa pista y la vuelve a encolar por
- * `perform_add_to_queue`). No es una segunda cola. */
+ * ruta de re-descarga existente (`force_redownload_tracks`: limpia las filas
+ * de cola de esa pista y la vuelve a encolar por `perform_add_to_queue`). No
+ * es una segunda cola. El Download y el fichero anteriores se conservan
+ * hasta que la entrega nueva se promueve (#563). */
 async function handleReDownload(track: Track) {
   closeContextMenu()
   try {

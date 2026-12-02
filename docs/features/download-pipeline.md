@@ -157,9 +157,11 @@ cobertura del álbum con la expresión compartida; no hay una regla duplicada
 ni una consulta por pista.
 
 Las acciones reutilizan la única cola: encolar llama a `add_to_queue` (con su
-guardrail de deduplicación) y re-descargar a `force_redownload_tracks` (borra
-el Download y las filas de cola de esa pista y la reencola por
-`perform_add_to_queue`). «Borrar audio» llama a `delete_track_audio` (L04):
+guardrail de deduplicación) y re-descargar a `force_redownload_tracks` (limpia
+las filas de cola de esa pista y la reencola por `perform_add_to_queue`). La
+fila y el fichero de `downloads` se conservan hasta que la entrega nueva se
+promueve; si el intento falla o se cancela, la pista sigue reproduciéndose en
+local (#563). «Borrar audio» llama a `delete_track_audio` (L04):
 elimina el Download, sus entradas de cola y el fichero, y conserva Track,
 TrackSource, pertenencia y evidencia de edición.
 

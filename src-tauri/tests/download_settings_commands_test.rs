@@ -338,13 +338,14 @@ async fn test_force_redownload_and_clear_history_commands() {
 
     assert_eq!(requeued, 1);
 
-    // Track 1 should be removed from downloads table
+    // #563: la fila y el fichero anteriores se conservan hasta que la nueva
+    // descarga se promueva; un fallo deja la pista reproducible en local.
     let count_t1: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM downloads WHERE track_id = ?")
         .bind(track_id_1)
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(count_t1, 0);
+    assert_eq!(count_t1, 1);
 
     // Track 1 should now be queued in download_queue with priority 70
     let queue_status: (String, i64) =
@@ -370,12 +371,13 @@ async fn test_force_redownload_and_clear_history_commands() {
         .expect("clear_download_history should succeed");
     assert_eq!(cleared_count, 1);
 
-    // downloads ledger remains intact
+    // El ledger de downloads sigue intacto: la re-descarga de la pista 1 aún
+    // no se ha promovido, así que conserva su fila anterior (#563).
     let total_downloads_after_clear: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM downloads")
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(total_downloads_after_clear, 1);
+    assert_eq!(total_downloads_after_clear, 2);
 
     // download_queue history for track 2 is removed
     let queue_count_t2: i64 = sqlx::query_scalar(

@@ -478,6 +478,54 @@ pub async fn perform_add_to_queue(
     _output_dir: Option<String>,
     job_id: Option<i64>,
 ) -> Result<i64, String> {
+    perform_add_to_queue_inner(
+        db,
+        track_id,
+        priority,
+        quality_preference,
+        quality,
+        service_id,
+        service_name,
+        service,
+        service_track_id,
+        service_album_id,
+        target_title,
+        target_artist,
+        target_album,
+        target_isrc,
+        smart_studio_origin,
+        allow_fallback,
+        _output_dir,
+        job_id,
+        false,
+    )
+    .await
+}
+
+/// Implementación común del encolado. `force_redownload` omite el guardrail
+/// C3 de «ya descargado»: una re-descarga forzada conserva la fila y el
+/// fichero anteriores hasta que la entrega nueva se promueva (#563).
+async fn perform_add_to_queue_inner(
+    db: &crate::DbPool,
+    track_id: i64,
+    priority: Option<i64>,
+    quality_preference: Option<String>,
+    quality: Option<String>,
+    service_id: Option<i64>,
+    service_name: Option<String>,
+    service: Option<String>,
+    service_track_id: Option<String>,
+    service_album_id: Option<String>,
+    target_title: Option<String>,
+    target_artist: Option<String>,
+    target_album: Option<String>,
+    target_isrc: Option<String>,
+    smart_studio_origin: Option<bool>,
+    allow_fallback: Option<bool>,
+    _output_dir: Option<String>,
+    job_id: Option<i64>,
+    force_redownload: bool,
+) -> Result<i64, String> {
     let eff_quality = normalize_quality_preference(quality_preference.or(quality).as_deref());
     let eff_service = service_name.or(service).and_then(|s| {
         let trimmed = s.trim();
@@ -503,54 +551,58 @@ pub async fn perform_add_to_queue(
 
     // Guardrail C3: Check if already downloaded or in queue via ISRC (NOCASE) or canonical signature.
     // #459: a better requested quality than the file on disk is an upgrade, not a duplicate.
-    match check_queue_guardrail_for_quality(
-        db,
-        track_id,
-        target_title.as_deref(),
-        target_artist.as_deref(),
-        target_isrc.as_deref(),
-        eff_quality.as_deref(),
-    )
-    .await
-    {
-        Ok(Some(QueueGuardrailMatch::AlreadyQueued { queue_id, .. })) => {
-            tracing::info!(
+    // Una re-descarga forzada no reutiliza la fila anterior: el worker la
+    // reemplaza al promover la entrega nueva (#563).
+    if !force_redownload {
+        match check_queue_guardrail_for_quality(
+            db,
+            track_id,
+            target_title.as_deref(),
+            target_artist.as_deref(),
+            target_isrc.as_deref(),
+            eff_quality.as_deref(),
+        )
+        .await
+        {
+            Ok(Some(QueueGuardrailMatch::AlreadyQueued { queue_id, .. })) => {
+                tracing::info!(
                 "[perform_add_to_queue] Track {} already in download queue (queue_id: {}); reusing",
                 track_id,
                 queue_id
             );
-            return Ok(queue_id);
-        }
-        Ok(Some(QueueGuardrailMatch::AlreadyDownloaded {
-            track_id: dl_track_id,
-            ..
-        })) => {
-            tracing::info!(
+                return Ok(queue_id);
+            }
+            Ok(Some(QueueGuardrailMatch::AlreadyDownloaded {
+                track_id: dl_track_id,
+                ..
+            })) => {
+                tracing::info!(
                 "[perform_add_to_queue] Track {} already downloaded (dl track_id: {}); reusing/aborting redundant enqueue",
                 track_id,
                 dl_track_id
             );
-            if let Ok(Some((q_id,))) = sqlx::query_as::<_, (i64,)>(
-                "SELECT id FROM download_queue WHERE track_id = ? ORDER BY id DESC LIMIT 1",
-            )
-            .bind(dl_track_id)
-            .fetch_optional(db)
-            .await
-            {
-                return Ok(q_id);
+                if let Ok(Some((q_id,))) = sqlx::query_as::<_, (i64,)>(
+                    "SELECT id FROM download_queue WHERE track_id = ? ORDER BY id DESC LIMIT 1",
+                )
+                .bind(dl_track_id)
+                .fetch_optional(db)
+                .await
+                {
+                    return Ok(q_id);
+                }
+                return Err(format!(
+                    "AlreadyDownloaded: Track {} is already downloaded (matched track {})",
+                    track_id, dl_track_id
+                ));
             }
-            return Err(format!(
-                "AlreadyDownloaded: Track {} is already downloaded (matched track {})",
-                track_id, dl_track_id
-            ));
-        }
-        Ok(None) => {}
-        Err(e) => {
-            tracing::warn!(
-                "[perform_add_to_queue] Guardrail check error for track {}: {}",
-                track_id,
-                e
-            );
+            Ok(None) => {}
+            Err(e) => {
+                tracing::warn!(
+                    "[perform_add_to_queue] Guardrail check error for track {}: {}",
+                    track_id,
+                    e
+                );
+            }
         }
     }
 
@@ -2837,7 +2889,10 @@ pub async fn set_max_concurrent_downloads(
     perform_set_max_concurrent_downloads(&state, max).await
 }
 
-/// Perform force re-download of tracks (clears from downloads and finished queue, then re-queues)
+/// Perform force re-download of tracks (clears finished queue entries, then
+/// re-queues). La fila y el fichero de `downloads` se conservan hasta que la
+/// entrega nueva se promueva; un fallo o cancelación deja la pista local
+/// intacta (#563).
 pub async fn perform_force_redownload_tracks(
     state: &AppState,
     track_ids: Vec<i64>,
@@ -2913,16 +2968,9 @@ pub async fn perform_force_redownload_tracks(
             None => (None, None),
         };
 
-        // 1. Remove from downloads table to allow fresh download
-        let _ = crate::db::write_or_log(
-            "perform_force_redownload_tracks",
-            sqlx::query("DELETE FROM downloads WHERE track_id = ?")
-                .bind(tid)
-                .execute(&state.db),
-        )
-        .await;
-
-        // 2. Remove existing queue items for this track
+        // 1. Remove existing queue items for this track. La fila de
+        // `downloads` no se toca: el worker la reemplaza al promover la
+        // entrega nueva, y si el intento falla la pista sigue siendo local.
         let _ = crate::db::write_or_log(
             "perform_force_redownload_tracks",
             sqlx::query("DELETE FROM download_queue WHERE track_id = ?")
@@ -2931,7 +2979,7 @@ pub async fn perform_force_redownload_tracks(
         )
         .await;
 
-        let add_result = perform_add_to_queue(
+        let add_result = perform_add_to_queue_inner(
             &state.db,
             *tid,
             priority.or(Some(60)),
@@ -2950,6 +2998,7 @@ pub async fn perform_force_redownload_tracks(
             Some(false),
             None,
             Some(job_id),
+            true,
         )
         .await;
         match add_result {
@@ -2985,7 +3034,8 @@ pub async fn perform_force_redownload_tracks(
     Ok(job_id)
 }
 
-/// Force re-download of tracks (clears from downloads and finished queue, then re-queues)
+/// Force re-download of tracks (clears finished queue entries, then re-queues;
+/// conserva la fila y el fichero locales hasta la promoción)
 #[tauri::command]
 pub async fn force_redownload_tracks(
     state: State<'_, AppState>,
