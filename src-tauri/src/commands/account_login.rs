@@ -113,6 +113,13 @@ const AUTH_HEADER_HOOK_INIT: &str = r#"(() => {
     if (window.__syncifyCapture) return;
     const cap = (window.__syncifyCapture = { token: null, devToken: null });
     const raw = (v) => (typeof v === 'string' && v.trim() ? v.trim() : null);
+    // Qobuz manda el token también como `user_auth_token` en la query.
+    const noteUrl = (u) => {
+        try {
+            const t = new URL(u, location.href).searchParams.get('user_auth_token');
+            if (t && t.trim().length >= 16) cap.token = t.trim();
+        } catch (e) {}
+    };
     const note = (k, v) => {
         if (!v) return;
         if (k === 'authorization' && v.startsWith('Bearer eyJ')) cap.devToken = v.slice(7);
@@ -126,11 +133,26 @@ const AUTH_HEADER_HOOK_INIT: &str = r#"(() => {
             window.fetch = function (resource, init) {
                 try {
                     const headers = (init && init.headers) || (resource && resource.headers) || null;
-                    if (headers && typeof headers.forEach === 'function') {
+                    if (headers && typeof headers.forEach === 'function' && !Array.isArray(headers)) {
                         headers.forEach((value, key) => note(String(key).toLowerCase(), raw(value)));
+                    } else if (Array.isArray(headers)) {
+                        headers.forEach((pair) => note(String(pair[0]).toLowerCase(), raw(pair[1])));
+                    } else if (headers && typeof headers === 'object') {
+                        Object.keys(headers).forEach((key) => note(key.toLowerCase(), raw(headers[key])));
                     }
+                    const url = typeof resource === 'string' ? resource : (resource && resource.url);
+                    if (url) noteUrl(url);
                 } catch (e) {}
                 return origFetch.apply(this, arguments);
+            };
+        }
+    } catch (e) {}
+    try {
+        const origOpen = XMLHttpRequest.prototype.open;
+        if (origOpen) {
+            XMLHttpRequest.prototype.open = function (method, url) {
+                try { noteUrl(String(url)); } catch (e) {}
+                return origOpen.apply(this, arguments);
             };
         }
     } catch (e) {}
@@ -151,12 +173,27 @@ const QOBUZ_POLL_SCRIPT: &str = r#"(() => {
     try {
         const cap = window.__syncifyCapture || {};
         let tok = typeof cap.token === 'string' ? cap.token.trim() : null;
+        const viable = (v) => typeof v === 'string' && v.trim().length >= 16 && !/\s/.test(v.trim()) && !v.includes('{');
+        const fromObject = (o) => {
+            if (!o || typeof o !== 'object') return null;
+            for (const k of ['user_auth_token', 'auth_token', 'token']) {
+                if (viable(o[k])) return o[k].trim();
+            }
+            if (o.user && typeof o.user === 'object') return fromObject(o.user);
+            return null;
+        };
         if (!tok && window.localStorage) {
-            for (const key of ['qobuz_user_auth_token', 'user_auth_token', 'userAuthToken']) {
+            // Como el puente anterior: cualquier clave con pinta de token, y los
+            // valores JSON del reproductor (p. ej. el usuario guardado con su token).
+            for (let i = 0; i < localStorage.length && !tok; i++) {
+                const key = localStorage.key(i) || '';
                 const v = localStorage.getItem(key);
-                if (typeof v === 'string' && v.length >= 16 && !v.includes('{') && !/\s/.test(v)) {
+                if (typeof v !== 'string') continue;
+                const lk = key.toLowerCase();
+                if ((lk === 'user_auth_token' || lk.endsWith('_token') || lk === 'userauthtoken') && viable(v)) {
                     tok = v.trim();
-                    break;
+                } else if (v.trim().startsWith('{')) {
+                    try { tok = fromObject(JSON.parse(v)); } catch (e) {}
                 }
             }
         }
