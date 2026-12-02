@@ -395,6 +395,22 @@ async fn resolve_plan_with_live_isrc(
 /// re-resolución viva manda: si encontró la pista en un servicio pero ninguna
 /// cuenta lo enruta, ese motivo dice qué arreglar; si no, vale el del plan
 /// original.
+/// ¿La omisión se debe a la cuenta (desactivada, suscripción vencida)? Entonces
+/// la fila queda `failed` y se puede reintentar al arreglar la cuenta; una pista
+/// solo de catálogo sigue cancelada.
+fn skip_is_account_blocked(
+    initial: &crate::download::ResolutionError,
+    live: Option<&crate::download::ResolutionError>,
+) -> bool {
+    matches!(
+        live,
+        Some(crate::download::ResolutionError::NoUsableAccount { .. })
+    ) || matches!(
+        initial,
+        crate::download::ResolutionError::NoUsableAccount { .. }
+    )
+}
+
 fn skipped_track_reason<'a>(
     initial: &'a crate::download::ResolutionError,
     live: Option<&'a crate::download::ResolutionError>,
@@ -2564,13 +2580,23 @@ impl DownloadWorker {
                         // fallo de descarga. Si la resolución viva encontró una
                         // fuente pero ninguna cuenta la enruta, el motivo nombra
                         // el servicio y la causa (#545), no «solo catálogo».
-                        self.mark_no_provider(queue_id, job_id, reason).await;
+                        // Bloqueada por la cuenta (suscripción vencida, cuenta
+                        // desactivada) queda `failed`, no cancelada: al arreglar
+                        // la cuenta, «Retry» la vuelve a encolar.
+                        let account_blocked =
+                            skip_is_account_blocked(&resolution_error, live_error.as_ref());
+                        if account_blocked {
+                            self.mark_permanent_failure(queue_id, "failed", reason)
+                                .await;
+                        } else {
+                            self.mark_no_provider(queue_id, job_id, reason).await;
+                        }
                         self.emit_progress(DownloadProgressEvent {
                             queue_id,
                             track_id,
                             title: effective_title.clone(),
                             artist: effective_artist.clone(),
-                            status: "skipped".to_string(),
+                            status: if account_blocked { "failed" } else { "skipped" }.to_string(),
                             progress_percent: 0.0,
                             message: Some(reason.to_string()),
                             bytes_downloaded: 0,
@@ -2578,7 +2604,7 @@ impl DownloadWorker {
                             percent: None,
                             instant_kbps: 0.0,
                             average_kbps: 0.0,
-                            phase: "skipped".to_string(),
+                            phase: if account_blocked { "failed" } else { "skipped" }.to_string(),
                             terminal: true,
                             phase_timings: None,
                         });
@@ -4334,6 +4360,20 @@ mod live_isrc_resolution_tests {
             skipped_track_reason(&original, None),
             Some("Track only has catalogue sources (Spotify/Apple Music); no adapter destination")
         );
+    }
+
+    #[test]
+    fn account_blocked_skips_stay_retryable_and_catalogue_only_do_not() {
+        let blocked = crate::download::ResolutionError::NoUsableAccount {
+            service_name: "qobuz".into(),
+            reason: "Qobuz has this track, but no Qobuz account has a valid subscription".into(),
+        };
+        let catalogue = crate::download::ResolutionError::NoProvider {
+            reason: "Track only has catalogue sources".into(),
+        };
+        assert!(skip_is_account_blocked(&catalogue, Some(&blocked)));
+        assert!(skip_is_account_blocked(&blocked, None));
+        assert!(!skip_is_account_blocked(&catalogue, None));
     }
 
     /// Otros fallos del resolver (DB, ambigüedad, cuentas...) no se disfrazan de

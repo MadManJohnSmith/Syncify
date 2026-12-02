@@ -1489,7 +1489,7 @@ async fn build_candidates(
         if let Some(service_name) = services_without_routable_accounts.first() {
             return Err(ResolutionError::NoUsableAccount {
                 service_name: service_name.clone(),
-                reason: no_usable_account_reason(db, service_name).await,
+                reason: no_usable_account_reason(db, service_name).await?,
             });
         }
     }
@@ -1501,7 +1501,10 @@ async fn build_candidates(
 /// Motivo para una fuente descargable que se quedó sin cuenta que la enrute.
 /// La consulta de causa solo corre en el camino de error: el plan normal no
 /// paga una lectura extra de cuentas.
-async fn no_usable_account_reason(db: &SqlitePool, service_name: &str) -> String {
+async fn no_usable_account_reason(
+    db: &SqlitePool,
+    service_name: &str,
+) -> Result<String, ResolutionError> {
     let rows: Vec<(String, i64)> = sqlx::query_as(
         "SELECT a.state, \
                 IFNULL( \
@@ -1515,7 +1518,10 @@ async fn no_usable_account_reason(db: &SqlitePool, service_name: &str) -> String
     .bind(service_name)
     .fetch_all(db)
     .await
-    .unwrap_or_default();
+    // Un fallo de la consulta no es «no hay cuenta»: daría una instrucción falsa.
+    .map_err(|e| ResolutionError::DatabaseError {
+        reason: e.to_string(),
+    })?;
 
     let display = display_service_name(service_name);
     let cause = if rows.is_empty() {
@@ -1524,13 +1530,16 @@ async fn no_usable_account_reason(db: &SqlitePool, service_name: &str) -> String
         format!("every {display} account is disabled")
     } else if rows
         .iter()
-        .any(|(state, lapsed)| state == "enabled" && *lapsed != 0)
+        .filter(|(state, _)| state == "enabled")
+        .all(|(_, lapsed)| *lapsed != 0)
     {
+        // Solo si TODAS las cuentas activas tienen la suscripción vencida: una
+        // cuenta vigente descartada por la pista no prueba que haya vencido.
         format!("no {display} account has a valid subscription")
     } else {
         format!("no {display} account can be used")
     };
-    format!("{display} has this track, but {cause}")
+    Ok(format!("{display} has this track, but {cause}"))
 }
 
 /// Nombre del servicio tal como lo ve la persona: la primera letra en
