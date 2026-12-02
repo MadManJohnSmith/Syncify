@@ -21,9 +21,10 @@
 //! Los puentes Python dejan de lanzar navegadores EN ESTE CAMINO: aquí no se
 //! invoca ningún flujo de Playwright; el único puente involucrado es el
 //! device-code de Tidal (sus tokens no viven en el webview) dividido en
-//! `login_start`/`login_poll` para que sea el webview quien muestre la URL de
-//! verificación. Playwright y el lanzador del sistema siguen en el camino
-//! histórico (`start_auth_and_save`) hasta la migración completa (#62).
+//! `login_start`/`login_poll`. Su URL de verificación se abre en el navegador
+//! del sistema: dentro de WebKitGTK la página de Tidal se congela (enmienda de
+//! ADR-0007 del 2026-12-01). Playwright sigue en el camino histórico
+//! (`start_auth_and_save`) hasta la migración completa (#62).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -84,8 +85,9 @@ pub enum ArtifactSpec {
         min_len: usize,
         poll_script: &'static str,
     },
-    /// El artefacto lo entrega el puente (device code de Tidal): el webview
-    /// solo muestra la URL de verificación y el puente sondea los tokens.
+    /// El artefacto lo entrega el puente (device code de Tidal): la URL de
+    /// verificación se abre en el navegador del sistema y el puente sondea los
+    /// tokens. Sin webview propio.
     DeviceCode,
     /// Spotify: OAuth PKCE dentro del webview (`commands::auth`); el artefacto
     /// es el código de autorización intercambiado por tokens de refresco.
@@ -702,12 +704,18 @@ async fn capture_js(
     }
 }
 
-/// Watcher de cierre de ventana para `tokio::select!`.
-async fn wait_window_closed(app: tauri::AppHandle, window_label: String) {
-    loop {
-        if !window_is_open(&app, &window_label) {
-            return;
-        }
+/// `true` mientras el intento siga registrado (nadie lo finalizó).
+fn attempt_is_pending(profile_key: &str) -> bool {
+    ATTEMPTS
+        .lock()
+        .map(|attempts| attempts.contains_key(profile_key))
+        .unwrap_or(false)
+}
+
+/// Watcher de un intento sin ventana propia: termina cuando alguien lo
+/// finaliza, en la práctica `cancel_account_login` desde Cuentas.
+async fn wait_attempt_finished(profile_key: &str) {
+    while attempt_is_pending(profile_key) {
         tokio::time::sleep(POLL_INTERVAL).await;
     }
 }
@@ -887,16 +895,19 @@ async fn capture_cookie_with_js(
     }
 }
 
-/// Tidal: el puente inicia el device code (`login_start`), el webview muestra
-/// la URL de verificación completa (el consentimiento NO salta a un navegador
-/// externo) y el puente sondea los tokens (`login_poll`). El artefacto son los
-/// tokens del puente: el webview no captura nada de la página.
+/// Tidal: el puente inicia el device code (`login_start`), la URL de
+/// verificación completa se abre en el NAVEGADOR DEL SISTEMA y el puente sondea
+/// los tokens (`login_poll`). El artefacto son los tokens del puente.
+///
+/// La página de verificación de Tidal se congela dentro de WebKitGTK con
+/// cualquier ruta de pintado (prueba del 2026-12-01; enmienda de ADR-0007), y
+/// en el navegador del sistema funciona. Sin ventana propia, el intento se
+/// cancela desde Cuentas (`cancel_account_login`) o vence con el sondeo.
 async fn run_tidal_device_code_attempt(
     app: tauri::AppHandle,
     db: sqlx::SqlitePool,
     profile_key: String,
     window_label: String,
-    profile_dir: PathBuf,
 ) {
     // 1. El puente pide el device code. Sin navegador: solo HTTP.
     let started = match run_auth_bridge_subprocess("tidal", "login_start", None).await {
@@ -941,7 +952,8 @@ async fn run_tidal_device_code_attempt(
         .unwrap_or_default()
         .to_string();
 
-    // 2. Ventana con el perfil del intento en la URL de verificación completa.
+    // 2. La URL de verificación completa (lleva el código) en el navegador
+    //    del sistema.
     let Ok(url) = tauri::Url::parse(verification_url) else {
         close_attempt_window(&app, &window_label);
         finalize_attempt(
@@ -956,29 +968,15 @@ async fn run_tidal_device_code_attempt(
         .await;
         return;
     };
-    if build_login_window(
-        &app,
-        &window_label,
-        "Connect Tidal",
-        &url,
-        &profile_dir,
-        None,
-    )
-    .is_err()
-    {
-        finalize_attempt(
-            &profile_key,
-            AttemptOutcome::Failed,
-            None,
-            Some("Failed to create Tidal login window"),
-        )
-        .await;
+    if let Err(error) = opener::open_browser(url.as_str()) {
+        let message = format!("Could not open the system browser for Tidal: {error}");
+        finalize_attempt(&profile_key, AttemptOutcome::Failed, None, Some(&message)).await;
         return;
     }
     emit_login_started("tidal", &profile_key);
 
-    // 3. Sondeo del puente en paralelo con el watcher de cierre de ventana:
-    //    cerrar la ventana aborta el puente (kill_on_drop) y cancela limpio.
+    // 3. Sondeo del puente en paralelo con la cancelación desde Cuentas:
+    //    cancelar aborta el puente (kill_on_drop) y termina limpio.
     let poll_payload = serde_json::json!({ "device_code": device_code }).to_string();
     tokio::select! {
         bridge = run_auth_bridge_subprocess("tidal", "login_poll", Some(&poll_payload)) => {
@@ -1016,9 +1014,9 @@ async fn run_tidal_device_code_attempt(
                 }
             }
         }
-        _ = wait_window_closed(app.clone(), window_label.clone()) => {
-            // Cerrada por el usuario: el futuro del puente se cancela aquí.
-            finalize_attempt(&profile_key, AttemptOutcome::Cancelled, None, None).await;
+        _ = wait_attempt_finished(&profile_key) => {
+            // `cancel_account_login` ya finalizó el intento: el futuro del
+            // puente se cancela aquí y no hay nada más que registrar.
         }
     }
 }
@@ -1203,12 +1201,13 @@ async fn begin_login_for_service(
         ArtifactSpec::DeviceCode => {
             // El puente pide el device code ANTES de abrir la ventana; si
             // falla, el intento termina limpio sin ventana.
+            // Sin webview: el perfil provisional no se usa y se borra al
+            // finalizar el intento como el de cualquier otro.
             tokio::spawn(run_tidal_device_code_attempt(
                 app,
                 db,
                 profile_key.clone(),
                 window_label,
-                profile_dir,
             ));
         }
         ArtifactSpec::Cookie { .. }
