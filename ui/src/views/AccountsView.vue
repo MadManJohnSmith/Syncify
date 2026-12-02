@@ -379,7 +379,8 @@
                     >Reauth</span>
                   </div>
                 </div>
-                <div v-if="!account.is_active" class="flex flex-wrap items-center gap-3 mt-2">
+                <div v-if="!account.is_active" class="flex flex-wrap items-center gap-3 mt-2" :class="{ 'opacity-50 pointer-events-none': isAccountBusy(account.id) }" :aria-busy="isAccountBusy(account.id)">
+<span v-if="isAccountBusy(account.id)" class="text-xs text-text-secondary animate-pulse" role="status" :data-testid="`account-busy-${account.id}`">Working…</span>
                   <button
                     v-if="accountState(account) !== 'enabled'"
                     type="button"
@@ -409,7 +410,8 @@
                     class="text-xs text-text-secondary hover:text-error"
                   >Remove</button>
                 </div>
-                <div v-else class="flex flex-wrap items-center gap-3 mt-1.5">
+                <div v-else class="flex flex-wrap items-center gap-3 mt-1.5" :class="{ 'opacity-50 pointer-events-none': isAccountBusy(account.id) }" :aria-busy="isAccountBusy(account.id)">
+<span v-if="isAccountBusy(account.id)" class="text-xs text-text-secondary animate-pulse" role="status" :data-testid="`account-busy-${account.id}`">Working…</span>
                   <button
                     type="button"
                     @click="reconnectAccount(account)"
@@ -496,7 +498,8 @@
                         >Reconnect</button>
                       </div>
                     </template>
-                    <div class="flex flex-wrap gap-3 mt-1">
+                    <div class="flex flex-wrap gap-3 mt-1" :class="{ 'opacity-50 pointer-events-none': isAccountBusy(account.id) }" :aria-busy="isAccountBusy(account.id)">
+<span v-if="isAccountBusy(account.id)" class="text-xs text-text-secondary animate-pulse" role="status" :data-testid="`account-busy-${account.id}`">Working…</span>
                       <span v-if="accountState(account) === 'archived'" class="text-gray-400 font-medium">Archived</span>
                       <span v-else-if="accountState(account) === 'disabled'" class="text-warning font-medium">Disabled</span>
                       <span v-else-if="account.is_active" class="text-success font-medium">Active</span>
@@ -614,8 +617,10 @@
               data-testid="tidal-login-browser"
             >
               <p>
-                Can't finish in the window? Open this link in any browser (your phone works too), sign in,
-                then paste the address you land on. It starts with <code>https://tidal.com/android/login/auth</code>.
+                Tidal sign-in opened in your browser. After signing in you land on a page that says
+                “Page not found”: that is expected. Copy its address (it starts with
+                <code>https://tidal.com/android/login/auth</code>) and paste it below.
+                If no browser opened, copy this link and open it in any browser (your phone works too).
               </p>
               <div class="flex gap-2">
                 <input
@@ -1009,7 +1014,8 @@
                             </span>
                             <span v-if="acct.credentials_invalid" class="text-error text-[10px]">Reconnect required to use this account</span>
                           </div>
-                          <div class="flex items-center gap-1.5 shrink-0">
+                          <div class="flex items-center gap-1.5 shrink-0" :class="{ 'opacity-50 pointer-events-none': isAccountBusy(acct.id) }" :aria-busy="isAccountBusy(acct.id)">
+<span v-if="isAccountBusy(acct.id)" class="text-xs text-text-secondary animate-pulse" role="status" :data-testid="`account-busy-${acct.id}`">Working…</span>
                             <button
                               v-if="!acct.is_active"
                               @click="activateAccount(acct.id)"
@@ -1487,9 +1493,10 @@
               <button
                 type="button"
                 @click="confirmDeleteAccount"
-                class="px-4 py-2 rounded-lg bg-error text-white hover:opacity-90"
+                :disabled="deletingAccount"
+                class="px-4 py-2 rounded-lg bg-error text-white hover:opacity-90 disabled:opacity-50"
                 data-testid="confirm-delete-account"
-              >Delete account</button>
+              >{{ deletingAccount ? 'Deleting…' : 'Delete account' }}</button>
             </div>
           </div>
         </div>
@@ -2490,9 +2497,28 @@ async function connectServiceFromCard(serviceId: string) {
 }
 
 // Disconnect service
+/**
+ * Cuentas con una acción en curso (desconectar, borrar, activar, cambiar de
+ * estado). Mientras dure, sus botones se apagan y un segundo clic no lanza
+ * otra petición: el video del 2026-12-01 mostró ocho borrados de una cuenta.
+ */
+const busyAccountIds = ref<number[]>([])
+function isAccountBusy(accountId: number | null | undefined): boolean {
+  return accountId != null && busyAccountIds.value.includes(accountId)
+}
+async function withAccountBusy(accountId: number, action: () => Promise<void>): Promise<void> {
+  if (isAccountBusy(accountId)) return
+  busyAccountIds.value = [...busyAccountIds.value, accountId]
+  try {
+    await action()
+  } finally {
+    busyAccountIds.value = busyAccountIds.value.filter(id => id !== accountId)
+  }
+}
+
 async function disconnectService(serviceId: string, accountId?: number) {
   const id = accountId ?? findAccountForService(serviceId)?.id
-  if (id == null) return
+  if (id == null || isAccountBusy(id)) return
 
   // SP-04: Confirmation dialog for destructive disconnect action
   const isTest = typeof process !== 'undefined' && process.env?.VITEST === 'true'
@@ -2502,19 +2528,21 @@ async function disconnectService(serviceId: string, accountId?: number) {
   }
 
   authLoading.value = serviceId
-  try {
-    // Cerrar sesión (issue #91, ADR-0007 decisión 9): borra credencial y
-    // perfil cifrado de ESA cuenta, conserva la cuenta y su biblioteca y la
-    // deja «sin sesión» hasta reautenticar. Nunca borra la fila ni sus datos.
-    const summary = await accountsApi.logoutAccount(id)
-    applyLoggedOutAccount(summary.account_id)
-    await fetchData()
-    showToast(`Disconnected from ${serviceId}: account and library kept, reconnect to sync again`, 'success')
-  } catch (e) {
-    showToast(`Failed to disconnect: ${e}`, 'error')
-  } finally {
-    authLoading.value = null
-  }
+  await withAccountBusy(id, async () => {
+    try {
+      // Cerrar sesión (issue #91, ADR-0007 decisión 9): borra credencial y
+      // perfil cifrado de ESA cuenta, conserva la cuenta y su biblioteca y la
+      // deja «sin sesión» hasta reautenticar. Nunca borra la fila ni sus datos.
+      const summary = await accountsApi.logoutAccount(id)
+      applyLoggedOutAccount(summary.account_id)
+      await fetchData()
+      showToast(`Disconnected from ${serviceId}: account and library kept, reconnect to sync again`, 'success')
+    } catch (e) {
+      showToast(`Failed to disconnect: ${e}`, 'error')
+    } finally {
+      authLoading.value = null
+    }
+  })
 }
 
 /**
@@ -2540,13 +2568,15 @@ function applyLoggedOutAccount(accountId: number) {
 }
 
 async function activateAccount(accountId: number) {
-  try {
-    await accountsApi.setActiveAccount(accountId)
-    highlightedAccountId.value = accountId
-    await fetchData()
-  } catch (e) {
-    showToast(`Failed to activate account: ${e}`, 'error')
-  }
+  await withAccountBusy(accountId, async () => {
+    try {
+      await accountsApi.setActiveAccount(accountId)
+      highlightedAccountId.value = accountId
+      await fetchData()
+    } catch (e) {
+      showToast(`Failed to activate account: ${e}`, 'error')
+    }
+  })
 }
 
 // ---- Ciclo de vida de cuenta (issue #85, ADR-0007 decisión 3) ----
@@ -2562,22 +2592,24 @@ function accountState(account: { state?: AccountLifecycleState } | null | undefi
  * row from the main list (it stays reachable under "Manage accounts").
  */
 async function setAccountLifecycle(accountId: number, newState: AccountLifecycleState) {
-  try {
-    const change = await accountsApi.setAccountState(accountId, newState)
-    if (change.changed) {
-      showToast(
-        change.new_state === 'enabled'
-          ? 'Account enabled: sync and downloads resume'
-          : change.new_state === 'archived'
-            ? 'Account archived: hidden and stopped; everything kept'
-            : 'Account disabled: sync and downloads stopped; everything kept',
-        'success',
-      )
+  await withAccountBusy(accountId, async () => {
+    try {
+      const change = await accountsApi.setAccountState(accountId, newState)
+      if (change.changed) {
+        showToast(
+          change.new_state === 'enabled'
+            ? 'Account enabled: sync and downloads resume'
+            : change.new_state === 'archived'
+              ? 'Account archived: hidden and stopped; everything kept'
+              : 'Account disabled: sync and downloads stopped; everything kept',
+          'success',
+        )
+      }
+      await fetchData()
+    } catch (e) {
+      showToast(`Failed to change account state: ${e}`, 'error')
     }
-    await fetchData()
-  } catch (e) {
-    showToast(`Failed to change account state: ${e}`, 'error')
-  }
+  })
 }
 
 // El diálogo de borrado explica consecuencias ANTES de ejecutarlas: pistas
@@ -2585,6 +2617,8 @@ async function setAccountLifecycle(accountId: number, newState: AccountLifecycle
 // casilla aparte, nunca implícito (ADR-0007 decisión 3).
 const deleteDialogAccount = ref<{ id: number; label: string } | null>(null)
 const deleteAudioChecked = ref(false)
+/** Borrado en curso: un segundo clic no lanza otro `delete_account`. */
+const deletingAccount = ref(false)
 
 function openDeleteDialog(account: { id: number; display_name?: string | null; email?: string | null }) {
   deleteDialogAccount.value = { id: account.id, label: formatAccountLabel(account) }
@@ -2597,8 +2631,10 @@ function cancelDeleteDialog() {
 }
 
 async function confirmDeleteAccount() {
-  if (!deleteDialogAccount.value) return
+  if (!deleteDialogAccount.value || deletingAccount.value) return
   const accountId = deleteDialogAccount.value.id
+  deletingAccount.value = true
+  busyAccountIds.value = [...busyAccountIds.value, accountId]
   try {
     const summary = await accountsApi.deleteAccount(accountId, deleteAudioChecked.value)
     showToast(
@@ -2612,6 +2648,9 @@ async function confirmDeleteAccount() {
     await fetchData()
   } catch (e) {
     showToast(`Failed to delete account: ${e}`, 'error')
+  } finally {
+    deletingAccount.value = false
+    busyAccountIds.value = busyAccountIds.value.filter(id => id !== accountId)
   }
 }
 

@@ -519,6 +519,46 @@ pub fn prefer_best_resolution(
     }
 }
 
+/// Decodifica las entidades de un atributo XML (las cinco predefinidas y las
+/// referencias numéricas). Una entidad desconocida o sin `;` queda tal cual.
+fn xml_unescape_attr(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let tail = &rest[amp..];
+        let decoded = tail.find(';').and_then(|semi| {
+            let entity = &tail[1..semi];
+            let ch = match entity {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                _ => entity
+                    .strip_prefix("#x")
+                    .or_else(|| entity.strip_prefix("#X"))
+                    .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+                    .or_else(|| entity.strip_prefix('#').and_then(|dec| dec.parse().ok()))
+                    .and_then(char::from_u32),
+            }?;
+            Some((ch, semi + 1))
+        });
+        match decoded {
+            Some((ch, len)) => {
+                out.push(ch);
+                rest = &tail[len..];
+            }
+            None => {
+                out.push('&');
+                rest = &tail[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Robust parser for Tidal playback info manifests (BTS base64 JSON, MPEG-DASH XML, and direct URLs)
 pub fn parse_tidal_playback_manifest(
     raw_response_text: &str,
@@ -638,12 +678,16 @@ pub fn parse_tidal_playback_manifest(
                             if total_segs == 0 {
                                 total_segs = 1;
                             }
+                            // Los atributos del MPD vienen escapados (`&amp;`):
+                            // la URL firmada solo vale decodificada.
                             resolved_url = Some(format!(
                                 "DASH_MANIFEST|{}|{}|{}",
-                                init_u, media_u, total_segs
+                                xml_unescape_attr(init_u),
+                                xml_unescape_attr(media_u),
+                                total_segs
                             ));
                         } else if let Some(init_u) = init_url_opt {
-                            resolved_url = Some(init_u.to_string());
+                            resolved_url = Some(xml_unescape_attr(init_u));
                         }
                     }
 
@@ -3030,6 +3074,41 @@ mod tests {
             false
         )
         .is_ok());
+    }
+
+    /// Los manifiestos reales de Tidal (cliente PKCE) firman las URLs de los
+    /// segmentos y el XML escapa sus `&` como `&amp;`. Usarlas sin decodificar
+    /// rompe la firma y el CDN responde 403 a todos los segmentos.
+    #[test]
+    fn dash_segment_urls_are_xml_unescaped() {
+        let dash_xml = r#"<?xml version='1.0' encoding='UTF-8'?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static"><Period id="0"><AdaptationSet mimeType="audio/mp4"><Representation id="FLAC,44100,16" codecs="flac" bandwidth="942893" audioSamplingRate="44100"><SegmentTemplate timescale="44100" initialization="https://sp-ad-cf.audio.tidal.com/mediatracks/abc/0.mp4?token=x~y&amp;Policy=p&amp;Signature=s" media="https://sp-ad-cf.audio.tidal.com/mediatracks/abc/$Number$.mp4?token=x~y&amp;Policy=p&amp;Signature=s" startNumber="1"><SegmentTimeline><S d="176128" r="2"/></SegmentTimeline></SegmentTemplate></Representation></AdaptationSet></Period></MPD>"#;
+        let resp_json = format!(
+            r#"{{"trackId":326417456,"audioQuality":"LOSSLESS","manifestMimeType":"application/dash+xml","manifest":"{}"}}"#,
+            BASE64.encode(dash_xml)
+        );
+        let parsed = parse_tidal_playback_manifest(&resp_json, "LOSSLESS").expect("parse");
+        assert!(
+            !parsed.stream_url.contains("&amp;"),
+            "{}",
+            parsed.stream_url
+        );
+        assert_eq!(
+            parsed.stream_url,
+            "DASH_MANIFEST|https://sp-ad-cf.audio.tidal.com/mediatracks/abc/0.mp4?token=x~y&Policy=p&Signature=s|https://sp-ad-cf.audio.tidal.com/mediatracks/abc/$Number$.mp4?token=x~y&Policy=p&Signature=s|3"
+        );
+    }
+
+    #[test]
+    fn xml_attribute_unescape_covers_the_five_entities_and_numeric_refs() {
+        assert_eq!(
+            xml_unescape_attr("a&amp;b&lt;c&gt;d&quot;e&apos;f&#38;g&#x26;h"),
+            "a&b<c>d\"e'f&g&h"
+        );
+        assert_eq!(xml_unescape_attr("sin entidades"), "sin entidades");
+        assert_eq!(
+            xml_unescape_attr("&desconocida; &amp"),
+            "&desconocida; &amp"
+        );
     }
 
     #[test]

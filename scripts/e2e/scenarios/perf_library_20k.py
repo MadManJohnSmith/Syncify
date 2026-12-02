@@ -35,11 +35,20 @@ def run(session, app):
     first_row = app.eval(f"return document.querySelector('{ROW}').innerText")
     metrics["library_scroll_to_end_ms"] = app.measure(
         scroller + " el.scrollTop = el.scrollHeight;",
+        # La ventana virtual se movió. El fondo ya no es fijo: al llegar abajo
+        # se pide la página siguiente y el contenedor crece.
         "const first = document.querySelector('" + ROW + "');"
-        f" if (!first || first.innerText === {first_row!r}) return false;"
-        " " + scroller + " return el.scrollTop + el.clientHeight >= el.scrollHeight - 5;",
+        f" return !!first && first.innerText !== {first_row!r};",
     )
     app.screenshot("library-end")
+    # Llegar al fondo debe pedir la página siguiente: hasta el 2026-12-01 la
+    # vista leía `has_more` y el backend manda `hasMore`, y se quedaba en 100.
+    app.wait_for(
+        "const nums = [...document.querySelectorAll('" + ROW + "')]"
+        ".map(r => parseInt((r.innerText.match(/^\\s*(\\d+)/) || [])[1] || '0', 10));"
+        " return Math.max(0, ...nums) > 100",
+        what="filas más allá de la primera página", timeout=15,
+    )
 
     query = "Track 1999"
     metrics["library_filter_ms"] = app.measure(

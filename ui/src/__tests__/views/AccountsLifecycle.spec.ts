@@ -179,6 +179,40 @@ describe('lifecycle states on the account card', () => {
   })
 })
 
+describe('account actions while they run', () => {
+  it('disconnect shows it is working and a second click sends nothing', async () => {
+    let release: (() => void) | null = null
+    mockInvoke((command, args) => {
+      invokedCommands.push({ command, args: (args ?? {}) as Record<string, unknown> })
+      if (command === 'logout_account') {
+        return new Promise(resolve => { release = () => resolve({ account_id: 201 }) })
+      }
+      if (command === 'get_services') return buildService()
+      if (command === 'get_accounts') return buildAccounts().filter(a => a.id === 201)
+      if (command === 'get_service_statuses') return buildStatus()
+      if (command === 'get_service_preferences' || command === 'get_service_sync_settings') return []
+      if (command === 'get_download_settings') return {}
+      return defaultInvokeHandler(command)
+    })
+    const wrapper = await mountAccounts()
+    const disconnect = () => wrapper
+      .find('[data-testid="account-row-201"]')
+      .findAll('button')
+      .find(b => b.text() === 'Disconnect')!
+    await disconnect().trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="account-busy-201"]').exists()).toBe(true)
+    await disconnect().trigger('click')
+    await disconnect().trigger('click')
+    await flushPromises()
+    expect(invokedCommands.filter(c => c.command === 'logout_account')).toHaveLength(1)
+    release!()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="account-busy-201"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+})
+
 describe('the delete dialog', () => {
   it('explains consequences, keeps audio unless the checkbox is set, and calls delete_account', async () => {
     installBackend(buildAccounts().filter(a => a.id === 201))
@@ -205,6 +239,26 @@ describe('the delete dialog', () => {
     expect(deletion).toBeDefined()
     expect(deletion?.args).toMatchObject({ accountId: 201, deleteAudio: false })
     expect(document.body.querySelector('[data-testid="delete-account-dialog"]')).toBeNull()
+    stopped.unmount()
+  })
+
+  it('sends one delete_account however many times the button is clicked while it runs', async () => {
+    installBackend(buildAccounts().filter(a => a.id === 201))
+    const stopped = await mountAccounts()
+    await stopped
+      .find('[data-testid="account-row-201"]')
+      .findAll('button')
+      .find(b => b.text() === 'Remove')!
+      .trigger('click')
+    await flushPromises()
+    const confirm = document.body.querySelector('[data-testid="confirm-delete-account"]') as HTMLButtonElement
+    // Clics repetidos antes de que vuelva la primera llamada (el video del
+    // 2026-12-01 mostró ocho borrados de la misma cuenta en medio segundo).
+    confirm.click()
+    confirm.click()
+    confirm.click()
+    await flushPromises()
+    expect(invokedCommands.filter(c => c.command === 'delete_account')).toHaveLength(1)
     stopped.unmount()
   })
 })

@@ -1339,3 +1339,21 @@ async fn after_preview_tidal_only_when_policy_permits() {
         "strict mode keeps the resolved service"
     );
 }
+
+/// Un 403 del CDN al bajar un segmento DASH es un problema de la URL firmada
+/// del stream, no de la cuenta: no debe acabar en «reconecta la cuenta» ni
+/// excluir la cuenta. Con un manifiesto nuevo (URL firmada nueva) puede bajar.
+#[test]
+fn cdn_segment_403_is_not_an_account_auth_failure() {
+    let error = "Tidal pipeline failed: Failed to download audio payload: SegmentDownloadFailed: \
+                 DASH init segment download failed after 3 retries: Attempt 3: HTTP 403 Forbidden";
+    assert_eq!(
+        classify_attempt_failure(error),
+        Some(ReResolutionTrigger::TransientFailure)
+    );
+    // Un 403 de la API (no del CDN) sigue siendo un rechazo de autenticación.
+    assert_eq!(
+        classify_attempt_failure("Tidal playbackinfo failed: HTTP 403"),
+        Some(ReResolutionTrigger::RequiresAuth)
+    );
+}

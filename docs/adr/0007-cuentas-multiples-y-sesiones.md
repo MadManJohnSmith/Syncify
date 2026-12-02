@@ -128,14 +128,18 @@ sistema y sondea los tokens como antes:
   code, una copia de calidad CD llegó en AAC; con el cliente Android por PKCE,
   la misma copia llegó en FLAC. Por eso hay un segundo flujo (abajo).
 
-## Enmienda 2026-12-02: PKCE es el login por defecto de Tidal
+## Enmienda 2026-12-02: PKCE es el login por defecto de Tidal, en el navegador del sistema
 
-Sin `SYNCIFY_TIDAL_DEVICE_LOGIN=1`, Cuentas abre el login PKCE del cliente
-Android en un webview y Rust canjea el código del redirect. Si la página no
-termina en la ventana, Cuentas muestra el enlace de autorización: el usuario
-lo abre en cualquier navegador, inicia sesión y pega la dirección final
-(`https://tidal.com/android/login/auth?code=…`). Las dos vías se cancelan con
-«Cancel» en Cuentas o al cerrar la ventana; el intento también vence a los
-cinco minutos. Con `SYNCIFY_TIDAL_DEVICE_LOGIN=1` vuelve la vía de la enmienda
-anterior (device code en el navegador del sistema, sondeo del puente), que se
-cancela igual desde Cuentas.
+Sin `SYNCIFY_TIDAL_DEVICE_LOGIN=1`, Tidal usa el login PKCE del cliente
+Android y Rust canjea el código. La página de Tidal se queda en «Verifying the
+device…» dentro de WebKitGTK (escritorio del propietario, dos veces el
+2026-12-01), así que el login se abre en el navegador del sistema: el usuario
+inicia sesión, llega a una página «Page not found» de
+`https://tidal.com/android/login/auth?code=…` y pega esa dirección en Cuentas.
+Cuentas muestra también el enlace por si no se abrió ningún navegador. El
+intento se cancela con «Cancel» en Cuentas y vence a los cinco minutos.
+
+`SYNCIFY_TIDAL_WEBVIEW_LOGIN=1` vuelve a la ventana propia, que captura el
+redirect sin pegar nada donde la página sí carga. Con
+`SYNCIFY_TIDAL_DEVICE_LOGIN=1` vuelve la vía de la enmienda anterior (device
+code en el navegador del sistema, sondeo del puente).

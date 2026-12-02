@@ -417,6 +417,7 @@
           <div 
             v-for="item in filteredActiveDownloads" 
             :key="item.id"
+            :data-testid="`active-download-${item.id}`"
             class="download-item relative overflow-hidden rounded-xl bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark p-4 shadow-sm"
           >
             <div class="flex items-center gap-4">
@@ -2098,6 +2099,26 @@ function requestRefresh(kind: RefreshKind) {
   }, REFRESH_DEBOUNCE_MS)
 }
 
+/**
+ * Final que llegó por evento (completada, cancelada o fallida), por fila. Una
+ * recarga que salió antes del final trae la foto vieja («downloading»); sin
+ * esto la fila se quedaba como activa para siempre (video del 2026-12-01: 16
+ * «activas» con 3 hilos). Un evento de inicio posterior (reintento) lo borra.
+ */
+const terminalSeen = new Map<number, { status: string; message: string | null }>()
+
+function applyTerminalSeen<T extends { id: number; status: string; error_message?: string | null }>(rows: T[]): T[] {
+  if (terminalSeen.size === 0) return rows
+  for (const row of rows) {
+    const seen = terminalSeen.get(row.id)
+    if (seen && (row.status === 'downloading' || row.status === 'queued' || row.status === 'pending')) {
+      row.status = seen.status
+      if (seen.message && !row.error_message) row.error_message = seen.message
+    }
+  }
+  return rows
+}
+
 async function runPendingRefresh() {
   const kind = pendingRefresh
   pendingRefresh = null
@@ -2117,7 +2138,7 @@ async function fetchNewRows() {
       loadJobs(),
     ])
     const knownIds = new Set(known.map(item => item.id))
-    const fresh = rows.filter(item => !knownIds.has(item.id))
+    const fresh = applyTerminalSeen(rows.filter(item => !knownIds.has(item.id)))
     if (fresh.length > 0) {
       rawQueueItems.value = [...known, ...fresh]
       progressTick.value += 1
@@ -2146,7 +2167,7 @@ async function fetchData() {
       auditDownloadQueue().catch(() => null),
     ])
 
-    rawQueueItems.value = queue
+    rawQueueItems.value = applyTerminalSeen(queue)
     applyQueueStats(stats)
     workerStatus.value = worker
     if (audit) {
@@ -2216,6 +2237,18 @@ function handleProgressEvent(event: DownloadProgressEventPayload | null | undefi
     )
   } else if (activeDownloads.value.length === 0) {
     throughputKbps.value = 0
+  }
+
+  if (isTerminal) {
+    const final = status === 'completed' || status === 'complete' || (percent !== null && percent >= 100 && status !== 'failed')
+      ? 'complete'
+      : status === 'cancelled' ? 'cancelled' : 'failed'
+    terminalSeen.set(queueId, {
+      status: final,
+      message: event.message || (typeof event.error === 'string' ? event.error : null),
+    })
+  } else if (status === 'started' || isInitial) {
+    terminalSeen.delete(queueId)
   }
 
   const item = rawQueueItems.value.find(q => q.id === queueId)

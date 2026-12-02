@@ -169,4 +169,42 @@ describe('DownloadsView freshness', () => {
     expect(count('get_queue')).toBe(before + 1)
     wrapper.unmount()
   })
+
+  it('a row that fails while the reload is in flight does not come back as active', async () => {
+    // Video del 2026-12-01: 16 «activas» con 3 hilos. La recarga de filas nuevas
+    // salió antes de que fallaran y llegó después con la foto «downloading».
+    let releaseNewRows: ((rows: unknown[]) => void) | null = null
+    mockInvoke((command, args) => {
+      calls.push(command)
+      if (command === 'get_queue') {
+        const after = (args as Record<string, unknown> | undefined)?.afterId
+        if (after) return new Promise(resolve => { releaseNewRows = resolve })
+        return [queueItem]
+      }
+      if (command === 'get_queue_stats') return stats
+      if (command === 'get_worker_status') return worker
+      if (command === 'list_download_jobs') return []
+      return undefined
+    })
+    const wrapper = mount(DownloadsView)
+    await flushPromises()
+
+    emitMockEvent('syncify:download_progress', { queue_id: 7, status: 'downloading', percent: 0, phase: 'started' })
+    await vi.runAllTimersAsync()
+    await flushPromises()
+    // La recarga está en vuelo; la fila falla antes de que vuelva.
+    emitMockEvent('syncify:download_progress', {
+      queue_id: 7, status: 'failed', terminal: true, message: 'HTTP 403',
+    })
+    await vi.runAllTimersAsync()
+    releaseNewRows!([{ ...queueItem, id: 7, target_title: 'Late', status: 'downloading' }])
+    await flushPromises()
+    await vi.runAllTimersAsync()
+    await flushPromises()
+
+    expect(wrapper.text()).not.toMatch(/Late[\s\S]*Downloading/)
+    const active = wrapper.findAll('[data-testid^="active-download-"]').map(w => w.attributes('data-testid'))
+    expect(active).not.toContain('active-download-7')
+    wrapper.unmount()
+  })
 })
