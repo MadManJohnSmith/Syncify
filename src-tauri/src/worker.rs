@@ -1518,6 +1518,7 @@ impl DownloadWorker {
                    ?
             FROM download_queue WHERE id = ?
             ON CONFLICT(track_id) DO UPDATE SET
+                source_service_id = excluded.source_service_id,
                 file_path = excluded.file_path,
                 file_format = excluded.file_format,
                 bit_depth = excluded.bit_depth,

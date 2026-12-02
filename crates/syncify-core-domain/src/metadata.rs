@@ -592,12 +592,17 @@ pub fn title_matches(expected: &str, candidate: &str) -> bool {
     // alfanumérico, así que "愛" no casa con "愛情".
     let contains_at_word_boundary = |haystack: &str, needle: &str| {
         needle.is_empty()
-            || haystack.match_indices(needle).any(|(start, _)| {
-                let before = haystack[..start].chars().next_back();
-                let after = haystack[start + needle.len()..].chars().next();
-                !before.is_some_and(char::is_alphanumeric)
-                    && !after.is_some_and(char::is_alphanumeric)
-            })
+            // Todas las apariciones, también las solapadas: `match_indices` solo
+            // da las disjuntas y en «ShaLa La La» saltaría la que sí vale.
+            || haystack
+                .char_indices()
+                .filter(|(start, _)| haystack[*start..].starts_with(needle))
+                .any(|(start, _)| {
+                    let before = haystack[..start].chars().next_back();
+                    let after = haystack[start + needle.len()..].chars().next();
+                    !before.is_some_and(char::is_alphanumeric)
+                        && !after.is_some_and(char::is_alphanumeric)
+                })
     };
 
     contains_at_word_boundary(&clean_cand, &clean_exp)
@@ -2097,6 +2102,13 @@ mod tests {
         assert!(!title_matches("Lovely", "Love"));
         assert!(!title_matches("One", "Someone"));
         assert!(!title_matches("Someone", "One"));
+    }
+
+    /// Revisión de #594: una aparición solapada con límites válidos cuenta,
+    /// aunque la primera aparición disjunta no los tenga.
+    #[test]
+    fn test_title_matches_accepts_an_overlapping_boundary_occurrence() {
+        assert!(title_matches("La La", "ShaLa La La"));
     }
 
     /// #515: en CJK no hay espacios que separen palabras; un ideograma suelto
