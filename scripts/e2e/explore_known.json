@@ -1,0 +1,29 @@
+{
+  "_doc": "Hallazgos ya conocidos del explorador: regex sobre el problema de un paso → issue abierto. Al coincidir se anota y la exploración sigue; un problema que no coincide la detiene y deja replay.py. Quita la entrada al cerrar su issue.",
+  "known": [
+    {
+      "issue": "#563",
+      "pattern": "player_load_track\" failed: No se pudo resolver ninguna fuente reproducible"
+    },
+    {
+      "issue": "#563",
+      "pattern": "Failed to play track"
+    },
+    {
+      "issue": "#564",
+      "pattern": "test_lyrics_provider\" failed: Provider connectivity test is unavailable"
+    },
+    {
+      "issue": "#565",
+      "pattern": "cancel_account_login\" failed: No active login attempt"
+    },
+    {
+      "issue": "#566",
+      "pattern": "identify_audio\" failed: Bridge fingerprint_bridge.py failed"
+    },
+    {
+      "issue": "#566",
+      "pattern": "^AcoustID identification failed"
+    }
+  ]
+}

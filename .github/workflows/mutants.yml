@@ -1,0 +1,51 @@
+name: Mutants
+# Mutation testing nocturno (cargo-mutants) de los crates de dominio. La
+# puntuación de cada crate (cazados / (cazados + supervivientes)) no puede bajar
+# del suelo de scripts/ci/mutants_baseline.json; el informe MUTANTS.md lista los
+# mutantes que sobreviven, es decir, los tests que faltan. tools/mutants.sh
+# hace lo mismo en local y, con --in-diff, solo sobre las líneas cambiadas.
+'on':
+  schedule:
+  - cron: '41 3 * * *'
+  workflow_dispatch: null
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  mutants:
+    name: Mutation testing (crates de dominio)
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+    - uses: actions/checkout@v4
+    - name: Instalar toolchain Rust fijado 1.98.1
+      uses: dtolnay/rust-toolchain@1.98.1
+    - name: Instalar cargo-mutants fijado
+      uses: taiki-e/install-action@v2
+      with:
+        tool: cargo-mutants@25.3.1
+    - name: Cache de artefactos cargo
+      uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: ". -> target"
+        shared-key: mutants
+        save-if: ${{ github.ref == 'refs/heads/main' }}
+    - name: cargo mutants por crate
+      env:
+        MUTANTS_OUT: ${{ github.workspace }}/mutants-out
+        MUTANTS_JOBS: '4'
+      run: tools/mutants.sh
+    - name: Informe en el resumen del job
+      if: always()
+      run: cat mutants-out/MUTANTS.md >> "$GITHUB_STEP_SUMMARY" || true
+    - name: Subir informe y salidas
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: mutants
+        path: |
+          mutants-out/MUTANTS.md
+          mutants-out/*/mutants.out/outcomes.json
+          mutants-out/*/mutants.out/missed.txt
+        retention-days: 30
+        if-no-files-found: ignore

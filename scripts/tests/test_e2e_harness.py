@@ -1,0 +1,382 @@
+"""Tests sin app ni red del harness e2e (scripts/e2e/).
+
+El cliente se prueba contra un puente falso que habla el mismo protocolo; los
+fixtures, contra las migraciones del árbol; el runner, en su selección de
+escenarios y su lectura de logs.
+"""
+
+import hashlib
+from contextlib import closing
+import json
+import socket
+import struct
+import sqlite3
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import shutil  # noqa: E402
+import subprocess  # noqa: E402
+
+import math  # noqa: E402
+import wave  # noqa: E402
+
+from e2e import a11y, audio, client, explore, fixtures, perf, runner, visual_diff  # noqa: E402
+
+TOKEN = "t" * 24
+
+
+class FakeBridge:
+    """Puente mínimo: responde `ping`, hace eco de `eval` y falla lo demás."""
+
+    def __init__(self):
+        self.server = socket.socket()
+        self.server.bind(("127.0.0.1", 0))
+        self.server.listen(1)
+        self.port = self.server.getsockname()[1]
+        self.requests = []
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
+
+    def _serve(self):
+        conn, _ = self.server.accept()
+        with conn, conn.makefile("rw", encoding="utf-8") as f:
+            for line in f:
+                req = json.loads(line)
+                self.requests.append(req)
+                if req["token"] != TOKEN:
+                    resp = {"id": req["id"], "ok": False, "error": "token inválido"}
+                elif req["cmd"] == "ping":
+                    resp = {"id": req["id"], "ok": True, "value": {"protocol": 1}}
+                elif req["cmd"] == "eval":
+                    resp = {"id": req["id"], "ok": True, "value": len(req["args"]["script"])}
+                else:
+                    resp = {"id": req["id"], "ok": False, "error": f"comando desconocido: {req['cmd']}"}
+                f.write(json.dumps(resp) + "\n")
+                f.flush()
+
+    def close(self):
+        self.server.close()
+
+
+class BridgeClientTest(unittest.TestCase):
+    def setUp(self):
+        self.fake = FakeBridge()
+        self.bridge = client.Bridge(self.fake.port, TOKEN, timeout=5)
+
+    def tearDown(self):
+        self.bridge.close()
+        self.fake.close()
+
+    def test_call_returns_value_and_sends_token(self):
+        self.assertEqual(self.bridge.call("ping"), {"protocol": 1})
+        self.assertEqual(self.fake.requests[0]["token"], TOKEN)
+
+    def test_error_response_raises_bridge_error(self):
+        with self.assertRaisesRegex(client.BridgeError, "desconocido"):
+            self.bridge.call("nope")
+
+    def test_eval_prepends_dom_helpers(self):
+        app = client.App(self.bridge, Path(tempfile.gettempdir()))
+        sent_length = app.eval("return 1")
+        self.assertGreater(sent_length, len(client.DOM_HELPERS))
+        script = self.fake.requests[-1]["args"]["script"]
+        self.assertTrue(script.startswith(client.DOM_HELPERS))
+        self.assertTrue(script.endswith("return 1"))
+
+    def test_wait_for_times_out_with_step_failure(self):
+        app = client.App(self.bridge, Path(tempfile.gettempdir()))
+        app.eval = lambda body, timeout=30.0: False
+        with self.assertRaisesRegex(client.StepFailure, "tiempo agotado esperando algo"):
+            app.wait_for("return false", timeout=0.3, interval=0.05, what="algo")
+
+
+class FixturesTest(unittest.TestCase):
+    def test_build_db_records_sqlx_checksums_of_the_tree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "seed.db"
+            applied = fixtures.build_db(db)
+            # closing(): `with connect()` solo hace commit; en Windows la BD
+            # abierta impide borrar el directorio temporal.
+            with closing(sqlite3.connect(db)) as conn:
+                rows = conn.execute("SELECT version, checksum FROM _sqlx_migrations ORDER BY version").fetchall()
+        self.assertEqual([v for v, _ in rows], [m.version for m in applied])
+        first = sorted((fixtures.REPO / fixtures.MIGRATIONS).glob("*.sql"))[0]
+        self.assertEqual(rows[0][1], hashlib.sha384(first.read_bytes()).digest())
+        self.assertEqual(rows[-1][0], fixtures.latest_version())
+
+    def test_insert_fills_required_columns(self):
+        with sqlite3.connect(":memory:") as conn:
+            conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, a TEXT NOT NULL, n INTEGER NOT NULL,"
+                         " d TEXT NOT NULL DEFAULT 'x', opt TEXT)")
+            row_id = fixtures.insert(conn, "t", {"opt": "y"})
+            self.assertEqual(conn.execute("SELECT a, n, d, opt FROM t WHERE id = ?", (row_id,)).fetchone(),
+                             ("", 0, "x", "y"))
+
+
+class RunnerTest(unittest.TestCase):
+    def test_every_scenario_has_doc_tags_and_run(self):
+        found = runner.discover()
+        self.assertIn("boot_empty", found)
+        for name, module in found.items():
+            with self.subTest(name):
+                self.assertTrue((module.__doc__ or "").strip(), "falta docstring")
+                self.assertTrue(callable(getattr(module, "run", None)), "falta run()")
+                self.assertIsInstance(getattr(module, "TAGS", None), set)
+
+    def test_known_issue_marks_name_an_issue(self):
+        for name, module in runner.discover().items():
+            known = getattr(module, "KNOWN_ISSUE", None)
+            if known is not None:
+                self.assertRegex(known, r"^#\d+$", name)
+
+    def test_select_by_tag_and_rejects_unknown(self):
+        found = runner.discover()
+        smoke = runner.select(found, [], ["smoke"])
+        self.assertTrue(smoke)
+        self.assertTrue(all("smoke" in m.TAGS for m in smoke.values()))
+        with self.assertRaises(SystemExit):
+            runner.select(found, ["no_existe"], [])
+
+    def test_log_errors_strips_ansi_and_honours_allowed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            artifacts = Path(tmp)
+            (artifacts / "logs").mkdir()
+            (artifacts / "terminal.log").write_text(
+                "2026-12-01T00:00:00Z \x1b[31mERROR\x1b[0m db: boom\n2026-12-01T00:00:01Z  INFO fine\n"
+                "2026-12-01T00:00:02Z ERROR expected: offline\n"
+                "2026-12-01T00:00:03Z  WARN pip auto-install failed: ERROR: No matching distribution\n"
+                "thread 'main' panicked at src/x.rs:1\n",
+                encoding="utf-8",
+            )
+
+            class FakeSession:
+                terminal_log = artifacts / "terminal.log"
+                log_dir = artifacts / "logs"
+
+            errors = runner.log_errors(FakeSession(), [r"expected: offline"])
+        self.assertEqual(len(errors), 2)
+        self.assertIn("ERROR db: boom", errors[0])
+        self.assertIn("panicked at", errors[1])
+
+
+class AudioAnalysisTest(unittest.TestCase):
+    def _wav(self, path, parts, rate=48_000):
+        frames = bytearray()
+        for freq, seconds in parts:
+            for i in range(int(rate * seconds)):
+                v = int(12000 * math.sin(2 * math.pi * freq * i / rate)) if freq else 0
+                frames += struct.pack("<hh", v, v)
+        with wave.open(str(path), "wb") as w:
+            w.setnchannels(2)
+            w.setsampwidth(2)
+            w.setframerate(rate)
+            w.writeframes(bytes(frames))
+
+    def test_timeline_of_tones_and_silence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wav = Path(tmp) / "t.wav"
+            self._wav(wav, [(0, 0.2), (440, 0.5), (0, 0.3), (660, 0.4)])
+            segments = audio.merge_short(audio.analyze(wav, {"A": 440.0, "B": 660.0}))
+        self.assertEqual([s.label for s in segments], ["silence", "A", "silence", "B"])
+        self.assertAlmostEqual(segments[1].start, 0.2, delta=0.03)
+        self.assertAlmostEqual(segments[1].duration, 0.5, delta=0.04)
+        self.assertAlmostEqual(segments[2].duration, 0.3, delta=0.04)
+        self.assertEqual(audio.first(segments, "B").label, "B")
+
+
+def _has_jeepney():
+    try:
+        import jeepney  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+class ExploreTest(unittest.TestCase):
+    SNAP = {"route": "/library", "title": "Library", "dialog": False,
+            "candidates": [{"id": f"c{i}", "role": "button", "label": f"B{i}"} for i in range(1, 8)]}
+
+    def test_random_chooser_is_reproducible_by_seed(self):
+        a, b = explore.RandomChooser(7), explore.RandomChooser(7)
+        self.assertEqual([a.choose(self.SNAP, [])["id"] for _ in range(20)],
+                         [b.choose(self.SNAP, [])["id"] for _ in range(20)])
+
+    def test_expected_command_errors_and_known_findings(self):
+        self.assertTrue(explore.EXPECTED_COMMAND_ERRORS.search(
+            '[Tauri] Command "sync_service" failed: RequiresAuth: spotify account authentication required'))
+        self.assertFalse(explore.EXPECTED_COMMAND_ERRORS.search(
+            '[Tauri] Command "player_seek" failed: no track is loaded'))
+        new, issues = explore.classify(
+            ['consola: [Tauri] Command "cancel_account_login" failed: No active login attempt for x', "log: boom"],
+            explore.known_findings())
+        self.assertEqual(issues, ["#565"])
+        self.assertEqual(new, ["log: boom"])
+
+    def test_known_findings_name_issues(self):
+        for pattern, issue in explore.known_findings():
+            self.assertRegex(issue, r"^#\d+$")
+            self.assertTrue(pattern.pattern)
+
+    def test_jev_request_offers_only_observed_controls_plus_escape_and_blocked(self):
+        state, questions = explore.JevChooser("Open an album.").request(self.SNAP, [])
+        allowed = state["allowed_actions"]
+        self.assertEqual(set(allowed), {f"c{i}" for i in range(1, 8)} | {"escape", "blocked"})
+        self.assertEqual(set(questions["action"]["criteria"]), set(allowed))
+
+    def test_jev_failure_or_doubt_stops_the_goal_as_needs_review(self):
+        from unittest import mock
+        import jev_systemone
+        chooser = explore.JevChooser("Open an album.")
+        with mock.patch.object(jev_systemone, "decide", side_effect=jev_systemone.JevUnavailable("HTTP 429")):
+            with self.assertRaisesRegex(explore.ChooserUnavailable, "needs_review"):
+                chooser.choose(self.SNAP, [])
+        doubtful = jev_systemone.Decision({"action": {"type": "choice", "choice": "c1", "confidence": 0.1}}, 5, 0, "free")
+        with mock.patch.object(jev_systemone, "decide", return_value=doubtful):
+            with self.assertRaisesRegex(explore.ChooserUnavailable, "sin confianza"):
+                chooser.choose(self.SNAP, [])
+        sure = jev_systemone.Decision({"action": {"type": "choice", "choice": "c3", "confidence": 0.95}}, 5, 0, "free")
+        with mock.patch.object(jev_systemone, "decide", return_value=sure):
+            self.assertEqual(chooser.choose(self.SNAP, [])["id"], "c3")
+
+    def test_denylist_blocks_destructive_and_exit_actions(self):
+        for label in ("Quit Syncify", "Delete account", "Reset to Defaults", "Clear All", "Disconnect"):
+            self.assertTrue(explore.DENY.search(label), label)
+        self.assertFalse(explore.DENY.search("Play Album"))
+
+
+class A11yTest(unittest.TestCase):
+    def _found(self, **nodes):
+        return {rule: {"nodes": n, "impact": "serious", "help": "h", "sample": ["x"]} for rule, n in nodes.items()}
+
+    def test_new_rule_or_more_nodes_is_worse_fewer_is_better(self):
+        baseline = {"/v": {"color-contrast": 5, "select-name": 2}}
+        worse, better = a11y.check("/v", self._found(**{"color-contrast": 6, "label": 1}), baseline)
+        self.assertEqual(len(worse), 2)
+        self.assertEqual(sorted(better), ["/v: select-name 2 → 0"])
+
+    def test_lower_baseline_keeps_ceilings_of_unmeasured_views(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp) / "run"
+            (run / "accessibility_views").mkdir(parents=True)
+            (run / "accessibility_views" / "a11y.json").write_text(
+                json.dumps({"/a": self._found(**{"label": 1})}), encoding="utf-8")
+            base = Path(tmp) / "a11y_baseline.json"
+            base.write_text(json.dumps({"/a": {"label": 3}, "/b": {"color-contrast": 4}}), encoding="utf-8")
+            original = a11y.BASELINE
+            a11y.BASELINE = base
+            try:
+                a11y.lower_baseline(run)
+            finally:
+                a11y.BASELINE = original
+            self.assertEqual(json.loads(base.read_text(encoding="utf-8")),
+                             {"/a": {"label": 1}, "/b": {"color-contrast": 4}})
+
+    def test_baseline_never_has_zero_entries(self):
+        for view, rules in a11y.load_baseline().items():
+            self.assertTrue(all(n > 0 for n in rules.values()), view)
+
+
+class PerfTest(unittest.TestCase):
+    def test_over_budget_reports_excess_and_missing(self):
+        table = {"s": {"a_ms": 100, "b_mb": 50, "missing_s": 1}}
+        out = perf.over_budget("s", {"a_ms": 150, "b_mb": 10}, table)
+        self.assertEqual(len(out), 2)
+        self.assertIn("a_ms = 150 > presupuesto 100", out)
+        self.assertTrue(any("missing_s" in line for line in out))
+
+    def test_budget_file_covers_every_perf_scenario(self):
+        table = perf.budgets()
+        for name, module in runner.discover().items():
+            if getattr(module, "PERF", False):
+                self.assertTrue(table.get(name), f"{name} no tiene presupuestos")
+
+    def test_compare_needs_relative_and_absolute_worsening(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base, cur = Path(tmp) / "b", Path(tmp) / "c"
+            for root, values in ((base, {"x_ms": 100, "y_ms": 1000, "z_mb": 10}),
+                                 (cur, {"x_ms": 140, "y_ms": 1500, "z_mb": 20})):
+                (root / "perf_s").mkdir(parents=True)
+                perf.record(root / "perf_s", values)
+            regressions, compared = perf.compare(base, cur, tolerance=0.3)
+        # x: +40 % pero +40 ms (< 50 ms mínimo); z: +100 % pero +10 MB (< 25 MB): ruido.
+        self.assertEqual([r.metric for r in regressions], ["y_ms"])
+        self.assertEqual(len(compared), 3)
+
+
+class DesktopTest(unittest.TestCase):
+    def test_unwrap_strips_nested_variants(self):
+        from e2e import desktop
+        value = {"xesam:title": ("s", "Tone A"), "xesam:artist": ("as", ["X"])}
+        self.assertEqual(desktop.unwrap(value), {"xesam:title": "Tone A", "xesam:artist": ["X"]})
+        self.assertEqual(desktop.unwrap((1, {"label": ("s", "Quit")}, [])), (1, {"label": "Quit"}, []))
+
+    @unittest.skipUnless(_has_jeepney() and shutil.which("dbus-daemon") and sys.platform.startswith("linux"),
+                         "necesita jeepney y dbus-daemon")
+    def test_fake_watcher_records_a_registration(self):
+        from e2e import desktop
+        from e2e.session import DBUS_CONFIG
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "bus.conf").write_text(DBUS_CONFIG.format(socket=tmp / "bus"), encoding="utf-8")
+            daemon = subprocess.Popen(["dbus-daemon", f"--config-file={tmp / 'bus.conf'}", "--nofork",
+                                       "--print-address=1"], stdout=subprocess.PIPE, text=True)
+            address = daemon.stdout.readline().strip()
+            out = tmp / "items.json"
+            watcher = subprocess.Popen([sys.executable, "-m", "e2e.desktop", "watcher", "--address", address,
+                                        "--out", str(out)], cwd=Path(__file__).resolve().parents[1])
+            try:
+                deadline = time.monotonic() + 10
+                while not out.exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                bus = desktop.Bus(address)
+                registered = bus.get(desktop.WATCHER_NAME, desktop.WATCHER_PATH, desktop.WATCHER_NAME,
+                                     "IsStatusNotifierHostRegistered")
+                bus.call(desktop.WATCHER_NAME, desktop.WATCHER_PATH, desktop.WATCHER_NAME,
+                         "RegisterStatusNotifierItem", "s", ("/org/ayatana/NotificationItem/test",))
+                item = desktop.wait_registration(out, timeout=5)
+                bus.close()
+            finally:
+                watcher.terminate()
+                daemon.terminate()
+                watcher.wait(5)
+                daemon.wait(5)
+                daemon.stdout.close()
+        self.assertTrue(registered)
+        self.assertEqual(item["service"], "/org/ayatana/NotificationItem/test")
+        self.assertTrue(item["sender"].startswith(":"))
+
+
+@unittest.skipUnless(shutil.which("magick") or shutil.which("compare"), "sin ImageMagick")
+class VisualDiffTest(unittest.TestCase):
+    def _png(self, path, draw=None):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        cmd = ["magick"] if shutil.which("magick") else ["convert"]
+        cmd += ["-size", "100x100", "xc:black"]
+        if draw:
+            cmd += ["-fill", "white", "-draw", draw]
+        subprocess.run([*cmd, str(path)], check=True)
+
+    def test_identical_runs_are_same_and_a_changed_region_is_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base, cur = Path(tmp) / "base", Path(tmp) / "cur"
+            self._png(base / "s" / "01-a.png")
+            self._png(cur / "s" / "01-a.png")
+            self._png(base / "s" / "02-b.png")
+            self._png(cur / "s" / "02-b.png", draw="rectangle 0,0 49,49")
+            self._png(cur / "s" / "03-new.png")
+            results = {r.name: r for r in visual_diff.diff_runs(base, cur, Path(tmp) / "out", threshold=0.5)}
+        self.assertEqual(results["s/01-a.png"].status, "same")
+        self.assertEqual(results["s/02-b.png"].status, "changed")
+        self.assertAlmostEqual(results["s/02-b.png"].percent, 25.0, delta=0.5)
+        self.assertEqual(results["s/03-new.png"].status, "new")
+        self.assertEqual([r.name for r in visual_diff.failing(list(results.values()))], ["s/02-b.png"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -58,6 +58,7 @@ pub mod tag_writer;
 pub mod tempo_analyzer;
 pub mod tidal;
 pub mod tidal_pipeline;
+pub mod tidal_pkce;
 pub mod track_appearances;
 pub mod track_duplicates;
 pub mod track_identity;

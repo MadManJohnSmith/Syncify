@@ -203,6 +203,9 @@ fn main() {
                 "Syncify starting..."
             );
 
+            #[cfg(feature = "e2e")]
+            syncify_tauri_lib::e2e_bridge::start_from_env(app.handle().clone());
+
             // Hasta `init_logging_system` no hay subscriber: un `tracing::info!` en
             // el bloque de arriba se perdía sin llegar al log de arranque.
             #[cfg(target_os = "linux")]
@@ -1209,6 +1212,8 @@ fn main() {
             // Login dentro de la app por cuenta (issue #84)
             commands::start_account_login,
             commands::cancel_account_login,
+            commands::get_tidal_login_link,
+            commands::submit_tidal_login_redirect,
             // #449: reautenticar UNA cuenta desde su ficha (mismo webview).
             commands::reauthenticate_account,
             // Lyrics

@@ -1,0 +1,16 @@
+{
+  "_doc": "Techo absoluto por métrica (menos es mejor), ~3x lo medido en Gallifrey el 2026-12-01 para que un runner de CI más lento no lo cruce y una regresión grande sí. Medido: cold_ready 7.6 s, warm_ready 6.7 s, idle 588 MB; Library 20k: first_rows 1.29 s, filter 0.30 s, scroll 0.05 s, albums 0.97 s, artists 0.36 s, 645 MB. Ver scripts/e2e/perf.py.",
+  "perf_startup": {
+    "cold_ready_s": 25,
+    "warm_ready_s": 20,
+    "idle_memory_mb": 1200
+  },
+  "perf_library_20k": {
+    "library_first_rows_ms": 4000,
+    "library_filter_ms": 1500,
+    "library_scroll_to_end_ms": 500,
+    "albums_view_ms": 3000,
+    "artists_view_ms": 1500,
+    "memory_after_browse_mb": 1300
+  }
+}

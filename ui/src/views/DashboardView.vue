@@ -77,7 +77,7 @@
         <div class="stat-card growth-chart xl:col-span-5 bg-surface-dark rounded-xl border border-border-dark p-3 flex flex-col min-h-0 overflow-hidden">
           <div class="flex items-center justify-between mb-2 shrink-0 gap-2">
             <h3 class="text-xs font-semibold text-ink">Library Growth</h3>
-            <select v-model="timeRange" class="px-2 py-1 bg-surface-highlight border border-border-dark rounded text-[11px] text-gray-300 focus:outline-none">
+            <select v-model="timeRange" aria-label="Time range" class="px-2 py-1 bg-surface-highlight border border-border-dark rounded text-[11px] text-gray-300 focus:outline-none">
               <option value="7d">Last 7 days</option>
               <option value="30d">Last 30 days</option>
               <option value="1y">Last year</option>

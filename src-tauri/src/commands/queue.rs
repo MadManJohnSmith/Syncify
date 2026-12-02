@@ -1061,6 +1061,7 @@ async fn evaluate_track_preflight_inner(
         // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
         album_id: Option<i64>,
         duration_ms: Option<i64>,
+        track_number: Option<i32>,
     }
 
     let meta: Option<TrackMeta> = sqlx::query_as(
@@ -1071,7 +1072,8 @@ async fn evaluate_track_preflight_inner(
                t.isrc,
                t.musicbrainz_id,
                t.album_id,
-               t.duration_ms
+               t.duration_ms,
+               t.track_number
         FROM tracks t
         LEFT JOIN albums alb ON alb.id = t.album_id
         WHERE t.id = ?
@@ -1109,6 +1111,7 @@ async fn evaluate_track_preflight_inner(
     // S197: la duración canónica es la segunda prueba de identidad al desempatar
     // ISRCs duplicados en catálogo (ver `download::identity`).
     let duration_ms = meta.duration_ms.unwrap_or(0);
+    let track_number = meta.track_number;
     let isrc = meta.isrc.filter(|s| !s.trim().is_empty());
     let mbid = meta.musicbrainz_id.filter(|s| !s.trim().is_empty());
 
@@ -1767,7 +1770,8 @@ async fn evaluate_track_preflight_inner(
                 title.clone(),
                 artist.clone().unwrap_or_default(),
                 duration_ms,
-            );
+            )
+            .with_release(album.clone(), track_number);
             if s197_insert_live_isrc_source(db, track_id, isrc_code, &expected_identity)
                 .await
                 .is_some()
@@ -1877,13 +1881,12 @@ pub fn s197_pick_identity_hit(
     expected: &crate::download::identity::IdentityCandidate,
     candidates: &[crate::download::identity::IdentityCandidate],
 ) -> Option<usize> {
-    crate::download::identity::pick_identity_candidate(
-        &expected.title,
-        &expected.artist,
-        expected.duration_ms,
-        candidates,
-    )
+    crate::download::identity::pick_identity_candidate_for(expected, candidates)
 }
+
+/// Same-ISRC copies fetched per Tidal lookup. Compilations can number in the
+/// hundreds (191 for one Motown single); the API accepts this page size.
+const S197_TIDAL_ISRC_COPIES: i32 = 300;
 
 async fn s197_search_tidal_by_isrc(
     db: &crate::DbPool,
@@ -1918,7 +1921,14 @@ async fn s197_search_tidal_by_isrc(
         }
     }
 
-    let candidates = client.search_isrc_candidates(isrc, 10).await?;
+    // One ISRC can sit on the album, its reissues and hundreds of
+    // compilations: fetch them all so the canonical release is among them.
+    let mut candidates = client
+        .search_isrc_candidates(isrc, S197_TIDAL_ISRC_COPIES)
+        .await?;
+    // Ties keep catalogue order, so list the HIRES_LOSSLESS copies first: the
+    // device-code session streams those as FLAC and the CD-only ones as AAC.
+    candidates.sort_by_key(|hit| !hit.hires);
     let candidate_identities: Vec<crate::download::identity::IdentityCandidate> = candidates
         .iter()
         .map(|hit| {
@@ -1927,6 +1937,7 @@ async fn s197_search_tidal_by_isrc(
                 hit.artist.clone(),
                 hit.duration_ms,
             )
+            .with_release(hit.album.clone(), hit.track_number)
         })
         .collect();
 
@@ -1934,6 +1945,14 @@ async fn s197_search_tidal_by_isrc(
         Some(idx) => {
             let hit = &candidates[idx];
             let (bit_depth, sample_rate) = client.parse_quality(&hit.quality);
+            tracing::info!(
+                isrc,
+                copies = candidates.len(),
+                album = hit.album.as_deref().unwrap_or(""),
+                expected_album = expected.album.as_deref().unwrap_or(""),
+                hires = hit.hires,
+                "[S197] Tidal ISRC copy chosen"
+            );
             tracing::info!(
                 "[S197] Tidal ISRC hit for {}: track {} ('{}', {} ms, {:?})",
                 isrc,

@@ -28,7 +28,7 @@ TOOLCHAIN_ACTION = "dtolnay/rust-toolchain"
 # Los tres workflows que compilan Rust. El barrido mantiene la lista honesta:
 # si aparece otro que compile sin pin, o uno de estos deja de compilar, el test
 # lo reporta en vez de dejar la lista desactualizada.
-RUST_WORKFLOWS = {"build-linux.yml", "build-windows.yml", "ci.yml"}
+RUST_WORKFLOWS = {"build-linux.yml", "build-windows.yml", "ci.yml", "e2e.yml"}
 
 # Un canal pineado es una version exacta, no un alias que se mueve solo.
 CONCRETE_CHANNEL = re.compile(r"^\d+\.\d+\.\d+$")

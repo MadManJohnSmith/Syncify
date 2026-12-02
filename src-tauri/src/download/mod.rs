@@ -27,6 +27,7 @@ pub mod quality_reconcile;
 // descarga de proveedor; la provenance del sitio viaja en `ProviderRouting`.
 pub mod provider_gateway;
 pub mod qobuz;
+pub mod rejection_cleanup;
 // ED discovery/selection is an offline-tested policy API not yet wired into
 // the desktop binary; the binary compiles these modules separately from lib.rs.
 // Keep it compiled (and tested) without treating this staged API as production use.

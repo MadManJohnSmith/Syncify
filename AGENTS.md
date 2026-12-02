@@ -30,8 +30,8 @@ cargo fmt --all -- --check
 cargo nextest run --workspace --locked --no-fail-fast   # 417 objetivos de test: recuento real
 cargo test --workspace --locked --doc   # nextest no corre doctests
 cargo test --locked --test batch_50_audit_test -- --test-threads=1
-npm --prefix ui run build && npm --prefix ui run test:run                  # 201 ficheros de test UI
-.venv/bin/python -m unittest discover -s scripts/tests                    # 515 tests (2 skipped)
+npm --prefix ui run build && npm --prefix ui run test:run                  # 202 ficheros de test UI
+.venv/bin/python -m unittest discover -s scripts/tests                    # 549 tests (2 skipped)
 
 ```
 
@@ -82,6 +82,17 @@ otro worktree, y dice qué puertas quedarán solo para CI.
 `tools/lane-prune.sh` (dry-run por defecto) lista los worktrees ya fusionados
 en `origin/dev` y `--apply` los elimina junto con su target.
 
+### Mutation testing
+
+`tools/mutants.sh` pasa cargo-mutants (versión fijada 25.3.1) por los crates de
+dominio. Para cada crate, `scripts/ci/mutants_gate.py` compara la puntuación
+(cazados / (cazados + supervivientes)) con el suelo de
+`scripts/ci/mutants_baseline.json`, que solo sube.
+
+El informe `MUTANTS.md` lista los mutantes que sobreviven: son los tests que
+faltan. `--in-diff` mira solo las líneas cambiadas frente a `origin/main`.
+Corre cada noche en `.github/workflows/mutants.yml`.
+
 ### Verificación manual
 
 `tools/prueba-limpia.sh` arranca la app con `npm run dev` (`tauri dev`), fija
@@ -99,6 +110,17 @@ deja una instantánea al cerrar; `tools/debug-snapshot.sh` la saca del estado
 actual (logs, BD en solo lectura, censo de descargas; todo redactado) en
 `~/.local/state/syncify-debug/`. Flujo y mapa síntoma → código:
 `docs/agents/debug.md`.
+
+### Pruebas e2e
+
+`tools/e2e.sh` compila la app con `--features e2e` y ejecuta los escenarios de
+`scripts/e2e/scenarios/` sobre la app real. Cada uno corre en una sesión
+aislada: HOME desechable, Xvfb, D-Bus privado y sin red. Así un agente puede
+hacer clic, leer la UI, capturar la ventana y comprobar la BD sin que nadie
+abra la app. Un fallo reportado se convierte en un escenario.
+
+Guía, protocolo del puente y límites: `docs/agents/e2e.md`. El feature `e2e`
+no entra nunca en un build de release.
 
 ## Puertas que no se relajan
 

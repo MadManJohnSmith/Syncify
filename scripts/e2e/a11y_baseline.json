@@ -1,0 +1,39 @@
+{
+  "/accounts": {
+    "color-contrast": 3
+  },
+  "/dashboard": {
+    "color-contrast": 23,
+    "scrollable-region-focusable": 1
+  },
+  "/downloads": {
+    "color-contrast": 1
+  },
+  "/favorites": {
+    "color-contrast": 1
+  },
+  "/library": {
+    "color-contrast": 1
+  },
+  "/logs": {
+    "color-contrast": 3
+  },
+  "/lyrics": {
+    "color-contrast": 1
+  },
+  "/metadata": {
+    "color-contrast": 1
+  },
+  "/migration": {
+    "color-contrast": 1
+  },
+  "/playlists": {
+    "color-contrast": 6
+  },
+  "/reviews": {
+    "color-contrast": 1
+  },
+  "/settings": {
+    "color-contrast": 1
+  }
+}

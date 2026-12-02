@@ -12,6 +12,12 @@ import ligatures from '../fixtures/material-symbols-ligatures.json'
  */
 const SRC = path.resolve(__dirname, '../..')
 const STATIC_ICON = /class="[^"]*material-symbols-outlined[^"]*"[^>]*>\s*([a-z0-9_]+)\s*</g
+// #553: el nombre también se elige en una expresión (`{{ busy ? 'progress_activity' : 'folder_search' }}`).
+// Cada rama de la expresión (la expresión entera, o lo que sigue a `?` o `:`)
+// es un icono que la fuente tiene que poder pintar; los literales de una
+// comparación (`status === 'success'`) no lo son.
+const EXPRESSION_ICON = /class="[^"]*material-symbols-outlined[^"]*"[^>]*>\s*\{\{([^}]*)\}\}\s*</g
+const ICON_LITERAL = /(?:^|[?:])\s*'([a-z0-9_]+)'/g
 
 function vueFiles(dir: string): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
@@ -31,6 +37,12 @@ describe('Material Symbols vendorizada', () => {
       for (const match of source.matchAll(STATIC_ICON)) {
         seen++
         if (!available.has(match[1])) missing.push(`${path.relative(SRC, file)}: ${match[1]}`)
+      }
+      for (const expression of source.matchAll(EXPRESSION_ICON)) {
+        for (const literal of expression[1].matchAll(ICON_LITERAL)) {
+          seen++
+          if (!available.has(literal[1])) missing.push(`${path.relative(SRC, file)}: ${literal[1]}`)
+        }
       }
     }
     expect(seen).toBeGreaterThan(100)

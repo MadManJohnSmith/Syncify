@@ -1,0 +1,293 @@
+//! Lo que deja en disco una entrega que el gate de verificación rechaza.
+//!
+//! Las rutas de descarga promueven el audio a la biblioteca, junto con sus
+//! sidecars (portada, `.lrc`), y solo después verifica el worker (D05). Antes
+//! un rechazo apartaba el audio a `<carpeta>/.syncify-quarantine/` y dejaba el
+//! resto: carpetas de álbum que el usuario nunca pidió («Various Artists/[2019]
+//! 50 Top Funk Classics/»), con su portada y la letra de una canción que no
+//! está. Este módulo decide dónde va la cuarentena y recoge esos restos.
+//!
+//! Nada se borra: los sidecars van a la misma cuarentena que el audio, y solo
+//! se eliminan carpetas que quedaron vacías (`remove_dir` falla si no lo
+//! están, así que un fichero ajeno las conserva).
+
+use std::path::{Path, PathBuf};
+
+use syncify_core_domain::layout::{rejection_quarantine_dir, REJECTION_QUARANTINE_DIR_NAME};
+
+/// Extensiones que cuentan como audio de la biblioteca: si queda alguna en una
+/// carpeta, la carpeta y sus portadas siguen siendo del usuario.
+const AUDIO_EXTENSIONS: &[&str] = &[
+    "flac", "m4a", "mp4", "mp3", "aac", "ogg", "opus", "wav", "aif", "aiff", "alac", "wv", "ape",
+    "dsf", "dff", "wma",
+];
+
+/// Sidecars de carpeta que escriben las rutas de descarga (`tidal_pipeline`
+/// §8 y equivalentes). Sin audio al lado no describen nada.
+const FOLDER_SIDECARS: &[&str] = &[
+    "cover.jpg",
+    "cover.webp",
+    "cover.animated.webp",
+    "folder.jpg",
+    "folder.webp",
+    "animated.webp",
+    "booklet.pdf",
+    "artist.nfo",
+    "biography.txt",
+    "fanart.jpg",
+    "artist.jpg",
+];
+
+/// Cuarentena de un fichero rechazado. Dentro de la biblioteca va a una sola
+/// carpeta oculta en la raíz, replicando la ruta relativa, para que la
+/// carpeta del álbum pueda desaparecer; fuera de ella (o sin raíz conocida)
+/// sigue siendo la hermana de #338.
+pub fn quarantine_dir_for(file: &Path, library_root: Option<&Path>) -> PathBuf {
+    let parent = file.parent().unwrap_or_else(|| Path::new("."));
+    match library_root.and_then(|root| relative_inside(parent, root).map(|rel| (root, rel))) {
+        Some((root, rel)) => rejection_quarantine_dir(root).join(rel),
+        None => rejection_quarantine_dir(parent),
+    }
+}
+
+/// Qué recogió [`tidy_rejected_delivery`], para el log del worker.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct TidyReport {
+    pub moved: Vec<PathBuf>,
+    pub removed_dirs: Vec<PathBuf>,
+}
+
+/// Recoge lo que la entrega rechazada dejó alrededor de `audio_path` (ya
+/// movido a `quarantine`): su `.lrc` y, en cada carpeta hasta la raíz de la
+/// biblioteca que se haya quedado sin audio, los sidecars de carpeta; después
+/// elimina las carpetas vacías. Sin raíz conocida no sube ni elimina nada.
+pub fn tidy_rejected_delivery(
+    audio_path: &Path,
+    quarantine: &Path,
+    queue_id: i64,
+    library_root: Option<&Path>,
+) -> TidyReport {
+    let mut report = TidyReport::default();
+    let tag = format!("rejected-q{queue_id}");
+
+    let lrc = audio_path.with_extension("lrc");
+    if lrc.is_file() {
+        let stem = audio_path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "track".to_string());
+        move_into(
+            &lrc,
+            &quarantine.join(format!("{stem}.{tag}.lrc")),
+            &mut report,
+        );
+    }
+
+    let Some(mut dir) = audio_path.parent().map(Path::to_path_buf) else {
+        return report;
+    };
+    loop {
+        let inside_root = library_root.is_some_and(|root| relative_inside(&dir, root).is_some());
+        // La raíz de la biblioteca, o cualquier cosa fuera de ella, no se toca.
+        if library_root.is_some() && !inside_root {
+            break;
+        }
+        if subtree_has_audio(&dir) {
+            break;
+        }
+        for name in FOLDER_SIDECARS {
+            let sidecar = dir.join(name);
+            if sidecar.is_file() {
+                move_into(
+                    &sidecar,
+                    &quarantine.join(format!("{tag}.{name}")),
+                    &mut report,
+                );
+            }
+        }
+        if !inside_root || std::fs::remove_dir(&dir).is_err() {
+            break;
+        }
+        report.removed_dirs.push(dir.clone());
+        match dir.parent() {
+            Some(parent) => dir = parent.to_path_buf(),
+            None => break,
+        }
+    }
+    report
+}
+
+/// Ruta de `dir` relativa a `root` cuando está estrictamente dentro. Prueba la
+/// forma literal y la canónica: la raíz llega de ajustes tal como la escribió
+/// el usuario.
+fn relative_inside(dir: &Path, root: &Path) -> Option<PathBuf> {
+    let strict = |d: &Path, r: &Path| {
+        d.strip_prefix(r)
+            .ok()
+            .filter(|rel| !rel.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+    };
+    strict(dir, root).or_else(|| {
+        let dir = std::fs::canonicalize(dir).ok()?;
+        let root = std::fs::canonicalize(root).ok()?;
+        strict(&dir, &root)
+    })
+}
+
+fn subtree_has_audio(dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        // Sin poder leerla no hay prueba de que esté vacía: se conserva.
+        return true;
+    };
+    entries.flatten().any(|entry| {
+        let path = entry.path();
+        match entry.file_type() {
+            Ok(ft) if ft.is_dir() => {
+                entry.file_name() != REJECTION_QUARANTINE_DIR_NAME && subtree_has_audio(&path)
+            }
+            Ok(_) => path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| AUDIO_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str())),
+            Err(_) => true,
+        }
+    })
+}
+
+fn move_into(from: &Path, to: &Path, report: &mut TidyReport) {
+    if to.exists() {
+        return;
+    }
+    if let Some(parent) = to.parent() {
+        if let Err(e) = std::fs::create_dir_all(parent) {
+            tracing::warn!(dir = %parent.display(), error = %e, "[Worker] Cannot create quarantine for a rejected sidecar");
+            return;
+        }
+    }
+    match std::fs::rename(from, to) {
+        Ok(()) => report.moved.push(to.to_path_buf()),
+        Err(e) => tracing::warn!(
+            from = %from.display(),
+            to = %to.display(),
+            error = %e,
+            "[Worker] Cannot quarantine a rejected delivery's sidecar"
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn touch(path: &Path) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, b"x").unwrap();
+    }
+
+    /// Caso real (2026-12-01): una recopilación rechazada dejaba
+    /// «Various Artists/[2019] 50 Top Funk Classics/» con portada y letra.
+    #[test]
+    fn rejected_compilation_leaves_no_folders_behind() {
+        let root = tempfile::tempdir().unwrap();
+        let album = root
+            .path()
+            .join("Various Artists/[2019] 50 Top Funk Classics");
+        let audio = album.join("21 - We Got More Soul.m4a");
+        touch(&audio);
+        touch(&album.join("21 - We Got More Soul.lrc"));
+        touch(&album.join("cover.jpg"));
+        touch(&root.path().join("Other Artist/[2001] Kept/01 - Song.flac"));
+
+        let quarantine = quarantine_dir_for(&audio, Some(root.path()));
+        assert_eq!(
+            quarantine,
+            root.path()
+                .join(".syncify-quarantine/Various Artists/[2019] 50 Top Funk Classics")
+        );
+        fs::create_dir_all(&quarantine).unwrap();
+        fs::rename(
+            &audio,
+            quarantine.join("21 - We Got More Soul.rejected-q7.m4a"),
+        )
+        .unwrap();
+
+        let report = tidy_rejected_delivery(&audio, &quarantine, 7, Some(root.path()));
+
+        assert!(!root.path().join("Various Artists").exists());
+        assert_eq!(report.removed_dirs.len(), 2);
+        assert!(quarantine
+            .join("21 - We Got More Soul.rejected-q7.lrc")
+            .is_file());
+        assert!(quarantine.join("rejected-q7.cover.jpg").is_file());
+        assert!(root
+            .path()
+            .join("Other Artist/[2001] Kept/01 - Song.flac")
+            .is_file());
+        assert!(
+            root.path().is_dir(),
+            "the library root itself is never removed"
+        );
+    }
+
+    /// Un álbum que ya tenía otras pistas conserva carpeta y portada: solo sale
+    /// la letra de la pista rechazada.
+    #[test]
+    fn folder_with_other_tracks_keeps_its_cover() {
+        let root = tempfile::tempdir().unwrap();
+        let album = root.path().join("Goldfrapp/[2005] Supernature");
+        let audio = album.join("11 - Number 1.flac");
+        touch(&audio);
+        touch(&album.join("11 - Number 1.lrc"));
+        touch(&album.join("cover.jpg"));
+        touch(&album.join("01 - Ooh La La.flac"));
+
+        let quarantine = quarantine_dir_for(&audio, Some(root.path()));
+        fs::create_dir_all(&quarantine).unwrap();
+        fs::rename(&audio, quarantine.join("11 - Number 1.rejected-q3.flac")).unwrap();
+
+        let report = tidy_rejected_delivery(&audio, &quarantine, 3, Some(root.path()));
+
+        assert_eq!(
+            report.moved,
+            vec![quarantine.join("11 - Number 1.rejected-q3.lrc")]
+        );
+        assert!(report.removed_dirs.is_empty());
+        assert!(album.join("cover.jpg").is_file());
+    }
+
+    /// Un fichero que no conocemos detiene la limpieza: la carpeta no se toca.
+    #[test]
+    fn unknown_files_keep_the_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let album = root.path().join("Artist/[2000] Album");
+        let audio = album.join("01 - Song.m4a");
+        touch(&audio);
+        touch(&album.join("notes.txt"));
+
+        let quarantine = quarantine_dir_for(&audio, Some(root.path()));
+        fs::create_dir_all(&quarantine).unwrap();
+        fs::rename(&audio, quarantine.join("01 - Song.rejected-q1.m4a")).unwrap();
+
+        let report = tidy_rejected_delivery(&audio, &quarantine, 1, Some(root.path()));
+        assert!(report.removed_dirs.is_empty());
+        assert!(album.join("notes.txt").is_file());
+    }
+
+    /// Sin raíz de biblioteca se conserva la cuarentena hermana de #338 y no
+    /// se elimina ninguna carpeta.
+    #[test]
+    fn outside_the_library_quarantine_stays_beside_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let audio = dir.path().join("song.flac");
+        assert_eq!(
+            quarantine_dir_for(&audio, None),
+            dir.path().join(".syncify-quarantine")
+        );
+        let other_root = tempfile::tempdir().unwrap();
+        assert_eq!(
+            quarantine_dir_for(&audio, Some(other_root.path())),
+            dir.path().join(".syncify-quarantine")
+        );
+    }
+}

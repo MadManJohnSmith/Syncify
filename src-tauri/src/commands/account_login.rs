@@ -21,9 +21,10 @@
 //! Los puentes Python dejan de lanzar navegadores EN ESTE CAMINO: aquí no se
 //! invoca ningún flujo de Playwright; el único puente involucrado es el
 //! device-code de Tidal (sus tokens no viven en el webview) dividido en
-//! `login_start`/`login_poll` para que sea el webview quien muestre la URL de
-//! verificación. Playwright y el lanzador del sistema siguen en el camino
-//! histórico (`start_auth_and_save`) hasta la migración completa (#62).
+//! `login_start`/`login_poll`. Su URL de verificación se abre en el navegador
+//! del sistema: dentro de WebKitGTK la página de Tidal se congela (enmienda de
+//! ADR-0007 del 2026-12-01). Playwright sigue en el camino histórico
+//! (`start_auth_and_save`) hasta la migración completa (#62).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -84,9 +85,11 @@ pub enum ArtifactSpec {
         min_len: usize,
         poll_script: &'static str,
     },
-    /// El artefacto lo entrega el puente (device code de Tidal): el webview
-    /// solo muestra la URL de verificación y el puente sondea los tokens.
-    DeviceCode,
+    /// Tidal: OAuth PKCE con el cliente Android (#546). La ventana corta la
+    /// navegación al redirect y el código se canjea en Rust; el artefacto son
+    /// los tokens. `SYNCIFY_TIDAL_DEVICE_LOGIN=1` vuelve al device code del
+    /// puente, que solo da AAC (vía de escape si Tidal bloquea el login web).
+    TidalPkce,
     /// Spotify: OAuth PKCE dentro del webview (`commands::auth`); el artefacto
     /// es el código de autorización intercambiado por tokens de refresco.
     PkceOAuth,
@@ -96,7 +99,7 @@ pub enum ArtifactSpec {
 pub struct LoginDescriptor {
     pub service: &'static str,
     pub window_title: &'static str,
-    /// URL de entrada del login. Para `DeviceCode` es informativa: la URL real
+    /// URL de entrada del login. Para `TidalPkce` es informativa: la URL real
     /// la emite el puente (`verification_url` completa con el código).
     pub entry_url: &'static str,
     pub artifact: ArtifactSpec,
@@ -214,7 +217,7 @@ pub const SERVICE_DESCRIPTORS: &[LoginDescriptor] = &[
     LoginDescriptor {
         service: "qobuz",
         window_title: "Connect Qobuz",
-        entry_url: "https://www.qobuz.com/login",
+        entry_url: "https://play.qobuz.com/login",
         artifact: ArtifactSpec::JavaScript {
             init_script: AUTH_HEADER_HOOK_INIT,
             poll_script: QOBUZ_POLL_SCRIPT,
@@ -223,8 +226,8 @@ pub const SERVICE_DESCRIPTORS: &[LoginDescriptor] = &[
     LoginDescriptor {
         service: "tidal",
         window_title: "Connect Tidal",
-        entry_url: "https://link.tidal.com/",
-        artifact: ArtifactSpec::DeviceCode,
+        entry_url: crate::services::tidal_pkce::AUTHORIZE_URL,
+        artifact: ArtifactSpec::TidalPkce,
     },
     LoginDescriptor {
         service: "deezer",
@@ -373,6 +376,81 @@ pub fn artifact_payload(service: &str, artifact: &Value) -> Result<Value, String
 static ATTEMPTS: LazyLock<Mutex<HashMap<String, AttemptRecord>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// Intentos PKCE de Tidal en curso, por `profile_key`: el enlace de autorización
+/// y el canal por el que llega la redirección. La ventana de la app empuja ahí
+/// su navegación; [`submit_tidal_login_redirect`] empuja la dirección que el
+/// usuario pega tras iniciar sesión en cualquier navegador (también en otro
+/// dispositivo). El reto anti-bot de Tidal se resuelve igual en ambos.
+static TIDAL_PKCE_LINKS: LazyLock<Mutex<HashMap<String, TidalPkceLink>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+struct TidalPkceLink {
+    authorize_url: String,
+    redirects: tokio::sync::mpsc::UnboundedSender<crate::services::tidal_pkce::RedirectOutcome>,
+}
+
+/// Retira el enlace al terminar el intento, por cualquier camino.
+struct TidalPkceLinkGuard(String);
+
+impl Drop for TidalPkceLinkGuard {
+    fn drop(&mut self) {
+        if let Ok(mut links) = TIDAL_PKCE_LINKS.lock() {
+            links.remove(&self.0);
+        }
+    }
+}
+
+/// Enlace de autorización del intento PKCE de Tidal en curso, para abrirlo en
+/// cualquier navegador.
+#[tauri::command]
+pub fn get_tidal_login_link(profile_key: String) -> Result<String, String> {
+    TIDAL_PKCE_LINKS
+        .lock()
+        .map_err(|e| format!("Tidal login registry poisoned: {e}"))?
+        .get(&profile_key)
+        .map(|link| link.authorize_url.clone())
+        .ok_or_else(|| format!("No active Tidal login for profile_key '{profile_key}'"))
+}
+
+/// Completa el intento PKCE con la dirección final que el usuario pega
+/// (`https://tidal.com/android/login/auth?code=…`). El canje y el guardado son
+/// los mismos que cuando la redirección llega por la ventana de la app.
+#[tauri::command]
+pub fn submit_tidal_login_redirect(
+    profile_key: String,
+    redirect_url: String,
+) -> Result<(), String> {
+    use crate::services::tidal_pkce::{authorization_code_from_redirect, RedirectOutcome};
+    let url = tauri::Url::parse(redirect_url.trim()).map_err(|_| {
+        "That is not a web address. Paste the full address from the browser bar.".to_string()
+    })?;
+    let outcome = authorization_code_from_redirect(&url);
+    if matches!(outcome, RedirectOutcome::Continue) {
+        return Err(
+            "That is not the final Tidal address: it must start with https://tidal.com/android/login/auth?code="
+                .into(),
+        );
+    }
+    // Sin `code` ni `error` es un pegado incompleto: se pide corregirlo sin
+    // cerrar el intento. Un `error` explícito de Tidal sí termina el login.
+    let provider_error = url.query_pairs().any(|(k, _)| k == "error");
+    if matches!(outcome, RedirectOutcome::Denied(_)) && !provider_error {
+        return Err(
+            "The address is incomplete: copy the whole address, including the part after ?code="
+                .into(),
+        );
+    }
+    let links = TIDAL_PKCE_LINKS
+        .lock()
+        .map_err(|e| format!("Tidal login registry poisoned: {e}"))?;
+    let link = links
+        .get(&profile_key)
+        .ok_or_else(|| "This Tidal login is no longer active. Start it again.".to_string())?;
+    link.redirects
+        .send(outcome)
+        .map_err(|_| "This Tidal login is no longer active. Start it again.".to_string())
+}
+
 struct AttemptRecord {
     window_label: String,
     profile_dir: PathBuf,
@@ -383,6 +461,9 @@ struct AttemptRecord {
     /// El intento es dueño de su escritura en BD (`login_attempts`,
     /// `account_profiles`): `cancel_account_login` no necesita `State`.
     db: sqlx::SqlitePool,
+    /// El runner entró a guardar credenciales: desde aquí «Cancel» ya no puede
+    /// ganar, y se rechaza en vez de informar una cancelación que no ocurrió.
+    committing: bool,
 }
 
 /// Directorio base de los perfiles de intento para esta instalación.
@@ -439,6 +520,7 @@ async fn begin_attempt(
                 archive_path,
                 service_id,
                 db: db.clone(),
+                committing: false,
             },
         );
     Ok((profile_key, profile_dir, window_label))
@@ -585,6 +667,26 @@ async fn finalize_attempt(
     true
 }
 
+/// `true` mientras el intento siga registrado (nadie lo canceló ni finalizó).
+fn attempt_is_registered(profile_key: &str) -> bool {
+    ATTEMPTS.lock().is_ok_and(|a| a.contains_key(profile_key))
+}
+
+/// Reserva el guardado del intento frente a `cancel_account_login`: `true` si
+/// el intento sigue vivo y nadie lo canceló; a partir de aquí Cancel se rechaza.
+fn claim_commit(profile_key: &str) -> bool {
+    let Ok(mut attempts) = ATTEMPTS.lock() else {
+        return false;
+    };
+    match attempts.get_mut(profile_key) {
+        Some(record) if !record.committing => {
+            record.committing = true;
+            true
+        }
+        _ => false,
+    }
+}
+
 /// Retira el registro del intento (transición atómica); `None` si ya no existe.
 fn take_attempt(profile_key: &str) -> Option<AttemptRecord> {
     let mut attempts = ATTEMPTS.lock().ok()?;
@@ -614,6 +716,28 @@ const CAPTURE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 /// `true` mientras el intento puede seguir esperando: ventana abierta y plazo
 /// sin vencer. Al vencer cierra la ventana.
+/// Cookies de la ventana de un intento, sin arriesgar un pánico.
+///
+/// `cookies_for_url` de tauri-runtime-wry espera la respuesta del hilo
+/// principal con `unwrap()`: si la ventana se destruye mientras tanto (el
+/// usuario pulsa Cancel o la cierra), el canal se cierra y la tarea entra en
+/// pánico con `RecvError`. Lo encontró el explorador e2e (`explore_random`,
+/// semilla 1: Cancel en Accounts durante el login de Apple Music). Se vuelve a
+/// buscar la ventana justo antes de leer y la llamada queda aislada: una
+/// ventana que desaparece a mitad cuenta como «sin cookies todavía».
+pub(crate) fn read_cookies(
+    app: &tauri::AppHandle,
+    label: &str,
+    url: &tauri::Url,
+) -> Option<Vec<tauri::webview::Cookie<'static>>> {
+    let window = app.get_webview_window(label)?;
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        window.cookies_for_url(url.clone())
+    }))
+    .ok()?
+    .ok()
+}
+
 fn attempt_alive(app: &tauri::AppHandle, label: &str, deadline: tokio::time::Instant) -> bool {
     if !window_is_open(app, label) {
         return false;
@@ -665,13 +789,11 @@ async fn capture_cookie(
         if !attempt_alive(app, window_label, deadline) {
             return None;
         }
-        if let Some(window) = app.get_webview_window(window_label) {
-            if let Ok(cookies) = window.cookies_for_url(scope_url.clone()) {
-                if let Some(cookie) = cookies.iter().find(|c| c.name() == name) {
-                    let value = cookie.value();
-                    if value.len() >= min_len && validate(value) {
-                        return Some(value.to_string());
-                    }
+        if let Some(cookies) = read_cookies(app, window_label, &scope_url) {
+            if let Some(cookie) = cookies.iter().find(|c| c.name() == name) {
+                let value = cookie.value();
+                if value.len() >= min_len && validate(value) {
+                    return Some(value.to_string());
                 }
             }
         }
@@ -702,12 +824,26 @@ async fn capture_js(
     }
 }
 
-/// Watcher de cierre de ventana para `tokio::select!`.
-async fn wait_window_closed(app: tauri::AppHandle, window_label: String) {
-    loop {
-        if !window_is_open(&app, &window_label) {
-            return;
-        }
+/// `true` mientras el intento siga registrado (nadie lo finalizó).
+fn attempt_is_pending(profile_key: &str) -> bool {
+    ATTEMPTS
+        .lock()
+        .map(|attempts| attempts.contains_key(profile_key))
+        .unwrap_or(false)
+}
+
+/// Watcher de un intento sin ventana propia: termina cuando alguien lo
+/// finaliza, en la práctica `cancel_account_login` desde Cuentas.
+async fn wait_attempt_finished(profile_key: &str) {
+    while attempt_is_pending(profile_key) {
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// Watcher para `tokio::select!`: vuelve cuando el intento deja de estar
+/// registrado (cancelado desde Cuentas o finalizado por otro camino).
+async fn wait_attempt_gone(profile_key: String) {
+    while attempt_is_registered(&profile_key) {
         tokio::time::sleep(POLL_INTERVAL).await;
     }
 }
@@ -789,7 +925,7 @@ async fn run_web_artifact_attempt(
             )
             .await
         }
-        ArtifactSpec::DeviceCode | ArtifactSpec::PkceOAuth => {
+        ArtifactSpec::TidalPkce | ArtifactSpec::PkceOAuth => {
             // Manejados por run_account_login; este brazo no se alcanza.
             return;
         }
@@ -868,7 +1004,8 @@ async fn capture_cookie_with_js(
                         .map(str::to_string);
                 }
             }
-            if let Ok(cookies) = window.cookies_for_url(scope.clone()) {
+            // `poll_js_artifact` espera: la ventana puede haberse cerrado entre medias.
+            if let Some(cookies) = read_cookies(app, window_label, &scope) {
                 if let Some(cookie) = cookies.iter().find(|c| c.name() == cookie_name) {
                     let value = cookie.value();
                     if value.len() >= min_len && valid_artifact_value("apple_music", value) {
@@ -887,16 +1024,167 @@ async fn capture_cookie_with_js(
     }
 }
 
-/// Tidal: el puente inicia el device code (`login_start`), el webview muestra
-/// la URL de verificación completa (el consentimiento NO salta a un navegador
-/// externo) y el puente sondea los tokens (`login_poll`). El artefacto son los
-/// tokens del puente: el webview no captura nada de la página.
-async fn run_tidal_device_code_attempt(
+/// `SYNCIFY_TIDAL_DEVICE_LOGIN=1` devuelve Tidal al device code del puente.
+fn tidal_device_login_requested() -> bool {
+    std::env::var("SYNCIFY_TIDAL_DEVICE_LOGIN").is_ok_and(|v| v.trim() == "1")
+}
+
+/// Tiempo máximo de un intento PKCE de Tidal, como el del device code.
+const TIDAL_PKCE_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Tidal por PKCE (#546): la ventana abre `login.tidal.com/authorize` con el
+/// perfil del intento; al navegar al redirect del cliente Android, la ventana
+/// corta la navegación y entrega el código, que se canjea aquí. Ningún campo
+/// del formulario pasa por la app: solo el código del redirect.
+async fn run_tidal_pkce_attempt(
     app: tauri::AppHandle,
     db: sqlx::SqlitePool,
     profile_key: String,
     window_label: String,
     profile_dir: PathBuf,
+) {
+    use crate::services::tidal_pkce::{
+        authorization_code_from_redirect, exchange_code, PkceAttempt, RedirectOutcome, API_BASE,
+        AUTH_BASE,
+    };
+
+    let attempt = PkceAttempt::generate();
+    let url = match attempt.authorize_url() {
+        Ok(url) => url,
+        Err(e) => {
+            finalize_attempt(&profile_key, AttemptOutcome::Failed, None, Some(&e)).await;
+            return;
+        }
+    };
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<RedirectOutcome>();
+    if let Ok(mut links) = TIDAL_PKCE_LINKS.lock() {
+        links.insert(
+            profile_key.clone(),
+            TidalPkceLink {
+                authorize_url: url.to_string(),
+                redirects: tx.clone(),
+            },
+        );
+    }
+    let _link_guard = TidalPkceLinkGuard(profile_key.clone());
+    let built =
+        tauri::WebviewWindowBuilder::new(&app, &window_label, tauri::WebviewUrl::External(url))
+            .title("Connect Tidal")
+            // El reto anti-bot de Tidal (deslizador) queda bajo los 700 px: con una
+            // ventana fija de 500×700 parecía congelada. Más alta y redimensionable.
+            .inner_size(520.0, 980.0)
+            .resizable(true)
+            .closable(true)
+            .data_directory(profile_dir.clone())
+            .on_navigation(move |nav| match authorization_code_from_redirect(nav) {
+                RedirectOutcome::Continue => true,
+                outcome => {
+                    let _ = tx.send(outcome);
+                    false
+                }
+            })
+            .build();
+    if built.is_err() {
+        finalize_attempt(
+            &profile_key,
+            AttemptOutcome::Failed,
+            None,
+            Some("Failed to create Tidal login window"),
+        )
+        .await;
+        return;
+    }
+    emit_login_started("tidal", &profile_key);
+    let deadline = tokio::time::Instant::now() + TIDAL_PKCE_TIMEOUT;
+
+    // Cerrar la ventana NO cancela: el usuario puede terminar en otro navegador
+    // y pegar la dirección (la página se congela a veces dentro de WebKitGTK).
+    // El intento termina con «Cancel» en Cuentas o al vencer el plazo.
+    let outcome = tokio::select! {
+        outcome = rx.recv() => outcome,
+        _ = wait_attempt_gone(profile_key.clone()) => {
+            close_attempt_window(&app, &window_label);
+            return;
+        }
+        _ = tokio::time::sleep_until(deadline) => {
+            close_attempt_window(&app, &window_label);
+            finalize_attempt(&profile_key, AttemptOutcome::Failed, None, Some("Tidal login timed out")).await;
+            return;
+        }
+    };
+    close_attempt_window(&app, &window_label);
+
+    let code = match outcome {
+        Some(RedirectOutcome::Code(code)) => code,
+        Some(RedirectOutcome::Denied(reason)) => {
+            let message = format!("Tidal authorization denied: {reason}");
+            finalize_attempt(&profile_key, AttemptOutcome::Failed, None, Some(&message)).await;
+            return;
+        }
+        Some(RedirectOutcome::Continue) | None => {
+            finalize_attempt(&profile_key, AttemptOutcome::Cancelled, None, None).await;
+            return;
+        }
+    };
+
+    let client = reqwest::Client::new();
+    // El plazo del intento sigue corriendo durante el canje y `/sessions`.
+    let exchanged = tokio::time::timeout_at(
+        deadline,
+        exchange_code(&client, &attempt, &code, AUTH_BASE, API_BASE),
+    )
+    .await
+    .unwrap_or_else(|_| Err("Tidal login timed out while exchanging the code".into()));
+    let payload = match exchanged {
+        Ok(payload) => payload,
+        Err(e) => {
+            finalize_attempt(&profile_key, AttemptOutcome::Failed, None, Some(&e)).await;
+            return;
+        }
+    };
+    if !claim_commit(&profile_key) {
+        // «Cancel» ganó durante el canje: el resultado se descarta sin guardar.
+        return;
+    }
+    match crate::commands::auth::save_auth_result("tidal", payload, &db).await {
+        Ok(saved) if saved.success => {
+            finalize_attempt(
+                &profile_key,
+                AttemptOutcome::Completed,
+                saved.data.as_ref(),
+                None,
+            )
+            .await;
+        }
+        Ok(saved) => {
+            finalize_attempt(
+                &profile_key,
+                AttemptOutcome::Failed,
+                None,
+                saved.error.as_deref(),
+            )
+            .await;
+        }
+        Err(e) => {
+            finalize_attempt(&profile_key, AttemptOutcome::Failed, None, Some(e.as_str())).await;
+        }
+    }
+}
+
+/// Tidal: el puente inicia el device code (`login_start`), la URL de
+/// verificación completa se abre en el NAVEGADOR DEL SISTEMA y el puente sondea
+/// los tokens (`login_poll`). El artefacto son los tokens del puente.
+///
+/// La página de verificación de Tidal se congela dentro de WebKitGTK con
+/// cualquier ruta de pintado (prueba del 2026-12-01; enmienda de ADR-0007), y
+/// en el navegador del sistema funciona. Sin ventana propia, el intento se
+/// cancela desde Cuentas (`cancel_account_login`) o vence con el sondeo.
+async fn run_tidal_device_code_attempt(
+    app: tauri::AppHandle,
+    db: sqlx::SqlitePool,
+    profile_key: String,
+    window_label: String,
 ) {
     // 1. El puente pide el device code. Sin navegador: solo HTTP.
     let started = match run_auth_bridge_subprocess("tidal", "login_start", None).await {
@@ -941,7 +1229,8 @@ async fn run_tidal_device_code_attempt(
         .unwrap_or_default()
         .to_string();
 
-    // 2. Ventana con el perfil del intento en la URL de verificación completa.
+    // 2. La URL de verificación completa (lleva el código) en el navegador
+    //    del sistema.
     let Ok(url) = tauri::Url::parse(verification_url) else {
         close_attempt_window(&app, &window_label);
         finalize_attempt(
@@ -956,29 +1245,15 @@ async fn run_tidal_device_code_attempt(
         .await;
         return;
     };
-    if build_login_window(
-        &app,
-        &window_label,
-        "Connect Tidal",
-        &url,
-        &profile_dir,
-        None,
-    )
-    .is_err()
-    {
-        finalize_attempt(
-            &profile_key,
-            AttemptOutcome::Failed,
-            None,
-            Some("Failed to create Tidal login window"),
-        )
-        .await;
+    if let Err(error) = opener::open_browser(url.as_str()) {
+        let message = format!("Could not open the system browser for Tidal: {error}");
+        finalize_attempt(&profile_key, AttemptOutcome::Failed, None, Some(&message)).await;
         return;
     }
     emit_login_started("tidal", &profile_key);
 
-    // 3. Sondeo del puente en paralelo con el watcher de cierre de ventana:
-    //    cerrar la ventana aborta el puente (kill_on_drop) y cancela limpio.
+    // 3. Sondeo del puente en paralelo con la cancelación desde Cuentas:
+    //    cancelar aborta el puente (kill_on_drop) y termina limpio.
     let poll_payload = serde_json::json!({ "device_code": device_code }).to_string();
     tokio::select! {
         bridge = run_auth_bridge_subprocess("tidal", "login_poll", Some(&poll_payload)) => {
@@ -1016,9 +1291,9 @@ async fn run_tidal_device_code_attempt(
                 }
             }
         }
-        _ = wait_window_closed(app.clone(), window_label.clone()) => {
-            // Cerrada por el usuario: el futuro del puente se cancela aquí.
-            finalize_attempt(&profile_key, AttemptOutcome::Cancelled, None, None).await;
+        _ = wait_attempt_finished(&profile_key) => {
+            // `cancel_account_login` ya finalizó el intento: el futuro del
+            // puente se cancela aquí y no hay nada más que registrar.
         }
     }
 }
@@ -1078,9 +1353,13 @@ async fn run_spotify_attempt(
 // ==============================================
 
 /// Tamaño inicial de las ventanas de login: las webs de Qobuz, Deezer o Apple
-/// sirven su versión de escritorio por encima de ~800 px de ancho (#486).
-pub(crate) const LOGIN_WINDOW_WIDTH: f64 = 960.0;
-pub(crate) const LOGIN_WINDOW_HEIGHT: f64 = 760.0;
+/// sirven su versión de escritorio por encima de ~800 px de ancho (#486), y el
+/// reproductor de Qobuz (`play.qobuz.com`) se niega a funcionar por debajo de
+/// 1024 px («Qobuz needs a screen size at least 1024 pixels wide»): con 960 px
+/// el login de Qobuz no tenía formulario. Lo midió el escenario e2e
+/// `live_login_pages`.
+pub(crate) const LOGIN_WINDOW_WIDTH: f64 = 1120.0;
+pub(crate) const LOGIN_WINDOW_HEIGHT: f64 = 820.0;
 
 /// Abre la ventana de webview del intento con su perfil provisional.
 fn build_login_window(
@@ -1200,10 +1479,20 @@ async fn begin_login_for_service(
                 profile_dir,
             ));
         }
-        ArtifactSpec::DeviceCode => {
-            // El puente pide el device code ANTES de abrir la ventana; si
-            // falla, el intento termina limpio sin ventana.
+        ArtifactSpec::TidalPkce if tidal_device_login_requested() => {
+            // Vía de escape: el puente pide el device code ANTES de abrir la
+            // ventana; si falla, el intento termina limpio sin ventana. Sin
+            // webview: el perfil provisional no se usa y se borra al finalizar
+            // el intento como el de cualquier otro.
             tokio::spawn(run_tidal_device_code_attempt(
+                app,
+                db,
+                profile_key.clone(),
+                window_label,
+            ));
+        }
+        ArtifactSpec::TidalPkce => {
+            tokio::spawn(run_tidal_pkce_attempt(
                 app,
                 db,
                 profile_key.clone(),
@@ -1265,9 +1554,12 @@ pub async fn cancel_account_login(profile_key: String) -> Result<Value, String> 
         .lock()
         .map_err(|e| format!("Login attempt registry poisoned: {}", e))?
         .get(&profile_key)
-        .map(|r| (r.window_label.clone(), r.profile_dir.clone()));
+        .map(|r| (r.window_label.clone(), r.profile_dir.clone(), r.committing));
 
-    let Some((window_label, profile_dir)) = record else {
+    if let Some((_, _, true)) = record {
+        return Err("The login is already being saved; it can no longer be cancelled".into());
+    }
+    let Some((window_label, profile_dir, _)) = record else {
         return Err(format!(
             "No active login attempt for profile_key '{}'",
             profile_key
@@ -1359,10 +1651,10 @@ mod tests {
                 _ => panic!("{} debe capturar por JavaScript", service),
             }
         }
-        // Tidal: tokens del puente, webview solo muestra la verificación.
+        // Tidal: PKCE con el cliente Android (#546); el device code da AAC.
         assert!(matches!(
             login_descriptor("tidal").unwrap().artifact,
-            ArtifactSpec::DeviceCode
+            ArtifactSpec::TidalPkce
         ));
         // Spotify: PKCE dentro del webview.
         assert!(matches!(
@@ -1530,5 +1822,57 @@ mod tests {
         let value: Value =
             serde_json::from_str(title.strip_prefix(ARTIFACT_TITLE_PREFIX).unwrap()).unwrap();
         assert_eq!(value["user_auth_token"], "q".repeat(20));
+    }
+
+    #[test]
+    fn pasted_tidal_redirect_reaches_the_running_attempt() {
+        use crate::services::tidal_pkce::RedirectOutcome;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let key = "pkce-paste-test".to_string();
+        TIDAL_PKCE_LINKS.lock().unwrap().insert(
+            key.clone(),
+            TidalPkceLink {
+                authorize_url: "https://login.tidal.com/authorize?x=1".into(),
+                redirects: tx,
+            },
+        );
+        let _guard = TidalPkceLinkGuard(key.clone());
+
+        assert_eq!(
+            get_tidal_login_link(key.clone()).unwrap(),
+            "https://login.tidal.com/authorize?x=1"
+        );
+        assert!(submit_tidal_login_redirect(key.clone(), "no es una url".into()).is_err());
+        assert!(
+            submit_tidal_login_redirect(key.clone(), "https://tidal.com/browse".into()).is_err(),
+            "una dirección que no es la redirección no se acepta"
+        );
+        assert!(
+            submit_tidal_login_redirect(key.clone(), "https://tidal.com/android/login/auth".into())
+                .unwrap_err()
+                .contains("incomplete"),
+            "un pegado sin ?code= se rechaza sin cerrar el intento"
+        );
+        assert!(
+            rx.try_recv().is_err(),
+            "el pegado incompleto no llega al intento"
+        );
+        submit_tidal_login_redirect(
+            key.clone(),
+            "  https://tidal.com/android/login/auth?code=abc123&lang=EN \n".into(),
+        )
+        .unwrap();
+        assert!(matches!(rx.try_recv(), Ok(RedirectOutcome::Code(code)) if code == "abc123"));
+    }
+
+    #[test]
+    fn pasting_into_a_finished_tidal_login_says_so() {
+        let err = submit_tidal_login_redirect(
+            "no-such-attempt".into(),
+            "https://tidal.com/android/login/auth?code=abc".into(),
+        )
+        .unwrap_err();
+        assert!(err.contains("no longer active"));
+        drop(TidalPkceLinkGuard("no-such-attempt".into()));
     }
 }

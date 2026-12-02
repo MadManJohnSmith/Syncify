@@ -2280,16 +2280,11 @@ pub async fn perform_delete_account(
     // El perfil cifrado del webview se borra ANTES de la fila de cuenta:
     // después de la FK CASCADE no habría fila que señale el archivo en disco
     // (issue #86: eliminar borra el archivo; el borrado del fichero es
-    // explícito, nunca por cascada).
-    if let Err(e) =
-        crate::commands::account_profiles::delete_profiles_for_account(db, account_id).await
-    {
-        tracing::warn!(
-            "delete_account: profile of account {} no se pudo borrar: {}",
-            account_id,
-            e
-        );
-    }
+    // explícito, nunca por cascada). Va en la misma transacción: otra
+    // conexión del pool esperaría al cerrojo de esta y fallaría a los 30 s.
+    let profile_archives =
+        crate::commands::account_profiles::delete_profile_rows_for_account(&mut tx, account_id)
+            .await?;
 
     sqlx::query("DELETE FROM accounts WHERE id = ?")
         .bind(account_id)
@@ -2300,6 +2295,7 @@ pub async fn perform_delete_account(
     tx.commit()
         .await
         .map_err(|e| format!("Failed to commit account deletion: {}", e))?;
+    crate::commands::account_profiles::remove_profile_archives(&profile_archives);
 
     // El audio se borra tras confirmar la transacción: un fallo de disco no
     // deja una cuenta borrada con audio huérfano reclamando restauración.
