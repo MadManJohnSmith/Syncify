@@ -139,6 +139,13 @@ inicia sesión, llega a una página «Page not found» de
 Cuentas muestra también el enlace por si no se abrió ningún navegador. El
 intento se cancela con «Cancel» en Cuentas y vence a los cinco minutos.
 
+Excepción a la decisión 2 en esta vía: el navegador del sistema conserva su
+propia sesión de Tidal. Si ya tiene abierta la cuenta A, al añadir la cuenta B
+puede devolver el código de A, y el guardado reconecta A en vez de crear B
+(nunca mezcla credenciales: casa por identidad). Para añadir otra cuenta, el
+enlace se abre en una ventana privada o tras cerrar sesión en tidal.com; Cuentas
+lo indica junto al enlace.
+
 `SYNCIFY_TIDAL_WEBVIEW_LOGIN=1` vuelve a la ventana propia, que captura el
 redirect sin pegar nada donde la página sí carga. Con
 `SYNCIFY_TIDAL_DEVICE_LOGIN=1` vuelve la vía de la enmienda anterior (device

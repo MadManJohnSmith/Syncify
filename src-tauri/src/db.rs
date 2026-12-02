@@ -70,12 +70,12 @@ pub async fn init_db(app_handle: &tauri::AppHandle) -> Result<DbPool, sqlx::Erro
 /// `(collection_type, collection_id, track_id)` y recorría todas las
 /// pertenencias de playlist por cada pista. Con la biblioteca real (27 918
 /// pistas, 224 646 pertenencias) el recuento de la vista tardaba 23,7 s; con
-/// estadísticas, 0,05 s. `PRAGMA optimize=0x10002` analiza lo que lo necesite
-/// con un límite de filas por índice (0,6 s en esa BD) y no hace nada si las
+/// estadísticas, 0,05 s. `PRAGMA optimize=0x10012` analiza lo que lo necesite
+/// con un límite de filas por índice (bit 0x10) y no hace nada si las
 /// estadísticas siguen vigentes. Un fallo solo se registra: no impide arrancar.
 pub async fn refresh_planner_stats(pool: &DbPool) {
     let started = std::time::Instant::now();
-    match sqlx::query("PRAGMA optimize=0x10002").execute(pool).await {
+    match sqlx::query("PRAGMA optimize=0x10012").execute(pool).await {
         Ok(_) => tracing::info!(
             elapsed_ms = started.elapsed().as_millis() as u64,
             "SQLite planner statistics refreshed"

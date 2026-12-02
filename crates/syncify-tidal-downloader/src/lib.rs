@@ -682,8 +682,10 @@ pub fn parse_tidal_playback_manifest(
                             // la URL firmada solo vale decodificada.
                             resolved_url = Some(format!(
                                 "DASH_MANIFEST|{}|{}|{}",
-                                xml_unescape_attr(init_u),
-                                xml_unescape_attr(media_u),
+                                // `|` separa los campos de la especificación:
+                                // dentro de una URL va como %7C.
+                                xml_unescape_attr(init_u).replace('|', "%7C"),
+                                xml_unescape_attr(media_u).replace('|', "%7C"),
                                 total_segs
                             ));
                         } else if let Some(init_u) = init_url_opt {
@@ -2210,7 +2212,7 @@ impl TidalDownloader {
 
             if stream_url.starts_with("DASH_MANIFEST|") {
                 let parts: Vec<&str> = stream_url.split('|').collect();
-                if parts.len() < 4 {
+                if parts.len() != 4 {
                     return Err(anyhow!("Invalid DASH manifest stream URL spec"));
                 }
                 let init_url = parts[1];
@@ -3096,6 +3098,20 @@ mod tests {
             parsed.stream_url,
             "DASH_MANIFEST|https://sp-ad-cf.audio.tidal.com/mediatracks/abc/0.mp4?token=x~y&Policy=p&Signature=s|https://sp-ad-cf.audio.tidal.com/mediatracks/abc/$Number$.mp4?token=x~y&Policy=p&Signature=s|3"
         );
+    }
+
+    #[test]
+    fn a_pipe_inside_a_dash_url_cannot_add_a_spec_field() {
+        let dash_xml = r#"<MPD><SegmentTemplate initialization="https://cdn/i.mp4?a=1&#124;9" media="https://cdn/$Number$.mp4?b=2&#124;7"><SegmentTimeline><S d="1" r="4"/></SegmentTimeline></SegmentTemplate><Representation codecs="flac"/></MPD>"#;
+        let resp_json = format!(
+            r#"{{"trackId":1,"audioQuality":"LOSSLESS","manifestMimeType":"application/dash+xml","manifest":"{}"}}"#,
+            BASE64.encode(dash_xml)
+        );
+        let parsed = parse_tidal_playback_manifest(&resp_json, "LOSSLESS").expect("parse");
+        let parts: Vec<&str> = parsed.stream_url.split('|').collect();
+        assert_eq!(parts.len(), 4, "{}", parsed.stream_url);
+        assert_eq!(parts[3], "5");
+        assert!(parts[1].ends_with("a=1%7C9"));
     }
 
     #[test]

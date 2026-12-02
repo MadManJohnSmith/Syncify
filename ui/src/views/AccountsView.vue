@@ -621,6 +621,8 @@
                 “Page not found”: that is expected. Copy its address (it starts with
                 <code>https://tidal.com/android/login/auth</code>) and paste it below.
                 If no browser opened, copy this link and open it in any browser (your phone works too).
+                Adding a second Tidal account? Open the link in a private window, or the browser may
+                sign you in as the account it already has.
               </p>
               <div class="flex gap-2">
                 <input
@@ -2633,25 +2635,29 @@ function cancelDeleteDialog() {
 async function confirmDeleteAccount() {
   if (!deleteDialogAccount.value || deletingAccount.value) return
   const accountId = deleteDialogAccount.value.id
-  deletingAccount.value = true
-  busyAccountIds.value = [...busyAccountIds.value, accountId]
-  try {
-    const summary = await accountsApi.deleteAccount(accountId, deleteAudioChecked.value)
-    showToast(
-      summary.delete_audio
-        ? `Account deleted; ${summary.audio_files_deleted} audio file(s) removed`
-        : 'Account deleted. Canonical tracks, sources and downloaded files were kept',
-      'success',
-    )
-    cancelDeleteDialog()
-    if (highlightedAccountId.value === accountId) highlightedAccountId.value = null
-    await fetchData()
-  } catch (e) {
-    showToast(`Failed to delete account: ${e}`, 'error')
-  } finally {
-    deletingAccount.value = false
-    busyAccountIds.value = busyAccountIds.value.filter(id => id !== accountId)
+  if (isAccountBusy(accountId)) {
+    showToast('This account is still busy with another action; try again when it finishes', 'info')
+    return
   }
+  await withAccountBusy(accountId, async () => {
+    deletingAccount.value = true
+    try {
+      const summary = await accountsApi.deleteAccount(accountId, deleteAudioChecked.value)
+      showToast(
+        summary.delete_audio
+          ? `Account deleted; ${summary.audio_files_deleted} audio file(s) removed`
+          : 'Account deleted. Canonical tracks, sources and downloaded files were kept',
+        'success',
+      )
+      cancelDeleteDialog()
+      if (highlightedAccountId.value === accountId) highlightedAccountId.value = null
+      await fetchData()
+    } catch (e) {
+      showToast(`Failed to delete account: ${e}`, 'error')
+    } finally {
+      deletingAccount.value = false
+    }
+  })
 }
 
 /**

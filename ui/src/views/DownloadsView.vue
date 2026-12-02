@@ -2459,6 +2459,8 @@ async function retryFailed() {
   try {
     await queueApi.retryAllFailed()
     lastProgressTimestamps.clear()
+    // Las filas reencoladas no deben volver a pintarse con su fallo anterior.
+    for (const [id, seen] of terminalSeen) if (seen.status === 'failed') terminalSeen.delete(id)
     await fetchData()
     toast.success('Retrying failed downloads')
   } finally {
@@ -2513,6 +2515,7 @@ async function clearHistory() {
 async function retryItem(id: number) {
   await queueApi.retryItem(id)
   lastProgressTimestamps.delete(id)
+  terminalSeen.delete(id)
   await fetchData()
 }
 
