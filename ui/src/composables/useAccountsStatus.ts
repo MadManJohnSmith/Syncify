@@ -430,7 +430,7 @@ export function describeSubscription(
     return {
       status: 'expired',
       label: 'Expired',
-      detail: instant ? `Ended ${instant}` : 'No end date reported',
+      detail: instant ? `Expired on ${instant}` : 'No end date reported',
       expired: true,
       warning: 'This subscription has ended: downloads are no longer routed to this account. Reconnect to refresh it.',
     }

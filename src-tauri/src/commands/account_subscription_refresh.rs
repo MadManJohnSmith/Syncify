@@ -29,7 +29,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use chrono::{DateTime, NaiveDateTime, Utc};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use serde_json::Value;
 use sqlx::SqlitePool;
 
@@ -107,6 +107,22 @@ pub fn refresh_due(
     now.naive_utc() - checked >= interval
 }
 
+/// ¿La fecha de fin de Qobuz ya pasó? La fecha manda sobre el flag de
+/// entitlement, igual que en `ROUTES_DOWNLOADS_SQL`: SQLite normaliza
+/// `YYYY-MM-DD` a las 00:00 UTC de ese día, así que ese día ya no enruta.
+fn qobuz_end_date_is_past(raw: &str, now: DateTime<Utc>) -> bool {
+    let raw = raw.trim();
+    if let Ok(instant) = DateTime::parse_from_rfc3339(raw) {
+        return instant.with_timezone(&Utc) <= now;
+    }
+    if let Ok(instant) = DateTime::parse_from_str(raw, "%Y-%m-%dT%H:%M:%S%.f%z") {
+        return instant.with_timezone(&Utc) <= now;
+    }
+    NaiveDate::parse_from_str(raw, "%Y-%m-%d")
+        .map(|date| date <= now.date_naive())
+        .unwrap_or(false)
+}
+
 /// Lectura de un objeto de usuario de Qobuz (`user/get` o `user/login`).
 ///
 /// `subscription.end_date` da la fecha; una fecha ya pasada corta por sí
@@ -128,10 +144,23 @@ pub fn qobuz_subscription_reading(payload: &Value) -> Option<SubscriptionReading
         .filter(|s| !s.is_empty())
         .map(str::to_string);
 
-    let status = match (entitled, &end_date) {
-        (Some(false), _) => SubscriptionStatus::Expired,
-        (Some(true), _) | (None, Some(_)) => SubscriptionStatus::Active,
-        (None, None) => return None,
+    let expired_by_date = end_date
+        .as_deref()
+        .is_some_and(|date| qobuz_end_date_is_past(date, Utc::now()));
+    if expired_by_date && entitled == Some(true) {
+        tracing::warn!(
+            end_date = end_date.as_deref().unwrap_or_default(),
+            "qobuz subscription says entitled but end_date is in the past; the date wins"
+        );
+    }
+
+    let status = if expired_by_date || entitled == Some(false) {
+        SubscriptionStatus::Expired
+    } else {
+        match (entitled, &end_date) {
+            (Some(true), _) | (None, Some(_)) => SubscriptionStatus::Active,
+            _ => return None,
+        }
     };
     Some(SubscriptionReading {
         status,
