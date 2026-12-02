@@ -17,6 +17,16 @@ use worker::DownloadWorkerState;
 
 pub use crate::commands::ImportLock;
 
+/// #560: al abrir una segunda instancia, la primera trae su ventana al frente
+/// (incluida la que está oculta en la bandeja) y la segunda sale.
+fn focus_main_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
 fn main() {
     // Endurecimiento de seguridad TASK-112: umask estricto en sistemas Unix
     crate::crypto::set_secure_process_umask();
@@ -136,6 +146,11 @@ fn main() {
     let concurrency_manager = services::get_global_concurrency_manager();
 
     tauri::Builder::default()
+        // #560: debe ser el primer plugin: su setup detecta la segunda instancia
+        // y la cierra antes de que corra el setup de la app (que abre la BD).
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            focus_main_window(app);
+        }))
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
         // Ítem 31: autoinicio al arrancar el sistema, gobernado por el ajuste

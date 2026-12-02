@@ -16,6 +16,10 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = ["tray-icon", "protocol-asset"] }
 tauri-plugin-shell = "2"
 tauri-plugin-dialog = "2"
+# #560: una sola instancia por HOME. Fijado al 2.x compatible con Tauri 2.12
+# (el 3.0.0 es alfa y pide Tauri 3). Registrado el primero para que la segunda
+# instancia salga antes de que arranque el setup de la app.
+tauri-plugin-single-instance = "=2.5.5"
 # Ítem 31: autoinicio en el arranque del sistema, controlado por `start_on_boot`
 tauri-plugin-autostart = "2"
 # Ítem 32: notificaciones nativas del SO, respetando la preferencia del usuario
