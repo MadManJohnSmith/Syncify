@@ -74,6 +74,45 @@ pub async fn reconcile_downloads_on_startup(db: &SqlitePool) {
     );
 }
 
+/// ¿Es `path` un fichero de staging que la recuperación puede borrar?
+///
+/// La ruta sale de la BD (`download_queue.staging_path`, `operation_journal`),
+/// así que una fila corrupta o reutilizada puede apuntar a un fichero de la
+/// biblioteca. Solo cuenta como staging lo que vive dentro de un directorio
+/// `.staging` (el de la raíz de descargas o el de la carpeta del álbum) o bajo la
+/// raíz de staging configurada (`dl_temp_dir`). Encontrado por el escenario e2e
+/// `crash_recovery_queue`: antes se borraba cualquier ruta de la fila.
+pub(crate) fn is_staging_file(path: &Path, staging_root: Option<&Path>) -> bool {
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if canonical
+        .parent()
+        .into_iter()
+        .flat_map(|p| p.components())
+        .any(|c| c.as_os_str() == ".staging")
+    {
+        return true;
+    }
+    staging_root
+        .and_then(|root| std::fs::canonicalize(root).ok())
+        .is_some_and(|root| canonical != root && canonical.starts_with(&root))
+}
+
+/// Borra un fichero de staging si lo es (ver [`is_staging_file`]); si la ruta
+/// cae fuera, lo deja y avisa. Devuelve si borró algo.
+fn remove_staging_file(path: &Path, staging_root: Option<&Path>) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    if !is_staging_file(path, staging_root) {
+        warn!(
+            path = %path.display(),
+            "[Recovery Engine] staging_path fuera del staging: no se borra"
+        );
+        return false;
+    }
+    std::fs::remove_file(path).is_ok()
+}
+
 /// Record a new operation in the persistent journal.
 pub async fn create_operation_journal(
     db: &SqlitePool,
@@ -1023,9 +1062,7 @@ async fn reconcile_startup_operations_locked(
 
                     // Clean up any remaining staging file if it was left
                     if let Some(ref stg) = stg_path {
-                        let p = Path::new(stg);
-                        if p.exists() {
-                            let _ = std::fs::remove_file(p);
+                        if remove_staging_file(Path::new(stg), None) {
                             summary.cleaned_staging_files += 1;
                         }
                     }
@@ -1140,8 +1177,7 @@ async fn reconcile_startup_operations_locked(
                     } else {
                         // Check Case 3: Incomplete transfer or corrupted .staging/.part
                         info!(op_id = %op_id, "Case 3: Incomplete staging file detected. Cleaning up.");
-                        if stg_p.exists() {
-                            let _ = std::fs::remove_file(&stg_p);
+                        if remove_staging_file(&stg_p, None) {
                             summary.cleaned_staging_files += 1;
                         }
 
@@ -1586,11 +1622,11 @@ async fn cleanup_staging_and_recover_stuck_queue_with_message_locked(
         // If an explicit staging path was tracked on the queue item, ensure it is removed
         if let Some(ref stg_path_str) = staging_path_opt {
             let p = Path::new(stg_path_str);
-            if p.exists() && p.is_file() {
+            if p.is_file() {
                 let canonical_target = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
                 let path_str = canonical_target.to_string_lossy().to_string();
                 if !summary.purged_files.contains(&path_str)
-                    && std::fs::remove_file(&canonical_target).is_ok()
+                    && remove_staging_file(&canonical_target, target_staging_dir.as_deref())
                 {
                     summary.purged_staging_files += 1;
                     summary.purged_files.push(path_str);
@@ -1670,10 +1706,7 @@ pub async fn sanitize_timed_out_downloads(
     for (qid, staging_path_opt) in stuck_items {
         // 1. Purge explicit staging path if it exists
         if let Some(ref stg_path_str) = staging_path_opt {
-            let p = Path::new(stg_path_str);
-            if p.exists() && p.is_file() {
-                let _ = std::fs::remove_file(p);
-            }
+            remove_staging_file(Path::new(stg_path_str), target_staging_dir.as_deref());
         }
 
         // 2. Purge potential staging files matching {qid}.part, {qid}.cover.jpg, {qid}.lrc in staging directory
@@ -1917,4 +1950,49 @@ pub async fn reconcile_canonical_download_records(
     }
 
     Ok(report)
+}
+
+#[cfg(test)]
+mod staging_guard_tests {
+    use super::{is_staging_file, remove_staging_file};
+
+    #[test]
+    fn only_files_under_a_staging_dir_or_root_count_as_staging() {
+        let root = tempfile::tempdir().unwrap();
+        let album = root.path().join("Artist/Album");
+        std::fs::create_dir_all(album.join(".staging")).unwrap();
+        let temp = root.path().join("temp");
+        std::fs::create_dir_all(&temp).unwrap();
+        let part = album.join(".staging/7.part");
+        let library = album.join("01 - Song.flac");
+        let configured = temp.join("8.part");
+        for f in [&part, &library, &configured] {
+            std::fs::write(f, b"x").unwrap();
+        }
+
+        assert!(is_staging_file(&part, None));
+        assert!(!is_staging_file(&library, None));
+        assert!(!is_staging_file(
+            &library,
+            Some(root.path().join("temp").as_path())
+        ));
+        assert!(is_staging_file(&configured, Some(temp.as_path())));
+        assert!(!is_staging_file(&temp, Some(temp.as_path())));
+    }
+
+    #[test]
+    fn a_library_file_named_by_a_corrupt_row_survives() {
+        let root = tempfile::tempdir().unwrap();
+        let library = root.path().join("01 - Song.flac");
+        std::fs::write(&library, b"audio").unwrap();
+        assert!(!remove_staging_file(&library, None));
+        assert!(library.exists());
+
+        let staging = root.path().join(".staging");
+        std::fs::create_dir_all(&staging).unwrap();
+        let part = staging.join("1.part");
+        std::fs::write(&part, b"partial").unwrap();
+        assert!(remove_staging_file(&part, None));
+        assert!(!part.exists());
+    }
 }
