@@ -12,5 +12,8 @@
     "albums_view_ms": 3000,
     "artists_view_ms": 1500,
     "memory_after_browse_mb": 1300
+  },
+  "library_real_data": {
+    "library_first_rows_ms": 20000
   }
 }

@@ -553,6 +553,20 @@ describe('libraryApi', () => {
             limit: 100,
         };
 
+        it('lee hasMore tal como lo serializa el backend (camelCase)', async () => {
+            // `LibraryQueryResult` va con `rename_all = "camelCase"`: leer solo
+            // `has_more` dejaba la biblioteca en la primera página (100 pistas).
+            mockInvoke((cmd) => {
+                if (cmd === 'query_library') {
+                    return { tracks: [], total: 27918, offset: 0, limit: 100, hasMore: true, counts: null };
+                }
+                return null;
+            });
+            const result = await queryLibrary(query);
+            expect(result.has_more).toBe(true);
+            expect(result.total).toBe(27918);
+        });
+
         it('normaliza el contador de cuarentena de la cabecera', async () => {
             mockInvoke((cmd) => {
                 if (cmd === 'query_library') {

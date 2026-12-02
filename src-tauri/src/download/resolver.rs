@@ -1085,6 +1085,14 @@ pub fn classify_attempt_failure(error: &str) -> Option<ReResolutionTrigger> {
         return Some(ReResolutionTrigger::RegionRestricted);
     }
 
+    // Un segmento DASH rechazado por el CDN (403 de una URL firmada) no es un
+    // veredicto sobre la cuenta: una resolución nueva trae un manifiesto con
+    // URLs firmadas nuevas. Antes de este caso, el 403 acababa en «reconecta
+    // la cuenta» con la sesión válida.
+    if error.contains("SegmentDownloadFailed") {
+        return Some(ReResolutionTrigger::TransientFailure);
+    }
+
     if error.contains("RequiresAuth")
         || error.contains("401")
         || error.contains("403")

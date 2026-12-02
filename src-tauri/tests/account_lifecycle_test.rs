@@ -296,6 +296,13 @@ async fn eliminar_conserva_pistas_fuentes_y_archivos_sin_casilla() {
     let summary = perform_delete_account(&pool, account, false)
         .await
         .expect("borrar cuenta sin casilla");
+    // Un segundo borrado de la misma cuenta (doble clic) no informa éxito.
+    let again = perform_delete_account(&pool, account, false).await;
+    assert!(
+        again.as_ref().is_err_and(|e| e.contains("not found")),
+        "segundo borrado: {:?}",
+        again.map(|s| s.account_id)
+    );
     assert_eq!(summary.service, "qobuz");
     assert!(!summary.delete_audio);
     assert_eq!(

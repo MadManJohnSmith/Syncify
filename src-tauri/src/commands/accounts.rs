@@ -2286,11 +2286,19 @@ pub async fn perform_delete_account(
         crate::commands::account_profiles::delete_profile_rows_for_account(&mut tx, account_id)
             .await?;
 
-    sqlx::query("DELETE FROM accounts WHERE id = ?")
+    // La comprobación de existencia de arriba va fuera de la transacción: dos
+    // borrados simultáneos la pasan los dos. Solo el que borra la fila de
+    // verdad informa éxito; el otro deshace y dice que ya no existe.
+    let removed = sqlx::query("DELETE FROM accounts WHERE id = ?")
         .bind(account_id)
         .execute(&mut *tx)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())?
+        .rows_affected();
+    if removed == 0 {
+        tx.rollback().await.map_err(|e| e.to_string())?;
+        return Err(format!("Account {} not found", account_id));
+    }
 
     tx.commit()
         .await

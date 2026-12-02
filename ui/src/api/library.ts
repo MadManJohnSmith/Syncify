@@ -76,7 +76,8 @@ function normalizeLibraryPage(raw: unknown, offset?: number, limit?: number): Li
         total: asNumber(rec?.total),
         offset: asNumber(rec?.offset, offset ?? 0),
         limit: asNumber(rec?.limit, limit ?? 0),
-        has_more: rec?.has_more === true,
+        // `get_library` serializa `has_more`; `query_library` (camelCase) `hasMore`.
+        has_more: rec?.has_more === true || rec?.hasMore === true,
     };
 }
 

@@ -88,7 +88,7 @@ pub struct DashManifest {
 impl DashManifest {
     pub fn parse(spec: &str) -> Option<DashManifest> {
         let parts: Vec<&str> = spec.split('|').collect();
-        if parts.len() < 4 || parts[0] != "DASH_MANIFEST" {
+        if parts.len() != 4 || parts[0] != "DASH_MANIFEST" {
             return None;
         }
         let total_segments = parts[3].parse::<u32>().ok()?;

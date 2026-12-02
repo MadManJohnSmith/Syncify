@@ -113,6 +113,13 @@ const AUTH_HEADER_HOOK_INIT: &str = r#"(() => {
     if (window.__syncifyCapture) return;
     const cap = (window.__syncifyCapture = { token: null, devToken: null });
     const raw = (v) => (typeof v === 'string' && v.trim() ? v.trim() : null);
+    // Qobuz manda el token también como `user_auth_token` en la query.
+    const noteUrl = (u) => {
+        try {
+            const t = new URL(u, location.href).searchParams.get('user_auth_token');
+            if (t && t.trim().length >= 16) cap.token = t.trim();
+        } catch (e) {}
+    };
     const note = (k, v) => {
         if (!v) return;
         if (k === 'authorization' && v.startsWith('Bearer eyJ')) cap.devToken = v.slice(7);
@@ -126,11 +133,26 @@ const AUTH_HEADER_HOOK_INIT: &str = r#"(() => {
             window.fetch = function (resource, init) {
                 try {
                     const headers = (init && init.headers) || (resource && resource.headers) || null;
-                    if (headers && typeof headers.forEach === 'function') {
+                    if (headers && typeof headers.forEach === 'function' && !Array.isArray(headers)) {
                         headers.forEach((value, key) => note(String(key).toLowerCase(), raw(value)));
+                    } else if (Array.isArray(headers)) {
+                        headers.forEach((pair) => note(String(pair[0]).toLowerCase(), raw(pair[1])));
+                    } else if (headers && typeof headers === 'object') {
+                        Object.keys(headers).forEach((key) => note(key.toLowerCase(), raw(headers[key])));
                     }
+                    const url = typeof resource === 'string' ? resource : (resource && resource.url);
+                    if (url) noteUrl(url);
                 } catch (e) {}
                 return origFetch.apply(this, arguments);
+            };
+        }
+    } catch (e) {}
+    try {
+        const origOpen = XMLHttpRequest.prototype.open;
+        if (origOpen) {
+            XMLHttpRequest.prototype.open = function (method, url) {
+                try { noteUrl(String(url)); } catch (e) {}
+                return origOpen.apply(this, arguments);
             };
         }
     } catch (e) {}
@@ -151,12 +173,27 @@ const QOBUZ_POLL_SCRIPT: &str = r#"(() => {
     try {
         const cap = window.__syncifyCapture || {};
         let tok = typeof cap.token === 'string' ? cap.token.trim() : null;
+        const viable = (v) => typeof v === 'string' && v.trim().length >= 16 && !/\s/.test(v.trim()) && !v.includes('{');
+        const fromObject = (o) => {
+            if (!o || typeof o !== 'object') return null;
+            for (const k of ['user_auth_token', 'auth_token', 'token']) {
+                if (viable(o[k])) return o[k].trim();
+            }
+            if (o.user && typeof o.user === 'object') return fromObject(o.user);
+            return null;
+        };
         if (!tok && window.localStorage) {
-            for (const key of ['qobuz_user_auth_token', 'user_auth_token', 'userAuthToken']) {
+            // Como el puente anterior: cualquier clave con pinta de token, y los
+            // valores JSON del reproductor (p. ej. el usuario guardado con su token).
+            for (let i = 0; i < localStorage.length && !tok; i++) {
+                const key = localStorage.key(i) || '';
                 const v = localStorage.getItem(key);
-                if (typeof v === 'string' && v.length >= 16 && !v.includes('{') && !/\s/.test(v)) {
+                if (typeof v !== 'string') continue;
+                const lk = key.toLowerCase();
+                if ((lk === 'user_auth_token' || lk.endsWith('_token') || lk === 'userauthtoken') && viable(v)) {
                     tok = v.trim();
-                    break;
+                } else if (v.trim().startsWith('{')) {
+                    try { tok = fromObject(JSON.parse(v)); } catch (e) {}
                 }
             }
         }
@@ -1024,6 +1061,12 @@ async fn capture_cookie_with_js(
     }
 }
 
+/// `SYNCIFY_TIDAL_WEBVIEW_LOGIN=1` usa la ventana propia para el login PKCE en
+/// vez del navegador del sistema.
+fn tidal_webview_login_requested() -> bool {
+    std::env::var("SYNCIFY_TIDAL_WEBVIEW_LOGIN").is_ok_and(|v| v.trim() == "1")
+}
+
 /// `SYNCIFY_TIDAL_DEVICE_LOGIN=1` devuelve Tidal al device code del puente.
 fn tidal_device_login_requested() -> bool {
     std::env::var("SYNCIFY_TIDAL_DEVICE_LOGIN").is_ok_and(|v| v.trim() == "1")
@@ -1044,8 +1087,7 @@ async fn run_tidal_pkce_attempt(
     profile_dir: PathBuf,
 ) {
     use crate::services::tidal_pkce::{
-        authorization_code_from_redirect, exchange_code, PkceAttempt, RedirectOutcome, API_BASE,
-        AUTH_BASE,
+        authorization_code_from_redirect, PkceAttempt, RedirectOutcome,
     };
 
     let attempt = PkceAttempt::generate();
@@ -1068,6 +1110,30 @@ async fn run_tidal_pkce_attempt(
         );
     }
     let _link_guard = TidalPkceLinkGuard(profile_key.clone());
+    // La página de Tidal se queda en «Verifying the device…» dentro de
+    // WebKitGTK (escritorio del propietario, 2026-12-01, dos veces): por
+    // defecto el login va al navegador del sistema y Cuentas recibe la
+    // dirección final pegada. `SYNCIFY_TIDAL_WEBVIEW_LOGIN=1` vuelve a la
+    // ventana propia, que sí captura el redirect sola donde funciona.
+    if !tidal_webview_login_requested() {
+        if let Err(error) = opener::open_browser(url.as_str()) {
+            // Sin navegador el intento sigue vivo: Cuentas muestra el enlace
+            // para copiarlo a mano.
+            tracing::warn!("Could not open the system browser for the Tidal login: {error}");
+        }
+        emit_login_started("tidal", &profile_key);
+        let deadline = tokio::time::Instant::now() + TIDAL_PKCE_TIMEOUT;
+        let outcome = tokio::select! {
+            outcome = rx.recv() => outcome,
+            _ = wait_attempt_gone(profile_key.clone()) => return,
+            _ = tokio::time::sleep_until(deadline) => {
+                finalize_attempt(&profile_key, AttemptOutcome::Failed, None, Some("Tidal login timed out")).await;
+                return;
+            }
+        };
+        finish_tidal_pkce_attempt(&db, &profile_key, &attempt, outcome, deadline).await;
+        return;
+    }
     let built =
         tauri::WebviewWindowBuilder::new(&app, &window_label, tauri::WebviewUrl::External(url))
             .title("Connect Tidal")
@@ -1114,16 +1180,28 @@ async fn run_tidal_pkce_attempt(
         }
     };
     close_attempt_window(&app, &window_label);
+    finish_tidal_pkce_attempt(&db, &profile_key, &attempt, outcome, deadline).await;
+}
 
+/// Parte común de las dos vías del login PKCE: canjear el código recibido
+/// (ventana propia o dirección pegada) y guardar, o terminar el intento.
+async fn finish_tidal_pkce_attempt(
+    db: &sqlx::SqlitePool,
+    profile_key: &str,
+    attempt: &crate::services::tidal_pkce::PkceAttempt,
+    outcome: Option<crate::services::tidal_pkce::RedirectOutcome>,
+    deadline: tokio::time::Instant,
+) {
+    use crate::services::tidal_pkce::{exchange_code, RedirectOutcome, API_BASE, AUTH_BASE};
     let code = match outcome {
         Some(RedirectOutcome::Code(code)) => code,
         Some(RedirectOutcome::Denied(reason)) => {
             let message = format!("Tidal authorization denied: {reason}");
-            finalize_attempt(&profile_key, AttemptOutcome::Failed, None, Some(&message)).await;
+            finalize_attempt(profile_key, AttemptOutcome::Failed, None, Some(&message)).await;
             return;
         }
         Some(RedirectOutcome::Continue) | None => {
-            finalize_attempt(&profile_key, AttemptOutcome::Cancelled, None, None).await;
+            finalize_attempt(profile_key, AttemptOutcome::Cancelled, None, None).await;
             return;
         }
     };
@@ -1132,25 +1210,25 @@ async fn run_tidal_pkce_attempt(
     // El plazo del intento sigue corriendo durante el canje y `/sessions`.
     let exchanged = tokio::time::timeout_at(
         deadline,
-        exchange_code(&client, &attempt, &code, AUTH_BASE, API_BASE),
+        exchange_code(&client, attempt, &code, AUTH_BASE, API_BASE),
     )
     .await
     .unwrap_or_else(|_| Err("Tidal login timed out while exchanging the code".into()));
     let payload = match exchanged {
         Ok(payload) => payload,
         Err(e) => {
-            finalize_attempt(&profile_key, AttemptOutcome::Failed, None, Some(&e)).await;
+            finalize_attempt(profile_key, AttemptOutcome::Failed, None, Some(&e)).await;
             return;
         }
     };
-    if !claim_commit(&profile_key) {
+    if !claim_commit(profile_key) {
         // «Cancel» ganó durante el canje: el resultado se descarta sin guardar.
         return;
     }
-    match crate::commands::auth::save_auth_result("tidal", payload, &db).await {
+    match crate::commands::auth::save_auth_result("tidal", payload, db).await {
         Ok(saved) if saved.success => {
             finalize_attempt(
-                &profile_key,
+                profile_key,
                 AttemptOutcome::Completed,
                 saved.data.as_ref(),
                 None,
@@ -1159,7 +1237,7 @@ async fn run_tidal_pkce_attempt(
         }
         Ok(saved) => {
             finalize_attempt(
-                &profile_key,
+                profile_key,
                 AttemptOutcome::Failed,
                 None,
                 saved.error.as_deref(),
@@ -1167,7 +1245,7 @@ async fn run_tidal_pkce_attempt(
             .await;
         }
         Err(e) => {
-            finalize_attempt(&profile_key, AttemptOutcome::Failed, None, Some(e.as_str())).await;
+            finalize_attempt(profile_key, AttemptOutcome::Failed, None, Some(e.as_str())).await;
         }
     }
 }

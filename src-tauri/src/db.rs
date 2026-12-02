@@ -57,9 +57,31 @@ pub async fn init_db(app_handle: &tauri::AppHandle) -> Result<DbPool, sqlx::Erro
 
     // Run migrations if needed (con reparación de arranque BD-8; ver MIGRATOR)
     run_migrations(&pool).await?;
+    refresh_planner_stats(&pool).await;
 
     tracing::info!("Database initialized successfully");
     Ok(pool)
+}
+
+/// Estadísticas del planificador de SQLite (`sqlite_stat1`).
+///
+/// La BD nunca se había analizado: sin estadísticas, el planificador elegía
+/// para el filtro «en una playlist» de la biblioteca el índice
+/// `(collection_type, collection_id, track_id)` y recorría todas las
+/// pertenencias de playlist por cada pista. Con la biblioteca real (27 918
+/// pistas, 224 646 pertenencias) el recuento de la vista tardaba 23,7 s; con
+/// estadísticas, 0,05 s. `PRAGMA optimize=0x10012` analiza lo que lo necesite
+/// con un límite de filas por índice (bit 0x10) y no hace nada si las
+/// estadísticas siguen vigentes. Un fallo solo se registra: no impide arrancar.
+pub async fn refresh_planner_stats(pool: &DbPool) {
+    let started = std::time::Instant::now();
+    match sqlx::query("PRAGMA optimize=0x10012").execute(pool).await {
+        Ok(_) => tracing::info!(
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "SQLite planner statistics refreshed"
+        ),
+        Err(error) => tracing::warn!("PRAGMA optimize failed: {error}"),
+    }
 }
 
 /// Pool con los pragmas de la app en cada conexión.
@@ -662,6 +684,40 @@ mod write_boundary_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn refresh_planner_stats_writes_sqlite_stat1() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE m (track_id INTEGER, kind TEXT)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("CREATE INDEX m_kind ON m(kind)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("CREATE INDEX m_track ON m(track_id)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000) \
+             INSERT INTO m SELECT i, CASE WHEN i % 2 = 0 THEN 'playlist' ELSE 'album' END FROM n",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        refresh_planner_stats(&pool).await;
+        let stats: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_stat1 WHERE tbl = 'm'")
+            .fetch_one(&pool)
+            .await
+            .expect("sqlite_stat1 existe tras PRAGMA optimize");
+        assert!(stats > 0, "el planificador tiene estadísticas de la tabla");
+    }
 
     /// Arranque con splash: saber antes de crear Tauri si hay migraciones
     /// pendientes, y aplicarlas con el mismo camino que `init_db`.
