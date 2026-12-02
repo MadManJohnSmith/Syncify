@@ -16,6 +16,10 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = ["tray-icon", "protocol-asset"] }
 tauri-plugin-shell = "2"
 tauri-plugin-dialog = "2"
+# #560: una sola instancia por HOME. Fijado al 2.x compatible con Tauri 2.12
+# (el 3.0.0 es alfa y pide Tauri 3). Registrado el primero para que la segunda
+# instancia salga antes de que arranque el setup de la app.
+tauri-plugin-single-instance = "=2.5.5"
 # Ítem 31: autoinicio en el arranque del sistema, controlado por `start_on_boot`
 tauri-plugin-autostart = "2"
 # Ítem 32: notificaciones nativas del SO, respetando la preferencia del usuario
@@ -83,6 +87,12 @@ syncify-metadata-domain = { path = "../crates/syncify-metadata-domain" }
 syncify-tidal-downloader = { path = "../crates/syncify-tidal-downloader" }
 # Fase 1 del player: motor de audio nativo (rodio + symphonia)
 syncify-player = { path = "../crates/syncify-player" }
+
+# #559: en Linux el diálogo lo pinta GTK en el hilo principal (ver db.rs); en
+# el resto, rfd. common-controls-v6 es lo que habilita los botones con texto
+# propio en Windows.
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+rfd = { version = "=0.15.4", default-features = false, features = ["common-controls-v6"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # WK-02: el hijo de la sonda enlaza la misma pila GTK 3 + WebKitGTK 4.1 que
