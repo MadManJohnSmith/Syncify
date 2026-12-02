@@ -18,6 +18,7 @@ vi.mock('../../api/player', async (importOriginal) =>
 import { invokeCommand } from '../../api/tauri'
 import * as playerApi from '../../api/player'
 import { usePlayer } from '../../composables/usePlayer'
+import { useToast } from '../../composables/useToast'
 
 const mockInvoke = vi.mocked(invokeCommand);
 const engine = vi.mocked(playerApi);
@@ -150,6 +151,15 @@ describe('usePlayer', () => {
         expect(player.error.value).toContain('tidal: stream unavailable');
         expect(player.isPlaying.value).toBe(false);
         expect(player.isLoadingSource.value).toBe(false);
+        // La UI no se queda en silencio: el toast dice que la cola se detuvo.
+        const { toasts } = useToast();
+        expect(
+            toasts.value.some(
+                toast =>
+                    toast.title === 'Playback stopped' &&
+                    toast.description?.includes('tidal: stream unavailable'),
+            ),
+        ).toBe(true);
     });
 
     it('pause/resume via toggle drives the engine and the state', async () => {
