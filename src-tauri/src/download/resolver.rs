@@ -907,6 +907,13 @@ pub enum ResolutionError {
     /// La pista solo tiene fuentes de catálogo (Spotify/Apple Music) y ningún
     /// destino con adaptador. Se omite; no es un fallo de descarga.
     NoProvider { reason: String },
+    /// Hay una fuente descargable, pero ninguna cuenta del servicio puede
+    /// enrutarla (desactivada, sin sesión o con la suscripción vencida). El
+    /// motivo nombra el servicio y la causa; no es «solo catálogo».
+    NoUsableAccount {
+        service_name: String,
+        reason: String,
+    },
     /// Varias ediciones compiten y la política falla cerrada.
     AmbiguousSource { reason: String },
     /// La calidad del candidato no cumple el modo estricto.
@@ -1390,6 +1397,7 @@ async fn build_candidates(
     // del mismo servicio en `track_sources`.
     let mut accounts_by_service: HashMap<String, Vec<CandidateAccount>> = HashMap::new();
     let mut candidates: Vec<PlanCandidate> = Vec::with_capacity(prepared.len());
+    let mut services_without_routable_accounts: Vec<String> = Vec::new();
 
     for source in prepared {
         let row = source.row;
@@ -1428,6 +1436,7 @@ async fn build_candidates(
             ranked
         };
 
+        let no_routable_account = ranked.is_empty();
         let mut usable: Vec<CandidateAccount> = ranked
             .into_iter()
             .filter(|account| {
@@ -1436,6 +1445,13 @@ async fn build_candidates(
             .take(MAX_ACCOUNTS_PER_DESTINATION)
             .collect();
         if usable.is_empty() {
+            if no_routable_account
+                && !services_without_routable_accounts
+                    .iter()
+                    .any(|service| service.eq_ignore_ascii_case(&row.service_name))
+            {
+                services_without_routable_accounts.push(row.service_name.clone());
+            }
             continue;
         }
 
@@ -1466,8 +1482,65 @@ async fn build_candidates(
         });
     }
 
+    // Hay fuente descargable, pero ninguna cuenta del servicio pasó el corte de
+    // enrutado. Se nombra el servicio y la causa (desactivada / suscripción
+    // vencida) para que la cola no diga «solo catálogo» cuando sí hay fuente.
+    if candidates.is_empty() {
+        if let Some(service_name) = services_without_routable_accounts.first() {
+            return Err(ResolutionError::NoUsableAccount {
+                service_name: service_name.clone(),
+                reason: no_usable_account_reason(db, service_name).await,
+            });
+        }
+    }
+
     candidates.truncate(MAX_PLAN_CANDIDATES);
     Ok(candidates)
+}
+
+/// Motivo para una fuente descargable que se quedó sin cuenta que la enrute.
+/// La consulta de causa solo corre en el camino de error: el plan normal no
+/// paga una lectura extra de cuentas.
+async fn no_usable_account_reason(db: &SqlitePool, service_name: &str) -> String {
+    let rows: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT a.state, \
+                IFNULL( \
+                    a.subscription_status = 'expired' \
+                    OR (a.subscription_valid_until IS NOT NULL \
+                        AND julianday(a.subscription_valid_until) <= julianday('now')), \
+                    0) \
+         FROM accounts a JOIN services s ON s.id = a.service_id \
+         WHERE LOWER(s.name) = LOWER(?)",
+    )
+    .bind(service_name)
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+
+    let display = display_service_name(service_name);
+    let cause = if rows.is_empty() {
+        format!("no {display} account is configured")
+    } else if rows.iter().all(|(state, _)| state != "enabled") {
+        format!("every {display} account is disabled")
+    } else if rows
+        .iter()
+        .any(|(state, lapsed)| state == "enabled" && *lapsed != 0)
+    {
+        format!("no {display} account has a valid subscription")
+    } else {
+        format!("no {display} account can be used")
+    };
+    format!("{display} has this track, but {cause}")
+}
+
+/// Nombre del servicio tal como lo ve la persona: la primera letra en
+/// mayúscula y el resto como lo guarda la tabla.
+fn display_service_name(service_name: &str) -> String {
+    let mut chars = service_name.trim().chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => "Unknown".to_string(),
+    }
 }
 
 /// Resuelve la `track_sources.id` a la que está fijada una fila de cola.
