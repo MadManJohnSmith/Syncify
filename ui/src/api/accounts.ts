@@ -429,6 +429,22 @@ export async function cancelAccountLogin(profileKey: string): Promise<{ cancelle
     return invokeCommand('cancel_account_login', { profileKey });
 }
 
+/**
+ * #546: authorization link of the running Tidal PKCE login, to open it in any
+ * browser (another device works too).
+ */
+export async function getTidalLoginLink(profileKey: string): Promise<string> {
+    return invokeCommand<string>('get_tidal_login_link', { profileKey });
+}
+
+/**
+ * #546: finishes the running Tidal PKCE login with the address the browser
+ * landed on (`https://tidal.com/android/login/auth?code=…`).
+ */
+export async function submitTidalLoginRedirect(profileKey: string, redirectUrl: string): Promise<void> {
+    return invokeCommand<void>('submit_tidal_login_redirect', { profileKey, redirectUrl });
+}
+
 // ==============================================
 // SPOTIFY API CREDENTIALS (Sprint S196)
 // ==============================================
@@ -714,6 +730,8 @@ export const accountsApi = {
     // In-app login per account (issue #84)
     startAccountLogin,
     cancelAccountLogin,
+    getTidalLoginLink,
+    submitTidalLoginRedirect,
     getSpotifyApiConfig,
     saveSpotifyApiConfig,
     // Import
