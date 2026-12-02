@@ -2050,6 +2050,26 @@ mod tests {
         assert_eq!(clean_title("Apologize"), "apologize");
     }
 
+    /// Caracterización previa a #515: casos que `title_matches` ya aceptaba y
+    /// debe seguir aceptando cuando la contención exija límites de palabra.
+    #[test]
+    fn test_title_matches_characterizes_current_acceptance() {
+        // Igualdad tras normalizar mayúsculas.
+        assert!(title_matches("Heroes", "heroes"));
+        // Contención en ambos sentidos.
+        assert!(title_matches("Heroes", "Heroes (2017 Remaster)"));
+        assert!(title_matches("Heroes (2017 Remaster)", "Heroes"));
+        // Un calificador que clean_title ya quitaba.
+        assert!(title_matches("Heroes (Remastered 2017)", "Heroes"));
+        // Prefijo y sufijo separados por un límite de palabra.
+        assert!(title_matches("One", "One More Time"));
+        assert!(title_matches("Love", "My Love"));
+        assert!(title_matches("Love", "Love!"));
+        // El `&` se compara como `and` en ambos sentidos.
+        assert!(title_matches("Tom & Jerry", "Tom and Jerry"));
+        assert!(title_matches("Tom and Jerry", "Tom & Jerry"));
+    }
+
     #[test]
     fn test_scoring_studio_vs_live() {
         let studio_score = score_tidal_candidate(
