@@ -807,6 +807,16 @@ async fn wait_attempt_finished(profile_key: &str) {
     }
 }
 
+/// Watcher de cierre de ventana para `tokio::select!`.
+async fn wait_window_closed(app: tauri::AppHandle, window_label: String) {
+    loop {
+        if !window_is_open(&app, &window_label) {
+            return;
+        }
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
 // ==============================================
 // FLUJOS POR DESCRIPTOR
 // ==============================================
