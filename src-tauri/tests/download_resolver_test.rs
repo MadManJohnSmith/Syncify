@@ -758,7 +758,19 @@ async fn no_account_is_reported_not_invented() {
     )
     .await
     .expect_err("no account means no candidate");
-    assert!(matches!(err, ResolutionError::NoDownloadableSource { .. }));
+    match err {
+        ResolutionError::NoUsableAccount {
+            service_name,
+            reason,
+        } => {
+            assert_eq!(service_name, "qobuz");
+            assert_eq!(
+                reason,
+                "Qobuz has this track, but no Qobuz account is configured"
+            );
+        }
+        other => panic!("se esperaba NoUsableAccount, llegó {other:?}"),
+    }
 }
 
 /// 16. Las exclusiones se ACUMULAN entre rondas de re-resolución: una segunda
@@ -1356,4 +1368,142 @@ fn cdn_segment_403_is_not_an_account_auth_failure() {
         classify_attempt_failure("Tidal playbackinfo failed: HTTP 403"),
         Some(ReResolutionTrigger::RequiresAuth)
     );
+}
+
+/// #545: hay fuente descargable, pero la única cuenta tiene la suscripción
+/// vencida. El motivo nombra el servicio y la causa; no dice «solo catálogo».
+#[tokio::test]
+async fn downloadable_source_with_expired_subscription_names_the_service() {
+    let db = create_test_db().await;
+    add_account(&db, 545, 2, "expired@qobuz.com", true, false, Some(1)).await;
+    sqlx::query(
+        "UPDATE accounts SET subscription_status = 'expired', \
+         subscription_valid_until = '2000-01-01T00:00:00Z' WHERE id = 545",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+
+    let track_id: i64 = sqlx::query_scalar("INSERT INTO tracks (title) VALUES ('T') RETURNING id")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    add_source(&db, track_id, 2, "q_545", "FLAC", 16, 44100).await;
+
+    let err = resolve_download_plan(
+        &db,
+        &DownloadIntent {
+            canonical_track_id: track_id,
+            ..Default::default()
+        },
+        &ResolutionExclusions::default(),
+    )
+    .await
+    .expect_err("la cuenta vencida no puede enrutar la fuente Qobuz");
+
+    match err {
+        ResolutionError::NoUsableAccount {
+            service_name,
+            reason,
+        } => {
+            assert_eq!(service_name, "qobuz");
+            assert!(reason.contains("Qobuz"), "{reason}");
+            assert!(reason.contains("subscription"), "{reason}");
+            assert!(!reason.contains("catalogue"), "{reason}");
+        }
+        other => panic!("se esperaba NoUsableAccount, llegó {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn one_current_subscription_is_not_reported_as_all_expired() {
+    let db = create_test_db().await;
+    add_account(&db, 545, 2, "expired@qobuz.com", true, false, Some(1)).await;
+    // Otra cuenta vigente pero sin derecho a esta pista: no prueba que «todas
+    // hayan vencido» (revisión de #588).
+    add_account(&db, 546, 2, "current@qobuz.com", true, false, Some(2)).await;
+    sqlx::query(
+        "UPDATE accounts SET subscription_status = 'active', \
+         subscription_valid_until = '2999-01-01T00:00:00Z' WHERE id = 546",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE accounts SET subscription_status = 'expired', \
+         subscription_valid_until = '2000-01-01T00:00:00Z' WHERE id = 545",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+
+    let track_id: i64 = sqlx::query_scalar("INSERT INTO tracks (title) VALUES ('T') RETURNING id")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    add_source(&db, track_id, 2, "q_545", "FLAC", 16, 44100).await;
+    sqlx::query(
+        "INSERT INTO download_entitlements (track_id, service_name, account_id, state, source, expires_at) \
+         VALUES (?, 'qobuz', 546, 'denied', 'delivered', '2999-01-01T00:00:00Z')",
+    )
+    .bind(track_id)
+    .execute(&db)
+    .await
+    .unwrap();
+
+    let err = resolve_download_plan(
+        &db,
+        &DownloadIntent {
+            canonical_track_id: track_id,
+            ..Default::default()
+        },
+        &ResolutionExclusions::default(),
+    )
+    .await
+    .expect_err("la cuenta vencida no puede enrutar la fuente Qobuz");
+
+    match err {
+        ResolutionError::NoUsableAccount {
+            service_name,
+            reason,
+        } => {
+            assert_eq!(service_name, "qobuz");
+            assert!(reason.contains("Qobuz"), "{reason}");
+            assert!(
+                !reason.contains("valid subscription"),
+                "una cuenta vigente descartada por la pista no es «todas vencidas»: {reason}"
+            );
+        }
+        other => panic!("se esperaba NoUsableAccount, llegó {other:?}"),
+    }
+}
+
+/// #545: una pista que solo existe en catálogo conserva el motivo actual.
+#[tokio::test]
+async fn catalogue_only_track_keeps_the_current_reason() {
+    let db = create_test_db().await;
+    let track_id: i64 = sqlx::query_scalar("INSERT INTO tracks (title) VALUES ('T') RETURNING id")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    add_source(&db, track_id, 1, "spotify_545", "FLAC", 16, 44100).await;
+
+    let err = resolve_download_plan(
+        &db,
+        &DownloadIntent {
+            canonical_track_id: track_id,
+            ..Default::default()
+        },
+        &ResolutionExclusions::default(),
+    )
+    .await
+    .expect_err("Spotify no tiene adaptador de descarga");
+
+    match err {
+        ResolutionError::NoProvider { reason } => assert_eq!(
+            reason,
+            "Track only has catalogue sources (Spotify/Apple Music); no adapter destination"
+        ),
+        other => panic!("se esperaba NoProvider, llegó {other:?}"),
+    }
 }

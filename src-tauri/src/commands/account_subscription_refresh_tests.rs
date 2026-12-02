@@ -135,13 +135,13 @@ fn refresh_is_due_after_24_hours_or_without_a_readable_stamp() {
 fn qobuz_reading_uses_end_date_and_streaming_flags() {
     let active = qobuz_subscription_reading(&json!({
         "credential": { "parameters": { "lossless_streaming": true } },
-        "subscription": { "end_date": "2027-01-15", "is_canceled": true }
+        "subscription": { "end_date": "2999-01-15", "is_canceled": true }
     }));
     assert_eq!(
         active,
         Some(SubscriptionReading {
             status: SubscriptionStatus::Active,
-            valid_until: Some("2027-01-15".to_string()),
+            valid_until: Some("2999-01-15".to_string()),
         })
     );
 
@@ -153,16 +153,30 @@ fn qobuz_reading_uses_end_date_and_streaming_flags() {
         Some(SubscriptionStatus::Expired)
     );
 
+    let past_with_entitlement = qobuz_subscription_reading(&json!({
+        "user": {
+            "credential": { "lossless_streaming": true, "hires_streaming": true },
+            "subscription": { "end_date": "2000-01-01" }
+        }
+    }));
+    assert_eq!(
+        past_with_entitlement,
+        Some(SubscriptionReading {
+            status: SubscriptionStatus::Expired,
+            valid_until: Some("2000-01-01".to_string()),
+        }),
+        "la fecha pasada manda sobre el flag de entitlement"
+    );
+
     let date_only = qobuz_subscription_reading(&json!({
         "subscription": { "end_date": "2001-02-03" }
     }));
     assert_eq!(
         date_only,
         Some(SubscriptionReading {
-            status: SubscriptionStatus::Active,
+            status: SubscriptionStatus::Expired,
             valid_until: Some("2001-02-03".to_string()),
-        }),
-        "la fecha pasada corta por sí sola en el predicado de #443"
+        })
     );
 
     assert_eq!(qobuz_subscription_reading(&json!({ "id": 1 })), None);

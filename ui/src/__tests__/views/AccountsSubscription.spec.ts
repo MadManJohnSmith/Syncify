@@ -181,7 +181,7 @@ describe('subscription validity on the account card (#445)', () => {
     expect(row.attributes('data-valid-until')).toBe(PAST)
     expect(row.attributes('data-routes-downloads')).toBe('false')
     expect(row.text()).toContain('Expired')
-    expect(row.text()).toContain('Ended 2000-01-01 00:00 UTC')
+    expect(row.text()).toContain('Expired on 2000-01-01 00:00 UTC')
 
     const warning = wrapper.find('[data-testid="account-subscription-warning-401"]')
     expect(warning.exists()).toBe(true)
