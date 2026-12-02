@@ -71,7 +71,9 @@ WHERE EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = a.id)
       WHERE t.album_id = a.id
         AND t.track_number IS NOT NULL
       GROUP BY COALESCE(t.disc_number, 1), t.track_number
-      HAVING COUNT(DISTINCT ta.artist_id) > 1
+      -- Varias pistas distintas en la misma posición: una sola colaboración
+      -- con dos artistas primarios no es una fusión.
+      HAVING COUNT(DISTINCT ta.artist_id) > 1 AND COUNT(DISTINCT t.id) > 1
   );
 
 -- Pistas con un único artista primario (las ambiguas se quedan en la fila
@@ -187,26 +189,18 @@ WHERE EXISTS (
 -- Si la fila era favorita, el favorito pertenece al álbum del artista que
 -- reclaman las filas de `favorites`, no a la fila mezclada.
 DROP TABLE IF EXISTS _0133_split_favorite_targets;
+-- Todas las parejas origen -> destino que reclama alguna fila de `favorites`
+-- (si A y B tenían su propio favorito del título mezclado, los dos lo conservan).
 CREATE TEMP TABLE _0133_split_favorite_targets AS
-SELECT tgt.source_id,
-       (
-           SELECT tgt2.target_id
-           FROM _0133_split_targets tgt2
-           JOIN artists ar ON ar.id = tgt2.artist_id
-           JOIN favorites f
-             ON f.item_type = 'album'
-            AND LOWER(TRIM(f.artist_name)) = LOWER(TRIM(ar.name))
-            AND LOWER(TRIM(COALESCE(NULLIF(TRIM(f.album_name), ''), f.title))) = (
-                SELECT LOWER(TRIM(src.title))
-                FROM albums src
-                WHERE src.id = tgt.source_id
-            )
-           WHERE tgt2.source_id = tgt.source_id
-           ORDER BY f.favorited_at DESC, f.id DESC
-           LIMIT 1
-       ) AS favorite_target_id
-FROM _0133_split_targets tgt
-GROUP BY tgt.source_id;
+SELECT DISTINCT tgt2.source_id, tgt2.target_id AS favorite_target_id
+FROM _0133_split_targets tgt2
+JOIN albums src ON src.id = tgt2.source_id
+JOIN artists ar ON ar.id = tgt2.artist_id
+JOIN favorites f
+  ON f.item_type = 'album'
+ AND LOWER(TRIM(f.artist_name)) = LOWER(TRIM(ar.name))
+ AND LOWER(TRIM(COALESCE(NULLIF(TRIM(f.album_name), ''), f.title))) = LOWER(TRIM(src.title))
+WHERE tgt2.target_id IS NOT NULL;
 
 UPDATE albums
 SET is_favorite = 1,
@@ -461,6 +455,8 @@ SET mergeable = COALESCE(
              AND (s.spotify_id IS NULL OR t.spotify_id IS NULL OR s.spotify_id = t.spotify_id)
              AND (s.tidal_id IS NULL OR t.tidal_id IS NULL OR s.tidal_id = t.tidal_id)
              AND (s.qobuz_id IS NULL OR t.qobuz_id IS NULL OR s.qobuz_id = t.qobuz_id)
+             AND (COALESCE(TRIM(s.upc), '') = '' OR COALESCE(TRIM(t.upc), '') = ''
+                  OR TRIM(s.upc) = TRIM(t.upc))
             THEN 1 ELSE 0
         END
         FROM albums s, albums t
