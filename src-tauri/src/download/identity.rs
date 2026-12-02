@@ -230,6 +230,20 @@ mod tests {
         ));
     }
 
+    /// #515: "Love" ya no casa con "Lovely" (ni "One" con "Someone"), así que
+    /// la prueba de identidad deja de dar por buena una grabación distinta
+    /// cuando la duración tampoco cuadra.
+    #[test]
+    fn title_fragment_inside_word_no_longer_hides_a_conflict() {
+        let lovely = IdentityCandidate::new("Lovely", "Artist", 200_000);
+        assert!(identity_conflicts("Love", 180_000, &lovely));
+        assert_eq!(identity_score("Love", "Artist", 180_000, &lovely), 1);
+
+        let someone = IdentityCandidate::new("Someone", "Artist", 200_000);
+        assert!(identity_conflicts("One", 180_000, &someone));
+        assert_eq!(identity_score("One", "Artist", 180_000, &someone), 1);
+    }
+
     /// Without a known duration there is no second axis, so a title mismatch
     /// alone can never prove a conflict (back-compat with unknown durations).
     #[test]
