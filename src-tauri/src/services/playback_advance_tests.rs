@@ -112,6 +112,35 @@ async fn mock_advance_app(
     mock_advance_app_with_handle(db, clock).await.0
 }
 
+/// App de prueba cuyo resolver de streaming falla siempre: reproduce el
+/// camino de #492 (el avance automático no encuentra fuente para la pista
+/// siguiente).
+async fn mock_advance_app_with_broken_resolution(
+    db: sqlx::SqlitePool,
+    clock: &VirtualClock,
+) -> tauri::App<tauri::test::MockRuntime> {
+    let app = tauri::test::mock_app();
+    let resolver: crate::services::playback_session::StreamResolver =
+        Arc::new(|_db, _http, _target| {
+            Box::pin(async { Err("sin fuente: la resolución falló".into()) })
+        });
+    let state = PlayerState::with_resolver(resolver);
+    {
+        let mut core = lock_core(&state).expect("player core");
+        let (engine, _handle) = sim_engine_with_handle(clock);
+        core.engine = Some(engine);
+    }
+    app.manage(state);
+    app.manage(StreamCacheState::default());
+    app.manage(crate::AppState {
+        db,
+        worker_state: crate::worker::DownloadWorkerState::new(2),
+        enrichment_state: crate::enrichment_worker::EnrichmentWorkerState::new(),
+        concurrency_manager: Arc::new(crate::services::ConcurrencyManager::new()),
+    });
+    app
+}
+
 async fn memory_pool() -> sqlx::SqlitePool {
     let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
     sqlx::migrate!("./migrations").run(&pool).await.unwrap();
@@ -772,4 +801,62 @@ async fn el_relevo_gapless_avanza_la_cola_sin_player_ended_ni_recarga() {
     assert_eq!(snapshot.pending.len(), 0);
     assert_eq!(snapshot.history.last().expect("A").track_id, a);
     assert!((snapshot.position_sec - 1.0).abs() < 1e-6);
+}
+
+// ---------------------------------------------------------------------------
+// 6. Fallo del avance automático (#492): la UI recibe el aviso
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn un_avance_automatico_fallido_emite_player_advance_failed() {
+    let db = memory_pool().await;
+    let dir = tempfile::tempdir().expect("tmp");
+    let a = seed_track_with_file(&db, dir.path(), "A", 5.0).await;
+    // B es una pista sin descarga: abrirla pasa por el resolver, que falla.
+    let b: i64 = sqlx::query_scalar("INSERT INTO tracks (title) VALUES ('B') RETURNING id")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    let clock = VirtualClock::new();
+    let app = mock_advance_app_with_broken_resolution(db.clone(), &clock).await;
+    let state = app.state::<PlayerState>();
+    let cache = app.state::<StreamCacheState>();
+
+    let ids = perform_enqueue(&db, &[a, b], false).await.unwrap();
+    perform_set_current(&db, &ids[0], a).await.unwrap();
+    // `state.open` directo (sin el prefetch asíncrono del comando) para que el
+    // ticker sea el único que reporta el fin de A.
+    let seq_a = state
+        .open(app.handle(), &cache, &db, a, true, 1.0)
+        .await
+        .expect("carga A")
+        .seq;
+    let ended = (0..80)
+        .find_map(|_| tick_step(&state, &clock, 0.25).ended)
+        .expect("fin natural de A");
+    assert_eq!(ended.seq, seq_a);
+
+    let (tx, rx) = std::sync::mpsc::channel::<(u64, String)>();
+    app.listen("player:advance-failed", move |event| {
+        let payload: serde_json::Value = serde_json::from_str(event.payload()).unwrap();
+        tx.send((
+            payload["seq"].as_u64().unwrap(),
+            payload["error"].as_str().unwrap().to_string(),
+        ))
+        .unwrap();
+    });
+
+    super::spawn_auto_advance(app.handle().clone(), ended.seq);
+
+    let (seq, error) = rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("evento player:advance-failed");
+    assert_eq!(
+        seq, ended.seq,
+        "la generación es la de la pista que terminó"
+    );
+    assert!(
+        error.contains("sin fuente"),
+        "el error saneado de la resolución viaja a la UI: {error}"
+    );
 }
