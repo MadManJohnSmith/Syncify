@@ -36,6 +36,8 @@ fn test_tidal_search_result_serialization() {
         isrc: Some("GBRC12345678".to_string()),
         duration_ms: 210000,
         quality: Some("HI_RES".to_string()),
+        track_number: Some(1),
+        hires: true,
     };
 
     let json = serde_json::to_string(&result).unwrap();

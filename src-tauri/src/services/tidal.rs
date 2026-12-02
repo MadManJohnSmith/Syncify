@@ -165,6 +165,24 @@ pub struct TidalTrack {
     pub disc_number: Option<i32>,
     #[serde(default)]
     pub explicit: Option<bool>,
+    /// Catalogue tags: `HIRES_LOSSLESS` marks the copies the device-code
+    /// client can stream as FLAC (CD-only copies come back as AAC).
+    #[serde(rename = "mediaMetadata", default)]
+    pub media_metadata: Option<TidalMediaMetadata>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TidalMediaMetadata {
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+impl TidalTrack {
+    pub fn is_hires_lossless(&self) -> bool {
+        self.media_metadata
+            .as_ref()
+            .is_some_and(|m| m.tags.iter().any(|t| t == "HIRES_LOSSLESS"))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -375,16 +393,33 @@ pub struct TidalPlaylistTrackItem {
     pub item_type: String,
 }
 
-/// Search response from Tidal API
+/// Respuesta de búsqueda o de listado de pistas de Tidal.
+///
+/// `/v1/search?types=TRACKS` envuelve las pistas (`{"tracks":{"items":[…]}}`);
+/// `/v1/search/tracks` y `/v1/tracks?isrc=…` las devuelven en la raíz
+/// (`{"items":[…]}`). Leer solo `tracks` dejaba vacía cada búsqueda (#543).
 #[derive(Debug, Clone, Deserialize)]
 pub struct TidalSearchResponse {
+    #[serde(default)]
     pub tracks: Option<TidalSearchTracks>,
+    #[serde(default)]
+    pub items: Option<Vec<TidalTrack>>,
+}
+
+impl TidalSearchResponse {
+    /// Pistas de la respuesta, venga en la forma que venga.
+    pub fn into_items(self) -> Vec<TidalTrack> {
+        match self.tracks {
+            Some(tracks) if !tracks.items.is_empty() => tracks.items,
+            _ => self.items.unwrap_or_default(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct TidalSearchTracks {
     pub items: Vec<TidalTrack>,
-    #[serde(rename = "totalNumberOfItems")]
+    #[serde(rename = "totalNumberOfItems", default)]
     #[allow(dead_code)]
     // Campo del contrato de datos (serde/sqlx FromRow): lo puebla la deserialización de la respuesta, no el código Rust.
     pub total: i32,
@@ -400,6 +435,11 @@ pub struct TidalSearchResult {
     pub isrc: Option<String>,
     pub duration_ms: i64,
     pub quality: Option<String>,
+    #[serde(default)]
+    pub track_number: Option<i32>,
+    /// Catalogue copy tagged `HIRES_LOSSLESS`.
+    #[serde(default)]
+    pub hires: bool,
 }
 
 /// Detailed report for single playlist scoped import (S164)
@@ -2659,19 +2699,45 @@ impl TidalClient {
         limit: i32,
     ) -> Result<Vec<TidalSearchResult>, String> {
         let url = format!("{}/search/tracks", self.base_url);
+        self.fetch_tracks(&url, &[("query", query)], limit, "Tidal search")
+            .await
+    }
 
+    /// Pistas del catálogo con este ISRC: `GET /v1/tracks?isrc=…`.
+    ///
+    /// Es el filtro del catálogo, no la búsqueda de texto: la búsqueda libre no
+    /// indexa ISRCs y devolvía vacío (#543). Un ISRC suele estar en muchas
+    /// recopilaciones; quien llama elige con las reglas de identidad.
+    pub async fn tracks_by_isrc(
+        &self,
+        isrc: &str,
+        limit: i32,
+    ) -> Result<Vec<TidalSearchResult>, String> {
+        let url = format!("{}/tracks", self.base_url);
+        self.fetch_tracks(&url, &[("isrc", isrc)], limit, "Tidal ISRC lookup")
+            .await
+    }
+
+    async fn fetch_tracks(
+        &self,
+        url: &str,
+        params: &[(&str, &str)],
+        limit: i32,
+        what: &str,
+    ) -> Result<Vec<TidalSearchResult>, String> {
+        let limit = limit.to_string();
         let response = self
             .client
-            .get(&url)
+            .get(url)
             .bearer_auth(&self.access_token)
+            .query(params)
             .query(&[
-                ("query", query),
-                ("limit", &limit.to_string()),
+                ("limit", limit.as_str()),
                 ("countryCode", &self.country_code),
             ])
             .send()
             .await
-            .map_err(|e| format!("Search request failed: {}", e))?;
+            .map_err(|e| format!("{what} request failed: {e}"))?;
 
         let status = response.status();
         let text = response
@@ -2681,32 +2747,33 @@ impl TidalClient {
 
         if !status.is_success() {
             return Err(format!(
-                "Tidal search failed ({}): {}",
+                "{what} failed ({}): {}",
                 status,
                 &text[..text.len().min(200)]
             ));
         }
 
         let search_resp: TidalSearchResponse =
-            serde_json::from_str(&text).map_err(|e| format!("Parse search response: {}", e))?;
+            serde_json::from_str(&text).map_err(|e| format!("Parse {what} response: {e}"))?;
 
-        let results = search_resp
-            .tracks
-            .map(|t| t.items)
-            .unwrap_or_default()
+        Ok(search_resp
+            .into_items()
             .into_iter()
-            .map(|track| TidalSearchResult {
-                track_id: track.id.to_string(),
-                title: track.title.clone(),
-                artist: track.artist.map(|a| a.name).unwrap_or_default(),
-                album: track.album.map(|a| a.title),
-                isrc: track.isrc,
-                duration_ms: track.duration * 1000,
-                quality: track.audio_quality,
+            .map(|track| {
+                let hires = track.is_hires_lossless();
+                TidalSearchResult {
+                    track_id: track.id.to_string(),
+                    title: track.title.clone(),
+                    artist: track.artist.map(|a| a.name).unwrap_or_default(),
+                    album: track.album.map(|a| a.title),
+                    isrc: track.isrc,
+                    duration_ms: track.duration * 1000,
+                    hires,
+                    track_number: track.track_number,
+                    quality: track.audio_quality,
+                }
             })
-            .collect();
-
-        Ok(results)
+            .collect())
     }
 
     /// All exact-ISRC hits, catalogue duplicates included.
@@ -2719,7 +2786,7 @@ impl TidalClient {
         isrc: &str,
         limit: i32,
     ) -> Result<Vec<TidalSearchResult>, String> {
-        let results = self.search_track(isrc, limit).await?;
+        let results = self.tracks_by_isrc(isrc, limit).await?;
         Ok(results
             .into_iter()
             .filter(|r| {
@@ -3422,5 +3489,158 @@ pub mod s187_tests {
             "auth failure must propagate as RequiresAuth, got: {}",
             err
         );
+    }
+}
+
+#[cfg(test)]
+mod search_response_shape_tests {
+    use super::TidalSearchResponse;
+
+    fn track(id: i64) -> serde_json::Value {
+        serde_json::json!({
+            "id": id, "title": "My Girl", "duration": 176, "isrc": "USMO16490001",
+            "audioQuality": "LOSSLESS",
+            "artist": {"id": 1, "name": "The Temptations"},
+            "album": {"id": 2, "title": "Viral Jams"}
+        })
+    }
+
+    /// Respuesta real de `GET /v1/tracks?isrc=USMO16490001&countryCode=MX&limit=1`
+    /// (catálogo público, capturada el 2026-12-01).
+    const REAL_ISRC_LOOKUP: &str = r##"{
+ "limit": 1,
+ "offset": 0,
+ "totalNumberOfItems": 191,
+ "items": [
+  {
+   "id": 490308791,
+   "title": "My Girl",
+   "duration": 176,
+   "replayGain": -10.58,
+   "peak": 0.995392,
+   "allowStreaming": true,
+   "streamReady": true,
+   "payToStream": false,
+   "adSupportedStreamReady": true,
+   "djReady": true,
+   "stemReady": false,
+   "streamStartDate": "2026-01-23T00:00:00.000+0000",
+   "premiumStreamingOnly": false,
+   "trackNumber": 16,
+   "volumeNumber": 1,
+   "version": null,
+   "popularity": 14,
+   "copyright": "℗ 1964 UMG Recordings, Inc.",
+   "bpm": null,
+   "key": null,
+   "keyScale": null,
+   "url": "http://www.tidal.com/track/490308791",
+   "isrc": "USMO16490001",
+   "editable": false,
+   "explicit": false,
+   "audioQuality": "LOSSLESS",
+   "audioModes": [
+    "STEREO"
+   ],
+   "mediaMetadata": {
+    "tags": [
+     "LOSSLESS"
+    ]
+   },
+   "upload": false,
+   "accessType": "PUBLIC",
+   "spotlighted": false,
+   "ai": false,
+   "artist": {
+    "id": 15727,
+    "name": "THE TEMPTATIONS",
+    "handle": null,
+    "type": "MAIN",
+    "picture": "60b1cf7c-6957-40d2-81ec-f5383051f1bc"
+   },
+   "artists": [
+    {
+     "id": 15727,
+     "name": "THE TEMPTATIONS",
+     "handle": null,
+     "type": "MAIN",
+     "picture": "60b1cf7c-6957-40d2-81ec-f5383051f1bc"
+    }
+   ],
+   "album": {
+    "id": 490308775,
+    "title": "Musique pour faire la cuisine",
+    "cover": "a2689c03-509e-4831-b208-15e3212addf6",
+    "vibrantColor": "#9c4307",
+    "videoCover": null
+   },
+   "mixes": {
+    "TRACK_MIX": "001cef7389daa048adc4e5f9f1c7fd"
+   }
+  }
+ ]
+}"##;
+
+    #[test]
+    fn real_isrc_lookup_body_parses() {
+        let parsed: TidalSearchResponse = serde_json::from_str(REAL_ISRC_LOOKUP).unwrap();
+        let items = parsed.into_items();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].id, 490308791);
+        assert_eq!(items[0].isrc.as_deref(), Some("USMO16490001"));
+        assert_eq!(items[0].duration, 176);
+        assert_eq!(
+            items[0].artist.as_ref().map(|a| a.name.as_str()),
+            Some("THE TEMPTATIONS")
+        );
+    }
+
+    /// La copia de la recopilación solo lleva `LOSSLESS`: no es hi-res, y la
+    /// sesión device-code la serviría como AAC.
+    #[test]
+    fn media_metadata_tags_mark_hires_copies() {
+        let parsed: TidalSearchResponse = serde_json::from_str(REAL_ISRC_LOOKUP).unwrap();
+        let items = parsed.into_items();
+        assert_eq!(items[0].track_number, Some(16));
+        assert!(!items[0].is_hires_lossless());
+
+        let hires: super::TidalTrack = serde_json::from_value(serde_json::json!({
+            "id": 154851042, "title": "Hot Stuff", "duration": 199,
+            "mediaMetadata": {"tags": ["LOSSLESS", "HIRES_LOSSLESS"]}
+        }))
+        .unwrap();
+        assert!(hires.is_hires_lossless());
+    }
+
+    /// `/v1/tracks?isrc=` y `/v1/search/tracks` devuelven `items` en la raíz
+    /// (forma observada el 2026-12-01). Antes se leía solo `tracks` y toda
+    /// búsqueda salía vacía (#543).
+    #[test]
+    fn root_items_are_read() {
+        let body = serde_json::json!({
+            "limit": 10, "offset": 0, "totalNumberOfItems": 191,
+            "items": [track(490308791), track(178244753)]
+        });
+        let parsed: TidalSearchResponse = serde_json::from_value(body).unwrap();
+        let ids: Vec<i64> = parsed.into_items().iter().map(|t| t.id).collect();
+        assert_eq!(ids, vec![490308791, 178244753]);
+    }
+
+    /// `/v1/search?types=TRACKS` sigue envolviendo las pistas en `tracks`.
+    #[test]
+    fn wrapped_items_are_read() {
+        let body = serde_json::json!({
+            "tracks": {"totalNumberOfItems": 1, "items": [track(7)]}
+        });
+        let parsed: TidalSearchResponse = serde_json::from_value(body).unwrap();
+        assert_eq!(parsed.into_items().len(), 1);
+    }
+
+    #[test]
+    fn empty_answer_is_empty_not_an_error() {
+        let body =
+            serde_json::json!({"limit": 3, "offset": 0, "totalNumberOfItems": 0, "items": []});
+        let parsed: TidalSearchResponse = serde_json::from_value(body).unwrap();
+        assert!(parsed.into_items().is_empty());
     }
 }
