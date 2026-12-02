@@ -111,6 +111,17 @@ actual (logs, BD en solo lectura, censo de descargas; todo redactado) en
 `~/.local/state/syncify-debug/`. Flujo y mapa síntoma → código:
 `docs/agents/debug.md`.
 
+### Pruebas e2e
+
+`tools/e2e.sh` compila la app con `--features e2e` y ejecuta los escenarios de
+`scripts/e2e/scenarios/` sobre la app real. Cada uno corre en una sesión
+aislada: HOME desechable, Xvfb, D-Bus privado y sin red. Así un agente puede
+hacer clic, leer la UI, capturar la ventana y comprobar la BD sin que nadie
+abra la app. Un fallo reportado se convierte en un escenario.
+
+Guía, protocolo del puente y límites: `docs/agents/e2e.md`. El feature `e2e`
+no entra nunca en un build de release.
+
 ## Puertas que no se relajan
 
 El repo se vigila a sí mismo; si una falla, el fallo es el mensaje:

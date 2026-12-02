@@ -5680,6 +5680,7 @@ dependencies = [
  "aes-gcm",
  "anyhow",
  "base64 0.22.1",
+ "cairo-rs",
  "chrono",
  "dirs 5.0.1",
  "dotenvy",

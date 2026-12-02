@@ -106,6 +106,7 @@
         <!-- Filter Level -->
         <select 
           v-model="filterLevel" 
+          aria-label="Filter by level"
           class="px-3 py-1.5 bg-gray-100 dark:bg-surface-dark border border-transparent dark:border-border-dark rounded-lg text-sm text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary cursor-pointer font-medium"
         >
           <option value="all">All Levels</option>
@@ -120,6 +121,7 @@
         <!-- Filter Provider / Module -->
         <select 
           v-model="filterProvider" 
+          aria-label="Filter by module"
           class="px-3 py-1.5 bg-gray-100 dark:bg-surface-dark border border-transparent dark:border-border-dark rounded-lg text-sm text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary cursor-pointer font-medium"
         >
           <option value="all">All Modules</option>

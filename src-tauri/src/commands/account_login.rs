@@ -683,6 +683,28 @@ const CAPTURE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 /// `true` mientras el intento puede seguir esperando: ventana abierta y plazo
 /// sin vencer. Al vencer cierra la ventana.
+/// Cookies de la ventana de un intento, sin arriesgar un pánico.
+///
+/// `cookies_for_url` de tauri-runtime-wry espera la respuesta del hilo
+/// principal con `unwrap()`: si la ventana se destruye mientras tanto (el
+/// usuario pulsa Cancel o la cierra), el canal se cierra y la tarea entra en
+/// pánico con `RecvError`. Lo encontró el explorador e2e (`explore_random`,
+/// semilla 1: Cancel en Accounts durante el login de Apple Music). Se vuelve a
+/// buscar la ventana justo antes de leer y la llamada queda aislada: una
+/// ventana que desaparece a mitad cuenta como «sin cookies todavía».
+pub(crate) fn read_cookies(
+    app: &tauri::AppHandle,
+    label: &str,
+    url: &tauri::Url,
+) -> Option<Vec<tauri::webview::Cookie<'static>>> {
+    let window = app.get_webview_window(label)?;
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        window.cookies_for_url(url.clone())
+    }))
+    .ok()?
+    .ok()
+}
+
 fn attempt_alive(app: &tauri::AppHandle, label: &str, deadline: tokio::time::Instant) -> bool {
     if !window_is_open(app, label) {
         return false;
@@ -734,13 +756,11 @@ async fn capture_cookie(
         if !attempt_alive(app, window_label, deadline) {
             return None;
         }
-        if let Some(window) = app.get_webview_window(window_label) {
-            if let Ok(cookies) = window.cookies_for_url(scope_url.clone()) {
-                if let Some(cookie) = cookies.iter().find(|c| c.name() == name) {
-                    let value = cookie.value();
-                    if value.len() >= min_len && validate(value) {
-                        return Some(value.to_string());
-                    }
+        if let Some(cookies) = read_cookies(app, window_label, &scope_url) {
+            if let Some(cookie) = cookies.iter().find(|c| c.name() == name) {
+                let value = cookie.value();
+                if value.len() >= min_len && validate(value) {
+                    return Some(value.to_string());
                 }
             }
         }
@@ -943,7 +963,8 @@ async fn capture_cookie_with_js(
                         .map(str::to_string);
                 }
             }
-            if let Ok(cookies) = window.cookies_for_url(scope.clone()) {
+            // `poll_js_artifact` espera: la ventana puede haberse cerrado entre medias.
+            if let Some(cookies) = read_cookies(app, window_label, &scope) {
                 if let Some(cookie) = cookies.iter().find(|c| c.name() == cookie_name) {
                     let value = cookie.value();
                     if value.len() >= min_len && valid_artifact_value("apple_music", value) {

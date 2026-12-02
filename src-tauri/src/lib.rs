@@ -21,6 +21,8 @@ pub mod commands;
 pub mod crypto;
 pub mod db;
 pub mod download;
+#[cfg(feature = "e2e")]
+pub mod e2e_bridge;
 pub mod enrichment_worker;
 pub mod events;
 pub mod import_cache;

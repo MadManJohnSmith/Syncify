@@ -269,6 +269,15 @@ describe('usePlayer — cola, modos, next/previous y carreras (fase 1)', () => {
         expect(resolveCalls()).toEqual([1]); // sin resoluciones nuevas
     });
 
+    it('previous() sin nada cargado no pide un seek al motor (lo rechazaría)', async () => {
+        resolveByTrackId();
+        const player = usePlayer();
+        player.previous();
+        await flushPromises();
+        expect(engine().playerSeek).not.toHaveBeenCalled();
+        expect(player.current.value).toBeNull();
+    });
+
     it('fallo de avance conserva la cabeza, detiene la cadena y muestra el error', async () => {
         mockInvoke().mockImplementation((cmd: string, args?: Record<string, unknown>) => {
             if (cmd === 'get_track_metadata') {

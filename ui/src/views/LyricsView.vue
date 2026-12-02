@@ -6,9 +6,11 @@
       
       <!-- Toolbar -->
       <div class="px-4 py-3 border-b border-gray-200 dark:border-border-dark shrink-0">
-        <div class="flex items-center gap-3">
+        <!-- #553: la columna mide 35-40 % de la ventana; sin wrap los botones se
+             salían bajo el panel derecho y no recibían el clic. -->
+        <div class="flex flex-wrap items-center gap-3">
           <!-- Search -->
-          <div class="relative flex-1">
+          <div class="relative flex-1 min-w-[10rem]">
             <span class="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 text-[18px]">search</span>
             <input 
               v-model="searchQuery"
@@ -19,7 +21,7 @@
           </div>
           
           <!-- Filter -->
-          <select v-model="filterType" class="px-3 py-2 bg-gray-100 dark:bg-surface-highlight text-gray-900 dark:text-white text-sm rounded-lg border-0 focus:outline-none focus:ring-2 focus:ring-primary/50">
+          <select v-model="filterType" aria-label="Filter tracks" class="px-3 py-2 bg-gray-100 dark:bg-surface-highlight text-gray-900 dark:text-white text-sm rounded-lg border-0 focus:outline-none focus:ring-2 focus:ring-primary/50">
             <option value="all">All Tracks</option>
             <option value="synced">Synced Lyrics</option>
             <option value="unsynced">Unsynced Lyrics</option>
@@ -40,7 +42,7 @@
         </div>
 
         <!-- Stats strip -->
-        <div class="mt-3 flex items-center gap-3 text-[11px] text-text-secondary">
+        <div class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 text-[11px] text-text-secondary">
           <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-blue-500"></span>{{ lyricsStats.synced_lyrics }} synced</span>
           <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-gray-500"></span>{{ unsyncedCount }} unsynced</span>
           <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-error"></span>{{ noLyricsCount }} no lyrics</span>
@@ -48,17 +50,17 @@
           <button
             @click="scanDiskForLyrics"
             :disabled="isHarvestingLyrics"
-            class="ml-2 flex items-center gap-1 px-2 py-0.5 rounded border border-gray-300 dark:border-border-dark hover:border-primary/50 transition-colors disabled:opacity-50"
+            class="flex items-center gap-1 whitespace-nowrap px-2 py-0.5 rounded border border-gray-300 dark:border-border-dark hover:border-primary/50 transition-colors disabled:opacity-50"
             title="Search for lyrics embedded in FLAC files and in .lrc/.txt sidecars next to the audio, for tracks without lyrics"
           >
-            <span :class="['material-symbols-outlined text-[12px]', isHarvestingLyrics && 'animate-spin']">{{ isHarvestingLyrics ? 'progress_activity' : 'folder_search' }}</span>
+            <span :class="['material-symbols-outlined text-[12px]', isHarvestingLyrics && 'animate-spin']">{{ isHarvestingLyrics ? 'progress_activity' : 'manage_search' }}</span>
             Scan disk
           </button>
           <!-- S202: library-wide karaoke refetch (includes tracks that already have lyrics) -->
           <button
             @click="openKaraokeDialog"
             :disabled="isKaraokeRunning"
-            class="ml-2 flex items-center gap-1 px-2 py-0.5 rounded border border-gray-300 dark:border-border-dark hover:border-primary/50 transition-colors disabled:opacity-50"
+            class="flex items-center gap-1 whitespace-nowrap px-2 py-0.5 rounded border border-gray-300 dark:border-border-dark hover:border-primary/50 transition-colors disabled:opacity-50"
             title="Re-request lyrics for the WHOLE library, aiming for karaoke-level word-by-word sync. Existing word-synced lyrics are never replaced with a worse version."
           >
             <span :class="['material-symbols-outlined text-[12px]', isKaraokeRunning && 'animate-spin']">{{ isKaraokeRunning ? 'progress_activity' : 'mic' }}</span>
@@ -68,7 +70,7 @@
           <button
             @click="materializeLrcSidecars"
             :disabled="isMaterializingSidecars"
-            class="ml-2 flex items-center gap-1 px-2 py-0.5 rounded border border-gray-300 dark:border-border-dark hover:border-primary/50 transition-colors disabled:opacity-50"
+            class="flex items-center gap-1 whitespace-nowrap px-2 py-0.5 rounded border border-gray-300 dark:border-border-dark hover:border-primary/50 transition-colors disabled:opacity-50"
             title="Write missing .lrc sidecars next to the audio for downloaded tracks that already have lyrics in the database"
           >
             <span :class="['material-symbols-outlined text-[12px]', isMaterializingSidecars && 'animate-spin']">{{ isMaterializingSidecars ? 'progress_activity' : 'subtitles' }}</span>
@@ -78,7 +80,7 @@
           <button
             @click="materializeCoverSidecars"
             :disabled="isMaterializingCovers"
-            class="ml-2 flex items-center gap-1 px-2 py-0.5 rounded border border-gray-300 dark:border-border-dark hover:border-primary/50 transition-colors disabled:opacity-50"
+            class="flex items-center gap-1 whitespace-nowrap px-2 py-0.5 rounded border border-gray-300 dark:border-border-dark hover:border-primary/50 transition-colors disabled:opacity-50"
             title="Write cover.jpg next to the audio for downloaded albums without a cover sidecar, using art embedded in the FLAC or the stored cover_art_url"
           >
             <span :class="['material-symbols-outlined text-[12px]', isMaterializingCovers && 'animate-spin']">{{ isMaterializingCovers ? 'progress_activity' : 'image' }}</span>
