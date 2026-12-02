@@ -23,8 +23,8 @@
 -- por artista a ciegas destruiría compilaciones reales. Tampoco se borra
 -- ninguna pista, track_source ni descarga; solo se reapuntan `tracks.album_id`
 -- y, cuando la fusión deja la fila vacía, se elimina la fila de `albums`
--- (sus enlaces `album_artists` caen por CASCADE). Si la fila vacía conserva
--- UPC o un id de proveedor, se deja como stub para no perder esa identidad.
+-- (sus enlaces `album_artists` caen por CASCADE). Solo se conserva si sigue
+-- siendo favorita, y entonces solo con Various Artists.
 
 DROP TABLE IF EXISTS _0133_va;
 CREATE TEMP TABLE _0133_va AS
@@ -240,25 +240,34 @@ WHERE id IN (
   AND is_favorite = 1
   AND id IN (SELECT source_id FROM _0133_fused);
 
--- La fila que se quedó sin pistas solo se elimina si no guarda identidad que
--- perder (favorito, UPC o id de proveedor). Las pistas, track_sources y
--- descargas no se tocan.
+-- La fila fundida que se quedó sin pistas se elimina salvo que siga siendo
+-- favorita. Su UPC o id de proveedor eran de una sola de las ediciones
+-- mezcladas y no se sabe de cuál: conservarla dejaba en la ficha de cada
+-- artista un álbum vacío con todos los artistas (el síntoma de #488, con la
+-- biblioteca real: 21 filas). El UPC vuelve con la siguiente sincronización.
+-- Las pistas, track_sources y descargas no se tocan.
 DROP TABLE IF EXISTS _0133_drop_sources;
 CREATE TEMP TABLE _0133_drop_sources AS
 SELECT a.id
 FROM albums a
 JOIN _0133_fused f ON f.source_id = a.id
 WHERE NOT EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = a.id)
-  AND a.is_favorite = 0
-  AND COALESCE(TRIM(a.upc), '') = ''
-  AND COALESCE(TRIM(a.spotify_id), '') = ''
-  AND COALESCE(TRIM(a.tidal_id), '') = ''
-  AND COALESCE(TRIM(a.qobuz_id), '') = ''
-  AND COALESCE(TRIM(a.musicbrainz_id), '') = '';
+  AND a.is_favorite = 0;
 
 DELETE FROM album_artists WHERE album_id IN (SELECT id FROM _0133_drop_sources);
 DELETE FROM albums WHERE id IN (SELECT id FROM _0133_drop_sources);
 DROP TABLE IF EXISTS _0133_drop_sources;
+
+-- La que sigue favorita y vacía se queda solo con Various Artists: sin pistas
+-- de esos artistas, no debe aparecer en sus fichas.
+DELETE FROM album_artists
+WHERE album_id IN (
+    SELECT a.id
+    FROM albums a
+    JOIN _0133_fused f ON f.source_id = a.id
+    WHERE NOT EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = a.id)
+)
+  AND artist_id NOT IN (SELECT va_id FROM _0133_va);
 
 DROP TABLE IF EXISTS _0133_split_favorite_targets;
 DROP TABLE IF EXISTS _0133_split_targets;

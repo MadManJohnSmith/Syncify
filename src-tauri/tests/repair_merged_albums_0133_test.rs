@@ -44,7 +44,7 @@ INSERT INTO artists (id, name) VALUES
     (107, 'Artist G');
 
 -- A. «The Best Of» de A y de B fundidos en una fila va: por el título.
-INSERT INTO albums (id, title, is_compilation) VALUES (1000, 'The Best Of', 1);
+INSERT INTO albums (id, title, is_compilation, upc) VALUES (1000, 'The Best Of', 1, 'UPC-FUSED');
 INSERT INTO album_artists (album_id, artist_id, is_primary) VALUES (1000, 102, 1);
 INSERT INTO tracks (id, title, album_id, track_number, disc_number, duration_ms) VALUES
     (2001, 'A one', 1000, 1, 1, 1000),
@@ -53,6 +53,16 @@ INSERT INTO tracks (id, title, album_id, track_number, disc_number, duration_ms)
     (2004, 'B two', 1000, 2, 1, 1000),
     (2005, 'G one', 1000, 1, 1, 1000),
     (2006, 'G two', 1000, 2, 1, 1000);
+-- A (favorita): otra fila fundida, favorita, con los artistas mezclados.
+INSERT INTO albums (id, title, is_compilation, is_favorite, favorite_at, upc)
+    VALUES (1060, 'Singles', 1, 1, '2026-01-03 00:00:00', 'UPC-SINGLES');
+INSERT INTO album_artists (album_id, artist_id, is_primary) VALUES
+    (1060, 102, 1), (1060, 103, 0), (1060, 104, 0);
+INSERT INTO tracks (id, title, album_id, track_number, disc_number) VALUES
+    (2060, 'C single', 1060, 1, 1),
+    (2061, 'D single', 1060, 1, 1);
+INSERT INTO track_artists (track_id, artist_id, role) VALUES
+    (2060, 103, 'primary'), (2061, 104, 'primary');
 INSERT INTO track_artists (track_id, artist_id, role) VALUES
     (2001, 100, 'primary'), (2002, 100, 'primary'),
     (2003, 101, 'primary'), (2004, 101, 'primary'),
@@ -159,7 +169,29 @@ async fn el_upgrade_a_0133_repara_los_tres_casos_sin_perder_pistas_ni_descargas(
         .fetch_optional(&pool)
         .await
         .expect("fila fundida");
-    assert_eq!(fused, None, "la fila va: fundida se retira");
+    assert_eq!(
+        fused, None,
+        "la fila va: fundida se retira aunque tenga UPC (era de una sola edición)"
+    );
+
+    // Fundida y favorita: se conserva vacía, solo con Various Artists, para
+    // que no salga como álbum vacío en la ficha de cada artista.
+    let singles_links: Vec<i64> = sqlx::query_scalar(
+        "SELECT artist_id FROM album_artists WHERE album_id = 1060 ORDER BY artist_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("enlaces de la favorita");
+    assert_eq!(singles_links, vec![102], "solo queda Various Artists");
+    let singles_tracks: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM tracks WHERE album_id = 1060")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        singles_tracks, 0,
+        "sus pistas pasaron a los álbumes de cada artista"
+    );
 
     let per_artist: Vec<(i64, i64)> = sqlx::query_as(
         "SELECT aa.artist_id, COUNT(t.id)
@@ -299,6 +331,14 @@ async fn el_upgrade_a_0133_repara_los_tres_casos_sin_perder_pistas_ni_descargas(
     assert_eq!(link_track, 2001, "la descarga sigue apuntando a su pista");
 
     // 3. Re-aplicar el fichero es no-op (BD ya reparada).
+    let albums_after_first: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM albums")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        albums_after_first, 11,
+        "8 del caso base + Singles y sus dos álbumes por artista"
+    );
     sqlx::raw_sql(&new_migration.sql)
         .execute(&pool)
         .await
@@ -310,7 +350,7 @@ async fn el_upgrade_a_0133_repara_los_tres_casos_sin_perder_pistas_ni_descargas(
             .expect("recuentos tras re-aplicar");
     assert_eq!(
         after_again,
-        (8, before.0),
+        (albums_after_first, before.0),
         "el segundo pase no crea ni borra filas"
     );
 
