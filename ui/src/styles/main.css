@@ -312,9 +312,21 @@ html.render-lite [class*='blur-3xl'] {
   filter: none !important;
 }
 
-/* Animaciones infinitas de opacidad o escala: estáticas. Los spinners
-   (`animate-spin`) se conservan porque indican trabajo en curso. */
+/* Animaciones infinitas de opacidad, escala o giro: estáticas. En cairo cada
+   fotograma animado se repinta en CPU, incluidos los spinners de carga; el
+   indicador sigue visible, solo deja de girar. Se cubren tanto las utilidades
+   de Tailwind (`animate-pulse/spin/ping/bounce/shimmer`) como las animaciones propias de los
+   componentes (`animate-spin-slow`, `animate-shine`, `animate-loading-bar`,
+   `progress-shine` y el logo de la pantalla de carga). */
 html.render-lite .animate-pulse,
-html.render-lite .animate-ping {
+html.render-lite .animate-spin,
+html.render-lite .animate-bounce,
+html.render-lite .animate-ping,
+html.render-lite .animate-spin-slow,
+html.render-lite .animate-shine,
+html.render-lite .animate-shimmer,
+html.render-lite .animate-loading-bar,
+html.render-lite .progress-shine,
+html.render-lite .logo-container {
   animation: none !important;
 }
