@@ -31,7 +31,7 @@ cargo nextest run --workspace --locked --no-fail-fast   # 417 objetivos de test:
 cargo test --workspace --locked --doc   # nextest no corre doctests
 cargo test --locked --test batch_50_audit_test -- --test-threads=1
 npm --prefix ui run build && npm --prefix ui run test:run                  # 201 ficheros de test UI
-.venv/bin/python -m unittest discover -s scripts/tests                    # 515 tests (2 skipped)
+.venv/bin/python -m unittest discover -s scripts/tests                    # 518 tests (2 skipped)
 
 ```
 
@@ -81,6 +81,17 @@ otro worktree, y dice qué puertas quedarán solo para CI.
 `node_modules` desde el checkout principal y construye `ui/dist` si falta;
 `tools/lane-prune.sh` (dry-run por defecto) lista los worktrees ya fusionados
 en `origin/dev` y `--apply` los elimina junto con su target.
+
+### Mutation testing
+
+`tools/mutants.sh` pasa cargo-mutants (versión fijada 25.3.1) por los crates de
+dominio. Para cada crate, `scripts/ci/mutants_gate.py` compara la puntuación
+(cazados / (cazados + supervivientes)) con el suelo de
+`scripts/ci/mutants_baseline.json`, que solo sube.
+
+El informe `MUTANTS.md` lista los mutantes que sobreviven: son los tests que
+faltan. `--in-diff` mira solo las líneas cambiadas frente a `origin/main`.
+Corre cada noche en `.github/workflows/mutants.yml`.
 
 ### Verificación manual
 
