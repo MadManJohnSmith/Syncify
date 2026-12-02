@@ -232,3 +232,35 @@ funciones que ya están en el árbol:
 
 `DT-D` y `DT-E` entran solo si el cierre va holgado. Si no, pasan al grupo F sin
 más trámite.
+
+## Enmienda 2026-12-02 — Congelación: la beta termina por recorridos, no por lista
+
+El cierre por tareas del §2 generaba tareas nuevas: cada arreglo de descargas,
+sincronización o login acababa en una mejora, la mejora añadía trabajo y a
+veces rompía lo que ya funcionaba. Desde el 2026-12-02 la salida de beta se
+decide así (propietario, 2026-12-02):
+
+**Criterio de salida.** La 1.0 sale cuando estos recorridos funcionan en el
+escritorio del propietario, comprobados con el checklist de
+`docs/CHECKLIST_SALIDA_BETA.md` sobre una candidata compilada:
+
+1. Conectar las cuentas de Spotify, Qobuz y Tidal.
+2. Sincronizar la biblioteca.
+3. Explorar la biblioteca completa con rapidez.
+4. Descargar en la mejor calidad disponible.
+5. Reproducir.
+6. Arrancar y cerrar sin perder nada.
+
+**Congelación.** Solo se trabaja en los issues del milestone «Beta exit»: los
+fallos que rompen uno de esos recorridos. Todo lo demás lleva la etiqueta
+`post-beta` y no se implementa hasta la 1.0, aunque sea mejor, pequeño o esté
+a medias.
+
+**Fuera de la 1.0** (pasan a `post-beta`): Deezer, SoundCloud y Apple Music; la
+capa de decisiones tipadas con modelo (incluido el gate de identidad con Jev y
+la comparación de audio; la beta conserva la regla determinista de duración y
+palabras de variante); y el punto 7 del §2, el flujo de descargas más
+eficiente (DLX-01…06, DFL-01): es optimización, no corrección.
+
+Esta enmienda sustituye al §2 como criterio de cierre; el issue de cierre de
+beta apunta al milestone.

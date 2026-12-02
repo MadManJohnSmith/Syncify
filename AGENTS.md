@@ -122,6 +122,20 @@ abra la app. Un fallo reportado se convierte en un escenario.
 Guía, protocolo del puente y límites: `docs/agents/e2e.md`. El feature `e2e`
 no entra nunca en un build de release.
 
+## Congelación de beta (desde el 2026-12-02)
+
+Hasta la 1.0 solo se trabaja en los issues del milestone «Beta exit»: los
+fallos que rompen un recorrido de la salida de beta (ADR-0002, enmienda
+2026-12-02; checklist en `docs/CHECKLIST_SALIDA_BETA.md`).
+
+- Antes de empezar algo, comprueba que está en el milestone. Si no, no se
+  implementa: se abre o se etiqueta `post-beta` y se sigue.
+- Un arreglo lleva un test que reproduce el fallo y cambia solo lo necesario.
+  Nada de mejoras de paso, refactors ni «hay una forma mejor» en el mismo PR:
+  eso es un issue `post-beta`.
+- Deezer, SoundCloud, Apple Music, la capa de decisiones con modelo (Jev) y la
+  optimización del flujo de descargas (DLX/DFL) son `post-beta`.
+
 ## Puertas que no se relajan
 
 El repo se vigila a sí mismo; si una falla, el fallo es el mensaje:
