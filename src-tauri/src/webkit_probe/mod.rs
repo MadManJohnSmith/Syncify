@@ -589,6 +589,30 @@ async fn run_probe(backend: Backend, fingerprint: EnvironmentFingerprint) -> Pro
     }
 }
 
+/// Informe de un veredicto cacheado para el fingerprint ya recopilado.
+/// `None` si no hay caché aplicable y hay que lanzar el hijo.
+fn cached_report(
+    cache_path: Option<&Path>,
+    backend: Backend,
+    fingerprint: &EnvironmentFingerprint,
+) -> Option<ProbeReport> {
+    if !fingerprint.is_complete() {
+        return None;
+    }
+    let path = cache_path?;
+    let outcome = startup::cached_probe_outcome(path, &fingerprint.key(), startup::now_unix())?;
+    let verdict = match outcome {
+        policy::ProbeOutcome::Supported => Verdict::Supported,
+        _ => Verdict::Unsupported,
+    };
+    Some(ProbeReport::not_run(
+        fingerprint.clone(),
+        Some(backend),
+        verdict,
+        "cached-verdict",
+    ))
+}
+
 /// Una sonda que falla, aborta o se cuelga nunca debe tumbar el arranque.
 /// Sonda de arranque según el modo pedido (#54).
 ///
@@ -611,17 +635,11 @@ pub async fn probe_for_mode(
         return no_graphical_session_report();
     };
     let fingerprint = collect_fingerprint(backend).await;
+    if let Some(report) = cached_report(cache_path, backend, &fingerprint) {
+        return report;
+    }
     let key = fingerprint.key();
     let complete = fingerprint.is_complete();
-    if let (true, Some(path)) = (complete, cache_path) {
-        if let Some(outcome) = startup::cached_probe_outcome(path, &key, startup::now_unix()) {
-            let verdict = match outcome {
-                policy::ProbeOutcome::Supported => Verdict::Supported,
-                _ => Verdict::Unsupported,
-            };
-            return ProbeReport::not_run(fingerprint, Some(backend), verdict, "cached-verdict");
-        }
-    }
     let report = run_probe_guarded(backend, fingerprint).await;
     if let (true, Some(path)) = (complete, cache_path) {
         if let Err(error) =
