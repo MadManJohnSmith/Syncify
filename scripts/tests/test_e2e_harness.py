@@ -260,6 +260,23 @@ class A11yTest(unittest.TestCase):
         self.assertEqual(len(worse), 2)
         self.assertEqual(sorted(better), ["/v: select-name 2 → 0"])
 
+    def test_lower_baseline_keeps_ceilings_of_unmeasured_views(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp) / "run"
+            (run / "accessibility_views").mkdir(parents=True)
+            (run / "accessibility_views" / "a11y.json").write_text(
+                json.dumps({"/a": self._found(**{"label": 1})}), encoding="utf-8")
+            base = Path(tmp) / "a11y_baseline.json"
+            base.write_text(json.dumps({"/a": {"label": 3}, "/b": {"color-contrast": 4}}), encoding="utf-8")
+            original = a11y.BASELINE
+            a11y.BASELINE = base
+            try:
+                a11y.lower_baseline(run)
+            finally:
+                a11y.BASELINE = original
+            self.assertEqual(json.loads(base.read_text(encoding="utf-8")),
+                             {"/a": {"label": 1}, "/b": {"color-contrast": 4}})
+
     def test_baseline_never_has_zero_entries(self):
         for view, rules in a11y.load_baseline().items():
             self.assertTrue(all(n > 0 for n in rules.values()), view)

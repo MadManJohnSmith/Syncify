@@ -37,6 +37,11 @@ class MutantsGateTest(unittest.TestCase):
         self.assertEqual(mutants_gate.score(data), 75.0)
         self.assertEqual([m["line"] for m in missed], [10])
 
+    def test_run_without_scored_mutants_is_rejected(self):
+        data = {"caught": 0, "missed": 0, "timeout": 4, "unviable": 2}
+        with self.assertRaises(SystemExit):
+            mutants_gate.score(data)
+
     def test_below_floor_fails_and_above_is_reported(self):
         with tempfile.TemporaryDirectory() as tmp:
             run = mutants_gate.read_run(self._run_dir(tmp, 3, 1))

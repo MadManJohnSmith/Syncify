@@ -52,7 +52,10 @@ def read_run(directory: Path) -> tuple[str, dict, list[dict]]:
 
 def score(data: dict) -> float:
     tested = data["caught"] + data["missed"]
-    return round(100.0 * data["caught"] / tested, 1) if tested else 100.0
+    if not tested:
+        # Todo inviable o en timeout: no se midió nada, y un 100 % pasaría cualquier suelo.
+        raise SystemExit("ningún mutante puntuable (todos inviables o en timeout): ejecución no válida")
+    return round(100.0 * data["caught"] / tested, 1)
 
 
 def evaluate(runs: list[tuple[str, dict, list[dict]]], floors: dict[str, float]) -> tuple[list[str], list[str]]:

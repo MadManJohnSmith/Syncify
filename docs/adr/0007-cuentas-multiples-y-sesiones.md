@@ -124,5 +124,18 @@ sistema y sondea los tokens como antes:
   entrega el puente.
 - No hay webview propio; el intento se cancela con «Cancel» en Cuentas o vence
   con el sondeo del puente.
-- El device code entrega FLAC hasta 24-bit si se pide `HI_RES_LOSSLESS`
-  (#546), así que no hace falta otro flujo de login para la calidad.
+- Observación de #546 (no garantía para toda cuenta o pista): con el device
+  code, una copia de calidad CD llegó en AAC; con el cliente Android por PKCE,
+  la misma copia llegó en FLAC. Por eso hay un segundo flujo (abajo).
+
+## Enmienda 2026-12-02: PKCE es el login por defecto de Tidal
+
+Sin `SYNCIFY_TIDAL_DEVICE_LOGIN=1`, Cuentas abre el login PKCE del cliente
+Android en un webview y Rust canjea el código del redirect. Si la página no
+termina en la ventana, Cuentas muestra el enlace de autorización: el usuario
+lo abre en cualquier navegador, inicia sesión y pega la dirección final
+(`https://tidal.com/android/login/auth?code=…`). Las dos vías se cancelan con
+«Cancel» en Cuentas o al cerrar la ventana; el intento también vence a los
+cinco minutos. Con `SYNCIFY_TIDAL_DEVICE_LOGIN=1` vuelve la vía de la enmienda
+anterior (device code en el navegador del sistema, sondeo del puente), que se
+cancela igual desde Cuentas.

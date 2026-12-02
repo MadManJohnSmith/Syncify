@@ -151,7 +151,12 @@ pub async fn exchange_code(
     // El país y el id de usuario vienen en `user`; si faltan, `/sessions`.
     let mut user = token.get("user").cloned().unwrap_or(Value::Null);
     let has_country = user.get("countryCode").and_then(Value::as_str).is_some();
-    if !has_country {
+    let has_user_id = token
+        .get("user_id")
+        .or_else(|| user.get("userId"))
+        .and_then(provider_id)
+        .is_some();
+    if !has_country || !has_user_id {
         if let Some(access) = token.get("access_token").and_then(Value::as_str) {
             if let Ok(resp) = client
                 .get(format!("{api_base}/sessions"))
@@ -159,7 +164,13 @@ pub async fn exchange_code(
                 .send()
                 .await
             {
-                if let Ok(session) = resp.json::<Value>().await {
+                // Un cuerpo de error puede tener la misma forma: solo 2xx es sesión.
+                let ok = resp.status().is_success();
+                if let Some(session) = if ok {
+                    resp.json::<Value>().await.ok()
+                } else {
+                    None
+                } {
                     let mut merged = user.as_object().cloned().unwrap_or_default();
                     if let Some(country) = session.get("countryCode") {
                         merged.insert("countryCode".into(), country.clone());
@@ -173,6 +184,15 @@ pub async fn exchange_code(
         }
     }
     credentials_payload(&token, &user)
+}
+
+/// Id de proveedor utilizable: número o cadena no vacía (nunca `null`).
+fn provider_id(v: &Value) -> Option<String> {
+    match v {
+        Value::Number(n) => Some(n.to_string()),
+        Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        _ => None,
+    }
 }
 
 /// Payload con la forma que entrega el puente del device code, más el cliente
@@ -191,11 +211,20 @@ fn credentials_payload(token: &Value, user: &Value) -> Result<Value, String> {
     let user_id = token
         .get("user_id")
         .or_else(|| user.get("userId"))
-        .map(|v| match v {
-            Value::String(s) => s.clone(),
-            other => other.to_string(),
-        })
-        .unwrap_or_default();
+        .and_then(provider_id);
+    let email = user
+        .get("email")
+        .and_then(Value::as_str)
+        .filter(|e| e.contains('@'));
+    // Sin id ni correo el upsert reutilizaría la última fila de Tidal y la
+    // cuenta B pisaría las credenciales de la cuenta A: se rechaza el login.
+    if user_id.is_none() && email.is_none() {
+        return Err(
+            "Tidal login returned no account identity (no user id or email); nothing was saved"
+                .into(),
+        );
+    }
+    let user_id = user_id.unwrap_or_default();
     let display_name = ["username", "profileName", "userName", "displayName"]
         .iter()
         .find_map(|k| user.get(*k).and_then(Value::as_str));
@@ -207,7 +236,7 @@ fn credentials_payload(token: &Value, user: &Value) -> Result<Value, String> {
         "expires_in": expires_in,
         "user_id": user_id,
         "country_code": user.get("countryCode").and_then(Value::as_str).unwrap_or("US"),
-        "email": user.get("email"),
+        "email": email,
         "display_name": display_name,
         "client_id": DEFAULT_TIDAL_CLIENT_ID_PKCE,
         "client_secret": DEFAULT_TIDAL_CLIENT_SECRET_FALLBACK,
@@ -287,6 +316,16 @@ mod tests {
     #[test]
     fn payload_without_access_token_is_an_error() {
         assert!(credentials_payload(&json!({"refresh_token": "r"}), &Value::Null).is_err());
+    }
+
+    #[test]
+    fn payload_without_account_identity_is_rejected() {
+        let token = json!({"access_token": "a", "user_id": null, "user": {"countryCode": "MX"}});
+        assert!(credentials_payload(&token, &token["user"]).is_err());
+        let with_email = json!({"access_token": "a", "user": {"email": "x@example.invalid"}});
+        let payload = credentials_payload(&with_email, &with_email["user"]).unwrap();
+        assert_eq!(payload["user_id"], "");
+        assert_eq!(payload["email"], "x@example.invalid");
     }
 
     /// Canje contra un servidor falso en loopback: el formulario lleva el

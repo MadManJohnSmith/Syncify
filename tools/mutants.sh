@@ -31,7 +31,9 @@ if [ "$in_diff" = 1 ]; then
   git diff origin/main... -- crates/ > "$out/diff.patch"
   [ -s "$out/diff.patch" ] || { echo "sin cambios en crates/ frente a origin/main"; exit 0; }
   # En modo diff no hay suelo: todo mutante superviviente en código cambiado es un test que falta.
-  cargo mutants --workspace --in-diff "$out/diff.patch" -j "$jobs" --output "$out" || true
+  status=0; cargo mutants --workspace --in-diff "$out/diff.patch" -j "$jobs" --output "$out" || status=$?
+  # 0 todo cazado, 2 sobrevivientes, 3 timeouts: ejecución completa. Otro código es un fallo real.
+  case $status in 0|2|3) ;; *) echo "cargo-mutants terminó con $status: ejecución incompleta" >&2; exit "$status";; esac
   python3 "$repo/scripts/ci/mutants_gate.py" "$out" --report "$out/MUTANTS.md" >/dev/null || true
   echo "Informe: $out/MUTANTS.md"
   exit 0
@@ -39,7 +41,8 @@ fi
 dirs=()
 for crate in "${crates[@]}"; do
   mkdir -p "$out/$crate"
-  cargo mutants -p "$crate" -j "$jobs" --no-shuffle --output "$out/$crate" >/dev/null 2>&1 || true
+  status=0; cargo mutants -p "$crate" -j "$jobs" --no-shuffle --output "$out/$crate" >/dev/null 2>&1 || status=$?
+  case $status in 0|2|3) ;; *) echo "cargo-mutants ($crate) terminó con $status: ejecución incompleta" >&2; exit "$status";; esac
   dirs+=("$out/$crate")
 done
 python3 "$repo/scripts/ci/mutants_gate.py" "${dirs[@]}" --report "$out/MUTANTS.md"

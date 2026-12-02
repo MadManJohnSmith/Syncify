@@ -258,7 +258,7 @@ def explore(session, app: App, chooser, steps: int, artifacts: Path) -> Outcome:
             if "no encontrado" not in str(exc):
                 step.problem = f"acción falló: {exc}"
         step.ms = round((time.monotonic() - t0) * 1000, 1)
-        problems = []
+        problems = [step.problem] if step.problem else []
         if not session.app_running():
             problems.append("la app terminó")
         else:

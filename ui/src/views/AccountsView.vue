@@ -609,7 +609,7 @@
             </p>
             <!-- #546: el login PKCE de Tidal se puede terminar en cualquier navegador -->
             <div
-              v-if="service.id === 'tidal' && authLoading === 'tidal' && tidalLoginLink"
+              v-if="service.id === 'tidal' && authLoading === 'tidal' && tidalLoginLink && tidalLoginLinkOwner === activeLoginProfileKey"
               class="mt-3 space-y-2 text-xs text-text-secondary"
               data-testid="tidal-login-browser"
             >
@@ -2036,16 +2036,30 @@ const activeLoginProfileKey = ref<string | null>(null)
 const tidalLoginLink = ref<string | null>(null)
 const tidalRedirectInput = ref('')
 const tidalRedirectError = ref<string | null>(null)
+/** Dueño del enlace mostrado y generación del intento: una respuesta tardía de
+ *  un intento anterior (aunque sea del mismo perfil) no pisa al actual. */
+const tidalLoginLinkOwner = ref<string | null>(null)
+let tidalLoginGeneration = 0
 
-async function loadTidalLoginLink(profileKey: string) {
+function resetTidalLoginPanel() {
+  tidalLoginGeneration++
   tidalLoginLink.value = null
+  tidalLoginLinkOwner.value = null
   tidalRedirectInput.value = ''
   tidalRedirectError.value = null
+}
+
+async function loadTidalLoginLink(profileKey: string) {
+  resetTidalLoginPanel()
+  const generation = tidalLoginGeneration
   // El backend registra el enlace al abrir la ventana, un instante después de
   // `start_account_login`: unos reintentos cortos mientras el intento siga vivo.
   for (let i = 0; i < 15 && activeLoginProfileKey.value === profileKey; i++) {
     try {
-      tidalLoginLink.value = await accountsApi.getTidalLoginLink(profileKey)
+      const link = await accountsApi.getTidalLoginLink(profileKey)
+      if (generation !== tidalLoginGeneration) return
+      tidalLoginLink.value = link
+      tidalLoginLinkOwner.value = profileKey
       return
     } catch {
       await new Promise(resolve => setTimeout(resolve, 300))
@@ -2067,11 +2081,12 @@ async function copyTidalLoginLink() {
 async function submitTidalRedirect() {
   const profileKey = activeLoginProfileKey.value
   if (!profileKey) return
+  const generation = tidalLoginGeneration
   tidalRedirectError.value = null
   try {
     await accountsApi.submitTidalLoginRedirect(profileKey, tidalRedirectInput.value)
   } catch (e) {
-    tidalRedirectError.value = safeAuthError(e)
+    if (generation === tidalLoginGeneration) tidalRedirectError.value = safeAuthError(e)
   }
 }
 
@@ -2429,6 +2444,7 @@ async function connectService(service: { id: string; name: string }) {
 // Connect (or link another account) through the in-app webview login (issue
 // #84). The empty state uses this exact path: six cards, one click, no wizard.
 async function connectServiceFromCard(serviceId: string) {
+  if (serviceId === 'tidal') resetTidalLoginPanel()
   authLoading.value = serviceId
 
   try {

@@ -431,6 +431,15 @@ pub fn submit_tidal_login_redirect(
                 .into(),
         );
     }
+    // Sin `code` ni `error` es un pegado incompleto: se pide corregirlo sin
+    // cerrar el intento. Un `error` explícito de Tidal sí termina el login.
+    let provider_error = url.query_pairs().any(|(k, _)| k == "error");
+    if matches!(outcome, RedirectOutcome::Denied(_)) && !provider_error {
+        return Err(
+            "The address is incomplete: copy the whole address, including the part after ?code="
+                .into(),
+        );
+    }
     let links = TIDAL_PKCE_LINKS
         .lock()
         .map_err(|e| format!("Tidal login registry poisoned: {e}"))?;
@@ -452,6 +461,9 @@ struct AttemptRecord {
     /// El intento es dueño de su escritura en BD (`login_attempts`,
     /// `account_profiles`): `cancel_account_login` no necesita `State`.
     db: sqlx::SqlitePool,
+    /// El runner entró a guardar credenciales: desde aquí «Cancel» ya no puede
+    /// ganar, y se rechaza en vez de informar una cancelación que no ocurrió.
+    committing: bool,
 }
 
 /// Directorio base de los perfiles de intento para esta instalación.
@@ -508,6 +520,7 @@ async fn begin_attempt(
                 archive_path,
                 service_id,
                 db: db.clone(),
+                committing: false,
             },
         );
     Ok((profile_key, profile_dir, window_label))
@@ -652,6 +665,26 @@ async fn finalize_attempt(
         let _ = app.emit(event, &payload);
     }
     true
+}
+
+/// `true` mientras el intento siga registrado (nadie lo canceló ni finalizó).
+fn attempt_is_registered(profile_key: &str) -> bool {
+    ATTEMPTS.lock().is_ok_and(|a| a.contains_key(profile_key))
+}
+
+/// Reserva el guardado del intento frente a `cancel_account_login`: `true` si
+/// el intento sigue vivo y nadie lo canceló; a partir de aquí Cancel se rechaza.
+fn claim_commit(profile_key: &str) -> bool {
+    let Ok(mut attempts) = ATTEMPTS.lock() else {
+        return false;
+    };
+    match attempts.get_mut(profile_key) {
+        Some(record) if !record.committing => {
+            record.committing = true;
+            true
+        }
+        _ => false,
+    }
 }
 
 /// Retira el registro del intento (transición atómica); `None` si ya no existe.
@@ -807,12 +840,10 @@ async fn wait_attempt_finished(profile_key: &str) {
     }
 }
 
-/// Watcher de cierre de ventana para `tokio::select!`.
-async fn wait_window_closed(app: tauri::AppHandle, window_label: String) {
-    loop {
-        if !window_is_open(&app, &window_label) {
-            return;
-        }
+/// Watcher para `tokio::select!`: vuelve cuando el intento deja de estar
+/// registrado (cancelado desde Cuentas o finalizado por otro camino).
+async fn wait_attempt_gone(profile_key: String) {
+    while attempt_is_registered(&profile_key) {
         tokio::time::sleep(POLL_INTERVAL).await;
     }
 }
@@ -1065,14 +1096,18 @@ async fn run_tidal_pkce_attempt(
         return;
     }
     emit_login_started("tidal", &profile_key);
+    let deadline = tokio::time::Instant::now() + TIDAL_PKCE_TIMEOUT;
 
+    // Cerrar la ventana NO cancela: el usuario puede terminar en otro navegador
+    // y pegar la dirección (la página se congela a veces dentro de WebKitGTK).
+    // El intento termina con «Cancel» en Cuentas o al vencer el plazo.
     let outcome = tokio::select! {
         outcome = rx.recv() => outcome,
-        _ = wait_window_closed(app.clone(), window_label.clone()) => {
-            finalize_attempt(&profile_key, AttemptOutcome::Cancelled, None, None).await;
+        _ = wait_attempt_gone(profile_key.clone()) => {
+            close_attempt_window(&app, &window_label);
             return;
         }
-        _ = tokio::time::sleep(TIDAL_PKCE_TIMEOUT) => {
+        _ = tokio::time::sleep_until(deadline) => {
             close_attempt_window(&app, &window_label);
             finalize_attempt(&profile_key, AttemptOutcome::Failed, None, Some("Tidal login timed out")).await;
             return;
@@ -1094,13 +1129,24 @@ async fn run_tidal_pkce_attempt(
     };
 
     let client = reqwest::Client::new();
-    let payload = match exchange_code(&client, &attempt, &code, AUTH_BASE, API_BASE).await {
+    // El plazo del intento sigue corriendo durante el canje y `/sessions`.
+    let exchanged = tokio::time::timeout_at(
+        deadline,
+        exchange_code(&client, &attempt, &code, AUTH_BASE, API_BASE),
+    )
+    .await
+    .unwrap_or_else(|_| Err("Tidal login timed out while exchanging the code".into()));
+    let payload = match exchanged {
         Ok(payload) => payload,
         Err(e) => {
             finalize_attempt(&profile_key, AttemptOutcome::Failed, None, Some(&e)).await;
             return;
         }
     };
+    if !claim_commit(&profile_key) {
+        // «Cancel» ganó durante el canje: el resultado se descarta sin guardar.
+        return;
+    }
     match crate::commands::auth::save_auth_result("tidal", payload, &db).await {
         Ok(saved) if saved.success => {
             finalize_attempt(
@@ -1508,9 +1554,12 @@ pub async fn cancel_account_login(profile_key: String) -> Result<Value, String> 
         .lock()
         .map_err(|e| format!("Login attempt registry poisoned: {}", e))?
         .get(&profile_key)
-        .map(|r| (r.window_label.clone(), r.profile_dir.clone()));
+        .map(|r| (r.window_label.clone(), r.profile_dir.clone(), r.committing));
 
-    let Some((window_label, profile_dir)) = record else {
+    if let Some((_, _, true)) = record {
+        return Err("The login is already being saved; it can no longer be cancelled".into());
+    }
+    let Some((window_label, profile_dir, _)) = record else {
         return Err(format!(
             "No active login attempt for profile_key '{}'",
             profile_key
@@ -1797,6 +1846,16 @@ mod tests {
         assert!(
             submit_tidal_login_redirect(key.clone(), "https://tidal.com/browse".into()).is_err(),
             "una dirección que no es la redirección no se acepta"
+        );
+        assert!(
+            submit_tidal_login_redirect(key.clone(), "https://tidal.com/android/login/auth".into())
+                .unwrap_err()
+                .contains("incomplete"),
+            "un pegado sin ?code= se rechaza sin cerrar el intento"
+        );
+        assert!(
+            rx.try_recv().is_err(),
+            "el pegado incompleto no llega al intento"
         );
         submit_tidal_login_redirect(
             key.clone(),

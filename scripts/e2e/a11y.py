@@ -69,7 +69,9 @@ def lower_baseline(run_dir: Path) -> int:
     baseline = load_baseline()
     changed = 0
     for view, rules in baseline.items():
-        found = {r: v["nodes"] for r, v in report.get(view, {}).items()}
+        if view not in report:
+            continue  # vista no medida en esta ejecución: su techo no se toca
+        found = {r: v["nodes"] for r, v in report[view].items()}
         for rule, limit in list(rules.items()):
             new = min(limit, found.get(rule, 0))
             if new != limit:
