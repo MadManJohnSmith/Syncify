@@ -126,6 +126,7 @@ against the code.
   current state (tracker, `git log origin/main..origin/dev`, `wave/*`
   branches, adjustment matrix) and where the latest dated handoff lives
   (`historico/HANDOFF-*.md`, Spanish).
+- `CHECKLIST_SALIDA_BETA.md`: the user journeys the owner checks on each release candidate to leave beta (ADR-0002, 2026-12-02 amendment).
 - `PLAN_MEJORA_POST_BETA.md`: the post-beta waiting list (not a work queue).
   Note: its IDs `C-01…C-06` and `D-01/D-02` are **its own** namespace and do
   not match the debt register's.

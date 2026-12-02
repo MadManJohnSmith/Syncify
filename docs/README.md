@@ -66,7 +66,8 @@ relajan y las minas. Empieza por ahí. Este índice no duplica su contenido.
   - `0001-identidad-de-tracks.md`: la clave canónica
     `track_sources(service_id, service_track_id)` y las columnas de identidad.
   - `0002-alcance-beta.md`: qué queda fuera del beta y con qué condición vuelve;
-    enmienda del carril de reproducción.
+    enmienda del carril de reproducción; enmienda 2026-12-02 de congelación y
+    salida de beta por recorridos.
   - `0003-seleccion-de-edicion.md`: decisión beta contra la descarga de una
     edición incorrecta; contratos de identidad ED-01…ED-04 y pruebas de
     aceptación.
@@ -130,6 +131,8 @@ relajan y las minas. Empieza por ahí. Este índice no duplica su contenido.
   el estado vigente (tracker, `git log origin/main..origin/dev`, ramas
   `wave/*`, matriz) y dónde está el último relevo fechado
   (`historico/HANDOFF-*.md`).
+- **`CHECKLIST_SALIDA_BETA.md`**: los recorridos que el propietario comprueba
+  en cada candidata para salir de beta.
 - **`PLAN_MEJORA_POST_BETA.md`**: lista de espera del post-beta (no cola de
   trabajo). Ojo: sus IDs `C-01…C-06` y `D-01/D-02` son **propios** y no
   coinciden con los de la Deuda.
