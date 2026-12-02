@@ -60,6 +60,18 @@ fn main() {
     // previa de ajustes persistidos necesita.
     let rt = tokio::runtime::Runtime::new().expect("Failed to create runtime");
 
+    // #559: una BD dañada no puede llegar al `init_db` de `setup`: allí el
+    // fallo de las migraciones cerraba la app sin mensaje. Se comprueba antes
+    // de crear la ventana y se pregunta con un diálogo nativo. Si el usuario
+    // elige empezar de cero, la BD dañada se renombra (nunca se borra ni se
+    // sobrescribe) y el arranque sigue con una BD nueva.
+    if let Some(db_path) = db::existing_app_database_path() {
+        if rt.block_on(db::database_is_corrupt(&db_path)) && !db::handle_corrupt_database(&db_path)
+        {
+            std::process::exit(0);
+        }
+    }
+
     // WK-02: completar la sonda antes de construir Tauri evita congelar una
     // ventana ya creada. El hijo está aislado y el supervisor acota su espera.
     // La sonda solo corre en `Automático` y reutiliza el veredicto si el
@@ -264,11 +276,38 @@ fn main() {
                 }
             }
 
-            let db_pool = rt.block_on(async {
-                db::init_db(&init_handle)
-                    .await
-                    .expect("Failed to initialize database")
-            });
+            let db_pool = match rt.block_on(db::init_db(&init_handle)) {
+                Ok(pool) => pool,
+                Err(error) if db::is_corruption_error(&error) => {
+                    // #559: la comprobación previa no lo vio (carrera con otro
+                    // proceso, fichero cambiado entre medias). Se pregunta aquí
+                    // en vez de hacer panic; el diálogo nativo no necesita que
+                    // el bucle de Tauri esté corriendo.
+                    let db_path = rt.block_on(db::get_db_path(&init_handle));
+                    tracing::error!(
+                        db = %db_path.display(),
+                        %error,
+                        "La base de datos está dañada; se pide al usuario cómo continuar"
+                    );
+                    if db::handle_corrupt_database(&db_path) {
+                        match rt.block_on(db::init_db(&init_handle)) {
+                            Ok(pool) => pool,
+                            Err(error) => {
+                                return Err(Box::from(format!(
+                                    "No se pudo crear la base de datos nueva: {error}"
+                                )))
+                            }
+                        }
+                    } else {
+                        std::process::exit(0);
+                    }
+                }
+                Err(error) => {
+                    return Err(Box::from(format!(
+                        "Failed to initialize database: {error}"
+                    )))
+                }
+            };
             tracing::info!("Database connected");
 
             // Post-DB initialization check to ensure newly created DB / WAL / SHM files conform to 0600

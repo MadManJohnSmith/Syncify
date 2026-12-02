@@ -960,6 +960,186 @@ pub fn existing_db_path(native_path: PathBuf, legacy_path: Option<PathBuf>) -> O
     }
 }
 
+/// Ruta de la BD de la app sin `AppHandle`, para comprobarla antes de crear
+/// Tauri. Misma resolución que `existing_db_path_for_logging`.
+pub fn existing_app_database_path() -> Option<PathBuf> {
+    let data_dir = dirs::data_local_dir()?.join("com.syncify.app");
+    existing_db_path_for_logging(data_dir, std::env::current_exe().ok())
+}
+
+/// `true` si la BD existente está dañada. Es una lectura: `quick_check` no
+/// modifica el fichero. Si no se puede abrir o consultar por otro motivo
+/// (bloqueo, permisos), devuelve `false` y el arranque normal decide.
+pub async fn database_is_corrupt(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    let options = SqliteConnectOptions::new().filename(path).read_only(true);
+    let mut connection = match sqlx::SqliteConnection::connect_with(&options).await {
+        Ok(connection) => connection,
+        Err(error) => return is_corruption_error(&error),
+    };
+    let result = sqlx::query_scalar::<_, String>("PRAGMA quick_check")
+        .fetch_all(&mut connection)
+        .await;
+    connection.close().await.ok();
+    match result {
+        Ok(rows) => rows.iter().any(|row| !row.eq_ignore_ascii_case("ok")),
+        Err(error) => is_corruption_error(&error),
+    }
+}
+
+/// Reconoce el error de SQLite de un fichero dañado, también cuando sqlx lo
+/// envuelve en `MigrateError` (el camino real de `init_db`).
+pub fn is_corruption_error(error: &sqlx::Error) -> bool {
+    match error {
+        sqlx::Error::Database(database) => {
+            let code = database.code().unwrap_or_default();
+            let message = database.message().to_ascii_lowercase();
+            code.as_ref() == "11"
+                || message.contains("malformed")
+                || message.contains("not a database")
+                || message.contains("database disk image is malformed")
+        }
+        sqlx::Error::Migrate(migrate) => match migrate.as_ref() {
+            MigrateError::Execute(inner) | MigrateError::ExecuteMigration(inner, _) => {
+                is_corruption_error(inner)
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Pregunta al usuario qué hacer con una BD dañada. Devuelve `true` si la
+/// dañada se conservó como copia fechada y se puede arrancar con una nueva;
+/// `false` si hay que salir sin tocarla.
+pub fn handle_corrupt_database(path: &Path) -> bool {
+    eprintln!(
+        "Syncify: la base de datos está dañada y no se puede abrir: {}",
+        path.display()
+    );
+    let start_fresh = "Empezar con una base de datos nueva";
+    let quit = "Salir";
+    let description = format!(
+        "La base de datos de Syncify está dañada y no se puede abrir:\n\n{}\n\n\
+         El archivo dañado no se ha modificado. Si empiezas con una base de datos \
+         nueva, se guardará una copia fechada junto al original.\n\n\
+         ¿Qué quieres hacer?",
+        path.display()
+    );
+    let chosen_fresh = show_damaged_database_dialog(&description, start_fresh, quit);
+    if !chosen_fresh {
+        eprintln!("Syncify: se cierra sin tocar la base de datos dañada");
+        return false;
+    }
+    match rename_damaged_database(path) {
+        Ok(backup) => {
+            eprintln!(
+                "Syncify: base de datos dañada conservada como {}",
+                backup.display()
+            );
+            true
+        }
+        Err(error) => {
+            eprintln!(
+                "Syncify: no se pudo conservar la base de datos dañada ({}): {}",
+                path.display(),
+                error
+            );
+            false
+        }
+    }
+}
+
+/// Diálogo nativo en el hilo principal. En Linux usa GTK directamente: `rfd`
+/// deja su propio hilo iterando el contexto principal de GTK y después Tauri
+/// no puede inicializarlo ("already acquired by another thread"). En el resto
+/// de plataformas `rfd` no comparte contexto con Tauri.
+#[cfg(target_os = "linux")]
+fn show_damaged_database_dialog(description: &str, start_fresh: &str, quit: &str) -> bool {
+    use gtk::prelude::*;
+
+    if gtk::init().is_err() {
+        return false;
+    }
+    let dialog = gtk::MessageDialog::new(
+        None::<&gtk::Window>,
+        gtk::DialogFlags::MODAL,
+        gtk::MessageType::Error,
+        gtk::ButtonsType::None,
+        description,
+    );
+    dialog.set_title("Syncify: base de datos dañada");
+    dialog.add_button(start_fresh, gtk::ResponseType::Ok);
+    dialog.add_button(quit, gtk::ResponseType::Cancel);
+    let response = dialog.run();
+    dialog.close();
+    while gtk::events_pending() {
+        gtk::main_iteration_do(false);
+    }
+    response == gtk::ResponseType::Ok
+}
+
+#[cfg(not(target_os = "linux"))]
+fn show_damaged_database_dialog(description: &str, start_fresh: &str, quit: &str) -> bool {
+    let result = rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title("Syncify: base de datos dañada")
+        .set_description(description)
+        .set_buttons(rfd::MessageButtons::OkCancelCustom(
+            start_fresh.to_string(),
+            quit.to_string(),
+        ))
+        .show();
+    matches!(
+        &result,
+        rfd::MessageDialogResult::Custom(button) if button.as_str() == start_fresh
+    )
+}
+
+/// Mueve la BD dañada a `syncify.db.damaged-YYYYMMDD-HHMMSS` y, si existen,
+/// sus sidecars `-wal`/`-shm`. Nunca borra ni sobrescribe: si el nombre ya
+/// existe, añade un sufijo numérico.
+pub fn rename_damaged_database(path: &Path) -> std::io::Result<PathBuf> {
+    let file_name = path.file_name().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "la BD no tiene nombre")
+    })?;
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let base = format!("{}.damaged-{stamp}", file_name.to_string_lossy());
+    let mut backup = path.with_file_name(&base);
+    let mut suffix = 1u32;
+    while backup.exists() {
+        backup = path.with_file_name(format!("{base}-{suffix}"));
+        suffix += 1;
+    }
+    std::fs::rename(path, &backup)?;
+    for suffix in ["-wal", "-shm"] {
+        let source = path_with_suffix(path, suffix);
+        if !source.exists() {
+            continue;
+        }
+        let target = path_with_suffix(&backup, suffix);
+        if let Err(error) = std::fs::rename(&source, &target) {
+            // La BD principal ya está a salvo; el sidecar se queda donde estaba
+            // en vez de borrarse.
+            tracing::warn!(
+                source = %source.display(),
+                target = %target.display(),
+                %error,
+                "No se pudo mover el sidecar de la BD dañada"
+            );
+        }
+    }
+    Ok(backup)
+}
+
+fn path_with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut value = path.as_os_str().to_os_string();
+    value.push(suffix);
+    PathBuf::from(value)
+}
+
 /// Lee `advanced_settings(id=1)` desde un fichero existente en modo SOLO LECTURA.
 /// No ejecuta migraciones, no crea DB, no cambia journal_mode/WAL: SQLx usa
 /// `SQLITE_OPEN_READONLY` sin `PRAGMA journal_mode`. Cualquier error o ausencia
@@ -1228,5 +1408,177 @@ mod migration_repair_tests {
             b"tampered-not-a-real-variant".to_vec(),
             "no debe reescribirse el checksum de una versión desconocida"
         );
+    }
+}
+
+#[cfg(test)]
+mod startup_corruption_tests {
+    use super::*;
+
+    /// BD con varias páginas de datos: deja el esquema legible y permite
+    /// corromper páginas intermedias como en el escenario e2e.
+    async fn database_with_pages(path: &Path) {
+        let options = SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(true);
+        let pool = sqlx::SqlitePool::connect_with(options)
+            .await
+            .expect("pool de prueba");
+        sqlx::query("CREATE TABLE prueba (id INTEGER PRIMARY KEY, texto TEXT NOT NULL)")
+            .execute(&pool)
+            .await
+            .expect("tabla de prueba");
+        sqlx::query(
+            "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 2000) \
+             INSERT INTO prueba(id, texto) SELECT x, printf('%0500d', x) FROM c",
+        )
+        .execute(&pool)
+        .await
+        .expect("filas de prueba");
+        pool.close().await;
+    }
+
+    async fn corrupt_pages_two_to_four(path: &Path) -> Vec<u8> {
+        let original = std::fs::read(path).expect("leer BD");
+        assert!(
+            original.len() > 4096 * 4,
+            "la BD de prueba necesita varias páginas"
+        );
+        let mut damaged = original;
+        for (offset, byte) in damaged.iter_mut().enumerate().skip(4096 * 2).take(4096 * 2) {
+            *byte = (offset * 31) as u8;
+        }
+        std::fs::write(path, &damaged).expect("escribir BD dañada");
+        damaged
+    }
+
+    async fn corrupt_schema_page(path: &Path) -> Vec<u8> {
+        let original = std::fs::read(path).expect("leer BD");
+        assert!(
+            original.len() > 4096 * 2,
+            "la BD de prueba necesita esquema"
+        );
+        let mut damaged = original;
+        for (offset, byte) in damaged.iter_mut().enumerate().skip(4096).take(4096) {
+            *byte = (offset * 31) as u8;
+        }
+        std::fs::write(path, &damaged).expect("escribir BD dañada");
+        damaged
+    }
+
+    #[tokio::test]
+    async fn detects_a_corrupt_database_without_modifying_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("syncify.db");
+        database_with_pages(&path).await;
+        let damaged = corrupt_pages_two_to_four(&path).await;
+
+        assert!(
+            database_is_corrupt(&path).await,
+            "quick_check debe detectar las páginas sobrescritas"
+        );
+        assert_eq!(
+            std::fs::read(&path).expect("releer BD"),
+            damaged,
+            "la comprobación no puede modificar el fichero dañado"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_healthy_database_is_not_reported_as_corrupt() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("syncify.db");
+        database_with_pages(&path).await;
+        assert!(!database_is_corrupt(&path).await);
+    }
+
+    /// El error real de `init_db` llega envuelto en `MigrateError` (o como
+    /// error de conexión): debe reconocerse como corrupción y no como un fallo
+    /// genérico. Se reproduce leyendo una página dañada, que es lo que acaba
+    /// haciendo una migración.
+    #[tokio::test]
+    async fn classifies_the_corruption_error_from_init_db() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("syncify.db");
+        database_with_pages(&path).await;
+        corrupt_schema_page(&path).await;
+
+        let options = SqliteConnectOptions::new().filename(&path);
+        let error = match sqlx::SqliteConnection::connect_with(&options).await {
+            Ok(mut connection) => match sqlx::query("SELECT * FROM prueba")
+                .fetch_all(&mut connection)
+                .await
+            {
+                Ok(_) => panic!("leer el esquema dañado debe fallar"),
+                Err(error) => error,
+            },
+            Err(error) => error,
+        };
+        assert!(
+            is_corruption_error(&error),
+            "error de corrupción no reconocido: {error}"
+        );
+
+        // `init_db` recibe el fallo de las migraciones envuelto así.
+        let wrapped: sqlx::Error = MigrateError::Execute(error).into();
+        assert!(
+            is_corruption_error(&wrapped),
+            "error envuelto no reconocido: {wrapped}"
+        );
+    }
+
+    #[test]
+    fn renames_the_damaged_database_to_a_dated_copy_with_its_sidecars() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("syncify.db");
+        std::fs::write(&path, b"contenido danado").expect("BD dañada");
+        std::fs::write(path_with_suffix(&path, "-wal"), b"wal danado").expect("wal");
+        std::fs::write(path_with_suffix(&path, "-shm"), b"shm danado").expect("shm");
+
+        let backup = rename_damaged_database(&path).expect("renombrar");
+
+        assert!(
+            !path.exists(),
+            "la BD original no puede quedarse en su sitio"
+        );
+        assert_eq!(
+            std::fs::read(&backup).expect("leer copia"),
+            b"contenido danado"
+        );
+        let name = backup.file_name().unwrap().to_string_lossy().to_string();
+        let stamp = name
+            .strip_prefix("syncify.db.damaged-")
+            .expect("nombre syncify.db.damaged-YYYYMMDD-HHMMSS");
+        assert_eq!(stamp.len(), "YYYYMMDD-HHMMSS".len());
+        assert_eq!(stamp.as_bytes()[8], b'-');
+        assert_eq!(
+            std::fs::read(path_with_suffix(&backup, "-wal")).expect("wal movido"),
+            b"wal danado"
+        );
+        assert_eq!(
+            std::fs::read(path_with_suffix(&backup, "-shm")).expect("shm movido"),
+            b"shm danado"
+        );
+        assert!(!path_with_suffix(&path, "-wal").exists());
+    }
+
+    #[test]
+    fn never_overwrites_an_existing_dated_copy() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("syncify.db");
+        std::fs::write(&path, b"primera").expect("primera BD");
+        let first = rename_damaged_database(&path).expect("primer renombrado");
+
+        std::fs::write(&path, b"segunda").expect("segunda BD");
+        let second = rename_damaged_database(&path).expect("segundo renombrado");
+
+        assert_ne!(first, second, "no puede reutilizarse el nombre ya ocupado");
+        assert!(second
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .ends_with("-1"));
+        assert_eq!(std::fs::read(&first).expect("leer primera"), b"primera");
+        assert_eq!(std::fs::read(&second).expect("leer segunda"), b"segunda");
     }
 }
