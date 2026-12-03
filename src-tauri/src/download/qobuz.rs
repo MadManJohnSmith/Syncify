@@ -4119,23 +4119,18 @@ mod tests {
     }
 
     /// Si la copia no se puede escribir, el fichero de la biblioteca queda
-    /// intacto: antes se escribía directamente encima (#563 lo conserva).
-    #[cfg(unix)]
+    /// intacto: antes se escribía directamente encima (#563 lo conserva). El
+    /// fallo se provoca con un directorio en la ruta del temporal, que falla
+    /// también como root (el CI corre en un namespace como root).
     #[tokio::test]
     async fn failed_verified_copy_keeps_the_library_file_intact() {
-        use std::os::unix::fs::PermissionsExt;
-        let staging_dir = tempfile::tempdir().unwrap();
-        let library_dir = tempfile::tempdir().unwrap();
-        let staging = staging_dir.path().join("staged.flac");
-        let library = library_dir.path().join("01 - Song.flac");
+        let dir = tempfile::tempdir().unwrap();
+        let staging = dir.path().join("staged.flac");
+        let library = dir.path().join("01 - Song.flac");
         std::fs::write(&staging, b"fLaC new").unwrap();
         std::fs::write(&library, b"fLaC old").unwrap();
-        // Directorio sin escritura: el temporal no se puede crear.
-        std::fs::set_permissions(library_dir.path(), std::fs::Permissions::from_mode(0o555))
-            .unwrap();
+        std::fs::create_dir(dir.path().join("01 - Song.flac.promote.tmp")).unwrap();
         let result = promote_by_verified_copy(&staging, &library).await;
-        std::fs::set_permissions(library_dir.path(), std::fs::Permissions::from_mode(0o755))
-            .unwrap();
         assert!(result.is_err());
         assert_eq!(
             std::fs::read(&library).unwrap(),
