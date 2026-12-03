@@ -388,10 +388,45 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
         expect(create?.args?.request).toMatchObject({
             kind: 'album',
             label: 'Favourite',
+            // #606: sin techo global, el job pide la mejor calidad; nunca
+            // vuelve a fijar `lossless` a mano.
+            qualityPreference: 'hires',
             filter: { albumId: 42 },
         });
         expect(wrapper.find('[data-testid="download-job-status"][data-job-id="77"]').exists()).toBe(true);
         expect(useToast().toasts.value.some(t => t.title === 'Download job created')).toBe(true);
+    });
+
+    it('respeta el techo global de calidad al descargar un favorito', async () => {
+        const calls: { cmd: string; args: any }[] = [];
+        mockInvoke((cmd, args) => {
+            calls.push({ cmd, args });
+            if (cmd === 'get_favorites_albums') return [favoriteAlbum(43, { title: 'Capped' })];
+            if (cmd === 'get_favorites_artists') return [];
+            if (cmd === 'get_global_max_quality') return 'lossless';
+            if (cmd === 'estimate_download_job') {
+                return {
+                    total: 4,
+                    bySource: [],
+                    byDestination: [],
+                    byCapacity: { hires: 0, lossless: 4, high: 0, lossy: 0, unknown: 0 },
+                    estimatedSizeMb: 140,
+                };
+            }
+            if (cmd === 'create_download_job') return { jobId: 79 };
+            return null;
+        });
+
+        const { wrapper } = await mountFavorites();
+        await wrapper.find('[data-testid="favorites-album-download"]').trigger('click');
+        await flushPromises();
+
+        const create = calls.find(call => call.cmd === 'create_download_job');
+        expect(create?.args?.request).toMatchObject({
+            kind: 'album',
+            qualityPreference: 'lossless',
+            filter: { albumId: 43 },
+        });
     });
 
     it('un fallo de derecho al descargar un favorito se muestra sin romper la vista', async () => {

@@ -251,6 +251,28 @@ export function normalizeServiceQuality(raw: unknown): WorkerQualityTier {
 }
 
 /**
+ * Quality label a download should ask for, combining the strictest supplied
+ * caps (global ceiling and/or the per-service `quality_preferences` row).
+ * Missing, `inherit`, or `any` caps add no restriction, so the fallback is
+ * `hires`: ask for the best tier and let the worker clamp it per service
+ * (S203) instead of pinning every download to 16/44.1.
+ */
+export function downloadQualityLabelForCaps(...caps: Array<string | null | undefined>): string {
+    const rank: Record<WorkerQualityTier, number> = {
+        high: 1,
+        lossless: 2,
+        hires: 3,
+        inherit: 3,
+    };
+    let label: WorkerQualityTier = 'hires';
+    for (const cap of caps) {
+        const tier = normalizeServiceQuality(cap);
+        if (rank[tier] < rank[label]) label = tier;
+    }
+    return label;
+}
+
+/**
  * Get quality preferences for all services
  */
 export async function getQualityPreferences(): Promise<QualityPreference[]> {

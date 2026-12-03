@@ -3,7 +3,7 @@
  * Regression tests: get_download_settings tolerates every legacy payload shape.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { getDownloadSettings, deriveStagingRoot, determinePathStatus, getServicePreferredAccounts, setServicePreferredAccount, getCrossfadeSettings, setCrossfadeSettings, clampCrossfadeSeconds, CROSSFADE_MAX_SECONDS, getPlaybackGainSettings, setPlaybackGainSettings, clampPlaybackGainTargetLufs, PLAYBACK_GAIN_TARGET_MIN_LUFS, PLAYBACK_GAIN_TARGET_MAX_LUFS, PLAYBACK_GAIN_TARGET_DEFAULT_LUFS } from '@/api/settings';
+import { getDownloadSettings, deriveStagingRoot, determinePathStatus, getServicePreferredAccounts, setServicePreferredAccount, getCrossfadeSettings, setCrossfadeSettings, clampCrossfadeSeconds, CROSSFADE_MAX_SECONDS, getPlaybackGainSettings, setPlaybackGainSettings, clampPlaybackGainTargetLufs, PLAYBACK_GAIN_TARGET_MIN_LUFS, PLAYBACK_GAIN_TARGET_MAX_LUFS, PLAYBACK_GAIN_TARGET_DEFAULT_LUFS, downloadQualityLabelForCaps } from '@/api/settings';
 import { invoke } from '@tauri-apps/api/core';
 import { mockInvoke, resetMocks } from '../setup';
 
@@ -268,5 +268,22 @@ describe('playback gain settings wrappers', () => {
         expect(clampPlaybackGainTargetLufs(Number.POSITIVE_INFINITY)).toBe(
             PLAYBACK_GAIN_TARGET_DEFAULT_LUFS,
         );
+    });
+});
+
+describe('download quality label (#606)', () => {
+    it('asks for the top tier when no cap applies', () => {
+        expect(downloadQualityLabelForCaps()).toBe('hires');
+        expect(downloadQualityLabelForCaps('any')).toBe('hires');
+        expect(downloadQualityLabelForCaps('hires')).toBe('hires');
+        // Tidal's seed row (`master`) is the top tier, not lossless.
+        expect(downloadQualityLabelForCaps('master')).toBe('hires');
+    });
+
+    it('takes the strictest of the global and per-service caps', () => {
+        expect(downloadQualityLabelForCaps('any', 'lossless')).toBe('lossless');
+        expect(downloadQualityLabelForCaps('lossless', 'hires')).toBe('lossless');
+        expect(downloadQualityLabelForCaps('lossless', 'high')).toBe('high');
+        expect(downloadQualityLabelForCaps('hires', 'inherit')).toBe('hires');
     });
 });
