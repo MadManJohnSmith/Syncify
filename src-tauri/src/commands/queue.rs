@@ -970,7 +970,7 @@ async fn perform_add_to_queue_inner(
     // claro, nunca como el código SQLite crudo.
     let id: i64 = match id_result {
         Ok(id) => id,
-        Err(error) => return Err(crate::db::friendly_db_error_message(db, &error).await),
+        Err(error) => return Err(crate::db::friendly_db_create_job_error_message(db, &error).await),
     };
 
     Ok(id)
