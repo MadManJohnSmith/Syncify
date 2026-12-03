@@ -2536,6 +2536,20 @@ async function loadLibrary() {
   if (browser.loadError.value === null) {
     clearSelection();
     cacheDirty = false
+    // Q-14 (#266): la recarga vuelve a la primera página. Si el contenedor
+    // estaba pegado al fondo del contenido nuevo, su scrollTop no cambia, el
+    // navegador no emite scroll y `maybeLoadMore` no pide la página siguiente:
+    // la lista se queda en 100 filas sin forma de avanzar. Se vuelve arriba,
+    // que es el estado que deja entrar de nuevo en la vista.
+    await nextTick()
+    if (
+      hasMore.value &&
+      libraryScrollTop.value > 0 &&
+      listContainerRef.value &&
+      libraryScrollTop.value + listContainerRef.value.clientHeight >= totalVirtualHeight.value
+    ) {
+      resetVirtualScroll()
+    }
   }
 }
 

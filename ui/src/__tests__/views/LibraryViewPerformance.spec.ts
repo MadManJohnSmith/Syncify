@@ -532,3 +532,66 @@ describe('L13 — el panel hace una consulta al abrirse, no una por fila', () =>
         wrapper.unmount()
     })
 })
+
+describe('Q-14 (#266) — recarga con la lista al fondo', () => {
+    it('una recarga no deja el contenedor pegado al final del contenido nuevo', async () => {
+        const queries: number[] = []
+        mockInvoke((cmd, args) => {
+            if (cmd === 'query_library') {
+                const query = (args?.query ?? {}) as { offset: number }
+                const offset = Number(query.offset ?? 0)
+                queries.push(offset)
+                return {
+                    tracks: Array.from({ length: 100 }, (_, index) => createTestTrack(offset + index + 1)),
+                    total: 600,
+                    offset,
+                    limit: 100,
+                    has_more: offset < 500,
+                    counts: offset === 0 ? counts(600) : null,
+                }
+            }
+            return null
+        })
+
+        const { wrapper } = await mountLibrary()
+        const { scroller, el } = listScroller(wrapper)
+        const spacer = () => Number((el.firstElementChild as HTMLElement | null)?.style.height.replace('px', '') ?? 0)
+        const layout = (scrollHeight: number) => {
+            Object.defineProperty(el, 'scrollHeight', { value: scrollHeight, configurable: true })
+            Object.defineProperty(el, 'clientHeight', { value: 377, configurable: true })
+        }
+
+        // Fondo físico de la primera página: el evento de scroll pide la página 2.
+        expect(spacer()).toBe(5600)
+        layout(5600)
+        el.scrollTop = 5223
+        await scroller.trigger('scroll')
+        await flushPromises()
+        expect(queries).toContain(100)
+        expect(spacer()).toBe(11200)
+        layout(11200)
+
+        // La recarga (lo que dispara el debounce de los eventos de sync) vuelve
+        // a la primera página mientras el contenedor sigue en 5223: el máximo
+        // del contenido nuevo. Sin evento de scroll posterior, la lista se
+        // queda ahí y no hay forma de pedir la página siguiente.
+        const vm = wrapper.vm as unknown as { loadLibrary: () => Promise<void> }
+        await vm.loadLibrary()
+        await flushPromises()
+
+        expect(spacer()).toBe(5600)
+        layout(5600)
+        const room = el.scrollHeight - el.scrollTop - el.clientHeight
+        expect(room, 'el contenedor queda pegado al fondo: ningún scroll pedirá la página siguiente').toBeGreaterThan(0)
+
+        // Desde la posición recuperada, bajar vuelve a cargar más allá de la
+        // primera página. Se deja pasar el corte de throttle del scroll (120 ms)
+        // que ya midió el primer fondo para que este evento mida en el acto.
+        await new Promise(resolve => setTimeout(resolve, 150))
+        el.scrollTop = el.scrollHeight
+        await scroller.trigger('scroll')
+        await flushPromises()
+        expect(spacer()).toBe(11200)
+        wrapper.unmount()
+    })
+})
