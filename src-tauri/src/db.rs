@@ -85,7 +85,7 @@ pub async fn refresh_planner_stats(pool: &DbPool) {
 }
 
 /// Pool con los pragmas de la app en cada conexión.
-async fn connect_pool(db_url: &str) -> Result<DbPool, sqlx::Error> {
+pub async fn connect_pool(db_url: &str) -> Result<DbPool, sqlx::Error> {
     SqlitePoolOptions::new()
         .max_connections(10) // Increase pool size for concurrent operations
         .acquire_timeout(std::time::Duration::from_secs(10)) // Timeout on pool acquire
@@ -630,6 +630,35 @@ pub fn is_sqlite_locked_error(err: &str) -> bool {
         || err.contains("(code: 5)")
 }
 
+/// #604: mensaje de usuario para un fallo de descarga por bloqueo de la base
+/// de datos (código 5). Nunca expone el código ni el texto crudo del motor:
+/// durante un sync de biblioteca la contención es esperada y la descarga se
+/// reanuda sola cuando la sincronización libera la base de datos.
+pub fn locked_db_user_message(sync_in_progress: bool) -> &'static str {
+    if sync_in_progress {
+        "No se puede descargar mientras se sincroniza la biblioteca; la descarga \
+         quedó en cola y se reanudará automáticamente cuando termine la sincronización."
+    } else {
+        "La base de datos está ocupada; la descarga se reintentará automáticamente \
+         en unos instantes."
+    }
+}
+
+/// #604: frontera de mensaje para errores de base de datos que llegan a la
+/// UI. Los de bloqueo (código 5) se traducen al aviso claro de
+/// [`locked_db_user_message`] según haya o no una sincronización en curso;
+/// el resto pasa intacto.
+pub async fn friendly_db_error_message(db: &DbPool, error: &str) -> String {
+    if is_sqlite_locked_error(error) {
+        let sync_in_progress = crate::sync::runs::has_any_running_run(db)
+            .await
+            .unwrap_or(false);
+        locked_db_user_message(sync_in_progress).to_string()
+    } else {
+        error.to_string()
+    }
+}
+
 /// Ejecuta una escritura y registra el fallo sin propagarlo.
 ///
 /// Esta es la frontera para los sitios que descartan el error con `let _ =`:
@@ -760,6 +789,29 @@ mod tests {
             .expect("delete row");
         connection.close().await.expect("close");
         assert_eq!(pending_migration_count(&db_path).await, Some(1));
+    }
+
+    /// #604: el aviso de bloqueo nunca expone el código ni el texto crudo del
+    /// motor; con sync en curso nombra la sincronización y promete reanudar.
+    #[test]
+    fn s604_locked_db_user_message_never_shows_the_engine_code() {
+        let generic = locked_db_user_message(false);
+        let during_sync = locked_db_user_message(true);
+        for message in [generic, during_sync] {
+            assert!(
+                !message.contains("code: 5") && !message.contains("código 5"),
+                "el aviso no expone el código: {message}"
+            );
+            assert!(
+                !message.contains("database is locked"),
+                "el aviso no repite el texto del motor: {message}"
+            );
+            assert!(message.contains("reanudará") || message.contains("reintentará"));
+        }
+        assert!(
+            during_sync.contains("sincroniza"),
+            "con sync activo el aviso nombra la sincronización: {during_sync}"
+        );
     }
 
     #[test]
