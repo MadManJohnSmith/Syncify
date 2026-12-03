@@ -938,7 +938,7 @@ async fn perform_add_to_queue_inner(
 
     let final_quality_normalized = normalize_queue_quality_preference(final_quality);
 
-    let id: i64 = sqlx::query_scalar(
+    let id_result: Result<i64, String> = sqlx::query_scalar(
         r#"INSERT INTO download_queue (
             track_id, priority, quality_preference, status, progress_percent, retry_count, position, resumable,
             service_id, service_name, service_track_id, service_album_id,
@@ -965,7 +965,13 @@ async fn perform_add_to_queue_inner(
     .bind(job_id)
     .fetch_one(db)
     .await
-    .map_err(|e| e.to_string())?;
+    .map_err(|error| error.to_string());
+    // #604: un bloqueo por contención con el sync sale a la UI como aviso
+    // claro, nunca como el código SQLite crudo.
+    let id: i64 = match id_result {
+        Ok(id) => id,
+        Err(error) => return Err(crate::db::friendly_db_create_job_error_message(db, &error).await),
+    };
 
     Ok(id)
 }
@@ -1001,9 +1007,18 @@ pub async fn add_to_queue(
         },
         ..Default::default()
     };
-    let job_id = crate::download::jobs::create_job(&state.db, &job_request)
-        .await
-        .map_err(|e| e.to_string())?;
+    let job_id = match crate::download::jobs::create_job(&state.db, &job_request).await {
+        Ok(job_id) => job_id,
+        Err(error) => {
+            // #609: sin job ni fila no hay nada que reanudar sola; el aviso
+            // pide reintentar (y esperar al sync si hay uno activo).
+            return Err(crate::db::friendly_db_create_job_error_message(
+                &state.db,
+                &error.to_string(),
+            )
+            .await);
+        }
+    };
 
     let insert_result = perform_add_to_queue(
         &state.db,
@@ -1038,12 +1053,22 @@ pub async fn add_to_queue(
         return Err(error);
     }
 
-    let attached: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM download_queue WHERE job_id = ?")
-        .bind(job_id)
-        .fetch_one(&state.db)
-        .await
-        .map_err(|e| format!("Failed to count rows attached to job {job_id}: {e}"))?;
-    sqlx::query(
+    let attached: i64 =
+        match sqlx::query_scalar("SELECT COUNT(*) FROM download_queue WHERE job_id = ?")
+            .bind(job_id)
+            .fetch_one(&state.db)
+            .await
+        {
+            Ok(count) => count,
+            Err(error) => {
+                return Err(crate::db::friendly_db_error_message(
+                    &state.db,
+                    &format!("Failed to count rows attached to job {job_id}: {error}"),
+                )
+                .await)
+            }
+        };
+    match sqlx::query(
         "UPDATE download_jobs SET requested_count = 1, estimated_count = 1, skipped_count = ?, \
          updated_at = CURRENT_TIMESTAMP WHERE id = ?",
     )
@@ -1051,7 +1076,16 @@ pub async fn add_to_queue(
     .bind(job_id)
     .execute(&state.db)
     .await
-    .map_err(|e| format!("Failed to update download job {job_id} counters: {e}"))?;
+    {
+        Ok(_) => {}
+        Err(error) => {
+            return Err(crate::db::friendly_db_error_message(
+                &state.db,
+                &format!("Failed to update download job {job_id} counters: {error}"),
+            )
+            .await)
+        }
+    }
     Ok(job_id)
 }
 
@@ -2452,27 +2486,54 @@ pub async fn get_queue(
     status_filter: Option<String>,
     limit: Option<i64>,
     after_id: Option<i64>,
+    order_by_id: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<Vec<QueueItem>, String> {
-    perform_get_queue(&state.db, status_filter, limit, after_id).await
+    perform_get_queue(&state.db, status_filter, limit, after_id, order_by_id).await
 }
 
 /// Filas de la cola. `after_id` limita a las posteriores a ese id (los ids son
 /// crecientes): Downloads lo usa para traer solo las filas que no conoce en vez
 /// de releer la cola entera.
+///
+/// `order_by_id` ordena por `id` ascendente (#609): «Show More» pagina el
+/// historial con un cursor `id > ?`, y el orden de página y el cursor deben
+/// compartir clave o una página salta filas. Sin él se conserva el orden de
+/// cola (priority/position) que pintan activos y en cola.
 pub async fn perform_get_queue(
     db: &crate::DbPool,
     status_filter: Option<String>,
     limit: Option<i64>,
     after_id: Option<i64>,
+    order_by_id: Option<bool>,
 ) -> Result<Vec<QueueItem>, String> {
     let limit = match limit {
         Some(0) | None => 50000,
         Some(l) => l,
     };
+    let order_clause = if order_by_id.unwrap_or(false) {
+        "ORDER BY dq.id ASC"
+    } else {
+        "ORDER BY dq.priority DESC, dq.position ASC, dq.created_at ASC"
+    };
+    // Rama sin estado: además ordena por estado para que activos y en cola
+    // agrupen arriba; con `order_by_id` también pasa a orden de id.
+    let order_clause_any_status = if order_by_id.unwrap_or(false) {
+        "ORDER BY dq.id ASC".to_string()
+    } else {
+        "ORDER BY
+                   CASE dq.status
+                       WHEN 'downloading' THEN 1
+                       WHEN 'queued' THEN 2
+                       WHEN 'failed' THEN 3
+                       ELSE 4
+                   END,
+                   dq.priority DESC, dq.position ASC, dq.created_at ASC"
+            .to_string()
+    };
 
     let items: Vec<QueueItem> = if let Some(status) = status_filter {
-        sqlx::query_as(
+        let query = format!(
             r#"SELECT dq.id, dq.track_id, dq.service_id, dq.service_name, dq.service_track_id, dq.service_album_id,
                       dq.target_title, dq.target_artist, dq.target_album, dq.target_isrc, dq.quality_preference,
                       COALESCE(dq.target_title, t.title) as title,
@@ -2489,18 +2550,19 @@ pub async fn perform_get_queue(
                LEFT JOIN tracks t ON t.id = dq.track_id
                LEFT JOIN albums al ON al.id = t.album_id
                WHERE dq.status = ? AND (? IS NULL OR dq.id > ?)
-               ORDER BY dq.priority DESC, dq.position ASC, dq.created_at ASC
+               {order_clause}
                LIMIT ?"#,
-        )
-        .bind(status)
-        .bind(after_id)
-        .bind(after_id)
-        .bind(limit)
-        .fetch_all(db)
-        .await
-        .map_err(|e| e.to_string())?
+        );
+        sqlx::query_as(&query)
+            .bind(status)
+            .bind(after_id)
+            .bind(after_id)
+            .bind(limit)
+            .fetch_all(db)
+            .await
+            .map_err(|e| e.to_string())?
     } else {
-        sqlx::query_as(
+        let query = format!(
             r#"SELECT dq.id, dq.track_id, dq.service_id, dq.service_name, dq.service_track_id, dq.service_album_id,
                       dq.target_title, dq.target_artist, dq.target_album, dq.target_isrc, dq.quality_preference,
                       COALESCE(dq.target_title, t.title) as title,
@@ -2517,22 +2579,16 @@ pub async fn perform_get_queue(
                LEFT JOIN tracks t ON t.id = dq.track_id
                LEFT JOIN albums al ON al.id = t.album_id
                WHERE ? IS NULL OR dq.id > ?
-               ORDER BY
-                   CASE dq.status
-                       WHEN 'downloading' THEN 1
-                       WHEN 'queued' THEN 2
-                       WHEN 'failed' THEN 3
-                       ELSE 4
-                   END,
-                   dq.priority DESC, dq.position ASC, dq.created_at ASC
+               {order_clause_any_status}
                LIMIT ?"#,
-        )
-        .bind(after_id)
-        .bind(after_id)
-        .bind(limit)
-        .fetch_all(db)
-        .await
-        .map_err(|e| e.to_string())?
+        );
+        sqlx::query_as(&query)
+            .bind(after_id)
+            .bind(after_id)
+            .bind(limit)
+            .fetch_all(db)
+            .await
+            .map_err(|e| e.to_string())?
     };
 
     Ok(items)

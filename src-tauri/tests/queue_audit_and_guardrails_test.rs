@@ -906,21 +906,142 @@ async fn get_queue_after_id_returns_only_newer_rows() {
         ids.push(id);
     }
 
-    let all = perform_get_queue(&db, None, None, None).await.unwrap();
+    let all = perform_get_queue(&db, None, None, None, None)
+        .await
+        .unwrap();
     assert_eq!(all.len(), 5);
 
-    let newer = perform_get_queue(&db, None, None, Some(ids[2]))
+    let newer = perform_get_queue(&db, None, None, Some(ids[2]), None)
         .await
         .unwrap();
     let mut newer_ids: Vec<i64> = newer.iter().map(|item| item.id).collect();
     newer_ids.sort_unstable();
     assert_eq!(newer_ids, vec![ids[3], ids[4]]);
 
-    let filtered = perform_get_queue(&db, Some("queued".into()), None, Some(ids[3]))
+    let filtered = perform_get_queue(&db, Some("queued".into()), None, Some(ids[3]), None)
         .await
         .unwrap();
     assert_eq!(
         filtered.iter().map(|item| item.id).collect::<Vec<_>>(),
         vec![ids[4]]
+    );
+}
+
+/// #609 (A1): «Show More» pagina el historial con un cursor `id > ?`; si el
+/// orden de página es otro (priority/position/created_at), una página puede
+/// contener un id alto y dejar atrás ids menores sin cargar nunca. Con
+/// `order_by_id` el orden de página y el cursor comparten clave: las páginas
+/// reparten el historial exactamente una vez.
+#[tokio::test]
+async fn get_queue_order_by_id_partitions_history_exactly() {
+    use syncify_tauri_lib::commands::queue::perform_get_queue;
+    let db = create_test_db().await;
+    let mut ids = Vec::new();
+    // Prioridades y posiciones invertidas respecto al id: el orden de cola
+    // pone primero al id mayor, que es justo el caso que saltaba filas.
+    for (n, (priority, position)) in [(10, 4), (40, 3), (30, 2), (20, 1), (50, 0)]
+        .iter()
+        .enumerate()
+    {
+        let track_id: i64 =
+            sqlx::query_scalar("INSERT INTO tracks (title) VALUES (?) RETURNING id")
+                .bind(format!("Track {n}"))
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        let id: i64 = sqlx::query_scalar(
+            r#"INSERT INTO download_queue (
+                   track_id, priority, position, status, quality_preference, resumable,
+                   service_id, service_name, target_title, target_artist, allow_fallback
+               ) VALUES (?, ?, ?, 'complete', 'lossless', 1, 3, 'tidal', ?, 'Artist', 0)
+               RETURNING id"#,
+        )
+        .bind(track_id)
+        .bind(*priority)
+        .bind(*position)
+        .bind(format!("History {n}"))
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        ids.push(id);
+    }
+    let mut sorted = ids.clone();
+    sorted.sort_unstable();
+
+    // Dos páginas de 3 por id cubren los 5 ids exactamente una vez.
+    let page1 = perform_get_queue(&db, Some("complete".into()), Some(3), None, Some(true))
+        .await
+        .unwrap();
+    let page1_ids: Vec<i64> = page1.iter().map(|item| item.id).collect();
+    assert_eq!(page1_ids, sorted[..3]);
+
+    let cursor = page1_ids[2];
+    let page2 = perform_get_queue(
+        &db,
+        Some("complete".into()),
+        Some(3),
+        Some(cursor),
+        Some(true),
+    )
+    .await
+    .unwrap();
+    let page2_ids: Vec<i64> = page2.iter().map(|item| item.id).collect();
+    assert_eq!(page2_ids, sorted[3..]);
+
+    // La página 3 ya no tiene nada: historial agotado, sin duplicados.
+    let page3 = perform_get_queue(
+        &db,
+        Some("complete".into()),
+        Some(3),
+        Some(page2_ids[1]),
+        Some(true),
+    )
+    .await
+    .unwrap();
+    assert!(page3.is_empty());
+
+    let mut union = [page1_ids, page2_ids].concat();
+    union.sort_unstable();
+    assert_eq!(union, sorted);
+}
+
+/// #609 (A1): sin `order_by_id` se conserva el orden de cola (priority DESC,
+/// position ASC) que pintan activos y en cola.
+#[tokio::test]
+async fn get_queue_without_order_by_id_keeps_queue_order() {
+    use syncify_tauri_lib::commands::queue::perform_get_queue;
+    let db = create_test_db().await;
+    let mut ids = Vec::new();
+    for (n, (priority, position)) in [(10, 0), (50, 1)].iter().enumerate() {
+        let track_id: i64 =
+            sqlx::query_scalar("INSERT INTO tracks (title) VALUES (?) RETURNING id")
+                .bind(format!("Track {n}"))
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        let id: i64 = sqlx::query_scalar(
+            r#"INSERT INTO download_queue (
+                   track_id, priority, position, status, quality_preference, resumable,
+                   service_id, service_name, target_title, target_artist, allow_fallback
+               ) VALUES (?, ?, ?, 'queued', 'lossless', 1, 3, 'tidal', ?, 'Artist', 0)
+               RETURNING id"#,
+        )
+        .bind(track_id)
+        .bind(*priority)
+        .bind(*position)
+        .bind(format!("Queued {n}"))
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        ids.push(id);
+    }
+
+    let rows = perform_get_queue(&db, Some("queued".into()), None, None, None)
+        .await
+        .unwrap();
+    // priority 50 primero aunque su id sea el segundo.
+    assert_eq!(
+        rows.iter().map(|item| item.id).collect::<Vec<_>>(),
+        vec![ids[1], ids[0]]
     );
 }

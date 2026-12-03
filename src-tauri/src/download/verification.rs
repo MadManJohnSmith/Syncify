@@ -9,7 +9,9 @@
 //! - la duración física (STREAMINFO / MP4) está dentro de una tolerancia
 //!   respecto a la duración del catálogo;
 //! - los tags releídos (título, artista, álbum, disco, pista) corroboran el
-//!   catálogo;
+//!   catálogo; el título y el artista se comparan con las reglas de #607
+//!   (calificativos de edición, prefijo de rol «Compositor:», alias
+//!   documentados, crédito inicial del catálogo), no con igualdad literal;
 //! - la portada es válida (datos presentes con magia JPEG/PNG) cuando el
 //!   usuario pidió incrustarla.
 //!
@@ -278,18 +280,21 @@ fn verify_tags(delivered: &DeliveredTags, expected: &ExpectedDelivery, failures:
         Some(expected.title.as_str()),
         "title",
         failures,
+        titles_match,
     );
     match_tag(
         delivered.artist.as_deref(),
         Some(expected.artist.as_str()),
         "artist",
         failures,
+        artists_match,
     );
     match_tag(
         delivered.album.as_deref(),
         expected.album.as_deref(),
         "album",
         failures,
+        |delivered, catalog| delivered.eq_ignore_ascii_case(catalog),
     );
     if let Some(expected_track) = expected.track_number {
         if delivered.track_number != Some(expected_track) {
@@ -310,12 +315,14 @@ fn verify_tags(delivered: &DeliveredTags, expected: &ExpectedDelivery, failures:
 }
 
 /// Compara un tag de texto con tolerancia de mayúsculas y espacios: el
-/// contenido debe coincidir, el formato no.
+/// contenido debe coincidir, el formato no. `matches` es el comparador del
+/// campo: título, artista y álbum tienen reglas propias (#607).
 fn match_tag(
     delivered: Option<&str>,
     expected: Option<&str>,
     field: &str,
     failures: &mut Vec<String>,
+    matches: impl Fn(&str, &str) -> bool,
 ) {
     let Some(expected) = expected else {
         return;
@@ -328,12 +335,276 @@ fn match_tag(
         failures.push(format!("tag '{field}' missing in the delivered file"));
         return;
     };
-    if !delivered.eq_ignore_ascii_case(expected_norm) {
+    if !matches(delivered, expected_norm) {
         failures.push(format!(
             "tag '{field}' mismatch: file '{}' vs catalog '{}'",
             delivered, expected_norm
         ));
     }
+}
+
+/// Colapsa espacios y recorta: la identidad no debe depender del formato.
+fn normalize_spacing(value: &str) -> String {
+    value.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Palabras que marcan un calificativo editorial de máster o de edición, no
+/// parte del título de la obra (#607). «re-master» cubre «Re-mastered» sin el
+/// guion de «remastered».
+const EDITION_KEYWORDS: &[&str] = &[
+    "remaster",
+    "re-master",
+    "anniversary",
+    "deluxe",
+    "expanded",
+    "reissue",
+    "re-issue",
+];
+
+fn is_year_token(word: &str) -> bool {
+    let bytes = word.as_bytes();
+    bytes.len() == 4 && bytes.iter().all(u8::is_ascii_digit)
+}
+
+/// Decide si el texto entre corchetes (o tras el último guion) es un
+/// calificativo de edición: una palabra clave de máster, o un atributo de
+/// mezcla de palabra entera («mono», «stereo», «mix», con año opcional).
+/// Las variantes reales de grabación —«live», «remix», «radio edit», créditos
+/// de mezcla largos («dj ponte ice pop mix»)— no son calificativos y no se
+/// quitan: un «- Live» sigue siendo otra grabación que debe rechazarse.
+///
+/// #609: el calificativo se descarta solo si TODO él describe un cambio
+/// editorial. Un grupo que mezcla un remaster con un descriptor de grabación
+/// («(Live Remastered 2009)») identifica otra toma y se conserva entero.
+fn is_edition_qualifier(text: &str) -> bool {
+    let without_years = normalize_spacing(text)
+        .to_ascii_lowercase()
+        .split(' ')
+        .filter(|word| !is_year_token(word))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let words: Vec<&str> = without_years
+        .split(' ')
+        .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()))
+        .filter(|word| !word.is_empty())
+        .collect();
+    if words.is_empty() {
+        return false;
+    }
+    if words
+        .iter()
+        .any(|word| RECORDING_DESCRIPTORS.contains(word))
+    {
+        return false;
+    }
+    if words.len() == 1 && matches!(words[0], "mono" | "stereo" | "mix") {
+        return true;
+    }
+    // Una sola palabra desconocida («part 1», «dj ponte») impide quitar el
+    // grupo: la evidencia de que todo él es editorial no está completa.
+    words.iter().all(|word| is_edition_word(word))
+        && words.iter().any(|word| {
+            EDITION_KEYWORDS
+                .iter()
+                .any(|keyword| word.contains(keyword))
+        })
+}
+
+/// Descriptores de otra grabación: si el calificativo los contiene, no es un
+/// cambio editorial aunque nombre un remaster (#609).
+const RECORDING_DESCRIPTORS: &[&str] = &[
+    "live",
+    "remix",
+    "remixed",
+    "acoustic",
+    "demo",
+    "instrumental",
+];
+
+/// Palabras neutras que acompañan a un calificativo editorial sin describir
+/// una grabación distinta («(2009 Re-mastered Version)»).
+const EDITION_FILLER_WORDS: &[&str] = &[
+    "version",
+    "edition",
+    "the",
+    "and",
+    "digital",
+    "digitally",
+    "original",
+];
+
+/// Una palabra cuenta como editorial si es una clave de edición o una palabra
+/// neutra; «mono», «stereo» y «mix» ya se aceptan solos.
+fn is_edition_word(word: &str) -> bool {
+    EDITION_KEYWORDS
+        .iter()
+        .any(|keyword| word.contains(keyword))
+        || EDITION_FILLER_WORDS.contains(&word)
+        || matches!(word, "mono" | "stereo" | "mix")
+}
+
+/// Quita los calificativos de edición de un título, en ambos apoyos que usa el
+/// catálogo: grupos entre corchetes («(2009 Re-mastered Version)») y colas tras
+/// guion (« - Remastered 2012», « - Mono», « - 2001 Mix»). Repite hasta punto
+/// fijo porque un título puede traer más de un calificativo.
+fn strip_edition_qualifiers(title: &str) -> String {
+    let mut current = normalize_spacing(title);
+    for _ in 0..4 {
+        let next = strip_one_qualifier(&current);
+        if next == current {
+            break;
+        }
+        current = next;
+    }
+    current
+}
+
+fn strip_one_qualifier(title: &str) -> String {
+    let chars: Vec<char> = title.chars().collect();
+    let mut kept = String::with_capacity(title.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let open = chars[i];
+        if open == '(' || open == '[' {
+            let close = if open == '(' { ')' } else { ']' };
+            if let Some(end) = find_matching_bracket(&chars, i, open, close) {
+                let inner: String = chars[i + 1..end].iter().collect();
+                if is_edition_qualifier(&inner) {
+                    i = end + 1;
+                    continue;
+                }
+            }
+        }
+        kept.push(chars[i]);
+        i += 1;
+    }
+    let collapsed = normalize_spacing(&kept);
+    for separator in [" - ", " – ", " — "] {
+        if let Some(position) = collapsed.rfind(separator) {
+            let tail = &collapsed[position + separator.len()..];
+            if is_edition_qualifier(tail) {
+                return normalize_spacing(&collapsed[..position]);
+            }
+        }
+    }
+    collapsed
+}
+
+/// Posición del corchete que cierra el grupo que abre `open`, respetando el
+/// anidamiento del mismo tipo. `None` si el grupo queda abierto.
+fn find_matching_bracket(
+    chars: &[char],
+    open_index: usize,
+    open: char,
+    close: char,
+) -> Option<usize> {
+    let mut depth = 0usize;
+    for (offset, &ch) in chars[open_index..].iter().enumerate() {
+        if ch == open {
+            depth += 1;
+        } else if ch == close {
+            depth -= 1;
+            if depth == 0 {
+                return Some(open_index + offset);
+            }
+        }
+    }
+    None
+}
+
+/// Prefijo de rol tipo «Compositor: obra» (catálogo clásico, #607 q205): el
+/// prefijo nombra a quien firmó la obra y el resto identifica la pieza.
+/// Solo se acepta el prefijo completo y corto; nunca un «:» interno largo.
+///
+/// #609: un prefijo que numera una sección («Part 1», «Act II», «Vol. 2») no
+/// es un rol. Se rechazan prefijos con dígitos o que empiezan por una palabra
+/// de sección; «Chopin:» sigue valiendo.
+fn without_role_prefix(value: &str) -> Option<&str> {
+    let (prefix, rest) = value.split_once(':')?;
+    let prefix = prefix.trim();
+    let rest = rest.trim();
+    if prefix.is_empty() || rest.is_empty() || prefix.chars().count() > 40 {
+        return None;
+    }
+    if prefix.chars().any(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let first_word = prefix
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .to_ascii_lowercase();
+    if SECTION_PREFIX_WORDS.contains(&first_word.as_str()) {
+        return None;
+    }
+    Some(rest)
+}
+
+/// Palabras que numeran una sección de la obra, no un rol de compositor.
+const SECTION_PREFIX_WORDS: &[&str] = &[
+    "part", "act", "movement", "mvt", "vol", "volume", "disc", "disk", "side", "pt", "no",
+    "chapter", "book", "scene", "track",
+];
+
+/// Alias documentados de títulos (pares simétricos, ya normalizados).
+/// «★» es el título real de la pista de Bowie (2016); el catálogo puede
+/// traer «Blackstar» (#607). Lista cerrada: ampliarla exige evidencia de
+/// identidad, no abre la puerta a cualquier «título alternativo».
+const KNOWN_TITLE_ALIASES: &[(&str, &str)] = &[("★", "blackstar")];
+
+/// #607: comparación de títulos entre fichero y catálogo. El proveedor y la
+/// biblioteca discrepan en calificativos editoriales («1979» vs «1979 -
+/// Remastered 2012» y a la inversa), en prefijos de rol («Chopin: …») y en
+/// alias documentados («★» vs «Blackstar»). Un título totalmente distinto, o
+/// una variante real de grabación («- Live», «(Remix)»), sigue sin coincidir.
+fn titles_match(delivered: &str, catalog: &str) -> bool {
+    let delivered = strip_edition_qualifiers(delivered);
+    let catalog = strip_edition_qualifiers(catalog);
+    if delivered.eq_ignore_ascii_case(&catalog) {
+        return true;
+    }
+    let alias_hit = KNOWN_TITLE_ALIASES.iter().any(|(a, b)| {
+        (delivered.eq_ignore_ascii_case(a) && catalog.eq_ignore_ascii_case(b))
+            || (delivered.eq_ignore_ascii_case(b) && catalog.eq_ignore_ascii_case(a))
+    });
+    if alias_hit {
+        return true;
+    }
+    if let Some(rest) = without_role_prefix(&catalog) {
+        if rest.eq_ignore_ascii_case(&delivered) {
+            return true;
+        }
+    }
+    if let Some(rest) = without_role_prefix(&delivered) {
+        if rest.eq_ignore_ascii_case(&catalog) {
+            return true;
+        }
+    }
+    false
+}
+
+/// #607: comparación de artistas. El crédito del catálogo («A, B, C») es una
+/// lista separada por «, » de artistas o de variantes del mismo nombre; el
+/// escritor de etiquetas toma el primero. Se acepta la igualdad completa o que
+/// el artista del fichero sea el elemento inicial del crédito. Un nombre con
+/// coma («Tyler, The Creator», «The Good, The Bad and The Queen») sobrevive
+/// porque se compara contra el crédito entero, nunca contra fragmentos
+/// separados por coma: «The Bad and The Queen» no es «The Good, The Bad and
+/// The Queen» y un «feat.» aislado no acredita al artista principal.
+fn artists_match(delivered: &str, catalog: &str) -> bool {
+    let delivered = normalize_spacing(delivered).to_lowercase();
+    let catalog = normalize_spacing(catalog).to_lowercase();
+    if delivered.is_empty() || catalog.is_empty() {
+        return false;
+    }
+    if delivered == catalog {
+        return true;
+    }
+    let leading_credit = format!("{delivered},");
+    catalog
+        .strip_prefix(leading_credit.as_str())
+        .is_some_and(|rest| !rest.trim().is_empty())
 }
 
 /// Relee los tags del fichero entregado distinguiendo lector ausente de
@@ -837,6 +1108,309 @@ mod tests {
                 .iter()
                 .any(|f| f.contains("tags unreadable in a format that declares a reader")),
             "fallo cerrado esperado, obtuve: {failures:?}"
+        );
+    }
+
+    /// #607: fixture de los casos reales de la auditoría (#605). El fichero
+    /// lleva los tags que escribió el pipeline (el ARTIST es el primer crédito
+    /// del proveedor); `expected` es lo que promete el catálogo.
+    fn write_flac_with_delivered_tags(path: &Path, title: &str, artist: &str) {
+        write_flac_with_duration(path, 200 * 44_100);
+        let mut tag = metaflac::Tag::default();
+        let vc = tag.vorbis_comments_mut();
+        vc.set("TITLE", vec![title]);
+        vc.set("ARTIST", vec![artist]);
+        tag.write_to_path(path).unwrap();
+    }
+
+    fn expected_with(title: &str, artist: &str) -> ExpectedDelivery {
+        ExpectedDelivery {
+            title: title.to_string(),
+            artist: artist.to_string(),
+            ..ExpectedDelivery::default()
+        }
+    }
+
+    fn assert_real_case_passes(
+        file_title: &str,
+        file_artist: &str,
+        catalog_title: &str,
+        catalog_artist: &str,
+    ) {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("case.flac");
+        write_flac_with_delivered_tags(&path, file_title, file_artist);
+        verify_delivery(
+            &path,
+            &expected_with(catalog_title, catalog_artist),
+            false,
+            0.0,
+        )
+        .unwrap_or_else(|failures| {
+            panic!("el caso real '{file_title}' / '{file_artist}' debe pasar el gate: {failures:?}")
+        });
+    }
+
+    fn assert_real_case_rejects(
+        file_title: &str,
+        file_artist: &str,
+        catalog_title: &str,
+        catalog_artist: &str,
+    ) {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("case.flac");
+        write_flac_with_delivered_tags(&path, file_title, file_artist);
+        let failures = verify_delivery(
+            &path,
+            &expected_with(catalog_title, catalog_artist),
+            false,
+            0.0,
+        )
+        .unwrap_err();
+        assert!(
+            failures.iter().any(|f| f.contains("mismatch")),
+            "debe haber un mismatch de tag, obtuve: {failures:?}"
+        );
+    }
+
+    /// Caso real q177: catálogo «1979 - Remastered 2012», fichero «1979»; el
+    /// catálogo también acredita la variante «The Smashing Pumpkins».
+    #[test]
+    fn real_q177_remastered_year_suffix_and_artist_alias_credit() {
+        assert_real_case_passes(
+            "1979",
+            "Smashing Pumpkins",
+            "1979 - Remastered 2012",
+            "Smashing Pumpkins, The Smashing Pumpkins",
+        );
+    }
+
+    /// Caso real q178 (solo artista): fichero «1979» ya coincide con el título.
+    #[test]
+    fn real_q178_artist_alias_credit_alone() {
+        assert_real_case_passes(
+            "1979",
+            "Smashing Pumpkins",
+            "1979",
+            "Smashing Pumpkins, The Smashing Pumpkins",
+        );
+    }
+
+    /// Caso real q217: «3 Legs» vs «3 Legs - Remastered 2012» (álbum sin
+    /// marcador de remaster: el calificativo se quita igualmente).
+    #[test]
+    fn real_q217_remastered_suffix_without_album_marker() {
+        assert_real_case_passes(
+            "3 Legs",
+            "Paul McCartney",
+            "3 Legs - Remastered 2012",
+            "Paul McCartney",
+        );
+    }
+
+    /// Caso real q190: «20th Century Boy» vs «20th Century Boy - Remaster».
+    #[test]
+    fn real_q190_remaster_suffix() {
+        assert_real_case_passes(
+            "20th Century Boy",
+            "T. Rex",
+            "20th Century Boy - Remaster",
+            "T. Rex",
+        );
+    }
+
+    /// Caso real q244: «96 Tears» vs «96 Tears - Mono»; el atributo de mezcla
+    /// de palabra entera es un calificativo, no otra grabación.
+    #[test]
+    fn real_q244_mono_mix_attribute_suffix() {
+        assert_real_case_passes(
+            "96 Tears",
+            "? And The Mysterians",
+            "96 Tears - Mono",
+            "? And The Mysterians, ? & The Mysterians",
+        );
+    }
+
+    /// Caso real q256, dirección inversa: el fichero lleva el calificativo
+    /// entre corchetes y el catálogo viene limpio.
+    #[test]
+    fn real_q256_file_has_bracketed_remaster_catalog_is_clean() {
+        assert_real_case_passes(
+            "About A Girl (2009 Re-mastered Version)",
+            "Nirvana",
+            "About A Girl",
+            "Nirvana",
+        );
+    }
+
+    /// Caso real q207: «25 O'Clock» con apóstrofo vs «25 O'Clock - 2001 Mix».
+    #[test]
+    fn real_q207_year_mix_suffix_with_apostrophe() {
+        assert_real_case_passes(
+            "25 O'Clock",
+            "The Dukes Of Stratosphear",
+            "25 O'Clock - 2001 Mix",
+            "The Dukes Of Stratosphear",
+        );
+    }
+
+    /// Caso real q205: el catálogo clásico antepone el compositor y acredita
+    /// «intérprete, compositor».
+    #[test]
+    fn real_q205_composer_role_prefix_and_performer_first_credit() {
+        assert_real_case_passes(
+            "24 Preludes, Op. 28: No. 15 in D-Flat Major \"Raindrop\"",
+            "Nikolai Lugansky",
+            "Chopin: 24 Preludes, Op. 28: No. 15 in D-Flat Major \"Raindrop\"",
+            "Nikolai Lugansky, Frédéric Chopin",
+        );
+    }
+
+    /// Caso real q160: «★» es el título real de Bowie; el catálogo trae el
+    /// alias «Blackstar».
+    #[test]
+    fn real_q160_star_alias_of_blackstar() {
+        assert_real_case_passes("★", "David Bowie", "Blackstar", "David Bowie");
+    }
+
+    /// Caso real q206: el fichero acredita solo al artista principal de un
+    /// crédito doble.
+    #[test]
+    fn real_q206_lead_artist_of_two_credit_list() {
+        assert_real_case_passes("25grad", "01099", "25grad", "01099, Kasi");
+    }
+
+    /// Caso real q200: feat. acreditado en el catálogo, fichero solo con el
+    /// artista principal.
+    #[test]
+    fn real_q200_featured_artist_in_catalog_credit() {
+        assert_real_case_passes("23", "Highly Suspect", "23", "Highly Suspect, Sasha Dobson");
+    }
+
+    /// Caso real q237: variante con y sin diacrítico del mismo nombre.
+    #[test]
+    fn real_q237_accent_variant_credit() {
+        assert_real_case_passes(
+            "7 heures du matin",
+            "Jacqueline Taïeb",
+            "7 heures du matin",
+            "Jacqueline Taïeb, Jacqueline Taieb",
+        );
+    }
+
+    /// Caso real q243: el nombre real del artista lleva coma.
+    #[test]
+    fn real_q243_artist_name_with_comma_leads_credit() {
+        assert_real_case_passes(
+            "911 / Mr. Lonely",
+            "Tyler, The Creator",
+            "911 / Mr. Lonely",
+            "Tyler, The Creator, Frank Ocean, Steve Lacy",
+        );
+    }
+
+    /// Caso real q229: nombre cirílico como crédito inicial.
+    #[test]
+    fn real_q229_cyrillic_name_leads_credit() {
+        assert_real_case_passes("520", "Дельфин", "520", "Дельфин, Dolphin");
+    }
+
+    /// Caso real q239: banda cuyo nombre entero lleva comas; el catálogo
+    /// añade una variante con «&». La comparación nunca parte por comas.
+    #[test]
+    fn real_q239_comma_band_name_leads_credit() {
+        assert_real_case_passes(
+            "80s Life",
+            "The Good, The Bad and The Queen",
+            "80s Life",
+            "The Good, The Bad and The Queen, The Good, the Bad & the Queen",
+        );
+    }
+
+    /// Negativo #607: un título totalmente distinto sigue rechazándose.
+    #[test]
+    fn negative_completely_different_title_still_rejected() {
+        assert_real_case_rejects(
+            "Verified Track",
+            "Verified Artist",
+            "Some Other Song",
+            "Verified Artist",
+        );
+    }
+
+    /// Negativo #607: una variante real de grabación («- Live», «(Remix)») no
+    /// es un calificativo de edición: debe seguir rechazándose. Tampoco un
+    /// crédito largo de remezcla entre corchetes.
+    #[test]
+    fn negative_live_or_remix_variant_still_rejected() {
+        assert_real_case_rejects(
+            "Yesterday",
+            "The Beatles",
+            "Yesterday - Live",
+            "The Beatles",
+        );
+        assert_real_case_rejects(
+            "Yesterday",
+            "The Beatles",
+            "Yesterday (Remix)",
+            "The Beatles",
+        );
+        assert_real_case_rejects(
+            "Blue (Da Ba Dee) (DJ Ponte Ice Pop Mix)",
+            "Eiffel 65",
+            "Blue (Da Ba Dee)",
+            "Eiffel 65",
+        );
+    }
+
+    /// Negativo #609: un paréntesis que mezcla un calificativo editorial con un
+    /// descriptor de grabación no es un calificativo entero. «Live Remastered»
+    /// sigue siendo una toma en directo remasterizada, no «Yesterday».
+    #[test]
+    fn negative_mixed_live_and_remaster_qualifier_still_rejected() {
+        assert_real_case_rejects(
+            "Yesterday",
+            "The Beatles",
+            "Yesterday (Live Remastered 2009)",
+            "The Beatles",
+        );
+    }
+
+    /// Negativo #609: el prefijo de «Compositor: obra» no puede ser cualquier
+    /// texto. «Part 1:» numera una sección de la obra, no firma un rol.
+    #[test]
+    fn negative_section_prefix_is_not_a_role_prefix() {
+        assert_real_case_rejects("Arrival", "ABBA", "Part 1: Arrival", "ABBA");
+        assert_real_case_rejects("Arrival", "ABBA", "Act II: Arrival", "ABBA");
+    }
+
+    /// Negativo #607: un fragmento del nombre de una banda con comas no
+    /// acredita al artista (el riesgo que evita no partir por comas).
+    #[test]
+    fn negative_fragment_of_comma_name_rejected() {
+        assert_real_case_rejects(
+            "80s Life",
+            "The Bad and The Queen",
+            "80s Life",
+            "The Good, The Bad and The Queen",
+        );
+    }
+
+    /// Negativo #607: el artista secundario de un crédito no acredita la
+    /// entrega cuando el fichero no menciona al principal.
+    #[test]
+    fn negative_featured_artist_alone_rejected() {
+        assert_real_case_rejects("23", "Sasha Dobson", "23", "Highly Suspect, Sasha Dobson");
+    }
+
+    /// Negativo #607: artista totalmente distinto sigue rechazándose.
+    #[test]
+    fn negative_completely_different_artist_still_rejected() {
+        assert_real_case_rejects(
+            "Verified Track",
+            "Other Artist",
+            "Verified Track",
+            "Verified Artist",
         );
     }
 }

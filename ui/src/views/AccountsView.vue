@@ -299,6 +299,7 @@
                         :data-status="subscriptionDisplay(account.id)?.status"
                         :data-valid-until="subscriptionFor(account.id)?.valid_until ?? ''"
                         :data-checked-at="subscriptionFor(account.id)?.checked_at ?? ''"
+                        :data-plan="subscriptionFor(account.id)?.plan ?? ''"
                         :data-routes-downloads="subscriptionFor(account.id)?.routes_downloads ? 'true' : 'false'"
                       >
                         <span class="material-symbols-outlined text-[12px]" aria-hidden="true">
@@ -473,6 +474,7 @@
                         :data-testid="`manage-account-subscription-${account.id}`"
                         :data-status="subscriptionDisplay(account.id)?.status"
                         :data-valid-until="subscriptionFor(account.id)?.valid_until ?? ''"
+                        :data-plan="subscriptionFor(account.id)?.plan ?? ''"
                         :data-routes-downloads="subscriptionFor(account.id)?.routes_downloads ? 'true' : 'false'"
                       >
                         <span class="material-symbols-outlined text-[12px]" aria-hidden="true">
@@ -1534,7 +1536,7 @@ import { ref, reactive, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { open } from '@tauri-apps/plugin-dialog'
-import { accountsApi } from '@/api/accounts'
+import { accountsApi, type SpotifyApiConfig } from '@/api/accounts'
 import { syncRunsApi } from '@/api/syncRuns'
 import type {
     AccountSyncStatus,
@@ -2159,7 +2161,11 @@ function subscriptionFor(accountId: number) {
 
 /** What the card may render for that account's subscription (or null). */
 function subscriptionDisplay(accountId: number) {
-  return describeSubscription(subscriptionValidityFor(accountId))
+  const account = rawAccounts.value.find(item => item?.id === accountId)
+  return describeSubscription(
+    subscriptionValidityFor(accountId),
+    account ? findServiceIdForAccount(account) : null,
+  )
 }
 
 /**
@@ -2296,11 +2302,12 @@ function findServiceIdForAccount(account: any): string | null {
  * first. Loading the status here rehydrates that backend cache before any
  * connect attempt, and lets us guide the user to the config panel on failure.
  */
-async function ensureSpotifyApiConfigLoaded() {
+async function ensureSpotifyApiConfigLoaded(): Promise<SpotifyApiConfig | null> {
   try {
-    await accountsApi.getSpotifyApiConfig()
+    return await accountsApi.getSpotifyApiConfig()
   } catch (e) {
     console.warn('Failed to preload Spotify settings:', e)
+    return null
   }
 }
 
@@ -2457,8 +2464,23 @@ async function connectServiceFromCard(serviceId: string) {
   authLoading.value = serviceId
 
   try {
-    // S196: hydrate DB credential cache before the OAuth window opens.
-    if (serviceId === 'spotify') await ensureSpotifyApiConfigLoaded()
+    // S196/#597: Spotify needs its own API credentials. Without them the
+    // backend rejects the attempt before opening a window and reports it as a
+    // cancellation, so the button used to look mute. Check first and send the
+    // user to the credentials panel with instructions instead.
+    if (serviceId === 'spotify') {
+      const spotifyConfig = await ensureSpotifyApiConfigLoaded()
+      // #609: null significa que la LECTURA falló, no que falten credenciales:
+      // tratarlo como «sin configurar» mostraba «Missing Spotify credentials»
+      // y abría el panel con credenciales guardadas. Antes de #597 el clic
+      // seguía al backend, que sabe la respuesta real (y si de verdad faltan,
+      // su error cae en el catch de conexión); solo una lectura correcta con
+      // configured:false abre el panel de credenciales.
+      if (spotifyConfig !== null && !spotifyConfig.configured) {
+        handleSpotifyCredentialsError()
+        return
+      }
+    }
     const started = await accountsApi.startAccountLogin(serviceId)
     const { outcome, payload } = await awaitLoginOutcome(started.profile_key)
 

@@ -1151,7 +1151,7 @@ async fn run_tidal_pkce_attempt(
                 }
             })
             .build();
-    if built.is_err() {
+    let Ok(window) = built else {
         finalize_attempt(
             &profile_key,
             AttemptOutcome::Failed,
@@ -1160,7 +1160,8 @@ async fn run_tidal_pkce_attempt(
         )
         .await;
         return;
-    }
+    };
+    present_login_window(&window);
     emit_login_started("tidal", &profile_key);
     let deadline = tokio::time::Instant::now() + TIDAL_PKCE_TIMEOUT;
 
@@ -1439,6 +1440,26 @@ async fn run_spotify_attempt(
 pub(crate) const LOGIN_WINDOW_WIDTH: f64 = 1120.0;
 pub(crate) const LOGIN_WINDOW_HEIGHT: f64 = 820.0;
 
+/// Título nativo que debe publicar un cambio de `document.title` de la ventana
+/// de login: SOLO el eco del artefacto. Tauri no sincroniza `document.title`
+/// con el título nativo salvo que se registre un manejador
+/// (`on_document_title_changed`); sin él, el sondeo encontraba el token y lo
+/// escribía en `document.title`, pero `window.title()` seguía devolviendo
+/// «Connect Qobuz» y la captura no terminaba nunca (#599).
+fn artifact_native_title(document_title: &str) -> Option<&str> {
+    document_title
+        .starts_with(ARTIFACT_TITLE_PREFIX)
+        .then_some(document_title)
+}
+
+/// Trae al frente la ventana de login recién creada (#600): algunos gestores de
+/// ventanas la abren detrás de la app y el usuario cree que el botón falló.
+pub(crate) fn present_login_window(window: &tauri::WebviewWindow) {
+    let _ = window.show();
+    let _ = window.unminimize();
+    let _ = window.set_focus();
+}
+
 /// Abre la ventana de webview del intento con su perfil provisional.
 fn build_login_window(
     app: &tauri::AppHandle,
@@ -1455,13 +1476,23 @@ fn build_login_window(
             .min_inner_size(420.0, 560.0)
             .resizable(true)
             .closable(true)
-            .data_directory(data_directory.to_path_buf());
+            .data_directory(data_directory.to_path_buf())
+            // El eco del artefacto viaja por `document.title`; sin este
+            // manejador el título nativo nunca cambia y `poll_js_artifact`
+            // lee siempre el título inicial de la ventana (#599).
+            .on_document_title_changed(|window, document_title| {
+                if let Some(native_title) = artifact_native_title(&document_title) {
+                    let _ = window.set_title(native_title);
+                }
+            });
     if let Some(script) = init_script {
         builder = builder.initialization_script(script);
     }
-    builder
+    let window = builder
         .build()
-        .map_err(|e| format!("Failed to create login window: {}", e))
+        .map_err(|e| format!("Failed to create login window: {}", e))?;
+    present_login_window(&window);
+    Ok(window)
 }
 
 fn emit_login_started(service: &str, profile_key: &str) {
@@ -1900,6 +1931,26 @@ mod tests {
         let value: Value =
             serde_json::from_str(title.strip_prefix(ARTIFACT_TITLE_PREFIX).unwrap()).unwrap();
         assert_eq!(value["user_auth_token"], "q".repeat(20));
+    }
+
+    #[test]
+    fn el_eco_del_artefacto_sube_al_titulo_nativo_y_el_titulo_de_la_pagina_no() {
+        // Fixture: el título que el sondeo escribe al encontrar el token. Es el
+        // único que debe republicarse como título nativo; sin esta publicación
+        // `window.title()` nunca ve el eco y la captura no termina (#599).
+        let artifact = format!(
+            "{}{{\"user_auth_token\":\"{}\"}}",
+            ARTIFACT_TITLE_PREFIX,
+            "q".repeat(24)
+        );
+        assert_eq!(artifact_native_title(&artifact), Some(artifact.as_str()));
+        // Un título honesto de Qobuz (o de cualquier página) no se toca.
+        assert_eq!(artifact_native_title("Qobuz — Music"), None);
+        assert_eq!(artifact_native_title(""), None);
+        // Y lo que el sondeo lee del título nativo es el artefacto completo.
+        let echoed: Value =
+            serde_json::from_str(artifact.strip_prefix(ARTIFACT_TITLE_PREFIX).unwrap()).unwrap();
+        assert_eq!(echoed["user_auth_token"], "q".repeat(24));
     }
 
     #[test]

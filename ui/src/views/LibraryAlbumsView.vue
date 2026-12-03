@@ -30,6 +30,7 @@ import type {
 import LibraryTabs from '@/components/LibraryTabs.vue'
 import TrackCover from '@/components/TrackCover.vue'
 import { useVirtualWindow } from '@/composables/useVirtualWindow'
+import { useScrollMemory } from '@/composables/useScrollMemory'
 import { pageQueryKey, usePagedQueryCache } from '@/composables/usePagedQueryCache'
 import { onLibraryPagesInvalidated } from '@/composables/libraryCacheInvalidation'
 import { useLibraryCacheInvalidation } from '@/composables/useLibraryCacheInvalidation'
@@ -220,6 +221,8 @@ const {
   },
 })
 
+const { restore: restoreScrollPosition } = useScrollMemory(containerRef, '/library/albums')
+
 const isEmpty = computed(() => !loading.value && !error.value && albums.value.length === 0)
 
 function openAlbum(albumId: number): void {
@@ -261,6 +264,8 @@ onMounted(async () => {
     })
     .catch(() => undefined)
   await loadPage(true)
+  // #602: volver del detalle remonta la vista; devolver el scroll guardado.
+  restoreScrollPosition()
 })
 </script>
 

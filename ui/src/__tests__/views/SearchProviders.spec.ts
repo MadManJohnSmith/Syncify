@@ -442,7 +442,8 @@ describe('SearchView — pestaña Proveedores (P10b #409)', () => {
                 serviceId: 2,
                 accountId: 7,
                 label: 'One More Time',
-                qualityPreference: 'lossless',
+                // #606: sin topes, el job pide la mejor calidad disponible.
+                qualityPreference: 'hires',
                 allowFallback: true,
                 items: [{
                     serviceTrackId: 'q-track-1',
@@ -461,6 +462,38 @@ describe('SearchView — pestaña Proveedores (P10b #409)', () => {
         expect(row).not.toBeNull();
         expect(row?.getAttribute('data-terminal')).toBe('false');
         expect(row?.textContent).toContain('One More Time');
+    });
+
+    it('respeta el tope de calidad del proveedor al descargar del catálogo', async () => {
+        await openProviders('daft punk');
+
+        const calls: Call[] = [];
+        mockInvoke((cmd, args) => {
+            calls.push({ cmd, args });
+            if (cmd === 'get_accounts') return [];
+            if (cmd === 'get_global_max_quality') return 'any';
+            if (cmd === 'get_quality_preferences') {
+                return [
+                    { service_name: 'qobuz', max_quality: 'lossless' },
+                    { service_name: 'tidal', max_quality: 'master' },
+                ];
+            }
+            if (cmd === 'create_catalog_download_job') {
+                return { jobId: 64, accountId: 7, requested: 1, skipped: 0 };
+            }
+            return null;
+        });
+
+        first('catalog-download-track')!.click();
+        await flushPromises();
+
+        const jobCall = calls.find(call => call.cmd === 'create_catalog_download_job');
+        expect(jobCall?.args).toMatchObject({
+            request: {
+                serviceId: 2,
+                qualityPreference: 'lossless',
+            },
+        });
     });
 
     it('descarga un álbum del catálogo con todas sus pistas en el mismo job', async () => {

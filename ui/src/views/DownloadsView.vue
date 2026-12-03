@@ -42,7 +42,7 @@
         >
           <span class="material-symbols-outlined text-[15px] text-success">check_circle</span>
           <span>Completed:</span>
-          <strong class="font-bold text-gray-900 dark:text-white">{{ queueStats?.completed ?? completedItemsCount }}</strong>
+          <strong class="font-bold text-gray-900 dark:text-white">{{ totalCompletedCount }}</strong>
         </button>
 
         <!-- Failed Pill -->
@@ -53,7 +53,7 @@
         >
           <span class="material-symbols-outlined text-[15px] text-error">cancel</span>
           <span>Failed:</span>
-          <strong class="font-bold text-gray-900 dark:text-white">{{ queueStats?.failed ?? failedItemsCount }}</strong>
+          <strong class="font-bold text-gray-900 dark:text-white">{{ totalFailedCount }}</strong>
         </button>
 
         <div class="h-5 w-px bg-gray-200 dark:bg-border-dark mx-1 hidden sm:block"></div>
@@ -104,7 +104,7 @@
         <div class="flex items-center gap-3 flex-1 min-w-[260px]">
           <div class="flex items-center gap-2 text-xs font-semibold text-gray-700 dark:text-gray-300 shrink-0">
             <span class="material-symbols-outlined text-[18px] text-primary">download</span>
-            <span>Queue: <strong class="text-gray-900 dark:text-white">{{ completedItemsCount }}</strong>/<strong class="text-gray-900 dark:text-white">{{ totalItemCount }}</strong> completed</span>
+            <span>Queue: <strong class="text-gray-900 dark:text-white">{{ totalCompletedCount }}</strong>/<strong class="text-gray-900 dark:text-white">{{ statsTotalCount }}</strong> completed</span>
             <span v-if="searchQuery.trim()" class="text-[11px] text-primary font-medium">
               ({{ matchingCount }} match)
             </span>
@@ -150,9 +150,9 @@
           </button>
 
           <!-- Retry Failed -->
-          <button 
-            @click="retryFailed" 
-            :disabled="isProcessing || failedItemsCount === 0" 
+          <button
+            @click="retryFailed"
+            :disabled="isProcessing || totalFailedCount === 0"
             class="flex items-center gap-1.5 px-3 py-1.5 bg-amber-500/10 border border-amber-500/30 hover:bg-amber-500/20 text-amber-600 dark:text-amber-400 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-xs"
             title="Retry failed downloads"
           >
@@ -619,11 +619,11 @@
           <button @click="showCompleted = !showCompleted" class="flex items-center gap-2.5 group">
             <span :class="['material-symbols-outlined text-[18px] text-gray-400 transition-transform', showCompleted ? 'rotate-0' : '-rotate-90']">expand_more</span>
             <h2 class="text-base font-bold text-gray-900 dark:text-white group-hover:text-primary transition-colors">Completed</h2>
-            <span class="px-2 py-0.5 rounded-full bg-success/10 text-success text-xs font-bold">{{ filteredCompletedItems.length }}</span>
+            <span class="px-2 py-0.5 rounded-full bg-success/10 text-success text-xs font-bold">{{ searchQuery.trim() ? filteredCompletedItems.length : totalCompletedCount }}</span>
           </button>
-          <button @click="clearCompleted" :disabled="completedItemsRaw.length === 0 || isProcessing" class="text-xs font-semibold text-text-secondary hover:text-error transition-colors disabled:opacity-50">Clear All</button>
+          <button @click="clearCompleted" :disabled="totalCompletedCount === 0 || isProcessing" class="text-xs font-semibold text-text-secondary hover:text-error transition-colors disabled:opacity-50">Clear All</button>
         </div>
-        
+
         <Transition name="collapse">
           <div v-if="showCompleted" class="border border-gray-200 dark:border-border-dark rounded-xl bg-white dark:bg-surface-dark overflow-hidden shadow-sm">
             <div v-if="filteredCompletedItems.length === 0" class="p-6 text-center text-text-secondary text-xs">
@@ -632,8 +632,8 @@
 
             <!-- Completed Items (compact windowed list) -->
             <div v-else class="divide-y divide-gray-100 dark:divide-border-dark/50 max-h-[380px] overflow-y-auto custom-scrollbar">
-              <div 
-                v-for="item in visibleCompletedSlice" 
+              <div
+                v-for="item in visibleCompletedSlice"
                 :key="item.id"
                 class="flex flex-col"
               >
@@ -645,7 +645,7 @@
                     :alt="item.album || item.title"
                     size-class="w-9 h-9"
                   />
-                  
+
                   <!-- Track Info -->
                   <div class="flex-1 min-w-0">
                     <p class="text-xs font-semibold text-gray-900 dark:text-white truncate">{{ item.title }}</p>
@@ -659,14 +659,14 @@
                       Delivered {{ item.effectiveQualityLabel }}
                     </p>
                   </div>
-                  
+
                   <!-- Badges -->
                   <span :class="['px-1.5 py-0.5 rounded text-[9px] font-bold uppercase shrink-0', item.serviceBadgeClass]">{{ item.service }}</span>
                   <span :class="['px-1.5 py-0.5 rounded text-[9px] font-bold shrink-0', item.qualityBadgeClass]">{{ item.quality }}</span>
-                  
+
                   <!-- Completion Time -->
                   <span class="text-xs text-text-secondary w-20 text-right shrink-0">{{ item.completedAt }}</span>
-                  
+
                   <!-- Success Icon -->
                   <span class="material-symbols-outlined text-[18px] text-success shrink-0">check_circle</span>
                   
@@ -784,13 +784,14 @@
                 </div>
               </div>
 
-              <!-- Load more completed if large list -->
-              <button 
-                v-if="completedLimit < filteredCompletedItems.length" 
-                @click="completedLimit += 50"
+              <!-- Load more completed: revela 50 más de la ventana y trae la
+                   página siguiente del historial si la ventana se agotó (#601). -->
+              <button
+                v-if="completedLimit < filteredCompletedItems.length || (!searchQuery.trim() && totalCompletedCount > filteredCompletedItems.length && !completedExhausted)"
+                @click="showMoreHistory('complete')"
                 class="w-full py-2.5 text-xs font-semibold text-primary hover:text-primary-hover hover:bg-primary/5 transition-colors border-t border-gray-100 dark:border-border-dark flex items-center justify-center gap-1"
               >
-                <span>Show More ({{ (filteredCompletedItems.length - completedLimit).toLocaleString() }} remaining)</span>
+                <span>Show More ({{ Math.max(0, totalCompletedCount - completedLimit).toLocaleString() }} remaining)</span>
                 <span class="material-symbols-outlined text-[16px]">expand_more</span>
               </button>
             </div>
@@ -803,16 +804,16 @@
         <div class="flex items-center justify-between mb-3">
           <div class="flex items-center gap-2.5">
             <h2 class="text-base font-bold text-gray-900 dark:text-white">Failed</h2>
-            <span class="px-2 py-0.5 rounded-full bg-error/10 text-error text-xs font-bold">{{ filteredFailedItems.length }}</span>
+            <span class="px-2 py-0.5 rounded-full bg-error/10 text-error text-xs font-bold">{{ searchQuery.trim() ? filteredFailedItems.length : totalFailedCount }}</span>
           </div>
           <div class="flex items-center gap-3">
             <button
               @click="clearFailed"
-              :disabled="isProcessing || failedItemsCount === 0"
+              :disabled="isProcessing || totalFailedCount === 0"
               class="text-xs font-semibold text-text-secondary hover:text-error transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             >Clear All</button>
             <button
-              v-if="filteredFailedItems.length > 0"
+              v-if="totalFailedCount > 0"
               @click="retryFailed"
               :disabled="isProcessing"
               class="flex items-center gap-1.5 px-3 py-1 bg-amber-500/10 border border-amber-500/30 hover:bg-amber-500/20 text-amber-600 dark:text-amber-400 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
@@ -1008,13 +1009,14 @@
             </div>
           </div>
 
-          <!-- Show more failed if large list -->
-          <button 
-            v-if="failedLimit < filteredFailedItems.length" 
-            @click="failedLimit += 50"
+          <!-- Show more failed: misma ventana y página siguiente que las
+               completadas (#601). -->
+          <button
+            v-if="failedLimit < filteredFailedItems.length || (!searchQuery.trim() && totalFailedCount > filteredFailedItems.length && !failedExhausted)"
+            @click="showMoreHistory('failed')"
             class="w-full py-2.5 text-xs font-semibold text-primary hover:text-primary-hover hover:bg-primary/5 transition-colors border border-gray-200 dark:border-border-dark rounded-xl flex items-center justify-center gap-1"
           >
-            <span>Show More Failed ({{ (filteredFailedItems.length - failedLimit).toLocaleString() }} remaining)</span>
+            <span>Show More Failed ({{ Math.max(0, totalFailedCount - failedLimit).toLocaleString() }} remaining)</span>
             <span class="material-symbols-outlined text-[16px]">expand_more</span>
           </button>
         </div>
@@ -1161,7 +1163,7 @@
 // FE-PERF-01: nombre explícito — el `include` de <KeepAlive> (App.vue /
 // keepAliveViews.ts) filtra por `name`, y debe coincidir exactamente.
 defineOptions({ name: 'DownloadsView' })
-import { ref, shallowRef, computed, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
+import { ref, shallowRef, computed, watch, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useToast } from '@/composables/useToast'
 // R13: unified confirm (previously the native plugin-dialog, outside the window).
@@ -1344,6 +1346,11 @@ function getActivePhaseLabel(item: DownloadItemForPhase): string {
 const ROW_HEIGHT = 60 // px per virtual queue item
 const OVERSCAN = 10   // extra rows above and below visible area
 const PROGRESS_THROTTLE_MS = 250 // Max 4 IPC updates/sec per track
+// #601: ventana del historial por estado. Leer la cola entera (hasta 50.000
+// filas) costaba ~3 s de IPC por apertura y cada reactivación de KeepAlive
+// repetía la lectura; la vista pinta 50+50 filas de historial y los contadores
+// reales ya vienen de get_queue_stats.
+const HISTORY_PAGE = 250
 
 function formatBytes(bytes: number | undefined | null): string {
   if (!bytes || bytes <= 0) return '0 B'
@@ -1547,6 +1554,10 @@ async function handleRetryJob(jobId: number) {
     resetJobProgress(jobId)
     replaceJob(job)
     toast.success('Retrying failed tracks', `Only the failed tracks of job #${jobId} were requeued.`)
+    // #609-A4: el reintento reencola filas conservando su id; si quedaron por
+    // debajo del watermark de la última lectura, hay que releer el conjunto de
+    // trabajo (activos + en cola) y no solo ids mayores.
+    void fetchNewRows(true)
   } catch (e) {
     toast.error('Could not retry the job', String(e))
   } finally {
@@ -1601,6 +1612,27 @@ const showQueueDetails = ref(false)
 const showSecondaryMenu = ref(false)
 const completedLimit = ref(50)
 const failedLimit = ref(50)
+/** El historial cargado agotó lo que el backend tiene de ese estado. */
+const completedExhausted = ref(false)
+const failedExhausted = ref(false)
+/**
+ * #609-A2: cursor del historial por estado — el id máximo de la ÚLTIMA PÁGINA
+ * REALMENTE CARGADA, no el máximo id de lo que la vista tiene. Una descarga
+ * activa con id alto que termina en vivo entraría en completadas y adelantaría
+ * el cursor, saltándose las filas intermedias; y una respuesta vacía derivada
+ * de ese cursor falso marcaría el historial agotado por error.
+ */
+let completedHistoryCursor = 0
+let failedHistoryCursor = 0
+/**
+ * #609-A3: generación del historial. Se incrementa cuando el historial se
+ * limpia o se reemplaza; una respuesta de «Show More» en vuelo que capturó una
+ * generación anterior se descarta al volver.
+ */
+let historyGeneration = 0
+function bumpHistoryGeneration() {
+  historyGeneration += 1
+}
 
 // Settings panel state
 const showSettingsPanel = ref(false)
@@ -1846,6 +1878,18 @@ const failedItemsCount = computed(() => failedItemsRaw.value.length)
 
 const filteredFailedItems = computed(() => failedItemsRaw.value.filter(matchesSearch))
 
+// #601: con el historial en ventana, los contadores visibles son los reales
+// (get_queue_stats); lo cargado solo puede superarlos durante los ~400 ms que
+// tarda el refresco de tarjetas tras un evento de progreso, y max() cubre ese
+// hueco sin retroceder el contador delante del usuario.
+const totalCompletedCount = computed(() =>
+  Math.max(queueStats.value?.completed ?? 0, completedItemsRaw.value.length)
+)
+const totalFailedCount = computed(() =>
+  Math.max(queueStats.value?.failed ?? 0, failedItemsRaw.value.length)
+)
+const statsTotalCount = computed(() => queueStats.value?.total ?? totalItemCount.value)
+
 const visibleFailedSlice = computed(() =>
   filteredFailedItems.value.slice(0, failedLimit.value).map(mapFailedItem)
 )
@@ -1854,11 +1898,15 @@ const visibleFailedSlice = computed(() =>
 // Summary counts
 const totalItemCount = computed(() => currentQueueItems().length)
 const matchingCount = computed(() => {
+  // La búsqueda recorre lo cargado (#601): activos y en cola completos, el
+  // historial en su ventana. El resto del historial no está en memoria.
   return filteredActiveDownloads.value.length + filteredQueueItems.value.length + filteredCompletedItems.value.length + filteredFailedItems.value.length
 })
 
 const filterTabs = computed(() => [
-  { value: 'all' as const, label: 'All', icon: 'list', count: currentQueueItems().length },
+  // All cuenta la cola real (stats); Completed y Failed cuentan lo cargado:
+  // la pestaña dice lo que vas a ver, la píldora de arriba dice el total.
+  { value: 'all' as const, label: 'All', icon: 'list', count: statsTotalCount.value },
   { value: 'active' as const, label: 'Active', icon: 'sync', count: activeDownloads.value.length },
   { value: 'queued' as const, label: 'Queued', icon: 'schedule', count: queuedCount.value },
   { value: 'completed' as const, label: 'Completed', icon: 'check_circle', count: completedItemsCount.value },
@@ -1882,9 +1930,9 @@ const successRate = computed<number>(() => {
   if (queueStats.value && typeof queueStats.value.success_rate === 'number') {
     return Math.round(queueStats.value.success_rate * 10) / 10
   }
-  const finished = completedItemsCount.value + failedItemsCount.value
+  const finished = totalCompletedCount.value + totalFailedCount.value
   if (finished === 0) return 100.0
-  return Math.round((completedItemsCount.value / finished) * 1000) / 10
+  return Math.round((totalCompletedCount.value / finished) * 1000) / 10
 })
 
 const formattedThroughput = computed<string>(() => {
@@ -1943,9 +1991,10 @@ const eligibleQueueTotal = computed(() => {
 })
 
 const overallProgress = computed(() => {
-  const denominator = totalItemCount.value || queueStats.value?.total || 0
+  // #601: denominador y completadas reales (stats), no la ventana cargada.
+  const denominator = statsTotalCount.value || totalItemCount.value || queueStats.value?.total || 0
   if (denominator === 0) return 0
-  const completedPart = completedItemsCount.value * 100
+  const completedPart = totalCompletedCount.value * 100
   const activePart = activeDownloads.value.reduce((acc, item) => {
     const p = item.percent !== null && item.percent !== undefined ? item.percent : (item.progress || 0)
     return acc + Math.min(100, Math.max(0, p))
@@ -2084,9 +2133,11 @@ async function refreshStats() {
 const REFRESH_DEBOUNCE_MS = 400
 let viewActive = false
 // 'stats': tarjetas y worker. 'new': además, las filas posteriores a la última
-// conocida y los jobs (sin releer la cola entera). 'full': todo, con auditoría.
-type RefreshKind = 'stats' | 'new' | 'full'
-const REFRESH_RANK: Record<RefreshKind, number> = { stats: 1, new: 2, full: 3 }
+// conocida y los jobs (sin releer la cola entera). 'new-work': además de esas,
+// el conjunto de trabajo completo (#609-A4: un reintento reencola filas con id
+// menor que el watermark y `id > ?` no las trae). 'full': todo, con auditoría.
+type RefreshKind = 'stats' | 'new' | 'new-work' | 'full'
+const REFRESH_RANK: Record<RefreshKind, number> = { stats: 1, new: 2, 'new-work': 3, full: 4 }
 let pendingRefresh: RefreshKind | null = null
 let refreshTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -2123,23 +2174,39 @@ async function runPendingRefresh() {
   const kind = pendingRefresh
   pendingRefresh = null
   if (kind === 'full') await fetchData()
-  else if (kind === 'new') await fetchNewRows()
+  else if (kind === 'new' || kind === 'new-work') await fetchNewRows(kind === 'new-work')
   else if (kind === 'stats') await refreshStats()
 }
 
-/** Filas que la vista aún no tiene, más tarjetas y jobs. */
-async function fetchNewRows() {
+/**
+ * Filas que la vista aún no tiene, más tarjetas y jobs.
+ *
+ * #609-A4: con `includeWorkingSet`, además releer activos y en cola sin
+ * filtro de id. Un reintento reencola filas conservando su id; si quedó por
+ * debajo del watermark de la última lectura, `id > ?` no las trae nunca y la
+ * fila desaparecería de la vista.
+ */
+async function fetchNewRows(includeWorkingSet = false) {
   const known = rawQueueItems.value
   const lastKnownId = known.reduce((max, item) => (item.id > max ? item.id : max), 0)
   try {
-    const [rows] = await Promise.all([
+    const workingRead: Promise<EnrichedQueueItem[][]> = includeWorkingSet
+      ? Promise.all([queueApi.getQueue('downloading'), queueApi.getQueue('queued')])
+      : Promise.resolve([])
+    const [rows, working] = await Promise.all([
       queueApi.getQueue(undefined, 50000, lastKnownId),
+      workingRead,
       refreshStats(),
       loadJobs(),
     ])
     const knownIds = new Set(known.map(item => item.id))
     const fresh = applyTerminalSeen(rows.filter(item => !knownIds.has(item.id)))
-    if (fresh.length > 0) {
+    if (includeWorkingSet) {
+      // La copia recién leída manda (mergeQueueRows: el último grupo gana);
+      // terminalSeen se aplica después, sobre las copias ganadoras.
+      rawQueueItems.value = applyTerminalSeen(mergeQueueRows(known, ...working, fresh))
+      progressTick.value += 1
+    } else if (fresh.length > 0) {
       rawQueueItems.value = [...known, ...fresh]
       progressTick.value += 1
     }
@@ -2155,19 +2222,48 @@ function cancelScheduledRefresh() {
   }
 }
 
+/**
+ * #601: une las lecturas por estado en una cola sin duplicados. Dos consultas
+ * concurrentes pueden ver la misma fila en dos estados (cambió de estado
+ * entre ambas): manda la última copia, la instantánea más reciente.
+ */
+function mergeQueueRows(...groups: EnrichedQueueItem[][]): EnrichedQueueItem[] {
+  const byId = new Map<number, EnrichedQueueItem>()
+  for (const group of groups) {
+    for (const row of group) byId.set(row.id, row)
+  }
+  return [...byId.values()]
+}
+
 // Fetch data
+// #601: activos y en cola se leen completos (el conjunto de trabajo real);
+// el historial completado/fallido llega en ventana de HISTORY_PAGE filas por
+// estado: la vista pinta 50 por sección y los contadores reales están en
+// get_queue_stats. Leer la cola entera costaba ~3 s de IPC con una cola de
+// 38.000 filas y se repetía en cada reactivación de KeepAlive.
 async function fetchData() {
   loading.value = true
   loadError.value = null
+  // #609-A3: la lectura reemplaza el historial cargado; una página de «Show
+  // More» en vuelo que llegue después ya no pertenece.
+  bumpHistoryGeneration()
   try {
-    const [queue, stats, worker, audit] = await Promise.all([
-      queueApi.getQueue(undefined, 50000),
+    const [active, queued, failed, completed, stats, worker, audit] = await Promise.all([
+      queueApi.getQueue('downloading'),
+      queueApi.getQueue('queued'),
+      queueApi.getQueue('failed', HISTORY_PAGE, undefined, true),
+      queueApi.getQueue('complete', HISTORY_PAGE, undefined, true),
       queueApi.getQueueStats(),
       queueApi.getWorkerStatus(),
       auditDownloadQueue().catch(() => null),
     ])
 
-    rawQueueItems.value = applyTerminalSeen(queue)
+    rawQueueItems.value = applyTerminalSeen(mergeQueueRows(active, queued, failed, completed))
+    completedExhausted.value = completed.length < HISTORY_PAGE
+    failedExhausted.value = failed.length < HISTORY_PAGE
+    // #609-A2: el cursor nace de la página cargada, no de la vista completa.
+    completedHistoryCursor = completed.reduce((max, item) => (item.id > max ? item.id : max), 0)
+    failedHistoryCursor = failed.reduce((max, item) => (item.id > max ? item.id : max), 0)
     applyQueueStats(stats)
     workerStatus.value = worker
     if (audit) {
@@ -2182,6 +2278,102 @@ async function fetchData() {
     loading.value = false
   }
 }
+
+/**
+ * #601: «Show More» de una sección del historial. Revela 50 filas más de la
+ * ventana cargada y, cuando la ventana se agota y el backend tiene más,
+ * pide la página siguiente.
+ */
+async function showMoreHistory(status: 'complete' | 'failed') {
+  const isCompleted = status === 'complete'
+  if (isCompleted) completedLimit.value += 50
+  else failedLimit.value += 50
+
+  const loaded = isCompleted ? completedItemsRaw.value : failedItemsRaw.value
+  const exhausted = isCompleted ? completedExhausted : failedExhausted
+  const total = isCompleted ? totalCompletedCount.value : totalFailedCount.value
+  if (exhausted.value || loaded.length === 0 || loaded.length >= total) return
+  await fetchNextHistoryPage(status)
+}
+
+/** Una petición de página del historial por estado en vuelo: dos «Show More»
+ * concurrentes (o un «Show More» y el relleno de búsqueda) comparten la misma
+ * promesa y el cursor avanza una sola vez, sin saltarse páginas. */
+const historyPageInFlight: Partial<Record<'complete' | 'failed', Promise<boolean>>> = {}
+
+function fetchNextHistoryPage(status: 'complete' | 'failed'): Promise<boolean> {
+  const inFlight = historyPageInFlight[status]
+  if (inFlight) return inFlight
+  const job = doFetchHistoryPage(status).finally(() => {
+    delete historyPageInFlight[status]
+  })
+  historyPageInFlight[status] = job
+  return job
+}
+
+/**
+ * Trae la página siguiente de un estado del historial con el cursor guardado
+ * de la última página cargada (#609-A2). Devuelve true si trajo filas; una
+ * página corta marca el historial agotado para ese estado.
+ */
+async function doFetchHistoryPage(status: 'complete' | 'failed'): Promise<boolean> {
+  const isCompleted = status === 'complete'
+  const exhausted = isCompleted ? completedExhausted : failedExhausted
+  const cursor = () => (isCompleted ? completedHistoryCursor : failedHistoryCursor)
+  // #609-A3: si el historial se limpia o se reemplaza mientras la página vuela,
+  // la respuesta ya no pertenece y se descarta entera.
+  const generation = historyGeneration
+  try {
+    const fresh = applyTerminalSeen(await queueApi.getQueue(status, HISTORY_PAGE, cursor(), true))
+    if (generation !== historyGeneration) return false
+    if (fresh.length < HISTORY_PAGE) exhausted.value = true
+    if (fresh.length > 0) {
+      const maxId = fresh.reduce((max, item) => (item.id > max ? item.id : max), 0)
+      if (isCompleted) completedHistoryCursor = Math.max(completedHistoryCursor, maxId)
+      else failedHistoryCursor = Math.max(failedHistoryCursor, maxId)
+      const known = new Set(currentQueueItems().map(item => item.id))
+      const add = fresh.filter(item => !known.has(item.id))
+      if (add.length > 0) {
+        rawQueueItems.value = [...rawQueueItems.value, ...add]
+        progressTick.value += 1
+      }
+    }
+    return fresh.length > 0
+  } catch (e) {
+    console.error('Failed to load more queue history:', e)
+    return false
+  }
+}
+
+/**
+ * #609-A5: con búsqueda activa, el historial en ventana haría que la búsqueda
+ * dijera «No completed downloads yet» sobre filas que simplemente no están
+ * cargadas. Al activar la búsqueda se cargan las páginas restantes de ambos
+ * estados, una sola vez y con el mismo cursor; la porción pintada sigue
+ * limitada por completedLimit/failedLimit.
+ */
+let historySearchBackfill: Promise<void> | null = null
+
+function backfillHistoryForSearch() {
+  if (!searchQuery.value.trim() || historySearchBackfill) return
+  const generation = historyGeneration
+  historySearchBackfill = (async () => {
+    for (const status of ['complete', 'failed'] as const) {
+      const exhausted = status === 'complete' ? completedExhausted : failedExhausted
+      while (!exhausted.value) {
+        if (generation !== historyGeneration) return
+        const got = await fetchNextHistoryPage(status)
+        if (!got) break
+      }
+    }
+  })().finally(() => {
+    historySearchBackfill = null
+  })
+}
+
+watch(searchQuery, (query) => {
+  if (query.trim()) backfillHistoryForSearch()
+})
 
 /**
  * Handle progress event with max 4 updates/sec per track throttling and live telemetry calculation
@@ -2253,9 +2445,13 @@ function handleProgressEvent(event: DownloadProgressEventPayload | null | undefi
 
   const item = rawQueueItems.value.find(q => q.id === queueId)
   // Una fila que la vista no tiene (job lanzado desde otra vista, o encolado
-  // después de la última lectura) solo aparece releyendo la cola.
+  // después de la última lectura) solo aparece releyendo la cola. Si su id no
+  // supera el watermark de lo conocido, `id > ?` no la trae nunca (#609-A4:
+  // filas reencoladas por un reintento): hace falta releer el conjunto de
+  // trabajo, activos y en cola completos.
   if (!item) {
-    requestRefresh('new')
+    const lastKnownId = rawQueueItems.value.reduce((max, q) => (q.id > max ? q.id : max), 0)
+    requestRefresh(lastKnownId > 0 && queueId <= lastKnownId ? 'new-work' : 'new')
   } else if (isTerminal) {
     requestRefresh('stats')
   }
@@ -2391,7 +2587,7 @@ async function togglePause() {
 
 async function clearCompleted() {
   if (isProcessing.value) return
-  const count = completedItemsRaw.value.length
+  const count = totalCompletedCount.value
   if (count === 0) return
   const confirmed = await confirm(`Clear ${count.toLocaleString()} completed downloads from the queue? Downloaded files will remain on disk.`, {
     title: 'Clear Completed Downloads',
@@ -2401,6 +2597,9 @@ async function clearCompleted() {
 
   isProcessing.value = true
   try {
+    // #609-A3: el historial cambia ya; una página de «Show More» en vuelo que
+    // llegue después de la limpieza se descarta.
+    bumpHistoryGeneration()
     await queueApi.clearQueue('complete')
     await fetchData()
     toast.success('Completed downloads cleared')
@@ -2457,6 +2656,8 @@ async function showInFolder(trackId: number) {
 async function retryFailed() {
   isProcessing.value = true
   try {
+    // #609-A3: el historial de fallidos cambia ya; ver clearCompleted.
+    bumpHistoryGeneration()
     await queueApi.retryAllFailed()
     lastProgressTimestamps.clear()
     // Las filas reencoladas no deben volver a pintarse con su fallo anterior.
@@ -2473,7 +2674,7 @@ async function retryFailed() {
 // the dialog are the total failed downloads, not the subset that passes the search filter.
 async function clearFailed() {
   if (isProcessing.value) return
-  const count = failedItemsCount.value
+  const count = totalFailedCount.value
   if (count === 0) return
   const confirmed = await confirm(`Are you sure you want to clear all ${count.toLocaleString()} failed downloads?`, {
     title: 'Clear Failed Downloads',
@@ -2483,6 +2684,8 @@ async function clearFailed() {
 
   isProcessing.value = true
   try {
+    // #609-A3: el historial de fallidos cambia ya; ver clearCompleted.
+    bumpHistoryGeneration()
     await queueApi.clearAllFailed()
     lastProgressTimestamps.clear()
     await fetchData()
@@ -2503,6 +2706,8 @@ async function clearHistory() {
 
   isProcessing.value = true
   try {
+    // #609-A3: el historial entero cambia ya; ver clearCompleted.
+    bumpHistoryGeneration()
     const cleared = await queueApi.clearDownloadHistory()
     lastProgressTimestamps.clear()
     await fetchData()

@@ -94,6 +94,9 @@ export interface SubscriptionValidity {
     valid_until: string | null
     /** Última lectura del proveedor, o null si nunca se leyó. */
     checked_at: string | null
+    /** Plan publicado por el proveedor (Spotify: `premium`/`free`), o null
+     *  cuando no lo publicó. Nunca se inventa. */
+    plan: string | null
     /** Falso cuando la cuenta ya no recibe descargas por vigencia. */
     routes_downloads: boolean
 }

@@ -2083,6 +2083,7 @@ async fn spotify_pkce_inner(
         tracing::warn!(stage = "window_build", error_kind = %std::any::type_name_of_val(&e), "Spotify auth window build failed");
         "Failed to create Spotify auth window".to_string()
     })?;
+    super::account_login::present_login_window(&auth_window);
     tracing::info!(stage = "window_created", "Spotify auth window ready");
 
     let timeout_duration = std::time::Duration::from_secs(300);

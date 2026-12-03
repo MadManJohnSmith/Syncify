@@ -195,3 +195,15 @@ pub async fn has_running_run(db: &sqlx::SqlitePool, account_id: i64) -> Result<b
     .map_err(|e| format!("sync run persistence error: {}", e))?;
     Ok(count > 0)
 }
+
+/// ¿Hay alguna corrida viva, de cualquier cuenta? #604: es la señal con la que
+/// la cola de descargas explica un bloqueo de base de datos al usuario
+/// («no se puede descargar mientras se sincroniza») sin exponer el código
+/// SQLite. Lectura en WAL: nunca se bloquea con los escritores del sync.
+pub async fn has_any_running_run(db: &sqlx::SqlitePool) -> Result<bool, String> {
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sync_runs WHERE status = 'running'")
+        .fetch_one(db)
+        .await
+        .map_err(|e| format!("sync run persistence error: {}", e))?;
+    Ok(count > 0)
+}

@@ -18,6 +18,7 @@ const PAST = '2000-01-01T00:00:00Z'
 const FUTURE = '2999-01-01T00:00:00Z'
 
 const SERVICES: Service[] = [
+  { id: 1, name: 'spotify', supports_download: 0, max_quality: 'lossy' },
   { id: 2, name: 'qobuz', supports_download: 1, max_quality: 'hires' },
   { id: 3, name: 'tidal', supports_download: 1, max_quality: 'hires' },
 ]
@@ -66,6 +67,48 @@ const ACCOUNTS: Account[] = [
     last_auth_error: null,
   },
   {
+    id: 404,
+    service_id: 1,
+    service_name: 'spotify',
+    display_name: 'Premium One',
+    email: 'premium@spotify.example',
+    is_active: true,
+    state: 'enabled',
+    last_synced: null,
+    created_at: '2026-09-05T10:00:00Z',
+    credentials_invalid: false,
+    invalid_reason: null,
+    last_auth_error: null,
+  },
+  {
+    id: 405,
+    service_id: 1,
+    service_name: 'spotify',
+    display_name: 'Free One',
+    email: 'free@spotify.example',
+    is_active: true,
+    state: 'enabled',
+    last_synced: null,
+    created_at: '2026-09-06T10:00:00Z',
+    credentials_invalid: false,
+    invalid_reason: null,
+    last_auth_error: null,
+  },
+  {
+    id: 406,
+    service_id: 1,
+    service_name: 'spotify',
+    display_name: 'No Plan',
+    email: 'noplan@spotify.example',
+    is_active: true,
+    state: 'enabled',
+    last_synced: null,
+    created_at: '2026-09-07T10:00:00Z',
+    credentials_invalid: false,
+    invalid_reason: null,
+    last_auth_error: null,
+  },
+  {
     // No validity row at all: the card must not guess one.
     id: 403,
     service_id: 2,
@@ -88,6 +131,7 @@ const VALIDITY: SubscriptionValidity[] = [
     status: 'active',
     valid_until: FUTURE,
     checked_at: '2026-11-29T10:00:00Z',
+    plan: null,
     routes_downloads: true,
   },
   {
@@ -95,6 +139,7 @@ const VALIDITY: SubscriptionValidity[] = [
     status: 'expired',
     valid_until: PAST,
     checked_at: '2026-11-29T10:00:00Z',
+    plan: null,
     routes_downloads: false,
   },
   {
@@ -102,6 +147,31 @@ const VALIDITY: SubscriptionValidity[] = [
     status: 'unknown',
     valid_until: null,
     checked_at: null,
+    plan: null,
+    routes_downloads: true,
+  },
+  {
+    account_id: 404,
+    status: 'active',
+    valid_until: null,
+    checked_at: '2026-11-29T10:00:00Z',
+    plan: 'premium',
+    routes_downloads: true,
+  },
+  {
+    account_id: 405,
+    status: 'unknown',
+    valid_until: null,
+    checked_at: '2026-11-29T10:00:00Z',
+    plan: 'free',
+    routes_downloads: true,
+  },
+  {
+    account_id: 406,
+    status: 'unknown',
+    valid_until: null,
+    checked_at: '2026-11-29T10:00:00Z',
+    plan: null,
     routes_downloads: true,
   },
 ]
@@ -121,7 +191,7 @@ function connectedStatus(name: string): ServiceStatus {
   }
 }
 
-const STATUSES: ServiceStatus[] = [connectedStatus('qobuz'), connectedStatus('tidal')]
+const STATUSES: ServiceStatus[] = [connectedStatus('spotify'), connectedStatus('qobuz'), connectedStatus('tidal')]
 
 const invokedCommands: { command: string; args: Record<string, unknown> }[] = []
 
@@ -207,6 +277,38 @@ describe('subscription validity on the account card (#445)', () => {
     // no subscription claim at all.
     expect(wrapper.find('[data-testid="account-row-403"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="account-subscription-403"]').exists()).toBe(false)
+
+    wrapper.unmount()
+  })
+
+  it('shows the plan Spotify reports instead of "not reported / not checked yet"', async () => {
+    installBackend()
+    const wrapper = await mountAccounts()
+
+    const premium = wrapper.find('[data-testid="account-subscription-404"]')
+    expect(premium.attributes('data-plan')).toBe('premium')
+    expect(premium.text()).toContain('Premium')
+    expect(premium.text()).not.toContain('Not reported')
+    expect(premium.text()).not.toContain('Not checked yet')
+
+    const free = wrapper.find('[data-testid="account-subscription-405"]')
+    expect(free.attributes('data-plan')).toBe('free')
+    expect(free.text()).toContain('Free')
+    expect(free.text()).not.toContain('Not reported')
+    expect(free.text()).not.toContain('Not checked yet')
+
+    wrapper.unmount()
+  })
+
+  it('says Spotify does not report the plan when /v1/me omits product', async () => {
+    installBackend()
+    const wrapper = await mountAccounts()
+
+    const row = wrapper.find('[data-testid="account-subscription-406"]')
+    expect(row.attributes('data-plan')).toBe('')
+    expect(row.text()).toContain('Not reported')
+    expect(row.text()).toContain('Spotify does not report the plan for this app')
+    expect(row.text()).not.toContain('Not checked yet')
 
     wrapper.unmount()
   })

@@ -149,3 +149,90 @@ describe('DownloadsView — la cola no es un ref profundo (R11)', () => {
         expect(Object.prototype.hasOwnProperty.call(seen, '__v_isRef')).toBe(false)
     });
 });
+
+describe('DownloadsView — historial en ventana (#601)', () => {
+    beforeEach(() => {
+        resetMocks();
+        vi.clearAllMocks();
+    });
+
+    function completedRows(from: number, count: number) {
+        return Array.from({ length: count }, (_, i) => ({
+            id: from + i,
+            track_id: 1000 + from + i,
+            status: 'complete',
+            target_title: `History ${from + i}`,
+            target_artist: 'Artist',
+            target_album: 'Album',
+            service_name: 'qobuz',
+            progress_percent: 100,
+            error_message: null,
+            created_at: '2026-12-01T00:00:00Z',
+            completed_at: '2026-12-01T01:00:00Z',
+        }));
+    }
+
+    /** Backend que distingue los estados: activos/en cola vacíos, historial paginado. */
+    function installWindowedBackend(secondPage: unknown[]) {
+        const calls: Array<Record<string, unknown>> = [];
+        mockInvoke((cmd, args) => {
+            const a = (args ?? {}) as Record<string, unknown>;
+            if (cmd === 'get_queue') {
+                calls.push(a);
+                const status = a.statusFilter as string;
+                if (status === 'downloading' || status === 'queued') return [];
+                if (a.afterId) return secondPage;
+                const limit = (a.limit as number) ?? 0;
+                if (status === 'failed') return completedRows(1, Math.min(limit, 0));
+                return completedRows(101, Math.min(limit, 250));
+            }
+            if (cmd === 'get_queue_stats') return { total: 300, queued: 0, downloading: 0, completed: 300, failed: 0, paused: 0 };
+            if (cmd === 'get_worker_status') return { running: true, paused: false, active_downloads: 0, max_concurrent: 3 };
+            if (cmd === 'list_download_jobs') return [];
+            return null;
+        });
+        return calls;
+    }
+
+    it('lee la cola por estados: activos/en cola completos e historial acotado', async () => {
+        const calls = installWindowedBackend([]);
+        const wrapper = mount(DownloadsView);
+        await flushPromises();
+
+        const reads = calls.filter((a) => a.statusFilter !== undefined);
+        expect(reads.map((a) => a.statusFilter)).toEqual(['downloading', 'queued', 'failed', 'complete']);
+        // El conjunto de trabajo va completo; el historial, en ventana.
+        expect(reads[0]?.limit).toBeUndefined();
+        expect(reads[1]?.limit).toBeUndefined();
+        expect(reads[2]?.limit).toBe(250);
+        expect(reads[3]?.limit).toBe(250);
+        // El contador visible de Completed es el real (stats), no lo cargado.
+        expect(wrapper.text()).toContain('300');
+        wrapper.unmount();
+    });
+
+    it('Show More revela filas cargadas y pide la página siguiente con afterId', async () => {
+        const secondPage = completedRows(351, 50);
+        const calls = installWindowedBackend(secondPage);
+        const wrapper = mount(DownloadsView);
+        await flushPromises();
+
+        // Ventana inicial: 250 cargadas, 50 pintadas. Un clic revela otras 50
+        // y, como quedan más en el backend (300 > 250), trae la página 2.
+        const showMore = wrapper.findAll('button').find((b) => b.text().includes('Show More'));
+        expect(showMore).toBeDefined();
+        await showMore!.trigger('click');
+        await flushPromises();
+
+        const pageCall = calls.find((a) => a.statusFilter === 'complete' && a.afterId);
+        expect(pageCall?.afterId).toBe(350);
+        expect(pageCall?.limit).toBe(250);
+        expect(wrapper.findAll('.completed-item').length).toBe(100);
+        // Con la segunda página ya agotada, otro clic no vuelve a pedir nada.
+        const after = calls.filter((a) => a.statusFilter === 'complete' && a.afterId).length;
+        await showMore!.trigger('click');
+        await flushPromises();
+        expect(calls.filter((a) => a.statusFilter === 'complete' && a.afterId).length).toBe(after);
+        wrapper.unmount();
+    });
+});
