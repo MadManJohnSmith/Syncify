@@ -10,6 +10,7 @@ use sqlx::{Pool, Sqlite};
 
 use super::*;
 use crate::commands::accounts::{ensure_account_can_sync_with, get_service_fallback_account_ids};
+use crate::services::account_subscription::record_subscription;
 
 const PAST: &str = "2000-01-01T00:00:00Z";
 const FUTURE: &str = "2999-01-01T00:00:00Z";
@@ -80,6 +81,15 @@ impl FakeReader {
         Self::new(Ok(Some(SubscriptionReading {
             status,
             valid_until: valid_until.map(str::to_string),
+            plan: None,
+        })))
+    }
+
+    fn reading_with_plan(status: SubscriptionStatus, plan: &str) -> Self {
+        Self::new(Ok(Some(SubscriptionReading {
+            status,
+            valid_until: None,
+            plan: Some(plan.to_string()),
         })))
     }
 
@@ -142,6 +152,7 @@ fn qobuz_reading_uses_end_date_and_streaming_flags() {
         Some(SubscriptionReading {
             status: SubscriptionStatus::Active,
             valid_until: Some("2999-01-15".to_string()),
+            plan: None,
         })
     );
 
@@ -164,6 +175,7 @@ fn qobuz_reading_uses_end_date_and_streaming_flags() {
         Some(SubscriptionReading {
             status: SubscriptionStatus::Expired,
             valid_until: Some("2000-01-01".to_string()),
+            plan: None,
         }),
         "la fecha pasada manda sobre el flag de entitlement"
     );
@@ -176,6 +188,7 @@ fn qobuz_reading_uses_end_date_and_streaming_flags() {
         Some(SubscriptionReading {
             status: SubscriptionStatus::Expired,
             valid_until: Some("2001-02-03".to_string()),
+            plan: None,
         })
     );
 
@@ -197,6 +210,7 @@ fn tidal_reading_normalizes_valid_until_and_maps_status() {
         Some(SubscriptionReading {
             status: SubscriptionStatus::Active,
             valid_until: Some("2026-12-01T09:00:00Z".to_string()),
+            plan: None,
         })
     );
     assert_eq!(
@@ -208,6 +222,7 @@ fn tidal_reading_normalizes_valid_until_and_maps_status() {
         Some(SubscriptionReading {
             status: SubscriptionStatus::Unknown,
             valid_until: Some("2026-12-01T10:00:00Z".to_string()),
+            plan: None,
         })
     );
     assert_eq!(
@@ -215,10 +230,45 @@ fn tidal_reading_normalizes_valid_until_and_maps_status() {
         Some(SubscriptionReading {
             status: SubscriptionStatus::Active,
             valid_until: None,
+            plan: None,
         }),
         "una fecha ilegible se descarta, no se guarda"
     );
     assert_eq!(tidal_subscription_reading(&json!({})), None);
+}
+
+#[test]
+fn spotify_reading_maps_product_to_plan() {
+    let premium = spotify_subscription_reading(&json!({
+        "id": "spotify-user",
+        "display_name": "Ana",
+        "product": "premium"
+    }))
+    .expect("premium is a reported plan");
+    assert_eq!(premium.status, SubscriptionStatus::Active);
+    assert_eq!(premium.plan.as_deref(), Some("premium"));
+    assert_eq!(premium.valid_until, None, "Spotify no da fecha aquí");
+
+    let free = spotify_subscription_reading(&json!({ "product": "free" }))
+        .expect("free is a reported plan, not an absence");
+    assert_eq!(free.status, SubscriptionStatus::Unknown);
+    assert_eq!(free.plan.as_deref(), Some("free"));
+
+    // Spotify omits `product` for some development-mode apps: no reading, so
+    // the UI says the provider does not report the plan instead of guessing.
+    assert_eq!(
+        spotify_subscription_reading(&json!({ "id": "spotify-user" })),
+        None
+    );
+    assert_eq!(
+        spotify_subscription_reading(&json!({ "product": "  " })),
+        None
+    );
+    assert_eq!(
+        spotify_subscription_reading(&json!({ "product": "PREMIUM" }))
+            .and_then(|reading| reading.plan),
+        Some("premium".to_string())
+    );
 }
 
 // ── Refresco contra la BD ─────────────────────────────────────────────────
@@ -381,6 +431,39 @@ async fn silent_provider_only_stamps_the_check() {
         refresh(&pool, id, RefreshTrigger::Sync, &reader, Utc::now()).await,
         SubscriptionRefresh::NotDue
     );
+}
+
+#[tokio::test]
+async fn spotify_plan_is_persisted_and_a_silent_profile_is_stamped() {
+    let pool = migrated_pool().await;
+    let premium = seed_account(&pool, "spotify", "premium").await;
+    let silent = seed_account(&pool, "spotify", "sin-plan").await;
+
+    let reader = FakeReader::reading_with_plan(SubscriptionStatus::Active, "premium");
+    let outcome = refresh(&pool, premium, RefreshTrigger::Reauth, &reader, Utc::now()).await;
+    let SubscriptionRefresh::Recorded { validity, .. } = outcome else {
+        panic!("el plan de Spotify se guarda: {outcome:?}");
+    };
+    assert_eq!(validity.plan.as_deref(), Some("premium"));
+    assert_eq!(validity.status, SubscriptionStatus::Active);
+
+    // /v1/me without `product`: the provider answered but said nothing about
+    // the plan. The check is stamped so the UI can be honest, and no plan is
+    // invented.
+    let silent_reader = FakeReader::new(Ok(None));
+    let outcome = refresh(
+        &pool,
+        silent,
+        RefreshTrigger::Sync,
+        &silent_reader,
+        Utc::now(),
+    )
+    .await;
+    assert_eq!(outcome, SubscriptionRefresh::ProviderSilent);
+    let validity = subscription_validity(&pool, silent).await.unwrap().unwrap();
+    assert_eq!(validity.plan, None);
+    assert_eq!(validity.status, SubscriptionStatus::Unknown);
+    assert!(validity.checked_at.is_some());
 }
 
 #[tokio::test]
