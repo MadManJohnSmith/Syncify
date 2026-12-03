@@ -47,6 +47,10 @@ function installBackend() {
 
 const count = (command: string) => calls.filter((c) => c === command).length
 
+// #601: cada lectura completa de la cola son cuatro llamadas por estado
+// (downloading y queued completos; failed y complete en ventana).
+const FULL_READ_CALLS = 4
+
 const Other = defineComponent({ name: 'OtherView', render: () => h('div', 'other') })
 
 /** Host que reproduce el KeepAlive de App.vue alternando entre dos vistas. */
@@ -76,16 +80,16 @@ describe('DownloadsView freshness', () => {
   it('re-reads the queue when it becomes visible again', async () => {
     const wrapper = mount(Host)
     await flushPromises()
-    expect(count('get_queue')).toBe(1)
+    expect(count('get_queue')).toBe(FULL_READ_CALLS)
 
     ;(wrapper.vm as unknown as { showDownloads: boolean }).showDownloads = false
     await flushPromises()
     ;(wrapper.vm as unknown as { showDownloads: boolean }).showDownloads = true
     await flushPromises()
 
-    // Volver a la vista sí relee todo: la cola entera, sin afterId.
-    expect(count('get_queue')).toBe(2)
-    expect(queueArgs[1]?.afterId).toBeUndefined()
+    // Volver a la vista sí relee todo: las cuatro llamadas por estado, sin afterId.
+    expect(count('get_queue')).toBe(FULL_READ_CALLS * 2)
+    expect(queueArgs.slice(FULL_READ_CALLS).every((args) => args?.afterId === undefined)).toBe(true)
     expect(count('get_queue_stats')).toBe(2)
     wrapper.unmount()
   })
@@ -93,7 +97,7 @@ describe('DownloadsView freshness', () => {
   it('loads the queue when progress arrives for a row it never saw', async () => {
     const wrapper = mount(DownloadsView)
     await flushPromises()
-    expect(count('get_queue')).toBe(1)
+    expect(count('get_queue')).toBe(FULL_READ_CALLS)
 
     emitMockEvent('syncify:download_progress', { queue_id: 99, status: 'downloading', percent: 5, phase: 'transfer' })
     emitMockEvent('syncify:download_progress', { queue_id: 98, status: 'downloading', percent: 5, phase: 'transfer' })
@@ -101,8 +105,8 @@ describe('DownloadsView freshness', () => {
     await flushPromises()
 
     // Dos filas desconocidas en ráfaga: una sola petición, y solo de filas nuevas.
-    expect(count('get_queue')).toBe(2)
-    expect(queueArgs[1]?.afterId).toBe(1)
+    expect(count('get_queue')).toBe(FULL_READ_CALLS + 1)
+    expect(queueArgs[FULL_READ_CALLS]?.afterId).toBe(1)
     expect(count('audit_download_queue')).toBe(1)
     wrapper.unmount()
   })
@@ -128,7 +132,7 @@ describe('DownloadsView freshness', () => {
     await vi.runAllTimersAsync()
     await flushPromises()
 
-    expect(count('get_queue')).toBe(1)
+    expect(count('get_queue')).toBe(FULL_READ_CALLS)
     expect(count('get_queue_stats')).toBe(1)
     wrapper.unmount()
   })
@@ -143,8 +147,8 @@ describe('DownloadsView freshness', () => {
     await vi.runAllTimersAsync()
     await flushPromises()
 
-    expect(count('get_queue')).toBe(2)
-    expect(queueArgs[1]?.afterId).toBe(1)
+    expect(count('get_queue')).toBe(FULL_READ_CALLS + 1)
+    expect(queueArgs[FULL_READ_CALLS]?.afterId).toBe(1)
     expect(count('get_queue_stats')).toBe(2)
     wrapper.unmount()
   })
@@ -166,7 +170,8 @@ describe('DownloadsView freshness', () => {
     await flushPromises()
     await vi.runAllTimersAsync()
     await flushPromises()
-    expect(count('get_queue')).toBe(before + 1)
+    // Una sola puesta al día al volver: el lote completo de cuatro lecturas.
+    expect(count('get_queue')).toBe(before + FULL_READ_CALLS)
     wrapper.unmount()
   })
 

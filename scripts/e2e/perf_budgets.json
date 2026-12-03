@@ -1,5 +1,5 @@
 {
-  "_doc": "Techo absoluto por métrica (menos es mejor), ~3x lo medido en Gallifrey el 2026-12-01 para que un runner de CI más lento no lo cruce y una regresión grande sí. Medido: cold_ready 7.6 s, warm_ready 6.7 s, idle 588 MB; Library 20k: first_rows 1.29 s, filter 0.30 s, scroll 0.05 s, albums 0.97 s, artists 0.36 s, 645 MB. Ver scripts/e2e/perf.py.",
+  "_doc": "Techo absoluto por métrica (menos es mejor), ~3x lo medido en Gallifrey el 2026-12-01 para que un runner de CI más lento no lo cruce y una regresión grande sí. Medido: cold_ready 7.6 s, warm_ready 6.7 s, idle 588 MB; Library 20k: first_rows 1.29 s, filter 0.30 s, scroll 0.05 s, albums 0.97 s, artists 0.36 s, 645 MB. Ver scripts/e2e/perf.py. downloads_view_idle_cost (#601): con la cola entera en una sola lectura la apertura medía 3,9 s con 38.000 filas de historial (este equipo, 2026-12-03); con la lectura por estados y la ventana de historial queda ~1 s en una pasada ruidosa, y el presupuesto 2500 falla con la lectura completa de vuelta.",
   "perf_startup": {
     "cold_ready_s": 25,
     "warm_ready_s": 20,
@@ -15,5 +15,14 @@
   },
   "library_real_data": {
     "library_first_rows_ms": 20000
+  },
+  "downloads_view_idle_cost": {
+    "downloads_open_ms": 2500,
+    "downloads_dom_nodes": 4000,
+    "downloads_idle_max_frame_gap_ms": 200,
+    "downloads_tab_switch_ms": 600,
+    "downloads_search_ms": 600,
+    "downloads_completed_scroll_ms": 500,
+    "downloads_page_scroll_ms": 600
   }
 }
