@@ -14,10 +14,10 @@ Plexamp, or any player you love.
 **[⬇ Download the latest release](https://github.com/MadManJohnSmith/Syncify/releases/latest)**
 · [Build from source](#building-from-source) · [Documentation](docs/README.en.md)
 
-> **Release status (2026-10-12):** The features below are released in
-> [Syncify v0.6.0](https://github.com/MadManJohnSmith/Syncify/releases/tag/v0.6.0)
-> (PR #26 was squash-merged into `main` as `94376b4`). The download link above
-> now points to v0.6.0. See [verification and limitations](#verification-and-limitations)
+> **Release status (2026-12-03):** The features below are released in
+> [Syncify v0.6.3](https://github.com/MadManJohnSmith/Syncify/releases/tag/v0.6.3),
+> a small stabilisation release on the way out of beta. The download link above
+> points to it. See [verification and limitations](#verification-and-limitations)
 > for what has not been verified in a real environment.
 
 [![Release](https://img.shields.io/github/v/release/MadManJohnSmith/Syncify?style=flat-square&logo=github)](https://github.com/MadManJohnSmith/Syncify/releases/latest)
@@ -193,11 +193,12 @@ install has nothing extra to fetch or configure:
 
 A few features rely on something the packages cannot bundle:
 
-- **Browser-based logins** (Qobuz, Deezer, SoundCloud, Apple Music) use a
-  Chromium-family browser already installed on your system (Chrome, Chromium,
-  Brave, Edge, Vivaldi…). Tidal signs in through its device-code page in your
-  default browser and Spotify uses the app's own WebView, so those two need
-  nothing extra.
+- **Logins differ per service.** Qobuz, Deezer, SoundCloud and Apple Music sign
+  in inside a login window of the app itself (it comes to the front when it
+  opens). Tidal signs in through your system browser: after logging in you paste
+  the final address back into the app. Spotify uses the app's own window too,
+  but needs **your own Spotify API Client ID and Client Secret** (the Spotify
+  card tells you where to enter them); with them it also shows your plan.
 - **The AppImage needs FUSE 2** on the host (Ubuntu 23.04+ ships it as
   `libfuse2t64`). If it refuses to start, run it with
   `--appimage-extract-and-run`, or use the DEB or the tarball instead.
@@ -233,7 +234,7 @@ your machine. The encryption key is kept in your operating system's keyring
 when one is available — the Windows Credential Manager on Windows, the Secret
 Service (GNOME Keyring/KWallet) on Linux; where it is not (headless Linux, no
 Secret Service), the key falls back to a `.crypto_key` file with `0600`
-permissions in that same profile folder. Each login runs through your browser,
+permissions in that same profile folder. Each login runs in the app's own login window or your system browser,
 and no credential is ever written to a plain config file.
 
 **What quality can I expect?**
@@ -261,26 +262,30 @@ notes which tracks found no source instead of silently skipping them.
 **Is the app finished?**
 
 No, and this page does not claim so. Syncify is pre-1.0, and the features
-above are released in v0.6.0. The release does not establish the real-world
+above are released in v0.6.3. The release does not establish the real-world
 behaviour listed under [verification and limitations](#verification-and-limitations).
 
 ### Verification and limitations
 
 Released as
-[v0.6.0](https://github.com/MadManJohnSmith/Syncify/releases/tag/v0.6.0)
-(2026-10-12): CI (Rust, frontend, Python), the release gate, and both release
-builds (Linux and Windows) were green on the exact SHA the tag points to
-(`ed440a9`); notes in
-[the v0.6.0 release notes](docs/historico/RELEASE_NOTES_v0.6.0.md). What the
+[v0.6.3](https://github.com/MadManJohnSmith/Syncify/releases/tag/v0.6.3)
+(2026-12-03): CI (Rust, frontend, Python), the release gate, and both release
+builds (Linux and Windows) were green on the exact SHA the tag points to; notes
+in [the v0.6.3 release notes](docs/historico/RELEASE_NOTES_v0.6.3.md). What the
 release and the green CI do **not** prove — each item tracked as its own
 verification ticket:
 
-- **The graphical session.** UI layout, audio playback, tray, MPRIS/D-Bus,
-  and window-manager behaviour have not been exercised on a real desktop
-  (#149).
-- **Live network paths.** No launch login (#63) and no real download (#127).
-  Provider enrichment against real services (MusicBrainz, Last.fm, AcoustID)
-  has not been exercised either.
+- **The graphical session.** UI layout, audio, tray and MPRIS/D-Bus are covered
+  by an automated end-to-end suite in a virtual session (Xvfb, private
+  PipeWire and D-Bus), and the maintainer has used the app on a Linux desktop.
+  Window-manager-dependent behaviour (for instance login windows coming to the
+  front) and any Windows desktop use have not been verified (#149).
+- **Live network paths.** The maintainer exercised Spotify and Tidal sign-in,
+  library sync and Tidal downloads (FLAC, verified with `flac -t`) with real
+  accounts on Linux. **Not yet verified with real accounts after this release:**
+  Qobuz sign-in and downloads (the login detection was fixed in this version),
+  Deezer, SoundCloud and Apple Music. Provider enrichment against real
+  services (MusicBrainz, Last.fm, AcoustID) is only partly exercised.
 - **Lyrics endpoints.** The 12-source catalogue was re-verified against live
   endpoints on 2026-11-14, without credentials (see the
   [lyrics matrix](docs/LYRICS_PROVIDER_MATRIX.md) §4). The credential-dependent

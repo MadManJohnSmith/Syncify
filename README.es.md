@@ -14,10 +14,10 @@ Symfonium, Plexamp o cualquier reproductor que quieras.
 **[⬇ Descarga la última versión](https://github.com/MadManJohnSmith/Syncify/releases/latest)**
 · [Compila desde fuente](#compilar-desde-fuente) · [Documentación](docs/README.md)
 
-> **Estado de la release (2026-10-12):** las funciones de abajo están
-> publicadas en [Syncify v0.6.0](https://github.com/MadManJohnSmith/Syncify/releases/tag/v0.6.0)
-> (el PR #26 se fusionó en `main` por squash como `94376b4`). El enlace de
-> descarga de arriba ahora apunta a v0.6.0. Consulta
+> **Estado de la release (2026-12-03):** las funciones de abajo están
+> publicadas en [Syncify v0.6.3](https://github.com/MadManJohnSmith/Syncify/releases/tag/v0.6.3),
+> una versión pequeña de estabilización en el camino a la salida de beta. El
+> enlace de descarga de arriba apunta a ella. Consulta
 > [verificación y limitaciones](#verificación-y-limitaciones) para saber qué no
 > está verificado en un entorno real.
 
@@ -199,11 +199,12 @@ configurar:
 
 Algunas funciones dependen de algo que los paquetes no pueden incluir:
 
-- **Los logins por navegador** (Qobuz, Deezer, SoundCloud, Apple Music) usan un
-  navegador de la familia Chromium ya instalado en tu sistema (Chrome,
-  Chromium, Brave, Edge, Vivaldi…). Tidal entra por su página de código de
-  dispositivo en tu navegador por defecto y Spotify usa el WebView propio de la
-  app: esos dos no necesitan nada extra.
+- **Los logins varían por servicio.** Qobuz, Deezer, SoundCloud y Apple Music
+  inician sesión en una ventana de login de la propia app (pasa al frente al
+  abrirse). Tidal usa tu navegador del sistema: al terminar pegas la dirección
+  final en la app. Spotify también usa una ventana de la app, pero necesita
+  **tu propio Client ID y Client Secret de la API de Spotify** (la tarjeta de
+  Spotify indica dónde ingresarlos); con ellos además muestra tu plan.
 - **El AppImage necesita FUSE 2** en el sistema (Ubuntu 23.04+ lo trae como
   `libfuse2t64`). Si no arranca, ejecútalo con `--appimage-extract-and-run`, o
   usa el DEB o el tarball.
@@ -244,7 +245,7 @@ llavero de tu sistema operativo cuando hay uno disponible — el Administrador
 de credenciales en Windows, el Secret Service (GNOME Keyring/KWallet) en
 Linux; donde no lo hay (Linux sin sesión gráfica, sin Secret Service), la
 clave cae a un archivo `.crypto_key` con permisos `0600` en esa misma carpeta
-de perfil. Cada login corre por tu navegador y ninguna credencial se escribe
+de perfil. Cada login corre en la ventana de login de la app o en tu navegador del sistema y ninguna credencial se escribe
 nunca en un archivo de configuración plano.
 
 **¿Qué calidad puedo esperar?**
@@ -273,27 +274,34 @@ silencio.
 **¿Está terminada la app?**
 
 No, y esta página no lo afirma. Syncify es previo a la 1.0, y las funciones
-descritas arriba están publicadas en v0.6.0. La release no demuestra el
+descritas arriba están publicadas en v0.6.3. La release no demuestra el
 comportamiento en entornos reales pendiente de
 [verificación y limitaciones](#verificación-y-limitaciones).
 
 ### Verificación y limitaciones
 
 Publicada como
-[v0.6.0](https://github.com/MadManJohnSmith/Syncify/releases/tag/v0.6.0)
-(2026-10-12): la CI de Rust, frontend y Python, la puerta de release y ambos
+[v0.6.3](https://github.com/MadManJohnSmith/Syncify/releases/tag/v0.6.3)
+(2026-12-03): la CI de Rust, frontend y Python, la puerta de release y ambos
 builds de publicación (Linux y Windows) quedaron en verde sobre la revisión
-exacta que marca el tag (`ed440a9`); notas en
-[las notas de la versión 0.6.0](docs/historico/RELEASE_NOTES_v0.6.0.md). Lo que
+exacta que marca el tag; notas en
+[las notas de la versión 0.6.3](docs/historico/RELEASE_NOTES_v0.6.3.md). Lo que
 ni la release ni la CI en verde demuestran —cada punto con su ticket de
 verificación—:
 
-- **La sesión gráfica.** El diseño de la UI, la reproducción de audio, la
-  bandeja, MPRIS/D-Bus y el comportamiento en el gestor de ventanas no se han
-  ejercitado en un escritorio real (#149).
-- **La red en vivo.** Ningún login de arranque (#63) y ninguna descarga real
-  (#127). Tampoco se ha ejercitado el enriquecimiento de metadatos contra
-  servicios reales (MusicBrainz, Last.fm, AcoustID).
+- **La sesión gráfica.** El diseño de la UI, el audio, la bandeja y MPRIS/D-Bus
+  los cubre una batería automática de extremo a extremo en una sesión virtual
+  (Xvfb, PipeWire y D-Bus privados), y el mantenedor ha usado la app en un
+  escritorio Linux. El comportamiento que depende del gestor de ventanas (por
+  ejemplo, que las ventanas de login pasen al frente) y el uso en un escritorio
+  Windows no están verificados (#149).
+- **La red en vivo.** El mantenedor ejercitó con cuentas reales, en Linux, el
+  login de Spotify y Tidal, la sincronización de la biblioteca y las descargas
+  de Tidal (FLAC, comprobado con `flac -t`). **Sin verificar aún con cuentas
+  reales tras esta release:** el login y las descargas de Qobuz (la detección
+  del login se arregló en esta versión), Deezer, SoundCloud y Apple Music. El
+  enriquecimiento de metadatos contra servicios reales (MusicBrainz, Last.fm,
+  AcoustID) está ejercitado solo en parte.
 - **Endpoints de letras.** El catálogo de 12 fuentes se re-verificó contra
   endpoints en vivo el 2026-11-14, sin credenciales (ver la
   [matriz de letras](docs/LYRICS_PROVIDER_MATRIX.md) §4). Las fuentes que

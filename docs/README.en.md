@@ -182,9 +182,9 @@ open only in that file:
   pointer is `HANDOFF.md` in `docs/`.
 - `COLA_RENDIMIENTO_FRONTEND_2026-10-13.md`: the FE-PERF-01…04 UI
   performance queue, finished on 2026-11-16 and moved here on 2026-11-22.
-- `RELEASE_NOTES_v0.6.0.md`, `RELEASE_NOTES_v0.6.1.md` and
-  `RELEASE_NOTES_v0.6.2.md`: notes for the tagged releases `v0.6.0`, `v0.6.1`
-  and `v0.6.2`.
+- `RELEASE_NOTES_v0.6.0.md`, `RELEASE_NOTES_v0.6.1.md`,
+  `RELEASE_NOTES_v0.6.2.md` and `RELEASE_NOTES_v0.6.3.md`: notes for the tagged releases `v0.6.0`, `v0.6.1`,
+  `v0.6.2` and `v0.6.3`.
 
 ## Identifier namespaces
 

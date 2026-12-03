@@ -189,9 +189,9 @@ qué sigue abierto solo en ese fichero:
 - `COLA_RENDIMIENTO_FRONTEND_2026-10-13.md`: cola de rendimiento de
   interfaz FE-PERF-01…04, terminada el 2026-11-16 y movida aquí el
   2026-11-22.
-- `RELEASE_NOTES_v0.6.0.md`, `RELEASE_NOTES_v0.6.1.md` y
-  `RELEASE_NOTES_v0.6.2.md`: notas de las releases etiquetadas `v0.6.0`,
-  `v0.6.1` y `v0.6.2`.
+- `RELEASE_NOTES_v0.6.0.md`, `RELEASE_NOTES_v0.6.1.md`,
+  `RELEASE_NOTES_v0.6.2.md` y `RELEASE_NOTES_v0.6.3.md`: notas de las releases etiquetadas
+  `v0.6.0`, `v0.6.1`, `v0.6.2` y `v0.6.3`.
 
 ## Espacios de identificadores
 
