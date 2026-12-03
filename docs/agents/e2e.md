@@ -202,6 +202,7 @@ Etiqueta `failures`: corren cada noche, salvo `crash_recovery_queue`, que va en
 | Escenario | Qué provoca | Qué exige |
 |---|---|---|
 | `crash_recovery_queue` | Arranque con descargas en `downloading` y un journal abierto, y una fila corrupta que apunta a un fichero de la biblioteca | Ninguna fila queda colgada, el journal se cierra y **no se borra nada fuera del staging** |
+| `recovery_no_freeze` | Recuperación de una cola grande (120 filas, 340 ficheros de staging, FIFO que retiene `open()`) mientras suena un álbum, con `TOKIO_WORKER_THREADS=1` | El hueco máximo entre `player:tick` es < 2 s, el audio grabado sigue y la recuperación termina limpia (#222) |
 | `redownload_offline_local_kept` | «Re-download» de una pista ya descargada sin red ni credenciales | La fila y el fichero de `downloads` sobreviven y `player_load_track` sigue sonando en local (#563) |
 | `kill9_mid_write` | SIGKILL en mitad de `reset_database` sobre 20 000 pistas | `integrity_check` ok; la operación quedó entera o no quedó |
 | `db_locked_at_start` | Otro proceso con `BEGIN EXCLUSIVE` 8 s durante el arranque | La app espera y funciona al liberarse |
