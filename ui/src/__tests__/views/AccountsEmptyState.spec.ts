@@ -231,3 +231,71 @@ describe('Accounts empty state (#93)', () => {
     wrapper.unmount()
   })
 })
+
+describe('Spotify con la lectura de configuración fallida (#609)', () => {
+  /**
+   * #609: `get_kv_settings` rechaza (fallo de lectura/conexión). Eso NO
+   * prueba que falten credenciales: mostrar «Missing Spotify credentials» con
+   * credenciales guardadas y abrir el panel es un engaño. Antes de #597 el
+   * clic seguía al backend, que sabe la respuesta real; se conserva.
+   */
+  function installBackendWithBrokenKvRead(state: {
+    accounts: Account[]
+    statuses: ServiceStatus[]
+    calls: InvokeCall[]
+  }) {
+    mockInvoke((command, args) => {
+      state.calls.push({ command, args })
+      if (command === 'get_services') return SERVICES
+      if (command === 'get_accounts') return state.accounts
+      if (command === 'get_service_statuses') return state.statuses
+      if (command === 'get_service_preferences') return []
+      if (command === 'get_service_sync_settings') return []
+      if (command === 'get_sync_settings') {
+        return {
+          id: 1,
+          auto_sync_enabled: true,
+          sync_interval_value: 1,
+          sync_interval_unit: 'hours',
+          sync_on_startup: true,
+          background_download: true,
+          max_concurrent_downloads: 3,
+          rate_limit_delay_ms: 500,
+          pause_on_metered: true,
+          pause_on_low_battery: true,
+        }
+      }
+      if (command === 'get_download_settings') return {}
+      if (command === 'refresh_account_identities') {
+        return { checked: 0, updated: 0, unresolved: 0 }
+      }
+      if (command === 'get_kv_settings') {
+        return Promise.reject(new Error('db locked'))
+      }
+      if (command === 'start_account_login') {
+        return { service: args?.service, profile_key: 'pk-kv-fail' }
+      }
+      return []
+    })
+  }
+
+  it('un fallo al leer la configuración no abre el panel ni frena el clic', async () => {
+    const state = { accounts: [], statuses: disconnectedStatuses(), calls: [] as InvokeCall[] }
+    installBackendWithBrokenKvRead(state)
+
+    const wrapper = await mountAccounts()
+    await wrapper.find('[data-testid="connect-service-spotify"]').trigger('click')
+    await flushPromises()
+
+    // La lectura falló: no hay base para decir «faltan credenciales».
+    expect(document.body.querySelector('[data-testid="spotify-api-section"]')).toBeNull()
+    // Antes de #597 el clic seguía al backend: se conserva.
+    expect(state.calls.find(call => call.command === 'start_account_login')?.args)
+      .toEqual({ service: 'spotify' })
+
+    // Cierra el intento para que la promesa no sobreviva al test.
+    emitMockEvent(TauriEvents.ACCOUNT_LOGIN_CANCELLED, { profile_key: 'pk-kv-fail' })
+    await flushPromises()
+    wrapper.unmount()
+  })
+})

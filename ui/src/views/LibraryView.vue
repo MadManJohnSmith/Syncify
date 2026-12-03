@@ -2563,10 +2563,21 @@ const loadMore = browser.loadMore;
 // muy por debajo del viewport y la lista parece vacía hasta que llega un
 // evento de scroll.
 function restoreVirtualScroll() {
-  const el = listContainerRef.value
-  if (!el || libraryScrollTop.value <= 0) return
-  if (el.scrollTop !== libraryScrollTop.value) {
-    el.scrollTop = libraryScrollTop.value
+  // #609-C: cada modo tiene su propio contenedor y su propio kernel con su
+  // scrollTop propio; el original solo reescribía el de la lista y grid y
+  // grupos quedaban en scrollTop 0 al reactivar o recuperar foco/visibilidad.
+  // Se reescribe cada offset no cero en su contenedor, saltando los refs
+  // ausentes (solo el modo activo tiene contenedor montado).
+  const containers = [
+    [listContainerRef, libraryScrollTop],
+    [gridContainerRef, gridScrollTop],
+    [groupContainerRef, groupScrollTop],
+  ] as const
+  for (const [container, saved] of containers) {
+    const el = container.value
+    const top = saved.value
+    if (!el || top <= 0 || el.scrollTop === top) continue
+    el.scrollTop = top
   }
 }
 
@@ -3784,6 +3795,7 @@ const groupDisplayRows = computed<GroupDisplayRow[]>(() => {
 
 const {
   containerRef: groupContainerRef,
+  scrollTop: groupScrollTop,
   totalHeight: totalGroupHeight,
   offsetY: groupOffsetY,
   visibleItems: visibleGroupRows,
@@ -3833,6 +3845,7 @@ const gridRows = computed<Album[][]>(() => {
 
 const {
   containerRef: gridContainerRef,
+  scrollTop: gridScrollTop,
   totalHeight: totalGridHeight,
   offsetY: gridOffsetY,
   visibleItems: visibleGridRows,

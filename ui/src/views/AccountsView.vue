@@ -2470,7 +2470,13 @@ async function connectServiceFromCard(serviceId: string) {
     // user to the credentials panel with instructions instead.
     if (serviceId === 'spotify') {
       const spotifyConfig = await ensureSpotifyApiConfigLoaded()
-      if (!spotifyConfig?.configured) {
+      // #609: null significa que la LECTURA falló, no que falten credenciales:
+      // tratarlo como «sin configurar» mostraba «Missing Spotify credentials»
+      // y abría el panel con credenciales guardadas. Antes de #597 el clic
+      // seguía al backend, que sabe la respuesta real (y si de verdad faltan,
+      // su error cae en el catch de conexión); solo una lectura correcta con
+      // configured:false abre el panel de credenciales.
+      if (spotifyConfig !== null && !spotifyConfig.configured) {
         handleSpotifyCredentialsError()
         return
       }

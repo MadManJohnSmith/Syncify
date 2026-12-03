@@ -2486,27 +2486,54 @@ pub async fn get_queue(
     status_filter: Option<String>,
     limit: Option<i64>,
     after_id: Option<i64>,
+    order_by_id: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<Vec<QueueItem>, String> {
-    perform_get_queue(&state.db, status_filter, limit, after_id).await
+    perform_get_queue(&state.db, status_filter, limit, after_id, order_by_id).await
 }
 
 /// Filas de la cola. `after_id` limita a las posteriores a ese id (los ids son
 /// crecientes): Downloads lo usa para traer solo las filas que no conoce en vez
 /// de releer la cola entera.
+///
+/// `order_by_id` ordena por `id` ascendente (#609): «Show More» pagina el
+/// historial con un cursor `id > ?`, y el orden de página y el cursor deben
+/// compartir clave o una página salta filas. Sin él se conserva el orden de
+/// cola (priority/position) que pintan activos y en cola.
 pub async fn perform_get_queue(
     db: &crate::DbPool,
     status_filter: Option<String>,
     limit: Option<i64>,
     after_id: Option<i64>,
+    order_by_id: Option<bool>,
 ) -> Result<Vec<QueueItem>, String> {
     let limit = match limit {
         Some(0) | None => 50000,
         Some(l) => l,
     };
+    let order_clause = if order_by_id.unwrap_or(false) {
+        "ORDER BY dq.id ASC"
+    } else {
+        "ORDER BY dq.priority DESC, dq.position ASC, dq.created_at ASC"
+    };
+    // Rama sin estado: además ordena por estado para que activos y en cola
+    // agrupen arriba; con `order_by_id` también pasa a orden de id.
+    let order_clause_any_status = if order_by_id.unwrap_or(false) {
+        "ORDER BY dq.id ASC".to_string()
+    } else {
+        "ORDER BY
+                   CASE dq.status
+                       WHEN 'downloading' THEN 1
+                       WHEN 'queued' THEN 2
+                       WHEN 'failed' THEN 3
+                       ELSE 4
+                   END,
+                   dq.priority DESC, dq.position ASC, dq.created_at ASC"
+            .to_string()
+    };
 
     let items: Vec<QueueItem> = if let Some(status) = status_filter {
-        sqlx::query_as(
+        let query = format!(
             r#"SELECT dq.id, dq.track_id, dq.service_id, dq.service_name, dq.service_track_id, dq.service_album_id,
                       dq.target_title, dq.target_artist, dq.target_album, dq.target_isrc, dq.quality_preference,
                       COALESCE(dq.target_title, t.title) as title,
@@ -2523,18 +2550,19 @@ pub async fn perform_get_queue(
                LEFT JOIN tracks t ON t.id = dq.track_id
                LEFT JOIN albums al ON al.id = t.album_id
                WHERE dq.status = ? AND (? IS NULL OR dq.id > ?)
-               ORDER BY dq.priority DESC, dq.position ASC, dq.created_at ASC
+               {order_clause}
                LIMIT ?"#,
-        )
-        .bind(status)
-        .bind(after_id)
-        .bind(after_id)
-        .bind(limit)
-        .fetch_all(db)
-        .await
-        .map_err(|e| e.to_string())?
+        );
+        sqlx::query_as(&query)
+            .bind(status)
+            .bind(after_id)
+            .bind(after_id)
+            .bind(limit)
+            .fetch_all(db)
+            .await
+            .map_err(|e| e.to_string())?
     } else {
-        sqlx::query_as(
+        let query = format!(
             r#"SELECT dq.id, dq.track_id, dq.service_id, dq.service_name, dq.service_track_id, dq.service_album_id,
                       dq.target_title, dq.target_artist, dq.target_album, dq.target_isrc, dq.quality_preference,
                       COALESCE(dq.target_title, t.title) as title,
@@ -2551,22 +2579,16 @@ pub async fn perform_get_queue(
                LEFT JOIN tracks t ON t.id = dq.track_id
                LEFT JOIN albums al ON al.id = t.album_id
                WHERE ? IS NULL OR dq.id > ?
-               ORDER BY
-                   CASE dq.status
-                       WHEN 'downloading' THEN 1
-                       WHEN 'queued' THEN 2
-                       WHEN 'failed' THEN 3
-                       ELSE 4
-                   END,
-                   dq.priority DESC, dq.position ASC, dq.created_at ASC
+               {order_clause_any_status}
                LIMIT ?"#,
-        )
-        .bind(after_id)
-        .bind(after_id)
-        .bind(limit)
-        .fetch_all(db)
-        .await
-        .map_err(|e| e.to_string())?
+        );
+        sqlx::query_as(&query)
+            .bind(after_id)
+            .bind(after_id)
+            .bind(limit)
+            .fetch_all(db)
+            .await
+            .map_err(|e| e.to_string())?
     };
 
     Ok(items)
