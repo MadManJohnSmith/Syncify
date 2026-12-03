@@ -1,0 +1,11 @@
+-- Migration 0134: plan de la cuenta, cuando el proveedor lo publica (#598).
+--
+-- `subscription_plan` es el nombre del plan tal como lo devuelve el proveedor
+-- (Spotify: `premium` o `free`). Es una columna aparte de
+-- `subscription_status` porque el plan describe el producto y el estado
+-- describe la vigencia: un plan gratuito es un plan real, no una caducidad.
+--
+-- NULL = el proveedor no publicó el plan (o la cuenta todavía no se ha
+-- consultado); no se inventa un valor. La ficha distingue ambos casos con
+-- `subscription_checked_at`.
+ALTER TABLE accounts ADD COLUMN subscription_plan TEXT;

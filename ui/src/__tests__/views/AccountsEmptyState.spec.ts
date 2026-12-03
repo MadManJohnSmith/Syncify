@@ -65,6 +65,7 @@ function installBackend(state: {
   accounts: Account[]
   statuses: ServiceStatus[]
   calls: InvokeCall[]
+  spotifyConfigured?: boolean
 }) {
   mockInvoke((command, args) => {
     state.calls.push({ command, args })
@@ -91,6 +92,11 @@ function installBackend(state: {
     if (command === 'refresh_account_identities') {
       return { checked: 0, updated: 0, unresolved: 0 }
     }
+    if (command === 'get_kv_settings') {
+      return state.spotifyConfigured
+        ? { spotify_client_id: 'spotify-id', spotify_client_secret: '****abcd', spotify_redirect_uri: '' }
+        : {}
+    }
     if (command === 'start_account_login') {
       return { service: args?.service, profile_key: 'pk-empty-state' }
     }
@@ -109,6 +115,7 @@ async function mountAccounts(): Promise<VueWrapper> {
 beforeEach(() => {
   resetMocks()
   vi.clearAllMocks()
+  document.body.innerHTML = ''
 })
 
 describe('Accounts empty state (#93)', () => {
@@ -145,6 +152,43 @@ describe('Accounts empty state (#93)', () => {
     expect(state.calls.some(call => call.command === 'spotify_auth_webview')).toBe(false)
 
     // Close the attempt so the pending promise does not outlive the test.
+    emitMockEvent(TauriEvents.ACCOUNT_LOGIN_CANCELLED, { profile_key: 'pk-empty-state' })
+    await flushPromises()
+  })
+
+  it('explains the missing Spotify API credentials instead of a mute Connect', async () => {
+    const state = { accounts: [], statuses: disconnectedStatuses(), calls: [] as InvokeCall[] }
+    installBackend(state)
+
+    const wrapper = await mountAccounts()
+    await wrapper.find('[data-testid="connect-service-spotify"]').trigger('click')
+    await flushPromises()
+
+    // #597: no login attempt is started without credentials…
+    expect(state.calls.some(call => call.command === 'start_account_login')).toBe(false)
+    // …the credentials panel opens with the instructions…
+    expect(document.body.querySelector('[data-testid="spotify-api-section"]')).not.toBeNull()
+    // …and the status was read so the user is told where to enter them.
+    expect(state.calls.some(call => call.command === 'get_kv_settings')).toBe(true)
+  })
+
+  it('starts the Spotify login once the API credentials are configured', async () => {
+    const state = {
+      accounts: [],
+      statuses: disconnectedStatuses(),
+      calls: [] as InvokeCall[],
+      spotifyConfigured: true,
+    }
+    installBackend(state)
+
+    const wrapper = await mountAccounts()
+    await wrapper.find('[data-testid="connect-service-spotify"]').trigger('click')
+    await flushPromises()
+
+    expect(state.calls.find(call => call.command === 'start_account_login')?.args)
+      .toEqual({ service: 'spotify' })
+    expect(document.body.querySelector('[data-testid="spotify-api-section"]')).toBeNull()
+
     emitMockEvent(TauriEvents.ACCOUNT_LOGIN_CANCELLED, { profile_key: 'pk-empty-state' })
     await flushPromises()
   })

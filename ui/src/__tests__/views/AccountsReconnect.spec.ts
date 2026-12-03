@@ -74,6 +74,12 @@ function installBackend(state: {
     if (command === 'refresh_account_identities') {
       return { checked: 0, updated: 0, unresolved: 0 }
     }
+    if (command === 'get_kv_settings') {
+      // #597: the test drives the Spotify reconnect flow, so its API
+      // credentials are configured; the missing-credentials path has its own
+      // spec (AccountsEmptyState).
+      return { spotify_client_id: 'spotify-id', spotify_client_secret: '****abcd', spotify_redirect_uri: '' }
+    }
     if (command === 'start_account_login') {
       return { service: args?.service, profile_key: 'pk-reconnect' }
     }
@@ -122,6 +128,7 @@ async function completeLogin(wrapper: VueWrapper, payload: Record<string, unknow
 beforeEach(() => {
   resetMocks()
   vi.clearAllMocks()
+  document.body.innerHTML = ''
 })
 
 describe('Reconnecting an existing account (#94)', () => {

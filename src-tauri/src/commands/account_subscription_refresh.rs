@@ -34,8 +34,8 @@ use serde_json::Value;
 use sqlx::SqlitePool;
 
 use crate::services::account_subscription::{
-    mark_subscription_checked, record_subscription, subscription_validity, SubscriptionStatus,
-    SubscriptionValidity,
+    mark_subscription_checked, record_subscription_with_plan, subscription_validity,
+    SubscriptionStatus, SubscriptionValidity,
 };
 
 /// Intervalo por defecto entre lecturas del proveedor al sincronizar.
@@ -56,6 +56,9 @@ pub struct SubscriptionReading {
     pub status: SubscriptionStatus,
     /// Instante que SQLite lee (`record_subscription` lo normaliza a UTC).
     pub valid_until: Option<String>,
+    /// Nombre del plan que publica el proveedor (Spotify: `premium`/`free`).
+    /// `None` = no lo publicó; no se inventa.
+    pub plan: Option<String>,
 }
 
 /// `Ok(None)` = el proveedor respondió sin datos de suscripción, o el
@@ -165,6 +168,7 @@ pub fn qobuz_subscription_reading(payload: &Value) -> Option<SubscriptionReading
     Some(SubscriptionReading {
         status,
         valid_until: end_date,
+        plan: None,
     })
 }
 
@@ -193,6 +197,36 @@ pub fn tidal_subscription_reading(body: &Value) -> Option<SubscriptionReading> {
     Some(SubscriptionReading {
         status,
         valid_until,
+        plan: None,
+    })
+}
+
+/// Lectura de `GET /v1/me` de Spotify.
+///
+/// El campo `product` es el plan (`premium`/`free`). Spotify puede omitirlo
+/// para apps en modo desarrollo: sin `product` no hay lectura y la respuesta
+/// es `None` (el refresco sella la consulta; la ficha dice que el proveedor
+/// no informa del plan, en vez de «not checked yet»).
+///
+/// Un plan gratuito es un plan real, no una caducidad: se guarda el nombre y
+/// el estado queda `Unknown`, porque Spotify no publica aquí una fecha de
+/// vigencia ni entitlement de descargas.
+pub fn spotify_subscription_reading(profile: &Value) -> Option<SubscriptionReading> {
+    let plan = profile
+        .get("product")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())?
+        .to_ascii_lowercase();
+    let status = if plan == "premium" {
+        SubscriptionStatus::Active
+    } else {
+        SubscriptionStatus::Unknown
+    };
+    Some(SubscriptionReading {
+        status,
+        valid_until: None,
+        plan: Some(plan),
     })
 }
 
@@ -242,6 +276,16 @@ impl SubscriptionReader for ProductionSubscriptionReader {
                     );
                     let user = client.get_user_raw().await?;
                     Ok(qobuz_subscription_reading(&user))
+                }
+                "spotify" => {
+                    let Some(token) = credential_str(credentials, &["access_token", "accessToken"])
+                    else {
+                        return Ok(None);
+                    };
+                    let client =
+                        crate::services::spotify::SpotifyClient::new(token.to_string(), None, 0);
+                    let profile = client.get_me_raw().await?;
+                    Ok(spotify_subscription_reading(&profile))
                 }
                 "tidal" => {
                     let Some(token) = credential_str(credentials, &["access_token"]) else {
@@ -336,11 +380,12 @@ pub async fn refresh_account_subscription(
     let routed_before = subscription_validity(pool, account_id)
         .await?
         .is_some_and(|v| v.routes_downloads);
-    let validity = record_subscription(
+    let validity = record_subscription_with_plan(
         pool,
         account_id,
         reading.status,
         reading.valid_until.as_deref(),
+        reading.plan.as_deref(),
     )
     .await?;
     let expired_now = routed_before && !validity.routes_downloads;

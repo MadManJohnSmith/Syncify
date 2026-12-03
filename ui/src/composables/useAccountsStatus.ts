@@ -412,15 +412,29 @@ export interface SubscriptionDisplay {
   warning: string | null
 }
 
+/** Human label for a plan literal reported by a provider. */
+export function formatSubscriptionPlan(plan: string): string {
+  const normalized = plan.trim().toLowerCase()
+  if (normalized === 'premium') return 'Premium'
+  if (normalized === 'free') return 'Free'
+  return plan.trim()
+}
+
 /**
  * Turn the backend validity into exactly what the card may render.
  *
  * `routes_downloads` is the backend's own decision (status plus date), so the
  * warning never re-derives expiry from the clock. When the provider gave no
  * date, `detail` says so instead of inventing one.
+ *
+ * A reported plan wins over the generic `Active` label: a Spotify Free account
+ * is a real plan, not an unknown subscription. When the provider answered but
+ * omitted the plan (Spotify does this for some development-mode apps),
+ * `serviceId` lets the card say so instead of the stale `Not checked yet`.
  */
 export function describeSubscription(
   validity: SubscriptionValidity | null | undefined,
+  serviceId?: string | null,
 ): SubscriptionDisplay | null {
   if (!validity) return null
   const instant = formatSubscriptionInstant(validity.valid_until)
@@ -435,6 +449,16 @@ export function describeSubscription(
       warning: 'This subscription has ended: downloads are no longer routed to this account. Reconnect to refresh it.',
     }
   }
+  const plan = validity.plan?.trim() ?? ''
+  if (plan !== '') {
+    return {
+      status: validity.status,
+      label: formatSubscriptionPlan(plan),
+      detail: null,
+      expired: false,
+      warning: null,
+    }
+  }
   if (validity.status === 'active') {
     return {
       status: 'active',
@@ -444,11 +468,14 @@ export function describeSubscription(
       warning: null,
     }
   }
+  const spotifyWithoutPlan = serviceId?.toLowerCase() === 'spotify'
   return {
     status: 'unknown',
     label: 'Not reported',
     detail: checked
-      ? `Provider has not reported a subscription (checked ${checked})`
+      ? spotifyWithoutPlan
+        ? 'Spotify does not report the plan for this app'
+        : `Provider has not reported a subscription (checked ${checked})`
       : 'Not checked yet',
     expired: false,
     warning: null,

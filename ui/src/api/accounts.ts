@@ -106,6 +106,7 @@ function normalizeSubscriptionValidity(raw: unknown): SubscriptionValidity | nul
             : 'unknown',
         valid_until: optionalString(rec.valid_until),
         checked_at: optionalString(rec.checked_at),
+        plan: optionalString(rec.plan),
         routes_downloads: routesDownloads,
     };
 }

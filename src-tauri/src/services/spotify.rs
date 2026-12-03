@@ -592,6 +592,26 @@ impl SpotifyClient {
         Ok(())
     }
 
+    /// Raw `GET /me` body. Used by the subscription reader to read the
+    /// `product` (plan) field without dropping unknown fields.
+    pub async fn get_me_raw(&self) -> Result<serde_json::Value, String> {
+        let response = self
+            .client
+            .get(format!("{}/me", self.api_base))
+            .bearer_auth(&self.access_token)
+            .send()
+            .await
+            .map_err(|e| format!("Request failed: {}", e))?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(format!("Spotify profile request failed: HTTP {status}"));
+        }
+        response
+            .json::<serde_json::Value>()
+            .await
+            .map_err(|e| format!("Failed to parse Spotify profile: {}", e))
+    }
+
     /// Get current user profile
     pub async fn get_current_user(&self) -> Result<SpotifyUser, String> {
         let response = self

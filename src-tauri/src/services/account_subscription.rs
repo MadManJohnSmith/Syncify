@@ -1,8 +1,9 @@
 //! Suscripción y vigencia por cuenta (90a, issue #443; ADR-0007 decisión 8).
 //!
 //! Única puerta de escritura de `accounts.subscription_status`,
-//! `subscription_valid_until` y `subscription_checked_at` (migración 0127),
-//! y dueño del predicado que corta el enrutado de descargas.
+//! `subscription_valid_until`, `subscription_checked_at` (migración 0127) y
+//! `subscription_plan` (migración 0134), y dueño del predicado que corta el
+//! enrutado de descargas.
 //!
 //! ```text
 //! estado     valid_until           ¿enruta descargas?
@@ -23,6 +24,9 @@
 //!     suscripción renovada la devuelve al enrutado sin más pasos.
 //!   * **Una fecha ilegible se rechaza.** Si se guardara, `julianday()` la
 //!     leería como NULL y la cuenta pasaría por vigente sin fecha.
+//!   * **El plan describe el producto, no la vigencia.** `subscription_plan`
+//!     guarda el literal del proveedor (Spotify `premium`/`free`) y no
+//!     interviene en el enrutado; un plan gratuito no es una caducidad.
 //!
 //! El refresco al sincronizar y al reautenticar (#444) vive en
 //! `commands::account_subscription_refresh` y escribe por estas puertas. La
@@ -80,6 +84,9 @@ pub struct SubscriptionValidity {
     pub valid_until: Option<String>,
     /// Última lectura del proveedor; `None` = nunca leída.
     pub checked_at: Option<String>,
+    /// Plan publicado por el proveedor (p. ej. Spotify `premium`/`free`);
+    /// `None` = no lo publicó o todavía no se consultó.
+    pub plan: Option<String>,
     /// Resultado de [`ROUTES_DOWNLOADS_SQL`] en el momento de la consulta.
     pub routes_downloads: bool,
 }
@@ -90,6 +97,7 @@ struct ValidityRow {
     subscription_status: String,
     subscription_valid_until: Option<String>,
     subscription_checked_at: Option<String>,
+    subscription_plan: Option<String>,
     routes_downloads: bool,
 }
 
@@ -102,6 +110,7 @@ impl TryFrom<ValidityRow> for SubscriptionValidity {
             status: SubscriptionStatus::parse(&row.subscription_status)?,
             valid_until: row.subscription_valid_until,
             checked_at: row.subscription_checked_at,
+            plan: row.subscription_plan,
             routes_downloads: row.routes_downloads,
         })
     }
@@ -110,7 +119,8 @@ impl TryFrom<ValidityRow> for SubscriptionValidity {
 fn validity_select(filter: &str) -> String {
     format!(
         "SELECT a.id, a.subscription_status, a.subscription_valid_until, \
-                a.subscription_checked_at, {ROUTES_DOWNLOADS_SQL} AS routes_downloads \
+                a.subscription_checked_at, a.subscription_plan, \
+                {ROUTES_DOWNLOADS_SQL} AS routes_downloads \
          FROM accounts a {filter}"
     )
 }
@@ -123,6 +133,19 @@ pub async fn record_subscription(
     account_id: i64,
     status: SubscriptionStatus,
     valid_until: Option<&str>,
+) -> Result<SubscriptionValidity, String> {
+    record_subscription_with_plan(pool, account_id, status, valid_until, None).await
+}
+
+/// Igual que [`record_subscription`], añadiendo el plan que publicó el
+/// proveedor (p. ej. Spotify `premium`/`free`). `plan = None` deja el plan
+/// tal como estaba: una lectura sin plan no borra el último conocido.
+pub async fn record_subscription_with_plan(
+    pool: &SqlitePool,
+    account_id: i64,
+    status: SubscriptionStatus,
+    valid_until: Option<&str>,
+    plan: Option<&str>,
 ) -> Result<SubscriptionValidity, String> {
     let normalized = match valid_until {
         None => None,
@@ -141,11 +164,13 @@ pub async fn record_subscription(
         "UPDATE accounts \
          SET subscription_status = ?, \
              subscription_valid_until = ?, \
+             subscription_plan = COALESCE(?, subscription_plan), \
              subscription_checked_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') \
          WHERE id = ?",
     )
     .bind(status.as_str())
     .bind(normalized)
+    .bind(plan.map(str::trim).filter(|value| !value.is_empty()))
     .bind(account_id)
     .execute(pool)
     .await
