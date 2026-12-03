@@ -238,6 +238,7 @@ import {
   type CatalogDownloadTrack,
 } from '@/api/downloadJobs'
 import { getAccounts } from '@/api/accounts'
+import { downloadQualityLabelForCaps, getGlobalMaxQuality, getQualityPreferences } from '@/api/settings'
 import { useToast } from '@/composables/useToast'
 import { usePlayer } from '@/composables/usePlayer'
 import { useTrackedDownloadJobs } from '@/composables/useTrackedDownloadJobs'
@@ -652,11 +653,23 @@ async function submitCatalogDownload(
   try {
     // Escuchar antes de crear evita perder el evento inicial del job.
     await ensureCatalogJobListening()
+    // Mejor disponible: techo global del usuario y tope del proveedor. El
+    // worker vuelve a aplicar el min por servicio (S203) antes de resolver,
+    // así que aquí nunca se fija `lossless` a mano.
+    const [globalMaxQuality, qualityPreferences] = await Promise.all([
+      getGlobalMaxQuality(),
+      getQualityPreferences().catch(() => []),
+    ])
+    const serviceCap = Array.isArray(qualityPreferences)
+      ? qualityPreferences.find(
+          pref => pref.service_name?.toLowerCase() === provider.provider.toLowerCase(),
+        )?.max_quality
+      : undefined
     const created = await createCatalogDownloadJob({
       serviceId: provider.service_id as number,
       accountId: provider.account_id ?? undefined,
       label,
-      qualityPreference: 'lossless',
+      qualityPreference: downloadQualityLabelForCaps(globalMaxQuality, serviceCap),
       allowFallback: true,
       items,
     })

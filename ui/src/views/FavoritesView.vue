@@ -19,6 +19,7 @@ import { useRouter } from 'vue-router'
 import { getFavoritesAlbums, getFavoritesArtists, getAlbum } from '@/api/library'
 import type { FavoriteAlbumItem, FavoriteArtistItem } from '@/api/library'
 import { getServices } from '@/api/accounts'
+import { downloadQualityLabelForCaps, getGlobalMaxQuality } from '@/api/settings'
 import { useEventBus, TauriEvents } from '@/composables/useEventBus'
 import type { Service } from '@/api/types'
 import {
@@ -228,11 +229,14 @@ async function downloadAlbum(album: FavoriteAlbumItem): Promise<void> {
   downloadError.value = null
   const label = album.title || 'Favorite album'
   // Sin filtro de servicio: el resolver elige la cuenta/proveedor con derecho
-  // para cada pista; el `service` del favorito no siempre es su fuente.
+  // para cada pista; el `service` del favorito no siempre es su fuente. Se
+  // pide el techo global del usuario y el resto lo recorta el tope de cada
+  // servicio en el worker (S203); nunca se fija `lossless` a mano.
+  const qualityPreference = downloadQualityLabelForCaps(await getGlobalMaxQuality())
   const request: DownloadJobRequest = {
     kind: 'album',
     label,
-    qualityPreference: 'lossless',
+    qualityPreference,
     allowFallback: true,
     filter: { albumId: album.id },
   }
