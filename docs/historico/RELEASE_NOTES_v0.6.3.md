@@ -24,8 +24,9 @@ app de punta a punta con cuentas reales.
   PKCE: se abre en el navegador del sistema y se pega la dirección final.
 - **Qobuz detecta de nuevo el inicio de sesión.** La ventana de login publicaba
   el token donde la app no lo veía.
-- **Las ventanas de login pasan al frente.** Antes podían quedar detrás y el
-  botón parecía no hacer nada.
+- **Las ventanas de login piden pasar al frente.** Antes podían quedar detrás y
+  el botón parecía no hacer nada; con qué gestores de ventanas funciona no está
+  verificado.
 - **Spotify** avisa de que necesita tu Client ID y Client Secret (y de dónde se
   ingresan) en vez de no hacer nada, y la ficha muestra tu plan (Premium/Free).
 - Una suscripción de Qobuz con fecha de fin pasada deja de figurar como activa y

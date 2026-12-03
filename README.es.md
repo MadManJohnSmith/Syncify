@@ -200,8 +200,9 @@ configurar:
 Algunas funciones dependen de algo que los paquetes no pueden incluir:
 
 - **Los logins varían por servicio.** Qobuz, Deezer, SoundCloud y Apple Music
-  inician sesión en una ventana de login de la propia app (pasa al frente al
-  abrirse). Tidal usa tu navegador del sistema: al terminar pegas la dirección
+  inician sesión en una ventana de login de la propia app (la app pide al
+  sistema de ventanas que la ponga al frente; no está verificado con todos los
+  gestores de ventanas). Tidal usa tu navegador del sistema: al terminar pegas la dirección
   final en la app. Spotify también usa una ventana de la app, pero necesita
   **tu propio Client ID y Client Secret de la API de Spotify** (la tarjeta de
   Spotify indica dónde ingresarlos); con ellos además muestra tu plan.
@@ -282,9 +283,9 @@ comportamiento en entornos reales pendiente de
 
 Publicada como
 [v0.6.3](https://github.com/MadManJohnSmith/Syncify/releases/tag/v0.6.3)
-(2026-12-03): la CI de Rust, frontend y Python, la puerta de release y ambos
-builds de publicación (Linux y Windows) quedaron en verde sobre la revisión
-exacta que marca el tag; notas en
+(2026-12-03). La puerta de release solo deja existir un tag sobre una revisión
+con una corrida de CI en verde, así que el tag no puede apuntar a un commit que
+no la pasó; notas en
 [las notas de la versión 0.6.3](docs/historico/RELEASE_NOTES_v0.6.3.md). Lo que
 ni la release ni la CI en verde demuestran —cada punto con su ticket de
 verificación—:

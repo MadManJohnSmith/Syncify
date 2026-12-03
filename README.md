@@ -194,8 +194,8 @@ install has nothing extra to fetch or configure:
 A few features rely on something the packages cannot bundle:
 
 - **Logins differ per service.** Qobuz, Deezer, SoundCloud and Apple Music sign
-  in inside a login window of the app itself (it comes to the front when it
-  opens). Tidal signs in through your system browser: after logging in you paste
+  in inside a login window of the app itself (the app asks the window system to
+  bring it to the front; that is not verified under every window manager). Tidal signs in through your system browser: after logging in you paste
   the final address back into the app. Spotify uses the app's own window too,
   but needs **your own Spotify API Client ID and Client Secret** (the Spotify
   card tells you where to enter them); with them it also shows your plan.
@@ -269,9 +269,9 @@ behaviour listed under [verification and limitations](#verification-and-limitati
 
 Released as
 [v0.6.3](https://github.com/MadManJohnSmith/Syncify/releases/tag/v0.6.3)
-(2026-12-03): CI (Rust, frontend, Python), the release gate, and both release
-builds (Linux and Windows) were green on the exact SHA the tag points to; notes
-in [the v0.6.3 release notes](docs/historico/RELEASE_NOTES_v0.6.3.md). What the
+(2026-12-03). The release gate only lets a tag exist on a SHA with a green CI
+run, so the tag cannot point to a commit that failed it; notes in
+[the v0.6.3 release notes](docs/historico/RELEASE_NOTES_v0.6.3.md). What the
 release and the green CI do **not** prove — each item tracked as its own
 verification ticket:
 
