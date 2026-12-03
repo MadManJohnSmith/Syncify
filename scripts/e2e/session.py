@@ -246,6 +246,34 @@ class Session:
         self.app.set_size(width, height)
         return self.app
 
+    def start_unbridged(self) -> None:
+        """Arranca la app sin el puente e2e.
+
+        Para un arranque que se detiene antes de crearlo, como el diálogo
+        nativo de una BD dañada (#559): el escenario observa el proceso y su
+        log, no la vista web. Solo Linux, igual que los escenarios que lo usan.
+        """
+        self.prepare()
+        if WINDOWS:
+            raise SessionError("start_unbridged solo se usa en Linux")
+        self._start_xvfb()
+        self._start_dbus()
+        self.launches += 1
+        log = open(self.terminal_log, "a", encoding="utf-8")
+        log.write(f"\n===== arranque {self.launches} sin puente ({time.strftime('%H:%M:%S')}) =====\n")
+        log.flush()
+        self._proc = subprocess.Popen(
+            [str(self.config.binary)],
+            env={
+                **self.base_env(),
+                "RUST_LOG": self.config.rust_log,
+                "RUST_BACKTRACE": "1",
+                "SYNCIFY_LOG_DIR": str(self.log_dir),
+            },
+            cwd=self.home, stdout=log, stderr=subprocess.STDOUT, **_GROUP,
+        )
+        log.close()
+
     def _wait_ready(self, deadline: float) -> None:
         assert self._bridge is not None and self.app is not None
         while True:

@@ -312,6 +312,7 @@ fn should_live_resolve_missing_source(
             error,
             crate::download::ResolutionError::NoDownloadableSource { .. }
                 | crate::download::ResolutionError::NoProvider { .. }
+                | crate::download::ResolutionError::NoUsableAccount { .. }
         )
 }
 
@@ -338,15 +339,17 @@ fn has_cover_url(cover_url: Option<&str>) -> bool {
 /// preflight (S197: Tidal y luego Qobuz, coincidencia de identidad obligatoria)
 /// y, si persistió una fila en `track_sources`, recalcula el plan UNA vez.
 ///
-/// Devuelve `None` — sin inventar fuente — cuando no hay ISRC, no hay
-/// coincidencia verificada o el plan sigue sin candidato tras persistir la
-/// fila.
+/// `None` — sin inventar fuente — cuando no hay ISRC, no hay coincidencia
+/// verificada o no se pudo persistir ninguna fila. `Some(Err(..))` sí encontró
+/// y persistió una fuente, pero el plan recalculado no la pudo enrutar: el
+/// error nuevo es el que debe ver la cola, no el fallo original de «solo
+/// catálogo» (#545).
 async fn resolve_plan_with_live_isrc(
     db: &SqlitePool,
     track_id: i64,
     meta: &TrackMeta,
     intent: &crate::download::DownloadIntent,
-) -> Option<crate::download::DownloadPlan> {
+) -> Option<Result<crate::download::DownloadPlan, crate::download::ResolutionError>> {
     let isrc = meta
         .isrc
         .as_deref()
@@ -374,7 +377,7 @@ async fn resolve_plan_with_live_isrc(
                 service = %service,
                 "[WF-RES-01] Live ISRC resolution persisted a source; download plan re-resolved"
             );
-            Some(plan)
+            Some(Ok(plan))
         }
         Err(e) => {
             tracing::warn!(
@@ -383,8 +386,42 @@ async fn resolve_plan_with_live_isrc(
                 plan_error = ?e,
                 "[WF-RES-01] Live ISRC resolution persisted a source but the plan still found no candidate"
             );
-            None
+            Some(Err(e))
         }
+    }
+}
+
+/// Motivo con el que una fila se omite por no tener destino utilizable. La
+/// re-resolución viva manda: si encontró la pista en un servicio pero ninguna
+/// cuenta lo enruta, ese motivo dice qué arreglar; si no, vale el del plan
+/// original.
+/// ¿La omisión se debe a la cuenta (desactivada, suscripción vencida)? Entonces
+/// la fila queda `failed` y se puede reintentar al arreglar la cuenta; una pista
+/// solo de catálogo sigue cancelada.
+fn skip_is_account_blocked(
+    initial: &crate::download::ResolutionError,
+    live: Option<&crate::download::ResolutionError>,
+) -> bool {
+    matches!(
+        live,
+        Some(crate::download::ResolutionError::NoUsableAccount { .. })
+    ) || matches!(
+        initial,
+        crate::download::ResolutionError::NoUsableAccount { .. }
+    )
+}
+
+fn skipped_track_reason<'a>(
+    initial: &'a crate::download::ResolutionError,
+    live: Option<&'a crate::download::ResolutionError>,
+) -> Option<&'a str> {
+    if let Some(crate::download::ResolutionError::NoUsableAccount { reason, .. }) = live {
+        return Some(reason);
+    }
+    match initial {
+        crate::download::ResolutionError::NoProvider { reason }
+        | crate::download::ResolutionError::NoUsableAccount { reason, .. } => Some(reason),
+        _ => None,
     }
 }
 
@@ -1481,6 +1518,7 @@ impl DownloadWorker {
                    ?
             FROM download_queue WHERE id = ?
             ON CONFLICT(track_id) DO UPDATE SET
+                source_service_id = excluded.source_service_id,
                 file_path = excluded.file_path,
                 file_format = excluded.file_format,
                 bit_depth = excluded.bit_depth,
@@ -2474,7 +2512,7 @@ impl DownloadWorker {
                     // fuente, se vuelve a resolver el plan. Sin ISRC o sin
                     // coincidencia verificada no se inventa nada: el fallo sigue
                     // siendo el del resolver.
-                    let live_plan = if should_live_resolve_missing_source(
+                    let live_resolution = if should_live_resolve_missing_source(
                         &resolution_error,
                         track_meta
                             .as_ref()
@@ -2497,6 +2535,11 @@ impl DownloadWorker {
                         }
                     } else {
                         None
+                    };
+                    let (live_plan, live_error) = match live_resolution {
+                        Some(Ok(plan)) => (Some(plan), None),
+                        Some(Err(error)) => (None, Some(error)),
+                        None => (None, None),
                     };
 
                     if let Some(plan) = live_plan {
@@ -2531,26 +2574,38 @@ impl DownloadWorker {
                             }
                         }
                         (quality, Some(plan), dispatch_identity)
-                    } else if let crate::download::ResolutionError::NoProvider { reason } =
-                        &resolution_error
+                    } else if let Some(reason) =
+                        skipped_track_reason(&resolution_error, live_error.as_ref())
                     {
-                        // Una pista solo Spotify/Apple sin destino con adaptador
-                        // se omite: no es un fallo de descarga.
-                        self.mark_no_provider(queue_id, job_id, reason).await;
+                        // Una pista sin destino utilizable se omite: no es un
+                        // fallo de descarga. Si la resolución viva encontró una
+                        // fuente pero ninguna cuenta la enruta, el motivo nombra
+                        // el servicio y la causa (#545), no «solo catálogo».
+                        // Bloqueada por la cuenta (suscripción vencida, cuenta
+                        // desactivada) queda `failed`, no cancelada: al arreglar
+                        // la cuenta, «Retry» la vuelve a encolar.
+                        let account_blocked =
+                            skip_is_account_blocked(&resolution_error, live_error.as_ref());
+                        if account_blocked {
+                            self.mark_permanent_failure(queue_id, "failed", reason)
+                                .await;
+                        } else {
+                            self.mark_no_provider(queue_id, job_id, reason).await;
+                        }
                         self.emit_progress(DownloadProgressEvent {
                             queue_id,
                             track_id,
                             title: effective_title.clone(),
                             artist: effective_artist.clone(),
-                            status: "skipped".to_string(),
+                            status: if account_blocked { "failed" } else { "skipped" }.to_string(),
                             progress_percent: 0.0,
-                            message: Some(reason.clone()),
+                            message: Some(reason.to_string()),
                             bytes_downloaded: 0,
                             total_bytes: None,
                             percent: None,
                             instant_kbps: 0.0,
                             average_kbps: 0.0,
-                            phase: "skipped".to_string(),
+                            phase: if account_blocked { "failed" } else { "skipped" }.to_string(),
                             terminal: true,
                             phase_timings: None,
                         });
@@ -4268,6 +4323,58 @@ mod live_isrc_resolution_tests {
         assert!(!should_live_resolve_missing_source(
             &missing, true, false, false
         ));
+
+        // Una fuente descargable sin cuenta que la enrute también puede tener
+        // otra edición en un servicio con cuenta utilizable.
+        let no_account = crate::download::ResolutionError::NoUsableAccount {
+            service_name: "qobuz".to_string(),
+            reason: "Qobuz has this track, but no Qobuz account has a valid subscription"
+                .to_string(),
+        };
+        assert!(should_live_resolve_missing_source(
+            &no_account,
+            true,
+            true,
+            false
+        ));
+    }
+
+    /// #545: si la resolución viva encontró la pista pero ninguna cuenta la
+    /// enruta, la cola ve ese motivo y no el «solo catálogo» original.
+    #[test]
+    fn live_no_usable_account_reason_wins_over_catalogue_only() {
+        let original = crate::download::ResolutionError::NoProvider {
+            reason:
+                "Track only has catalogue sources (Spotify/Apple Music); no adapter destination"
+                    .to_string(),
+        };
+        let live = crate::download::ResolutionError::NoUsableAccount {
+            service_name: "qobuz".to_string(),
+            reason: "Qobuz has this track, but no Qobuz account has a valid subscription"
+                .to_string(),
+        };
+        assert_eq!(
+            skipped_track_reason(&original, Some(&live)),
+            Some("Qobuz has this track, but no Qobuz account has a valid subscription")
+        );
+        assert_eq!(
+            skipped_track_reason(&original, None),
+            Some("Track only has catalogue sources (Spotify/Apple Music); no adapter destination")
+        );
+    }
+
+    #[test]
+    fn account_blocked_skips_stay_retryable_and_catalogue_only_do_not() {
+        let blocked = crate::download::ResolutionError::NoUsableAccount {
+            service_name: "qobuz".into(),
+            reason: "Qobuz has this track, but no Qobuz account has a valid subscription".into(),
+        };
+        let catalogue = crate::download::ResolutionError::NoProvider {
+            reason: "Track only has catalogue sources".into(),
+        };
+        assert!(skip_is_account_blocked(&catalogue, Some(&blocked)));
+        assert!(skip_is_account_blocked(&blocked, None));
+        assert!(!skip_is_account_blocked(&catalogue, None));
     }
 
     /// Otros fallos del resolver (DB, ambigüedad, cuentas...) no se disfrazan de

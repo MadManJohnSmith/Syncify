@@ -3127,14 +3127,7 @@ impl QobuzDownloader {
 
             // 8. Atomic promotion from staging to final path
             if let Err(e) = tokio::fs::rename(&staging_path, &final_path).await {
-                let staged_bytes = tokio::fs::read(&staging_path).await.map_err(|re| {
-                    anyhow!("Failed to read staged file {:?}: {}", staging_path, re)
-                })?;
-                let staged_sha =
-                    crate::services::repair_guardrail::compute_bytes_sha256(&staged_bytes);
-                let staged_len = staged_bytes.len() as u64;
-
-                if let Err(ce) = tokio::fs::write(&final_path, &staged_bytes).await {
+                if let Err(ce) = promote_by_verified_copy(&staging_path, &final_path).await {
                     let _ = tokio::fs::remove_file(&staging_path).await;
                     if let Some(ref p) = staged_lrc_path {
                         let _ = tokio::fs::remove_file(p).await;
@@ -3153,29 +3146,6 @@ impl QobuzDownloader {
                         e,
                         ce
                     ));
-                }
-
-                let dest_meta = tokio::fs::metadata(&final_path).await.map_err(|me| {
-                    anyhow!(
-                        "Failed to read promoted file metadata {:?}: {}",
-                        final_path,
-                        me
-                    )
-                })?;
-                let dest_bytes = tokio::fs::read(&final_path).await.map_err(|re| {
-                    anyhow!("Failed to reread promoted file {:?}: {}", final_path, re)
-                })?;
-                let dest_sha = crate::services::repair_guardrail::compute_bytes_sha256(&dest_bytes);
-
-                if dest_meta.len() != staged_len || dest_sha != staged_sha {
-                    let _ = tokio::fs::remove_file(&final_path).await;
-                    return Err(anyhow!(
-                    "Integrity mismatch on cross-volume promotion: size {} vs {}, hash {} vs {}",
-                    dest_meta.len(),
-                    staged_len,
-                    dest_sha,
-                    staged_sha
-                ));
                 }
 
                 let _ = tokio::fs::remove_file(&staging_path).await;
@@ -3494,11 +3464,28 @@ pub fn title_matches(expected: &str, found: &str) -> bool {
         return true;
     }
 
-    if found_clean.contains(&expected_clean) || expected_clean.contains(&found_clean) {
-        return true;
-    }
+    // #515: la contención solo cuenta en límites de palabra. Si el fragmento
+    // está rodeado de un carácter alfanumérico forma parte de otra palabra:
+    // "Love" no casa con "Lovely" ni "One" con "Someone". En CJK tampoco hay
+    // espacios que separen palabras, pero un ideograma incrustado sigue siendo
+    // alfanumérico, así que "愛" no casa con "愛情".
+    let contains_at_word_boundary = |haystack: &str, needle: &str| {
+        needle.is_empty()
+            // Todas las apariciones, también las solapadas: `match_indices` solo
+            // da las disjuntas y en «ShaLa La La» saltaría la que sí vale.
+            || haystack
+                .char_indices()
+                .filter(|(start, _)| haystack[*start..].starts_with(needle))
+                .any(|(start, _)| {
+                    let before = haystack[..start].chars().next_back();
+                    let after = haystack[start + needle.len()..].chars().next();
+                    !before.is_some_and(char::is_alphanumeric)
+                        && !after.is_some_and(char::is_alphanumeric)
+                })
+    };
 
-    false
+    contains_at_word_boundary(&found_clean, &expected_clean)
+        || contains_at_word_boundary(&expected_clean, &found_clean)
 }
 
 /// Check if two artist names match (fuzzy)
@@ -3664,6 +3651,45 @@ impl LyricsTrackIdentity {
 // Keep this decision shared by resolution and the promotion-time recheck.
 fn lyrics_blocked_without_db_identity() -> bool {
     false
+}
+
+/// Promoción entre volúmenes sin tocar el fichero que ya ocupa `final_path`
+/// hasta tener la copia verificada (#563 lo conserva durante una re-descarga):
+/// copia a un temporal junto al destino, compara tamaño y hash con el staging y
+/// solo entonces lo renombra encima (mismo volumen, atómico). Ante cualquier
+/// fallo se borra solo el temporal y el fichero de la biblioteca queda intacto.
+async fn promote_by_verified_copy(staging_path: &Path, final_path: &Path) -> Result<()> {
+    let staged_bytes = tokio::fs::read(staging_path)
+        .await
+        .map_err(|re| anyhow!("Failed to read staged file {:?}: {}", staging_path, re))?;
+    let staged_sha = crate::services::repair_guardrail::compute_bytes_sha256(&staged_bytes);
+    let staged_len = staged_bytes.len() as u64;
+
+    let mut tmp_name = final_path.file_name().unwrap_or_default().to_os_string();
+    tmp_name.push(".promote.tmp");
+    let tmp_path = final_path.with_file_name(tmp_name);
+
+    let verified = async {
+        tokio::fs::write(&tmp_path, &staged_bytes).await?;
+        let written = tokio::fs::read(&tmp_path).await?;
+        let written_sha = crate::services::repair_guardrail::compute_bytes_sha256(&written);
+        if written.len() as u64 != staged_len || written_sha != staged_sha {
+            return Err(anyhow!(
+                "Integrity mismatch on cross-volume promotion: size {} vs {}, hash {} vs {}",
+                written.len(),
+                staged_len,
+                written_sha,
+                staged_sha
+            ));
+        }
+        tokio::fs::rename(&tmp_path, final_path).await?;
+        Ok(())
+    }
+    .await;
+    if verified.is_err() {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+    }
+    verified
 }
 
 #[cfg(test)]
@@ -4041,6 +4067,85 @@ mod tests {
     fn test_title_and_artist_matching() {
         assert!(title_matches("Heroes", "Heroes (2017 Remaster)"));
         assert!(artist_matches("David Bowie", "David Bowie"));
+    }
+
+    /// Caracterización previa a #515: casos que `title_matches` ya aceptaba y
+    /// debe seguir aceptando cuando la contención exija límites de palabra.
+    #[test]
+    fn title_matches_characterizes_current_acceptance() {
+        // Igualdad tras normalizar mayúsculas.
+        assert!(title_matches("Heroes", "heroes"));
+        // Contención en ambos sentidos.
+        assert!(title_matches("Heroes", "Heroes (2017 Remaster)"));
+        assert!(title_matches("Heroes (2017 Remaster)", "Heroes"));
+        // Un calificador que clean_title ya quitaba.
+        assert!(title_matches("Heroes (Remastered 2017)", "Heroes"));
+        // Prefijo y sufijo separados por un límite de palabra.
+        assert!(title_matches("One", "One More Time"));
+        assert!(title_matches("Love", "My Love"));
+        assert!(title_matches("Love", "Love!"));
+        // El `&` se compara como `and` en ambos sentidos.
+        assert!(title_matches("Tom & Jerry", "Tom and Jerry"));
+        assert!(title_matches("Tom and Jerry", "Tom & Jerry"));
+    }
+
+    /// #515: un título contenido dentro de otra palabra no confirma identidad.
+    #[test]
+    fn title_matches_rejects_containment_inside_a_word() {
+        assert!(!title_matches("Love", "Lovely"));
+        assert!(!title_matches("Lovely", "Love"));
+        assert!(!title_matches("One", "Someone"));
+        assert!(!title_matches("Someone", "One"));
+    }
+
+    /// Revisión de #594: una aparición solapada con límites válidos cuenta.
+    #[test]
+    fn title_matches_accepts_an_overlapping_boundary_occurrence() {
+        assert!(title_matches("La La", "ShaLa La La"));
+    }
+
+    /// Revisión de #594: la promoción por copia reemplaza el fichero de la
+    /// biblioteca solo con una copia verificada y no deja temporales.
+    #[tokio::test]
+    async fn verified_copy_replaces_the_library_file_and_leaves_no_temp() {
+        let dir = tempfile::tempdir().unwrap();
+        let staging = dir.path().join("staged.flac");
+        let library = dir.path().join("01 - Song.flac");
+        std::fs::write(&staging, b"fLaC new").unwrap();
+        std::fs::write(&library, b"fLaC old").unwrap();
+        promote_by_verified_copy(&staging, &library).await.unwrap();
+        assert_eq!(std::fs::read(&library).unwrap(), b"fLaC new");
+        assert!(!dir.path().join("01 - Song.flac.promote.tmp").exists());
+    }
+
+    /// Si la copia no se puede escribir, el fichero de la biblioteca queda
+    /// intacto: antes se escribía directamente encima (#563 lo conserva). El
+    /// fallo se provoca con un directorio en la ruta del temporal, que falla
+    /// también como root (el CI corre en un namespace como root).
+    #[tokio::test]
+    async fn failed_verified_copy_keeps_the_library_file_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let staging = dir.path().join("staged.flac");
+        let library = dir.path().join("01 - Song.flac");
+        std::fs::write(&staging, b"fLaC new").unwrap();
+        std::fs::write(&library, b"fLaC old").unwrap();
+        std::fs::create_dir(dir.path().join("01 - Song.flac.promote.tmp")).unwrap();
+        let result = promote_by_verified_copy(&staging, &library).await;
+        assert!(result.is_err());
+        assert_eq!(
+            std::fs::read(&library).unwrap(),
+            b"fLaC old",
+            "la copia local sigue igual"
+        );
+    }
+
+    /// #515: en CJK no hay espacios que separen palabras; un ideograma suelto
+    /// dentro de uno más largo tampoco casa porque el carácter vecino es
+    /// alfanumérico.
+    #[test]
+    fn title_matches_rejects_cjk_containment_inside_a_longer_title() {
+        assert!(!title_matches("愛", "愛情"));
+        assert!(!title_matches("愛情", "愛"));
     }
 
     /// El catálogo publica `田中 望` donde Spotify guardó la anotación de

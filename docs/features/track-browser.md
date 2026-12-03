@@ -108,9 +108,11 @@ se inventa un porcentaje). Cola, descarga en curso y fallo no cuentan como
 cobertura.
 
 Acciones: encolar usa `add_to_queue` (la cola existente, con su guardrail de
-deduplicación); re-descargar usa `force_redownload_tracks` (limpia el
-Download y las filas de cola de esa pista y la vuelve a encolar por
-`perform_add_to_queue`), no una segunda ruta. Borrar audio elimina el
+deduplicación); re-descargar usa `force_redownload_tracks` (limpia las filas
+de cola de esa pista y la vuelve a encolar por `perform_add_to_queue`), no una
+segunda ruta. La fila y el fichero de `downloads` anteriores se conservan
+hasta que la entrega nueva se promueve: un fallo o cancelación deja la pista
+reproducible en local (#563). Borrar audio elimina el
 Download, sus entradas de cola y el fichero, pero conserva Track, TrackSource,
 pertenencia y evidencia de edición; es por pista y pide confirmación
 (`delete_track_audio`, L04). La biblioteca no decide calidad ni fallback de

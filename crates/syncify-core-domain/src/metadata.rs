@@ -581,7 +581,32 @@ pub fn title_matches(expected: &str, candidate: &str) -> bool {
     let clean_cand = clean_title(candidate)
         .to_lowercase()
         .replace(" & ", " and ");
-    clean_exp == clean_cand || clean_cand.contains(&clean_exp) || clean_exp.contains(&clean_cand)
+    if clean_exp == clean_cand {
+        return true;
+    }
+
+    // #515: la contención solo cuenta en límites de palabra. Si el fragmento
+    // está rodeado de un carácter alfanumérico forma parte de otra palabra:
+    // "Love" no casa con "Lovely" ni "One" con "Someone". En CJK tampoco hay
+    // espacios que separen palabras, pero un ideograma incrustado sigue siendo
+    // alfanumérico, así que "愛" no casa con "愛情".
+    let contains_at_word_boundary = |haystack: &str, needle: &str| {
+        needle.is_empty()
+            // Todas las apariciones, también las solapadas: `match_indices` solo
+            // da las disjuntas y en «ShaLa La La» saltaría la que sí vale.
+            || haystack
+                .char_indices()
+                .filter(|(start, _)| haystack[*start..].starts_with(needle))
+                .any(|(start, _)| {
+                    let before = haystack[..start].chars().next_back();
+                    let after = haystack[start + needle.len()..].chars().next();
+                    !before.is_some_and(char::is_alphanumeric)
+                        && !after.is_some_and(char::is_alphanumeric)
+                })
+    };
+
+    contains_at_word_boundary(&clean_cand, &clean_exp)
+        || contains_at_word_boundary(&clean_exp, &clean_cand)
 }
 
 /// Separadores de créditos multiartista. Incluye las formas de ancho completo
@@ -2048,6 +2073,51 @@ mod tests {
         assert_eq!(clean_title("Heroes - Remastered"), "heroes");
         assert_eq!(clean_title("Heroes (Remastered 2017)"), "heroes");
         assert_eq!(clean_title("Apologize"), "apologize");
+    }
+
+    /// Caracterización previa a #515: casos que `title_matches` ya aceptaba y
+    /// debe seguir aceptando cuando la contención exija límites de palabra.
+    #[test]
+    fn test_title_matches_characterizes_current_acceptance() {
+        // Igualdad tras normalizar mayúsculas.
+        assert!(title_matches("Heroes", "heroes"));
+        // Contención en ambos sentidos.
+        assert!(title_matches("Heroes", "Heroes (2017 Remaster)"));
+        assert!(title_matches("Heroes (2017 Remaster)", "Heroes"));
+        // Un calificador que clean_title ya quitaba.
+        assert!(title_matches("Heroes (Remastered 2017)", "Heroes"));
+        // Prefijo y sufijo separados por un límite de palabra.
+        assert!(title_matches("One", "One More Time"));
+        assert!(title_matches("Love", "My Love"));
+        assert!(title_matches("Love", "Love!"));
+        // El `&` se compara como `and` en ambos sentidos.
+        assert!(title_matches("Tom & Jerry", "Tom and Jerry"));
+        assert!(title_matches("Tom and Jerry", "Tom & Jerry"));
+    }
+
+    /// #515: un título contenido dentro de otra palabra no confirma identidad.
+    #[test]
+    fn test_title_matches_rejects_containment_inside_a_word() {
+        assert!(!title_matches("Love", "Lovely"));
+        assert!(!title_matches("Lovely", "Love"));
+        assert!(!title_matches("One", "Someone"));
+        assert!(!title_matches("Someone", "One"));
+    }
+
+    /// Revisión de #594: una aparición solapada con límites válidos cuenta,
+    /// aunque la primera aparición disjunta no los tenga.
+    #[test]
+    fn test_title_matches_accepts_an_overlapping_boundary_occurrence() {
+        assert!(title_matches("La La", "ShaLa La La"));
+    }
+
+    /// #515: en CJK no hay espacios que separen palabras; un ideograma suelto
+    /// dentro de uno más largo tampoco casa porque el carácter vecino es
+    /// alfanumérico.
+    #[test]
+    fn test_title_matches_rejects_cjk_containment_inside_a_longer_title() {
+        assert!(!title_matches("愛", "愛情"));
+        assert!(!title_matches("愛情", "愛"));
     }
 
     #[test]

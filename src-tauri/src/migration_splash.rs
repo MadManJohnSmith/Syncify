@@ -58,6 +58,17 @@ impl PremigrationReport {
     }
 }
 
+/// Texto de la ventana de aviso. Separado de GTK para poder probarlo sin X11.
+#[must_use]
+pub fn splash_title(pending: usize) -> String {
+    let noun = if pending == 1 {
+        "migration"
+    } else {
+        "migrations"
+    };
+    format!("Updating the database… {pending} {noun}")
+}
+
 /// BD existente de la app: misma resolución que la lectura previa de ajustes
 /// de log (`existing_db_path_for_logging`). No `cmd_utils::db_path_hint`:
 /// su `SYNCIFY_DB_PATH` solo lo usan los puentes, no `init_db`.
@@ -90,25 +101,41 @@ fn run_for(rt: &tokio::runtime::Runtime, db_path: &Path) -> PremigrationReport {
     let handle = rt.handle().clone();
     let task = std::thread::spawn(move || handle.block_on(db::premigrate(&owned_path)));
 
-    let mut splash: Option<gtk::Window> = None;
     let gtk_ready = gtk::init().is_ok();
+    drive(task, pending, started, SHOW_AFTER, |pending| {
+        gtk_ready.then(|| GtkSplash(build_splash(pending)))
+    })
+}
+
+/// Pinta el aviso mientras corre la migración. La fábrica y la tarea son
+/// parámetros para probar el aviso sin X11 ni una BD real.
+fn drive<S, F>(
+    task: std::thread::JoinHandle<Result<(), sqlx::Error>>,
+    pending: usize,
+    started: Instant,
+    show_after: Duration,
+    make_splash: F,
+) -> PremigrationReport
+where
+    S: Splash,
+    F: FnOnce(usize) -> Option<S>,
+{
+    let mut splash: Option<S> = None;
+    let mut splash_attempted = false;
+    let mut make_splash = Some(make_splash);
     while !task.is_finished() {
-        if gtk_ready && splash.is_none() && started.elapsed() >= SHOW_AFTER {
-            splash = Some(build_splash());
+        if !splash_attempted && started.elapsed() >= show_after {
+            splash_attempted = true;
+            splash = make_splash.take().and_then(|make| make(pending));
         }
-        if splash.is_some() {
-            while gtk::events_pending() {
-                gtk::main_iteration_do(false);
-            }
+        if let Some(ui) = &splash {
+            ui.pump();
         }
         std::thread::sleep(Duration::from_millis(16));
     }
     let splash_shown = splash.is_some();
-    if let Some(window) = splash {
-        window.close();
-        while gtk::events_pending() {
-            gtk::main_iteration_do(false);
-        }
+    if let Some(ui) = splash {
+        ui.close();
     }
 
     match task.join() {
@@ -128,7 +155,31 @@ fn run_for(rt: &tokio::runtime::Runtime, db_path: &Path) -> PremigrationReport {
     }
 }
 
-fn build_splash() -> gtk::Window {
+/// La ventana de aviso mínima. `pump` procesa los eventos GTK del hilo
+/// principal mientras la migración corre en su hilo.
+trait Splash {
+    fn pump(&self);
+    fn close(self);
+}
+
+struct GtkSplash(gtk::Window);
+
+impl Splash for GtkSplash {
+    fn pump(&self) {
+        while gtk::events_pending() {
+            gtk::main_iteration_do(false);
+        }
+    }
+
+    fn close(self) {
+        self.0.close();
+        while gtk::events_pending() {
+            gtk::main_iteration_do(false);
+        }
+    }
+}
+
+fn build_splash(pending: usize) -> gtk::Window {
     let window = gtk::Window::new(gtk::WindowType::Toplevel);
     window.set_title("Syncify");
     window.set_decorated(false);
@@ -144,7 +195,7 @@ fn build_splash() -> gtk::Window {
 
     let spinner = gtk::Spinner::new();
     spinner.start();
-    let title = gtk::Label::new(Some("Updating the library database…"));
+    let title = gtk::Label::new(Some(&splash_title(pending)));
     let detail = gtk::Label::new(Some("This can take a minute after an update."));
     detail.set_opacity(0.7);
 
@@ -158,7 +209,16 @@ fn build_splash() -> gtk::Window {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
     use super::*;
+
+    #[test]
+    fn the_notice_says_how_many_migrations_are_pending() {
+        assert_eq!(splash_title(1), "Updating the database… 1 migration");
+        assert_eq!(splash_title(3), "Updating the database… 3 migrations");
+    }
 
     #[test]
     fn a_missing_database_is_left_to_init_db() {
@@ -192,5 +252,66 @@ mod tests {
             run_for(&rt, &path),
             PremigrationReport::NothingPending
         ));
+    }
+
+    struct RecordingSplash(Arc<AtomicUsize>);
+
+    impl Splash for RecordingSplash {
+        fn pump(&self) {}
+
+        fn close(self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn a_slow_migration_shows_the_notice_with_the_pending_count() {
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let task = std::thread::spawn(move || {
+            release_rx
+                .recv()
+                .expect("la fábrica del aviso debe liberar al worker");
+            Ok(())
+        });
+        let shown = Arc::new(AtomicUsize::new(0));
+        let closed = Arc::new(AtomicUsize::new(0));
+        let report = drive(task, 3, Instant::now(), Duration::ZERO, {
+            let shown = Arc::clone(&shown);
+            let closed = Arc::clone(&closed);
+            move |pending| {
+                shown.store(pending, Ordering::SeqCst);
+                let _ = release_tx.send(());
+                Some(RecordingSplash(Arc::clone(&closed)))
+            }
+        });
+        assert!(matches!(
+            report,
+            PremigrationReport::Applied {
+                pending: 3,
+                splash_shown: true,
+                ..
+            }
+        ));
+        assert_eq!(shown.load(Ordering::SeqCst), 3);
+        assert_eq!(closed.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_fast_migration_does_not_flash_the_notice() {
+        let task = std::thread::spawn(|| Ok(()));
+        let closed = Arc::new(AtomicUsize::new(0));
+        let report = drive(task, 1, Instant::now(), Duration::from_secs(60), {
+            let closed = Arc::clone(&closed);
+            move |_| Some(RecordingSplash(Arc::clone(&closed)))
+        });
+        assert!(matches!(
+            report,
+            PremigrationReport::Applied {
+                pending: 1,
+                splash_shown: false,
+                ..
+            }
+        ));
+        assert_eq!(closed.load(Ordering::SeqCst), 0);
     }
 }

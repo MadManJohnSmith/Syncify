@@ -960,6 +960,472 @@ pub fn existing_db_path(native_path: PathBuf, legacy_path: Option<PathBuf>) -> O
     }
 }
 
+/// Ruta de la BD de la app sin `AppHandle`, para comprobarla antes de crear
+/// Tauri. Misma resolución que `existing_db_path_for_logging`.
+pub fn existing_app_database_path() -> Option<PathBuf> {
+    let data_dir = dirs::data_local_dir()?.join("com.syncify.app");
+    existing_db_path_for_logging(data_dir, std::env::current_exe().ok())
+}
+
+/// Ruta donde vive (o se creará) la BD de la app sin `AppHandle`, para
+/// coordinar `<db>.instance.lock` también en el primer arranque (#559, #560).
+pub fn app_database_path() -> Option<PathBuf> {
+    if let Some(existing) = existing_app_database_path() {
+        return Some(existing);
+    }
+    Some(
+        dirs::data_local_dir()?
+            .join("com.syncify.app")
+            .join("syncify.db"),
+    )
+}
+
+/// `true` si la BD existente está dañada. Es una lectura: `quick_check` no
+/// modifica el fichero. Si no se puede abrir o consultar por otro motivo
+/// (bloqueo, permisos), devuelve `false` y el arranque normal decide.
+pub async fn database_is_corrupt(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    let options = SqliteConnectOptions::new().filename(path).read_only(true);
+    let mut connection = match sqlx::SqliteConnection::connect_with(&options).await {
+        Ok(connection) => connection,
+        Err(error) => return is_corruption_error(&error),
+    };
+    let result = sqlx::query_scalar::<_, String>("PRAGMA quick_check")
+        .fetch_all(&mut connection)
+        .await;
+    connection.close().await.ok();
+    match result {
+        Ok(rows) => rows.iter().any(|row| !row.eq_ignore_ascii_case("ok")),
+        Err(error) => is_corruption_error(&error),
+    }
+}
+
+/// Reconoce el error de SQLite de un fichero dañado, también cuando sqlx lo
+/// envuelve en `MigrateError` (el camino real de `init_db`).
+pub fn is_corruption_error(error: &sqlx::Error) -> bool {
+    match error {
+        sqlx::Error::Database(database) => {
+            let code = database.code().unwrap_or_default();
+            let message = database.message().to_ascii_lowercase();
+            code.as_ref() == "11"
+                || message.contains("malformed")
+                || message.contains("not a database")
+                || message.contains("database disk image is malformed")
+        }
+        sqlx::Error::Migrate(migrate) => match migrate.as_ref() {
+            MigrateError::Execute(inner) | MigrateError::ExecuteMigration(inner, _) => {
+                is_corruption_error(inner)
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Resultado de apartar una BD dañada bajo bloqueo exclusivo entre lanzamientos.
+#[derive(Debug, PartialEq, Eq)]
+pub enum DamagedDbRecovery {
+    /// La BD seguía dañada bajo el lock y se movió a la copia fechada.
+    Renamed(PathBuf),
+    /// La BD ya no estaba dañada al adquirir el lock (p. ej. otra instancia ya
+    /// la recuperó y creó una BD nueva); no se toca el fichero.
+    NoLongerDamaged,
+}
+
+/// Lock exclusivo sostenido en `<db>.instance.lock` durante toda la vida de
+/// la instancia activa (#559, #560). Impide que un segundo lanzamiento
+/// compruebe o recupere la BD mientras esta instancia corre.
+#[derive(Debug)]
+pub struct InstanceLock {
+    _file: std::fs::File,
+}
+
+#[derive(Debug)]
+enum InstanceLockAttempt {
+    Acquired(InstanceLock),
+    AlreadyHeld,
+    Failed(std::io::Error),
+}
+
+fn try_acquire_instance_lock(path: &Path) -> InstanceLockAttempt {
+    let lock_path = path_with_suffix(path, ".instance.lock");
+    if let Some(parent) = lock_path.parent() {
+        if let Err(error) = std::fs::create_dir_all(parent) {
+            return InstanceLockAttempt::Failed(error);
+        }
+    }
+    let file = match std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+    {
+        Ok(file) => file,
+        Err(error) => return InstanceLockAttempt::Failed(error),
+    };
+    match file.try_lock() {
+        Ok(()) => InstanceLockAttempt::Acquired(InstanceLock { _file: file }),
+        Err(std::fs::TryLockError::WouldBlock) => InstanceLockAttempt::AlreadyHeld,
+        Err(std::fs::TryLockError::Error(error)) => InstanceLockAttempt::Failed(error),
+    }
+}
+
+/// Resultado de la comprobación previa a la ventana sobre la BD (#559, #560).
+#[derive(Debug)]
+pub enum StartupDbCheck {
+    /// La comprobación pasó (o la BD dañada se apartó); el lock se mantiene
+    /// vivo hasta cerrar el proceso.
+    Proceed(Option<InstanceLock>),
+    /// Otra instancia ya sostiene `<db>.instance.lock`: se omiten comprobación
+    /// y recuperación para que `tauri-plugin-single-instance` reenvíe y salga.
+    SkippedAnotherInstanceRunning,
+    /// El usuario eligió salir sin tocar la BD (o ya no estaba dañada tras
+    /// competir con otro lanzamiento): salir con código 0.
+    ExitCancelled,
+    /// El usuario eligió empezar de cero pero el bloqueo o el renombrado
+    /// fallaron: mostrar error nativo y salir con código distinto de 0.
+    ExitFailed { path: PathBuf, reason: String },
+}
+
+/// Decisión tras detectar una BD dañada y preguntar al usuario (#559).
+#[derive(Debug, PartialEq, Eq)]
+pub enum CorruptDbOutcome {
+    /// El usuario eligió empezar de cero y la copia dañada se conservó.
+    Recovered(PathBuf),
+    /// El usuario eligió salir sin tocar la BD (código de salida 0).
+    Cancelled,
+    /// La BD ya no estaba dañada al adquirir el lock de recuperación (otra
+    /// instancia la recuperó); no se toca el fichero.
+    NoLongerDamaged,
+    /// El usuario eligió empezar de cero pero el bloqueo o el renombrado
+    /// fallaron; hay que mostrar un error y salir con código distinto de 0.
+    Failed(String),
+}
+
+/// Comprueba si la BD está dañada antes de crear la ventana y adquiere
+/// `<db>.instance.lock` para toda la vida del proceso (#559, #560).
+pub fn check_database_before_window(rt: &tokio::runtime::Runtime, path: &Path) -> StartupDbCheck {
+    check_database_before_window_with(
+        rt,
+        path,
+        || prompt_corrupt_database_choice(path),
+        |p| rt.block_on(recover_damaged_database(p)),
+    )
+}
+
+fn check_database_before_window_with<F, R>(
+    rt: &tokio::runtime::Runtime,
+    path: &Path,
+    choose_start_fresh: F,
+    recover: R,
+) -> StartupDbCheck
+where
+    F: FnOnce() -> bool,
+    R: FnOnce(&Path) -> std::io::Result<DamagedDbRecovery>,
+{
+    let initial_lock = match try_acquire_instance_lock(path) {
+        InstanceLockAttempt::AlreadyHeld => {
+            eprintln!(
+                "Syncify: otra instancia ya usa la base de datos; se omite la comprobación previa: {}",
+                path.display()
+            );
+            return StartupDbCheck::SkippedAnotherInstanceRunning;
+        }
+        InstanceLockAttempt::Acquired(lock) => Some(lock),
+        InstanceLockAttempt::Failed(error) => {
+            eprintln!(
+                "Syncify: no se pudo adquirir el lock de instancia ({}): {}",
+                path.display(),
+                error
+            );
+            None
+        }
+    };
+
+    if !rt.block_on(database_is_corrupt(path)) {
+        return StartupDbCheck::Proceed(initial_lock);
+    }
+
+    // Soltar el lock de instancia mientras el usuario decide en el diálogo:
+    // todavía no existe el listener de instancia única de Tauri.
+    drop(initial_lock);
+
+    match handle_corrupt_database_with(path, choose_start_fresh, recover) {
+        CorruptDbOutcome::Recovered(_) => match try_acquire_instance_lock(path) {
+            InstanceLockAttempt::Acquired(lock) => StartupDbCheck::Proceed(Some(lock)),
+            InstanceLockAttempt::AlreadyHeld => StartupDbCheck::SkippedAnotherInstanceRunning,
+            InstanceLockAttempt::Failed(error) => {
+                eprintln!(
+                    "Syncify: no se pudo adquirir el lock de instancia tras recuperar ({}): {}",
+                    path.display(),
+                    error
+                );
+                StartupDbCheck::Proceed(None)
+            }
+        },
+        CorruptDbOutcome::Cancelled | CorruptDbOutcome::NoLongerDamaged => {
+            StartupDbCheck::ExitCancelled
+        }
+        CorruptDbOutcome::Failed(reason) => StartupDbCheck::ExitFailed {
+            path: path.to_path_buf(),
+            reason,
+        },
+    }
+}
+
+fn prompt_corrupt_database_choice(path: &Path) -> bool {
+    let start_fresh = "Empezar con una base de datos nueva";
+    let quit = "Salir";
+    let description = format!(
+        "La base de datos de Syncify está dañada y no se puede abrir:\n\n{}\n\n\
+         El archivo dañado no se ha modificado. Si empiezas con una base de datos \
+         nueva, se guardará una copia fechada junto al original.\n\n\
+         ¿Qué quieres hacer?",
+        path.display()
+    );
+    show_damaged_database_dialog(&description, start_fresh, quit)
+}
+
+/// Pregunta al usuario qué hacer con una BD dañada. Distingue recuperación
+/// completada, cancelación («Salir»), BD ya sana y fallo de bloqueo/renombrado.
+pub fn handle_corrupt_database(rt: &tokio::runtime::Runtime, path: &Path) -> CorruptDbOutcome {
+    handle_corrupt_database_with(
+        path,
+        || prompt_corrupt_database_choice(path),
+        |p| rt.block_on(recover_damaged_database(p)),
+    )
+}
+
+fn handle_corrupt_database_with<F, R>(
+    path: &Path,
+    choose_start_fresh: F,
+    recover: R,
+) -> CorruptDbOutcome
+where
+    F: FnOnce() -> bool,
+    R: FnOnce(&Path) -> std::io::Result<DamagedDbRecovery>,
+{
+    eprintln!(
+        "Syncify: la base de datos está dañada y no se puede abrir: {}",
+        path.display()
+    );
+    if !choose_start_fresh() {
+        eprintln!("Syncify: se cierra sin tocar la base de datos dañada");
+        return CorruptDbOutcome::Cancelled;
+    }
+    match recover(path) {
+        Ok(DamagedDbRecovery::Renamed(backup)) => {
+            eprintln!(
+                "Syncify: base de datos dañada conservada como {}",
+                backup.display()
+            );
+            CorruptDbOutcome::Recovered(backup)
+        }
+        Ok(DamagedDbRecovery::NoLongerDamaged) => {
+            eprintln!(
+                "Syncify: la base de datos ya no está dañada; se cancela el renombrado: {}",
+                path.display()
+            );
+            CorruptDbOutcome::NoLongerDamaged
+        }
+        Err(error) => {
+            eprintln!(
+                "Syncify: no se pudo conservar la base de datos dañada ({}): {}",
+                path.display(),
+                error
+            );
+            CorruptDbOutcome::Failed(error.to_string())
+        }
+    }
+}
+
+/// Texto del diálogo nativo de error cuando falla la recuperación de la BD.
+pub fn recovery_error_description(path: &Path, reason: &str) -> String {
+    format!(
+        "No se pudo apartar la base de datos dañada para empezar de cero:\n\n{}\n\n\
+         Motivo: {}\n\n\
+         Syncify se cerrará sin sobrescribir la base de datos.",
+        path.display(),
+        reason
+    )
+}
+
+/// Diálogo nativo de error cuando el usuario eligió empezar de cero pero el
+/// bloqueo o el renombrado fallaron (#559).
+#[cfg(target_os = "linux")]
+pub fn show_recovery_error_dialog(path: &Path, reason: &str) {
+    use gtk::prelude::*;
+
+    if gtk::init().is_err() {
+        return;
+    }
+    let description = recovery_error_description(path, reason);
+    let dialog = gtk::MessageDialog::new(
+        None::<&gtk::Window>,
+        gtk::DialogFlags::MODAL,
+        gtk::MessageType::Error,
+        gtk::ButtonsType::Ok,
+        &description,
+    );
+    dialog.set_title("Syncify: error al recuperar la base de datos");
+    dialog.run();
+    dialog.close();
+    while gtk::events_pending() {
+        gtk::main_iteration_do(false);
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn show_recovery_error_dialog(path: &Path, reason: &str) {
+    let description = recovery_error_description(path, reason);
+    let _ = rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title("Syncify: error al recuperar la base de datos")
+        .set_description(&description)
+        .set_buttons(rfd::MessageButtons::Ok)
+        .show();
+}
+
+/// Lock exclusivo entre lanzamientos junto a la BD para serializar la
+/// comprobación y el renombrado de recuperación (#559).
+fn acquire_recovery_lock(path: &Path) -> std::io::Result<std::fs::File> {
+    let lock_path = path_with_suffix(path, ".recovery.lock");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)?;
+    file.lock()?;
+    Ok(file)
+}
+
+/// Bajo bloqueo exclusivo junto a la BD, vuelve a verificar que el fichero
+/// sigue dañado justo antes de renombrarlo. Si ya no está dañado (p. ej. otro
+/// lanzamiento eligió empezar de cero y creó una BD viva), aborta el renombrado.
+pub async fn recover_damaged_database(path: &Path) -> std::io::Result<DamagedDbRecovery> {
+    let _lock = acquire_recovery_lock(path)?;
+    if !database_is_corrupt(path).await {
+        return Ok(DamagedDbRecovery::NoLongerDamaged);
+    }
+    let backup = rename_damaged_database(path)?;
+    Ok(DamagedDbRecovery::Renamed(backup))
+}
+
+/// Diálogo nativo en el hilo principal. En Linux usa GTK directamente: `rfd`
+/// deja su propio hilo iterando el contexto principal de GTK y después Tauri
+/// no puede inicializarlo ("already acquired by another thread"). En el resto
+/// de plataformas `rfd` no comparte contexto con Tauri.
+#[cfg(target_os = "linux")]
+fn show_damaged_database_dialog(description: &str, start_fresh: &str, quit: &str) -> bool {
+    use gtk::prelude::*;
+
+    if gtk::init().is_err() {
+        return false;
+    }
+    let dialog = gtk::MessageDialog::new(
+        None::<&gtk::Window>,
+        gtk::DialogFlags::MODAL,
+        gtk::MessageType::Error,
+        gtk::ButtonsType::None,
+        description,
+    );
+    dialog.set_title("Syncify: base de datos dañada");
+    dialog.add_button(start_fresh, gtk::ResponseType::Ok);
+    dialog.add_button(quit, gtk::ResponseType::Cancel);
+    let response = dialog.run();
+    dialog.close();
+    while gtk::events_pending() {
+        gtk::main_iteration_do(false);
+    }
+    response == gtk::ResponseType::Ok
+}
+
+#[cfg(not(target_os = "linux"))]
+fn show_damaged_database_dialog(description: &str, start_fresh: &str, quit: &str) -> bool {
+    let result = rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title("Syncify: base de datos dañada")
+        .set_description(description)
+        .set_buttons(rfd::MessageButtons::OkCancelCustom(
+            start_fresh.to_string(),
+            quit.to_string(),
+        ))
+        .show();
+    matches!(
+        &result,
+        rfd::MessageDialogResult::Custom(button) if button.as_str() == start_fresh
+    )
+}
+
+/// Mueve la BD dañada a `syncify.db.damaged-YYYYMMDD-HHMMSS` y, si existen,
+/// sus sidecars `-wal`/`-shm`. Nunca borra ni sobrescribe: si el nombre ya
+/// existe, añade un sufijo numérico. Si falla mover cualquier sidecar después
+/// de mover la BD principal, restaura los ficheros ya movidos y devuelve error
+/// para impedir que se cree una BD nueva junto a un WAL antiguo.
+pub fn rename_damaged_database(path: &Path) -> std::io::Result<PathBuf> {
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+    rename_damaged_database_with(path, &stamp, |src, dst| std::fs::rename(src, dst))
+}
+
+fn rename_damaged_database_with<F>(
+    path: &Path,
+    stamp: &str,
+    mut rename_fn: F,
+) -> std::io::Result<PathBuf>
+where
+    F: FnMut(&Path, &Path) -> std::io::Result<()>,
+{
+    let file_name = path.file_name().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "la BD no tiene nombre")
+    })?;
+    let base = format!("{}.damaged-{stamp}", file_name.to_string_lossy());
+    let mut backup = path.with_file_name(&base);
+    let mut suffix = 1u32;
+    while backup.exists()
+        || path_with_suffix(&backup, "-wal").exists()
+        || path_with_suffix(&backup, "-shm").exists()
+    {
+        backup = path.with_file_name(format!("{base}-{suffix}"));
+        suffix += 1;
+    }
+
+    let mut moves = vec![(path.to_path_buf(), backup.clone())];
+    for sidecar in ["-wal", "-shm"] {
+        let source = path_with_suffix(path, sidecar);
+        if source.exists() {
+            moves.push((source, path_with_suffix(&backup, sidecar)));
+        }
+    }
+
+    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::with_capacity(moves.len());
+    for (source, target) in moves {
+        if let Err(error) = rename_fn(&source, &target) {
+            for (orig_source, orig_target) in moved.into_iter().rev() {
+                if let Err(rollback_err) = std::fs::rename(&orig_target, &orig_source) {
+                    tracing::error!(
+                        source = %orig_target.display(),
+                        target = %orig_source.display(),
+                        error = %rollback_err,
+                        "No se pudo restaurar el fichero tras fallar el renombrado de la BD dañada"
+                    );
+                }
+            }
+            return Err(error);
+        }
+        moved.push((source, target));
+    }
+
+    Ok(backup)
+}
+
+fn path_with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut value = path.as_os_str().to_os_string();
+    value.push(suffix);
+    PathBuf::from(value)
+}
+
 /// Lee `advanced_settings(id=1)` desde un fichero existente en modo SOLO LECTURA.
 /// No ejecuta migraciones, no crea DB, no cambia journal_mode/WAL: SQLx usa
 /// `SQLITE_OPEN_READONLY` sin `PRAGMA journal_mode`. Cualquier error o ausencia
@@ -1227,6 +1693,482 @@ mod migration_repair_tests {
             stored_checksum(&pool, 65).await,
             b"tampered-not-a-real-variant".to_vec(),
             "no debe reescribirse el checksum de una versión desconocida"
+        );
+    }
+}
+
+#[cfg(test)]
+mod startup_corruption_tests {
+    use super::*;
+
+    /// BD con varias páginas de datos: deja el esquema legible y permite
+    /// corromper páginas intermedias como en el escenario e2e.
+    async fn database_with_pages(path: &Path) {
+        let options = SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(true);
+        let pool = sqlx::SqlitePool::connect_with(options)
+            .await
+            .expect("pool de prueba");
+        sqlx::query("CREATE TABLE prueba (id INTEGER PRIMARY KEY, texto TEXT NOT NULL)")
+            .execute(&pool)
+            .await
+            .expect("tabla de prueba");
+        sqlx::query(
+            "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 2000) \
+             INSERT INTO prueba(id, texto) SELECT x, printf('%0500d', x) FROM c",
+        )
+        .execute(&pool)
+        .await
+        .expect("filas de prueba");
+        pool.close().await;
+    }
+
+    async fn corrupt_pages_two_to_four(path: &Path) -> Vec<u8> {
+        let original = std::fs::read(path).expect("leer BD");
+        assert!(
+            original.len() > 4096 * 4,
+            "la BD de prueba necesita varias páginas"
+        );
+        let mut damaged = original;
+        for (offset, byte) in damaged.iter_mut().enumerate().skip(4096 * 2).take(4096 * 2) {
+            *byte = (offset * 31) as u8;
+        }
+        std::fs::write(path, &damaged).expect("escribir BD dañada");
+        damaged
+    }
+
+    async fn corrupt_schema_page(path: &Path) -> Vec<u8> {
+        let original = std::fs::read(path).expect("leer BD");
+        assert!(
+            original.len() > 4096 * 2,
+            "la BD de prueba necesita esquema"
+        );
+        let mut damaged = original;
+        for (offset, byte) in damaged.iter_mut().enumerate().skip(4096).take(4096) {
+            *byte = (offset * 31) as u8;
+        }
+        std::fs::write(path, &damaged).expect("escribir BD dañada");
+        damaged
+    }
+
+    #[tokio::test]
+    async fn detects_a_corrupt_database_without_modifying_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("syncify.db");
+        database_with_pages(&path).await;
+        let damaged = corrupt_pages_two_to_four(&path).await;
+
+        assert!(
+            database_is_corrupt(&path).await,
+            "quick_check debe detectar las páginas sobrescritas"
+        );
+        assert_eq!(
+            std::fs::read(&path).expect("releer BD"),
+            damaged,
+            "la comprobación no puede modificar el fichero dañado"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_healthy_database_is_not_reported_as_corrupt() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("syncify.db");
+        database_with_pages(&path).await;
+        assert!(!database_is_corrupt(&path).await);
+    }
+
+    /// El error real de `init_db` llega envuelto en `MigrateError` (o como
+    /// error de conexión): debe reconocerse como corrupción y no como un fallo
+    /// genérico. Se reproduce leyendo una página dañada, que es lo que acaba
+    /// haciendo una migración.
+    #[tokio::test]
+    async fn classifies_the_corruption_error_from_init_db() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("syncify.db");
+        database_with_pages(&path).await;
+        corrupt_schema_page(&path).await;
+
+        let options = SqliteConnectOptions::new().filename(&path);
+        let error = match sqlx::SqliteConnection::connect_with(&options).await {
+            Ok(mut connection) => match sqlx::query("SELECT * FROM prueba")
+                .fetch_all(&mut connection)
+                .await
+            {
+                Ok(_) => panic!("leer el esquema dañado debe fallar"),
+                Err(error) => error,
+            },
+            Err(error) => error,
+        };
+        assert!(
+            is_corruption_error(&error),
+            "error de corrupción no reconocido: {error}"
+        );
+
+        // `init_db` recibe el fallo de las migraciones envuelto así.
+        let wrapped: sqlx::Error = MigrateError::Execute(error).into();
+        assert!(
+            is_corruption_error(&wrapped),
+            "error envuelto no reconocido: {wrapped}"
+        );
+    }
+
+    #[test]
+    fn renames_the_damaged_database_to_a_dated_copy_with_its_sidecars() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("syncify.db");
+        std::fs::write(&path, b"contenido danado").expect("BD dañada");
+        std::fs::write(path_with_suffix(&path, "-wal"), b"wal danado").expect("wal");
+        std::fs::write(path_with_suffix(&path, "-shm"), b"shm danado").expect("shm");
+
+        let backup = rename_damaged_database(&path).expect("renombrar");
+
+        assert!(
+            !path.exists(),
+            "la BD original no puede quedarse en su sitio"
+        );
+        assert_eq!(
+            std::fs::read(&backup).expect("leer copia"),
+            b"contenido danado"
+        );
+        let name = backup.file_name().unwrap().to_string_lossy().to_string();
+        let stamp = name
+            .strip_prefix("syncify.db.damaged-")
+            .expect("nombre syncify.db.damaged-YYYYMMDD-HHMMSS");
+        assert_eq!(stamp.len(), "YYYYMMDD-HHMMSS".len());
+        assert_eq!(stamp.as_bytes()[8], b'-');
+        assert_eq!(
+            std::fs::read(path_with_suffix(&backup, "-wal")).expect("wal movido"),
+            b"wal danado"
+        );
+        assert_eq!(
+            std::fs::read(path_with_suffix(&backup, "-shm")).expect("shm movido"),
+            b"shm danado"
+        );
+        assert!(!path_with_suffix(&path, "-wal").exists());
+    }
+
+    #[test]
+    fn never_overwrites_an_existing_dated_copy() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("syncify.db");
+        let fixed_stamp = "20261202-120000";
+
+        std::fs::write(&path, b"primera").expect("primera BD");
+        let first =
+            rename_damaged_database_with(&path, fixed_stamp, |src, dst| std::fs::rename(src, dst))
+                .expect("primer renombrado");
+
+        std::fs::write(&path, b"segunda").expect("segunda BD");
+        let second =
+            rename_damaged_database_with(&path, fixed_stamp, |src, dst| std::fs::rename(src, dst))
+                .expect("segundo renombrado");
+
+        assert_ne!(first, second, "no puede reutilizarse el nombre ya ocupado");
+        assert_eq!(
+            first.file_name().unwrap().to_string_lossy(),
+            "syncify.db.damaged-20261202-120000"
+        );
+        assert_eq!(
+            second.file_name().unwrap().to_string_lossy(),
+            "syncify.db.damaged-20261202-120000-1"
+        );
+        assert_eq!(std::fs::read(&first).expect("leer primera"), b"primera");
+        assert_eq!(std::fs::read(&second).expect("leer segunda"), b"segunda");
+    }
+
+    #[test]
+    fn restores_moved_files_and_fails_when_wal_rename_fails() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("syncify.db");
+        let wal = path_with_suffix(&path, "-wal");
+        let shm = path_with_suffix(&path, "-shm");
+        std::fs::write(&path, b"bd danada").expect("BD dañada");
+        std::fs::write(&wal, b"wal antiguo").expect("wal");
+        std::fs::write(&shm, b"shm antiguo").expect("shm");
+
+        let fixed_stamp = "20261202-120000";
+        let err = rename_damaged_database_with(&path, fixed_stamp, |src, dst| {
+            if src == wal {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "fallo inyectado al mover -wal",
+                ));
+            }
+            std::fs::rename(src, dst)
+        })
+        .expect_err("el fallo al mover -wal debe abortar la recuperación");
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+
+        // Todos los ficheros originales deben seguir intactos en su sitio y no
+        // puede quedar ninguna copia parcial.
+        assert_eq!(std::fs::read(&path).expect("BD restaurada"), b"bd danada");
+        assert_eq!(std::fs::read(&wal).expect("wal intacto"), b"wal antiguo");
+        assert_eq!(std::fs::read(&shm).expect("shm intacto"), b"shm antiguo");
+        let backup = dir.path().join("syncify.db.damaged-20261202-120000");
+        assert!(
+            !backup.exists(),
+            "la copia principal debe haberse revertido"
+        );
+        assert!(!path_with_suffix(&backup, "-wal").exists());
+        assert!(!path_with_suffix(&backup, "-shm").exists());
+    }
+
+    #[test]
+    fn restores_main_and_wal_when_shm_rename_fails() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("syncify.db");
+        let wal = path_with_suffix(&path, "-wal");
+        let shm = path_with_suffix(&path, "-shm");
+        std::fs::write(&path, b"bd danada").expect("BD dañada");
+        std::fs::write(&wal, b"wal antiguo").expect("wal");
+        std::fs::write(&shm, b"shm antiguo").expect("shm");
+
+        let err = rename_damaged_database_with(&path, "20261202-120001", |src, dst| {
+            if src == shm {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "fallo inyectado al mover -shm",
+                ));
+            }
+            std::fs::rename(src, dst)
+        })
+        .expect_err("el fallo al mover -shm debe abortar y restaurar");
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+
+        assert_eq!(std::fs::read(&path).expect("BD restaurada"), b"bd danada");
+        assert_eq!(std::fs::read(&wal).expect("wal restaurado"), b"wal antiguo");
+        assert_eq!(std::fs::read(&shm).expect("shm intacto"), b"shm antiguo");
+        let backup = dir.path().join("syncify.db.damaged-20261202-120001");
+        assert!(!backup.exists());
+        assert!(!path_with_suffix(&backup, "-wal").exists());
+    }
+
+    #[test]
+    fn start_fresh_never_renames_a_healthy_database() {
+        let rt = tokio::runtime::Runtime::new().expect("runtime");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("syncify.db");
+        rt.block_on(database_with_pages(&path));
+        let original = std::fs::read(&path).expect("leer BD sana");
+
+        // Simula una segunda instancia cuyo diálogo se responde «empezar de
+        // cero» cuando la primera ya creó una BD sana en la misma ruta.
+        assert_eq!(
+            handle_corrupt_database_with(
+                &path,
+                || true,
+                |p| rt.block_on(recover_damaged_database(p)),
+            ),
+            CorruptDbOutcome::NoLongerDamaged,
+            "start-fresh debe abortar si la BD ya no está dañada"
+        );
+        assert_eq!(
+            std::fs::read(&path).expect("la BD sana debe seguir en su ruta"),
+            original
+        );
+        let backups: Vec<_> = std::fs::read_dir(dir.path())
+            .expect("listar dir")
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".damaged-"))
+            .collect();
+        assert!(
+            backups.is_empty(),
+            "no se puede renombrar una BD sana ni crear copias .damaged-: {backups:?}"
+        );
+    }
+
+    #[test]
+    fn start_fresh_waits_for_recovery_lock_and_aborts_if_first_launch_replaces_db() {
+        let rt = tokio::runtime::Runtime::new().expect("runtime");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("syncify.db");
+        rt.block_on(database_with_pages(&path));
+        rt.block_on(corrupt_pages_two_to_four(&path));
+
+        // El primer lanzamiento retiene el lock de recuperación mientras aparta
+        // la BD dañada y deja una BD sana nueva.
+        let first_lock = acquire_recovery_lock(&path).expect("lock del primer lanzamiento");
+        let second_path = path.clone();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let second = std::thread::spawn(move || {
+            let rt = tokio::runtime::Runtime::new().expect("runtime segundo");
+            started_tx.send(()).expect("señal de arranque");
+            rt.block_on(recover_damaged_database(&second_path))
+        });
+        started_rx.recv().expect("esperar al segundo lanzamiento");
+
+        // Primer lanzamiento: aparta la dañada y crea una BD sana antes de soltar el lock.
+        let first_backup = rename_damaged_database(&path).expect("primer renombrado");
+        rt.block_on(database_with_pages(&path));
+        let healthy_bytes = std::fs::read(&path).expect("leer BD sana nueva");
+        drop(first_lock);
+
+        let second_outcome = second
+            .join()
+            .expect("hilo del segundo lanzamiento")
+            .expect("resultado de recuperación");
+        assert_eq!(
+            second_outcome,
+            DamagedDbRecovery::NoLongerDamaged,
+            "el segundo lanzamiento debe re-comprobar bajo el lock y abortar"
+        );
+        assert_eq!(
+            std::fs::read(&path).expect("la BD viva del primer lanzamiento sigue intacta"),
+            healthy_bytes
+        );
+        assert!(
+            first_backup.exists(),
+            "la copia del primer lanzamiento sigue ahí"
+        );
+    }
+
+    #[test]
+    fn pre_window_check_skips_recovery_when_instance_lock_is_held() {
+        let rt = tokio::runtime::Runtime::new().expect("runtime");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("syncify.db");
+        rt.block_on(database_with_pages(&path));
+        let damaged = rt.block_on(corrupt_pages_two_to_four(&path));
+
+        // Otra instancia viva sostiene `<db>.instance.lock`.
+        let held = match try_acquire_instance_lock(&path) {
+            InstanceLockAttempt::Acquired(lock) => lock,
+            other => panic!("esperaba adquirir el lock de instancia, obtenido: {other:?}"),
+        };
+
+        let outcome = check_database_before_window_with(
+            &rt,
+            &path,
+            || panic!("no debe abrir el diálogo mientras otra instancia corre"),
+            |_| panic!("no debe ejecutar recuperación mientras otra instancia corre"),
+        );
+        assert!(
+            matches!(outcome, StartupDbCheck::SkippedAnotherInstanceRunning),
+            "con el lock de instancia retenido debe omitirse la comprobación; obtenido: {outcome:?}"
+        );
+        assert_eq!(
+            std::fs::read(&path).expect("la BD no debe modificarse"),
+            damaged
+        );
+        let backups: Vec<_> = std::fs::read_dir(dir.path())
+            .expect("listar dir")
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".damaged-"))
+            .collect();
+        assert!(
+            backups.is_empty(),
+            "no debe renombrar nada mientras otra instancia corre: {backups:?}"
+        );
+
+        // Al liberar el lock de la primera instancia, una comprobación sobre
+        // BD sana vuelve a adquirir `<db>.instance.lock` y lo retiene vivo.
+        drop(held);
+        let healthy_path = dir.path().join("healthy.db");
+        rt.block_on(database_with_pages(&healthy_path));
+        let acquired = check_database_before_window_with(
+            &rt,
+            &healthy_path,
+            || panic!("una BD sana no abre diálogo"),
+            |_| panic!("una BD sana no recupera"),
+        );
+        let _active_lock = match acquired {
+            StartupDbCheck::Proceed(Some(lock)) => lock,
+            other => panic!("esperaba Proceed(Some(lock)), obtenido: {other:?}"),
+        };
+        assert!(
+            matches!(
+                try_acquire_instance_lock(&healthy_path),
+                InstanceLockAttempt::AlreadyHeld
+            ),
+            "la instancia activa debe mantener `<db>.instance.lock` retenido"
+        );
+    }
+
+    #[test]
+    fn corrupt_db_decision_distinguishes_cancel_from_recovery_failure() {
+        let rt = tokio::runtime::Runtime::new().expect("runtime");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("syncify.db");
+        rt.block_on(database_with_pages(&path));
+        let damaged = rt.block_on(corrupt_pages_two_to_four(&path));
+
+        // 1. Cancelación explícita («Salir»): no intenta recuperar y devuelve
+        //    Cancelled / ExitCancelled (salida con código 0).
+        let cancel_outcome = handle_corrupt_database_with(
+            &path,
+            || false,
+            |_| panic!("«Salir» no puede intentar recuperar la BD"),
+        );
+        assert_eq!(cancel_outcome, CorruptDbOutcome::Cancelled);
+
+        let pre_window_cancel = check_database_before_window_with(
+            &rt,
+            &path,
+            || false,
+            |_| panic!("«Salir» no puede intentar recuperar la BD"),
+        );
+        assert!(
+            matches!(pre_window_cancel, StartupDbCheck::ExitCancelled),
+            "cancelar debe devolver ExitCancelled; obtenido: {pre_window_cancel:?}"
+        );
+
+        // 2. Fallo al elegir «empezar de cero» (error de lock o renombrado):
+        //    devuelve Failed / ExitFailed con la ruta y el motivo, distinto de cancelación.
+        let fail_outcome = handle_corrupt_database_with(
+            &path,
+            || true,
+            |_| {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "permiso denegado al renombrar",
+                ))
+            },
+        );
+        match fail_outcome {
+            CorruptDbOutcome::Failed(reason) => {
+                assert!(
+                    reason.contains("permiso denegado al renombrar"),
+                    "el motivo debe conservar el error original: {reason}"
+                );
+            }
+            other => panic!("esperaba CorruptDbOutcome::Failed, obtenido: {other:?}"),
+        }
+
+        let pre_window_fail = check_database_before_window_with(
+            &rt,
+            &path,
+            || true,
+            |_| {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "lock de recuperación bloqueado",
+                ))
+            },
+        );
+        match pre_window_fail {
+            StartupDbCheck::ExitFailed {
+                path: failed_path,
+                reason,
+            } => {
+                assert_eq!(failed_path, path);
+                assert!(reason.contains("lock de recuperación bloqueado"));
+                let message = recovery_error_description(&failed_path, &reason);
+                assert!(
+                    message.contains(&path.display().to_string()),
+                    "el mensaje de error debe incluir la ruta de la BD: {message}"
+                );
+                assert!(
+                    message.contains(&reason),
+                    "el mensaje de error debe incluir el motivo: {message}"
+                );
+            }
+            other => panic!("esperaba StartupDbCheck::ExitFailed, obtenido: {other:?}"),
+        }
+
+        assert_eq!(
+            std::fs::read(&path).expect("la BD original sigue intacta"),
+            damaged
         );
     }
 }

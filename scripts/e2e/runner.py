@@ -133,7 +133,7 @@ def run_one(name: str, module: ModuleType, binary: Path, out: Path, size: tuple[
         seed = getattr(module, "seed", None)
         if seed:
             seed(session)
-        app = session.start()
+        app = session.start_unbridged() if getattr(module, "UNBRIDGED", False) else session.start()
         module.run(session, app)
         if session.app is not None:
             result.console_errors = session.app.console_errors()
