@@ -128,12 +128,29 @@ SELECT source_id,
        artist_id,
        CAST(NULL AS INTEGER) AS candidate_id,
        CAST(NULL AS INTEGER) AS target_id,
-       CAST(0 AS INTEGER) AS new_album_id
+       CAST(0 AS INTEGER) AS new_album_id,
+       CAST(0 AS INTEGER) AS repeated_position
 FROM _0133_split_tracks
 GROUP BY source_id, artist_id;
 
+-- Un grupo que ya repite (disco, número) no puede reutilizar un destino: la
+-- fusión dejaría dos pistas en la misma posición. Esas pistas solo pueden ir a
+-- un álbum propio.
+UPDATE _0133_split_targets
+SET repeated_position = 1
+WHERE EXISTS (
+    SELECT 1
+    FROM _0133_split_positions p
+    WHERE p.source_id = _0133_split_targets.source_id
+      AND p.artist_id = _0133_split_targets.artist_id
+    GROUP BY p.disc_number, p.track_number
+    HAVING COUNT(*) > 1
+);
+
 -- Reutiliza el álbum homónimo del artista si ya existe (el que creó la
--- importación correcta), sin tocar filas de compilación.
+-- importación correcta), sin tocar filas de compilación y sin elegir otra fila
+-- fundida: dos fuentes homónimas del mismo artista no pueden adoptarse entre sí
+-- (se llevarían las pistas de la otra y el reparto dependería del orden).
 UPDATE _0133_split_targets
 SET candidate_id = (
     SELECT a.id
@@ -143,6 +160,9 @@ SET candidate_id = (
      AND aa.artist_id = _0133_split_targets.artist_id
      AND aa.is_primary = 1
     WHERE a.id <> _0133_split_targets.source_id
+      AND NOT EXISTS (
+          SELECT 1 FROM _0133_fused f WHERE f.source_id = a.id
+      )
       AND LOWER(TRIM(a.title)) = (
           SELECT LOWER(TRIM(src.title))
           FROM albums src
@@ -204,6 +224,7 @@ WITH RECURSIVE ordered AS (
     SELECT source_id,
            artist_id,
            candidate_id,
+           repeated_position,
            ROW_NUMBER() OVER (ORDER BY source_id ASC, artist_id ASC) AS rn
     FROM _0133_split_targets
 ),
@@ -214,6 +235,7 @@ resolved(rn, source_id, artist_id, candidate_id, keep, taken) AS (
            o.candidate_id,
            CASE
                WHEN o.candidate_id IS NULL THEN 0
+               WHEN o.repeated_position = 1 THEN 0
                WHEN EXISTS (
                    SELECT 1
                    FROM _0133_split_position_claims c
@@ -224,6 +246,7 @@ resolved(rn, source_id, artist_id, candidate_id, keep, taken) AS (
            END,
            CASE
                WHEN o.candidate_id IS NOT NULL
+                AND o.repeated_position = 0
                 AND NOT EXISTS (
                     SELECT 1
                     FROM _0133_split_position_claims c
@@ -247,6 +270,7 @@ resolved(rn, source_id, artist_id, candidate_id, keep, taken) AS (
            o.candidate_id,
            CASE
                WHEN o.candidate_id IS NULL THEN 0
+               WHEN o.repeated_position = 1 THEN 0
                WHEN EXISTS (
                    SELECT 1
                    FROM _0133_split_position_claims c
@@ -267,6 +291,7 @@ resolved(rn, source_id, artist_id, candidate_id, keep, taken) AS (
            END,
            r.taken || CASE
                WHEN o.candidate_id IS NOT NULL
+                AND o.repeated_position = 0
                 AND NOT EXISTS (
                     SELECT 1
                     FROM _0133_split_position_claims c
@@ -583,6 +608,14 @@ WHERE id IN (
        AND LOWER(TRIM(COALESCE(NULLIF(TRIM(f.album_name), ''), f.title))) = LOWER(TRIM(albums.title))
       WHERE aa.album_id = albums.id
         AND aa.is_primary = 1
+        -- Con UPC en el favorito y en el álbum, el título y el artista no
+        -- bastan: un favorito de otra edición no retiene el flag. Sin UPC en
+        -- alguno de los dos se mantiene el respaldo por título + artista.
+        AND (
+            COALESCE(TRIM(f.upc), '') = ''
+            OR COALESCE(TRIM(albums.upc), '') = ''
+            OR TRIM(f.upc) = TRIM(albums.upc)
+        )
         AND EXISTS (
             SELECT 1
             FROM tracks t
@@ -942,7 +975,10 @@ SET spotify_id = COALESCE(spotify_id, (
 WHERE id IN (SELECT target_id FROM _0133_stub_meta);
 
 -- No se reinserta un enlace que B quitó: el stub pudo enlazar al artista
--- sobrante y fundirse en el mismo álbum del que se retiró.
+-- sobrante y fundirse en el mismo álbum del que se retiró. Tampoco se añade un
+-- enlace que B habría quitado si ya estuviera: se aplican sus mismos criterios
+-- al destino propuesto (álbum con pistas, sin pistas del artista, favorito sin
+-- UPC de ese título y artista, y otro álbum homónimo con sus pistas).
 INSERT OR IGNORE INTO album_artists (album_id, artist_id, is_primary)
 SELECT p.target_id, aa.artist_id, aa.is_primary
 FROM _0133_stub_pairs p
@@ -954,6 +990,47 @@ WHERE p.mergeable = 1
       FROM _0133_removed_links rl
       WHERE rl.album_id = p.target_id
         AND rl.artist_id = aa.artist_id
+  )
+  AND NOT EXISTS (
+      SELECT 1
+      FROM artists ar
+      JOIN albums a ON a.id = p.target_id
+      WHERE aa.is_primary = 1
+        AND ar.id = aa.artist_id
+        AND EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = p.target_id)
+        AND NOT EXISTS (
+            SELECT 1
+            FROM tracks t
+            JOIN track_artists ta
+              ON ta.track_id = t.id
+             AND ta.role = 'primary'
+            WHERE t.album_id = p.target_id
+              AND ta.artist_id = aa.artist_id
+        )
+        AND EXISTS (
+            SELECT 1
+            FROM favorites f
+            WHERE f.item_type = 'album'
+              AND COALESCE(TRIM(f.upc), '') = ''
+              AND LOWER(TRIM(f.artist_name)) = LOWER(TRIM(ar.name))
+              AND LOWER(TRIM(COALESCE(NULLIF(TRIM(f.album_name), ''), f.title))) = LOWER(TRIM(a.title))
+        )
+        AND EXISTS (
+            SELECT 1
+            FROM albums a2
+            JOIN album_artists aa2
+              ON aa2.album_id = a2.id
+             AND aa2.artist_id = aa.artist_id
+             AND aa2.is_primary = 1
+            JOIN tracks t2 ON t2.album_id = a2.id
+            JOIN track_artists ta2
+              ON ta2.track_id = t2.id
+             AND ta2.role = 'primary'
+             AND ta2.artist_id = aa.artist_id
+            WHERE a2.id <> p.target_id
+              AND a2.is_compilation = 0
+              AND LOWER(TRIM(a2.title)) = LOWER(TRIM(a.title))
+        )
   );
 
 DELETE FROM album_artists
