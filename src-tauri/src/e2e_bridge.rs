@@ -120,6 +120,9 @@ async fn dispatch(app: &AppHandle, req: Request) -> Result<Value, String> {
                     json!({
                         "label": label,
                         "visible": w.is_visible().unwrap_or(false),
+                        "focused": w.is_focused().unwrap_or(false),
+                        "minimized": w.is_minimized().unwrap_or(false),
+                        "title": w.title().ok(),
                         "width": size.map(|s| s.width),
                         "height": size.map(|s| s.height),
                         "url": w.url().map(|u| u.to_string()).ok(),
