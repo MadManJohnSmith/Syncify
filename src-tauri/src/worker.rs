@@ -610,6 +610,20 @@ pub struct DownloadWorker {
     breaker: crate::download::breaker::ProviderBreaker,
 }
 
+/// #609: qué pasó al promocionar una entrega verificada. El bloqueo de SQLite
+/// puede devolver la fila a la cola; en ese caso no hay entrega registrada y el
+/// llamador no debe confirmar el journal como «download complete» ni ejecutar
+/// la continuación de éxito.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompletionOutcome {
+    /// La fila quedó `complete` (o una carrera previa la resolvió por otra
+    /// vía): el llamador conserva su camino de éxito.
+    Completed,
+    /// El UPDATE de completado chocó con el bloqueo y la fila volvió a la cola,
+    /// con el mensaje de usuario aplicado.
+    Requeued(&'static str),
+}
+
 impl DownloadWorker {
     pub fn new(db: SqlitePool, state: DownloadWorkerState) -> Self {
         Self {
@@ -944,7 +958,13 @@ impl DownloadWorker {
         require_cover: bool,
         strict_quality: bool,
         extra_tolerance_secs: f64,
-    ) -> Result<crate::download::verification::VerifiedDelivery, String> {
+    ) -> Result<
+        (
+            crate::download::verification::VerifiedDelivery,
+            CompletionOutcome,
+        ),
+        String,
+    > {
         match self
             .verify_delivery_before_complete(
                 queue_id,
@@ -957,9 +977,10 @@ impl DownloadWorker {
             .await
         {
             Ok(verified) => {
-                self.mark_complete_with_physical(queue_id, res, verified.physical.clone())
+                let outcome = self
+                    .mark_complete_with_physical(queue_id, res, verified.physical.clone())
                     .await;
-                Ok(verified)
+                Ok((verified, outcome))
             }
             Err(reason) => {
                 let quarantined = self
@@ -1185,7 +1206,11 @@ impl DownloadWorker {
     }
 
     /// Mark item as complete
-    pub async fn mark_complete(&self, queue_id: i64, res: &crate::download::DownloadResult) {
+    pub async fn mark_complete(
+        &self,
+        queue_id: i64,
+        res: &crate::download::DownloadResult,
+    ) -> CompletionOutcome {
         // DLX-03: una llamada directa también reutiliza la instantánea del
         // resultado. Solo el camino sin snapshot necesita inspección física.
         let inspect_start = std::time::Instant::now();
@@ -1215,7 +1240,7 @@ impl DownloadWorker {
             );
         }
         self.mark_complete_with_physical(queue_id, res, phys_info)
-            .await;
+            .await
     }
 
     async fn mark_complete_with_physical(
@@ -1223,7 +1248,7 @@ impl DownloadWorker {
         queue_id: i64,
         res: &crate::download::DownloadResult,
         phys_info: Option<crate::download::audio_inspector::PhysicalAudioMetadata>,
-    ) {
+    ) -> CompletionOutcome {
         // Q4: una entrega es la respuesta definitiva del proveedor; cierra el
         // circuito abierto (si lo estaba) del servicio que entregó la descarga.
         let delivered_service = res.effective_service.as_deref().unwrap_or(&res.service);
@@ -1318,14 +1343,14 @@ impl DownloadWorker {
                     status = other,
                     "[Worker] Dropping completion: queue row is no longer downloading"
                 );
-                return;
+                return CompletionOutcome::Completed;
             }
             None => {
                 tracing::error!(
                     queue_id,
                     "[Worker] Dropping completion: queue row disappeared"
                 );
-                return;
+                return CompletionOutcome::Completed;
             }
         }
 
@@ -1342,7 +1367,7 @@ impl DownloadWorker {
                 tracing::warn!(queue_id, "{}", err_msg);
                 self.mark_permanent_failure(queue_id, "failed", &err_msg)
                     .await;
-                return;
+                return CompletionOutcome::Completed;
             }
         }
 
@@ -1464,22 +1489,28 @@ impl DownloadWorker {
                     queue_id,
                     "[Worker] Completion lost the state race; queue row no longer downloading"
                 );
-                return;
+                // Carrera de estado previa: no hay reencolado que propagar y
+                // el llamador conserva el tratamiento anterior.
+                return CompletionOutcome::Completed;
             }
             Err(e) => {
                 if crate::db::is_sqlite_locked_error(&e.to_string()) {
-                    // #604: la entrega no se pudo registrar por contención con
-                    // el sync; la fila vuelve a la cola en vez de quedar
-                    // colgada en `downloading` para siempre.
-                    self.requeue_row_for_db_lock(queue_id).await;
-                } else {
-                    tracing::error!(
-                        "Failed to update download_queue to complete for queue_id {}: {}",
-                        queue_id,
-                        e
-                    );
+                    // #604/#609: la entrega no se pudo registrar por contención
+                    // con el sync; la fila vuelve a la cola en vez de quedar
+                    // colgada en `downloading` para siempre. El resultado se
+                    // propaga para que el llamador no confirme el journal como
+                    // completo ni corra la continuación de éxito.
+                    return match self.requeue_row_for_db_lock(queue_id).await {
+                        Some(message) => CompletionOutcome::Requeued(message),
+                        None => CompletionOutcome::Completed,
+                    };
                 }
-                return;
+                tracing::error!(
+                    "Failed to update download_queue to complete for queue_id {}: {}",
+                    queue_id,
+                    e
+                );
+                return CompletionOutcome::Completed;
             }
         };
 
@@ -1771,6 +1802,8 @@ impl DownloadWorker {
                 .await;
             }
         }
+
+        CompletionOutcome::Completed
     }
 
     /// #604: devolver una fila reclamada a la cola cuando la base de datos
@@ -3028,30 +3061,65 @@ impl DownloadWorker {
                         trim_tolerance_secs,
                     )
                     .await;
-                if let Err(reason) = delivery_gate {
-                    let err_msg = format!("DeliveryVerificationFailed: {}", reason);
-                    tracing::error!(queue_id, "{}", err_msg);
-                    self.mark_permanent_failure(queue_id, "failed", &err_msg)
-                        .await;
+                let delivery_outcome = match delivery_gate {
+                    Ok((_, outcome)) => outcome,
+                    Err(reason) => {
+                        let err_msg = format!("DeliveryVerificationFailed: {}", reason);
+                        tracing::error!(queue_id, "{}", err_msg);
+                        self.mark_permanent_failure(queue_id, "failed", &err_msg)
+                            .await;
+                        self.emit_progress(DownloadProgressEvent {
+                            queue_id,
+                            track_id,
+                            title: effective_title.clone(),
+                            artist: effective_artist.clone(),
+                            status: "failed".to_string(),
+                            progress_percent: 0.0,
+                            message: Some(err_msg.clone()),
+                            bytes_downloaded: 0,
+                            total_bytes: None,
+                            percent: None,
+                            instant_kbps: 0.0,
+                            average_kbps: 0.0,
+                            phase: "failed".to_string(),
+                            terminal: true,
+                            phase_timings: None,
+                        });
+                        if let Some(ref j) = journal {
+                            j.fail(&err_msg, true).await;
+                        }
+                        return;
+                    }
+                };
+
+                if let CompletionOutcome::Requeued(message) = delivery_outcome {
+                    // #609: la fila volvió a la cola por el bloqueo de SQLite;
+                    // no hay entrega registrada, así que el journal no se cierra
+                    // como «download complete» y la continuación de éxito no
+                    // corre. El claim existente retoma la fila con el reintento.
+                    tracing::warn!(
+                        queue_id,
+                        "[609] completion requeued after a SQLite lock; success continuation skipped"
+                    );
                     self.emit_progress(DownloadProgressEvent {
                         queue_id,
                         track_id,
-                        title: effective_title.clone(),
-                        artist: effective_artist.clone(),
-                        status: "failed".to_string(),
+                        title: title.to_string(),
+                        artist: artist.to_string(),
+                        status: "queued".to_string(),
                         progress_percent: 0.0,
-                        message: Some(err_msg.clone()),
+                        message: Some(message.to_string()),
                         bytes_downloaded: 0,
                         total_bytes: None,
                         percent: None,
                         instant_kbps: 0.0,
                         average_kbps: 0.0,
-                        phase: "failed".to_string(),
-                        terminal: true,
+                        phase: "queued".to_string(),
+                        terminal: false,
                         phase_timings: None,
                     });
                     if let Some(ref j) = journal {
-                        j.fail(&err_msg, true).await;
+                        j.fail(message, false).await;
                     }
                     return;
                 }

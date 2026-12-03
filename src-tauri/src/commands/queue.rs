@@ -1010,8 +1010,13 @@ pub async fn add_to_queue(
     let job_id = match crate::download::jobs::create_job(&state.db, &job_request).await {
         Ok(job_id) => job_id,
         Err(error) => {
-            // #604: el aviso por contención con el sync, nunca el código crudo.
-            return Err(crate::db::friendly_db_error_message(&state.db, &error.to_string()).await);
+            // #609: sin job ni fila no hay nada que reanudar sola; el aviso
+            // pide reintentar (y esperar al sync si hay uno activo).
+            return Err(crate::db::friendly_db_create_job_error_message(
+                &state.db,
+                &error.to_string(),
+            )
+            .await);
         }
     };
 

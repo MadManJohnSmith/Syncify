@@ -909,6 +909,37 @@ async fn acquire_flac_static_cover(
     staging_dir: &Path,
     embed_required: bool,
 ) -> Result<Option<Vec<u8>>, String> {
+    let result =
+        acquire_flac_static_cover_inner(client, cover_url, identity, staging_dir, embed_required)
+            .await;
+    // #609: el aborto por portada requerida ocurre DESPUÉS de descargar el
+    // audio a staging. Sin esta limpieza cada intento dejaba un FLAC completo
+    // huérfano en disco.
+    if result.is_err() {
+        discard_flac_staging_after_cover_error(staging_dir).await;
+    }
+    result
+}
+
+/// #609: borra el staging de un FLAC abortado por la portada. Un fallo del
+/// borrado solo deja rastro: el error de la portada sigue siendo la causa.
+async fn discard_flac_staging_after_cover_error(staging_dir: &Path) {
+    if let Err(clean_err) = tokio::fs::remove_dir_all(staging_dir).await {
+        warn!(
+            path = %staging_dir.display(),
+            error = %clean_err,
+            "[Pipeline §6a] Failed to clean up temp staging dir after a required cover error"
+        );
+    }
+}
+
+async fn acquire_flac_static_cover_inner(
+    client: &reqwest::Client,
+    cover_url: Option<&str>,
+    identity: Option<&crate::download::cover_art::CoverIdentity>,
+    staging_dir: &Path,
+    embed_required: bool,
+) -> Result<Option<Vec<u8>>, String> {
     let Some(url) = cover_url
         .map(str::trim)
         .filter(|candidate| !candidate.is_empty())
@@ -5628,5 +5659,24 @@ mod flac_static_cover_tests {
         .await
         .expect("URL vacía y embed_artwork apagado: portada opcional");
         assert_eq!(cover, None);
+    }
+
+    /// #609: con embed_artwork activo, un fetch agotado aborta el pipeline
+    /// ANTES de escribir. El audio ya descargado en staging no puede quedarse
+    /// en disco: sin limpieza, cada intento deja un FLAC completo huérfano.
+    #[tokio::test]
+    async fn required_cover_error_removes_the_staged_audio() {
+        let server = start_planned_server(vec![503, 503], b"").await;
+        let staging = tempfile::TempDir::new().unwrap();
+        std::fs::write(staging.path().join("123.flac"), b"fLaC-complete-audio").unwrap();
+
+        fetch_from(&server, &staging, true)
+            .await
+            .expect_err("con embed_artwork el fetch agotado debe abortar");
+
+        assert!(
+            !staging.path().exists(),
+            "el audio completo no puede quedar en staging tras abortar"
+        );
     }
 }

@@ -33,7 +33,7 @@ use syncify_core_domain::quality::{
 use syncify_tauri_lib::download::progress::DownloadResult;
 use syncify_tauri_lib::download::verification::ExpectedDelivery;
 use syncify_tauri_lib::services::operation_recovery::{DownloadJournal, DownloadJournalParams};
-use syncify_tauri_lib::worker::{DownloadWorker, DownloadWorkerState};
+use syncify_tauri_lib::worker::{CompletionOutcome, DownloadWorker, DownloadWorkerState};
 use tempfile::TempDir;
 
 async fn migrated_pool(dir: &TempDir, name: &str) -> sqlx::SqlitePool {
@@ -673,6 +673,62 @@ async fn gate_runs_before_mark_complete_and_cleans_rejected_promotion() {
     );
 }
 
+/// #609: si el UPDATE de completado falla por bloqueo de SQLite, la fila vuelve
+/// a la cola y `verify_then_complete` no puede devolver el camino de éxito: el
+/// llamador confirmaría el journal como «download complete» y correría la
+/// continuación de éxito sobre una entrega que no se registró.
+#[tokio::test]
+async fn db_lock_on_completion_requeues_and_reports_it() {
+    let dir = TempDir::new().unwrap();
+    let pool = migrated_pool(&dir, "completion-lock.db").await;
+    let (queue_id, track_id) = seed_downloading_row(&pool, &dir, 1, "lossless").await;
+    let worker = DownloadWorker::new(pool.clone(), DownloadWorkerState::new(1));
+    let file = dir.path().join("locked-completion.flac");
+    write_verified_flac(&file, 200 * 44_100);
+
+    // Bloqueo determinista sin permisos de fichero (el CI corre como root): el
+    // UPDATE a `complete` falla como SQLite bloqueada y el reencolado a
+    // `queued` no dispara el trigger.
+    sqlx::query(
+        "CREATE TRIGGER fail_complete_on_db_lock BEFORE UPDATE ON download_queue \
+         WHEN NEW.status = 'complete' \
+         BEGIN SELECT RAISE(ABORT, 'database is locked'); END",
+    )
+    .execute(&pool)
+    .await
+    .expect("trigger de bloqueo");
+
+    let (_, outcome) = worker
+        .verify_then_complete(
+            queue_id,
+            &delivered_result(&file),
+            expected_delivery(200_000),
+            true,
+            false,
+            0.0,
+        )
+        .await
+        .expect("un bloqueo al completar no es un rechazo de la entrega");
+
+    let CompletionOutcome::Requeued(message) = outcome else {
+        panic!("el bloqueo debe reencolar y propagarse, obtuve {outcome:?}");
+    };
+    assert!(!message.is_empty(), "el mensaje de usuario se propaga");
+    assert_eq!(queue_status(&pool, queue_id).await, "queued");
+    let (stored_message, next_attempt): (Option<String>, Option<String>) =
+        sqlx::query_as("SELECT error_message, next_attempt_at FROM download_queue WHERE id = ?")
+            .bind(queue_id)
+            .fetch_one(&pool)
+            .await
+            .expect("leer la fila reencolada");
+    assert_eq!(stored_message.as_deref(), Some(message));
+    assert!(next_attempt.is_some(), "el claim la retoma más tarde");
+    assert!(
+        ledger_row(&pool, track_id).await.is_none(),
+        "sin ledger: la entrega no se registró"
+    );
+}
+
 /// DLX-03: el gate devuelve la instantánea física y worker la reutiliza para
 /// calidad estricta y ledger. El resultado anunciado es 24/96, pero el fichero
 /// real es 16/44.1 y debe mandar en la persistencia.
@@ -701,7 +757,7 @@ async fn verified_snapshot_is_reused_for_strict_quality_and_ledger() {
         )
         .await
         .expect("entrega válida bajo política lossless");
-    assert_eq!(verified.parser_reads, 1, "solo se releen los tags");
+    assert_eq!(verified.0.parser_reads, 1, "solo se releen los tags");
     assert_eq!(queue_status(&pool, queue_id).await, "complete");
     let ledger = ledger_row(&pool, track_id).await.expect("ledger escrito");
     assert_eq!(ledger.1, 16, "bit depth físico");

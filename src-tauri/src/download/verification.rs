@@ -372,6 +372,10 @@ fn is_year_token(word: &str) -> bool {
 /// Las variantes reales de grabación —«live», «remix», «radio edit», créditos
 /// de mezcla largos («dj ponte ice pop mix»)— no son calificativos y no se
 /// quitan: un «- Live» sigue siendo otra grabación que debe rechazarse.
+///
+/// #609: el calificativo se descarta solo si TODO él describe un cambio
+/// editorial. Un grupo que mezcla un remaster con un descriptor de grabación
+/// («(Live Remastered 2009)») identifica otra toma y se conserva entero.
 fn is_edition_qualifier(text: &str) -> bool {
     let without_years = normalize_spacing(text)
         .to_ascii_lowercase()
@@ -379,17 +383,64 @@ fn is_edition_qualifier(text: &str) -> bool {
         .filter(|word| !is_year_token(word))
         .collect::<Vec<_>>()
         .join(" ");
-    let token = without_years.trim();
-    if token.is_empty() {
+    let words: Vec<&str> = without_years
+        .split(' ')
+        .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()))
+        .filter(|word| !word.is_empty())
+        .collect();
+    if words.is_empty() {
         return false;
     }
-    if EDITION_KEYWORDS
+    if words
         .iter()
-        .any(|keyword| token.contains(keyword))
+        .any(|word| RECORDING_DESCRIPTORS.contains(word))
     {
+        return false;
+    }
+    if words.len() == 1 && matches!(words[0], "mono" | "stereo" | "mix") {
         return true;
     }
-    token == "mono" || token == "stereo" || token == "mix"
+    // Una sola palabra desconocida («part 1», «dj ponte») impide quitar el
+    // grupo: la evidencia de que todo él es editorial no está completa.
+    words.iter().all(|word| is_edition_word(word))
+        && words.iter().any(|word| {
+            EDITION_KEYWORDS
+                .iter()
+                .any(|keyword| word.contains(keyword))
+        })
+}
+
+/// Descriptores de otra grabación: si el calificativo los contiene, no es un
+/// cambio editorial aunque nombre un remaster (#609).
+const RECORDING_DESCRIPTORS: &[&str] = &[
+    "live",
+    "remix",
+    "remixed",
+    "acoustic",
+    "demo",
+    "instrumental",
+];
+
+/// Palabras neutras que acompañan a un calificativo editorial sin describir
+/// una grabación distinta («(2009 Re-mastered Version)»).
+const EDITION_FILLER_WORDS: &[&str] = &[
+    "version",
+    "edition",
+    "the",
+    "and",
+    "digital",
+    "digitally",
+    "original",
+];
+
+/// Una palabra cuenta como editorial si es una clave de edición o una palabra
+/// neutra; «mono», «stereo» y «mix» ya se aceptan solos.
+fn is_edition_word(word: &str) -> bool {
+    EDITION_KEYWORDS
+        .iter()
+        .any(|keyword| word.contains(keyword))
+        || EDITION_FILLER_WORDS.contains(&word)
+        || matches!(word, "mono" | "stereo" | "mix")
 }
 
 /// Quita los calificativos de edición de un título, en ambos apoyos que usa el
@@ -464,6 +515,10 @@ fn find_matching_bracket(
 /// Prefijo de rol tipo «Compositor: obra» (catálogo clásico, #607 q205): el
 /// prefijo nombra a quien firmó la obra y el resto identifica la pieza.
 /// Solo se acepta el prefijo completo y corto; nunca un «:» interno largo.
+///
+/// #609: un prefijo que numera una sección («Part 1», «Act II», «Vol. 2») no
+/// es un rol. Se rechazan prefijos con dígitos o que empiezan por una palabra
+/// de sección; «Chopin:» sigue valiendo.
 fn without_role_prefix(value: &str) -> Option<&str> {
     let (prefix, rest) = value.split_once(':')?;
     let prefix = prefix.trim();
@@ -471,8 +526,26 @@ fn without_role_prefix(value: &str) -> Option<&str> {
     if prefix.is_empty() || rest.is_empty() || prefix.chars().count() > 40 {
         return None;
     }
+    if prefix.chars().any(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let first_word = prefix
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .to_ascii_lowercase();
+    if SECTION_PREFIX_WORDS.contains(&first_word.as_str()) {
+        return None;
+    }
     Some(rest)
 }
+
+/// Palabras que numeran una sección de la obra, no un rol de compositor.
+const SECTION_PREFIX_WORDS: &[&str] = &[
+    "part", "act", "movement", "mvt", "vol", "volume", "disc", "disk", "side", "pt", "no",
+    "chapter", "book", "scene", "track",
+];
 
 /// Alias documentados de títulos (pares simétricos, ya normalizados).
 /// «★» es el título real de la pista de Bowie (2016); el catálogo puede
@@ -1288,6 +1361,27 @@ mod tests {
             "Blue (Da Ba Dee)",
             "Eiffel 65",
         );
+    }
+
+    /// Negativo #609: un paréntesis que mezcla un calificativo editorial con un
+    /// descriptor de grabación no es un calificativo entero. «Live Remastered»
+    /// sigue siendo una toma en directo remasterizada, no «Yesterday».
+    #[test]
+    fn negative_mixed_live_and_remaster_qualifier_still_rejected() {
+        assert_real_case_rejects(
+            "Yesterday",
+            "The Beatles",
+            "Yesterday (Live Remastered 2009)",
+            "The Beatles",
+        );
+    }
+
+    /// Negativo #609: el prefijo de «Compositor: obra» no puede ser cualquier
+    /// texto. «Part 1:» numera una sección de la obra, no firma un rol.
+    #[test]
+    fn negative_section_prefix_is_not_a_role_prefix() {
+        assert_real_case_rejects("Arrival", "ABBA", "Part 1: Arrival", "ABBA");
+        assert_real_case_rejects("Arrival", "ABBA", "Act II: Arrival", "ABBA");
     }
 
     /// Negativo #607: un fragmento del nombre de una banda con comas no

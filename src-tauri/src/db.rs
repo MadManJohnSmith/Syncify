@@ -644,6 +644,18 @@ pub fn locked_db_user_message(sync_in_progress: bool) -> &'static str {
     }
 }
 
+/// #609: aviso para un bloqueo al CREAR el job de encolado. Aquí no hay job ni
+/// fila que reanudar, así que no puede prometer reintento automático: pide al
+/// usuario que lo intente otra vez, y que espere al sync si hay uno activo.
+pub fn locked_db_create_job_user_message(sync_in_progress: bool) -> &'static str {
+    if sync_in_progress {
+        "No se puede encolar mientras se sincroniza la biblioteca; cuando termine, \
+         vuelve a intentarlo."
+    } else {
+        "La base de datos está ocupada; vuelve a intentarlo en unos instantes."
+    }
+}
+
 /// #604: frontera de mensaje para errores de base de datos que llegan a la
 /// UI. Los de bloqueo (código 5) se traducen al aviso claro de
 /// [`locked_db_user_message`] según haya o no una sincronización en curso;
@@ -654,6 +666,19 @@ pub async fn friendly_db_error_message(db: &DbPool, error: &str) -> String {
             .await
             .unwrap_or(false);
         locked_db_user_message(sync_in_progress).to_string()
+    } else {
+        error.to_string()
+    }
+}
+
+/// #609: como [`friendly_db_error_message`], pero para el fallo al crear el
+/// job: usa el aviso que pide reintentar en vez del que promete reanudación.
+pub async fn friendly_db_create_job_error_message(db: &DbPool, error: &str) -> String {
+    if is_sqlite_locked_error(error) {
+        let sync_in_progress = crate::sync::runs::has_any_running_run(db)
+            .await
+            .unwrap_or(false);
+        locked_db_create_job_user_message(sync_in_progress).to_string()
     } else {
         error.to_string()
     }
@@ -811,6 +836,37 @@ mod tests {
         assert!(
             during_sync.contains("sincroniza"),
             "con sync activo el aviso nombra la sincronización: {during_sync}"
+        );
+    }
+
+    /// #609: al fallar la creación del job no hay job ni fila que reanudar,
+    /// así que el aviso pide reintentar y, con sync activo, esperar a que
+    /// termine; nunca promete reanudación automática.
+    #[test]
+    fn s609_create_job_lock_message_asks_to_retry_without_promising_requeue() {
+        for message in [
+            locked_db_create_job_user_message(false),
+            locked_db_create_job_user_message(true),
+        ] {
+            assert!(
+                message.contains("vuelve a intentarlo"),
+                "el aviso pide reintentar: {message}"
+            );
+            assert!(
+                !message.contains("reanudará") && !message.contains("quedó en cola"),
+                "sin job ni fila no se puede prometer reanudación: {message}"
+            );
+            assert!(
+                !message.contains("code: 5")
+                    && !message.contains("código 5")
+                    && !message.contains("database is locked"),
+                "el aviso no expone el texto del motor: {message}"
+            );
+        }
+        let during_sync = locked_db_create_job_user_message(true);
+        assert!(
+            during_sync.contains("sincroniza") && during_sync.contains("termine"),
+            "con sync activo el aviso pide esperar a que termine: {during_sync}"
         );
     }
 
