@@ -261,7 +261,6 @@ Un módulo en `scripts/e2e/scenarios/` con:
 ```python
 """Qué comprueba, en una línea (sale en el informe)."""
 TAGS = {"smoke"}                      # smoke entra en cada PR
-UNBRIDGED = True                      # opcional: arranque sin puente (diálogo nativo)
 
 def seed(session):                    # opcional: BD antes del primer arranque
     fixtures.build_db(session.db_path, "v0.6.0")   # esquema de un tag + upgrade real
@@ -274,10 +273,23 @@ def run(session, app):
     assert ...
 ```
 
+Para arranques que se detienen antes de crear el puente (p. ej. el diálogo
+nativo de BD dañada, #559), declara `UNBRIDGED = True` (solo Linux); `run`
+recibe `app=None` y observa el proceso, su log y los ficheros:
+
+```python
+"""Qué comprueba sin puente e2e (solo Linux)."""
+TAGS = {"failures"}
+PLATFORMS = {"linux"}
+UNBRIDGED = True
+
+def run(session, app):
+    assert app is None
+    assert session.app_running()
+    assert ...
+```
+
 - `session.restart()` cierra y reabre la app sobre el mismo HOME.
-- `UNBRIDGED = True` (solo Linux) arranca sin el puente e2e: `run` recibe
-  `app=None` y comprueba el proceso, el log y los ficheros. Para arranques que
-  se detienen antes de crear el puente, como el diálogo de BD dañada (#559).
 - `session.db_path` permite leer la BD (ábrela en solo lectura mientras la app
   vive).
 - `fixtures.insert(conn, tabla, valores)` rellena las columnas obligatorias que

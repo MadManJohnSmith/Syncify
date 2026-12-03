@@ -66,7 +66,8 @@ fn main() {
     // elige empezar de cero, la BD dañada se renombra (nunca se borra ni se
     // sobrescribe) y el arranque sigue con una BD nueva.
     if let Some(db_path) = db::existing_app_database_path() {
-        if rt.block_on(db::database_is_corrupt(&db_path)) && !db::handle_corrupt_database(&db_path)
+        if rt.block_on(db::database_is_corrupt(&db_path))
+            && !db::handle_corrupt_database(&rt, &db_path)
         {
             std::process::exit(0);
         }
@@ -289,7 +290,7 @@ fn main() {
                         %error,
                         "La base de datos está dañada; se pide al usuario cómo continuar"
                     );
-                    if db::handle_corrupt_database(&db_path) {
+                    if db::handle_corrupt_database(&rt, &db_path) {
                         match rt.block_on(db::init_db(&init_handle)) {
                             Ok(pool) => pool,
                             Err(error) => {

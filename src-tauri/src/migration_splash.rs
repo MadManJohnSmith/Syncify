@@ -266,8 +266,11 @@ mod tests {
 
     #[test]
     fn a_slow_migration_shows_the_notice_with_the_pending_count() {
-        let task = std::thread::spawn(|| {
-            std::thread::sleep(Duration::from_millis(50));
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let task = std::thread::spawn(move || {
+            release_rx
+                .recv()
+                .expect("la fábrica del aviso debe liberar al worker");
             Ok(())
         });
         let shown = Arc::new(AtomicUsize::new(0));
@@ -277,6 +280,7 @@ mod tests {
             let closed = Arc::clone(&closed);
             move |pending| {
                 shown.store(pending, Ordering::SeqCst);
+                let _ = release_tx.send(());
                 Some(RecordingSplash(Arc::clone(&closed)))
             }
         });

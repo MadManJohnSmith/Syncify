@@ -196,20 +196,6 @@ async fn recovery_keeps_the_runtime_ticking_when_a_file_syscall_stalls() {
     .await
     .expect("insertar fila de journal");
 
-    // El escritor del FIFO desbloquea el `open()` a los 2 s, como un disco que
-    // responde tarde. Sin el fix, ese tiempo lo pasa el hilo del runtime dentro
-    // del syscall y el ticker no puede avanzar.
-    let writer_path = stalled.clone();
-    let writer = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(2));
-        let mut fifo = std::fs::OpenOptions::new()
-            .write(true)
-            .open(&writer_path)
-            .expect("abrir FIFO para escritura");
-        fifo.write_all(b"fLaC").expect("cabecera fLaC");
-        fifo.write_all(&[0u8; 32]).expect("relleno");
-    });
-
     let ticks = Arc::new(AtomicUsize::new(0));
     let tick_counter = Arc::clone(&ticks);
     // `sleep` y no `interval`: un `interval` con Burst repone de golpe los
@@ -222,22 +208,44 @@ async fn recovery_keeps_the_runtime_ticking_when_a_file_syscall_stalls() {
         }
     });
 
-    let start = Instant::now();
+    // El escritor del FIFO mantiene el `open()` bloqueado durante una ventana
+    // controlada y toma instantáneas del contador dentro de esa espera (antes
+    // de abrir el FIFO). Si el executor está bloqueado en IO sync, el contador
+    // queda congelado en 0 avances; con el runtime libre avanza de sobra sin
+    // depender de la granularidad fina del temporizador ni exigir 150 ticks/s.
+    const STALL_SETTLE: Duration = Duration::from_millis(250);
+    const STALL_WINDOW: Duration = Duration::from_millis(1500);
+    const MIN_TICKS_DURING_STALL: usize = 10;
+
+    let writer_path = stalled.clone();
+    let writer_ticks = Arc::clone(&ticks);
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(STALL_SETTLE);
+        let before = writer_ticks.load(Ordering::SeqCst);
+        std::thread::sleep(STALL_WINDOW);
+        let after = writer_ticks.load(Ordering::SeqCst);
+        let mut fifo = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&writer_path)
+            .expect("abrir FIFO para escritura");
+        fifo.write_all(b"fLaC").expect("cabecera fLaC");
+        fifo.write_all(&[0u8; 32]).expect("relleno");
+        (before, after)
+    });
+
     let summary = reconcile_startup_operations(&pool, None)
         .await
         .expect("la reconciliación debe completar sin error");
-    let elapsed = start.elapsed();
     ticker.abort();
-    writer.join().expect("el escritor del FIFO no debe fallar");
+    let (before_stall, after_stall) = writer.join().expect("el escritor del FIFO no debe fallar");
 
     assert_eq!(summary.total_journal_scanned, 1);
 
-    let secs = elapsed.as_secs_f64().max(0.001);
-    let rate = ticks.load(Ordering::SeqCst) as f64 / secs;
+    let advanced = after_stall.saturating_sub(before_stall);
     assert!(
-        rate >= MIN_TICK_RATE,
+        advanced >= MIN_TICKS_DURING_STALL,
         "S222: un syscall de fichero bloqueado paró el runtime durante la \
-         recuperación ({rate:.1} ticks/s en {elapsed:?}); el IO sync debe correr \
-         fuera del hilo del runtime"
+         recuperación ({advanced} ticks en {STALL_WINDOW:?}, antes={before_stall}, \
+         después={after_stall}); el IO sync debe correr fuera del hilo del runtime"
     );
 }
