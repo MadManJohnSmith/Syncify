@@ -866,6 +866,92 @@ pub fn validate_tidal_codec(
     Ok(())
 }
 
+/// Intentos del fetch de portada estática del FLAC (#608): un reintento
+/// absorbe el fallo de red transitorio (la sesión masiva del 2026-12-02 dejó
+/// 6 ficheros escritos sin portada porque el primer intento falló).
+const FLAC_COVER_FETCH_ATTEMPTS: usize = 2;
+
+/// Preferencia `embed_artwork` (`audio_processing_settings`), la misma que el
+/// worker usa para decidir `require_cover` en el gate D05. Sin fila se
+/// resuelve como activa, igual que `worker::resolve_embed_preferences`; un
+/// error de lectura también, para no escribir un fichero que el gate va a
+/// rechazar.
+async fn resolve_embed_artwork_preference(db: &DbPool) -> bool {
+    match sqlx::query_scalar::<_, i64>(
+        "SELECT embed_artwork FROM audio_processing_settings WHERE id = 1",
+    )
+    .fetch_optional(db)
+    .await
+    {
+        Ok(Some(flag)) => flag != 0,
+        Ok(None) => true,
+        Err(error) => {
+            warn!(error = %error, "[Pipeline §6a] Cannot read embed_artwork preference; treating the cover as required");
+            true
+        }
+    }
+}
+
+/// #608: obtiene la portada estática para el bloque PICTURE del FLAC y la
+/// deja como sidecar `cover.jpg` del staging.
+///
+/// El contrato depende de la preferencia del usuario:
+/// - `embed_required = true`: la entrega se verifica con `require_cover`, así
+///   que sin portada el FLAC acabaría rechazado en cuarentena. Si el fetch se
+///   agota (o no hay URL), devuelve `Err` reintentable y el pipeline aborta
+///   ANTES de escribir nada: el worker reintenta la fila más tarde.
+/// - `embed_required = false`: la portada es metadata opcional; un fetch
+///   fallido devuelve `Ok(None)` y el FLAC se escribe sin ella, como siempre.
+async fn acquire_flac_static_cover(
+    client: &reqwest::Client,
+    cover_url: Option<&str>,
+    identity: Option<&crate::download::cover_art::CoverIdentity>,
+    staging_dir: &Path,
+    embed_required: bool,
+) -> Result<Option<Vec<u8>>, String> {
+    let Some(url) = cover_url
+        .map(str::trim)
+        .filter(|candidate| !candidate.is_empty())
+    else {
+        if embed_required {
+            return Err(
+                "SourceUnavailable: embed_artwork requires a cover but the provider gave no cover URL for this track"
+                    .to_string(),
+            );
+        }
+        return Ok(None);
+    };
+    for attempt in 1..=FLAC_COVER_FETCH_ATTEMPTS {
+        match crate::download::cover_art::fetch_cover(client, url, identity, None).await {
+            Ok(cover) => {
+                let sidecar = staging_dir.join("cover.jpg");
+                if let Err(write_err) = tokio::fs::write(&sidecar, cover.bytes.as_ref()).await {
+                    warn!(path = %sidecar.display(), error = %write_err, "[Pipeline §6a] Failed to write static cover.jpg");
+                }
+                info!(url = %url, size = cover.bytes.len(), cache_hit = cover.cache_hit, attempt, "[Pipeline §6a] Static cover art retrieved and saved as cover.jpg");
+                return Ok(Some(cover.bytes.to_vec()));
+            }
+            Err(crate::download::cover_art::CoverError::Cancelled) => {
+                return Err("Download cancelled by user".to_string());
+            }
+            Err(error) => {
+                if attempt < FLAC_COVER_FETCH_ATTEMPTS {
+                    warn!(url = %url, attempt, error = %error, "[Pipeline §6a] Static cover fetch failed; retrying once");
+                    continue;
+                }
+                if embed_required {
+                    return Err(format!(
+                        "SourceUnavailable: static cover art fetch failed after {attempt} attempts ({error}); embed_artwork requires a cover, aborting before writing a FLAC the delivery gate would quarantine"
+                    ));
+                }
+                warn!(url = %url, error = %error, "[Pipeline §6a] Static cover unavailable (embed_artwork off); delivering without one");
+                return Ok(None);
+            }
+        }
+    }
+    unreachable!("the attempt loop always returns")
+}
+
 /// Identity candidate of a provider-fetched Tidal entity.
 fn tidal_identity_candidate(track: &TidalTrack) -> crate::download::identity::IdentityCandidate {
     crate::download::identity::IdentityCandidate::new(
@@ -1868,27 +1954,30 @@ where
         let mut raw_jpeg_bytes: Option<Vec<u8>> = None;
         let cover_url = track.album.as_ref().and_then(|a| a.cover_url());
         let http_client = crate::download::http_client::shared_http_client();
-        if let Some(ref url) = cover_url {
-            match crate::download::cover_art::fetch_cover(
-                http_client,
-                url,
-                cover_identity.as_ref(),
-                None,
-            )
-            .await
-            {
-                Ok(cover) => {
-                    let sidecar_jpg = temp_staging_dir.join("cover.jpg");
-                    if let Err(w_err) = tokio::fs::write(&sidecar_jpg, cover.bytes.as_ref()).await {
-                        warn!(path = %sidecar_jpg.display(), error = %w_err, "[Pipeline §6a] Failed to write static cover.jpg");
-                    }
-                    raw_jpeg_bytes = Some(cover.bytes.to_vec());
-                    cover_result_str = "StaticJPEG".to_string();
-                    info!(url = %url, size = cover.bytes.len(), cache_hit = cover.cache_hit, "[Pipeline §6a] Static cover art retrieved and saved as cover.jpg");
-                }
-                Err(error) => {
-                    warn!(url = %url, %error, "[Pipeline §6a] Static cover unavailable");
-                }
+        // #608: con embed_artwork activo el gate D05 exige la portada
+        // incrustada, así que escribir el FLAC sin ella solo produce un
+        // fichero de cuarentena. Con la preferencia activa y el fetch
+        // agotado, el pipeline aborta con error reintentable antes de
+        // escribir nada; apagada, la portada sigue siendo opcional.
+        let embed_requires_cover = resolve_embed_artwork_preference(db).await;
+        match acquire_flac_static_cover(
+            http_client,
+            cover_url.as_deref(),
+            cover_identity.as_ref(),
+            &temp_staging_dir,
+            embed_requires_cover,
+        )
+        .await
+        {
+            Ok(Some(cover_bytes)) => {
+                raw_jpeg_bytes = Some(cover_bytes);
+                cover_result_str = "StaticJPEG".to_string();
+            }
+            Ok(None) => {
+                warn!("[Pipeline §6a] No static cover; FLAC delivered without embedded art (embed_artwork off)");
+            }
+            Err(error) => {
+                return Err(error);
             }
         }
 
@@ -5356,5 +5445,188 @@ mod ly07_deletion_mark_pipeline_tests {
         // No marks tables: a broken consult must never bypass LY-12b.
         assert!(lyrics_total_mark_blocks(&db, 7).await);
         assert!(lyrics_format_mark_blocks(&db, 7, "lrc").await);
+    }
+}
+
+#[cfg(test)]
+mod flac_static_cover_tests {
+    //! #608: el fetch de portada estática del FLAC reintentó el fallo
+    //! transitorio y, con `embed_artwork` activo, aborta ANTES de escribir un
+    //! FLAC que el gate D05 rechazaría (los 6 ficheros de cuarentena del
+    //! 2026-12-02 se escribieron sin portada porque el primer intento falló y
+    //! el camino antiguo seguía con `warn!`). El fixture es un servidor HTTP
+    //! local con un plan de estados, como en `download::cover_art`.
+
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    const SYNTHETIC_COVER: &[u8] = b"synthetic-cover-bytes";
+
+    struct PlannedServer {
+        base: String,
+        requests: Arc<AtomicUsize>,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl Drop for PlannedServer {
+        fn drop(&mut self) {
+            self.task.abort();
+        }
+    }
+
+    /// Servidor HTTP mínimo: responde cada petición con el siguiente estado
+    /// del plan (el último se repite) y `body` como contenido.
+    async fn start_planned_server(statuses: Vec<u16>, body: &'static [u8]) -> PlannedServer {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let requests = Arc::new(AtomicUsize::new(0));
+        let counter = requests.clone();
+        let statuses = Arc::new(std::sync::Mutex::new(statuses));
+        let task = tokio::spawn(async move {
+            loop {
+                let Ok(Ok((mut socket, _))) =
+                    tokio::time::timeout(std::time::Duration::from_secs(5), listener.accept())
+                        .await
+                else {
+                    break;
+                };
+                let counter = counter.clone();
+                let statuses = statuses.clone();
+                tokio::spawn(async move {
+                    let mut request = [0u8; 2048];
+                    if socket.read(&mut request).await.is_err() {
+                        return;
+                    }
+                    let served = counter.fetch_add(1, Ordering::SeqCst);
+                    let status = statuses
+                        .lock()
+                        .expect("plan mutex poisoned")
+                        .get(served)
+                        .copied()
+                        .unwrap_or(200);
+                    let reason = if status == 200 {
+                        "OK"
+                    } else {
+                        "Service Unavailable"
+                    };
+                    let header = format!(
+                        "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    if socket.write_all(header.as_bytes()).await.is_err() {
+                        return;
+                    }
+                    let _ = socket.write_all(body).await;
+                });
+            }
+        });
+        PlannedServer {
+            base,
+            requests,
+            task,
+        }
+    }
+
+    async fn fetch_from(
+        server: &PlannedServer,
+        staging: &tempfile::TempDir,
+        embed_required: bool,
+    ) -> Result<Option<Vec<u8>>, String> {
+        acquire_flac_static_cover(
+            crate::download::http_client::shared_http_client(),
+            Some(&server.base),
+            None,
+            staging.path(),
+            embed_required,
+        )
+        .await
+    }
+
+    /// Fallo transitorio (503 en el primer intento): el reintento recupera la
+    /// portada y el fetch la entrega con el sidecar escrito.
+    #[tokio::test]
+    async fn transient_failure_is_retried_and_cover_is_delivered() {
+        let server = start_planned_server(vec![503, 200], SYNTHETIC_COVER).await;
+        let staging = tempfile::TempDir::new().unwrap();
+        let cover = fetch_from(&server, &staging, true)
+            .await
+            .expect("el reintento debe recuperar la portada transitoria");
+        assert_eq!(cover.as_deref(), Some(SYNTHETIC_COVER));
+        assert_eq!(server.requests.load(Ordering::SeqCst), 2, "503 + reintento");
+        let sidecar = staging.path().join("cover.jpg");
+        assert_eq!(std::fs::read(&sidecar).unwrap(), SYNTHETIC_COVER);
+    }
+
+    /// Fetch agotado con embed_artwork activo: el helper falla con error
+    /// reintentable y NO escribe el FLAC. Antes del arreglo seguía adelante
+    /// con `warn!` y el gate acababa de cuarentena el fichero sin portada.
+    #[tokio::test]
+    async fn exhausted_fetch_with_embed_required_fails_before_writing() {
+        let server = start_planned_server(vec![503, 503], b"").await;
+        let staging = tempfile::TempDir::new().unwrap();
+        let error = fetch_from(&server, &staging, true)
+            .await
+            .expect_err("con embed_artwork el fetch agotado debe abortar");
+        assert!(
+            error.starts_with("SourceUnavailable:"),
+            "el prefijo clasifica el fallo como reintentable: {error}"
+        );
+        assert_eq!(
+            server.requests.load(Ordering::SeqCst),
+            2,
+            "intento + reintento"
+        );
+        assert!(
+            !staging.path().join("cover.jpg").exists(),
+            "sin portada no debe quedar sidecar escrito"
+        );
+    }
+
+    /// Embed_artwork apagado: la portada es metadata opcional y el fetch
+    /// agotado entrega `Ok(None)` para escribir el FLAC sin ella (comportamiento
+    /// previo, que el gate no exige en ese caso).
+    #[tokio::test]
+    async fn embed_off_fetch_failure_still_delivers_without_cover() {
+        let server = start_planned_server(vec![503, 503], b"").await;
+        let staging = tempfile::TempDir::new().unwrap();
+        let cover = fetch_from(&server, &staging, false)
+            .await
+            .expect("sin embed_artwork la portada es opcional");
+        assert_eq!(cover, None);
+    }
+
+    /// Sin URL de portada y embed_artwork activo: fallo reintentable inmediato.
+    #[tokio::test]
+    async fn missing_url_with_embed_required_fails() {
+        let staging = tempfile::TempDir::new().unwrap();
+        let error = acquire_flac_static_cover(
+            crate::download::http_client::shared_http_client(),
+            None,
+            None,
+            staging.path(),
+            true,
+        )
+        .await
+        .expect_err("sin URL y con embed_artwork debe abortar");
+        assert!(error.starts_with("SourceUnavailable:"), "{error}");
+    }
+
+    /// Sin URL de portada y embed_artwork apagado: se escribe sin portada.
+    #[tokio::test]
+    async fn missing_url_with_embed_off_is_optional() {
+        let staging = tempfile::TempDir::new().unwrap();
+        let cover = acquire_flac_static_cover(
+            crate::download::http_client::shared_http_client(),
+            Some("   "),
+            None,
+            staging.path(),
+            false,
+        )
+        .await
+        .expect("URL vacía y embed_artwork apagado: portada opcional");
+        assert_eq!(cover, None);
     }
 }
