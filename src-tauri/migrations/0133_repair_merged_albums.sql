@@ -5,17 +5,19 @@
 -- escritas. Esta migración repara solo lo que se puede demostrar con datos:
 --
 --   A. Filas de compilación / Various Artists que pegaron dos ediciones del
---      mismo título. La firma inequívoca es una posición de disco repetida
---      ocupada por artistas primarios distintos: una edición coherente no
---      puede tener dos pistas en el mismo (disco, número). Esas pistas se
---      reparten por artista primario de pista en álbumes propios.
+--      mismo título. La firma inequívoca son dos pistas testigo en la misma
+--      posición de disco, cada una con un único artista primario distinto y
+--      atribuible: una colaboración no prueba la fusión. Esas pistas se
+--      reparten por artista primario de pista en álbumes propios; un álbum
+--      homónimo ya existente solo se reutiliza si no ocupa esa posición.
 --   B. Álbumes a los que un favorito sin UPC añadió el artista de otro
 --      homónimo. Se detecta con la fila de `favorites` (título + artista, sin
 --      UPC) y se quita el enlace sobrante de `album_artists`, moviendo el
 --      favorito al álbum homónimo correcto del mismo artista.
 --   C. Stubs vacíos (`is_stub = 1`) duplicados del álbum importado del mismo
---      artista y título. Se funden en el álbum con pistas conservando favorito,
---      UPC e identificadores de proveedor.
+--      artista y título. Solo se funden candidatos compatibles (sin UPC ni ids
+--      de proveedor en conflicto, prefiriendo el que comparte identificador) y
+--      todos los stubs mutuamente compatibles de un destino en la misma pasada.
 --
 -- Límites deliberados (ver cuerpo del PR): una compilación genuina y una fila
 -- fundida sin posiciones de disco repetidas son indistinguibles en SQL puro
@@ -63,17 +65,24 @@ WHERE EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = a.id)
       WHERE t.album_id = a.id
   ) >= 2
   AND EXISTS (
-      -- Posición repetida en el mismo disco con artistas primarios distintos:
-      -- dos listas de pistas pegadas una detrás de otra.
+      -- Posición repetida en el mismo disco con DOS pistas testigo: cada una
+      -- con un único artista primario, distinto y atribuible. Dos listas de
+      -- pistas pegadas una detrás de otra dejan esa firma; una colaboración
+      -- (varias pistas con los mismos dos primarios) no prueba la fusión y
+      -- una pista de Various Artists no es atribuible a un artista concreto.
       SELECT 1
       FROM tracks t
       JOIN track_artists ta ON ta.track_id = t.id AND ta.role = 'primary'
       WHERE t.album_id = a.id
         AND t.track_number IS NOT NULL
+        AND ta.artist_id <> COALESCE((SELECT va_id FROM _0133_va), -1)
+        AND (
+            SELECT COUNT(*)
+            FROM track_artists ta2
+            WHERE ta2.track_id = t.id AND ta2.role = 'primary'
+        ) = 1
       GROUP BY COALESCE(t.disc_number, 1), t.track_number
-      -- Varias pistas distintas en la misma posición: una sola colaboración
-      -- con dos artistas primarios no es una fusión.
-      HAVING COUNT(DISTINCT ta.artist_id) > 1 AND COUNT(DISTINCT t.id) > 1
+      HAVING COUNT(DISTINCT ta.artist_id) >= 2
   );
 
 -- Pistas con un único artista primario (las ambiguas se quedan en la fila
@@ -102,10 +111,22 @@ FROM (
 WHERE x.artist_id IS NOT NULL
   AND x.artist_id <> COALESCE((SELECT va_id FROM _0133_va), -1);
 
+DROP TABLE IF EXISTS _0133_split_positions;
+CREATE TEMP TABLE _0133_split_positions AS
+SELECT st.track_id,
+       st.source_id,
+       st.artist_id,
+       COALESCE(t.disc_number, 1) AS disc_number,
+       t.track_number
+FROM _0133_split_tracks st
+JOIN tracks t ON t.id = st.track_id
+WHERE t.track_number IS NOT NULL;
+
 DROP TABLE IF EXISTS _0133_split_targets;
 CREATE TEMP TABLE _0133_split_targets AS
 SELECT source_id,
        artist_id,
+       CAST(NULL AS INTEGER) AS candidate_id,
        CAST(NULL AS INTEGER) AS target_id,
        CAST(0 AS INTEGER) AS new_album_id
 FROM _0133_split_tracks
@@ -114,7 +135,7 @@ GROUP BY source_id, artist_id;
 -- Reutiliza el álbum homónimo del artista si ya existe (el que creó la
 -- importación correcta), sin tocar filas de compilación.
 UPDATE _0133_split_targets
-SET target_id = (
+SET candidate_id = (
     SELECT a.id
     FROM albums a
     JOIN album_artists aa
@@ -134,6 +155,159 @@ SET target_id = (
              a.id ASC
     LIMIT 1
 );
+
+-- El destino reutilizado no puede recibir una pista en un (disco, número) que
+-- ya ocupa otra pista suya. Tampoco vale si otro grupo ya lo reclamó con la
+-- misma posición: entonces este grupo crea un álbum propio.
+DROP TABLE IF EXISTS _0133_split_position_claims;
+CREATE TEMP TABLE _0133_split_position_claims AS
+SELECT DISTINCT tgt.source_id,
+       tgt.artist_id,
+       tgt.candidate_id,
+       p.disc_number,
+       p.track_number
+FROM _0133_split_targets tgt
+JOIN _0133_split_positions p
+  ON p.source_id = tgt.source_id
+ AND p.artist_id = tgt.artist_id
+JOIN tracks t
+  ON t.album_id = tgt.candidate_id
+ AND COALESCE(t.disc_number, 1) = p.disc_number
+ AND t.track_number = p.track_number
+WHERE tgt.candidate_id IS NOT NULL
+  -- Una pista que también se muda a otro álbum no ocupa el destino.
+  AND NOT EXISTS (
+      SELECT 1 FROM _0133_split_tracks st WHERE st.track_id = t.id
+  );
+
+DROP TABLE IF EXISTS _0133_split_tokens;
+CREATE TEMP TABLE _0133_split_tokens AS
+SELECT p.source_id,
+       p.artist_id,
+       group_concat(
+           '|' || tgt.candidate_id || ':' || p.disc_number || ':' || p.track_number || '|',
+           ''
+       ) AS tokens
+FROM _0133_split_positions p
+JOIN _0133_split_targets tgt
+  ON tgt.source_id = p.source_id
+ AND tgt.artist_id = p.artist_id
+WHERE tgt.candidate_id IS NOT NULL
+GROUP BY p.source_id, p.artist_id;
+
+-- Reparto voraz en orden (origen, artista): el primero que llega conserva el
+-- destino reutilizado y los siguientes, si pisan una posición ya reclamada,
+-- crean un álbum. Así el resultado no depende de reaplicar la migración.
+DROP TABLE IF EXISTS _0133_split_resolved;
+CREATE TEMP TABLE _0133_split_resolved AS
+WITH RECURSIVE ordered AS (
+    SELECT source_id,
+           artist_id,
+           candidate_id,
+           ROW_NUMBER() OVER (ORDER BY source_id ASC, artist_id ASC) AS rn
+    FROM _0133_split_targets
+),
+resolved(rn, source_id, artist_id, candidate_id, keep, taken) AS (
+    SELECT o.rn,
+           o.source_id,
+           o.artist_id,
+           o.candidate_id,
+           CASE
+               WHEN o.candidate_id IS NULL THEN 0
+               WHEN EXISTS (
+                   SELECT 1
+                   FROM _0133_split_position_claims c
+                   WHERE c.source_id = o.source_id
+                     AND c.artist_id = o.artist_id
+               ) THEN 0
+               ELSE 1
+           END,
+           CASE
+               WHEN o.candidate_id IS NOT NULL
+                AND NOT EXISTS (
+                    SELECT 1
+                    FROM _0133_split_position_claims c
+                    WHERE c.source_id = o.source_id
+                      AND c.artist_id = o.artist_id
+                )
+               THEN COALESCE((
+                   SELECT tk.tokens
+                   FROM _0133_split_tokens tk
+                   WHERE tk.source_id = o.source_id
+                     AND tk.artist_id = o.artist_id
+               ), '')
+               ELSE ''
+           END
+    FROM ordered o
+    WHERE o.rn = 1
+    UNION ALL
+    SELECT o.rn,
+           o.source_id,
+           o.artist_id,
+           o.candidate_id,
+           CASE
+               WHEN o.candidate_id IS NULL THEN 0
+               WHEN EXISTS (
+                   SELECT 1
+                   FROM _0133_split_position_claims c
+                   WHERE c.source_id = o.source_id
+                     AND c.artist_id = o.artist_id
+               ) THEN 0
+               WHEN EXISTS (
+                   SELECT 1
+                   FROM _0133_split_positions p
+                   WHERE p.source_id = o.source_id
+                     AND p.artist_id = o.artist_id
+                     AND instr(
+                         r.taken,
+                         '|' || o.candidate_id || ':' || p.disc_number || ':' || p.track_number || '|'
+                     ) > 0
+               ) THEN 0
+               ELSE 1
+           END,
+           r.taken || CASE
+               WHEN o.candidate_id IS NOT NULL
+                AND NOT EXISTS (
+                    SELECT 1
+                    FROM _0133_split_position_claims c
+                    WHERE c.source_id = o.source_id
+                      AND c.artist_id = o.artist_id
+                )
+                AND NOT EXISTS (
+                    SELECT 1
+                    FROM _0133_split_positions p
+                    WHERE p.source_id = o.source_id
+                      AND p.artist_id = o.artist_id
+                      AND instr(
+                          r.taken,
+                          '|' || o.candidate_id || ':' || p.disc_number || ':' || p.track_number || '|'
+                      ) > 0
+                )
+               THEN COALESCE((
+                   SELECT tk.tokens
+                   FROM _0133_split_tokens tk
+                   WHERE tk.source_id = o.source_id
+                     AND tk.artist_id = o.artist_id
+               ), '')
+               ELSE ''
+           END
+    FROM resolved r
+    JOIN ordered o ON o.rn = r.rn + 1
+)
+SELECT source_id, artist_id, candidate_id, keep
+FROM resolved;
+
+UPDATE _0133_split_targets
+SET target_id = (
+    SELECT CASE WHEN r.keep = 1 THEN r.candidate_id ELSE NULL END
+    FROM _0133_split_resolved r
+    WHERE r.source_id = _0133_split_targets.source_id
+      AND r.artist_id = _0133_split_targets.artist_id
+);
+
+DROP TABLE IF EXISTS _0133_split_resolved;
+DROP TABLE IF EXISTS _0133_split_tokens;
+DROP TABLE IF EXISTS _0133_split_position_claims;
 
 -- Ids explícitos para los álbumes que hay que crear: así cada grupo
 -- (fila fundida, artista) sabe cuál es su fila recién insertada.
@@ -232,7 +406,22 @@ WHERE id IN (
     WHERE favorite_target_id IS NOT NULL
 )
   AND is_favorite = 1
-  AND id IN (SELECT source_id FROM _0133_fused);
+  AND id IN (SELECT source_id FROM _0133_fused)
+  -- La compilación puede tener un favorito propio e independiente: una fila de
+  -- `favorites` a nombre de Various Artists para su título. Ese favorito no
+  -- viaja a los álbumes de los artistas y la fila origen debe conservarlo.
+  AND NOT EXISTS (
+      SELECT 1
+      FROM favorites f
+      WHERE f.item_type = 'album'
+        AND LOWER(TRIM(f.artist_name)) = COALESCE(
+            (SELECT LOWER(TRIM(ar.name))
+             FROM artists ar
+             WHERE ar.id = (SELECT va_id FROM _0133_va)),
+            'various artists'
+        )
+        AND LOWER(TRIM(COALESCE(NULLIF(TRIM(f.album_name), ''), f.title))) = LOWER(TRIM(albums.title))
+  );
 
 -- La fila fundida que se quedó sin pistas se elimina salvo que siga siendo
 -- favorita. Su UPC o id de proveedor eran de una sola de las ediciones
@@ -265,6 +454,7 @@ WHERE album_id IN (
 
 DROP TABLE IF EXISTS _0133_split_favorite_targets;
 DROP TABLE IF EXISTS _0133_split_targets;
+DROP TABLE IF EXISTS _0133_split_positions;
 DROP TABLE IF EXISTS _0133_split_tracks;
 DROP TABLE IF EXISTS _0133_fused;
 
@@ -371,7 +561,9 @@ WHERE id IN (
   );
 
 -- El álbum equivocado deja de ser favorito salvo que otro de sus artistas
--- con pistas también esté favorito con el mismo título.
+-- con pistas también esté favorito con el mismo título, o que sea una
+-- compilación genuina con su propio favorito de Various Artists (que no tiene
+-- por qué aparecer como artista primario de ninguna pista).
 UPDATE albums
 SET is_favorite = 0,
     favorite_at = NULL
@@ -399,7 +591,39 @@ WHERE id IN (
              AND ta.role = 'primary'
             WHERE t.album_id = albums.id AND ta.artist_id = aa.artist_id
         )
+  )
+  AND NOT (
+      (
+          albums.is_compilation = 1
+          OR EXISTS (
+              SELECT 1
+              FROM album_artists aa
+              WHERE aa.album_id = albums.id
+                AND aa.artist_id = (SELECT va_id FROM _0133_va)
+          )
+      )
+      AND EXISTS (
+          SELECT 1
+          FROM favorites f
+          WHERE f.item_type = 'album'
+            AND LOWER(TRIM(f.artist_name)) = COALESCE(
+                (SELECT LOWER(TRIM(ar.name))
+                 FROM artists ar
+                 WHERE ar.id = (SELECT va_id FROM _0133_va)),
+                'various artists'
+            )
+            AND LOWER(TRIM(COALESCE(NULLIF(TRIM(f.album_name), ''), f.title))) = LOWER(TRIM(albums.title))
+      )
   );
+
+-- Los enlaces que quita B no vuelven por C: un stub que enlazaba al artista
+-- sobrante lo reinsertaría al fundirse. Se conservan hasta el final de C.
+DROP TABLE IF EXISTS _0133_removed_links;
+CREATE TEMP TABLE _0133_removed_links AS
+SELECT wrong_album_id AS album_id,
+       artist_id
+FROM _0133_wrong_links
+WHERE correct_album_id IS NOT NULL;
 
 DELETE FROM album_artists
 WHERE EXISTS (
@@ -416,27 +640,57 @@ DROP TABLE IF EXISTS _0133_wrong_links;
 -- C. Fundir stubs vacíos en el álbum importado del mismo artista y título
 -- ============================================================================
 
+-- Candidatos compatibles: mismo artista y título, sin contradicción de UPC ni
+-- de ids de proveedor. La incompatibilidad se filtra ANTES de ordenar: un
+-- candidato con más pistas pero otra edición no puede robarle el destino a uno
+-- compatible. `exact_match` prefiere el que comparte algún identificador.
+DROP TABLE IF EXISTS _0133_stub_candidates;
+CREATE TEMP TABLE _0133_stub_candidates AS
+SELECT DISTINCT s.id AS stub_id,
+       a.id AS target_id,
+       CASE
+           WHEN s.musicbrainz_id IS NOT NULL AND s.musicbrainz_id = a.musicbrainz_id THEN 1
+           WHEN s.spotify_id IS NOT NULL AND s.spotify_id = a.spotify_id THEN 1
+           WHEN s.tidal_id IS NOT NULL AND s.tidal_id = a.tidal_id THEN 1
+           WHEN s.qobuz_id IS NOT NULL AND s.qobuz_id = a.qobuz_id THEN 1
+           WHEN COALESCE(TRIM(s.upc), '') <> '' AND TRIM(s.upc) = TRIM(a.upc) THEN 1
+           ELSE 0
+       END AS exact_match,
+       (SELECT COUNT(*) FROM tracks t WHERE t.album_id = a.id) AS track_count
+FROM albums s
+JOIN albums a
+  ON a.id <> s.id
+ AND LOWER(TRIM(a.title)) = LOWER(TRIM(s.title))
+ AND a.is_compilation = 0
+ AND COALESCE(a.is_stub, 0) = 0
+JOIN album_artists aa
+  ON aa.album_id = a.id
+ AND aa.is_primary = 1
+JOIN album_artists sa
+  ON sa.album_id = s.id
+ AND sa.artist_id = aa.artist_id
+ AND sa.is_primary = 1
+WHERE s.is_stub = 1
+  AND NOT EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = s.id)
+  AND aa.artist_id <> COALESCE((SELECT va_id FROM _0133_va), -1)
+  AND EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = a.id)
+  AND (s.musicbrainz_id IS NULL OR a.musicbrainz_id IS NULL OR s.musicbrainz_id = a.musicbrainz_id)
+  AND (s.spotify_id IS NULL OR a.spotify_id IS NULL OR s.spotify_id = a.spotify_id)
+  AND (s.tidal_id IS NULL OR a.tidal_id IS NULL OR s.tidal_id = a.tidal_id)
+  AND (s.qobuz_id IS NULL OR a.qobuz_id IS NULL OR s.qobuz_id = a.qobuz_id)
+  AND (COALESCE(TRIM(s.upc), '') = '' OR COALESCE(TRIM(a.upc), '') = ''
+       OR TRIM(s.upc) = TRIM(a.upc));
+
 DROP TABLE IF EXISTS _0133_stub_pairs;
 CREATE TEMP TABLE _0133_stub_pairs AS
 SELECT s.id AS stub_id,
        (
-           SELECT a.id
-           FROM albums a
-           JOIN album_artists aa
-             ON aa.album_id = a.id
-            AND aa.is_primary = 1
-           JOIN album_artists sa
-             ON sa.album_id = s.id
-            AND sa.artist_id = aa.artist_id
-            AND sa.is_primary = 1
-           WHERE a.id <> s.id
-             AND LOWER(TRIM(a.title)) = LOWER(TRIM(s.title))
-             AND a.is_compilation = 0
-             AND COALESCE(a.is_stub, 0) = 0
-             AND aa.artist_id <> COALESCE((SELECT va_id FROM _0133_va), -1)
-             AND EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = a.id)
-           ORDER BY (SELECT COUNT(*) FROM tracks t WHERE t.album_id = a.id) DESC,
-                    a.id ASC
+           SELECT c.target_id
+           FROM _0133_stub_candidates c
+           WHERE c.stub_id = s.id
+           ORDER BY c.exact_match DESC,
+                    c.track_count DESC,
+                    c.target_id ASC
            LIMIT 1
        ) AS target_id
 FROM albums s
@@ -445,38 +699,147 @@ WHERE s.is_stub = 1
 
 ALTER TABLE _0133_stub_pairs ADD COLUMN mergeable INTEGER NOT NULL DEFAULT 0;
 
--- Solo se borra el stub si sus identificadores de proveedor no chocan con los
--- del álbum destino; así no se pierde identidad de servicio.
+-- Reparto voraz por destino, en orden de id de stub: cada stub se funde si sus
+-- identificadores no chocan con los que el destino conservará (los suyos más
+-- los de los stubs ya aceptados). Así todos los stubs mutuamente compatibles se
+-- resuelven en la misma pasada y un stub rechazado sigue chocando al reaplicar.
+DROP TABLE IF EXISTS _0133_stub_greedy;
+CREATE TEMP TABLE _0133_stub_greedy AS
+WITH RECURSIVE ordered AS (
+    SELECT p.target_id,
+           p.stub_id,
+           ROW_NUMBER() OVER (ORDER BY p.target_id ASC, p.stub_id ASC) AS rn,
+           NULLIF(TRIM(s.upc), '') AS stub_upc,
+           s.musicbrainz_id AS stub_mb,
+           s.spotify_id AS stub_spotify,
+           s.tidal_id AS stub_tidal,
+           s.qobuz_id AS stub_qobuz,
+           NULLIF(TRIM(t.upc), '') AS target_upc,
+           t.musicbrainz_id AS target_mb,
+           t.spotify_id AS target_spotify,
+           t.tidal_id AS target_tidal,
+           t.qobuz_id AS target_qobuz
+    FROM _0133_stub_pairs p
+    JOIN albums s ON s.id = p.stub_id
+    JOIN albums t ON t.id = p.target_id
+    WHERE p.target_id IS NOT NULL
+),
+resolved(
+    rn, target_id, stub_id, keep,
+    state_upc, state_mb, state_spotify, state_tidal, state_qobuz,
+    stub_upc, stub_mb, stub_spotify, stub_tidal, stub_qobuz
+) AS (
+    SELECT o.rn,
+           o.target_id,
+           o.stub_id,
+           CASE WHEN
+                (o.stub_upc IS NULL OR o.target_upc IS NULL OR o.stub_upc = o.target_upc)
+            AND (o.stub_mb IS NULL OR o.target_mb IS NULL OR o.stub_mb = o.target_mb)
+            AND (o.stub_spotify IS NULL OR o.target_spotify IS NULL OR o.stub_spotify = o.target_spotify)
+            AND (o.stub_tidal IS NULL OR o.target_tidal IS NULL OR o.stub_tidal = o.target_tidal)
+            AND (o.stub_qobuz IS NULL OR o.target_qobuz IS NULL OR o.stub_qobuz = o.target_qobuz)
+           THEN 1 ELSE 0 END,
+           o.target_upc, o.target_mb, o.target_spotify, o.target_tidal, o.target_qobuz,
+           o.stub_upc, o.stub_mb, o.stub_spotify, o.stub_tidal, o.stub_qobuz
+    FROM ordered o
+    WHERE o.rn = 1
+    UNION ALL
+    SELECT o.rn,
+           o.target_id,
+           o.stub_id,
+           CASE WHEN
+                (o.stub_upc IS NULL OR (
+                    CASE WHEN r.target_id = o.target_id
+                         THEN CASE WHEN r.keep = 1 THEN COALESCE(r.state_upc, r.stub_upc) ELSE r.state_upc END
+                         ELSE o.target_upc
+                    END
+                ) IS NULL OR o.stub_upc = (
+                    CASE WHEN r.target_id = o.target_id
+                         THEN CASE WHEN r.keep = 1 THEN COALESCE(r.state_upc, r.stub_upc) ELSE r.state_upc END
+                         ELSE o.target_upc
+                    END
+                ))
+            AND (o.stub_mb IS NULL OR (
+                    CASE WHEN r.target_id = o.target_id
+                         THEN CASE WHEN r.keep = 1 THEN COALESCE(r.state_mb, r.stub_mb) ELSE r.state_mb END
+                         ELSE o.target_mb
+                    END
+                ) IS NULL OR o.stub_mb = (
+                    CASE WHEN r.target_id = o.target_id
+                         THEN CASE WHEN r.keep = 1 THEN COALESCE(r.state_mb, r.stub_mb) ELSE r.state_mb END
+                         ELSE o.target_mb
+                    END
+                ))
+            AND (o.stub_spotify IS NULL OR (
+                    CASE WHEN r.target_id = o.target_id
+                         THEN CASE WHEN r.keep = 1 THEN COALESCE(r.state_spotify, r.stub_spotify) ELSE r.state_spotify END
+                         ELSE o.target_spotify
+                    END
+                ) IS NULL OR o.stub_spotify = (
+                    CASE WHEN r.target_id = o.target_id
+                         THEN CASE WHEN r.keep = 1 THEN COALESCE(r.state_spotify, r.stub_spotify) ELSE r.state_spotify END
+                         ELSE o.target_spotify
+                    END
+                ))
+            AND (o.stub_tidal IS NULL OR (
+                    CASE WHEN r.target_id = o.target_id
+                         THEN CASE WHEN r.keep = 1 THEN COALESCE(r.state_tidal, r.stub_tidal) ELSE r.state_tidal END
+                         ELSE o.target_tidal
+                    END
+                ) IS NULL OR o.stub_tidal = (
+                    CASE WHEN r.target_id = o.target_id
+                         THEN CASE WHEN r.keep = 1 THEN COALESCE(r.state_tidal, r.stub_tidal) ELSE r.state_tidal END
+                         ELSE o.target_tidal
+                    END
+                ))
+            AND (o.stub_qobuz IS NULL OR (
+                    CASE WHEN r.target_id = o.target_id
+                         THEN CASE WHEN r.keep = 1 THEN COALESCE(r.state_qobuz, r.stub_qobuz) ELSE r.state_qobuz END
+                         ELSE o.target_qobuz
+                    END
+                ) IS NULL OR o.stub_qobuz = (
+                    CASE WHEN r.target_id = o.target_id
+                         THEN CASE WHEN r.keep = 1 THEN COALESCE(r.state_qobuz, r.stub_qobuz) ELSE r.state_qobuz END
+                         ELSE o.target_qobuz
+                    END
+                ))
+           THEN 1 ELSE 0 END,
+           CASE WHEN r.target_id = o.target_id
+                THEN CASE WHEN r.keep = 1 THEN COALESCE(r.state_upc, r.stub_upc) ELSE r.state_upc END
+                ELSE o.target_upc
+           END,
+           CASE WHEN r.target_id = o.target_id
+                THEN CASE WHEN r.keep = 1 THEN COALESCE(r.state_mb, r.stub_mb) ELSE r.state_mb END
+                ELSE o.target_mb
+           END,
+           CASE WHEN r.target_id = o.target_id
+                THEN CASE WHEN r.keep = 1 THEN COALESCE(r.state_spotify, r.stub_spotify) ELSE r.state_spotify END
+                ELSE o.target_spotify
+           END,
+           CASE WHEN r.target_id = o.target_id
+                THEN CASE WHEN r.keep = 1 THEN COALESCE(r.state_tidal, r.stub_tidal) ELSE r.state_tidal END
+                ELSE o.target_tidal
+           END,
+           CASE WHEN r.target_id = o.target_id
+                THEN CASE WHEN r.keep = 1 THEN COALESCE(r.state_qobuz, r.stub_qobuz) ELSE r.state_qobuz END
+                ELSE o.target_qobuz
+           END,
+           o.stub_upc, o.stub_mb, o.stub_spotify, o.stub_tidal, o.stub_qobuz
+    FROM resolved r
+    JOIN ordered o ON o.rn = r.rn + 1
+)
+SELECT target_id, stub_id, keep FROM resolved;
+
 UPDATE _0133_stub_pairs
 SET mergeable = COALESCE(
     (
-        SELECT CASE
-            WHEN (s.musicbrainz_id IS NULL OR t.musicbrainz_id IS NULL OR s.musicbrainz_id = t.musicbrainz_id)
-             AND (s.spotify_id IS NULL OR t.spotify_id IS NULL OR s.spotify_id = t.spotify_id)
-             AND (s.tidal_id IS NULL OR t.tidal_id IS NULL OR s.tidal_id = t.tidal_id)
-             AND (s.qobuz_id IS NULL OR t.qobuz_id IS NULL OR s.qobuz_id = t.qobuz_id)
-             AND (COALESCE(TRIM(s.upc), '') = '' OR COALESCE(TRIM(t.upc), '') = ''
-                  OR TRIM(s.upc) = TRIM(t.upc))
-            THEN 1 ELSE 0
-        END
-        FROM albums s, albums t
-        WHERE s.id = _0133_stub_pairs.stub_id
-          AND t.id = _0133_stub_pairs.target_id
+        SELECT g.keep
+        FROM _0133_stub_greedy g
+        WHERE g.target_id = _0133_stub_pairs.target_id
+          AND g.stub_id = _0133_stub_pairs.stub_id
     ),
     0
-)
-WHERE target_id IS NOT NULL;
-
--- Un solo stub por destino: los demás se quedan para no perder sus ids.
-UPDATE _0133_stub_pairs
-SET mergeable = 0
-WHERE mergeable = 1
-  AND stub_id <> (
-      SELECT MIN(p2.stub_id)
-      FROM _0133_stub_pairs p2
-      WHERE p2.target_id = _0133_stub_pairs.target_id
-        AND p2.mergeable = 1
-  );
+);
 
 DROP TABLE IF EXISTS _0133_stub_meta;
 CREATE TEMP TABLE _0133_stub_meta AS
@@ -514,6 +877,7 @@ SET is_favorite = 1,
             FROM _0133_stub_meta m
             WHERE m.target_id = albums.id
               AND m.is_favorite = 1
+            ORDER BY m.stub_id ASC
             LIMIT 1
         )
     )
@@ -529,6 +893,7 @@ SET upc = (
     FROM _0133_stub_meta m
     WHERE m.target_id = albums.id
       AND COALESCE(TRIM(m.upc), '') <> ''
+    ORDER BY m.stub_id ASC
     LIMIT 1
 )
 WHERE COALESCE(TRIM(upc), '') = ''
@@ -541,40 +906,55 @@ WHERE COALESCE(TRIM(upc), '') = ''
 UPDATE albums
 SET spotify_id = COALESCE(spotify_id, (
         SELECT m.spotify_id FROM _0133_stub_meta m
-        WHERE m.target_id = albums.id AND m.spotify_id IS NOT NULL LIMIT 1
+        WHERE m.target_id = albums.id AND m.spotify_id IS NOT NULL
+        ORDER BY m.stub_id ASC LIMIT 1
     )),
     tidal_id = COALESCE(tidal_id, (
         SELECT m.tidal_id FROM _0133_stub_meta m
-        WHERE m.target_id = albums.id AND m.tidal_id IS NOT NULL LIMIT 1
+        WHERE m.target_id = albums.id AND m.tidal_id IS NOT NULL
+        ORDER BY m.stub_id ASC LIMIT 1
     )),
     qobuz_id = COALESCE(qobuz_id, (
         SELECT m.qobuz_id FROM _0133_stub_meta m
-        WHERE m.target_id = albums.id AND m.qobuz_id IS NOT NULL LIMIT 1
+        WHERE m.target_id = albums.id AND m.qobuz_id IS NOT NULL
+        ORDER BY m.stub_id ASC LIMIT 1
     )),
     musicbrainz_id = COALESCE(musicbrainz_id, (
         SELECT m.musicbrainz_id FROM _0133_stub_meta m
-        WHERE m.target_id = albums.id AND m.musicbrainz_id IS NOT NULL LIMIT 1
+        WHERE m.target_id = albums.id AND m.musicbrainz_id IS NOT NULL
+        ORDER BY m.stub_id ASC LIMIT 1
     )),
     release_date = COALESCE(release_date, (
         SELECT m.release_date FROM _0133_stub_meta m
-        WHERE m.target_id = albums.id AND m.release_date IS NOT NULL LIMIT 1
+        WHERE m.target_id = albums.id AND m.release_date IS NOT NULL
+        ORDER BY m.stub_id ASC LIMIT 1
     )),
     cover_art_url = COALESCE(cover_art_url, (
         SELECT m.cover_art_url FROM _0133_stub_meta m
-        WHERE m.target_id = albums.id AND m.cover_art_url IS NOT NULL LIMIT 1
+        WHERE m.target_id = albums.id AND m.cover_art_url IS NOT NULL
+        ORDER BY m.stub_id ASC LIMIT 1
     )),
     label = COALESCE(label, (
         SELECT m.label FROM _0133_stub_meta m
-        WHERE m.target_id = albums.id AND m.label IS NOT NULL LIMIT 1
+        WHERE m.target_id = albums.id AND m.label IS NOT NULL
+        ORDER BY m.stub_id ASC LIMIT 1
     ))
 WHERE id IN (SELECT target_id FROM _0133_stub_meta);
 
+-- No se reinserta un enlace que B quitó: el stub pudo enlazar al artista
+-- sobrante y fundirse en el mismo álbum del que se retiró.
 INSERT OR IGNORE INTO album_artists (album_id, artist_id, is_primary)
 SELECT p.target_id, aa.artist_id, aa.is_primary
 FROM _0133_stub_pairs p
 JOIN album_artists aa ON aa.album_id = p.stub_id
 WHERE p.mergeable = 1
-  AND aa.artist_id <> COALESCE((SELECT va_id FROM _0133_va), -1);
+  AND aa.artist_id <> COALESCE((SELECT va_id FROM _0133_va), -1)
+  AND NOT EXISTS (
+      SELECT 1
+      FROM _0133_removed_links rl
+      WHERE rl.album_id = p.target_id
+        AND rl.artist_id = aa.artist_id
+  );
 
 DELETE FROM album_artists
 WHERE album_id IN (
@@ -588,5 +968,8 @@ WHERE id IN (
   AND NOT EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = albums.id);
 
 DROP TABLE IF EXISTS _0133_stub_meta;
+DROP TABLE IF EXISTS _0133_stub_greedy;
+DROP TABLE IF EXISTS _0133_stub_candidates;
 DROP TABLE IF EXISTS _0133_stub_pairs;
+DROP TABLE IF EXISTS _0133_removed_links;
 DROP TABLE IF EXISTS _0133_va;

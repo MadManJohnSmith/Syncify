@@ -31,6 +31,99 @@ async fn apply_migrations_through(pool: &Pool<Sqlite>, max_version: i64) {
     }
 }
 
+/// Aplica el fichero REAL de 0133 sobre la base sembrada.
+async fn apply_0133(pool: &Pool<Sqlite>) {
+    let migration = MIGRATOR
+        .iter()
+        .find(|m| m.version == NEW_VERSION)
+        .expect("la migración 0133 está en el árbol");
+    sqlx::raw_sql(&migration.sql)
+        .execute(pool)
+        .await
+        .expect("el upgrade a 0133 aplica sobre la base 0132");
+}
+
+#[derive(Debug, PartialEq, sqlx::FromRow)]
+struct AlbumSnapshot {
+    id: i64,
+    title: String,
+    is_stub: i64,
+    is_compilation: i64,
+    is_favorite: i64,
+    favorite_at: Option<String>,
+    upc: Option<String>,
+    spotify_id: Option<String>,
+    tidal_id: Option<String>,
+    qobuz_id: Option<String>,
+    musicbrainz_id: Option<String>,
+}
+
+/// Huella de todo lo que 0133 puede tocar. Reaplicarla debe dejarla igual.
+#[derive(Debug, PartialEq)]
+struct DbSnapshot {
+    albums: Vec<AlbumSnapshot>,
+    tracks: Vec<(i64, Option<i64>)>,
+    album_artists: Vec<(i64, i64, i64)>,
+    favorites: i64,
+    track_sources: i64,
+    downloads: i64,
+}
+
+async fn snapshot(pool: &Pool<Sqlite>) -> DbSnapshot {
+    let albums = sqlx::query_as::<_, AlbumSnapshot>(
+        "SELECT id, title, is_stub, is_compilation, is_favorite, favorite_at,
+                upc, spotify_id, tidal_id, qobuz_id, musicbrainz_id
+         FROM albums
+         ORDER BY id",
+    )
+    .fetch_all(pool)
+    .await
+    .expect("snapshot de albums");
+
+    let tracks: Vec<(i64, Option<i64>)> =
+        sqlx::query_as("SELECT id, album_id FROM tracks ORDER BY id")
+            .fetch_all(pool)
+            .await
+            .expect("snapshot de tracks");
+
+    let album_artists: Vec<(i64, i64, i64)> = sqlx::query_as(
+        "SELECT album_id, artist_id, is_primary
+         FROM album_artists
+         ORDER BY album_id, artist_id",
+    )
+    .fetch_all(pool)
+    .await
+    .expect("snapshot de album_artists");
+
+    let counts: (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT COUNT(*) FROM favorites),
+                (SELECT COUNT(*) FROM track_sources),
+                (SELECT COUNT(*) FROM downloads)",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("snapshot de recuentos");
+
+    DbSnapshot {
+        albums,
+        tracks,
+        album_artists,
+        favorites: counts.0,
+        track_sources: counts.1,
+        downloads: counts.2,
+    }
+}
+
+async fn assert_reapply_is_noop(pool: &Pool<Sqlite>) {
+    let before = snapshot(pool).await;
+    apply_0133(pool).await;
+    let after = snapshot(pool).await;
+    assert_eq!(
+        before, after,
+        "reaplicar 0133 sobre una BD ya reparada no cambia nada"
+    );
+}
+
 /// Datos mínimos de los tres casos, con una compilación genuina de control.
 const SEED: &str = r#"
 INSERT INTO artists (id, name) VALUES
@@ -71,9 +164,11 @@ INSERT INTO track_artists (track_id, artist_id, role) VALUES
 -- A (reutilización): G ya tiene su «The Best Of» importado con pistas.
 INSERT INTO albums (id, title, is_compilation) VALUES (1050, 'The Best Of', 0);
 INSERT INTO album_artists (album_id, artist_id, is_primary) VALUES (1050, 107, 1);
+-- Posiciones 3 y 4: no chocan con las pistas 1 y 2 que llegan de la fila
+-- fundida, así que la reutilización sigue siendo válida.
 INSERT INTO tracks (id, title, album_id, track_number, disc_number) VALUES
-    (2040, 'G one (importada)', 1050, 1, 1),
-    (2041, 'G two (importada)', 1050, 2, 1);
+    (2040, 'G one (importada)', 1050, 3, 1),
+    (2041, 'G two (importada)', 1050, 4, 1);
 INSERT INTO track_artists (track_id, artist_id, role) VALUES
     (2040, 107, 'primary'), (2041, 107, 'primary');
 INSERT INTO track_sources (track_id, service_id, service_track_id) VALUES (2001, 1, 'sp-a1');
@@ -451,6 +546,33 @@ async fn el_upgrade_a_0133_respeta_colaboraciones_favoritos_multiples_y_upc_dist
         "los dos favoritos llegan cada uno a su álbum"
     );
 
+    // Hallazgo de revisión: no basta con que cada pista herede un favorito;
+    // «Hits» no puede sobrevivir como destino compartido. Cada pista tiene que
+    // estar en un álbum distinto, ninguno la fila fundida, y ambos favoritos.
+    let split: Vec<(i64, i64, i64)> = sqlx::query_as(
+        "SELECT t.id, t.album_id, a.is_favorite
+         FROM tracks t
+         JOIN albums a ON a.id = t.album_id
+         WHERE t.id IN (4010, 4011)
+         ORDER BY t.id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(split.len(), 2, "las dos pistas siguen existiendo");
+    assert_ne!(
+        split[0].1, split[1].1,
+        "R y S acaban en álbumes distintos, no en la fila fundida"
+    );
+    assert!(
+        split.iter().all(|(_, album_id, _)| *album_id != 3010),
+        "ninguna pista se queda en la fila fundida 3010: {split:?}"
+    );
+    assert!(
+        split.iter().all(|(_, _, favorite)| *favorite == 1),
+        "los dos álbumes de destino son favoritos: {split:?}"
+    );
+
     let stub: Option<String> = sqlx::query_scalar("SELECT upc FROM albums WHERE id = 3021")
         .fetch_optional(&pool)
         .await
@@ -460,4 +582,626 @@ async fn el_upgrade_a_0133_respeta_colaboraciones_favoritos_multiples_y_upc_dist
         Some("UPC-T-OTHER"),
         "un stub con otro UPC no se funde"
     );
+
+    assert_reapply_is_noop(&pool).await;
+}
+
+/// Hallazgo 1: una colaboración A+B junto a otra pista en la misma posición no
+/// son dos pistas testigo. Solo lo son dos pistas con UN artista primario cada
+/// una, distinto entre sí y atribuible (no Various Artists).
+const SEED_REPEATED_POSITION: &str = r#"
+INSERT INTO artists (id, name) VALUES
+    (5000, 'Various Artists'), (5001, 'Artist Colab A'),
+    (5002, 'Artist Colab B'), (5003, 'Artist Solo C');
+
+INSERT INTO albums (id, title, is_compilation) VALUES (5100, 'Mezcla ambigua', 1);
+INSERT INTO album_artists (album_id, artist_id, is_primary) VALUES (5100, 5000, 1);
+INSERT INTO tracks (id, title, album_id, track_number, disc_number) VALUES
+    (5101, 'A & B', 5100, 1, 1),
+    (5102, 'C solo', 5100, 1, 1);
+INSERT INTO track_artists (track_id, artist_id, role) VALUES
+    (5101, 5001, 'primary'), (5101, 5002, 'primary'),
+    (5102, 5003, 'primary');
+"#;
+
+#[tokio::test]
+async fn el_upgrade_a_0133_no_parte_una_colaboracion_sin_testigos() {
+    let pool = new_pool().await;
+    apply_migrations_through(&pool, NEW_VERSION - 1).await;
+    sqlx::raw_sql(SEED_REPEATED_POSITION)
+        .execute(&pool)
+        .await
+        .expect("siembra");
+    apply_0133(&pool).await;
+
+    let tracks: Vec<(i64, i64)> = sqlx::query_as("SELECT id, album_id FROM tracks ORDER BY id")
+        .fetch_all(&pool)
+        .await
+        .expect("pistas");
+    assert_eq!(
+        tracks,
+        vec![(5101, 5100), (5102, 5100)],
+        "la colaboración A+B no prueba una fusión: las dos pistas se quedan"
+    );
+
+    let albums: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM albums")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(albums, 1, "no se crea ningún álbum para C");
+
+    assert_reapply_is_noop(&pool).await;
+}
+
+/// Hallazgo 2: el álbum homónimo reutilizado no puede recibir una pista en un
+/// (disco, número) ya ocupado. Otro grupo que ya reclamó el destino también
+/// cuenta como ocupación. Sin conflicto, la reutilización se mantiene.
+const SEED_REUSED_POSITION: &str = r#"
+INSERT INTO artists (id, name) VALUES
+    (5200, 'Various Artists'), (5201, 'Artist A'), (5202, 'Artist B'),
+    (5203, 'Artist C'), (5204, 'Artist D');
+
+-- Fuente con A y B en las posiciones 1 y 2.
+INSERT INTO albums (id, title, is_compilation) VALUES (5210, 'Hits', 1);
+INSERT INTO album_artists (album_id, artist_id, is_primary) VALUES (5210, 5200, 1);
+INSERT INTO tracks (id, title, album_id, track_number, disc_number) VALUES
+    (5211, 'A1', 5210, 1, 1), (5212, 'A2', 5210, 2, 1),
+    (5213, 'B1', 5210, 1, 1), (5214, 'B2', 5210, 2, 1);
+INSERT INTO track_artists (track_id, artist_id, role) VALUES
+    (5211, 5201, 'primary'), (5212, 5201, 'primary'),
+    (5213, 5202, 'primary'), (5214, 5202, 'primary');
+
+-- Destino de A ocupado en (1,1): no se reutiliza.
+INSERT INTO albums (id, title) VALUES (5220, 'Hits');
+INSERT INTO album_artists (album_id, artist_id, is_primary) VALUES (5220, 5201, 1);
+INSERT INTO tracks (id, title, album_id, track_number, disc_number) VALUES
+    (5221, 'A vieja', 5220, 1, 1);
+INSERT INTO track_artists (track_id, artist_id, role) VALUES (5221, 5201, 'primary');
+
+-- Destino de B libre: sí se reutiliza.
+INSERT INTO albums (id, title) VALUES (5230, 'Hits');
+INSERT INTO album_artists (album_id, artist_id, is_primary) VALUES (5230, 5202, 1);
+INSERT INTO tracks (id, title, album_id, track_number, disc_number) VALUES
+    (5231, 'B vieja', 5230, 3, 1);
+INSERT INTO track_artists (track_id, artist_id, role) VALUES (5231, 5202, 'primary');
+
+-- Dos fuentes Live del mismo artista A que compiten por el mismo destino.
+INSERT INTO albums (id, title, is_compilation) VALUES (5240, 'Live', 1), (5250, 'Live', 1);
+INSERT INTO album_artists (album_id, artist_id, is_primary) VALUES
+    (5240, 5200, 1), (5250, 5200, 1);
+INSERT INTO tracks (id, title, album_id, track_number, disc_number) VALUES
+    (5241, 'A1', 5240, 1, 1), (5242, 'A2', 5240, 2, 1),
+    (5243, 'C1', 5240, 1, 1), (5244, 'C2', 5240, 2, 1),
+    (5251, 'A1', 5250, 1, 1), (5252, 'A2', 5250, 2, 1),
+    (5253, 'D1', 5250, 1, 1), (5254, 'D2', 5250, 2, 1);
+INSERT INTO track_artists (track_id, artist_id, role) VALUES
+    (5241, 5201, 'primary'), (5242, 5201, 'primary'),
+    (5243, 5203, 'primary'), (5244, 5203, 'primary'),
+    (5251, 5201, 'primary'), (5252, 5201, 'primary'),
+    (5253, 5204, 'primary'), (5254, 5204, 'primary');
+
+INSERT INTO albums (id, title) VALUES (5260, 'Live');
+INSERT INTO album_artists (album_id, artist_id, is_primary) VALUES (5260, 5201, 1);
+INSERT INTO tracks (id, title, album_id, track_number, disc_number) VALUES
+    (5261, 'A vieja', 5260, 5, 1);
+INSERT INTO track_artists (track_id, artist_id, role) VALUES (5261, 5201, 'primary');
+"#;
+
+#[tokio::test]
+async fn el_upgrade_a_0133_no_reutiliza_un_destino_con_posiciones_ocupadas() {
+    let pool = new_pool().await;
+    apply_migrations_through(&pool, NEW_VERSION - 1).await;
+    sqlx::raw_sql(SEED_REUSED_POSITION)
+        .execute(&pool)
+        .await
+        .expect("siembra");
+    apply_0133(&pool).await;
+
+    let a_hits: i64 = sqlx::query_scalar("SELECT album_id FROM tracks WHERE id = 5211")
+        .fetch_one(&pool)
+        .await
+        .expect("pista A1");
+    let a_hits_two: i64 = sqlx::query_scalar("SELECT album_id FROM tracks WHERE id = 5212")
+        .fetch_one(&pool)
+        .await
+        .expect("pista A2");
+    assert_ne!(
+        a_hits, 5220,
+        "el destino de A ya ocupa (1,1): el grupo crea un álbum nuevo"
+    );
+    assert_eq!(a_hits, a_hits_two, "el grupo de A se mueve unido");
+
+    let b_hits: i64 = sqlx::query_scalar("SELECT album_id FROM tracks WHERE id = 5213")
+        .fetch_one(&pool)
+        .await
+        .expect("pista B1");
+    assert_eq!(b_hits, 5230, "sin conflicto de posición, B reutiliza 5230");
+
+    let live_first: i64 = sqlx::query_scalar("SELECT album_id FROM tracks WHERE id = 5241")
+        .fetch_one(&pool)
+        .await
+        .expect("A de la primera fuente Live");
+    assert_eq!(
+        live_first, 5260,
+        "el primer grupo en orden reutiliza el destino libre"
+    );
+
+    let live_second: i64 = sqlx::query_scalar("SELECT album_id FROM tracks WHERE id = 5251")
+        .fetch_one(&pool)
+        .await
+        .expect("A de la segunda fuente Live");
+    assert_ne!(
+        live_second, 5260,
+        "otro grupo ya reclamó (1,1) en el destino: este crea un álbum"
+    );
+    assert_ne!(live_second, live_first, "no comparten fila");
+    assert_ne!(live_second, 5250, "no se queda en la fila fundida");
+
+    let existing_a: Vec<i64> =
+        sqlx::query_scalar("SELECT id FROM tracks WHERE album_id = 5220 ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .expect("pistas del destino ocupado");
+    assert_eq!(
+        existing_a,
+        vec![5221],
+        "el álbum ocupado conserva solo su propia pista"
+    );
+
+    let duplicate_positions: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM (
+             SELECT album_id, COALESCE(disc_number, 1) AS disc, track_number, COUNT(*) AS n
+             FROM tracks
+             WHERE track_number IS NOT NULL
+             GROUP BY album_id, disc, track_number
+             HAVING n > 1
+         )",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("posiciones duplicadas");
+    assert_eq!(
+        duplicate_positions, 0,
+        "ningún álbum queda con dos pistas en la misma posición"
+    );
+
+    assert_reapply_is_noop(&pool).await;
+}
+
+/// Hallazgo 3: si la compilación origen tiene un favorito propio de Various
+/// Artists, limpiar el de la fila fundida no debe borrarlo.
+const SEED_INDEPENDENT_FAVORITE: &str = r#"
+INSERT INTO artists (id, name) VALUES
+    (5300, 'Various Artists'), (5301, 'Artist A'), (5302, 'Artist B');
+
+INSERT INTO albums (id, title, is_compilation, is_favorite, favorite_at)
+    VALUES (5310, 'Hits', 1, 1, '2026-01-05 00:00:00');
+INSERT INTO album_artists (album_id, artist_id, is_primary) VALUES (5310, 5300, 1);
+INSERT INTO tracks (id, title, album_id, track_number, disc_number) VALUES
+    (5311, 'A hit', 5310, 1, 1), (5312, 'B hit', 5310, 1, 1);
+INSERT INTO track_artists (track_id, artist_id, role) VALUES
+    (5311, 5301, 'primary'), (5312, 5302, 'primary');
+
+INSERT INTO favorites (service_id, item_type, service_item_id, title, artist_name, album_name) VALUES
+    (1, 'album', 'fav-a-3', 'Hits', 'Artist A', 'Hits'),
+    (1, 'album', 'fav-b-3', 'Hits', 'Artist B', 'Hits'),
+    (1, 'album', 'fav-va-3', 'Hits', 'Various Artists', 'Hits');
+"#;
+
+#[tokio::test]
+async fn el_upgrade_a_0133_conserva_el_favorito_propio_de_la_compilacion() {
+    let pool = new_pool().await;
+    apply_migrations_through(&pool, NEW_VERSION - 1).await;
+    sqlx::raw_sql(SEED_INDEPENDENT_FAVORITE)
+        .execute(&pool)
+        .await
+        .expect("siembra");
+    apply_0133(&pool).await;
+
+    let source: (i64, Option<String>) =
+        sqlx::query_as("SELECT is_favorite, favorite_at FROM albums WHERE id = 5310")
+            .fetch_one(&pool)
+            .await
+            .expect("fila origen");
+    assert_eq!(
+        source,
+        (1, Some("2026-01-05 00:00:00".to_string())),
+        "el favorito propio de Various Artists se conserva"
+    );
+
+    let source_links: Vec<i64> = sqlx::query_scalar(
+        "SELECT artist_id FROM album_artists WHERE album_id = 5310 ORDER BY artist_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("enlaces de la compilación");
+    assert_eq!(
+        source_links,
+        vec![5300],
+        "la compilación vacía se queda solo con Various Artists"
+    );
+
+    let artist_favorites: Vec<i64> = sqlx::query_scalar(
+        "SELECT a.is_favorite
+         FROM tracks t
+         JOIN albums a ON a.id = t.album_id
+         WHERE t.id IN (5311, 5312)
+         ORDER BY t.id",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("favoritos de los álbumes de artista");
+    assert_eq!(
+        artist_favorites,
+        vec![1, 1],
+        "los favoritos de A y B llegan a sus álbumes"
+    );
+
+    assert_reapply_is_noop(&pool).await;
+}
+
+/// Hallazgo 4: una compilación genuina no pierde su favorito de Various
+/// Artists por no tener pistas acreditadas a Various Artists. Un álbum normal
+/// cuyo único favorito es el del artista sobrante sí se limpia.
+const SEED_COMPILATION_FAVORITE: &str = r#"
+INSERT INTO artists (id, name) VALUES
+    (5400, 'Various Artists'), (5401, 'Artist C'),
+    (5402, 'Artist D'), (5403, 'Artist E');
+
+-- Compilación genuina con favorito propio y un enlace sobrante de D.
+INSERT INTO albums (id, title, is_compilation, is_favorite, favorite_at)
+    VALUES (5410, 'Facade', 1, 1, '2026-01-06 00:00:00');
+INSERT INTO album_artists (album_id, artist_id, is_primary) VALUES
+    (5410, 5400, 1), (5410, 5401, 1), (5410, 5402, 1);
+INSERT INTO tracks (id, title, album_id) VALUES (5411, 'C song', 5410);
+INSERT INTO track_artists (track_id, artist_id, role) VALUES (5411, 5401, 'primary');
+INSERT INTO albums (id, title) VALUES (5420, 'Facade');
+INSERT INTO album_artists (album_id, artist_id, is_primary) VALUES (5420, 5402, 1);
+INSERT INTO tracks (id, title, album_id) VALUES (5421, 'D song', 5420);
+INSERT INTO track_artists (track_id, artist_id, role) VALUES (5421, 5402, 'primary');
+
+-- Álbum normal cuyo único favorito es el de E: se limpia.
+INSERT INTO albums (id, title, is_favorite, favorite_at)
+    VALUES (5430, 'Second', 1, '2026-01-07 00:00:00');
+INSERT INTO album_artists (album_id, artist_id, is_primary) VALUES
+    (5430, 5401, 1), (5430, 5403, 1);
+INSERT INTO tracks (id, title, album_id) VALUES (5431, 'C second', 5430);
+INSERT INTO track_artists (track_id, artist_id, role) VALUES (5431, 5401, 'primary');
+INSERT INTO albums (id, title) VALUES (5440, 'Second');
+INSERT INTO album_artists (album_id, artist_id, is_primary) VALUES (5440, 5403, 1);
+INSERT INTO tracks (id, title, album_id) VALUES (5441, 'E second', 5440);
+INSERT INTO track_artists (track_id, artist_id, role) VALUES (5441, 5403, 'primary');
+
+INSERT INTO favorites (service_id, item_type, service_item_id, title, artist_name, album_name, upc) VALUES
+    (1, 'album', 'fav-d-4', 'Facade', 'Artist D', 'Facade', NULL),
+    (1, 'album', 'fav-va-4', 'Facade', 'Various Artists', 'Facade', NULL),
+    (1, 'album', 'fav-e-4', 'Second', 'Artist E', 'Second', NULL);
+"#;
+
+#[tokio::test]
+async fn el_upgrade_a_0133_respeta_el_favorito_de_una_compilacion_genuina() {
+    let pool = new_pool().await;
+    apply_migrations_through(&pool, NEW_VERSION - 1).await;
+    sqlx::raw_sql(SEED_COMPILATION_FAVORITE)
+        .execute(&pool)
+        .await
+        .expect("siembra");
+    apply_0133(&pool).await;
+
+    let protected: (i64, Option<String>) =
+        sqlx::query_as("SELECT is_favorite, favorite_at FROM albums WHERE id = 5410")
+            .fetch_one(&pool)
+            .await
+            .expect("compilación genuina");
+    assert_eq!(
+        protected,
+        (1, Some("2026-01-06 00:00:00".to_string())),
+        "la compilación conserva su favorito de Various Artists"
+    );
+
+    let removed_link: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM album_artists WHERE album_id = 5410 AND artist_id = 5402",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("enlace sobrante de D");
+    assert_eq!(removed_link, 0, "el enlace sobrante de D se quita igual");
+
+    let correct_album: (i64, Option<String>) =
+        sqlx::query_as("SELECT is_favorite, favorite_at FROM albums WHERE id = 5420")
+            .fetch_one(&pool)
+            .await
+            .expect("álbum correcto de D");
+    assert_eq!(
+        correct_album,
+        (1, Some("2026-01-06 00:00:00".to_string())),
+        "el favorito viaja al álbum homónimo correcto"
+    );
+
+    let cleared: (i64, Option<String>) =
+        sqlx::query_as("SELECT is_favorite, favorite_at FROM albums WHERE id = 5430")
+            .fetch_one(&pool)
+            .await
+            .expect("álbum normal");
+    assert_eq!(
+        cleared,
+        (0, None),
+        "sin favorito propio de Various Artists, la fila se limpia"
+    );
+
+    let cleared_target: i64 = sqlx::query_scalar("SELECT is_favorite FROM albums WHERE id = 5440")
+        .fetch_one(&pool)
+        .await
+        .expect("álbum de E");
+    assert_eq!(cleared_target, 1, "el favorito de E sí llega a su álbum");
+
+    assert_reapply_is_noop(&pool).await;
+}
+
+/// Hallazgo 5: un candidato incompatible no puede ganar el ranking. Se filtra
+/// antes de ordenar, se prefiere el que comparte identificador y, si no hay
+/// ninguno compatible, el stub se queda.
+const SEED_INCOMPATIBLE_STUB: &str = r#"
+INSERT INTO artists (id, name) VALUES (5500, 'Artist X');
+
+INSERT INTO albums (id, title, is_stub, is_favorite, favorite_at, upc, spotify_id)
+    VALUES (5510, 'Album', 1, 1, '2026-01-08 00:00:00', 'UPC-STUB', 'sp-stub');
+INSERT INTO album_artists (album_id, artist_id, is_primary) VALUES (5510, 5500, 1);
+
+-- Incompatible y con más pistas: con el ranking viejo se lo llevaba.
+INSERT INTO albums (id, title, upc) VALUES (5520, 'Album', 'UPC-OTHER');
+INSERT INTO album_artists (album_id, artist_id, is_primary) VALUES (5520, 5500, 1);
+INSERT INTO tracks (id, title, album_id) VALUES
+    (5521, 'X1', 5520), (5522, 'X2', 5520), (5523, 'X3', 5520);
+INSERT INTO track_artists (track_id, artist_id, role) VALUES
+    (5521, 5500, 'primary'), (5522, 5500, 'primary'), (5523, 5500, 'primary');
+
+-- Compatible exacto con una sola pista: debe preferirse por identificador.
+INSERT INTO albums (id, title, upc) VALUES (5530, 'Album', 'UPC-STUB');
+INSERT INTO album_artists (album_id, artist_id, is_primary) VALUES (5530, 5500, 1);
+INSERT INTO tracks (id, title, album_id) VALUES (5531, 'X1', 5530);
+INSERT INTO track_artists (track_id, artist_id, role) VALUES (5531, 5500, 'primary');
+
+-- Compatible sin identificadores y con más pistas: no gana al exacto.
+INSERT INTO albums (id, title) VALUES (5540, 'Album');
+INSERT INTO album_artists (album_id, artist_id, is_primary) VALUES (5540, 5500, 1);
+INSERT INTO tracks (id, title, album_id) VALUES (5541, 'X1', 5540), (5542, 'X2', 5540);
+INSERT INTO track_artists (track_id, artist_id, role) VALUES
+    (5541, 5500, 'primary'), (5542, 5500, 'primary');
+
+-- Sin candidato compatible: el stub se queda.
+INSERT INTO albums (id, title, is_stub, upc) VALUES (5550, 'Other', 1, 'UPC-NONE');
+INSERT INTO album_artists (album_id, artist_id, is_primary) VALUES (5550, 5500, 1);
+INSERT INTO albums (id, title, upc) VALUES (5560, 'Other', 'UPC-DIFF');
+INSERT INTO album_artists (album_id, artist_id, is_primary) VALUES (5560, 5500, 1);
+INSERT INTO tracks (id, title, album_id) VALUES (5561, 'O1', 5560);
+INSERT INTO track_artists (track_id, artist_id, role) VALUES (5561, 5500, 'primary');
+"#;
+
+#[tokio::test]
+async fn el_upgrade_a_0133_filtra_stubs_incompatibles_antes_de_ordenar() {
+    let pool = new_pool().await;
+    apply_migrations_through(&pool, NEW_VERSION - 1).await;
+    sqlx::raw_sql(SEED_INCOMPATIBLE_STUB)
+        .execute(&pool)
+        .await
+        .expect("siembra");
+    apply_0133(&pool).await;
+
+    let merged_stub: Option<i64> = sqlx::query_scalar("SELECT id FROM albums WHERE id = 5510")
+        .fetch_optional(&pool)
+        .await
+        .expect("stub con candidato compatible");
+    assert_eq!(
+        merged_stub, None,
+        "el stub se funde en el candidato compatible, no se queda por el incompatible"
+    );
+
+    let exact: (i64, Option<String>, Option<String>) =
+        sqlx::query_as("SELECT is_favorite, upc, spotify_id FROM albums WHERE id = 5530")
+            .fetch_one(&pool)
+            .await
+            .expect("candidato exacto");
+    assert_eq!(
+        exact,
+        (1, Some("UPC-STUB".to_string()), Some("sp-stub".to_string())),
+        "gana el candidato que comparte UPC/spotify, no el de más pistas"
+    );
+
+    let incompatible_tracks: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM tracks WHERE album_id = 5520")
+            .fetch_one(&pool)
+            .await
+            .expect("pistas del incompatible");
+    assert_eq!(
+        incompatible_tracks, 3,
+        "el candidato incompatible conserva sus pistas"
+    );
+
+    let leftover: (i64, i64) =
+        sqlx::query_as("SELECT is_stub, (SELECT COUNT(*) FROM tracks WHERE album_id = 5550) FROM albums WHERE id = 5550")
+            .fetch_one(&pool)
+            .await
+            .expect("stub sin candidato compatible");
+    assert_eq!(
+        leftover,
+        (1, 0),
+        "sin candidato compatible, el stub se queda tal cual"
+    );
+
+    assert_reapply_is_noop(&pool).await;
+}
+
+/// Hallazgo 6: todos los stubs mutuamente compatibles con el mismo destino se
+/// resuelven en la misma pasada. Un stub en conflicto se queda, y reevaluar
+/// contra los identificadores que el destino conserva lo mantiene fuera.
+const SEED_STUB_REPLAY: &str = r#"
+INSERT INTO artists (id, name) VALUES (5600, 'Artist Y');
+
+INSERT INTO albums (id, title) VALUES (5610, 'Album');
+INSERT INTO album_artists (album_id, artist_id, is_primary) VALUES (5610, 5600, 1);
+INSERT INTO tracks (id, title, album_id) VALUES (5611, 'Y1', 5610);
+INSERT INTO track_artists (track_id, artist_id, role) VALUES (5611, 5600, 'primary');
+
+INSERT INTO albums (id, title, is_stub, is_favorite, favorite_at, spotify_id)
+    VALUES (5620, 'Album', 1, 1, '2026-01-09 00:00:00', 'sp-1');
+INSERT INTO album_artists (album_id, artist_id, is_primary) VALUES (5620, 5600, 1);
+
+INSERT INTO albums (id, title, is_stub, tidal_id) VALUES (5630, 'Album', 1, 'td-2');
+INSERT INTO album_artists (album_id, artist_id, is_primary) VALUES (5630, 5600, 1);
+
+-- Conflicto: el destino ya va a conservar sp-1.
+INSERT INTO albums (id, title, is_stub, spotify_id) VALUES (5640, 'Album', 1, 'sp-3');
+INSERT INTO album_artists (album_id, artist_id, is_primary) VALUES (5640, 5600, 1);
+
+-- Segundo destino: el stub vetado por tidal no puede impedir que otro stub
+-- compatible con lo que el destino conservará (tidal) se funda en la misma
+-- pasada. Con el reparto viejo, 5654 se quedaba en la primera pasada y se
+-- fundía en la segunda.
+INSERT INTO artists (id, name) VALUES (5601, 'Artist W');
+INSERT INTO albums (id, title) VALUES (5650, 'Second');
+INSERT INTO album_artists (album_id, artist_id, is_primary) VALUES (5650, 5601, 1);
+INSERT INTO tracks (id, title, album_id) VALUES (5651, 'W1', 5650);
+INSERT INTO track_artists (track_id, artist_id, role) VALUES (5651, 5601, 'primary');
+
+INSERT INTO albums (id, title, is_stub, tidal_id) VALUES (5652, 'Second', 1, 'td-Y');
+INSERT INTO album_artists (album_id, artist_id, is_primary) VALUES (5652, 5601, 1);
+INSERT INTO albums (id, title, is_stub, spotify_id, tidal_id)
+    VALUES (5653, 'Second', 1, 'sp-A', 'td-X');
+INSERT INTO album_artists (album_id, artist_id, is_primary) VALUES (5653, 5601, 1);
+INSERT INTO albums (id, title, is_stub, spotify_id) VALUES (5654, 'Second', 1, 'sp-B');
+INSERT INTO album_artists (album_id, artist_id, is_primary) VALUES (5654, 5601, 1);
+"#;
+
+#[tokio::test]
+async fn el_upgrade_a_0133_funde_los_stubs_compatibles_en_una_sola_pasada() {
+    let pool = new_pool().await;
+    apply_migrations_through(&pool, NEW_VERSION - 1).await;
+    sqlx::raw_sql(SEED_STUB_REPLAY)
+        .execute(&pool)
+        .await
+        .expect("siembra");
+    apply_0133(&pool).await;
+
+    let target: (i64, Option<String>, Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT is_favorite, favorite_at, spotify_id, tidal_id FROM albums WHERE id = 5610",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("álbum destino");
+    assert_eq!(
+        target,
+        (
+            1,
+            Some("2026-01-09 00:00:00".to_string()),
+            Some("sp-1".to_string()),
+            Some("td-2".to_string())
+        ),
+        "los dos stubs compatibles se resuelven en la primera pasada"
+    );
+
+    let remaining: Vec<i64> =
+        sqlx::query_scalar("SELECT id FROM albums WHERE id IN (5620, 5630, 5640) ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .expect("stubs restantes");
+    assert_eq!(
+        remaining,
+        vec![5640],
+        "solo queda el stub que choca con sp-1; los compatibles desaparecieron"
+    );
+
+    let second: (Option<String>, Option<String>) =
+        sqlx::query_as("SELECT spotify_id, tidal_id FROM albums WHERE id = 5650")
+            .fetch_one(&pool)
+            .await
+            .expect("segundo destino");
+    assert_eq!(
+        second,
+        (Some("sp-B".to_string()), Some("td-Y".to_string())),
+        "un stub vetado por otro id no bloquea al compatible del mismo hueco"
+    );
+
+    let second_remaining: Vec<i64> =
+        sqlx::query_scalar("SELECT id FROM albums WHERE id IN (5652, 5653, 5654) ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .expect("stubs del segundo destino");
+    assert_eq!(
+        second_remaining,
+        vec![5653],
+        "5652 y 5654 se funden en la primera pasada; 5653 sigue en conflicto"
+    );
+
+    assert_reapply_is_noop(&pool).await;
+}
+
+/// Hallazgo 7: un stub que enlazaba al artista sobrante no puede reinsertar el
+/// enlace que B quitó al fundirse en el mismo álbum.
+const SEED_REMOVED_LINK_RESTORED: &str = r#"
+INSERT INTO artists (id, name) VALUES (5700, 'Artist X'), (5701, 'Artist B');
+
+-- Álbum A con más pistas y un enlace B que no interpreta ninguna pista.
+INSERT INTO albums (id, title) VALUES (5710, 'Shared');
+INSERT INTO album_artists (album_id, artist_id, is_primary) VALUES
+    (5710, 5700, 1), (5710, 5701, 1);
+INSERT INTO tracks (id, title, album_id) VALUES (5711, 'X1', 5710), (5712, 'X2', 5710);
+INSERT INTO track_artists (track_id, artist_id, role) VALUES
+    (5711, 5700, 'primary'), (5712, 5700, 'primary');
+
+INSERT INTO albums (id, title) VALUES (5720, 'Shared');
+INSERT INTO album_artists (album_id, artist_id, is_primary) VALUES (5720, 5701, 1);
+INSERT INTO tracks (id, title, album_id) VALUES (5721, 'B1', 5720);
+INSERT INTO track_artists (track_id, artist_id, role) VALUES (5721, 5701, 'primary');
+INSERT INTO favorites (service_id, item_type, service_item_id, title, artist_name, album_name, upc) VALUES
+    (1, 'album', 'fav-b-7', 'Shared', 'Artist B', 'Shared', NULL);
+
+-- Stub vacío que enlaza a los dos artistas; su destino con más pistas es A.
+INSERT INTO albums (id, title, is_stub) VALUES (5730, 'Shared', 1);
+INSERT INTO album_artists (album_id, artist_id, is_primary) VALUES
+    (5730, 5700, 1), (5730, 5701, 1);
+"#;
+
+#[tokio::test]
+async fn el_upgrade_a_0133_no_restaura_un_enlace_que_b_quito() {
+    let pool = new_pool().await;
+    apply_migrations_through(&pool, NEW_VERSION - 1).await;
+    sqlx::raw_sql(SEED_REMOVED_LINK_RESTORED)
+        .execute(&pool)
+        .await
+        .expect("siembra");
+    apply_0133(&pool).await;
+
+    let b_link_on_a: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM album_artists WHERE album_id = 5710 AND artist_id = 5701",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("enlace de B en A");
+    assert_eq!(
+        b_link_on_a, 0,
+        "Section C no reinserta el enlace que B quitó"
+    );
+
+    let x_link_on_a: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM album_artists WHERE album_id = 5710 AND artist_id = 5700",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("enlace de X en A");
+    assert_eq!(x_link_on_a, 1, "el enlace legítimo de X se conserva");
+
+    let stub: Option<i64> = sqlx::query_scalar("SELECT id FROM albums WHERE id = 5730")
+        .fetch_optional(&pool)
+        .await
+        .expect("stub");
+    assert_eq!(stub, None, "el stub se funde en A");
+
+    let a_tracks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracks WHERE album_id = 5710")
+        .fetch_one(&pool)
+        .await
+        .expect("pistas de A");
+    assert_eq!(a_tracks, 2, "las pistas de A siguen intactas");
+
+    assert_reapply_is_noop(&pool).await;
 }
