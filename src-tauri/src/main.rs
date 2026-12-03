@@ -60,18 +60,25 @@ fn main() {
     // previa de ajustes persistidos necesita.
     let rt = tokio::runtime::Runtime::new().expect("Failed to create runtime");
 
-    // #559: una BD dañada no puede llegar al `init_db` de `setup`: allí el
-    // fallo de las migraciones cerraba la app sin mensaje. Se comprueba antes
-    // de crear la ventana y se pregunta con un diálogo nativo. Si el usuario
-    // elige empezar de cero, la BD dañada se renombra (nunca se borra ni se
-    // sobrescribe) y el arranque sigue con una BD nueva.
-    if let Some(db_path) = db::existing_app_database_path() {
-        if rt.block_on(db::database_is_corrupt(&db_path))
-            && !db::handle_corrupt_database(&rt, &db_path)
-        {
-            std::process::exit(0);
+    // #559/#560: una BD dañada no puede llegar al `init_db` de `setup`: allí el
+    // fallo de las migraciones cerraba la app sin mensaje. Si otra instancia ya
+    // sostiene `<db>.instance.lock`, se omite la comprobación y el builder deja
+    // que `tauri-plugin-single-instance` reenvíe el foco y salga. En caso
+    // contrario se comprueba la BD antes de crear la ventana y se retiene el
+    // lock de instancia durante toda la vida del proceso.
+    let instance_lock = if let Some(db_path) = db::app_database_path() {
+        match db::check_database_before_window(&rt, &db_path) {
+            db::StartupDbCheck::Proceed(lock) => lock,
+            db::StartupDbCheck::SkippedAnotherInstanceRunning => None,
+            db::StartupDbCheck::ExitCancelled => std::process::exit(0),
+            db::StartupDbCheck::ExitFailed { path, reason } => {
+                db::show_recovery_error_dialog(&path, &reason);
+                std::process::exit(1);
+            }
         }
-    }
+    } else {
+        None
+    };
 
     // WK-02: completar la sonda antes de construir Tauri evita congelar una
     // ventana ya creada. El hijo está aislado y el supervisor acota su espera.
@@ -290,17 +297,25 @@ fn main() {
                         %error,
                         "La base de datos está dañada; se pide al usuario cómo continuar"
                     );
-                    if db::handle_corrupt_database(&rt, &db_path) {
-                        match rt.block_on(db::init_db(&init_handle)) {
-                            Ok(pool) => pool,
-                            Err(error) => {
-                                return Err(Box::from(format!(
-                                    "No se pudo crear la base de datos nueva: {error}"
-                                )))
+                    match db::handle_corrupt_database(&rt, &db_path) {
+                        db::CorruptDbOutcome::Recovered(_) => {
+                            match rt.block_on(db::init_db(&init_handle)) {
+                                Ok(pool) => pool,
+                                Err(error) => {
+                                    return Err(Box::from(format!(
+                                        "No se pudo crear la base de datos nueva: {error}"
+                                    )))
+                                }
                             }
                         }
-                    } else {
-                        std::process::exit(0);
+                        db::CorruptDbOutcome::Cancelled
+                        | db::CorruptDbOutcome::NoLongerDamaged => {
+                            std::process::exit(0);
+                        }
+                        db::CorruptDbOutcome::Failed(reason) => {
+                            db::show_recovery_error_dialog(&db_path, &reason);
+                            std::process::exit(1);
+                        }
                     }
                 }
                 Err(error) => {
@@ -1597,4 +1612,7 @@ fn main() {
 
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+
+    // Mantener vivo `<db>.instance.lock` durante toda la ejecución de Tauri.
+    drop(instance_lock);
 }
