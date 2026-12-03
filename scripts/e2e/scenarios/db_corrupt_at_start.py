@@ -341,6 +341,11 @@ def run(session, app):
             ).fetchone()[0]
             assert migrations > 0, "la BD nueva debe tener migraciones aplicadas"
 
+        fresh_console_errors = fresh_session.app.console_errors()
+        assert not fresh_console_errors, (
+            f"errores en la consola de la vista web tras empezar de cero: {fresh_console_errors}"
+        )
+
         fresh_session.quit_app()
         fresh_log = fresh_session.terminal_log.read_text(encoding="utf-8", errors="replace")
         assert "base de datos dañada conservada como" in fresh_log.lower()
