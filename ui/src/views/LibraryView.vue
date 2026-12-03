@@ -2556,6 +2556,29 @@ async function loadLibrary() {
 // Load more tracks (infinite scroll)
 const loadMore = browser.loadMore;
 
+// #602/#603: al desactivarse la vista, KeepAlive mueve su subárbol fuera del
+// documento y el navegador devuelve el contenedor a scrollTop 0. El kernel
+// conserva la posición (libraryScrollTop), así que al reactivar hay que
+// devolvérsela al nodo reinsertado: si no, la ventana virtual pinta filas
+// muy por debajo del viewport y la lista parece vacía hasta que llega un
+// evento de scroll.
+function restoreVirtualScroll() {
+  const el = listContainerRef.value
+  if (!el || libraryScrollTop.value <= 0) return
+  if (el.scrollTop !== libraryScrollTop.value) {
+    el.scrollTop = libraryScrollTop.value
+  }
+}
+
+// Al recuperar el foco o la visibilidad, el webview puede haber devuelto el
+// contenedor a 0 sin emitir scroll; el rango virtual seguiría apuntando al
+// índice anterior y el viewport quedaría sin filas. Se vuelve a alinear.
+function restoreVirtualScrollOnVisible() {
+  if (document.visibilityState !== 'hidden') {
+    restoreVirtualScroll()
+  }
+}
+
 // ==============================================
 // VIRTUAL SCROLLING LOGIC FOR LIBRARY (23,000+ ROWS)
 // La mecánica de ventana vive en el kernel compartido useVirtualWindow
@@ -4294,6 +4317,10 @@ async function startMbDumpImport() {
 onMounted(async () => {
   document.addEventListener('click', closeContextMenu)
   window.addEventListener('keydown', handleKeydown)
+  // #602/#603: si el webview pierde y recupera foco/visibilidad con el
+  // contenedor en scrollTop 0, la ventana virtual quedaría fuera del viewport.
+  window.addEventListener('focus', restoreVirtualScrollOnVisible)
+  document.addEventListener('visibilitychange', restoreVirtualScrollOnVisible)
   // Si el viewport cambia de ancho, las columnas del grid cambian: el kernel
   // recalcula la ventana con el nuevo alto de fila.
   window.addEventListener('resize', updateGridMetrics)
@@ -4399,6 +4426,10 @@ function stopQueueStatsInterval() {
 
 onActivated(() => {
   viewActive = true
+  // #602/#603: el nodo reinsertado nace en scrollTop 0; devolver la posición
+  // antes de la recarga conserva la ventana pintada (la recarga puede
+  // decidir volver arriba si estaba al fondo, ver Q-14).
+  restoreVirtualScroll()
   startQueueStatsInterval()
   // Una mutación ocurrida mientras la vista estaba cacheada invalidó la
   // caché; al volver se relee una vez en vez de mostrar filas viejas.
@@ -4421,6 +4452,8 @@ onDeactivated(() => {
 onUnmounted(() => {
   document.removeEventListener('click', closeContextMenu)
   window.removeEventListener('keydown', handleKeydown)
+  window.removeEventListener('focus', restoreVirtualScrollOnVisible)
+  document.removeEventListener('visibilitychange', restoreVirtualScrollOnVisible)
   window.removeEventListener('resize', updateGridMetrics)
   offLibraryInvalidated()
   stopQueueStatsInterval()
