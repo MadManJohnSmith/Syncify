@@ -938,7 +938,7 @@ async fn perform_add_to_queue_inner(
 
     let final_quality_normalized = normalize_queue_quality_preference(final_quality);
 
-    let id: i64 = sqlx::query_scalar(
+    let id_result: Result<i64, String> = sqlx::query_scalar(
         r#"INSERT INTO download_queue (
             track_id, priority, quality_preference, status, progress_percent, retry_count, position, resumable,
             service_id, service_name, service_track_id, service_album_id,
@@ -965,7 +965,13 @@ async fn perform_add_to_queue_inner(
     .bind(job_id)
     .fetch_one(db)
     .await
-    .map_err(|e| e.to_string())?;
+    .map_err(|error| error.to_string());
+    // #604: un bloqueo por contención con el sync sale a la UI como aviso
+    // claro, nunca como el código SQLite crudo.
+    let id: i64 = match id_result {
+        Ok(id) => id,
+        Err(error) => return Err(crate::db::friendly_db_error_message(db, &error).await),
+    };
 
     Ok(id)
 }
@@ -1001,9 +1007,13 @@ pub async fn add_to_queue(
         },
         ..Default::default()
     };
-    let job_id = crate::download::jobs::create_job(&state.db, &job_request)
-        .await
-        .map_err(|e| e.to_string())?;
+    let job_id = match crate::download::jobs::create_job(&state.db, &job_request).await {
+        Ok(job_id) => job_id,
+        Err(error) => {
+            // #604: el aviso por contención con el sync, nunca el código crudo.
+            return Err(crate::db::friendly_db_error_message(&state.db, &error.to_string()).await);
+        }
+    };
 
     let insert_result = perform_add_to_queue(
         &state.db,
@@ -1038,12 +1048,22 @@ pub async fn add_to_queue(
         return Err(error);
     }
 
-    let attached: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM download_queue WHERE job_id = ?")
-        .bind(job_id)
-        .fetch_one(&state.db)
-        .await
-        .map_err(|e| format!("Failed to count rows attached to job {job_id}: {e}"))?;
-    sqlx::query(
+    let attached: i64 =
+        match sqlx::query_scalar("SELECT COUNT(*) FROM download_queue WHERE job_id = ?")
+            .bind(job_id)
+            .fetch_one(&state.db)
+            .await
+        {
+            Ok(count) => count,
+            Err(error) => {
+                return Err(crate::db::friendly_db_error_message(
+                    &state.db,
+                    &format!("Failed to count rows attached to job {job_id}: {error}"),
+                )
+                .await)
+            }
+        };
+    match sqlx::query(
         "UPDATE download_jobs SET requested_count = 1, estimated_count = 1, skipped_count = ?, \
          updated_at = CURRENT_TIMESTAMP WHERE id = ?",
     )
@@ -1051,7 +1071,16 @@ pub async fn add_to_queue(
     .bind(job_id)
     .execute(&state.db)
     .await
-    .map_err(|e| format!("Failed to update download job {job_id} counters: {e}"))?;
+    {
+        Ok(_) => {}
+        Err(error) => {
+            return Err(crate::db::friendly_db_error_message(
+                &state.db,
+                &format!("Failed to update download job {job_id} counters: {error}"),
+            )
+            .await)
+        }
+    }
     Ok(job_id)
 }
 

@@ -1467,11 +1467,18 @@ impl DownloadWorker {
                 return;
             }
             Err(e) => {
-                tracing::error!(
-                    "Failed to update download_queue to complete for queue_id {}: {}",
-                    queue_id,
-                    e
-                );
+                if crate::db::is_sqlite_locked_error(&e.to_string()) {
+                    // #604: la entrega no se pudo registrar por contención con
+                    // el sync; la fila vuelve a la cola en vez de quedar
+                    // colgada en `downloading` para siempre.
+                    self.requeue_row_for_db_lock(queue_id).await;
+                } else {
+                    tracing::error!(
+                        "Failed to update download_queue to complete for queue_id {}: {}",
+                        queue_id,
+                        e
+                    );
+                }
                 return;
             }
         };
@@ -1766,6 +1773,53 @@ impl DownloadWorker {
         }
     }
 
+    /// #604: devolver una fila reclamada a la cola cuando la base de datos
+    /// está bloqueada por la sincronización de la biblioteca. `queued` con
+    /// `next_attempt_at` futuro: el claim existente la retoma cuando llegue la
+    /// hora (el mecanismo de reintento de la cola), sin marcarla `failed` y
+    /// sin exponer el código SQLite. Devuelve el mensaje de usuario aplicado;
+    /// `None` si la fila ya no era `downloading` o no se pudo reencolar.
+    pub async fn requeue_row_for_db_lock(&self, queue_id: i64) -> Option<&'static str> {
+        let sync_active = crate::sync::runs::has_any_running_run(&self.db)
+            .await
+            .unwrap_or(false);
+        let message = crate::db::locked_db_user_message(sync_active);
+        match sqlx::query(
+            "UPDATE download_queue SET status = 'queued', started_at = NULL, \
+             error_message = ?, next_attempt_at = datetime('now', '+30 seconds') \
+             WHERE id = ? AND status = 'downloading'",
+        )
+        .bind(message)
+        .bind(queue_id)
+        .execute(&self.db)
+        .await
+        {
+            Ok(result) if result.rows_affected() > 0 => {
+                tracing::warn!(
+                    queue_id,
+                    sync_active,
+                    "[604] descarga devuelta a la cola por bloqueo de la base de datos; se reanudará sola"
+                );
+                Some(message)
+            }
+            Ok(_) => {
+                tracing::debug!(
+                    queue_id,
+                    "[604] la fila ya no está descargándose; no se reencola por bloqueo"
+                );
+                None
+            }
+            Err(error) => {
+                tracing::error!(
+                    queue_id,
+                    error = %error,
+                    "[604] no se pudo devolver la fila a la cola tras el bloqueo; la recuperación de arranque la reencolará"
+                );
+                None
+            }
+        }
+    }
+
     /// Mark item as failed (transient, retryable) and persist the retry verdict.
     ///
     /// El UPDATE está condicionado a `status = 'downloading'`: una cancelación
@@ -1833,7 +1887,13 @@ impl DownloadWorker {
         .execute(&self.db)
         .await
         {
-            tracing::error!("Failed to mark queue item {} as failed: {}", queue_id, e);
+            if crate::db::is_sqlite_locked_error(&e.to_string()) {
+                // #604: no se pudo persistir el fallo por contención con el
+                // sync; la fila vuelve a la cola en vez de quedar colgada.
+                self.requeue_row_for_db_lock(queue_id).await;
+            } else {
+                tracing::error!("Failed to mark queue item {} as failed: {}", queue_id, e);
+            }
         }
     }
 
@@ -1957,12 +2017,18 @@ impl DownloadWorker {
         .execute(&self.db)
         .await
         {
-            tracing::error!(
-                "Failed to mark queue item {} as permanent failure (status: {}): {}",
-                queue_id,
-                status,
-                e
-            );
+            if crate::db::is_sqlite_locked_error(&e.to_string()) {
+                // #604: contención con el sync; la fila vuelve a la cola en
+                // vez de quedar colgada.
+                self.requeue_row_for_db_lock(queue_id).await;
+            } else {
+                tracing::error!(
+                    "Failed to mark queue item {} as permanent failure (status: {}): {}",
+                    queue_id,
+                    status,
+                    e
+                );
+            }
         }
     }
 
@@ -3167,6 +3233,37 @@ impl DownloadWorker {
                     });
                     if let Some(ref j) = journal {
                         j.fail(&error, true).await;
+                    }
+                    return;
+                }
+
+                // #604: un bloqueo de la base de datos (contención con el sync
+                // de la biblioteca) no es un fallo de la descarga. La fila
+                // vuelve a la cola con un retardo y se reanuda sola cuando el
+                // sync libera la BD; nunca acaba `failed` con el error crudo
+                // «(code: 5) database is locked».
+                if crate::db::is_sqlite_locked_error(&error) {
+                    if let Some(message) = self.requeue_row_for_db_lock(queue_id).await {
+                        self.emit_progress(DownloadProgressEvent {
+                            queue_id,
+                            track_id,
+                            title: title.to_string(),
+                            artist: artist.to_string(),
+                            status: "queued".to_string(),
+                            progress_percent: 0.0,
+                            message: Some(message.to_string()),
+                            bytes_downloaded: 0,
+                            total_bytes: None,
+                            percent: None,
+                            instant_kbps: 0.0,
+                            average_kbps: 0.0,
+                            phase: "queued".to_string(),
+                            terminal: false,
+                            phase_timings: None,
+                        });
+                    }
+                    if let Some(ref j) = journal {
+                        j.fail(&error, false).await;
                     }
                     return;
                 }

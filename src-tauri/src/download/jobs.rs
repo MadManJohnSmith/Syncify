@@ -585,7 +585,58 @@ pub async fn resolve_candidate_ids(
 /// Encola candidatos en bloques: un único `MAX(position)`, dedupe set-based
 /// contra lo ya encolado y un INSERT multi-VALUES por bloque, todo en una
 /// transacción.
+///
+/// #604: la transacción lee (estado del job, dedupe, MAX(position)) y luego
+/// escribe. En DEFERRED, un commit de otro escritor (el sync de la biblioteca)
+/// entre ambas fases hace fallar la escalada lectura→escritura con
+/// `SQLITE_BUSY_SNAPSHOT` (código 5) sin consultar `busy_timeout` — el patrón
+/// de `db::is_sqlite_locked_error` (S195). Con `BEGIN IMMEDIATE` la transacción
+/// hace fila en `busy_timeout` desde el principio, y el reintento acotado con
+/// backoff cubre el resto de la contención (misma defensa en profundidad que
+/// `enrich_persist_with_locked_retry`). La operación es idempotente: repetirla
+/// entera es seguro porque el dedupe descarta lo ya encolado.
 pub async fn enqueue_candidates(
+    db: &SqlitePool,
+    job_id: i64,
+    candidate_ids: &[i64],
+    priority: i64,
+    quality_preference: Option<&str>,
+    allow_fallback: bool,
+) -> Result<EnqueueOutcome, JobError> {
+    let mut attempt: u32 = 0;
+    loop {
+        match enqueue_candidates_once(
+            db,
+            job_id,
+            candidate_ids,
+            priority,
+            quality_preference,
+            allow_fallback,
+        )
+        .await
+        {
+            Ok(outcome) => return Ok(outcome),
+            Err(error) if is_sqlite_locked_job_error(&error) && attempt < 3 => {
+                attempt += 1;
+                let backoff_ms = 200u64.saturating_mul(1u64 << (attempt - 1)).min(800);
+                tracing::warn!(
+                    attempt,
+                    backoff_ms,
+                    job_id,
+                    "[604] base de datos bloqueada al encolar (contención con el sync); reintentando"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(backoff_ms)).await;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn is_sqlite_locked_job_error(error: &JobError) -> bool {
+    crate::db::is_sqlite_locked_error(&error.to_string())
+}
+
+async fn enqueue_candidates_once(
     db: &SqlitePool,
     job_id: i64,
     candidate_ids: &[i64],
@@ -601,7 +652,10 @@ pub async fn enqueue_candidates(
         .collect();
     let skipped_duplicate_input = (candidate_ids.len() - ids.len()) as i64;
 
-    let mut tx = db.begin().await?;
+    // #604: BEGIN IMMEDIATE en vez de DEFERRED — pedir el cerrojo de escritor
+    // aquí hace que la contención espere en busy_timeout en lugar de fallar al
+    // escalar de lectura a escritura (SQLITE_BUSY_SNAPSHOT).
+    let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
 
     // D07: si el job fue cancelado mientras el encolado corría, no inserta
     // nada. La comprobación comparte transacción con el INSERT, así que una
