@@ -286,10 +286,13 @@ export async function addBatchToQueue(params: {
 /**
  * Get all items in the queue
  */
-export async function getQueue(statuses?: string[] | string, limit?: number, afterId?: number): Promise<QueueItem[]> {
+export async function getQueue(statuses?: string[] | string, limit?: number, afterId?: number, orderById?: boolean): Promise<QueueItem[]> {
     const statusFilter = Array.isArray(statuses) ? (statuses.length > 0 ? statuses[0] : undefined) : statuses;
     // `afterId`: solo filas con id mayor (los ids de la cola son crecientes).
-    const raw = await invokeCommand<unknown>('get_queue', { statusFilter, statuses, limit, afterId });
+    // `orderById` (#609): orden por id ascendente; el historial pagina con un
+    // cursor `id > ?` y el orden de página y el cursor deben compartir clave,
+    // o una página se salta filas.
+    const raw = await invokeCommand<unknown>('get_queue', { statusFilter, statuses, limit, afterId, orderById });
     // Array identity is preserved intentionally: consumers mutate fetched queue
     // items (live progress updates) across polling refreshes.
     return asArray<QueueItem>(raw);

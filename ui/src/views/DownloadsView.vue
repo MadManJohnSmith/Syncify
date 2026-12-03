@@ -1163,7 +1163,7 @@
 // FE-PERF-01: nombre explícito — el `include` de <KeepAlive> (App.vue /
 // keepAliveViews.ts) filtra por `name`, y debe coincidir exactamente.
 defineOptions({ name: 'DownloadsView' })
-import { ref, shallowRef, computed, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
+import { ref, shallowRef, computed, watch, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useToast } from '@/composables/useToast'
 // R13: unified confirm (previously the native plugin-dialog, outside the window).
@@ -1554,6 +1554,10 @@ async function handleRetryJob(jobId: number) {
     resetJobProgress(jobId)
     replaceJob(job)
     toast.success('Retrying failed tracks', `Only the failed tracks of job #${jobId} were requeued.`)
+    // #609-A4: el reintento reencola filas conservando su id; si quedaron por
+    // debajo del watermark de la última lectura, hay que releer el conjunto de
+    // trabajo (activos + en cola) y no solo ids mayores.
+    void fetchNewRows(true)
   } catch (e) {
     toast.error('Could not retry the job', String(e))
   } finally {
@@ -1611,6 +1615,24 @@ const failedLimit = ref(50)
 /** El historial cargado agotó lo que el backend tiene de ese estado. */
 const completedExhausted = ref(false)
 const failedExhausted = ref(false)
+/**
+ * #609-A2: cursor del historial por estado — el id máximo de la ÚLTIMA PÁGINA
+ * REALMENTE CARGADA, no el máximo id de lo que la vista tiene. Una descarga
+ * activa con id alto que termina en vivo entraría en completadas y adelantaría
+ * el cursor, saltándose las filas intermedias; y una respuesta vacía derivada
+ * de ese cursor falso marcaría el historial agotado por error.
+ */
+let completedHistoryCursor = 0
+let failedHistoryCursor = 0
+/**
+ * #609-A3: generación del historial. Se incrementa cuando el historial se
+ * limpia o se reemplaza; una respuesta de «Show More» en vuelo que capturó una
+ * generación anterior se descarta al volver.
+ */
+let historyGeneration = 0
+function bumpHistoryGeneration() {
+  historyGeneration += 1
+}
 
 // Settings panel state
 const showSettingsPanel = ref(false)
@@ -2111,9 +2133,11 @@ async function refreshStats() {
 const REFRESH_DEBOUNCE_MS = 400
 let viewActive = false
 // 'stats': tarjetas y worker. 'new': además, las filas posteriores a la última
-// conocida y los jobs (sin releer la cola entera). 'full': todo, con auditoría.
-type RefreshKind = 'stats' | 'new' | 'full'
-const REFRESH_RANK: Record<RefreshKind, number> = { stats: 1, new: 2, full: 3 }
+// conocida y los jobs (sin releer la cola entera). 'new-work': además de esas,
+// el conjunto de trabajo completo (#609-A4: un reintento reencola filas con id
+// menor que el watermark y `id > ?` no las trae). 'full': todo, con auditoría.
+type RefreshKind = 'stats' | 'new' | 'new-work' | 'full'
+const REFRESH_RANK: Record<RefreshKind, number> = { stats: 1, new: 2, 'new-work': 3, full: 4 }
 let pendingRefresh: RefreshKind | null = null
 let refreshTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -2150,23 +2174,39 @@ async function runPendingRefresh() {
   const kind = pendingRefresh
   pendingRefresh = null
   if (kind === 'full') await fetchData()
-  else if (kind === 'new') await fetchNewRows()
+  else if (kind === 'new' || kind === 'new-work') await fetchNewRows(kind === 'new-work')
   else if (kind === 'stats') await refreshStats()
 }
 
-/** Filas que la vista aún no tiene, más tarjetas y jobs. */
-async function fetchNewRows() {
+/**
+ * Filas que la vista aún no tiene, más tarjetas y jobs.
+ *
+ * #609-A4: con `includeWorkingSet`, además releer activos y en cola sin
+ * filtro de id. Un reintento reencola filas conservando su id; si quedó por
+ * debajo del watermark de la última lectura, `id > ?` no las trae nunca y la
+ * fila desaparecería de la vista.
+ */
+async function fetchNewRows(includeWorkingSet = false) {
   const known = rawQueueItems.value
   const lastKnownId = known.reduce((max, item) => (item.id > max ? item.id : max), 0)
   try {
-    const [rows] = await Promise.all([
+    const workingRead: Promise<EnrichedQueueItem[][]> = includeWorkingSet
+      ? Promise.all([queueApi.getQueue('downloading'), queueApi.getQueue('queued')])
+      : Promise.resolve([])
+    const [rows, working] = await Promise.all([
       queueApi.getQueue(undefined, 50000, lastKnownId),
+      workingRead,
       refreshStats(),
       loadJobs(),
     ])
     const knownIds = new Set(known.map(item => item.id))
     const fresh = applyTerminalSeen(rows.filter(item => !knownIds.has(item.id)))
-    if (fresh.length > 0) {
+    if (includeWorkingSet) {
+      // La copia recién leída manda (mergeQueueRows: el último grupo gana);
+      // terminalSeen se aplica después, sobre las copias ganadoras.
+      rawQueueItems.value = applyTerminalSeen(mergeQueueRows(known, ...working, fresh))
+      progressTick.value += 1
+    } else if (fresh.length > 0) {
       rawQueueItems.value = [...known, ...fresh]
       progressTick.value += 1
     }
@@ -2204,12 +2244,15 @@ function mergeQueueRows(...groups: EnrichedQueueItem[][]): EnrichedQueueItem[] {
 async function fetchData() {
   loading.value = true
   loadError.value = null
+  // #609-A3: la lectura reemplaza el historial cargado; una página de «Show
+  // More» en vuelo que llegue después ya no pertenece.
+  bumpHistoryGeneration()
   try {
     const [active, queued, failed, completed, stats, worker, audit] = await Promise.all([
       queueApi.getQueue('downloading'),
       queueApi.getQueue('queued'),
-      queueApi.getQueue('failed', HISTORY_PAGE),
-      queueApi.getQueue('complete', HISTORY_PAGE),
+      queueApi.getQueue('failed', HISTORY_PAGE, undefined, true),
+      queueApi.getQueue('complete', HISTORY_PAGE, undefined, true),
       queueApi.getQueueStats(),
       queueApi.getWorkerStatus(),
       auditDownloadQueue().catch(() => null),
@@ -2218,6 +2261,9 @@ async function fetchData() {
     rawQueueItems.value = applyTerminalSeen(mergeQueueRows(active, queued, failed, completed))
     completedExhausted.value = completed.length < HISTORY_PAGE
     failedExhausted.value = failed.length < HISTORY_PAGE
+    // #609-A2: el cursor nace de la página cargada, no de la vista completa.
+    completedHistoryCursor = completed.reduce((max, item) => (item.id > max ? item.id : max), 0)
+    failedHistoryCursor = failed.reduce((max, item) => (item.id > max ? item.id : max), 0)
     applyQueueStats(stats)
     workerStatus.value = worker
     if (audit) {
@@ -2236,7 +2282,7 @@ async function fetchData() {
 /**
  * #601: «Show More» de una sección del historial. Revela 50 filas más de la
  * ventana cargada y, cuando la ventana se agota y el backend tiene más,
- * pide la página siguiente con `after_id` (los ids de la cola son crecientes).
+ * pide la página siguiente.
  */
 async function showMoreHistory(status: 'complete' | 'failed') {
   const isCompleted = status === 'complete'
@@ -2247,21 +2293,87 @@ async function showMoreHistory(status: 'complete' | 'failed') {
   const exhausted = isCompleted ? completedExhausted : failedExhausted
   const total = isCompleted ? totalCompletedCount.value : totalFailedCount.value
   if (exhausted.value || loaded.length === 0 || loaded.length >= total) return
+  await fetchNextHistoryPage(status)
+}
 
-  const afterId = loaded.reduce((max, item) => (item.id > max ? item.id : max), 0)
+/** Una petición de página del historial por estado en vuelo: dos «Show More»
+ * concurrentes (o un «Show More» y el relleno de búsqueda) comparten la misma
+ * promesa y el cursor avanza una sola vez, sin saltarse páginas. */
+const historyPageInFlight: Partial<Record<'complete' | 'failed', Promise<boolean>>> = {}
+
+function fetchNextHistoryPage(status: 'complete' | 'failed'): Promise<boolean> {
+  const inFlight = historyPageInFlight[status]
+  if (inFlight) return inFlight
+  const job = doFetchHistoryPage(status).finally(() => {
+    delete historyPageInFlight[status]
+  })
+  historyPageInFlight[status] = job
+  return job
+}
+
+/**
+ * Trae la página siguiente de un estado del historial con el cursor guardado
+ * de la última página cargada (#609-A2). Devuelve true si trajo filas; una
+ * página corta marca el historial agotado para ese estado.
+ */
+async function doFetchHistoryPage(status: 'complete' | 'failed'): Promise<boolean> {
+  const isCompleted = status === 'complete'
+  const exhausted = isCompleted ? completedExhausted : failedExhausted
+  const cursor = () => (isCompleted ? completedHistoryCursor : failedHistoryCursor)
+  // #609-A3: si el historial se limpia o se reemplaza mientras la página vuela,
+  // la respuesta ya no pertenece y se descarta entera.
+  const generation = historyGeneration
   try {
-    const fresh = applyTerminalSeen(await queueApi.getQueue(status, HISTORY_PAGE, afterId))
+    const fresh = applyTerminalSeen(await queueApi.getQueue(status, HISTORY_PAGE, cursor(), true))
+    if (generation !== historyGeneration) return false
     if (fresh.length < HISTORY_PAGE) exhausted.value = true
-    const known = new Set(currentQueueItems().map(item => item.id))
-    const add = fresh.filter(item => !known.has(item.id))
-    if (add.length > 0) {
-      rawQueueItems.value = [...rawQueueItems.value, ...add]
-      progressTick.value += 1
+    if (fresh.length > 0) {
+      const maxId = fresh.reduce((max, item) => (item.id > max ? item.id : max), 0)
+      if (isCompleted) completedHistoryCursor = Math.max(completedHistoryCursor, maxId)
+      else failedHistoryCursor = Math.max(failedHistoryCursor, maxId)
+      const known = new Set(currentQueueItems().map(item => item.id))
+      const add = fresh.filter(item => !known.has(item.id))
+      if (add.length > 0) {
+        rawQueueItems.value = [...rawQueueItems.value, ...add]
+        progressTick.value += 1
+      }
     }
+    return fresh.length > 0
   } catch (e) {
     console.error('Failed to load more queue history:', e)
+    return false
   }
 }
+
+/**
+ * #609-A5: con búsqueda activa, el historial en ventana haría que la búsqueda
+ * dijera «No completed downloads yet» sobre filas que simplemente no están
+ * cargadas. Al activar la búsqueda se cargan las páginas restantes de ambos
+ * estados, una sola vez y con el mismo cursor; la porción pintada sigue
+ * limitada por completedLimit/failedLimit.
+ */
+let historySearchBackfill: Promise<void> | null = null
+
+function backfillHistoryForSearch() {
+  if (!searchQuery.value.trim() || historySearchBackfill) return
+  const generation = historyGeneration
+  historySearchBackfill = (async () => {
+    for (const status of ['complete', 'failed'] as const) {
+      const exhausted = status === 'complete' ? completedExhausted : failedExhausted
+      while (!exhausted.value) {
+        if (generation !== historyGeneration) return
+        const got = await fetchNextHistoryPage(status)
+        if (!got) break
+      }
+    }
+  })().finally(() => {
+    historySearchBackfill = null
+  })
+}
+
+watch(searchQuery, (query) => {
+  if (query.trim()) backfillHistoryForSearch()
+})
 
 /**
  * Handle progress event with max 4 updates/sec per track throttling and live telemetry calculation
@@ -2333,9 +2445,13 @@ function handleProgressEvent(event: DownloadProgressEventPayload | null | undefi
 
   const item = rawQueueItems.value.find(q => q.id === queueId)
   // Una fila que la vista no tiene (job lanzado desde otra vista, o encolado
-  // después de la última lectura) solo aparece releyendo la cola.
+  // después de la última lectura) solo aparece releyendo la cola. Si su id no
+  // supera el watermark de lo conocido, `id > ?` no la trae nunca (#609-A4:
+  // filas reencoladas por un reintento): hace falta releer el conjunto de
+  // trabajo, activos y en cola completos.
   if (!item) {
-    requestRefresh('new')
+    const lastKnownId = rawQueueItems.value.reduce((max, q) => (q.id > max ? q.id : max), 0)
+    requestRefresh(lastKnownId > 0 && queueId <= lastKnownId ? 'new-work' : 'new')
   } else if (isTerminal) {
     requestRefresh('stats')
   }
@@ -2481,6 +2597,9 @@ async function clearCompleted() {
 
   isProcessing.value = true
   try {
+    // #609-A3: el historial cambia ya; una página de «Show More» en vuelo que
+    // llegue después de la limpieza se descarta.
+    bumpHistoryGeneration()
     await queueApi.clearQueue('complete')
     await fetchData()
     toast.success('Completed downloads cleared')
@@ -2537,6 +2656,8 @@ async function showInFolder(trackId: number) {
 async function retryFailed() {
   isProcessing.value = true
   try {
+    // #609-A3: el historial de fallidos cambia ya; ver clearCompleted.
+    bumpHistoryGeneration()
     await queueApi.retryAllFailed()
     lastProgressTimestamps.clear()
     // Las filas reencoladas no deben volver a pintarse con su fallo anterior.
@@ -2563,6 +2684,8 @@ async function clearFailed() {
 
   isProcessing.value = true
   try {
+    // #609-A3: el historial de fallidos cambia ya; ver clearCompleted.
+    bumpHistoryGeneration()
     await queueApi.clearAllFailed()
     lastProgressTimestamps.clear()
     await fetchData()
@@ -2583,6 +2706,8 @@ async function clearHistory() {
 
   isProcessing.value = true
   try {
+    // #609-A3: el historial entero cambia ya; ver clearCompleted.
+    bumpHistoryGeneration()
     const cleared = await queueApi.clearDownloadHistory()
     lastProgressTimestamps.clear()
     await fetchData()
