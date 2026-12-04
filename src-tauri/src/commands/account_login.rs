@@ -175,7 +175,7 @@ const QOBUZ_POLL_SCRIPT: &str = r#"(() => {
         // Espejo de `is_viable_qobuz_token_auth`: los JWT `eyJ…` del reproductor
         // (consentimiento, analítica) no son el token de la API (#612).
         const viable = (v) => typeof v === 'string' && v.trim().length >= 16 && !/\s/.test(v.trim())
-            && !v.includes('{') && !v.trim().startsWith('eyJ');
+            && !v.includes('{') && !v.trim().startsWith('[') && !v.trim().startsWith('eyJ');
         let tok = viable(cap.token) ? cap.token.trim() : null;
         const fromObject = (o) => {
             if (!o || typeof o !== 'object') return null;
@@ -1871,6 +1871,12 @@ mod tests {
         // Solo hay un JWT en `*_token` y otro capturado de una petición: no se publica nada.
         assert_eq!(
             qobuz_poll_title(&[("consent_token", jwt.as_str())], Some(jwt.as_str())),
+            ""
+        );
+        // Un valor con forma de array tampoco es un token: no se elige antes del real.
+        let array_like = format!("[\"{}\"]", "a".repeat(20));
+        assert_eq!(
+            qobuz_poll_title(&[("consent_token", array_like.as_str())], None),
             ""
         );
         // Un JWT capturado no tapa el token real que ya está en el reproductor.
