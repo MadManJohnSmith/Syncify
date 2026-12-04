@@ -169,3 +169,31 @@ async fn encolar_tres_mil_entradas_por_el_backend_termina_en_orden_y_en_presupue
          presupuesto {MAX_REORDER_MS} ms (ver docs/historico/EVIDENCIA_149_REPRODUCTOR_2026-12-04.md)"
     );
 }
+
+/// La comprobación de «mismo conjunto» de `perform_reorder_queue` era O(n²):
+/// a 3k pasaba desapercibida (114 ms) y a 30k tardaba ~6 s (#149). A 20k el
+/// coste cuadrático (~3 s) supera el presupuesto; lineal queda muy
+/// por debajo.
+const SCALE_ENTRIES: usize = 20_000;
+const MAX_SCALE_REORDER_MS: u128 = 1_500;
+
+#[tokio::test]
+async fn reordenar_veinte_mil_entradas_es_lineal_y_cabe_en_el_presupuesto() {
+    let pool = memory_pool().await;
+    let track_ids = seed_tracks(&pool, SCALE_ENTRIES).await;
+    let mut entry_ids = perform_enqueue(&pool, &track_ids, false)
+        .await
+        .expect("encolar la escala");
+    entry_ids.reverse();
+
+    let started = Instant::now();
+    perform_reorder_queue(&pool, &entry_ids)
+        .await
+        .expect("reordenar la escala");
+    let elapsed = started.elapsed();
+
+    assert!(
+        elapsed.as_millis() < MAX_SCALE_REORDER_MS,
+        "reordenar {SCALE_ENTRIES} entradas tardó {elapsed:?}; presupuesto {MAX_SCALE_REORDER_MS} ms"
+    );
+}

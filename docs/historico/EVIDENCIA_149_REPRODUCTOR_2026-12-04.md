@@ -24,7 +24,7 @@ sintéticas.
 | Criterio de #149 | Estado | Evidencia |
 |---|---|---|
 | 30k encoladas sin degradación inaceptable | **Cumplido** | 4 corridas: encolar 1 176 ms de mediana, instantánea 272 ms, total 1 446 ms; ΔRSS 2,07 MiB; guardia de 3k en la suite |
-| Reordenación de 30k | **Medido; hallazgo** | 5 957 ms de mediana en el backend por una comprobación O(n²); 27,7 ms en la UI. No se toca el código de producción en este carril de evidencia |
+| Reordenación de 30k | **Medido; hallazgo** | 5 957 ms de mediana en el backend por una comprobación O(n²); **corregido en este PR: 843 ms** (una corrida tras el arreglo); 27,7 ms en la UI |
 | Coste DSP (gapless, crossfade, AGC, EQ) medido | **Cumplido** | 3 corridas en `--release`; peor cadena (EQ 10 + AGC) 3 037,7 µs CPU/s de audio, 0,30 % de un núcleo |
 | Render del panel de cola con 30k | **Medido; hallazgo** | 77,6 s en jsdom (30 000 filas sin virtualización). No es una medida de WebKit; el mecanismo (30k nodos) sí queda demostrado |
 | MPRIS / teclado multimedia / audio / bandeja reales | **Pendiente** | Requiere la sesión gráfica del dueño; pasos manuales abajo |
@@ -228,13 +228,14 @@ máquina/carga, no de código.
 
 ## Hallazgos y límites
 
-1. **Reordenar 30k tarda ~6 s en el backend.** El coste no está en los 30 000
-   `UPDATE` (van en una transacción), sino en la comprobación de conjunto
-   O(n²) de `perform_reorder_queue`. Un `HashSet<&str>` con comparación de
-   longitudes y de conjuntos lo dejaría O(n) sin cambiar el contrato. No se
-   aplica en este carril: es evidencia y el arreglo merece su propio diff y su
-   guardia. Mientras tanto, un shuffle o un arrastre con 30k pendientes se
-   siente bloqueado.
+1. **Reordenar 30k tardaba ~6 s en el backend (corregido).** El coste no
+   estaba en los 30 000 `UPDATE` (van en una transacción), sino en la
+   comprobación de conjunto O(n²) de `perform_reorder_queue`. Un
+   `HashSet<&str>` la deja O(n) sin cambiar el contrato: tras el arreglo, la
+   misma medida da 842,6 ms (una corrida, mismo banco). La guardia
+   `reordenar_veinte_mil_entradas_es_lineal_y_cabe_en_el_presupuesto` falla
+   sin el arreglo (2,77 s en debug frente a un presupuesto de 1 500 ms) y
+   pasa con él.
 2. **El panel de cola no virtualiza.** En jsdom, 30k filas tardan 77,6 s. La
    cifra absoluta no se traslada a WebKit, pero el número de nodos sí: 30k
    filas con portada, título, artista y botón. Es un trabajo de UI posterior
