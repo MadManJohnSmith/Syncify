@@ -793,10 +793,6 @@
                       :key="row.entry.entryId"
                       data-testid="queue-row"
                       :data-absolute-index="row.absoluteIndex"
-                      draggable="true"
-                      @dragstart="onQueueDragStart(row.absoluteIndex)"
-                      @dragover.prevent
-                      @drop="onQueueDrop(row.absoluteIndex)"
                       class="py-2.5 px-3 flex items-center justify-between gap-3 hover:bg-elevated/60 rounded-xl transition-colors"
                       :style="{
                         height: `${QUEUE_ROW_HEIGHT}px`,
@@ -899,22 +895,6 @@ const visibleQueueRows = computed(() => visibleQueueEntries.value.map((entry, in
   entry,
   absoluteIndex: queueStartIndex.value + index,
 })))
-
-// Reordenar por arrastre usa el índice absoluto de la fila, no el de la ventana.
-const draggedQueueIndex = ref<number | null>(null)
-
-function onQueueDragStart(absoluteIndex: number): void {
-  draggedQueueIndex.value = absoluteIndex
-}
-
-function onQueueDrop(targetAbsoluteIndex: number): void {
-  const from = draggedQueueIndex.value
-  draggedQueueIndex.value = null
-  if (from === null || from === targetAbsoluteIndex) return
-  const entry = queue.value[from]
-  if (!entry) return
-  player.moveEntry(entry.entryId, targetAbsoluteIndex)
-}
 
 const toggle = player.toggle ?? (() => {})
 const next = player.next ?? (() => {})

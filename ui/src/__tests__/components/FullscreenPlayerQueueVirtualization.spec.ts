@@ -183,30 +183,4 @@ describe('FullscreenPlayer — cola virtualizada con 30k pendientes (#614)', { t
 
     wrapper.unmount();
   });
-
-  it('reordena con drag-and-drop entre índices absolutos de la ventana', async () => {
-    const { player, wrapper } = await mountQueuePanel(entries(ENTRY_COUNT));
-
-    const from = 10_000;
-    const to = 10_003;
-    await scrollToIndex(from);
-
-    const source = rowAt(from);
-    const target = rowAt(to);
-    expect(source).not.toBeNull();
-    expect(target).not.toBeNull();
-
-    source!.dispatchEvent(new Event('dragstart'));
-    target!.dispatchEvent(new Event('drop'));
-    await paint();
-
-    // La entrada 10 000 se coloca en 10 003; el resto se desplaza una posición.
-    expect(player.queue.value).toHaveLength(ENTRY_COUNT);
-    expect(player.queue.value[to]?.entryId).toBe('entry-10000');
-    expect(player.queue.value[from]?.entryId).toBe('entry-10001');
-    expect(rowAt(to)).not.toBeNull();
-    expect(rowAt(to)!.textContent).toContain('Track 10001');
-
-    wrapper.unmount();
-  });
 });
