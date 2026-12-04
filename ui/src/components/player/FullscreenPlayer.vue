@@ -772,34 +772,62 @@
               </div>
             </div>
 
-            <div class="flex-1 overflow-y-auto py-2 divide-y divide-line/40 min-h-0">
+            <div
+              ref="queueContainerRef"
+              @scroll="handleQueueScroll"
+              data-testid="queue-scroll"
+              :data-row-height="QUEUE_ROW_HEIGHT"
+              class="flex-1 overflow-y-auto py-2 min-h-0"
+            >
               <template v-if="queue.length > 0">
+                <!-- #614: la ventana virtual solo monta las filas visibles;
+                     cada fila conserva su índice ABSOLUTO en la cola. La
+                     altura fija (56 px) es la que ya imponía el contenido. -->
                 <div
-                  v-for="(entry, idx) in queue"
-                  :key="entry.entryId"
-                  class="py-2.5 px-3 flex items-center justify-between gap-3 hover:bg-elevated/60 rounded-xl transition-colors"
+                  data-testid="queue-spacer"
+                  :style="{ height: `${queueTotalHeight}px`, position: 'relative', width: '100%' }"
                 >
-                  <div class="flex items-center gap-3 min-w-0">
-                    <span class="text-xs font-mono text-ink-3 w-5">{{ idx + 1 }}</span>
-                    <TrackCover
-                      :src="entry.track?.coverUrl"
-                      :item-id="entry.track?.id"
-                      :alt="entry.track?.title"
-                      size-class="w-9 h-9"
-                    />
-                    <div class="min-w-0">
-                      <p class="text-xs font-medium text-ink truncate">{{ entry.track?.title ?? `Track #${entry.trackId}` }}</p>
-                      <p class="text-[11px] text-text-secondary truncate">{{ entry.track?.artist ?? '—' }}</p>
+                  <div :style="{ transform: `translateY(${queueOffsetY}px)`, position: 'absolute', top: 0, left: 0, right: 0 }">
+                    <div
+                      v-for="row in visibleQueueRows"
+                      :key="row.entry.entryId"
+                      data-testid="queue-row"
+                      :data-absolute-index="row.absoluteIndex"
+                      draggable="true"
+                      @dragstart="onQueueDragStart(row.absoluteIndex)"
+                      @dragover.prevent
+                      @drop="onQueueDrop(row.absoluteIndex)"
+                      class="py-2.5 px-3 flex items-center justify-between gap-3 hover:bg-elevated/60 rounded-xl transition-colors"
+                      :style="{
+                        height: `${QUEUE_ROW_HEIGHT}px`,
+                        boxShadow: row.absoluteIndex > 0
+                          ? 'inset 0 1px 0 0 color-mix(in srgb, var(--border) 40%, transparent)'
+                          : undefined,
+                      }"
+                    >
+                      <div class="flex items-center gap-3 min-w-0">
+                        <span class="text-xs font-mono text-ink-3 w-5">{{ row.absoluteIndex + 1 }}</span>
+                        <TrackCover
+                          :src="row.entry.track?.coverUrl"
+                          :item-id="row.entry.track?.id"
+                          :alt="row.entry.track?.title"
+                          size-class="w-9 h-9"
+                        />
+                        <div class="min-w-0">
+                          <p class="text-xs font-medium text-ink truncate">{{ row.entry.track?.title ?? `Track #${row.entry.trackId}` }}</p>
+                          <p class="text-[11px] text-text-secondary truncate">{{ row.entry.track?.artist ?? '—' }}</p>
+                        </div>
+                      </div>
+
+                      <button
+                        @click="removeEntry(row.entry.entryId)"
+                        class="p-1 rounded hover:bg-elevated text-text-secondary hover:text-error transition-colors"
+                        title="Remove from queue"
+                      >
+                        <span class="material-symbols-outlined text-sm">close</span>
+                      </button>
                     </div>
                   </div>
-
-                  <button
-                    @click="removeEntry(entry.entryId)"
-                    class="p-1 rounded hover:bg-elevated text-text-secondary hover:text-error transition-colors"
-                    title="Remove from queue"
-                  >
-                    <span class="material-symbols-outlined text-sm">close</span>
-                  </button>
                 </div>
               </template>
 
@@ -829,6 +857,7 @@ import { getLyrics } from '../../api/lyrics'
 import type { Lyrics } from '../../api/types'
 import { invokeCommand } from '../../api/tauri'
 import { parseLrc, findActiveLyricIndex, findActiveWordIndex, resolveWordEndSec, wordFillPercent, type ParsedLyricLine } from '../../utils/lrcParser'
+import { useVirtualWindow } from '../../composables/useVirtualWindow'
 import TrackCover from '../TrackCover.vue'
 
 const player = usePlayer()
@@ -842,6 +871,51 @@ const repeat = player.repeat ?? ref('off')
 const volume = player.volume ?? ref(1)
 const muted = player.muted ?? ref(false)
 const queue = player.queue ?? ref([])
+
+// #614: la cola se virtualiza con el kernel compartido (ADR-0025). La altura
+// de fila es fija desde siempre (36 px de portada + 20 de padding); el modo
+// fijo del kernel evita construir 30k posiciones. La ventana decide qué filas
+// se montan; el índice absoluto sigue siendo el de la cola real.
+const QUEUE_ROW_HEIGHT = 56
+const QUEUE_OVERSCAN = 10
+const QUEUE_VIEWPORT_HEIGHT = 480
+
+const {
+  containerRef: queueContainerRef,
+  totalHeight: queueTotalHeight,
+  startIndex: queueStartIndex,
+  offsetY: queueOffsetY,
+  visibleItems: visibleQueueEntries,
+  handleScroll: handleQueueScroll,
+  reset: resetQueueWindow,
+} = useVirtualWindow(queue, {
+  rowHeight: QUEUE_ROW_HEIGHT,
+  overscan: QUEUE_OVERSCAN,
+  initialViewportHeight: QUEUE_VIEWPORT_HEIGHT,
+  emptyViewportHeight: QUEUE_VIEWPORT_HEIGHT,
+})
+
+const visibleQueueRows = computed(() => visibleQueueEntries.value.map((entry, index) => ({
+  entry,
+  absoluteIndex: queueStartIndex.value + index,
+})))
+
+// Reordenar por arrastre usa el índice absoluto de la fila, no el de la ventana.
+const draggedQueueIndex = ref<number | null>(null)
+
+function onQueueDragStart(absoluteIndex: number): void {
+  draggedQueueIndex.value = absoluteIndex
+}
+
+function onQueueDrop(targetAbsoluteIndex: number): void {
+  const from = draggedQueueIndex.value
+  draggedQueueIndex.value = null
+  if (from === null || from === targetAbsoluteIndex) return
+  const entry = queue.value[from]
+  if (!entry) return
+  player.moveEntry(entry.entryId, targetAbsoluteIndex)
+}
+
 const toggle = player.toggle ?? (() => {})
 const next = player.next ?? (() => {})
 const previous = player.previous ?? (() => {})
@@ -1347,6 +1421,13 @@ watch(isFullscreenOpen, (isOpen) => {
     window.removeEventListener('keydown', handleKeydown)
   }
 })
+
+// El contenedor de la cola se desmonta al cambiar de pestaña: al volver a
+// montarlo el scroll empieza en 0 y la ventana debe seguir esa posición, no
+// la que tenía antes (se pintarían filas de otra zona).
+watch(activeTab, (tab) => {
+  if (tab === 'queue') resetQueueWindow()
+}, { flush: 'post' })
 
 onMounted(() => {
   if (typeof window !== 'undefined') {
