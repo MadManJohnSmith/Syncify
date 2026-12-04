@@ -233,9 +233,10 @@ máquina/carga, no de código.
    comprobación de conjunto O(n²) de `perform_reorder_queue`. Un
    `HashSet<&str>` la deja O(n) sin cambiar el contrato: tras el arreglo, la
    misma medida da 842,6 ms (una corrida, mismo banco). La guardia
-   `reordenar_veinte_mil_entradas_es_lineal_y_cabe_en_el_presupuesto` falla
-   sin el arreglo (2,77 s en debug frente a un presupuesto de 1 500 ms) y
-   pasa con él.
+   `reordenar_veinte_mil_entradas_cuesta_como_encolarlas` compara reordenar con
+   encolar las mismas 20 000 filas en la misma ejecución (un presupuesto en ms
+   falló en el runner de Windows con la suite entera en paralelo): con el
+   arreglo la razón es 0,72×; sin él, 4,05×; el máximo es 2,5×.
 2. **El panel de cola no virtualiza.** En jsdom, 30k filas tardan 77,6 s. La
    cifra absoluta no se traslada a WebKit, pero el número de nodos sí: 30k
    filas con portada, título, artista y botón. Es un trabajo de UI posterior
