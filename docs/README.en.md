@@ -182,6 +182,13 @@ open only in that file:
   pointer is `HANDOFF.md` in `docs/`.
 - `COLA_RENDIMIENTO_FRONTEND_2026-10-13.md`: the FE-PERF-01…04 UI
   performance queue, finished on 2026-11-16 and moved here on 2026-11-22.
+- `cola-30k-2026-11-29.md` and `dsp-2026-11-29.md`: measurements of the
+  30,000-entry queue load (#461) and of the player's DSP cost (#462), the two
+  splits of #149.
+- `EVIDENCIA_149_REPRODUCTOR_2026-12-04.md`: automatable acceptance for the
+  player (#149) with the re-measurement of the 30k queue (including
+  reordering) and of the DSP, the UI-side cost, and the list of what is still
+  pending in a real graphical session.
 - `RELEASE_NOTES_v0.6.0.md`, `RELEASE_NOTES_v0.6.1.md`,
   `RELEASE_NOTES_v0.6.2.md` and `RELEASE_NOTES_v0.6.3.md`: notes for the tagged releases `v0.6.0`, `v0.6.1`,
   `v0.6.2` and `v0.6.3`.
