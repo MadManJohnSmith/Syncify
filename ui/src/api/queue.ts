@@ -412,6 +412,24 @@ export async function removeFromQueue(id: number): Promise<void> {
     return invokeCommand<void>('remove_from_queue', { queueId: id });
 }
 
+/**
+ * Count completed queue rows whose final file (downloads ledger) no longer
+ * exists on disk. Read-only: never deletes anything.
+ */
+export async function countMissingDownloadFiles(): Promise<number> {
+    const count = await invokeCommand<unknown>('count_missing_download_files');
+    return typeof count === 'number' ? count : 0;
+}
+
+/**
+ * Delete only the completed queue rows whose final file no longer exists.
+ * Files on disk and the downloads ledger are untouched.
+ */
+export async function removeMissingDownloadRows(): Promise<number> {
+    const removed = await invokeCommand<unknown>('remove_missing_download_rows');
+    return typeof removed === 'number' ? removed : 0;
+}
+
 
 /**
  * Restore interrupted downloads
@@ -817,6 +835,8 @@ export const queueApi = {
     clearQueue,
     clearDownloadHistory,
     removeFromQueue,
+    countMissingDownloadFiles,
+    removeMissingDownloadRows,
     restoreInterrupted,
     getWorkerStatus,
     pauseDownloads,
