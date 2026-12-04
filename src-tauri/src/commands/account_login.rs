@@ -172,8 +172,11 @@ const AUTH_HEADER_HOOK_INIT: &str = r#"(() => {
 const QOBUZ_POLL_SCRIPT: &str = r#"(() => {
     try {
         const cap = window.__syncifyCapture || {};
-        let tok = typeof cap.token === 'string' ? cap.token.trim() : null;
-        const viable = (v) => typeof v === 'string' && v.trim().length >= 16 && !/\s/.test(v.trim()) && !v.includes('{');
+        // Espejo de `is_viable_qobuz_token_auth`: los JWT `eyJ…` del reproductor
+        // (consentimiento, analítica) no son el token de la API (#612).
+        const viable = (v) => typeof v === 'string' && v.trim().length >= 16 && !/\s/.test(v.trim())
+            && !v.includes('{') && !v.trim().startsWith('eyJ');
+        let tok = viable(cap.token) ? cap.token.trim() : null;
         const fromObject = (o) => {
             if (!o || typeof o !== 'object') return null;
             for (const k of ['user_auth_token', 'auth_token', 'token']) {
@@ -197,7 +200,7 @@ const QOBUZ_POLL_SCRIPT: &str = r#"(() => {
                 }
             }
         }
-        if (tok && tok.length >= 16 && !/\s/.test(tok) && !tok.includes('{')) {
+        if (viable(tok)) {
             document.title = 'SYNCIFY_ARTIFACT::' + JSON.stringify({ user_auth_token: tok });
         }
     } catch (e) {}
@@ -322,14 +325,10 @@ pub fn valid_artifact_value(service: &str, value: &str) -> bool {
         }
         "apple_music" => value.len() >= 20,
         "soundcloud" => value.len() >= 20 && !value.chars().any(char::is_whitespace),
-        "qobuz" => {
-            // Espejo de `is_viable_qobuz_token_auth` (commands::auth): sin
-            // JSON serializado, sin espacios, longitud mínima.
-            value.len() >= 16
-                && !value.starts_with('{')
-                && !value.starts_with('[')
-                && !value.chars().any(char::is_whitespace)
-        }
+        // Misma regla que usa `save_auth_result`: si la captura aceptara algo que
+        // el guardado rechaza (p. ej. un JWT `eyJ…` del reproductor), la ventana
+        // se cerraría y la cuenta fallaría sin token (#612).
+        "qobuz" => crate::commands::auth::is_viable_qobuz_token_auth(value),
         _ => false,
     }
 }
@@ -1821,6 +1820,70 @@ mod tests {
         let payload =
             artifact_payload("qobuz", &serde_json::json!({ "user_auth_token": fake })).unwrap();
         assert_eq!(payload["user_auth_token"], payload["auth_token"]);
+    }
+
+    /// #612: la captura no puede aceptar lo que `save_auth_result` rechaza. Un
+    /// JWT del reproductor cerraba la ventana y la cuenta fallaba sin token.
+    #[test]
+    fn qobuz_no_captura_un_jwt_como_token_de_api() {
+        let jwt = format!("eyJ{}", "a".repeat(40));
+        assert!(!valid_artifact_value("qobuz", &jwt));
+        assert!(!crate::commands::auth::is_viable_qobuz_token_auth(&jwt));
+        assert!(!valid_artifact_value("qobuz", "browser_cookies"));
+        assert!(valid_artifact_value("qobuz", &"q".repeat(20)));
+    }
+
+    /// Ejecuta `QOBUZ_POLL_SCRIPT` con un `localStorage` y una captura falsos
+    /// (node) y devuelve el título que publicaría (#612).
+    fn qobuz_poll_title(local_storage: &[(&str, &str)], captured: Option<&str>) -> String {
+        let storage: Vec<(String, String)> = local_storage
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let harness = format!(
+            "const items = {items};\n\
+             const window = {{ localStorage: {{ get length() {{ return items.length; }},\n\
+               key: (i) => items[i][0], getItem: (k) => (items.find((p) => p[0] === k) || [])[1] }},\n\
+               __syncifyCapture: {{ token: {captured} }} }};\n\
+             const document = {{ title: '' }};\n\
+             const localStorage = window.localStorage;\n\
+             {script}\n\
+             process.stdout.write(document.title);",
+            items = serde_json::to_string(&storage).unwrap(),
+            captured = serde_json::to_string(&captured).unwrap(),
+            script = QOBUZ_POLL_SCRIPT,
+        );
+        let out = std::process::Command::new("node")
+            .args(["-e", &harness])
+            .output()
+            .expect("node debe estar disponible para probar el script de sondeo");
+        assert!(
+            out.status.success(),
+            "node falló: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    #[test]
+    fn el_sondeo_de_qobuz_ignora_jwt_y_espera_al_token_real() {
+        let jwt = format!("eyJ{}", "a".repeat(40));
+        // Solo hay un JWT en `*_token` y otro capturado de una petición: no se publica nada.
+        assert_eq!(
+            qobuz_poll_title(&[("consent_token", jwt.as_str())], Some(jwt.as_str())),
+            ""
+        );
+        // Un JWT capturado no tapa el token real que ya está en el reproductor.
+        let real = "r".repeat(32);
+        let user = format!("{{\"user\":{{\"user_auth_token\":\"{real}\"}}}}");
+        let title = qobuz_poll_title(
+            &[("consent_token", jwt.as_str()), ("user", user.as_str())],
+            Some(jwt.as_str()),
+        );
+        assert_eq!(
+            title,
+            format!("SYNCIFY_ARTIFACT::{{\"user_auth_token\":\"{real}\"}}")
+        );
     }
 
     #[test]
