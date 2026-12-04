@@ -4,7 +4,10 @@
 //! `playback_queue_enqueue`/`perform_enqueue` con la lista completa de
 //! `track_id`, sobre una BD SQLite en fichero con los pragmas de producción.
 //! Después lee la instantánea completa (`perform_get_playback_queue`), que es
-//! lo que la restauración al arrancar pide de una vez.
+//! lo que la restauración al arrancar pide de una vez. Por último invierte el
+//! orden de las N entradas con `perform_reorder_queue` (el contrato que usan
+//! un arrastre o el shuffle) y vuelve a leer la instantánea para comprobar el
+//! orden.
 //!
 //! No forma parte de la suite normal: el guardia reducido vive en
 //! `tests/player_queue_load_guard_test.rs`. Este binario es la herramienta
@@ -25,7 +28,9 @@ use std::time::{Duration, Instant};
 
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{Pool, Sqlite};
-use syncify_tauri_lib::commands::playback_queue::{perform_enqueue, perform_get_playback_queue};
+use syncify_tauri_lib::commands::playback_queue::{
+    perform_enqueue, perform_get_playback_queue, perform_reorder_queue,
+};
 
 const MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
@@ -157,8 +162,24 @@ async fn main() {
         .await
         .expect("instantánea completa de la cola");
     let snapshot_ms = snapshot_started.elapsed().as_secs_f64() * 1_000.0;
+    let peak_after_load = peak_rss_kib();
 
-    let rss_after_snapshot = rss_kib();
+    // Reordenar los 30k (orden inverso al de encolado): la UI envía la lista
+    // completa de entry_id, el mismo contrato que un arrastre o un shuffle.
+    let reordered_ids: Vec<String> = entry_ids.iter().rev().cloned().collect();
+    let reorder_started = Instant::now();
+    perform_reorder_queue(&pool, &reordered_ids)
+        .await
+        .expect("reordenar los 30k por la vía del backend");
+    let reorder_ms = reorder_started.elapsed().as_secs_f64() * 1_000.0;
+
+    let snapshot_reordered_started = Instant::now();
+    let snapshot_reordered = perform_get_playback_queue(&pool)
+        .await
+        .expect("instantánea tras reordenar");
+    let snapshot_reordered_ms = snapshot_reordered_started.elapsed().as_secs_f64() * 1_000.0;
+
+    let rss_after_reorder = rss_kib();
     let peak_after_snapshot = peak_rss_kib();
     let db_bytes = std::fs::metadata(&db_path).map_or(0, |meta| meta.len());
 
@@ -166,6 +187,17 @@ async fn main() {
     let valid = validate_snapshot(snapshot.pending.len(), positions, entries)
         && entry_ids.len() == entries
         && snapshot.pending.iter().all(|entry| entry.kind == "pending");
+    let reorder_valid = snapshot_reordered.pending.len() == entries
+        && snapshot_reordered
+            .pending
+            .iter()
+            .map(|entry| entry.entry_id.as_str())
+            .eq(reordered_ids.iter().map(String::as_str))
+        && snapshot_reordered
+            .pending
+            .iter()
+            .enumerate()
+            .all(|(index, entry)| entry.position == index as i64);
     let total_ms = enqueue_ms + snapshot_ms;
     let rss_delta_kib = match (rss_before, rss_after_enqueue) {
         (Some(before), Some(after)) => Some(after.saturating_sub(before)),
@@ -176,11 +208,13 @@ async fn main() {
     println!("siembra_ms={seed_ms:.1}");
     println!("encolar_ms={enqueue_ms:.1}");
     println!("instantanea_ms={snapshot_ms:.1}");
+    println!("reordenar_ms={reorder_ms:.1}");
+    println!("instantanea_tras_reordenar_ms={snapshot_reordered_ms:.1}");
     println!("total_ms={total_ms:.1}");
     println!("presupuesto_ms={max_total_ms}");
     println!("rss_antes_mib={}", mib(rss_before));
     println!("rss_tras_encolar_mib={}", mib(rss_after_enqueue));
-    println!("rss_tras_instantanea_mib={}", mib(rss_after_snapshot));
+    println!("rss_tras_reordenar_mib={}", mib(rss_after_reorder));
     println!(
         "rss_delta_kib={}",
         rss_delta_kib.map_or_else(|| "n/d".to_string(), |value| value.to_string())
@@ -190,12 +224,18 @@ async fn main() {
     println!("max_rss_pico_mib={MAX_PEAK_RSS_MIB}");
     println!("rss_pico_antes_mib={}", mib(peak_before));
     println!("rss_pico_tras_encolar_mib={}", mib(peak_after_enqueue));
-    println!("rss_pico_tras_instantanea_mib={}", mib(peak_after_snapshot));
+    println!("rss_pico_tras_carga_mib={}", mib(peak_after_load));
+    println!("rss_pico_tras_reordenar_mib={}", mib(peak_after_snapshot));
     println!("db_bytes={db_bytes}");
     println!("cola_valida={}", jsonish_bool(valid));
+    println!("reordenacion_valida={}", jsonish_bool(reorder_valid));
 
     if !valid {
         eprintln!("FALLO: la cola no quedó con {entries} pendientes en orden 0..n");
+        std::process::exit(1);
+    }
+    if !reorder_valid {
+        eprintln!("FALLO: la reordenación de {entries} entradas no quedó en el orden enviado");
         std::process::exit(1);
     }
     if total_ms > max_total_ms as f64 {

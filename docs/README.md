@@ -189,6 +189,13 @@ qué sigue abierto solo en ese fichero:
 - `COLA_RENDIMIENTO_FRONTEND_2026-10-13.md`: cola de rendimiento de
   interfaz FE-PERF-01…04, terminada el 2026-11-16 y movida aquí el
   2026-11-22.
+- `cola-30k-2026-11-29.md` y `dsp-2026-11-29.md`: mediciones de la carga de
+  30 000 entradas en la cola (#461) y del coste DSP del reproductor (#462),
+  las dos splits de #149.
+- `EVIDENCIA_149_REPRODUCTOR_2026-12-04.md`: aceptación automatizable del
+  reproductor (#149) con la re-medición de la cola de 30k (incluida la
+  reordenación) y del DSP, el coste del lado UI y la lista de lo que sigue
+  pendiente en sesión gráfica real.
 - `RELEASE_NOTES_v0.6.0.md`, `RELEASE_NOTES_v0.6.1.md`,
   `RELEASE_NOTES_v0.6.2.md` y `RELEASE_NOTES_v0.6.3.md`: notas de las releases etiquetadas
   `v0.6.0`, `v0.6.1`, `v0.6.2` y `v0.6.3`.

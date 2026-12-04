@@ -352,8 +352,11 @@ pub async fn perform_reorder_queue(db: &DbPool, entry_ids: &[String]) -> Result<
     .await
     .map_err(|e| e.to_string())?;
 
+    // Conjunto, no búsqueda lineal por id: con 30k entradas el `any` anidado
+    // costaba ~6 s (#149).
+    let pending_set: std::collections::HashSet<&str> = pending.iter().map(String::as_str).collect();
     let same_set = pending.len() == entry_ids.len()
-        && entry_ids.iter().all(|id| pending.iter().any(|p| p == id));
+        && entry_ids.iter().all(|id| pending_set.contains(id.as_str()));
     if !same_set {
         tx.rollback()
             .await
