@@ -190,8 +190,9 @@ open only in that file:
   reordering) and of the DSP, the UI-side cost, and the list of what is still
   pending in a real graphical session.
 - `RELEASE_NOTES_v0.6.0.md`, `RELEASE_NOTES_v0.6.1.md`,
-  `RELEASE_NOTES_v0.6.2.md` and `RELEASE_NOTES_v0.6.3.md`: notes for the tagged releases `v0.6.0`, `v0.6.1`,
-  `v0.6.2` and `v0.6.3`.
+  `RELEASE_NOTES_v0.6.2.md`, `RELEASE_NOTES_v0.6.3.md` and
+  `RELEASE_NOTES_v0.6.4.md`: notes for the tagged releases `v0.6.0`, `v0.6.1`,
+  `v0.6.2`, `v0.6.3` and `v0.6.4`.
 
 ## Identifier namespaces
 
