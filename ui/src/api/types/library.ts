@@ -202,10 +202,12 @@ export interface LibraryQueryCounts {
     byAccount: LibraryAccountCount[];
 }
 
-export interface LibraryQueryResult extends LibraryPage {
-    /** `null` al paginar: la vista conserva los de la primera página. */
-    counts: LibraryQueryCounts | null;
-}
+/**
+ * Página de la consulta de biblioteca. Desde #619 NO lleva contadores: la
+ * vista pide las filas primero y `query_library_counts` después, para no
+ * bloquear la lista.
+ */
+export type LibraryQueryResult = LibraryPage;
 
 /**
  * Causa de cuarentena de una pista (L09, #457): la evidencia más reciente.

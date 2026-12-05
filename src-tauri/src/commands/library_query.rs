@@ -13,8 +13,10 @@
 //! - filtros con AND entre dimensiones y OR dentro de cada lista;
 //! - cuenta y servicio evaluados sobre la MISMA pertenencia cuando ambos
 //!   vienen (ver [`AccountsServicesCombined`]);
-//! - total exacto del filtro (`COUNT(DISTINCT tracks.id)`) y contadores de
-//!   cabecera en la primera página, sin consultas por fila ni por contador;
+//! - total exacto del filtro (`COUNT(DISTINCT tracks.id)`), sin consultas por
+//!   fila; los contadores de cabecera se piden APARTE con
+//!   [`query_library_counts`] para que la primera página no espere por ellos
+//!   (#619);
 //! - orden en servidor con desempates estables (título `NOCASE`, artista,
 //!   `tracks.id`) y nulos/centinelas al final; dirección solo en la clave
 //!   primaria;
@@ -309,7 +311,10 @@ pub struct AccountCount {
     pub count: i64,
 }
 
-/// Resultado de una llamada: página + total exacto + `has_more` + contadores.
+/// Resultado de una llamada: página + total exacto + `has_more`.
+///
+/// Desde #619 no lleva contadores: la primera página se pinta sin esperar a
+/// [`query_library_counts`], que la vista pide después.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LibraryQueryResult {
@@ -318,9 +323,6 @@ pub struct LibraryQueryResult {
     pub offset: i64,
     pub limit: i64,
     pub has_more: bool,
-    /// `Some` solo en la primera página (`offset == 0`); las siguientes no
-    /// recalculan contadores (los conserva la vista).
-    pub counts: Option<LibraryQueryCounts>,
 }
 
 // ==========================================================================
@@ -1060,6 +1062,21 @@ fn page_rows_sql(filter: QuarantineFilter) -> String {
 // La consulta
 // ==========================================================================
 
+/// Total exacto del filtro: la MISMA consulta para la página y para los
+/// contadores, para que `counts.total` y `result.total` no puedan divergir.
+async fn fetch_total(db: &SqlitePool, where_sql: &str, binds: &[String]) -> Result<i64, String> {
+    let sql = format!("SELECT COUNT(DISTINCT t.id) FROM tracks t WHERE {where_sql}");
+    let mut query = sqlx::query_as::<_, (i64,)>(&sql);
+    for bind in binds {
+        query = query.bind(bind);
+    }
+    let (total,): (i64,) = query
+        .fetch_one(db)
+        .await
+        .map_err(|e| format!("query_library: error contando: {e}"))?;
+    Ok(total)
+}
+
 /// Consulta de biblioteca v2 (issue #98). Recibe el pool — la costura de
 /// prueba es esta función, no el comando de Tauri.
 pub async fn query_library(
@@ -1083,15 +1100,7 @@ pub async fn query_library(
 
     // Total exacto del filtro (independiente de la página).
     let (where_all, binds_all) = build_where(&query, Dimension::All)?;
-    let total_sql = format!("SELECT COUNT(DISTINCT t.id) FROM tracks t WHERE {where_all}");
-    let mut total_query = sqlx::query_as::<_, (i64,)>(&total_sql);
-    for bind in &binds_all {
-        total_query = total_query.bind(bind);
-    }
-    let (total,): (i64,) = total_query
-        .fetch_one(db)
-        .await
-        .map_err(|e| format!("query_library: error contando: {e}"))?;
+    let total = fetch_total(db, &where_all, &binds_all).await?;
 
     // Ids de la página, ordenados en servidor. Con búsqueda: ISRC exacto
     // delante y relevancia bm25 después (con el MATCH sobre la instancia
@@ -1163,21 +1172,27 @@ pub async fn query_library(
 
     let has_more = offset + (tracks.len() as i64) < total;
 
-    // Contadores solo en la primera página; al paginar no se recalculan.
-    let counts = if offset == 0 {
-        Some(build_counts(db, &query, total).await?)
-    } else {
-        None
-    };
-
     Ok(LibraryQueryResult {
         tracks,
         total,
         offset,
         limit,
         has_more,
-        counts,
     })
+}
+
+/// Contadores de cabecera en UNA llamada aparte (issue #619): la vista pide
+/// primero las filas y luego esto, para que la lista no espere al contador
+/// «por cuenta», que es el más caro. Es el MISMO cálculo que antes hacía
+/// `query_library` en `offset == 0`; el `total` se recalcula aquí para que el
+/// contador y la cabecera no puedan divergir.
+pub async fn query_library_counts(
+    db: &SqlitePool,
+    query: LibraryQuery,
+) -> Result<LibraryQueryCounts, String> {
+    let (where_all, binds_all) = build_where(&query, Dimension::All)?;
+    let total = fetch_total(db, &where_all, &binds_all).await?;
+    build_counts(db, &query, total).await
 }
 
 /// Plan de la consulta de conteo (EXPLAIN QUERY PLAN) para la verificación

@@ -1130,6 +1130,8 @@ fn main() {
             commands::get_health_checks,
             commands::get_duplicate_stats,
             commands::query_library,
+            // #619: contadores de cabecera, pedidos después de la primera página.
+            commands::query_library_counts,
             // L07 (#104): pestaña de álbumes (una fila por álbum vivo).
             commands::query_library_albums,
             // L08 (#105): pestaña de artistas y detalle paginado de pistas.

@@ -104,13 +104,18 @@
     <LibraryTabs current="tracks" />
 
     <!-- L03 (#100): chips de estado de la biblioteca. El chip Descargadas
-         aplica y retira su filtro; su contador viene de los contadores que
-         L01 pide con la primera página. L07 (#104) activa el chip Álbumes:
+         aplica y retira su filtro; su contador viene de `query_library_counts`
+         (#619: llamada aparte, después de la primera página). L07 (#104)
+         activa el chip Álbumes:
          muestra los álbumes distintos con al menos una pista viva y navega a
          su pestaña. L08 (#105) activa Artistas y L09 (#457/#466) activa
          Cuarentena (contador + selector de modo); Duplicados sigue con su
          motivo (#73). -->
-    <div class="library-chips px-8 py-2 flex items-center gap-2 flex-wrap shrink-0" data-testid="library-chips">
+    <div
+      class="library-chips px-8 py-2 flex items-center gap-2 flex-wrap shrink-0"
+      data-testid="library-chips"
+      :data-counts-loading="libraryCountsLoading ? 'true' : undefined"
+    >
       <template v-for="chip in headerChips" :key="chip.id">
         <button
           :disabled="chip.disabled"
@@ -129,7 +134,11 @@
         >
           <span class="material-symbols-outlined text-[15px]" aria-hidden="true">{{ chip.icon }}</span>
           <span>{{ chip.label }}</span>
-          <strong class="font-bold" data-testid="library-chip-count">{{ chip.count === null ? '—' : chip.count.toLocaleString() }}</strong>
+          <strong
+            class="font-bold transition-opacity"
+            :class="{ 'opacity-50': libraryCountsLoading && chip.count !== null }"
+            data-testid="library-chip-count"
+          >{{ chip.count === null ? '—' : chip.count.toLocaleString() }}</strong>
         </button>
 
         <!-- L09 (#457/#466): el chip aplica `only`; este selector permite el
@@ -2127,9 +2136,9 @@ function trackRowKey(track: Track): string {
 const PAGE_SIZE = 100;
 const SEARCH_PAGE_SIZE = 100;
 
-// L01 (#98): fuente ÚNICA. query_library resuelve en servidor filtros, orden,
-// búsqueda y contadores; el renderer deja de filtrar, ordenar o sustituir la
-// lista por una búsqueda.
+// L01 (#98): fuente ÚNICA. query_library resuelve en servidor filtros, orden
+// y búsqueda; desde #619 los contadores llegan en una llamada aparte. El
+// renderer deja de filtrar, ordenar o sustituir la lista por una búsqueda.
 
 // L02 (#99): el token de secuencia de la consulta vive en `useTrackBrowser`
 // (load/loadMore) desde L13 (#110). La caché de páginas deduplica peticiones
@@ -2145,6 +2154,38 @@ const libraryPages = usePagedQueryCache<LibraryQuery, LibraryQueryResult>({
 })
 
 const libraryCounts = ref<LibraryQueryCounts | null>(null);
+// #619: los contadores ya no vienen con la primera página. Se piden en una
+// llamada aparte, DESPUÉS de devolver las filas, y su estado de carga no
+// bloquea la lista. El contador anterior se conserva hasta que llega el
+// nuevo (sin parpadeos) y el token de secuencia descarta respuestas viejas.
+const libraryCountsLoading = ref(false);
+let libraryCountsSeq = 0;
+
+async function refreshLibraryCounts(
+  query: LibraryQuery,
+  requestKey: string,
+  generation: number,
+): Promise<void> {
+  const seq = ++libraryCountsSeq;
+  libraryCountsLoading.value = true;
+  try {
+    const counts = await libraryApi.queryLibraryCounts(query);
+    if (seq !== libraryCountsSeq) return;
+    // Mismas guardas que antes: la clave pedida sigue siendo la del estado
+    // actual y la generación no fue invalidada.
+    if (
+      generation !== libraryPages.generation.value ||
+      requestKey !== pageQueryKey(buildLibraryQuery(0, query.limit ?? PAGE_SIZE))
+    ) {
+      return;
+    }
+    libraryCounts.value = counts;
+  } catch (error) {
+    console.warn('Could not refresh library header counts:', error);
+  } finally {
+    if (seq === libraryCountsSeq) libraryCountsLoading.value = false;
+  }
+}
 
 async function fetchLibraryPage(offset: number, limit: number): Promise<LibraryQueryResult> {
   const query = buildLibraryQuery(offset, limit)
@@ -2153,14 +2194,13 @@ async function fetchLibraryPage(offset: number, limit: number): Promise<LibraryQ
   // Contadores: solo de la primera página, solo si la clave pedida sigue
   // siendo la del estado actual y solo si la generación no fue invalidada.
   // Al paginar (offset > 0) no se recalculan: la cabecera conserva los de la
-  // consulta.
+  // consulta. No se espera su promesa: las filas ya están pintadas.
   if (
     offset === 0 &&
-    result.page.counts &&
     result.generation === libraryPages.generation.value &&
     requestKey === pageQueryKey(buildLibraryQuery(0, limit))
   ) {
-    libraryCounts.value = result.page.counts;
+    void refreshLibraryCounts({ ...query, offset: 0 }, requestKey, result.generation)
   }
   return result.page
 }
@@ -2361,8 +2401,8 @@ function filtersFromState(state: LibraryUrlState, legacyLabel: string | null): s
 // L03 (#100): cabecera con chips de estado (spec #96, historias 9-11)
 // ==============================================
 // El contador de cada chip se calcula en servidor sobre el filtro actual
-// SIN la condición del propio chip (los contadores de L01 vienen con la
-// primera página y la vista los conserva al paginar): el número del chip
+// SIN la condición del propio chip (`query_library_counts`, #619; la vista
+// los conserva al paginar): el número del chip
 // coincide con el total que se ve al aplicarlo. El chip Álbumes (L07, #104)
 // cuenta álbumes distintos con pistas vivas y navega a su lista. Artistas y
 // duplicados aplican o navegan; cuarentena (L09, #457/#466) aplica `only` y
@@ -3912,8 +3952,8 @@ function toggleFilter(filterId: string) {
     }
   }
 
-  // Cualquier cambio de filtro cambia la consulta: se pide de nuevo al
-  // servidor (los contadores vienen con la primera página) y se refleja en
+  // Cualquier cambio de filtro cambia la consulta: se piden de nuevo las
+  // filas y, después, los contadores (#619) y se refleja en
   // la URL (push: atrás recorre estados de filtro). La recarga se coalesce:
   // una ráfaga de clics deja una sola consulta.
   scheduleLibraryReload()
@@ -3959,7 +3999,8 @@ watch(() => activeFilters.value.includes('quality'), (hasQuality) => {
 })
 
 // El modo de cuarentena es una dimensión más de la consulta: cambiarlo pide
-// la primera página (contadores incluidos) y conserva el resto del filtro.
+// la primera página (y sus contadores aparte, #619) y conserva el resto del
+// filtro.
 watch(quarantineMode, () => {
   scheduleLibraryReload()
 })

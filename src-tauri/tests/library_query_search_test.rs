@@ -19,7 +19,7 @@ use serde_json::Value;
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 use syncify_tauri_lib::commands::library_query::{
-    query_library, LibraryQuery, LibrarySortKey, SortDirection,
+    query_library, query_library_counts, LibraryQuery, LibrarySortKey, SortDirection,
 };
 
 async fn fresh_pool() -> SqlitePool {
@@ -270,9 +270,9 @@ async fn busqueda_se_combina_con_los_filtros() {
     // Los contadores de la cabecera respetan la búsqueda combinada.
     let mut query = text("Midnight");
     query.favorites_only = true;
-    let result = query_library(&pool, query).await.unwrap();
+    let result = query_library(&pool, query.clone()).await.unwrap();
     assert_eq!(result.total, 1);
-    let counts = result.counts.expect("primera página trae contadores");
+    let counts = query_library_counts(&pool, query).await.unwrap();
     assert_eq!(counts.total, 1);
 }
 
@@ -292,10 +292,9 @@ async fn la_busqueda_vive_en_el_mismo_array_tracks_sin_array_paralelo() {
     };
     let mut keys: Vec<&str> = map.keys().map(String::as_str).collect();
     keys.sort_unstable();
-    assert_eq!(
-        keys,
-        vec!["counts", "hasMore", "limit", "offset", "total", "tracks"]
-    );
+    // #619: la página ya no lleva `counts`; los contadores van en su propio
+    // comando (`query_library_counts`), cubierto en su test de contrato.
+    assert_eq!(keys, vec!["hasMore", "limit", "offset", "total", "tracks"]);
     // Y las coincidencias están EN el array de la lista.
     let track_ids: Vec<i64> = result.tracks.iter().map(|t| t.id).collect();
     assert_eq!(track_ids, vec![1, 2, 3, 4, 5]);

@@ -161,7 +161,7 @@ describe('L13 — scroll acotado (caso 319 llamadas en 4 minutos)', () => {
         wrapper.unmount()
     })
 
-    it('los contadores de la cabecera salen de la primera página y se conservan al paginar', async () => {
+    it('los contadores de la cabecera se piden aparte y se conservan al paginar', async () => {
         const queries: QueryLog[] = []
         mockInvoke((cmd, args) => {
             if (cmd === 'query_library') {
@@ -174,11 +174,9 @@ describe('L13 — scroll acotado (caso 319 llamadas en 4 minutos)', () => {
                     offset,
                     limit: 100,
                     has_more: offset === 0,
-                    // Contrato del servidor: los contadores solo viajan en la
-                    // primera página; al paginar llegan como null.
-                    counts: offset === 0 ? counts(200, 42) : null,
                 }
             }
+            if (cmd === 'query_library_counts') return counts(200, 42)
             return null
         })
 

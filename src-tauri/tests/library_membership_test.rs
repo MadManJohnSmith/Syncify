@@ -18,7 +18,7 @@
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 use syncify_tauri_lib::commands::library_query::{
-    get_track_detail, query_library, CollectionFilter, LibraryQuery,
+    get_track_detail, query_library, query_library_counts, CollectionFilter, LibraryQuery,
 };
 use syncify_tauri_lib::services::enrichment::{
     EnrichmentEngine, OriginTrackMetadata, SyncTrackInput,
@@ -821,8 +821,7 @@ async fn el_detalle_muestra_las_colecciones_completas() {
 #[tokio::test]
 async fn los_contadores_por_cuenta_cuentan_pistas_distintas() {
     let pool = seed().await;
-    let result = query_library(&pool, q()).await.unwrap();
-    let counts = result.counts.as_ref().unwrap();
+    let counts = query_library_counts(&pool, q()).await.unwrap();
     let acc: Vec<(i64, i64)> = counts
         .by_account
         .iter()

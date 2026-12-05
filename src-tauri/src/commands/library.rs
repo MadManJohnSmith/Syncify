@@ -533,6 +533,18 @@ pub async fn query_library(
     library_query::query_library(&state.db, query).await
 }
 
+/// #619: contadores de cabecera en una llamada APARTE de la primera página.
+/// La vista pide primero `query_library` (filas) y luego esto, para que la
+/// lista no espere a los contadores. Wrapper fino: el cálculo vive en
+/// `commands/library_query.rs` (`build_counts`, el mismo de antes).
+#[tauri::command]
+pub async fn query_library_counts(
+    state: State<'_, AppState>,
+    query: library_query::LibraryQuery,
+) -> Result<library_query::LibraryQueryCounts, String> {
+    library_query::query_library_counts(&state.db, query).await
+}
+
 /// L04 (issue #101): panel lateral de detalle de pista — UNA llamada IPC con
 /// el Track canónico, sus TrackSource por servicio, sus LibraryItem por
 /// cuenta y colección, la descarga y las facetas de cuarentena/duplicados
