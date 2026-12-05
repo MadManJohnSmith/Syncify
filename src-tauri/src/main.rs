@@ -1229,6 +1229,8 @@ fn main() {
             commands::clear_completed,
             commands::clear_queue,
             commands::remove_from_queue,
+            commands::count_missing_download_files,
+            commands::remove_missing_download_rows,
             commands::restore_interrupted_downloads,
             commands::get_worker_status,
             commands::pause_downloads,

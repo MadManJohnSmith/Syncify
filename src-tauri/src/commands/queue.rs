@@ -2819,6 +2819,106 @@ pub async fn perform_retry_all_failed(db: &crate::DbPool) -> Result<i64, String>
     Ok(updated.rows_affected() as i64)
 }
 
+/// Filas `complete` cuyo fichero final (`downloads.file_path`) ya no existe.
+///
+/// Solo lectura: no borra nada ni toca el sistema de ficheros. La ruta se lee
+/// de la misma unión que usa `download::file_identity::current_file_for_queue_row`:
+/// `download_queue` no guarda la ruta final, la escribe el worker en el ledger
+/// `downloads` al promover la fila a `complete`.
+pub async fn perform_count_missing_download_files(db: &crate::DbPool) -> Result<i64, String> {
+    Ok(missing_completed_download_ids(db).await?.len() as i64)
+}
+
+/// Comando de solo lectura: cuenta las filas completadas sin fichero.
+#[tauri::command]
+pub async fn count_missing_download_files(state: State<'_, AppState>) -> Result<i64, String> {
+    perform_count_missing_download_files(&state.db).await
+}
+
+/// Borra únicamente las filas `download_queue` completadas cuyo fichero final
+/// ya no existe. Nunca borra ficheros del disco ni filas de otras tablas.
+pub async fn perform_remove_missing_download_rows(db: &crate::DbPool) -> Result<i64, String> {
+    let ids = missing_completed_download_ids(db).await?;
+    if ids.is_empty() {
+        return Ok(0);
+    }
+
+    // SQLite limita las variables por consulta: agrupa los ids. Una sola
+    // transacción evita que un fallo intermedio deje la limpieza a medias.
+    let mut tx = db.begin().await.map_err(|e| e.to_string())?;
+    let mut removed = 0u64;
+    for chunk in ids.chunks(500) {
+        let mut query =
+            sqlx::QueryBuilder::<sqlx::Sqlite>::new("DELETE FROM download_queue WHERE id IN (");
+        {
+            let mut separated = query.separated(", ");
+            for id in chunk {
+                separated.push_bind(*id);
+            }
+        }
+        query.push(")");
+        let result = query
+            .build()
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+        removed += result.rows_affected();
+    }
+    tx.commit().await.map_err(|e| e.to_string())?;
+
+    Ok(removed as i64)
+}
+
+/// Comando explícito: elimina las filas completadas sin fichero.
+#[tauri::command]
+pub async fn remove_missing_download_rows(state: State<'_, AppState>) -> Result<i64, String> {
+    perform_remove_missing_download_rows(&state.db).await
+}
+
+/// Ids de filas `complete` cuya ruta final en `downloads` no apunta a un
+/// fichero existente.
+///
+/// `tokio::fs::metadata` no bloquea el runtime y se limita a 16 comprobaciones
+/// en vuelo para no abrir un descriptor por cada fila de un historial grande.
+/// Un error de E/S distinto de «no existe» aborta el recuento en vez de contar
+/// como huérfana una ruta que no se pudo comprobar.
+async fn missing_completed_download_ids(db: &crate::DbPool) -> Result<Vec<i64>, String> {
+    use futures::stream::{self, StreamExt};
+
+    let rows: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT dq.id, d.file_path FROM download_queue dq \
+         JOIN downloads d ON d.track_id = dq.track_id \
+         WHERE dq.status = 'complete' \
+           AND d.file_path IS NOT NULL AND TRIM(d.file_path) != ''",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let checks = stream::iter(rows.into_iter().map(|(id, path)| async move {
+        match tokio::fs::metadata(&path).await {
+            Ok(metadata) if metadata.is_file() => Ok(None),
+            Ok(_) => Ok(Some(id)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Some(id)),
+            Err(error) => Err(format!(
+                "No se pudo comprobar el fichero descargado '{path}': {error}"
+            )),
+        }
+    }))
+    .buffer_unordered(16)
+    .collect::<Vec<_>>()
+    .await;
+
+    let mut ids = Vec::new();
+    for check in checks {
+        if let Some(id) = check? {
+            ids.push(id);
+        }
+    }
+    ids.sort_unstable();
+    Ok(ids)
+}
+
 /// Clear completed/cancelled downloads (canonical command)
 #[tauri::command]
 pub async fn clear_completed(

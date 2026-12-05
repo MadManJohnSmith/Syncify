@@ -160,6 +160,23 @@
             <span>Retry Failed</span>
           </button>
 
+          <!-- #617: limpieza explícita de filas completadas cuyo fichero ya no existe -->
+          <button
+            @click="cleanMissingDownloadRows"
+            :disabled="isProcessing"
+            data-testid="clean-missing-rows"
+            class="flex items-center gap-1.5 px-3 py-1.5 bg-error/10 border border-error/30 hover:bg-error/20 text-error rounded-lg text-xs font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-xs"
+            title="Remove completed queue rows whose file no longer exists (files on disk and the downloads ledger are untouched)"
+          >
+            <span class="material-symbols-outlined text-[16px]">delete_sweep</span>
+            <span>Clean rows without file</span>
+          </button>
+          <span
+            v-if="missingRowsNotice"
+            data-testid="missing-rows-notice"
+            class="text-[11px] text-text-secondary"
+          >{{ missingRowsNotice }}</span>
+
           <!-- Refresh Button -->
           <button 
             @click="fetchData" 
@@ -1604,6 +1621,8 @@ const loading = ref(true)
 /** Last queue load failure; distinguishes "empty" from "could not be read". */
 const loadError = ref<string | null>(null)
 const isProcessing = ref(false)
+/** #617: feedback for the explicit missing-file cleanup. */
+const missingRowsNotice = ref('')
 
 // Section visibility
 const showCompleted = ref(true)
@@ -2664,6 +2683,50 @@ async function retryFailed() {
     for (const [id, seen] of terminalSeen) if (seen.status === 'failed') terminalSeen.delete(id)
     await fetchData()
     toast.success('Retrying failed downloads')
+  } finally {
+    isProcessing.value = false
+  }
+}
+
+/**
+ * #617: acción explícita (nunca automática) para limpiar las filas completadas
+ * cuyo fichero ya no existe. Primero cuenta en el backend y muestra el número;
+ * solo borra filas de `download_queue` después de la confirmación del usuario.
+ */
+async function cleanMissingDownloadRows() {
+  if (isProcessing.value) return
+  isProcessing.value = true
+  missingRowsNotice.value = ''
+  try {
+    const count = await queueApi.countMissingDownloadFiles()
+    if (count === 0) {
+      missingRowsNotice.value = 'No missing files'
+      toast.info('No missing files', 'Every completed row still has its file on disk.')
+      return
+    }
+
+    missingRowsNotice.value = `${count.toLocaleString()} row${count === 1 ? '' : 's'} without file`
+    const confirmed = await confirm(
+      `Remove ${count.toLocaleString()} completed row${count === 1 ? '' : 's'} whose file no longer exists? Files on disk and the downloads ledger are not touched.`,
+      { title: 'Clean rows without file', variant: 'warning' }
+    )
+    if (confirmed !== true) return
+
+    // #609-A3: el historial cambia y una página de «Show More» en vuelo que
+    // llegue después ya no pertenece.
+    bumpHistoryGeneration()
+    const removed = await queueApi.removeMissingDownloadRows()
+    lastProgressTimestamps.clear()
+    await fetchData()
+    missingRowsNotice.value = removed === 0
+      ? 'No missing files'
+      : `${removed.toLocaleString()} row${removed === 1 ? '' : 's'} removed`
+    toast.success(
+      'Rows cleaned',
+      `${removed.toLocaleString()} completed row${removed === 1 ? '' : 's'} without a file removed; files on disk were not touched.`
+    )
+  } catch (e) {
+    toast.error('Could not clean rows without file', String(e))
   } finally {
     isProcessing.value = false
   }
