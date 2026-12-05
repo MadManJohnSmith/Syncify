@@ -197,8 +197,9 @@ qué sigue abierto solo en ese fichero:
   reordenación) y del DSP, el coste del lado UI y la lista de lo que sigue
   pendiente en sesión gráfica real.
 - `RELEASE_NOTES_v0.6.0.md`, `RELEASE_NOTES_v0.6.1.md`,
-  `RELEASE_NOTES_v0.6.2.md` y `RELEASE_NOTES_v0.6.3.md`: notas de las releases etiquetadas
-  `v0.6.0`, `v0.6.1`, `v0.6.2` y `v0.6.3`.
+  `RELEASE_NOTES_v0.6.2.md`, `RELEASE_NOTES_v0.6.3.md` y
+  `RELEASE_NOTES_v0.6.4.md`: notas de las releases etiquetadas `v0.6.0`,
+  `v0.6.1`, `v0.6.2`, `v0.6.3` y `v0.6.4`.
 
 ## Espacios de identificadores
 
