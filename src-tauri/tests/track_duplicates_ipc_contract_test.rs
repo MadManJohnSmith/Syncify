@@ -17,7 +17,9 @@ use std::sync::Arc;
 
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
-use syncify_tauri_lib::commands::library_query::{query_library, DuplicatesFilter, LibraryQuery};
+use syncify_tauri_lib::commands::library_query::{
+    query_library, query_library_counts, DuplicatesFilter, LibraryQuery,
+};
 use syncify_tauri_lib::commands::track_duplicates::{
     get_duplicate_clusters, get_duplicate_diff, get_track_duplicate_clusters,
     get_track_duplicate_diff, get_track_merge_undo_blockers, get_track_merges,
@@ -465,7 +467,20 @@ async fn filtro_y_contador_de_duplicados_leen_los_mismos_clusteres() {
     filtered.sort_unstable();
     assert_eq!(filtered, members, "mismo conjunto que la vista");
     assert_eq!(only.total, 3);
-    assert_eq!(only.counts.as_ref().unwrap().duplicates, 3);
+    assert_eq!(
+        query_library_counts(
+            &fixture.pool,
+            LibraryQuery {
+                duplicates: Some(DuplicatesFilter::Only),
+                limit: Some(200),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .duplicates,
+        3
+    );
 
     let exclude = query_library(
         &fixture.pool,
@@ -479,5 +494,18 @@ async fn filtro_y_contador_de_duplicados_leen_los_mismos_clusteres() {
     .expect("filtro exclude activo");
     let excluded: Vec<i64> = exclude.tracks.iter().map(|track| track.id).collect();
     assert_eq!(excluded, vec![fixture.d], "solo la pista sin clave fuerte");
-    assert_eq!(exclude.counts.as_ref().unwrap().duplicates, 3);
+    assert_eq!(
+        query_library_counts(
+            &fixture.pool,
+            LibraryQuery {
+                duplicates: Some(DuplicatesFilter::Exclude),
+                limit: Some(200),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .duplicates,
+        3
+    );
 }

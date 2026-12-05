@@ -20,6 +20,7 @@ import {
     syncLocalLibrary,
     getTrackMetadata,
     queryLibrary,
+    queryLibraryCounts,
     queryLibraryAlbums,
     queryLibraryArtists,
     queryLibraryArtistTracks,
@@ -558,7 +559,7 @@ describe('libraryApi', () => {
             // `has_more` dejaba la biblioteca en la primera página (100 pistas).
             mockInvoke((cmd) => {
                 if (cmd === 'query_library') {
-                    return { tracks: [], total: 27918, offset: 0, limit: 100, hasMore: true, counts: null };
+                    return { tracks: [], total: 27918, offset: 0, limit: 100, hasMore: true };
                 }
                 return null;
             });
@@ -567,36 +568,29 @@ describe('libraryApi', () => {
             expect(result.total).toBe(27918);
         });
 
-        it('normaliza el contador de cuarentena de la cabecera', async () => {
+        it('normaliza el contador de cuarentena de la cabecera (#619: comando aparte)', async () => {
             mockInvoke((cmd) => {
-                if (cmd === 'query_library') {
+                if (cmd === 'query_library_counts') {
                     return {
-                        tracks: [],
                         total: 2,
-                        offset: 0,
-                        limit: 100,
-                        has_more: false,
-                        counts: {
-                            total: 2,
-                            favorites: 0,
-                            downloaded: 0,
-                            inPlaylists: 0,
-                            albums: 0,
-                            artists: 0,
-                            duplicates: 0,
-                            quarantine: 5,
-                            byService: [],
-                            byAccount: [],
-                        },
+                        favorites: 0,
+                        downloaded: 0,
+                        inPlaylists: 0,
+                        albums: 0,
+                        artists: 0,
+                        duplicates: 0,
+                        quarantine: 5,
+                        byService: [],
+                        byAccount: [],
                     };
                 }
                 return null;
             });
 
-            const result = await queryLibrary(query);
+            const result = await queryLibraryCounts(query);
 
-            expect(result.counts?.quarantine).toBe(5);
-            expect(invoke).toHaveBeenCalledWith('query_library', { query });
+            expect(result.quarantine).toBe(5);
+            expect(invoke).toHaveBeenCalledWith('query_library_counts', { query });
         });
 
         it('restaura por pista con confirmación explícita y normaliza el resumen', async () => {

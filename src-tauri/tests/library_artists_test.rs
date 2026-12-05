@@ -29,7 +29,9 @@ use syncify_tauri_lib::commands::library_artists::{
     artist_query_plan, query_library_artist_tracks_inner, query_library_artists_inner,
     ArtistTracksQuery, LibraryArtistQuery, LibraryArtistSortKey, TOP_TRACKS_LIMIT,
 };
-use syncify_tauri_lib::commands::library_query::{query_library, LibraryQuery, SortDirection};
+use syncify_tauri_lib::commands::library_query::{
+    query_library_counts, LibraryQuery, SortDirection,
+};
 
 /// Crea un pool `:memory:` recién migrado.
 async fn fresh_pool() -> SqlitePool {
@@ -272,13 +274,14 @@ async fn una_fila_por_artista_y_solo_artistas_con_pistas_vivas() {
 async fn contador_de_artistas_de_la_cabecera_cuenta_distintos_con_pistas_vivas() {
     let pool = seed().await;
 
-    let all = query_library(&pool, LibraryQuery::default()).await.unwrap();
-    let counts = all.counts.expect("la primera página trae contadores");
+    let counts = query_library_counts(&pool, LibraryQuery::default())
+        .await
+        .unwrap();
     assert_eq!(counts.artists, 3);
     assert_eq!(counts.total, 11, "pistas vivas: T1-T11");
 
     // Con el filtro de cuenta A2, los artistas del filtro son Alpha y Beta.
-    let filtered = query_library(
+    let filtered = query_library_counts(
         &pool,
         LibraryQuery {
             account_ids: vec![2],
@@ -287,7 +290,7 @@ async fn contador_de_artistas_de_la_cabecera_cuenta_distintos_con_pistas_vivas()
     )
     .await
     .unwrap();
-    assert_eq!(filtered.counts.unwrap().artists, 2);
+    assert_eq!(filtered.artists, 2);
 }
 
 // ==========================================================================

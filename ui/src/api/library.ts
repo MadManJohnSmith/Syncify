@@ -130,45 +130,48 @@ export async function setTrackFavorite(trackId: number, isFavorite: boolean): Pr
  */
 /**
  * Consulta de biblioteca v2 (L01, issue #98): una fila por pista, filtros
- * AND/OR, contadores y orden EN SERVIDOR, paginación offset/limit. Los
- * contadores solo vienen en la primera página (`offset == 0`); al paginar
- * la vista conserva los de la primera.
+ * AND/OR y orden EN SERVIDOR, paginación offset/limit. Desde #619 no calcula
+ * contadores: la vista pide esta página primero y `queryLibraryCounts`
+ * después, para que las filas no esperen al contador «por cuenta».
  */
 export async function queryLibrary(query: LibraryQuery): Promise<LibraryQueryResult> {
-    const raw = asRecord(await invokeCommand<unknown>('query_library', { query }));
-    const counts = asRecord(raw?.counts);
-    const normalizedCounts: LibraryQueryCounts | null = counts
-        ? {
-              total: asNumber(counts.total),
-              favorites: asNumber(counts.favorites),
-              downloaded: asNumber(counts.downloaded),
-              inPlaylists: asNumber(counts.inPlaylists, asNumber(counts.in_playlists)),
-              albums: asNumber(counts.albums),
-              artists: asNumber(counts.artists),
-              duplicates: asNumber(counts.duplicates),
-              quarantine: asNumber(counts.quarantine),
-              byService: asArray(counts.byService ?? counts.by_service).map((s) => {
-                  const rec = asRecord(s) ?? {};
-                  return {
-                      serviceId: asNumber(rec.serviceId ?? rec.service_id),
-                      serviceName: asString(rec.serviceName ?? rec.service_name, ''),
-                      count: asNumber(rec.count),
-                  };
-              }),
-              byAccount: asArray(counts.byAccount ?? counts.by_account).map((a) => {
-                  const rec = asRecord(a) ?? {};
-                  return {
-                      accountId: asNumber(rec.accountId ?? rec.account_id),
-                      displayName: (rec.displayName ?? rec.display_name) === null || (rec.displayName ?? rec.display_name) === undefined ? null : asString(rec.displayName ?? rec.display_name, ''),
-                      serviceName: asString(rec.serviceName ?? rec.service_name, ''),
-                      count: asNumber(rec.count),
-                  };
-              }),
-          }
-        : null;
+    return normalizeLibraryPage(await invokeCommand<unknown>('query_library', { query }), query.offset, query.limit ?? undefined);
+}
+
+/**
+ * Contadores de cabecera (#619) en una llamada APARTE de la primera página.
+ * Mismo cálculo que antes hacía `queryLibrary`: cada contador se calcula sin
+ * su propia dimensión. La vista los pide después de pintar las filas.
+ */
+export async function queryLibraryCounts(query: LibraryQuery): Promise<LibraryQueryCounts> {
+    const counts = asRecord(await invokeCommand<unknown>('query_library_counts', { query })) ?? {};
     return {
-        ...normalizeLibraryPage(raw, query.offset, query.limit ?? undefined),
-        counts: normalizedCounts,
+        total: asNumber(counts.total),
+        favorites: asNumber(counts.favorites),
+        downloaded: asNumber(counts.downloaded),
+        inPlaylists: asNumber(counts.inPlaylists, asNumber(counts.in_playlists)),
+        albums: asNumber(counts.albums),
+        artists: asNumber(counts.artists),
+        duplicates: asNumber(counts.duplicates),
+        quarantine: asNumber(counts.quarantine),
+        byService: asArray(counts.byService ?? counts.by_service).map((s) => {
+            const rec = asRecord(s) ?? {};
+            return {
+                serviceId: asNumber(rec.serviceId ?? rec.service_id),
+                serviceName: asString(rec.serviceName ?? rec.service_name, ''),
+                count: asNumber(rec.count),
+            };
+        }),
+        byAccount: asArray(counts.byAccount ?? counts.by_account).map((a) => {
+            const rec = asRecord(a) ?? {};
+            const displayName = rec.displayName ?? rec.display_name;
+            return {
+                accountId: asNumber(rec.accountId ?? rec.account_id),
+                displayName: displayName === null || displayName === undefined ? null : asString(displayName, ''),
+                serviceName: asString(rec.serviceName ?? rec.service_name, ''),
+                count: asNumber(rec.count),
+            };
+        }),
     };
 }
 
@@ -1703,6 +1706,7 @@ export async function reconcileDownloadsFromStorage(musicDirOverride?: string): 
 export const libraryApi = {
     getLibrary,
     queryLibrary,
+    queryLibraryCounts,
     queryLibraryAlbums,
     queryLibraryArtists,
     queryLibraryArtistTracks,

@@ -146,28 +146,36 @@ function installMocks() {
     const markRestored = () => {
         restored = true
     }
+    const modeTracks = (mode: string) => {
+        const live = [createTrack(1, 'Live')]
+        const partial = createTrack(3, 'Partial', !restored)
+        const gone = restored ? [] : [createTrack(2, 'Gone', true)]
+        const recovered = restored ? [createTrack(2, 'Gone')] : []
+        const tracks =
+            mode === 'only'
+                ? gone
+                : mode === 'include'
+                  ? [...live, ...gone, ...recovered, partial]
+                  : [...live, ...recovered, partial]
+        return { tracks, gone }
+    }
     mockInvoke((cmd, args) => {
         calls.push({ command: cmd, args })
         if (cmd === 'query_library') {
             const mode = String((args?.query as Record<string, unknown> | undefined)?.quarantine ?? 'exclude')
-            const live = [createTrack(1, 'Live')]
-            const partial = createTrack(3, 'Partial', !restored)
-            const gone = restored ? [] : [createTrack(2, 'Gone', true)]
-            const recovered = restored ? [createTrack(2, 'Gone')] : []
-            const tracks =
-                mode === 'only'
-                    ? gone
-                    : mode === 'include'
-                      ? [...live, ...gone, ...recovered, partial]
-                      : [...live, ...recovered, partial]
+            const { tracks } = modeTracks(mode)
             return {
                 tracks,
                 total: tracks.length,
                 offset: 0,
                 limit: 100,
                 has_more: false,
-                counts: counts(gone.length, tracks.length),
             }
+        }
+        if (cmd === 'query_library_counts') {
+            const mode = String((args?.query as Record<string, unknown> | undefined)?.quarantine ?? 'exclude')
+            const { tracks, gone } = modeTracks(mode)
+            return counts(gone.length, tracks.length)
         }
         if (cmd === 'get_library_track_detail') {
             return JSON.parse(JSON.stringify(detailFixture(Number(args?.trackId), restored)))

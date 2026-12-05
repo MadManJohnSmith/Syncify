@@ -15,9 +15,9 @@ use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 use syncify_tauri_lib::commands::library::restore_track_from_quarantine_inner;
 use syncify_tauri_lib::commands::library_query::{
-    get_track_detail, query_library, query_plan, CollectionFilter, DownloadStatusFilter,
-    DuplicatesFilter, LibraryQuery, LibrarySortKey, QualityBucketFilter, QuarantineMode,
-    SortDirection,
+    get_track_detail, query_library, query_library_counts, query_plan, CollectionFilter,
+    DownloadStatusFilter, DuplicatesFilter, LibraryQuery, LibrarySortKey, QualityBucketFilter,
+    QuarantineMode, SortDirection,
 };
 
 /// Crea un pool `:memory:` recién migrado.
@@ -493,8 +493,8 @@ async fn cinco_estados_de_descarga_en_la_fila_y_en_el_filtro() {
     ];
     assert_eq!(query_library(&pool, query).await.unwrap().total, 7);
 
-    let result = query_library(&pool, q()).await.unwrap();
-    assert_eq!(result.counts.as_ref().unwrap().downloaded, 3);
+    let counts = query_library_counts(&pool, q()).await.unwrap();
+    assert_eq!(counts.downloaded, 3);
 }
 
 #[tokio::test]
@@ -629,7 +629,6 @@ async fn paginacion_offset_limit_y_total_independiente() {
     let page1 = query_library(&pool, query.clone()).await.unwrap();
     assert_eq!(page1.total, 5);
     assert!(page1.has_more);
-    assert!(page1.counts.is_some());
 
     let mut query = q();
     query.limit = Some(2);
@@ -637,7 +636,6 @@ async fn paginacion_offset_limit_y_total_independiente() {
     let page2 = query_library(&pool, query.clone()).await.unwrap();
     assert_eq!(page2.total, 5); // el total no depende de la página
     assert!(page2.has_more);
-    assert!(page2.counts.is_none()); // al paginar no se recalculan contadores
 
     let mut query = q();
     query.limit = Some(2);
@@ -645,6 +643,10 @@ async fn paginacion_offset_limit_y_total_independiente() {
     let page3 = query_library(&pool, query).await.unwrap();
     assert_eq!(page3.total, 5);
     assert!(!page3.has_more);
+
+    // #619: los contadores se piden aparte y no dependen de la página.
+    let counts = query_library_counts(&pool, q()).await.unwrap();
+    assert_eq!(counts.total, 5);
 
     // Concatenar páginas no duplica ni pierde filas.
     let mut all: Vec<i64> = Vec::new();
@@ -678,9 +680,9 @@ async fn contadores_sin_su_propia_condicion() {
     let pool = seed().await;
     let mut query = q();
     query.account_ids = vec![1]; // A1: T1, T5, T6
-    let result = query_library(&pool, query).await.unwrap();
+    let result = query_library(&pool, query.clone()).await.unwrap();
     assert_eq!(result.total, 3);
-    let counts = result.counts.as_ref().unwrap();
+    let counts = query_library_counts(&pool, query).await.unwrap();
 
     // El contador de cuentas IGNORA el filtro de cuentas: cuenta sobre el
     // conjunto sin esa dimensión, así que A2 (3 pistas: T2 playlist, T3 y
@@ -698,9 +700,9 @@ async fn contadores_sin_su_propia_condicion() {
     // muestra los dos servicios sobre el conjunto filtrado por cuenta.
     let mut query = q();
     query.service_ids = vec![1]; // Spotify por fuentes: T1, T5, T6
-    let result = query_library(&pool, query).await.unwrap();
+    let result = query_library(&pool, query.clone()).await.unwrap();
     assert_eq!(result.total, 3);
-    let counts = result.counts.as_ref().unwrap();
+    let counts = query_library_counts(&pool, query).await.unwrap();
     let svc: Vec<(String, i64)> = counts
         .by_service
         .iter()
@@ -719,7 +721,7 @@ async fn contadores_sin_su_propia_condicion() {
 async fn contadores_por_cuenta_cuentan_pistas_distintas_y_suman_mas_que_el_global() {
     let pool = seed().await;
     let result = query_library(&pool, q()).await.unwrap();
-    let counts = result.counts.as_ref().unwrap();
+    let counts = query_library_counts(&pool, q()).await.unwrap();
     // Pistas DISTINTAS por cuenta (L00 deduplica las pertenencias espejo):
     // A1: T1 + T5 + T6 = 3 (T5 en le Y en playlist cuenta UNA);
     // A2: T2 + T3 + T5 = 3.
@@ -737,12 +739,15 @@ async fn contadores_por_cuenta_cuentan_pistas_distintas_y_suman_mas_que_el_globa
 }
 
 #[tokio::test]
-async fn contadores_solo_en_la_primera_pagina() {
+async fn contadores_se_piden_aparte_y_no_dependen_de_la_pagina() {
     let pool = seed().await;
     let mut query = q();
     query.offset = 2;
-    let result = query_library(&pool, query).await.unwrap();
-    assert!(result.counts.is_none());
+    // El resultado de la página ya no tiene el campo `counts` (el contrato
+    // lo eliminó en #619); el comando aparte devuelve los mismos valores
+    // aunque la consulta venga paginada.
+    let counts = query_library_counts(&pool, query).await.unwrap();
+    assert_eq!(counts.total, 5);
 }
 
 // ==========================================================================
@@ -907,7 +912,7 @@ async fn cuarentena_exclude_only_include_en_listas_y_contadores() {
         vec![1, 3, 6, 7]
     );
     let excluded = query_library(&pool, q()).await.unwrap();
-    let counts = excluded.counts.as_ref().unwrap();
+    let counts = query_library_counts(&pool, q()).await.unwrap();
     assert_eq!(counts.total, 4);
     assert_eq!(counts.favorites, 1, "el favorito marcado no cuenta");
     assert_eq!(
@@ -980,8 +985,8 @@ async fn cuarentena_exclude_only_include_en_listas_y_contadores() {
     );
     let mut only_query = q();
     only_query.quarantine = QuarantineMode::Only;
-    let only = query_library(&pool, only_query).await.unwrap();
-    let counts = only.counts.as_ref().unwrap();
+    let only = query_library(&pool, only_query.clone()).await.unwrap();
+    let counts = query_library_counts(&pool, only_query).await.unwrap();
     assert_eq!(counts.total, 4);
     assert_eq!(counts.favorites, 1);
     assert_eq!(
@@ -1033,12 +1038,12 @@ async fn cuarentena_exclude_only_include_en_listas_y_contadores() {
     assert_eq!(all_ids, (1..=8).collect::<Vec<_>>());
     let mut include_query = q();
     include_query.quarantine = QuarantineMode::Include;
-    let include = query_library(&pool, include_query).await.unwrap();
+    let include = query_library(&pool, include_query.clone()).await.unwrap();
     assert_eq!(include.total, 8);
-    assert_eq!(include.counts.as_ref().unwrap().favorites, 2);
+    let include_counts = query_library_counts(&pool, include_query).await.unwrap();
+    assert_eq!(include_counts.favorites, 2);
     assert_eq!(
-        include.counts.as_ref().unwrap().quarantine,
-        4,
+        include_counts.quarantine, 4,
         "el chip sigue contando solo el conjunto `only` en include"
     );
     let marked: Vec<i64> = include
@@ -1179,15 +1184,21 @@ async fn duplicados_filtro_y_contador_activos() {
     // ninguna pista y `exclude` las conserva todas; el contador es 0.
     let mut query = q();
     query.duplicates = Some(DuplicatesFilter::Only);
-    let only = query_library(&pool, query).await.unwrap();
+    let only = query_library(&pool, query.clone()).await.unwrap();
     assert_eq!(only.total, 0);
-    assert_eq!(only.counts.as_ref().unwrap().duplicates, 0);
+    assert_eq!(
+        query_library_counts(&pool, query).await.unwrap().duplicates,
+        0
+    );
 
     let mut query = q();
     query.duplicates = Some(DuplicatesFilter::Exclude);
-    let excluded = query_library(&pool, query).await.unwrap();
+    let excluded = query_library(&pool, query.clone()).await.unwrap();
     assert_eq!(excluded.total, 5);
-    assert_eq!(excluded.counts.as_ref().unwrap().duplicates, 0);
+    assert_eq!(
+        query_library_counts(&pool, query).await.unwrap().duplicates,
+        0
+    );
 }
 
 // ==========================================================================
@@ -1219,7 +1230,8 @@ async fn plan_de_consulta_incluye_la_pertenencia_viva() {
 async fn contador_de_albumes_cuenta_distintos_con_pistas_vivas() {
     let pool = seed().await;
     let result = query_library(&pool, q()).await.unwrap();
-    let counts = result.counts.unwrap();
+    let counts = query_library_counts(&pool, q()).await.unwrap();
+    assert_eq!(counts.total, result.total);
 
     // El fixture tiene UN álbum con pistas vivas: Nightfall (T1). T3 entra
     // por una pertenencia de álbum de L00 pero su fila `tracks` no tiene
@@ -1231,9 +1243,9 @@ async fn contador_de_albumes_cuenta_distintos_con_pistas_vivas() {
     // álbumes, no las pistas.
     let mut query = q();
     query.service_ids = vec![2];
-    let result = query_library(&pool, query).await.unwrap();
+    let result = query_library(&pool, query.clone()).await.unwrap();
     assert!(result.total > 0);
-    assert_eq!(result.counts.unwrap().albums, 0);
+    assert_eq!(query_library_counts(&pool, query).await.unwrap().albums, 0);
 }
 
 // ==========================================================================
@@ -1401,10 +1413,8 @@ async fn badge_de_playlist_cuenta_distintas_y_no_duplica_evidencia() {
         vec![1, 2, 5, 6]
     );
     assert_eq!(
-        query_library(&pool, in_playlist)
+        query_library_counts(&pool, in_playlist)
             .await
-            .unwrap()
-            .counts
             .unwrap()
             .in_playlists,
         4,

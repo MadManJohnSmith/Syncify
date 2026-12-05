@@ -52,8 +52,21 @@ function createTestTrack(id: number, title: string, download_status: LibraryTrac
     };
 }
 
+// #619: los contadores llegan en `query_library_counts`, no en la página.
+// `pageWithCounts` los deja listos para la llamada aparte.
+let lastCounts: Record<string, unknown> | null = null;
 function pageWithCounts(tracks: LibraryTrack[], counts: Record<string, unknown>) {
-    return { tracks, total: tracks.length, offset: 0, limit: 100, has_more: false, counts };
+    lastCounts = counts;
+    return { tracks, total: tracks.length, offset: 0, limit: 100, has_more: false };
+}
+
+function mockLibraryInvoke(handler: (cmd: string, args?: Record<string, unknown>) => unknown) {
+    mockInvoke((cmd, args) => {
+        if (cmd === 'query_library_counts') {
+            return handler(cmd, args) ?? lastCounts ?? {};
+        }
+        return handler(cmd, args);
+    });
 }
 
 async function mountLibrary(query: Record<string, string> = {}) {
@@ -84,11 +97,12 @@ async function mountLibrary(query: Record<string, string> = {}) {
 describe('LibraryHeaderChips — cinco chips de estado (L03 #100)', () => {
     beforeEach(() => {
         resetMocks()
+        lastCounts = null
         document.body.innerHTML = ''
     })
 
     it('renderiza los cinco chips con el total y los contadores de L01', async () => {
-        mockInvoke((cmd) => {
+        mockLibraryInvoke((cmd) => {
             if (cmd === 'query_library') {
                 return pageWithCounts([createTestTrack(1, 'One')], {
                     total: 31,
@@ -121,7 +135,8 @@ describe('LibraryHeaderChips — cinco chips de estado (L03 #100)', () => {
         // Al aplicar el chip la lista pasa a 2 y el chip DEBE seguir
         // mostrando 12 (contador sin su propia dimensión), no 2.
         const all = [createTestTrack(1, 'One', 'downloaded'), createTestTrack(2, 'Two', 'downloaded')];
-        mockInvoke((cmd, args) => {
+        lastCounts = { total: all.length, favorites: 0, downloaded: 12, inPlaylists: 0, albums: 0, byService: [], byAccount: [] };
+        mockLibraryInvoke((cmd, args) => {
             if (cmd === 'query_library') {
                 const q = (args?.query ?? {}) as { offset?: number; downloadStatuses?: string[] };
                 const filtered = q.downloadStatuses?.length
@@ -166,7 +181,7 @@ describe('LibraryHeaderChips — cinco chips de estado (L03 #100)', () => {
     });
 
     it('el chip Álbumes cuenta álbumes distintos y navega a su pestaña', async () => {
-        mockInvoke((cmd) => {
+        mockLibraryInvoke((cmd) => {
             if (cmd === 'query_library') {
                 return pageWithCounts([createTestTrack(1, 'One')], {
                     total: 1, favorites: 0, downloaded: 0, inPlaylists: 0, albums: 7, byService: [], byAccount: [],
@@ -190,7 +205,7 @@ describe('LibraryHeaderChips — cinco chips de estado (L03 #100)', () => {
     });
 
     it('el chip Artistas cuenta artistas distintos y navega a su pestaña', async () => {
-        mockInvoke((cmd) => {
+        mockLibraryInvoke((cmd) => {
             if (cmd === 'query_library') {
                 return pageWithCounts([createTestTrack(1, 'One')], {
                     total: 1, favorites: 0, downloaded: 0, inPlaylists: 0, albums: 4, artists: 9, byService: [], byAccount: [],
@@ -217,7 +232,7 @@ describe('LibraryHeaderChips — cinco chips de estado (L03 #100)', () => {
     // abrir la lista solo heredan texto y orden (sin estado de descarga,
     // calidad ni favoritos), y eso es lo que dice.
     it('el tooltip del chip Artistas dice qué estado viaja de verdad', async () => {
-        mockInvoke((cmd) => {
+        mockLibraryInvoke((cmd) => {
             if (cmd === 'query_library') {
                 return pageWithCounts([createTestTrack(1, 'One')], {
                     total: 1, favorites: 0, downloaded: 0, inPlaylists: 0, albums: 4, artists: 9, byService: [], byAccount: [],
@@ -236,7 +251,7 @@ describe('LibraryHeaderChips — cinco chips de estado (L03 #100)', () => {
 
     it('cuarentena aplica su modo con el contador real y duplicados filtra con el suyo', async () => {
         const queries: Record<string, unknown>[] = [];
-        mockInvoke((cmd, args) => {
+        mockLibraryInvoke((cmd, args) => {
             if (cmd === 'query_library') {
                 queries.push((args?.query ?? {}) as Record<string, unknown>);
                 return pageWithCounts([createTestTrack(1, 'One')], {
@@ -293,10 +308,11 @@ describe('LibraryHeaderChips — cinco chips de estado (L03 #100)', () => {
         expect(router.currentRoute.value.query.duplicates).toBe('only');
     });
 
-    it('el contador del chip aparece como — hasta que la primera página trae contadores', async () => {
-        // Página sin `counts` (contrato: solo offset 0 los trae): el chip no
-        // muestra un cero inventado.
-        mockInvoke((cmd) => {
+    it('el contador del chip aparece como — hasta que resuelven los contadores aparte (#619)', async () => {
+        // La página no trae contadores (#619) y la llamada aparte sigue
+        // pendiente: el chip no muestra un cero inventado.
+        mockLibraryInvoke((cmd) => {
+            if (cmd === 'query_library_counts') return new Promise(() => {});
             if (cmd === 'query_library') {
                 return { tracks: [createTestTrack(1, 'One')], total: 1, offset: 0, limit: 100, has_more: false };
             }
@@ -312,7 +328,7 @@ describe('LibraryHeaderChips — cinco chips de estado (L03 #100)', () => {
 
     it('el chip Descargadas escribe la dimensión en la consulta y en la URL', async () => {
         const queries: Record<string, unknown>[] = [];
-        mockInvoke((cmd, args) => {
+        mockLibraryInvoke((cmd, args) => {
             if (cmd === 'query_library') {
                 queries.push((args?.query ?? {}) as Record<string, unknown>);
                 return pageWithCounts([createTestTrack(1, 'One', 'downloaded')], {

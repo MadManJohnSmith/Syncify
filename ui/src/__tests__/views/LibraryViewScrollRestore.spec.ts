@@ -129,9 +129,9 @@ beforeEach(() => {
         offset,
         limit,
         has_more: offset + page.length < TOTAL,
-        counts: offset === 0 ? counts(TOTAL) : null,
       }
     }
+    if (cmd === 'query_library_counts') return counts(TOTAL)
     if (cmd === 'get_queue_stats') {
       return { total: 0, queued: 0, downloading: 0, completed: 0, failed: 0, paused: 0 }
     }
