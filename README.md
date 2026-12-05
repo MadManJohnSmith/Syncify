@@ -14,8 +14,8 @@ Plexamp, or any player you love.
 **[⬇ Download the latest release](https://github.com/MadManJohnSmith/Syncify/releases/latest)**
 · [Build from source](#building-from-source) · [Documentation](docs/README.en.md)
 
-> **Release status (2026-12-03):** The features below are released in
-> [Syncify v0.6.3](https://github.com/MadManJohnSmith/Syncify/releases/tag/v0.6.3),
+> **Release status (2026-12-05):** The features below are released in
+> [Syncify v0.6.4](https://github.com/MadManJohnSmith/Syncify/releases/tag/v0.6.4),
 > a small stabilisation release on the way out of beta. The download link above
 > points to it. See [verification and limitations](#verification-and-limitations)
 > for what has not been verified in a real environment.
@@ -262,16 +262,16 @@ notes which tracks found no source instead of silently skipping them.
 **Is the app finished?**
 
 No, and this page does not claim so. Syncify is pre-1.0, and the features
-above are released in v0.6.3. The release does not establish the real-world
+above are released in v0.6.4. The release does not establish the real-world
 behaviour listed under [verification and limitations](#verification-and-limitations).
 
 ### Verification and limitations
 
 Released as
-[v0.6.3](https://github.com/MadManJohnSmith/Syncify/releases/tag/v0.6.3)
-(2026-12-03). The release gate only lets a tag exist on a SHA with a green CI
+[v0.6.4](https://github.com/MadManJohnSmith/Syncify/releases/tag/v0.6.4)
+(2026-12-05). The release gate only lets a tag exist on a SHA with a green CI
 run, so the tag cannot point to a commit that failed it; notes in
-[the v0.6.3 release notes](docs/historico/RELEASE_NOTES_v0.6.3.md). What the
+[the v0.6.4 release notes](docs/historico/RELEASE_NOTES_v0.6.4.md). What the
 release and the green CI do **not** prove — each item tracked as its own
 verification ticket:
 
@@ -283,8 +283,9 @@ verification ticket:
 - **Live network paths.** The maintainer exercised Spotify and Tidal sign-in,
   library sync and Tidal downloads (FLAC, verified with `flac -t`) with real
   accounts on Linux. **Not yet verified with real accounts after this release:**
-  Qobuz sign-in and downloads (the login detection was fixed in this version),
-  Deezer, SoundCloud and Apple Music. Provider enrichment against real
+  Qobuz downloads (the sign-in was verified with a real account in this version;
+  downloads worked in earlier releases but are not re-checked), Deezer,
+  SoundCloud and Apple Music. Provider enrichment against real
   services (MusicBrainz, Last.fm, AcoustID) is only partly exercised.
 - **Lyrics endpoints.** The 12-source catalogue was re-verified against live
   endpoints on 2026-11-14, without credentials (see the
