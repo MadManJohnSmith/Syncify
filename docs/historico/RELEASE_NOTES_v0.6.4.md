@@ -13,9 +13,11 @@ nuevas.
 - **Qobuz inicia sesión de nuevo.** En la 0.6.3 la ventana de login podía
   capturar un valor que no era el token de la API (un JWT de la página), darse
   por terminada al abrirse la pestaña de términos y condiciones, y la cuenta
-  fallaba con «did not provide API token». Ahora solo se acepta un token
-  utilizable y la ventana espera a tenerlo. Verificado con una cuenta real de
-  Qobuz en Linux (#612, #613).
+  fallaba con «did not provide API token». Ahora la ventana descarta los
+  valores que no tienen forma de token (JSON, JWT, vacíos o demasiado cortos) y
+  espera a uno que sí la tenga; no comprueba por sí misma que el token sea
+  válido. Verificado con una cuenta real de Qobuz en Linux: el login completa
+  y la sincronización arranca (#612, #613).
 
 ## Reproductor
 
@@ -31,8 +33,9 @@ nuevas.
 
 - **Limpiar filas completadas sin fichero.** Si el fichero de una descarga
   completada ya no existe en disco, Descargas ofrece una acción explícita para
-  retirar esas filas (y «Reintentar fallidas» vuelve a encolarlas), sin tocar tu
-  biblioteca de música (#618).
+  retirar esas filas, sin tocar tu biblioteca de música (#618). «Reintentar
+  fallidas» sigue reencolando solo las descargas que fallaron, no estas filas
+  completadas sin fichero.
 
 ## Limitaciones conocidas
 
