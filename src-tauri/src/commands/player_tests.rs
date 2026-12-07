@@ -964,59 +964,47 @@ impl FrontierBench {
 
 #[tokio::test]
 async fn seek_within_frontier_goes_straight_to_engine() {
-    let bench = frontier_bench(true).await;
-    let app = &bench.app;
+    // (destino del seek, ¿queda aparcado tras la frontera?)
+    for (target, parked) in [(11.0_f64, false), (3.0, false), (11.5, true)] {
+        let bench = frontier_bench(true).await;
+        let app = &bench.app;
 
-    // Frontera 12.0: el gate es `sec > frontier - 1.0`, así que 11.0 va directo.
-    player_seek(
-        app.handle().clone(),
-        app.state::<PlayerState>(),
-        app.state::<StreamCacheState>(),
-        11.0,
-    )
-    .expect("seek directo");
-    assert_eq!(engine_position(app), Duration::from_secs_f64(11.0));
-    assert_eq!(engine_state(app), EngineState::Playing);
-    assert_eq!(bench.session.take_pending_seek(), None);
-    assert!(!bench.session.paused_for_buffer.load(Ordering::SeqCst));
+        player_seek(
+            app.handle().clone(),
+            app.state::<PlayerState>(),
+            app.state::<StreamCacheState>(),
+            target,
+        )
+        .expect(if parked {
+            "seek aparcado"
+        } else {
+            "seek directo"
+        });
 
-    // Y un seek cualquiera por debajo de la frontera, igual.
-    player_seek(
-        app.handle().clone(),
-        app.state::<PlayerState>(),
-        app.state::<StreamCacheState>(),
-        3.0,
-    )
-    .expect("seek directo");
-    assert_eq!(engine_position(app), Duration::from_secs_f64(3.0));
-}
+        if !parked {
+            // Frontera 12.0: el gate es `sec > frontier - 1.0`, así que un
+            // destino por debajo va directo al motor.
+            assert_eq!(engine_position(app), Duration::from_secs_f64(target));
+            assert_eq!(engine_state(app), EngineState::Playing);
+            assert_eq!(bench.session.take_pending_seek(), None);
+            assert!(!bench.session.paused_for_buffer.load(Ordering::SeqCst));
+        } else {
+            // Frontera 12.0 < 11.5 + 3.0: sigue aparcado y pausado por buffer.
+            bench.guard();
+            assert_eq!(engine_state(app), EngineState::Paused);
+            assert_eq!(engine_position(app), Duration::ZERO);
+            assert!(bench.session.paused_for_buffer.load(Ordering::SeqCst));
 
-#[tokio::test]
-async fn ticker_applies_pending_seek_when_frontier_reaches_target_plus_three() {
-    let bench = frontier_bench(true).await;
-    let app = &bench.app;
-    player_seek(
-        app.handle().clone(),
-        app.state::<PlayerState>(),
-        app.state::<StreamCacheState>(),
-        11.5,
-    )
-    .expect("seek aparcado");
-
-    // Frontera 12.0 < 11.5 + 3.0: sigue aparcado y pausado por buffer.
-    bench.guard();
-    assert_eq!(engine_state(app), EngineState::Paused);
-    assert_eq!(engine_position(app), Duration::ZERO);
-    assert!(bench.session.paused_for_buffer.load(Ordering::SeqCst));
-
-    // Margen congelado: destino + 3.0 = 14.5; la frontera lo alcanza y el
-    // seek se aplica, con reanudación (el usuario buscaba sonando).
-    bench.set_frontier(725);
-    bench.guard();
-    assert_eq!(engine_position(app), Duration::from_secs_f64(11.5));
-    assert_eq!(engine_state(app), EngineState::Playing);
-    assert_eq!(bench.session.take_pending_seek(), None);
-    assert!(!bench.session.paused_for_buffer.load(Ordering::SeqCst));
+            // Margen congelado: destino + 3.0 = 14.5; la frontera lo alcanza y
+            // el seek se aplica, con reanudación (el usuario buscaba sonando).
+            bench.set_frontier(725);
+            bench.guard();
+            assert_eq!(engine_position(app), Duration::from_secs_f64(target));
+            assert_eq!(engine_state(app), EngineState::Playing);
+            assert_eq!(bench.session.take_pending_seek(), None);
+            assert!(!bench.session.paused_for_buffer.load(Ordering::SeqCst));
+        }
+    }
 }
 
 #[tokio::test]
@@ -1042,41 +1030,43 @@ async fn pending_seek_does_not_resume_if_user_sought_while_paused() {
 }
 
 #[tokio::test]
-async fn guard_pauses_playback_exactly_five_seconds_before_frontier() {
+async fn guard_pauses_five_seconds_before_frontier_and_resumes_ten_after() {
     let bench = frontier_bench(true).await;
     let app = &bench.app;
 
-    // Posición 6.9: aún fuera del margen (frontera 12.0 - 5.0 = 7.0).
-    bench.clock.advance(Duration::from_secs_f64(6.9));
-    bench.guard();
-    assert_eq!(engine_state(app), EngineState::Playing);
-    assert!(!bench.session.paused_for_buffer.load(Ordering::SeqCst));
+    // (avance del reloj en s, frontera a fijar, estado esperado,
+    //  paused_for_buffer esperado si el caso lo afirma)
+    let cases: [(f64, Option<u64>, EngineState, Option<bool>); 4] = [
+        // Posición 6.9: aún fuera del margen (frontera 12.0 - 5.0 = 7.0).
+        (6.9, None, EngineState::Playing, Some(false)),
+        // Posición 7.0: pausa por buffer exactamente en el margen de 5 s.
+        (0.1, None, EngineState::Paused, Some(true)),
+        // Reanudar exige frontera >= posición + 10.0 (17.0); con 16.9 no.
+        (0.0, Some(845), EngineState::Paused, None),
+        (0.0, Some(850), EngineState::Playing, Some(false)),
+    ];
 
-    // Posición 7.0: pausa por buffer exactamente en el margen de 5 s.
-    bench.clock.advance(Duration::from_secs_f64(0.1));
-    bench.guard();
-    assert_eq!(engine_state(app), EngineState::Paused);
-    assert!(bench.session.paused_for_buffer.load(Ordering::SeqCst));
+    for (advance, frontier, expected_state, expected_buffer) in cases {
+        if advance > 0.0 {
+            bench.clock.advance(Duration::from_secs_f64(advance));
+        }
+        if let Some(bytes) = frontier {
+            bench.set_frontier(bytes);
+        }
+        bench.guard();
+        assert_eq!(engine_state(app), expected_state);
+        if let Some(expected) = expected_buffer {
+            assert_eq!(
+                bench.session.paused_for_buffer.load(Ordering::SeqCst),
+                expected
+            );
+        }
+    }
 }
 
-#[tokio::test]
-async fn guard_resumes_when_frontier_passes_position_plus_ten() {
-    let bench = frontier_bench(true).await;
-    let app = &bench.app;
-    bench.clock.advance(Duration::from_secs_f64(7.0));
-    bench.guard();
-    assert_eq!(engine_state(app), EngineState::Paused);
-
-    // Reanudar exige frontera >= posición + 10.0 (17.0); con 16.9 no.
-    bench.set_frontier(845);
-    bench.guard();
-    assert_eq!(engine_state(app), EngineState::Paused);
-
-    bench.set_frontier(850);
-    bench.guard();
-    assert_eq!(engine_state(app), EngineState::Playing);
-    assert!(!bench.session.paused_for_buffer.load(Ordering::SeqCst));
-}
+// ---------------------------------------------------------------------------
+// 2b. Espera acotada del seek pendiente y relleno (Fase C, Q4)
+// ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
 // 2b. Espera acotada del seek pendiente y relleno (Fase C, Q4)
@@ -1115,142 +1105,117 @@ async fn primed_download_on(
 }
 
 #[tokio::test]
-async fn stalled_pending_seek_refills_once_over_range_and_completes() {
-    let clock = VirtualClock::new();
-    let db = test_db().await;
-    let total = 1024 * 1024;
-    let body = wav_prefix(WAV_SAMPLE_RATE, total, total);
-    let (_gate_tx, gate_rx) = tokio::sync::oneshot::channel::<()>();
-    let server = spawn_fake_stream_server(
-        Some(total),
-        body.clone(),
-        vec![
-            // Conexión 1: 320 KiB (prime en el piso de 256 KiB) y estancamiento.
-            vec![ServerStep::Send(320 * 1024), ServerStep::Wait(gate_rx)],
+async fn stalled_pending_seek_refill_ends_in_completion_or_typed_error() {
+    // (nombre, ¿el relleno completa la caché?)
+    for completes in [true, false] {
+        let clock = VirtualClock::new();
+        let db = test_db().await;
+        let total = 1024 * 1024;
+        let body = wav_prefix(WAV_SAMPLE_RATE, total, total);
+        let (_gate_tx, gate_rx) = tokio::sync::oneshot::channel::<()>();
+        let (_gate2_tx, gate2_rx) = tokio::sync::oneshot::channel::<()>();
+        let refill_steps = if completes {
             // Conexión 2: la petición Range del relevo sirve el resto entero.
-            vec![],
-        ],
-    )
-    .await;
-    let (resolver, resolve_calls) = fake_resolver(server.url.clone());
-    let app = mock_player_app_with_resolver(db, &clock, Some(resolver));
-
-    let download = primed_download_on(&app, server).await;
-    let session = download.session.clone();
-
-    // El usuario buscaba sonando: el seek se aparca tras la frontera.
-    player_resume(app.state::<PlayerState>()).expect("resume");
-    player_seek(
-        app.handle().clone(),
-        app.state::<PlayerState>(),
-        app.state::<StreamCacheState>(),
-        40.0,
-    )
-    .expect("seek aparcado");
-    assert!(session.paused_for_buffer.load(Ordering::SeqCst));
-    assert!(session.take_resume_after_seek(), "buscaba sonando");
-    session.set_resume_after_seek(true);
-
-    // Ventana completa sin progreso: el guard pide el relleno.
-    session.age_stall_watch(STREAM_PENDING_SEEK_TIMEOUT + Duration::from_millis(100));
-    assert!(matches!(frontier_step(&app), FrontierOutcome::StallRefill));
-    assert!(session.refill_attempted_for_test());
-
-    spawn_stall_refill(app.handle().clone(), session.clone())
-        .await
-        .expect("relleno termina");
-    // El relleno devuelto es el spawn del relevo: esperar a que complete.
-    wait_until(
-        || marker_path_of(&download.cache_path).exists(),
-        "caché completada por el relevo",
-    )
-    .await;
-
-    assert_eq!(download.server.request_count(), 2, "GET inicial + Range");
-    assert_eq!(resolve_calls.load(Ordering::SeqCst), 1);
-    let range_header = download.server.headers_of(1);
-    assert!(
-        range_header
-            .to_ascii_lowercase()
-            .contains("range: bytes=327680-"),
-        "el relevo parte del byte escrito: {range_header}"
-    );
-    assert_eq!(
-        std::fs::read(&download.cache_path).expect("caché final"),
-        body,
-        "sin duplicación de bytes: el fichero final es exactamente el cuerpo"
-    );
-    assert!(stream_cache::read_complete_cache(&download.cache_path).is_some());
-
-    // Con la caché completa, el seek aparcado se sirve y se reanuda.
-    assert!(matches!(frontier_step(&app), FrontierOutcome::State(_)));
-    assert_eq!(engine_position(&app), Duration::from_secs_f64(40.0));
-    assert_eq!(engine_state(&app), EngineState::Playing);
-    assert!(!session.paused_for_buffer.load(Ordering::SeqCst));
-}
-
-#[tokio::test]
-async fn stalled_pending_seek_after_refill_ends_in_typed_error() {
-    let clock = VirtualClock::new();
-    let db = test_db().await;
-    let total = 1024 * 1024;
-    let body = wav_prefix(WAV_SAMPLE_RATE, total, total);
-    let (_gate_tx, gate_rx) = tokio::sync::oneshot::channel::<()>();
-    let (_gate2_tx, gate2_rx) = tokio::sync::oneshot::channel::<()>();
-    let server = spawn_fake_stream_server(
-        Some(total),
-        body,
-        vec![
-            vec![ServerStep::Send(320 * 1024), ServerStep::Wait(gate_rx)],
+            vec![]
+        } else {
             // El relleno por Range entrega 4 KiB y vuelve a estancarse.
-            vec![ServerStep::Send(4 * 1024), ServerStep::Wait(gate2_rx)],
-        ],
-    )
-    .await;
-    let (resolver, resolve_calls) = fake_resolver(server.url.clone());
-    let app = mock_player_app_with_resolver(db, &clock, Some(resolver));
+            vec![ServerStep::Send(4 * 1024), ServerStep::Wait(gate2_rx)]
+        };
+        let server = spawn_fake_stream_server(
+            Some(total),
+            body.clone(),
+            vec![
+                // Conexión 1: 320 KiB (prime en el piso de 256 KiB) y estancamiento.
+                vec![ServerStep::Send(320 * 1024), ServerStep::Wait(gate_rx)],
+                refill_steps,
+            ],
+        )
+        .await;
+        let (resolver, resolve_calls) = fake_resolver(server.url.clone());
+        let app = mock_player_app_with_resolver(db, &clock, Some(resolver));
 
-    let download = primed_download_on(&app, server).await;
-    let session = download.session.clone();
-    player_resume(app.state::<PlayerState>()).expect("resume");
-    player_seek(
-        app.handle().clone(),
-        app.state::<PlayerState>(),
-        app.state::<StreamCacheState>(),
-        40.0,
-    )
-    .expect("seek aparcado");
-
-    // Primera ventana sin progreso -> relleno; el relleno mueve 4 KiB.
-    session.age_stall_watch(STREAM_PENDING_SEEK_TIMEOUT + Duration::from_millis(100));
-    assert!(matches!(frontier_step(&app), FrontierOutcome::StallRefill));
-    spawn_stall_refill(app.handle().clone(), session.clone())
-        .await
-        .expect("relleno termina");
-    wait_until(
-        || session.downloaded_bytes.load(Ordering::SeqCst) == 320 * 1024 + 4 * 1024,
-        "el relleno entregó sus 4 KiB",
-    )
-    .await;
-
-    // El guard observa ese progreso y reinicia la ventana acotada.
-    assert!(matches!(frontier_step(&app), FrontierOutcome::Quiet));
-
-    // Segunda ventana sin progreso: error tipado y estado de error.
-    session.age_stall_watch(STREAM_PENDING_SEEK_TIMEOUT + Duration::from_millis(100));
-    let outcome = frontier_step(&app);
-    match outcome {
-        FrontierOutcome::State(payload) => {
-            assert_eq!(payload.error, Some(StreamFillError::StillStalled.message()));
-            assert_eq!(payload.pending_seek_sec, None);
-            assert!(!payload.buffering);
+        let download = primed_download_on(&app, server).await;
+        let session = download.session.clone();
+        // El usuario buscaba sonando: el seek se aparca tras la frontera.
+        player_resume(app.state::<PlayerState>()).expect("resume");
+        player_seek(
+            app.handle().clone(),
+            app.state::<PlayerState>(),
+            app.state::<StreamCacheState>(),
+            40.0,
+        )
+        .expect("seek aparcado");
+        if completes {
+            assert!(session.paused_for_buffer.load(Ordering::SeqCst));
+            assert!(session.take_resume_after_seek(), "buscaba sonando");
+            session.set_resume_after_seek(true);
         }
-        other => panic!("se esperaba el estado de error tipado, fue {other:?}"),
+
+        // Ventana completa sin progreso: el guard pide el relleno.
+        session.age_stall_watch(STREAM_PENDING_SEEK_TIMEOUT + Duration::from_millis(100));
+        assert!(matches!(frontier_step(&app), FrontierOutcome::StallRefill));
+        assert!(session.refill_attempted_for_test());
+
+        spawn_stall_refill(app.handle().clone(), session.clone())
+            .await
+            .expect("relleno termina");
+
+        if completes {
+            // El relleno devuelto es el spawn del relevo: esperar a que complete.
+            wait_until(
+                || marker_path_of(&download.cache_path).exists(),
+                "caché completada por el relevo",
+            )
+            .await;
+
+            assert_eq!(download.server.request_count(), 2, "GET inicial + Range");
+            assert_eq!(resolve_calls.load(Ordering::SeqCst), 1);
+            let range_header = download.server.headers_of(1);
+            assert!(
+                range_header
+                    .to_ascii_lowercase()
+                    .contains("range: bytes=327680-"),
+                "el relevo parte del byte escrito: {range_header}"
+            );
+            assert_eq!(
+                std::fs::read(&download.cache_path).expect("caché final"),
+                body,
+                "sin duplicación de bytes: el fichero final es exactamente el cuerpo"
+            );
+            assert!(stream_cache::read_complete_cache(&download.cache_path).is_some());
+
+            // Con la caché completa, el seek aparcado se sirve y se reanuda.
+            assert!(matches!(frontier_step(&app), FrontierOutcome::State(_)));
+            assert_eq!(engine_position(&app), Duration::from_secs_f64(40.0));
+            assert_eq!(engine_state(&app), EngineState::Playing);
+            assert!(!session.paused_for_buffer.load(Ordering::SeqCst));
+        } else {
+            wait_until(
+                || session.downloaded_bytes.load(Ordering::SeqCst) == 320 * 1024 + 4 * 1024,
+                "el relleno entregó sus 4 KiB",
+            )
+            .await;
+
+            // El guard observa ese progreso y reinicia la ventana acotada.
+            assert!(matches!(frontier_step(&app), FrontierOutcome::Quiet));
+
+            // Segunda ventana sin progreso: error tipado y estado de error.
+            session.age_stall_watch(STREAM_PENDING_SEEK_TIMEOUT + Duration::from_millis(100));
+            let outcome = frontier_step(&app);
+            match outcome {
+                FrontierOutcome::State(payload) => {
+                    assert_eq!(payload.error, Some(StreamFillError::StillStalled.message()));
+                    assert_eq!(payload.pending_seek_sec, None);
+                    assert!(!payload.buffering);
+                }
+                other => panic!("se esperaba el estado de error tipado, fue {other:?}"),
+            }
+            assert!(session.is_canceled());
+            assert!(session.take_pending_seek().is_none());
+            assert_eq!(download.server.request_count(), 2);
+            assert_eq!(resolve_calls.load(Ordering::SeqCst), 1);
+        }
     }
-    assert!(session.is_canceled());
-    assert!(session.take_pending_seek().is_none());
-    assert_eq!(download.server.request_count(), 2);
-    assert_eq!(resolve_calls.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
@@ -1488,73 +1453,66 @@ fn fmp4_fixture() -> (Vec<u8>, Vec<Vec<u8>>) {
 }
 
 #[tokio::test]
-async fn catalog_401_at_open_re_resolves_once_and_succeeds() {
-    let clock = VirtualClock::new();
+async fn catalog_401_at_open_re_resolves_once_and_only_the_first_recovers() {
     let total = 1024 * 1024;
     let body = wav_prefix(WAV_SAMPLE_RATE, total, total);
-    let server = spawn_fake_stream_server(
-        Some(total),
-        body,
-        vec![
-            vec![ServerStep::Reject(401)],
-            vec![ServerStep::Send(total as usize), ServerStep::Finish],
-        ],
-    )
-    .await;
-    let (resolver, resolve_calls) = fake_resolver(server.url.clone());
-    let app = mock_player_app_with_resolver(test_db().await, &clock, Some(resolver));
-    let cache_root = tempfile::tempdir().unwrap();
-    set_cache_override(&app, cache_root.path());
 
-    let result = load_track(&app, 1, true, 0.9)
-        .await
-        .expect("carga con re-resolución");
-    assert_eq!(result.seq, 1);
-    assert!(result.stream.is_some());
-    assert_eq!(
-        resolve_calls.load(Ordering::SeqCst),
-        2,
-        "una re-resolución tras el 401"
-    );
-    assert_eq!(server.request_count(), 2, "GET 401 + GET correcto");
+    for succeeds in [true, false] {
+        let clock = VirtualClock::new();
+        let steps = if succeeds {
+            vec![
+                vec![ServerStep::Reject(401)],
+                vec![ServerStep::Send(total as usize), ServerStep::Finish],
+            ]
+        } else {
+            vec![vec![ServerStep::Reject(401)], vec![ServerStep::Reject(401)]]
+        };
+        let server = spawn_fake_stream_server(Some(total), body.clone(), steps).await;
+        let (resolver, resolve_calls) = fake_resolver(server.url.clone());
+        let app = mock_player_app_with_resolver(test_db().await, &clock, Some(resolver));
+        let cache_root = tempfile::tempdir().unwrap();
+        set_cache_override(&app, cache_root.path());
 
-    let cache_path = cache_root.path().join("track-1-qobuz-24bit-192000hz.flac");
-    wait_until(
-        || marker_path_of(&cache_path).exists(),
-        "caché completada tras el reintento",
-    )
-    .await;
-    assert_eq!(engine_loaded_path(&app), Some(cache_path));
-    assert_eq!(engine_state(&app), EngineState::Playing);
-}
+        if succeeds {
+            let result = load_track(&app, 1, true, 0.9)
+                .await
+                .expect("carga con re-resolución");
+            assert_eq!(result.seq, 1);
+            assert!(result.stream.is_some());
+        } else {
+            let err = load_track(&app, 1, true, 1.0)
+                .await
+                .expect_err("dos 401: error como hoy");
+            assert!(
+                err.starts_with("El proveedor rechazó el stream (HTTP 401"),
+                "mensaje congelado del fallo final: {err}"
+            );
+        }
+        assert_eq!(
+            resolve_calls.load(Ordering::SeqCst),
+            2,
+            "una re-resolución tras el 401"
+        );
+        assert_eq!(server.request_count(), 2, "GET 401 + GET correcto");
 
-#[tokio::test]
-async fn second_catalog_401_terminates_with_error_as_today() {
-    let clock = VirtualClock::new();
-    let server = spawn_fake_stream_server(
-        Some(1024),
-        vec![0u8; 1024],
-        vec![vec![ServerStep::Reject(401)], vec![ServerStep::Reject(401)]],
-    )
-    .await;
-    let (resolver, resolve_calls) = fake_resolver(server.url.clone());
-    let app = mock_player_app_with_resolver(test_db().await, &clock, Some(resolver));
-
-    let err = load_track(&app, 1, true, 1.0)
-        .await
-        .expect_err("dos 401: error como hoy");
-    assert!(
-        err.starts_with("El proveedor rechazó el stream (HTTP 401"),
-        "mensaje congelado del fallo final: {err}"
-    );
-    assert_eq!(resolve_calls.load(Ordering::SeqCst), 2);
-    assert_eq!(server.request_count(), 2);
-    assert_eq!(
-        core_mut(&app, |core| core.seq),
-        0,
-        "el fallo del GET no publica generación"
-    );
-    assert!(app.state::<StreamCacheState>().current().is_none());
+        if succeeds {
+            let cache_path = cache_root.path().join("track-1-qobuz-24bit-192000hz.flac");
+            wait_until(
+                || marker_path_of(&cache_path).exists(),
+                "caché completada tras el reintento",
+            )
+            .await;
+            assert_eq!(engine_loaded_path(&app), Some(cache_path));
+            assert_eq!(engine_state(&app), EngineState::Playing);
+        } else {
+            assert_eq!(
+                core_mut(&app, |core| core.seq),
+                0,
+                "el fallo del GET no publica generación"
+            );
+            assert!(app.state::<StreamCacheState>().current().is_none());
+        }
+    }
 }
 
 #[tokio::test]
@@ -1681,85 +1639,73 @@ fn flac_body_and_prefix(n: usize) -> (Vec<u8>, Vec<u8>, u64) {
 }
 
 #[tokio::test]
-async fn progressive_partial_resumes_by_range_from_the_byte_received() {
-    let clock = VirtualClock::new();
-    let (body, prefix, _audio_millis) = flac_body_and_prefix(2);
-    let total = body.len() as u64;
-    let server = spawn_fake_stream_server(Some(total), body.clone(), vec![vec![]]).await;
-    let (resolver, resolve_calls) = fake_resolver(server.url.clone());
-    let app = mock_player_app_with_resolver(test_db().await, &clock, Some(resolver));
-    let cache_root = tempfile::tempdir().unwrap();
-    set_cache_override(&app, cache_root.path());
-    let cache_path = cache_root.path().join("track-1-qobuz-24bit-192000hz.flac");
-    std::fs::write(&cache_path, &prefix).expect("parcial previo al crash");
+async fn progressive_partial_resumes_only_with_a_valid_header() {
+    let (flac_body, flac_prefix, _audio_millis) = flac_body_and_prefix(2);
+    let wav_body = wav_prefix(WAV_SAMPLE_RATE, 1024 * 1024, 1024 * 1024);
 
-    let result = load_track(&app, 1, false, 1.0)
-        .await
-        .expect("carga reanudando el parcial");
-    assert!(result.stream.is_some());
-    assert_eq!(resolve_calls.load(Ordering::SeqCst), 1);
-    assert_eq!(server.request_count(), 1, "una sola petición, con Range");
-    assert!(
-        server
-            .headers_of(0)
-            .to_ascii_lowercase()
-            .contains(&format!("range: bytes={}-", prefix.len())),
-        "el GET parte del byte recibido: {}",
-        server.headers_of(0)
-    );
+    // (nombre, cuerpo servido, parcial previo, ¿se reanuda por Range?)
+    let cases = vec![
+        ("parcial válido", flac_body, flac_prefix, true),
+        (
+            "cabecera inválida",
+            wav_body,
+            // Un parcial que no es audio (una página de error guardada, por ejemplo).
+            b"<html>503 Service Unavailable</html>".to_vec(),
+            false,
+        ),
+    ];
 
-    wait_until(
-        || marker_path_of(&cache_path).exists(),
-        "caché completada tras la reanudación",
-    )
-    .await;
-    assert_eq!(
-        std::fs::read(&cache_path).expect("caché final"),
-        body,
-        "sin duplicación de bytes: la reanudación continúa exactamente en el parcial"
-    );
-    assert!(stream_cache::read_complete_cache(&cache_path).is_some());
-}
+    for (name, body, partial, resumes) in cases {
+        let clock = VirtualClock::new();
+        let total = body.len() as u64;
+        let steps = if resumes {
+            vec![vec![]]
+        } else {
+            vec![vec![ServerStep::Send(total as usize), ServerStep::Finish]]
+        };
+        let server = spawn_fake_stream_server(Some(total), body.clone(), steps).await;
+        let (resolver, resolve_calls) = fake_resolver(server.url.clone());
+        let app = mock_player_app_with_resolver(test_db().await, &clock, Some(resolver));
+        let cache_root = tempfile::tempdir().unwrap();
+        set_cache_override(&app, cache_root.path());
+        let cache_path = cache_root.path().join("track-1-qobuz-24bit-192000hz.flac");
+        std::fs::write(&cache_path, &partial).expect("parcial previo al crash");
 
-#[tokio::test]
-async fn progressive_partial_with_invalid_header_is_discarded_and_redownloaded() {
-    let clock = VirtualClock::new();
-    let total = 1024 * 1024;
-    let body = wav_prefix(WAV_SAMPLE_RATE, total, total);
-    let server = spawn_fake_stream_server(
-        Some(total),
-        body.clone(),
-        vec![vec![ServerStep::Send(total as usize), ServerStep::Finish]],
-    )
-    .await;
-    let (resolver, resolve_calls) = fake_resolver(server.url.clone());
-    let app = mock_player_app_with_resolver(test_db().await, &clock, Some(resolver));
-    let cache_root = tempfile::tempdir().unwrap();
-    set_cache_override(&app, cache_root.path());
-    let cache_path = cache_root.path().join("track-1-qobuz-24bit-192000hz.flac");
-    // Un parcial que no es audio (una página de error guardada, por ejemplo).
-    std::fs::write(&cache_path, b"<html>503 Service Unavailable</html>").expect("parcial basura");
+        let result = load_track(&app, 1, false, 1.0)
+            .await
+            .expect("carga con el parcial previo");
+        assert!(result.stream.is_some(), "{name}");
+        assert_eq!(resolve_calls.load(Ordering::SeqCst), 1, "{name}");
+        assert_eq!(server.request_count(), 1, "{name}");
 
-    load_track(&app, 1, false, 1.0)
-        .await
-        .expect("carga descartando el parcial inválido");
-    assert_eq!(resolve_calls.load(Ordering::SeqCst), 1);
-    assert_eq!(server.request_count(), 1);
-    assert!(
-        !server.headers_of(0).to_ascii_lowercase().contains("range:"),
-        "el parcial inválido no se reanuda: {}",
-        server.headers_of(0)
-    );
-    wait_until(
-        || marker_path_of(&cache_path).exists(),
-        "caché completada desde cero",
-    )
-    .await;
-    assert_eq!(
-        std::fs::read(&cache_path).expect("caché final"),
-        body,
-        "la descarga desde cero no hereda la cola del parcial"
-    );
+        let headers = server.headers_of(0).to_ascii_lowercase();
+        if resumes {
+            assert!(
+                headers.contains(&format!("range: bytes={}-", partial.len())),
+                "{name}: el GET parte del byte recibido: {headers}"
+            );
+        } else {
+            assert!(
+                !headers.contains("range:"),
+                "{name}: el parcial inválido no se reanuda: {headers}"
+            );
+        }
+
+        wait_until(
+            || marker_path_of(&cache_path).exists(),
+            "caché completada tras el parcial",
+        )
+        .await;
+        assert_eq!(
+            std::fs::read(&cache_path).expect("caché final"),
+            body,
+            "{name}: sin duplicación ni herencia de bytes del parcial"
+        );
+        assert!(
+            stream_cache::read_complete_cache(&cache_path).is_some(),
+            "{name}"
+        );
+    }
 }
 
 #[tokio::test]

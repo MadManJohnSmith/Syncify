@@ -405,110 +405,109 @@ async fn test_fault_injection_boundary_g_and_h_after_promotion_before_db_commit(
     assert_eq!(dl_count, 1, "Must never duplicate downloads row");
 }
 
-#[tokio::test]
-async fn test_fault_injection_boundary_i_and_j_repair_crash() {
-    let temp = TempDir::new().unwrap();
-    let db_path = temp.path().join("fault_i_j.db");
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect(&format!("sqlite:{}?mode=rwc", db_path.display()))
-        .await
-        .unwrap();
-
-    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
-
-    // Boundary I/J: Catalog/Metadata repair crashed mid-operation
-    let entry = OperationJournalEntry {
-        operation_id: "op-fault-ij-01".to_string(),
-        operation_type: OperationType::CatalogIdentityRepair,
-        entity_id: Some("99".to_string()),
-        account_id: None,
-        track_id: Some(99),
-        download_id: Some(1),
-        provider: None,
-        phase: OperationPhase::Persist,
-        attempt: 1,
-        started_at: "".to_string(),
-        checkpoint_at: "".to_string(),
-        status: OperationStatus::Persisting,
-        input_identity: None,
-        expected_output_path: Some("/fake/path.flac".to_string()),
-        staging_path: None,
-        file_baseline: Some(r#"{"input_sha256":"abc123"}"#.to_string()),
-        db_transaction_state: Some("in_progress".to_string()),
-        rollback_state: None,
-        error_taxonomy: None,
-        retry_policy: None,
-        result_summary: None,
-    };
-
-    create_operation_journal(&pool, &entry).await.unwrap();
-
-    let summary = reconcile_startup_operations(&pool, Some(temp.path()))
-        .await
-        .unwrap();
-    assert_eq!(summary.active_operations_found, 1);
-
-    let journal_status: String =
-        sqlx::query_scalar("SELECT status FROM operation_journal WHERE operation_id = ?")
-            .bind("op-fault-ij-01")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(journal_status, "rolled_back");
+/// Qué contador del resumen afirma cada caso de la tabla.
+enum ExpectedSummary {
+    Active(usize),
+    Retryable(usize),
 }
 
 #[tokio::test]
-async fn test_fault_injection_boundary_k_l_m_import_and_enrichment_crash() {
-    let temp = TempDir::new().unwrap();
-    let db_path = temp.path().join("fault_k_l_m.db");
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect(&format!("sqlite:{}?mode=rwc", db_path.display()))
-        .await
-        .unwrap();
+async fn test_fault_injection_boundaries_are_reconciled_by_type_and_phase() {
+    // (nombre, entrada del journal, contador esperado, estado final)
+    let cases: Vec<(&str, OperationJournalEntry, ExpectedSummary, &str)> = vec![
+        // Boundary I/J: Catalog/Metadata repair crashed mid-operation.
+        (
+            "reparación de catálogo",
+            OperationJournalEntry {
+                operation_id: "op-fault-ij-01".to_string(),
+                operation_type: OperationType::CatalogIdentityRepair,
+                entity_id: Some("99".to_string()),
+                account_id: None,
+                track_id: Some(99),
+                download_id: Some(1),
+                provider: None,
+                phase: OperationPhase::Persist,
+                attempt: 1,
+                started_at: "".to_string(),
+                checkpoint_at: "".to_string(),
+                status: OperationStatus::Persisting,
+                input_identity: None,
+                expected_output_path: Some("/fake/path.flac".to_string()),
+                staging_path: None,
+                file_baseline: Some(r#"{"input_sha256":"abc123"}"#.to_string()),
+                db_transaction_state: Some("in_progress".to_string()),
+                rollback_state: None,
+                error_taxonomy: None,
+                retry_policy: None,
+                result_summary: None,
+            },
+            ExpectedSummary::Active(1),
+            "rolled_back",
+        ),
+        // Boundary K/L: Service Sync / Playlist Import crash.
+        (
+            "import de playlist",
+            OperationJournalEntry {
+                operation_id: "op-fault-klm-01".to_string(),
+                operation_type: OperationType::ServiceSync,
+                entity_id: Some("spotify-playlist-10".to_string()),
+                account_id: Some(1),
+                track_id: None,
+                download_id: None,
+                provider: Some("spotify".to_string()),
+                phase: OperationPhase::Persist,
+                attempt: 1,
+                started_at: "".to_string(),
+                checkpoint_at: "".to_string(),
+                status: OperationStatus::Started,
+                input_identity: Some(r#"{"playlist_id":"spotify-playlist-10"}"#.to_string()),
+                expected_output_path: None,
+                staging_path: None,
+                file_baseline: None,
+                db_transaction_state: None,
+                rollback_state: None,
+                error_taxonomy: None,
+                retry_policy: Some("immediate".to_string()),
+                result_summary: None,
+            },
+            ExpectedSummary::Retryable(1),
+            "interrupted",
+        ),
+    ];
 
-    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
-
-    // Boundary K/L: Service Sync / Playlist Import crash
-    let entry = OperationJournalEntry {
-        operation_id: "op-fault-klm-01".to_string(),
-        operation_type: OperationType::ServiceSync,
-        entity_id: Some("spotify-playlist-10".to_string()),
-        account_id: Some(1),
-        track_id: None,
-        download_id: None,
-        provider: Some("spotify".to_string()),
-        phase: OperationPhase::Persist,
-        attempt: 1,
-        started_at: "".to_string(),
-        checkpoint_at: "".to_string(),
-        status: OperationStatus::Started,
-        input_identity: Some(r#"{"playlist_id":"spotify-playlist-10"}"#.to_string()),
-        expected_output_path: None,
-        staging_path: None,
-        file_baseline: None,
-        db_transaction_state: None,
-        rollback_state: None,
-        error_taxonomy: None,
-        retry_policy: Some("immediate".to_string()),
-        result_summary: None,
-    };
-
-    create_operation_journal(&pool, &entry).await.unwrap();
-
-    let summary = reconcile_startup_operations(&pool, Some(temp.path()))
-        .await
-        .unwrap();
-    assert_eq!(summary.interrupted_retryable_count, 1);
-
-    let journal_status: String =
-        sqlx::query_scalar("SELECT status FROM operation_journal WHERE operation_id = ?")
-            .bind("op-fault-klm-01")
-            .fetch_one(&pool)
+    for (index, (name, entry, expected_summary, expected_status)) in cases.into_iter().enumerate() {
+        let temp = TempDir::new().unwrap();
+        let db_path = temp.path().join(format!("fault_{index}.db"));
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect(&format!("sqlite:{}?mode=rwc", db_path.display()))
             .await
             .unwrap();
-    assert_eq!(journal_status, "interrupted");
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+
+        let operation_id = entry.operation_id.clone();
+        create_operation_journal(&pool, &entry).await.unwrap();
+
+        let summary = reconcile_startup_operations(&pool, Some(temp.path()))
+            .await
+            .unwrap();
+        match expected_summary {
+            ExpectedSummary::Active(expected) => {
+                assert_eq!(summary.active_operations_found, expected, "{name}")
+            }
+            ExpectedSummary::Retryable(expected) => {
+                assert_eq!(summary.interrupted_retryable_count, expected, "{name}")
+            }
+        }
+
+        let journal_status: String =
+            sqlx::query_scalar("SELECT status FROM operation_journal WHERE operation_id = ?")
+                .bind(&operation_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(journal_status, expected_status, "{name}");
+    }
 }
 
 // ============================================================================

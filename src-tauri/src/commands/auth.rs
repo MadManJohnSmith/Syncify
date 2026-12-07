@@ -2341,43 +2341,67 @@ mod auth_security_tests {
     use super::*;
 
     #[test]
-    fn test_qobuz_browser_session_marker_is_not_an_account_identity() {
+    fn qobuz_identity_checks_are_case_insensitive_and_reject_partial_identities() {
+        enum Check {
+            CacheMatches(Option<&'static str>, Option<&'static str>, bool),
+            ExternalUserId(
+                &'static str,
+                serde_json::Value,
+                Option<&'static str>,
+                Option<&'static str>,
+            ),
+        }
+
         let first = serde_json::json!({"username": "first@qobuz.test"});
         let second = serde_json::json!({"username": "second@qobuz.test"});
-        assert_eq!(
-            login_external_user_id("qobuz", &first, Some("browser_session")),
-            Some("first@qobuz.test".to_string())
-        );
-        assert_eq!(
-            login_external_user_id("qobuz", &second, Some("browser_session")),
-            Some("second@qobuz.test".to_string())
-        );
-        assert_eq!(
-            login_external_user_id("qobuz", &first, Some("stable-id")),
-            Some("stable-id".to_string())
-        );
-        assert_eq!(
-            login_external_user_id("qobuz", &serde_json::json!({}), Some("browser_session")),
-            None
-        );
-        assert_eq!(
-            login_external_user_id("tidal", &first, Some("tidal-id")),
-            Some("tidal-id".to_string())
-        );
-    }
 
-    #[test]
-    fn qobuz_fallback_secrets_require_a_matching_login_identity() {
-        assert!(qobuz_cache_matches_login(
-            Some("alice@example.org"),
-            Some("ALICE@example.org")
-        ));
-        assert!(!qobuz_cache_matches_login(
-            Some("bob@example.org"),
-            Some("alice@example.org")
-        ));
-        assert!(!qobuz_cache_matches_login(Some("bob@example.org"), None));
-        assert!(!qobuz_cache_matches_login(None, Some("alice@example.org")));
+        let cases = vec![
+            // El email coincide sin distinguir mayúsculas…
+            Check::CacheMatches(Some("alice@example.org"), Some("ALICE@example.org"), true),
+            // …pero un email distinto o ausente a un lado no casa.
+            Check::CacheMatches(Some("bob@example.org"), Some("alice@example.org"), false),
+            Check::CacheMatches(Some("bob@example.org"), None, false),
+            Check::CacheMatches(None, Some("alice@example.org"), false),
+            Check::ExternalUserId(
+                "qobuz",
+                first.clone(),
+                Some("browser_session"),
+                Some("first@qobuz.test"),
+            ),
+            Check::ExternalUserId(
+                "qobuz",
+                second,
+                Some("browser_session"),
+                Some("second@qobuz.test"),
+            ),
+            Check::ExternalUserId("qobuz", first.clone(), Some("stable-id"), Some("stable-id")),
+            Check::ExternalUserId(
+                "qobuz",
+                serde_json::json!({}),
+                Some("browser_session"),
+                None,
+            ),
+            Check::ExternalUserId("tidal", first, Some("tidal-id"), Some("tidal-id")),
+        ];
+
+        for case in cases {
+            match case {
+                Check::CacheMatches(bridge, cached, expected) => {
+                    assert_eq!(
+                        qobuz_cache_matches_login(bridge, cached),
+                        expected,
+                        "{bridge:?} vs {cached:?}"
+                    );
+                }
+                Check::ExternalUserId(service, data, provider_id, expected) => {
+                    assert_eq!(
+                        login_external_user_id(service, &data, provider_id),
+                        expected.map(str::to_string),
+                        "{service} {data}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -2422,19 +2446,94 @@ mod auth_security_tests {
     // ── Ruta de identidad de cuentas ─────────────────────────────────────────
 
     #[test]
-    fn visible_display_name_never_shows_a_provider_identifier() {
-        // Contrato de la ruta de identidad: el id numérico que devuelve el
-        // puente Qobuz y el marcador de sesión jamás llegan a la UI.
-        for opaque in ["123456789", "browser_session", "0123456789abcdef"] {
-            let name = sanitize_visible_display_name(Some(opaque), None, || "Qobuz User".into());
-            assert_ne!(name, opaque);
-            assert!(name.contains("Qobuz"));
+    fn visible_display_names_never_show_a_provider_identifier() {
+        const BASE62: &str = "smedjan12AB4cQ5dEfGhIj";
+
+        #[derive(Clone, Copy)]
+        enum Call {
+            Generic(Option<&'static str>),
+            Spotify(Option<&'static str>, Option<&'static str>),
         }
-        // Un nombre real sí se conserva.
-        assert_eq!(
-            sanitize_visible_display_name(Some("Ana Ruiz"), None, || "Qobuz User".into()),
-            "Ana Ruiz"
-        );
+        impl Call {
+            fn run(self) -> String {
+                match self {
+                    Call::Generic(candidate) => {
+                        sanitize_visible_display_name(candidate, None, || "Qobuz User".into())
+                    }
+                    Call::Spotify(candidate, provider_id) => {
+                        spotify_visible_display_name(candidate, provider_id)
+                    }
+                }
+            }
+        }
+
+        #[derive(Clone, Copy)]
+        enum Expected {
+            Exact(&'static str),
+            Fallback {
+                contains: &'static str,
+                differs_from: &'static str,
+            },
+            SameAs(Call),
+        }
+
+        // Tabla de ids opacos: numérico, marcador de sesión, hexadecimal y el
+        // base62 de Spotify, más los nombres reales que sí se conservan.
+        let cases = [
+            (
+                Call::Generic(Some("123456789")),
+                Expected::Fallback {
+                    contains: "Qobuz",
+                    differs_from: "123456789",
+                },
+            ),
+            (
+                Call::Generic(Some("browser_session")),
+                Expected::Fallback {
+                    contains: "Qobuz",
+                    differs_from: "browser_session",
+                },
+            ),
+            (
+                Call::Generic(Some("0123456789abcdef")),
+                Expected::Fallback {
+                    contains: "Qobuz",
+                    differs_from: "0123456789abcdef",
+                },
+            ),
+            (Call::Generic(Some("Ana Ruiz")), Expected::Exact("Ana Ruiz")),
+            (
+                Call::Spotify(None, Some(BASE62)),
+                Expected::Exact("Spotify User"),
+            ),
+            (
+                Call::Spotify(Some("  Alan Turing "), Some(BASE62)),
+                Expected::Exact("Alan Turing"),
+            ),
+            (
+                Call::Spotify(Some(BASE62), Some(BASE62)),
+                Expected::Exact("Spotify User"),
+            ),
+            (
+                Call::Spotify(Some(BASE62), Some("")),
+                Expected::SameAs(Call::Spotify(Some(BASE62), None)),
+            ),
+        ];
+
+        for (call, expected) in cases {
+            let actual = call.run();
+            match expected {
+                Expected::Exact(name) => assert_eq!(actual, name),
+                Expected::Fallback {
+                    contains,
+                    differs_from,
+                } => {
+                    assert_ne!(actual, differs_from);
+                    assert!(actual.contains(contains), "{actual}");
+                }
+                Expected::SameAs(other) => assert_eq!(actual, other.run()),
+            }
+        }
     }
 
     /// El email del proveedor siempre gana, y el inyectado por el brazo Qobuz
@@ -2474,32 +2573,6 @@ mod auth_security_tests {
         let data = serde_json::json!({ "user_id": "1", "username": "not-an-email" });
         let injected = data.clone();
         assert_eq!(login_email(&data, &injected), None);
-    }
-
-    /// El id base62 de Spotify no es ni numérico ni hexadecimal, así que el
-    /// saneado genérico no lo detecta: el login PKCE lo usaba como nombre cuando
-    /// el perfil no tenía `display_name` escrito a mano.
-    #[test]
-    fn spotify_visible_display_name_never_shows_a_provider_base62_id() {
-        let base62_id = "smedjan12AB4cQ5dEfGhIj";
-        assert_eq!(
-            spotify_visible_display_name(None, Some(base62_id)),
-            "Spotify User",
-            "sin display_name nunca se cae en el id del proveedor"
-        );
-        assert_eq!(
-            spotify_visible_display_name(Some("  Alan Turing "), Some(base62_id)),
-            "Alan Turing"
-        );
-        // El propio id servido como display_name tampoco es nombre humano.
-        assert_eq!(
-            spotify_visible_display_name(Some(base62_id), Some(base62_id)),
-            "Spotify User"
-        );
-        assert_eq!(
-            spotify_visible_display_name(Some(base62_id), Some("")),
-            spotify_visible_display_name(Some(base62_id), None),
-        );
     }
 }
 

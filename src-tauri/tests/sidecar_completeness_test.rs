@@ -251,65 +251,70 @@ async fn test_materialize_missing_lrc_sidecar() {
 }
 
 #[tokio::test]
-async fn test_materialize_missing_covers_from_embedded_m4a() {
-    let pool = init_test_db().await;
-    let temp_dir = TempDir::new().expect("temp dir");
-    let album_dir = temp_dir.path().join("Artist - Album");
-    std::fs::create_dir_all(&album_dir).expect("create album dir");
+async fn test_cover_propagation_by_layout() {
+    // (nombre, subdirectorio del disco, niveles que deben tener cover.jpg)
+    let layouts: [(&str, Option<&str>, &[&str]); 2] = [
+        ("directorio único", None, &[""]),
+        ("multi-disco", Some("Disc 1"), &["Disc 1", ""]),
+    ];
 
-    let m4a_path = album_dir.join("01 Track.m4a");
-    let synthetic_jpeg = create_synthetic_jpeg(600, 600);
-    create_test_m4a_with_cover(&m4a_path, Some(&synthetic_jpeg));
+    for (name, disc, expected_levels) in layouts {
+        let pool = init_test_db().await;
+        let temp_dir = TempDir::new().expect("temp dir");
+        let album_root = temp_dir.path().join("Artist - Album");
+        let track_dir = match disc {
+            Some(disc) => album_root.join(disc),
+            None => album_root.clone(),
+        };
+        std::fs::create_dir_all(&track_dir).expect("create track dir");
 
-    // Confirm cover.jpg does not exist before materialization
-    let cover_jpg = album_dir.join("cover.jpg");
-    assert!(!cover_jpg.exists(), "cover.jpg must not exist before test");
+        let m4a_path = track_dir.join("01 Track.m4a");
+        let synthetic_jpeg = create_synthetic_jpeg(500, 500);
+        create_test_m4a_with_cover(&m4a_path, Some(&synthetic_jpeg));
 
-    // Insert database records
-    sqlx::query("INSERT INTO albums (id, title, cover_art_url) VALUES (1, 'Album', NULL)")
-        .execute(&pool)
-        .await
-        .unwrap();
+        sqlx::query("INSERT INTO albums (id, title, cover_art_url) VALUES (1, 'Album', NULL)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO tracks (id, album_id, title) VALUES (1, 1, 'Track')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO downloads (id, track_id, file_path) VALUES (1, 1, ?)")
+            .bind(m4a_path.to_str().unwrap())
+            .execute(&pool)
+            .await
+            .unwrap();
 
-    sqlx::query("INSERT INTO tracks (id, album_id, title) VALUES (1, 1, 'Track')")
-        .execute(&pool)
-        .await
-        .unwrap();
+        let result = materialize_missing_covers_pool(&pool, None)
+            .await
+            .expect("Materialize covers failed");
+        assert_eq!(result.scanned_albums, 1, "{name}");
+        assert_eq!(result.materialized_from_embedded, 1, "{name}");
+        assert_eq!(result.already_present, 0, "{name}");
 
-    sqlx::query("INSERT INTO downloads (id, track_id, file_path) VALUES (1, 1, ?)")
-        .bind(m4a_path.to_str().unwrap())
-        .execute(&pool)
-        .await
-        .unwrap();
+        for level in expected_levels {
+            let cover = if level.is_empty() {
+                album_root.join("cover.jpg")
+            } else {
+                album_root.join(level).join("cover.jpg")
+            };
+            assert!(cover.exists(), "{name}: falta cover.jpg en {cover:?}");
+            assert_eq!(
+                std::fs::read(&cover).unwrap(),
+                synthetic_jpeg,
+                "{name}: bytes de {cover:?}"
+            );
+        }
 
-    // Run cover materializer
-    let result = materialize_missing_covers_pool(&pool, None)
-        .await
-        .expect("Materialize covers failed");
-
-    assert_eq!(result.scanned_albums, 1);
-    assert_eq!(result.materialized_from_embedded, 1);
-    assert_eq!(result.already_present, 0);
-
-    // Verify cover.jpg on disk
-    assert!(
-        cover_jpg.exists(),
-        "cover.jpg must be materialized from embedded covr atom"
-    );
-    let disk_cover_bytes = std::fs::read(&cover_jpg).expect("read materialized cover.jpg");
-    assert_eq!(
-        disk_cover_bytes, synthetic_jpeg,
-        "Materialized cover bytes must match embedded artwork"
-    );
-
-    // Idempotency check: Subsequent run must detect already_present
-    let second_run = materialize_missing_covers_pool(&pool, None)
-        .await
-        .expect("Second run failed");
-
-    assert_eq!(second_run.scanned_albums, 1);
-    assert_eq!(second_run.already_present, 1);
-    assert_eq!(second_run.materialized_from_embedded, 0);
+        // Idempotencia: una segunda pasada detecta el cover ya presente.
+        let second_run = materialize_missing_covers_pool(&pool, None)
+            .await
+            .expect("Second run failed");
+        assert_eq!(second_run.scanned_albums, 1, "{name}");
+        assert_eq!(second_run.already_present, 1, "{name}");
+        assert_eq!(second_run.materialized_from_embedded, 0, "{name}");
+    }
 }
 
 #[tokio::test]
@@ -369,54 +374,6 @@ async fn test_symfonium_animated_cover_invariant_never_overwritten() {
         !cover_jpg.exists(),
         "cover.jpg must NOT be generated when valid animated cover.webp is present"
     );
-}
-
-#[tokio::test]
-async fn test_multidisc_cover_propagation() {
-    let pool = init_test_db().await;
-    let temp_dir = TempDir::new().expect("temp dir");
-    let album_root = temp_dir.path().join("Pink Floyd - The Wall");
-    let disc1_dir = album_root.join("Disc 1");
-    std::fs::create_dir_all(&disc1_dir).expect("create disc1 dir");
-
-    let m4a_path = disc1_dir.join("01 In the Flesh.m4a");
-    let synthetic_jpeg = create_synthetic_jpeg(500, 500);
-    create_test_m4a_with_cover(&m4a_path, Some(&synthetic_jpeg));
-
-    sqlx::query("INSERT INTO albums (id, title, cover_art_url) VALUES (1, 'The Wall', NULL)")
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    sqlx::query("INSERT INTO tracks (id, album_id, title) VALUES (1, 1, 'In the Flesh')")
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    sqlx::query("INSERT INTO downloads (id, track_id, file_path) VALUES (1, 1, ?)")
-        .bind(m4a_path.to_str().unwrap())
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    let result = materialize_missing_covers_pool(&pool, None)
-        .await
-        .expect("Materialize covers failed");
-
-    assert_eq!(result.materialized_from_embedded, 1);
-
-    // Both Disc 1 and album root must now possess cover.jpg
-    let disc_cover = disc1_dir.join("cover.jpg");
-    let root_cover = album_root.join("cover.jpg");
-
-    assert!(disc_cover.exists(), "Disc 1 must have cover.jpg");
-    assert!(
-        root_cover.exists(),
-        "Album root must have propagated cover.jpg"
-    );
-
-    assert_eq!(std::fs::read(&disc_cover).unwrap(), synthetic_jpeg);
-    assert_eq!(std::fs::read(&root_cover).unwrap(), synthetic_jpeg);
 }
 
 #[test]
