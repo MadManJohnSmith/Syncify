@@ -143,11 +143,15 @@ class PackageDebBehaviorTests(unittest.TestCase):
     # Camino feliz
     # ═══════════════════════════════════════════════════════
 
-    def test_injects_python_beside_up_scripts_and_repacks_with_root_owner_group(self):
+    # ═══════════════════════════════════════════════════════
+    # Inyeccion + md5sums regenerado, verificado contra fixture
+    # ═══════════════════════════════════════════════════════
+
+    def test_md5sums_regenerated_matches_fixture_exactly(self):
         proc = self._run()
         self.assertEqual(proc.returncode, 0, proc.stderr)
-
         tree = self._extract_repacked()
+
         injected = tree / "usr" / "lib" / "syncify" / "_up_" / "python"
         # python/ HERMANO del _up_/scripts: el candidate que acepta
         # cmd_utils::packaged_python_candidates.
@@ -161,15 +165,6 @@ class PackageDebBehaviorTests(unittest.TestCase):
         # --root-owner-group (propietario root:root, no el del builder).
         self.assertEqual(len(self._read_invocations()), 2, self._read_invocations())
         self.assertIn("--root-owner-group", self._read_invocations()[1])
-
-    # ═══════════════════════════════════════════════════════
-    # md5sums regenerado, verificado contra fixture
-    # ═══════════════════════════════════════════════════════
-
-    def test_md5sums_regenerated_matches_fixture_exactly(self):
-        proc = self._run()
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        tree = self._extract_repacked()
 
         actual = (tree / "DEBIAN" / "md5sums").read_text(encoding="utf-8")
 

@@ -113,23 +113,24 @@ describe('RepairHistoryModal', () => {
 
     await flushPromises();
 
+    // Las filas visibles se identifican por su repair_id, no por texto suelto
+    // del contenedor entero.
+    const visibleRepairIds = () =>
+      wrapper.findAll('.repair-history-card').map(card => card.text().match(/rep_dl_\d+_\d+/)?.[0]);
+
     // Filter by Result: success
     const select = wrapper.find('select');
     await select.setValue('success');
-
-    expect(wrapper.text()).toContain('rep_dl_918_1724123456000');
-    expect(wrapper.text()).not.toContain('rep_dl_919_1724123499000');
+    expect(visibleRepairIds()).toEqual(['rep_dl_918_1724123456000']);
 
     // Filter by Result: failed
     await select.setValue('failed');
-    expect(wrapper.text()).not.toContain('rep_dl_918_1724123456000');
-    expect(wrapper.text()).toContain('rep_dl_919_1724123499000');
+    expect(visibleRepairIds()).toEqual(['rep_dl_919_1724123499000']);
 
     // Reset filter and search by query
     await select.setValue('all');
     const searchInput = wrapper.find('input[type="text"]');
     await searchInput.setValue('Airbag');
-    expect(wrapper.text()).toContain('rep_dl_918_1724123456000');
-    expect(wrapper.text()).not.toContain('rep_dl_919_1724123499000');
+    expect(visibleRepairIds()).toEqual(['rep_dl_918_1724123456000']);
   });
 });

@@ -113,14 +113,13 @@ describe('KeepAlive acotado — volver no remonta (FE-PERF-01)', () => {
     const { wrapper, router } = await mountAppWithRouter()
 
     await navigate(router, '/album/1')
-    const callsAtFirstVisit = ipcCalls.length
     await navigate(router, '/dashboard')
     await navigate(router, '/album/1')
     await flushPromises()
 
-    // Fuera del include: la segunda visita remonta la vista de nuevo y hace
-    // al menos una llamada IPC nueva de carga.
-    expect(ipcCalls.length).toBeGreaterThan(callsAtFirstVisit)
+    // Fuera del include: la segunda visita remonta la vista y vuelve a cargar
+    // el álbum exactamente una vez más (2 en total, no una caché reutilizada).
+    expect(countCalls('get_album')).toBe(2)
     wrapper.unmount()
   })
 })

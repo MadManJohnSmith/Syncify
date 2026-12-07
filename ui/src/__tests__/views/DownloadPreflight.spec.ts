@@ -135,6 +135,16 @@ describe('Download Preflight & Safe Batch Enqueuing (S138A)', () => {
             });
 
             expect(invokeCalls[0].cmd).toBe('enqueue_eligible_batch');
+            // Los args exactos que cruzan el puente, no solo el eco del mock.
+            expect(invokeCalls[0].args).toEqual({
+                trackIds: [1, 2, 3],
+                priority: undefined,
+                qualityPreference: 'hires',
+                serviceName: undefined,
+                strictQuality: false,
+                allowFallback: true,
+                smartStudioOrigin: undefined,
+            });
             expect(res.submitted).toBe(3);
             expect(res.added).toBe(2);
             expect(res.skipped).toBe(1);

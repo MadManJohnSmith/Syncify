@@ -176,18 +176,22 @@ describe('account snapshots and distinct account rows', () => {
 
 describe('account identity resolution (pure helpers)', () => {
 
-  it('never treats a browser session, cookie or token placeholder as identity', () => {
-    for (const value of ['browser_session', 'browser session', 'cookies', 'cookie_jar', 'session_token', 'bearer']) {
-      expect(isOpaqueIdentityString(value)).toBe(true)
+  it.each([
+    { value: 'browser_session', opaque: true, checksDisplay: true },
+    { value: 'browser session', opaque: true, checksDisplay: true },
+    { value: 'cookies', opaque: true, checksDisplay: true },
+    { value: 'cookie_jar', opaque: true, checksDisplay: true },
+    { value: 'session_token', opaque: true, checksDisplay: true },
+    { value: 'bearer', opaque: true, checksDisplay: true },
+    { value: 'sp_dc=abc123', opaque: false, checksDisplay: false },
+    { value: 'arl 0f1e2d3c', opaque: false, checksDisplay: false },
+    { value: 'auth_token:42', opaque: false, checksDisplay: false },
+  ])('rejects credential-like email slots (sp_dc/arl/auth token prefixes) ($value)', ({ value, opaque, checksDisplay }) => {
+    if (opaque) expect(isOpaqueIdentityString(value)).toBe(true)
+    if (checksDisplay) {
       expect(resolveAccountIdentity({ display_name: value, email: null }).label).toBe(NO_IDENTITY_LABEL)
-      expect(resolveAccountIdentity({ display_name: null, email: value }).label).toBe(NO_IDENTITY_LABEL)
     }
-  })
-
-  it('rejects credential-like email slots (sp_dc/arl/auth token prefixes)', () => {
-    for (const value of ['sp_dc=abc123', 'arl 0f1e2d3c', 'auth_token:42']) {
-      expect(resolveAccountIdentity({ display_name: null, email: value }).label).toBe(NO_IDENTITY_LABEL)
-    }
+    expect(resolveAccountIdentity({ display_name: null, email: value }).label).toBe(NO_IDENTITY_LABEL)
   })
 
   it('drops the generic service fallback so the email stays the principal label', () => {
