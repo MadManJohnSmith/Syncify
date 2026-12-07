@@ -84,18 +84,45 @@ pub async fn refresh_planner_stats(pool: &DbPool) {
     }
 }
 
+/// Pragmas de la app, aplicados a cada conexión del pool y a la sonda inicial.
+async fn apply_connection_pragmas(conn: &mut sqlx::SqliteConnection) -> Result<(), sqlx::Error> {
+    conn.execute("PRAGMA foreign_keys = ON;").await?;
+    conn.execute("PRAGMA journal_mode = WAL;").await?; // Better concurrency
+    conn.execute("PRAGMA busy_timeout = 30000;").await?; // 30 second timeout for parallel imports
+    conn.execute("PRAGMA wal_autocheckpoint = 1000;").await?; // Checkpoint every 1000 pages
+    Ok(())
+}
+
 /// Pool con los pragmas de la app en cada conexión.
 pub async fn connect_pool(db_url: &str) -> Result<DbPool, sqlx::Error> {
+    // Sonda de una sola conexión antes de crear el pool: si un pragma falla
+    // (p. ej. SQLITE_FULL al activar WAL con el disco lleno), el pool reintenta
+    // `after_connect` hasta agotar `acquire_timeout` y solo devuelve un
+    // `PoolTimedOut` genérico que oculta la causa real. Solo se adelanta el
+    // error de disco lleno: un bloqueo (otra instancia migrando) sigue el
+    // camino de reintentos del pool, como siempre.
+    let options: SqliteConnectOptions = db_url.parse()?;
+    match sqlx::SqliteConnection::connect_with(&options).await {
+        Ok(mut probe) => {
+            let pragmas = apply_connection_pragmas(&mut probe).await;
+            let _ = probe.close().await;
+            if let Err(error) = pragmas {
+                if is_disk_full_error(&error) {
+                    return Err(error);
+                }
+            }
+        }
+        Err(error) if is_disk_full_error(&error) => return Err(error),
+        Err(_) => {}
+    }
+
     SqlitePoolOptions::new()
         .max_connections(10) // Increase pool size for concurrent operations
         .acquire_timeout(std::time::Duration::from_secs(10)) // Timeout on pool acquire
         // Enable foreign key enforcement on EVERY connection
         .after_connect(|conn, _meta| {
             Box::pin(async move {
-                conn.execute("PRAGMA foreign_keys = ON;").await?;
-                conn.execute("PRAGMA journal_mode = WAL;").await?; // Better concurrency
-                conn.execute("PRAGMA busy_timeout = 30000;").await?; // 30 second timeout for parallel imports
-                conn.execute("PRAGMA wal_autocheckpoint = 1000;").await?; // Checkpoint every 1000 pages
+                apply_connection_pragmas(conn).await?;
                 tracing::debug!("SQLite pragmas enabled");
                 Ok(())
             })
@@ -837,6 +864,54 @@ mod tests {
         ));
     }
 
+    /// #559: disco lleno (SQLITE_FULL / ENOSPC) no es corrupción ni bloqueo, y
+    /// debe reconocerse también cuando llega envuelto en `MigrateError`.
+    #[test]
+    fn s559_classifies_disk_full_errors() {
+        let io_full = || {
+            sqlx::Error::Io(std::io::Error::new(
+                std::io::ErrorKind::StorageFull,
+                "no space left on device",
+            ))
+        };
+        assert!(is_disk_full_error(&io_full()));
+        assert!(is_disk_full_error(&MigrateError::Execute(io_full()).into()));
+        assert!(is_disk_full_message(
+            "error returned from database: (code: 13) database or disk is full"
+        ));
+        assert!(is_disk_full_message(
+            "SQLITE_FULL: database or disk is full"
+        ));
+
+        // Ni corrupción ni bloqueo: cada clase tiene su propio camino.
+        assert!(!is_disk_full_error(&sqlx::Error::PoolTimedOut));
+        assert!(!is_disk_full_error(&sqlx::Error::RowNotFound));
+        assert!(!is_disk_full_error(&sqlx::Error::Protocol(
+            "malformed database".to_string()
+        )));
+        assert!(!is_corruption_error(&io_full()));
+    }
+
+    /// #559: el aviso de disco lleno nombra la causa y la ruta de la BD.
+    #[test]
+    fn s559_disk_full_notice_names_the_cause_and_the_database_path() {
+        let path = Path::new("/home/u/.local/share/com.syncify.app/syncify.db");
+        let message = disk_full_error_description(path);
+        assert!(
+            message.contains(&path.display().to_string()),
+            "el aviso debe incluir la ruta de la BD: {message}"
+        );
+        let lower = message.to_lowercase();
+        assert!(
+            lower.contains("disco") && lower.contains("espacio"),
+            "el aviso debe nombrar el disco lleno / sin espacio: {message}"
+        );
+        assert!(
+            lower.contains("no se ha modificado"),
+            "el aviso debe tranquilizar sobre la BD: {message}"
+        );
+    }
+
     #[tokio::test]
     async fn log04_read_only_persisted_settings_and_fallback() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1058,6 +1133,42 @@ pub fn is_corruption_error(error: &sqlx::Error) -> bool {
         },
         _ => false,
     }
+}
+
+/// Reconoce un fallo por falta de espacio (SQLITE_FULL, ENOSPC). El disco lleno
+/// no es corrupción: la BD puede estar intacta y solo no admite escrituras.
+pub fn is_disk_full_error(error: &sqlx::Error) -> bool {
+    match error {
+        sqlx::Error::Database(database) => {
+            database.code().as_deref() == Some("13") || is_disk_full_message(database.message())
+        }
+        sqlx::Error::Io(io) => is_disk_full_io_error(io),
+        sqlx::Error::Migrate(migrate) => match migrate.as_ref() {
+            MigrateError::Execute(inner) | MigrateError::ExecuteMigration(inner, _) => {
+                is_disk_full_error(inner)
+            }
+            _ => false,
+        },
+        other => is_disk_full_message(&other.to_string()),
+    }
+}
+
+fn is_disk_full_io_error(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::StorageFull
+        // ENOSPC en Unix y en el CRT de Windows; ERROR_DISK_FULL en Win32.
+        || matches!(error.raw_os_error(), Some(28) | Some(112))
+        || is_disk_full_message(&error.to_string())
+}
+
+/// Mensajes con los que SQLite y el sistema operativo informan de disco lleno.
+fn is_disk_full_message(message: &str) -> bool {
+    let message = message.to_ascii_lowercase();
+    message.contains("database or disk is full")
+        || message.contains("disk is full")
+        || message.contains("disk full")
+        || message.contains("no space left on device")
+        || message.contains("sqlite_full")
+        || message.contains("(code: 13)")
 }
 
 /// Resultado de apartar una BD dañada bajo bloqueo exclusivo entre lanzamientos.
@@ -1286,6 +1397,52 @@ pub fn recovery_error_description(path: &Path, reason: &str) -> String {
         path.display(),
         reason
     )
+}
+
+/// Texto del aviso cuando la BD no se puede abrir por falta de espacio.
+pub fn disk_full_error_description(path: &Path) -> String {
+    format!(
+        "El disco está lleno (no queda espacio libre) y Syncify no puede abrir la base de datos:\n\n{}\n\n\
+         Libera espacio en disco y vuelve a abrir la aplicación. \
+         La base de datos no se ha modificado.",
+        path.display()
+    )
+}
+
+/// Aviso nativo de disco lleno al arrancar. Se muestra antes de salir de forma
+/// limpia: sin él, el fallo de `init_db` cerraba la app sin explicar nada.
+#[cfg(target_os = "linux")]
+pub fn show_disk_full_error_dialog(path: &Path) {
+    use gtk::prelude::*;
+
+    if gtk::init().is_err() {
+        return;
+    }
+    let description = disk_full_error_description(path);
+    let dialog = gtk::MessageDialog::new(
+        None::<&gtk::Window>,
+        gtk::DialogFlags::MODAL,
+        gtk::MessageType::Error,
+        gtk::ButtonsType::Ok,
+        &description,
+    );
+    dialog.set_title("Syncify: disco lleno");
+    dialog.run();
+    dialog.close();
+    while gtk::events_pending() {
+        gtk::main_iteration_do(false);
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn show_disk_full_error_dialog(path: &Path) {
+    let description = disk_full_error_description(path);
+    let _ = rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title("Syncify: disco lleno")
+        .set_description(&description)
+        .set_buttons(rfd::MessageButtons::Ok)
+        .show();
 }
 
 /// Diálogo nativo de error cuando el usuario eligió empezar de cero pero el

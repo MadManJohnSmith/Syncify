@@ -1,17 +1,23 @@
-"""Disco lleno en la carpeta de datos: la app arranca o avisa sin caerse, y la BD no queda corrupta.
+"""Disco lleno en la carpeta de datos: la app avisa y sale limpia, y la BD no queda corrupta.
 
 La carpeta de datos es un tmpfs de 4 MB; tras sembrar la BD se rellena hasta
-no dejar sitio. Luego se usan vistas que escriben (ajustes, biblioteca).
+no dejar sitio. El arranque no puede activar WAL ni escribir: debe mostrar el
+aviso de disco lleno (con la ruta de la BD) y salir con código 0 sin tocarla.
 """
 
 import os
+import time
 
 from e2e import fixtures
+from e2e.x11 import XK_ESCAPE, send_keys_to_window, wait_dialog_window
 
-TAGS = {"failures"}
-PLATFORMS = {"linux"}  # tmpfs en un namespace de montaje
-KNOWN_ISSUE = "#559"
+TAGS = {"smoke", "failures"}
+PLATFORMS = {"linux"}  # tmpfs en un namespace de montaje y diálogo GTK nativo
+UNBRIDGED = True
 DATA_TMPFS_KB = 4096
+# El arranque no puede abrir la BD: el ERROR que lo explica es la conducta
+# esperada. El escenario comprueba que el aviso nombra la causa y la ruta.
+ALLOWED_LOG_ERRORS = [r"(?i)no hay espacio en disco"]
 
 
 def seed(session):
@@ -28,12 +34,43 @@ def seed(session):
     session.free_kb = st.f_bavail * st.f_frsize // 1024
 
 
+def _wait_disk_full_notice(session) -> tuple[str, int]:
+    deadline = time.monotonic() + 30
+    log = ""
+    while time.monotonic() < deadline:
+        log = session.terminal_log.read_text(encoding="utf-8", errors="replace")
+        if "no hay espacio en disco" in log.lower():
+            break
+        if not session.app_running():
+            break
+        time.sleep(0.2)
+
+    assert session.app_running(), f"la app terminó sin avisar del disco lleno; log:\n{log[-2000:]}"
+    assert "no hay espacio en disco" in log.lower(), (
+        f"no se avisó del disco lleno; log:\n{log[-2000:]}"
+    )
+    assert str(session.db_path) in log, "el aviso debe incluir la ruta de la base de datos"
+    assert "panicked at" not in log, "el arranque no puede hacer panic"
+    assert session._display, "la sesión debe tener Xvfb activo"
+    dialog_win = wait_dialog_window(session._display, "disco lleno")
+    return log, dialog_win
+
+
 def run(session, app):
-    app.wait_for("return document.querySelectorAll('nav a[href]').length > 5", what="barra lateral", timeout=30)
-    for href in ("/settings", "/library", "/accounts"):
-        app.goto(href)
-    app.screenshot("disk-full")
-    assert session.app_running(), "la app terminó con el disco lleno"
+    assert app is None, "el arranque de este escenario no debe tener puente"
+    _, dialog_win = _wait_disk_full_notice(session)
+    send_keys_to_window(session._display, dialog_win, [XK_ESCAPE])
+
+    exit_code = session.wait_exit(timeout=15)
+    quit_log = session.terminal_log.read_text(encoding="utf-8", errors="replace")
+    assert exit_code == 0, (
+        f"el aviso de disco lleno debe salir con código 0 (obtenido {exit_code}); "
+        f"log:\n{quit_log[-2000:]}"
+    )
+    assert "panicked at" not in quit_log, "el aviso de disco lleno no puede hacer panic"
+
     [(integrity,)] = session.query("PRAGMA integrity_check")
     assert integrity == "ok", f"integrity_check con el disco lleno: {integrity}"
-    (app.artifacts / "free.txt").write_text(f"libre tras sembrar: {session.free_kb} KB\n", encoding="utf-8")
+    (session.config.artifacts / "free.txt").write_text(
+        f"libre tras sembrar: {session.free_kb} KB\n", encoding="utf-8"
+    )
