@@ -11,9 +11,11 @@ import { mockInvoke, resetMocks } from '../setup'
 import SettingsGeneral from '@/views/settings/SettingsGeneral.vue'
 
 describe('SettingsGeneral — only offers settings the app honours', () => {
+  let traySettingsResponse: Record<string, unknown> | null = null
   beforeEach(() => {
     resetMocks()
     vi.clearAllMocks()
+    traySettingsResponse = null
 
     mockInvoke((command) => {
       if (command === 'get_kv_settings') {
@@ -29,7 +31,7 @@ describe('SettingsGeneral — only offers settings the app honours', () => {
       if (command === 'get_download_settings') return null
       if (command === 'get_unified_download_settings') return null
       if (command === 'get_folder_settings') return null
-      if (command === 'get_tray_settings') return null
+      if (command === 'get_tray_settings') return traySettingsResponse
       if (command === 'get_default_download_path') return '/music/Syncify'
       return null
     })
@@ -51,8 +53,20 @@ describe('SettingsGeneral — only offers settings the app honours', () => {
     await flushPromises()
     // Saving notification preferences is a real IPC call, not a visual-only toggle.
     const { invoke } = await import('@tauri-apps/api/core')
-    expect(vi.mocked(invoke).mock.calls.some(([cmd, args]) =>
+    const saveCall = vi.mocked(invoke).mock.calls.find(([cmd, args]) =>
       cmd === 'update_tray_settings' && (args as { settings?: { notifyErrors?: boolean } })?.settings?.notifyErrors === false
-    )).toBe(true)
+    )
+    expect(saveCall).toBeDefined()
+
+    // Tras remontar, el switch lee la preferencia persistida: sigue en false.
+    traySettingsResponse = (saveCall![1] as { settings: Record<string, unknown> }).settings
+    wrapper.unmount()
+    const remounted = await mountView()
+    const errorsAgain = remounted
+      .find('[data-testid="notification-preferences"]')
+      .findAll('button[role="switch"]')
+      .find(b => b.attributes('aria-label') === 'Errors')
+    expect(errorsAgain!.attributes('aria-checked')).toBe('false')
+    remounted.unmount()
   })
 })

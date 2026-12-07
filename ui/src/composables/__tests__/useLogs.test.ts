@@ -35,67 +35,97 @@ describe('useLogs Secret Redaction & SessionStorage Hardening (SEC-017)', () => 
       expect(output).toContain('Basic [REDACTED]')
     })
 
-    it('redacts query and key-value secrets (api_key, token, password, secret, cookie)', () => {
-      const input1 = 'GET /search?api_key=AIzaSySecretApiKey123&query=jazz'
-      expect(redactSecretString(input1)).toBe('GET /search?api_key=[REDACTED]&query=jazz')
+    const jwt = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c'
 
-      const input2 = 'Connection failed with password="my_super_secret_pwd" for user admin'
-      expect(redactSecretString(input2)).toBe('Connection failed with password="[REDACTED]" for user admin')
-
-      const input3 = 'token: secret-token-xyz-888'
-      expect(redactSecretString(input3)).toBe('token: [REDACTED]')
-
-      const input4 = 'Headers: Cookie: session_id=session_val_12345; user=john'
-      expect(redactSecretString(input4)).toBe('Headers: Cookie: [REDACTED]')
-    })
-
-    it('redacts standalone JWT tokens', () => {
-      const jwt = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c'
-      const input = `User payload with jwt=${jwt}`
-      const output = redactSecretString(input)
-      expect(output).not.toContain(jwt)
-      expect(output).toContain('[REDACTED')
+    it.each([
+      {
+        name: 'query',
+        input: 'GET /search?api_key=AIzaSySecretApiKey123&query=jazz',
+        check: (output: string) => {
+          expect(output).toBe('GET /search?api_key=[REDACTED]&query=jazz')
+        },
+      },
+      {
+        name: 'key-value password',
+        input: 'Connection failed with password="my_super_secret_pwd" for user admin',
+        check: (output: string) => {
+          expect(output).toBe('Connection failed with password="[REDACTED]" for user admin')
+        },
+      },
+      {
+        name: 'key-value token',
+        input: 'token: secret-token-xyz-888',
+        check: (output: string) => {
+          expect(output).toBe('token: [REDACTED]')
+        },
+      },
+      {
+        name: 'cookie header',
+        input: 'Headers: Cookie: session_id=session_val_12345; user=john',
+        check: (output: string) => {
+          expect(output).toBe('Headers: Cookie: [REDACTED]')
+        },
+      },
+      {
+        name: 'JWT',
+        input: `User payload with jwt=${jwt}`,
+        check: (output: string) => {
+          expect(output).not.toContain(jwt)
+          expect(output).toContain('[REDACTED')
+        },
+      },
+    ])('redacts query and key-value secrets (api_key, token, password, secret, cookie): $name', ({ input, check }) => {
+      check(redactSecretString(input))
     })
   })
 
   describe('redactSensitiveData', () => {
-    it('redacts sensitive object keys in details', () => {
-      const details = {
-        endpoint: '/api/v1/auth',
-        token: 'secret_token_123',
-        apiKey: 'secret_key_456',
-        password: 'cleartext_password',
-        client_secret: 'oauth_secret_789',
-        nested: {
-          access_token: 'nested_secret_token',
-          safeField: 'normal value'
-        }
-      }
+    it.each([
+      {
+        name: 'claves de objeto anidadas',
+        run: () => {
+          const details = {
+            endpoint: '/api/v1/auth',
+            token: 'secret_token_123',
+            apiKey: 'secret_key_456',
+            password: 'cleartext_password',
+            client_secret: 'oauth_secret_789',
+            nested: {
+              access_token: 'nested_secret_token',
+              safeField: 'normal value'
+            }
+          }
 
-      const redacted = redactSensitiveData(details)
-      expect(redacted.token).toBe('[REDACTED]')
-      expect(redacted.apiKey).toBe('[REDACTED]')
-      expect(redacted.password).toBe('[REDACTED]')
-      expect(redacted.client_secret).toBe('[REDACTED]')
-      expect(redacted.nested.access_token).toBe('[REDACTED]')
-      expect(redacted.nested.safeField).toBe('normal value')
-      expect(redacted.endpoint).toBe('/api/v1/auth')
-    })
+          const redacted = redactSensitiveData(details)
+          expect(redacted.token).toBe('[REDACTED]')
+          expect(redacted.apiKey).toBe('[REDACTED]')
+          expect(redacted.password).toBe('[REDACTED]')
+          expect(redacted.client_secret).toBe('[REDACTED]')
+          expect(redacted.nested.access_token).toBe('[REDACTED]')
+          expect(redacted.nested.safeField).toBe('normal value')
+          expect(redacted.endpoint).toBe('/api/v1/auth')
+        },
+      },
+      {
+        name: 'arrays y referencias circulares',
+        run: () => {
+          const circularObj: any = { name: 'circular test' }
+          circularObj.self = circularObj
 
-    it('handles arrays and circular references safely', () => {
-      const circularObj: any = { name: 'circular test' }
-      circularObj.self = circularObj
+          const result = redactSensitiveData(circularObj)
+          expect(result.self).toBe('[CIRCULAR]')
 
-      const result = redactSensitiveData(circularObj)
-      expect(result.self).toBe('[CIRCULAR]')
-
-      const arrayData = [
-        { token: 'token1' },
-        { message: 'Authorization: Bearer tok2' }
-      ]
-      const arrayResult = redactSensitiveData(arrayData)
-      expect(arrayResult[0].token).toBe('[REDACTED]')
-      expect(arrayResult[1].message).toContain('Bearer [REDACTED]')
+          const arrayData = [
+            { token: 'token1' },
+            { message: 'Authorization: Bearer tok2' }
+          ]
+          const arrayResult = redactSensitiveData(arrayData)
+          expect(arrayResult[0].token).toBe('[REDACTED]')
+          expect(arrayResult[1].message).toContain('Bearer [REDACTED]')
+        },
+      },
+    ])('redacts sensitive object keys in details: $name', ({ run }) => {
+      run()
     })
   })
 

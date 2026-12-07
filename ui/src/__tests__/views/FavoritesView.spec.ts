@@ -140,21 +140,46 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
         expect(artistCalls[0]).toMatchObject({ offset: 0, limit: 100 });
     });
 
-    it('reproducir un álbum encola sus pistas en orden vía replaceQueueAndPlay', async () => {
+    it.each([
+        {
+            name: 'con pistas',
+            favorite: { title: 'Favourite', artist: 'Iron Maiden', cover_art_url: 'https://cdn.test/cover.jpg' },
+            album: {
+                id: 42,
+                title: 'Favourite',
+                artist_name: 'Iron Maiden',
+                cover_art_url: 'https://cdn.test/cover.jpg',
+                tracks: [
+                    { id: 201, title: 'Track A', artist_name: 'Iron Maiden' },
+                    { id: 202, title: 'Track B', artist_name: 'Iron Maiden' },
+                ],
+            },
+            check: () => {
+                expect(mockPlayerReplaceQueue).toHaveBeenCalledTimes(1);
+                expect(mockPlayerReplaceQueue.mock.calls[0][0]).toEqual([
+                    { id: 201, title: 'Track A', artist: 'Iron Maiden', album: 'Favourite', coverUrl: 'https://cdn.test/cover.jpg' },
+                    { id: 202, title: 'Track B', artist: 'Iron Maiden', album: 'Favourite', coverUrl: 'https://cdn.test/cover.jpg' },
+                ]);
+                // Reproducir no es descargar (eso es P17).
+                expect(mockPlayerEnqueue).not.toHaveBeenCalled();
+            },
+        },
+        {
+            name: 'sin pistas indexadas',
+            favorite: { title: 'Stub album' },
+            album: { id: 5, title: 'Stub album', artist_name: 'X', tracks: [] },
+            check: () => {
+                expect(mockPlayerReplaceQueue).not.toHaveBeenCalled();
+                expect(mockPlayerEnqueue).not.toHaveBeenCalled();
+                expect(useToast().toasts.value.some((t) => t.type === 'warning' && t.title === 'No indexed tracks')).toBe(true);
+            },
+        },
+    ])('un álbum sin pistas indexadas avisa y no toca el player: $name', async ({ favorite, album, check }) => {
         mockInvoke((cmd, args) => {
-            if (cmd === 'get_favorites_albums') return [favoriteAlbum(42, { title: 'Favourite', artist: 'Iron Maiden', cover_art_url: 'https://cdn.test/cover.jpg' })];
+            if (cmd === 'get_favorites_albums') return [favoriteAlbum(album.id, favorite)];
             if (cmd === 'get_album') {
-                expect(args).toMatchObject({ albumId: 42 });
-                return {
-                    id: 42,
-                    title: 'Favourite',
-                    artist_name: 'Iron Maiden',
-                    cover_art_url: 'https://cdn.test/cover.jpg',
-                    tracks: [
-                        { id: 201, title: 'Track A', artist_name: 'Iron Maiden' },
-                        { id: 202, title: 'Track B', artist_name: 'Iron Maiden' },
-                    ],
-                };
+                expect(args).toMatchObject({ albumId: album.id });
+                return album;
             }
             return null;
         });
@@ -163,29 +188,7 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
         await wrapper.find('[data-testid="favorites-album-play"]').trigger('click');
         await flushPromises();
 
-        expect(mockPlayerReplaceQueue).toHaveBeenCalledTimes(1);
-        expect(mockPlayerReplaceQueue.mock.calls[0][0]).toEqual([
-            { id: 201, title: 'Track A', artist: 'Iron Maiden', album: 'Favourite', coverUrl: 'https://cdn.test/cover.jpg' },
-            { id: 202, title: 'Track B', artist: 'Iron Maiden', album: 'Favourite', coverUrl: 'https://cdn.test/cover.jpg' },
-        ]);
-        // Reproducir no es descargar (eso es P17).
-        expect(mockPlayerEnqueue).not.toHaveBeenCalled();
-    });
-
-    it('un álbum sin pistas indexadas avisa y no toca el player', async () => {
-        mockInvoke((cmd) => {
-            if (cmd === 'get_favorites_albums') return [favoriteAlbum(5, { title: 'Stub album' })];
-            if (cmd === 'get_album') return { id: 5, title: 'Stub album', artist_name: 'X', tracks: [] };
-            return null;
-        });
-
-        const { wrapper } = await mountFavorites();
-        await wrapper.find('[data-testid="favorites-album-play"]').trigger('click');
-        await flushPromises();
-
-        expect(mockPlayerReplaceQueue).not.toHaveBeenCalled();
-        expect(mockPlayerEnqueue).not.toHaveBeenCalled();
-        expect(useToast().toasts.value.some((t) => t.type === 'warning' && t.title === 'No indexed tracks')).toBe(true);
+        check();
     });
 
     it('el filtro de servicio viaja al backend y recarga ambas rejillas desde offset 0', async () => {
@@ -249,22 +252,53 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
         expect(wrapper.find('[data-testid="favorites-total"]').text()).toContain('102 albums');
     });
 
-    it('descargar un álbum favorito crea UN job D07 visible en la vista', async () => {
+    it.each([
+        {
+            name: 'sin techo (hires)',
+            albumId: 42,
+            title: 'Favourite',
+            maxQuality: null,
+            estimate: {
+                total: 12,
+                bySource: [],
+                byDestination: [],
+                byCapacity: { hires: 0, lossless: 12, high: 0, lossy: 0, unknown: 0 },
+                estimatedSizeMb: 420,
+            },
+            jobId: 77,
+            expectedQuality: 'hires',
+            expectNoSourceService: true,
+            checkExtra: (wrapper: any) => {
+                expect(wrapper.find('[data-testid="download-job-status"][data-job-id="77"]').exists()).toBe(true);
+                expect(useToast().toasts.value.some(t => t.title === 'Download job created')).toBe(true);
+            },
+        },
+        {
+            name: 'con techo global lossless',
+            albumId: 43,
+            title: 'Capped',
+            maxQuality: 'lossless',
+            estimate: {
+                total: 4,
+                bySource: [],
+                byDestination: [],
+                byCapacity: { hires: 0, lossless: 4, high: 0, lossy: 0, unknown: 0 },
+                estimatedSizeMb: 140,
+            },
+            jobId: 79,
+            expectedQuality: 'lossless',
+            expectNoSourceService: false,
+            checkExtra: () => {},
+        },
+    ])('descargar un álbum favorito crea UN job D07 visible en la vista: $name', async ({ albumId, title, maxQuality, estimate, jobId, expectedQuality, expectNoSourceService, checkExtra }) => {
         const calls: { cmd: string; args: any }[] = [];
         mockInvoke((cmd, args) => {
             calls.push({ cmd, args });
-            if (cmd === 'get_favorites_albums') return [favoriteAlbum(42, { title: 'Favourite' })];
+            if (cmd === 'get_favorites_albums') return [favoriteAlbum(albumId, { title })];
             if (cmd === 'get_favorites_artists') return [];
-            if (cmd === 'estimate_download_job') {
-                return {
-                    total: 12,
-                    bySource: [],
-                    byDestination: [],
-                    byCapacity: { hires: 0, lossless: 12, high: 0, lossy: 0, unknown: 0 },
-                    estimatedSizeMb: 420,
-                };
-            }
-            if (cmd === 'create_download_job') return { jobId: 77 };
+            if (cmd === 'get_global_max_quality' && maxQuality !== null) return maxQuality;
+            if (cmd === 'estimate_download_job') return estimate;
+            if (cmd === 'create_download_job') return { jobId };
             return null;
         });
 
@@ -272,55 +306,22 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
         await wrapper.find('[data-testid="favorites-album-download"]').trigger('click');
         await flushPromises();
 
-        const estimate = calls.find(call => call.cmd === 'estimate_download_job');
-        expect(estimate?.args?.request).toMatchObject({
+        const estimateCall = calls.find(call => call.cmd === 'estimate_download_job');
+        expect(estimateCall?.args?.request).toMatchObject({
             kind: 'album',
-            filter: { albumId: 42 },
+            filter: { albumId },
         });
-        expect(estimate?.args?.request?.sourceService).toBeUndefined();
+        if (expectNoSourceService) {
+            expect(estimateCall?.args?.request?.sourceService).toBeUndefined();
+        }
         const create = calls.find(call => call.cmd === 'create_download_job');
         expect(create?.args?.request).toMatchObject({
             kind: 'album',
-            label: 'Favourite',
-            // #606: sin techo global, el job pide la mejor calidad; nunca
-            // vuelve a fijar `lossless` a mano.
-            qualityPreference: 'hires',
-            filter: { albumId: 42 },
+            label: title,
+            qualityPreference: expectedQuality,
+            filter: { albumId },
         });
-        expect(wrapper.find('[data-testid="download-job-status"][data-job-id="77"]').exists()).toBe(true);
-        expect(useToast().toasts.value.some(t => t.title === 'Download job created')).toBe(true);
-    });
-
-    it('respeta el techo global de calidad al descargar un favorito', async () => {
-        const calls: { cmd: string; args: any }[] = [];
-        mockInvoke((cmd, args) => {
-            calls.push({ cmd, args });
-            if (cmd === 'get_favorites_albums') return [favoriteAlbum(43, { title: 'Capped' })];
-            if (cmd === 'get_favorites_artists') return [];
-            if (cmd === 'get_global_max_quality') return 'lossless';
-            if (cmd === 'estimate_download_job') {
-                return {
-                    total: 4,
-                    bySource: [],
-                    byDestination: [],
-                    byCapacity: { hires: 0, lossless: 4, high: 0, lossy: 0, unknown: 0 },
-                    estimatedSizeMb: 140,
-                };
-            }
-            if (cmd === 'create_download_job') return { jobId: 79 };
-            return null;
-        });
-
-        const { wrapper } = await mountFavorites();
-        await wrapper.find('[data-testid="favorites-album-download"]').trigger('click');
-        await flushPromises();
-
-        const create = calls.find(call => call.cmd === 'create_download_job');
-        expect(create?.args?.request).toMatchObject({
-            kind: 'album',
-            qualityPreference: 'lossless',
-            filter: { albumId: 43 },
-        });
+        checkExtra(wrapper);
     });
 
     it('un fallo de derecho al descargar un favorito se muestra sin romper la vista', async () => {

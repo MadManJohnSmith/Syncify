@@ -24,31 +24,60 @@ describe('lrcParser', () => {
     expect(parsed[2]).toEqual({ timeSec: 10.2, label: '00:10.20', text: 'Line three', words: [] })
   })
 
-  it('handles multiple timestamps per line and empty input', () => {
-    expect(parseLrc('')).toEqual([])
-    const multi = '[00:01.00][00:05.00] Chorus repeated'
-    const parsed = parseLrc(multi)
-    expect(parsed).toHaveLength(2)
-    expect(parsed[0].timeSec).toBe(1)
-    expect(parsed[1].timeSec).toBe(5)
-    expect(parsed[0].text).toBe('Chorus repeated')
-    expect(parsed[1].text).toBe('Chorus repeated')
-  })
+  const enhanced =
+    '[00:00.94]<00:00.94>I <00:01.09>looked <00:01.24>at <00:01.60>you, <00:02.15>same <00:02.30>as <00:02.45>before\n' +
+    '[00:06.07]<00:06.07>Lyrics\n' +
+    '[01:46.88]<01:46.88>Three <01:47.08>words <01:47.38>that <01:47.74>I <01:48.09>can\u2019t <01:48.45>say\n'
 
-  it('finds active lyric line based on current playback position', () => {
-    const lines = [
-      { timeSec: 5, label: '00:05.00', text: 'Verse 1', words: [] },
-      { timeSec: 12, label: '00:12.00', text: 'Verse 2', words: [] },
-      { timeSec: 25, label: '00:25.00', text: 'Chorus', words: [] },
-    ]
+  it.each([
+    {
+      name: 'entrada vacía',
+      lrc: '',
+      check: (parsed: ReturnType<typeof parseLrc>) => {
+        expect(parsed).toEqual([])
+      },
+    },
+    {
+      name: 'varios timestamps por línea',
+      lrc: '[00:01.00][00:05.00] Chorus repeated',
+      check: (parsed: ReturnType<typeof parseLrc>) => {
+        expect(parsed).toHaveLength(2)
+        expect(parsed[0].timeSec).toBe(1)
+        expect(parsed[1].timeSec).toBe(5)
+        expect(parsed[0].text).toBe('Chorus repeated')
+        expect(parsed[1].text).toBe('Chorus repeated')
+      },
+    },
+    {
+      name: 'time tags de palabra',
+      lrc: enhanced,
+      check: (parsed: ReturnType<typeof parseLrc>) => {
+        expect(parsed).toHaveLength(3)
+        expect(parsed[0].timeSec).toBeCloseTo(0.94, 2)
+        expect(parsed[0].text).toBe('I looked at you, same as before')
+        expect(parsed[1].text).toBe('Lyrics')
+        expect(parsed[2].timeSec).toBeCloseTo(106.88, 2)
+        expect(parsed[2].text).toBe('Three words that I can\u2019t say')
+        for (const line of parsed) {
+          expect(line.text).not.toContain('<')
+          expect(line.text).not.toContain('>')
+        }
 
-    expect(findActiveLyricIndex(lines, 2)).toBe(-1)
-    expect(findActiveLyricIndex(lines, 5)).toBe(0)
-    expect(findActiveLyricIndex(lines, 8)).toBe(0)
-    expect(findActiveLyricIndex(lines, 12)).toBe(1)
-    expect(findActiveLyricIndex(lines, 20)).toBe(1)
-    expect(findActiveLyricIndex(lines, 25)).toBe(2)
-    expect(findActiveLyricIndex(lines, 99)).toBe(2)
+        expect(parsed[0].words).toEqual<LyricWord[]>([
+          { startSec: 0.94, text: 'I ' },
+          { startSec: 1.09, text: 'looked ' },
+          { startSec: 1.24, text: 'at ' },
+          { startSec: 1.6, text: 'you, ' },
+          { startSec: 2.15, text: 'same ' },
+          { startSec: 2.3, text: 'as ' },
+          { startSec: 2.45, text: 'before' },
+        ])
+        // La concatenación de los segmentos reproduce el texto exacto de la línea.
+        expect(parsed[0].words.map((word) => word.text).join('')).toBe(parsed[0].text)
+      },
+    },
+  ])('handles multiple timestamps per line and empty input: $name', ({ lrc, check }) => {
+    check(parseLrc(lrc))
   })
 
   /**
@@ -59,39 +88,27 @@ describe('lrcParser', () => {
    * LY10 (#181): además del texto limpio, cada palabra conserva su instante
    * para el relleno palabra a palabra del reproductor.
    */
-  it('limpia los time tags de palabra conservando el tiempo de línea y de cada palabra', () => {
-    const enhanced =
-      '[00:00.94]<00:00.94>I <00:01.09>looked <00:01.24>at <00:01.60>you, <00:02.15>same <00:02.30>as <00:02.45>before\n' +
-      '[00:06.07]<00:06.07>Lyrics\n' +
-      '[01:46.88]<01:46.88>Three <01:47.08>words <01:47.38>that <01:47.74>I <01:48.09>can\u2019t <01:48.45>say\n'
-    const parsed = parseLrc(enhanced)
-
-    expect(parsed).toHaveLength(3)
-    expect(parsed[0].timeSec).toBeCloseTo(0.94, 2)
-    expect(parsed[0].text).toBe('I looked at you, same as before')
-    expect(parsed[1].text).toBe('Lyrics')
-    expect(parsed[2].timeSec).toBeCloseTo(106.88, 2)
-    expect(parsed[2].text).toBe('Three words that I can\u2019t say')
-    for (const line of parsed) {
-      expect(line.text).not.toContain('<')
-      expect(line.text).not.toContain('>')
-    }
-
-    expect(parsed[0].words).toEqual<LyricWord[]>([
-      { startSec: 0.94, text: 'I ' },
-      { startSec: 1.09, text: 'looked ' },
-      { startSec: 1.24, text: 'at ' },
-      { startSec: 1.6, text: 'you, ' },
-      { startSec: 2.15, text: 'same ' },
-      { startSec: 2.3, text: 'as ' },
-      { startSec: 2.45, text: 'before' },
-    ])
-    // La concatenación de los segmentos reproduce el texto exacto de la línea.
-    expect(parsed[0].words.map((word) => word.text).join('')).toBe(parsed[0].text)
-  })
-
-  it('no inventa líneas a partir de etiquetas de metadatos LRC', () => {
-    expect(parseLrc('[ar:The Weeknd]\n[ti:Starboy]')).toEqual([])
+  it.each([
+    {
+      name: 'etiquetas de metadatos',
+      lrc: '[ar:The Weeknd]\n[ti:Starboy]',
+      check: (parsed: ReturnType<typeof parseLrc>) => {
+        expect(parsed).toEqual([])
+      },
+    },
+    {
+      name: 'texto previo a la primera palabra',
+      lrc: '[00:01.00]Oh <00:01.50>well',
+      check: (parsed: ReturnType<typeof parseLrc>) => {
+        expect(parsed[0].text).toBe('Oh well')
+        expect(parsed[0].words).toEqual<LyricWord[]>([
+          { startSec: 1, text: 'Oh ' },
+          { startSec: 1.5, text: 'well' },
+        ])
+      },
+    },
+  ])('no inventa líneas a partir de etiquetas de metadatos LRC: $name', ({ lrc, check }) => {
+    check(parseLrc(lrc))
   })
 })
 
@@ -106,17 +123,62 @@ describe('lrcParser · karaoke palabra a palabra (LY10)', () => {
     '[00:04.50]<00:04.50>Same <00:04.90>as <00:05.10>before',
   ].join('\n')
 
-  it('encuentra la palabra activa con tiempos inyectados (bordes incluidos)', () => {
-    const words = parseLrc(ENHANCED)[0].words
+  it.each([
+    {
+      name: 'línea activa',
+      run: () => {
+        const lines = [
+          { timeSec: 5, label: '00:05.00', text: 'Verse 1', words: [] },
+          { timeSec: 12, label: '00:12.00', text: 'Verse 2', words: [] },
+          { timeSec: 25, label: '00:25.00', text: 'Chorus', words: [] },
+        ]
 
-    expect(findActiveWordIndex(words, 0.999)).toBe(-1)
-    expect(findActiveWordIndex(words, 1)).toBe(0)
-    expect(findActiveWordIndex(words, 1.299)).toBe(0)
-    expect(findActiveWordIndex(words, 1.3)).toBe(1)
-    expect(findActiveWordIndex(words, 1.99)).toBe(2)
-    expect(findActiveWordIndex(words, 2)).toBe(3)
-    expect(findActiveWordIndex(words, 60)).toBe(3)
-    expect(findActiveWordIndex([], 1)).toBe(-1)
+        expect(findActiveLyricIndex(lines, 2)).toBe(-1)
+        expect(findActiveLyricIndex(lines, 5)).toBe(0)
+        expect(findActiveLyricIndex(lines, 8)).toBe(0)
+        expect(findActiveLyricIndex(lines, 12)).toBe(1)
+        expect(findActiveLyricIndex(lines, 20)).toBe(1)
+        expect(findActiveLyricIndex(lines, 25)).toBe(2)
+        expect(findActiveLyricIndex(lines, 99)).toBe(2)
+      },
+    },
+    {
+      name: 'palabra activa con bordes',
+      run: () => {
+        const words = parseLrc(ENHANCED)[0].words
+
+        expect(findActiveWordIndex(words, 0.999)).toBe(-1)
+        expect(findActiveWordIndex(words, 1)).toBe(0)
+        expect(findActiveWordIndex(words, 1.299)).toBe(0)
+        expect(findActiveWordIndex(words, 1.3)).toBe(1)
+        expect(findActiveWordIndex(words, 1.99)).toBe(2)
+        expect(findActiveWordIndex(words, 2)).toBe(3)
+        expect(findActiveWordIndex(words, 60)).toBe(3)
+        expect(findActiveWordIndex([], 1)).toBe(-1)
+      },
+    },
+    {
+      name: 'fin de la última palabra',
+      run: () => {
+        const words = parseLrc(ENHANCED)[0].words
+        const lastLineWords = parseLrc(ENHANCED)[1].words
+
+        expect(resolveWordEndSec(words, 3, 4.5)).toBe(4.5)
+        // Última palabra de la última línea: final desconocido.
+        expect(resolveWordEndSec(lastLineWords, lastLineWords.length - 1, null)).toBe(null)
+      },
+    },
+    {
+      name: 'relleno sin final',
+      run: () => {
+        expect(wordFillPercent(2, null, 1.99)).toBe(0)
+        expect(wordFillPercent(2, null, 2)).toBe(0)
+        expect(wordFillPercent(2, null, 2.01)).toBe(100)
+        expect(wordFillPercent(2, null, 30)).toBe(100)
+      },
+    },
+  ])('finds active lyric line based on current playback position: $name', ({ run }) => {
+    run()
   })
 
   it('trata cada sílaba de KRC (convertido a Enhanced LRC) como un segmento', () => {
@@ -142,31 +204,5 @@ describe('lrcParser · karaoke palabra a palabra (LY10)', () => {
 
     expect(line.text).toBe('late early')
     expect(line.words).toEqual([])
-  })
-
-  it('el texto previo a la primera palabra conserva su sitio y arranca con la línea', () => {
-    const [line] = parseLrc('[00:01.00]Oh <00:01.50>well')
-
-    expect(line.text).toBe('Oh well')
-    expect(line.words).toEqual<LyricWord[]>([
-      { startSec: 1, text: 'Oh ' },
-      { startSec: 1.5, text: 'well' },
-    ])
-  })
-
-  it('la última palabra termina en la siguiente línea, no en un tiempo inventado', () => {
-    const words = parseLrc(ENHANCED)[0].words
-    const lastLineWords = parseLrc(ENHANCED)[1].words
-
-    expect(resolveWordEndSec(words, 3, 4.5)).toBe(4.5)
-    // Última palabra de la última línea: final desconocido.
-    expect(resolveWordEndSec(lastLineWords, lastLineWords.length - 1, null)).toBe(null)
-  })
-
-  it('sin final conocido pinta la palabra entera al empezar, sin fabricar duración', () => {
-    expect(wordFillPercent(2, null, 1.99)).toBe(0)
-    expect(wordFillPercent(2, null, 2)).toBe(0)
-    expect(wordFillPercent(2, null, 2.01)).toBe(100)
-    expect(wordFillPercent(2, null, 30)).toBe(100)
   })
 })

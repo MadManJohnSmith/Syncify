@@ -64,24 +64,18 @@ class AppleMusicVerdictTests(unittest.TestCase):
                 )
                 self.assertIn("Could not verify", message)
 
-    def test_a_network_exception_is_unverifiable_not_expired(self):
-        auth = _auth_with_dev_token()
-        with patch(
-            "services.apple_music_auth.requests.get",
-            side_effect=TimeoutError("timed out"),
-        ):
-            is_valid, message = auth.validate_token("user-token")
-        self.assertIsNone(is_valid)
-        self.assertIn("Could not verify", message)
-
     def test_a_malformed_200_body_is_unverifiable(self):
-        auth = _auth_with_dev_token()
-        with patch(
-            "services.apple_music_auth.requests.get",
-            return_value=_FakeResponse(200, ValueError("no json")),
-        ):
-            is_valid, _ = auth.validate_token("user-token")
-        self.assertIsNone(is_valid)
+        cases = [
+            ("timeout", {"side_effect": TimeoutError("timed out")}),
+            ("json inválido", {"return_value": _FakeResponse(200, ValueError("no json"))}),
+        ]
+        for name, kwargs in cases:
+            with self.subTest(case=name):
+                auth = _auth_with_dev_token()
+                with patch("services.apple_music_auth.requests.get", **kwargs):
+                    is_valid, message = auth.validate_token("user-token")
+                self.assertIsNone(is_valid)
+                self.assertIn("Could not verify", message)
 
     # --- El reflejo en la UI (get_status) ---
 
@@ -95,16 +89,17 @@ class AppleMusicVerdictTests(unittest.TestCase):
 
     def test_get_status_never_says_expired_when_it_only_could_not_verify(self):
         # La aserción clave de A-2: un 503 NO puede producir "Token expired".
-        status = self._get_status_with(_FakeResponse(503))
-        self.assertFalse(status["connected"])
-        self.assertIn("Could not verify", status["status"])
-        self.assertNotIn("Token expired", status["status"])
-
-    def test_get_status_still_reports_a_real_rejection_as_expired(self):
-        # El comportamiento que NO cambia: un 401 sí sigue siendo caducado.
-        status = self._get_status_with(_FakeResponse(401))
-        self.assertFalse(status["connected"])
-        self.assertIn("Token expired", status["status"])
+        cases = [
+            (503, "Could not verify", "Token expired"),
+            (401, "Token expired", None),
+        ]
+        for status_code, expected, forbidden in cases:
+            with self.subTest(status=status_code):
+                status = self._get_status_with(_FakeResponse(status_code))
+                self.assertFalse(status["connected"])
+                self.assertIn(expected, status["status"])
+                if forbidden is not None:
+                    self.assertNotIn(forbidden, status["status"])
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
