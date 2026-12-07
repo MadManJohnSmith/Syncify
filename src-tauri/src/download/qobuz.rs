@@ -2521,6 +2521,7 @@ impl QobuzDownloader {
                 }
 
                 // Attempt Apple Music Animated Cover resolution for motion artwork
+                let mut animated_cover_bytes: Option<Vec<u8>> = None;
                 match resolve_and_download_animated_cover(
                     &self.client,
                     &artist_name,
@@ -2546,58 +2547,41 @@ impl QobuzDownloader {
                                         info.canvas_width,
                                         info.canvas_height
                                     );
-                                    // Preserve animated artwork in sidecar (cover.webp / cover.animated.webp).
-                                    // For FLAC embedded PICTURE block, prefer static JPEG with real dimensions and bounded size.
-                                    if let Some(jpeg_bytes) = raw_jpeg_bytes {
-                                        flac_meta.cover_data = Some(jpeg_bytes);
-                                        flac_meta.cover_source =
-                                            Some("Qobuz Cover Art".to_string());
-                                    } else {
-                                        flac_meta.cover_data = Some(webp_bytes);
-                                        flac_meta.cover_source =
-                                            Some("Apple Music Animated Cover".to_string());
-                                    }
+                                    // #623: keep the animated bytes for the shared cover
+                                    // decision; the sidecar is still preserved separately.
+                                    animated_cover_bytes = Some(webp_bytes);
                                     staged_cover_webp_path = Some(webp_path);
                                     has_cover_cached = true;
                                 } else {
                                     warn!("[Qobuz] Animated WebP failed structural validation (falling back to static cover)");
-                                    if let Some(jpeg_bytes) = raw_jpeg_bytes {
-                                        flac_meta.cover_data = Some(jpeg_bytes);
-                                        flac_meta.cover_source =
-                                            Some("Qobuz Cover Art".to_string());
-                                    }
                                 }
                             } else {
                                 warn!("[Qobuz] Animated WebP candidate is smaller than 30 bytes, skipping: {:?}", webp_path);
-                                if let Some(jpeg_bytes) = raw_jpeg_bytes {
-                                    flac_meta.cover_data = Some(jpeg_bytes);
-                                    flac_meta.cover_source = Some("Qobuz Cover Art".to_string());
-                                }
                             }
                         }
                     }
                     AnimatedCoverStatus::NotFound => {
                         debug!("[Qobuz] No motion cover art found for '{} - {}' (falling back to static cover)", artist_name, album_title);
-                        if let Some(jpeg_bytes) = raw_jpeg_bytes {
-                            flac_meta.cover_data = Some(jpeg_bytes);
-                            flac_meta.cover_source = Some("Qobuz Cover Art".to_string());
-                        }
                     }
                     AnimatedCoverStatus::SourceUnavailable(reason) => {
                         warn!("[Qobuz] Animated cover source unavailable: {} (falling back to static cover)", reason);
-                        if let Some(jpeg_bytes) = raw_jpeg_bytes {
-                            flac_meta.cover_data = Some(jpeg_bytes);
-                            flac_meta.cover_source = Some("Qobuz Cover Art".to_string());
-                        }
                     }
                     AnimatedCoverStatus::Failed(reason) => {
                         warn!("[Qobuz] Animated cover resolution/conversion failed: {} (falling back to static cover)", reason);
-                        if let Some(jpeg_bytes) = raw_jpeg_bytes {
-                            flac_meta.cover_data = Some(jpeg_bytes);
-                            flac_meta.cover_source = Some("Qobuz Cover Art".to_string());
-                        }
                     }
                 }
+
+                // #623: one shared decision for the FLAC CoverFront payload.
+                let selected_cover = crate::download::cover_embed::select_flac_cover(
+                    raw_jpeg_bytes.as_deref(),
+                    animated_cover_bytes.as_deref(),
+                    request.artifact_policy.embed_animated_cover,
+                    "Qobuz Cover Art",
+                    "Apple Music Animated Cover",
+                );
+                flac_meta.cover_data = selected_cover.cover_data;
+                flac_meta.embed_animated_cover = selected_cover.embed_animated_cover;
+                flac_meta.cover_source = selected_cover.cover_source;
 
                 // 7b. ResolveLyrics phase
                 phase_tracker.start_phase(DownloadPhase::ResolveLyrics);

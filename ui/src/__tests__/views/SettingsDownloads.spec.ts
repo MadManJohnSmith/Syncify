@@ -152,4 +152,37 @@ describe('SettingsDownloads.vue', () => {
     expect(wrapper.text()).not.toContain('{AccountEmail}/A Night at the Opera')
     wrapper.unmount()
   })
+
+  it('keeps the animated FLAC embed opt-in, gated by the animated sidecar', async () => {
+    const wrapper = mount(SettingsDownloads)
+    await flushPromises()
+
+    const embed = wrapper.find('[data-testid="sidecar-dl_embed_animated_cover"]')
+    expect((embed.element as HTMLInputElement).checked).toBe(false)
+    expect((embed.element as HTMLInputElement).disabled).toBe(false)
+
+    await embed.setValue(true)
+    await flushPromises()
+    expect(invoke).toHaveBeenCalledWith('save_setting', { key: 'dl_embed_animated_cover', value: 'true' })
+
+    const animated = wrapper.find('[data-testid="sidecar-dl_generate_animated_cover"]')
+    await animated.setValue(false)
+    await flushPromises()
+    expect((embed.element as HTMLInputElement).disabled).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('does not let the Symfonium preset enable the animated FLAC embed', async () => {
+    const wrapper = mount(SettingsDownloads)
+    await flushPromises()
+    vi.mocked(invoke).mockClear()
+    const preset = wrapper.findAll('button').find(button => button.text().includes('Symfonium sidecar preset'))
+    await preset!.trigger('click')
+    await flushPromises()
+
+    expect(invoke).not.toHaveBeenCalledWith('save_setting', { key: 'dl_embed_animated_cover', value: 'true' })
+    const embed = wrapper.find('[data-testid="sidecar-dl_embed_animated_cover"]')
+    expect((embed.element as HTMLInputElement).checked).toBe(false)
+    wrapper.unmount()
+  })
 })

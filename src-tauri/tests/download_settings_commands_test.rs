@@ -85,6 +85,10 @@ async fn test_download_settings_roundtrip_and_worker_synchronization() {
     // SB01 (#199): el DTO muestra la superficie canónica (sync_settings,
     // semilla 3), no el estado vivo del worker (2).
     assert_eq!(initial_settings.max_concurrent_downloads, 3);
+    assert!(
+        !initial_settings.embed_animated_cover,
+        "#623: embedding the animated FLAC cover is off by default"
+    );
 
     // Update settings with custom configuration
     let new_custom_path = format!("{}/CustomMusicLibrary", base_path);
@@ -104,6 +108,7 @@ async fn test_download_settings_roundtrip_and_worker_synchronization() {
         generate_lyrics_lrc: true,
         generate_cover_art: true,
         generate_animated_cover: false,
+        embed_animated_cover: true,
         generate_booklet: false,
         generate_artist_sidecars: true,
         library_root: None,
@@ -136,6 +141,10 @@ async fn test_download_settings_roundtrip_and_worker_synchronization() {
     assert_eq!(saved_settings.fallback_action, "skip");
     // #197 (SB02): auto_download_favorites fuera del DTO de descargas.
     assert_eq!(saved_settings.generate_animated_cover, false);
+    assert!(
+        saved_settings.embed_animated_cover,
+        "#623: the opt-in embed flag round-trips"
+    );
     assert_eq!(saved_settings.generate_booklet, false);
 
     // 3. Verify SQLite tables persistence directly
@@ -374,6 +383,7 @@ async fn test_configured_download_path_respected_in_library_layout() {
         generate_lyrics_lrc: true,
         generate_cover_art: true,
         generate_animated_cover: true,
+        embed_animated_cover: false,
         generate_booklet: true,
         generate_artist_sidecars: true,
         library_root: None,
@@ -515,6 +525,7 @@ async fn test_save_download_settings_leaves_a_single_trace() {
         generate_lyrics_lrc: true,
         generate_cover_art: true,
         generate_animated_cover: false,
+        embed_animated_cover: false,
         generate_booklet: false,
         generate_artist_sidecars: true,
         library_root: None,
