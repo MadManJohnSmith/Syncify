@@ -17,6 +17,11 @@
 //! La correspondencia con `player:tick` es directa: el ticker del reproductor
 //! es otra task del MISMO runtime, así que lo que congela a este interval lo
 //! congela a aquél.
+//!
+//! Solo Unix: el único test que queda necesita un FIFO (`mkfifo`) para
+//! reproducir el `open()` bloqueado; en Windows no hay test que ejerza los
+//! ayudantes y clippy los marcaría como código muerto.
+#![cfg(unix)]
 
 use std::io::Write;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -62,7 +67,6 @@ async fn setup_test_db() -> SqlitePool {
 /// leído). Un FIFO sin escritor es la forma determinista y offline de reproducir
 /// ese `open()` bloqueado: la recuperación lo trata como la ruta de destino de
 /// una fila del journal y la task-sonda debe seguir tickeando mientras espera.
-#[cfg(unix)]
 #[tokio::test]
 async fn recovery_keeps_the_runtime_ticking_when_a_file_syscall_stalls() {
     use std::ffi::CString;
