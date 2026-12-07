@@ -446,26 +446,44 @@ async fn proveedor_sin_capacidad_de_reproduccion_se_rechaza_al_encolar() {
 }
 
 #[tokio::test]
-async fn identidad_de_otro_item_no_convierte_la_entrada() {
-    let db = pool().await;
-    let qobuz = service_id(&db, "qobuz").await;
-    let account = account_id(&db, "qobuz").await;
-    let entry_id = perform_enqueue_provider_item(&db, qobuz, "qobuz-item", false)
-        .await
-        .expect("encolar");
-    let mut resolved = identity(qobuz, "qobuz", "otro-item", "GBAYE0601483");
-    resolved.account_id = account;
-    let outcome = promote_queue_entry(&db, &entry_id, SESSION_A, Ok(resolved))
-        .await
-        .expect("validación de identidad");
-    assert!(matches!(
-        outcome,
-        PromotionOutcome::StillEphemeral { reason } if reason.contains("no corresponde")
-    ));
-    let entry = perform_get_queue_entry(&db, &entry_id)
-        .await
-        .expect("entrada");
-    assert_eq!(entry.track_id, 0);
+async fn identidad_invalida_o_incompleta_deja_la_entrada_efimera() {
+    // (item encolado, item resuelto, metadatos incompletos, fragmento del reason)
+    let cases = [
+        ("qobuz-item", "otro-item", false, "no corresponde"),
+        ("qobuz-5", "qobuz-5", true, "metadatos incompletos"),
+    ];
+    for (enqueued_item, resolved_item, incomplete_metadata, expected_reason) in cases {
+        let db = pool().await;
+        let qobuz = service_id(&db, "qobuz").await;
+        let account = account_id(&db, "qobuz").await;
+        let entry_id = perform_enqueue_provider_item(&db, qobuz, enqueued_item, false)
+            .await
+            .expect("encolar");
+        let mut resolved = identity(qobuz, "qobuz", resolved_item, "GBAYE0601483");
+        resolved.account_id = account;
+        if incomplete_metadata {
+            resolved.identity.title = None;
+        }
+        let outcome = promote_queue_entry(&db, &entry_id, SESSION_A, Ok(resolved))
+            .await
+            .expect("validación de identidad");
+        assert!(
+            matches!(
+                outcome,
+                PromotionOutcome::StillEphemeral { reason } if reason.contains(expected_reason)
+            ),
+            "item {enqueued_item:?}: se esperaba StillEphemeral con {expected_reason:?}"
+        );
+        let entry = perform_get_queue_entry(&db, &entry_id)
+            .await
+            .expect("entrada");
+        assert_eq!(entry.track_id, 0, "item {enqueued_item:?}");
+        let tracks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracks")
+            .fetch_one(&db)
+            .await
+            .expect("tracks");
+        assert_eq!(tracks, 0, "item {enqueued_item:?}");
+    }
 }
 
 #[tokio::test]

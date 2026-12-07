@@ -1764,17 +1764,6 @@ mod tests {
 
     // ── Artefacto falso -> payload del camino existente ────────────────────
 
-    /// #612: la captura no puede aceptar lo que `save_auth_result` rechaza. Un
-    /// JWT del reproductor cerraba la ventana y la cuenta fallaba sin token.
-    #[test]
-    fn qobuz_no_captura_un_jwt_como_token_de_api() {
-        let jwt = format!("eyJ{}", "a".repeat(40));
-        assert!(!valid_artifact_value("qobuz", &jwt));
-        assert!(!crate::commands::auth::is_viable_qobuz_token_auth(&jwt));
-        assert!(!valid_artifact_value("qobuz", "browser_cookies"));
-        assert!(valid_artifact_value("qobuz", &"q".repeat(20)));
-    }
-
     /// Ejecuta `QOBUZ_POLL_SCRIPT` con un `localStorage` y una captura falsos
     /// (node) y devuelve el título que publicaría (#612).
     fn qobuz_poll_title(local_storage: &[(&str, &str)], captured: Option<&str>) -> String {
@@ -1810,28 +1799,47 @@ mod tests {
     #[test]
     fn el_sondeo_de_qobuz_ignora_jwt_y_espera_al_token_real() {
         let jwt = format!("eyJ{}", "a".repeat(40));
-        // Solo hay un JWT en `*_token` y otro capturado de una petición: no se publica nada.
-        assert_eq!(
-            qobuz_poll_title(&[("consent_token", jwt.as_str())], Some(jwt.as_str())),
-            ""
-        );
-        // Un valor con forma de array tampoco es un token: no se elige antes del real.
         let array_like = format!("[\"{}\"]", "a".repeat(20));
-        assert_eq!(
-            qobuz_poll_title(&[("consent_token", array_like.as_str())], None),
-            ""
-        );
-        // Un JWT capturado no tapa el token real que ya está en el reproductor.
         let real = "r".repeat(32);
         let user = format!("{{\"user\":{{\"user_auth_token\":\"{real}\"}}}}");
-        let title = qobuz_poll_title(
-            &[("consent_token", jwt.as_str()), ("user", user.as_str())],
-            Some(jwt.as_str()),
-        );
-        assert_eq!(
-            title,
-            format!("SYNCIFY_ARTIFACT::{{\"user_auth_token\":\"{real}\"}}")
-        );
+
+        // (localStorage, capturado, título publicado)
+        let poll_cases: Vec<(Vec<(&str, &str)>, Option<&str>, String)> = vec![
+            // Solo hay un JWT en `*_token` y otro capturado de una petición: no se publica nada.
+            (
+                vec![("consent_token", jwt.as_str())],
+                Some(jwt.as_str()),
+                String::new(),
+            ),
+            // Un valor con forma de array tampoco es un token: no se elige antes del real.
+            (
+                vec![("consent_token", array_like.as_str())],
+                None,
+                String::new(),
+            ),
+            // Un JWT capturado no tapa el token real que ya está en el reproductor.
+            (
+                vec![("consent_token", jwt.as_str()), ("user", user.as_str())],
+                Some(jwt.as_str()),
+                format!("SYNCIFY_ARTIFACT::{{\"user_auth_token\":\"{real}\"}}"),
+            ),
+        ];
+        for (storage, captured, expected) in poll_cases {
+            assert_eq!(qobuz_poll_title(&storage, captured), expected);
+        }
+
+        // #612: la captura no puede aceptar lo que `save_auth_result` rechaza. Un
+        // JWT del reproductor cerraba la ventana y la cuenta fallaba sin token.
+        let valid_token = "q".repeat(20);
+        let artifact_cases = [
+            (jwt.as_str(), false),
+            ("browser_cookies", false),
+            (valid_token.as_str(), true),
+        ];
+        for (value, expected) in artifact_cases {
+            assert_eq!(valid_artifact_value("qobuz", value), expected, "{value}");
+        }
+        assert!(!crate::commands::auth::is_viable_qobuz_token_auth(&jwt));
     }
 
     #[test]

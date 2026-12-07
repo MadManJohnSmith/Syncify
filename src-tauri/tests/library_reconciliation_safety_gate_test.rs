@@ -296,254 +296,256 @@ async fn test_report_only_policy_does_not_delete_on_apply() {
 }
 
 #[tokio::test]
-async fn test_delete_requires_explicit_confirmation_flag() {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .unwrap();
-    setup_test_schema(&pool).await;
-
-    let temp_root = TempDir::new().unwrap();
-    let music_dir = temp_root.path().join("Music");
-    std::fs::create_dir_all(&music_dir).unwrap();
-    let music_dir_str = music_dir.to_str().unwrap();
-
-    // In Apply mode with DeleteRecord but confirm_delete: false / None -> Safety gate rejection
-    let opts = ReconciliationOptions {
-        dry_run: false,
-        scope: ReconciliationScope::All,
-        missing_file_policy: MissingFilePolicy::DeleteRecord,
-        orphan_policy: OrphanPolicy::ReportOnly,
-        staging_policy: StagingPolicy::ReportOnly,
-        confirm_delete: Some(false), // Rejection!
-        base_folder_override: Some(music_dir_str.to_string()),
-    };
-
-    let err = perform_reconcile_library_physical_state(&pool, Some(opts))
-        .await
-        .expect_err("Must reject unconfirmed DeleteRecord in Apply mode");
-
-    assert!(err.contains("Safety gate rejection"));
-}
-
-#[tokio::test]
-async fn test_ambiguous_orphan_is_never_relinked_without_exact_identity() {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .unwrap();
-    setup_test_schema(&pool).await;
-
-    let temp_root = TempDir::new().unwrap();
-    let music_dir = temp_root.path().join("Music");
-    std::fs::create_dir_all(&music_dir).unwrap();
-    let music_dir_str = music_dir.to_str().unwrap();
-
-    // 1. Seed two tracks with same title/artist but no ISRC
-    let artist_id: i64 =
-        sqlx::query_scalar("INSERT INTO artists (name) VALUES ('Ambiguous Artist') RETURNING id")
-            .fetch_one(&pool)
+async fn test_policies_gate_delete_and_staging_purge() {
+    enum PolicyCase {
+        DeleteWithoutConfirmation,
+        PurgeSafeStaging,
+    }
+    // Tabla de políticas: DeleteRecord exige confirmación explícita; el purge
+    // de staging solo toca residuos seguros.
+    for case in [
+        PolicyCase::DeleteWithoutConfirmation,
+        PolicyCase::PurgeSafeStaging,
+    ] {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
             .await
             .unwrap();
-    let album_id: i64 = sqlx::query_scalar(
-        "INSERT INTO albums (title, artist_id) VALUES ('Album', ?) RETURNING id",
-    )
-    .bind(artist_id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+        setup_test_schema(&pool).await;
 
-    let tid1: i64 = sqlx::query_scalar(
-        "INSERT INTO tracks (id, title, album_id) VALUES (101, 'Same Title', ?) RETURNING id",
-    )
-    .bind(album_id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    let tid2: i64 = sqlx::query_scalar(
-        "INSERT INTO tracks (id, title, album_id) VALUES (102, 'Same Title', ?) RETURNING id",
-    )
-    .bind(album_id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+        let temp_root = TempDir::new().unwrap();
+        let music_dir = temp_root.path().join("Music");
+        std::fs::create_dir_all(&music_dir).unwrap();
+        let music_dir_str = music_dir.to_str().unwrap();
 
-    sqlx::query("INSERT INTO track_artists (track_id, artist_id) VALUES (?, ?), (?, ?)")
-        .bind(tid1)
-        .bind(artist_id)
-        .bind(tid2)
-        .bind(artist_id)
-        .execute(&pool)
-        .await
-        .unwrap();
+        match case {
+            PolicyCase::DeleteWithoutConfirmation => {
+                // In Apply mode with DeleteRecord but confirm_delete: false / None -> Safety gate rejection
+                let opts = ReconciliationOptions {
+                    dry_run: false,
+                    scope: ReconciliationScope::All,
+                    missing_file_policy: MissingFilePolicy::DeleteRecord,
+                    orphan_policy: OrphanPolicy::ReportOnly,
+                    staging_policy: StagingPolicy::ReportOnly,
+                    confirm_delete: Some(false), // Rejection!
+                    base_folder_override: Some(music_dir_str.to_string()),
+                };
 
-    // Physical flac with only title & artist tags (no ISRC, no SYNCIFY_TRACK_ID)
-    let ambiguous_file = music_dir.join("ambiguous_song.flac");
-    create_dummy_flac(
-        &ambiguous_file,
-        None,
-        None,
-        "Same Title",
-        "Ambiguous Artist",
-    );
+                let err = perform_reconcile_library_physical_state(&pool, Some(opts))
+                    .await
+                    .expect_err("Must reject unconfirmed DeleteRecord in Apply mode");
 
-    // Execute Apply with RelinkIfExactIdentity
-    let opts = ReconciliationOptions {
-        dry_run: false,
-        scope: ReconciliationScope::All,
-        missing_file_policy: MissingFilePolicy::ReportOnly,
-        orphan_policy: OrphanPolicy::RelinkIfExactIdentity,
-        staging_policy: StagingPolicy::ReportOnly,
-        confirm_delete: Some(false),
-        base_folder_override: Some(music_dir_str.to_string()),
-    };
+                assert!(err.contains("Safety gate rejection"));
+            }
+            PolicyCase::PurgeSafeStaging => {
+                let staging_dir = music_dir.join(".staging");
+                std::fs::create_dir_all(&staging_dir).unwrap();
 
-    let report = perform_reconcile_library_physical_state(&pool, Some(opts))
-        .await
-        .unwrap();
-    assert_eq!(
-        report.relinked_orphans, 0,
-        "Ambiguous orphan must NOT be relinked"
-    );
-    assert_eq!(
-        report.ambiguous_orphans.len(),
-        1,
-        "Must be classified as ambiguous orphan"
-    );
+                // Create valid music file outside staging
+                let audio_file = music_dir.join("keep_me.flac");
+                create_dummy_flac(&audio_file, None, None, "Keep", "Artist");
 
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM downloads")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(
-        count, 0,
-        "No downloads row should be created for ambiguous orphan"
-    );
+                // Create residuals inside .staging
+                let part_file = staging_dir.join("partial.part");
+                let tmp_file = staging_dir.join("cover.webp");
+                std::fs::write(&part_file, b"part-bytes").unwrap();
+                std::fs::write(&tmp_file, b"webp-bytes").unwrap();
+
+                let opts = ReconciliationOptions {
+                    dry_run: false,
+                    scope: ReconciliationScope::All,
+                    missing_file_policy: MissingFilePolicy::ReportOnly,
+                    orphan_policy: OrphanPolicy::Ignore,
+                    staging_policy: StagingPolicy::PurgeSafeResiduals,
+                    confirm_delete: Some(false),
+                    base_folder_override: Some(music_dir_str.to_string()),
+                };
+
+                let report = perform_reconcile_library_physical_state(&pool, Some(opts))
+                    .await
+                    .unwrap();
+                assert_eq!(report.cleaned_staging_residuals, 2);
+
+                // Staging files deleted
+                assert!(!part_file.exists());
+                assert!(!tmp_file.exists());
+                // Normal music file kept
+                assert!(audio_file.exists());
+            }
+        }
+    }
 }
 
 #[tokio::test]
-async fn test_exact_orphan_relinked_by_isrc_or_track_id() {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .unwrap();
-    setup_test_schema(&pool).await;
+async fn test_orphan_relink_requires_exact_identity() {
+    enum OrphanCase {
+        Ambiguous,
+        Exact,
+    }
+    // Tabla de casos: la identidad ambigua nunca re-enlaza; la exacta sí.
+    for case in [OrphanCase::Ambiguous, OrphanCase::Exact] {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        setup_test_schema(&pool).await;
 
-    let temp_root = TempDir::new().unwrap();
-    let music_dir = temp_root.path().join("Music");
-    std::fs::create_dir_all(&music_dir).unwrap();
-    let music_dir_str = music_dir.to_str().unwrap();
+        let temp_root = TempDir::new().unwrap();
+        let music_dir = temp_root.path().join("Music");
+        std::fs::create_dir_all(&music_dir).unwrap();
+        let music_dir_str = music_dir.to_str().unwrap();
 
-    // Track A: exact unique ISRC
-    sqlx::query(
-        "INSERT INTO tracks (id, title, isrc) VALUES (201, 'Exact Track A', 'ISRC_EXACT_201')",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    let file_a = music_dir.join("track_a.flac");
-    create_dummy_flac(
-        &file_a,
-        Some("ISRC_EXACT_201"),
-        None,
-        "Exact Track A",
-        "Artist A",
-    );
+        match case {
+            OrphanCase::Ambiguous => {
+                // 1. Seed two tracks with same title/artist but no ISRC
+                let artist_id: i64 = sqlx::query_scalar(
+                    "INSERT INTO artists (name) VALUES ('Ambiguous Artist') RETURNING id",
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                let album_id: i64 = sqlx::query_scalar(
+                    "INSERT INTO albums (title, artist_id) VALUES ('Album', ?) RETURNING id",
+                )
+                .bind(artist_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
 
-    // Track B: exact SYNCIFY_TRACK_ID tag
-    sqlx::query("INSERT INTO tracks (id, title) VALUES (202, 'Exact Track B')")
-        .execute(&pool)
-        .await
-        .unwrap();
-    let file_b = music_dir.join("track_b.flac");
-    create_dummy_flac(&file_b, None, Some(202), "Different Title", "Artist B");
+                let tid1: i64 = sqlx::query_scalar(
+                    "INSERT INTO tracks (id, title, album_id) VALUES (101, 'Same Title', ?) RETURNING id",
+                )
+                .bind(album_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                let tid2: i64 = sqlx::query_scalar(
+                    "INSERT INTO tracks (id, title, album_id) VALUES (102, 'Same Title', ?) RETURNING id",
+                )
+                .bind(album_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
 
-    // Track C: exact Tidal track ID in filename
-    sqlx::query("INSERT INTO tracks (id, title) VALUES (203, 'Tidal Track C')")
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO track_sources (track_id, service_id, service_track_id) VALUES (203, 3, '99887766')")
-        .execute(&pool).await.unwrap();
-    let file_c = music_dir.join("01 - Tidal Track 99887766.flac");
-    create_dummy_flac(&file_c, None, None, "Tidal Song", "Tidal Artist");
+                sqlx::query(
+                    "INSERT INTO track_artists (track_id, artist_id) VALUES (?, ?), (?, ?)",
+                )
+                .bind(tid1)
+                .bind(artist_id)
+                .bind(tid2)
+                .bind(artist_id)
+                .execute(&pool)
+                .await
+                .unwrap();
 
-    let opts = ReconciliationOptions {
-        dry_run: false,
-        scope: ReconciliationScope::All,
-        missing_file_policy: MissingFilePolicy::ReportOnly,
-        orphan_policy: OrphanPolicy::RelinkIfExactIdentity,
-        staging_policy: StagingPolicy::ReportOnly,
-        confirm_delete: Some(false),
-        base_folder_override: Some(music_dir_str.to_string()),
-    };
+                // Physical flac with only title & artist tags (no ISRC, no SYNCIFY_TRACK_ID)
+                let ambiguous_file = music_dir.join("ambiguous_song.flac");
+                create_dummy_flac(
+                    &ambiguous_file,
+                    None,
+                    None,
+                    "Same Title",
+                    "Ambiguous Artist",
+                );
 
-    let report = perform_reconcile_library_physical_state(&pool, Some(opts))
-        .await
-        .unwrap();
-    assert_eq!(report.relinked_orphans, 2, "ISRC-only orphan needs review");
-    assert_eq!(report.ambiguous_orphans.len(), 1);
+                // Execute Apply with RelinkIfExactIdentity
+                let opts = ReconciliationOptions {
+                    dry_run: false,
+                    scope: ReconciliationScope::All,
+                    missing_file_policy: MissingFilePolicy::ReportOnly,
+                    orphan_policy: OrphanPolicy::RelinkIfExactIdentity,
+                    staging_policy: StagingPolicy::ReportOnly,
+                    confirm_delete: Some(false),
+                    base_folder_override: Some(music_dir_str.to_string()),
+                };
 
-    // Only explicit track id and provider source identity may be linked
-    let dls: Vec<(i64, String, i64)> = sqlx::query_as("SELECT track_id, effective_service, source_service_id FROM downloads ORDER BY track_id ASC")
-        .fetch_all(&pool)
-        .await
-        .unwrap();
+                let report = perform_reconcile_library_physical_state(&pool, Some(opts))
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    report.relinked_orphans, 0,
+                    "Ambiguous orphan must NOT be relinked"
+                );
+                assert_eq!(
+                    report.ambiguous_orphans.len(),
+                    1,
+                    "Must be classified as ambiguous orphan"
+                );
 
-    assert_eq!(dls.len(), 2);
-    assert_eq!(dls[0].0, 202);
-    assert_eq!(dls[1].0, 203);
-    assert_eq!(dls[1].1, "tidal");
-    assert_eq!(dls[1].2, 3); // tidal service_id
-}
+                let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM downloads")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    count, 0,
+                    "No downloads row should be created for ambiguous orphan"
+                );
+            }
+            OrphanCase::Exact => {
+                // Track A: exact unique ISRC
+                sqlx::query(
+                    "INSERT INTO tracks (id, title, isrc) VALUES (201, 'Exact Track A', 'ISRC_EXACT_201')",
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
+                let file_a = music_dir.join("track_a.flac");
+                create_dummy_flac(
+                    &file_a,
+                    Some("ISRC_EXACT_201"),
+                    None,
+                    "Exact Track A",
+                    "Artist A",
+                );
 
-#[tokio::test]
-async fn test_staging_policy_purges_only_safe_residuals() {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .unwrap();
-    setup_test_schema(&pool).await;
+                // Track B: exact SYNCIFY_TRACK_ID tag
+                sqlx::query("INSERT INTO tracks (id, title) VALUES (202, 'Exact Track B')")
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                let file_b = music_dir.join("track_b.flac");
+                create_dummy_flac(&file_b, None, Some(202), "Different Title", "Artist B");
 
-    let temp_root = TempDir::new().unwrap();
-    let music_dir = temp_root.path().join("Music");
-    let staging_dir = music_dir.join(".staging");
-    std::fs::create_dir_all(&music_dir).unwrap();
-    std::fs::create_dir_all(&staging_dir).unwrap();
-    let music_dir_str = music_dir.to_str().unwrap();
+                // Track C: exact Tidal track ID in filename
+                sqlx::query("INSERT INTO tracks (id, title) VALUES (203, 'Tidal Track C')")
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                sqlx::query("INSERT INTO track_sources (track_id, service_id, service_track_id) VALUES (203, 3, '99887766')")
+                    .execute(&pool).await.unwrap();
+                let file_c = music_dir.join("01 - Tidal Track 99887766.flac");
+                create_dummy_flac(&file_c, None, None, "Tidal Song", "Tidal Artist");
 
-    // Create valid music file outside staging
-    let audio_file = music_dir.join("keep_me.flac");
-    create_dummy_flac(&audio_file, None, None, "Keep", "Artist");
+                let opts = ReconciliationOptions {
+                    dry_run: false,
+                    scope: ReconciliationScope::All,
+                    missing_file_policy: MissingFilePolicy::ReportOnly,
+                    orphan_policy: OrphanPolicy::RelinkIfExactIdentity,
+                    staging_policy: StagingPolicy::ReportOnly,
+                    confirm_delete: Some(false),
+                    base_folder_override: Some(music_dir_str.to_string()),
+                };
 
-    // Create residuals inside .staging
-    let part_file = staging_dir.join("partial.part");
-    let tmp_file = staging_dir.join("cover.webp");
-    std::fs::write(&part_file, b"part-bytes").unwrap();
-    std::fs::write(&tmp_file, b"webp-bytes").unwrap();
+                let report = perform_reconcile_library_physical_state(&pool, Some(opts))
+                    .await
+                    .unwrap();
+                assert_eq!(report.relinked_orphans, 2, "ISRC-only orphan needs review");
+                assert_eq!(report.ambiguous_orphans.len(), 1);
 
-    let opts = ReconciliationOptions {
-        dry_run: false,
-        scope: ReconciliationScope::All,
-        missing_file_policy: MissingFilePolicy::ReportOnly,
-        orphan_policy: OrphanPolicy::Ignore,
-        staging_policy: StagingPolicy::PurgeSafeResiduals,
-        confirm_delete: Some(false),
-        base_folder_override: Some(music_dir_str.to_string()),
-    };
+                // Only explicit track id and provider source identity may be linked
+                let dls: Vec<(i64, String, i64)> = sqlx::query_as("SELECT track_id, effective_service, source_service_id FROM downloads ORDER BY track_id ASC")
+                    .fetch_all(&pool)
+                    .await
+                    .unwrap();
 
-    let report = perform_reconcile_library_physical_state(&pool, Some(opts))
-        .await
-        .unwrap();
-    assert_eq!(report.cleaned_staging_residuals, 2);
-
-    // Staging files deleted
-    assert!(!part_file.exists());
-    assert!(!tmp_file.exists());
-    // Normal music file kept
-    assert!(audio_file.exists());
+                assert_eq!(dls.len(), 2);
+                assert_eq!(dls[0].0, 202);
+                assert_eq!(dls[1].0, 203);
+                assert_eq!(dls[1].1, "tidal");
+                assert_eq!(dls[1].2, 3); // tidal service_id
+            }
+        }
+    }
 }

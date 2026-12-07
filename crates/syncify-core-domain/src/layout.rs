@@ -692,18 +692,22 @@ mod tests {
     }
 
     #[test]
-    fn test_sanitize_filename_windows_forbidden_chars() {
-        assert_eq!(sanitize_filename("AC/DC"), "AC_DC");
-        assert_eq!(sanitize_filename("What? Move!"), "What_ Move!");
-        assert_eq!(
-            sanitize_filename("Artist : Album <Deluxe>"),
-            "Artist _ Album _Deluxe_"
-        );
-        assert_eq!(
-            sanitize_filename(r#"Song "Quotes" | Remix"#),
-            "Song _Quotes_ _ Remix"
-        );
-        assert_eq!(sanitize_filename("Asterisk*"), "Asterisk_");
+    fn test_sanitize_filename_forbidden_chars_collapse_and_trim() {
+        // Prohibidos en Windows, colapso de espacios y recorte de puntos/espacios.
+        let cases = [
+            ("AC/DC", "AC_DC"),
+            ("What? Move!", "What_ Move!"),
+            ("Artist : Album <Deluxe>", "Artist _ Album _Deluxe_"),
+            (r#"Song "Quotes" | Remix"#, "Song _Quotes_ _ Remix"),
+            ("Asterisk*", "Asterisk_"),
+            ("Album  Title   Extra", "Album Title Extra"),
+            ("Artist : Title ?", "Artist _ Title _"),
+            ("  Leading and   Trailing.  ", "Leading and Trailing"),
+            ("Double   Space: In/Path*", "Double Space_ In_Path_"),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(sanitize_filename(input), expected, "input: {input:?}");
+        }
     }
 
     #[test]
@@ -724,73 +728,72 @@ mod tests {
     }
 
     #[test]
-    fn test_cli_compatible_single_disc_layout() {
+    fn test_cli_compatible_track_layout_by_disc_count_and_artist() {
         let layout = LibraryLayout::new("/Music");
-        let track_path = layout.track_path(
-            "Queen",
-            "Queen",
-            "A Night at the Opera",
-            Some(1975),
-            1,
-            1,
-            4,
-            "Bohemian Rhapsody",
-            "flac",
-        );
-
-        let expected = PathBuf::from("/Music")
-            .join("Queen")
-            .join("[1975] A Night at the Opera")
-            .join("04 - Bohemian Rhapsody.flac");
-
-        assert_eq!(track_path, expected);
-    }
-
-    #[test]
-    fn test_cli_compatible_multi_disc_layout() {
-        let layout = LibraryLayout::new("/Music");
-        let track_path = layout.track_path(
-            "Pink Floyd",
-            "Pink Floyd",
-            "The Wall",
-            Some(1979),
-            2,
-            2,
-            1,
-            "Hey You",
-            "flac",
-        );
-
-        let expected = PathBuf::from("/Music")
-            .join("Pink Floyd")
-            .join("[1979] The Wall")
-            .join("Disc 2")
-            .join("01 - Hey You.flac");
-
-        assert_eq!(track_path, expected);
-    }
-
-    #[test]
-    fn test_cli_compatible_various_artists_layout() {
-        let layout = LibraryLayout::new("/Music");
-        let track_path = layout.track_path(
-            "Various Artists",
-            "Daft Punk",
-            "Now That's What I Call Music!",
-            Some(2024),
-            1,
-            1,
-            1,
-            "Get Lucky",
-            "flac",
-        );
-
-        let expected = PathBuf::from("/Music")
-            .join("Various Artists")
-            .join("[2024] Now That's What I Call Music!")
-            .join("01 - Daft Punk - Get Lucky.flac");
-
-        assert_eq!(track_path, expected);
+        // (artist, album_artist, album, year, disc, total_discs, track, title, esperado)
+        let cases = [
+            (
+                "Queen",
+                "Queen",
+                "A Night at the Opera",
+                Some(1975),
+                1,
+                1,
+                4,
+                "Bohemian Rhapsody",
+                PathBuf::from("/Music")
+                    .join("Queen")
+                    .join("[1975] A Night at the Opera")
+                    .join("04 - Bohemian Rhapsody.flac"),
+            ),
+            (
+                "Pink Floyd",
+                "Pink Floyd",
+                "The Wall",
+                Some(1979),
+                2,
+                2,
+                1,
+                "Hey You",
+                PathBuf::from("/Music")
+                    .join("Pink Floyd")
+                    .join("[1979] The Wall")
+                    .join("Disc 2")
+                    .join("01 - Hey You.flac"),
+            ),
+            (
+                "Various Artists",
+                "Daft Punk",
+                "Now That's What I Call Music!",
+                Some(2024),
+                1,
+                1,
+                1,
+                "Get Lucky",
+                PathBuf::from("/Music")
+                    .join("Various Artists")
+                    .join("[2024] Now That's What I Call Music!")
+                    .join("01 - Daft Punk - Get Lucky.flac"),
+            ),
+        ];
+        for (artist, album_artist, album, year, disc, total_discs, track, title, expected) in cases
+        {
+            let track_path = layout.track_path(
+                artist,
+                album_artist,
+                album,
+                year,
+                disc,
+                total_discs,
+                track,
+                title,
+                "flac",
+            );
+            assert_eq!(
+                track_path, expected,
+                "artist: {artist:?}, album: {album:?}, disc: {disc}/{total_discs}"
+            );
+        }
     }
 
     #[test]
@@ -935,66 +938,50 @@ mod tests {
     }
 
     #[test]
-    fn test_template_substitutes_quality_source_and_identifiers() {
-        let config = extended_template_config(
-            "{AlbumArtist}/[{Year}] {Album} [{Quality}] [{Source}] [{Label}] [{CatalogNumber}]",
-            "{TrackNumber:pad2} - {Title} [{ISRC}] [{MBReleaseID}].{Format:lower}",
-        );
-        let layout = LibraryLayout::with_config("/Music", config);
-
-        let resolution = layout.resolve_track_path_report(&extended_template_context());
-
-        assert!(resolution.unknown_variables.is_empty());
-        assert_eq!(
-            resolution.path,
-            PathBuf::from("/Music")
-                .join("Daft Punk")
-                .join("[2001] Discovery [24-96] [Qobuz] [Parlophone] [CDP 7 46001 2]")
-                .join(
-                    "01 - One More Time [GBDUW0000059] [1e0eee38-a9f6-49bf-84de-e53f85bc47b7].flac"
-                )
-        );
-    }
-
-    #[test]
-    fn test_template_quality_sample_rate_and_bit_depth_are_derived() {
-        let config = extended_template_config(
-            "{Quality}/{SampleRate}/{BitDepth}",
-            "{TrackNumber:pad2} - {Title}.{Format:lower}",
-        );
-        let layout = LibraryLayout::with_config("/Music", config);
-
-        let path = layout.resolve_track_path(&extended_template_context());
-
-        assert_eq!(
-            path,
-            PathBuf::from("/Music")
-                .join("24-96")
-                .join("96000")
-                .join("24")
-                .join("01 - One More Time.flac")
-        );
-    }
-
-    #[test]
-    fn test_template_first_letter_organization() {
-        let config = extended_template_config(
-            "{FirstLetter:upper}/{ArtistInitial}/{AlbumArtist}/{Album}",
-            "{TrackNumber:pad2} - {Title}.{Format:lower}",
-        );
-        let layout = LibraryLayout::with_config("/Music", config);
-
-        let path = layout.resolve_track_path(&extended_template_context());
-
-        assert_eq!(
-            path,
-            PathBuf::from("/Music")
-                .join("D")
-                .join("D")
-                .join("Daft Punk")
-                .join("Discovery")
-                .join("01 - One More Time.flac")
-        );
+    fn test_template_placeholders_render_expected_paths() {
+        // (folder_template, file_template, ruta esperada)
+        let cases = [
+            (
+                "{AlbumArtist}/[{Year}] {Album} [{Quality}] [{Source}] [{Label}] [{CatalogNumber}]",
+                "{TrackNumber:pad2} - {Title} [{ISRC}] [{MBReleaseID}].{Format:lower}",
+                PathBuf::from("/Music")
+                    .join("Daft Punk")
+                    .join("[2001] Discovery [24-96] [Qobuz] [Parlophone] [CDP 7 46001 2]")
+                    .join("01 - One More Time [GBDUW0000059] [1e0eee38-a9f6-49bf-84de-e53f85bc47b7].flac"),
+            ),
+            (
+                "{Quality}/{SampleRate}/{BitDepth}",
+                "{TrackNumber:pad2} - {Title}.{Format:lower}",
+                PathBuf::from("/Music")
+                    .join("24-96")
+                    .join("96000")
+                    .join("24")
+                    .join("01 - One More Time.flac"),
+            ),
+            (
+                "{FirstLetter:upper}/{ArtistInitial}/{AlbumArtist}/{Album}",
+                "{TrackNumber:pad2} - {Title}.{Format:lower}",
+                PathBuf::from("/Music")
+                    .join("D")
+                    .join("D")
+                    .join("Daft Punk")
+                    .join("Discovery")
+                    .join("01 - One More Time.flac"),
+            ),
+        ];
+        for (folder_template, file_template, expected) in cases {
+            let layout = LibraryLayout::with_config(
+                "/Music",
+                extended_template_config(folder_template, file_template),
+            );
+            let resolution = layout.resolve_track_path_report(&extended_template_context());
+            assert!(
+                resolution.unknown_variables.is_empty(),
+                "plantilla {folder_template:?}: {:?}",
+                resolution.unknown_variables
+            );
+            assert_eq!(resolution.path, expected, "plantilla {folder_template:?}");
+        }
     }
 
     #[test]

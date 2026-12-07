@@ -9304,6 +9304,10 @@ mod service_tests {
 
     #[test]
     fn test_spotify_scope_forbidden_error_requires_both_markers() {
+        // 403 + scope text → IS a scope issue: both markers are present.
+        assert!(is_spotify_scope_forbidden_error(
+            "Spotify API error (403 Forbidden): Insufficient client scope - {}"
+        ));
         // 403 but different reason (e.g. subscription/region) → NOT a scope issue.
         assert!(!is_spotify_scope_forbidden_error(
             "Spotify API error (403 Forbidden): Forbidden - {}"

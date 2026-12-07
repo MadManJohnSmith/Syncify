@@ -155,18 +155,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_line_synced_not_labeled_as_karaoke() {
-        let sync = detect_sync_type(Some(FIXTURE_LINE_SYNCED_LRC), None, false);
-        assert_eq!(sync, LyricsSyncType::LineSynced);
-        assert_ne!(sync, LyricsSyncType::KaraokeWordSynced);
-    }
-
-    #[test]
-    fn test_plain_lyrics_not_synced() {
-        let sync = detect_sync_type(None, Some(FIXTURE_PLAIN_LYRICS), false);
-        assert_eq!(sync, LyricsSyncType::Plain);
-        assert_ne!(sync, LyricsSyncType::LineSynced);
-        assert_ne!(sync, LyricsSyncType::KaraokeWordSynced);
+    fn test_detected_sync_type_is_not_promoted_to_karaoke() {
+        // (lrc, plano, tipo esperado, tipos que NO debe devolver)
+        let cases = [
+            (
+                Some(FIXTURE_LINE_SYNCED_LRC),
+                None,
+                LyricsSyncType::LineSynced,
+                vec![LyricsSyncType::KaraokeWordSynced],
+            ),
+            (
+                None,
+                Some(FIXTURE_PLAIN_LYRICS),
+                LyricsSyncType::Plain,
+                vec![
+                    LyricsSyncType::LineSynced,
+                    LyricsSyncType::KaraokeWordSynced,
+                ],
+            ),
+        ];
+        for (lrc, plain, expected, not_expected) in cases {
+            let sync = detect_sync_type(lrc, plain, false);
+            assert_eq!(sync, expected);
+            for forbidden in not_expected {
+                assert_ne!(sync, forbidden);
+            }
+        }
     }
 
     #[test]
@@ -204,36 +218,42 @@ mod tests {
     }
 
     #[test]
-    fn test_netease_karaoke_fixture_parsing() {
-        let json: serde_json::Value = serde_json::from_str(FIXTURE_NETEASE_KARAOKE_JSON).unwrap();
-        let klyric = json["klyric"]["lyric"].as_str().unwrap();
-        let sync_type = detect_sync_type(Some(klyric), None, false);
-        assert_eq!(sync_type, LyricsSyncType::KaraokeWordSynced);
-
-        let mut lines = Vec::new();
-        for line in klyric.lines() {
-            if let Some(parsed) = parse_lrc_line(line) {
-                lines.push(parsed);
+    fn test_karaoke_fixture_word_parsing() {
+        // (etiqueta, json, ruta a la letra, líneas esperadas, primeras palabras)
+        let cases: [(&str, &str, &[&str], usize, &str); 2] = [
+            (
+                "netease",
+                FIXTURE_NETEASE_KARAOKE_JSON,
+                &["klyric", "lyric"],
+                2,
+                "I wish you could swim",
+            ),
+            (
+                "lyricsplus",
+                FIXTURE_LYRICSPLUS_WORD_JSON,
+                &["syncedLyrics"],
+                4,
+                "Is this the real life",
+            ),
+        ];
+        for (label, raw_json, key_path, expected_len, first_words) in cases {
+            let json: serde_json::Value = serde_json::from_str(raw_json).unwrap();
+            let mut value = &json;
+            for key in key_path {
+                value = &value[*key];
             }
-        }
-        assert_eq!(lines.len(), 2);
-        assert_eq!(lines[0].words, "I wish you could swim");
-    }
+            let lyric = value.as_str().unwrap();
+            let sync_type = detect_sync_type(Some(lyric), None, false);
+            assert_eq!(sync_type, LyricsSyncType::KaraokeWordSynced, "{label}");
 
-    #[test]
-    fn test_lyricsplus_word_fixture_parsing() {
-        let json: serde_json::Value = serde_json::from_str(FIXTURE_LYRICSPLUS_WORD_JSON).unwrap();
-        let synced = json["syncedLyrics"].as_str().unwrap();
-        let sync_type = detect_sync_type(Some(synced), None, false);
-        assert_eq!(sync_type, LyricsSyncType::KaraokeWordSynced);
-
-        let mut lines = Vec::new();
-        for line in synced.lines() {
-            if let Some(parsed) = parse_lrc_line(line) {
-                lines.push(parsed);
+            let mut lines = Vec::new();
+            for line in lyric.lines() {
+                if let Some(parsed) = parse_lrc_line(line) {
+                    lines.push(parsed);
+                }
             }
+            assert_eq!(lines.len(), expected_len, "{label}");
+            assert_eq!(lines[0].words, first_words, "{label}");
         }
-        assert_eq!(lines.len(), 4);
-        assert_eq!(lines[0].words, "Is this the real life");
     }
 }

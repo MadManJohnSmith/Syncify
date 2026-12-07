@@ -1324,26 +1324,32 @@ mod fallback_order_tests {
     }
 
     #[test]
-    fn ordering_prefers_entitled_then_unknown_then_not_entitled() {
-        // ids chosen so that a naive `id DESC` sort would produce the reverse.
-        let rows = vec![
-            (10, 1, 0, Some(0)),  // no streaming, newest
-            (11, 1, 0, Some(-1)), // unknown
-            (12, 1, 0, Some(1)),  // entitled, oldest
+    fn ordering_prefers_entitlement_and_puts_invalid_credentials_last() {
+        // (filas, orden esperado)
+        let cases: Vec<(Vec<AccountFallbackRow>, Vec<i64>)> = vec![
+            // ids chosen so that a naive `id DESC` sort would produce the reverse.
+            (
+                vec![
+                    (10, 1, 0, Some(0)),  // no streaming, newest
+                    (11, 1, 0, Some(-1)), // unknown
+                    (12, 1, 0, Some(1)),  // entitled, oldest
+                ],
+                vec![12, 11, 10],
+            ),
+            // The entitled-but-invalid row must lose to the valid unknown one:
+            // credentials_invalid is the primary key, entitlement only breaks ties
+            // among valid accounts.
+            (
+                vec![
+                    (20, 1, 1, Some(1)),  // invalid, entitled
+                    (21, 1, 0, Some(-1)), // valid, unknown
+                ],
+                vec![21, 20],
+            ),
         ];
-        assert_eq!(order(rows), vec![12, 11, 10]);
-    }
-
-    #[test]
-    fn invalid_credentials_always_sort_last() {
-        // The entitled-but-invalid row must lose to the valid unknown one:
-        // credentials_invalid is the primary key, entitlement only breaks ties
-        // among valid accounts.
-        let rows = vec![
-            (20, 1, 1, Some(1)),  // invalid, entitled
-            (21, 1, 0, Some(-1)), // valid, unknown
-        ];
-        assert_eq!(order(rows), vec![21, 20]);
+        for (rows, expected) in cases {
+            assert_eq!(order(rows), expected);
+        }
     }
 }
 
@@ -3475,125 +3481,111 @@ mod accounts_tests {
     }
 
     #[tokio::test]
-    async fn test_get_service_fallback_account_ids_priority_and_immutability() {
-        let pool = setup_test_db().await;
-        let (service_id,): (i64,) = sqlx::query_as("SELECT id FROM services WHERE name = 'tidal'")
-            .fetch_one(&pool)
-            .await
-            .expect("Failed to get tidal service id");
+    async fn test_get_service_fallback_account_ids_priority_entitlement_and_immutability() {
+        // (servicio, cuentas con entitlement opcional, orden por defecto,
+        //  (índice preferido, orden esperado) opcional, índice activo a comprobar)
+        struct Case {
+            service: &'static str,
+            accounts: &'static [(&'static str, Option<i64>)],
+            expected_default: &'static [usize],
+            preferred: Option<(usize, &'static [usize])>,
+            assert_active: Option<usize>,
+        }
 
-        let acc1 = insert_account_exclusive(
-            &pool,
-            service_id,
-            "enc_1",
-            Some("Acc One"),
-            Some("one@tidal.com"),
-        )
-        .await
-        .expect("acc1");
+        let cases = [
+            // Activa primero; luego hermanas inactivas por id DESC.
+            Case {
+                service: "tidal",
+                accounts: &[("one", None), ("two", None)],
+                expected_default: &[1, 0],
+                preferred: Some((0, &[0, 1])),
+                assert_active: Some(1),
+            },
+            // Entitlement manda: 1 > -1 (desconocido) > 0, aunque el id invierta
+            // el orden (la cuenta SIN streaming es la más nueva a propósito).
+            Case {
+                service: "qobuz",
+                accounts: &[("no", Some(0)), ("unknown", None), ("yes", Some(1))],
+                expected_default: &[2, 1, 0],
+                preferred: None,
+                assert_active: None,
+            },
+        ];
 
-        let acc2 = insert_account_exclusive(
-            &pool,
-            service_id,
-            "enc_2",
-            Some("Acc Two"),
-            Some("two@tidal.com"),
-        )
-        .await
-        .expect("acc2");
+        for case in cases {
+            let pool = setup_test_db().await;
+            let (service_id,): (i64,) = sqlx::query_as("SELECT id FROM services WHERE name = ?")
+                .bind(case.service)
+                .fetch_one(&pool)
+                .await
+                .expect("Failed to get service id");
 
-        // acc2 was inserted last so it is active; acc1 is inactive
-        let fallback_order = get_service_fallback_account_ids(&pool, "tidal", None)
-            .await
-            .expect("fallback order");
-        assert_eq!(
-            fallback_order,
-            vec![acc2, acc1],
-            "Active account must come first, followed by inactive sibling"
-        );
+            let mut ids = Vec::new();
+            for (label, entitlement) in case.accounts {
+                let id = insert_account_exclusive(
+                    &pool,
+                    service_id,
+                    &format!("enc_{label}"),
+                    Some(label),
+                    Some(&format!("{label}@{}", case.service)),
+                )
+                .await
+                .expect(label);
+                if let Some(value) = entitlement {
+                    sqlx::query("UPDATE accounts SET streaming_entitled = ? WHERE id = ?")
+                        .bind(value)
+                        .bind(id)
+                        .execute(&pool)
+                        .await
+                        .expect("mark streaming_entitled");
+                }
+                // Sin entitlement explícito la cuenta conserva el default de la
+                // migración (-1, desconocido).
+                ids.push(id);
+            }
+            let expected =
+                |indices: &[usize]| -> Vec<i64> { indices.iter().map(|i| ids[*i]).collect() };
 
-        // Requesting preferred account overrides order without modifying is_active
-        let preferred_order = get_service_fallback_account_ids(&pool, "tidal", Some(acc1))
-            .await
-            .expect("preferred order");
-        assert_eq!(
-            preferred_order,
-            vec![acc1, acc2],
-            "Preferred account must come first when requested"
-        );
+            let fallback_order = get_service_fallback_account_ids(&pool, case.service, None)
+                .await
+                .expect("fallback order");
+            assert_eq!(
+                fallback_order,
+                expected(case.expected_default),
+                "orden por defecto de {}",
+                case.service
+            );
 
-        // Verify SQLite is_active is completely untouched
-        let (active_id,): (i64,) =
-            sqlx::query_as("SELECT id FROM accounts WHERE service_id = ? AND is_active = 1")
+            if let Some((preferred_index, expected_order)) = case.preferred {
+                let preferred_order = get_service_fallback_account_ids(
+                    &pool,
+                    case.service,
+                    Some(ids[preferred_index]),
+                )
+                .await
+                .expect("preferred order");
+                assert_eq!(
+                    preferred_order,
+                    expected(expected_order),
+                    "la cuenta preferida va primero en {}",
+                    case.service
+                );
+            }
+
+            if let Some(active_index) = case.assert_active {
+                let (active_id,): (i64,) = sqlx::query_as(
+                    "SELECT id FROM accounts WHERE service_id = ? AND is_active = 1",
+                )
                 .bind(service_id)
                 .fetch_one(&pool)
                 .await
                 .expect("Failed to read active account");
-        assert_eq!(
-            active_id, acc2,
-            "is_active invariant in SQLite must not be modified by fallback resolution"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_get_service_fallback_account_ids_orders_by_streaming_entitlement() {
-        let pool = setup_test_db().await;
-        let (service_id,): (i64,) = sqlx::query_as("SELECT id FROM services WHERE name = 'qobuz'")
-            .fetch_one(&pool)
-            .await
-            .expect("Failed to get qobuz service id");
-
-        // Inserted so that a plain `id DESC` sort would invert the intended
-        // order: the account WITHOUT streaming is the newest on purpose.
-        let acc_no_stream = insert_account_exclusive(
-            &pool,
-            service_id,
-            "enc_no",
-            Some("No Streaming"),
-            Some("no@qobuz.com"),
-        )
-        .await
-        .expect("acc_no_stream");
-        let acc_unknown = insert_account_exclusive(
-            &pool,
-            service_id,
-            "enc_unknown",
-            Some("Unknown"),
-            Some("unknown@qobuz.com"),
-        )
-        .await
-        .expect("acc_unknown");
-        let acc_streaming = insert_account_exclusive(
-            &pool,
-            service_id,
-            "enc_yes",
-            Some("Streaming"),
-            Some("yes@qobuz.com"),
-        )
-        .await
-        .expect("acc_streaming");
-
-        sqlx::query("UPDATE accounts SET streaming_entitled = 0 WHERE id = ?")
-            .bind(acc_no_stream)
-            .execute(&pool)
-            .await
-            .expect("mark acc_no_stream");
-        // acc_unknown keeps the migration default of -1.
-        sqlx::query("UPDATE accounts SET streaming_entitled = 1 WHERE id = ?")
-            .bind(acc_streaming)
-            .execute(&pool)
-            .await
-            .expect("mark acc_streaming");
-
-        let order = get_service_fallback_account_ids(&pool, "qobuz", None)
-            .await
-            .expect("fallback order");
-
-        assert_eq!(
-            order,
-            vec![acc_streaming, acc_unknown, acc_no_stream],
-            "An account with streaming must outrank an unknown one, which must outrank one without"
-        );
+                assert_eq!(
+                    active_id, ids[active_index],
+                    "is_active in SQLite must not be modified by fallback resolution"
+                );
+            }
+        }
     }
 
     // ==============================================
@@ -3604,38 +3596,50 @@ mod accounts_tests {
     use serde_json::json;
 
     #[test]
-    fn cookie_plus_cookie_alias_access_token_reports_cookie() {
-        // Deezer saves its ARL twice: once as `arl`, once as `access_token`
-        // (scripts/auth_bridge.py:376). The duplicate is the SAME secret, so the
-        // account holds one cookie — not a cookie plus an OAuth session.
-        let state = summarize_stored_credentials(Some(
-            &json!({ "arl": "arlcookie", "access_token": "arlcookie" }),
-        ));
-
-        assert_eq!(state.kind, StoredCredentialKind::Cookie);
-        assert!(state.has_cookie);
-        assert!(
-            state.has_token,
-            "a cookie is a token-shaped secret, so has_token must stay true"
-        );
-        assert!(!state.has_password);
-        assert!(!state.auto_refreshable);
-        assert!(state.has_credential);
-    }
-
-    #[test]
-    fn oauth_access_token_plus_cookie_reports_mixed_not_alias() {
-        // access_token that DIFFERS from the stored cookie is a second secret:
-        // a Spotify session holding both an OAuth token and an sp_dc cookie.
-        let state = summarize_stored_credentials(Some(&json!({
-            "sp_dc": "browsercookie",
-            "access_token": "oauth-access",
-            "refresh_token": "oauth-refresh",
-        })));
-
-        assert_eq!(state.kind, StoredCredentialKind::Mixed);
-        assert!(state.has_cookie);
-        assert!(state.has_token);
-        assert!(state.auto_refreshable);
+    fn stored_credentials_kind_distinguishes_cookie_alias_from_mixed() {
+        // (credenciales, kind, has_cookie, has_token, has_password, auto_refreshable, has_credential)
+        let cases = [
+            // Deezer saves its ARL twice: once as `arl`, once as `access_token`
+            // (scripts/auth_bridge.py:376). The duplicate is the SAME secret, so the
+            // account holds one cookie — not a cookie plus an OAuth session.
+            (
+                json!({ "arl": "arlcookie", "access_token": "arlcookie" }),
+                StoredCredentialKind::Cookie,
+                true,
+                true,
+                false,
+                false,
+                true,
+            ),
+            // access_token that DIFFERS from the stored cookie is a second secret:
+            // a Spotify session holding both an OAuth token and an sp_dc cookie.
+            (
+                json!({
+                    "sp_dc": "browsercookie",
+                    "access_token": "oauth-access",
+                    "refresh_token": "oauth-refresh",
+                }),
+                StoredCredentialKind::Mixed,
+                true,
+                true,
+                false,
+                true,
+                true,
+            ),
+        ];
+        for (creds, kind, has_cookie, has_token, has_password, auto_refreshable, has_credential) in
+            cases
+        {
+            let state = summarize_stored_credentials(Some(&creds));
+            assert_eq!(state.kind, kind, "creds: {creds}");
+            assert_eq!(state.has_cookie, has_cookie, "has_cookie, creds: {creds}");
+            assert_eq!(
+                state.has_token, has_token,
+                "a cookie is a token-shaped secret, creds: {creds}"
+            );
+            assert_eq!(state.has_password, has_password, "creds: {creds}");
+            assert_eq!(state.auto_refreshable, auto_refreshable, "creds: {creds}");
+            assert_eq!(state.has_credential, has_credential, "creds: {creds}");
+        }
     }
 }
