@@ -72,56 +72,90 @@ fn off_mode_ignores_tags_and_keeps_the_level() {
 }
 
 #[test]
-fn track_mode_applies_the_track_gain() {
+fn gain_modes_apply_the_expected_gain() {
+    // (modo, tags, origen, ganancia, ¿afirma que no limita?, pico de salida,
+    //  ratio RMS de salida)
+    let cases = [
+        (
+            GainSettings::track(),
+            ReplayGain {
+                track_gain_db: Some(-6.020_6),
+                track_peak: Some(0.8),
+                ..ReplayGain::default()
+            },
+            GainOrigin::Track,
+            0.5,
+            true,
+            Some(0.4),
+            Some(0.5),
+        ),
+        (
+            GainSettings::album(),
+            ReplayGain {
+                track_gain_db: Some(0.0),
+                track_peak: Some(0.8),
+                album_gain_db: Some(-12.041_2),
+                album_peak: Some(0.8),
+            },
+            GainOrigin::Album,
+            0.25,
+            false,
+            Some(0.2),
+            None,
+        ),
+        (
+            GainSettings::album(),
+            ReplayGain {
+                track_gain_db: Some(-6.020_6),
+                track_peak: Some(0.8),
+                ..ReplayGain::default()
+            },
+            GainOrigin::TrackFallback,
+            0.5,
+            false,
+            None,
+            None,
+        ),
+    ];
+
     let input = sine(0.8, 4_800);
-    let tags = ReplayGain {
-        track_gain_db: Some(-6.020_6),
-        track_peak: Some(0.8),
-        ..ReplayGain::default()
-    };
-    let plan = GainSettings::track().plan(&tags);
-    assert_eq!(plan.origin, GainOrigin::Track);
-    assert!((plan.gain - 0.5).abs() < 1e-3, "gain {}", plan.gain);
-    assert!(
-        !plan.limited,
-        "atenuar una pista nunca debería disparar el limiter"
-    );
+    for (
+        settings,
+        tags,
+        expected_origin,
+        expected_gain,
+        asserts_unlimited,
+        expected_peak,
+        expected_ratio,
+    ) in cases
+    {
+        let plan = settings.plan(&tags);
+        assert_eq!(plan.origin, expected_origin);
+        assert!(
+            (plan.gain - expected_gain).abs() < 1e-3,
+            "gain {}",
+            plan.gain
+        );
+        if asserts_unlimited {
+            assert!(
+                !plan.limited,
+                "atenuar una pista nunca debería disparar el limiter"
+            );
+        }
 
-    let output: Vec<f32> =
-        GainSource::with_settings(buffer(input.clone()), GainSettings::track(), &tags).collect();
-    let ratio = rms(&output) / rms(&input);
-    assert!((ratio - 0.5).abs() < 1e-3, "ratio {ratio}");
-    assert!((peak(&output) - 0.4).abs() < 1e-3);
-}
-
-#[test]
-fn album_mode_applies_the_album_gain() {
-    let input = sine(0.8, 4_800);
-    let tags = ReplayGain {
-        track_gain_db: Some(0.0),
-        track_peak: Some(0.8),
-        album_gain_db: Some(-12.041_2),
-        album_peak: Some(0.8),
-    };
-    let plan = GainSettings::album().plan(&tags);
-    assert_eq!(plan.origin, GainOrigin::Album);
-    assert!((plan.gain - 0.25).abs() < 1e-3, "gain {}", plan.gain);
-
-    let output: Vec<f32> =
-        GainSource::with_settings(buffer(input), GainSettings::album(), &tags).collect();
-    assert!((peak(&output) - 0.2).abs() < 1e-3);
-}
-
-#[test]
-fn album_mode_falls_back_to_the_track_gain() {
-    let tags = ReplayGain {
-        track_gain_db: Some(-6.020_6),
-        track_peak: Some(0.8),
-        ..ReplayGain::default()
-    };
-    let plan = GainSettings::album().plan(&tags);
-    assert_eq!(plan.origin, GainOrigin::TrackFallback);
-    assert!((plan.gain - 0.5).abs() < 1e-3, "gain {}", plan.gain);
+        if expected_peak.is_none() && expected_ratio.is_none() {
+            continue;
+        }
+        let output: Vec<f32> =
+            GainSource::with_settings(buffer(input.clone()), settings, &tags).collect();
+        if let Some(expected) = expected_peak {
+            assert!((peak(&output) - expected).abs() < 1e-3);
+        }
+        if let Some(expected) = expected_ratio {
+            let ratio = rms(&output) / rms(&input);
+            assert!((ratio - expected).abs() < 1e-3, "ratio {ratio}");
+        }
+    }
 }
 
 #[test]
@@ -161,53 +195,178 @@ fn playback_target_shifts_the_tag_from_the_reference() {
     assert!((plan.gain - 10_f32.powf(-4.0 / 20.0)).abs() < 1e-5);
 }
 
-#[test]
-fn zero_db_tag_keeps_the_level_without_engaging_the_limiter() {
-    let input = sine(1.0, 4_800);
-    let tags = ReplayGain {
-        track_gain_db: Some(0.0),
-        track_peak: Some(1.0),
-        ..ReplayGain::default()
-    };
-    let plan = GainSettings::track().plan(&tags);
-    assert_eq!(plan.origin, GainOrigin::Track);
-    assert_eq!(plan.gain, 1.0);
-    assert!(
-        !plan.limited,
-        "1.0 * 1.0 no supera un techo de 0 dBFS: no hay nada que limitar"
-    );
+#[derive(Clone, Copy)]
+enum PeakCheck {
+    /// El pico de salida no supera el techo.
+    AtMostCeiling,
+    /// El pico de salida no supera el techo salvo un margen de redondeo.
+    AtMostCeilingTight,
+    /// El pico de salida queda pegado al techo.
+    AtCeiling,
+    /// El pico de salida supera este valor.
+    Above(f32),
+}
 
-    let source = GainSource::new(buffer(input.clone()), plan);
-    let meter = source.meter();
-    let output: Vec<f32> = source.collect();
-    assert_eq!(output, input);
-    assert!(!meter.limited());
+struct LimiterCase {
+    input: Vec<f32>,
+    tags: ReplayGain,
+    settings: GainSettings,
+    origin: Option<GainOrigin>,
+    gain: Option<f32>,
+    limited: bool,
+    ceiling: Option<f32>,
+    /// El pico de la etiqueta usado para atenuar: gain * peak ≈ techo.
+    gain_times_peak: Option<f32>,
+    gain_below_requested: bool,
+    peak_checks: &'static [PeakCheck],
+    output_equals_input: bool,
+    meter_limited: Option<bool>,
+    meter_peak_at_most_ceiling: bool,
+    consume_source: bool,
 }
 
 #[test]
-fn limiter_attenuates_a_boosted_signal_below_the_ceiling() {
-    let tags = ReplayGain {
-        track_gain_db: Some(12.0),
-        track_peak: Some(0.9),
-        ..ReplayGain::default()
-    };
-    let plan = GainSettings::track().plan(&tags);
-    assert!(plan.limited);
-    assert!(plan.gain_db < plan.requested_gain_db);
-    assert!((plan.gain * 0.9 - plan.ceiling).abs() < 1e-5);
+fn limiter_table_by_scenario() {
+    let cases = [
+        // 0 dB: ni se limita ni se altera la señal.
+        LimiterCase {
+            input: sine(1.0, 4_800),
+            tags: ReplayGain {
+                track_gain_db: Some(0.0),
+                track_peak: Some(1.0),
+                ..ReplayGain::default()
+            },
+            settings: GainSettings::track(),
+            origin: Some(GainOrigin::Track),
+            gain: Some(1.0),
+            limited: false,
+            ceiling: None,
+            gain_times_peak: None,
+            gain_below_requested: false,
+            peak_checks: &[],
+            output_equals_input: true,
+            meter_limited: Some(false),
+            meter_peak_at_most_ceiling: false,
+            consume_source: true,
+        },
+        // Boost: el limiter atenúa por debajo del techo.
+        LimiterCase {
+            input: sine(0.9, 4_800),
+            tags: ReplayGain {
+                track_gain_db: Some(12.0),
+                track_peak: Some(0.9),
+                ..ReplayGain::default()
+            },
+            settings: GainSettings::track(),
+            origin: None,
+            gain: None,
+            limited: true,
+            ceiling: None,
+            gain_times_peak: Some(0.9),
+            gain_below_requested: true,
+            peak_checks: &[PeakCheck::AtMostCeiling, PeakCheck::Above(0.99)],
+            output_equals_input: false,
+            meter_limited: Some(true),
+            meter_peak_at_most_ceiling: true,
+            consume_source: true,
+        },
+        // Techo configurable a -6 dBFS: deja headroom incluso sin boost.
+        LimiterCase {
+            input: sine(1.0, 4_800),
+            tags: ReplayGain {
+                track_gain_db: Some(0.0),
+                track_peak: Some(1.0),
+                ..ReplayGain::default()
+            },
+            settings: GainSettings::track().with_limiter_ceiling_dbfs(-6.020_6),
+            origin: None,
+            gain: None,
+            limited: true,
+            ceiling: Some(0.5),
+            gain_times_peak: None,
+            gain_below_requested: false,
+            peak_checks: &[PeakCheck::AtMostCeilingTight, PeakCheck::AtCeiling],
+            output_equals_input: false,
+            meter_limited: None,
+            meter_peak_at_most_ceiling: false,
+            consume_source: true,
+        },
+        // Modo álbum sin album_peak: limita con el pico de la pista.
+        LimiterCase {
+            input: sine(0.5, 4_800),
+            tags: ReplayGain {
+                album_gain_db: Some(12.0),
+                track_peak: Some(0.9),
+                ..ReplayGain::default()
+            },
+            settings: GainSettings::album(),
+            origin: Some(GainOrigin::Album),
+            gain: None,
+            limited: true,
+            ceiling: None,
+            gain_times_peak: Some(0.9),
+            gain_below_requested: false,
+            peak_checks: &[],
+            output_equals_input: false,
+            meter_limited: None,
+            meter_peak_at_most_ceiling: false,
+            consume_source: false,
+        },
+    ];
 
-    let source = GainSource::new(buffer(sine(0.9, 4_800)), plan);
-    let meter = source.meter();
-    let output: Vec<f32> = source.collect();
-    assert!(
-        peak(&output) <= plan.ceiling,
-        "peak {} > techo {}",
-        peak(&output),
-        plan.ceiling
-    );
-    assert!(peak(&output) > 0.99, "el boost debe acercarse al techo");
-    assert!(meter.limited());
-    assert!(meter.peak() <= plan.ceiling);
+    for case in cases {
+        let plan = case.settings.plan(&case.tags);
+        if let Some(origin) = case.origin {
+            assert_eq!(plan.origin, origin);
+        }
+        if let Some(gain) = case.gain {
+            assert_eq!(plan.gain, gain);
+        }
+        assert_eq!(plan.limited, case.limited);
+        if let Some(ceiling) = case.ceiling {
+            assert!((plan.ceiling - ceiling).abs() < 1e-4);
+        }
+        if let Some(tag_peak) = case.gain_times_peak {
+            assert!((plan.gain * tag_peak - plan.ceiling).abs() < 1e-5);
+        }
+        if case.gain_below_requested {
+            assert!(plan.gain_db < plan.requested_gain_db);
+        }
+
+        if !case.consume_source {
+            continue;
+        }
+        let source = GainSource::new(buffer(case.input.clone()), plan);
+        let meter = source.meter();
+        let output: Vec<f32> = source.collect();
+
+        if case.output_equals_input {
+            assert_eq!(output, case.input);
+        }
+        for check in case.peak_checks {
+            match check {
+                PeakCheck::AtMostCeiling => assert!(
+                    peak(&output) <= plan.ceiling,
+                    "peak {} > techo {}",
+                    peak(&output),
+                    plan.ceiling
+                ),
+                PeakCheck::AtMostCeilingTight => {
+                    assert!(peak(&output) <= plan.ceiling + 1e-6)
+                }
+                PeakCheck::AtCeiling => assert!((peak(&output) - plan.ceiling).abs() < 1e-4),
+                PeakCheck::Above(value) => {
+                    assert!(peak(&output) > *value, "el boost debe acercarse al techo")
+                }
+            }
+        }
+        if let Some(limited) = case.meter_limited {
+            assert_eq!(meter.limited(), limited);
+        }
+        if case.meter_peak_at_most_ceiling {
+            assert!(meter.peak() <= plan.ceiling);
+        }
+    }
 }
 
 #[test]
@@ -237,40 +396,6 @@ fn limiter_clamps_samples_when_the_peak_tag_understates_the_signal() {
         meter.pre_limit_peak()
     );
     assert_eq!(meter.peak(), 1.0);
-}
-
-#[test]
-fn configurable_ceiling_leaves_headroom() {
-    let input = sine(1.0, 4_800);
-    let tags = ReplayGain {
-        track_gain_db: Some(0.0),
-        track_peak: Some(1.0),
-        ..ReplayGain::default()
-    };
-    let settings = GainSettings::track().with_limiter_ceiling_dbfs(-6.020_6);
-    let plan = settings.plan(&tags);
-    assert!(
-        plan.limited,
-        "un techo de -6 dBFS recorta hasta un seno a 0 dB"
-    );
-    assert!((plan.ceiling - 0.5).abs() < 1e-4);
-
-    let output: Vec<f32> = GainSource::with_settings(buffer(input), settings, &tags).collect();
-    assert!(peak(&output) <= plan.ceiling + 1e-6);
-    assert!((peak(&output) - plan.ceiling).abs() < 1e-4);
-}
-
-#[test]
-fn album_mode_limits_with_the_track_peak_when_album_peak_is_missing() {
-    let tags = ReplayGain {
-        album_gain_db: Some(12.0),
-        track_peak: Some(0.9),
-        ..ReplayGain::default()
-    };
-    let plan = GainSettings::album().plan(&tags);
-    assert_eq!(plan.origin, GainOrigin::Album);
-    assert!(plan.limited);
-    assert!((plan.gain * 0.9 - plan.ceiling).abs() < 1e-5);
 }
 
 #[test]

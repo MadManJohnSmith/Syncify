@@ -132,146 +132,253 @@ fn omission_count(preview: &LibraryActionPreview, reason: &str) -> i64 {
 }
 
 #[tokio::test]
-async fn solo_escribe_los_campos_elegidos_y_no_toca_identificadores() {
-    let pool = seed().await;
-    let action = edit_action(&[
-        ("title", json!("New Title")),
-        ("artist", json!("New Artist")),
-        ("album", json!("New Album")),
-        ("year", json!(2024)),
-        ("genre", json!("New Genre")),
-        ("label", json!("New Label")),
-        ("trackNumber", json!(7)),
-        ("discNumber", json!(2)),
-        ("explicit", json!(true)),
-        // Campos protegidos: se aceptan en el contrato y se ignoran.
-        ("isrc", json!("HACKED-ISRC")),
-        ("musicbrainzId", json!("HACKED-MB")),
-        ("spotifyId", json!("HACKED-SP")),
-        ("qobuzId", json!("HACKED-QB")),
-        ("serviceTrackId", json!("HACKED-SERVICE")),
-    ]);
+async fn la_edicion_respeta_campos_elegidos_protegidos_y_revisiones_pendientes() {
+    enum Caso {
+        ElegidosYProtegidos,
+        RevisionPendiente,
+    }
 
-    let preview = run_preview(&pool, &ids(&[1]), &action).await;
-    assert_eq!(preview.action, "edit_metadata");
-    assert_eq!(preview.total, 1);
-    assert_eq!(preview.eligible, 1);
-    assert_eq!(preview.omitted, 0);
+    for caso in [Caso::ElegidosYProtegidos, Caso::RevisionPendiente] {
+        let pool = seed().await;
+        match caso {
+            Caso::ElegidosYProtegidos => {
+                let action = edit_action(&[
+                    ("title", json!("New Title")),
+                    ("artist", json!("New Artist")),
+                    ("album", json!("New Album")),
+                    ("year", json!(2024)),
+                    ("genre", json!("New Genre")),
+                    ("label", json!("New Label")),
+                    ("trackNumber", json!(7)),
+                    ("discNumber", json!(2)),
+                    ("explicit", json!(true)),
+                    // Campos protegidos: se aceptan en el contrato y se ignoran.
+                    ("isrc", json!("HACKED-ISRC")),
+                    ("musicbrainzId", json!("HACKED-MB")),
+                    ("spotifyId", json!("HACKED-SP")),
+                    ("qobuzId", json!("HACKED-QB")),
+                    ("serviceTrackId", json!("HACKED-SERVICE")),
+                ]);
 
-    let summary = run_action(
-        &pool,
-        ids(&[1]),
-        action,
-        Some((preview.total, preview.eligible)),
-    )
-    .await;
-    assert_eq!(summary.succeeded, 1);
-    assert_eq!(summary.failed, 0);
-    assert_eq!(summary.skipped, 0);
-    assert!(!summary.recalculated);
+                let preview = run_preview(&pool, &ids(&[1]), &action).await;
+                assert_eq!(preview.action, "edit_metadata");
+                assert_eq!(preview.total, 1);
+                assert_eq!(preview.eligible, 1);
+                assert_eq!(preview.omitted, 0);
 
-    let (title, year, genre, label, track_number, disc_number, explicit, isrc, mb, spotify, qobuz): (
-        String,
-        Option<i32>,
-        Option<String>,
-        Option<String>,
-        Option<i32>,
-        Option<i32>,
-        Option<i64>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-    ) = sqlx::query_as(
-        "SELECT title, release_year, genre, record_label, track_number, disc_number, \
-                explicit, isrc, musicbrainz_id, spotify_id, qobuz_id \
-         FROM tracks WHERE id = 1",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(title, "New Title");
-    assert_eq!(year, Some(2024));
-    assert_eq!(genre.as_deref(), Some("New Genre"));
-    assert_eq!(label.as_deref(), Some("New Label"));
-    assert_eq!(track_number, Some(7));
-    assert_eq!(disc_number, Some(2));
-    assert_eq!(explicit, Some(1));
-    assert_eq!(isrc.as_deref(), Some("ISRC-1"));
-    assert_eq!(mb.as_deref(), Some("mb-1"));
-    assert_eq!(spotify.as_deref(), Some("sp-1"));
-    assert_eq!(qobuz.as_deref(), Some("qb-1"));
+                let summary = run_action(
+                    &pool,
+                    ids(&[1]),
+                    action,
+                    Some((preview.total, preview.eligible)),
+                )
+                .await;
+                assert_eq!(summary.succeeded, 1);
+                assert_eq!(summary.failed, 0);
+                assert_eq!(summary.skipped, 0);
+                assert!(!summary.recalculated);
 
-    let album: String = sqlx::query_scalar(
-        "SELECT al.title FROM tracks t JOIN albums al ON al.id = t.album_id WHERE t.id = 1",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(album, "New Album");
+                let (
+                    title,
+                    year,
+                    genre,
+                    label,
+                    track_number,
+                    disc_number,
+                    explicit,
+                    isrc,
+                    mb,
+                    spotify,
+                    qobuz,
+                ): (
+                    String,
+                    Option<i32>,
+                    Option<String>,
+                    Option<String>,
+                    Option<i32>,
+                    Option<i32>,
+                    Option<i64>,
+                    Option<String>,
+                    Option<String>,
+                    Option<String>,
+                    Option<String>,
+                ) = sqlx::query_as(
+                    "SELECT title, release_year, genre, record_label, track_number, disc_number, \
+                            explicit, isrc, musicbrainz_id, spotify_id, qobuz_id \
+                     FROM tracks WHERE id = 1",
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                assert_eq!(title, "New Title");
+                assert_eq!(year, Some(2024));
+                assert_eq!(genre.as_deref(), Some("New Genre"));
+                assert_eq!(label.as_deref(), Some("New Label"));
+                assert_eq!(track_number, Some(7));
+                assert_eq!(disc_number, Some(2));
+                assert_eq!(explicit, Some(1));
+                assert_eq!(isrc.as_deref(), Some("ISRC-1"));
+                assert_eq!(mb.as_deref(), Some("mb-1"));
+                assert_eq!(spotify.as_deref(), Some("sp-1"));
+                assert_eq!(qobuz.as_deref(), Some("qb-1"));
 
-    let primary_artists: Vec<(String, String)> = sqlx::query_as(
-        "SELECT a.name, ta.role FROM track_artists ta JOIN artists a ON a.id = ta.artist_id \
-         WHERE ta.track_id = 1 AND COALESCE(ta.role, 'primary') = 'primary'",
-    )
-    .fetch_all(&pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        primary_artists,
-        vec![("New Artist".to_string(), "primary".to_string())]
-    );
+                let album: String = sqlx::query_scalar(
+                    "SELECT al.title FROM tracks t JOIN albums al ON al.id = t.album_id WHERE t.id = 1",
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                assert_eq!(album, "New Album");
 
-    let source_id: String =
-        sqlx::query_scalar("SELECT service_track_id FROM track_sources WHERE track_id = 1")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(source_id, "qb-source-1");
+                let primary_artists: Vec<(String, String)> = sqlx::query_as(
+                    "SELECT a.name, ta.role FROM track_artists ta JOIN artists a ON a.id = ta.artist_id \
+                     WHERE ta.track_id = 1 AND COALESCE(ta.role, 'primary') = 'primary'",
+                )
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+                assert_eq!(
+                    primary_artists,
+                    vec![("New Artist".to_string(), "primary".to_string())]
+                );
 
-    let status: String = sqlx::query_scalar("SELECT enrichment_status FROM tracks WHERE id = 1")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(status, "manual", "el bloqueo manual de #80 queda escrito");
+                let source_id: String = sqlx::query_scalar(
+                    "SELECT service_track_id FROM track_sources WHERE track_id = 1",
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                assert_eq!(source_id, "qb-source-1");
 
-    // Repetir no vuelve a escribir: todo es no_field_to_edit.
-    let preview_again = run_preview(
-        &pool,
-        &ids(&[1]),
-        &edit_action(&[
-            ("title", json!("New Title")),
-            ("artist", json!("New Artist")),
-            ("album", json!("New Album")),
-            ("year", json!(2024)),
-            ("isrc", json!("HACKED-ISRC")),
-        ]),
-    )
-    .await;
-    assert_eq!(preview_again.eligible, 0);
-    assert_eq!(omission_count(&preview_again, "no_field_to_edit"), 1);
-    let second = run_action(
-        &pool,
-        ids(&[1]),
-        edit_action(&[
-            ("title", json!("New Title")),
-            ("artist", json!("New Artist")),
-            ("album", json!("New Album")),
-            ("year", json!(2024)),
-        ]),
-        None,
-    )
-    .await;
-    assert_eq!(second.succeeded, 0);
-    assert_eq!(second.skipped, 1);
-    let primary_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM track_artists \
-         WHERE track_id = 1 AND COALESCE(role, 'primary') = 'primary'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(primary_count, 1, "repetir no duplica el artista primario");
+                let status: String =
+                    sqlx::query_scalar("SELECT enrichment_status FROM tracks WHERE id = 1")
+                        .fetch_one(&pool)
+                        .await
+                        .unwrap();
+                assert_eq!(status, "manual", "el bloqueo manual de #80 queda escrito");
+
+                // Repetir no vuelve a escribir: todo es no_field_to_edit.
+                let preview_again = run_preview(
+                    &pool,
+                    &ids(&[1]),
+                    &edit_action(&[
+                        ("title", json!("New Title")),
+                        ("artist", json!("New Artist")),
+                        ("album", json!("New Album")),
+                        ("year", json!(2024)),
+                        ("isrc", json!("HACKED-ISRC")),
+                    ]),
+                )
+                .await;
+                assert_eq!(preview_again.eligible, 0);
+                assert_eq!(omission_count(&preview_again, "no_field_to_edit"), 1);
+                let second = run_action(
+                    &pool,
+                    ids(&[1]),
+                    edit_action(&[
+                        ("title", json!("New Title")),
+                        ("artist", json!("New Artist")),
+                        ("album", json!("New Album")),
+                        ("year", json!(2024)),
+                    ]),
+                    None,
+                )
+                .await;
+                assert_eq!(second.succeeded, 0);
+                assert_eq!(second.skipped, 1);
+                let primary_count: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM track_artists \
+                     WHERE track_id = 1 AND COALESCE(role, 'primary') = 'primary'",
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                assert_eq!(primary_count, 1, "repetir no duplica el artista primario");
+            }
+            Caso::RevisionPendiente => {
+                seed_pending_review(&pool).await;
+
+                // Una tercera versión no resuelve la contradicción: se omite.
+                let third = edit_action(&[("artist", json!("Third Artist"))]);
+                let preview = run_preview(&pool, &ids(&[1]), &third).await;
+                assert_eq!(preview.eligible, 0);
+                assert_eq!(omission_count(&preview, "metadata_review_pending"), 1);
+                let summary = run_action(&pool, ids(&[1]), third, None).await;
+                assert_eq!(summary.succeeded, 0);
+                assert_eq!(summary.skipped, 1);
+                let local_artist: String = sqlx::query_scalar(
+                    "SELECT a.name FROM track_artists ta JOIN artists a ON a.id = ta.artist_id \
+                     WHERE ta.track_id = 1 AND COALESCE(ta.role, 'primary') = 'primary'",
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                assert_eq!(local_artist, "Old Artist");
+                let status: String =
+                    sqlx::query_scalar("SELECT status FROM metadata_reviews WHERE track_id = 1")
+                        .fetch_one(&pool)
+                        .await
+                        .unwrap();
+                assert_eq!(status, "pending", "la contradicción sigue revisable");
+
+                // Un campo no material sí se puede editar sin tocar la revisión.
+                let title = run_action(
+                    &pool,
+                    ids(&[1]),
+                    edit_action(&[("title", json!("Side Title"))]),
+                    None,
+                )
+                .await;
+                assert_eq!(title.succeeded, 1);
+                let pending: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM metadata_reviews WHERE status = 'pending'",
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                assert_eq!(pending, 1);
+
+                // Elegir exactamente el valor del proveedor sí resuelve, con rastro.
+                let provider = edit_action(&[("artist", json!("Provider Artist"))]);
+                let provider_preview = run_preview(&pool, &ids(&[1]), &provider).await;
+                assert_eq!(provider_preview.eligible, 1);
+                let resolved = run_action(
+                    &pool,
+                    ids(&[1]),
+                    provider,
+                    Some((provider_preview.total, provider_preview.eligible)),
+                )
+                .await;
+                assert_eq!(resolved.succeeded, 1);
+                assert_eq!(resolved.failed, 0);
+
+                let resolved_artist: String = sqlx::query_scalar(
+                    "SELECT a.name FROM track_artists ta JOIN artists a ON a.id = ta.artist_id \
+                     WHERE ta.track_id = 1 AND COALESCE(ta.role, 'primary') = 'primary'",
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                assert_eq!(resolved_artist, "Provider Artist");
+                let (status, resolved_value, resolved_at): (String, Option<String>, Option<String>) =
+                    sqlx::query_as(
+                        "SELECT status, resolved_value, resolved_at FROM metadata_reviews WHERE track_id = 1",
+                    )
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                assert_eq!(status, "resolved_provider");
+                assert_eq!(resolved_value.as_deref(), Some("Provider Artist"));
+                assert!(resolved_at.is_some(), "la decisión deja rastro");
+                let manual: String =
+                    sqlx::query_scalar("SELECT enrichment_status FROM tracks WHERE id = 1")
+                        .fetch_one(&pool)
+                        .await
+                        .unwrap();
+                assert_eq!(manual, "manual");
+            }
+        }
+    }
 }
 
 async fn seed_pending_review(pool: &SqlitePool) {
@@ -283,87 +390,4 @@ async fn seed_pending_review(pool: &SqlitePool) {
     .execute(pool)
     .await
     .unwrap();
-}
-
-#[tokio::test]
-async fn una_contradiccion_pendiente_no_se_pisa_y_conserva_su_rastro() {
-    let pool = seed().await;
-    seed_pending_review(&pool).await;
-
-    // Una tercera versión no resuelve la contradicción: se omite.
-    let third = edit_action(&[("artist", json!("Third Artist"))]);
-    let preview = run_preview(&pool, &ids(&[1]), &third).await;
-    assert_eq!(preview.eligible, 0);
-    assert_eq!(omission_count(&preview, "metadata_review_pending"), 1);
-    let summary = run_action(&pool, ids(&[1]), third, None).await;
-    assert_eq!(summary.succeeded, 0);
-    assert_eq!(summary.skipped, 1);
-    let local_artist: String = sqlx::query_scalar(
-        "SELECT a.name FROM track_artists ta JOIN artists a ON a.id = ta.artist_id \
-         WHERE ta.track_id = 1 AND COALESCE(ta.role, 'primary') = 'primary'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(local_artist, "Old Artist");
-    let status: String =
-        sqlx::query_scalar("SELECT status FROM metadata_reviews WHERE track_id = 1")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(status, "pending", "la contradicción sigue revisable");
-
-    // Un campo no material sí se puede editar sin tocar la revisión.
-    let title = run_action(
-        &pool,
-        ids(&[1]),
-        edit_action(&[("title", json!("Side Title"))]),
-        None,
-    )
-    .await;
-    assert_eq!(title.succeeded, 1);
-    let pending: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM metadata_reviews WHERE status = 'pending'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(pending, 1);
-
-    // Elegir exactamente el valor del proveedor sí resuelve, con rastro.
-    let provider = edit_action(&[("artist", json!("Provider Artist"))]);
-    let provider_preview = run_preview(&pool, &ids(&[1]), &provider).await;
-    assert_eq!(provider_preview.eligible, 1);
-    let resolved = run_action(
-        &pool,
-        ids(&[1]),
-        provider,
-        Some((provider_preview.total, provider_preview.eligible)),
-    )
-    .await;
-    assert_eq!(resolved.succeeded, 1);
-    assert_eq!(resolved.failed, 0);
-
-    let resolved_artist: String = sqlx::query_scalar(
-        "SELECT a.name FROM track_artists ta JOIN artists a ON a.id = ta.artist_id \
-         WHERE ta.track_id = 1 AND COALESCE(ta.role, 'primary') = 'primary'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(resolved_artist, "Provider Artist");
-    let (status, resolved_value, resolved_at): (String, Option<String>, Option<String>) =
-        sqlx::query_as(
-            "SELECT status, resolved_value, resolved_at FROM metadata_reviews WHERE track_id = 1",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(status, "resolved_provider");
-    assert_eq!(resolved_value.as_deref(), Some("Provider Artist"));
-    assert!(resolved_at.is_some(), "la decisión deja rastro");
-    let manual: String = sqlx::query_scalar("SELECT enrichment_status FROM tracks WHERE id = 1")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(manual, "manual");
 }

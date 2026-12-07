@@ -76,6 +76,17 @@ describe('PlaylistView — portadas perezosas', () => {
     await flushPromises()
     expect(wrapper.findAll('.playlist-item').length).toBeGreaterThan(0)
     expect(artworkCalls).toHaveLength(0)
+
+    // Hacer visibles solo 3 filas: se piden sus portadas y ninguna de fuera.
+    const rows = wrapper.findAll('.playlist-item').filter((row) => row.text().includes('Lista')).map((row) => row.element)
+    const visible = 3
+    show(rows.slice(0, visible))
+    for (let i = 0; i < 40; i++) await flushPromises()
+
+    const visibleIds = playlists.slice(0, visible).map((p) => p.id)
+    expect(artworkCalls).toHaveLength(visible)
+    expect(new Set(artworkCalls)).toEqual(new Set(visibleIds))
+    expect(artworkCalls.some((id) => !visibleIds.includes(id))).toBe(false)
     wrapper.unmount()
   })
 

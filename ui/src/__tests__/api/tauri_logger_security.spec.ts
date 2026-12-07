@@ -35,69 +35,59 @@ describe('TASK-07 / SEC-011: Tauri Logger Security & Secret Obfuscation', () => 
     });
 
     describe('1. isSensitiveKey unit evaluations', () => {
-        it('identifies sensitive keys in snake_case, camelCase, and varied casing', () => {
-            const sensitiveKeys = [
-                'password',
-                'Password',
-                'user_password',
-                'passwd',
-                'pwd',
-                'secret',
-                'client_secret',
-                'spotify_client_secret',
-                'clientSecret',
-                'spotifyClientSecret',
-                'credentials',
-                'credentials_json',
-                'credentialsJson',
-                'token',
-                'access_token',
-                'accessToken',
-                'refresh_token',
-                'refreshToken',
-                'api_key',
-                'apiKey',
-                'apikey',
-                'crypto_key',
-                'cryptoKey',
-                'private_key',
-                'privateKey',
-                'auth',
-                'authorization',
-                'auth_token',
-                'authToken',
-            ];
-
-            for (const key of sensitiveKeys) {
-                expect(isSensitiveKey(key), `Expected "${key}" to be detected as sensitive`).toBe(true);
-            }
-        });
-
-        it('does not flag non-sensitive metadata or status flags', () => {
-            const nonSensitiveKeys = [
-                'title',
-                'artist_name',
-                'author',
-                'authority',
-                'duration_ms',
-                'isrc',
-                'credentials_invalid',
-                'credentialsInvalid',
-                'credentials_valid',
-                'credentials_expired',
-                'download_path',
-                'track_id',
-                'token_status',
-                'token_count',
-                'requires_auth',
-                'requiresAuth',
-                'is_authenticated',
-                'isAuthenticated',
-            ];
-
-            for (const key of nonSensitiveKeys) {
-                expect(isSensitiveKey(key), `Expected "${key}" to NOT be detected as sensitive`).toBe(false);
-            }
+        it.each([
+            ['password', true],
+            ['Password', true],
+            ['user_password', true],
+            ['passwd', true],
+            ['pwd', true],
+            ['secret', true],
+            ['client_secret', true],
+            ['spotify_client_secret', true],
+            ['clientSecret', true],
+            ['spotifyClientSecret', true],
+            ['credentials', true],
+            ['credentials_json', true],
+            ['credentialsJson', true],
+            ['token', true],
+            ['access_token', true],
+            ['accessToken', true],
+            ['refresh_token', true],
+            ['refreshToken', true],
+            ['api_key', true],
+            ['apiKey', true],
+            ['apikey', true],
+            ['crypto_key', true],
+            ['cryptoKey', true],
+            ['private_key', true],
+            ['privateKey', true],
+            ['auth', true],
+            ['authorization', true],
+            ['auth_token', true],
+            ['authToken', true],
+            ['title', false],
+            ['artist_name', false],
+            ['author', false],
+            ['authority', false],
+            ['duration_ms', false],
+            ['isrc', false],
+            ['credentials_invalid', false],
+            ['credentialsInvalid', false],
+            ['credentials_valid', false],
+            ['credentials_expired', false],
+            ['download_path', false],
+            ['track_id', false],
+            ['token_status', false],
+            ['token_count', false],
+            ['requires_auth', false],
+            ['requiresAuth', false],
+            ['is_authenticated', false],
+            ['isAuthenticated', false],
+        ])('classifies %s as sensitive=%s', (key, expected) => {
+            expect(
+                isSensitiveKey(key),
+                `Expected "${key}" to ${expected ? '' : 'NOT '}be detected as sensitive`
+            ).toBe(expected);
         });
     });
 
@@ -216,60 +206,71 @@ describe('TASK-07 / SEC-011: Tauri Logger Security & Secret Obfuscation', () => 
     });
 
     describe('3. invokeCommand logging and isolation', () => {
-        it('redacts sensitive arguments in console.debug while passing unredacted payload to invoke', async () => {
-            vi.mocked(invoke).mockResolvedValueOnce({ status: 'ok' });
+        const redactionCases = [
+            {
+                label: 'redacts sensitive arguments in console.debug while passing unredacted payload to invoke',
+                async run() {
+                    vi.mocked(invoke).mockResolvedValueOnce({ status: 'ok' });
 
-            const sensitiveArgs = {
-                service: 'spotify',
-                settings: {
-                    spotify_client_id: 'client_123',
-                    spotify_client_secret: 'actual_real_secret_do_not_leak',
+                    const sensitiveArgs = {
+                        service: 'spotify',
+                        settings: {
+                            spotify_client_id: 'client_123',
+                            spotify_client_secret: 'actual_real_secret_do_not_leak',
+                        },
+                    };
+
+                    await invokeCommand('save_settings_batch', sensitiveArgs);
+
+                    // Verify Tauri invoke IPC received the intact, unmodified secret
+                    expect(invoke).toHaveBeenCalledTimes(1);
+                    expect(invoke).toHaveBeenCalledWith('save_settings_batch', sensitiveArgs);
+                    expect(sensitiveArgs.settings.spotify_client_secret).toBe('actual_real_secret_do_not_leak');
+
+                    // Verify console.debug received the redacted copy
+                    expect(debugSpy).toHaveBeenCalledTimes(2);
+                    const invokeLogArgs = debugSpy.mock.calls[0];
+                    expect(invokeLogArgs[0]).toBe('[Tauri] Invoking: save_settings_batch');
+
+                    const loggedPayload = invokeLogArgs[1] as any;
+                    expect(loggedPayload.settings.spotify_client_id).toBe('client_123');
+                    expect(loggedPayload.settings.spotify_client_secret).toBe('[REDACTED]');
                 },
-            };
+            },
+            {
+                label: 'redacts sensitive result payloads in console.debug while returning unredacted result to caller',
+                async run() {
+                    const rawBackendResponse = {
+                        accountId: 10,
+                        access_token: 'tok_live_123456',
+                        refresh_token: 'tok_refresh_987654',
+                        expires_in: 3600,
+                    };
 
-            await invokeCommand('save_settings_batch', sensitiveArgs);
+                    vi.mocked(invoke).mockResolvedValueOnce(rawBackendResponse);
 
-            // Verify Tauri invoke IPC received the intact, unmodified secret
-            expect(invoke).toHaveBeenCalledTimes(1);
-            expect(invoke).toHaveBeenCalledWith('save_settings_batch', sensitiveArgs);
-            expect(sensitiveArgs.settings.spotify_client_secret).toBe('actual_real_secret_do_not_leak');
+                    const result = await invokeCommand<typeof rawBackendResponse>('authenticate_account', { code: 'auth_code_123' });
 
-            // Verify console.debug received the redacted copy
-            expect(debugSpy).toHaveBeenCalledTimes(2);
-            const invokeLogArgs = debugSpy.mock.calls[0];
-            expect(invokeLogArgs[0]).toBe('[Tauri] Invoking: save_settings_batch');
+                    // Caller receives unmutated original data
+                    expect(result.access_token).toBe('tok_live_123456');
+                    expect(result.refresh_token).toBe('tok_refresh_987654');
+                    expect(result.expires_in).toBe(3600);
 
-            const loggedPayload = invokeLogArgs[1] as any;
-            expect(loggedPayload.settings.spotify_client_id).toBe('client_123');
-            expect(loggedPayload.settings.spotify_client_secret).toBe('[REDACTED]');
-        });
+                    // Log output masked both args and results
+                    expect(debugSpy).toHaveBeenCalledTimes(2);
+                    const successLog = debugSpy.mock.calls[1];
+                    expect(successLog[0]).toBe('[Tauri] authenticate_account success:');
 
-        it('redacts sensitive result payloads in console.debug while returning unredacted result to caller', async () => {
-            const rawBackendResponse = {
-                accountId: 10,
-                access_token: 'tok_live_123456',
-                refresh_token: 'tok_refresh_987654',
-                expires_in: 3600,
-            };
+                    const loggedResult = successLog[1] as any;
+                    expect(loggedResult.access_token).toBe('[REDACTED]');
+                    expect(loggedResult.refresh_token).toBe('[REDACTED]');
+                    expect(loggedResult.expires_in).toBe(3600);
+                },
+            },
+        ];
 
-            vi.mocked(invoke).mockResolvedValueOnce(rawBackendResponse);
-
-            const result = await invokeCommand<typeof rawBackendResponse>('authenticate_account', { code: 'auth_code_123' });
-
-            // Caller receives unmutated original data
-            expect(result.access_token).toBe('tok_live_123456');
-            expect(result.refresh_token).toBe('tok_refresh_987654');
-            expect(result.expires_in).toBe(3600);
-
-            // Log output masked both args and results
-            expect(debugSpy).toHaveBeenCalledTimes(2);
-            const successLog = debugSpy.mock.calls[1];
-            expect(successLog[0]).toBe('[Tauri] authenticate_account success:');
-
-            const loggedResult = successLog[1] as any;
-            expect(loggedResult.access_token).toBe('[REDACTED]');
-            expect(loggedResult.refresh_token).toBe('[REDACTED]');
-            expect(loggedResult.expires_in).toBe(3600);
+        it.each(redactionCases)('$label', async ({ run }) => {
+            await run();
         });
 
         it('completely suppresses console.debug when import.meta.env.PROD === true', async () => {

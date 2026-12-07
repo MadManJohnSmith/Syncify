@@ -51,89 +51,183 @@ mod producers {
         "Qobuz download failed: Downloaded audio failed bit-perfect FLAC magic verification";
 }
 
-#[test]
-fn preview_payload_is_retryable_and_never_auth_or_malformed() {
-    for msg in [
-        producers::PREVIEW_MP3_INSTEAD_OF_FLAC,
-        producers::PREVIEW_SHORT_FLAC,
-        // El orquestador concatena el diagnóstico del fallback después del
-        // fallo original (ver `handle_qobuz_fallback`); el marcador debe seguir
-        // ganando para que el error original no quede enterrado.
-        "QobuzPreviewPayload: Qobuz delivered MP3 instead of requested FLAC format_id=6: stream URL returned lossy audio, not a full lossless track; Tidal equivalent download failed: no confirmed equivalent Tidal edition found",
-    ] {
-        let t = classify_qobuz(msg);
-        assert!(
-            matches!(t, ErrorTaxonomy::QobuzPreviewPayload { .. }),
-            "un preview debe clasificarse como QobuzPreviewPayload, fue {:?} para: {}",
-            t,
-            msg
-        );
-        assert!(
-            t.is_retryable(),
-            "el preview es entitlement parcial: alternar cuenta/proveedor sirve"
-        );
-        assert!(
-            !t.is_terminal(),
-            "QobuzPreviewPayload no es terminal (debe permitir el fallback)"
-        );
-        assert!(
-            !t.requires_user_action(),
-            "un preview de Qobuz no es un veredicto de credenciales"
-        );
-        assert_eq!(
-            t.max_attempts(),
-            1,
-            "el presupuesto debe ser acotado: un reintento, no un bucle de transporte"
-        );
-    }
+#[derive(Clone, Copy)]
+enum ExpectedKind {
+    Preview,
+    AudioValidationFailed,
+}
+
+struct MessageCase {
+    msg: &'static str,
+    expected_kind: Option<ExpectedKind>,
+    retryable: Option<bool>,
+    terminal: Option<bool>,
+    max_attempts: Option<u32>,
+    requires_user_action: Option<bool>,
+    /// El veredicto de audio NO debe secuestrar este mensaje.
+    not_audio_validation: bool,
 }
 
 #[test]
-fn corrupt_payload_is_terminal_and_not_a_preview() {
-    for msg in [
-        producers::CORRUPT_NO_FLAC_MAGIC,
-        producers::CORRUPT_NO_MP3_MAGIC,
-        producers::CORRUPT_LEGACY_BIT_PERFECT,
-    ] {
-        let t = classify_qobuz(msg);
-        assert!(
-            matches!(t, ErrorTaxonomy::AudioValidationFailed { .. }),
-            "bytes no-audio deben ser AudioValidationFailed, fue {:?} para: {}",
-            t,
-            msg
-        );
-        assert!(
-            !t.is_retryable(),
-            "reintentar la misma URL devuelve los mismos bytes corruptos"
-        );
-        assert!(t.is_terminal(), "payload corrupto es terminal");
-        assert!(
-            !t.requires_user_action(),
-            "no requiere acción del usuario: no es un problema de credenciales"
-        );
-    }
-}
+fn classification_table_by_message() {
+    let cases = [
+        MessageCase {
+            msg: producers::PREVIEW_MP3_INSTEAD_OF_FLAC,
+            expected_kind: Some(ExpectedKind::Preview),
+            retryable: Some(true),
+            terminal: Some(false),
+            max_attempts: Some(1),
+            requires_user_action: Some(false),
+            not_audio_validation: false,
+        },
+        MessageCase {
+            msg: producers::PREVIEW_SHORT_FLAC,
+            expected_kind: Some(ExpectedKind::Preview),
+            retryable: Some(true),
+            terminal: Some(false),
+            max_attempts: Some(1),
+            requires_user_action: Some(false),
+            not_audio_validation: false,
+        },
+        MessageCase {
+            // El orquestador concatena el diagnóstico del fallback después del
+            // fallo original (ver `handle_qobuz_fallback`); el marcador debe seguir
+            // ganando para que el error original no quede enterrado.
+            msg: "QobuzPreviewPayload: Qobuz delivered MP3 instead of requested FLAC format_id=6: stream URL returned lossy audio, not a full lossless track; Tidal equivalent download failed: no confirmed equivalent Tidal edition found",
+            expected_kind: Some(ExpectedKind::Preview),
+            retryable: Some(true),
+            terminal: Some(false),
+            max_attempts: Some(1),
+            requires_user_action: Some(false),
+            not_audio_validation: false,
+        },
+        MessageCase {
+            msg: producers::CORRUPT_NO_FLAC_MAGIC,
+            expected_kind: Some(ExpectedKind::AudioValidationFailed),
+            retryable: Some(false),
+            terminal: Some(true),
+            max_attempts: None,
+            requires_user_action: Some(false),
+            not_audio_validation: false,
+        },
+        MessageCase {
+            msg: producers::CORRUPT_NO_MP3_MAGIC,
+            expected_kind: Some(ExpectedKind::AudioValidationFailed),
+            retryable: Some(false),
+            terminal: Some(true),
+            max_attempts: None,
+            requires_user_action: Some(false),
+            not_audio_validation: false,
+        },
+        MessageCase {
+            msg: producers::CORRUPT_LEGACY_BIT_PERFECT,
+            expected_kind: Some(ExpectedKind::AudioValidationFailed),
+            retryable: Some(false),
+            terminal: Some(true),
+            max_attempts: None,
+            requires_user_action: Some(false),
+            not_audio_validation: false,
+        },
+        // Los fallos de transporte NUNCA deben reinterpretarse como veredicto de
+        // audio: son reintentables. El escáner de corrupción no debe secuestrarlos.
+        MessageCase {
+            msg: "NetworkExhausted: Qobuz network stream exhausted retries: connection reset by peer",
+            expected_kind: None,
+            retryable: Some(true),
+            terminal: Some(false),
+            max_attempts: None,
+            requires_user_action: None,
+            not_audio_validation: true,
+        },
+        MessageCase {
+            msg: "request timeout",
+            expected_kind: None,
+            retryable: Some(true),
+            terminal: Some(false),
+            max_attempts: None,
+            requires_user_action: None,
+            not_audio_validation: true,
+        },
+        MessageCase {
+            msg: "Qobuz returned HTTP 503",
+            expected_kind: None,
+            retryable: Some(true),
+            terminal: Some(false),
+            max_attempts: None,
+            requires_user_action: None,
+            not_audio_validation: true,
+        },
+        MessageCase {
+            msg: "Qobuz returned HTTP 429",
+            expected_kind: None,
+            retryable: Some(true),
+            terminal: Some(false),
+            max_attempts: None,
+            requires_user_action: None,
+            not_audio_validation: true,
+        },
+    ];
 
-#[test]
-fn network_failures_still_bypass_the_audio_verdict() {
-    // Los fallos de transporte NUNCA deben reinterpretarse como veredicto de
-    // audio: son reintentables. El escáner de corrupción no debe secuestrarlos.
-    for msg in [
-        "NetworkExhausted: Qobuz network stream exhausted retries: connection reset by peer",
-        "request timeout",
-        "Qobuz returned HTTP 503",
-        "Qobuz returned HTTP 429",
-    ] {
-        let t = classify_qobuz(msg);
-        assert!(
-            t.is_retryable(),
-            "{:?} debe seguir siendo reintentable (no AudioValidationFailed)",
-            t
-        );
-        assert!(
-            !matches!(t, ErrorTaxonomy::AudioValidationFailed { .. }),
-            "un corte de red no es payload corrupto: {}",
-            msg
-        );
+    for case in cases {
+        let t = classify_qobuz(case.msg);
+        if let Some(kind) = case.expected_kind {
+            match kind {
+                ExpectedKind::Preview => assert!(
+                    matches!(t, ErrorTaxonomy::QobuzPreviewPayload { .. }),
+                    "un preview debe clasificarse como QobuzPreviewPayload, fue {:?} para: {}",
+                    t,
+                    case.msg
+                ),
+                ExpectedKind::AudioValidationFailed => assert!(
+                    matches!(t, ErrorTaxonomy::AudioValidationFailed { .. }),
+                    "bytes no-audio deben ser AudioValidationFailed, fue {:?} para: {}",
+                    t,
+                    case.msg
+                ),
+            }
+        }
+        if let Some(retryable) = case.retryable {
+            assert_eq!(
+                t.is_retryable(),
+                retryable,
+                "is_retryable inesperado ({:?}) para: {}",
+                t,
+                case.msg
+            );
+        }
+        if let Some(terminal) = case.terminal {
+            assert_eq!(
+                t.is_terminal(),
+                terminal,
+                "is_terminal inesperado ({:?}) para: {}",
+                t,
+                case.msg
+            );
+        }
+        if let Some(max_attempts) = case.max_attempts {
+            assert_eq!(
+                t.max_attempts(),
+                max_attempts,
+                "max_attempts inesperado ({:?}) para: {}",
+                t,
+                case.msg
+            );
+        }
+        if let Some(requires_user_action) = case.requires_user_action {
+            assert_eq!(
+                t.requires_user_action(),
+                requires_user_action,
+                "requires_user_action inesperado ({:?}) para: {}",
+                t,
+                case.msg
+            );
+        }
+        if case.not_audio_validation {
+            assert!(
+                !matches!(t, ErrorTaxonomy::AudioValidationFailed { .. }),
+                "un corte de red no es payload corrupto: {}",
+                case.msg
+            );
+        }
     }
 }

@@ -38,70 +38,95 @@ async fn setup_test_db(base_folder: &Path) -> sqlx::SqlitePool {
 }
 
 #[tokio::test]
-async fn test_staging_purge_legitimate_file_succeeds() {
-    let temp_root = TempDir::new().expect("Failed to create temp root");
-    let base_dir = temp_root.path().join("music");
-    fs::create_dir_all(&base_dir).unwrap();
+async fn test_staging_purge_paths() {
+    #[derive(Clone, Copy)]
+    enum Kind {
+        Legitimate,
+        ParentTraversal,
+        SymlinkOutside,
+    }
 
-    let staging_dir = base_dir.join(".staging");
-    fs::create_dir_all(&staging_dir).unwrap();
+    let cases = [
+        (Kind::Legitimate, "fichero legítimo dentro de staging"),
+        (Kind::ParentTraversal, "traversal con .."),
+        (Kind::SymlinkOutside, "symlink fuera de staging"),
+    ];
 
-    let valid_part = staging_dir.join("track_12345.flac.part");
-    fs::write(&valid_part, b"PARTIAL_FLAC_PAYLOAD").unwrap();
-    assert!(valid_part.exists(), "Test file must exist before purge");
+    for (kind, name) in cases {
+        let temp_root = TempDir::new().expect("Failed to create temp root");
+        let base_dir = temp_root.path().join("music");
+        fs::create_dir_all(&base_dir).unwrap();
 
-    let pool = setup_test_db(&base_dir).await;
+        let staging_dir = base_dir.join(".staging");
+        fs::create_dir_all(&staging_dir).unwrap();
 
-    let res = perform_repair_integrity_issues(
-        &pool,
-        Some(vec![valid_part.to_string_lossy().to_string()]),
-    )
-    .await
-    .expect("Legitimate staging purge must succeed");
+        let (target, outside): (std::path::PathBuf, Option<std::path::PathBuf>) = match kind {
+            Kind::Legitimate => {
+                let valid_part = staging_dir.join("track_12345.flac.part");
+                fs::write(&valid_part, b"PARTIAL_FLAC_PAYLOAD").unwrap();
+                assert!(valid_part.exists(), "Test file must exist before purge");
+                (valid_part, None)
+            }
+            Kind::ParentTraversal => {
+                // Sensitive external file outside staging (in parent base_dir)
+                let outside_file = base_dir.join("library_database_do_not_delete.txt");
+                fs::write(&outside_file, b"CRITICAL_DATA").unwrap();
+                assert!(outside_file.exists());
+                (
+                    staging_dir
+                        .join("..")
+                        .join("library_database_do_not_delete.txt"),
+                    Some(outside_file),
+                )
+            }
+            Kind::SymlinkOutside => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::symlink;
+                    let outside_target = temp_root.path().join("important_system_file.txt");
+                    fs::write(&outside_target, b"SYSTEM_CORE_RECORD").unwrap();
+                    let evil_symlink = staging_dir.join("fake_part.flac");
+                    symlink(&outside_target, &evil_symlink).expect("Create symlink");
+                    (evil_symlink, Some(outside_target))
+                }
+                #[cfg(not(unix))]
+                {
+                    continue;
+                }
+            }
+        };
 
-    assert_eq!(res.purged_staging_files, 1);
-    assert!(
-        !valid_part.exists(),
-        "Staged file must be removed from disk"
-    );
-}
+        let pool = setup_test_db(&base_dir).await;
 
-#[tokio::test]
-async fn test_staging_purge_rejects_parent_directory_traversal() {
-    let temp_root = TempDir::new().expect("Failed to create temp root");
-    let base_dir = temp_root.path().join("music");
-    fs::create_dir_all(&base_dir).unwrap();
+        let result = perform_repair_integrity_issues(
+            &pool,
+            Some(vec![target.to_string_lossy().to_string()]),
+        )
+        .await;
 
-    let staging_dir = base_dir.join(".staging");
-    fs::create_dir_all(&staging_dir).unwrap();
-
-    // Sensitive external file outside staging (in parent base_dir)
-    let outside_file = base_dir.join("library_database_do_not_delete.txt");
-    fs::write(&outside_file, b"CRITICAL_DATA").unwrap();
-    assert!(outside_file.exists());
-
-    let pool = setup_test_db(&base_dir).await;
-
-    // Craft path traversal with ..
-    let traversal_path = staging_dir
-        .join("..")
-        .join("library_database_do_not_delete.txt")
-        .to_string_lossy()
-        .to_string();
-
-    let err = perform_repair_integrity_issues(&pool, Some(vec![traversal_path]))
-        .await
-        .expect_err("Traversal path with .. must be rejected");
-
-    assert!(
-        err.contains("Path traversal attempt detected"),
-        "Error message must indicate traversal detection: {}",
-        err
-    );
-    assert!(
-        outside_file.exists(),
-        "External file outside staging must remain intact on disk"
-    );
+        match kind {
+            Kind::Legitimate => {
+                let res = result.expect("Legitimate staging purge must succeed");
+                assert_eq!(res.purged_staging_files, 1, "{}", name);
+                assert!(!target.exists(), "{}: staged file must be removed", name);
+            }
+            Kind::ParentTraversal | Kind::SymlinkOutside => {
+                let err = result.expect_err(name);
+                assert!(
+                    err.contains("Path traversal attempt detected"),
+                    "{}: error must indicate traversal detection: {}",
+                    name,
+                    err
+                );
+                let outside = outside.expect("outside path");
+                assert!(
+                    outside.exists(),
+                    "{}: external file outside staging must remain intact",
+                    name
+                );
+            }
+        }
+    }
 }
 
 #[tokio::test]
@@ -163,43 +188,5 @@ async fn test_staging_purge_cannot_delete_staging_directory_itself() {
     assert!(
         staging_dir.exists(),
         "Staging directory itself must NOT be deleted"
-    );
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn test_staging_purge_rejects_symlink_pointing_outside_staging() {
-    use std::os::unix::fs::symlink;
-
-    let temp_root = TempDir::new().expect("Failed to create temp root");
-    let base_dir = temp_root.path().join("music");
-    fs::create_dir_all(&base_dir).unwrap();
-
-    let staging_dir = base_dir.join(".staging");
-    fs::create_dir_all(&staging_dir).unwrap();
-
-    let outside_target = temp_root.path().join("important_system_file.txt");
-    fs::write(&outside_target, b"SYSTEM_CORE_RECORD").unwrap();
-
-    let evil_symlink = staging_dir.join("fake_part.flac");
-    symlink(&outside_target, &evil_symlink).expect("Create symlink");
-
-    let pool = setup_test_db(&base_dir).await;
-
-    let err = perform_repair_integrity_issues(
-        &pool,
-        Some(vec![evil_symlink.to_string_lossy().to_string()]),
-    )
-    .await
-    .expect_err("Symlink pointing outside staging must be rejected");
-
-    assert!(
-        err.contains("Path traversal attempt detected"),
-        "Error message must indicate rejection: {}",
-        err
-    );
-    assert!(
-        outside_target.exists(),
-        "Symlink target outside staging must remain intact"
     );
 }

@@ -482,10 +482,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fuera_de_la_tolerancia_o_sin_duracion_no_enlaza() {
+    async fn la_duracion_decide_la_huella_solo_dentro_de_tolerancia() {
         let pool = pool().await;
         let mut conn = pool.acquire().await.unwrap();
-        track(
+        let _fingerprint = track(
             &mut conn,
             "Fingerprint Artist",
             "Fingerprint Song",
@@ -493,26 +493,46 @@ mod tests {
             None,
         )
         .await;
+        let daft_punk = track(&mut conn, "Daft Punk", "Aerodynamic", 212_000, None).await;
 
-        let tarde = resolve_identity(
-            &mut conn,
-            &request("Fingerprint Artist", "Fingerprint Song", Some(242_001)),
-        )
-        .await
-        .unwrap();
-        assert_eq!(tarde, IdentityOutcome::New);
+        // (artista, título, duración, id esperado si enlaza)
+        let cases = [
+            // Dentro de la tolerancia enlaza por huella.
+            (
+                "Daft Punk feat. Guest",
+                "Aerodynamic (feat. Guest)",
+                Some(211_700),
+                Some(daft_punk),
+            ),
+            // Fuera de la tolerancia no enlaza.
+            (
+                "Fingerprint Artist",
+                "Fingerprint Song",
+                Some(242_001),
+                None,
+            ),
+            // Sin duración no hay huella: el título solo no enlaza.
+            ("Fingerprint Artist", "Fingerprint Song", None, None),
+            // La marca de edición sigue separando: «Live» no es un invitado.
+            ("Daft Punk", "Aerodynamic (Live)", Some(211_000), None),
+        ];
 
-        let sin_duracion = resolve_identity(
-            &mut conn,
-            &request("Fingerprint Artist", "Fingerprint Song", None),
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            sin_duracion,
-            IdentityOutcome::New,
-            "sin duración no hay huella: el título solo no enlaza"
-        );
+        for (artist, title, duration_ms, expected) in cases {
+            let outcome = resolve_identity(&mut conn, &request(artist, title, duration_ms))
+                .await
+                .unwrap();
+            match expected {
+                Some(track_id) => assert_eq!(
+                    outcome,
+                    IdentityOutcome::Linked {
+                        track_id,
+                        basis: IdentityBasis::Fingerprint
+                    },
+                    "{artist} / {title}"
+                ),
+                None => assert_eq!(outcome, IdentityOutcome::New, "{artist} / {title}"),
+            }
+        }
     }
 
     #[tokio::test]
@@ -528,45 +548,6 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(otro, IdentityOutcome::New);
-    }
-
-    /// Q-13 (#265): el crédito de invitados es un crédito, no otra grabación.
-    /// El motor guarda el Track sin «(feat. …)» y con el invitado como artista
-    /// `featured`; la huella tiene que comparar esa misma forma o el mismo
-    /// recording importado desde otro ítem crea un Track nuevo en cada pasada.
-    #[tokio::test]
-    async fn el_credito_de_invitado_no_rompe_la_huella() {
-        let pool = pool().await;
-        let mut conn = pool.acquire().await.unwrap();
-        let existing = track(&mut conn, "Daft Punk", "Aerodynamic", 212_000, None).await;
-
-        assert_eq!(
-            resolve_identity(
-                &mut conn,
-                &request(
-                    "Daft Punk feat. Guest",
-                    "Aerodynamic (feat. Guest)",
-                    Some(211_700)
-                ),
-            )
-            .await
-            .unwrap(),
-            IdentityOutcome::Linked {
-                track_id: existing,
-                basis: IdentityBasis::Fingerprint
-            }
-        );
-
-        // La marca de edición sigue separando: «Live» no es un invitado.
-        assert_eq!(
-            resolve_identity(
-                &mut conn,
-                &request("Daft Punk", "Aerodynamic (Live)", Some(211_000)),
-            )
-            .await
-            .unwrap(),
-            IdentityOutcome::New
-        );
     }
 
     #[tokio::test]
@@ -695,35 +676,51 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn un_isrc_distinto_no_se_fusiona_por_huella() {
+    async fn el_isrc_decide_antes_que_la_huella() {
         let pool = pool().await;
         let mut conn = pool.acquire().await.unwrap();
-        track(&mut conn, "Artist", "Song", 200_000, Some("ED73OTHER001")).await;
 
-        let mut req = request("Artist", "Song", Some(200_000));
-        req.isrc = Some("ED73MINE0001");
-        assert_eq!(
-            resolve_identity(&mut conn, &req).await.unwrap(),
-            IdentityOutcome::New,
-            "dos ISRC distintos son dos grabaciones"
-        );
-    }
+        // (nombre, siembra (artista, título, duración, isrc),
+        //  petición (artista, título, duración, isrc), enlaza por ISRC)
+        let cases = [
+            (
+                "dos ISRC distintos son dos grabaciones",
+                ("Artist", "Song", 200_000, Some("ED73OTHER001")),
+                ("Artist", "Song", Some(200_000), "ED73MINE0001"),
+                false,
+            ),
+            (
+                "el ISRC idéntico enlaza aunque la huella no coincida",
+                ("Same Artist", "Same Song", 200_000, Some("ED73SAME0001")),
+                ("Same Artist", "Otro título", None, "ed73same0001"),
+                true,
+            ),
+        ];
 
-    #[tokio::test]
-    async fn el_isrc_identico_enlaza_aunque_la_huella_no_coincida() {
-        let pool = pool().await;
-        let mut conn = pool.acquire().await.unwrap();
-        let existing = track(&mut conn, "Artist", "Song", 200_000, Some("ED73SAME0001")).await;
-
-        let mut req = request("Artist", "Otro título", None);
-        req.isrc = Some("ed73same0001");
-        assert_eq!(
-            resolve_identity(&mut conn, &req).await.unwrap(),
-            IdentityOutcome::Linked {
-                track_id: existing,
-                basis: IdentityBasis::Isrc
+        for (
+            label,
+            (artist, title, duration_ms, isrc),
+            (req_artist, req_title, req_duration, req_isrc),
+            links,
+        ) in cases
+        {
+            let existing = track(&mut conn, artist, title, duration_ms, isrc).await;
+            let mut req = request(req_artist, req_title, req_duration);
+            req.isrc = Some(req_isrc);
+            let outcome = resolve_identity(&mut conn, &req).await.unwrap();
+            if links {
+                assert_eq!(
+                    outcome,
+                    IdentityOutcome::Linked {
+                        track_id: existing,
+                        basis: IdentityBasis::Isrc
+                    },
+                    "{label}"
+                );
+            } else {
+                assert_eq!(outcome, IdentityOutcome::New, "{label}");
             }
-        );
+        }
     }
 
     #[tokio::test]

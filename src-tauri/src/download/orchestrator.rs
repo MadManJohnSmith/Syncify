@@ -5396,85 +5396,59 @@ mod tests {
         assert_eq!(std::fs::read(&mp3).unwrap(), original);
     }
 
-    /// D16 (#376): con `embed_artwork=false` no se pide la portada ni se
-    /// escribe APIC. El listener local permite detectar la petición: si el
-    /// hook intentara descargar, la conexión quedaría en el backlog.
+    /// D16 (#376): ni `embed_artwork=false` ni una `cover_url` vacía o en
+    /// blanco son una portada prometida: no se pide nada y no se escribe APIC.
+    /// El listener local permite detectar la petición: si el hook intentara
+    /// descargar, la conexión quedaría en el backlog.
     #[tokio::test]
-    async fn d16_embed_artwork_disabled_skips_cover_request_and_apic() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let mp3 = dir.path().join("sin-portada.mp3");
-        std::fs::write(&mp3, [0xFF, 0xFB, 0x90, 0x64, 0, 0, 0, 0]).unwrap();
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let url = format!("http://{}/cover.png", listener.local_addr().unwrap());
-        let request = DownloadRequest {
-            track_name: "Tema".to_string(),
-            artist_name: "Artista".to_string(),
-            album_name: "Álbum".to_string(),
-            cover_url: Some(url),
-            embed_artwork: false,
-            ..DownloadRequest::default()
-        };
-        let delivered = DownloadResult {
-            file_path: mp3.to_string_lossy().into_owned(),
-            ..DownloadResult::default()
-        };
+    async fn d16_no_cover_request_when_artwork_disabled_or_url_blank() {
+        // (nombre, ¿la URL apunta al listener?, embed_artwork)
+        for (name, real_url, embed_artwork) in [
+            ("embed_artwork=false", true, false),
+            ("cover_url en blanco", false, true),
+        ] {
+            let dir = tempfile::TempDir::new().unwrap();
+            let mp3 = dir.path().join("sin-portada.mp3");
+            std::fs::write(&mp3, [0xFF, 0xFB, 0x90, 0x64, 0, 0, 0, 0]).unwrap();
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let cover_url = if real_url {
+                Some(format!(
+                    "http://{}/cover.png",
+                    listener.local_addr().unwrap()
+                ))
+            } else {
+                Some("   ".to_string())
+            };
+            let request = DownloadRequest {
+                track_name: "Tema".to_string(),
+                artist_name: "Artista".to_string(),
+                album_name: "Álbum".to_string(),
+                cover_url,
+                embed_artwork,
+                ..DownloadRequest::default()
+            };
+            let delivered = DownloadResult {
+                file_path: mp3.to_string_lossy().into_owned(),
+                ..DownloadResult::default()
+            };
 
-        DownloadOrchestrator::tag_mp3_delivery(&request, delivered, None)
-            .await
-            .expect("la entrega sigue sin portada");
+            DownloadOrchestrator::tag_mp3_delivery(&request, delivered, None)
+                .await
+                .expect("la entrega sigue sin portada");
 
-        assert!(
-            matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
-            "embed_artwork=false no debe hacer ninguna petición de portada"
-        );
-        assert!(
-            crate::download::id3_writer::read_mp3_tags(&mp3)
-                .unwrap()
-                .cover
-                .is_none(),
-            "embed_artwork=false no debe escribir APIC"
-        );
-    }
-
-    /// D16 (#376): una `cover_url` vacía o en blanco no es una portada
-    /// prometida: con `embed_artwork=true` tampoco se pide ni se escribe APIC.
-    /// El worker usa el mismo filtro para `cover_expected`.
-    #[tokio::test]
-    async fn d16_blank_cover_url_is_not_requested() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let mp3 = dir.path().join("url-en-blanco.mp3");
-        std::fs::write(&mp3, [0xFF, 0xFB, 0x90, 0x64, 0, 0, 0, 0]).unwrap();
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let request = DownloadRequest {
-            track_name: "Tema".to_string(),
-            artist_name: "Artista".to_string(),
-            album_name: "Álbum".to_string(),
-            cover_url: Some("   ".to_string()),
-            embed_artwork: true,
-            ..DownloadRequest::default()
-        };
-        let delivered = DownloadResult {
-            file_path: mp3.to_string_lossy().into_owned(),
-            ..DownloadResult::default()
-        };
-
-        DownloadOrchestrator::tag_mp3_delivery(&request, delivered, None)
-            .await
-            .expect("una URL en blanco no impide etiquetar el MP3");
-
-        assert!(
-            matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
-            "una cover_url en blanco no debe hacer ninguna petición"
-        );
-        assert!(
-            crate::download::id3_writer::read_mp3_tags(&mp3)
-                .unwrap()
-                .cover
-                .is_none(),
-            "una cover_url en blanco no debe escribir APIC"
-        );
+            assert!(
+                matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
+                "{name}: no debe hacer ninguna petición de portada"
+            );
+            assert!(
+                crate::download::id3_writer::read_mp3_tags(&mp3)
+                    .unwrap()
+                    .cover
+                    .is_none(),
+                "{name}: no debe escribir APIC"
+            );
+        }
     }
 
     /// D16 (#376): con `embed_artwork=true` y URL, el hook descarga la portada

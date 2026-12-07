@@ -22,68 +22,100 @@ fn one_second_wav(dir: &std::path::Path, name: &str) -> (PathBuf, f64) {
 }
 
 #[test]
-fn load_with_autoplay_reports_playing_at_position_zero() {
+fn load_reports_position_zero_and_state_per_autoplay() {
     let dir = tempfile::tempdir().unwrap();
     let clock = VirtualClock::new();
-    let mut engine = sim_engine(&clock);
     let (path, duration) = one_second_wav(dir.path(), "a.wav");
 
-    let loaded = engine.load(&path, true).expect("load");
+    for (autoplay, expected_state) in [(true, EngineState::Playing), (false, EngineState::Paused)] {
+        let mut engine = sim_engine(&clock);
+        let loaded = engine.load(&path, autoplay).expect("load");
 
-    assert_eq!(loaded.path, path);
-    assert_eq!(loaded.duration, Some(Duration::from_secs_f64(duration)));
-    assert_eq!(engine.state(), EngineState::Playing);
-    assert_eq!(engine.position(), Duration::ZERO);
-    assert_eq!(engine.duration(), Some(Duration::from_secs_f64(duration)));
-    assert_eq!(engine.loaded().map(|l| l.path.clone()), Some(path));
-    assert!(!engine.track_ended());
+        assert_eq!(loaded.path, path, "autoplay={autoplay}");
+        assert_eq!(
+            loaded.duration,
+            Some(Duration::from_secs_f64(duration)),
+            "autoplay={autoplay}"
+        );
+        assert_eq!(engine.state(), expected_state, "autoplay={autoplay}");
+        assert_eq!(engine.position(), Duration::ZERO, "autoplay={autoplay}");
+        assert_eq!(
+            engine.duration(),
+            Some(Duration::from_secs_f64(duration)),
+            "autoplay={autoplay}"
+        );
+        assert_eq!(
+            engine.loaded().map(|l| l.path.clone()),
+            Some(path.clone()),
+            "autoplay={autoplay}"
+        );
+        assert!(!engine.track_ended(), "autoplay={autoplay}");
+
+        if !autoplay {
+            // La restauración de sesión reanuda desde la posición 0.
+            engine.resume().expect("resume");
+            assert_eq!(engine.state(), EngineState::Playing);
+        }
+    }
+}
+
+/// Un paso de la tabla de transporte: avanza el reloj, pausa/reanuda, o solo
+/// comprueba la posición (sin mover el reloj).
+#[derive(Clone, Copy)]
+enum Step {
+    Advance(u64),
+    Pause,
+    Resume,
+    ExpectPosition(u64),
 }
 
 #[test]
-fn load_without_autoplay_reports_paused_at_position_zero() {
+fn position_follows_the_clock_and_freezes_while_paused() {
     let dir = tempfile::tempdir().unwrap();
-    let clock = VirtualClock::new();
-    let mut engine = sim_engine(&clock);
     let (path, _) = one_second_wav(dir.path(), "a.wav");
 
-    engine.load(&path, false).expect("load");
+    let cases: [(&str, &[Step]); 2] = [
+        (
+            "avance",
+            &[
+                Step::Advance(250),
+                Step::ExpectPosition(250),
+                Step::Advance(250),
+                Step::ExpectPosition(500),
+                Step::ExpectPosition(500),
+            ],
+        ),
+        (
+            "pausa y resume",
+            &[
+                Step::Advance(250),
+                Step::Pause,
+                Step::Advance(500),
+                Step::ExpectPosition(250),
+                Step::Resume,
+                Step::Advance(250),
+                Step::ExpectPosition(500),
+            ],
+        ),
+    ];
 
-    assert_eq!(engine.state(), EngineState::Paused);
-    assert_eq!(engine.position(), Duration::ZERO);
+    for (label, steps) in cases {
+        let clock = VirtualClock::new();
+        let mut engine = sim_engine(&clock);
+        engine.load(&path, true).expect("load");
 
-    // La restauración de sesión reanuda desde la posición 0.
-    engine.resume().expect("resume");
-    assert_eq!(engine.state(), EngineState::Playing);
-}
-
-#[test]
-fn virtual_clock_advances_position_while_playing() {
-    let dir = tempfile::tempdir().unwrap();
-    let clock = VirtualClock::new();
-    let mut engine = sim_engine(&clock);
-    let (path, _) = one_second_wav(dir.path(), "a.wav");
-    engine.load(&path, true).expect("load");
-
-    clock.advance(Duration::from_millis(250));
-    assert!(
-        (engine.position().as_secs_f64() - 0.25).abs() < 1e-9,
-        "position {}",
-        engine.position().as_secs_f64()
-    );
-
-    clock.advance(Duration::from_millis(250));
-    assert!(
-        (engine.position().as_secs_f64() - 0.5).abs() < 1e-9,
-        "position {}",
-        engine.position().as_secs_f64()
-    );
-
-    // Sin avance de reloj la posición no se mueve: el tiempo es del test.
-    assert!(
-        (engine.position().as_secs_f64() - 0.5).abs() < 1e-9,
-        "position {}",
-        engine.position().as_secs_f64()
-    );
+        for step in steps {
+            match step {
+                Step::Advance(ms) => clock.advance(Duration::from_millis(*ms)),
+                Step::Pause => engine.pause(),
+                Step::Resume => engine.resume().expect("resume"),
+                Step::ExpectPosition(ms) => {
+                    assert_eq!(engine.position(), Duration::from_millis(*ms), "{label}")
+                }
+            }
+        }
+        assert_eq!(engine.state(), EngineState::Playing, "{label}");
+    }
 }
 
 #[test]
@@ -112,86 +144,93 @@ fn rate_multiplies_virtual_position() {
     );
 }
 
-#[test]
-fn pause_freezes_position_and_resume_continues() {
-    let dir = tempfile::tempdir().unwrap();
-    let clock = VirtualClock::new();
-    let mut engine = sim_engine(&clock);
-    let (path, _) = one_second_wav(dir.path(), "a.wav");
-    engine.load(&path, true).expect("load");
-    clock.advance(Duration::from_millis(250));
-
-    engine.pause();
-    assert_eq!(engine.state(), EngineState::Paused);
-    clock.advance(Duration::from_millis(500));
-    assert_eq!(engine.position(), Duration::from_millis(250));
-
-    engine.resume().expect("resume");
-    assert_eq!(engine.state(), EngineState::Playing);
-    clock.advance(Duration::from_millis(250));
-    assert_eq!(engine.position(), Duration::from_millis(500));
+/// Cómo se llega al final de la pista: por reproducción natural o por seek.
+#[derive(Clone, Copy)]
+enum ReachEnd {
+    Eof,
+    SeekPastEnd,
 }
 
 #[test]
-fn seek_is_deterministic_and_clamped_to_duration() {
+fn reaching_the_end_leaves_stopped_and_a_frozen_position() {
     let dir = tempfile::tempdir().unwrap();
     let clock = VirtualClock::new();
-    let mut engine = sim_engine(&clock);
     let (path, duration) = one_second_wav(dir.path(), "a.wav");
-    engine.load(&path, false).expect("load paused");
 
-    engine.seek(Duration::from_secs_f64(0.4)).expect("seek");
-    assert_eq!(engine.position(), Duration::from_secs_f64(0.4));
-    // Seek en pausa no reanuda.
-    assert_eq!(engine.state(), EngineState::Paused);
+    for reach in [ReachEnd::Eof, ReachEnd::SeekPastEnd] {
+        let mut engine = sim_engine(&clock);
+        match reach {
+            ReachEnd::Eof => {
+                engine.load(&path, true).expect("load");
 
-    // Fuera de rango se acota a la duración de la pista. Buscar (o acotarse)
-    // al último instante consume la fuente: la pista queda terminada, igual
-    // que en rodio (fin natural, no `stop()`).
-    engine.seek(Duration::from_secs(30)).expect("seek");
-    assert_eq!(engine.position(), Duration::from_secs_f64(duration));
-    assert_eq!(engine.state(), EngineState::Stopped);
-    assert!(engine.track_ended());
+                clock.advance(Duration::from_secs_f64(duration));
+                assert_eq!(engine.state(), EngineState::Stopped);
+                assert!(engine.track_ended());
+                // La posición se congela en el final, aunque el reloj siga corriendo.
+                clock.advance(Duration::from_secs(10));
+                assert_eq!(engine.position(), Duration::from_secs_f64(duration));
+                assert!(engine.track_ended());
+
+                // `stop()` descarga la pista: el fin ya no está reportado.
+                engine.stop();
+                assert!(!engine.track_ended());
+                assert!(engine.loaded().is_none());
+            }
+            ReachEnd::SeekPastEnd => {
+                engine.load(&path, false).expect("load paused");
+
+                engine.seek(Duration::from_secs_f64(0.4)).expect("seek");
+                assert_eq!(engine.position(), Duration::from_secs_f64(0.4));
+                // Seek en pausa no reanuda.
+                assert_eq!(engine.state(), EngineState::Paused);
+
+                // Fuera de rango se acota a la duración de la pista. Buscar (o acotarse)
+                // al último instante consume la fuente: la pista queda terminada, igual
+                // que en rodio (fin natural, no `stop()`).
+                engine.seek(Duration::from_secs(30)).expect("seek");
+                assert_eq!(engine.position(), Duration::from_secs_f64(duration));
+                assert_eq!(engine.state(), EngineState::Stopped);
+                assert!(engine.track_ended());
+
+                // La posición queda congelada también en el final alcanzado por seek.
+                clock.advance(Duration::from_secs(10));
+                assert_eq!(engine.position(), Duration::from_secs_f64(duration));
+            }
+        }
+    }
 }
 
 #[test]
-fn track_ended_after_eof_and_position_freezes() {
+fn fresh_and_stopped_engine_report_nothing_loaded() {
     let dir = tempfile::tempdir().unwrap();
     let clock = VirtualClock::new();
-    let mut engine = sim_engine(&clock);
-    let (path, duration) = one_second_wav(dir.path(), "a.wav");
-    engine.load(&path, true).expect("load");
-
-    clock.advance(Duration::from_secs_f64(duration));
-    assert_eq!(engine.state(), EngineState::Stopped);
-    assert!(engine.track_ended());
-    // La posición se congela en el final, aunque el reloj siga corriendo.
-    clock.advance(Duration::from_secs(10));
-    assert_eq!(engine.position(), Duration::from_secs_f64(duration));
-    assert!(engine.track_ended());
-
-    // `stop()` descarga la pista: el fin ya no está reportado.
-    engine.stop();
-    assert!(!engine.track_ended());
-    assert!(engine.loaded().is_none());
-}
-
-#[test]
-fn stop_clears_the_track() {
-    let dir = tempfile::tempdir().unwrap();
-    let clock = VirtualClock::new();
-    let mut engine = sim_engine(&clock);
     let (path, _) = one_second_wav(dir.path(), "a.wav");
-    engine.load(&path, false).expect("load");
 
-    engine.stop();
-    assert_eq!(engine.state(), EngineState::Stopped);
-    assert_eq!(engine.duration(), None);
-    assert!(matches!(engine.resume(), Err(EngineError::NothingLoaded)));
-    assert!(matches!(
-        engine.seek(Duration::ZERO),
-        Err(EngineError::NothingLoaded)
-    ));
+    // (estado del motor, destino del seek que debe fallar)
+    for (after_stop, seek_target) in [(false, Duration::from_secs(1)), (true, Duration::ZERO)] {
+        let mut engine = sim_engine(&clock);
+        if after_stop {
+            engine.load(&path, false).expect("load");
+            engine.stop();
+        }
+
+        assert_eq!(engine.state(), EngineState::Stopped);
+        assert_eq!(engine.duration(), None);
+        assert!(engine.loaded().is_none());
+        assert!(matches!(engine.resume(), Err(EngineError::NothingLoaded)));
+        assert!(matches!(
+            engine.seek(seek_target),
+            Err(EngineError::NothingLoaded)
+        ));
+
+        if !after_stop {
+            assert_eq!(engine.position(), Duration::ZERO);
+            assert!(!engine.track_ended());
+            // `toggle` sin pista es un no-op.
+            engine.toggle();
+            assert_eq!(engine.state(), EngineState::Stopped);
+        }
+    }
 }
 
 #[test]
@@ -252,26 +291,6 @@ fn load_missing_file_returns_file_not_found() {
     let (path, _) = one_second_wav(dir.path(), "a.wav");
     engine.load(&path, true).expect("load after error");
     assert_eq!(engine.state(), EngineState::Playing);
-}
-
-#[test]
-fn fresh_engine_is_stopped_and_transport_errors() {
-    let clock = VirtualClock::new();
-    let engine = sim_engine(&clock);
-
-    assert_eq!(engine.state(), EngineState::Stopped);
-    assert_eq!(engine.position(), Duration::ZERO);
-    assert_eq!(engine.duration(), None);
-    assert!(engine.loaded().is_none());
-    assert!(!engine.track_ended());
-    assert!(matches!(engine.resume(), Err(EngineError::NothingLoaded)));
-    assert!(matches!(
-        engine.seek(Duration::from_secs(1)),
-        Err(EngineError::NothingLoaded)
-    ));
-    // `toggle` sin pista es un no-op.
-    engine.toggle();
-    assert_eq!(engine.state(), EngineState::Stopped);
 }
 
 #[test]

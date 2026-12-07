@@ -71,18 +71,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn short_page_with_known_total_continues() {
-        // Server filtered 2 items out of a 100-page; total still far away.
-        assert_eq!(next_offset(0, 98, 100, Some(500)), Some(98));
-        // 400 + 30 = 430 < 500 → still one more page to request.
-        assert_eq!(next_offset(400, 30, 100, Some(500)), Some(430));
-        assert_eq!(next_offset(430, 70, 100, Some(500)), None);
-    }
-
-    #[test]
-    fn without_total_short_page_ends() {
-        assert_eq!(next_offset(0, 50, 50, None), Some(50));
-        assert_eq!(next_offset(50, 49, 50, None), None);
+    fn short_page_and_total_policy_decides_next_offset() {
+        // (offset actual, largo de página, límite pedido, total del proveedor, siguiente offset)
+        let cases = [
+            // Server filtered 2 items out of a 100-page; total still far away.
+            (0, 98, 100, Some(500), Some(98)),
+            // 400 + 30 = 430 < 500 → still one more page to request.
+            (400, 30, 100, Some(500), Some(430)),
+            (430, 70, 100, Some(500), None),
+            // Sin total: página llena continúa, página corta termina.
+            (0, 50, 50, None, Some(50)),
+            (50, 49, 50, None, None),
+        ];
+        for (offset, page_len, limit, total, expected) in cases {
+            assert_eq!(
+                next_offset(offset, page_len, limit, total),
+                expected,
+                "offset={offset}, page_len={page_len}, limit={limit}, total={total:?}"
+            );
+        }
     }
 
     #[test]
@@ -149,18 +156,29 @@ mod cursor_tests {
     use super::*;
 
     #[test]
-    fn test_next_cursor_short_page_without_total_terminates() {
-        assert_eq!(next_cursor(Some("abc".into()), 30, 50, None, 30), None);
-    }
-
-    #[test]
-    fn test_next_cursor_declared_total_overrides_short_page() {
-        // Total 120, imported 80 from two pages (50+30): keep going despite
-        // the short page because the provider says more exist.
-        assert_eq!(
-            next_cursor(Some("xyz".into()), 30, 50, Some(120), 80),
-            Some("xyz".to_string())
-        );
+    fn test_next_cursor_uses_declared_total_over_short_page() {
+        // (cursor, largo de página, límite, total declarado, importados, esperado)
+        let cases = [
+            // Sin total: una página corta termina.
+            (Some("abc".into()), 30, 50, None, 30, None),
+            // Total 120, importados 80 de dos páginas (50+30): seguir aunque la
+            // página sea corta porque el proveedor dice que quedan más.
+            (
+                Some("xyz".into()),
+                30,
+                50,
+                Some(120),
+                80,
+                Some("xyz".to_string()),
+            ),
+        ];
+        for (after, page_len, limit, total, imported, expected) in cases {
+            assert_eq!(
+                next_cursor(after.clone(), page_len, limit, total, imported),
+                expected,
+                "after={after:?}, page_len={page_len}, total={total:?}, imported={imported}"
+            );
+        }
     }
 }
 
@@ -438,16 +456,23 @@ mod task_108_tests {
 
     #[test]
     fn test_normalize_added_at_replaces_1970_epoch() {
-        let now_str = chrono::Utc::now().to_rfc3339();
-        let now_year = &now_str[..4];
+        let before = chrono::Utc::now() - chrono::Duration::minutes(5);
 
         let res_epoch = normalize_added_at(Some("1970-01-01T00:00:00Z"));
-        assert!(!res_epoch.starts_with("1970"), "Must replace 1970 epoch");
-        assert!(res_epoch.starts_with(now_year));
+        let parsed_epoch = chrono::DateTime::parse_from_rfc3339(&res_epoch)
+            .unwrap_or_else(|e| panic!("1970 epoch no es RFC3339 válido ({res_epoch}): {e}"));
+        assert!(
+            parsed_epoch.with_timezone(&chrono::Utc) > before,
+            "Must replace 1970 epoch: {res_epoch}"
+        );
 
         let res_zero = normalize_added_at(Some("0"));
-        assert!(!res_zero.starts_with("1970"), "Must replace 0 epoch");
-        assert!(res_zero.starts_with(now_year));
+        let parsed_zero = chrono::DateTime::parse_from_rfc3339(&res_zero)
+            .unwrap_or_else(|e| panic!("0 epoch no es RFC3339 válido ({res_zero}): {e}"));
+        assert!(
+            parsed_zero.with_timezone(&chrono::Utc) > before,
+            "Must replace 0 epoch: {res_zero}"
+        );
     }
 
     #[test]

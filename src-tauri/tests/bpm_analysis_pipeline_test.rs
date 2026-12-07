@@ -279,9 +279,10 @@ async fn test_undownloaded_track_fails_safely_without_analysis() {
 
     // Track has no row in downloads table
     let res = TempoAnalyzer::analyze_and_retag_track(&pool, track_id, 0.35, false).await;
+    let error = res.expect_err("Must fail safely when track has no physical download");
     assert!(
-        res.is_err(),
-        "Must fail safely when track has no physical download"
+        error.contains("No physical downloaded file") && error.contains(&track_id.to_string()),
+        "el error debe nombrar la descarga ausente: {error}"
     );
 }
 
@@ -310,9 +311,10 @@ async fn test_streaming_metadata_precedence_test() {
     let samples = generate_rhythmic_audio_pcm(110.0, 22050, 4.0);
     create_flac_from_pcm(&flac_path, &samples, 22050);
 
-    if !flac_path.exists() {
-        return;
-    }
+    assert!(
+        flac_path.exists(),
+        "ffmpeg debe haber creado el FLAC de prueba; sin fichero no se prueba la precedencia"
+    );
 
     sqlx::query("INSERT INTO downloads (track_id, file_path, file_format) VALUES (?, ?, 'FLAC')")
         .bind(track_id)

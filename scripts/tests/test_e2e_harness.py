@@ -8,6 +8,7 @@ escenarios y su lectura de logs.
 import hashlib
 from contextlib import closing
 import json
+import select
 import socket
 import struct
 import sqlite3
@@ -267,9 +268,14 @@ class DesktopTest(unittest.TestCase):
             watcher = subprocess.Popen([sys.executable, "-m", "e2e.desktop", "watcher", "--address", address,
                                         "--out", str(out)], cwd=Path(__file__).resolve().parents[1])
             try:
+                # El watcher publica su registro en `out`: se espera con select
+                # (bloqueante, sin dormir) hasta que aparezca o venza el plazo.
                 deadline = time.monotonic() + 10
-                while not out.exists() and time.monotonic() < deadline:
-                    time.sleep(0.05)
+                while not out.exists():
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    select.select([], [], [], min(remaining, 0.05))
                 bus = desktop.Bus(address)
                 registered = bus.get(desktop.WATCHER_NAME, desktop.WATCHER_PATH, desktop.WATCHER_NAME,
                                      "IsStatusNotifierHostRegistered")

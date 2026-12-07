@@ -95,6 +95,9 @@ describe('S202: karaoke refetch + LY-04 absence of cover sweep', () => {
         const summary = document.body.querySelector('.karaoke-summary')!;
         expect(summary.textContent).toContain('Checked:');
         expect(summary.textContent).toContain('Upgraded to word:');
-        expect(summary.textContent).toContain('Rejected as worse:');
+        // Los contadores honestos, no solo las etiquetas.
+        expect(summary.textContent).toContain('Already optimal: 2');
+        expect(summary.textContent).toContain('Rejected as worse: 1');
+        expect(summary.textContent).toContain('Failed: 0');
     });
 });

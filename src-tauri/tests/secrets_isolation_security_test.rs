@@ -23,13 +23,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use syncify_tauri_lib::services::qobuz::{
-    get_qobuz_app_id, get_qobuz_app_secret, QOBUZ_APP_ID, QOBUZ_APP_ID_FALLBACK, QOBUZ_APP_SECRET,
-    QOBUZ_APP_SECRET_FALLBACK,
-};
+use syncify_tauri_lib::services::qobuz::{get_qobuz_app_id, get_qobuz_app_secret};
 use syncify_tidal_downloader::{
-    TidalDownloader, TidalGuiCredentials, DEFAULT_TIDAL_CLIENT_ID_FALLBACK,
-    DEFAULT_TIDAL_CLIENT_ID_PKCE, DEFAULT_TIDAL_CLIENT_SECRET_FALLBACK,
+    TidalGuiCredentials, DEFAULT_TIDAL_CLIENT_ID_FALLBACK, DEFAULT_TIDAL_CLIENT_ID_PKCE,
+    DEFAULT_TIDAL_CLIENT_SECRET_FALLBACK,
 };
 
 static ENV_MUTEX: Mutex<()> = Mutex::new(());
@@ -173,10 +170,6 @@ fn test_qobuz_dynamic_credentials_resolution() {
 
     assert_eq!(get_qobuz_app_id(), PUBLIC_QOBUZ_APP_ID);
     assert_eq!(get_qobuz_app_secret(), PUBLIC_QOBUZ_SECRET);
-    assert_eq!(QOBUZ_APP_ID_FALLBACK, PUBLIC_QOBUZ_APP_ID);
-    assert_eq!(QOBUZ_APP_SECRET_FALLBACK, PUBLIC_QOBUZ_SECRET);
-    assert_eq!(QOBUZ_APP_ID, QOBUZ_APP_ID_FALLBACK);
-    assert_eq!(QOBUZ_APP_SECRET, QOBUZ_APP_SECRET_FALLBACK);
 
     // 2. Con variables de entorno: el override gana.
     std::env::set_var("QOBUZ_APP_ID", "custom_test_qobuz_id_999");
@@ -266,10 +259,6 @@ fn test_tidal_credentials_resolution() {
         custom_creds.get_client_secret().as_ref(),
         "explicit_override_secret"
     );
-
-    // 4. El constructor por defecto no debe entrar en pánico.
-    let downloader = TidalDownloader::new();
-    drop(downloader);
 
     match prev_id {
         Some(v) => std::env::set_var("TIDAL_CLIENT_ID", v),

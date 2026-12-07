@@ -491,41 +491,34 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn retry_gateway_stops_at_the_last_attempt_and_reports_the_error() {
-        let policy = RetryPolicy::immediate();
-        let attempts = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
-        let counter = attempts.clone();
-        let result: Result<(), String> = retry_gateway(&policy, || {
-            let counter = counter.clone();
-            async move {
-                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                Err("Tidal API error 503: unavailable".to_string())
-            }
-        })
-        .await;
-        assert!(result.is_err());
-        assert_eq!(
-            attempts.load(std::sync::atomic::Ordering::SeqCst),
-            policy.attempts(),
-            "a retryable failure is tried max_attempts times"
-        );
-    }
+    async fn retry_gateway_retries_transient_but_not_permanent_failures() {
+        use std::sync::atomic::{AtomicU32, Ordering};
 
-    #[tokio::test]
-    async fn retry_gateway_does_not_retry_a_permanent_failure() {
         let policy = RetryPolicy::immediate();
-        let attempts = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
-        let counter = attempts.clone();
-        let result: Result<(), String> = retry_gateway(&policy, || {
-            let counter = counter.clone();
-            async move {
-                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                Err("Qobuz API error (404): not found".to_string())
-            }
-        })
-        .await;
-        assert!(result.is_err());
-        assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // (mensaje del gateway, intentos esperados)
+        let cases = [
+            ("Tidal API error 503: unavailable", policy.attempts()),
+            ("Qobuz API error (404): not found", 1),
+        ];
+
+        for (message, expected_attempts) in cases {
+            let attempts = std::sync::Arc::new(AtomicU32::new(0));
+            let counter = attempts.clone();
+            let result: Result<(), String> = retry_gateway(&policy, || {
+                let counter = counter.clone();
+                async move {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    Err(message.to_string())
+                }
+            })
+            .await;
+            assert!(result.is_err(), "{message}");
+            assert_eq!(
+                attempts.load(Ordering::SeqCst),
+                expected_attempts,
+                "{message}"
+            );
+        }
     }
 
     #[tokio::test]

@@ -45,18 +45,12 @@ async fn test_flac_symfonium_tag_parity() {
         .output()
         .await;
 
-    if let Ok(out) = ffmpeg_out {
-        if !out.status.success() {
-            eprintln!(
-                "ffmpeg dummy FLAC generation failed: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-            return;
-        }
-    } else {
-        eprintln!("ffmpeg not available on host, skipping physical FLAC test");
-        return;
-    }
+    let ffmpeg_out = ffmpeg_out.expect("ffmpeg must be available to build the FLAC fixture");
+    assert!(
+        ffmpeg_out.status.success(),
+        "ffmpeg dummy FLAC generation failed: {}",
+        String::from_utf8_lossy(&ffmpeg_out.stderr)
+    );
 
     let dummy_cover_jpeg = vec![
         0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x01, 0x00,
@@ -218,18 +212,12 @@ async fn test_mp4_symfonium_tag_parity() {
         .output()
         .await;
 
-    if let Ok(out) = ffmpeg_out {
-        if !out.status.success() {
-            eprintln!(
-                "ffmpeg dummy M4A generation failed: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-            return;
-        }
-    } else {
-        eprintln!("ffmpeg not available on host, skipping physical M4A test");
-        return;
-    }
+    let ffmpeg_out = ffmpeg_out.expect("ffmpeg must be available to build the M4A fixture");
+    assert!(
+        ffmpeg_out.status.success(),
+        "ffmpeg dummy M4A generation failed: {}",
+        String::from_utf8_lossy(&ffmpeg_out.stderr)
+    );
 
     let dummy_cover_jpeg = vec![
         0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x01, 0x00,

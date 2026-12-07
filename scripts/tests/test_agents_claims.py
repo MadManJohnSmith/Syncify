@@ -73,47 +73,46 @@ class AgentsCountTests(unittest.TestCase):
         )
 
     def test_cargo_objectives_match_the_tree(self):
-        claimed = _claimed("cargo_targets")
-        try:
-            measured = CLAIMS.measure_cargo_targets(REPO_ROOT)
-        except CLAIMS.CargoUnavailable:
-            self.skipTest("cargo no esta en PATH: la cifra de objetivos no se puede medir aqui")
-        self.assertEqual(
-            claimed,
-            measured,
-            f"AGENTS.md cifra {claimed} objetivos de test; el arbol tiene {measured}. "
-            "Corre tools/update-agents-claims.sh o explica por que el arbol cambio",
-        )
-
-    def test_ignore_count_matches_the_tree(self):
-        claimed = _claimed("ignore_tests")
-        measured = CLAIMS.measure_ignore_sites(REPO_ROOT)
-        self.assertEqual(
-            claimed,
-            measured,
-            f"AGENTS.md cifra {claimed} tests #[ignore]; el arbol tiene {measured}. "
-            "Corre tools/update-agents-claims.sh o explica por que el arbol cambio",
-        )
-
-    def test_ui_file_count_matches_the_tree(self):
-        claimed = _claimed("ui_files")
-        measured = CLAIMS.measure_ui_files(REPO_ROOT)
-        self.assertEqual(
-            claimed,
-            measured,
-            f"AGENTS.md cifra {claimed} ficheros de test de UI; el arbol tiene {measured}. "
-            "Corre tools/update-agents-claims.sh o explica por que el arbol cambio",
-        )
-
-    def test_silent_write_figure_matches_the_ratchet_baseline(self):
-        claimed = _claimed("silent_writes")
-        measured = CLAIMS.measure_silent_writes(REPO_ROOT)
-        self.assertEqual(
-            claimed,
-            measured,
-            "la cifra de escrituras silenciosas del AGENTS.md se separo del "
-            f"BASELINE del ratchet ({measured}); una sola fuente de verdad",
-        )
+        cases = [
+            (
+                "cargo_targets",
+                CLAIMS.measure_cargo_targets,
+                "AGENTS.md cifra {claimed} objetivos de test; el arbol tiene {measured}. "
+                "Corre tools/update-agents-claims.sh o explica por que el arbol cambio",
+            ),
+            (
+                "ignore_tests",
+                CLAIMS.measure_ignore_sites,
+                "AGENTS.md cifra {claimed} tests #[ignore]; el arbol tiene {measured}. "
+                "Corre tools/update-agents-claims.sh o explica por que el arbol cambio",
+            ),
+            (
+                "ui_files",
+                CLAIMS.measure_ui_files,
+                "AGENTS.md cifra {claimed} ficheros de test de UI; el arbol tiene {measured}. "
+                "Corre tools/update-agents-claims.sh o explica por que el arbol cambio",
+            ),
+            (
+                "silent_writes",
+                CLAIMS.measure_silent_writes,
+                "la cifra de escrituras silenciosas del AGENTS.md se separo del "
+                "BASELINE del ratchet ({measured}); una sola fuente de verdad",
+            ),
+        ]
+        for key, measure, message in cases:
+            with self.subTest(clave=key):
+                claimed = _claimed(key)
+                try:
+                    measured = measure(REPO_ROOT)
+                except CLAIMS.CargoUnavailable:
+                    self.skipTest(
+                        "cargo no esta en PATH: la cifra de objetivos no se puede medir aqui"
+                    )
+                self.assertEqual(
+                    claimed,
+                    measured,
+                    message.format(claimed=claimed, measured=measured),
+                )
 
 
 if __name__ == "__main__":

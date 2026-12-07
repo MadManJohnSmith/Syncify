@@ -8,76 +8,66 @@
 use syncify_metadata_domain::is_valid_genre;
 
 #[test]
-fn test_metadata_artifacts_rejected() {
-    let artifacts = [
-        "Hidden Track",
-        "hidden track",
-        "Interview",
-        "interview",
-        "Meme",
-        "Misc",
-        "Non-Music",
-        "Part Ii",
-        "Recordings With Subtle Differences",
-        "Remark",
-        "Sillyname",
-        "Sitarsploitation",
-        "Test",
-        "Title Track",
-        "Varios",
-        "Well-Known",
+fn test_metadata_artifacts_contexts_and_isolated_terms_rejected() {
+    // (categoría, entradas): cada entrada debe rechazarse como género.
+    let cases: [(&str, &[&str]); 3] = [
+        (
+            "metadata artifact",
+            &[
+                "Hidden Track",
+                "hidden track",
+                "Interview",
+                "interview",
+                "Meme",
+                "Misc",
+                "Non-Music",
+                "Part Ii",
+                "Recordings With Subtle Differences",
+                "Remark",
+                "Sillyname",
+                "Sitarsploitation",
+                "Test",
+                "Title Track",
+                "Varios",
+                "Well-Known",
+            ],
+        ),
+        (
+            "usage context",
+            &[
+                "Exercise",
+                "exercise",
+                "Kuschelrock",
+                "Late 60's Early 70's",
+                "late 60's early 70's",
+                "Offizielle Charts",
+                "Oldies",
+                "oldies",
+                "Party",
+                "party",
+                "Series de televisión",
+                "series de television",
+                "Top 40",
+                "top 40",
+                "Video Game",
+                "video game",
+            ],
+        ),
+        (
+            "isolated term",
+            &[
+                "English", "english", "Spanish", "spanish", "África", "africa",
+            ],
+        ),
     ];
 
-    for artifact in artifacts {
-        assert!(
-            !is_valid_genre(artifact),
-            "Expected metadata artifact '{}' to be rejected",
-            artifact
-        );
-    }
-}
-
-#[test]
-fn test_usage_contexts_and_charts_rejected() {
-    let contexts = [
-        "Exercise",
-        "exercise",
-        "Kuschelrock",
-        "Late 60's Early 70's",
-        "late 60's early 70's",
-        "Offizielle Charts",
-        "Oldies",
-        "oldies",
-        "Party",
-        "party",
-        "Series de televisión",
-        "series de television",
-        "Top 40",
-        "top 40",
-        "Video Game",
-        "video game",
-    ];
-
-    for ctx in contexts {
-        assert!(
-            !is_valid_genre(ctx),
-            "Expected usage context '{}' to be rejected",
-            ctx
-        );
-    }
-}
-
-#[test]
-fn test_isolated_terms_rejected() {
-    let isolated = [
-        "English", "english", "Spanish", "spanish", "África", "africa",
-    ];
-
-    for item in isolated {
-        assert!(
-            !is_valid_genre(item),
-            "Expected isolated term '{}' to be rejected",
-            item
-        );
+    for (category, terms) in cases {
+        for term in terms {
+            assert!(
+                !is_valid_genre(term),
+                "Expected {category} '{}' to be rejected",
+                term
+            );
+        }
     }
 }

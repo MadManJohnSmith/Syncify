@@ -29,30 +29,18 @@ fn retryable(service: &str, error: &str) -> bool {
 }
 
 #[test]
-fn transient_failures_stay_retryable() {
-    // Errores de red: deben volver a la cola, son justo lo que un reintento arregla.
-    assert!(
-        retryable("tidal", "connection reset by peer"),
-        "un corte de red debe ser reintentable"
-    );
-    assert!(
-        retryable("qobuz", "request timeout"),
-        "un timeout debe ser reintentable"
-    );
-}
-
-#[test]
-fn credential_failures_are_not_retryable() {
-    // Un token caducado o una credencial revocada no se arreglan reintentando:
-    // el mismo request fallara igual y el usuario tiene que intervenir.
-    assert!(
-        !retryable("spotify", "invalid_grant"),
-        "invalid_grant requiere re-autenticarse, no un reintento"
-    );
-    assert!(
-        !retryable("tidal", "The access token expired"),
-        "un token caducado requiere refresh, no reintentar a ciegas"
-    );
+fn retryable_follows_the_error_taxonomy() {
+    // (servicio, error, ¿se reencola?) Los errores de red vuelven a la cola,
+    // que es justo lo que arregla un reintento; una credencial caducada o
+    // revocada no se arregla reintentando y exige intervención del usuario.
+    for (service, error, expected) in [
+        ("tidal", "connection reset by peer", true),
+        ("qobuz", "request timeout", true),
+        ("spotify", "invalid_grant", false),
+        ("tidal", "The access token expired", false),
+    ] {
+        assert_eq!(retryable(service, error), expected, "{service}: '{error}'");
+    }
 }
 
 #[test]

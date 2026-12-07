@@ -262,6 +262,7 @@ fn test_tag_contract_output_and_sidecar_behavior() {
 #[test]
 fn test_lyrics_failure_does_not_abort_audio() {
     let flac = create_dummy_flac();
+    let hash_before = flac_bytes_hash(&flac.path);
 
     // When lyrics resolution fails (e.g. NotFound or SourceUnavailable)
     let res_failed = LyricsResolution::new_not_found("Cascade", "all_sources");
@@ -290,12 +291,22 @@ fn test_lyrics_failure_does_not_abort_audio() {
         "Failed or missing lyrics must yield None sidecar"
     );
 
-    // Audio file remains completely intact and valid
+    // Audio file remains completely intact: same bytes, not just non-empty.
     let meta = std::fs::metadata(&flac.path).expect("FLAC exists");
-    assert!(
-        meta.len() > 0,
-        "FLAC audio file must remain valid and intact on lyrics failure"
+    assert!(meta.len() > 0, "FLAC audio file must remain valid");
+    assert_eq!(
+        flac_bytes_hash(&flac.path),
+        hash_before,
+        "FLAC bytes must not change when lyrics resolution fails"
     );
+}
+
+fn flac_bytes_hash(path: &std::path::Path) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let bytes = std::fs::read(path).expect("read FLAC bytes");
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    hasher.finish()
 }
 
 #[tokio::test]
@@ -600,74 +611,55 @@ fn read_vorbis(flac_path: &std::path::Path, key: &str) -> Option<String> {
         .and_then(|c| c.get(key).and_then(|v| v.first().cloned()))
 }
 
-/// A real-world provider payload carries id tags and a YouTube credit block in front
-/// of the first verse. After LY-02 they must reach the tag neither as LYRICS (verbatim
-/// original) nor as UNSYNCEDLYRICS (derived plain copy).
+/// Provider payloads: id tags and a YouTube credit block in front of the first verse
+/// must reach neither LYRICS (verbatim original) nor UNSYNCEDLYRICS (derived plain
+/// copy). UltraStar-style structure is content, not header: `-` line-gap markers and
+/// `#BPM` metadata survive, and `[offset:…]` (kept on purpose) is not reported as
+/// removed either.
 #[test]
-fn test_embed_lyrics_strips_header_only_in_unsynced_tag() {
-    let flac = create_dummy_flac();
-    let payload =
-        "[ar:Artist]\n[ti:Song]\nProvided to YouTube by Label\n\n[00:10.00]First verse\n[00:20.00]Second verse";
+fn test_embed_lyrics_unsynced_tag_table() {
+    let cases = [
+        (
+            "[ar:Artist]\n[ti:Song]\nProvided to YouTube by Label\n\n[00:10.00]First verse\n[00:20.00]Second verse",
+            "First verse\nSecond verse",
+        ),
+        (
+            "[offset:+500]\n[00:10.00]First verse\n[00:20.00]- gap\n[00:30.00] #BPM: 120",
+            // `[offset:+500]` is a global timing directive, deliberately NOT in the
+            // default id-tag list; `-` and `#BPM:` are content and must survive.
+            "[offset:+500]\nFirst verse\n- gap\n#BPM: 120",
+        ),
+    ];
 
-    let resolution = LyricsResolution::new_resolved(
-        "LRCLIB",
-        "line_search",
-        LyricsSyncType::LineSynced,
-        Some(payload.to_string()),
-        None,
-        vec![LyricsLineDomain {
-            start_time_ms: 10_000,
-            words: "First verse".to_string(),
-            end_time_ms: None,
-        }],
-        false,
-        "lrclib.net",
-    );
+    for (payload, expected_unsynced) in cases {
+        let flac = create_dummy_flac();
 
-    assert!(validate_and_embed_flac_lyrics(&flac.path, &resolution).is_ok());
+        let resolution = LyricsResolution::new_resolved(
+            "LRCLIB",
+            "line_search",
+            LyricsSyncType::LineSynced,
+            Some(payload.to_string()),
+            None,
+            vec![LyricsLineDomain {
+                start_time_ms: 10_000,
+                words: "First verse".to_string(),
+                end_time_ms: None,
+            }],
+            false,
+            "lrclib.net",
+        );
 
-    assert_eq!(
-        read_vorbis(&flac.path, "LYRICS").as_deref(),
-        Some(payload),
-        "LYRICS must remain the synced original, byte-for-byte"
-    );
-    assert_eq!(
-        read_vorbis(&flac.path, "UNSYNCEDLYRICS").as_deref(),
-        Some("First verse\nSecond verse"),
-        "UNSYNCEDLYRICS is the derived copy: id tags and credits go, verses stay"
-    );
-}
+        assert!(validate_and_embed_flac_lyrics(&flac.path, &resolution).is_ok());
 
-/// UltraStar-style structure is content, not header: `-` line-gap markers and `#BPM`
-/// metadata must survive the default policy, and `[offset:…]` (kept on purpose) must
-/// not be reported as removed either.
-#[test]
-fn test_embed_lyrics_preserves_ultrastar_and_offset_lines() {
-    let flac = create_dummy_flac();
-    let payload = "[offset:+500]\n[00:10.00]First verse\n[00:20.00]- gap\n[00:30.00] #BPM: 120";
-
-    let resolution = LyricsResolution::new_resolved(
-        "NetEase",
-        "elrc",
-        LyricsSyncType::KaraokeWordSynced,
-        Some(payload.to_string()),
-        None,
-        vec![LyricsLineDomain {
-            start_time_ms: 10_000,
-            words: "First verse".to_string(),
-            end_time_ms: None,
-        }],
-        false,
-        "netease.net",
-    );
-
-    assert!(validate_and_embed_flac_lyrics(&flac.path, &resolution).is_ok());
-
-    assert_eq!(read_vorbis(&flac.path, "LYRICS").as_deref(), Some(payload));
-    assert_eq!(
-        read_vorbis(&flac.path, "UNSYNCEDLYRICS").as_deref(),
-        // `[offset:+500]` is a global timing directive, deliberately NOT in the
-        // default id-tag list; `-` and `#BPM:` are content and must survive.
-        Some("[offset:+500]\nFirst verse\n- gap\n#BPM: 120"),
-    );
+        assert_eq!(
+            read_vorbis(&flac.path, "LYRICS").as_deref(),
+            Some(payload),
+            "LYRICS must remain the synced original, byte-for-byte"
+        );
+        assert_eq!(
+            read_vorbis(&flac.path, "UNSYNCEDLYRICS").as_deref(),
+            Some(expected_unsynced),
+            "UNSYNCEDLYRICS mismatch for payload {payload:?}"
+        );
+    }
 }

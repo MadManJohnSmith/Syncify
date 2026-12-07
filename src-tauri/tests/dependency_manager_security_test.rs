@@ -54,34 +54,55 @@ fn test_validate_tool_whitelisting_and_sanitization() {
 #[test]
 fn test_cli_install_tampered_hash_rejection() {
     let project_root = get_project_root();
-    let script_path = project_root.join("scripts").join("dependency_manager.py");
+    let scripts_dir = project_root.join("scripts");
+    let temp_dir = tempfile::TempDir::new().unwrap();
+    let wrapper = temp_dir.path().join("tampered_install.py");
 
-    // Attempt install of fpcalc with a corrupted/bogus SHA-256 hash
-    let bogus_hash = "0000000000000000000000000000000000000000000000000000000000000000";
-    let output = Command::new("python3")
-        .arg(&script_path)
-        .arg("install")
-        .arg("fpcalc")
-        .arg("--sha256")
-        .arg(bogus_hash)
-        .current_dir(&project_root)
-        .output();
+    // Se ejecuta el `install_tool` real con un BIN_DIR temporal (vacío) y un
+    // hash bogus. La descarga se sustituye por un archivo corrupto local: así
+    // el caso siempre llega a la verificación SHA-256, sin red ni depender de
+    // que fpcalc ya esté instalado en la máquina.
+    let script = format!(
+        r#"import sys
+import tempfile
+from pathlib import Path
 
-    if let Ok(out) = output {
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        // If fpcalc was already present, it returns already_installed: true.
-        // Otherwise, it must fail due to SHA-256 checksum mismatch.
-        if !stdout.contains("already_installed") {
-            assert!(
-                !out.status.success(),
-                "Installation with invalid hash must fail with non-zero exit code"
-            );
-            assert!(
-                stdout.contains("SHA-256 checksum mismatch")
-                    || stdout.contains("\"success\": false"),
-                "Output must report SHA-256 mismatch: {}",
-                stdout
-            );
-        }
-    }
+sys.path.insert(0, {scripts:?})
+import dependency_manager as dm
+
+
+def fake_download(url, dest, progress_callback=None):
+    Path(dest).parent.mkdir(parents=True, exist_ok=True)
+    Path(dest).write_bytes(b"corrupted archive bytes")
+    return True
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    dm.BIN_DIR = Path(tmp) / "bin"
+    dm.download_file = fake_download
+    result = dm.install_tool("fpcalc", expected_hash="0" * 64, use_system_path=False)
+    if result.get("success"):
+        print("unexpected success:", result)
+        sys.exit(0)
+    print(result.get("error", ""))
+    sys.exit(1)
+"#,
+        scripts = scripts_dir.to_string_lossy(),
+    );
+    std::fs::write(&wrapper, script).unwrap();
+
+    let out = Command::new("python3")
+        .arg(&wrapper)
+        .output()
+        .expect("python3 must be available");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+
+    assert!(
+        !out.status.success(),
+        "instalar con hash inválido debe salir con código distinto de 0: {stdout}"
+    );
+    assert!(
+        stdout.contains("SHA-256 checksum mismatch"),
+        "la salida debe reportar el desajuste SHA-256: {stdout}"
+    );
 }

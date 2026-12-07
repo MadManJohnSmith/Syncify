@@ -276,43 +276,39 @@ describe('Library quarantine — chip, badge, panel y restauración (L09 #457/#4
         wrapper.unmount()
     })
 
-    it('restaurar es por pista, pide confirmación y no toca nada si se cancela', async () => {
+    it.each([
+        { name: 'cancelar: no llama', confirmed: false },
+        { name: 'confirmar: restaura solo esa pista y refresca', confirmed: true },
+    ])('restaurar es por pista, pide confirmación y no toca nada si se cancela ($name)', async ({ confirmed }) => {
         const { calls } = installMocks()
         const wrapper = await mountLibrary()
         await selectMode(wrapper, 'only')
+        if (confirmed) {
+            expect(wrapper.find('[data-testid="library-chip-quarantine"]').text()).toContain('1')
+        }
         await openPanel(2)
 
-        const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
+        const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(confirmed)
         ;(document.querySelector('[data-testid="track-detail-restore-quarantine"]') as HTMLButtonElement).click()
         await flushPromises()
 
         expect(confirmSpy).toHaveBeenCalledTimes(1)
         expect(confirmSpy.mock.calls[0][0]).toContain('Restore "Track 2" from quarantine?')
         expect(confirmSpy.mock.calls[0][0]).toContain('Gone list')
-        expect(calls.some((call) => call.command === 'restore_track_from_quarantine')).toBe(false)
-        wrapper.unmount()
-    })
-
-    it('al confirmar restaura solo esa pista y el refresco retira marca y contador sin reimportar', async () => {
-        const { calls } = installMocks()
-        const wrapper = await mountLibrary()
-        await selectMode(wrapper, 'only')
-        expect(wrapper.find('[data-testid="library-chip-quarantine"]').text()).toContain('1')
-
-        await openPanel(2)
-        vi.spyOn(window, 'confirm').mockReturnValue(true)
-        ;(document.querySelector('[data-testid="track-detail-restore-quarantine"]') as HTMLButtonElement).click()
-        await flushPromises()
-        await flushPromises()
-        await flushPromises()
-
         const restore = calls.find((call) => call.command === 'restore_track_from_quarantine')
-        expect(restore?.args).toEqual({ trackId: 2, confirm: true })
-        // El refresco relee la lista y el contador: la marca ya no está.
-        expect(wrapper.find('[data-testid="library-chip-quarantine"]').text()).toContain('0')
-        expect(wrapper.findAll('[data-testid="track-quarantine-badge"]')).toHaveLength(0)
-        // Nada se reimporta para reflejar la retirada de la marca.
-        expect(calls.some((call) => call.command.startsWith('import_') || call.command.includes('sync'))).toBe(false)
+
+        if (!confirmed) {
+            expect(restore).toBeUndefined()
+        } else {
+            await flushPromises()
+            await flushPromises()
+            expect(restore?.args).toEqual({ trackId: 2, confirm: true })
+            // El refresco relee la lista y el contador: la marca ya no está.
+            expect(wrapper.find('[data-testid="library-chip-quarantine"]').text()).toContain('0')
+            expect(wrapper.findAll('[data-testid="track-quarantine-badge"]')).toHaveLength(0)
+            // Nada se reimporta para reflejar la retirada de la marca.
+            expect(calls.some((call) => call.command.startsWith('import_') || call.command.includes('sync'))).toBe(false)
+        }
         wrapper.unmount()
     })
 })

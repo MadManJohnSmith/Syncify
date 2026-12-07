@@ -58,30 +58,31 @@ describe('useEventBus Composable (TASK-14)', () => {
     });
 
     describe('50ms Deduplication Window', () => {
-        it('discards duplicate identical events emitted within 50ms', async () => {
+        it.each([
+            {
+                name: 'mismo payload x3 dentro de la ventana: solo 1',
+                event: 'test:dedupe_window_table',
+                payloads: [{ id: 100 }, { id: 100 }, { id: 100 }],
+                expected: [{ id: 100 }],
+            },
+            {
+                name: 'payloads distintos: 2',
+                event: 'test:distinct_payloads_table',
+                payloads: [{ step: 1 }, { step: 2 }],
+                expected: [{ step: 1 }, { step: 2 }],
+            },
+        ])('allows immediate consecutive events if payloads are distinct ($name)', async ({ event, payloads, expected }) => {
             const handler = vi.fn();
-            await eventBus.on('test:dedupe_window', handler);
+            await eventBus.on(event, handler);
 
-            // Immediate identical emits
-            await eventBus.emit('test:dedupe_window', { id: 100 });
-            await eventBus.emit('test:dedupe_window', { id: 100 });
-            await eventBus.emit('test:dedupe_window', { id: 100 });
+            for (const payload of payloads) {
+                await eventBus.emit(event, payload);
+            }
 
-            // Only the first one should have been handled
-            expect(handler).toHaveBeenCalledTimes(1);
-            expect(handler).toHaveBeenCalledWith({ id: 100 });
-        });
-
-        it('allows immediate consecutive events if payloads are distinct', async () => {
-            const handler = vi.fn();
-            await eventBus.on('test:distinct_payloads', handler);
-
-            await eventBus.emit('test:distinct_payloads', { step: 1 });
-            await eventBus.emit('test:distinct_payloads', { step: 2 });
-
-            expect(handler).toHaveBeenCalledTimes(2);
-            expect(handler).toHaveBeenNthCalledWith(1, { step: 1 });
-            expect(handler).toHaveBeenNthCalledWith(2, { step: 2 });
+            expect(handler).toHaveBeenCalledTimes(expected.length);
+            expected.forEach((payload, index) => {
+                expect(handler).toHaveBeenNthCalledWith(index + 1, payload);
+            });
         });
     });
 });

@@ -27,12 +27,28 @@ from services.browser_launcher import _is_bundled_path, scrub_loader_env  # noqa
 @unittest.skipIf(sys.platform.startswith("win"), "AppImage runtime env: Linux release only")
 class IsBundledPathTest(unittest.TestCase):
     def test_mount_path_is_bundled(self):
-        self.assertTrue(_is_bundled_path("/tmp/.mount_SyncifABCD/usr/lib"))
-        self.assertTrue(_is_bundled_path("/tmp/.mount_SyncifABCD/resources/python"))
-
-    def test_appdir_root_is_bundled(self):
-        with mock.patch.dict(os.environ, {"APPDIR": "/tmp/.mount_SyncifABCD"}):
-            self.assertTrue(_is_bundled_path("/tmp/.mount_SyncifABCD/usr/lib/libssl.so.3"))
+        cases = [
+            ("mount usr/lib", "/tmp/.mount_SyncifABCD/usr/lib", {}, True),
+            ("mount resources/python", "/tmp/.mount_SyncifABCD/resources/python", {}, True),
+            ("squashfs-root", "/tmp/squashfs-root/usr/lib", {}, True),
+            (
+                "APPDIR root",
+                "/tmp/.mount_SyncifABCD",
+                {"APPDIR": "/tmp/.mount_SyncifABCD"},
+                True,
+            ),
+            (
+                "APPDIR libssl",
+                "/tmp/.mount_SyncifABCD/usr/lib/libssl.so.3",
+                {"APPDIR": "/tmp/.mount_SyncifABCD"},
+                True,
+            ),
+            ("host path", "/usr/lib/x86_64-linux-gnu/libssl.so.3", {}, False),
+        ]
+        for name, path, env, expected in cases:
+            with self.subTest(case=name):
+                with mock.patch.dict(os.environ, env):
+                    self.assertEqual(_is_bundled_path(path), expected)
 
 @unittest.skipIf(sys.platform.startswith("win"), "AppImage runtime env: Linux release only")
 class ScrubLoaderEnvTest(unittest.TestCase):

@@ -490,19 +490,32 @@ class PackageAppImageScriptTest(unittest.TestCase):
 
     # ── guardas de fallo explicito ──────────────────────────────────────
 
-    def test_missing_required_element_fails_before_repack(self):
-        self._write_state({
-            "registry": [el for el in ELEMENT_LIBS if el != "audioconvert"],
-        })
-        proc = self._run()
-        self._assert_rejected_before_repack(proc, "audioconvert")
-
-    def test_xdg_open_directory_aborts_before_repack(self):
-        # Corrupcion del AppDir: el borrado no puede quitarlo y la guarda lo
-        # convierte en fallo explicito; no se publica con #212 dentro.
-        self._make_appdir_template(xdg_open_as_dir=True)
-        proc = self._run()
-        self._assert_rejected_before_repack(proc, "#212")
+    def test_corrupt_appdir_aborts_before_repack(self):
+        cases = [
+            (
+                "xdg-open es un directorio",
+                lambda: self._make_appdir_template(xdg_open_as_dir=True),
+                "#212",
+            ),
+            (
+                "falta audioconvert",
+                lambda: (
+                    self._make_appdir_template(),
+                    self._write_state({
+                        "registry": [el for el in ELEMENT_LIBS if el != "audioconvert"],
+                    }),
+                ),
+                "audioconvert",
+            ),
+        ]
+        for label, corrupt, expected in cases:
+            with self.subTest(case=label):
+                # Corrupción del AppDir: el borrado no puede quitarla y la
+                # guarda lo convierte en fallo explícito; no se publica con el
+                # elemento roto dentro.
+                corrupt()
+                proc = self._run()
+                self._assert_rejected_before_repack(proc, expected)
 
     # ── pin de appimagetool ─────────────────────────────────────────────
 

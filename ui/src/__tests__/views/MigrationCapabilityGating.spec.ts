@@ -94,45 +94,41 @@ describe('M00 capability matrix gating', () => {
     vi.clearAllMocks()
   })
 
-  it('blocks the preview step when a selected collection is unsupported by a chosen destination', async () => {
-    const calls: InvokeCalls = []
-    backend({}, calls)
-    const wrapper = await mountView()
-    await goToContentStep(wrapper) // -> content
+  it.each([
+    { service: 'spotify', label: 'Spotify', playlistsSupported: false },
+    { service: 'tidal', label: 'Tidal', playlistsSupported: true },
+  ])(
+    'gates the preview step by destination playlist capability: $service (supported=$playlistsSupported)',
+    async ({ service, label, playlistsSupported }) => {
+      const calls: InvokeCalls = []
+      backend({}, calls)
+      const wrapper = await mountView()
+      await goToContentStep(wrapper) // -> content
 
-    await selectContent(wrapper, 'Playlists')
-    await clickNext(wrapper) // -> destinations
+      await selectContent(wrapper, 'Playlists')
+      await clickNext(wrapper) // -> destinations
 
-    await wrapper.find('[data-service-id="spotify"]').trigger('click')
-    await flushPromises()
-    // Spotify does not declare playlists: the step shows the conflict and Next cannot advance.
-    expect(wrapper.find('[data-testid="capability-conflict"]').text()).toContain('Spotify')
-    await clickNext(wrapper) // -> must NOT advance to preview
-    expect(wrapper.find('[data-testid="preview-description"]').exists()).toBe(false)
-    expect(calls.some(c => c.cmd === 'preview_migration')).toBe(false)
-    expect(calls.some(c => c.cmd === 'start_migration')).toBe(false)
-    wrapper.unmount()
-  })
+      await wrapper.find(`[data-service-id="${service}"]`).trigger('click')
+      await flushPromises()
 
-  it('reaches the preview with playlists selected when the destination declares them', async () => {
-    const calls: InvokeCalls = []
-    backend({}, calls)
-    const wrapper = await mountView()
-    await goToContentStep(wrapper) // -> content
-
-    await selectContent(wrapper, 'Playlists')
-    await clickNext(wrapper) // -> destinations
-
-    await wrapper.find('[data-service-id="tidal"]').trigger('click')
-    await flushPromises()
-    // Tidal declares playlists: no conflict, and the preview runs with the
-    // playlist flag the user selected.
-    expect(wrapper.find('[data-testid="capability-conflict"]').exists()).toBe(false)
-    await clickNext(wrapper) // -> preview
-    expect(wrapper.find('[data-testid="preview-description"]').exists()).toBe(true)
-    const previewCall = calls.find(c => c.cmd === 'preview_migration')
-    expect(previewCall).toBeTruthy()
-    expect((previewCall!.args as { options?: { create_playlists?: boolean } }).options?.create_playlists).toBe(true)
-    wrapper.unmount()
-  })
+      if (!playlistsSupported) {
+        // The destination does not declare playlists: conflict, and Next cannot advance.
+        expect(wrapper.find('[data-testid="capability-conflict"]').text()).toContain(label)
+        await clickNext(wrapper) // -> must NOT advance to preview
+        expect(wrapper.find('[data-testid="preview-description"]').exists()).toBe(false)
+        expect(calls.some(c => c.cmd === 'preview_migration')).toBe(false)
+        expect(calls.some(c => c.cmd === 'start_migration')).toBe(false)
+      } else {
+        // The destination declares playlists: no conflict, and the preview runs
+        // with the playlist flag the user selected.
+        expect(wrapper.find('[data-testid="capability-conflict"]').exists()).toBe(false)
+        await clickNext(wrapper) // -> preview
+        expect(wrapper.find('[data-testid="preview-description"]').exists()).toBe(true)
+        const previewCall = calls.find(c => c.cmd === 'preview_migration')
+        expect(previewCall).toBeTruthy()
+        expect((previewCall!.args as { options?: { create_playlists?: boolean } }).options?.create_playlists).toBe(true)
+      }
+      wrapper.unmount()
+    },
+  )
 })

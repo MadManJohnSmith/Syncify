@@ -63,7 +63,7 @@ describe('useDownloadSettings load de-duplication', () => {
         vi.resetModules()
     })
 
-    it('collapses concurrent loads into a single IPC fan-out', async () => {
+    it('still re-reads on a later, non-overlapping call', async () => {
         const { useDownloadSettings } = await import('@/composables/useDownloadSettings')
 
         // Four consumers mounting at once, as SettingsView + three tabs do.
@@ -79,18 +79,10 @@ describe('useDownloadSettings load de-duplication', () => {
             'the canonical effective-preferences call must be issued once, not once per consumer'
         ).toBe(1)
         expect(countOf('get_unified_download_settings')).toBe(1)
-    })
-
-    it('still re-reads on a later, non-overlapping call', async () => {
-        const { useDownloadSettings } = await import('@/composables/useDownloadSettings')
-        const download = useDownloadSettings()
-
-        await download.loadSettings()
-        expect(countOf('get_effective_download_preferences')).toBe(1)
 
         // A later load must hit the backend again: this is the guarantee that
         // keeps the guard from turning into a stale-data cache.
-        await download.loadSettings()
+        await useDownloadSettings().loadSettings()
         expect(countOf('get_effective_download_preferences')).toBe(2)
     })
 })

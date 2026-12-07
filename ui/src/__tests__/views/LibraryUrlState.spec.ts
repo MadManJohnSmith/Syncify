@@ -68,40 +68,38 @@ async function mountLibrary(query: Record<string, string> = {}) {
 
 describe('libraryUrlState — parse y build (módulo puro)', () => {
 
-    it('parsea las claves gestionadas y descarta valores inválidos', () => {
-        const { state } = parseLibraryUrlQuery({
-            q: 'daft punk',
-            sort: 'title',
-            dir: 'asc',
-            dl: 'downloaded,queued',
-            quality: 'lossy',
-            fav: '1',
-        });
-        expect(state).toEqual({
-            text: 'daft punk',
-            sort: 'title',
-            direction: 'asc',
-            downloadStatuses: ['downloaded', 'queued'],
-            qualityBuckets: ['lossy'],
-            favoritesOnly: true,
-            duplicates: null,
-            inPlaylists: null,
-        });
-        expect(buildLibraryUrlQuery(state)).toEqual({
-            q: 'daft punk',
-            sort: 'title',
-            dir: 'asc',
-            dl: 'downloaded,queued',
-            quality: 'lossy',
-            fav: '1',
-        });
-    });
-
-    it('un valor de orden o dirección desconocido cae al default (un enlace a mano no rompe la vista)', () => {
-        const { state } = parseLibraryUrlQuery({ sort: 'bogus', dir: 'sideways', dl: 'downloaded,bogus' });
-        expect(state.sort).toBe('dateAdded');
-        expect(state.direction).toBe('desc');
-        expect(state.downloadStatuses).toEqual(['downloaded']);
+    it.each([
+        {
+            name: 'claves gestionadas: parse completo y round-trip',
+            query: { q: 'daft punk', sort: 'title', dir: 'asc', dl: 'downloaded,queued', quality: 'lossy', fav: '1' },
+            expectedState: {
+                text: 'daft punk',
+                sort: 'title',
+                direction: 'asc',
+                downloadStatuses: ['downloaded', 'queued'],
+                qualityBuckets: ['lossy'],
+                favoritesOnly: true,
+                duplicates: null,
+                inPlaylists: null,
+            },
+            expectedQuery: { q: 'daft punk', sort: 'title', dir: 'asc', dl: 'downloaded,queued', quality: 'lossy', fav: '1' },
+        },
+        {
+            name: 'orden o dirección desconocidos caen al default',
+            query: { sort: 'bogus', dir: 'sideways', dl: 'downloaded,bogus' },
+            expectedState: { sort: 'dateAdded', direction: 'desc', downloadStatuses: ['downloaded'] },
+            expectedQuery: { dl: 'downloaded' },
+        },
+        {
+            name: 'buckets de calidad en orden canónico para un round-trip estable',
+            query: { quality: 'lossy,cd_quality,hi_res' },
+            expectedState: { qualityBuckets: ['hi_res', 'cd_quality', 'lossy'] },
+            expectedQuery: { quality: 'hi_res,cd_quality,lossy' },
+        },
+    ])('parsea las claves gestionadas y descarta valores inválidos ($name)', ({ query, expectedState, expectedQuery }) => {
+        const { state } = parseLibraryUrlQuery(query);
+        expect(state).toMatchObject(expectedState);
+        expect(buildLibraryUrlQuery(state)).toEqual(expectedQuery);
     });
 
     it('L14: el legacy filter=notDownloaded cubre los cuatro estados sin fichero', () => {
@@ -114,13 +112,24 @@ describe('libraryUrlState — parse y build (módulo puro)', () => {
         ]);
     });
 
-    it('acepta el deep-link legacy FE-10 del dashboard (etiqueta de calidad)', () => {
-        const { state, legacyQualityLabel } = parseLibraryUrlQuery({
-            filter: 'quality',
-            quality: 'Hi-Res (24-bit+)',
-        });
-        expect(state.qualityBuckets).toEqual(['hi_res']);
-        expect(legacyQualityLabel).toBe('Hi-Res (24-bit+)');
+    it.each([
+        {
+            name: 'filter=quality conserva la etiqueta FE-10',
+            query: { filter: 'quality', quality: 'Hi-Res (24-bit+)' },
+            expectedState: { qualityBuckets: ['hi_res'] },
+            legacyQualityLabel: 'Hi-Res (24-bit+)',
+        },
+        { name: 'filter=downloaded', query: { filter: 'downloaded' }, expectedState: { downloadStatuses: ['downloaded'] } },
+        { name: 'filter=favorites', query: { filter: 'favorites' }, expectedState: { favoritesOnly: true } },
+        {
+            name: 'filter=flac',
+            query: { filter: 'flac' },
+            expectedState: { qualityBuckets: ['hi_res', 'cd_quality'] },
+        },
+    ])('acepta el deep-link legacy FE-10 y filter=<pill> ($name)', ({ query, expectedState, legacyQualityLabel }) => {
+        const { state, legacyQualityLabel: label } = parseLibraryUrlQuery(query);
+        expect(state).toMatchObject(expectedState);
+        if (legacyQualityLabel) expect(label).toBe(legacyQualityLabel);
     });
 
     it('#108: «en playlist» vive en la URL y hace round-trip', () => {
@@ -152,35 +161,30 @@ describe('libraryUrlState — parse y build (módulo puro)', () => {
         expect(excluded.state.duplicates).toBeNull();
     });
 
-    it('el deep-link legacy filter=<pill> se mapea a la dimensión equivalente', () => {
-        const downloaded = parseLibraryUrlQuery({ filter: 'downloaded' });
-        expect(downloaded.state.downloadStatuses).toEqual(['downloaded']);
-        const favorites = parseLibraryUrlQuery({ filter: 'favorites' });
-        expect(favorites.state.favoritesOnly).toBe(true);
-        const flac = parseLibraryUrlQuery({ filter: 'flac' });
-        expect(flac.state.qualityBuckets).toEqual(['hi_res', 'cd_quality']);
-    });
-
-    it('normaliza el orden de los buckets para que el round-trip sea estable', () => {
-        const { state } = parseLibraryUrlQuery({ quality: 'lossy,cd_quality,hi_res' });
-        expect(state.qualityBuckets).toEqual(['hi_res', 'cd_quality', 'lossy']);
-        expect(buildLibraryUrlQuery(state).quality).toBe('hi_res,cd_quality,lossy');
-    });
 });
 
 describe('libraryTabQuery — cambio de pestaña conserva solo lo compatible', () => {
-    it('conserva texto y orden; descarta las dimensiones de pista y el legacy', () => {
-        const kept = libraryTabQuery('albums', {
-            q: 'amo',
-            sort: 'title',
-            dir: 'asc',
-            dl: 'downloaded',
-            fav: '1',
-            filter: 'quality',
-            quality: 'Lossy',
-            track: '42',
-        });
-        expect(kept).toEqual({ q: 'amo', sort: 'title', dir: 'asc' });
+    it.each([
+        {
+            name: 'albums descarta descarga, favoritos, calidad legacy y pista',
+            target: 'albums' as const,
+            query: { q: 'amo', sort: 'title', dir: 'asc', dl: 'downloaded', fav: '1', filter: 'quality', quality: 'Lossy', track: '42' },
+            expected: { q: 'amo', sort: 'title', dir: 'asc' },
+        },
+        {
+            name: 'artists descarta la píldora de descarga',
+            target: 'artists' as const,
+            query: { q: 'amo', dl: 'downloaded', filter: 'downloaded' },
+            expected: { q: 'amo' },
+        },
+        {
+            name: 'tracks descarta la calidad legacy',
+            target: 'tracks' as const,
+            query: { filter: 'quality', quality: 'Lossy' },
+            expected: {},
+        },
+    ])('conserva texto y orden; descarta las dimensiones de pista y el legacy ($name)', ({ target, query, expected }) => {
+        expect(libraryTabQuery(target, query)).toEqual(expected);
     });
 });
 

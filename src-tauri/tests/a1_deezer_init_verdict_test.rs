@@ -59,7 +59,7 @@ fn invalidates(result: &Result<(), DeezerInitError>) -> bool {
 const OK_BODY: &str = r#"{"results":{"checkForm":"TOKEN-OK","USER":{"USER_ID":42}}}"#;
 
 #[tokio::test]
-async fn init_ok_yields_no_error_and_a_user_id() {
+async fn init_tolerates_a_user_without_identity_fields() {
     let base = spawn_mock(200, OK_BODY).await;
     let mut client = client_for(base);
     assert!(
@@ -67,6 +67,8 @@ async fn init_ok_yields_no_error_and_a_user_id() {
         "un 2xx con token de sesión debe inicializar bien"
     );
     assert_eq!(client.user_id().as_deref(), Some("42"));
+    assert_eq!(client.user_display_name(), None);
+    assert_eq!(client.user_email(), None);
 }
 
 // --- Rechazos REALES: deben seguir invalidando (comportamiento preservado) ---
@@ -167,15 +169,4 @@ async fn init_captures_optional_identity_fields() {
     client.init().await.expect("init must succeed");
     assert_eq!(client.user_display_name(), Some("ana_dzr"));
     assert_eq!(client.user_email(), Some("Ana@Example.com"));
-}
-
-/// Un USER sin identidad no rompe nada: la cuenta queda sin nombre visible y
-/// el refresco de identidad lo reintentará más tarde.
-#[tokio::test]
-async fn init_tolerates_a_user_without_identity_fields() {
-    let base = spawn_mock(200, OK_BODY).await;
-    let mut client = client_for(base);
-    client.init().await.expect("init must succeed");
-    assert_eq!(client.user_display_name(), None);
-    assert_eq!(client.user_email(), None);
 }

@@ -18,32 +18,38 @@ describe('Concurrency Diagnostics & Asynchronous Flow Controls (TASK-29)', () =>
 
     describe('Race Conditions & Out-of-Order Response Discarding', () => {
         it('discards stale out-of-order responses when a slower initial request resolves after a faster subsequent request', async () => {
-            // Function that resolves with variable artificial delay
-            const queryCatalog = async (query: string, delayMs: number) => {
-                await new Promise((resolve) => setTimeout(resolve, delayMs));
-                return `results_for_${query}`;
-            };
+            // Each query resolves only when its deferred is released by the test.
+            const pending = new Map<string, (value: string) => void>();
+            const queryCatalog = (query: string) =>
+                new Promise<string>((resolve) => {
+                    pending.set(query, resolve);
+                });
 
             const latestCaller = createLatestAsyncCaller(queryCatalog);
             let currentState = '';
 
-            // Request A is initiated first (slow: 60ms)
-            const promiseA = latestCaller.call('queryA', 60).then((res) => {
+            // Request A is initiated first
+            const promiseA = latestCaller.call('queryA').then((res) => {
                 if (res.status === 'resolved') {
                     currentState = res.data;
                 }
                 return res;
             });
 
-            // Request B is initiated shortly after (fast: 15ms)
-            const promiseB = latestCaller.call('queryB', 15).then((res) => {
+            // Request B is initiated shortly after
+            const promiseB = latestCaller.call('queryB').then((res) => {
                 if (res.status === 'resolved') {
                     currentState = res.data;
                 }
                 return res;
             });
 
-            const [resA, resB] = await Promise.all([promiseA, promiseB]);
+            // B resolves first even though A was requested first
+            pending.get('queryB')!('results_for_queryB');
+            const resB = await promiseB;
+
+            pending.get('queryA')!('results_for_queryA');
+            const resA = await promiseA;
 
             // Request B should have resolved and updated state
             expect(resB.status).toBe('resolved');
@@ -62,10 +68,11 @@ describe('Concurrency Diagnostics & Asynchronous Flow Controls (TASK-29)', () =>
         });
 
         it('discards in-flight responses when explicitly cancelled', async () => {
-            const slowOperation = async () => {
-                await new Promise((resolve) => setTimeout(resolve, 40));
-                return 'sensitive_completed_data';
-            };
+            let releaseSlow!: (value: string) => void;
+            const slowOperation = () =>
+                new Promise<string>((resolve) => {
+                    releaseSlow = resolve;
+                });
 
             const latestCaller = createLatestAsyncCaller(slowOperation);
             let state = 'initial';
@@ -82,6 +89,8 @@ describe('Concurrency Diagnostics & Asynchronous Flow Controls (TASK-29)', () =>
             // Cancel immediately while in-flight
             latestCaller.cancel();
 
+            // The operation finishes after cancellation
+            releaseSlow('sensitive_completed_data');
             const result = await callPromise;
 
             expect(result.status).toBe('discarded');
@@ -100,32 +109,38 @@ describe('Concurrency Diagnostics & Asynchronous Flow Controls (TASK-29)', () =>
             let runningCount = 0;
             let peakConcurrent = 0;
 
-            const executeGuarded = async (id: number, delayMs: number) => {
+            let releaseFirst!: () => void;
+            const firstGate = new Promise<void>((resolve) => {
+                releaseFirst = resolve;
+            });
+
+            const executeGuarded = async (id: number, gate: Promise<void>) => {
                 return guard.run(async () => {
                     runningCount++;
                     peakConcurrent = Math.max(peakConcurrent, runningCount);
-                    await new Promise((resolve) => setTimeout(resolve, delayMs));
+                    await gate;
                     runningCount--;
                     return `done_${id}`;
                 });
             };
 
-            // Start first task
-            const task1Promise = executeGuarded(1, 40);
+            // Start first task, held open by its gate
+            const task1Promise = executeGuarded(1, firstGate);
 
             // Attempt overlapping task 2 immediately
-            await expect(executeGuarded(2, 20)).rejects.toThrow(
+            await expect(executeGuarded(2, Promise.resolve())).rejects.toThrow(
                 /ConcurrencyLimitExceeded: Maximum concurrent executions \(1\) reached/i
             );
 
-            // Wait for task 1 to complete
+            // Release task 1 and wait for it to complete
+            releaseFirst();
             const result1 = await task1Promise;
             expect(result1).toBe('done_1');
             expect(peakConcurrent).toBe(1);
             expect(guard.isBusy()).toBe(false);
 
             // Subsequent task 3 can now proceed
-            const result3 = await executeGuarded(3, 10);
+            const result3 = await executeGuarded(3, Promise.resolve());
             expect(result3).toBe('done_3');
         });
 
@@ -152,22 +167,37 @@ describe('Concurrency Diagnostics & Asynchronous Flow Controls (TASK-29)', () =>
             const queue = createAsyncQueue(1);
             const executionOrder: number[] = [];
 
-            const enqueueTask = (id: number, durationMs: number) => {
+            const makeDeferred = () => {
+                let resolve!: () => void;
+                const promise = new Promise<void>((r) => {
+                    resolve = r;
+                });
+                return { promise, resolve };
+            };
+
+            const gates = new Map<number, ReturnType<typeof makeDeferred>>();
+            const enqueueTask = (id: number) => {
+                const gate = makeDeferred();
+                gates.set(id, gate);
                 return queue.enqueue(async () => {
-                    await new Promise((resolve) => setTimeout(resolve, durationMs));
+                    await gate.promise;
                     executionOrder.push(id);
                     return id;
                 });
             };
 
-            // Enqueue tasks where task 1 takes longer than task 2 and 3
-            const p1 = enqueueTask(1, 30);
-            const p2 = enqueueTask(2, 10);
-            const p3 = enqueueTask(3, 5);
+            const p1 = enqueueTask(1);
+            const p2 = enqueueTask(2);
+            const p3 = enqueueTask(3);
+
+            // Release the gates in reverse order: the queue still runs 1, 2, 3
+            gates.get(3)!.resolve();
+            gates.get(2)!.resolve();
+            gates.get(1)!.resolve();
 
             await Promise.all([p1, p2, p3]);
 
-            // Strict FIFO order preserved despite varying delays
+            // Strict FIFO order preserved despite out-of-order releases
             expect(executionOrder).toEqual([1, 2, 3]);
             expect(queue.isIdle()).toBe(true);
         });

@@ -185,7 +185,9 @@ class AssembleRawBehaviorTests(unittest.TestCase):
     # Caso central: basura dentro, salida limpia
     # ═══════════════════════════════════════════════════════
 
-    def test_garbage_tree_produces_clean_output(self):
+    def test_legitimate_scripts_and_services_survive(self):
+        # Una sola ejecucion: ni basura dentro (sobre-exclusion no) ni
+        # legitimos perdidos (infra-exclusion no).
         proc = self._run()
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
@@ -203,23 +205,9 @@ class AssembleRawBehaviorTests(unittest.TestCase):
         # Y la basura sembrada no esta ni con su ruta completa.
         for junk in ("bridge.pyc", "__pycache__", "credentials.json", ".env", "syncify.db"):
             self.assertNotIn(junk, names)
-
-    def test_legitimate_scripts_and_services_survive(self):
-        proc = self._run()
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        names = self._output_names()
+        # Los legitimos sobreviven.
         for legit in LEGITIMATE_FILES:
             self.assertIn(f"scripts/{legit}", names, f"legit file lost: {legit}")
-
-    def test_layout_binary_bin_and_python(self):
-        proc = self._run()
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        names = self._output_names()
-        self.assertIn("syncify", names)
-        for tool in ("ffmpeg", "ffprobe", "fpcalc"):
-            self.assertIn(f"bin/{tool}", names)
-        self.assertIn("python/bin/python3", names)
-        self.assertIn("python/lib/python3.11/site.py", names)
 
     # ═══════════════════════════════════════════════════════
     # Tarball
@@ -245,7 +233,10 @@ class AssembleRawBehaviorTests(unittest.TestCase):
         for must in (
             "syncify",
             "bin/ffmpeg",
+            "bin/ffprobe",
+            "bin/fpcalc",
             "python/bin/python3",
+            "python/lib/python3.11/site.py",
             "scripts/auth_bridge.py",
             "scripts/services/qobuz_service.py",
         ):

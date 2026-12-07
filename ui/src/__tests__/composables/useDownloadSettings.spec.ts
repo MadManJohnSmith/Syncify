@@ -203,66 +203,75 @@ describe('useDownloadSettings composable', () => {
       ])
     })
 
-    it('isUpdatingGlobalQuality guard blocks concurrent overlapping invocations', async () => {
-      let resolveFirstCall: (() => void) | null = null
-      const firstCallGate = new Promise<void>(resolve => {
-        resolveFirstCall = resolve
-      })
+    it.each([
+      {
+        name: 'primera llamada bloqueada + segunda concurrente',
+        run: async () => {
+          let resolveFirstCall: (() => void) | null = null
+          const firstCallGate = new Promise<void>(resolve => {
+            resolveFirstCall = resolve
+          })
 
-      let invocationCount = 0
-      mockInvoke(async (command, args) => {
-        if (command === 'update_quality_preference') {
-          invocationCount++
-          if (invocationCount === 1) {
-            await firstCallGate
-          }
-          const p = args as any
-          return {
-            id: 1,
-            service_name: p?.serviceName || 'qobuz',
-            max_quality: p?.maxQuality || 'hires',
-            preferred_format: p?.preferredFormat || 'flac',
-            fallback_quality: 'high',
-            fallback_format: 'mp3',
-          }
-        }
-        return null
-      })
+          let invocationCount = 0
+          mockInvoke(async (command, args) => {
+            if (command === 'update_quality_preference') {
+              invocationCount++
+              if (invocationCount === 1) {
+                await firstCallGate
+              }
+              const p = args as any
+              return {
+                id: 1,
+                service_name: p?.serviceName || 'qobuz',
+                max_quality: p?.maxQuality || 'hires',
+                preferred_format: p?.preferredFormat || 'flac',
+                fallback_quality: 'high',
+                fallback_format: 'mp3',
+              }
+            }
+            return null
+          })
 
-      const { updateGlobalQuality, isUpdatingGlobalQuality } = useDownloadSettings()
-      expect(isUpdatingGlobalQuality.value).toBe(false)
+          const { updateGlobalQuality, isUpdatingGlobalQuality } = useDownloadSettings()
+          expect(isUpdatingGlobalQuality.value).toBe(false)
 
-      const firstUpdatePromise = updateGlobalQuality('lossless', 'flac')
-      expect(isUpdatingGlobalQuality.value).toBe(true)
+          const firstUpdatePromise = updateGlobalQuality('lossless', 'flac')
+          expect(isUpdatingGlobalQuality.value).toBe(true)
 
-      // Second invocation while first is actively running
-      const secondUpdatePromise = updateGlobalQuality('hires', 'mp3')
+          // Second invocation while first is actively running
+          const secondUpdatePromise = updateGlobalQuality('hires', 'mp3')
 
-      // Release first invocation gate
-      resolveFirstCall!()
+          // Release first invocation gate
+          resolveFirstCall!()
 
-      const [firstResult, secondResult] = await Promise.all([firstUpdatePromise, secondUpdatePromise])
+          const [firstResult, secondResult] = await Promise.all([firstUpdatePromise, secondUpdatePromise])
 
-      expect(firstResult).toBe(true)
-      expect(secondResult).toBe(false)
-      expect(isUpdatingGlobalQuality.value).toBe(false)
-      // Exactly 6 calls for the 6 services of the first invocation, none for the second
-      expect(invocationCount).toBe(6)
-    })
+          expect(firstResult).toBe(true)
+          expect(secondResult).toBe(false)
+          expect(isUpdatingGlobalQuality.value).toBe(false)
+          // Exactly 6 calls for the 6 services of the first invocation, none for the second
+          expect(invocationCount).toBe(6)
+        },
+      },
+      {
+        name: 'backend lanza',
+        run: async () => {
+          mockInvoke((command) => {
+            if (command === 'update_quality_preference') {
+              throw new Error('SQLite disk I/O failure')
+            }
+            return null
+          })
 
-    it('resets isUpdatingGlobalQuality to false when backend throws an error', async () => {
-      mockInvoke((command) => {
-        if (command === 'update_quality_preference') {
-          throw new Error('SQLite disk I/O failure')
-        }
-        return null
-      })
+          const { updateGlobalQuality, isUpdatingGlobalQuality } = useDownloadSettings()
+          expect(isUpdatingGlobalQuality.value).toBe(false)
 
-      const { updateGlobalQuality, isUpdatingGlobalQuality } = useDownloadSettings()
-      expect(isUpdatingGlobalQuality.value).toBe(false)
-
-      await expect(updateGlobalQuality('hires', 'flac')).rejects.toThrow('SQLite disk I/O failure')
-      expect(isUpdatingGlobalQuality.value).toBe(false)
+          await expect(updateGlobalQuality('hires', 'flac')).rejects.toThrow('SQLite disk I/O failure')
+          expect(isUpdatingGlobalQuality.value).toBe(false)
+        },
+      },
+    ])('resets isUpdatingGlobalQuality to false when backend throws an error: $name', async ({ run }) => {
+      await run()
     })
   })
 })

@@ -89,16 +89,12 @@ describe('SettingsView — Reset to Defaults es backend puro (SB00)', () => {
     return invoked.filter(c => c.command === command)
   }
 
-  it('asks the backend for the full reset', async () => {
+  it('asks the backend for the full reset without re-seeding from the client', async () => {
     await reset()
 
     const resets = callsTo('reset_to_defaults')
     expect(resets.length).toBeGreaterThanOrEqual(1)
     expect(resets.some(c => c.args?.settingsType === 'all')).toBe(true)
-  })
-
-  it('does not re-seed quality, metadata, priorities or lyrics from the client', async () => {
-    await reset()
 
     // SB00: la compensación en cliente se retiró. Ninguna de estas llamadas
     // es parte del reset; si reaparecen, el reset volvió a depender de la UI.

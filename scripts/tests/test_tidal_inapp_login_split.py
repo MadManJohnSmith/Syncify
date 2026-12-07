@@ -24,7 +24,7 @@ import sys
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 SCRIPTS_DIR = REPO_ROOT / "scripts"
@@ -123,7 +123,7 @@ class TidalInAppLoginSplitTests(unittest.TestCase):
 
         auth._get_auth_status = fake_auth_status
 
-        with patch.object(tidal_auth.asyncio, "sleep", __import__("asyncio").sleep):
+        with patch.object(tidal_auth.asyncio, "sleep", AsyncMock()):
             result = tidal_auth.tidal_login_poll(DEVICE_CODE, auth, timeout_seconds=30)
 
         self.assertEqual(result["status"], "success")
@@ -153,12 +153,29 @@ class TidalInAppBridgeContractTests(unittest.TestCase):
                     auth_bridge._parse([service, "login_start"])
                 self.assertIn("only supported for 'tidal'", str(ctx.exception))
 
-    def test_handle_tidal_login_start_failure_raises_bridge_failure(self):
-        with patch("services.tidal_auth.tidal_login_start") as fake_start:
-            fake_start.return_value = {"status": "error", "message": "provider down"}
-            with self.assertRaises(auth_bridge.BridgeFailure) as ctx:
-                auth_bridge.handle_tidal("login_start")
-        self.assertIn("provider down", str(ctx.exception))
+    def test_handle_tidal_login_failures_raise_bridge_failure(self):
+        cases = [
+            (
+                "login_start",
+                "tidal_login_start",
+                {"status": "error", "message": "provider down"},
+                "provider down",
+            ),
+            (
+                "login_poll",
+                "tidal_login_poll",
+                {"status": "error", "message": "Authorization failed"},
+                "Authorization failed",
+            ),
+        ]
+        for action, target, result, message in cases:
+            with self.subTest(action=action):
+                with patch(f"services.tidal_auth.{target}") as fake, \
+                     patch("sys.stdin", new=io.StringIO(json.dumps({"device_code": DEVICE_CODE}))):
+                    fake.return_value = result
+                    with self.assertRaises(auth_bridge.BridgeFailure) as ctx:
+                        auth_bridge.handle_tidal(action)
+                self.assertIn(message, str(ctx.exception))
 
     def test_handle_tidal_login_poll_reads_device_code_from_stdin(self):
         # SEC-022 mold: el device code entra por stdin (JSON), nunca por argv.
@@ -176,14 +193,6 @@ class TidalInAppBridgeContractTests(unittest.TestCase):
         self.assertEqual(result["refresh_token"], "fake-refresh-token")
         self.assertEqual(result["user_id"], "424242")
         self.assertEqual(result["display_name"], "ana")
-
-    def test_handle_tidal_login_poll_failure_raises_bridge_failure(self):
-        with patch("services.tidal_auth.tidal_login_poll") as fake_poll, \
-             patch("sys.stdin", new=io.StringIO(json.dumps({"device_code": DEVICE_CODE}))):
-            fake_poll.return_value = {"status": "error", "message": "Authorization failed"}
-            with self.assertRaises(auth_bridge.BridgeFailure) as ctx:
-                auth_bridge.handle_tidal("login_poll")
-        self.assertIn("Authorization failed", str(ctx.exception))
 
     def test_main_login_start_via_cli_emits_envelope_without_browser(self):
         _forbid_browser_launches(self)

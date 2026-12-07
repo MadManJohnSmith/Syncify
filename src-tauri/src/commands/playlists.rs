@@ -3437,14 +3437,58 @@ mod playlist_import_parser_tests {
 
     #[test]
     fn test_parse_playlist_file_dispatch_and_errors() {
-        assert!(parse_playlist_file("list.m3u", "#EXTM3U\nA - B\n").is_ok());
-        assert!(parse_playlist_file("list.M3U8", "A - B\n").is_ok());
-        assert!(parse_playlist_file("list.csv", "Title,Artist\nA,B\n").is_ok());
-        assert!(parse_playlist_file("list.txt", "A - B\n").is_ok());
-        // Formato no soportado / vacío / sin pistas.
-        assert!(parse_playlist_file("list.json", "[]").is_err());
-        assert!(parse_playlist_file("list.txt", "   \n# solo comentarios\n").is_err());
-        assert!(parse_playlist_file("noext", "A - B").is_err());
+        let entry = |title: &str, artist: Option<&str>| ParsedPlaylistEntry {
+            title: title.to_string(),
+            artist: artist.map(str::to_string),
+            duration_ms: None,
+            isrc: None,
+            file_path: None,
+        };
+
+        // (fichero, contenido, entradas esperadas)
+        let valid = [
+            ("list.m3u", "#EXTM3U\nA - B\n", vec![entry("B", Some("A"))]),
+            ("list.M3U8", "A - B\n", vec![entry("B", Some("A"))]),
+            (
+                "list.csv",
+                "Title,Artist\nA,B\n",
+                vec![entry("A", Some("B"))],
+            ),
+            ("list.txt", "A - B\n", vec![entry("B", Some("A"))]),
+        ];
+        for (file_name, content, expected) in valid {
+            assert_eq!(
+                parse_playlist_file(file_name, content),
+                Ok(expected),
+                "{file_name}"
+            );
+        }
+
+        // (fichero, contenido, mensaje de error esperado)
+        let invalid = [
+            (
+                "list.json",
+                "[]",
+                "Formato de playlist no soportado: '.json'. Solo .m3u, .m3u8, .csv y .txt",
+            ),
+            (
+                "list.txt",
+                "   \n# solo comentarios\n",
+                "No se encontraron pistas en el archivo: revisa el formato (m3u, m3u8, csv o txt)",
+            ),
+            (
+                "noext",
+                "A - B",
+                "Archivo sin extensión: no se puede determinar el formato (m3u, m3u8, csv o txt)",
+            ),
+        ];
+        for (file_name, content, expected) in invalid {
+            assert_eq!(
+                parse_playlist_file(file_name, content).unwrap_err(),
+                expected,
+                "{file_name}"
+            );
+        }
     }
 }
 

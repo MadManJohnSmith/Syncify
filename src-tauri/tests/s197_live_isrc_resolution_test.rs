@@ -296,17 +296,45 @@ async fn tidal_row_count(db: &SqlitePool, track_id: i64) -> i64 {
     .unwrap()
 }
 
-/// The three S197 scenarios run sequentially inside ONE test because they share
-/// the process-global base-url override env var (per-phase mock servers):
-///   (i)   ISRC hit  → row persisted in track_sources + preflight eligible;
-///   (ii)  double miss → NoDownloadProvider and zero inserted rows;
-///   (iii) no active session → silent skip, zero provider calls, default kept.
+/// La base-url de S197 es una variable de entorno de proceso: un Mutex de
+/// proceso serializa a los tests y un guard la restaura al terminar.
+static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+struct EnvGuard {
+    key: &'static str,
+    previous: Option<std::ffi::OsString>,
+}
+
+impl EnvGuard {
+    fn set(key: &'static str, value: &str) -> Self {
+        let previous = std::env::var_os(key);
+        std::env::set_var(key, value);
+        Self { key, previous }
+    }
+
+    fn remove(key: &'static str) -> Self {
+        let previous = std::env::var_os(key);
+        std::env::remove_var(key);
+        Self { key, previous }
+    }
+}
+
+impl Drop for EnvGuard {
+    fn drop(&mut self) {
+        match &self.previous {
+            Some(value) => std::env::set_var(self.key, value),
+            None => std::env::remove_var(self.key),
+        }
+    }
+}
+
+/// (i) ISRC hit → row persisted in track_sources + preflight eligible.
 #[tokio::test]
-async fn s197_live_isrc_resolution_scenarios() {
+async fn s197_hit_persists_tidal_source_and_upgrades_preflight() {
+    let _env = ENV_LOCK.lock().await;
     let _ = syncify_tauri_lib::crypto::init_crypto([42u8; 32]);
     const ISRC: &str = "US1977700001";
 
-    // ---------- Phase (i): Tidal exact-ISRC hit ----------
     let hit_responder: Responder = Arc::new(|target: &str| {
         assert!(
             split_target(target).0.ends_with("/tracks")
@@ -319,7 +347,7 @@ async fn s197_live_isrc_resolution_scenarios() {
         (200, s197_hit_body(&queried))
     });
     let (base_hit, requests_hit) = spawn_mock_tidal(hit_responder).await;
-    std::env::set_var("SYNCIFY_S197_TIDAL_BASE_URL", &base_hit);
+    let _base = EnvGuard::set("SYNCIFY_S197_TIDAL_BASE_URL", &base_hit);
 
     let db_hit = fresh_db().await;
     insert_active_tidal_account(&db_hit).await;
@@ -352,14 +380,21 @@ async fn s197_live_isrc_resolution_scenarios() {
         "provider was consulted"
     );
     drop(db_hit);
+}
 
-    // ---------- Phase (i-bis): duplicate ISRC — never lock the contradicted hit (#607) ----------
+/// (i-bis) duplicate ISRC: nunca se bloquea el hit contradictorio (#607).
+#[tokio::test]
+async fn s197_duplicate_isrc_locks_only_the_agreeing_hit() {
+    let _env = ENV_LOCK.lock().await;
+    let _ = syncify_tauri_lib::crypto::init_crypto([42u8; 32]);
+    const ISRC: &str = "US1977700001";
+
     let dup_responder: Responder = Arc::new(|target: &str| {
         let queried = query_param(split_target(target).1, "isrc").unwrap_or_default();
         (200, s197_duplicate_isrc_body(&queried, false))
     });
     let (base_dup, requests_dup) = spawn_mock_tidal(dup_responder).await;
-    std::env::set_var("SYNCIFY_S197_TIDAL_BASE_URL", &base_dup);
+    let _base = EnvGuard::set("SYNCIFY_S197_TIDAL_BASE_URL", &base_dup);
 
     let db_dup = fresh_db().await;
     insert_active_tidal_account(&db_dup).await;
@@ -390,14 +425,21 @@ async fn s197_live_isrc_resolution_scenarios() {
     assert_eq!(available_dup, 1);
     assert!(!requests_dup.lock().unwrap().is_empty());
     drop(db_dup);
+}
 
-    // ---------- Phase (i-ter): every same-ISRC hit contradicts → nothing locked ----------
+/// (i-ter) todos los hits del mismo ISRC contradicen: no se bloquea ninguno.
+#[tokio::test]
+async fn s197_every_contradicted_hit_locks_nothing() {
+    let _env = ENV_LOCK.lock().await;
+    let _ = syncify_tauri_lib::crypto::init_crypto([42u8; 32]);
+    const ISRC: &str = "US1977700001";
+
     let allwrong_responder: Responder = Arc::new(|target: &str| {
         let queried = query_param(split_target(target).1, "isrc").unwrap_or_default();
         (200, s197_duplicate_isrc_body(&queried, true))
     });
     let (base_allwrong, requests_allwrong) = spawn_mock_tidal(allwrong_responder).await;
-    std::env::set_var("SYNCIFY_S197_TIDAL_BASE_URL", &base_allwrong);
+    let _base = EnvGuard::set("SYNCIFY_S197_TIDAL_BASE_URL", &base_allwrong);
 
     let db_allwrong = fresh_db().await;
     insert_active_tidal_account(&db_allwrong).await;
@@ -432,8 +474,15 @@ async fn s197_live_isrc_resolution_scenarios() {
         "exactly one Tidal search attempt (Qobuz skipped: no session)"
     );
     drop(db_allwrong);
+}
 
-    // ---------- Phase (ii): miss on Tidal (+ Qobuz absent) → default, zero rows ----------
+/// (ii) miss en Tidal (y Qobuz ausente): veredicto por defecto y cero filas.
+#[tokio::test]
+async fn s197_double_miss_keeps_the_default_verdict() {
+    let _env = ENV_LOCK.lock().await;
+    let _ = syncify_tauri_lib::crypto::init_crypto([42u8; 32]);
+    const ISRC: &str = "US1977700001";
+
     let miss_responder: Responder = Arc::new(|_target: &str| {
         (
             200,
@@ -441,7 +490,7 @@ async fn s197_live_isrc_resolution_scenarios() {
         )
     });
     let (base_miss, requests_miss) = spawn_mock_tidal(miss_responder).await;
-    std::env::set_var("SYNCIFY_S197_TIDAL_BASE_URL", &base_miss);
+    let _base = EnvGuard::set("SYNCIFY_S197_TIDAL_BASE_URL", &base_miss);
 
     let db_miss = fresh_db().await;
     insert_active_tidal_account(&db_miss).await;
@@ -469,9 +518,16 @@ async fn s197_live_isrc_resolution_scenarios() {
         "exactly one Tidal search attempt (Qobuz skipped: no session)"
     );
     drop(db_miss);
+}
 
-    // ---------- Phase (iii): no active session anywhere → silent skip ----------
-    std::env::remove_var("SYNCIFY_S197_TIDAL_BASE_URL");
+/// (iii) sin sesión activa: se salta en silencio, cero llamadas al proveedor.
+#[tokio::test]
+async fn s197_no_active_session_skips_silently() {
+    let _env = ENV_LOCK.lock().await;
+    let _ = syncify_tauri_lib::crypto::init_crypto([42u8; 32]);
+    const ISRC: &str = "US1977700001";
+
+    let _base = EnvGuard::remove("SYNCIFY_S197_TIDAL_BASE_URL");
     let (base_idle, requests_idle) = spawn_mock_tidal(Arc::new(|_| (200, "{}".to_string()))).await;
     let _ = base_idle; // env var intentionally NOT pointed at it
 

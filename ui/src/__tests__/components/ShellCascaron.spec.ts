@@ -53,7 +53,7 @@ describe('Ola 1 — cascarón', () => {
     usePlayer().stop()
   })
 
-  it('collapses the sidebar to icons, persists the choice and drops labels', async () => {
+  it('collapses the sidebar, persists it, and restores it from localStorage on remount', async () => {
     const wrapper = mountApp()
     await flushPromises()
     const sidebar = wrapper.find('[data-testid="nav-drawer"]')
@@ -73,22 +73,22 @@ describe('Ola 1 — cascarón', () => {
     // El toggle del header vuelve a expandir.
     const toggle = wrapper.find('[data-testid="nav-drawer-toggle"]')
     expect(toggle.attributes('aria-expanded')).toBe('false')
-    await toggle.trigger('click')
-    await flushPromises()
-    expect(wrapper.find('[data-testid="nav-drawer"]').classes()).toContain('w-64')
-    expect(localStorage.getItem('syncify.sidebarCollapsed.v1')).toBe('false')
-    wrapper.unmount()
-  })
 
-  it('restores the collapsed sidebar from localStorage on mount', async () => {
-    localStorage.setItem('syncify.sidebarCollapsed.v1', 'true')
-    const wrapper = mountApp()
-    await flushPromises()
-    const collapsed = wrapper.find('[data-testid="nav-drawer"]')
-    expect(collapsed.exists()).toBe(true)
-    expect(collapsed.classes()).toContain('w-16')
-    expect(collapsed.text()).not.toContain('Library')
+    // Remontar restaura el estado colapsado desde localStorage.
     wrapper.unmount()
+    const remounted = mountApp()
+    await flushPromises()
+    const restored = remounted.find('[data-testid="nav-drawer"]')
+    expect(restored.exists()).toBe(true)
+    expect(restored.classes()).toContain('w-16')
+    expect(restored.text()).not.toContain('Library')
+
+    const restoredToggle = remounted.find('[data-testid="nav-drawer-toggle"]')
+    await restoredToggle.trigger('click')
+    await flushPromises()
+    expect(remounted.find('[data-testid="nav-drawer"]').classes()).toContain('w-64')
+    expect(localStorage.getItem('syncify.sidebarCollapsed.v1')).toBe('false')
+    remounted.unmount()
   })
 
   it('shows progress only for user-activated background tasks and never renders the pill, Help or FAB', async () => {

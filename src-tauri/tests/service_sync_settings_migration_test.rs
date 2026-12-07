@@ -45,13 +45,25 @@ async fn test_service_sync_settings_updated_at_after_migration() {
         "service_sync_settings table must have 'updated_at' column after migration 0066"
     );
 
-    // Initial state for spotify
-    let initial_updated_at: Option<String> = sqlx::query_scalar(
+    // Fijamos un valor inicial antiguo para que el avance sea observable
+    // aunque la actualización caiga en el mismo segundo que la migración.
+    sqlx::query(
+        "UPDATE service_sync_settings SET updated_at = '2000-01-01 00:00:00' WHERE service_name = 'spotify'",
+    )
+    .execute(&pool)
+    .await
+    .expect("Failed to pin initial updated_at");
+
+    let initial_updated_at: String = sqlx::query_scalar(
         "SELECT updated_at FROM service_sync_settings WHERE service_name = 'spotify'",
     )
     .fetch_one(&pool)
     .await
     .expect("Failed to fetch initial updated_at for spotify");
+    assert!(
+        is_timestamp(&initial_updated_at),
+        "initial updated_at must be a valid timestamp, got: {initial_updated_at}"
+    );
 
     // Perform update via command helper
     let updated = perform_update_service_sync_settings(
@@ -69,26 +81,44 @@ async fn test_service_sync_settings_updated_at_after_migration() {
     // #197 (SB02): `incremental_sync` ya no viaja en el UPDATE ni en la
     // lectura; la columna conserva su valor huérfano (DEFAULT 1).
 
-    // Verify updated_at has been updated in database
-    let current_updated_at: Option<String> = sqlx::query_scalar(
-        "SELECT updated_at FROM service_sync_settings WHERE service_name = 'spotify'",
+    // Verify the flags and updated_at persisted in database
+    let (sync_favorites, sync_playlists, sync_albums, current_updated_at): (
+        bool,
+        bool,
+        bool,
+        Option<String>,
+    ) = sqlx::query_as(
+        "SELECT sync_favorites, sync_playlists, sync_albums, updated_at
+         FROM service_sync_settings WHERE service_name = 'spotify'",
     )
     .fetch_one(&pool)
     .await
-    .expect("Failed to fetch updated_at from DB");
+    .expect("Failed to fetch persisted settings from DB");
 
+    assert!(!sync_favorites, "sync_favorites must persist as false");
+    assert!(sync_playlists, "sync_playlists must persist as true");
+    assert!(sync_albums, "sync_albums must persist as true");
+
+    let ts = current_updated_at.expect("updated_at must be populated after update");
     assert!(
-        current_updated_at.is_some(),
-        "updated_at must be populated after update"
+        is_timestamp(&ts),
+        "updated_at must be a valid timestamp, got: {ts}"
     );
+    assert!(
+        ts > initial_updated_at,
+        "updated_at must advance after the update, got: {initial_updated_at} -> {ts}"
+    );
+}
 
-    let ts = current_updated_at.unwrap();
-    assert!(!ts.is_empty(), "updated_at timestamp must not be empty");
-
-    // If initial_updated_at was set, ensure it's a valid timestamp string
-    if let Some(initial_ts) = initial_updated_at {
-        assert!(!initial_ts.is_empty());
-    }
+/// `CURRENT_TIMESTAMP` de SQLite: `YYYY-MM-DD HH:MM:SS`.
+fn is_timestamp(value: &str) -> bool {
+    value.len() == 19
+        && value.bytes().enumerate().all(|(i, b)| match i {
+            4 | 7 => b == b'-',
+            10 => b == b' ',
+            13 | 16 => b == b':',
+            _ => b.is_ascii_digit(),
+        })
 }
 
 #[tokio::test]

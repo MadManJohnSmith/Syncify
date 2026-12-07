@@ -104,64 +104,93 @@ fn enabled_crossfade_starts_the_next_track_at_the_tail_and_reports_mixing() {
     assert!(engine.track_ended());
 }
 
+/// Tabla de acortado del fade: pista corta, prefetch tardío y prefetch al
+/// final. El fade nunca supera a ninguna de las dos pistas; un prefetch
+/// tardío conserva el margen de seguridad y uno al final degrada a gapless.
 #[test]
-fn the_fade_never_exceeds_either_track() {
-    let dir = tempfile::tempdir().unwrap();
-    let clock = VirtualClock::new();
-    let (mut engine, _handle) = sim_engine(&clock);
-    let a = wav(dir.path(), "a.wav", 8000, 1.0);
-    let short = wav(dir.path(), "short.wav", 8000, 0.3);
-    engine.set_crossfade(CrossfadeConfig::MAX);
+fn the_fade_is_shortened_to_fit_and_falls_back_to_gapless_when_it_cannot() {
+    enum Expected {
+        Armed(Duration),
+        Gapless,
+    }
+    enum Poll {
+        None,
+        Some,
+        Handoff,
+    }
 
-    engine.load(&a, true).expect("load A");
-    engine.prefetch_next(&short).expect("prefetch");
-    assert_eq!(
-        engine.crossfade_state(),
-        CrossfadeState::Armed { fade: ms(300) }
-    );
-    clock.advance(ms(710));
-    assert!(engine.poll_gapless().is_some());
-}
+    #[allow(clippy::type_complexity)]
+    let cases: [(
+        &str,
+        CrossfadeConfig,
+        f64,
+        Duration,
+        Expected,
+        &[(u64, Poll)],
+    ); 3] = [
+        (
+            "pista corta: el fade no supera la duración de la entrante",
+            CrossfadeConfig::MAX,
+            0.3,
+            ms(0),
+            Expected::Armed(ms(300)),
+            &[(710, Poll::Some)],
+        ),
+        (
+            "prefetch tardío: acorta el fade y conserva el margen",
+            CrossfadeConfig::new(ms(600)),
+            1.0,
+            ms(500),
+            Expected::Armed(ms(250)),
+            &[],
+        ),
+        (
+            "prefetch al final: sin sitio, gapless",
+            CrossfadeConfig::from_secs(5.0),
+            1.0,
+            ms(900),
+            Expected::Gapless,
+            &[(90, Poll::None), (20, Poll::Handoff)],
+        ),
+    ];
 
-#[test]
-fn a_late_prefetch_shortens_the_fade_and_keeps_a_safety_margin() {
-    let dir = tempfile::tempdir().unwrap();
-    let clock = VirtualClock::new();
-    let (mut engine, _handle) = sim_engine(&clock);
-    let a = wav(dir.path(), "a.wav", 8000, 1.0);
-    let b = wav(dir.path(), "b.wav", 8000, 1.0);
-    engine.set_crossfade(CrossfadeConfig::new(ms(600)));
+    for (name, fade, incoming_seconds, before_prefetch, expected, steps) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = VirtualClock::new();
+        let (mut engine, _handle) = sim_engine(&clock);
+        let a = wav(dir.path(), "a.wav", 8000, 1.0);
+        let b = wav(dir.path(), "b.wav", 8000, incoming_seconds);
+        engine.set_crossfade(fade);
+        engine.load(&a, true).expect("load A");
+        clock.advance(before_prefetch);
+        engine.prefetch_next(&b).expect("prefetch");
 
-    engine.load(&a, true).expect("load A");
-    clock.advance(ms(500));
-    engine.prefetch_next(&b).expect("prefetch");
-    // Empieza en 0.5 + margen de 0.25 s: quedan 0.25 s de mezcla.
-    assert_eq!(
-        engine.crossfade_state(),
-        CrossfadeState::Armed { fade: ms(250) }
-    );
-}
+        match expected {
+            Expected::Armed(fade) => assert_eq!(
+                engine.crossfade_state(),
+                CrossfadeState::Armed { fade },
+                "{name}"
+            ),
+            Expected::Gapless => assert!(
+                matches!(engine.crossfade_state(), CrossfadeState::Gapless { .. }),
+                "{name}: {:?}",
+                engine.crossfade_state()
+            ),
+        }
 
-#[test]
-fn a_prefetch_at_the_very_end_falls_back_to_gapless() {
-    let dir = tempfile::tempdir().unwrap();
-    let clock = VirtualClock::new();
-    let (mut engine, _handle) = sim_engine(&clock);
-    let a = wav(dir.path(), "a.wav", 8000, 1.0);
-    let b = wav(dir.path(), "b.wav", 8000, 1.0);
-    engine.set_crossfade(CrossfadeConfig::from_secs(5.0));
-
-    engine.load(&a, true).expect("load A");
-    clock.advance(ms(900));
-    engine.prefetch_next(&b).expect("prefetch");
-    assert!(matches!(
-        engine.crossfade_state(),
-        CrossfadeState::Gapless { .. }
-    ));
-    clock.advance(ms(90));
-    assert!(engine.poll_gapless().is_none());
-    clock.advance(ms(20));
-    assert_eq!(engine.poll_gapless().map(|t| t.path), Some(b));
+        for (advance, poll) in steps {
+            clock.advance(ms(*advance));
+            match poll {
+                Poll::None => assert!(engine.poll_gapless().is_none(), "{name}"),
+                Poll::Some => assert!(engine.poll_gapless().is_some(), "{name}"),
+                Poll::Handoff => assert_eq!(
+                    engine.poll_gapless().map(|t| t.path),
+                    Some(b.clone()),
+                    "{name}"
+                ),
+            }
+        }
+    }
 }
 
 #[test]
@@ -266,45 +295,61 @@ fn pause_freezes_the_armed_blend_without_starting_it() {
     assert!(engine.poll_gapless().is_some());
 }
 
+/// Tabla de reseteos: desactivar, stop y una carga manual limpian el blend
+/// armado (desactivar vuelve al encadenado gapless; stop y carga manual dejan
+/// el estado en `Waiting`).
 #[test]
-fn disabling_while_armed_restores_the_gapless_transition() {
-    let dir = tempfile::tempdir().unwrap();
-    let clock = VirtualClock::new();
-    let (mut engine, _handle) = sim_engine(&clock);
-    let a = wav(dir.path(), "a.wav", 8000, 1.0);
-    let b = wav(dir.path(), "b.wav", 8000, 1.0);
-    engine.set_crossfade(CrossfadeConfig::new(ms(400)));
+fn disabling_stopping_or_loading_manually_clears_the_armed_blend() {
+    enum Reset {
+        Disable,
+        ManualLoad,
+        Stop,
+    }
 
-    engine.load(&a, true).expect("load A");
-    engine.prefetch_next(&b).expect("prefetch B");
-    engine.set_crossfade(CrossfadeConfig::OFF);
-    assert_eq!(engine.crossfade_state(), CrossfadeState::Off);
-    clock.advance(ms(990));
-    assert!(engine.poll_gapless().is_none(), "A suena entera");
-    clock.advance(ms(20));
-    assert!(engine.poll_gapless().is_some());
-}
+    let cases = [
+        ("desactivar", Reset::Disable, CrossfadeState::Off),
+        ("carga manual", Reset::ManualLoad, CrossfadeState::Waiting),
+        ("stop", Reset::Stop, CrossfadeState::Waiting),
+    ];
 
-#[test]
-fn stop_and_manual_load_clear_the_armed_blend() {
-    let dir = tempfile::tempdir().unwrap();
-    let clock = VirtualClock::new();
-    let (mut engine, _handle) = sim_engine(&clock);
-    let a = wav(dir.path(), "a.wav", 8000, 1.0);
-    let b = wav(dir.path(), "b.wav", 8000, 1.0);
-    engine.set_crossfade(CrossfadeConfig::new(ms(400)));
+    for (name, reset, expected) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = VirtualClock::new();
+        let (mut engine, _handle) = sim_engine(&clock);
+        let a = wav(dir.path(), "a.wav", 8000, 1.0);
+        let b = wav(dir.path(), "b.wav", 8000, 1.0);
+        engine.set_crossfade(CrossfadeConfig::new(ms(400)));
 
-    engine.load(&a, true).expect("load A");
-    engine.prefetch_next(&b).expect("prefetch B");
-    // Salto manual: la carga nueva sustituye la cola sin mezclar.
-    engine.load(&b, true).expect("load B");
-    assert_eq!(engine.crossfade_state(), CrossfadeState::Waiting);
-    clock.advance(ms(700));
-    assert_eq!(engine.state(), EngineState::Playing);
-    assert_eq!(engine.position(), ms(700));
+        engine.load(&a, true).expect("load A");
+        engine.prefetch_next(&b).expect("prefetch B");
+        assert_eq!(
+            engine.crossfade_state(),
+            CrossfadeState::Armed { fade: ms(400) },
+            "{name}"
+        );
 
-    engine.prefetch_next(&a).expect("prefetch A");
-    engine.stop();
-    assert_eq!(engine.crossfade_state(), CrossfadeState::Waiting);
-    assert_eq!(engine.state(), EngineState::Stopped);
+        match reset {
+            Reset::Disable => {
+                engine.set_crossfade(CrossfadeConfig::OFF);
+                assert_eq!(engine.crossfade_state(), expected, "{name}");
+                clock.advance(ms(990));
+                assert!(engine.poll_gapless().is_none(), "{name}: A suena entera");
+                clock.advance(ms(20));
+                assert!(engine.poll_gapless().is_some(), "{name}");
+            }
+            Reset::ManualLoad => {
+                // La carga nueva sustituye la cola sin mezclar.
+                engine.load(&b, true).expect("load B");
+                assert_eq!(engine.crossfade_state(), expected, "{name}");
+                clock.advance(ms(700));
+                assert_eq!(engine.state(), EngineState::Playing, "{name}");
+                assert_eq!(engine.position(), ms(700), "{name}");
+            }
+            Reset::Stop => {
+                engine.stop();
+                assert_eq!(engine.crossfade_state(), expected, "{name}");
+                assert_eq!(engine.state(), EngineState::Stopped, "{name}");
+            }
+        }
+    }
 }

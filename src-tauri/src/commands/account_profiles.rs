@@ -788,6 +788,19 @@ mod tests {
         let archive = base.join("archivos").join("a.syncprof");
         archive_profile_dir_to_file(&profile, &archive, &key).unwrap();
 
+        // El cuerpo en reposo es opaco: ni el marcador ni el manifiesto en claro.
+        let raw = std::fs::read(&archive).unwrap();
+        assert!(raw.starts_with(PROFILE_ARCHIVE_MAGIC));
+        let as_text = String::from_utf8_lossy(&raw).to_ascii_lowercase();
+        assert!(
+            !as_text.contains("cuenta-a"),
+            "el marcador del perfil aparece en claro en el archivo cifrado"
+        );
+        assert!(
+            !as_text.contains("preferences") && !as_text.contains("cookies"),
+            "el manifiesto está dentro del cuerpo cifrado, no en claro"
+        );
+
         let restored = base.join("restaurado");
         let files = restore_profile_dir_from_file(&archive, &restored, &key).unwrap();
         assert_eq!(files, 3, "Cookies, leveldb y Preferences");
@@ -800,29 +813,10 @@ mod tests {
             std::fs::read_to_string(restored.join("Local Storage/leveldb/000003.log")).unwrap(),
             format!("leveldb {}", "cuenta-A")
         );
-    }
-
-    #[test]
-    fn el_archivo_en_reposo_no_lleva_texto_plano_del_perfil() {
-        let key = init_test_key();
-        let base = temp_base();
-        let marker = "TOKEN_SECRETO_A86";
-        let profile = fake_webview_profile(&base, "orig", marker);
-
-        let archive = base.join("a.syncprof");
-        archive_profile_dir_to_file(&profile, &archive, &key).unwrap();
-
-        let raw = std::fs::read(&archive).unwrap();
-        let as_text = String::from_utf8_lossy(&raw).to_ascii_lowercase();
-        assert!(
-            !as_text.contains(marker.to_ascii_lowercase().as_str()),
-            "el marcador del perfil aparece en claro en el archivo cifrado"
+        assert_eq!(
+            std::fs::read_to_string(restored.join("Preferences")).unwrap(),
+            format!("{{\"user\":\"{}\"}}", "cuenta-A")
         );
-        assert!(
-            !as_text.contains("preferences") && !as_text.contains("cookies"),
-            "el manifiesto está dentro del cuerpo cifrado, no en claro"
-        );
-        assert!(raw.starts_with(PROFILE_ARCHIVE_MAGIC));
     }
 
     #[test]

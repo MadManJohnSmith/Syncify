@@ -32,6 +32,49 @@ async fn setup_fresh_test_db() -> sqlx::SqlitePool {
     pool
 }
 
+static MIGRATED_TEMPLATE: tokio::sync::OnceCell<tempfile::TempDir> =
+    tokio::sync::OnceCell::const_new();
+static DB_COPY_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+async fn open_sqlite_file(path: &std::path::Path) -> sqlx::SqlitePool {
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(path)
+        .create_if_missing(true)
+        .foreign_keys(true);
+    SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await
+        .expect("Failed to connect to SQLite file")
+}
+
+/// Copia de una BD ya migrada: el esquema se aplica una vez por proceso y cada
+/// test trabaja sobre su propio fichero, sin repetir todas las migraciones.
+async fn setup_migrated_db_copy() -> (sqlx::SqlitePool, tempfile::TempDir) {
+    let template_dir = MIGRATED_TEMPLATE
+        .get_or_init(|| async {
+            let dir = tempfile::TempDir::new().expect("template dir");
+            let pool = open_sqlite_file(&dir.path().join("template.sqlite")).await;
+            sqlx::migrate!("./migrations")
+                .run(&pool)
+                .await
+                .expect("Failed to apply all migrations");
+            pool.close().await;
+            dir
+        })
+        .await;
+
+    let copy_dir = tempfile::TempDir::new().expect("copy dir");
+    let copy_path = copy_dir.path().join(format!(
+        "copy_{}.sqlite",
+        DB_COPY_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    std::fs::copy(template_dir.path().join("template.sqlite"), &copy_path)
+        .expect("Failed to copy migrated DB");
+
+    (open_sqlite_file(&copy_path).await, copy_dir)
+}
+
 async fn create_test_account(pool: &sqlx::SqlitePool, service_name: &str) -> i64 {
     let service_id: i64 = sqlx::query_scalar("SELECT id FROM services WHERE name = ?")
         .bind(service_name)
@@ -142,7 +185,7 @@ async fn test_different_service_playlist_id_creates_distinct_playlists() {
 
 #[tokio::test]
 async fn test_same_service_playlist_id_reuses_and_updates() {
-    let pool = setup_fresh_test_db().await;
+    let (pool, _db_dir) = setup_migrated_db_copy().await;
     let account_id = create_test_account(&pool, "qobuz").await;
 
     // 1. Initial import

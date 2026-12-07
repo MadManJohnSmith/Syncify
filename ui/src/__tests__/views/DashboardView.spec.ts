@@ -246,29 +246,29 @@ describe('DashboardView.vue — Sources coverage card (WF-DASH-01)', () => {
     return wrapper.find('.service-distribution').findAll('.space-y-2 > div')
   }
 
-  it('counts a track present in several services as coverage in each service (no normalization to a share)', async () => {
-    // 60 pistas únicas reales, pero 30 + 30 + 40 = 100 entradas contadas.
-    renderSources(60)
-    const wrapper = mount(DashboardView)
-    await flushPromises()
-
-    const rows = sourceRows(wrapper)
-    // Ninguna barra se recorta para que el total quepa en 100 %.
-    expect(rows[0].text()).toContain('50%')  // 30/60
-    expect(rows[1].text()).toContain('50%')  // 30/60, solapada con Qobuz
-    expect(rows[2].text()).toContain('67%')  // 40/60
-  })
-
-  it('does not divide by zero and shows 0% bars when the library has no tracks', async () => {
-    renderSources(0)
+  it.each([
+    {
+      name: 'solape entre servicios: cada servicio cuenta la pista, sin normalizar a un reparto',
+      // 60 pistas únicas reales, pero 30 + 30 + 40 = 100 entradas contadas.
+      tracks: 60,
+      // Ninguna barra se recorta para que el total quepa en 100 %.
+      expected: ['50%', '50%', '67%'], // 30/60, 30/60 solapada con Qobuz, 40/60
+    },
+    {
+      name: 'biblioteca vacía: no divide por cero y pinta barras al 0%',
+      tracks: 0,
+      expected: ['0%', '0%', '0%'],
+    },
+  ])('service distribution percentages: $name', async ({ tracks, expected }) => {
+    renderSources(tracks)
     const wrapper = mount(DashboardView)
     await flushPromises()
 
     const rows = sourceRows(wrapper)
     expect(rows.length).toBe(3)
-    for (const row of rows) {
-      expect(row.text()).toContain('0%')
-    }
+    rows.forEach((row, index) => {
+      expect(row.text()).toContain(expected[index])
+    })
   })
 
   it('assigns the color by normalized service name, not by array position', async () => {

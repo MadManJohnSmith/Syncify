@@ -69,12 +69,13 @@ fn disabled_by_default_and_passes_every_sample_untouched() {
 }
 
 #[test]
-fn agc_levels_different_inputs_toward_the_same_target() {
+fn agc_levels_inputs_toward_the_target_in_table() {
     let frames = (SAMPLE_RATE as f64 * 2.0) as usize;
-    let target_lufs = -18.0;
+    // (target_lufs, amplitud de entrada)
+    let cases = [(-18.0, 0.1), (-18.0, 0.8), (-24.0, 0.3), (-14.0, 0.3)];
     let mut observations = Vec::new();
 
-    for amplitude in [0.1_f32, 0.8_f32] {
+    for (target_lufs, amplitude) in cases {
         let input = sine(amplitude, frames);
         let input_level = db(rms(&input));
         let output: Vec<f32> = AgcSource::with_settings(
@@ -86,53 +87,40 @@ fn agc_levels_different_inputs_toward_the_same_target() {
         // Se descarta el primer segundo (ventana + asentamiento) y se mide el
         // régimen estacionario.
         let level = db(rms_between(&output, 0.9, 1.9));
-        observations.push((input_level, level));
+        observations.push((target_lufs, amplitude, input_level, level));
         assert!(
             (level - target_lufs).abs() < 0.5,
-            "amplitud {amplitude} (entrada {input_level:.2} dBFS) quedó en {level:.2} dBFS"
+            "target {target_lufs}, amplitud {amplitude} (entrada {input_level:.2} dBFS) quedó en {level:.2} dBFS"
         );
         assert!(peak(&output) <= 1.0, "la salida no debe clipar");
     }
 
+    // Dos pistas con la misma forma y distinta amplitud convergen al mismo target.
     let quiet = observations[0];
     let loud = observations[1];
     assert!(
-        (quiet.1 - loud.1).abs() < 0.5,
+        (quiet.3 - loud.3).abs() < 0.5,
         "dos pistas con niveles distintos deben converger: {observations:?}"
     );
     assert!(
-        quiet.1 > quiet.0,
+        quiet.3 > quiet.2,
         "la pista baja debe subir: entrada {:.2} -> salida {:.2}",
-        quiet.0,
-        quiet.1
+        quiet.2,
+        quiet.3
     );
     assert!(
-        loud.1 < loud.0,
+        loud.3 < loud.2,
         "la pista alta debe bajar: entrada {:.2} -> salida {:.2}",
-        loud.0,
-        loud.1
+        loud.2,
+        loud.3
     );
-}
 
-#[test]
-fn a_lower_target_lowers_the_steady_state_level() {
-    let frames = (SAMPLE_RATE as f64 * 2.0) as usize;
-    let input = sine(0.3, frames);
-
-    let level_for = |target: f32| {
-        let output: Vec<f32> = AgcSource::with_settings(
-            buffer(input.clone()),
-            AgcSettings::enabled().with_target_lufs(target),
-        )
-        .collect();
-        db(rms_between(&output, 0.9, 1.9))
-    };
-
-    let quieter = level_for(-24.0);
-    let louder = level_for(-14.0);
+    // 10 LUFS de diferencia de target son ~10 dB de salida.
+    let lower_target = observations[2].3;
+    let higher_target = observations[3].3;
     assert!(
-        (louder - quieter - 10.0).abs() < 0.5,
-        "10 LUFS de target deben ser ~10 dB de salida: {quieter:.2} vs {louder:.2}"
+        (higher_target - lower_target - 10.0).abs() < 0.5,
+        "10 LUFS de target deben ser ~10 dB de salida: {lower_target:.2} vs {higher_target:.2}"
     );
 }
 

@@ -9,6 +9,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import SettingsProcessing from '../../views/settings/SettingsProcessing.vue'
 import { useDownloadSettings } from '@/composables/useDownloadSettings'
+import { clampCrossfadeSeconds, clampPlaybackGainTargetLufs } from '@/api/settings'
 import { mockInvoke, resetMocks } from '../setup'
 import { invoke } from '@tauri-apps/api/core'
 
@@ -98,18 +99,35 @@ describe('SettingsProcessing equalizer (#428)', () => {
     vi.mocked(invoke).mockClear()
   })
 
-  it('clamps out-of-range edits before they reach the backend', async () => {
-    const wrapper = await mountProcessing([
-      { kind: 'peak', frequency_hz: 1_000, q: 1, gain_db: 0 },
-    ])
+  const clampCases: Array<{ name: string; check: () => Promise<void> | void }> = [
+    {
+      name: 'crossfade 12 s',
+      check: () => expect(clampCrossfadeSeconds(99)).toBe(12),
+    },
+    {
+      name: 'EQ 24 dB',
+      check: async () => {
+        const wrapper = await mountProcessing([
+          { kind: 'peak', frequency_hz: 1_000, q: 1, gain_db: 0 },
+        ])
 
-    const gain = wrapper.get('[data-testid="eq-band-0-gain"]')
-    await gain.setValue('99')
-    await gain.trigger('change')
-    await flushPromises()
+        const gain = wrapper.get('[data-testid="eq-band-0-gain"]')
+        await gain.setValue('99')
+        await gain.trigger('change')
+        await flushPromises()
 
-    expect(invokedBands()[0].gain_db).toBe(24)
-    expect((wrapper.get('[data-testid="eq-band-0-gain"]').element as HTMLInputElement).value).toBe('24')
+        expect(invokedBands()[0].gain_db).toBe(24)
+        expect((wrapper.get('[data-testid="eq-band-0-gain"]').element as HTMLInputElement).value).toBe('24')
+      },
+    },
+    {
+      name: 'ganancia -6 LUFS',
+      check: () => expect(clampPlaybackGainTargetLufs(0)).toBe(-6),
+    },
+  ]
+
+  it.each(clampCases)('clamps out-of-range edits before they reach the backend: $name', async ({ check }) => {
+    await check()
   })
 
 })

@@ -57,9 +57,9 @@ from services.acoustid_matcher import (
 class TestMetadataBridgeRobustness(unittest.TestCase):
     """Validation for metadata_bridge attribute extraction and serialization."""
 
-    def test_extract_enriched_metadata_real_dataclass(self):
-        """EnrichedMetadata does not define musicbrainz_artist_id or genres directly."""
-        meta = EnrichedMetadata(
+    def test_extract_enriched_metadata_with_fallbacks(self):
+        """Real and duck-typed objects resolve canonical keys and the same fallbacks."""
+        real = EnrichedMetadata(
             language="eng",
             country="US",
             recording_location="Studio A",
@@ -82,38 +82,52 @@ class TestMetadataBridgeRobustness(unittest.TestCase):
             spotify_popularity=85,
         )
 
-        extracted = extract_enriched_metadata(meta)
-
-        self.assertIsInstance(extracted, dict)
-        self.assertEqual(extracted.get("language"), "eng")
-        self.assertEqual(extracted.get("country"), "US")
-        self.assertEqual(extracted.get("musicbrainz_recording_id"), "rec-uuid-1")
-        self.assertEqual(extracted.get("musicbrainz_release_id"), "rel-uuid-2")
-        self.assertEqual(extracted.get("bpm"), 128.0)
-        # Verify fallback for genres from style_tags when genres is None
-        self.assertEqual(extracted.get("genres"), ["synthpop"])
-        # Verify fallback for tags from lastfm_tags when tags is None
-        self.assertEqual(extracted.get("tags"), ["electronic", "pop"])
-        # musicbrainz_artist_id should be omitted or None (filtered out) without AttributeError
-        self.assertNotIn("musicbrainz_artist_id", extracted)
-
-    def test_extract_enriched_metadata_with_fallbacks(self):
-        """Objects with artist_mbids and genre_tags fall back cleanly to canonical keys."""
         class MockEnriched:
             artist_mbids = ["artist-mbid-999"]
             genre_tags = ["alternative", "indie"]
             lastfm_tags = ["rock", "90s"]
             recording_id = "rec-fallback-456"
 
-        mock_obj = MockEnriched()
-        extracted = extract_enriched_metadata(mock_obj)
+        cases = [
+            (
+                "dataclass real",
+                real,
+                {
+                    "language": "eng",
+                    "country": "US",
+                    "musicbrainz_recording_id": "rec-uuid-1",
+                    "musicbrainz_release_id": "rel-uuid-2",
+                    "bpm": 128.0,
+                    # genres falls back to style_tags when genres is None
+                    "genres": ["synthpop"],
+                    # tags falls back to lastfm_tags when tags is None
+                    "tags": ["electronic", "pop"],
+                },
+                ("musicbrainz_artist_id",),
+            ),
+            (
+                "duck-typed",
+                MockEnriched(),
+                {
+                    "musicbrainz_artist_id": "artist-mbid-999",
+                    "artist_mbids": ["artist-mbid-999"],
+                    "genres": ["alternative", "indie"],
+                    "genre_tags": ["alternative", "indie"],
+                    "tags": ["rock", "90s"],
+                    "musicbrainz_recording_id": "rec-fallback-456",
+                },
+                (),
+            ),
+        ]
 
-        self.assertEqual(extracted.get("musicbrainz_artist_id"), "artist-mbid-999")
-        self.assertEqual(extracted.get("artist_mbids"), ["artist-mbid-999"])
-        self.assertEqual(extracted.get("genres"), ["alternative", "indie"])
-        self.assertEqual(extracted.get("genre_tags"), ["alternative", "indie"])
-        self.assertEqual(extracted.get("tags"), ["rock", "90s"])
-        self.assertEqual(extracted.get("musicbrainz_recording_id"), "rec-fallback-456")
+        for label, obj, expected, absent in cases:
+            with self.subTest(kind=label):
+                extracted = extract_enriched_metadata(obj)
+                self.assertIsInstance(extracted, dict)
+                for key, value in expected.items():
+                    self.assertEqual(extracted.get(key), value, key)
+                for key in absent:
+                    self.assertNotIn(key, extracted)
 
 class TestAlbumContextEnrichment(unittest.TestCase):
     """PY-5: the album argument is forwarded and used to pick the MusicBrainz release."""
@@ -161,14 +175,24 @@ class TestAlbumContextEnrichment(unittest.TestCase):
             {"id": "rel-1", "title": "Abbey Road (Remastered)"},
             {"id": "rel-2", "title": "Rumours"},
         ]
+        accented = [{"id": "rel-3", "title": "Björk"}]
 
-        self.assertEqual(select_release_for_album(releases, "rumours")["id"], "rel-2")
-        self.assertEqual(select_release_for_album(releases, "  RUMOURS ")["id"], "rel-2")
-        self.assertEqual(select_release_for_album(releases, "Abbey Road (Remastered)")["id"], "rel-1")
-        self.assertEqual(select_release_for_album(releases, "Abbey Road")["id"], "rel-1")
-        # Unknown album falls back to the first release instead of dropping the data.
-        self.assertEqual(select_release_for_album(releases, "Nonexistent")["id"], "rel-1")
-        self.assertIsNone(select_release_for_album([], "Rumours"))
+        cases = [
+            ("minúsculas", releases, "rumours", "rel-2"),
+            ("mayúsculas y espacios", releases, "  RUMOURS ", "rel-2"),
+            ("sufijo de edición en el release", releases, "Abbey Road", "rel-1"),
+            ("título exacto", releases, "Abbey Road (Remastered)", "rel-1"),
+            ("acentos", accented, "bjork", "rel-3"),
+            ("desconocido", releases, "Nonexistent", "rel-1"),
+            ("vacío", [], "Rumours", None),
+        ]
+        for label, candidate_releases, album, expected in cases:
+            with self.subTest(case=label):
+                selected = select_release_for_album(candidate_releases, album)
+                if expected is None:
+                    self.assertIsNone(selected)
+                else:
+                    self.assertEqual(selected["id"], expected)
 
 @contextmanager
 def _acoustid_installed():

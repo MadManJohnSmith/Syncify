@@ -150,72 +150,88 @@ fn prefetch_accepts_the_local_cache_of_a_stream() {
 }
 
 #[test]
-fn seek_pause_and_stop_keep_their_semantics_with_a_chained_track() {
-    let dir = tempfile::tempdir().unwrap();
-    let clock = VirtualClock::new();
-    let (mut engine, _handle) = sim_engine(&clock);
-    let first = one_second_wav(dir.path(), "a.wav");
-    let second = one_second_wav(dir.path(), "b.wav");
+fn chained_track_interactions() {
+    fn seek_pause_and_stop_keep_their_semantics(dir: &Path, clock: &VirtualClock) {
+        let (mut engine, _handle) = sim_engine(clock);
+        let first = one_second_wav(dir, "a.wav");
+        let second = one_second_wav(dir, "b.wav");
 
-    engine.load(&first, true).expect("load A");
-    engine.prefetch_next(&second).expect("prefetch B");
+        engine.load(&first, true).expect("load A");
+        engine.prefetch_next(&second).expect("prefetch B");
 
-    // La pausa congela la pista actual y no adelanta la encadenada.
-    clock.advance(Duration::from_millis(400));
-    engine.pause();
-    clock.advance(Duration::from_secs(2));
-    assert_eq!(engine.state(), EngineState::Paused);
-    assert_eq!(engine.position(), Duration::from_millis(400));
-    assert!(engine.loaded().is_some());
-    assert!(!engine.track_ended());
+        // La pausa congela la pista actual y no adelanta la encadenada.
+        clock.advance(Duration::from_millis(400));
+        engine.pause();
+        clock.advance(Duration::from_secs(2));
+        assert_eq!(engine.state(), EngineState::Paused);
+        assert_eq!(engine.position(), Duration::from_millis(400));
+        assert!(engine.loaded().is_some());
+        assert!(!engine.track_ended());
 
-    // El seek mueve la pista actual; la siguiente sigue encolada.
-    engine.seek(Duration::from_millis(200)).expect("seek");
-    assert_eq!(engine.position(), Duration::from_millis(200));
-    assert!(matches!(
-        engine.gapless_state(),
-        GaplessState::Queued { .. }
-    ));
+        // El seek mueve la pista actual; la siguiente sigue encolada.
+        engine.seek(Duration::from_millis(200)).expect("seek");
+        assert_eq!(engine.position(), Duration::from_millis(200));
+        assert!(matches!(
+            engine.gapless_state(),
+            GaplessState::Queued { .. }
+        ));
 
-    engine.resume().expect("resume");
-    clock.advance(Duration::from_millis(900));
-    assert!(engine.poll_gapless().is_some(), "el encadenado sigue vivo");
-    assert_eq!(
-        engine.loaded().map(|l| l.path.clone()),
-        Some(second.clone())
-    );
+        engine.resume().expect("resume");
+        clock.advance(Duration::from_millis(900));
+        assert!(engine.poll_gapless().is_some(), "el encadenado sigue vivo");
+        assert_eq!(
+            engine.loaded().map(|l| l.path.clone()),
+            Some(second.clone())
+        );
 
-    // `stop` descarta también la fuente encadenada.
-    engine.stop();
-    assert_eq!(engine.state(), EngineState::Stopped);
-    assert_eq!(engine.gapless_state(), GaplessState::Idle);
-    assert!(matches!(
-        engine.prefetch_next(&second),
-        Err(EngineError::NothingLoaded)
-    ));
-    assert!(engine.loaded().is_none());
-}
+        // `stop` descarta también la fuente encadenada.
+        engine.stop();
+        assert_eq!(engine.state(), EngineState::Stopped);
+        assert_eq!(engine.gapless_state(), GaplessState::Idle);
+        assert!(matches!(
+            engine.prefetch_next(&second),
+            Err(EngineError::NothingLoaded)
+        ));
+        assert!(engine.loaded().is_none());
+    }
 
-#[test]
-fn seek_to_the_end_hands_over_to_the_chained_track() {
-    let dir = tempfile::tempdir().unwrap();
-    let clock = VirtualClock::new();
-    let (mut engine, _handle) = sim_engine(&clock);
-    let first = one_second_wav(dir.path(), "a.wav");
-    let second = one_second_wav(dir.path(), "b.wav");
+    fn seek_to_the_end_hands_over(dir: &Path, clock: &VirtualClock) {
+        let (mut engine, _handle) = sim_engine(clock);
+        let first = one_second_wav(dir, "a.wav");
+        let second = one_second_wav(dir, "b.wav");
 
-    engine.load(&first, true).expect("load A");
-    clock.advance(Duration::from_millis(250));
-    engine.prefetch_next(&second).expect("prefetch B");
+        engine.load(&first, true).expect("load A");
+        clock.advance(Duration::from_millis(250));
+        engine.prefetch_next(&second).expect("prefetch B");
 
-    engine.seek(Duration::from_secs(30)).expect("seek al final");
-    // La pista actual se agotó y la encadenada ya está lista para sonar.
-    let advanced = engine
-        .poll_gapless()
-        .expect("el seek al final entrega la encadenada");
-    assert_eq!(advanced.path, second);
-    assert_eq!(engine.position(), Duration::ZERO);
-    assert_eq!(engine.state(), EngineState::Playing);
+        engine.seek(Duration::from_secs(30)).expect("seek al final");
+        // La pista actual se agotó y la encadenada ya está lista para sonar.
+        let advanced = engine
+            .poll_gapless()
+            .expect("el seek al final entrega la encadenada");
+        assert_eq!(advanced.path, second);
+        assert_eq!(engine.position(), Duration::ZERO);
+        assert_eq!(engine.state(), EngineState::Playing);
+    }
+
+    type Case = (&'static str, fn(&Path, &VirtualClock));
+    let cases: [Case; 2] = [
+        (
+            "seek, pausa y stop conservan su semántica",
+            seek_pause_and_stop_keep_their_semantics,
+        ),
+        (
+            "seek al final entrega la encadenada",
+            seek_to_the_end_hands_over,
+        ),
+    ];
+
+    for (label, case) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = VirtualClock::new();
+        case(dir.path(), &clock);
+        let _ = label;
+    }
 }
 
 #[test]

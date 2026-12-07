@@ -15,83 +15,90 @@ use syncify_metadata_domain::{
 };
 
 #[test]
-fn test_rejection_of_placeholders() {
-    let placeholders = [
-        "", "   ", "unknown", "Unknown", "UNKNOWN", "n/a", "N/A", "null", "Null", "NULL", "None",
-        "none", "NONE", "???", "-",
-    ];
-
-    for ph in &placeholders {
-        assert!(
-            !FieldValidator::is_valid_genre(ph),
-            "Expected placeholder '{}' to be rejected",
-            ph
-        );
+fn test_genre_junk_is_rejected_and_fused_safely() {
+    enum Case {
+        Invalid(&'static str),
+        Fuse {
+            ctx: GenreContext<'static>,
+            inputs: Vec<&'static str>,
+            fused: Vec<&'static str>,
+            formatted: Option<&'static str>,
+        },
     }
-}
 
-#[test]
-fn test_fuse_genres_filtering_junk_mixed_with_valid() {
-    let ctx = GenreContext::new()
+    let mixed_ctx = GenreContext::new()
         .with_title(Some("Hi Friend!"))
         .with_artist(Some("deadmau5"))
         .with_album(Some("Random Album Title"))
         .with_label(Some("Ultra Records"));
-
-    let raw_inputs = [
-        "deadmau5",
-        "Electro House; Hi Friend!",
-        "2011 Remaster",
-        "Progressive House / Ultra Records",
-        "feat. MC Flipside",
-        "Random Album Title",
-        "Live at BBC",
-        "Deluxe Edition",
-        "unknown",
-    ];
-
-    let fused = fuse_genres_with_context(&raw_inputs, Some(&ctx));
-    assert_eq!(
-        fused,
-        vec!["Electro House".to_string(), "Progressive House".to_string(),]
-    );
-
-    let formatted = format_fused_genres_with_context(&raw_inputs, Some(&ctx));
-    assert_eq!(
-        formatted,
-        Some("Electro House; Progressive House".to_string())
-    );
-}
-
-#[test]
-fn test_safe_degradation_to_empty_when_all_genres_are_junk() {
-    let ctx = GenreContext::new()
+    let all_junk_ctx = GenreContext::new()
         .with_title(Some("Song Title"))
         .with_artist(Some("Artist Name"))
         .with_album(Some("Album Name"))
         .with_label(Some("Label Name"));
 
-    let all_junk_inputs = [
-        "Song Title",
-        "Artist Name",
-        "Album Name",
-        "Label Name",
-        "2021 Remaster / Deluxe Edition",
-        "Live in Tokyo; feat. Someone",
-        "Unknown",
-        "N/A",
-    ];
+    // Los placeholders se rechazan uno a uno…
+    let mut cases: Vec<Case> = [
+        "", "   ", "unknown", "Unknown", "UNKNOWN", "n/a", "N/A", "null", "Null", "NULL", "None",
+        "none", "NONE", "???", "-",
+    ]
+    .into_iter()
+    .map(Case::Invalid)
+    .collect();
 
-    let fused = fuse_genres_with_context(&all_junk_inputs, Some(&ctx));
-    assert!(
-        fused.is_empty(),
-        "Expected all junk genres to degrade to empty list, got: {:?}",
-        fused
-    );
+    // …y la fusión con contexto descarta la misma basura sin perder lo válido.
+    cases.push(Case::Fuse {
+        ctx: mixed_ctx,
+        inputs: vec![
+            "deadmau5",
+            "Electro House; Hi Friend!",
+            "2011 Remaster",
+            "Progressive House / Ultra Records",
+            "feat. MC Flipside",
+            "Random Album Title",
+            "Live at BBC",
+            "Deluxe Edition",
+            "unknown",
+        ],
+        fused: vec!["Electro House", "Progressive House"],
+        formatted: Some("Electro House; Progressive House"),
+    });
+    cases.push(Case::Fuse {
+        ctx: all_junk_ctx,
+        inputs: vec![
+            "Song Title",
+            "Artist Name",
+            "Album Name",
+            "Label Name",
+            "2021 Remaster / Deluxe Edition",
+            "Live in Tokyo; feat. Someone",
+            "Unknown",
+            "N/A",
+        ],
+        fused: vec![],
+        formatted: None,
+    });
 
-    let formatted = format_fused_genres_with_context(&all_junk_inputs, Some(&ctx));
-    assert_eq!(
-        formatted, None,
-        "Expected all junk genres to format as None (graceful degradation)"
-    );
+    for case in cases {
+        match case {
+            Case::Invalid(placeholder) => assert!(
+                !FieldValidator::is_valid_genre(placeholder),
+                "Expected placeholder '{}' to be rejected",
+                placeholder
+            ),
+            Case::Fuse {
+                ctx,
+                inputs,
+                fused,
+                formatted,
+            } => {
+                let expected: Vec<String> = fused.iter().map(|s| s.to_string()).collect();
+                assert_eq!(fuse_genres_with_context(&inputs, Some(&ctx)), expected);
+                assert_eq!(
+                    format_fused_genres_with_context(&inputs, Some(&ctx)),
+                    formatted.map(str::to_string)
+                );
+            }
+        }
+    }
 }

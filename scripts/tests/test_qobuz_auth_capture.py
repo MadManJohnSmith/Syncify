@@ -82,28 +82,24 @@ def new_state(token=None):
 
 
 class TestQobuzAuthCapture(unittest.TestCase):
-    def test_policy_blocks_navigation_on_first_logged_in_observation(self):
-        """The old code navigated on streak==1, cancelling Qobuz's post-login redirect."""
-        self.assertFalse(
-            should_attempt_token_capture_navigation(
-                is_logged_in_page=True,
-                has_viable_token=False,
-                logged_in_streak=1,
-                cooldown_polls_left=0,
-                min_streak=MIN_STREAK,
-            )
-        )
-
     def test_policy_navigates_only_after_redirect_chain_settles(self):
-        self.assertTrue(
-            should_attempt_token_capture_navigation(
-                is_logged_in_page=True,
-                has_viable_token=False,
-                logged_in_streak=2,
-                cooldown_polls_left=0,
-                min_streak=MIN_STREAK,
-            )
-        )
+        """The old code navigated on streak==1, cancelling Qobuz's post-login redirect."""
+        cases = [
+            (1, False),  # still mid-redirect: navigating would cancel the chain
+            (2, True),  # settled: capture navigation is allowed
+        ]
+        for streak, expected in cases:
+            with self.subTest(streak=streak):
+                self.assertEqual(
+                    should_attempt_token_capture_navigation(
+                        is_logged_in_page=True,
+                        has_viable_token=False,
+                        logged_in_streak=streak,
+                        cooldown_polls_left=0,
+                        min_streak=MIN_STREAK,
+                    ),
+                    expected,
+                )
 
     def test_policy_never_navigates_with_viable_token_or_during_cooldown(self):
         self.assertFalse(
@@ -142,16 +138,21 @@ class TestQobuzAuthCapture(unittest.TestCase):
         """
         state = new_state()
 
-        # Fixed behaviour: no navigation while the redirect chain is still settling...
+        # Poll 1: still settling, streak==1 keeps the navigation parked.
         self.assertFalse(step(state, is_login_page=False, is_logged_in_page=True))
-        # Once min_streak (2) is reached on poll 2, capture navigation is allowed
-        self.assertTrue(step(state, is_login_page=False, is_logged_in_page=True))
-        # ...and remains allowed on subsequent settled polls
-        self.assertTrue(step(state, is_login_page=False, is_logged_in_page=True))
+        self.assertEqual(state["streak"], 1)
+        self.assertEqual(state["cooldown"], 0)
 
-        # Old behaviour equivalent: navigating at streak==1 was exactly the cancel-race.
-        old_state_would_fire_at_first_poll = True  # documented regression reference
-        self.assertTrue(old_state_would_fire_at_first_poll)
+        # Poll 2: min_streak (2) reached, capture navigation fires.
+        self.assertTrue(step(state, is_login_page=False, is_logged_in_page=True))
+        self.assertEqual(state["streak"], 2)
+        self.assertEqual(state["cooldown"], 0)
+
+        # Poll 3: settled page keeps the streak growing and the navigation allowed.
+        self.assertTrue(step(state, is_login_page=False, is_logged_in_page=True))
+        self.assertEqual(state["streak"], 3)
+        self.assertEqual(state["cooldown"], 0)
+        self.assertEqual(state["navigated"], [False, True, True])
 
 class QobuzCookieLogHygieneTests(unittest.TestCase):
     """Auditoría 66: el log de autenticación no puede llevar valores de cookie.

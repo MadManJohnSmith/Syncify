@@ -62,84 +62,11 @@ fn has_flac_binary() -> bool {
 }
 
 #[test]
-fn test_flac_preserves_md5_after_applying_tags() {
+fn applying_flac_tags_preserves_the_streaminfo_md5() {
     let temp_dir = TempDir::new().unwrap();
-    let flac_path = generate_test_flac(temp_dir.path(), "test_preservation.flac", 44100, 16, 2);
-
-    // 1. Read initial STREAMINFO MD5
-    let tag = metaflac::Tag::read_from_path(&flac_path).expect("Failed to read FLAC");
-    let streaminfo = tag.get_streaminfo().expect("Missing STREAMINFO");
-    assert_eq!(streaminfo.md5.len(), 16);
-    assert!(
-        streaminfo.md5.iter().any(|&b| b != 0),
-        "Initial MD5 must not be all zeros"
-    );
-    let initial_md5 = streaminfo.md5.clone();
-
-    // 2. Apply metadata tags
-    let metadata = FlacMetadata {
-        title: "Bit-Exact Preservation Track".to_string(),
-        artist: "Master Audio Artist".to_string(),
-        album: "High-Fidelity Master".to_string(),
-        track_number: 1,
-        track_total: 10,
-        genre: Some("Audiophile".to_string()),
-        explicit: Some(false),
-        ..Default::default()
-    };
-    apply_flac_tags(&flac_path, &metadata).expect("apply_flac_tags failed");
-
-    // 3. Verify STREAMINFO MD5 is preserved bit-for-bit
-    let tag_after = metaflac::Tag::read_from_path(&flac_path).expect("Failed to re-read FLAC");
-    let si_after = tag_after
-        .get_streaminfo()
-        .expect("Missing STREAMINFO after tags");
-    assert_eq!(
-        si_after.md5, initial_md5,
-        "STREAMINFO MD5 must remain identical after applying tags"
-    );
-
-    // 4. Verify physical stream integrity
-    let report = inspect_and_verify_flac_stream(&flac_path).expect("inspect_and_verify failed");
-    assert!(report.verified, "FLAC stream must be verified");
-    assert!(
-        report.streaminfo_md5_valid,
-        "STREAMINFO MD5 must be marked valid"
-    );
-    assert_eq!(report.check_mode, "streaminfo_md5");
-
-    assert!(
-        verify_flac_integrity_stream(&flac_path).expect("verify_flac_integrity_stream failed"),
-        "Integrity stream verification must succeed"
-    );
-
-    // 5. Verify flac -t CLI passes if available
-    if has_flac_binary() {
-        let flac_check = Command::new("flac")
-            .args(["-t", "-s"])
-            .arg(&flac_path)
-            .status()
-            .expect("Failed to run flac -t");
-        assert!(flac_check.success(), "flac -t must succeed on tagged file");
-    }
-}
-
-#[test]
-fn test_flac_preserves_md5_after_apply_flac_tags_with_cover() {
-    let temp_dir = TempDir::new().unwrap();
-    let flac_path = generate_test_flac(
-        temp_dir.path(),
-        "test_cover_preservation.flac",
-        44100,
-        16,
-        2,
-    );
-
-    let tag = metaflac::Tag::read_from_path(&flac_path).unwrap();
-    let initial_md5 = tag.get_streaminfo().unwrap().md5.clone();
 
     // Minimal 1x1 valid JPEG
-    let minimal_jpg: &[u8] = &[
+    const MINIMAL_JPG: &[u8] = &[
         0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x01, 0x00,
         0x48, 0x00, 0x48, 0x00, 0x00, 0xFF, 0xDB, 0x00, 0x43, 0x00, 0x08, 0x06, 0x06, 0x07, 0x06,
         0x05, 0x08, 0x07, 0x07, 0x07, 0x09, 0x09, 0x08, 0x0A, 0x0C, 0x14, 0x0D, 0x0C, 0x0B, 0x0B,
@@ -152,28 +79,133 @@ fn test_flac_preserves_md5_after_apply_flac_tags_with_cover() {
         0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0xBF, 0x80, 0xFF, 0xD9,
     ];
 
-    let metadata = FlacMetadata {
-        title: "Track with Embedded Cover".to_string(),
-        artist: "Cover Artist".to_string(),
-        album: "Cover Album".to_string(),
-        cover_data: Some(minimal_jpg.to_vec()),
-        cover_source: Some("cover.jpg".to_string()),
-        ..Default::default()
-    };
+    #[derive(Clone, Copy, Debug)]
+    enum Case {
+        GeneratedNoCover,
+        GeneratedWithCover,
+        SyntheticPureHeader,
+    }
 
-    apply_flac_tags(&flac_path, &metadata).expect("apply_flac_tags failed");
+    for case in [
+        Case::GeneratedNoCover,
+        Case::GeneratedWithCover,
+        Case::SyntheticPureHeader,
+    ] {
+        let (flac_path, initial_md5, metadata) = match case {
+            Case::GeneratedNoCover => {
+                let path =
+                    generate_test_flac(temp_dir.path(), "test_preservation.flac", 44100, 16, 2);
+                let tag = metaflac::Tag::read_from_path(&path).expect("Failed to read FLAC");
+                let streaminfo = tag.get_streaminfo().expect("Missing STREAMINFO");
+                assert_eq!(streaminfo.md5.len(), 16);
+                assert!(
+                    streaminfo.md5.iter().any(|&b| b != 0),
+                    "Initial MD5 must not be all zeros"
+                );
+                let md5 = streaminfo.md5.clone();
+                let metadata = FlacMetadata {
+                    title: "Bit-Exact Preservation Track".to_string(),
+                    artist: "Master Audio Artist".to_string(),
+                    album: "High-Fidelity Master".to_string(),
+                    track_number: 1,
+                    track_total: 10,
+                    genre: Some("Audiophile".to_string()),
+                    explicit: Some(false),
+                    ..Default::default()
+                };
+                (path, md5, metadata)
+            }
+            Case::GeneratedWithCover => {
+                let path = generate_test_flac(
+                    temp_dir.path(),
+                    "test_cover_preservation.flac",
+                    44100,
+                    16,
+                    2,
+                );
+                let tag = metaflac::Tag::read_from_path(&path).unwrap();
+                let md5 = tag.get_streaminfo().unwrap().md5.clone();
+                let metadata = FlacMetadata {
+                    title: "Track with Embedded Cover".to_string(),
+                    artist: "Cover Artist".to_string(),
+                    album: "Cover Album".to_string(),
+                    cover_data: Some(MINIMAL_JPG.to_vec()),
+                    cover_source: Some("cover.jpg".to_string()),
+                    ..Default::default()
+                };
+                (path, md5, metadata)
+            }
+            Case::SyntheticPureHeader => {
+                let path = temp_dir.path().join("synthetic_header.flac");
+                let custom_md5 = [0x5A; 16];
 
-    let tag_after = metaflac::Tag::read_from_path(&flac_path).unwrap();
-    let si_after = tag_after.get_streaminfo().unwrap();
-    assert_eq!(
-        si_after.md5, initial_md5,
-        "STREAMINFO MD5 must survive cover art embedding intact"
-    );
-    assert_eq!(
-        tag_after.pictures().count(),
-        1,
-        "Picture block must be embedded"
-    );
+                let mut flac_bytes = Vec::new();
+                flac_bytes.extend_from_slice(b"fLaC");
+                flac_bytes.extend_from_slice(&[
+                    0x80, 0x00, 0x00, 0x22, // Last metadata block (STREAMINFO), length 34
+                    0x10, 0x00, 0x10, 0x00, // min/max block size
+                    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // min/max frame size
+                    0x0A, 0xC4, 0x42, 0xF0, // 44.1kHz, 2 channels, 16 bits, 0 samples
+                    0x00, 0x00, 0x00, 0x00,
+                ]);
+                flac_bytes.extend_from_slice(&custom_md5);
+                fs::write(&path, &flac_bytes).expect("Failed to write synthetic FLAC");
+
+                let metadata = FlacMetadata {
+                    title: "Synthetic Preservation".to_string(),
+                    artist: "Test Artist".to_string(),
+                    album: "Test Album".to_string(),
+                    ..Default::default()
+                };
+                (path, custom_md5.to_vec(), metadata)
+            }
+        };
+
+        apply_flac_tags(&flac_path, &metadata).expect("apply_flac_tags failed");
+
+        let tag_after = metaflac::Tag::read_from_path(&flac_path).expect("Failed to re-read FLAC");
+        let si_after = tag_after
+            .get_streaminfo()
+            .expect("Missing STREAMINFO after tags");
+        assert_eq!(
+            si_after.md5, initial_md5,
+            "{case:?}: STREAMINFO MD5 must remain identical after applying tags"
+        );
+
+        match case {
+            Case::GeneratedNoCover => {
+                let report =
+                    inspect_and_verify_flac_stream(&flac_path).expect("inspect_and_verify failed");
+                assert!(report.verified, "FLAC stream must be verified");
+                assert!(
+                    report.streaminfo_md5_valid,
+                    "STREAMINFO MD5 must be marked valid"
+                );
+                assert_eq!(report.check_mode, "streaminfo_md5");
+                assert!(
+                    verify_flac_integrity_stream(&flac_path)
+                        .expect("verify_flac_integrity_stream failed"),
+                    "Integrity stream verification must succeed"
+                );
+                if has_flac_binary() {
+                    let flac_check = Command::new("flac")
+                        .args(["-t", "-s"])
+                        .arg(&flac_path)
+                        .status()
+                        .expect("Failed to run flac -t");
+                    assert!(flac_check.success(), "flac -t must succeed on tagged file");
+                }
+            }
+            Case::GeneratedWithCover => {
+                assert_eq!(
+                    tag_after.pictures().count(),
+                    1,
+                    "Picture block must be embedded"
+                );
+            }
+            Case::SyntheticPureHeader => {}
+        }
+    }
 }
 
 #[test]
@@ -344,42 +376,5 @@ fn test_corrupted_flac_stream_fails_verification() {
     assert!(
         result.is_err(),
         "Corrupted audio stream must fail integrity verification"
-    );
-}
-
-#[test]
-fn test_synthetic_pure_header_flac_md5_preservation() {
-    let temp_dir = TempDir::new().unwrap();
-    let flac_path = temp_dir.path().join("synthetic_header.flac");
-
-    let custom_md5 = [0x5A; 16];
-
-    let mut flac_bytes = Vec::new();
-    flac_bytes.extend_from_slice(b"fLaC");
-    flac_bytes.extend_from_slice(&[
-        0x80, 0x00, 0x00, 0x22, // Last metadata block (STREAMINFO), length 34
-        0x10, 0x00, 0x10, 0x00, // min/max block size
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // min/max frame size
-        0x0A, 0xC4, 0x42, 0xF0, // 44.1kHz, 2 channels, 16 bits, 0 samples
-        0x00, 0x00, 0x00, 0x00,
-    ]);
-    flac_bytes.extend_from_slice(&custom_md5);
-    fs::write(&flac_path, &flac_bytes).expect("Failed to write synthetic FLAC");
-
-    let meta = FlacMetadata {
-        title: "Synthetic Preservation".to_string(),
-        artist: "Test Artist".to_string(),
-        album: "Test Album".to_string(),
-        ..Default::default()
-    };
-    apply_flac_tags(&flac_path, &meta).expect("apply_flac_tags failed on synthetic header");
-
-    let tag =
-        metaflac::Tag::read_from_path(&flac_path).expect("Failed to read tagged synthetic FLAC");
-    let si = tag.get_streaminfo().expect("STREAMINFO missing");
-    assert_eq!(
-        si.md5,
-        custom_md5.to_vec(),
-        "Custom STREAMINFO MD5 must be preserved intact"
     );
 }

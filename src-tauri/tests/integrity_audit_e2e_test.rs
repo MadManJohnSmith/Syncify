@@ -112,68 +112,78 @@ async fn test_integrity_audit_missing_physical_file_detected() {
 }
 
 #[tokio::test]
-async fn test_integrity_audit_zero_byte_and_corrupt_file_detected() {
-    let db = create_test_db().await;
-    let temp_dir = create_temp_test_dir("syncify_audit_corrupt");
+async fn test_integrity_audit_detects_corrupt_files_and_abandoned_staging() {
+    enum Case {
+        CorruptFiles,
+        AbandonedStaging,
+    }
+    // Tabla de casos: cada defecto se siembra y se comprueba en su campo del informe.
+    for (case, label) in [
+        (Case::CorruptFiles, "syncify_audit_corrupt"),
+        (Case::AbandonedStaging, "syncify_audit_staging"),
+    ] {
+        let db = create_test_db().await;
+        let temp_dir = create_temp_test_dir(label);
 
-    let zero_byte = temp_dir.join("zero.flac");
-    fs::write(&zero_byte, b"").unwrap();
+        match case {
+            Case::CorruptFiles => {
+                let zero_byte = temp_dir.join("zero.flac");
+                fs::write(&zero_byte, b"").unwrap();
 
-    let corrupt_header = temp_dir.join("corrupt.flac");
-    fs::write(&corrupt_header, b"CORRUPT_NOT_AUDIO_BYTES_HERE").unwrap();
+                let corrupt_header = temp_dir.join("corrupt.flac");
+                fs::write(&corrupt_header, b"CORRUPT_NOT_AUDIO_BYTES_HERE").unwrap();
 
-    let t1: i64 =
-        sqlx::query_scalar("INSERT INTO tracks (title) VALUES ('Zero Byte Track') RETURNING id")
-            .fetch_one(&db)
-            .await
-            .unwrap();
-    let t2: i64 =
-        sqlx::query_scalar("INSERT INTO tracks (title) VALUES ('Corrupt Track') RETURNING id")
-            .fetch_one(&db)
-            .await
-            .unwrap();
+                let t1: i64 = sqlx::query_scalar(
+                    "INSERT INTO tracks (title) VALUES ('Zero Byte Track') RETURNING id",
+                )
+                .fetch_one(&db)
+                .await
+                .unwrap();
+                let t2: i64 = sqlx::query_scalar(
+                    "INSERT INTO tracks (title) VALUES ('Corrupt Track') RETURNING id",
+                )
+                .fetch_one(&db)
+                .await
+                .unwrap();
 
-    sqlx::query("INSERT INTO downloads (track_id, source_service_id, file_path, file_format) VALUES (?, 3, ?, 'FLAC')")
-        .bind(t1).bind(zero_byte.to_string_lossy().to_string()).execute(&db).await.unwrap();
-    sqlx::query("INSERT INTO downloads (track_id, source_service_id, file_path, file_format) VALUES (?, 3, ?, 'FLAC')")
-        .bind(t2).bind(corrupt_header.to_string_lossy().to_string()).execute(&db).await.unwrap();
+                sqlx::query("INSERT INTO downloads (track_id, source_service_id, file_path, file_format) VALUES (?, 3, ?, 'FLAC')")
+                    .bind(t1).bind(zero_byte.to_string_lossy().to_string()).execute(&db).await.unwrap();
+                sqlx::query("INSERT INTO downloads (track_id, source_service_id, file_path, file_format) VALUES (?, 3, ?, 'FLAC')")
+                    .bind(t2).bind(corrupt_header.to_string_lossy().to_string()).execute(&db).await.unwrap();
 
-    // Production audit detects both zero-byte and corrupt audio magic bytes
-    let report = perform_run_integrity_audit(&db, None)
-        .await
-        .expect("perform_run_integrity_audit must succeed");
+                // Production audit detects both zero-byte and corrupt audio magic bytes
+                let report = perform_run_integrity_audit(&db, None)
+                    .await
+                    .expect("perform_run_integrity_audit must succeed");
 
-    assert!(!report.is_healthy);
-    assert_eq!(
-        report.corrupt_or_zero_byte_files.len(),
-        2,
-        "Both zero-byte and corrupt header must be flagged"
-    );
+                assert!(!report.is_healthy);
+                assert_eq!(
+                    report.corrupt_or_zero_byte_files.len(),
+                    2,
+                    "Both zero-byte and corrupt header must be flagged"
+                );
+            }
+            Case::AbandonedStaging => {
+                let part1 = temp_dir.join("track_1.flac.part");
+                let part2 = temp_dir.join("track_2.m4a.partial");
+                fs::write(&part1, b"partial data 1").unwrap();
+                fs::write(&part2, b"partial data 2").unwrap();
 
-    let _ = fs::remove_dir_all(&temp_dir);
-}
+                let report =
+                    perform_run_integrity_audit(&db, Some(temp_dir.to_string_lossy().to_string()))
+                        .await
+                        .expect("perform_run_integrity_audit must succeed");
 
-#[tokio::test]
-async fn test_integrity_audit_abandoned_staging_detected_and_repaired() {
-    let db = create_test_db().await;
-    let temp_dir = create_temp_test_dir("syncify_audit_staging");
+                assert_eq!(
+                    report.abandoned_staging_files.len(),
+                    2,
+                    "Audit must detect both abandoned staging files"
+                );
+            }
+        }
 
-    let part1 = temp_dir.join("track_1.flac.part");
-    let part2 = temp_dir.join("track_2.m4a.partial");
-    fs::write(&part1, b"partial data 1").unwrap();
-    fs::write(&part2, b"partial data 2").unwrap();
-
-    let report = perform_run_integrity_audit(&db, Some(temp_dir.to_string_lossy().to_string()))
-        .await
-        .expect("perform_run_integrity_audit must succeed");
-
-    assert_eq!(
-        report.abandoned_staging_files.len(),
-        2,
-        "Audit must detect both abandoned staging files"
-    );
-
-    let _ = fs::remove_dir_all(&temp_dir);
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
 }
 
 #[tokio::test]

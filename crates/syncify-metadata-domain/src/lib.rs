@@ -1014,45 +1014,68 @@ mod tests {
         assert!(!has_technical_role_prefix("The Beatles"));
     }
 
+    /// Tabla de merge_candidate bajo la política de precedencia: el manual es
+    /// inmutable, streaming gana a MusicBrainz dejando conflicto visible y la
+    /// jerarquía completa se aplica en orden.
     #[test]
-    fn test_manual_source_is_immutable_against_higher_confidence() {
-        let mut field = FieldResolution::default();
+    fn test_merge_candidate_precedence_policy() {
+        struct Case {
+            name: &'static str,
+            steps: &'static [(&'static str, &'static str, f64)],
+            expected_value: &'static str,
+            expected_source: &'static str,
+            expected_confidence: Option<f64>,
+            expected_conflict: Option<(&'static str, &'static str)>,
+        }
+
+        let cases = [
+            Case {
+                name: "manual es inmutable ante MusicBrainz con más confianza",
+                steps: &[
+                    ("Manual Title", "manual", 1.0),
+                    ("MB Title", "musicbrainz", 0.99),
+                ],
+                expected_value: "Manual Title",
+                expected_source: "manual",
+                expected_confidence: Some(1.0),
+                expected_conflict: None,
+            },
+            Case {
+                name: "streaming gana a MusicBrainz y deja el conflicto",
+                steps: &[
+                    ("MB Album", "musicbrainz", 0.95),
+                    ("Official Stream Album", "qobuz", 0.90),
+                ],
+                expected_value: "Official Stream Album",
+                expected_source: "qobuz",
+                expected_confidence: None,
+                expected_conflict: Some(("musicbrainz", "MB Album")),
+            },
+        ];
+
         let now = chrono_now_iso();
-        field.merge_candidate(Some("Manual Title".to_string()), "manual", 1.0, &now);
+        for case in cases {
+            let mut field = FieldResolution::default();
+            for (value, source, confidence) in case.steps {
+                field.merge_candidate(Some((*value).to_string()), source, *confidence, &now);
+            }
 
-        // Attempt overwrite with MusicBrainz higher confidence
-        field.merge_candidate(Some("MB Title".to_string()), "musicbrainz", 0.99, &now);
-
-        assert_eq!(field.value(), Some("Manual Title"));
-        assert_eq!(field.source(), Some("manual"));
-        assert_eq!(field.confidence(), 1.0);
-    }
-
-    #[test]
-    fn test_source_priority_streaming_over_musicbrainz() {
-        let mut field = FieldResolution::default();
-        let now = chrono_now_iso();
-        // MusicBrainz candidate first
-        field.merge_candidate(Some("MB Album".to_string()), "musicbrainz", 0.95, &now);
-        assert_eq!(field.value(), Some("MB Album"));
-
-        // Streaming candidate (higher priority) arrives
-        field.merge_candidate(
-            Some("Official Stream Album".to_string()),
-            "qobuz",
-            0.90,
-            &now,
-        );
-        assert_eq!(field.value(), Some("Official Stream Album"));
-        assert_eq!(field.source(), Some("qobuz"));
-
-        if let FieldResolution::Resolved { ref conflict, .. } = field {
-            assert!(conflict.is_some());
-            let c = conflict.as_ref().unwrap();
-            assert_eq!(c.alternate_source, "musicbrainz");
-            assert_eq!(c.alternate_value, "MB Album");
-        } else {
-            panic!("Expected Resolved variant");
+            assert_eq!(field.value(), Some(case.expected_value), "{}", case.name);
+            assert_eq!(field.source(), Some(case.expected_source), "{}", case.name);
+            if let Some(expected) = case.expected_confidence {
+                assert_eq!(field.confidence(), expected, "{}", case.name);
+            }
+            if let Some((alternate_source, alternate_value)) = case.expected_conflict {
+                if let FieldResolution::Resolved { ref conflict, .. } = field {
+                    let c = conflict
+                        .as_ref()
+                        .unwrap_or_else(|| panic!("{}: falta el conflicto", case.name));
+                    assert_eq!(c.alternate_source, alternate_source, "{}", case.name);
+                    assert_eq!(c.alternate_value, alternate_value, "{}", case.name);
+                } else {
+                    panic!("{}: Expected Resolved variant", case.name);
+                }
+            }
         }
     }
 

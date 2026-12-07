@@ -450,16 +450,27 @@ mod tests {
 
     #[test]
     fn test_parse_retry_after_http_date() {
-        let mut headers = header::HeaderMap::new();
-        headers.insert(
-            header::RETRY_AFTER,
-            header::HeaderValue::from_static("Sun, 06 Nov 1994 08:49:37 GMT"),
-        );
+        // (valor de Retry-After, segundos respecto a la fecha, retardo esperado)
+        let cases = [
+            ("Sun, 06 Nov 1994 08:49:37 GMT", -30i64, 30u64),
+            // Formato sin día de la semana: rama distinta del parser.
+            ("06 Nov 1994 08:49:37 GMT", -30, 30),
+            // Fecha ya pasada: no se espera nada.
+            ("Sun, 06 Nov 1994 08:49:37 GMT", 3, 0),
+        ];
 
-        let date_secs = parse_http_date_to_secs("Sun, 06 Nov 1994 08:49:37 GMT").unwrap();
-        let now = SystemTime::UNIX_EPOCH + Duration::from_secs((date_secs - 30) as u64);
+        for (value, now_offset, expected) in cases {
+            let mut headers = header::HeaderMap::new();
+            headers.insert(header::RETRY_AFTER, header::HeaderValue::from_static(value));
 
-        let delay = parse_retry_after(&headers, now);
-        assert_eq!(delay, Some(Duration::from_secs(30)));
+            let date_secs = parse_http_date_to_secs(value).unwrap();
+            let now = SystemTime::UNIX_EPOCH + Duration::from_secs((date_secs + now_offset) as u64);
+
+            assert_eq!(
+                parse_retry_after(&headers, now),
+                Some(Duration::from_secs(expected)),
+                "{value}"
+            );
+        }
     }
 }

@@ -627,62 +627,50 @@ async fn query_plan(pool: &Pool<Sqlite>, sql: &str, binds: &[i64]) -> String {
 
 /// La marca de hueco de una fila de playlist busca la pertenencia de ESA
 /// pista en ESA playlist: con 0132 es una búsqueda puntual por
-/// (collection_type, collection_id, track_id), no un recorrido de todas las
-/// pertenencias de la playlist por cada fila.
-#[tokio::test]
-async fn el_listado_de_una_playlist_usa_el_indice_de_pertenencia_por_pista() {
-    let pool = migrated_pool().await;
-    let plan = query_plan(
-        &pool,
-        &format!("EXPLAIN QUERY PLAN {PLAYLIST_ENTRIES_BASE}"),
-        &[1],
-    )
-    .await;
-    assert!(
-        plan.contains(
-            "idx_library_memberships_collection_track (collection_type=? AND collection_id=? AND track_id=?)"
-        ),
-        "plan sin el índice de 0132:\n{plan}"
-    );
-    assert!(
-        !plan
-            .contains("idx_library_memberships_collection (collection_type=? AND collection_id=?)"),
-        "el plan sigue recorriendo la playlist entera por fila:\n{plan}"
-    );
-}
-
 /// El listado de biblioteca (lo que la UI pide tras la corrida) decide si una
 /// fila de playlist local tiene pertenencia con la misma búsqueda puntual.
 #[tokio::test]
-async fn el_listado_de_biblioteca_usa_el_indice_de_pertenencia_por_pista() {
+async fn los_planes_de_consulta_usan_los_indices_de_0132() {
     let pool = migrated_pool().await;
-    let plan = query_plan(
-        &pool,
-        &format!("EXPLAIN QUERY PLAN {}", library_tracks_base()),
-        &[],
-    )
-    .await;
-    assert!(
-        plan.contains("idx_library_memberships_collection_track"),
-        "plan sin el índice de 0132:\n{plan}"
-    );
-}
 
-/// La poda de corridas (decisión 22) borra en cascada sus errores: SQLite
-/// localiza los hijos de la FK con `run_id = ?`, que con 0132 usa índice.
-#[tokio::test]
-async fn los_errores_de_una_corrida_se_localizan_por_indice() {
-    let pool = migrated_pool().await;
-    let plan = query_plan(
-        &pool,
-        "EXPLAIN QUERY PLAN SELECT 1 FROM sync_run_errors WHERE run_id = ?",
-        &[1],
-    )
-    .await;
-    assert!(
-        plan.contains("idx_sync_run_errors_run (run_id=?)"),
-        "plan sin el índice de 0132:\n{plan}"
-    );
+    // (caso, consulta, binds, fragmento de índice esperado, fragmento prohibido)
+    let cases: [(&str, String, Vec<i64>, &str, Option<&str>); 3] = [
+        (
+            "entradas de playlist",
+            format!("EXPLAIN QUERY PLAN {PLAYLIST_ENTRIES_BASE}"),
+            vec![1],
+            "idx_library_memberships_collection_track (collection_type=? AND collection_id=? AND track_id=?)",
+            Some("idx_library_memberships_collection (collection_type=? AND collection_id=?)"),
+        ),
+        (
+            "pistas de biblioteca",
+            format!("EXPLAIN QUERY PLAN {}", library_tracks_base()),
+            vec![],
+            "idx_library_memberships_collection_track",
+            None,
+        ),
+        (
+            "errores de una corrida",
+            "EXPLAIN QUERY PLAN SELECT 1 FROM sync_run_errors WHERE run_id = ?".to_string(),
+            vec![1],
+            "idx_sync_run_errors_run (run_id=?)",
+            None,
+        ),
+    ];
+
+    for (label, sql, binds, expected, forbidden) in cases {
+        let plan = query_plan(&pool, &sql, &binds).await;
+        assert!(
+            plan.contains(expected),
+            "caso {label}: plan sin el índice de 0132:\n{plan}"
+        );
+        if let Some(forbidden) = forbidden {
+            assert!(
+                !plan.contains(forbidden),
+                "caso {label}: el plan sigue recorriendo la playlist entera por fila:\n{plan}"
+            );
+        }
+    }
 }
 
 /// Upgrade desde 0131 con datos: los índices se construyen sobre filas ya

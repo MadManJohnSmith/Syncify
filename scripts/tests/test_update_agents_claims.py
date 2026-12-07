@@ -118,17 +118,17 @@ class RewriteTests(unittest.TestCase):
             CLAIMS.rewrite(without_cargo, MEASURED)
         self.assertIn("los objetivos de cargo", str(raised.exception))
 
-    def test_rewrite_refuses_a_duplicated_claim(self):
-        duplicated = AGENTS_TEXT + "Otra linea: 3 objetivos de test\n"
-        with self.assertRaises(CLAIMS.MeasurementError) as raised:
-            CLAIMS.rewrite(duplicated, MEASURED)
-        self.assertIn("2 veces", str(raised.exception))
-
     def test_rewrite_refuses_a_missing_measurement(self):
         incomplete = {key: value for key, value in MEASURED.items() if key != "ui_files"}
-        with self.assertRaises(CLAIMS.MeasurementError) as raised:
-            CLAIMS.rewrite(AGENTS_TEXT, incomplete)
-        self.assertIn("ui_files", str(raised.exception))
+        cases = [
+            ("claim duplicada", AGENTS_TEXT + "Otra linea: 3 objetivos de test\n", MEASURED, "2 veces"),
+            ("medición ausente", AGENTS_TEXT, incomplete, "ui_files"),
+        ]
+        for name, text, measured, fragment in cases:
+            with self.subTest(case=name):
+                with self.assertRaises(CLAIMS.MeasurementError) as raised:
+                    CLAIMS.rewrite(text, measured)
+                self.assertIn(fragment, str(raised.exception))
 
 
 class FixtureCase(unittest.TestCase):
@@ -188,13 +188,20 @@ class FixtureCliTests(FixtureCase):
     @unittest.skipUnless(shutil.which("cargo"), "cargo mide los objetivos del fixture")
     def test_check_mode_reports_stale_claims_without_writing(self):
         self.build_measurable_tree()
-        proc = self.run_cli("--check")
-        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-        self.assertIn("tools/update-agents-claims.sh", proc.stderr)
-        self.assertEqual(self.read_agents(), AGENTS_TEXT)
-
-        self.assertEqual(self.run_cli().returncode, 0)
-        self.assertEqual(self.run_cli("--check").returncode, 0)
+        cases = [
+            # (nombre, preparar, código esperado, texto en stderr, fichero intacto)
+            ("obsoleto", lambda: None, 1, "tools/update-agents-claims.sh", True),
+            ("al día", lambda: self.assertEqual(self.run_cli().returncode, 0), 0, None, False),
+        ]
+        for name, prepare, expected_code, stderr_text, must_be_untouched in cases:
+            with self.subTest(case=name):
+                prepare()
+                proc = self.run_cli("--check")
+                self.assertEqual(proc.returncode, expected_code, proc.stdout + proc.stderr)
+                if stderr_text is not None:
+                    self.assertIn(stderr_text, proc.stderr)
+                if must_be_untouched:
+                    self.assertEqual(self.read_agents(), AGENTS_TEXT)
 
     def test_cli_writes_nothing_when_it_cannot_measure(self):
         # Sin Cargo.toml no hay objetivos: ni una linea del AGENTS.md cambia.

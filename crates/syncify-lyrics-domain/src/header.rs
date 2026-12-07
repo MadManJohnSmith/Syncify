@@ -481,33 +481,39 @@ mod tests {
     // ---- rule 1: LRC id tags -------------------------------------------------
 
     #[test]
-    fn removes_lrc_id_tags_and_keeps_timestamps_and_text() {
-        let input = "[ti:Song]\n[ar:Artist]\n[al:Album]\n[by:Someone]\n[00:12.34]First line\n[00:15.00]Second line";
-        let report = clean_lyrics_header(input, &opts_default());
-        assert_eq!(
-            report.cleaned,
-            "[00:12.34]First line\n[00:15.00]Second line"
-        );
-        assert_eq!(report.removed.len(), 4);
-        assert!(report
-            .removed
-            .iter()
-            .all(|r| matches!(r.reason, HeaderLineReason::LrcIdTag(_))));
-        assert_eq!(
-            report.removed[0].reason,
-            HeaderLineReason::LrcIdTag("ti".into())
-        );
-        assert_eq!(
-            report.removed[3].reason,
-            HeaderLineReason::LrcIdTag("by".into())
-        );
-    }
-
-    #[test]
-    fn id_tag_matching_is_case_insensitive_and_tolerates_spaces() {
-        let input = "[AR:Artist]\n[ Ti : Song ]\n[00:05.00]Lyric";
-        let cleaned = strip_lyrics_header(input);
-        assert_eq!(cleaned, "[00:05.00]Lyric");
+    fn lrc_id_tags_are_matched_case_insensitively_and_tolerating_spaces() {
+        struct Case {
+            input: &'static str,
+            cleaned: &'static str,
+            removed: &'static [(&'static str, usize)],
+        }
+        let cases = [
+            Case {
+                input: "[ti:Song]\n[ar:Artist]\n[al:Album]\n[by:Someone]\n[00:12.34]First line\n[00:15.00]Second line",
+                cleaned: "[00:12.34]First line\n[00:15.00]Second line",
+                removed: &[("ti", 0), ("ar", 1), ("al", 2), ("by", 3)],
+            },
+            Case {
+                input: "[AR:Artist]\n[ Ti : Song ]\n[00:05.00]Lyric",
+                cleaned: "[00:05.00]Lyric",
+                removed: &[("ar", 0), ("ti", 1)],
+            },
+        ];
+        for case in cases {
+            let report = clean_lyrics_header(case.input, &opts_default());
+            assert_eq!(report.cleaned, case.cleaned);
+            assert_eq!(report.removed.len(), case.removed.len());
+            assert!(report
+                .removed
+                .iter()
+                .all(|r| matches!(r.reason, HeaderLineReason::LrcIdTag(_))));
+            for (tag, index) in case.removed {
+                assert_eq!(
+                    report.removed[*index].reason,
+                    HeaderLineReason::LrcIdTag((*tag).into())
+                );
+            }
+        }
     }
 
     #[test]
@@ -520,21 +526,29 @@ mod tests {
     }
 
     #[test]
-    fn keeps_timestamp_lines_and_non_tag_brackets() {
-        let input = "[00:12.34]word\n[01:02]word\n[Chorus]\n[Verse 1]\n[Chorus: the bridge]";
-        let report = clean_lyrics_header(input, &opts_default());
-        assert!(report.is_unchanged());
-        assert_eq!(report.cleaned, input);
-    }
-
-    #[test]
-    fn keeps_enhanced_lrc_word_timestamps_untouched() {
-        let input = "[ti:Song]\n[00:10.00] <00:10.00>I <00:10.50>wish <00:11.00>you";
-        let cleaned = strip_lyrics_header(input);
-        assert_eq!(
-            cleaned,
-            "[00:10.00] <00:10.00>I <00:10.50>wish <00:11.00>you"
-        );
+    fn timestamp_payloads_are_kept_intact() {
+        struct Case {
+            input: &'static str,
+            cleaned: &'static str,
+            unchanged: bool,
+        }
+        let cases = [
+            Case {
+                input: "[00:12.34]word\n[01:02]word\n[Chorus]\n[Verse 1]\n[Chorus: the bridge]",
+                cleaned: "[00:12.34]word\n[01:02]word\n[Chorus]\n[Verse 1]\n[Chorus: the bridge]",
+                unchanged: true,
+            },
+            Case {
+                input: "[ti:Song]\n[00:10.00] <00:10.00>I <00:10.50>wish <00:11.00>you",
+                cleaned: "[00:10.00] <00:10.00>I <00:10.50>wish <00:11.00>you",
+                unchanged: false,
+            },
+        ];
+        for case in cases {
+            let report = clean_lyrics_header(case.input, &opts_default());
+            assert_eq!(report.cleaned, case.cleaned);
+            assert_eq!(report.is_unchanged(), case.unchanged);
+        }
     }
 
     #[test]
@@ -626,25 +640,31 @@ mod tests {
     }
 
     #[test]
-    fn aggressive_policy_removes_title_preamble_and_its_blank() {
-        let input = "Song Title\n\nI wish you could swim";
-        let cleaned = strip_lyrics_header_with(input, &HeaderCleanOptions::aggressive());
-        assert_eq!(cleaned, "I wish you could swim");
-    }
-
-    #[test]
-    fn aggressive_policy_keeps_a_verse_that_ends_in_punctuation() {
-        // Same shape as a title preamble, but it reads like a verse.
-        let input = "I wish you could swim.\n\nLike dolphins can swim";
-        let cleaned = strip_lyrics_header_with(input, &HeaderCleanOptions::aggressive());
-        assert_eq!(cleaned, input);
-    }
-
-    #[test]
-    fn title_preamble_needs_the_blank_line_to_follow() {
-        let input = "Song Title\nI wish you could swim";
-        let cleaned = strip_lyrics_header_with(input, &HeaderCleanOptions::aggressive());
-        assert_eq!(cleaned, input);
+    fn aggressive_title_preamble_guards() {
+        struct Case {
+            input: &'static str,
+            expected: &'static str,
+        }
+        let cases = [
+            Case {
+                input: "Song Title\n\nI wish you could swim",
+                expected: "I wish you could swim",
+            },
+            Case {
+                // Same shape as a title preamble, but it reads like a verse.
+                input: "I wish you could swim.\n\nLike dolphins can swim",
+                expected: "I wish you could swim.\n\nLike dolphins can swim",
+            },
+            Case {
+                // Without the blank line it is not a preamble.
+                input: "Song Title\nI wish you could swim",
+                expected: "Song Title\nI wish you could swim",
+            },
+        ];
+        for case in cases {
+            let cleaned = strip_lyrics_header_with(case.input, &HeaderCleanOptions::aggressive());
+            assert_eq!(cleaned, case.expected, "input: {:?}", case.input);
+        }
     }
 
     // ---- identity / edges ---------------------------------------------------

@@ -48,91 +48,217 @@ impl SyncProgressEmitter for TestEventCollector {
 }
 
 #[tokio::test]
-async fn test_started_event_emitted_immediately() {
-    let pool = setup_test_db().await;
-    let collector = TestEventCollector::new();
+async fn test_started_event_and_run_phases() {
+    struct Case {
+        name: &'static str,
+        service: &'static str,
+        seed_tidal_account: bool,
+        prefs: Option<ImportPreferences>,
+        expect_success: bool,
+        /// Cuando es `Some`, comprueba el evento started completo
+        /// (fase, status y contadores) como en la corrida sin cuenta.
+        started: Option<(&'static str, &'static str)>,
+        required_phases: &'static [&'static str],
+        forbidden_phases: &'static [&'static str],
+    }
 
-    // Trigger sync on missing account
-    let _ = perform_sync_service_with_emitter(&pool, "qobuz", None, None, Some(&collector)).await;
+    let cases = [
+        Case {
+            name: "cuenta inexistente: started y requires_auth terminal",
+            service: "qobuz",
+            seed_tidal_account: false,
+            prefs: None,
+            expect_success: false,
+            started: Some(("authenticating", "running")),
+            required_phases: &["authenticating", "requires_auth"],
+            forbidden_phases: &[
+                "fetching_favorite_tracks",
+                "fetching_playlists",
+                "persisting",
+                "completed",
+            ],
+        },
+        Case {
+            name: "etapas activadas por preferencias y completed",
+            service: "tidal",
+            seed_tidal_account: true,
+            prefs: Some(ImportPreferences {
+                service_name: "tidal".to_string(),
+                favorite_tracks: false,
+                favorite_albums: false,
+                favorite_artists: false,
+                playlists: false,
+                purchases: false,
+                library_history: false,
+                include_appearances: false,
+                ..Default::default()
+            }),
+            expect_success: true,
+            started: None,
+            required_phases: &["authenticating", "persisting", "completed"],
+            forbidden_phases: &[
+                "fetching_favorite_tracks",
+                "fetching_favorite_albums",
+                "fetching_favorite_artists",
+                "fetching_playlists",
+                "fetching_purchases",
+                "fetching_history",
+            ],
+        },
+    ];
 
-    let events = collector.get_events();
-    assert!(!events.is_empty(), "Events should not be empty");
+    for case in cases {
+        let pool = setup_test_db().await;
+        let collector = TestEventCollector::new();
 
-    let first = &events[0];
-    assert_eq!(first.service, "qobuz");
-    assert_eq!(first.operation, "sync");
-    assert_eq!(first.phase, "authenticating");
-    assert_eq!(first.status, "running");
-    assert_eq!(first.current, 0);
-    assert_eq!(first.total, None);
-    assert_eq!(first.imported_tracks_total, 0);
-    assert_eq!(first.favorite_tracks_total, 0);
-    assert_eq!(first.terminal, false);
-}
-
-#[tokio::test]
-async fn test_requires_auth_on_missing_account_stops_immediately() {
-    let pool = setup_test_db().await;
-    let collector = TestEventCollector::new();
-
-    let err = perform_sync_service_with_emitter(&pool, "qobuz", None, None, Some(&collector))
-        .await
-        .unwrap_err();
-
-    assert!(err.starts_with("RequiresAuth:"));
-
-    let events = collector.get_events();
-    assert_eq!(events.len(), 2, "Must emit started and requires_auth only");
-
-    let terminal = &events[1];
-    assert_eq!(terminal.service, "qobuz");
-    assert_eq!(terminal.phase, "requires_auth");
-    assert_eq!(terminal.status, "requires_auth");
-    assert_eq!(terminal.terminal, true);
-
-    // Ensure NO fetching phases were emitted
-    assert!(!events.iter().any(|e| e.phase == "fetching_favorite_tracks"));
-    assert!(!events.iter().any(|e| e.phase == "fetching_playlists"));
-    assert!(!events.iter().any(|e| e.phase == "persisting"));
-    assert!(!events.iter().any(|e| e.phase == "completed"));
-}
-
-#[tokio::test]
-async fn test_requires_auth_on_account_with_missing_token() {
-    let pool = setup_test_db().await;
-    let collector = TestEventCollector::new();
-
-    let qobuz_svc_id: i64 = sqlx::query_scalar("SELECT id FROM services WHERE name = 'qobuz'")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-
-    let empty_creds = serde_json::json!({ "user_id": "999" }).to_string();
-    let encrypted = crypto::encrypt(&empty_creds).unwrap();
-
-    let account_id: i64 = sqlx::query_scalar(
-        r#"INSERT INTO accounts (service_id, display_name, credentials_json, is_active)
-           VALUES (?, 'No Token Qobuz', ?, 1) RETURNING id"#,
-    )
-    .bind(qobuz_svc_id)
-    .bind(&encrypted)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-
-    let err =
-        perform_sync_service_with_emitter(&pool, "qobuz", Some(account_id), None, Some(&collector))
+        if case.seed_tidal_account {
+            let tidal_svc_id: i64 =
+                sqlx::query_scalar("SELECT id FROM services WHERE name = 'tidal'")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            let creds = serde_json::json!({
+                "access_token": "tidal_test_token_1234567890abcdef12345678",
+                "user_id": "12345",
+                "country_code": "US"
+            })
+            .to_string();
+            let encrypted = crypto::encrypt(&creds).unwrap();
+            sqlx::query(
+                r#"INSERT INTO accounts (service_id, display_name, credentials_json, is_active)
+                   VALUES (?, 'Tidal Preferences Test', ?, 1)"#,
+            )
+            .bind(tidal_svc_id)
+            .bind(&encrypted)
+            .execute(&pool)
             .await
-            .unwrap_err();
+            .unwrap();
+        }
 
-    assert!(err.starts_with("RequiresAuth:"));
+        let result = perform_sync_service_with_emitter(
+            &pool,
+            case.service,
+            None,
+            case.prefs,
+            Some(&collector),
+        )
+        .await;
 
-    let events = collector.get_events();
-    let last = events.last().expect("must have events");
-    assert_eq!(last.phase, "requires_auth");
-    assert_eq!(last.status, "requires_auth");
-    assert_eq!(last.terminal, true);
-    assert_eq!(last.account_id, Some(account_id));
+        if case.expect_success {
+            let result = result.expect("la sincronización debe completar limpiamente");
+            assert!(result.success, "{}", case.name);
+        } else {
+            let err = result.expect_err("la sincronización debe pedir auth");
+            assert!(err.starts_with("RequiresAuth:"), "{}: {err}", case.name);
+        }
+
+        let events = collector.get_events();
+        assert!(
+            !events.is_empty(),
+            "{}: Events should not be empty",
+            case.name
+        );
+
+        if let Some((phase, status)) = case.started {
+            let first = &events[0];
+            assert_eq!(first.service, case.service, "{}", case.name);
+            assert_eq!(first.operation, "sync", "{}", case.name);
+            assert_eq!(first.phase, phase, "{}", case.name);
+            assert_eq!(first.status, status, "{}", case.name);
+            assert_eq!(first.current, 0, "{}", case.name);
+            assert_eq!(first.total, None, "{}", case.name);
+            assert_eq!(first.imported_tracks_total, 0, "{}", case.name);
+            assert_eq!(first.favorite_tracks_total, 0, "{}", case.name);
+            assert!(!first.terminal, "{}", case.name);
+        }
+
+        let phases: Vec<&str> = events.iter().map(|e| e.phase.as_str()).collect();
+        for phase in case.required_phases {
+            assert!(phases.contains(phase), "{}: falta {phase}", case.name);
+        }
+        for phase in case.forbidden_phases {
+            assert!(!phases.contains(phase), "{}: sobra {phase}", case.name);
+        }
+
+        if case.required_phases.contains(&"completed") {
+            let last = events.last().unwrap();
+            assert_eq!(last.phase, "completed", "{}", case.name);
+            assert_eq!(last.status, "completed", "{}", case.name);
+            assert!(last.terminal, "{}", case.name);
+        }
+    }
+}
+
+#[tokio::test]
+async fn test_requires_auth_is_terminal_for_missing_account_or_token() {
+    // Cuenta inexistente y cuenta sin token: ambas terminan en requires_auth;
+    // la segunda conserva el account_id en el evento terminal.
+    let cases = [(false, "cuenta inexistente"), (true, "cuenta sin token")];
+
+    for (with_account, name) in cases {
+        let pool = setup_test_db().await;
+        let collector = TestEventCollector::new();
+
+        let account_id = if with_account {
+            let qobuz_svc_id: i64 =
+                sqlx::query_scalar("SELECT id FROM services WHERE name = 'qobuz'")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+
+            let empty_creds = serde_json::json!({ "user_id": "999" }).to_string();
+            let encrypted = crypto::encrypt(&empty_creds).unwrap();
+
+            Some(
+                sqlx::query_scalar::<_, i64>(
+                    r#"INSERT INTO accounts (service_id, display_name, credentials_json, is_active)
+                       VALUES (?, 'No Token Qobuz', ?, 1) RETURNING id"#,
+                )
+                .bind(qobuz_svc_id)
+                .bind(&encrypted)
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            )
+        } else {
+            None
+        };
+
+        let err =
+            perform_sync_service_with_emitter(&pool, "qobuz", account_id, None, Some(&collector))
+                .await
+                .unwrap_err();
+
+        assert!(err.starts_with("RequiresAuth:"), "{name}");
+
+        let events = collector.get_events();
+        assert_eq!(
+            events.len(),
+            2,
+            "{name}: Must emit started and requires_auth only"
+        );
+
+        let terminal = &events[1];
+        assert_eq!(terminal.service, "qobuz", "{name}");
+        assert_eq!(terminal.phase, "requires_auth", "{name}");
+        assert_eq!(terminal.status, "requires_auth", "{name}");
+        assert!(terminal.terminal, "{name}");
+        if let Some(account_id) = account_id {
+            assert_eq!(terminal.account_id, Some(account_id), "{name}");
+        }
+
+        // Ensure NO fetching phases were emitted
+        assert!(
+            !events.iter().any(|e| e.phase == "fetching_favorite_tracks"),
+            "{name}"
+        );
+        assert!(
+            !events.iter().any(|e| e.phase == "fetching_playlists"),
+            "{name}"
+        );
+        assert!(!events.iter().any(|e| e.phase == "persisting"), "{name}");
+        assert!(!events.iter().any(|e| e.phase == "completed"), "{name}");
+    }
 }
 
 #[tokio::test]
@@ -251,93 +377,4 @@ async fn test_events_do_not_leak_secrets() {
             json
         );
     }
-}
-
-#[tokio::test]
-async fn test_etapas_activadas_por_preferencias_and_completion() {
-    let pool = setup_test_db().await;
-    let collector = TestEventCollector::new();
-
-    let tidal_svc_id: i64 = sqlx::query_scalar("SELECT id FROM services WHERE name = 'tidal'")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-
-    let creds = serde_json::json!({
-        "access_token": "tidal_test_token_1234567890abcdef12345678",
-        "user_id": "12345",
-        "country_code": "US"
-    })
-    .to_string();
-    let encrypted = crypto::encrypt(&creds).unwrap();
-
-    let _aid: i64 = sqlx::query_scalar(
-        r#"INSERT INTO accounts (service_id, display_name, credentials_json, is_active)
-           VALUES (?, 'Tidal Preferences Test', ?, 1) RETURNING id"#,
-    )
-    .bind(tidal_svc_id)
-    .bind(&encrypted)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-
-    // Preferences: all fetching phases disabled to verify phase suppression and clean completion
-    let prefs = ImportPreferences {
-        service_name: "tidal".to_string(),
-        favorite_tracks: false,
-        favorite_albums: false,
-        favorite_artists: false,
-        playlists: false,
-        purchases: false,
-        library_history: false,
-        include_appearances: false,
-        ..Default::default()
-    };
-
-    let result =
-        perform_sync_service_with_emitter(&pool, "tidal", None, Some(prefs), Some(&collector))
-            .await
-            .expect("Tidal sync should complete cleanly when phases are filtered");
-
-    assert!(result.success);
-
-    let events = collector.get_events();
-    let phases: Vec<String> = events.iter().map(|e| e.phase.clone()).collect();
-
-    // Must have authenticating, persisting, completed
-    assert!(phases.contains(&"authenticating".to_string()));
-    assert!(phases.contains(&"persisting".to_string()));
-    assert!(phases.contains(&"completed".to_string()));
-
-    // Must NOT have disabled phases
-    assert!(
-        !phases.contains(&"fetching_favorite_tracks".to_string()),
-        "favorite_tracks was disabled"
-    );
-    assert!(
-        !phases.contains(&"fetching_favorite_albums".to_string()),
-        "favorite_albums was disabled"
-    );
-    assert!(
-        !phases.contains(&"fetching_favorite_artists".to_string()),
-        "favorite_artists was disabled"
-    );
-    assert!(
-        !phases.contains(&"fetching_playlists".to_string()),
-        "playlists was disabled"
-    );
-    assert!(
-        !phases.contains(&"fetching_purchases".to_string()),
-        "purchases was disabled"
-    );
-    assert!(
-        !phases.contains(&"fetching_history".to_string()),
-        "library_history was disabled"
-    );
-
-    // Last event must be completed and terminal
-    let last = events.last().unwrap();
-    assert_eq!(last.phase, "completed");
-    assert_eq!(last.status, "completed");
-    assert_eq!(last.terminal, true);
 }

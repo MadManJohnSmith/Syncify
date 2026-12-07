@@ -52,6 +52,17 @@ async fn servicios_distintos_en_paralelo_permitidos() {
         .await
         .expect("spotify");
     // Los tres locks viven simultáneamente: concurrencia entre servicios intacta.
+    // Pero un cuarto acquire del MISMO servicio+cuenta debe fallar: la
+    // exclusión sigue vigente mientras los demás coexisten.
+    let err = match SyncWriterLock::acquire(&pool, "qobuz", 9).await {
+        Ok(_) => panic!("el cuarto lock del mismo servicio+cuenta debe fallar"),
+        Err(m) => m,
+    };
+    assert!(
+        err.contains("Ya existe una sincronización"),
+        "mensaje accionable, obtuve: {}",
+        err
+    );
 }
 
 #[tokio::test]

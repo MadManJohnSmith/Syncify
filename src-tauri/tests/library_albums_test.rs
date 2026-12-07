@@ -296,80 +296,91 @@ async fn una_fila_por_album_y_solo_albumes_con_pistas_vivas() {
 // ==========================================================================
 
 #[tokio::test]
-async fn filtra_por_cuenta_y_servicio_con_la_misma_pertenencia() {
-    let pool = seed().await;
-    let mut query = q();
-    query.account_ids = vec![1];
-    // A1 aporta a los álbumes 1 (T1/T3), 4 (T7) y 3 (T9).
-    assert_eq!(album_ids(&pool, query).await, vec![1, 4, 3]);
-
-    let mut query = q();
-    query.service_ids = vec![2];
-    // Fuentes Qobuz: T2 (álbum 1), T4 (álbum 2), T8 (álbum 4).
-    assert_eq!(album_ids(&pool, query).await, vec![1, 2, 4]);
-
-    // Cuenta + servicio sobre la MISMA pertenencia: T3 tiene source Qobuz
-    // pero su pertenencia de A1 es Spotify; A1 no está en Qobuz.
-    let mut query = q();
-    query.account_ids = vec![1];
-    query.service_ids = vec![2];
-    assert!(album_ids(&pool, query).await.is_empty());
-}
-
-#[tokio::test]
-async fn filtra_por_cobertura() {
-    let pool = seed().await;
-    let mut query = q();
-    query.coverage = vec![AlbumCoverageFilter::Complete];
-    assert_eq!(album_ids(&pool, query).await, vec![4]);
-
-    let mut query = q();
-    query.coverage = vec![AlbumCoverageFilter::Partial];
-    assert_eq!(album_ids(&pool, query).await, vec![1]);
-
-    let mut query = q();
-    query.coverage = vec![AlbumCoverageFilter::None];
-    assert_eq!(album_ids(&pool, query).await, vec![2, 3]);
-
-    // OR dentro de la lista.
-    let mut query = q();
-    query.coverage = vec![AlbumCoverageFilter::Complete, AlbumCoverageFilter::Partial];
-    assert_eq!(album_ids(&pool, query).await, vec![1, 4]);
-}
-
-// ==========================================================================
-// Orden
-// ==========================================================================
-
-#[tokio::test]
-async fn ordena_por_titulo_artista_anio_y_fecha_anadida() {
+async fn filtra_y_ordena_por_cuenta_servicio_cobertura_y_clave() {
     let pool = seed().await;
 
-    // Default: fecha añadida DESC (álbum 1, 2, 4, 3).
-    assert_eq!(album_ids(&pool, q()).await, vec![1, 2, 4, 3]);
+    // (nombre, modificación de la consulta, ids esperados)
+    type Case = (&'static str, fn(&mut LibraryAlbumQuery), Vec<i64>);
+    let cases: Vec<Case> = vec![
+        // Cuenta A1: aporta a los álbumes 1 (T1/T3), 4 (T7) y 3 (T9).
+        ("cuenta A1", |q| q.account_ids = vec![1], vec![1, 4, 3]),
+        // Fuentes Qobuz: T2 (álbum 1), T4 (álbum 2), T8 (álbum 4).
+        ("servicio qobuz", |q| q.service_ids = vec![2], vec![1, 2, 4]),
+        // Cuenta + servicio sobre la MISMA pertenencia: T3 tiene source Qobuz
+        // pero su pertenencia de A1 es Spotify; A1 no está en Qobuz.
+        (
+            "cuenta A1 + servicio qobuz",
+            |q| {
+                q.account_ids = vec![1];
+                q.service_ids = vec![2];
+            },
+            vec![],
+        ),
+        (
+            "cobertura completa",
+            |q| q.coverage = vec![AlbumCoverageFilter::Complete],
+            vec![4],
+        ),
+        (
+            "cobertura parcial",
+            |q| q.coverage = vec![AlbumCoverageFilter::Partial],
+            vec![1],
+        ),
+        (
+            "sin cobertura",
+            |q| q.coverage = vec![AlbumCoverageFilter::None],
+            vec![2, 3],
+        ),
+        // OR dentro de la lista.
+        (
+            "cobertura completa o parcial",
+            |q| q.coverage = vec![AlbumCoverageFilter::Complete, AlbumCoverageFilter::Partial],
+            vec![1, 4],
+        ),
+        // Default: fecha añadida DESC (álbum 1, 2, 4, 3).
+        ("orden por defecto", |_| {}, vec![1, 2, 4, 3]),
+        (
+            "título ascendente",
+            |q| {
+                q.sort = LibraryAlbumSortKey::Title;
+                q.direction = SortDirection::Asc;
+            },
+            vec![2, 4, 1, 3],
+        ),
+        (
+            "artista ascendente",
+            |q| {
+                q.sort = LibraryAlbumSortKey::Artist;
+                q.direction = SortDirection::Asc;
+            },
+            // Alpha Band (1), Beta Trio (2) y Gamma Ray (4 y 3; desempate por
+            // título: Full Coverage antes que Unreleased).
+            vec![1, 2, 4, 3],
+        ),
+        (
+            "año descendente",
+            |q| {
+                q.sort = LibraryAlbumSortKey::Year;
+                q.direction = SortDirection::Desc;
+            },
+            // El álbum 3 no tiene release_date: usa el año de sus pistas (2012).
+            vec![3, 4, 2, 1],
+        ),
+        (
+            "fecha añadida ascendente",
+            |q| {
+                q.sort = LibraryAlbumSortKey::DateAdded;
+                q.direction = SortDirection::Asc;
+            },
+            vec![3, 4, 2, 1],
+        ),
+    ];
 
-    let mut query = q();
-    query.sort = LibraryAlbumSortKey::Title;
-    query.direction = SortDirection::Asc;
-    assert_eq!(album_ids(&pool, query).await, vec![2, 4, 1, 3]);
-
-    let mut query = q();
-    query.sort = LibraryAlbumSortKey::Artist;
-    query.direction = SortDirection::Asc;
-    // Alpha Band (1), Beta Trio (2) y Gamma Ray (4 y 3; desempate por
-    // título: Full Coverage antes que Unreleased).
-    assert_eq!(album_ids(&pool, query).await, vec![1, 2, 4, 3]);
-
-    let mut query = q();
-    query.sort = LibraryAlbumSortKey::Year;
-    query.direction = SortDirection::Desc;
-    // El álbum 3 no tiene release_date: usa el año de sus pistas (2012).
-    assert_eq!(album_ids(&pool, query).await, vec![3, 4, 2, 1]);
-
-    let mut query = q();
-    query.sort = LibraryAlbumSortKey::DateAdded;
-    query.direction = SortDirection::Asc;
-    assert_eq!(album_ids(&pool, query).await, vec![3, 4, 2, 1]);
+    for (name, modify, expected) in cases {
+        let mut query = q();
+        modify(&mut query);
+        assert_eq!(album_ids(&pool, query).await, expected, "{name}");
+    }
 }
 
 // ==========================================================================

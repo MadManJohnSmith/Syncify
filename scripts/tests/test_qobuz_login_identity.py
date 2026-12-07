@@ -87,21 +87,30 @@ class QobuzLoginPayloadTest(unittest.TestCase):
         return {"success": True, "data": payload, "error": None}
 
     def test_display_name_is_not_the_numeric_id_even_without_email(self):
-        captured = self._run_login(NUMERIC_ID, self._token_only_session())
-        self.assertTrue(captured["success"], captured)
-        self.assertNotEqual(captured["data"]["display_name"], NUMERIC_ID)
+        cases = [
+            # (nombre, sesión, display_name esperado o None, username esperado)
+            ("id numérico sin email", self._token_only_session(), None, None),
+            (
+                "usuario con email",
+                {"username": "owner@example.com", "password": "placeholder-not-real"},
+                "owner@example.com",
+                "owner@example.com",
+            ),
+        ]
+        for name, session, expected_display, expected_username in cases:
+            with self.subTest(case=name):
+                captured = self._run_login(NUMERIC_ID, session)
+                self.assertTrue(captured["success"], captured)
+                if expected_display is None:
+                    self.assertNotEqual(captured["data"]["display_name"], NUMERIC_ID)
+                else:
+                    self.assertEqual(captured["data"]["display_name"], expected_display)
+                if expected_username is not None:
+                    self.assertEqual(captured["data"]["username"], expected_username)
 
     def test_user_id_is_preserved_as_the_deduplicated_identity(self):
         captured = self._run_login(NUMERIC_ID, self._token_only_session())
         self.assertEqual(captured["data"]["user_id"], NUMERIC_ID)
-
-    def test_username_is_still_forwarded_for_email_propagation(self):
-        captured = self._run_login(
-            NUMERIC_ID,
-            {"username": "owner@example.com", "password": "placeholder-not-real"},
-        )
-        self.assertEqual(captured["data"]["username"], "owner@example.com")
-        self.assertEqual(captured["data"]["display_name"], "owner@example.com")
 
     def test_payload_keeps_token_keys_expected_by_rust(self):
         captured = self._run_login(

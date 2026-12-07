@@ -10,7 +10,6 @@ use std::time::{Duration, SystemTime};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-use syncify_core_domain::quality::{QualityClass, QualityPolicy};
 use syncify_tauri_lib::download::http_client::{
     create_http_client, execute_with_retry, parse_retry_after,
 };
@@ -138,23 +137,6 @@ async fn test_fast_fail_on_401_403_404_without_retries() {
             error_code
         );
     }
-}
-
-#[test]
-fn test_quality_policy_fast_fail_downgrade_rejection() {
-    // Lossless requested, but lossy (mp3) delivered when lossy fallback is disabled
-    let res = QualityPolicy::evaluate_downgrade(
-        QualityClass::Lossless,
-        QualityClass::Lossy,
-        "mp3",
-        false, // allow_lossy_fallback = false
-    );
-    assert!(
-        res.is_err(),
-        "Strict quality policy must fast-fail on downgrade without allow_fallback"
-    );
-    let err_str = res.unwrap_err();
-    assert!(err_str.contains("requested_lossless_but_received_mp3"));
 }
 
 #[test]

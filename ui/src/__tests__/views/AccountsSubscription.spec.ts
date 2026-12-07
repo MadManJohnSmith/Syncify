@@ -266,34 +266,25 @@ describe('subscription validity on the account card (#445)', () => {
     wrapper.unmount()
   })
 
-  it('shows the plan Spotify reports instead of "not reported / not checked yet"', async () => {
+  it.each([
+    { name: 'premium', id: '404', plan: 'premium', label: 'Premium', omitted: false },
+    { name: 'free', id: '405', plan: 'free', label: 'Free', omitted: false },
+    { name: 'product ausente', id: '406', plan: '', label: null, omitted: true },
+  ])('shows the plan Spotify reports instead of "not reported / not checked yet": $name', async ({ id, plan, label, omitted }) => {
     installBackend()
     const wrapper = await mountAccounts()
 
-    const premium = wrapper.find('[data-testid="account-subscription-404"]')
-    expect(premium.attributes('data-plan')).toBe('premium')
-    expect(premium.text()).toContain('Premium')
-    expect(premium.text()).not.toContain('Not reported')
-    expect(premium.text()).not.toContain('Not checked yet')
-
-    const free = wrapper.find('[data-testid="account-subscription-405"]')
-    expect(free.attributes('data-plan')).toBe('free')
-    expect(free.text()).toContain('Free')
-    expect(free.text()).not.toContain('Not reported')
-    expect(free.text()).not.toContain('Not checked yet')
-
-    wrapper.unmount()
-  })
-
-  it('says Spotify does not report the plan when /v1/me omits product', async () => {
-    installBackend()
-    const wrapper = await mountAccounts()
-
-    const row = wrapper.find('[data-testid="account-subscription-406"]')
-    expect(row.attributes('data-plan')).toBe('')
-    expect(row.text()).toContain('Not reported')
-    expect(row.text()).toContain('Spotify does not report the plan for this app')
-    expect(row.text()).not.toContain('Not checked yet')
+    const row = wrapper.find(`[data-testid="account-subscription-${id}"]`)
+    expect(row.attributes('data-plan')).toBe(plan)
+    if (omitted) {
+      expect(row.text()).toContain('Not reported')
+      expect(row.text()).toContain('Spotify does not report the plan for this app')
+      expect(row.text()).not.toContain('Not checked yet')
+    } else {
+      expect(row.text()).toContain(label)
+      expect(row.text()).not.toContain('Not reported')
+      expect(row.text()).not.toContain('Not checked yet')
+    }
 
     wrapper.unmount()
   })

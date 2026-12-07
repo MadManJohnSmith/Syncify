@@ -69,30 +69,6 @@ class TestAuthBridgeSecurity(unittest.TestCase):
         self.assertNotIn(leaked_secret, proc.stdout)
         self.assertNotIn(leaked_secret, proc.stderr)
 
-    def test_refresh_with_stdin_json_success(self):
-        """Passing {'sp_dc': '...'} through stdin securely refreshes token."""
-        secret_cookie = "mock_secret_sp_dc_cookie_payload_123"
-        payload = json.dumps({"sp_dc": secret_cookie})
-
-        proc = subprocess.run(
-            [python_executable(), str(SCRIPT_PATH), "spotify", "refresh"],
-            input=payload,
-            capture_output=True,
-            text=True,
-            env=self.clean_env,
-        )
-
-        self.assertEqual(proc.returncode, 0, f"Failed with stderr: {proc.stderr}")
-        data = json.loads(proc.stdout.strip())
-        self.assertTrue(data.get("success"))
-        self.assertIn("data", data)
-        self.assertIn("accessToken", data["data"])
-        self.assertFalse(data["data"].get("isAnonymous", True))
-
-        # The input cookie must never be echoed in stdout or stderr
-        self.assertNotIn(secret_cookie, proc.stdout)
-        self.assertNotIn(secret_cookie, proc.stderr)
-
     def test_refresh_with_stdin_raw_text_success(self):
         """Passing raw sp_dc string through stdin securely refreshes token."""
         secret_cookie = "mock_secret_sp_dc_raw_cookie_456"
@@ -113,25 +89,32 @@ class TestAuthBridgeSecurity(unittest.TestCase):
         self.assertNotIn(secret_cookie, proc.stderr)
 
     def test_refresh_with_secure_env_var_success(self):
-        """Passing sp_dc through SYNCIFY_SP_DC environment variable works securely."""
+        """sp_dc por stdin (JSON) o por SYNCIFY_SP_DC: ambos canales seguros."""
+        secret_cookie = "mock_secret_sp_dc_cookie_payload_123"
         env_with_secret = self.clean_env.copy()
-        secret_cookie = "mock_secret_sp_dc_from_env_789"
         env_with_secret["SYNCIFY_SP_DC"] = secret_cookie
+        cases = [
+            {"name": "stdin", "input": json.dumps({"sp_dc": secret_cookie}), "env": self.clean_env},
+            {"name": "SYNCIFY_SP_DC", "input": "", "env": env_with_secret},
+        ]
+        for case in cases:
+            with self.subTest(channel=case["name"]):
+                proc = subprocess.run(
+                    [python_executable(), str(SCRIPT_PATH), "spotify", "refresh"],
+                    input=case["input"],
+                    capture_output=True,
+                    text=True,
+                    env=case["env"],
+                )
 
-        proc = subprocess.run(
-            [python_executable(), str(SCRIPT_PATH), "spotify", "refresh"],
-            input="",
-            capture_output=True,
-            text=True,
-            env=env_with_secret,
-        )
-
-        self.assertEqual(proc.returncode, 0, f"Failed with stderr: {proc.stderr}")
-        data = json.loads(proc.stdout.strip())
-        self.assertTrue(data.get("success"))
-        self.assertIn("accessToken", data["data"])
-        self.assertNotIn(secret_cookie, proc.stdout)
-        self.assertNotIn(secret_cookie, proc.stderr)
+                self.assertEqual(proc.returncode, 0, f"Failed with stderr: {proc.stderr}")
+                data = json.loads(proc.stdout.strip())
+                self.assertTrue(data.get("success"))
+                self.assertIn("accessToken", data["data"])
+                self.assertFalse(data["data"].get("isAnonymous", True))
+                # El secreto de entrada nunca se ecoa en stdout/stderr.
+                self.assertNotIn(secret_cookie, proc.stdout)
+                self.assertNotIn(secret_cookie, proc.stderr)
 
 if __name__ == "__main__":
     unittest.main()

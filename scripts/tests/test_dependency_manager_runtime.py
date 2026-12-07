@@ -211,19 +211,48 @@ class InstallRuntimeLinuxTest(unittest.TestCase):
             info.size = len(payload)
             info.mode = 0o755
             tf.addfile(info, io.BytesIO(payload))
-        self.fixture = truncated.getvalue()
-        self.fixture_hash = sha256_of(self.fixture)
-        fake_run, _ = make_fake_run()
+        tar_fixture = truncated.getvalue()
 
-        with patch.object(dependency_manager, "download_file",
-                          side_effect=self._fake_download([])), \
-                patch.dict(dependency_manager.KNOWN_SHA256_HASHES["cpython"],
-                           {"linux": self.fixture_hash}), \
-                patch.object(dependency_manager.subprocess, "run", fake_run):
-            result = dependency_manager.install_runtime(dest=self.dest, plat="linux")
+        no_pth = io.BytesIO()
+        with zipfile.ZipFile(no_pth, "w") as zf:
+            zf.writestr("python.exe", FAKE_CPYTHON_PAYLOAD)
+        zip_fixture = no_pth.getvalue()
 
-        self.assertFalse(result["success"])
-        self.assertIn("unexpected runtime layout", result["error"])
+        cases = [
+            # (nombre, plat, fixture, hash de cpython, error esperado, llamadas esperadas)
+            ("tar linux", "linux", tar_fixture, {"linux": sha256_of(tar_fixture)},
+             "unexpected runtime layout", None),
+            ("zip windows", "windows", zip_fixture, {"windows": sha256_of(zip_fixture)},
+             "no *._pth file", []),
+        ]
+        for name, plat, fixture, cpython_hashes, expected_error, expected_calls in cases:
+            with self.subTest(case=name):
+                dest = self.base_dir / f"bundle-{plat}"
+                fake_run, calls = make_fake_run()
+
+                def fake_download(url, dest_path, progress_callback=None):
+                    if url == dependency_manager.TOOL_URLS["get-pip"]["windows"]:
+                        dest_path.write_bytes(FAKE_GET_PIP_PAYLOAD)
+                    else:
+                        dest_path.write_bytes(fixture)
+                    return True
+
+                with patch.object(dependency_manager, "download_file",
+                                  side_effect=fake_download), \
+                        patch.dict(dependency_manager.KNOWN_SHA256_HASHES["cpython"],
+                                   cpython_hashes), \
+                        patch.dict(dependency_manager.KNOWN_SHA256_HASHES["get-pip"],
+                                   {"windows": sha256_of(FAKE_GET_PIP_PAYLOAD)}), \
+                        patch.object(dependency_manager.subprocess, "run", fake_run):
+                    result = dependency_manager.install_runtime(dest=dest, plat=plat)
+
+                self.assertFalse(result["success"])
+                self.assertIn(expected_error, result["error"])
+                if expected_calls is not None:
+                    self.assertEqual(
+                        calls, expected_calls,
+                        "without site there is no working pip: nothing must run",
+                    )
 
 class InstallRuntimeWindowsTest(unittest.TestCase):
     """embed + ._pth patch + pinned get-pip + requirements + 10-import smoke."""
@@ -300,29 +329,6 @@ class InstallRuntimeWindowsTest(unittest.TestCase):
                        "yarl", "aiohttp", "yaml", "musicbrainzngs", "m3u8"):
             self.assertIn(module, smoke_cmd[2])
         self.assertTrue(pth.exists())
-
-    def test_missing_pth_fails_the_mount(self):
-        no_pth = io.BytesIO()
-        with zipfile.ZipFile(no_pth, "w") as zf:
-            zf.writestr("python.exe", FAKE_CPYTHON_PAYLOAD)
-        self.fixture = no_pth.getvalue()
-        self.fixture_hash = sha256_of(self.fixture)
-        fake_run, calls = make_fake_run()
-
-        with patch.object(dependency_manager, "download_file",
-                          side_effect=self._fake_download([])), \
-                patch.dict(dependency_manager.KNOWN_SHA256_HASHES["cpython"],
-                           {"windows": self.fixture_hash}), \
-                patch.dict(dependency_manager.KNOWN_SHA256_HASHES["get-pip"],
-                           {"windows": self.get_pip_hash}), \
-                patch.object(dependency_manager.subprocess, "run", fake_run):
-            result = dependency_manager.install_runtime(dest=self.dest, plat="windows")
-
-        self.assertFalse(result["success"])
-        self.assertIn("no *._pth file", result["error"])
-        self.assertEqual(
-            calls, [], "without site there is no working pip: nothing must run"
-        )
 
     def test_pth_already_enabled_is_idempotent(self):
         self.fixture = build_embed_zip(pth_content=EMBED_PTH_ENABLED)

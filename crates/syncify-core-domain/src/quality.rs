@@ -1045,51 +1045,47 @@ mod tests {
     }
 
     #[test]
-    fn test_loudness_metrics_and_gain_delta() {
+    fn test_loudness_metrics_gain_deltas_and_custom_targets() {
         let metrics = AudioLoudnessMetrics {
             integrated_lufs: -11.5,
             true_peak_dbfs: -0.1,
             loudness_range_lu: 6.2,
         };
 
-        // ReplayGain delta (-18.0 - (-11.5) = -6.50 dB)
-        let rg_delta = metrics.calculate_gain_delta(LoudnessStandard::ReplayGain2);
-        assert!((rg_delta - (-6.50)).abs() < 1e-6);
+        // (target, esperado): el target por defecto de ReplayGain 2.0 (-18.0)
+        // da -6.50 dB y una referencia elegida por el llamante se respeta.
+        for (target, expected) in [
+            (LoudnessStandard::ReplayGain2.target_lufs(), "-6.50 dB"),
+            (-14.0, "-2.50 dB"),
+            (-23.0, "-11.50 dB"),
+        ] {
+            assert_eq!(
+                metrics.format_replaygain_gain_for_target(target),
+                expected,
+                "target {target}"
+            );
+        }
+
+        // (estándar, delta esperado): ReplayGain2 -6.50, EBU R128 -11.50,
+        // Streaming -2.50 sobre las mismas métricas.
+        for (standard, expected) in [
+            (LoudnessStandard::ReplayGain2, -6.50),
+            (LoudnessStandard::EbuR128, -11.50),
+            (LoudnessStandard::Streaming, -2.50),
+        ] {
+            let delta = metrics.calculate_gain_delta(standard);
+            assert!((delta - expected).abs() < 1e-6, "{standard:?}");
+        }
+
         assert_eq!(metrics.format_replaygain_track_gain(), "-6.50 dB");
-
-        // EBU R128 delta (-23.0 - (-11.5) = -11.50 LU)
-        let r128_delta = metrics.calculate_gain_delta(LoudnessStandard::EbuR128);
-        assert!((r128_delta - (-11.50)).abs() < 1e-6);
         assert_eq!(metrics.format_r128_track_gain(), "-11.50 LU");
-
-        // Streaming delta (-14.0 - (-11.5) = -2.50 dB)
-        let stream_delta = metrics.calculate_gain_delta(LoudnessStandard::Streaming);
-        assert!((stream_delta - (-2.50)).abs() < 1e-6);
-
-        // Peak linear ratio
-        let peak_str = metrics.format_replaygain_track_peak();
-        assert!(!peak_str.is_empty());
-    }
-
-    #[test]
-    fn test_replaygain_gain_for_custom_target() {
-        let metrics = AudioLoudnessMetrics {
-            integrated_lufs: -11.5,
-            true_peak_dbfs: -0.1,
-            loudness_range_lu: 6.2,
-        };
-
         // The ReplayGain 2.0 reference loudness is the default target.
         assert_eq!(
             metrics.format_replaygain_gain_for_target(LoudnessStandard::ReplayGain2.target_lufs()),
             metrics.format_replaygain_track_gain()
         );
-        // A caller-chosen reference loudness is honoured instead of forced to -18.
-        assert_eq!(metrics.format_replaygain_gain_for_target(-14.0), "-2.50 dB");
-        assert_eq!(
-            metrics.format_replaygain_gain_for_target(-23.0),
-            "-11.50 dB"
-        );
+        // Peak linear ratio
+        assert!(!metrics.format_replaygain_track_peak().is_empty());
     }
 
     #[test]
@@ -1388,61 +1384,123 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_bitrate_kbps_extracts_numeric_evidence() {
-        assert_eq!(parse_bitrate_kbps("MP3 128kbps"), Some(128));
-        assert_eq!(parse_bitrate_kbps("AAC 96k"), Some(96));
-        assert_eq!(parse_bitrate_kbps("320"), Some(320));
-        assert_eq!(parse_bitrate_kbps("lossless"), None);
-        assert_eq!(parse_bitrate_kbps("low"), None);
-        assert_eq!(parse_bitrate_kbps(""), None);
-        assert_eq!(parse_bitrate_kbps("0kbps"), None);
+    fn test_parse_bitrate_kbps_accepts_numeric_and_suffixless_evidence() {
+        // #338: el contrato cubre el número con sufijo, sin sufijo y con
+        // espacio; una resolución, una etiqueta cualitativa, la cadena vacía o
+        // un 0 no son bitrate.
+        for (label, expected) in [
+            ("MP3 128kbps", Some(128)),
+            ("AAC 96k", Some(96)),
+            ("320", Some(320)),
+            ("lossless", None),
+            ("low", None),
+            ("", None),
+            ("0kbps", None),
+            ("AAC 256", Some(256)),
+            ("MP3 320", Some(320)),
+            ("320 kbps", Some(320)),
+            ("FLAC 24-bit / 96.0kHz", None),
+        ] {
+            assert_eq!(parse_bitrate_kbps(label), expected, "{label:?}");
+        }
     }
 
-    /// #338: el contrato de etiquetas cubre también el número sin sufijo.
     #[test]
-    fn test_parse_bitrate_accepts_suffixless_label() {
-        assert_eq!(parse_bitrate_kbps("AAC 256"), Some(256));
-        assert_eq!(parse_bitrate_kbps("MP3 320"), Some(320));
-        assert_eq!(parse_bitrate_kbps("320 kbps"), Some(320));
-        // Una resolución no es un bitrate: el contrato sigue devolviendo None.
-        assert_eq!(parse_bitrate_kbps("FLAC 24-bit / 96.0kHz"), None);
-    }
+    fn test_stream_resolution_floor_is_provider_aware() {
+        enum Expected {
+            Rejected { check_reason: bool },
+            Fallback { check_format: bool },
+        }
 
-    #[test]
-    fn test_deezer_free_floor_accepts_128_declared() {
-        // D05/#338: con la capa free resuelta, un MP3 128 de Deezer está en el
-        // piso y se completa declarando la caída; el premium sigue rechazándolo.
-        let free = QualityPolicy::evaluate_stream_resolution(
-            "lossless",
-            "MP3 128kbps",
-            "MP3",
-            16,
-            44_100.0,
-            "deezer",
-            "deezer",
-            false,
-            true,
-            provider_lossy_floor_kbps("deezer", true),
-        );
-        assert_eq!(
-            free.decision,
-            QualityDecisionKind::CompletedWithQualityFallback
-        );
-        assert!(free.quality_fallback_used);
+        // (caso, proveedor, free, piso explícito, esperado). Un piso `None` es
+        // el que resuelve el proveedor para esa cuenta.
+        let cases = [
+            (
+                "deezer free: MP3 128 está en su piso de 128",
+                "deezer",
+                true,
+                None,
+                Expected::Fallback {
+                    check_format: false,
+                },
+            ),
+            (
+                "deezer premium: el mismo MP3 128 queda bajo 320",
+                "deezer",
+                false,
+                None,
+                Expected::Rejected {
+                    check_reason: false,
+                },
+            ),
+            (
+                "soundcloud con el piso legado 320 lo rechaza",
+                "soundcloud",
+                false,
+                Some(320),
+                Expected::Rejected { check_reason: true },
+            ),
+            (
+                "soundcloud con su piso 128 lo acepta declarando la caída",
+                "soundcloud",
+                false,
+                None,
+                Expected::Fallback { check_format: true },
+            ),
+            (
+                "deezer con piso explícito 320 rechaza con motivo",
+                "deezer",
+                false,
+                Some(320),
+                Expected::Rejected { check_reason: true },
+            ),
+        ];
 
-        let premium = QualityPolicy::evaluate_stream_resolution(
-            "lossless",
-            "MP3 128kbps",
-            "MP3",
-            16,
-            44_100.0,
-            "deezer",
-            "deezer",
-            false,
-            true,
-            provider_lossy_floor_kbps("deezer", false),
-        );
-        assert_eq!(premium.decision, QualityDecisionKind::RejectedQuality);
+        for (name, provider, free, floor, expected) in cases {
+            let floor = floor.unwrap_or_else(|| provider_lossy_floor_kbps(provider, free));
+            let status = QualityPolicy::evaluate_stream_resolution(
+                "lossless",
+                "MP3 128kbps",
+                "MP3",
+                16,
+                44_100.0,
+                provider,
+                provider,
+                false,
+                true,
+                floor,
+            );
+            match expected {
+                Expected::Fallback { check_format } => {
+                    assert_eq!(
+                        status.decision,
+                        QualityDecisionKind::CompletedWithQualityFallback,
+                        "{name}"
+                    );
+                    assert!(status.quality_fallback_used, "{name}");
+                    if check_format {
+                        assert_eq!(status.effective_format, "mp3", "{name}");
+                    }
+                }
+                Expected::Rejected { check_reason } => {
+                    assert_eq!(
+                        status.decision,
+                        QualityDecisionKind::RejectedQuality,
+                        "{name}"
+                    );
+                    if check_reason {
+                        assert!(
+                            status
+                                .reason
+                                .as_deref()
+                                .unwrap()
+                                .contains("below the minimum allowed floor of 320 kbps"),
+                            "{name}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -1511,69 +1569,6 @@ mod tests {
             None,
             Some("lossless")
         ));
-    }
-
-    #[test]
-    fn test_stream_resolution_floor_is_provider_aware() {
-        // With the legacy 320 floor an MP3 128kbps stream is rejected...
-        let legacy = QualityPolicy::evaluate_stream_resolution(
-            "lossless",
-            "MP3 128kbps",
-            "MP3",
-            16,
-            44100.0,
-            "soundcloud",
-            "soundcloud",
-            false,
-            true,
-            320,
-        );
-        assert_eq!(legacy.decision, QualityDecisionKind::RejectedQuality);
-        assert!(legacy
-            .reason
-            .as_deref()
-            .unwrap()
-            .contains("below the minimum allowed floor of 320 kbps"));
-
-        // ...but the SoundCloud floor accepts it as a declared fallback.
-        let soundcloud = QualityPolicy::evaluate_stream_resolution(
-            "lossless",
-            "MP3 128kbps",
-            "MP3",
-            16,
-            44100.0,
-            "soundcloud",
-            "soundcloud",
-            false,
-            true,
-            128,
-        );
-        assert_eq!(
-            soundcloud.decision,
-            QualityDecisionKind::CompletedWithQualityFallback
-        );
-        assert!(soundcloud.quality_fallback_used);
-        assert_eq!(soundcloud.effective_format, "mp3");
-
-        // The rejection reason carries the provider floor that fired.
-        let deezer = QualityPolicy::evaluate_stream_resolution(
-            "lossless",
-            "MP3 128kbps",
-            "MP3",
-            16,
-            44100.0,
-            "deezer",
-            "deezer",
-            false,
-            true,
-            320,
-        );
-        assert_eq!(deezer.decision, QualityDecisionKind::RejectedQuality);
-        assert!(deezer
-            .reason
-            .as_deref()
-            .unwrap()
-            .contains("below the minimum allowed floor of 320 kbps"));
     }
 
     #[test]

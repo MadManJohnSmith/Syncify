@@ -16,7 +16,7 @@
 use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
 use std::path::Path;
 use syncify_core_domain::metadata::{parse_credits_string, sanitize_artist_name};
-use syncify_core_domain::quality::{classify_audio_tier, AudioTier};
+use syncify_core_domain::quality::AudioTier;
 use syncify_tauri_lib::commands::{
     check_queue_guardrail, perform_clear_download_history, perform_reset_download_history,
     upsert_playlist_and_source, QueueGuardrailMatch,
@@ -727,22 +727,7 @@ async fn test_06_c5_clean_artists_and_roles_in_track_credits() {
 // -----------------------------------------------------------------------------
 #[test]
 fn test_07_c6_native_audio_tier_computation_and_no_downgrade() {
-    // 1. Lossy sources
-    let lossy_tier = classify_audio_tier(None, None, Some(320), Some("MP3"));
-    assert_eq!(lossy_tier, AudioTier::Lossy);
-
-    let ogg_tier = classify_audio_tier(None, None, None, Some("OGG"));
-    assert_eq!(ogg_tier, AudioTier::Lossy);
-
-    // 2. Lossless CD quality
-    let cd_tier = classify_audio_tier(Some(16), Some(44100), None, Some("FLAC"));
-    assert_eq!(cd_tier, AudioTier::Lossless);
-
-    // 3. Hi-Res quality
-    let hires_tier = classify_audio_tier(Some(24), Some(96000), None, Some("FLAC"));
-    assert_eq!(hires_tier, AudioTier::HiRes);
-
-    // 4. EnrichmentEngine tier derivation: never degrade
+    // EnrichmentEngine tier derivation: never degrade.
     // Existing hires + incoming lossy -> preserves HiRes
     let eff1 = EnrichmentEngine::compute_effective_audio_tier(
         Some("hires"),

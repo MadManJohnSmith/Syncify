@@ -45,34 +45,43 @@ async function setup() {
 }
 
 describe('migration batch safety and responsive layout', () => {
-  it('never writes a multi-destination batch with only one destination previewed', async () => {
-    resetMocks()
-    const { wrapper, next, writes } = await setup()
-    await wrapper.find('[data-service-id="qobuz"]').trigger('click')
-    await wrapper.find('[data-service-id="tidal"]').trigger('click')
-    await next()
-    expect(wrapper.find('[data-testid="preview-total"]').text()).toBe('3')
-    await next()
-    expect(wrapper.find('[data-testid="batch-blocked"]').exists()).toBe(true)
-    await wrapper.find('[data-testid="start-transfer-btn"]').trigger('click')
-    await flushPromises()
-    expect(writes).not.toHaveBeenCalled()
-    wrapper.unmount()
-  })
-
-  it('requires explicit confirmation even after a single-account preview', async () => {
-    resetMocks()
-    const { wrapper, next, writes } = await setup()
-    await wrapper.find('[data-service-id="qobuz"]').trigger('click')
-    await next()
-    await next()
-    await wrapper.find('[data-testid="start-transfer-btn"]').trigger('click')
-    await flushPromises()
-    expect(writes).not.toHaveBeenCalled()
-    await wrapper.find('[data-testid="confirm-transfer"]').setValue(true)
-    await wrapper.find('[data-testid="start-transfer-btn"]').trigger('click')
-    await flushPromises()
-    expect(writes).toHaveBeenCalledTimes(1)
-    wrapper.unmount()
+  it.each([
+    {
+      name: 'multi-destino sin preview',
+      run: async () => {
+        resetMocks()
+        const { wrapper, next, writes } = await setup()
+        await wrapper.find('[data-service-id="qobuz"]').trigger('click')
+        await wrapper.find('[data-service-id="tidal"]').trigger('click')
+        await next()
+        expect(wrapper.find('[data-testid="preview-total"]').text()).toBe('3')
+        await next()
+        expect(wrapper.find('[data-testid="batch-blocked"]').exists()).toBe(true)
+        await wrapper.find('[data-testid="start-transfer-btn"]').trigger('click')
+        await flushPromises()
+        expect(writes).not.toHaveBeenCalled()
+        wrapper.unmount()
+      },
+    },
+    {
+      name: 'un destino exige confirmación',
+      run: async () => {
+        resetMocks()
+        const { wrapper, next, writes } = await setup()
+        await wrapper.find('[data-service-id="qobuz"]').trigger('click')
+        await next()
+        await next()
+        await wrapper.find('[data-testid="start-transfer-btn"]').trigger('click')
+        await flushPromises()
+        expect(writes).not.toHaveBeenCalled()
+        await wrapper.find('[data-testid="confirm-transfer"]').setValue(true)
+        await wrapper.find('[data-testid="start-transfer-btn"]').trigger('click')
+        await flushPromises()
+        expect(writes).toHaveBeenCalledTimes(1)
+        wrapper.unmount()
+      },
+    },
+  ])('requires explicit confirmation even after a single-account preview: $name', async ({ run }) => {
+    await run()
   })
 })

@@ -175,56 +175,53 @@ describe('S121 P0 Path Consistency & Validation Suite', () => {
     expect(backendDb.dl_retry_delay).toBeUndefined()
   })
 
-  it('verifies S124A: unmounted microSD reports unavailable status and retains last valid path', async () => {
+  it.each([
+    { name: 'microSD desmontada conserva la ultima ruta valida', kind: 'browse' },
+    { name: 'SettingsGeneral revierte sin guardar', kind: 'general' },
+    { name: 'SettingsDownloads revierte sin guardar', kind: 'downloads' },
+  ])('verifies S124A: unmounted microSD reports unavailable status and retains last valid path ($name)', async ({ kind }) => {
     const download = useDownloadSettings()
     await download.loadSettings()
 
     expect(download.lastValidLibraryRoot.value).toBe('D:\\LosslessMusic\\Syncify')
 
-    // Simulate selecting an unmounted microSD drive (Z:\)
-    vi.mocked(open).mockResolvedValueOnce('Z:\\MicroSD\\Music')
+    if (kind === 'browse') {
+      // Simulate selecting an unmounted microSD drive (Z:\)
+      vi.mocked(open).mockResolvedValueOnce('Z:\\MicroSD\\Music')
 
-    const chosen = await download.browseDownloadDirectory()
-    // browseDownloadDirectory returns null on invalid/unmounted path and keeps previous library_root
-    expect(chosen).toBeNull()
-    expect(download.downloadDto.library_root).toBe('D:\\LosslessMusic\\Syncify')
-    expect(download.downloadDto.path_status).toBe('unavailable')
+      const chosen = await download.browseDownloadDirectory()
+      // browseDownloadDirectory returns null on invalid/unmounted path and keeps previous library_root
+      expect(chosen).toBeNull()
+      expect(download.downloadDto.library_root).toBe('D:\\LosslessMusic\\Syncify')
+      expect(download.downloadDto.path_status).toBe('unavailable')
 
-    // Direct validation of unmounted drive
-    const unmountedVal = await download.validateDirectory('Z:\\MicroSD\\Music')
-    expect(unmountedVal.valid).toBe(false)
-    expect(unmountedVal.drive_mounted).toBe(false)
-  })
+      // Direct validation of unmounted drive
+      const unmountedVal = await download.validateDirectory('Z:\\MicroSD\\Music')
+      expect(unmountedVal.valid).toBe(false)
+      expect(unmountedVal.drive_mounted).toBe(false)
+      return
+    }
 
-  it('TASK-10: SettingsGeneral blocks invalid path and reverts to lastValidLibraryRoot without saving', async () => {
-    const download = useDownloadSettings()
-    const general = useGeneralSettings()
-    await download.loadSettings()
-    await general.loadSettings()
+    if (kind === 'general') {
+      const general = useGeneralSettings()
+      await general.loadSettings()
 
-    expect(download.lastValidLibraryRoot.value).toBe('D:\\LosslessMusic\\Syncify')
+      const wrapper = mount(SettingsGeneral)
+      await wrapper.vm.$nextTick()
 
-    const wrapper = mount(SettingsGeneral)
-    await wrapper.vm.$nextTick()
+      const dlSelector = wrapper.findComponent(PathSelector)
+      expect(dlSelector.exists()).toBe(true)
 
-    const dlSelector = wrapper.findComponent(PathSelector)
-    expect(dlSelector.exists()).toBe(true)
+      // Trigger change with unmounted path (Z:\InvalidDrive)
+      await dlSelector.vm.$emit('change', 'Z:\\InvalidDrive\\Music')
+      await wrapper.vm.$nextTick()
 
-    // Trigger change with unmounted path (Z:\InvalidDrive)
-    await dlSelector.vm.$emit('change', 'Z:\\InvalidDrive\\Music')
-    await wrapper.vm.$nextTick()
-
-    // It should revert generalSettings.settings.download_dir to last valid path
-    expect(general.settings.download_dir).toBe('D:\\LosslessMusic\\Syncify')
-    // Backend DB should not have been updated with invalid path
-    expect(backendDb.download_dir).toBe('D:\\LosslessMusic\\Syncify')
-  })
-
-  it('TASK-10: SettingsDownloads blocks invalid path and reverts to lastValidLibraryRoot without saving', async () => {
-    const download = useDownloadSettings()
-    await download.loadSettings()
-
-    expect(download.lastValidLibraryRoot.value).toBe('D:\\LosslessMusic\\Syncify')
+      // It should revert generalSettings.settings.download_dir to last valid path
+      expect(general.settings.download_dir).toBe('D:\\LosslessMusic\\Syncify')
+      // Backend DB should not have been updated with invalid path
+      expect(backendDb.download_dir).toBe('D:\\LosslessMusic\\Syncify')
+      return
+    }
 
     const wrapper = mount(SettingsDownloads)
     await wrapper.vm.$nextTick()

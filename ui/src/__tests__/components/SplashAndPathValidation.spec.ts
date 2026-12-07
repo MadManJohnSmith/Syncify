@@ -94,43 +94,27 @@ describe('PathSelector.vue Robust Filesystem & IPC Validation (TASK-64)', () => 
     vi.restoreAllMocks()
   })
 
-  it('rejects empty paths with validation message', async () => {
+  it.each([
+    ['', 'Path is required'],
+    ['/music/' + 'a'.repeat(260), 'Path exceeds 255 characters'],
+  ])('rejects invalid path %s with validation message', async (path, message) => {
     const wrapper = mount(PathSelector, {
       props: {
         label: 'Music Library',
-        modelValue: '',
+        modelValue: path,
       },
     })
 
     const vm = wrapper.vm as any
-    const isValid = await vm.validatePath('')
+    const isValid = await vm.validatePath(path)
 
     expect(isValid).toBe(false)
     expect(vm.validationStatus).toEqual({
       valid: false,
-      message: 'Path is required',
+      message,
     })
     await nextTick()
-    expect(wrapper.text()).toContain('Path is required')
-  })
-
-  it('rejects paths exceeding 255 characters', async () => {
-    const wrapper = mount(PathSelector, {
-      props: {
-        label: 'Music Library',
-        modelValue: '/var/music',
-      },
-    })
-
-    const vm = wrapper.vm as any
-    const longPath = '/music/' + 'a'.repeat(260)
-    const isValid = await vm.validatePath(longPath)
-
-    expect(isValid).toBe(false)
-    expect(vm.validationStatus).toEqual({
-      valid: false,
-      message: 'Path exceeds 255 characters',
-    })
+    expect(wrapper.text()).toContain(message)
   })
 
   it('rejects relative path sequences without calling backend IPC', async () => {
@@ -203,6 +187,8 @@ describe('PathSelector.vue Robust Filesystem & IPC Validation (TASK-64)', () => 
     await flushPromises()
 
     // Since the path is not writable/valid, 'change' must NOT be emitted
+    const vm = wrapper.vm as any
+    expect(vm.validationStatus).toEqual({ valid: false, message: 'Directory is not writable' })
     expect(wrapper.emitted('change')).toBeFalsy()
   })
 })

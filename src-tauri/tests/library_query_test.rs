@@ -16,8 +16,8 @@ use sqlx::SqlitePool;
 use syncify_tauri_lib::commands::library::restore_track_from_quarantine_inner;
 use syncify_tauri_lib::commands::library_query::{
     get_track_detail, query_library, query_library_counts, query_plan, CollectionFilter,
-    DownloadStatusFilter, DuplicatesFilter, LibraryQuery, LibrarySortKey, QualityBucketFilter,
-    QuarantineMode, SortDirection,
+    DownloadStatusFilter, DuplicatesFilter, LibraryQuery, LibraryQueryCounts, LibrarySortKey,
+    QualityBucketFilter, QuarantineMode, SortDirection,
 };
 
 /// Crea un pool `:memory:` recién migrado.
@@ -231,12 +231,101 @@ async fn una_fila_por_track_y_pertenencia_viva() {
 // ==========================================================================
 
 #[tokio::test]
-async fn dimension_favoritos() {
+async fn dimensiones_de_filtro_y_orden_en_tabla() {
     let pool = seed().await;
-    let mut query = q();
-    query.favorites_only = true;
-    // T4 es is_favorite pero no tiene pertenencia viva: no entra.
-    assert_eq!(ids(&pool, query).await, vec![1]);
+
+    enum Expected {
+        Ids(Vec<i64>),
+        MetadataScoreLeading,
+    }
+
+    struct Case {
+        name: &'static str,
+        configure: fn(&mut LibraryQuery),
+        expected: Expected,
+    }
+
+    let cases = vec![
+        Case {
+            name: "favoritos: T4 es is_favorite pero sin pertenencia viva, no entra",
+            configure: |q| q.favorites_only = true,
+            expected: Expected::Ids(vec![1]),
+        },
+        Case {
+            name: "genero: OR dentro de la lista",
+            configure: |q| q.genre = vec!["Rock".into(), "Jazz".into()],
+            expected: Expected::Ids(vec![2, 1, 3, 6]),
+        },
+        Case {
+            name: "en playlist: solo las que estan en alguna",
+            configure: |q| q.in_playlists = Some(true),
+            expected: Expected::Ids(vec![5, 2]),
+        },
+        Case {
+            name: "en playlist: solo las que no estan",
+            configure: |q| q.in_playlists = Some(false),
+            expected: Expected::Ids(vec![1, 3, 6]),
+        },
+        Case {
+            name: "calidad: Hi-Res",
+            configure: |q| q.quality_buckets = vec![QualityBucketFilter::HiRes],
+            expected: Expected::Ids(vec![1]),
+        },
+        Case {
+            name: "calidad: Lossy sin descargas lossy",
+            configure: |q| q.quality_buckets = vec![QualityBucketFilter::Lossy],
+            expected: Expected::Ids(vec![]),
+        },
+        Case {
+            name: "orden titulo NOCASE desc",
+            configure: |q| {
+                q.sort = LibrarySortKey::Title;
+                q.direction = SortDirection::Desc;
+            },
+            // Sunrise > Storm > River > Island > Echoes (NOCASE desc).
+            expected: Expected::Ids(vec![1, 6, 3, 2, 5]),
+        },
+        Case {
+            name: "orden duracion asc con nulos al final",
+            configure: |q| {
+                q.sort = LibrarySortKey::Duration;
+                q.direction = SortDirection::Asc;
+            },
+            // T2 sin duración al final; el resto ascendente: Storm(150k),
+            // River(180k), Sunrise(200k), Echoes(240k).
+            expected: Expected::Ids(vec![6, 3, 1, 5, 2]),
+        },
+        Case {
+            name: "orden metadata score desc",
+            configure: |q| {
+                q.sort = LibrarySortKey::MetadataScore;
+                q.direction = SortDirection::Desc;
+            },
+            // T1 tiene título, artista, álbum y cover; debe encabezar a las
+            // pistas sin álbum.
+            expected: Expected::MetadataScoreLeading,
+        },
+    ];
+
+    for case in cases {
+        let mut query = q();
+        (case.configure)(&mut query);
+        match case.expected {
+            Expected::Ids(expected) => {
+                assert_eq!(ids(&pool, query).await, expected, "caso: {}", case.name)
+            }
+            Expected::MetadataScoreLeading => {
+                let result = query_library(&pool, query).await.unwrap();
+                assert_eq!(result.tracks[0].id, 1, "caso: {}", case.name);
+                assert!(
+                    result.tracks[0].metadata_score.unwrap()
+                        > result.tracks.last().unwrap().metadata_score.unwrap(),
+                    "caso: {}",
+                    case.name
+                );
+            }
+        }
+    }
 }
 
 #[tokio::test]
@@ -285,36 +374,6 @@ async fn dimension_colecciones() {
     // Orden DateAdded DESC: T3 (respaldo created_at 2025-12-01) delante de
     // T6 (le con centinela '' → bloque de nulos al final).
     assert_eq!(ids(&pool, query).await, vec![3, 6]);
-}
-
-#[tokio::test]
-async fn dimension_genero_or_dentro_de_lista() {
-    let pool = seed().await;
-    let mut query = q();
-    query.genre = vec!["Rock".into(), "Jazz".into()];
-    assert_eq!(ids(&pool, query).await, vec![2, 1, 3, 6]);
-}
-
-#[tokio::test]
-async fn dimension_en_playlist() {
-    let pool = seed().await;
-    let mut query = q();
-    query.in_playlists = Some(true);
-    assert_eq!(ids(&pool, query).await, vec![5, 2]);
-    let mut query = q();
-    query.in_playlists = Some(false);
-    assert_eq!(ids(&pool, query).await, vec![1, 3, 6]);
-}
-
-#[tokio::test]
-async fn dimension_calidad() {
-    let pool = seed().await;
-    let mut query = q();
-    query.quality_buckets = vec![QualityBucketFilter::HiRes];
-    assert_eq!(ids(&pool, query).await, vec![1]);
-    let mut query = q();
-    query.quality_buckets = vec![QualityBucketFilter::Lossy];
-    assert!(ids(&pool, query).await.is_empty());
 }
 
 /// L14 (#109): fixture de los cinco estados + los tres buckets de calidad.
@@ -532,43 +591,6 @@ async fn direccion_solo_en_la_clave_primaria_y_desempates_estables() {
     assert_eq!(ids(&pool, query).await, vec![3, 6, 5, 2, 1]);
 }
 
-#[tokio::test]
-async fn orden_titulo_nocase() {
-    let pool = seed().await;
-    let mut query = q();
-    query.sort = LibrarySortKey::Title;
-    query.direction = SortDirection::Desc;
-    // Sunrise > Storm > River > Island > Echoes (NOCASE desc).
-    assert_eq!(ids(&pool, query).await, vec![1, 6, 3, 2, 5]);
-}
-
-#[tokio::test]
-async fn orden_duracion_con_nulos_al_final() {
-    let pool = seed().await;
-    let mut query = q();
-    query.sort = LibrarySortKey::Duration;
-    query.direction = SortDirection::Asc;
-    // T2 sin duración al final; el resto ascendente: Storm(150k), River(180k),
-    // Sunrise(200k), Echoes(240k).
-    assert_eq!(ids(&pool, query).await, vec![6, 3, 1, 5, 2]);
-}
-
-#[tokio::test]
-async fn orden_metadata_score() {
-    let pool = seed().await;
-    let mut query = q();
-    query.sort = LibrarySortKey::MetadataScore;
-    query.direction = SortDirection::Desc;
-    // T1 tiene álbum + ISRC-agnostico: título, artista, álbum, cover y año
-    // ausente; debe encabezar a las pistas sin álbum.
-    let result = query_library(&pool, query).await.unwrap();
-    assert_eq!(result.tracks[0].id, 1);
-    assert!(
-        result.tracks[0].metadata_score.unwrap()
-            > result.tracks.last().unwrap().metadata_score.unwrap()
-    );
-}
-
 // ==========================================================================
 // Paginación
 // ==========================================================================
@@ -601,13 +623,13 @@ async fn paginacion_offset_limit_y_total_independiente() {
     let counts = query_library_counts(&pool, q()).await.unwrap();
     assert_eq!(counts.total, 5);
 
-    // Concatenar páginas no duplica ni pierde filas.
+    // Concatenar páginas no duplica ni pierde filas: sin deduplicar, una
+    // página solapada o perdida cambia el recuento.
     let mut all: Vec<i64> = Vec::new();
     for page in [page1, page2, page3] {
         all.extend(page.tracks.iter().map(|t| t.id));
     }
     all.sort_unstable();
-    all.dedup();
     assert_eq!(all.len(), 5);
 }
 
@@ -642,10 +664,47 @@ async fn contadores_se_piden_aparte_y_no_dependen_de_la_pagina() {
     let mut query = q();
     query.offset = 2;
     // El resultado de la página ya no tiene el campo `counts` (el contrato
-    // lo eliminó en #619); el comando aparte devuelve los mismos valores
-    // aunque la consulta venga paginada.
+    // lo eliminó en #619); el comando aparte devuelve TODOS los contadores
+    // iguales que la consulta sin paginar.
     let counts = query_library_counts(&pool, query).await.unwrap();
-    assert_eq!(counts.total, 5);
+    let unpaginated = query_library_counts(&pool, q()).await.unwrap();
+
+    let scalar = |c: &LibraryQueryCounts| {
+        (
+            c.total,
+            c.favorites,
+            c.downloaded,
+            c.in_playlists,
+            c.albums,
+            c.artists,
+            c.duplicates,
+            c.quarantine,
+        )
+    };
+    assert_eq!(scalar(&counts), scalar(&unpaginated));
+
+    let by_service = |c: &LibraryQueryCounts| {
+        c.by_service
+            .iter()
+            .map(|s| (s.service_id, s.service_name.clone(), s.count))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(by_service(&counts), by_service(&unpaginated));
+
+    let by_account = |c: &LibraryQueryCounts| {
+        c.by_account
+            .iter()
+            .map(|a| {
+                (
+                    a.account_id,
+                    a.display_name.clone(),
+                    a.service_name.clone(),
+                    a.count,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(by_account(&counts), by_account(&unpaginated));
 }
 
 // ==========================================================================

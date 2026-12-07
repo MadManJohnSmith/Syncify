@@ -890,20 +890,25 @@ pub async fn resolve_metadata_reviews(
 mod tests {
     use super::{artista_de_edicion, ArtistaDeEdicion};
 
-    /// Un campo vacío no crea un artista: se guarda el resto y no se toca el
-    /// actual. Antes abortaba dentro del trigger de la migración 0079 y
-    /// bloqueaba cualquier edición de la pista.
+    /// Un campo vacío no crea un artista y un nombre que el esquema rechaza se
+    /// explica antes de tocar la base (antes el vacío abortaba dentro del
+    /// trigger de la migración 0079 y bloqueaba cualquier edición).
     #[test]
-    fn un_artista_vacio_no_bloquea_el_guardado() {
-        assert_eq!(artista_de_edicion(""), Ok(ArtistaDeEdicion::SinCambios));
-        assert_eq!(artista_de_edicion("   "), Ok(ArtistaDeEdicion::SinCambios));
-    }
-
-    /// Un nombre que el esquema rechaza se explica antes de tocar la base.
-    #[test]
-    fn un_artista_que_el_esquema_rechaza_tiene_motivo() {
-        let error = artista_de_edicion("Unknown Artist").unwrap_err();
-        assert!(error.contains("«Unknown Artist»"), "motivo claro: {error}");
-        assert!(artista_de_edicion("Unknown").is_err());
+    fn un_artista_de_edicion_se_valida_antes_de_tocar_la_base() {
+        let cases: &[(&str, Result<ArtistaDeEdicion, &str>)] = &[
+            ("", Ok(ArtistaDeEdicion::SinCambios)),
+            ("   ", Ok(ArtistaDeEdicion::SinCambios)),
+            ("Unknown Artist", Err("«Unknown Artist»")),
+            ("Unknown", Err("Unknown")),
+        ];
+        for (input, expected) in cases {
+            match (artista_de_edicion(input), expected) {
+                (Ok(got), Ok(want)) => assert_eq!(&got, want, "«{input}»"),
+                (Err(msg), Err(fragment)) => {
+                    assert!(msg.contains(fragment), "«{input}»: motivo claro: {msg}")
+                }
+                (got, want) => panic!("«{input}»: esperaba {want:?}, obtuve {got:?}"),
+            }
+        }
     }
 }

@@ -110,11 +110,22 @@ describe('LibraryTabRoutes — armazón de pestañas (L03 #100)', () => {
 
     it('volver a pistas desde la pestaña de duplicados restaura la vista de biblioteca', async () => {
         const { wrapper, router } = await mountAt('/library/duplicates');
+        const calls: string[] = [];
+        const handler = libraryHandler();
+        mockInvoke((cmd) => {
+            calls.push(cmd);
+            return handler(cmd);
+        });
         await wrapper.find('[data-testid="library-tab-tracks"]').trigger('click');
         await waitForNavigation(router, '/library');
         expect(router.currentRoute.value.path).toBe('/library');
         expect(wrapper.find('[data-testid="library-tabs"]').exists()).toBe(true);
         expect(wrapper.find('[data-testid="library-chips"]').exists()).toBe(true);
+        // No basta con los contenedores: la lista de pistas se vuelve a cargar.
+        expect(calls).toContain('query_library');
+        const rows = wrapper.findAll('.track-row');
+        expect(rows.length).toBeGreaterThan(0);
+        expect(rows[0].text()).toContain('Track 1');
     });
 
     it('cambiar a una pestaña de armazón conserva el texto y descarta las dimensiones de pista', async () => {
