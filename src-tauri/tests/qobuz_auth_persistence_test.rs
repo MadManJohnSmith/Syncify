@@ -72,44 +72,6 @@ async fn insert_qobuz_account_with_token(
 
 // ── Tests ──────────────────────────────────────────────────────────────────
 
-/// After a 401 mid-flight `mark_account_credentials_invalid` flips the flag,
-/// and auth status then returns `requires_auth`.
-#[tokio::test]
-async fn test_401_marks_credentials_invalid_and_requires_auth() {
-    let pool = setup_test_db().await;
-
-    let viable_token = "b1c2d3e4f5a6b1c2d3e4f5a6b1c2d3e4";
-    insert_qobuz_account_with_token(&pool, viable_token, "Auth Test User").await;
-
-    // Confirm we start as connected_valid
-    let before = perform_get_service_auth_status(&pool, "qobuz", None)
-        .await
-        .unwrap();
-    assert_eq!(before.status, "connected_valid");
-
-    // Simulate HTTP 401 received mid-flight
-    let rows = mark_account_credentials_invalid(
-        &pool,
-        "qobuz",
-        "HTTP 401: User authentication required",
-        None,
-    )
-    .await
-    .expect("marking invalid must not fail");
-    assert_eq!(rows, 1, "exactly one row should have been updated");
-
-    // Auth status must now be requires_auth
-    let after = perform_get_service_auth_status(&pool, "qobuz", None)
-        .await
-        .unwrap();
-    assert_eq!(
-        after.status, "requires_auth",
-        "after 401 status must be requires_auth, got: {}",
-        after.status
-    );
-    assert!(!after.is_authenticated);
-}
-
 /// Re-login after a 401: updating `credentials_invalid = 0` and writing fresh
 /// credentials restores `connected_valid`.
 #[tokio::test]
@@ -129,7 +91,18 @@ async fn test_relogin_after_401_restores_connected_valid() {
     .await
     .unwrap();
 
-    // Simulate re-login: write new token and clear credentials_invalid
+    // Tras el 401 el estado es requires_auth.
+    let after_401 = perform_get_service_auth_status(&pool, "qobuz", None)
+        .await
+        .unwrap();
+    assert_eq!(
+        after_401.status, "requires_auth",
+        "tras el 401 debe ser requires_auth, no {}",
+        after_401.status
+    );
+    assert!(!after_401.is_authenticated);
+
+    // Escribir credenciales nuevas NO basta mientras credentials_invalid siga a 1.
     let new_token = "d1e2f3a4b5c6d1e2f3a4b5c6d1e2f3a4";
     let new_creds = serde_json::json!({
         "user_auth_token": new_token,
@@ -139,18 +112,33 @@ async fn test_relogin_after_401_restores_connected_valid() {
     .to_string();
     let new_encrypted = crypto::encrypt(&new_creds).unwrap();
 
+    sqlx::query("UPDATE accounts SET credentials_json = ? WHERE id = ?")
+        .bind(&new_encrypted)
+        .bind(account_id)
+        .execute(&pool)
+        .await
+        .expect("credential rewrite must succeed");
+
+    let still_invalid = perform_get_service_auth_status(&pool, "qobuz", None)
+        .await
+        .unwrap();
+    assert_eq!(
+        still_invalid.status, "requires_auth",
+        "con credentials_invalid=1 el estado sigue siendo requires_auth"
+    );
+    assert!(!still_invalid.is_authenticated);
+
+    // Solo al limpiar credentials_invalid vuelve connected_valid.
     sqlx::query(
         r#"
         UPDATE accounts
-        SET credentials_json     = ?,
-            credentials_invalid  = 0,
+        SET credentials_invalid  = 0,
             invalid_reason       = NULL,
             last_auth_error      = NULL,
             is_active            = 1
         WHERE id = ?
         "#,
     )
-    .bind(&new_encrypted)
     .bind(account_id)
     .execute(&pool)
     .await
@@ -246,8 +234,14 @@ async fn test_mark_invalid_does_not_affect_other_services() {
     // Insert Qobuz account
     insert_qobuz_account_with_token(&pool, "f1a2b3c4d5e6f1a2b3c4d5e6f1a2b3c4", "Qobuz User").await;
 
+    // Antes del 401 qobuz está conectado y válido.
+    let before = perform_get_service_auth_status(&pool, "qobuz", None)
+        .await
+        .unwrap();
+    assert_eq!(before.status, "connected_valid");
+
     // Mark only Qobuz invalid
-    mark_account_credentials_invalid(
+    let rows = mark_account_credentials_invalid(
         &pool,
         "qobuz",
         "HTTP 401: User authentication required",
@@ -255,6 +249,7 @@ async fn test_mark_invalid_does_not_affect_other_services() {
     )
     .await
     .unwrap();
+    assert_eq!(rows, 1, "exactly one row should have been updated");
 
     // Spotify account must remain untouched
     let spotify_invalid: i64 = sqlx::query_scalar(

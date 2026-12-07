@@ -686,40 +686,86 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn http_failure_is_not_cached() {
-        let server = start_server_with(2, Duration::ZERO, vec![(503, b""), (200, COVER)]).await;
-        let url = format!("{}/album.png", server.base);
-        let cache = CoverCache::new();
-        let client = Client::new();
-        let identity = CoverIdentity::new("test", 7, "album-1").unwrap();
-        let first = cache.fetch(&client, &url, Some(&identity), None).await;
-        assert!(matches!(first, Err(CoverError::Http(status)) if status.as_u16() == 503));
-        let second = cache
-            .fetch(&client, &url, Some(&identity), None)
-            .await
-            .unwrap();
-        assert_eq!(second.bytes.as_ref(), COVER);
-        assert!(!second.cache_hit);
-        assert_eq!(server.requests.load(Ordering::SeqCst), 2);
-    }
+    async fn fetch_errors_are_not_cached() {
+        enum Second {
+            Cover,
+            CoverNotCached,
+            TooLarge,
+        }
+        struct Case {
+            name: &'static str,
+            responses: Vec<(u16, &'static [u8])>,
+            max_cover_bytes: Option<usize>,
+            first_error: fn(&CoverError) -> bool,
+            second: Second,
+        }
+        let cases = [
+            Case {
+                name: "HTTP 503 no se cachea",
+                responses: vec![(503, b""), (200, COVER)],
+                max_cover_bytes: None,
+                first_error: |e| matches!(e, CoverError::Http(status) if status.as_u16() == 503),
+                second: Second::CoverNotCached,
+            },
+            Case {
+                name: "payload vacío no se cachea",
+                responses: vec![(200, b""), (200, COVER)],
+                max_cover_bytes: None,
+                first_error: |e| matches!(e, CoverError::Empty),
+                second: Second::Cover,
+            },
+            Case {
+                name: "payload demasiado grande se rechaza y no se cachea",
+                responses: vec![(200, COVER), (200, COVER)],
+                max_cover_bytes: Some(COVER.len().saturating_sub(1)),
+                first_error: |e| matches!(e, CoverError::TooLarge { .. }),
+                second: Second::TooLarge,
+            },
+        ];
 
-    #[tokio::test]
-    async fn empty_payload_is_not_cached() {
-        let server = start_server_with(2, Duration::ZERO, vec![(200, b""), (200, COVER)]).await;
-        let url = format!("{}/album.png", server.base);
-        let cache = CoverCache::new();
-        let client = Client::new();
-        let identity = CoverIdentity::new("test", 7, "album-1").unwrap();
-        assert!(matches!(
-            cache.fetch(&client, &url, Some(&identity), None).await,
-            Err(CoverError::Empty)
-        ));
-        let second = cache
-            .fetch(&client, &url, Some(&identity), None)
-            .await
-            .unwrap();
-        assert_eq!(second.bytes.as_ref(), COVER);
-        assert_eq!(server.requests.load(Ordering::SeqCst), 2);
+        for case in cases {
+            let server = start_server_with(2, Duration::ZERO, case.responses).await;
+            let url = format!("{}/album.png", server.base);
+            let cache = match case.max_cover_bytes {
+                Some(max) => {
+                    CoverCache::with_limits(Duration::from_secs(60), 4, 1024, max, MAX_IN_FLIGHT)
+                }
+                None => CoverCache::new(),
+            };
+            let client = Client::new();
+            let identity = CoverIdentity::new("test", 7, "album-1").unwrap();
+
+            let first = cache.fetch(&client, &url, Some(&identity), None).await;
+            assert!(
+                first.as_ref().err().is_some_and(|e| (case.first_error)(e)),
+                "{}: primer intento inesperado",
+                case.name
+            );
+
+            match &case.second {
+                Second::Cover | Second::CoverNotCached => {
+                    let second = cache
+                        .fetch(&client, &url, Some(&identity), None)
+                        .await
+                        .unwrap();
+                    assert_eq!(second.bytes.as_ref(), COVER, "{}", case.name);
+                    if matches!(case.second, Second::CoverNotCached) {
+                        assert!(!second.cache_hit, "{}", case.name);
+                    }
+                }
+                Second::TooLarge => {
+                    assert!(
+                        matches!(
+                            cache.fetch(&client, &url, Some(&identity), None).await,
+                            Err(CoverError::TooLarge { .. })
+                        ),
+                        "{}",
+                        case.name
+                    );
+                }
+            }
+            assert_eq!(server.requests.load(Ordering::SeqCst), 2, "{}", case.name);
+        }
     }
 
     #[tokio::test]
@@ -801,27 +847,5 @@ mod tests {
             .unwrap();
         assert!(!refetched.cache_hit);
         assert_eq!(server.requests.load(Ordering::SeqCst), 3);
-    }
-
-    #[tokio::test]
-    async fn oversized_payload_is_rejected_and_not_cached() {
-        let server = start_server(2).await;
-        let url = format!("{}/album.png", server.base);
-        let cache = CoverCache::with_limits(
-            Duration::from_secs(60),
-            4,
-            1024,
-            COVER.len().saturating_sub(1),
-            MAX_IN_FLIGHT,
-        );
-        let client = Client::new();
-        let identity = CoverIdentity::new("test", 7, "album-1").unwrap();
-        for _ in 0..2 {
-            assert!(matches!(
-                cache.fetch(&client, &url, Some(&identity), None).await,
-                Err(CoverError::TooLarge { .. })
-            ));
-        }
-        assert_eq!(server.requests.load(Ordering::SeqCst), 2);
     }
 }

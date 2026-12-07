@@ -72,115 +72,113 @@ async fn test_unchecked_historical_source_is_unknown_unchecked() {
 }
 
 #[tokio::test]
-async fn test_check_availability_stale_404() {
-    let db = setup_test_db().await;
+async fn test_check_availability_outcomes() {
+    struct Case {
+        name: &'static str,
+        title: &'static str,
+        service_id: i64,
+        service_name: Option<&'static str>,
+        service_track_id: &'static str,
+        expected_status: &'static str,
+        reason_contains: &'static str,
+        assert_last_checked: bool,
+        assert_persisted: bool,
+    }
+    let cases = [
+        Case {
+            name: "stale 404",
+            title: "Stale Track",
+            service_id: 2,
+            service_name: Some("qobuz"),
+            service_track_id: "stale_404_track",
+            expected_status: "stale_404",
+            reason_contains: "404",
+            assert_last_checked: true,
+            assert_persisted: true,
+        },
+        Case {
+            name: "región no disponible",
+            title: "Geo Blocked Track",
+            service_id: 3,
+            service_name: Some("tidal"),
+            service_track_id: "region_locked_track",
+            expected_status: "region_unavailable",
+            reason_contains: "region",
+            assert_last_checked: false,
+            assert_persisted: false,
+        },
+        Case {
+            name: "requiere autenticación",
+            title: "Unauthenticated Track",
+            service_id: 3,
+            service_name: None,
+            service_track_id: "track_requires_auth_123",
+            expected_status: "requires_auth",
+            reason_contains: "auth",
+            assert_last_checked: false,
+            assert_persisted: false,
+        },
+    ];
 
-    let track_id: i64 = sqlx::query_scalar(
-        "INSERT INTO tracks (title, duration_ms) VALUES ('Stale Track', 180000) RETURNING id",
-    )
-    .fetch_one(&db)
-    .await
-    .unwrap();
+    for case in cases {
+        let db = setup_test_db().await;
 
-    // Insert source with 404 / stale indicator in service_track_id
-    sqlx::query(
-        "INSERT INTO track_sources (track_id, service_id, service_track_id, format, available, availability_status)
-         VALUES (?, 2, 'stale_404_track', 'FLAC', 1, 'unknown_unchecked')"
-    )
-    .bind(track_id)
-    .execute(&db)
-    .await
-    .unwrap();
+        let track_id: i64 = sqlx::query_scalar(
+            "INSERT INTO tracks (title, duration_ms) VALUES (?, 200000) RETURNING id",
+        )
+        .bind(case.title)
+        .fetch_one(&db)
+        .await
+        .unwrap();
 
-    // Perform check
-    let results: Vec<TrackSourceAvailability> =
-        perform_check_track_availability(&db, track_id, Some("qobuz".to_string()))
+        sqlx::query(
+            "INSERT INTO track_sources (track_id, service_id, service_track_id, format, available, availability_status)
+             VALUES (?, ?, ?, 'FLAC', 1, 'unknown_unchecked')",
+        )
+        .bind(track_id)
+        .bind(case.service_id)
+        .bind(case.service_track_id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+        let results: Vec<TrackSourceAvailability> =
+            perform_check_track_availability(&db, track_id, case.service_name.map(str::to_string))
+                .await
+                .unwrap();
+
+        assert_eq!(results.len(), 1, "{}", case.name);
+        let src = &results[0];
+        assert_eq!(
+            src.availability_status, case.expected_status,
+            "{}",
+            case.name
+        );
+        assert_eq!(src.available, 0, "{}", case.name);
+        assert!(
+            src.availability_reason
+                .as_ref()
+                .unwrap()
+                .contains(case.reason_contains),
+            "{}",
+            case.name
+        );
+        if case.assert_last_checked {
+            assert!(src.last_checked.is_some(), "{}", case.name);
+        }
+        if case.assert_persisted {
+            let db_status: (String, i64) = sqlx::query_as(
+                "SELECT availability_status, available FROM track_sources WHERE track_id = ? AND service_id = ?",
+            )
+            .bind(track_id)
+            .bind(case.service_id)
+            .fetch_one(&db)
             .await
             .unwrap();
-
-    assert_eq!(results.len(), 1);
-    let src = &results[0];
-    assert_eq!(src.availability_status, "stale_404");
-    assert_eq!(src.available, 0);
-    assert!(src.availability_reason.as_ref().unwrap().contains("404"));
-    assert!(src.last_checked.is_some());
-
-    // Verify DB persistence
-    let db_status: (String, i64) = sqlx::query_as(
-        "SELECT availability_status, available FROM track_sources WHERE track_id = ? AND service_id = 2"
-    )
-    .bind(track_id)
-    .fetch_one(&db)
-    .await
-    .unwrap();
-
-    assert_eq!(db_status.0, "stale_404");
-    assert_eq!(db_status.1, 0);
-}
-
-#[tokio::test]
-async fn test_check_availability_region_unavailable() {
-    let db = setup_test_db().await;
-
-    let track_id: i64 = sqlx::query_scalar(
-        "INSERT INTO tracks (title, duration_ms) VALUES ('Geo Blocked Track', 210000) RETURNING id",
-    )
-    .fetch_one(&db)
-    .await
-    .unwrap();
-
-    sqlx::query(
-        "INSERT INTO track_sources (track_id, service_id, service_track_id, format, available, availability_status)
-         VALUES (?, 3, 'region_locked_track', 'FLAC', 1, 'unknown_unchecked')"
-    )
-    .bind(track_id)
-    .execute(&db)
-    .await
-    .unwrap();
-
-    let results: Vec<TrackSourceAvailability> =
-        perform_check_track_availability(&db, track_id, Some("tidal".to_string()))
-            .await
-            .unwrap();
-
-    assert_eq!(results.len(), 1);
-    let src = &results[0];
-    assert_eq!(src.availability_status, "region_unavailable");
-    assert_eq!(src.available, 0);
-    assert!(src.availability_reason.as_ref().unwrap().contains("region"));
-}
-
-#[tokio::test]
-async fn test_check_availability_requires_auth() {
-    let db = setup_test_db().await;
-
-    let track_id: i64 = sqlx::query_scalar(
-        "INSERT INTO tracks (title, duration_ms) VALUES ('Unauthenticated Track', 220000) RETURNING id"
-    )
-    .fetch_one(&db)
-    .await
-    .unwrap();
-
-    // Insert source with no active accounts for Tidal (service_id = 3)
-    sqlx::query(
-        "INSERT INTO track_sources (track_id, service_id, service_track_id, format, available, availability_status)
-         VALUES (?, 3, 'track_requires_auth_123', 'FLAC', 1, 'unknown_unchecked')"
-    )
-    .bind(track_id)
-    .execute(&db)
-    .await
-    .unwrap();
-
-    let results: Vec<TrackSourceAvailability> =
-        perform_check_track_availability(&db, track_id, None)
-            .await
-            .unwrap();
-
-    assert_eq!(results.len(), 1);
-    let src = &results[0];
-    assert_eq!(src.availability_status, "requires_auth");
-    assert_eq!(src.available, 0);
-    assert!(src.availability_reason.as_ref().unwrap().contains("auth"));
+            assert_eq!(db_status.0, case.expected_status, "{}", case.name);
+            assert_eq!(db_status.1, 0, "{}", case.name);
+        }
+    }
 }
 
 #[tokio::test]

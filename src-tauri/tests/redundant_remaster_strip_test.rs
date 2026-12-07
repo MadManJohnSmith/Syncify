@@ -70,57 +70,27 @@ fn test_redundant_remaster_stripped_when_album_declares_remaster() {
         strip_redundant_remaster("Heroes - Remaster", "Heroes (Remastered)"),
         "Heroes"
     );
-}
 
-#[test]
-fn test_preservation_of_legitimate_variants() {
+    // Lado falso-positivo de la misma función: las variantes legítimas se
+    // conservan intactas aunque el álbum declare remaster.
     let remaster_album = "Heroes (2011 Remaster)";
-
-    // (Live)
-    assert_eq!(
-        strip_redundant_remaster("Heroes (Live)", remaster_album),
-        "Heroes (Live)"
-    );
-    assert_eq!(
-        strip_redundant_remaster("Heroes - Live", remaster_album),
-        "Heroes - Live"
-    );
-
-    // (Remix)
-    assert_eq!(
-        strip_redundant_remaster("Heroes (Remix)", remaster_album),
-        "Heroes (Remix)"
-    );
-    assert_eq!(
-        strip_redundant_remaster("Heroes - Remix", remaster_album),
-        "Heroes - Remix"
-    );
-
-    // (Radio Edit)
-    assert_eq!(
-        strip_redundant_remaster("Heroes (Radio Edit)", remaster_album),
-        "Heroes (Radio Edit)"
-    );
-    assert_eq!(
-        strip_redundant_remaster("Heroes - Radio Edit", remaster_album),
-        "Heroes - Radio Edit"
-    );
-
-    // (Acoustic)
-    assert_eq!(
-        strip_redundant_remaster("Heroes (Acoustic)", remaster_album),
-        "Heroes (Acoustic)"
-    );
-    assert_eq!(
-        strip_redundant_remaster("Heroes - Acoustic", remaster_album),
-        "Heroes - Acoustic"
-    );
-
-    // (Extended Mix)
-    assert_eq!(
-        strip_redundant_remaster("Heroes (Extended Mix)", remaster_album),
-        "Heroes (Extended Mix)"
-    );
+    for title in [
+        "Heroes (Live)",
+        "Heroes - Live",
+        "Heroes (Remix)",
+        "Heroes - Remix",
+        "Heroes (Radio Edit)",
+        "Heroes - Radio Edit",
+        "Heroes (Acoustic)",
+        "Heroes - Acoustic",
+        "Heroes (Extended Mix)",
+    ] {
+        assert_eq!(
+            strip_redundant_remaster(title, remaster_album),
+            title,
+            "{title}"
+        );
+    }
 }
 
 #[test]

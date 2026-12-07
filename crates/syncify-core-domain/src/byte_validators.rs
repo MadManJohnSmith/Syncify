@@ -542,6 +542,36 @@ mod tests {
             CoverType::StaticPng
         );
         assert_eq!(WebpByteValidator::detect_cover_type(b""), CoverType::None);
+
+        // WebP estático: cabecera RIFF/WEBP sin estructura VP8X animada.
+        assert_eq!(
+            WebpByteValidator::detect_cover_type(b"RIFF\x00\x00\x00\x00WEBP"),
+            CoverType::StaticWebp
+        );
+
+        // WebP animado: VP8X con el bit de animación y un frame ANMF.
+        let mut animated = Vec::new();
+        animated.extend_from_slice(b"RIFF");
+        animated.extend_from_slice(&0u32.to_le_bytes());
+        animated.extend_from_slice(b"WEBP");
+        animated.extend_from_slice(b"VP8X");
+        animated.extend_from_slice(&10u32.to_le_bytes());
+        animated.push(0x02); // animation flag
+        animated.extend_from_slice(&[0, 0, 0]); // reserved
+        animated.extend_from_slice(&[0x0F, 0x00, 0x00]); // canvas width - 1
+        animated.extend_from_slice(&[0x0F, 0x00, 0x00]); // canvas height - 1
+        animated.extend_from_slice(b"ANMF");
+        animated.extend_from_slice(&0u32.to_le_bytes());
+        assert_eq!(
+            WebpByteValidator::detect_cover_type(&animated),
+            CoverType::AnimatedWebp
+        );
+
+        // Basura: no se reconoce como portada.
+        assert_eq!(
+            WebpByteValidator::detect_cover_type(b"\x00\x01\x02\x03"),
+            CoverType::Unknown
+        );
     }
 
     #[test]
