@@ -604,33 +604,282 @@ INSERT INTO track_artists (track_id, artist_id, role) VALUES
     (5102, 5003, 'primary');
 "#;
 
+/// Los casos de reparación comparten el mismo arranque 0132→0133 y solo
+/// cambian la siembra y las aserciones.
 #[tokio::test]
-async fn el_upgrade_a_0133_no_parte_una_colaboracion_sin_testigos() {
-    let pool = new_pool().await;
-    apply_migrations_through(&pool, NEW_VERSION - 1).await;
-    sqlx::raw_sql(SEED_REPEATED_POSITION)
-        .execute(&pool)
-        .await
-        .expect("siembra");
-    apply_0133(&pool).await;
+async fn el_upgrade_a_0133_casos_de_reparacion() {
+    enum Caso {
+        ColaboracionSinTestigos,
+        DestinoConPosicionesOcupadas,
+        FavoritoPropioDeLaCompilacion,
+        FiltraStubsIncompatibles,
+        NoEligeOtraFilaFundida,
+        NoCopiaEnlaceQueBHabriaQuitado,
+    }
 
-    let tracks: Vec<(i64, i64)> = sqlx::query_as("SELECT id, album_id FROM tracks ORDER BY id")
-        .fetch_all(&pool)
-        .await
-        .expect("pistas");
-    assert_eq!(
-        tracks,
-        vec![(5101, 5100), (5102, 5100)],
-        "la colaboración A+B no prueba una fusión: las dos pistas se quedan"
-    );
+    let casos = [
+        (Caso::ColaboracionSinTestigos, SEED_REPEATED_POSITION),
+        (Caso::DestinoConPosicionesOcupadas, SEED_REUSED_POSITION),
+        (
+            Caso::FavoritoPropioDeLaCompilacion,
+            SEED_INDEPENDENT_FAVORITE,
+        ),
+        (Caso::FiltraStubsIncompatibles, SEED_INCOMPATIBLE_STUB),
+        (Caso::NoEligeOtraFilaFundida, SEED_FUSED_AS_TARGET),
+        (Caso::NoCopiaEnlaceQueBHabriaQuitado, SEED_STUB_WRONG_LINK),
+    ];
 
-    let albums: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM albums")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(albums, 1, "no se crea ningún álbum para C");
+    for (caso, seed) in casos {
+        let pool = new_pool().await;
+        apply_migrations_through(&pool, NEW_VERSION - 1).await;
+        sqlx::raw_sql(seed).execute(&pool).await.expect("siembra");
+        apply_0133(&pool).await;
 
-    assert_reapply_is_noop(&pool).await;
+        match caso {
+            Caso::ColaboracionSinTestigos => {
+                let tracks: Vec<(i64, i64)> =
+                    sqlx::query_as("SELECT id, album_id FROM tracks ORDER BY id")
+                        .fetch_all(&pool)
+                        .await
+                        .expect("pistas");
+                assert_eq!(
+                    tracks,
+                    vec![(5101, 5100), (5102, 5100)],
+                    "la colaboración A+B no prueba una fusión: las dos pistas se quedan"
+                );
+
+                let albums: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM albums")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                assert_eq!(albums, 1, "no se crea ningún álbum para C");
+            }
+            Caso::DestinoConPosicionesOcupadas => {
+                let a_hits: i64 = sqlx::query_scalar("SELECT album_id FROM tracks WHERE id = 5211")
+                    .fetch_one(&pool)
+                    .await
+                    .expect("pista A1");
+                let a_hits_two: i64 =
+                    sqlx::query_scalar("SELECT album_id FROM tracks WHERE id = 5212")
+                        .fetch_one(&pool)
+                        .await
+                        .expect("pista A2");
+                assert_ne!(
+                    a_hits, 5220,
+                    "el destino de A ya ocupa (1,1): el grupo crea un álbum nuevo"
+                );
+                assert_eq!(a_hits, a_hits_two, "el grupo de A se mueve unido");
+
+                let b_hits: i64 = sqlx::query_scalar("SELECT album_id FROM tracks WHERE id = 5213")
+                    .fetch_one(&pool)
+                    .await
+                    .expect("pista B1");
+                assert_eq!(b_hits, 5230, "sin conflicto de posición, B reutiliza 5230");
+
+                let live_first: i64 =
+                    sqlx::query_scalar("SELECT album_id FROM tracks WHERE id = 5241")
+                        .fetch_one(&pool)
+                        .await
+                        .expect("A de la primera fuente Live");
+                assert_eq!(
+                    live_first, 5260,
+                    "el primer grupo en orden reutiliza el destino libre"
+                );
+
+                let live_second: i64 =
+                    sqlx::query_scalar("SELECT album_id FROM tracks WHERE id = 5251")
+                        .fetch_one(&pool)
+                        .await
+                        .expect("A de la segunda fuente Live");
+                assert_ne!(
+                    live_second, 5260,
+                    "otro grupo ya reclamó (1,1) en el destino: este crea un álbum"
+                );
+                assert_ne!(live_second, live_first, "no comparten fila");
+                assert_ne!(live_second, 5250, "no se queda en la fila fundida");
+
+                let existing_a: Vec<i64> =
+                    sqlx::query_scalar("SELECT id FROM tracks WHERE album_id = 5220 ORDER BY id")
+                        .fetch_all(&pool)
+                        .await
+                        .expect("pistas del destino ocupado");
+                assert_eq!(
+                    existing_a,
+                    vec![5221],
+                    "el álbum ocupado conserva solo su propia pista"
+                );
+
+                let duplicate_positions: i64 = sqlx::query_scalar(
+                        "SELECT COUNT(*) FROM (
+                             SELECT album_id, COALESCE(disc_number, 1) AS disc, track_number, COUNT(*) AS n
+                             FROM tracks
+                             WHERE track_number IS NOT NULL
+                             GROUP BY album_id, disc, track_number
+                             HAVING n > 1
+                         )",
+                    )
+                    .fetch_one(&pool)
+                    .await
+                    .expect("posiciones duplicadas");
+                assert_eq!(
+                    duplicate_positions, 0,
+                    "ningún álbum queda con dos pistas en la misma posición"
+                );
+            }
+            Caso::FavoritoPropioDeLaCompilacion => {
+                let source: (i64, Option<String>) =
+                    sqlx::query_as("SELECT is_favorite, favorite_at FROM albums WHERE id = 5310")
+                        .fetch_one(&pool)
+                        .await
+                        .expect("fila origen");
+                assert_eq!(
+                    source,
+                    (1, Some("2026-01-05 00:00:00".to_string())),
+                    "el favorito propio de Various Artists se conserva"
+                );
+
+                let source_links: Vec<i64> = sqlx::query_scalar(
+                    "SELECT artist_id FROM album_artists WHERE album_id = 5310 ORDER BY artist_id",
+                )
+                .fetch_all(&pool)
+                .await
+                .expect("enlaces de la compilación");
+                assert_eq!(
+                    source_links,
+                    vec![5300],
+                    "la compilación vacía se queda solo con Various Artists"
+                );
+
+                let artist_favorites: Vec<(i64, i64)> = sqlx::query_as(
+                    "SELECT t.album_id, a.is_favorite
+                         FROM tracks t
+                         JOIN albums a ON a.id = t.album_id
+                         WHERE t.id IN (5311, 5312)
+                         ORDER BY t.id",
+                )
+                .fetch_all(&pool)
+                .await
+                .expect("favoritos de los álbumes de artista");
+                assert_eq!(
+                    artist_favorites.len(),
+                    2,
+                    "las dos pistas siguen existiendo tras el reparto"
+                );
+                assert_ne!(
+                    artist_favorites[0].0, artist_favorites[1].0,
+                    "A y B acaban en álbumes distintos: {artist_favorites:?}"
+                );
+                assert!(
+                    artist_favorites
+                        .iter()
+                        .all(|(album_id, _)| *album_id != 5310),
+                    "ninguna pista se queda en la fila fundida 5310: {artist_favorites:?}"
+                );
+                assert_eq!(
+                    artist_favorites
+                        .iter()
+                        .map(|(_, favorite)| *favorite)
+                        .collect::<Vec<_>>(),
+                    vec![1, 1],
+                    "los favoritos de A y B llegan a sus álbumes"
+                );
+            }
+            Caso::FiltraStubsIncompatibles => {
+                let merged_stub: Option<i64> =
+                    sqlx::query_scalar("SELECT id FROM albums WHERE id = 5510")
+                        .fetch_optional(&pool)
+                        .await
+                        .expect("stub con candidato compatible");
+                assert_eq!(
+                    merged_stub, None,
+                    "el stub se funde en el candidato compatible, no se queda por el incompatible"
+                );
+
+                let exact: (i64, Option<String>, Option<String>) = sqlx::query_as(
+                    "SELECT is_favorite, upc, spotify_id FROM albums WHERE id = 5530",
+                )
+                .fetch_one(&pool)
+                .await
+                .expect("candidato exacto");
+                assert_eq!(
+                    exact,
+                    (1, Some("UPC-STUB".to_string()), Some("sp-stub".to_string())),
+                    "gana el candidato que comparte UPC/spotify, no el de más pistas"
+                );
+
+                let incompatible_tracks: i64 =
+                    sqlx::query_scalar("SELECT COUNT(*) FROM tracks WHERE album_id = 5520")
+                        .fetch_one(&pool)
+                        .await
+                        .expect("pistas del incompatible");
+                assert_eq!(
+                    incompatible_tracks, 3,
+                    "el candidato incompatible conserva sus pistas"
+                );
+
+                let leftover: (i64, i64) =
+                        sqlx::query_as("SELECT is_stub, (SELECT COUNT(*) FROM tracks WHERE album_id = 5550) FROM albums WHERE id = 5550")
+                            .fetch_one(&pool)
+                            .await
+                            .expect("stub sin candidato compatible");
+                assert_eq!(
+                    leftover,
+                    (1, 0),
+                    "sin candidato compatible, el stub se queda tal cual"
+                );
+            }
+            Caso::NoEligeOtraFilaFundida => {
+                let a_first: i64 =
+                    sqlx::query_scalar("SELECT album_id FROM tracks WHERE id = 6011")
+                        .fetch_one(&pool)
+                        .await
+                        .expect("pista A1 de la primera fila fundida");
+                let a_second: i64 =
+                    sqlx::query_scalar("SELECT album_id FROM tracks WHERE id = 6021")
+                        .fetch_one(&pool)
+                        .await
+                        .expect("pista A1 de la segunda fila fundida");
+
+                assert_ne!(
+                    a_first, 6020,
+                    "la primera fila fundida no adopta la segunda como destino"
+                );
+                assert_ne!(
+                    a_second, 6010,
+                    "la segunda fila fundida no adopta la primera como destino"
+                );
+                assert_eq!(
+                    a_first, 6030,
+                    "se reutiliza el álbum sano de A, que tiene las posiciones libres"
+                );
+                assert_eq!(
+                    a_second, 6030,
+                    "el segundo grupo también reutiliza el álbum sano de A"
+                );
+            }
+            Caso::NoCopiaEnlaceQueBHabriaQuitado => {
+                let links: Vec<i64> = sqlx::query_scalar(
+                    "SELECT artist_id FROM album_artists WHERE album_id = 5910 ORDER BY artist_id",
+                )
+                .fetch_all(&pool)
+                .await
+                .expect("enlaces del destino");
+                assert_eq!(
+                    links,
+                    vec![5901, 5903],
+                    "no se copia el enlace de B que Section B quitaría; X y C sí"
+                );
+
+                let stub: Option<i64> = sqlx::query_scalar("SELECT id FROM albums WHERE id = 5920")
+                    .fetch_optional(&pool)
+                    .await
+                    .expect("stub");
+                assert_eq!(stub, None, "el stub se funde en A");
+            }
+        }
+
+        assert_reapply_is_noop(&pool).await;
+    }
 }
 
 /// Hallazgo 2: el álbum homónimo reutilizado no puede recibir una pista en un
@@ -687,87 +936,6 @@ INSERT INTO tracks (id, title, album_id, track_number, disc_number) VALUES
 INSERT INTO track_artists (track_id, artist_id, role) VALUES (5261, 5201, 'primary');
 "#;
 
-#[tokio::test]
-async fn el_upgrade_a_0133_no_reutiliza_un_destino_con_posiciones_ocupadas() {
-    let pool = new_pool().await;
-    apply_migrations_through(&pool, NEW_VERSION - 1).await;
-    sqlx::raw_sql(SEED_REUSED_POSITION)
-        .execute(&pool)
-        .await
-        .expect("siembra");
-    apply_0133(&pool).await;
-
-    let a_hits: i64 = sqlx::query_scalar("SELECT album_id FROM tracks WHERE id = 5211")
-        .fetch_one(&pool)
-        .await
-        .expect("pista A1");
-    let a_hits_two: i64 = sqlx::query_scalar("SELECT album_id FROM tracks WHERE id = 5212")
-        .fetch_one(&pool)
-        .await
-        .expect("pista A2");
-    assert_ne!(
-        a_hits, 5220,
-        "el destino de A ya ocupa (1,1): el grupo crea un álbum nuevo"
-    );
-    assert_eq!(a_hits, a_hits_two, "el grupo de A se mueve unido");
-
-    let b_hits: i64 = sqlx::query_scalar("SELECT album_id FROM tracks WHERE id = 5213")
-        .fetch_one(&pool)
-        .await
-        .expect("pista B1");
-    assert_eq!(b_hits, 5230, "sin conflicto de posición, B reutiliza 5230");
-
-    let live_first: i64 = sqlx::query_scalar("SELECT album_id FROM tracks WHERE id = 5241")
-        .fetch_one(&pool)
-        .await
-        .expect("A de la primera fuente Live");
-    assert_eq!(
-        live_first, 5260,
-        "el primer grupo en orden reutiliza el destino libre"
-    );
-
-    let live_second: i64 = sqlx::query_scalar("SELECT album_id FROM tracks WHERE id = 5251")
-        .fetch_one(&pool)
-        .await
-        .expect("A de la segunda fuente Live");
-    assert_ne!(
-        live_second, 5260,
-        "otro grupo ya reclamó (1,1) en el destino: este crea un álbum"
-    );
-    assert_ne!(live_second, live_first, "no comparten fila");
-    assert_ne!(live_second, 5250, "no se queda en la fila fundida");
-
-    let existing_a: Vec<i64> =
-        sqlx::query_scalar("SELECT id FROM tracks WHERE album_id = 5220 ORDER BY id")
-            .fetch_all(&pool)
-            .await
-            .expect("pistas del destino ocupado");
-    assert_eq!(
-        existing_a,
-        vec![5221],
-        "el álbum ocupado conserva solo su propia pista"
-    );
-
-    let duplicate_positions: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM (
-             SELECT album_id, COALESCE(disc_number, 1) AS disc, track_number, COUNT(*) AS n
-             FROM tracks
-             WHERE track_number IS NOT NULL
-             GROUP BY album_id, disc, track_number
-             HAVING n > 1
-         )",
-    )
-    .fetch_one(&pool)
-    .await
-    .expect("posiciones duplicadas");
-    assert_eq!(
-        duplicate_positions, 0,
-        "ningún álbum queda con dos pistas en la misma posición"
-    );
-
-    assert_reapply_is_noop(&pool).await;
-}
-
 /// Hallazgo 3: si la compilación origen tiene un favorito propio de Various
 /// Artists, limpiar el de la fila fundida no debe borrarlo.
 const SEED_INDEPENDENT_FAVORITE: &str = r#"
@@ -787,76 +955,6 @@ INSERT INTO favorites (service_id, item_type, service_item_id, title, artist_nam
     (1, 'album', 'fav-b-3', 'Hits', 'Artist B', 'Hits'),
     (1, 'album', 'fav-va-3', 'Hits', 'Various Artists', 'Hits');
 "#;
-
-#[tokio::test]
-async fn el_upgrade_a_0133_conserva_el_favorito_propio_de_la_compilacion() {
-    let pool = new_pool().await;
-    apply_migrations_through(&pool, NEW_VERSION - 1).await;
-    sqlx::raw_sql(SEED_INDEPENDENT_FAVORITE)
-        .execute(&pool)
-        .await
-        .expect("siembra");
-    apply_0133(&pool).await;
-
-    let source: (i64, Option<String>) =
-        sqlx::query_as("SELECT is_favorite, favorite_at FROM albums WHERE id = 5310")
-            .fetch_one(&pool)
-            .await
-            .expect("fila origen");
-    assert_eq!(
-        source,
-        (1, Some("2026-01-05 00:00:00".to_string())),
-        "el favorito propio de Various Artists se conserva"
-    );
-
-    let source_links: Vec<i64> = sqlx::query_scalar(
-        "SELECT artist_id FROM album_artists WHERE album_id = 5310 ORDER BY artist_id",
-    )
-    .fetch_all(&pool)
-    .await
-    .expect("enlaces de la compilación");
-    assert_eq!(
-        source_links,
-        vec![5300],
-        "la compilación vacía se queda solo con Various Artists"
-    );
-
-    let artist_favorites: Vec<(i64, i64)> = sqlx::query_as(
-        "SELECT t.album_id, a.is_favorite
-         FROM tracks t
-         JOIN albums a ON a.id = t.album_id
-         WHERE t.id IN (5311, 5312)
-         ORDER BY t.id",
-    )
-    .fetch_all(&pool)
-    .await
-    .expect("favoritos de los álbumes de artista");
-    assert_eq!(
-        artist_favorites.len(),
-        2,
-        "las dos pistas siguen existiendo tras el reparto"
-    );
-    assert_ne!(
-        artist_favorites[0].0, artist_favorites[1].0,
-        "A y B acaban en álbumes distintos: {artist_favorites:?}"
-    );
-    assert!(
-        artist_favorites
-            .iter()
-            .all(|(album_id, _)| *album_id != 5310),
-        "ninguna pista se queda en la fila fundida 5310: {artist_favorites:?}"
-    );
-    assert_eq!(
-        artist_favorites
-            .iter()
-            .map(|(_, favorite)| *favorite)
-            .collect::<Vec<_>>(),
-        vec![1, 1],
-        "los favoritos de A y B llegan a sus álbumes"
-    );
-
-    assert_reapply_is_noop(&pool).await;
-}
 
 /// Hallazgo 5: un candidato incompatible no puede ganar el ranking. Se filtra
 /// antes de ordenar, se prefiere el que comparte identificador y, si no hay
@@ -898,60 +996,6 @@ INSERT INTO tracks (id, title, album_id) VALUES (5561, 'O1', 5560);
 INSERT INTO track_artists (track_id, artist_id, role) VALUES (5561, 5500, 'primary');
 "#;
 
-#[tokio::test]
-async fn el_upgrade_a_0133_filtra_stubs_incompatibles_antes_de_ordenar() {
-    let pool = new_pool().await;
-    apply_migrations_through(&pool, NEW_VERSION - 1).await;
-    sqlx::raw_sql(SEED_INCOMPATIBLE_STUB)
-        .execute(&pool)
-        .await
-        .expect("siembra");
-    apply_0133(&pool).await;
-
-    let merged_stub: Option<i64> = sqlx::query_scalar("SELECT id FROM albums WHERE id = 5510")
-        .fetch_optional(&pool)
-        .await
-        .expect("stub con candidato compatible");
-    assert_eq!(
-        merged_stub, None,
-        "el stub se funde en el candidato compatible, no se queda por el incompatible"
-    );
-
-    let exact: (i64, Option<String>, Option<String>) =
-        sqlx::query_as("SELECT is_favorite, upc, spotify_id FROM albums WHERE id = 5530")
-            .fetch_one(&pool)
-            .await
-            .expect("candidato exacto");
-    assert_eq!(
-        exact,
-        (1, Some("UPC-STUB".to_string()), Some("sp-stub".to_string())),
-        "gana el candidato que comparte UPC/spotify, no el de más pistas"
-    );
-
-    let incompatible_tracks: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM tracks WHERE album_id = 5520")
-            .fetch_one(&pool)
-            .await
-            .expect("pistas del incompatible");
-    assert_eq!(
-        incompatible_tracks, 3,
-        "el candidato incompatible conserva sus pistas"
-    );
-
-    let leftover: (i64, i64) =
-        sqlx::query_as("SELECT is_stub, (SELECT COUNT(*) FROM tracks WHERE album_id = 5550) FROM albums WHERE id = 5550")
-            .fetch_one(&pool)
-            .await
-            .expect("stub sin candidato compatible");
-    assert_eq!(
-        leftover,
-        (1, 0),
-        "sin candidato compatible, el stub se queda tal cual"
-    );
-
-    assert_reapply_is_noop(&pool).await;
-}
-
 /// Hallazgo 8: dos filas fundidas homónimas del mismo artista no pueden
 /// elegirse como destino la una a la otra. Un álbum homónimo sano del artista
 /// sigue siendo reutilizable si sus posiciones están libres.
@@ -987,45 +1031,6 @@ INSERT INTO tracks (id, title, album_id, track_number, disc_number) VALUES
 INSERT INTO track_artists (track_id, artist_id, role) VALUES
     (6031, 6001, 'primary'), (6032, 6001, 'primary');
 "#;
-
-#[tokio::test]
-async fn el_upgrade_a_0133_no_elige_otra_fila_fundida_como_destino() {
-    let pool = new_pool().await;
-    apply_migrations_through(&pool, NEW_VERSION - 1).await;
-    sqlx::raw_sql(SEED_FUSED_AS_TARGET)
-        .execute(&pool)
-        .await
-        .expect("siembra");
-    apply_0133(&pool).await;
-
-    let a_first: i64 = sqlx::query_scalar("SELECT album_id FROM tracks WHERE id = 6011")
-        .fetch_one(&pool)
-        .await
-        .expect("pista A1 de la primera fila fundida");
-    let a_second: i64 = sqlx::query_scalar("SELECT album_id FROM tracks WHERE id = 6021")
-        .fetch_one(&pool)
-        .await
-        .expect("pista A1 de la segunda fila fundida");
-
-    assert_ne!(
-        a_first, 6020,
-        "la primera fila fundida no adopta la segunda como destino"
-    );
-    assert_ne!(
-        a_second, 6010,
-        "la segunda fila fundida no adopta la primera como destino"
-    );
-    assert_eq!(
-        a_first, 6030,
-        "se reutiliza el álbum sano de A, que tiene las posiciones libres"
-    );
-    assert_eq!(
-        a_second, 6030,
-        "el segundo grupo también reutiliza el álbum sano de A"
-    );
-
-    assert_reapply_is_noop(&pool).await;
-}
 
 /// Hallazgo 10: la retención del favorito en B exige que el UPC coincida
 /// cuando favorito y álbum lo tienen; sin UPC en el favorito, sigue valiendo
@@ -1134,34 +1139,3 @@ INSERT INTO albums (id, title, is_stub) VALUES (5920, 'Shared', 1);
 INSERT INTO album_artists (album_id, artist_id, is_primary) VALUES
     (5920, 5901, 1), (5920, 5902, 1), (5920, 5903, 1);
 "#;
-
-#[tokio::test]
-async fn el_upgrade_a_0133_no_copia_un_enlace_que_b_habria_quitado() {
-    let pool = new_pool().await;
-    apply_migrations_through(&pool, NEW_VERSION - 1).await;
-    sqlx::raw_sql(SEED_STUB_WRONG_LINK)
-        .execute(&pool)
-        .await
-        .expect("siembra");
-    apply_0133(&pool).await;
-
-    let links: Vec<i64> = sqlx::query_scalar(
-        "SELECT artist_id FROM album_artists WHERE album_id = 5910 ORDER BY artist_id",
-    )
-    .fetch_all(&pool)
-    .await
-    .expect("enlaces del destino");
-    assert_eq!(
-        links,
-        vec![5901, 5903],
-        "no se copia el enlace de B que Section B quitaría; X y C sí"
-    );
-
-    let stub: Option<i64> = sqlx::query_scalar("SELECT id FROM albums WHERE id = 5920")
-        .fetch_optional(&pool)
-        .await
-        .expect("stub");
-    assert_eq!(stub, None, "el stub se funde en A");
-
-    assert_reapply_is_noop(&pool).await;
-}

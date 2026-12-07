@@ -333,6 +333,19 @@ async fn fresh_db_creates_jobs_entitlements_and_preferred_accounts() {
             .await
             .unwrap();
     assert_eq!(linked, Some(job_id));
+
+    // Los estados nuevos de job NO son estados de cola: el CHECK de 0004 sigue.
+    assert!(
+        sqlx::query("INSERT INTO download_queue (track_id, status) VALUES (1, 'running')")
+            .execute(&pool)
+            .await
+            .is_err(),
+        "download_queue aceptó 'running': el CHECK cambió"
+    );
+    sqlx::query("INSERT INTO download_queue (track_id, status) VALUES (1, 'complete')")
+        .execute(&pool)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -403,28 +416,4 @@ async fn legacy_schema_migrates_without_losing_rows() {
     .execute(&pool)
     .await
     .unwrap();
-}
-
-#[tokio::test]
-async fn download_queue_status_check_is_unchanged() {
-    let pool = fresh_pool().await;
-
-    sqlx::query("INSERT INTO tracks (id, title) VALUES (1, 'Canción')")
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    // Los estados nuevos de job NO son estados de cola: el CHECK de 0004 sigue.
-    assert!(
-        sqlx::query("INSERT INTO download_queue (track_id, status) VALUES (1, 'running')")
-            .execute(&pool)
-            .await
-            .is_err(),
-        "download_queue aceptó 'running': el CHECK cambió"
-    );
-
-    sqlx::query("INSERT INTO download_queue (track_id, status) VALUES (1, 'complete')")
-        .execute(&pool)
-        .await
-        .unwrap();
 }

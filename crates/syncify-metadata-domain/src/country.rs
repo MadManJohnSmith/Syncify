@@ -708,81 +708,73 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_iso_alpha2_exact_matches() {
-        assert_eq!(resolve_country("ES").country_code(), Some("ES"));
-        assert_eq!(resolve_country("es").country_code(), Some("ES"));
-        assert_eq!(resolve_country("GB").country_code(), Some("GB"));
-        assert_eq!(resolve_country("US").country_code(), Some("US"));
-        assert_eq!(resolve_country("FR").country_code(), Some("FR"));
-        assert_eq!(resolve_country("DE").country_code(), Some("DE"));
-        assert_eq!(resolve_country("MX").country_code(), Some("MX"));
-        assert_eq!(resolve_country("NL").country_code(), Some("NL"));
-        assert_eq!(resolve_country("PL").country_code(), Some("PL"));
-        assert_eq!(resolve_country("AT").country_code(), Some("AT"));
-        assert_eq!(resolve_country("AF").country_code(), Some("AF"));
-    }
-
-    #[test]
-    fn test_iso_alpha3_matches() {
-        assert_eq!(resolve_country("ESP").country_code(), Some("ES"));
-        assert_eq!(resolve_country("esp").country_code(), Some("ES"));
-        assert_eq!(resolve_country("GBR").country_code(), Some("GB"));
-        assert_eq!(resolve_country("USA").country_code(), Some("US"));
-        assert_eq!(resolve_country("DEU").country_code(), Some("DE"));
-        assert_eq!(resolve_country("FRA").country_code(), Some("FR"));
-        assert_eq!(resolve_country("JPN").country_code(), Some("JP"));
-        assert_eq!(resolve_country("MEX").country_code(), Some("MX"));
-        assert_eq!(resolve_country("NLD").country_code(), Some("NL"));
-        assert_eq!(resolve_country("POL").country_code(), Some("PL"));
-        assert_eq!(resolve_country("AUT").country_code(), Some("AT"));
-        assert_eq!(resolve_country("AFG").country_code(), Some("AF"));
-    }
-
-    #[test]
-    fn test_localized_names_english_and_spanish() {
-        assert_eq!(resolve_country("Spain").country_code(), Some("ES"));
-        assert_eq!(resolve_country("España").country_code(), Some("ES"));
-        assert_eq!(resolve_country("Espana").country_code(), Some("ES"));
-
-        assert_eq!(resolve_country("United States").country_code(), Some("US"));
-        assert_eq!(resolve_country("Estados Unidos").country_code(), Some("US"));
-        assert_eq!(resolve_country("EE.UU.").country_code(), Some("US"));
-        assert_eq!(resolve_country("EEUU").country_code(), Some("US"));
-
-        assert_eq!(resolve_country("United Kingdom").country_code(), Some("GB"));
-        assert_eq!(resolve_country("Reino Unido").country_code(), Some("GB"));
-        assert_eq!(resolve_country("Great Britain").country_code(), Some("GB"));
-        assert_eq!(resolve_country("Gran Bretaña").country_code(), Some("GB"));
-        assert_eq!(resolve_country("UK").country_code(), Some("GB"));
-        assert_eq!(resolve_country("uk").country_code(), Some("GB"));
-
-        assert_eq!(resolve_country("Germany").country_code(), Some("DE"));
-        assert_eq!(resolve_country("Alemania").country_code(), Some("DE"));
-        assert_eq!(resolve_country("Deutschland").country_code(), Some("DE"));
-
-        assert_eq!(resolve_country("France").country_code(), Some("FR"));
-        assert_eq!(resolve_country("Francia").country_code(), Some("FR"));
-
-        assert_eq!(resolve_country("Japan").country_code(), Some("JP"));
-        assert_eq!(resolve_country("Japón").country_code(), Some("JP"));
-        assert_eq!(resolve_country("Japon").country_code(), Some("JP"));
-
-        assert_eq!(resolve_country("Canada").country_code(), Some("CA"));
-        assert_eq!(resolve_country("Canadá").country_code(), Some("CA"));
-
-        assert_eq!(resolve_country("Mexico").country_code(), Some("MX"));
-        assert_eq!(resolve_country("México").country_code(), Some("MX"));
-
-        assert_eq!(resolve_country("Netherlands").country_code(), Some("NL"));
-        assert_eq!(resolve_country("Países Bajos").country_code(), Some("NL"));
-        assert_eq!(resolve_country("Holanda").country_code(), Some("NL"));
-
-        assert_eq!(resolve_country("Poland").country_code(), Some("PL"));
-        assert_eq!(resolve_country("Polonia").country_code(), Some("PL"));
-
-        assert_eq!(resolve_country("Austria").country_code(), Some("AT"));
-        assert_eq!(resolve_country("Afghanistan").country_code(), Some("AF"));
-        assert_eq!(resolve_country("Afganistán").country_code(), Some("AF"));
+    fn test_resolve_country_by_input_form() {
+        // alpha-2, alpha-3 y nombres localizados resuelven al mismo código.
+        let cases: &[(&str, &str, Option<&str>)] = &[
+            ("alpha-2", "ES", Some("ES")),
+            ("alpha-2", "es", Some("ES")),
+            ("alpha-2", "GB", Some("GB")),
+            ("alpha-2", "US", Some("US")),
+            ("alpha-2", "FR", Some("FR")),
+            ("alpha-2", "DE", Some("DE")),
+            ("alpha-2", "MX", Some("MX")),
+            ("alpha-2", "NL", Some("NL")),
+            ("alpha-2", "PL", Some("PL")),
+            ("alpha-2", "AT", Some("AT")),
+            ("alpha-2", "AF", Some("AF")),
+            ("alpha-3", "ESP", Some("ES")),
+            ("alpha-3", "esp", Some("ES")),
+            ("alpha-3", "GBR", Some("GB")),
+            ("alpha-3", "USA", Some("US")),
+            ("alpha-3", "DEU", Some("DE")),
+            ("alpha-3", "FRA", Some("FR")),
+            ("alpha-3", "JPN", Some("JP")),
+            ("alpha-3", "MEX", Some("MX")),
+            ("alpha-3", "NLD", Some("NL")),
+            ("alpha-3", "POL", Some("PL")),
+            ("alpha-3", "AUT", Some("AT")),
+            ("alpha-3", "AFG", Some("AF")),
+            ("localizado", "Spain", Some("ES")),
+            ("localizado", "España", Some("ES")),
+            ("localizado", "Espana", Some("ES")),
+            ("localizado", "United States", Some("US")),
+            ("localizado", "Estados Unidos", Some("US")),
+            ("localizado", "EE.UU.", Some("US")),
+            ("localizado", "EEUU", Some("US")),
+            ("localizado", "United Kingdom", Some("GB")),
+            ("localizado", "Reino Unido", Some("GB")),
+            ("localizado", "Great Britain", Some("GB")),
+            ("localizado", "Gran Bretaña", Some("GB")),
+            ("localizado", "UK", Some("GB")),
+            ("localizado", "uk", Some("GB")),
+            ("localizado", "Germany", Some("DE")),
+            ("localizado", "Alemania", Some("DE")),
+            ("localizado", "Deutschland", Some("DE")),
+            ("localizado", "France", Some("FR")),
+            ("localizado", "Francia", Some("FR")),
+            ("localizado", "Japan", Some("JP")),
+            ("localizado", "Japón", Some("JP")),
+            ("localizado", "Japon", Some("JP")),
+            ("localizado", "Canada", Some("CA")),
+            ("localizado", "Canadá", Some("CA")),
+            ("localizado", "Mexico", Some("MX")),
+            ("localizado", "México", Some("MX")),
+            ("localizado", "Netherlands", Some("NL")),
+            ("localizado", "Países Bajos", Some("NL")),
+            ("localizado", "Holanda", Some("NL")),
+            ("localizado", "Poland", Some("PL")),
+            ("localizado", "Polonia", Some("PL")),
+            ("localizado", "Austria", Some("AT")),
+            ("localizado", "Afghanistan", Some("AF")),
+            ("localizado", "Afganistán", Some("AF")),
+        ];
+        for (form, input, expected) in cases {
+            assert_eq!(
+                resolve_country(input).country_code(),
+                *expected,
+                "{form}: {input}"
+            );
+        }
     }
 
     #[test]

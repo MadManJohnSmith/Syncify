@@ -491,20 +491,13 @@ mod tests {
     }
 
     #[test]
-    fn header_is_flac_magic_plus_streaminfo() {
+    fn read_flac_header_accepts_what_write_flac_header_writes() {
         let info = read_init(&init_with(b"fLaC", true)).unwrap();
         let mut out = Vec::new();
         write_flac_header(&mut out, &info).unwrap();
         assert_eq!(&out[0..4], b"fLaC");
         assert_eq!(&out[4..8], &[0x80, 0x00, 0x00, 34]);
         assert_eq!(&out[8..42], &info.bytes[..]);
-    }
-
-    #[test]
-    fn read_flac_header_accepts_what_write_flac_header_writes() {
-        let info = read_init(&init_with(b"fLaC", true)).unwrap();
-        let mut out = Vec::new();
-        write_flac_header(&mut out, &info).unwrap();
         let mut cursor = Cursor::new(out);
         let reread = read_flac_header(&mut cursor).expect("cabecera válida");
         assert_eq!(reread, info);
