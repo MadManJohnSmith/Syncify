@@ -129,6 +129,48 @@ class RunnerTest(unittest.TestCase):
                 self.assertTrue(callable(getattr(module, "run", None)), "falta run()")
                 self.assertIsInstance(getattr(module, "TAGS", None), set)
 
+    def test_a_skipped_scenario_is_not_judged_against_its_perf_budget(self):
+        """library_real_data se salta en CI (sin copia de BD) y el runner lo daba por fallido: «falta la medida»."""
+        import types
+        from unittest import mock
+
+        def skipping_run(session, app):
+            raise client.Skip("SYNCIFY_E2E_LIBRARY_DB no apunta a una copia de BD")
+
+        module = types.SimpleNamespace(__doc__="Biblioteca con datos reales.", PERF=True, run=skipping_run)
+        self.assertIn("library_real_data", perf.budgets())
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(runner, "Session") as session_cls, \
+                mock.patch.object(runner, "log_errors", return_value=[]):
+            session_cls.return_value.app = None
+            result = runner.run_one("library_real_data", module, Path("bin"), Path(tmp), (1280, 800))
+        self.assertEqual(result.status, "skipped", result.error)
+
+    def test_a_measured_scenario_is_still_judged_against_its_perf_budget(self):
+        import types
+        from unittest import mock
+
+        def silent_run(session, app):
+            return None  # no registra ninguna medida
+
+        module = types.SimpleNamespace(__doc__="Biblioteca con datos reales.", PERF=True, run=silent_run)
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(runner, "Session") as session_cls, \
+                mock.patch.object(runner, "log_errors", return_value=[]):
+            session_cls.return_value.app = None
+            result = runner.run_one("library_real_data", module, Path("bin"), Path(tmp), (1280, 800))
+        self.assertEqual(result.status, "failed")
+        self.assertIn("falta la medida", result.error)
+
+    def test_the_corrupt_db_dialog_capture_needs_no_imagemagick(self):
+        from unittest import mock
+        from e2e.scenarios import db_corrupt_at_start
+
+        with mock.patch.object(db_corrupt_at_start.shutil, "which", return_value=None), \
+                mock.patch.object(db_corrupt_at_start.subprocess, "run") as run:
+            self.assertFalse(db_corrupt_at_start._capture_root(mock.Mock(), Path("x.png")))
+        run.assert_not_called()
+
     def test_known_issue_marks_name_an_issue(self):
         for name, module in runner.discover().items():
             known = getattr(module, "KNOWN_ISSUE", None)
