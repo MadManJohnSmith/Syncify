@@ -101,7 +101,7 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(report["accounts"][0]["service_name"], "tidal")
         self.assertNotIn("someone@example.com", str(report["accounts"]))
         # Tablas que este esquema no tiene: error descrito, no excepción.
-        self.assertIn("error", report["download_jobs"][0] if report["download_jobs"] else {"error": ""})
+        self.assertTrue(report["queue_by_status"][0]["error"].startswith("OperationalError"))
 
     def test_redacted_copy_clears_secrets_even_when_not_null(self):
         target = Path(self.tmp.name) / "copy.db"

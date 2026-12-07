@@ -86,39 +86,34 @@ class TidalLoginBrowserTests(unittest.TestCase):
         return success, message, device_info, stderr.getvalue()
 
     def test_browser_opened_keeps_polling(self):
-        """Si el navegador se abre, el flujo sigue sondeando la autorización."""
-        auth = self._auth_with_device_code()
+        """Con el navegador abierto se sondea; sin él, se devuelve la URL y no se espera.
 
-        async def pending_status(device_code):
-            # 2 = pending: el usuario todavía no confirmó en el navegador.
-            await asyncio.sleep(0)
-            return 2, {}
+        En ambos casos la URL de verificación queda en stderr: se anuncia antes de
+        intentar abrir el navegador, así que sobrevive a cualquier desenlace.
+        """
+        for opened in (True, False):
+            with self.subTest(opened=opened):
+                auth = self._auth_with_device_code()
+                polled = []
 
-        auth._get_auth_status = pending_status
+                async def status(device_code):
+                    # 2 = pending: el usuario todavía no confirmó en el navegador.
+                    await asyncio.sleep(0)
+                    polled.append(device_code)
+                    return 2, {}
 
-        success, _message, device_info, stderr = self._run_login(auth, True)
+                auth._get_auth_status = status
 
-        self.assertFalse(success, "sin confirmación del usuario el flujo no puede tener éxito")
-        self.assertEqual(device_info["verification_url"], VERIFICATION_URL)
-        self.assertIn(VERIFICATION_URL, stderr, "la URL debe quedar en stderr aunque el flujo no termine aquí")
+                success, message, device_info, stderr = self._run_login(auth, opened)
 
-    def test_browser_not_opened_reports_url_instead_of_waiting_silently(self):
-        """Si el escritorio no abre nada, se devuelve la URL y no se sigue esperando."""
-        auth = self._auth_with_device_code()
-        polled = []
-
-        async def never_called(device_code):
-            polled.append(device_code)
-            return 2, {}
-
-        auth._get_auth_status = never_called
-
-        success, message, device_info, _stderr = self._run_login(auth, False)
-
-        self.assertFalse(success)
-        self.assertIn(VERIFICATION_URL, message, "el error debe decir qué URL abrir")
-        self.assertEqual(device_info["verification_url"], VERIFICATION_URL)
-        self.assertEqual(polled, [], "sin pestaña abierta no hay nada que sondear")
+                self.assertFalse(success, "sin confirmación del usuario el flujo no puede tener éxito")
+                self.assertEqual(device_info["verification_url"], VERIFICATION_URL)
+                self.assertIn(VERIFICATION_URL, stderr, "la URL debe quedar en stderr aunque el flujo no termine aquí")
+                if opened:
+                    self.assertNotEqual(polled, [], "con pestaña abierta se sigue sondeando")
+                else:
+                    self.assertIn(VERIFICATION_URL, message, "el error debe decir qué URL abrir")
+                    self.assertEqual(polled, [], "sin pestaña abierta no hay nada que sondear")
 
     def test_browser_exception_is_surfaced_not_swallowed(self):
         """Una excepción al abrir el navegador tampoco puede volverse silencio."""
@@ -161,19 +156,25 @@ class TidalBridgeReportsVerificationUrlTests(unittest.TestCase):
         return {"success": True, "data": result}, 0
 
     def test_failed_login_still_returns_verification_url(self):
-        result = {
-            "status": "error",
-            "message": f"No se pudo abrir el navegador automáticamente. Abre esta URL: {VERIFICATION_URL}",
-            "device_info": {"verification_url": VERIFICATION_URL},
-            "tokens": None,
-        }
+        failure_messages = [
+            f"No se pudo abrir el navegador automáticamente. Abre esta URL: {VERIFICATION_URL}",
+            f"Could not open the browser automatically. Open this URL to connect Tidal: {VERIFICATION_URL}",
+        ]
+        for message in failure_messages:
+            with self.subTest(message=message):
+                result = {
+                    "status": "error",
+                    "message": message,
+                    "device_info": {"verification_url": VERIFICATION_URL},
+                    "tokens": None,
+                }
 
-        payload, code = self._capture_response(result)
+                payload, code = self._capture_response(result)
 
-        self.assertEqual(code, 1)
-        self.assertFalse(payload["success"])
-        self.assertEqual(payload["data"]["verification_url"], VERIFICATION_URL)
-        self.assertIn(VERIFICATION_URL, payload["error"])
+                self.assertEqual(code, 1)
+                self.assertFalse(payload["success"])
+                self.assertEqual(payload["data"]["verification_url"], VERIFICATION_URL)
+                self.assertIn(VERIFICATION_URL, payload["error"])
 
 if __name__ == "__main__":
     unittest.main()

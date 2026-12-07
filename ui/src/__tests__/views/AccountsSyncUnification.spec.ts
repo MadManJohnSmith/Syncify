@@ -10,6 +10,7 @@ import SettingsSync from '@/views/settings/SettingsSync.vue'
 import SettingsServices from '@/views/settings/SettingsServices.vue'
 import { useAccountsStatus } from '@/composables/useAccountsStatus'
 import { useSyncSettings } from '@/composables/useSyncSettings'
+import { invoke } from '@tauri-apps/api/core'
 import { mockInvoke, resetMocks, defaultInvokeHandler } from '../setup'
 import { useEventBus, TauriEvents } from '@/composables/useEventBus'
 import type { ServiceStatus, Service, Account, SyncSettings, ServiceSyncSettings, ServicePreference } from '@/api/types'
@@ -242,6 +243,25 @@ describe('S126A Accounts & Sync Unification Suite', () => {
     expect(saveBtn).toBeDefined()
     saveBtn.click()
     await flushPromises()
+
+    // Las preferencias no son solo checkboxes renderizados: se leen del
+    // backend al abrir y se guardan con sus args exactos.
+    const calls = vi.mocked(invoke).mock.calls
+    const getCall = calls.find(([cmd]) => cmd === 'get_service_import_preferences')
+    expect(getCall?.[1]).toEqual({ service: 'spotify' })
+    const saveCall = calls.find(([cmd]) => cmd === 'update_service_import_preferences')
+    expect(saveCall?.[1]).toEqual({
+      preferences: {
+        service_name: 'spotify',
+        favorite_tracks: true,
+        favorite_albums: false,
+        favorite_artists: false,
+        playlists: true,
+        purchases: false,
+        library_history: false,
+        include_appearances: false,
+      },
+    })
   })
 
   it('4. Sync invokes sync_service and never calls legacy import_qobuz_library from AccountsView', async () => {
@@ -388,7 +408,43 @@ describe('S126A Accounts & Sync Unification Suite', () => {
     expect(reconnectBtn).toBeDefined()
   })
 
-  it('7b. A resolved partial sync with "401" inside an item error does NOT ask for reauthentication', async () => {
+  it.each([
+    {
+      name: 'item con 401 (failed)',
+      expectedStatus: 'failed',
+      result: {
+        success: false,
+        message: 'Sync completed with 1 errors',
+        imported_tracks_total: 0,
+        favorite_tracks_total: 0,
+        favorite_albums_total: 0,
+        favorite_artists_total: 0,
+        playlists_total: 0,
+        purchases_total: 0,
+        skipped_tracks_total: 0,
+        errors: ['Tidal favorites error: item 4012345 could not be imported'],
+      },
+    },
+    {
+      name: 'exito parcial con errores (completed)',
+      expectedStatus: 'completed',
+      result: {
+        success: true,
+        message:
+          'Sync completed for Spotify with 3 skipped item(s) (1 expansion failures): 100 favorites, 2 albums, 5 playlists',
+        imported_tracks_total: 42,
+        favorite_tracks_total: 100,
+        favorite_albums_total: 2,
+        favorite_artists_total: 0,
+        playlists_total: 5,
+        purchases_total: 0,
+        skipped_tracks_total: 0,
+        tracks_changed_unique: 42,
+        tracks_already_present: 10,
+        errors: ['a', 'b', 'c'],
+      },
+    },
+  ])('7c. A sync with skipped items and imported data completes as a partial success without the connection error ($name)', async ({ expectedStatus, result }) => {
     const { useGlobalTasks, resetGlobalTasks } = await import('@/composables/useGlobalTasks')
     resetGlobalTasks()
     const globalTasks = useGlobalTasks()
@@ -399,20 +455,7 @@ describe('S126A Accounts & Sync Unification Suite', () => {
       if (command === 'get_accounts') return mockAccounts
       if (command === 'get_service_statuses') return mockStatuses
       if (command === 'sync_service') {
-        return {
-          service: args.service,
-          account_id: 1,
-          success: false,
-          message: 'Sync completed with 1 errors',
-          imported_tracks_total: 0,
-          favorite_tracks_total: 0,
-          favorite_albums_total: 0,
-          favorite_artists_total: 0,
-          playlists_total: 0,
-          purchases_total: 0,
-          skipped_tracks_total: 0,
-          errors: ['Tidal favorites error: item 4012345 could not be imported'],
-        }
+        return { service: args.service, account_id: 1, ...result }
       }
       return null
     })
@@ -425,66 +468,16 @@ describe('S126A Accounts & Sync Unification Suite', () => {
     await syncButton!.trigger('click')
     await flushPromises()
 
+    // Un error de item no es un fallo de conexion: ni pide reconexion ni
+    // cambia la tarjeta al estado invalido, sea failed o completed.
+    const task = globalTasks.tasks.value.get('sync-spotify')
+    expect(task?.status).toBe(expectedStatus)
+    expect(task?.requiresAuth).toBe(false)
     const updatedSpotifyCard = wrapper.findAll('.service-card').find(c => c.text().includes('Spotify'))
     expect(updatedSpotifyCard!.text()).not.toContain('needs reauthentication')
     expect(updatedSpotifyCard!.text()).not.toContain('Reconnect Required')
-    // The card remains syncable instead of switching to the invalid state.
+    // La tarjeta sigue siendo sincronizable.
     expect(updatedSpotifyCard!.findAll('button').some(b => b.text().includes('Sync'))).toBe(true)
-
-    const task = globalTasks.tasks.value.get('sync-spotify')
-    expect(task?.status).toBe('failed')
-    expect(task?.requiresAuth).toBe(false)
-  })
-
-  it('7c. A sync with skipped items and imported data completes as a partial success without the connection error', async () => {
-    const { useGlobalTasks, resetGlobalTasks } = await import('@/composables/useGlobalTasks')
-    resetGlobalTasks()
-    const globalTasks = useGlobalTasks()
-    globalTasks.initEventListeners()
-
-    mockInvoke((command, args: any) => {
-      if (command === 'get_services') return mockServices
-      if (command === 'get_accounts') return mockAccounts
-      if (command === 'get_service_statuses') return mockStatuses
-      if (command === 'sync_service') {
-        return {
-          service: args.service,
-          account_id: 1,
-          success: true,
-          message:
-            'Sync completed for Spotify with 3 skipped item(s) (1 expansion failures): 100 favorites, 2 albums, 5 playlists',
-          imported_tracks_total: 42,
-          favorite_tracks_total: 100,
-          favorite_albums_total: 2,
-          favorite_artists_total: 0,
-          playlists_total: 5,
-          purchases_total: 0,
-          skipped_tracks_total: 0,
-          tracks_changed_unique: 42,
-          tracks_already_present: 10,
-          errors: ['a', 'b', 'c'],
-        }
-      }
-      return null
-    })
-
-    const wrapper = mount(AccountsView)
-    await flushPromises()
-
-    const spotifyCard = wrapper.findAll('.service-card').find(c => c.text().includes('Spotify'))
-    const syncButton = spotifyCard!.findAll('button').find(b => b.text().includes('Sync'))
-    await syncButton!.trigger('click')
-    await flushPromises()
-
-    // The partial result is a completed sync with skipped items: it must not
-    // take the "check the service connection" failure path nor prompt a
-    // reconnect just because item errors exist.
-    const task = globalTasks.tasks.value.get('sync-spotify')
-    expect(task?.status).toBe('completed')
-    expect(task?.requiresAuth).toBe(false)
-    const updatedSpotifyCard = wrapper.findAll('.service-card').find(c => c.text().includes('Spotify'))
-    expect(updatedSpotifyCard!.text()).not.toContain('needs reauthentication')
-    expect(updatedSpotifyCard!.text()).not.toContain('Reconnect Required')
   })
 
   it('8. S128A: Sync button registers an active task in useGlobalTasks and updates on success', async () => {

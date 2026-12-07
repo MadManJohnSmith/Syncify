@@ -76,7 +76,18 @@ describe('PlaylistView conflict mode (#410)', () => {
         document.body.innerHTML = '';
     });
 
-    it('asks before the first local edit and persists the chosen mode', async () => {
+    it.each([
+        {
+            label: 'elegir modo persiste y guarda',
+            name: 'Mi nombre local',
+            choice: 'conflict-mode-editable',
+        },
+        {
+            label: 'cancelar no guarda ni persiste',
+            name: 'No se guarda',
+            choice: 'conflict-mode-cancel',
+        },
+    ])('la primera edición pide elección ($label)', async ({ label, name, choice }) => {
         let mode = 'gana_proveedor';
         const calls: { cmd: string; args: any }[] = [];
         mockInvoke((cmd, args) => {
@@ -106,7 +117,7 @@ describe('PlaylistView conflict mode (#410)', () => {
 
         const nameInput = wrapper.find('input.text-2xl');
         expect(nameInput.exists()).toBe(true);
-        await nameInput.setValue('Mi nombre local');
+        await nameInput.setValue(name);
         await nameInput.trigger('blur');
         await flushPromises();
 
@@ -114,8 +125,16 @@ describe('PlaylistView conflict mode (#410)', () => {
         expect(calls.find(call => call.cmd === 'update_playlist')).toBeUndefined();
         expect(bodyElement('playlist-conflict-mode-dialog')).not.toBeNull();
 
-        bodyElement('conflict-mode-editable')!.click();
+        bodyElement(choice)!.click();
         await flushPromises();
+
+        if (choice === 'conflict-mode-cancel') {
+            expect(bodyElement('playlist-conflict-mode-dialog')).toBeNull();
+            expect(calls.find(call => call.cmd === 'update_playlist')).toBeUndefined();
+            expect(calls.find(call => call.cmd === 'set_playlist_conflict_mode')).toBeUndefined();
+            expect(wrapper.find('h1').text()).toBe('Imported Mix');
+            return;
+        }
 
         const setCall = calls.find(call => call.cmd === 'set_playlist_conflict_mode');
         expect(setCall?.args).toEqual({ playlistId: 1, mode: 'editable' });
@@ -132,37 +151,6 @@ describe('PlaylistView conflict mode (#410)', () => {
         await flushPromises();
         expect(bodyElement('playlist-conflict-mode-dialog')).toBeNull();
         expect(calls.filter(call => call.cmd === 'update_playlist')).toHaveLength(2);
-    });
-
-    it('cancelling the first-edit choice aborts the edit instead of saving silently', async () => {
-        const calls: { cmd: string; args: any }[] = [];
-        mockInvoke((cmd, args) => {
-            calls.push({ cmd, args });
-            if (cmd === 'get_playlists') return [PLAYLIST];
-            if (cmd === 'get_local_playlist_tracks') return PAGE;
-            if (cmd === 'get_playlist') return PLAYLIST;
-            if (cmd === 'get_playlist_conflict_state') return state('gana_proveedor');
-            if (cmd === 'list_playlist_conflict_reviews') return [];
-            return null;
-        });
-
-        const wrapper = mount(PlaylistView);
-        await selectImportedPlaylist(wrapper);
-
-        await wrapper.find('h1').trigger('click');
-        await flushPromises();
-        const nameInput = wrapper.find('input.text-2xl');
-        await nameInput.setValue('No se guarda');
-        await nameInput.trigger('blur');
-        await flushPromises();
-
-        bodyElement('conflict-mode-cancel')!.click();
-        await flushPromises();
-
-        expect(bodyElement('playlist-conflict-mode-dialog')).toBeNull();
-        expect(calls.find(call => call.cmd === 'update_playlist')).toBeUndefined();
-        expect(calls.find(call => call.cmd === 'set_playlist_conflict_mode')).toBeUndefined();
-        expect(wrapper.find('h1').text()).toBe('Imported Mix');
     });
 });
 

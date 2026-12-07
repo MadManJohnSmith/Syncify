@@ -64,15 +64,58 @@ describe('LibraryView', () => {
         expect(commands.filter(cmd => /enqueue|download|playlist_tracks/.test(cmd))).toEqual([]);
     });
 
-    it('handles single track download action and sends exact IPC payload', async () => {
+    const qualityCases: Array<{
+        name: string;
+        track: ReturnType<typeof createTestTrack>;
+        preferences: unknown;
+        verify: (args: any) => void;
+    }> = [
+        {
+            name: 'without preferences asks for hires and forbids fallback',
+            track: createTestTrack({ id: 101, title: 'Audited Track', artist_name: 'Audited Artist', album_name: 'Audited Album' }),
+            preferences: null,
+            verify: (args) => {
+                // TIDAL-QUAL: the library no longer hardcodes 'hires' + allowFallback
+                // when settings can't be read (the mock returns null for
+                // get_effective_download_preferences here). It asks for the top tier
+                // and stops allowing a silent downgrade, so a Tidal answer of AAC
+                // fails loudly instead of being written as m4a.
+                expect(args).toEqual({
+                    trackId: 101,
+                    targetTitle: 'Audited Track',
+                    targetArtist: 'Audited Artist',
+                    targetAlbum: 'Audited Album',
+                    qualityPreference: 'hires',
+                    allowFallback: false,
+                });
+            },
+        },
+        {
+            name: 'honours the configured lossless ceiling and downgrade policy',
+            track: createTestTrack({ id: 201, title: 'Ceiled Track', artist_name: 'Artist' }),
+            preferences: {
+                maxQuality: 'lossless',
+                strictQuality: true,
+                fallbackAction: 'skip',
+                allowDowngrade: false,
+                preferredFormat: 'flac',
+                serviceQualities: [],
+            },
+            verify: (args) => {
+                // The ceiling chosen in Settings wins over the view's "ask for max".
+                expect(args.qualityPreference).toBe('lossless');
+                expect(args.allowFallback).toBe(false);
+            },
+        },
+    ];
+
+    it.each(qualityCases)('handles single track download action and sends exact IPC payload: $name', async ({ track, preferences, verify }) => {
         const invokeCalls: { cmd: string; args: any }[] = [];
-        const mockTracks = [
-            createTestTrack({ id: 101, title: 'Audited Track', artist_name: 'Audited Artist', album_name: 'Audited Album' }),
-        ];
 
         mockInvoke((cmd, args) => {
             invokeCalls.push({ cmd, args });
-            if (cmd === 'query_library') return { tracks: mockTracks, total: 1, offset: 0, limit: 50, has_more: false };
+            if (cmd === 'query_library') return { tracks: [track], total: 1, offset: 0, limit: 50, has_more: false };
+            if (cmd === 'get_effective_download_preferences') return preferences;
             if (cmd === 'add_to_queue') return 1;
             return null;
         });
@@ -88,53 +131,7 @@ describe('LibraryView', () => {
 
         const addCall = invokeCalls.find(c => c.cmd === 'add_to_queue');
         expect(addCall).toBeDefined();
-        // TIDAL-QUAL: the library no longer hardcodes 'hires' + allowFallback
-        // when settings can't be read (the mock returns null for
-        // get_effective_download_preferences here). It asks for the top tier
-        // and stops allowing a silent downgrade, so a Tidal answer of AAC
-        // fails loudly instead of being written as m4a.
-        expect(addCall?.args).toEqual({
-            trackId: 101,
-            targetTitle: 'Audited Track',
-            targetArtist: 'Audited Artist',
-            targetAlbum: 'Audited Album',
-            qualityPreference: 'hires',
-            allowFallback: false,
-        });
-    });
-
-    it('TIDAL-QUAL: honours the configured quality ceiling and downgrade policy', async () => {
-        const invokeCalls: { cmd: string; args: any }[] = [];
-        const mockTracks = [
-            createTestTrack({ id: 201, title: 'Ceiled Track', artist_name: 'Artist' }),
-        ];
-
-        mockInvoke((cmd, args) => {
-            invokeCalls.push({ cmd, args });
-            if (cmd === 'query_library') return { tracks: mockTracks, total: 1, offset: 0, limit: 50, has_more: false };
-            if (cmd === 'get_effective_download_preferences') {
-                return {
-                    maxQuality: 'lossless',
-                    strictQuality: true,
-                    fallbackAction: 'skip',
-                    allowDowngrade: false,
-                    preferredFormat: 'flac',
-                    serviceQualities: [],
-                };
-            }
-            if (cmd === 'add_to_queue') return 1;
-            return null;
-        });
-
-        const wrapper = mount(LibraryView);
-        await flushPromises();
-        await wrapper.find('button[title="Download"]').trigger('click');
-        await flushPromises();
-
-        const addCall = invokeCalls.find(c => c.cmd === 'add_to_queue');
-        // The ceiling chosen in Settings wins over the view's "ask for max".
-        expect(addCall?.args.qualityPreference).toBe('lossless');
-        expect(addCall?.args.allowFallback).toBe(false);
+        verify(addCall?.args);
         wrapper.unmount();
     });
 });
@@ -505,8 +502,13 @@ describe('LibraryView performance and UI improvements (PR-01, PR-02, L-11, L-12)
         await flushPromises(); // la carga inicial sigue en vuelo
 
         const input = wrapper.find(SEARCH_INPUT);
-        await input.setValue('midnight');
-        await new Promise(r => setTimeout(r, 300));
+        vi.useFakeTimers();
+        try {
+            await input.setValue('midnight');
+            await vi.advanceTimersByTimeAsync(250);
+        } finally {
+            vi.useRealTimers();
+        }
         await flushPromises();
         expect(wrapper.text()).toContain('Respuesta Rapida');
 

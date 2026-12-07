@@ -5,6 +5,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import AlbumDetailView from '@/views/AlbumDetailView.vue';
+import { useToast } from '@/composables/useToast';
 import { mockInvoke, resetMocks } from '../setup';
 
 vi.mock('vue-router', () => ({
@@ -111,5 +112,12 @@ describe('AlbumDetailView', () => {
         await flushPromises();
 
         expect(wrapper.exists()).toBe(true);
+        // El fallo no es silencioso: hay aviso visible de error...
+        expect(useToast().toasts.value.some(
+            t => t.type === 'error' && t.title === 'Source identity missing'
+        )).toBe(true);
+        // ...y el botón no queda bloqueado/deshabilitado tras el fallo.
+        const after = wrapper.findAll('button').find(b => b.text().includes('Download All'));
+        expect(after!.attributes('disabled')).toBeUndefined();
     });
 });

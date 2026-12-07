@@ -39,16 +39,19 @@ describe('DownloadFavoritesModal — job creator (D08, #120)', () => {
         vi.clearAllMocks();
     });
 
-    it('creates at exactly 1.000 tracks without confirmation and closes immediately', async () => {
-        let createResolved = false;
-        mockInvoke((cmd) => {
-            if (cmd === 'estimate_download_job') return estimateFixture(1000);
+    it.each([
+        { estimate: 1000, asksConfirmation: false },
+        { estimate: 1001, asksConfirmation: true },
+    ])('asks for confirmation with the aggregate estimate only above 1.000 tracks ($estimate)', async ({ estimate, asksConfirmation }) => {
+        const invokeCalls: { cmd: string; args: any }[] = [];
+        let createCalled = false;
+        mockInvoke((cmd, args) => {
+            invokeCalls.push({ cmd, args });
+            if (cmd === 'estimate_download_job') return estimateFixture(estimate);
             if (cmd === 'create_download_job') {
-                return new Promise((resolve) => {
-                    // Keep the promise pending; the modal must close anyway.
-                    void resolve;
-                    createResolved = true;
-                });
+                createCalled = true;
+                // Keep the promise pending; the modal must close anyway.
+                return new Promise(() => {});
             }
             return null;
         });
@@ -61,31 +64,15 @@ describe('DownloadFavoritesModal — job creator (D08, #120)', () => {
         await wrapper.find('[data-testid="job-submit"]').trigger('click');
         await flushPromises();
 
-        expect(wrapper.find('[data-testid="job-estimate-confirmation"]').exists()).toBe(false);
-        expect(createResolved).toBe(true);
-        // The modal closes before the create promise resolves.
-        expect(wrapper.emitted('update:modelValue')?.[0]).toEqual([false]);
-    });
-
-    it('asks for confirmation with the aggregate estimate only above 1.000 tracks', async () => {
-        const invokeCalls: { cmd: string; args: any }[] = [];
-        mockInvoke((cmd, args) => {
-            invokeCalls.push({ cmd, args });
-            if (cmd === 'estimate_download_job') return estimateFixture(1001);
-            if (cmd === 'create_download_job') return new Promise(() => {});
-            return null;
-        });
-
-        const wrapper = mount(DownloadFavoritesModal, {
-            props: { modelValue: true },
-        });
-        await flushPromises();
-
-        await wrapper.find('[data-testid="job-submit"]').trigger('click');
-        await flushPromises();
-
         const confirmation = wrapper.find('[data-testid="job-estimate-confirmation"]');
-        expect(confirmation.exists()).toBe(true);
+        expect(confirmation.exists()).toBe(asksConfirmation);
+        if (!asksConfirmation) {
+            expect(createCalled).toBe(true);
+            // The modal closes before the create promise resolves.
+            expect(wrapper.emitted('update:modelValue')?.[0]).toEqual([false]);
+            return;
+        }
+
         expect(wrapper.find('[data-testid="job-estimate-summary"]').exists()).toBe(true);
         expect(confirmation.text()).toContain('1,001');
         expect(confirmation.text()).toContain('Sources');

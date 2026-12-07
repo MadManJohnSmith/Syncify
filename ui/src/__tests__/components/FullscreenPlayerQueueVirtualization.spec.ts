@@ -105,15 +105,18 @@ describe('FullscreenPlayer — cola virtualizada con 30k pendientes (#614)', { t
     wrapper.unmount();
   });
 
-  it('salta a una entrada lejana sin montar la lista entera', async () => {
+  it.each([
+    { index: 10_000, label: '10001' },
+    { index: ENTRY_COUNT - 1, label: '30000' },
+  ])('salta a una entrada lejana sin montar la lista entera: $index', async ({ index, label }) => {
     const { wrapper } = await mountQueuePanel(entries(ENTRY_COUNT));
 
-    await scrollToIndex(ENTRY_COUNT - 1);
+    await scrollToIndex(index);
 
-    const last = rowAt(ENTRY_COUNT - 1);
-    expect(last).not.toBeNull();
-    expect(last!.textContent).toContain('30000');
-    expect(last!.textContent).toContain('Track 30000');
+    const target = rowAt(index);
+    expect(target).not.toBeNull();
+    expect(target!.textContent).toContain(label);
+    expect(target!.textContent).toContain(`Track ${label}`);
     expect(queueRows().length).toBeLessThan(200);
 
     wrapper.unmount();

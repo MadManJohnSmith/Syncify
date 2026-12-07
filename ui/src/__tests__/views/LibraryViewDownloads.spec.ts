@@ -157,19 +157,29 @@ describe('LibraryView — descargas y calidad (L14, #109)', () => {
         wrapper.unmount()
     })
 
-    it('borrar audio pide confirmación, elimina el Download y conserva la pista', async () => {
+    it.each([
+        {
+            name: 'confirmar',
+            confirmed: true,
+            tracks: [
+                createTrack(1, {
+                    title: 'Downloaded',
+                    download_status: 'downloaded',
+                    download_quality: 'FLAC 24/96',
+                    downloaded_from: 'Qobuz',
+                    file_path: '/music/Track 1.flac',
+                }),
+            ],
+        },
+        {
+            name: 'cancelar',
+            confirmed: false,
+            tracks: [createTrack(1, { download_status: 'downloaded' })],
+        },
+    ])('borrar audio pide confirmación, elimina el Download y conserva la pista: $name', async ({ confirmed, tracks }) => {
         let audioDeleted = false
-        const tracks = [
-            createTrack(1, {
-                title: 'Downloaded',
-                download_status: 'downloaded',
-                download_quality: 'FLAC 24/96',
-                downloaded_from: 'Qobuz',
-                file_path: '/music/Track 1.flac',
-            }),
-        ]
         const { wrapper, calls } = await mountLibrary(tracks, (cmd) => {
-            if (cmd === 'query_library') {
+            if (cmd === 'query_library' && confirmed) {
                 // Tras el borrado, la página canónica devuelve la MISMA pista
                 // sin Download: el Track sigue en la biblioteca.
                 return makePage(audioDeleted
@@ -182,7 +192,7 @@ describe('LibraryView — descargas y calidad (L14, #109)', () => {
             }
             return undefined
         })
-        const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+        const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(confirmed)
 
         await openContextMenu(wrapper, 1)
         const deleteButton = document.querySelector('[data-testid="context-delete-audio"]') as HTMLButtonElement | null
@@ -190,27 +200,17 @@ describe('LibraryView — descargas y calidad (L14, #109)', () => {
         deleteButton!.click()
         await settle(wrapper)
 
-        expect(confirmSpy).toHaveBeenCalledWith(expect.stringContaining('Downloaded'))
-        const deleteCall = calls.find((call) => call.command === 'delete_track_audio')
-        expect(deleteCall?.args).toEqual({ trackId: 1 })
-        // La fila vuelve a la lista (recarga de la página), no se elimina la
-        // pista de la biblioteca.
-        expect(wrapper.find('[data-track-id="1"]').exists()).toBe(true)
-        expect(wrapper.find('[data-testid="track-download-badge"][data-download-status="not_downloaded"]').exists()).toBe(true)
-        wrapper.unmount()
-    })
-
-    it('cancelar la confirmación no llama a borrar audio', async () => {
-        const tracks = [createTrack(1, { download_status: 'downloaded' })]
-        const { wrapper, calls } = await mountLibrary(tracks)
-        vi.spyOn(window, 'confirm').mockReturnValue(false)
-
-        await openContextMenu(wrapper, 1)
-        const deleteButton = document.querySelector('[data-testid="context-delete-audio"]') as HTMLButtonElement | null
-        deleteButton!.click()
-        await settle(wrapper)
-
-        expect(calls.filter((call) => call.command === 'delete_track_audio')).toEqual([])
+        if (confirmed) {
+            expect(confirmSpy).toHaveBeenCalledWith(expect.stringContaining('Downloaded'))
+            const deleteCall = calls.find((call) => call.command === 'delete_track_audio')
+            expect(deleteCall?.args).toEqual({ trackId: 1 })
+            // La fila vuelve a la lista (recarga de la página), no se elimina la
+            // pista de la biblioteca.
+            expect(wrapper.find('[data-track-id="1"]').exists()).toBe(true)
+            expect(wrapper.find('[data-testid="track-download-badge"][data-download-status="not_downloaded"]').exists()).toBe(true)
+        } else {
+            expect(calls.filter((call) => call.command === 'delete_track_audio')).toEqual([])
+        }
         wrapper.unmount()
     })
 })

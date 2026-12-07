@@ -267,13 +267,24 @@ class PortableAssemblyBehaviorTests(_ScriptsTreeAssertions, unittest.TestCase):
             self.assertNotIn(junk, members, f"garbage in zip: {junk}")
 
     def test_rerun_over_stale_output_is_idempotent(self):
-        self._run()
-        _write(self.portable / "scripts" / "stale_junk.pyc", b"stale")
-        self._run()
-        self.assertNotIn(
-            "stale_junk.pyc",
-            {Path(name).name for name in _files(self.portable / "scripts")},
-        )
+        cases = [("portable", self._run, self.portable)]
+        if LINUX_TOOLS:
+            cases.append(
+                (
+                    "raw",
+                    lambda: _run_linux(self.root),
+                    self.root / "dist" / "linux" / "Syncify-Linux-Raw",
+                )
+            )
+        for adapter, run, output in cases:
+            with self.subTest(adapter=adapter):
+                self.assertEqual(run().returncode, 0)
+                _write(output / "scripts" / "stale_junk.pyc", b"stale")
+                self.assertEqual(run().returncode, 0)
+                self.assertNotIn(
+                    "stale_junk.pyc",
+                    {Path(name).name for name in _files(output / "scripts")},
+                )
 
     # ═══════════════════════════════════════════════════════
     # Caminos de fallo: validacion ANTES de crear el arbol

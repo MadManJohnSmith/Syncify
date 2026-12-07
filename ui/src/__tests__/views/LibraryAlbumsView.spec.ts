@@ -11,12 +11,13 @@
  *   renderizan todos los álbumes cargados);
  * - un click abre el detalle /album/:id.
  */
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createRouter, createMemoryHistory } from 'vue-router'
 import LibraryAlbumsView from '@/views/LibraryAlbumsView.vue'
+import LibraryArtistsView from '@/views/LibraryArtistsView.vue'
 import { mockInvoke, resetMocks } from '../setup'
-import type { LibraryAlbumRow } from '@/api/types'
+import type { LibraryAlbumRow, LibraryArtistRow } from '@/api/types'
 
 function albumRow(id: number, overrides: Partial<LibraryAlbumRow> = {}): LibraryAlbumRow {
     return {
@@ -54,6 +55,30 @@ function albumsPage(albums: LibraryAlbumRow[], total = albums.length, hasMore = 
     }
 }
 
+function artistRow(id: number): LibraryArtistRow {
+    return {
+        artistId: id,
+        name: `Artist ${id}`,
+        imageUrl: null,
+        trackCount: 1,
+        albumCount: 1,
+        collaborationCount: 0,
+        accounts: [{ accountId: 1, displayName: 'A1', serviceName: 'spotify' }],
+        services: [{ serviceId: 1, serviceName: 'spotify' }],
+        dateAdded: '2026-01-01T00:00:00Z',
+    }
+}
+
+function artistsPage(artists: LibraryArtistRow[], total = artists.length, hasMore = false) {
+    return {
+        artists,
+        total,
+        offset: 0,
+        limit: 100,
+        hasMore,
+    }
+}
+
 async function mountAlbums(query: Record<string, string> = {}) {
     const router = createRouter({
         history: createMemoryHistory(),
@@ -68,6 +93,34 @@ async function mountAlbums(query: Record<string, string> = {}) {
     await flushPromises()
     await flushPromises()
     return { wrapper, router }
+}
+
+async function mountArtists(query: Record<string, string> = {}) {
+    const router = createRouter({
+        history: createMemoryHistory(),
+        routes: [
+            { path: '/library/artists', name: 'LibraryArtists', component: LibraryArtistsView },
+            { path: '/artist/:id', name: 'ArtistDetail', component: { template: '<div data-testid="artist-detail-stub" />' } },
+        ],
+    })
+    await router.push({ path: '/library/artists', query })
+    await router.isReady()
+    const wrapper = mount(LibraryArtistsView, { global: { plugins: [router] } })
+    await flushPromises()
+    await flushPromises()
+    return { wrapper, router }
+}
+
+interface PaginationCase {
+    name: string;
+    command: string;
+    mount: () => Promise<{ wrapper: any; router: any }>;
+    page: (rows: any[], total?: number, hasMore?: boolean) => any;
+    row: (id: number) => any;
+    rowSelector: string;
+    scrollSelector: string;
+    totalSelector: string;
+    totalLabel: string;
 }
 
 describe('LibraryAlbumsView — pestaña de álbumes (L07 #104)', () => {
@@ -131,8 +184,13 @@ describe('LibraryAlbumsView — pestaña de álbumes (L07 #104)', () => {
         await flushPromises();
         await wrapper.find('[data-testid="albums-filter-coverage"]').setValue('none');
         await flushPromises();
-        await wrapper.find('[data-testid="albums-filter-text"]').setValue('nightfall');
-        await new Promise((resolve) => setTimeout(resolve, 300));
+        vi.useFakeTimers();
+        try {
+            await wrapper.find('[data-testid="albums-filter-text"]').setValue('nightfall');
+            await vi.advanceTimersByTimeAsync(300);
+        } finally {
+            vi.useRealTimers();
+        }
         await flushPromises();
 
         const last = queries[queries.length - 1];
@@ -145,31 +203,54 @@ describe('LibraryAlbumsView — pestaña de álbumes (L07 #104)', () => {
         expect(last.limit).toBe(100);
     });
 
-    it('pagina en servidor y no renderiza todos los álbumes cargados', async () => {
+    it.each([
+        {
+            name: 'albums',
+            command: 'query_library_albums',
+            mount: mountAlbums,
+            page: albumsPage,
+            row: albumRow,
+            rowSelector: '[data-testid="album-row"]',
+            scrollSelector: '[data-testid="albums-scroll"]',
+            totalSelector: '[data-testid="library-albums-total"]',
+            totalLabel: '103 Albums',
+        },
+        {
+            name: 'artists',
+            command: 'query_library_artists',
+            mount: mountArtists,
+            page: artistsPage,
+            row: artistRow,
+            rowSelector: '[data-testid="artist-row"]',
+            scrollSelector: '[data-testid="artists-scroll"]',
+            totalSelector: '[data-testid="library-artists-total"]',
+            totalLabel: '103 Artists',
+        },
+    ] as PaginationCase[])('pagina en servidor y no renderiza todos los $name cargados', async ({ command, mount, page, row, rowSelector, scrollSelector, totalSelector, totalLabel }) => {
         const queries: any[] = [];
-        const firstPage = Array.from({ length: 100 }, (_, index) => albumRow(index + 1));
+        const firstPage = Array.from({ length: 100 }, (_, index) => row(index + 1));
         mockInvoke((cmd, args) => {
-            if (cmd === 'query_library_albums') {
+            if (cmd === command) {
                 const query = args?.query as { offset: number };
                 queries.push(query);
-                if (query.offset === 0) return albumsPage(firstPage, 103, true);
-                return albumsPage([albumRow(101), albumRow(102), albumRow(103)], 103, false);
+                if (query.offset === 0) return page(firstPage, 103, true);
+                return page([row(101), row(102), row(103)], 103, false);
             }
             return null;
         });
 
-        const { wrapper } = await mountAlbums();
+        const { wrapper } = await mount();
         expect(queries[0].offset).toBe(0);
         // Virtualización: la ventana inicial renderiza una porción, no 100.
-        const rendered = wrapper.findAll('[data-testid="album-row"]').length;
+        const rendered = wrapper.findAll(rowSelector).length;
         expect(rendered).toBeGreaterThan(0);
         expect(rendered).toBeLessThan(100);
 
-        await wrapper.find('[data-testid="albums-scroll"]').trigger('scroll');
+        await wrapper.find(scrollSelector).trigger('scroll');
         await flushPromises();
         await flushPromises();
 
         expect(queries.some((query) => query.offset === 100)).toBe(true);
-        expect(wrapper.find('[data-testid="library-albums-total"]').text()).toContain('103 Albums');
+        expect(wrapper.find(totalSelector).text()).toContain(totalLabel);
     });
 });

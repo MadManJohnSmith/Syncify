@@ -206,7 +206,11 @@ class DocumentationReferenceTests(unittest.TestCase):
                 docs.append(candidate)
         return docs
 
-    def test_every_cited_path_in_docs_resolves(self):
+    def test_every_cited_path_in_docs_resolves_and_allowlist_stays_absent(self):
+        """Every cited path resolves, and every allowlisted absence is still absent.
+
+        An allowlist entry that becomes real is stale and must be removed.
+        """
         unresolved = {}
         checked = 0
         for doc in self._documents():
@@ -228,9 +232,6 @@ class DocumentationReferenceTests(unittest.TestCase):
             {},
             "documentation cites paths that are not in the tree",
         )
-
-    def test_allowlisted_absences_are_still_absent(self):
-        """An allowlist entry that becomes real is stale and must be removed."""
         for path, reason in EXPECTED_ABSENT.items():
             self.assertFalse(
                 (REPO_ROOT / path.rstrip("/")).exists(),
@@ -265,50 +266,68 @@ class CiNarrativeTests(unittest.TestCase):
             "ningún paso del job Rust puede saltarse tests con --skip",
         )
 
-    def test_skip_gate_catches_a_skip_inside_a_multiline_run_block(self):
-        """El fixture reescribe la suite como bloque `|`/`>` y la puerta lo ve."""
-        for indicator in ("|", ">"):
-            with self.subTest(indicator=indicator):
-                mutated = self._mutated_workflow(
-                    "      run: cargo nextest run --workspace --locked --no-fail-fast"
-                    " --failure-output final --status-level fail\n",
-                    f"      run: {indicator}\n"
-                    "        cargo nextest run --workspace --locked --no-fail-fast"
-                    " -- --skip batch_50_audit_test\n",
-                )
-                skipped = _skipped_rust_steps(mutated)
-                self.assertIn(
-                    "Suite de tests completa",
-                    skipped,
-                    f"la puerta debe ver el --skip de un bloque run: {indicator}",
-                )
+    def test_skip_gate_catches_skips_and_filters_in_rust_steps(self):
+        """La puerta ve `--skip` y filtros dentro de cualquier `run` de Rust.
 
-    def test_skip_gate_catches_a_skip_inside_the_serialized_block(self):
-        """El bloque ya multilínea de batch_50 tampoco puede llevar `--skip`."""
-        mutated = self._mutated_workflow(
-            "cargo test --locked --test batch_50_audit_test -- --test-threads=1",
-            "cargo test --locked --test batch_50_audit_test -- --test-threads=1"
-            " --skip some_other_test",
+        Cubre un bloque `|`/`>`, el bloque ya multilínea de batch_50, un filtro
+        de nextest/`--exclude`, y que un `grep -E` en un paso no-cargo no cuenta
+        como filtro de tests.
+        """
+        suite = (
+            "      run: cargo nextest run --workspace --locked --no-fail-fast"
+            " --failure-output final --status-level fail\n"
         )
-        self.assertIn(
-            "batch_50_audit_test serializado (--test-threads=1)",
-            _skipped_rust_steps(mutated),
-        )
-
-    def test_skip_gate_catches_a_nextest_filter_that_drops_tests(self):
-        """Un filtro de nextest (`-E`) o un `--exclude` también deja tests fuera."""
-        for flag in ("-E 'not binary(batch_50_audit_test)'", "--exclude syncify-player"):
-            with self.subTest(flag=flag):
-                mutated = self._mutated_workflow(
-                    "run: cargo nextest run --workspace --locked --no-fail-fast",
-                    f"run: cargo nextest run --workspace --locked --no-fail-fast {flag}",
+        cases = [
+            (
+                "bloque run |",
+                suite,
+                "      run: |\n"
+                "        cargo nextest run --workspace --locked --no-fail-fast"
+                " -- --skip batch_50_audit_test\n",
+                {"Suite de tests completa"},
+            ),
+            (
+                "bloque run >",
+                suite,
+                "      run: >\n"
+                "        cargo nextest run --workspace --locked --no-fail-fast"
+                " -- --skip batch_50_audit_test\n",
+                {"Suite de tests completa"},
+            ),
+            (
+                "batch_50 serializado",
+                "cargo test --locked --test batch_50_audit_test -- --test-threads=1",
+                "cargo test --locked --test batch_50_audit_test -- --test-threads=1"
+                " --skip some_other_test",
+                {"batch_50_audit_test serializado (--test-threads=1)"},
+            ),
+            (
+                "filtro -E de nextest",
+                "run: cargo nextest run --workspace --locked --no-fail-fast",
+                "run: cargo nextest run --workspace --locked --no-fail-fast"
+                " -E 'not binary(batch_50_audit_test)'",
+                {"Suite de tests completa"},
+            ),
+            (
+                "exclude de nextest",
+                "run: cargo nextest run --workspace --locked --no-fail-fast",
+                "run: cargo nextest run --workspace --locked --no-fail-fast"
+                " --exclude syncify-player",
+                {"Suite de tests completa"},
+            ),
+        ]
+        for label, old, new, expected in cases:
+            with self.subTest(case=label):
+                self.assertEqual(
+                    set(_skipped_rust_steps(self._mutated_workflow(old, new))),
+                    expected,
                 )
-                self.assertIn("Suite de tests completa", _skipped_rust_steps(mutated))
-
-    def test_filter_gate_ignores_grep_in_non_cargo_steps(self):
-        """El `grep -E` del paso de WebP no es un filtro de tests."""
         self.assertIn("grep -E", self.ci)
-        self.assertEqual(_skipped_rust_steps(self.ci), {})
+        self.assertEqual(
+            _skipped_rust_steps(self.ci),
+            {},
+            "el grep -E de un paso no-cargo no es un filtro de tests",
+        )
 
     def test_rust_check_suite_and_windows_prebuild_use_the_canonical_command(self):
         """#251/#393: check, suite y prebuild de Windows cubren el workspace entero.
@@ -693,29 +712,32 @@ class LaneIntegrationBranchTests(unittest.TestCase):
             "a la misma rama de lote, y no a `dev`",
         )
 
-    def test_gate_catches_the_dev_base_claim(self):
-        problems = _lane_integration_violations(
-            {
-                "a": "PR de carril → rama del lote `wave/ola-0-batch-1`",
-                "b": "- PR con base `dev`; squash-merge",
-            }
-        )
-        self.assertTrue(
-            any("`dev`" in problem for problem in problems),
-            f"la puerta debe ver la base `dev`: {problems}",
-        )
-
-    def test_gate_catches_a_page_that_stops_naming_the_batch_branch(self):
-        problems = _lane_integration_violations(
-            {
-                "a": "PR de carril → rama del lote `wave/ola-0-batch-1`",
-                "b": "Los PRs de carril van contra la rama que toque",
-            }
-        )
-        self.assertTrue(
-            any("no nombra la rama del lote" in problem for problem in problems),
-            f"la puerta debe ver la página sin rama de lote: {problems}",
-        )
+    def test_gate_catches_a_dev_base_and_a_page_without_the_batch_branch(self):
+        cases = [
+            (
+                "base dev",
+                {
+                    "a": "PR de carril → rama del lote `wave/ola-0-batch-1`",
+                    "b": "- PR con base `dev`; squash-merge",
+                },
+                "`dev`",
+            ),
+            (
+                "página sin rama de lote",
+                {
+                    "a": "PR de carril → rama del lote `wave/ola-0-batch-1`",
+                    "b": "Los PRs de carril van contra la rama que toque",
+                },
+                "no nombra la rama del lote",
+            ),
+        ]
+        for label, pages, expected in cases:
+            with self.subTest(case=label):
+                problems = _lane_integration_violations(pages)
+                self.assertTrue(
+                    any(expected in problem for problem in problems),
+                    f"la puerta debe ver el caso {label}: {problems}",
+                )
 
 
 #: El estado de una cola es su primera línea `**Estado:**`.
@@ -736,7 +758,12 @@ def _declares_closed_state(text: str) -> bool:
 class ClosedQueueLocationTests(unittest.TestCase):
     """#366: una cola cerrada se archiva en `docs/historico/`, no se queda viva."""
 
-    def test_no_closed_queue_stays_under_docs(self):
+    def test_closed_queues_are_archived_and_the_state_line_decides(self):
+        """Una cola cerrada se archiva; el estado se lee de su primera línea.
+
+        Buscar la palabra en todo el documento marcaría una cola abierta que
+        cita un ítem suyo ya cerrado.
+        """
         live = sorted((REPO_ROOT / "docs").glob("COLA_*.md"))
         self.assertTrue(live, "no hay colas vivas bajo docs/: la puerta quedaría inerte")
         offenders = [
@@ -749,8 +776,6 @@ class ClosedQueueLocationTests(unittest.TestCase):
             [],
             "estas colas se declaran cerradas bajo docs/: muévelas a docs/historico/",
         )
-
-    def test_gate_reads_the_state_line_and_not_a_closed_item(self):
         open_queue = (
             "# Cola\n\n**Estado:** DLX-02 sigue abierto; DLX-04 se cerró el 2026-11-21.\n"
         )

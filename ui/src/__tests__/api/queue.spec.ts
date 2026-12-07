@@ -48,26 +48,37 @@ describe('queue_handles_missing_fields_test', () => {
 });
 
 describe('classifyFailureReason precedence', () => {
-  it('labels IdentityMissing as ambiguous, not authentication or 404', () => {
-    const info = classifyFailureReason(
-      'SourceIdentityMissing: No equivalent Tidal source found for edition identity',
-      'Considered a401-like token string, SKU 404 response'
-    )
-    expect(info.reason).toBe('ambiguous_source')
-    expect(info.label).toBe('Source identity missing')
-    expect(info.requiresAuth).toBe(false)
-    expect(info.canUseFallback).toBe(false)
-  })
-
-  it('keeps a real 401 as authentication', () => {
-    const info = classifyFailureReason('RequiresAuth: HTTP 401 Unauthorized token expired', 'Invalid session credentials')
-    expect(info.reason).toBe('requires_auth')
-    expect(info.requiresAuth).toBe(true)
-  })
-
-  it('still labels a genuine 404 as stale source', () => {
-    const info = classifyFailureReason('StaleSource: 404 not found on primary CDN', 'source deleted from catalog')
-    expect(info.reason).toBe('stale_source')
-    expect(info.canUseFallback).toBe(true)
+  it.each([
+    {
+      name: 'IdentityMissing',
+      errorMessage: 'SourceIdentityMissing: No equivalent Tidal source found for edition identity',
+      lastError: 'Considered a401-like token string, SKU 404 response',
+      reason: 'ambiguous_source',
+      label: 'Source identity missing',
+      requiresAuth: false,
+      canUseFallback: false,
+    },
+    {
+      name: '401 real',
+      errorMessage: 'RequiresAuth: HTTP 401 Unauthorized token expired',
+      lastError: 'Invalid session credentials',
+      reason: 'requires_auth',
+      requiresAuth: true,
+      canUseFallback: false,
+    },
+    {
+      name: '404 real',
+      errorMessage: 'StaleSource: 404 not found on primary CDN',
+      lastError: 'source deleted from catalog',
+      reason: 'stale_source',
+      requiresAuth: false,
+      canUseFallback: true,
+    },
+  ])('keeps a real 401 as authentication ($name)', ({ errorMessage, lastError, reason, label, requiresAuth, canUseFallback }) => {
+    const info = classifyFailureReason(errorMessage, lastError)
+    expect(info.reason).toBe(reason)
+    if (label) expect(info.label).toBe(label)
+    expect(info.requiresAuth).toBe(requiresAuth)
+    expect(info.canUseFallback).toBe(canUseFallback)
   })
 })

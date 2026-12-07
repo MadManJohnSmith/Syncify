@@ -167,14 +167,6 @@ class ReleaseGateCLITest(unittest.TestCase):
 
     # ── regla 1: formato ───────────────────────────────────────────────
 
-    def test_invalid_tag_format_rejects_without_querying_ci(self):
-        proc = self._run_gate("--tag", "1.2.3", "--sha", SHA, "--repo", REPO)
-        self._assert_rejected(proc)
-        self.assertIn("no tiene la forma vX.Y.Z", proc.stdout)
-        # El orden de la puerta es formato -> CI -> tag: con formato invalido
-        # no se llega a consultar ninguna corrida ni ninguna ref remota.
-        self.assertEqual(self._invocations(), [])
-
     # ── regla 2: CI verde ──────────────────────────────────────────────
 
     def test_no_completed_runs_rejects_with_paths_ignore_hint_and_relaunch_command(self):
@@ -188,40 +180,62 @@ class ReleaseGateCLITest(unittest.TestCase):
         self.assertIn(f"gh workflow run ci.yml --ref {SHA}", proc.stdout)
 
     def test_failed_ci_runs_reject(self):
-        self._write_state({"runs": {SHA: ["failure", "cancelled"]}})
-        proc = self._run_gate("--tag", "v0.2.1", "--sha", SHA, "--repo", REPO)
-        self._assert_rejected(proc)
-        self.assertIn(f"La CI de {SHA} no esta en verde", proc.stdout)
-        self.assertIn("failure", proc.stdout)
+        # Tabla de casos del gate: formato invalido (no se llega a consultar
+        # nada) y CI roja para el SHA.
+        cases = [
+            {
+                "name": "formato invalido",
+                "state": {},
+                "tag": "1.2.3",
+                "diagnostics": ["no tiene la forma vX.Y.Z"],
+                "no_invocations": True,
+            },
+            {
+                "name": "CI roja",
+                "state": {"runs": {SHA: ["failure", "cancelled"]}},
+                "tag": "v0.2.1",
+                "diagnostics": [f"La CI de {SHA} no esta en verde", "failure"],
+                "no_invocations": False,
+            },
+        ]
+        for case in cases:
+            with self.subTest(case=case["name"]):
+                self._write_state(case["state"])
+                proc = self._run_gate("--tag", case["tag"], "--sha", SHA, "--repo", REPO)
+                self._assert_rejected(proc)
+                for expected in case["diagnostics"]:
+                    self.assertIn(expected, proc.stdout)
+                if case["no_invocations"]:
+                    # El orden de la puerta es formato -> CI -> tag: con
+                    # formato invalido no se consulta ninguna corrida ni ref.
+                    self.assertEqual(self._invocations(), [])
 
     # ── exito / regla 3: tag no movible ────────────────────────────────
 
-    def test_annotated_tag_peeled_at_same_sha_allows(self):
-        # Un tag anotado lista dos lineas: el tag object en refs/tags/TAG y
-        # el commit en la peeled refs/tags/TAG^{}. La puerta resuelve por la
-        # peeled: mismo commit -> se permite.
-        self._write_state({
-            "runs": {SHA: ["success"]},
-            "remote_refs": {
-                "refs/tags/v0.2.1": "cccccccccccccccccccccccccccccccccccccccc",
-                "refs/tags/v0.2.1^{}": SHA,
-            },
-        })
-        proc = self._run_gate("--tag", "v0.2.1", "--sha", SHA, "--repo", REPO)
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn(f"El tag v0.2.1 ya existe y apunta al mismo commit {SHA}.", proc.stdout)
-
     def test_annotated_tag_peeled_at_other_sha_rejects(self):
-        self._write_state({
-            "runs": {SHA: ["success"]},
-            "remote_refs": {
-                "refs/tags/v0.2.1": "cccccccccccccccccccccccccccccccccccccccc",
-                "refs/tags/v0.2.1^{}": OTHER_SHA,
-            },
-        })
-        proc = self._run_gate("--tag", "v0.2.1", "--sha", SHA, "--repo", REPO)
-        self._assert_rejected(proc)
-        self.assertIn(f"El tag v0.2.1 ya existe y apunta a {OTHER_SHA}, no a {SHA}.", proc.stdout)
+        # Tabla: un tag anotado lista dos lineas (tag object y commit
+        # peeled); la puerta resuelve por refs/tags/TAG^{}. Mismo commit ->
+        # se permite; otro commit -> se rechaza.
+        cases = [
+            {"name": "peeled al mismo SHA permite", "peeled": SHA, "allowed": True},
+            {"name": "peeled a otro SHA rechaza", "peeled": OTHER_SHA, "allowed": False},
+        ]
+        for case in cases:
+            with self.subTest(case=case["name"]):
+                self._write_state({
+                    "runs": {SHA: ["success"]},
+                    "remote_refs": {
+                        "refs/tags/v0.2.1": "cccccccccccccccccccccccccccccccccccccccc",
+                        "refs/tags/v0.2.1^{}": case["peeled"],
+                    },
+                })
+                proc = self._run_gate("--tag", "v0.2.1", "--sha", SHA, "--repo", REPO)
+                if case["allowed"]:
+                    self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                    self.assertIn(f"El tag v0.2.1 ya existe y apunta al mismo commit {SHA}.", proc.stdout)
+                else:
+                    self._assert_rejected(proc)
+                    self.assertIn(f"El tag v0.2.1 ya existe y apunta a {OTHER_SHA}, no a {SHA}.", proc.stdout)
 
     # ── interfaz: --repo por defecto desde GITHUB_REPOSITORY ──────────
 
@@ -229,8 +243,13 @@ class ReleaseGateCLITest(unittest.TestCase):
         self._write_state({**self._approved_scenario(), "expect_repo": REPO})
         proc = self._run_gate("--tag", "v0.2.1", "--sha", SHA, github_repository=REPO)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        # El fake de gh valida el contrato: si el script no hubiera pasado
-        # --repo con el valor del entorno, la corrida habria fallado (exit 5).
+        # La invocacion registrada de gh lleva --repo con el valor exacto del
+        # entorno, no solo un exit 0.
+        gh_calls = [inv["args"] for inv in self._invocations() if inv["tool"] == "gh"]
+        self.assertTrue(gh_calls, "gh should have been invoked")
+        run_list = next(args for args in gh_calls if args[:2] == ["run", "list"])
+        self.assertIn("--repo", run_list)
+        self.assertEqual(run_list[run_list.index("--repo") + 1], REPO)
 
 if __name__ == "__main__":
     unittest.main()

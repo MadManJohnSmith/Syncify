@@ -93,12 +93,29 @@ def _git(*args):
 class SweepArtifactHygieneTests(unittest.TestCase):
     """The 22 sweep files stay out of the tree and stay ignored."""
 
-    def test_no_removed_sweep_artifact_exists_anymore(self):
+    def test_removed_sweep_artifacts_stay_absent_and_ignored(self):
+        """The removed sweep files do not come back, and git still ignores them."""
         for relative in REMOVED_SWEEP_ARTIFACTS:
             with self.subTest(path=relative):
                 self.assertFalse(
                     (REPO_ROOT / relative).exists(),
                     f"local sweep output came back: {relative}",
+                )
+        if _git("rev-parse", "--is-inside-work-tree") is None:
+            self.skipTest("not a git checkout; the ignore gate needs git")
+        for relative in REMOVED_SWEEP_ARTIFACTS:
+            with self.subTest(path=relative):
+                completed = subprocess.run(
+                    ["git", "check-ignore", "--no-index", "-q", "--", relative],
+                    cwd=REPO_ROOT,
+                    capture_output=True,
+                    timeout=60,
+                    check=False,
+                )
+                self.assertEqual(
+                    completed.returncode,
+                    0,
+                    f"{relative} is not ignored any more",
                 )
 
     def test_source_trees_carry_no_txt_artefacts(self):
@@ -138,25 +155,6 @@ class SweepArtifactHygieneTests(unittest.TestCase):
                     gitignore,
                     f".gitignore no longer declares {pattern!r}; regenerated "
                     f"sweep output would be committed again",
-                )
-
-    def test_every_removed_artifact_is_ignored_by_git(self):
-        """Ask git itself, so a wrong pattern in `.gitignore` is caught."""
-        if _git("rev-parse", "--is-inside-work-tree") is None:
-            self.skipTest("not a git checkout; the ignore gate needs git")
-        for relative in REMOVED_SWEEP_ARTIFACTS:
-            with self.subTest(path=relative):
-                completed = subprocess.run(
-                    ["git", "check-ignore", "--no-index", "-q", "--", relative],
-                    cwd=REPO_ROOT,
-                    capture_output=True,
-                    timeout=60,
-                    check=False,
-                )
-                self.assertEqual(
-                    completed.returncode,
-                    0,
-                    f"{relative} is not ignored any more",
                 )
 
     def test_only_declared_txt_files_are_tracked(self):

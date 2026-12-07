@@ -168,44 +168,53 @@ describe('LibraryView — conserva el scroll al volver (KeepAlive)', () => {
     expect(wrapper.find('.track-row').attributes('data-track-id')).toBe(firstRowBefore)
   })
 
-  it('#603: recuperar el foco con el contenedor a 0 realinea la ventana virtual', async () => {
-    const { wrapper } = await mountWithKeepAlive()
-    const el = listScroller(wrapper)
-    await scrollTo(el, SAVED_SCROLL)
-    const firstRowBefore = wrapper.find('.track-row').attributes('data-track-id')
+  it.each([
+    {
+      name: 'retorno de ruta',
+      run: async () => {
+        const { wrapper, router } = await mountWithKeepAlive()
+        const el = listScroller(wrapper)
+        await scrollTo(el, SAVED_SCROLL)
 
-    // El webview vuelve del segundo plano con el contenedor a 0 y sin emitir
-    // scroll; el kernel sigue en 2800 y pintaría filas fuera del viewport.
-    forgetBrowserScroll(el)
-    window.dispatchEvent(new Event('focus'))
-    await nextTick()
+        await router.push('/dashboard')
+        await flushPromises()
+        expect(router.currentRoute.value.path).toBe('/dashboard')
+        forgetBrowserScroll(el)
 
-    expect(el.scrollTop).toBe(SAVED_SCROLL)
-    expect(wrapper.find('.track-row').attributes('data-track-id')).toBe(firstRowBefore)
-  })
+        // Una mutación mientras Library está oculta: onActivated recarga la
+        // primera página. La recarga no debe dejar el contenedor en 0 mientras la
+        // ventana virtual sigue apuntando al índice 40 (filas fuera del viewport).
+        await useEventBus().emit(TauriEvents.LIBRARY_UPDATED, {})
 
-  it('#603: volver de otra ventana con una invalidación no deja la lista sin filas en el viewport', async () => {
-    const { wrapper, router } = await mountWithKeepAlive()
-    const el = listScroller(wrapper)
-    await scrollTo(el, SAVED_SCROLL)
+        await router.push('/library')
+        await flushPromises()
+        await nextTick()
 
-    await router.push('/dashboard')
-    await flushPromises()
-    expect(router.currentRoute.value.path).toBe('/dashboard')
-    forgetBrowserScroll(el)
+        expect(wrapper.find('.custom-scrollbar[style*="contain: strict"]').element).toBe(el)
+        expect(el.scrollTop).toBe(SAVED_SCROLL)
+        expect(wrapper.findAll('.track-row').length).toBeGreaterThan(0)
+      },
+    },
+    {
+      name: 'focus del webview',
+      run: async () => {
+        const { wrapper } = await mountWithKeepAlive()
+        const el = listScroller(wrapper)
+        await scrollTo(el, SAVED_SCROLL)
+        const firstRowBefore = wrapper.find('.track-row').attributes('data-track-id')
 
-    // Una mutación mientras Library está oculta: onActivated recarga la
-    // primera página. La recarga no debe dejar el contenedor en 0 mientras la
-    // ventana virtual sigue apuntando al índice 40 (filas fuera del viewport).
-    await useEventBus().emit(TauriEvents.LIBRARY_UPDATED, {})
+        // El webview vuelve del segundo plano con el contenedor a 0 y sin emitir
+        // scroll; el kernel sigue en 2800 y pintaría filas fuera del viewport.
+        forgetBrowserScroll(el)
+        window.dispatchEvent(new Event('focus'))
+        await nextTick()
 
-    await router.push('/library')
-    await flushPromises()
-    await nextTick()
-
-    expect(wrapper.find('.custom-scrollbar[style*="contain: strict"]').element).toBe(el)
-    expect(el.scrollTop).toBe(SAVED_SCROLL)
-    expect(wrapper.findAll('.track-row').length).toBeGreaterThan(0)
+        expect(el.scrollTop).toBe(SAVED_SCROLL)
+        expect(wrapper.find('.track-row').attributes('data-track-id')).toBe(firstRowBefore)
+      },
+    },
+  ])('#603: recuperar el foco con el contenedor a 0 realinea la ventana virtual: $name', async ({ run }) => {
+    await run()
   })
 })
 

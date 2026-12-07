@@ -56,29 +56,44 @@ afterEach(() => {
 
 describe('useVirtualWindow — LibraryView (56 px / overscan 10 / footer 48 / throttle 120)', () => {
 
-    it('ventana a media lista: scrollTop 1400 recorta 10 filas por lado', () => {
-        const items = ref(rows(100));
+    it.each([
+        {
+            name: 'ventana a media lista: scrollTop 1400 recorta 10 filas por lado',
+            count: 100,
+            scrollTop: 1400,
+            start: 15, // floor(1400/56)=25, -10
+            end: 50,   // ceil(2200/56)=40, +10
+            extra: (w: ReturnType<typeof useVirtualWindow>, items: { value: Row[] }) => {
+                expect(w.offsetY.value).toBe(15 * 56);
+                expect(w.visibleItems.value.map(r => r.id)).toEqual(items.value.slice(15, 50).map(r => r.id));
+            },
+        },
+        {
+            name: 'el overscan no baja de 0',
+            count: 30,
+            scrollTop: 100, // floor(100/56)=1, -10 → negativo
+            start: 0,
+            end: 27, // ceil(900/56)=17, +10 = 27 (aún sin recorte)
+            extra: () => {},
+        },
+        {
+            name: 'endIndex se recorta al total',
+            count: 30,
+            scrollTop: 800, // ceil(1600/56)=29, +10 = 39 → recortado al total
+            start: 4,
+            end: 30,
+            extra: (w: ReturnType<typeof useVirtualWindow>) => {
+                expect(w.visibleItems.value.length).toBe(26);
+            },
+        },
+    ])('$name', ({ count, scrollTop, start, end, extra }) => {
+        const items = ref(rows(count));
         const w = useVirtualWindow(items, { ...LIBRARY_BASE });
 
-        w.scrollTop.value = 1400;
-        expect(w.startIndex.value).toBe(15); // floor(1400/56)=25, -10
-        expect(w.endIndex.value).toBe(50);   // ceil(2200/56)=40, +10
-        expect(w.offsetY.value).toBe(15 * 56);
-        expect(w.visibleItems.value.map(r => r.id)).toEqual(items.value.slice(15, 50).map(r => r.id));
-    });
-
-    it('el overscan no baja de 0 y endIndex se recorta al total', () => {
-        const items = ref(rows(30));
-        const w = useVirtualWindow(items, { ...LIBRARY_BASE });
-
-        w.scrollTop.value = 100; // floor(100/56)=1, -10 → negativo
-        expect(w.startIndex.value).toBe(0);
-        expect(w.endIndex.value).toBe(27); // ceil(900/56)=17, +10 = 27 (aún sin recorte)
-
-        w.scrollTop.value = 800; // ceil(1600/56)=29, +10 = 39 → recortado al total
-        expect(w.startIndex.value).toBe(4);
-        expect(w.endIndex.value).toBe(30);
-        expect(w.visibleItems.value.length).toBe(26);
+        w.scrollTop.value = scrollTop;
+        expect(w.startIndex.value).toBe(start);
+        expect(w.endIndex.value).toBe(end);
+        extra(w, items);
     });
 
     it('altura total: 48 px de footer solo mientras no haya más páginas', async () => {

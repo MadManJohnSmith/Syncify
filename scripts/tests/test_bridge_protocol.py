@@ -81,10 +81,14 @@ class FailureEnvelopeTests(unittest.TestCase):
         self.assertEqual(envelope, payload)
 
     def test_plain_failure_dict_keeps_historic_exit_zero(self):
-        payload = {"success": False, "service": "spotify", "message": "deprecated"}
-        code, envelope, _ = _capture(run, lambda args: dict(payload), argv=[])
-        self.assertEqual(code, 0)
-        self.assertEqual(envelope, payload)
+        for payload in (
+            {"success": False, "service": "spotify", "message": "deprecated"},
+            {"success": False, "service": "spotify", "message": "deprecated", "native": True},
+        ):
+            with self.subTest(payload=payload):
+                code, envelope, _ = _capture(run, lambda args: dict(payload), argv=[])
+                self.assertEqual(code, 0)
+                self.assertEqual(envelope, payload)
 
 
 class CliModeTests(unittest.TestCase):

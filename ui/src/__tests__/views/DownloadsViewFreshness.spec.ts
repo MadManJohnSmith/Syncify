@@ -94,20 +94,41 @@ describe('DownloadsView freshness', () => {
     wrapper.unmount()
   })
 
-  it('loads the queue when progress arrives for a row it never saw', async () => {
+  it.each([
+    {
+      name: 'progreso de fila nueva',
+      emit: () => {
+        emitMockEvent('syncify:download_progress', { queue_id: 99, status: 'downloading', percent: 5, phase: 'transfer' })
+        emitMockEvent('syncify:download_progress', { queue_id: 98, status: 'downloading', percent: 5, phase: 'transfer' })
+      },
+      checkExtra: () => {
+        // Dos filas desconocidas en ráfaga: una sola petición, y solo de filas nuevas.
+        expect(count('audit_download_queue')).toBe(1)
+      },
+    },
+    {
+      name: 'job terminal',
+      emit: () => {
+        emitMockEvent('syncify:download_job_progress', {
+          job_id: 7, status: 'partial', total: 3, completed: 2, failed: 1, skipped: 0, terminal: true,
+        })
+      },
+      checkExtra: () => {
+        expect(count('get_queue_stats')).toBe(2)
+      },
+    },
+  ])('reloads the queue when a job ends: $name', async ({ emit, checkExtra }) => {
     const wrapper = mount(DownloadsView)
     await flushPromises()
     expect(count('get_queue')).toBe(FULL_READ_CALLS)
 
-    emitMockEvent('syncify:download_progress', { queue_id: 99, status: 'downloading', percent: 5, phase: 'transfer' })
-    emitMockEvent('syncify:download_progress', { queue_id: 98, status: 'downloading', percent: 5, phase: 'transfer' })
+    emit()
     await vi.runAllTimersAsync()
     await flushPromises()
 
-    // Dos filas desconocidas en ráfaga: una sola petición, y solo de filas nuevas.
     expect(count('get_queue')).toBe(FULL_READ_CALLS + 1)
     expect(queueArgs[FULL_READ_CALLS]?.afterId).toBe(1)
-    expect(count('audit_download_queue')).toBe(1)
+    checkExtra()
     wrapper.unmount()
   })
 
@@ -134,22 +155,6 @@ describe('DownloadsView freshness', () => {
 
     expect(count('get_queue')).toBe(FULL_READ_CALLS)
     expect(count('get_queue_stats')).toBe(1)
-    wrapper.unmount()
-  })
-
-  it('reloads the queue when a job ends', async () => {
-    const wrapper = mount(DownloadsView)
-    await flushPromises()
-
-    emitMockEvent('syncify:download_job_progress', {
-      job_id: 7, status: 'partial', total: 3, completed: 2, failed: 1, skipped: 0, terminal: true,
-    })
-    await vi.runAllTimersAsync()
-    await flushPromises()
-
-    expect(count('get_queue')).toBe(FULL_READ_CALLS + 1)
-    expect(queueArgs[FULL_READ_CALLS]?.afterId).toBe(1)
-    expect(count('get_queue_stats')).toBe(2)
     wrapper.unmount()
   })
 

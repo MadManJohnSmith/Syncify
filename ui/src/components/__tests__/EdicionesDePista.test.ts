@@ -28,29 +28,19 @@ describe('EdicionesDePista', () => {
     resolver.mockResolvedValue(undefined)
   })
 
-  it('confirmar conserva la aparicion y recarga', async () => {
+  it.each([
+    { name: 'confirmar', button: 'edicion-confirmar', flag: true },
+    { name: 'descartar', button: 'edicion-descartar', flag: false },
+  ])('confirmar conserva la aparicion y recarga: $name', async ({ button, flag }) => {
     listar.mockResolvedValue([aparicion()])
     const wrapper = mount(EdicionesDePista, { props: { trackId: 7 } })
     await flushPromises()
     await wrapper.find('[data-testid="ediciones-toggle"]').trigger('click')
 
-    await wrapper.find('[data-testid="edicion-confirmar"]').trigger('click')
+    await wrapper.find(`[data-testid="${button}"]`).trigger('click')
     await flushPromises()
 
-    expect(resolver).toHaveBeenCalledWith(11, 7, true)
-    expect(listar).toHaveBeenCalledTimes(2)
-  })
-
-  it('descartar borra la aparicion y recarga', async () => {
-    listar.mockResolvedValue([aparicion()])
-    const wrapper = mount(EdicionesDePista, { props: { trackId: 7 } })
-    await flushPromises()
-    await wrapper.find('[data-testid="ediciones-toggle"]').trigger('click')
-
-    await wrapper.find('[data-testid="edicion-descartar"]').trigger('click')
-    await flushPromises()
-
-    expect(resolver).toHaveBeenCalledWith(11, 7, false)
+    expect(resolver).toHaveBeenCalledWith(11, 7, flag)
     expect(listar).toHaveBeenCalledTimes(2)
   })
 })

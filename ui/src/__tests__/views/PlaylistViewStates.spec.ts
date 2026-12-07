@@ -251,73 +251,77 @@ describe('PlaylistView — acción rápida /playlists?create=1 (auditoría 46)',
     });
 });
 
-describe('PlaylistView — catálogo de playlists', () => {
+describe('PlaylistView — catálogo y portadas PL05', () => {
     beforeEach(() => {
         resetMocks();
         document.body.innerHTML = '';
     });
 
-    it('reconcilia track_count con las filas recibidas y cuenta ocurrencias repetidas', async () => {
-        mockInvoke((cmd) => {
-            if (cmd === 'get_playlists') {
-                return [{ id: 1, name: 'Repetida', track_count: 99, image_url: null, service_name: null }];
-            }
-            if (cmd === 'get_local_playlist_tracks') {
-                return page([
-                    { id: 7, position: 1, title: 'Misma', duration_ms: 1000 },
-                    { id: 7, position: 2, title: 'Misma', duration_ms: 1000 },
-                ], 2);
-            }
-            return null;
-        });
+    const cases: Array<{ name: string; run: () => Promise<void> }> = [
+        {
+            name: 'reconcilia track_count con las filas y cuenta ocurrencias repetidas',
+            run: async () => {
+                mockInvoke((cmd) => {
+                    if (cmd === 'get_playlists') {
+                        return [{ id: 1, name: 'Repetida', track_count: 99, image_url: null, service_name: null }];
+                    }
+                    if (cmd === 'get_local_playlist_tracks') {
+                        return page([
+                            { id: 7, position: 1, title: 'Misma', duration_ms: 1000 },
+                            { id: 7, position: 2, title: 'Misma', duration_ms: 1000 },
+                        ], 2);
+                    }
+                    return null;
+                });
 
-        const wrapper = mount(PlaylistView);
-        await flushPromises();
-        const item = wrapper.findAll('.playlist-item').find(row => row.text().includes('Repetida'))!;
-        await item.trigger('click');
-        await flushPromises();
+                const wrapper = mount(PlaylistView);
+                await flushPromises();
+                const item = wrapper.findAll('.playlist-item').find(row => row.text().includes('Repetida'))!;
+                await item.trigger('click');
+                await flushPromises();
 
-        expect(wrapper.findAll('.track-row')).toHaveLength(2);
-        expect(item.text()).toContain('2 tracks');
-        expect(wrapper.find('.playlist-header').text()).toContain('2 tracks');
-    });
-});
+                expect(wrapper.findAll('.track-row')).toHaveLength(2);
+                expect(item.text()).toContain('2 tracks');
+                expect(wrapper.find('.playlist-header').text()).toContain('2 tracks');
+            },
+        },
+        {
+            name: 'quitar una ocurrencia invalida el mosaico y el recuento',
+            run: async () => {
+                const initial = covers('local', 4);
+                let afterRemoval = false;
+                mockInvoke((cmd) => {
+                    if (cmd === 'get_playlists') {
+                        return [{ id: 1, name: 'Local', description: null, track_count: 4, image_url: null }];
+                    }
+                    if (cmd === 'get_local_playlist_tracks') {
+                        return afterRemoval ? page(initial.slice(1), 3) : page(initial, 4);
+                    }
+                    if (cmd === 'remove_from_playlist') {
+                        afterRemoval = true;
+                        return 1;
+                    }
+                    return null;
+                });
 
-describe('PlaylistView — portadas PL05', () => {
-    beforeEach(() => {
-        resetMocks();
-        document.body.innerHTML = '';
-    });
+                const wrapper = mount(PlaylistView);
+                await flushPromises();
+                const item = wrapper.findAll('.playlist-item').find(row => row.text().includes('Local'))!;
+                await item.trigger('click');
+                await flushPromises();
+                expect(mosaicSources(wrapper.get('.playlist-header'))).toEqual(initial.map(track => track.cover_art_url));
 
-    it('al quitar una ocurrencia se invalida el mosaico y el recuento de la selección', async () => {
-        const initial = covers('local', 4);
-        let afterRemoval = false;
-        mockInvoke((cmd) => {
-            if (cmd === 'get_playlists') {
-                return [{ id: 1, name: 'Local', description: null, track_count: 4, image_url: null }];
-            }
-            if (cmd === 'get_local_playlist_tracks') {
-                return afterRemoval ? page(initial.slice(1), 3) : page(initial, 4);
-            }
-            if (cmd === 'remove_from_playlist') {
-                afterRemoval = true;
-                return 1;
-            }
-            return null;
-        });
+                await wrapper.get('button[aria-label="Remove Track 1 from playlist"]').trigger('click');
+                await flushPromises();
 
-        const wrapper = mount(PlaylistView);
-        await flushPromises();
-        const item = wrapper.findAll('.playlist-item').find(row => row.text().includes('Local'))!;
-        await item.trigger('click');
-        await flushPromises();
-        expect(mosaicSources(wrapper.get('.playlist-header'))).toEqual(initial.map(track => track.cover_art_url));
+                expect(mosaicSources(wrapper.get('.playlist-header'))).toEqual(initial.slice(1).map(track => track.cover_art_url));
+                expect(mosaicSources(item)).toEqual(initial.slice(1).map(track => track.cover_art_url));
+                expect(item.text()).toContain('3 tracks');
+            },
+        },
+    ];
 
-        await wrapper.get('button[aria-label="Remove Track 1 from playlist"]').trigger('click');
-        await flushPromises();
-
-        expect(mosaicSources(wrapper.get('.playlist-header'))).toEqual(initial.slice(1).map(track => track.cover_art_url));
-        expect(mosaicSources(item)).toEqual(initial.slice(1).map(track => track.cover_art_url));
-        expect(item.text()).toContain('3 tracks');
+    it.each(cases)('al quitar una ocurrencia se invalida el mosaico y el recuento de la selección ($name)', async ({ run }) => {
+        await run();
     });
 });

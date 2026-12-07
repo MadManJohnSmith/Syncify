@@ -8,16 +8,18 @@ import { describe, it, expect } from 'vitest';
 import { deriveActiveLyricsType } from '@/utils/lyricsType';
 
 describe('deriveActiveLyricsType', () => {
-    it('line es timed y el formato no participa', () => {
-        expect(deriveActiveLyricsType({ syncLevel: 'line' })).toBe('timed');
-        // Aunque la proyección de biblioteca diga otra cosa, el Nivel manda.
-        expect(deriveActiveLyricsType({ syncLevel: 'line', lyricsType: 'synced' })).toBe('timed');
-    });
+    const cases: Array<[Parameters<typeof deriveActiveLyricsType>[0], string]> = [
+        // line es timed; aunque la proyección de biblioteca diga otra cosa, el Nivel manda.
+        [{ syncLevel: 'line' }, 'timed'],
+        [{ syncLevel: 'line', lyricsType: 'synced' }, 'timed'],
+        // Sin versión activa: unknown, nunca un valor inventado.
+        [{}, 'unknown'],
+        [{ syncLevel: null, lyricsType: null }, 'unknown'],
+        [{ lyricsType: 'none' }, 'unknown'],
+        [{ lyricsType: 'something_else' }, 'unknown'],
+    ];
 
-    it('sin versión activa devuelve unknown, nunca un valor inventado', () => {
-        expect(deriveActiveLyricsType({})).toBe('unknown');
-        expect(deriveActiveLyricsType({ syncLevel: null, lyricsType: null })).toBe('unknown');
-        expect(deriveActiveLyricsType({ lyricsType: 'none' })).toBe('unknown');
-        expect(deriveActiveLyricsType({ lyricsType: 'something_else' })).toBe('unknown');
+    it.each(cases)('deriveActiveLyricsType(%o) es %s', (input, expected) => {
+        expect(deriveActiveLyricsType(input)).toBe(expected);
     });
 });

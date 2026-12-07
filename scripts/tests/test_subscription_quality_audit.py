@@ -72,39 +72,38 @@ class QobuzSubscriptionAuditTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await service.authenticate())
         self.assertEqual(service.subscription_credential, credential)
 
-    async def test_unknown_credential_does_not_advertise_lossless(self):
-        service = QobuzService(
-            ServiceCredentials(username="owner@example.test", password="secret"),
-            enable_metadata_enrichment=False,
-        )
-        service._authenticated = True
-        service.user_auth_token = "offline-token"
-        service.subscription_credential = {}
-
-        qualities = await service.get_available_qualities("track-1")
-
-        self.assertEqual(qualities, [DownloadQuality.LOSSY_STANDARD])
-
     async def test_legacy_hires_purchases_flag_unlocks_both_hires_tiers(self):
+        # Tabla de credenciales: desconocida no anuncia lossless; el flag
+        # legacy de compras desbloquea ambos tiers hires; hires los anuncia.
         service = QobuzService(
             ServiceCredentials(username="owner@example.test", password="secret"),
             enable_metadata_enrichment=False,
         )
         service._authenticated = True
         service.user_auth_token = "offline-token"
-        service.subscription_credential = {
-            "lossless_streaming": False,
-            "hires_streaming": False,
-            "hires_purchases_streaming": True,
-        }
-
-        qualities = await service.get_available_qualities("track-1")
-
-        self.assertEqual(qualities, [
-            DownloadQuality.LOSSY_STANDARD,
-            DownloadQuality.LOSSLESS_HIRES_96,
-            DownloadQuality.LOSSLESS_HIRES,
-        ])
+        cases = [
+            ("desconocida", {}, [DownloadQuality.LOSSY_STANDARD]),
+            (
+                "legacy hires purchases",
+                {"lossless_streaming": False, "hires_streaming": False, "hires_purchases_streaming": True},
+                [DownloadQuality.LOSSY_STANDARD, DownloadQuality.LOSSLESS_HIRES_96, DownloadQuality.LOSSLESS_HIRES],
+            ),
+            (
+                "hires",
+                {"lossless_streaming": True, "hires_streaming": True},
+                [
+                    DownloadQuality.LOSSY_STANDARD,
+                    DownloadQuality.LOSSLESS_CD,
+                    DownloadQuality.LOSSLESS_HIRES_96,
+                    DownloadQuality.LOSSLESS_HIRES,
+                ],
+            ),
+        ]
+        for name, credential, expected in cases:
+            with self.subTest(credential=name):
+                service.subscription_credential = credential
+                qualities = await service.get_available_qualities("track-1")
+                self.assertEqual(qualities, expected)
 
 
 class TidalSubscriptionAuditTests(unittest.IsolatedAsyncioTestCase):

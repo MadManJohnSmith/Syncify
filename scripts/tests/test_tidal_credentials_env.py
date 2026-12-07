@@ -61,18 +61,29 @@ class TidalCredentialResolutionTests(unittest.TestCase):
             self.assertEqual(resolve_tidal_pkce_client_id(), PUBLIC_TIDAL_CLIENT_ID_PKCE)
 
     def test_tidal_auth_exposes_resolved_credentials(self):
-        with patch.dict(os.environ, {
-            "TIDAL_CLIENT_ID": "env-client-id",
-            "TIDAL_CLIENT_SECRET": "env-client-secret",
-        }):
-            auth = TidalAuth()
-            self.assertEqual(auth.client_id, "env-client-id")
-            self.assertEqual(auth.client_secret, "env-client-secret")
-
-        with _without_env():
-            auth = TidalAuth()
-            self.assertEqual(auth.client_id, PUBLIC_TIDAL_CLIENT_ID)
-            self.assertEqual(auth.client_secret, PUBLIC_TIDAL_CLIENT_SECRET)
+        # Tabla: sin env cae al bundle publico; con TIDAL_CLIENT_ID+SECRET
+        # expone los de entorno.
+        cases = [
+            {
+                "name": "sin env: bundle publico",
+                "env": {},
+                "expected_id": PUBLIC_TIDAL_CLIENT_ID,
+                "expected_secret": PUBLIC_TIDAL_CLIENT_SECRET,
+            },
+            {
+                "name": "con TIDAL_CLIENT_ID+SECRET",
+                "env": {"TIDAL_CLIENT_ID": "env-client-id", "TIDAL_CLIENT_SECRET": "env-client-secret"},
+                "expected_id": "env-client-id",
+                "expected_secret": "env-client-secret",
+            },
+        ]
+        for case in cases:
+            with self.subTest(case=case["name"]):
+                ctx = patch.dict(os.environ, case["env"]) if case["env"] else _without_env()
+                with ctx:
+                    auth = TidalAuth()
+                    self.assertEqual(auth.client_id, case["expected_id"])
+                    self.assertEqual(auth.client_secret, case["expected_secret"])
 
 
 class TidalStoredCredentialsTests(unittest.TestCase):
@@ -92,18 +103,29 @@ class TidalStoredCredentialsTests(unittest.TestCase):
             self.assertEqual(service.client_secret, "stored-client-secret")
 
     def test_tidal_service_falls_back_to_the_environment(self):
+        # Tabla (sin credenciales guardadas): primero el entorno, luego los
+        # defaults publicos.
         service = TidalService(ServiceCredentials(service_type=ServiceType.TIDAL))
-
-        with patch.dict(os.environ, {
-            "TIDAL_CLIENT_ID": "env-client-id",
-            "TIDAL_CLIENT_SECRET": "env-client-secret",
-        }):
-            self.assertEqual(service.client_id, "env-client-id")
-            self.assertEqual(service.client_secret, "env-client-secret")
-
-        with _without_env():
-            self.assertEqual(service.client_id, PUBLIC_TIDAL_CLIENT_ID)
-            self.assertEqual(service.client_secret, PUBLIC_TIDAL_CLIENT_SECRET)
+        cases = [
+            {
+                "name": "con entorno",
+                "env": {"TIDAL_CLIENT_ID": "env-client-id", "TIDAL_CLIENT_SECRET": "env-client-secret"},
+                "expected_id": "env-client-id",
+                "expected_secret": "env-client-secret",
+            },
+            {
+                "name": "sin entorno: defaults publicos",
+                "env": {},
+                "expected_id": PUBLIC_TIDAL_CLIENT_ID,
+                "expected_secret": PUBLIC_TIDAL_CLIENT_SECRET,
+            },
+        ]
+        for case in cases:
+            with self.subTest(case=case["name"]):
+                ctx = patch.dict(os.environ, case["env"]) if case["env"] else _without_env()
+                with ctx:
+                    self.assertEqual(service.client_id, case["expected_id"])
+                    self.assertEqual(service.client_secret, case["expected_secret"])
 
 
 if __name__ == "__main__":

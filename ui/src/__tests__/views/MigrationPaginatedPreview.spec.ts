@@ -199,85 +199,96 @@ describe('paginated, cancellable migration preview (M03b #424)', () => {
     wrapper.unmount()
   })
 
-  it('shows a failed preflight as a blocking reason and disables advancing to the job', async () => {
-    const calls: Calls = []
-    backend({
-      preflight_migration: {
-        schema_version: 113,
-        ready: false,
-        schema_issues: [],
-        source_issues: [],
-        destinations: [{
-          destination_service: 'qobuz',
-          destination_account_id: 20,
+  it.each([
+    {
+      label: 'review de servicio',
+      overrides: {
+        preflight_migration: {
+          schema_version: 113,
           ready: false,
-          issues: [{ check: 'capability', message: "does not support the 'albums' collection" }],
-        }],
+          schema_issues: [],
+          source_issues: [],
+          destinations: [{
+            destination_service: 'qobuz',
+            destination_account_id: 20,
+            ready: false,
+            issues: [{ check: 'capability', message: "does not support the 'albums' collection" }],
+          }],
+        },
+        preview_migration_page: firstPage,
       },
-      preview_migration_page: firstPage,
-    }, calls)
+      open: openServiceReview,
+      reason: "qobuz capability: does not support the 'albums' collection",
+      expectCounts: true,
+      expectPreflightArgs: undefined,
+      staysOn: 'svc-review-step',
+      absentTestId: undefined,
+      noStartCommand: 'start_migration',
+    },
+    {
+      label: 'preview del wizard',
+      overrides: {
+        get_migration_capabilities: [
+          { service: 'qobuz', collections: [
+            { collection: 'tracks', supported: true },
+            { collection: 'albums', supported: false },
+            { collection: 'artists', supported: false },
+            { collection: 'playlists', supported: false },
+          ] },
+        ],
+        preflight_migration: {
+          schema_version: 113,
+          ready: false,
+          schema_issues: [],
+          source_issues: [{ check: 'credentials', message: 'spotify has no stored credentials' }],
+          destinations: [],
+        },
+        preview_migration_page: firstPage,
+      },
+      open: openWizardPreview,
+      reason: 'credentials: spotify has no stored credentials',
+      expectCounts: false,
+      expectPreflightArgs: {
+        sourceService: 'spotify',
+        sourceAccountId: 11,
+        collections: ['tracks'],
+        destinations: [{ service: 'qobuz', accountId: 20 }],
+      },
+      staysOn: 'preview-description',
+      absentTestId: 'start-transfer-btn',
+      noStartCommand: undefined,
+    },
+  ])('$label: a failed preflight blocks advancing and sends the selected collections', async (c) => {
+    const calls: Calls = []
+    backend(c.overrides, calls)
     const wrapper = await mountView()
-    await openServiceReview(wrapper)
+    await c.open(wrapper)
 
     const blocked = wrapper.find('[data-testid="preview-preflight-blocked"]')
     expect(blocked.exists()).toBe(true)
     expect(blocked.text()).toContain('Migration blocked by preflight')
-    expect(wrapper.find('[data-testid="preview-preflight-reason"]').text()).toContain(
-      "qobuz capability: does not support the 'albums' collection"
-    )
-    // The preview itself still shows its counts: only executing is blocked.
-    expect(wrapper.find('[data-testid="preview-collection-count-tracks"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="preview-preflight-reason"]').text()).toContain(c.reason)
+    if (c.expectCounts) {
+      // The preview itself still shows its counts: only executing is blocked.
+      expect(wrapper.find('[data-testid="preview-collection-count-tracks"]').exists()).toBe(true)
+    }
+    if (c.expectPreflightArgs) {
+      const preflightCall = calls.find(call => call.cmd === 'preflight_migration')
+      expect(preflightCall?.args).toMatchObject(c.expectPreflightArgs)
+    }
 
     const next = wrapper.findAll('button').find(b => b.text().includes('Next'))
     expect(next?.attributes('disabled')).toBeDefined()
     await next!.trigger('click')
     await flushPromises()
-    expect(wrapper.find('[data-testid="svc-review-step"]').exists()).toBe(true)
-    expect(calls.some(c => c.cmd === 'start_migration')).toBe(false)
-    wrapper.unmount()
-  })
-
-  it('gates the transfer wizard preview on the same preflight and sends the selected collections', async () => {
-    const calls: Calls = []
-    backend({
-      get_migration_capabilities: [
-        { service: 'qobuz', collections: [
-          { collection: 'tracks', supported: true },
-          { collection: 'albums', supported: false },
-          { collection: 'artists', supported: false },
-          { collection: 'playlists', supported: false },
-        ] },
-      ],
-      preflight_migration: {
-        schema_version: 113,
-        ready: false,
-        schema_issues: [],
-        source_issues: [{ check: 'credentials', message: 'spotify has no stored credentials' }],
-        destinations: [],
-      },
-      preview_migration_page: firstPage,
-    }, calls)
-    const wrapper = await mountView()
-    await openWizardPreview(wrapper)
-
-    expect(wrapper.find('[data-testid="preview-preflight-blocked"]').text()).toContain(
-      'credentials: spotify has no stored credentials'
-    )
-    const preflightCall = calls.find(c => c.cmd === 'preflight_migration')
-    expect(preflightCall?.args).toMatchObject({
-      sourceService: 'spotify',
-      sourceAccountId: 11,
-      collections: ['tracks'],
-      destinations: [{ service: 'qobuz', accountId: 20 }],
-    })
-
-    const next = wrapper.findAll('button').find(b => b.text().includes('Next'))
-    expect(next?.attributes('disabled')).toBeDefined()
-    await next!.trigger('click')
-    await flushPromises()
-    // Still on the preview step: the wizard cannot advance to the job.
-    expect(wrapper.find('[data-testid="preview-description"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="start-transfer-btn"]').exists()).toBe(false)
+    // Still on the same step: the wizard cannot advance to the job.
+    expect(wrapper.find(`[data-testid="${c.staysOn}"]`).exists()).toBe(true)
+    if (c.absentTestId) {
+      expect(wrapper.find(`[data-testid="${c.absentTestId}"]`).exists()).toBe(false)
+    }
+    if (c.noStartCommand) {
+      expect(calls.some(call => call.cmd === c.noStartCommand)).toBe(false)
+    }
     wrapper.unmount()
   })
 })

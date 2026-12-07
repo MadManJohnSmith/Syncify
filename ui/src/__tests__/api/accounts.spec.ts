@@ -34,19 +34,6 @@ describe('accounts_handles_missing_fields_test', () => {
         expect(res).toBe(statuses);
     });
 
-    it('scopes logout, activation and sync to the specified account', async () => {
-        const calls: Array<[string, Record<string, unknown> | undefined]> = [];
-        mockInvoke((cmd, args) => { calls.push([cmd, args]); return null; });
-        await setActiveAccount(42);
-        await logoutService('spotify', 42);
-        await logoutService('spotify');
-        await syncService('spotify', 42);
-        expect(calls).toContainEqual(['set_active_account', { accountId: 42 }]);
-        expect(calls).toContainEqual(['logout_service', { service: 'spotify', accountId: 42 }]);
-        expect(calls).toContainEqual(['logout_service', { service: 'spotify', accountId: null }]);
-        expect(calls).toContainEqual(['sync_service', { service: 'spotify', accountId: 42, preferences: null }]);
-    });
-
     it('sends the identity commands with their exact payloads', async () => {
         const calls: Array<[string, Record<string, unknown> | undefined]> = [];
         mockInvoke((cmd, args) => {
@@ -57,10 +44,23 @@ describe('accounts_handles_missing_fields_test', () => {
 
         const summary = await refreshAccountIdentities();
         expect(summary).toEqual({ checked: 3, updated: 1, unresolved: 2 });
-        expect(calls).toContainEqual(['refresh_account_identities', undefined]);
 
-        await setAccountDisplayName(7, 'Casa');
-        expect(calls).toContainEqual(['set_account_display_name', { accountId: 7, name: 'Casa' }]);
+        const cases: Array<{
+            name: string;
+            run: () => Promise<unknown>;
+            call: [string, Record<string, unknown> | undefined];
+        }> = [
+            { name: 'refresh identities', run: async () => undefined, call: ['refresh_account_identities', undefined] },
+            { name: 'display name', run: () => setAccountDisplayName(7, 'Casa'), call: ['set_account_display_name', { accountId: 7, name: 'Casa' }] },
+            { name: 'active account', run: () => setActiveAccount(42), call: ['set_active_account', { accountId: 42 }] },
+            { name: 'logout con cuenta', run: () => logoutService('spotify', 42), call: ['logout_service', { service: 'spotify', accountId: 42 }] },
+            { name: 'logout con accountId por defecto', run: () => logoutService('spotify'), call: ['logout_service', { service: 'spotify', accountId: null }] },
+            { name: 'sync', run: () => syncService('spotify', 42), call: ['sync_service', { service: 'spotify', accountId: 42, preferences: null }] },
+        ];
+        for (const testCase of cases) {
+            await testCase.run();
+            expect(calls).toContainEqual(testCase.call);
+        }
     });
 });
 

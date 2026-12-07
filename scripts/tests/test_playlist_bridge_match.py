@@ -42,21 +42,6 @@ class PlaylistMatchContractTests(unittest.TestCase):
         self.addCleanup(Path(handle.name).unlink)
         return handle.name
 
-    def test_classify_splits_entries_by_isrc_availability(self):
-        playlist = self._write_json_playlist([
-            {"title": "Yellow", "artist": "Coldplay", "isrc": "GBAYE0000123"},
-            {"title": "No Identifier", "artist": "Someone"},
-        ])
-
-        result = playlist_bridge.classify_playlist_by_isrc(playlist, "qobuz")
-
-        self.assertEqual(result["total_tracks"], 2)
-        self.assertEqual(result["matchable"], 1)
-        self.assertEqual(result["unmatchable"], 1)
-        self.assertEqual(result["matchable_tracks"][0]["title"], "Yellow")
-        self.assertEqual(result["matchable_tracks"][0]["isrc"], "GBAYE0000123")
-        self.assertEqual(result["unmatchable_tracks"][0]["title"], "No Identifier")
-
     def test_classify_normalizes_isrc(self):
         playlist = self._write_json_playlist([
             {"title": "Yellow", "artist": "Coldplay", "isrc": " gb-aye-00-00123 "},
@@ -68,7 +53,13 @@ class PlaylistMatchContractTests(unittest.TestCase):
         self.assertEqual(result["matchable_tracks"][0]["isrc"], "GBAYE0000123")
 
     def test_classify_reads_m3u_isrc_comments(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        def json_playlist(_tmp):
+            return self._write_json_playlist([
+                {"title": "Yellow", "artist": "Coldplay", "isrc": "GBAYE0000123"},
+                {"title": "No Identifier", "artist": "Someone"},
+            ])
+
+        def m3u_playlist(tmp):
             playlist_file = Path(tmp) / "list.m3u"
             playlist_file.write_text(
                 "#EXTM3U\n"
@@ -77,12 +68,38 @@ class PlaylistMatchContractTests(unittest.TestCase):
                 "/tmp/blue-monday.flac\n",
                 encoding="utf-8",
             )
+            return str(playlist_file)
 
-            result = playlist_bridge.classify_playlist_by_isrc(str(playlist_file), "deezer")
+        cases = [
+            {
+                "name": "JSON",
+                "service": "qobuz",
+                "make": json_playlist,
+                "expected": {"total_tracks": 2, "matchable": 1, "unmatchable": 1},
+                "first_match": {"title": "Yellow", "isrc": "GBAYE0000123"},
+                "first_unmatchable": "No Identifier",
+            },
+            {
+                "name": "M3U con comentario # ISRC:",
+                "service": "deezer",
+                "make": m3u_playlist,
+                "expected": {"matchable": 1},
+                "first_match": {"artist": "Blue Monday", "title": "New Order"},
+                "first_unmatchable": None,
+            },
+        ]
+        for case in cases:
+            with self.subTest(case=case["name"]):
+                with tempfile.TemporaryDirectory() as tmp:
+                    playlist = case["make"](tmp)
+                    result = playlist_bridge.classify_playlist_by_isrc(playlist, case["service"])
 
-        self.assertEqual(result["matchable"], 1)
-        self.assertEqual(result["matchable_tracks"][0]["artist"], "Blue Monday")
-        self.assertEqual(result["matchable_tracks"][0]["title"], "New Order")
+                for key, value in case["expected"].items():
+                    self.assertEqual(result[key], value)
+                for key, value in case["first_match"].items():
+                    self.assertEqual(result["matchable_tracks"][0][key], value)
+                if case["first_unmatchable"] is not None:
+                    self.assertEqual(result["unmatchable_tracks"][0]["title"], case["first_unmatchable"])
 
     def test_payload_declares_the_service_is_not_queried(self):
         playlist = self._write_json_playlist([{"title": "T", "artist": "A", "isrc": "GBAYE0000123"}])

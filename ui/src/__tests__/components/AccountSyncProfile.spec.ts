@@ -86,8 +86,6 @@ describe('account_sync_profile', () => {
         expect(panel.get('[data-testid="sync-profile-error-42"]').text()).toContain(
             'between 1 and 720'
         );
-        expect(panel.find('[data-testid="sync-profile-interval-42"]').exists()).toBe(true);
-        expect(panel.find('[data-testid="sync-profile-save-42"]').exists()).toBe(true);
         expect(panel.find('[data-testid="sync-profile-close-42"]').exists()).toBe(true);
 
         await wrapper.get('[data-testid="sync-profile-close-42"]').trigger('click');

@@ -30,16 +30,15 @@ class MutantsGateTest(unittest.TestCase):
             "timeout": 1, "unviable": 1, "success": 0}), encoding="utf-8")
         return Path(tmp)
 
-    def test_score_ignores_timeouts_and_unviable(self):
+    def test_below_floor_fails_and_above_is_reported(self):
+        # Un solo run_dir: la puntuación ignora timeouts/unviables y evaluate
+        # se compara contra un suelo superior (falla) e inferior (informa).
         with tempfile.TemporaryDirectory() as tmp:
-            package, data, missed = mutants_gate.read_run(self._run_dir(tmp, 3, 1))
+            run = mutants_gate.read_run(self._run_dir(tmp, 3, 1))
+        package, data, missed = run
         self.assertEqual(package, "syncify-x")
         self.assertEqual(mutants_gate.score(data), 75.0)
         self.assertEqual([m["line"] for m in missed], [10])
-
-    def test_below_floor_fails_and_above_is_reported(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            run = mutants_gate.read_run(self._run_dir(tmp, 3, 1))
         below, above = mutants_gate.evaluate([run], {"syncify-x": 80.0})
         self.assertEqual(len(below), 1)
         below, above = mutants_gate.evaluate([run], {"syncify-x": 70.0})

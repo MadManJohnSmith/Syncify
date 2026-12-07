@@ -236,55 +236,174 @@ describe('PlaylistView', () => {
         expect(wrapper.find('[data-testid="playlist-tracks-truncated"]').exists()).toBe(false);
     });
 
-    it('PL03: appends pages on scroll and can reach the final track beyond 500', async () => {
-        const tracks = Array.from({ length: 750 }, (_, index) => ({
-            id: index === 99 ? 7 : index + 1,
-            position: index + 1,
-            title: `Track ${index + 1}`,
-            artist_name: 'Artist',
-            album_name: 'Album',
-            duration_ms: 180_000,
-        }));
-        const offsets: number[] = [];
-        mockInvoke((cmd, args) => {
-            if (cmd === 'get_playlists') return mockPlaylists;
-            if (cmd === 'get_local_playlist_tracks') {
-                const offset = Number(args?.offset ?? 0);
-                const limit = Number(args?.limit ?? 0);
-                if (Number(args?.limit) === 100) offsets.push(offset);
-                const pageTracks = tracks.slice(offset, offset + limit);
-                return {
-                    tracks: pageTracks,
-                    total: tracks.length,
-                    offset,
-                    limit,
-                    has_more: offset + pageTracks.length < tracks.length,
+    const pl03Cases: Array<{ name: string; scenario: () => Promise<void> }> = [
+        {
+            name: 'appends pages on scroll and can reach the final track beyond 500',
+            scenario: async () => {
+                const tracks = Array.from({ length: 750 }, (_, index) => ({
+                    id: index === 99 ? 7 : index + 1,
+                    position: index + 1,
+                    title: `Track ${index + 1}`,
+                    artist_name: 'Artist',
+                    album_name: 'Album',
+                    duration_ms: 180_000,
+                }));
+                const offsets: number[] = [];
+                mockInvoke((cmd, args) => {
+                    if (cmd === 'get_playlists') return mockPlaylists;
+                    if (cmd === 'get_local_playlist_tracks') {
+                        const offset = Number(args?.offset ?? 0);
+                        const limit = Number(args?.limit ?? 0);
+                        if (Number(args?.limit) === 100) offsets.push(offset);
+                        const pageTracks = tracks.slice(offset, offset + limit);
+                        return {
+                            tracks: pageTracks,
+                            total: tracks.length,
+                            offset,
+                            limit,
+                            has_more: offset + pageTracks.length < tracks.length,
+                        };
+                    }
+                    return null;
+                });
+
+                const wrapper = mount(PlaylistView);
+                await flushPromises();
+                await wrapper.findAll('.playlist-item').find((el: any) => el.text().includes('Chill Vibes'))!.trigger('click');
+                await flushPromises();
+                expect(offsets).toEqual([0]);
+
+                for (const loadedCount of [100, 200, 300, 400, 500, 600, 750]) {
+                    const scroller = wrapper.get('[data-testid="playlist-tracks-scroller"]');
+                    const element = scroller.element as HTMLElement;
+                    Object.defineProperty(element, 'clientHeight', { value: 600, configurable: true });
+                    Object.defineProperty(element, 'scrollHeight', { value: loadedCount * 56 + 600, configurable: true });
+                    Object.defineProperty(element, 'scrollTop', { value: loadedCount * 56, writable: true, configurable: true });
+                    await scroller.trigger('scroll');
+                    await flushPromises();
+                }
+
+                expect(offsets).toEqual([0, 100, 200, 300, 400, 500, 600, 700]);
+                expect((wrapper.vm as any).$.setupState.playlistTracks).toHaveLength(750);
+                expect(wrapper.findAll('.track-row').length).toBeLessThan(750);
+                expect(wrapper.text()).toContain('Track 750');
+                expect(wrapper.text()).toContain('Showing all 750 tracks');
+            },
+        },
+        {
+            name: 'discards a late page from the previous playlist and keeps the new one loadable',
+            scenario: async () => {
+                let resolveOldPage!: (value: any) => void;
+                const calls: { cmd: string; args: any }[] = [];
+                const playlists = [
+                    { id: 1, name: 'First Playlist', track_count: 200 },
+                    { id: 2, name: 'Second Playlist', track_count: 200 },
+                ];
+                mockInvoke((cmd, args) => {
+                    calls.push({ cmd, args });
+                    if (cmd === 'get_playlists') return playlists;
+                    if (cmd === 'get_local_playlist_tracks') {
+                        const playlistId = Number(args?.playlistId);
+                        const offset = Number(args?.offset ?? 0);
+                        if (playlistId === 1 && offset === 100) {
+                            return new Promise(resolve => { resolveOldPage = resolve; });
+                        }
+                        const baseId = playlistId === 1 ? 1000 : 2000;
+                        const tracks = Array.from({ length: 100 }, (_, index) => ({
+                            id: baseId + offset + index + 1,
+                            position: offset + index + 1,
+                            title: `Playlist ${playlistId} Track ${offset + index + 1}`,
+                            artist_name: 'Artist',
+                            album_name: 'Album',
+                            duration_ms: 180_000,
+                        }));
+                        return { tracks, total: 200, offset, limit: 100, has_more: offset === 0 };
+                    }
+                    return null;
+                });
+
+                const wrapper = mount(PlaylistView);
+                await flushPromises();
+                await wrapper.findAll('.playlist-item').find((el: any) => el.text().includes('First Playlist'))!.trigger('click');
+                await flushPromises();
+
+                const scrollToEnd = async (loadedCount: number) => {
+                    const scroller = wrapper.get('[data-testid="playlist-tracks-scroller"]');
+                    const element = scroller.element as HTMLElement;
+                    Object.defineProperty(element, 'clientHeight', { value: 600, configurable: true });
+                    Object.defineProperty(element, 'scrollHeight', { value: loadedCount * 56 + 600, configurable: true });
+                    Object.defineProperty(element, 'scrollTop', { value: loadedCount * 56, writable: true, configurable: true });
+                    await scroller.trigger('scroll');
+                    await flushPromises();
                 };
-            }
-            return null;
-        });
 
-        const wrapper = mount(PlaylistView);
-        await flushPromises();
-        await wrapper.findAll('.playlist-item').find((el: any) => el.text().includes('Chill Vibes'))!.trigger('click');
-        await flushPromises();
-        expect(offsets).toEqual([0]);
+                await scrollToEnd(100);
+                await wrapper.findAll('.playlist-item').find((el: any) => el.text().includes('Second Playlist'))!.trigger('click');
+                await flushPromises();
 
-        for (const loadedCount of [100, 200, 300, 400, 500, 600, 750]) {
-            const scroller = wrapper.get('[data-testid="playlist-tracks-scroller"]');
-            const element = scroller.element as HTMLElement;
-            Object.defineProperty(element, 'clientHeight', { value: 600, configurable: true });
-            Object.defineProperty(element, 'scrollHeight', { value: loadedCount * 56 + 600, configurable: true });
-            Object.defineProperty(element, 'scrollTop', { value: loadedCount * 56, writable: true, configurable: true });
-            await scroller.trigger('scroll');
-            await flushPromises();
-        }
+                resolveOldPage({
+                    tracks: [{ id: 1101, position: 101, title: 'Stale Track', duration_ms: 1000 }],
+                    total: 200,
+                    offset: 100,
+                    limit: 100,
+                    has_more: false,
+                });
+                await flushPromises();
 
-        expect(offsets).toEqual([0, 100, 200, 300, 400, 500, 600, 700]);
-        expect((wrapper.vm as any).$.setupState.playlistTracks).toHaveLength(750);
-        expect(wrapper.findAll('.track-row').length).toBeLessThan(750);
-        expect(wrapper.text()).toContain('Track 750');
-        expect(wrapper.text()).toContain('Showing all 750 tracks');
+                const state = (wrapper.vm as any).$.setupState;
+                expect(state.playlistTracks).toHaveLength(100);
+                expect(state.playlistTracks[0].title).toBe('Playlist 2 Track 1');
+                expect(state.isLoadingMore).toBe(false);
+
+                await scrollToEnd(100);
+                expect(calls).toContainEqual({ cmd: 'get_local_playlist_tracks', args: { playlistId: 2, offset: 100, limit: 100 } });
+                expect(state.playlistTracks).toHaveLength(200);
+            },
+        },
+        {
+            name: 'deleting a playlist invalidates its pending track response',
+            scenario: async () => {
+                let resolvePage!: (value: any) => void;
+                mockInvoke((cmd) => {
+                    if (cmd === 'get_playlists') return mockPlaylists;
+                    if (cmd === 'get_local_playlist_tracks') {
+                        return new Promise(resolve => { resolvePage = resolve; });
+                    }
+                    if (cmd === 'delete_playlist') return null;
+                    return null;
+                });
+
+                const wrapper = mount(PlaylistView);
+                await flushPromises();
+                await wrapper.findAll('.playlist-item').find((el: any) => el.text().includes('Chill Vibes'))!.trigger('click');
+                await flushPromises();
+                expect(wrapper.find('[data-testid="playlist-tracks-loading"]').exists()).toBe(true);
+
+                await wrapper.find('button[aria-label="Delete playlist"]').trigger('click');
+                await flushPromises();
+                const { resolveDialog } = useDialog();
+                resolveDialog('confirm');
+                await flushPromises();
+
+                resolvePage({
+                    tracks: [{ id: 301, position: 1, title: 'Deleted playlist track', duration_ms: 1000 }],
+                    total: 1,
+                    offset: 0,
+                    limit: 100,
+                    has_more: false,
+                });
+                await flushPromises();
+
+                const state = (wrapper.vm as any).$.setupState;
+                expect(state.selectedPlaylist).toBeNull();
+                expect(state.playlistTracks).toHaveLength(0);
+                expect(state.isLoading).toBe(false);
+            },
+        },
+    ];
+
+    it.each(pl03Cases)('PL03: $name', async ({ scenario }) => {
+        await scenario();
     });
 
     it('PL03: keeps loaded rows and offers retry when a later page fails', async () => {
@@ -340,112 +459,6 @@ describe('PlaylistView', () => {
         expect((wrapper.vm as any).$.setupState.playlistTracks).toHaveLength(200);
         expect(wrapper.find('[data-testid="playlist-tracks-load-more-error"]').exists()).toBe(false);
         expect(wrapper.text()).toContain('Showing all 200 tracks');
-    });
-
-    it('PL03: discards a late page from the previous playlist and keeps the new one loadable', async () => {
-        let resolveOldPage!: (value: any) => void;
-        const calls: { cmd: string; args: any }[] = [];
-        const playlists = [
-            { id: 1, name: 'First Playlist', track_count: 200 },
-            { id: 2, name: 'Second Playlist', track_count: 200 },
-        ];
-        mockInvoke((cmd, args) => {
-            calls.push({ cmd, args });
-            if (cmd === 'get_playlists') return playlists;
-            if (cmd === 'get_local_playlist_tracks') {
-                const playlistId = Number(args?.playlistId);
-                const offset = Number(args?.offset ?? 0);
-                if (playlistId === 1 && offset === 100) {
-                    return new Promise(resolve => { resolveOldPage = resolve; });
-                }
-                const baseId = playlistId === 1 ? 1000 : 2000;
-                const tracks = Array.from({ length: 100 }, (_, index) => ({
-                    id: baseId + offset + index + 1,
-                    position: offset + index + 1,
-                    title: `Playlist ${playlistId} Track ${offset + index + 1}`,
-                    artist_name: 'Artist',
-                    album_name: 'Album',
-                    duration_ms: 180_000,
-                }));
-                return { tracks, total: 200, offset, limit: 100, has_more: offset === 0 };
-            }
-            return null;
-        });
-
-        const wrapper = mount(PlaylistView);
-        await flushPromises();
-        await wrapper.findAll('.playlist-item').find((el: any) => el.text().includes('First Playlist'))!.trigger('click');
-        await flushPromises();
-
-        const scrollToEnd = async (loadedCount: number) => {
-            const scroller = wrapper.get('[data-testid="playlist-tracks-scroller"]');
-            const element = scroller.element as HTMLElement;
-            Object.defineProperty(element, 'clientHeight', { value: 600, configurable: true });
-            Object.defineProperty(element, 'scrollHeight', { value: loadedCount * 56 + 600, configurable: true });
-            Object.defineProperty(element, 'scrollTop', { value: loadedCount * 56, writable: true, configurable: true });
-            await scroller.trigger('scroll');
-            await flushPromises();
-        };
-
-        await scrollToEnd(100);
-        await wrapper.findAll('.playlist-item').find((el: any) => el.text().includes('Second Playlist'))!.trigger('click');
-        await flushPromises();
-
-        resolveOldPage({
-            tracks: [{ id: 1101, position: 101, title: 'Stale Track', duration_ms: 1000 }],
-            total: 200,
-            offset: 100,
-            limit: 100,
-            has_more: false,
-        });
-        await flushPromises();
-
-        const state = (wrapper.vm as any).$.setupState;
-        expect(state.playlistTracks).toHaveLength(100);
-        expect(state.playlistTracks[0].title).toBe('Playlist 2 Track 1');
-        expect(state.isLoadingMore).toBe(false);
-
-        await scrollToEnd(100);
-        expect(calls).toContainEqual({ cmd: 'get_local_playlist_tracks', args: { playlistId: 2, offset: 100, limit: 100 } });
-        expect(state.playlistTracks).toHaveLength(200);
-    });
-
-    it('PL03: deleting a playlist invalidates its pending track response', async () => {
-        let resolvePage!: (value: any) => void;
-        mockInvoke((cmd) => {
-            if (cmd === 'get_playlists') return mockPlaylists;
-            if (cmd === 'get_local_playlist_tracks') {
-                return new Promise(resolve => { resolvePage = resolve; });
-            }
-            if (cmd === 'delete_playlist') return null;
-            return null;
-        });
-
-        const wrapper = mount(PlaylistView);
-        await flushPromises();
-        await wrapper.findAll('.playlist-item').find((el: any) => el.text().includes('Chill Vibes'))!.trigger('click');
-        await flushPromises();
-        expect(wrapper.find('[data-testid="playlist-tracks-loading"]').exists()).toBe(true);
-
-        await wrapper.find('button[aria-label="Delete playlist"]').trigger('click');
-        await flushPromises();
-        const { resolveDialog } = useDialog();
-        resolveDialog('confirm');
-        await flushPromises();
-
-        resolvePage({
-            tracks: [{ id: 301, position: 1, title: 'Deleted playlist track', duration_ms: 1000 }],
-            total: 1,
-            offset: 0,
-            limit: 100,
-            has_more: false,
-        });
-        await flushPromises();
-
-        const state = (wrapper.vm as any).$.setupState;
-        expect(state.selectedPlaylist).toBeNull();
-        expect(state.playlistTracks).toHaveLength(0);
-        expect(state.isLoading).toBe(false);
     });
 
     it('does not delete when the confirmation is cancelled', async () => {

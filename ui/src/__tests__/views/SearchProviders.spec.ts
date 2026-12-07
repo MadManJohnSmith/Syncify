@@ -261,9 +261,15 @@ describe('SearchView — pestaña Proveedores (P10b #409)', () => {
         (first('search-tab-providers') as HTMLButtonElement).click();
         await flushPromises();
         const input = first('search-modal-input') as HTMLInputElement;
-        input.value = 'daft punk';
-        input.dispatchEvent(new Event('input'));
-        await new Promise(resolve => setTimeout(resolve, 600));
+        vi.useFakeTimers();
+        try {
+            input.value = 'daft punk';
+            input.dispatchEvent(new Event('input'));
+            // Cruza el debounce de la búsqueda sin esperar 600 ms reales.
+            await vi.advanceTimersByTimeAsync(600);
+        } finally {
+            vi.useRealTimers();
+        }
         await flushPromises();
 
         expect(first('catalog-search-error')?.textContent).toContain('Catalog gateway unavailable');

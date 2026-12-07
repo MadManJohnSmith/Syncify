@@ -98,20 +98,11 @@ describe('LibraryView — los fallos de reproducción llegan al usuario (regresi
         }
     });
 
-    it('dblclick sobre pista sin archivo con player parado: toast con el error del backend', async () => {
-        player.play.mockRejectedValue(new Error(BACKEND_MSG));
-        const wrapper = await mountLibrary();
-
-        await wrapper.find('[data-track-id="7"]').trigger('dblclick');
-        await flushPromises();
-
-        expect(lastErrorToast().title).toBe('Could not play "Song Seven"');
-        expect(lastErrorToast().description).toContain(BACKEND_MSG);
-        expect(lastErrorToast().description).toContain('not downloaded');
-    });
-
-    it('fallo de arranque con pista en curso: el usuario sigue viendo el error (L-01)', async () => {
-        player.current.value = { id: 9, title: 'Now Playing', artist: 'X', album: null, coverUrl: null };
+    it.each([
+        { name: 'player parado', current: null },
+        { name: 'pista en curso (L-01)', current: { id: 9, title: 'Now Playing', artist: 'X', album: null, coverUrl: null } },
+    ])('dblclick sobre pista sin archivo con player parado: toast con el error del backend ($name)', async ({ current }) => {
+        player.current.value = current as typeof player.current.value;
         player.play.mockRejectedValue(new Error(BACKEND_MSG));
         const wrapper = await mountLibrary();
 
