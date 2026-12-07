@@ -35,13 +35,14 @@ fn create_minimal_flac(path: &Path) {
 async fn test_musicbrainz_retropropagation_from_physical_flac() {
     let temp = TempDir::new().unwrap();
     let db_path = temp.path().join("test_mb_retroprop.db");
+    syncify_tauri_lib::db::populate_migrated_file_db(&db_path)
+        .await
+        .expect("plantilla de BD migrada");
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
         .connect(&format!("sqlite:{}?mode=rwc", db_path.display()))
         .await
         .unwrap();
-
-    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
 
     // 1. Seed a track with NULL musicbrainz_id
     let track_id: i64 = sqlx::query_scalar(
@@ -266,13 +267,14 @@ async fn test_webp_sidecar_corrupt_and_zero_byte_rejection() {
 async fn test_stuck_downloads_timeout_sanitized_to_failed() {
     let temp = TempDir::new().unwrap();
     let db_path = temp.path().join("test_stuck_timeout.db");
+    syncify_tauri_lib::db::populate_migrated_file_db(&db_path)
+        .await
+        .expect("plantilla de BD migrada");
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
         .connect(&format!("sqlite:{}?mode=rwc", db_path.display()))
         .await
         .unwrap();
-
-    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
 
     let staging_dir = temp.path().join(".staging");
     std::fs::create_dir_all(&staging_dir).unwrap();
@@ -433,13 +435,14 @@ async fn test_stuck_downloads_timeout_sanitized_to_failed() {
 async fn test_worker_mark_complete_retropropagates_mbid() {
     let temp = TempDir::new().unwrap();
     let db_path = temp.path().join("test_worker_retroprop.db");
+    syncify_tauri_lib::db::populate_migrated_file_db(&db_path)
+        .await
+        .expect("plantilla de BD migrada");
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
         .connect(&format!("sqlite:{}?mode=rwc", db_path.display()))
         .await
         .unwrap();
-
-    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
 
     // 1. Seed track with NULL musicbrainz_id
     let tid: i64 = sqlx::query_scalar(

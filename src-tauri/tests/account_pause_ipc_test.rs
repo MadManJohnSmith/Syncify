@@ -10,22 +10,13 @@
 
 use std::time::{Duration, UNIX_EPOCH};
 
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 use syncify_core_domain::account_failure::AccountFailure;
 use syncify_tauri_lib::commands::perform_get_account_pauses;
 use syncify_tauri_lib::sync_scheduler::AccountScheduleState;
 
 async fn migrated_pool() -> SqlitePool {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("pool :memory:");
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("migraciones reales aplicadas");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
     pool
 }
 

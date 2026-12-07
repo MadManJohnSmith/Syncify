@@ -12,7 +12,6 @@
 //! Todo corre sobre `sqlite::memory:` migrada, sin red y sin tocar datos
 //! personales.
 
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 use std::time::{Duration, Instant};
 use syncify_tauri_lib::download::jobs::{self, DownloadJobFilter, DownloadJobRequest};
@@ -32,15 +31,7 @@ pub const TOTAL_ENQUEUE_BUDGET: Duration = Duration::from_secs(30);
 /// BD en memoria con todas las migraciones del árbol, como la convención de
 /// `db.rs`: una sola conexión para que el fixture y el worker compartan vista.
 pub async fn migrated_pool() -> SqlitePool {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("in-memory pool");
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("fresh migrations");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
     pool
 }
 

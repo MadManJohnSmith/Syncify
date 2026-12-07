@@ -9,7 +9,7 @@
 //! 6. Sidecars generation (.lrc, cover.jpg) in the physical target folder.
 //! 7. System health check verification (`perform_batch_health_check`).
 
-use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
+use sqlx::sqlite::SqlitePool;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use syncify_core_domain::{FolderFileTemplateConfig, LibraryLayout, TrackLayoutContext};
@@ -27,16 +27,7 @@ use tempfile::TempDir;
 const FAKE_FLAC_HEADER: &[u8] = b"fLaC\x00\x00\x00\"\x10\x00\x10\x00\x00\x00\x00\x00\x00\x00\x0a\xc4\x42\xf0\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00";
 
 async fn setup_db() -> SqlitePool {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory test DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Migrations must apply cleanly");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     // Baseline services
     sqlx::query("INSERT OR IGNORE INTO services (id, name, supports_download, max_quality) VALUES (1, 'spotify', 0, 'lossy'), (2, 'qobuz', 1, 'hires'), (3, 'tidal', 1, 'hires')")

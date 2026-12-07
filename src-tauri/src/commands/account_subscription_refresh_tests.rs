@@ -5,7 +5,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use serde_json::json;
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{Pool, Sqlite};
 
 use super::*;
@@ -17,15 +16,7 @@ const FUTURE: &str = "2999-01-01T00:00:00Z";
 
 async fn migrated_pool() -> Pool<Sqlite> {
     let _ = crate::crypto::init_crypto([44u8; 32]);
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("pool :memory:");
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("migraciones reales");
+    let pool = crate::db::test_migrated_memory_pool().await;
     pool
 }
 

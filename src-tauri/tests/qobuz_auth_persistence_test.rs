@@ -7,7 +7,6 @@
 ///   4. A token stored only as `auth_token` (not `user_auth_token`) still resolves correctly
 ///   5. `mark_account_credentials_invalid` with no account returns 0 rows without error
 ///   6. Marking Qobuz invalid does NOT touch accounts from other services (e.g. Spotify)
-use sqlx::sqlite::SqlitePoolOptions;
 use syncify_tauri_lib::commands::{
     mark_account_credentials_invalid, perform_get_service_auth_status,
 };
@@ -19,16 +18,7 @@ async fn setup_test_db() -> sqlx::SqlitePool {
     // Crypto must be initialised before any encrypt/decrypt call.
     let _ = crypto::init_crypto([42u8; 32]);
 
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Failed to run migrations");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     pool
 }

@@ -54,15 +54,14 @@ fn write_flac(path: &Path) {
 
 async fn seed_db(temp: &TempDir, name: &str) -> sqlx::SqlitePool {
     let db_path = temp.path().join(name);
+    syncify_tauri_lib::db::populate_migrated_file_db(&db_path)
+        .await
+        .expect("plantilla de BD migrada");
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
         .connect(&format!("sqlite:{}?mode=rwc", db_path.display()))
         .await
         .expect("connect");
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("migrate");
     pool
 }
 

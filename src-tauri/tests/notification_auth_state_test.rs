@@ -23,13 +23,14 @@ async fn setup_test_db() -> (sqlx::SqlitePool, TempDir) {
     let db_path = temp_dir.path().join("test_auth_state.db");
     let db_url = format!("sqlite:{}?mode=rwc", db_path.display());
 
+    syncify_tauri_lib::db::populate_migrated_file_db(&db_path)
+        .await
+        .expect("plantilla de BD migrada");
     let pool = sqlx::sqlite::SqlitePoolOptions::new()
         .max_connections(1)
         .connect(&db_url)
         .await
         .unwrap();
-
-    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
 
     // Ensure services table has Tidal
     sqlx::query("INSERT OR IGNORE INTO services (id, name, supports_download, max_quality) VALUES (3, 'tidal', 1, 'hires')")

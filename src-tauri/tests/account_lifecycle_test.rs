@@ -7,7 +7,6 @@
 //! una hermana activa, y eliminar conserva pistas canónicas, fuentes y
 //! archivos salvo casilla de audio explícita.
 
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{Pool, Sqlite};
 use syncify_tauri_lib::commands::accounts::{
     ensure_account_can_sync, perform_delete_account, perform_set_account_state,
@@ -15,15 +14,7 @@ use syncify_tauri_lib::commands::accounts::{
 use syncify_tauri_lib::commands::{perform_sync_service, ACCOUNT_STATE_DISABLED};
 
 async fn setup_db() -> Pool<Sqlite> {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("BD en memoria");
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("migraciones completas");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
     pool
 }
 

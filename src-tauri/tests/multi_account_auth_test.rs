@@ -21,7 +21,7 @@
 //!     servicio no responde, una cuenta desactivada elegida sí se evalúa, y un
 //!     401 sobre la cuenta A no envenena a la B.
 
-use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
+use sqlx::sqlite::SqlitePool;
 use std::sync::Arc;
 use syncify_tauri_lib::commands::{
     logout_service, mark_account_credentials_invalid, perform_get_service_auth_status,
@@ -33,15 +33,7 @@ use tauri::Manager;
 async fn setup_test_db() -> SqlitePool {
     let _ = crypto::init_crypto([17u8; 32]);
 
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("in-memory pool");
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("migrations apply");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
     pool
 }
 

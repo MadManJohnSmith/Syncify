@@ -16,10 +16,7 @@ use syncify_tauri_lib::services::enrichment::{
 };
 
 async fn setup_test_db() -> SqlitePool {
-    let pool = SqlitePool::connect(":memory:").await.unwrap();
-    if let Err(e) = sqlx::migrate!("./migrations").run(&pool).await {
-        panic!("Migration failed in test: {}", e);
-    }
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     // El fixture debe respetar el esquema: `library_entries.account_id` tiene FK
     // a `accounts(id)` (src-tauri/migrations/0002_normalize_schema.sql:38-48) y

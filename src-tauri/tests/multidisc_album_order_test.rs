@@ -8,7 +8,6 @@
 //! 4. Interleaved database insertion order does not corrupt the canonical output order.
 //! 5. Both `fetch_album` and Tauri command `get_album` return the exact expected order.
 
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 use std::sync::Arc;
 use syncify_tauri_lib::commands::get_album;
@@ -19,16 +18,7 @@ use syncify_tauri_lib::AppState;
 use tauri::Manager;
 
 async fn setup_test_db() -> SqlitePool {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory SQLite database");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Migrations must apply cleanly");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     pool
 }

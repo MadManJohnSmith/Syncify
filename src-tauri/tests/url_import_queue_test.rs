@@ -10,7 +10,6 @@
 //! 7. Direct `DownloadOrchestrator::enqueue_from_url` integration.
 //! 8. Non-track URLs (albums/playlists) rejected safely without creating ghost entries.
 
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 use std::sync::Arc;
 use syncify_tauri_lib::commands::url_import::{
@@ -24,16 +23,7 @@ use tokio::sync::oneshot;
 
 /// Helper to set up an in-memory SQLite database with schema
 async fn setup_test_db() -> SqlitePool {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory test DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("All migrations must apply cleanly");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     // Baseline services
     sqlx::query("INSERT OR IGNORE INTO services (id, name, supports_download, max_quality) VALUES (1, 'spotify', 0, 'lossy')")

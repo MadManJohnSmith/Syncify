@@ -10,23 +10,14 @@
 //! `generate_handler!`, el wrapper de `ui/src/api/` es la única puerta y la
 //! vista de ajustes no invoca Rust directamente.
 
-use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
+use sqlx::sqlite::SqlitePool;
 use syncify_tauri_lib::commands::{
     perform_get_composition_mode, perform_set_composition_mode, COMPOSITION_MODE_SETTING_KEY,
 };
 use syncify_tauri_lib::webkit_probe::policy::CompositionMode;
 
 async fn setup_pool() -> SqlitePool {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Migrations must apply cleanly");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     pool
 }

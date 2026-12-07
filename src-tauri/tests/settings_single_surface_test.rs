@@ -5,9 +5,9 @@
 //! deja copias en `advanced_settings` ni en la KV `settings`; las lecturas
 //! toleran restos legacy de versiones anteriores.
 
+use sqlx::sqlite::SqlitePool;
 use std::sync::Arc;
 
-use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
 use syncify_tauri_lib::commands::settings::{
     perform_update_sync_settings, resolve_effective_download_paths,
 };
@@ -18,15 +18,7 @@ use syncify_tauri_lib::AppState;
 use tempfile::TempDir;
 
 async fn setup_app_state(initial_concurrency: usize) -> (AppState, SqlitePool, TempDir) {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("connect");
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Migrations must apply cleanly");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     sqlx::query("INSERT OR IGNORE INTO services (id, name, supports_download, max_quality) VALUES (1, 'spotify', 0, 'lossy')")
         .execute(&pool).await.unwrap();

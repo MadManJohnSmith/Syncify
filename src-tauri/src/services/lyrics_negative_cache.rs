@@ -269,7 +269,6 @@ pub async fn fetch_with_negative_cache(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sqlx::sqlite::SqlitePoolOptions;
 
     /// Un resultado positivo deja obsoleta toda la evidencia negativa de la
     /// pista: `record_outcome` es la rama que lo hace y debe limpiar, no
@@ -277,15 +276,7 @@ mod tests {
     /// sean las de producción.
     #[tokio::test]
     async fn positive_resolution_clears_the_track_failure_rows() {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .expect("pool en memoria");
-        sqlx::migrate!("./migrations")
-            .run(&pool)
-            .await
-            .expect("migraciones reales");
+        let pool = crate::db::test_migrated_memory_pool().await;
         sqlx::query("INSERT INTO tracks (id, title) VALUES (1, 'Song')")
             .execute(&pool)
             .await

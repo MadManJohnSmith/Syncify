@@ -9,22 +9,13 @@
 //! 2. Every excluded track records and reports its exact `skip_reason`.
 //! 3. Selected count is never reduced without an explicit preflight exclusion reason.
 
-use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
+use sqlx::sqlite::SqlitePool;
 use syncify_tauri_lib::commands::{
     perform_enqueue_tracks, perform_reconcile_queue, DownloadPreflightStatus,
 };
 
 async fn create_test_db() -> SqlitePool {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory test DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("All migrations must apply cleanly");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     // Insert services
     sqlx::query("INSERT OR IGNORE INTO services (id, name, supports_download, max_quality) VALUES (1, 'spotify', 0, 'lossy')")

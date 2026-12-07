@@ -9,22 +9,13 @@
 //! 4. Disambiguation handles preexisting `(2)` suffixes without colliding.
 //! 5. Playlists in different accounts with identical names are preserved independently.
 
-use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
+use sqlx::sqlite::SqlitePool;
 use syncify_tauri_lib::commands::{
     recompact_playlist_positions, sanitize_playlists_in_pool, sanitize_single_playlist,
 };
 
 async fn create_test_db() -> SqlitePool {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory test DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("All migrations must apply cleanly");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     // Seed test services and accounts
     sqlx::query(

@@ -7,7 +7,7 @@
 //! 4. Diagnostics safety: safe logging without credential leakage.
 //! 5. Concurrency persistence and startup restoration across 1, 3, and 5 workers.
 
-use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
+use sqlx::sqlite::SqlitePool;
 use std::sync::Arc;
 use syncify_tauri_lib::commands::{
     perform_get_download_settings, perform_get_service_auth_status,
@@ -25,16 +25,7 @@ use tempfile::TempDir;
 async fn setup_test_db() -> (SqlitePool, TempDir) {
     let _ = syncify_tauri_lib::crypto::init_crypto([42u8; 32]);
 
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory test DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Migrations must apply cleanly");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     // Seed services
     sqlx::query("INSERT OR IGNORE INTO services (id, name, supports_download, max_quality) VALUES (1, 'spotify', 0, 'lossy')")

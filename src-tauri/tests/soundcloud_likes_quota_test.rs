@@ -11,7 +11,6 @@
 //! `fixtures/sync_adapters/soundcloud.json`; nada sale a la red. Cada cliente
 //! lleva su propia cuota para que los tests no compartan la del proceso.
 
-use sqlx::sqlite::SqlitePoolOptions;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use syncify_tauri_lib::commands::sync_soundcloud_likes_with_engine;
@@ -151,15 +150,7 @@ fn daily_quota(limit: u32) -> Arc<SoundCloudLikesQuota> {
 }
 
 async fn setup_test_db() -> (sqlx::SqlitePool, i64, i64) {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("connect in-memory db");
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("run migrations");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
     let service_id: i64 = sqlx::query_scalar("SELECT id FROM services WHERE name = 'soundcloud'")
         .fetch_one(&pool)
         .await

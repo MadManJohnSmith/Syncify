@@ -4,21 +4,12 @@
 //! que el worker aplica: claim con espera, fallo condicionado por estado,
 //! reintento manual, recuperación única de arranque y cancelación repetida.
 
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 use syncify_tauri_lib::download::recover_interrupted_jobs;
 use syncify_tauri_lib::worker::{DownloadWorker, DownloadWorkerState};
 
 async fn migrated_pool() -> SqlitePool {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("connect in-memory sqlite");
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("migrations apply");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
     pool
 }
 

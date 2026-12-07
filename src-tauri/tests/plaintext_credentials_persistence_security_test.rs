@@ -1,13 +1,13 @@
-/// SEC-001 / TASK-85: Elimination of Plaintext Credentials Persistence Security Tests
-///
-/// Validates:
-/// 1. `auth.rs` does not contain insecure plaintext dotfile reads (.gui_credentials_cache.json, .gui_settings.json)
-///    and does not expose or call `load_qobuz_cache_fallback_auth`.
-/// 2. `qobuz_auth.py` does not serialize or persist passwords or session tokens to plaintext disk files.
-/// 3. `deezer_auth.py` does not dump ARL tokens or credentials to plaintext disk files.
-/// 4. Qobuz and Tidal credential fallback uses the canonical AES-256-GCM encrypted SQLite database.
-/// 5. Account credentials stored in SQLite are encrypted and never stored in plaintext JSON.
-use sqlx::sqlite::SqlitePoolOptions;
+//! SEC-001 / TASK-85: Elimination of Plaintext Credentials Persistence Security Tests
+//!
+//! Validates:
+//! 1. `auth.rs` does not contain insecure plaintext dotfile reads (.gui_credentials_cache.json, .gui_settings.json)
+//!    and does not expose or call `load_qobuz_cache_fallback_auth`.
+//! 2. `qobuz_auth.py` does not serialize or persist passwords or session tokens to plaintext disk files.
+//! 3. `deezer_auth.py` does not dump ARL tokens or credentials to plaintext disk files.
+//! 4. Qobuz and Tidal credential fallback uses the canonical AES-256-GCM encrypted SQLite database.
+//! 5. Account credentials stored in SQLite are encrypted and never stored in plaintext JSON.
+
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -25,16 +25,7 @@ fn get_workspace_root() -> PathBuf {
 async fn setup_test_db() -> sqlx::SqlitePool {
     let _ = crypto::init_crypto([0x5A; 32]);
 
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Failed to run migrations");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     pool
 }

@@ -6,7 +6,7 @@
 //! consumen preflight, worker y adaptadores, y que la re-resolución excluye
 //! exactamente el intento que falló.
 
-use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
+use sqlx::sqlite::SqlitePool;
 use syncify_tauri_lib::download::tidal::planned_tidal_account;
 use syncify_tauri_lib::download::DownloadRequest;
 use syncify_tauri_lib::download::{
@@ -16,16 +16,7 @@ use syncify_tauri_lib::download::{
 };
 
 async fn create_test_db() -> SqlitePool {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("in-memory DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("migrations");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     // Baselines: spotify (no descargable), qobuz + tidal (descargables). Las
     // prioridades vienen de 0007 (spotify 1, qobuz 2, tidal 3).

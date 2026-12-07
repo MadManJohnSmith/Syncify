@@ -16,7 +16,7 @@
 //! base-url override, so per spec the automated HTTP path covers the Tidal leg;
 //! the pure decision helpers used on both legs are unit-tested directly.
 
-use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
+use sqlx::sqlite::SqlitePool;
 use std::sync::{Arc, Mutex};
 use syncify_tauri_lib::commands::{
     evaluate_track_preflight, s197_pick_identity_hit, DownloadPreflightStatus,
@@ -166,16 +166,7 @@ fn s197_duplicate_isrc_body(queried_isrc: &str, contradicted_only: bool) -> Stri
 }
 
 async fn fresh_db() -> SqlitePool {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory test DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("All migrations must apply cleanly");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     // Idempotent service seed (mirrors ambiguous_source_dedupe_test.rs).
     sqlx::query("INSERT OR IGNORE INTO services (id, name, supports_download, max_quality) VALUES (1, 'spotify', 0, 'lossy')")

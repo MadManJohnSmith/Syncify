@@ -5,7 +5,6 @@
 //! La decisión de sync de los tres modos ya está cubierta por
 //! `playlist_conflict_modes_test.rs` (#403).
 
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 use syncify_tauri_lib::commands::{
     create_playlist_core, get_playlist_conflict_state_core, list_playlist_conflict_reviews_core,
@@ -16,15 +15,7 @@ use syncify_tauri_lib::services::playlist_canonical::{
 };
 
 async fn migrated_pool() -> SqlitePool {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("pool :memory:");
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("migraciones reales aplicadas");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
     pool
 }
 

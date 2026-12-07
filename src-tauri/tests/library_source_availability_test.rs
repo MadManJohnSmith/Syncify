@@ -4,19 +4,10 @@
 // 2. Available on (verified active availability status: available, stale_404, region_unavailable, requires_auth, unknown_unchecked)
 // 3. Downloaded from (effective download provider)
 
-use sqlx::sqlite::SqlitePoolOptions;
 use syncify_tauri_lib::commands::{perform_check_track_availability, TrackSourceAvailability};
 
 async fn setup_test_db() -> sqlx::SqlitePool {
-    let pool = SqlitePoolOptions::new()
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory database");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Failed to run migrations");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     pool
 }

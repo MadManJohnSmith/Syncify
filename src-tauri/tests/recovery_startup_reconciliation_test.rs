@@ -80,13 +80,14 @@ async fn test_recovery_actions_follow_error_taxonomy() {
 
     let temp = TempDir::new().unwrap();
     let db_path = temp.path().join("rec_taxonomy.db");
+    syncify_tauri_lib::db::populate_migrated_file_db(&db_path)
+        .await
+        .expect("plantilla de BD migrada");
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
         .connect(&format!("sqlite:{}?mode=rwc", db_path.display()))
         .await
         .unwrap();
-
-    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
 
     let mut expected_retryable = 0;
     let mut expected_terminal = 0;

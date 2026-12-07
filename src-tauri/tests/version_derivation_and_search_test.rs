@@ -11,13 +11,14 @@ async fn setup_test_db() -> (sqlx::SqlitePool, TempDir) {
     let db_path = temp_dir.path().join("test_gate.db");
     let db_url = format!("sqlite:{}?mode=rwc", db_path.display());
 
+    syncify_tauri_lib::db::populate_migrated_file_db(&db_path)
+        .await
+        .expect("plantilla de BD migrada");
     let pool = sqlx::sqlite::SqlitePoolOptions::new()
         .max_connections(1)
         .connect(&db_url)
         .await
         .unwrap();
-
-    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
 
     // Populate initial data
     sqlx::query("INSERT OR IGNORE INTO services (id, name, supports_download, max_quality) VALUES (1, 'spotify', 0, '320kbps')")
@@ -154,13 +155,14 @@ async fn test_reopen_persistence_across_app_restart() {
 
     // Session 1: Run migrations, insert repaired track
     {
+        syncify_tauri_lib::db::populate_migrated_file_db(&db_path)
+            .await
+            .expect("plantilla de BD migrada");
         let pool1 = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
             .connect(&db_url)
             .await
             .unwrap();
-
-        sqlx::migrate!("./migrations").run(&pool1).await.unwrap();
 
         sqlx::query(
             r#"INSERT INTO tracks (id, title, display_title, source_title, file_disambiguator)

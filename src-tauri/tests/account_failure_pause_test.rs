@@ -7,7 +7,6 @@
 //! `syncify_core_domain::account_failure`; aquí se comprueba su efecto sobre
 //! SQLite `:memory:` migrado, sin red.
 
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 use syncify_tauri_lib::commands::accounts::{
     ensure_account_can_sync, mark_account_credentials_invalid,
@@ -16,15 +15,7 @@ use syncify_tauri_lib::sync::profile::active_participating_accounts;
 use syncify_tauri_lib::worker::{DownloadWorker, DownloadWorkerState};
 
 async fn migrated_pool() -> SqlitePool {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("conecta SQLite en memoria");
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("migraciones completas");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
     pool
 }
 

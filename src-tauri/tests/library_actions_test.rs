@@ -14,7 +14,6 @@
 
 use std::sync::{Arc, Mutex};
 
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 use syncify_tauri_lib::commands::library_actions::{
     preview_library_action_inner, run_library_action_inner, LibraryActionCallback,
@@ -24,12 +23,7 @@ use syncify_tauri_lib::commands::library_actions::{
 use syncify_tauri_lib::commands::library_query::LibraryQuery;
 
 async fn fresh_pool() -> SqlitePool {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .unwrap();
-    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
     pool
 }
 

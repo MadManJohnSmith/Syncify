@@ -22,7 +22,7 @@
 mod common;
 
 use common::{render_ipc_string, resolve_sandbox_test_base};
-use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
+use sqlx::sqlite::SqlitePool;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -68,16 +68,7 @@ impl Drop for TestDirGuard {
 
 /// Sets up an in-memory database with migrations through current schema and returns initialized AppState.
 async fn setup_test_context() -> (tauri::App<tauri::test::MockRuntime>, SqlitePool, i64) {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory test DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Migrations must apply cleanly");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     // Seed services and default account
     sqlx::query("INSERT OR IGNORE INTO services (id, name, supports_download, max_quality) VALUES (1, 'spotify', 0, 'lossy')")

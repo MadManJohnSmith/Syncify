@@ -1,7 +1,7 @@
 //! Guard against treating `metadata_score` as a materialized SQLite column.
 //! PMS-01: every score here is derived by the reader, not stored by migration/sync.
 
-use sqlx::{sqlite::SqlitePoolOptions, Row};
+use sqlx::Row;
 use std::sync::Arc;
 use syncify_tauri_lib::{
     commands::get_library, enrichment_worker::EnrichmentWorkerState, services::ConcurrencyManager,
@@ -11,12 +11,7 @@ use tauri::Manager;
 
 #[tokio::test]
 async fn metadata_score_is_a_live_alias_not_a_column_to_backfill() {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .unwrap();
-    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     for table in ["tracks", "downloads", "metadata_preferences"] {
         let pragma = format!("PRAGMA table_info({table})");

@@ -7,20 +7,10 @@
 //!    usuario puede haber resuelto la ambiguedad a mano.
 //! 3. Accounts are not marked invalid upon ambiguity errors.
 //! 4. UI contract classification correctly identifies ambiguity failures as requiring user action, not re-auth.
-
-use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
+use sqlx::sqlite::SqlitePool;
 
 async fn create_test_db() -> SqlitePool {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory test DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("All migrations must apply cleanly");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     sqlx::query("INSERT OR IGNORE INTO services (id, name, supports_download, max_quality) VALUES (1, 'spotify', 0, 'lossy')")
         .execute(&pool).await.unwrap();

@@ -24,7 +24,6 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use sqlx::sqlite::SqlitePoolOptions;
 use syncify_tauri_lib::commands::{
     is_plausible_qobuz_credential_value, resolve_qobuz_user_auth_token_with, upsert_service_account,
 };
@@ -33,16 +32,7 @@ use syncify_tauri_lib::crypto;
 async fn setup_test_db() -> sqlx::SqlitePool {
     let _ = crypto::init_crypto([186u8; 32]);
 
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Failed to run migrations");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     pool
 }

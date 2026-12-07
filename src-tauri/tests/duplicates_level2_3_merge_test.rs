@@ -8,7 +8,6 @@
 //! 3. Preservation of all unique track_sources across services with quality upgrade for shared services.
 //! 4. Unit-level validation of track_matcher explicit compatibility and fuzzy matching.
 
-use sqlx::sqlite::SqlitePoolOptions;
 use syncify_tauri_lib::commands::{auto_resolve_duplicates_inner, merge_level2_3_duplicates_inner};
 use syncify_tauri_lib::crypto;
 use syncify_tauri_lib::services::track_matcher::{is_explicit_compatible, is_fuzzy_track_match};
@@ -16,16 +15,7 @@ use syncify_tauri_lib::services::track_matcher::{is_explicit_compatible, is_fuzz
 async fn setup_test_db() -> sqlx::SqlitePool {
     let _ = crypto::init_crypto([42u8; 32]);
 
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Failed to run migrations");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     pool
 }

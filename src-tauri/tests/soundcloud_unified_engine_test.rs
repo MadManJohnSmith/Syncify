@@ -16,7 +16,6 @@
 //!    (no title+duration collapse), publisher artist, album + cover rows,
 //!    `library_entries` and idempotency on a second run.
 
-use sqlx::sqlite::SqlitePoolOptions;
 use std::sync::Arc;
 use syncify_tauri_lib::commands::{
     sync_soundcloud_likes_with_engine, sync_soundcloud_playlists_with_engine,
@@ -64,15 +63,7 @@ async fn spawn_mock(responder: Responder) -> String {
 
 /// In-memory DB with the real schema, plus a SoundCloud account to import into.
 async fn setup_test_db() -> (sqlx::SqlitePool, i64, i64) {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("connect in-memory db");
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("run migrations");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     let soundcloud_service_id: i64 =
         sqlx::query_scalar("SELECT id FROM services WHERE name = 'soundcloud'")

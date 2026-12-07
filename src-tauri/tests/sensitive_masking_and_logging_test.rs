@@ -3,7 +3,6 @@
 //! 2. Log sanitization of session cookies (`sp_dc`, `sp_key`, `arl`, etc.) and `Cookie: ...` headers.
 //! 3. Removal verification of obsolete script `src-tauri/get_token.py`.
 
-use sqlx::sqlite::SqlitePoolOptions;
 use syncify_tauri_lib::commands::{
     is_sensitive_setting_key, mask_sensitive_setting_value, perform_get_kv_settings,
     perform_save_setting,
@@ -12,16 +11,7 @@ use syncify_tauri_lib::crypto;
 use syncify_tauri_lib::services::logging::sanitize_log_message;
 
 async fn setup_test_db() -> sqlx::SqlitePool {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory test DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Migrations must apply cleanly");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     pool
 }

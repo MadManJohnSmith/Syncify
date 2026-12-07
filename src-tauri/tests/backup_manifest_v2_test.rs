@@ -2,7 +2,7 @@
 //! completos y metadatos de cuenta sin ningún secreto; la `schema_version`
 //! se deriva del estado real de la BD; un manifest v1 sigue importándose.
 
-use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
+use sqlx::sqlite::SqlitePool;
 use std::sync::Arc;
 use syncify_tauri_lib::{
     commands::backup::{export_library_with_bases, import_library_with_bases},
@@ -15,16 +15,7 @@ use syncify_tauri_lib::{
 use tauri::Manager;
 
 async fn create_test_db() -> SqlitePool {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory test DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("All migrations through current must apply cleanly");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     sqlx::query("INSERT OR IGNORE INTO services (id, name, supports_download, max_quality) VALUES (1, 'spotify', 0, 'lossy')")
         .execute(&pool).await.unwrap();

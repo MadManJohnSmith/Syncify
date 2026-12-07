@@ -5,21 +5,12 @@
 //! los defaults el resultado observable es el histórico (migración 0105
 //! alinea la semilla con lo que el escritor ya emitía).
 
-use sqlx::sqlite::SqlitePoolOptions;
 use syncify_flac_writer::FlacMetadata;
 use syncify_tauri_lib::models::MetadataPreferences;
 use syncify_tauri_lib::services::enrichment::{EnrichmentEngine, SyncTrackInput};
 
 async fn setup_db() -> sqlx::SqlitePool {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("connect");
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Migrations must apply cleanly");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
     pool
 }
 

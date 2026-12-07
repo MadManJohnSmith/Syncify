@@ -6,20 +6,12 @@
 //! del mismo servicio se añade como cuenta nueva y el resultado dice `added`.
 //! La UI lee esos dos campos para explicar cuál de los dos casos ocurrió.
 
-use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
+use sqlx::sqlite::SqlitePool;
 use syncify_tauri_lib::commands::auth::{upsert_service_account_resolved, AccountMatch};
 
 async fn setup_test_db() -> SqlitePool {
     let _ = syncify_tauri_lib::crypto::init_crypto([94u8; 32]);
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("in-memory pool");
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("migrations apply");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
     pool
 }
 

@@ -26,8 +26,7 @@ fn snapshot(service: &MprisService) -> Snapshot {
 }
 
 async fn memory_pool() -> sqlx::SqlitePool {
-    let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
-    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+    let pool = crate::db::test_migrated_memory_pool().await;
     pool
 }
 

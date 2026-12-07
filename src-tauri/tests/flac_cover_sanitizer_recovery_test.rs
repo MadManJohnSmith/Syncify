@@ -116,15 +116,14 @@ async fn create_test_db() -> (sqlx::Pool<sqlx::Sqlite>, TempDir) {
     let temp_dir = TempDir::new().unwrap();
     let db_path = temp_dir.path().join("cover_sanitizer_test.db");
     let db_url = format!("sqlite:{}?mode=rwc", db_path.display());
+    syncify_tauri_lib::db::populate_migrated_file_db(&db_path)
+        .await
+        .expect("plantilla de BD migrada");
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
         .connect(&db_url)
         .await
         .expect("Failed to connect to test DB");
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Failed to run migrations");
     (pool, temp_dir)
 }
 

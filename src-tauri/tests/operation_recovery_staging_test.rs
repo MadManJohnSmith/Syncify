@@ -31,13 +31,14 @@ fn create_dummy_file(path: &Path, content: &[u8]) {
 async fn test_cleanup_staging_and_recover_stuck_queue_item_15623() {
     let temp = TempDir::new().unwrap();
     let db_path = temp.path().join("test_recovery_15623.db");
+    syncify_tauri_lib::db::populate_migrated_file_db(&db_path)
+        .await
+        .expect("plantilla de BD migrada");
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
         .connect(&format!("sqlite:{}?mode=rwc", db_path.display()))
         .await
         .unwrap();
-
-    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
 
     // 1. Seed tracks to satisfy FK constraints
     let _tid_stuck: i64 = sqlx::query_scalar(
@@ -229,13 +230,14 @@ async fn test_cleanup_staging_and_recover_stuck_queue_item_15623() {
 async fn test_cleanup_staging_custom_message_and_nested_directories() {
     let temp = TempDir::new().unwrap();
     let db_path = temp.path().join("test_recovery_nested.db");
+    syncify_tauri_lib::db::populate_migrated_file_db(&db_path)
+        .await
+        .expect("plantilla de BD migrada");
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
         .connect(&format!("sqlite:{}?mode=rwc", db_path.display()))
         .await
         .unwrap();
-
-    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
 
     // 1. Seed track and stuck queue item
     sqlx::query(
@@ -308,13 +310,14 @@ async fn test_cleanup_staging_custom_message_and_nested_directories() {
 async fn test_cleanup_staging_does_not_purge_files_outside_staging() {
     let temp = TempDir::new().unwrap();
     let db_path = temp.path().join("test_traversal.db");
+    syncify_tauri_lib::db::populate_migrated_file_db(&db_path)
+        .await
+        .expect("plantilla de BD migrada");
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
         .connect(&format!("sqlite:{}?mode=rwc", db_path.display()))
         .await
         .unwrap();
-
-    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
 
     let staging_dir = temp.path().join(".staging");
     std::fs::create_dir_all(&staging_dir).unwrap();

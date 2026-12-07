@@ -13,7 +13,7 @@
 //! 6. Account activation in DB filters out inactive services from candidate resolution.
 //! 7. Download execution preserves origin and effective service provenance.
 
-use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
+use sqlx::sqlite::SqlitePool;
 use std::sync::Arc;
 use syncify_tauri_lib::download::orchestrator::{DownloadOrchestrator, SongLinkEngineTarget};
 use syncify_tauri_lib::download::progress::DownloadRequest;
@@ -27,16 +27,7 @@ use tokio::sync::oneshot;
 
 /// Helper to set up an in-memory SQLite database with schema and test accounts
 async fn setup_test_db() -> SqlitePool {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory test DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("All migrations must apply cleanly");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     // Insert baseline services
     sqlx::query("INSERT OR IGNORE INTO services (id, name, supports_download, max_quality) VALUES (1, 'spotify', 0, 'lossy')")

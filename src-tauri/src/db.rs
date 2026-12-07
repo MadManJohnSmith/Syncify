@@ -3,10 +3,11 @@
 
 use sqlx::migrate::{MigrateError, Migrator};
 use sqlx::{
-    sqlite::{SqliteConnectOptions, SqlitePoolOptions},
+    sqlite::{SqliteConnectOptions, SqliteOwnedBuf, SqlitePoolOptions},
     Connection, Executor, Pool, Sqlite,
 };
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 use tauri::Manager;
 
 /// Database connection pool
@@ -715,6 +716,183 @@ where
     }
 }
 
+// ───────────────────────────────────────────────────────────────────────────
+// Plantilla de BD migrada para tests
+// ───────────────────────────────────────────────────────────────────────────
+//
+// Cada test que necesita el esquema completo arrancaba una BD `:memory:` y
+// corría las ~140 migraciones: cientos de veces por suite y una vez por
+// proceso bajo `cargo nextest` (que lanza CADA test en un proceso OS aparte).
+// La plantilla se migra UNA vez y se clona por deserialización.
+//
+// Dos niveles de caché:
+//
+// 1. En proceso: `OnceLock<Arc<[u8]>>` con los bytes ya migrados. Instantáneo
+//    cuando varios tests comparten binario (`cargo test`, doctests,
+//    `batch_50_audit_test`).
+// 2. Entre procesos (`nextest`): un fichero en el directorio temporal cuyo
+//    nombre incluye el hash de todas las `(version, checksum)` embebidas. Así
+//    una migración nueva (o editada) invalida la plantilla sola, sin limpiar a
+//    mano. Se escribe a un `.tmp` y se renombra de forma atómica: si otro
+//    proceso ganó la carrera se lee el fichero existente.
+//
+// Las utilidades son `pub` (no `#[cfg(test)]`) porque los integration tests de
+// `src-tauri/tests/` compilan contra `syncify_tauri_lib` sin `cfg(test)`.
+
+/// Bytes de la plantilla ya migrada, cacheados en el proceso.
+static TEST_DB_TEMPLATE: OnceLock<Arc<[u8]>> = OnceLock::new();
+
+/// Serializa la construcción de la plantilla dentro del proceso (la primera
+/// tarea migra; las demás esperan y leen la caché).
+static TEST_DB_TEMPLATE_INIT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Contador para dar un nombre único a cada `.tmp` de la carrera entre procesos.
+static TEST_DB_TEMPLATE_TMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Huella de las migraciones embebidas: SHA-256 de `(version, checksum)` de
+/// cada una, en orden. Cambia si se añade, borra o edita una migración.
+fn migrations_fingerprint() -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    for migration in MIGRATOR.iter() {
+        hasher.update(migration.version.to_le_bytes());
+        hasher.update((migration.checksum.len() as u64).to_le_bytes());
+        hasher.update(migration.checksum.as_ref());
+    }
+    let digest = hasher.finalize();
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Ruta de la plantilla compartida entre procesos.
+fn test_db_template_path() -> PathBuf {
+    std::env::temp_dir().join(format!(
+        "syncify-test-db-template-v1-{}.sqlite",
+        migrations_fingerprint()
+    ))
+}
+
+/// Migra una BD `:memory:` desde cero y la serializa a bytes.
+async fn build_test_db_template() -> Result<Vec<u8>, sqlx::Error> {
+    let mut connection = sqlx::SqliteConnection::connect("sqlite::memory:").await?;
+    MIGRATOR.run(&mut connection).await?;
+    let serialized = connection.serialize(None).await?;
+    connection.close().await.ok();
+    Ok(serialized.as_ref().to_vec())
+}
+
+fn is_valid_sqlite_file(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"SQLite format 3\0")
+}
+
+/// Lee la plantilla del disco o la construye y la publica de forma atómica.
+async fn load_or_build_test_db_template() -> Arc<[u8]> {
+    let path = test_db_template_path();
+    if let Ok(bytes) = tokio::fs::read(&path).await {
+        if is_valid_sqlite_file(&bytes) {
+            return Arc::from(bytes);
+        }
+    }
+
+    let built = match build_test_db_template().await {
+        Ok(bytes) => bytes,
+        Err(error) => panic!("no se pudo migrar la plantilla de BD de tests: {error}"),
+    };
+
+    let unique = TEST_DB_TEMPLATE_TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("{}.{}.tmp", std::process::id(), unique));
+    if tokio::fs::write(&tmp, &built).await.is_ok() {
+        match tokio::fs::rename(&tmp, &path).await {
+            Ok(()) => {}
+            Err(_) => {
+                // Otro proceso publicó primero (p. ej. rename no reemplaza en
+                // Windows). Preferimos el fichero ganador y descartamos el tmp.
+                let _ = tokio::fs::remove_file(&tmp).await;
+                if let Ok(existing) = tokio::fs::read(&path).await {
+                    if is_valid_sqlite_file(&existing) {
+                        return Arc::from(existing);
+                    }
+                }
+            }
+        }
+    } else {
+        let _ = tokio::fs::remove_file(&tmp).await;
+    }
+
+    Arc::from(built)
+}
+
+/// Bytes de la plantilla migrada (caché en proceso; primer acceso migra).
+pub async fn test_db_template_bytes() -> Arc<[u8]> {
+    if let Some(bytes) = TEST_DB_TEMPLATE.get() {
+        return bytes.clone();
+    }
+    let _guard = TEST_DB_TEMPLATE_INIT.lock().await;
+    if let Some(bytes) = TEST_DB_TEMPLATE.get() {
+        return bytes.clone();
+    }
+    let bytes = load_or_build_test_db_template().await;
+    let _ = TEST_DB_TEMPLATE.set(bytes.clone());
+    bytes
+}
+
+/// Pool `:memory:` con el esquema completo, clonado de la plantilla.
+///
+/// Una sola conexión, sin `idle_timeout` ni `max_lifetime`: la conexión
+/// deserializada nunca se recicla por una vacía.
+async fn cloned_memory_pool(foreign_keys: bool) -> DbPool {
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .idle_timeout(None)
+        .max_lifetime(None)
+        .connect("sqlite::memory:")
+        .await
+        .expect("conectar SQLite en memoria para clonar la plantilla de tests");
+
+    let bytes = test_db_template_bytes().await;
+    let owned = SqliteOwnedBuf::try_from(bytes.as_ref())
+        .expect("los bytes de la plantilla no pueden estar vacíos");
+    let mut connection = pool
+        .acquire()
+        .await
+        .expect("adquirir la conexión única del pool de tests");
+    connection
+        .deserialize(None, owned, false)
+        .await
+        .expect("deserializar la plantilla de BD de tests");
+    if foreign_keys {
+        connection
+            .execute("PRAGMA foreign_keys = ON;")
+            .await
+            .expect("activar foreign_keys en el pool de tests");
+    }
+    drop(connection);
+    pool
+}
+
+/// Pool `:memory:` con todas las migraciones aplicadas, clonado de la
+/// plantilla. Sustituye al patrón «conectar a `:memory:` y correr
+/// `sqlx::migrate!`» de los tests que solo quieren el esquema completo.
+pub async fn test_migrated_memory_pool() -> DbPool {
+    cloned_memory_pool(false).await
+}
+
+/// Igual que [`test_migrated_memory_pool`] pero con `PRAGMA foreign_keys = ON`
+/// en la conexión, para los tests que verifican integridad referencial.
+pub async fn test_migrated_memory_pool_with_foreign_keys() -> DbPool {
+    cloned_memory_pool(true).await
+}
+
+/// Escribe la plantilla migrada en `path`, para tests que necesitan un fichero
+/// (varias conexiones, `cache=shared`, WAL…) en vez de `:memory:`. Los pragmas
+/// los configura después el propio test al abrir el fichero.
+pub async fn populate_migrated_file_db(path: &Path) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    let bytes = test_db_template_bytes().await;
+    tokio::fs::write(path, bytes.as_ref()).await
+}
+
 #[cfg(test)]
 mod write_boundary_tests {}
 
@@ -763,6 +941,121 @@ mod tests {
             .expect("delete row");
         connection.close().await.expect("close");
         assert_eq!(pending_migration_count(&db_path).await, Some(1));
+    }
+
+    /// La plantilla clonada trae el esquema completo, `_sqlx_migrations` con
+    /// todas las versiones aplicadas y una BD íntegra.
+    #[tokio::test]
+    async fn test_template_has_full_schema_and_migrations_table() {
+        let pool = test_migrated_memory_pool().await;
+        let applied: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM _sqlx_migrations WHERE success = 1")
+                .fetch_one(&pool)
+                .await
+                .expect("_sqlx_migrations");
+        assert_eq!(applied as usize, MIGRATOR.iter().count());
+
+        let tracks_table: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'tracks'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("sqlite_master");
+        assert_eq!(tracks_table, 1, "el esquema completo está presente");
+
+        let integrity: String = sqlx::query_scalar("PRAGMA integrity_check")
+            .fetch_one(&pool)
+            .await
+            .expect("integrity_check");
+        assert_eq!(integrity, "ok");
+    }
+
+    /// La copia en fichero es una BD completa y legible por un pool normal.
+    #[tokio::test]
+    async fn test_template_file_copy_is_a_complete_database() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("template.sqlite");
+        populate_migrated_file_db(&path)
+            .await
+            .expect("poblar plantilla en fichero");
+
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect(&format!("sqlite:{}", path.display()))
+            .await
+            .expect("abrir la copia");
+        let applied: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM _sqlx_migrations")
+            .fetch_one(&pool)
+            .await
+            .expect("_sqlx_migrations");
+        assert_eq!(applied as usize, MIGRATOR.iter().count());
+        let integrity: String = sqlx::query_scalar("PRAGMA integrity_check")
+            .fetch_one(&pool)
+            .await
+            .expect("integrity_check");
+        assert_eq!(integrity, "ok");
+    }
+
+    /// Dos clones son BDs independientes: una escritura en A no existe en B.
+    #[tokio::test]
+    async fn test_template_clones_are_isolated() {
+        let a = test_migrated_memory_pool().await;
+        let b = test_migrated_memory_pool().await;
+        sqlx::query("INSERT INTO tracks (title) VALUES ('solo en A')")
+            .execute(&a)
+            .await
+            .expect("insert A");
+        let in_a: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracks WHERE title = 'solo en A'")
+            .fetch_one(&a)
+            .await
+            .expect("count A");
+        let in_b: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracks WHERE title = 'solo en A'")
+            .fetch_one(&b)
+            .await
+            .expect("count B");
+        assert_eq!(in_a, 1);
+        assert_eq!(in_b, 0, "el clon B no ve la escritura de A");
+    }
+
+    /// La variante FK activa `PRAGMA foreign_keys` y lo hace cumplir.
+    #[tokio::test]
+    async fn test_template_foreign_keys_variant_enforces_pragma() {
+        let pool = test_migrated_memory_pool_with_foreign_keys().await;
+        let enabled: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
+            .fetch_one(&pool)
+            .await
+            .expect("pragma");
+        assert_eq!(enabled, 1);
+
+        let orphan = sqlx::query(
+            "INSERT INTO playlist_tracks (playlist_id, track_id, position) \
+             VALUES (999999, 999999, 0)",
+        )
+        .execute(&pool)
+        .await;
+        assert!(orphan.is_err(), "una FK huérfana debe rechazarse");
+    }
+
+    /// Clonar en paralelo es seguro (mismos bytes, BDs distintas).
+    #[test]
+    fn test_template_concurrent_clones_are_safe() {
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+                    runtime.block_on(async {
+                        let pool = test_migrated_memory_pool().await;
+                        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM _sqlx_migrations")
+                            .fetch_one(&pool)
+                            .await
+                            .expect("count migraciones")
+                    })
+                })
+            })
+            .collect();
+        for handle in handles {
+            assert!(handle.join().expect("join") > 0);
+        }
     }
 
     /// #604: el aviso de bloqueo nunca expone el código ni el texto crudo del

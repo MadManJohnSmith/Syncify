@@ -20,15 +20,7 @@ use syncify_tauri_lib::services::playlist_canonical::{
 const MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 
 async fn migrated_pool() -> SqlitePool {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("pool :memory:");
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("migraciones reales aplicadas");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
     pool
 }
 

@@ -10,7 +10,6 @@
 //! Todo corre contra el esquema real (`sqlx::migrate!`) en `:memory:` o en un
 //! fichero temporal desechable; nunca contra la base personal.
 
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 use std::sync::Arc;
 use syncify_tauri_lib::{
@@ -26,16 +25,7 @@ use syncify_tauri_lib::{
 use tauri::{Manager, State};
 
 async fn migrated_pool() -> SqlitePool {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory test DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("All migrations must apply cleanly");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     pool
 }

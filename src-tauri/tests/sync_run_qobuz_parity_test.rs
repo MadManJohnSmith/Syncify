@@ -16,7 +16,6 @@
 //! (`qobuz_sync_arm_simulated_provider_test`) sigue fijando la forma de
 //! petición y el golden de i18n del camino antiguo.
 
-use sqlx::sqlite::SqlitePoolOptions;
 use std::sync::{Arc, Mutex};
 use syncify_tauri_lib::commands::progress::{SyncCallback, SyncProgressEmitter};
 use syncify_tauri_lib::commands::{
@@ -99,16 +98,7 @@ fn lock_env() -> std::sync::MutexGuard<'static, ()> {
 async fn setup_test_db() -> sqlx::SqlitePool {
     let _ = crypto::init_crypto([42u8; 32]);
 
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Failed to run migrations");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     pool
 }

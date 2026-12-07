@@ -4,7 +4,7 @@
 //! audio quality distribution, lyrics & metadata enrichment coverage, and system health checks
 //! using production commands and services.
 
-use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
+use sqlx::sqlite::SqlitePool;
 use std::sync::Arc;
 use syncify_tauri_lib::{
     commands::dashboard::{get_dashboard_stats, get_health_checks, perform_batch_health_check},
@@ -14,16 +14,7 @@ use syncify_tauri_lib::{
 use tauri::Manager;
 
 async fn create_test_db() -> SqlitePool {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory test DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("All migrations through current must apply cleanly");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     // Seed services & default accounts
     sqlx::query("INSERT OR IGNORE INTO services (id, name, supports_download, max_quality) VALUES (1, 'spotify', 0, 'lossy')")

@@ -12,7 +12,6 @@
 //! - Un refresco fallido marca reautenticación y no reintenta en bucle.
 //! - El refresco no duplica cuentas ni pierde el artefacto anterior si falla.
 
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{Pool, Sqlite};
 use std::future::Future;
 use std::pin::Pin;
@@ -70,15 +69,7 @@ impl CredentialRefreshTransport for FakeTransport {
 }
 
 async fn setup_db() -> Pool<Sqlite> {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("BD en memoria");
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("migraciones completas");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
     pool
 }
 

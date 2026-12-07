@@ -1,19 +1,10 @@
 //! Integration Tests for S94 Favorites Sync & Cross-Service Persistence
 //! Tests Tidal, Qobuz, and Spotify favorites synchronization, SQLite 0045 schema, deduplication and parity.
 
-use sqlx::sqlite::SqlitePoolOptions;
-
 async fn create_test_db() -> sqlx::Pool<sqlx::Sqlite> {
-    let pool = SqlitePoolOptions::new()
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory test DB");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     // Apply migrations 0001 -> 0045 using sqlx::migrate!
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("All migrations 0001..0045 must apply cleanly");
 
     // Insert baseline services
     sqlx::query("INSERT OR IGNORE INTO services (id, name, supports_download, max_quality) VALUES (1, 'spotify', 0, 'lossy')")

@@ -17,7 +17,6 @@
 //! Todo contra el esquema real (`sqlx::migrate!`) en `:memory:`; sin red y sin
 //! tocar la base personal.
 
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 use syncify_tauri_lib::commands::{
     delete_playlist_core, get_playlist_push_state_core, upsert_playlist_and_source,
@@ -28,15 +27,7 @@ use syncify_tauri_lib::services::playlist_canonical::{
 };
 
 async fn migrated_pool() -> SqlitePool {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("pool :memory:");
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("migraciones reales aplicadas");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
     pool
 }
 

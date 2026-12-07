@@ -4,12 +4,11 @@
 //! State), so this suite pins the CONTRACT of its aggregation query against
 //! the exact production schema: per-service grouping, inactive-account
 //! exclusion, track linkage counting, service filter, and last_synced max.
-
-use sqlx::{Pool, Sqlite, SqlitePool};
+use sqlx::Pool;
+use sqlx::Sqlite;
 
 async fn setup() -> Pool<Sqlite> {
-    let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
-    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     // Services 1..=3
     for (id, name) in [(1, "spotify"), (2, "qobuz"), (3, "tidal")] {

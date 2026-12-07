@@ -11,7 +11,6 @@
 //!   2. it emits the *same pair set* as the self-join it replaced, so this is a
 //!      performance fix and not a behaviour change.
 
-use sqlx::sqlite::SqlitePoolOptions;
 use std::collections::HashSet;
 
 use syncify_tauri_lib::crypto;
@@ -19,15 +18,7 @@ use syncify_tauri_lib::db::DbPool;
 
 async fn setup_test_db() -> DbPool {
     let _ = crypto::init_crypto([7u8; 32]);
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory DB");
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Failed to run migrations");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
     pool
 }
 

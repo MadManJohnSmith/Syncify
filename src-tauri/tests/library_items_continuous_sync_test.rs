@@ -22,20 +22,10 @@
 //! Every test below fails against the pre-0086 schema (library_items stays
 //! empty / stale).
 
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 
 async fn setup_test_db() -> SqlitePool {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory database");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Failed to run migrations");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     // The application enforces foreign keys on every connection (db.rs) and the
     // catalog-cascade expectations below rely on them.

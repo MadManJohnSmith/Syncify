@@ -12,7 +12,6 @@
 //!
 //! BD `:memory:` completamente migrada y cuentas desechables.
 
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::Pool;
 use sqlx::Sqlite;
 use std::future::Future;
@@ -100,15 +99,7 @@ impl DownloadProvider for OkProvider {
 }
 
 async fn setup_db() -> Pool<Sqlite> {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("BD en memoria");
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("migraciones completas");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
     let _ = crypto::init_crypto([42u8; 32]);
     pool
 }

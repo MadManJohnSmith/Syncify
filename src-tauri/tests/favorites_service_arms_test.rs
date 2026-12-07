@@ -18,7 +18,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use sqlx::sqlite::SqlitePoolOptions;
 use syncify_tauri_lib::commands::{
     perform_get_service_auth_status, perform_push_favorite_to_service, perform_sync_favorites,
 };
@@ -117,15 +116,7 @@ fn lock_env() -> std::sync::MutexGuard<'static, ()> {
 
 async fn setup_db() -> sqlx::SqlitePool {
     let _ = crypto::init_crypto([7u8; 32]);
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("connect in-memory db");
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("run migrations");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
     pool
 }
 

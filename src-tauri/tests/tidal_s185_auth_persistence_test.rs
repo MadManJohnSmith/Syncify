@@ -19,7 +19,6 @@
 //! 5. El payload Tidal sin expiración recibe la del cache o un fallback conservador.
 //! 6. La clasificación del worker no amplifica mensajes genéricos RequiresAuth.
 
-use sqlx::sqlite::SqlitePoolOptions;
 use syncify_tauri_lib::commands::{inject_tidal_expiry, upsert_service_account};
 use syncify_tauri_lib::crypto;
 use syncify_tauri_lib::services::tidal_pipeline::{
@@ -49,16 +48,7 @@ fn dead_transport_client() -> reqwest::Client {
 async fn setup_test_db() -> sqlx::SqlitePool {
     let _ = crypto::init_crypto([42u8; 32]);
 
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Failed to run migrations");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     pool
 }

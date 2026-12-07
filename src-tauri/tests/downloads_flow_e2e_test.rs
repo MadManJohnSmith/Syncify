@@ -7,7 +7,7 @@
 //! 4. Atomic item claiming preventing race conditions using production DownloadWorker.
 //! 5. Lifecycle status transitions (queued -> downloading) and audit verification.
 
-use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
+use sqlx::sqlite::SqlitePool;
 use syncify_tauri_lib::{
     commands::integrity::perform_run_integrity_audit,
     commands::queue::{perform_add_to_queue, perform_audit_download_queue},
@@ -16,16 +16,7 @@ use syncify_tauri_lib::{
 };
 
 async fn create_test_db() -> SqlitePool {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory SQLite");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("All migrations through current must apply cleanly");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     // Seed services
     sqlx::query("INSERT OR IGNORE INTO services (id, name, supports_download, max_quality) VALUES (1, 'spotify', 0, 'lossy')")
