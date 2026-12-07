@@ -152,7 +152,8 @@ def run_one(name: str, module: ModuleType, binary: Path, out: Path, size: tuple[
         session.stop()
     result.duration_s = round(time.monotonic() - started, 1)
     result.log_errors = log_errors(session, list(getattr(module, "ALLOWED_LOG_ERRORS", [])))
-    if failure is None and getattr(module, "PERF", False):
+    if failure is None and skipped is None and getattr(module, "PERF", False):
+        # Un escenario saltado no midió nada: juzgarlo contra su presupuesto lo daría por fallido.
         metrics = perf.load(artifacts)
         result.perf = metrics
         over = perf.over_budget(name, metrics)
