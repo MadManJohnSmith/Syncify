@@ -51,41 +51,44 @@ fn response(settings: &EqSettings, frequency_hz: f32) -> f32 {
 }
 
 #[test]
-fn flat_is_bit_identical() {
-    let mut input = vec![0.0, -0.0, 0.5, -0.5, 1.0, -1.0, 1.5, -1.5];
-    for index in 0..4_000 {
-        input.push(((index as f32) * 0.017).sin() * 1.25);
-    }
-
-    let settings = EqSettings::flat();
-    assert!(settings.is_empty());
-    assert!(settings.is_flat());
-
-    let source = EqSource::new(buffer(input.clone()), settings);
-    assert!(source.is_bypassing());
-    let output: Vec<f32> = source.collect();
-    assert_eq!(output.len(), input.len());
-    for (index, (after, before)) in output.iter().zip(&input).enumerate() {
-        assert_eq!(after.to_bits(), before.to_bits(), "muestra {index}");
-    }
-}
-
-#[test]
-fn zero_db_peak_bands_are_flat_and_bit_identical() {
-    let settings = EqSettings::from_bands(
-        (0..MAX_EQ_BANDS).map(|index| EqBand::peak(31.25 * 2_f32.powi(index as i32), 2.0, 0.0)),
-    );
-    assert_eq!(settings.len(), MAX_EQ_BANDS);
-    assert!(settings.is_flat());
-
-    let input: Vec<f32> = (0..2_000)
+fn flat_settings_are_bit_identical_bypass() {
+    let flat_input = {
+        let mut input = vec![0.0, -0.0, 0.5, -0.5, 1.0, -1.0, 1.5, -1.5];
+        for index in 0..4_000 {
+            input.push(((index as f32) * 0.017).sin() * 1.25);
+        }
+        input
+    };
+    let zero_db_input: Vec<f32> = (0..2_000)
         .map(|index| ((index as f32) * 0.031).sin() * 0.9)
         .collect();
-    let source = EqSource::new(buffer(input.clone()), settings);
-    assert!(source.is_bypassing());
-    let output: Vec<f32> = source.collect();
-    for (after, before) in output.iter().zip(&input) {
-        assert_eq!(after.to_bits(), before.to_bits());
+    let zero_db_settings = EqSettings::from_bands(
+        (0..MAX_EQ_BANDS).map(|index| EqBand::peak(31.25 * 2_f32.powi(index as i32), 2.0, 0.0)),
+    );
+
+    // (nombre, ajuste, entrada, número de bandas esperado)
+    let cases: [(&str, EqSettings, Vec<f32>, usize); 2] = [
+        ("flat()", EqSettings::flat(), flat_input, 0),
+        (
+            "MAX bandas a 0 dB",
+            zero_db_settings,
+            zero_db_input,
+            MAX_EQ_BANDS,
+        ),
+    ];
+
+    for (label, settings, input, expected_bands) in cases {
+        assert_eq!(settings.len(), expected_bands, "{label}");
+        assert_eq!(settings.is_empty(), expected_bands == 0, "{label}");
+        assert!(settings.is_flat(), "{label}");
+
+        let source = EqSource::new(buffer(input.clone()), settings);
+        assert!(source.is_bypassing(), "{label}");
+        let output: Vec<f32> = source.collect();
+        assert_eq!(output.len(), input.len(), "{label}");
+        for (index, (after, before)) in output.iter().zip(&input).enumerate() {
+            assert_eq!(after.to_bits(), before.to_bits(), "{label} muestra {index}");
+        }
     }
 }
 
@@ -108,56 +111,139 @@ fn peak_band_boosts_its_center_in_the_audio() {
     assert!((peak(&output[24_000..]) - 0.5).abs() < 0.01);
 }
 
-#[test]
-fn editing_band_fields_moves_the_response() {
-    let band = EqBand::peak(1_000.0, 1.0, 6.0);
-    let mut settings = EqSettings::flat().with_band(band);
-    assert_eq!(settings.band(0), Some(band));
-    assert!((response(&settings, 1_000.0) - 6.0).abs() < 1e-3);
-
-    assert!(settings.set_band(0, EqBand::peak(4_000.0, 1.0, 6.0)));
-    assert!(response(&settings, 1_000.0).abs() < 0.5);
-    assert!((response(&settings, 4_000.0) - 6.0).abs() < 1e-3);
-
-    assert!(settings.set_band(0, EqBand::peak(4_000.0, 1.0, -9.0)));
-    assert!((response(&settings, 4_000.0) + 9.0).abs() < 1e-3);
-
-    // Una Q estrecha reduce la influencia fuera del centro.
-    let wide = EqSettings::from_bands([EqBand::peak(1_000.0, 0.5, 12.0)]);
-    let narrow = EqSettings::from_bands([EqBand::peak(1_000.0, 8.0, 12.0)]);
-    assert!(response(&narrow, 1_500.0) < response(&wide, 1_500.0));
-
-    assert!(!settings.set_band(settings.len(), EqBand::peak(100.0, 1.0, 1.0)));
-    assert_eq!(settings.band(settings.len()), None);
+/// Una edición o comprobación de la tabla de edición del EQ.
+enum Step {
+    With(EqBand),
+    Set(usize, EqBand, bool),
+    Push(EqBand, bool),
+    Remove(usize, Option<EqBand>),
+    Clear,
+    Band(usize, Option<EqBand>),
+    BandPastEnd,
+    SetPastEndFails,
+    Response(f32, f32),
+    ResponseDelta(f32, f32),
+    ResponseBelow(f32, f32),
+    ResponseLessThan(f32, EqSettings),
+    Flat,
+    Empty,
+    PassThroughExact,
 }
 
 #[test]
-fn adding_and_removing_bands_changes_the_cascade() {
+fn editing_the_bands_moves_the_cascade_as_expected() {
     let first = EqBand::peak(1_000.0, 1.0, 6.0);
     let second = EqBand::peak(1_000.0, 1.0, 6.0);
-    let mut settings = EqSettings::from_bands([first]);
-    let one = response(&settings, 1_000.0);
-    assert!(settings.push_band(second));
-    let two = response(&settings, 1_000.0);
-    assert!((two - one - 6.0).abs() < 1e-3, "una {one}, dos {two}");
-    assert!((two - 12.0).abs() < 1e-3);
 
-    assert_eq!(settings.remove_band(1), Some(second));
-    assert!((response(&settings, 1_000.0) - 6.0).abs() < 1e-3);
+    // (nombre, ajuste inicial, pasos)
+    let cases: Vec<(&str, EqSettings, Vec<Step>)> = vec![
+        (
+            "set mueve la respuesta",
+            EqSettings::flat(),
+            vec![
+                Step::With(first),
+                Step::Band(0, Some(first)),
+                Step::Response(1_000.0, 6.0),
+                Step::Set(0, EqBand::peak(4_000.0, 1.0, 6.0), true),
+                Step::ResponseBelow(1_000.0, 0.5),
+                Step::Response(4_000.0, 6.0),
+                Step::Set(0, EqBand::peak(4_000.0, 1.0, -9.0), true),
+                Step::Response(4_000.0, -9.0),
+                Step::SetPastEndFails,
+                Step::BandPastEnd,
+            ],
+        ),
+        (
+            "Q estrecha reduce la influencia fuera del centro",
+            EqSettings::from_bands([EqBand::peak(1_000.0, 8.0, 12.0)]),
+            vec![Step::ResponseLessThan(
+                1_500.0,
+                EqSettings::from_bands([EqBand::peak(1_000.0, 0.5, 12.0)]),
+            )],
+        ),
+        (
+            "push, remove y clear",
+            EqSettings::from_bands([first]),
+            vec![
+                Step::Response(1_000.0, 6.0),
+                Step::Push(second, true),
+                Step::ResponseDelta(1_000.0, 6.0),
+                Step::Response(1_000.0, 12.0),
+                Step::Remove(1, Some(second)),
+                Step::Response(1_000.0, 6.0),
+                Step::Remove(0, Some(first)),
+                Step::Flat,
+                Step::Remove(0, None),
+                Step::PassThroughExact,
+            ],
+        ),
+        (
+            "clear deja el ajuste vacío",
+            EqSettings::from_bands([EqBand::peak(120.0, 2.0, 9.0)]),
+            vec![Step::Clear, Step::Empty, Step::Flat],
+        ),
+    ];
 
-    assert_eq!(settings.remove_band(0), Some(first));
-    assert!(settings.is_flat());
-    assert!(settings.remove_band(0).is_none());
-
-    // Un ajuste vaciado vuelve a ser pass-through exacto.
-    let input = sine(1_000.0, 0.5, 1_024);
-    let output: Vec<f32> = EqSource::new(buffer(input.clone()), settings).collect();
-    assert_eq!(output, input);
-
-    let mut cleared = EqSettings::from_bands([EqBand::peak(120.0, 2.0, 9.0)]);
-    cleared.clear();
-    assert!(cleared.is_empty());
-    assert!(cleared.is_flat());
+    for (name, mut settings, steps) in cases {
+        let mut last_response = 0.0_f32;
+        for step in steps {
+            match step {
+                Step::With(band) => settings = settings.with_band(band),
+                Step::Set(index, band, expected) => {
+                    assert_eq!(settings.set_band(index, band), expected, "{name}");
+                }
+                Step::Push(band, expected) => {
+                    assert_eq!(settings.push_band(band), expected, "{name}");
+                }
+                Step::Remove(index, expected) => {
+                    assert_eq!(settings.remove_band(index), expected, "{name}");
+                }
+                Step::Clear => settings.clear(),
+                Step::Band(index, expected) => {
+                    assert_eq!(settings.band(index), expected, "{name}");
+                }
+                Step::BandPastEnd => {
+                    assert_eq!(settings.band(settings.len()), None, "{name}");
+                }
+                Step::SetPastEndFails => {
+                    assert!(
+                        !settings.set_band(settings.len(), EqBand::peak(100.0, 1.0, 1.0)),
+                        "{name}"
+                    );
+                }
+                Step::Response(freq, expected) => {
+                    let actual = response(&settings, freq);
+                    assert!(
+                        (actual - expected).abs() < 1e-3,
+                        "{name}: {actual} != {expected}"
+                    );
+                    last_response = actual;
+                }
+                Step::ResponseDelta(freq, delta) => {
+                    let actual = response(&settings, freq);
+                    assert!(
+                        (actual - last_response - delta).abs() < 1e-3,
+                        "{name}: {actual} - {last_response} != {delta}"
+                    );
+                    last_response = actual;
+                }
+                Step::ResponseBelow(freq, bound) => {
+                    let actual = response(&settings, freq);
+                    assert!(actual < bound, "{name}: {actual} !< {bound}");
+                }
+                Step::ResponseLessThan(freq, other) => {
+                    assert!(response(&settings, freq) < response(&other, freq), "{name}");
+                }
+                Step::Flat => assert!(settings.is_flat(), "{name}"),
+                Step::Empty => assert!(settings.is_empty(), "{name}"),
+                Step::PassThroughExact => {
+                    let input = sine(1_000.0, 0.5, 1_024);
+                    let output: Vec<f32> = EqSource::new(buffer(input.clone()), settings).collect();
+                    assert_eq!(output, input, "{name}");
+                }
+            }
+        }
+    }
 }
 
 #[test]

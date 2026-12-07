@@ -26,7 +26,7 @@ use syncify_tauri_lib::commands::migration::{
 use syncify_tauri_lib::models::MigrationOptions;
 use syncify_tauri_lib::worker::DownloadWorkerState;
 use syncify_tauri_lib::{AppState, EnrichmentWorkerState};
-use tauri::Manager;
+use tauri::{Listener, Manager};
 
 async fn setup_test_db() -> SqlitePool {
     let pool = SqlitePoolOptions::new()
@@ -41,6 +41,35 @@ async fn setup_test_db() -> SqlitePool {
         .expect("Failed to run migrations");
 
     pool
+}
+
+/// Servidor Qobuz falso que rechaza al instante cualquier petición con un 401.
+/// Se usa con la costura `SYNCIFY_QOBUZ_API_BASE` para no depender de la red
+/// real ni del tiempo de espera del token inválido.
+async fn spawn_immediate_error_server() -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind del servidor falso");
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                let body = "{\"message\":\"invalid token\"}";
+                let response = format!(
+                    "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+    format!("http://{}", addr)
 }
 
 fn test_app(pool: SqlitePool) -> tauri::App<tauri::test::MockRuntime> {
@@ -170,8 +199,14 @@ async fn test_preview_migration_reports_real_totals_from_the_source_library() {
     let app = test_app(pool.clone());
 
     // Seed a usable (structurally) qobuz account so the preview proceeds to
-    // matching. The stored token is invalid, so every real search fails — the
-    // honest real-world outcome is 0 matched, 2 unmatched, never an estimate.
+    // matching, and point the destination at a local server that rejects every
+    // request at once: no real network, no token wait. The honest outcome is
+    // 0 matched, 2 unmatched, never an estimate.
+    let base = spawn_immediate_error_server().await;
+    std::env::set_var(
+        syncify_tauri_lib::services::qobuz::QOBUZ_API_BASE_ENV,
+        &base,
+    );
     sqlx::query(
         "INSERT INTO accounts (service_id, email, credentials_json, is_active) VALUES (2, 'qobuz@test.dev', '{\"user_auth_token\":\"invalid-token\"}', 1)",
     )
@@ -382,28 +417,26 @@ async fn test_start_migration_stays_cancelled_instead_of_reporting_completion() 
     seed_many_source_tracks(&pool, 12).await;
     let app = test_app(pool.clone());
 
-    // The real cancel command, issued as soon as the job is running: the loop
-    // polls the row before every item, so it stops early.
-    let cancel_when_running = async {
-        for _ in 0..2000 {
-            let row: Option<(String, String)> = sqlx::query_as(
-                "SELECT id, status FROM migration_jobs WHERE source_service = 'spotify'
-                 ORDER BY rowid DESC LIMIT 1",
-            )
-            .fetch_optional(&pool)
-            .await
-            .unwrap();
-            if let Some((id, status)) = row {
-                if status == "running" {
-                    cancel_migration(app.state::<AppState>(), id.clone())
-                        .await
-                        .expect("cancel_migration must succeed");
-                    return Some(id);
-                }
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    // Deterministic cancellation: the first `running` progress event carries
+    // the job id, and this task cancels that job as soon as it arrives. No
+    // polling loop, no sleep.
+    let (running_tx, mut running_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    app.listen("migration-progress", move |event| {
+        let Ok(progress) =
+            serde_json::from_str::<syncify_tauri_lib::models::MigrationProgress>(event.payload())
+        else {
+            return;
+        };
+        if progress.status == "running" {
+            let _ = running_tx.send(progress.job_id);
         }
-        None
+    });
+    let cancel_when_running = async {
+        let id = running_rx.recv().await.expect("a running progress event");
+        cancel_migration(app.state::<AppState>(), id.clone())
+            .await
+            .expect("cancel_migration must succeed");
+        id
     };
 
     let (result, cancelled_id) = tokio::join!(
@@ -422,7 +455,6 @@ async fn test_start_migration_stays_cancelled_instead_of_reporting_completion() 
     );
 
     let job_id = result.expect("start_migration must succeed");
-    let cancelled_id = cancelled_id.expect("the job must have been cancelled while running");
     assert_eq!(cancelled_id, job_id);
 
     let (status, total_items, completed_items): (String, i64, i64) = sqlx::query_as(

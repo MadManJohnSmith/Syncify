@@ -102,15 +102,33 @@ async fn create_test_db() -> sqlx::Pool<sqlx::Sqlite> {
 
 #[tokio::test]
 async fn test_sanitize_filename_component() {
-    assert_eq!(
-        sanitize_filename_component("Artist / Name: 2024?"),
-        "Artist _ Name_ 2024_"
-    );
-    assert_eq!(sanitize_filename_component(".."), "Unknown");
-    assert_eq!(
-        sanitize_filename_component("Standard Track Title"),
-        "Standard Track Title"
-    );
+    // Solo casos límite: vacíos, componentes de navegación y separadores de
+    // ruta deben quedar en un nombre seguro (el caso identidad trivial no
+    // aporta nada).
+    let cases = [
+        ("..", "Unknown"),
+        (".", "Unknown"),
+        ("", "Unknown"),
+        ("   ", "Unknown"),
+        ("/", "_"),
+        ("\\", "_"),
+        ("Artist / Name: 2024?", "Artist _ Name_ 2024_"),
+    ];
+    for (input, expected) in cases {
+        assert_eq!(
+            sanitize_filename_component(input),
+            expected,
+            "sanitize_filename_component({input:?})"
+        );
+    }
+    // Los nombres reservados de Windows (CON, NUL…) no se renombran en
+    // producción, así que aquí solo se afirma el contrato real de un
+    // componente: no vacío y sin separadores de ruta.
+    for reserved in ["CON", "PRN", "AUX", "NUL", "COM1"] {
+        let safe = sanitize_filename_component(reserved);
+        assert!(!safe.is_empty(), "{reserved}");
+        assert!(!safe.contains(['/', '\\']), "{reserved} -> {safe}");
+    }
 }
 
 #[tokio::test]
@@ -147,20 +165,13 @@ async fn test_mp4_m4a_tagging_and_verification() {
             m4a_path.to_str().unwrap(),
         ])
         .output()
-        .await;
-
-    if let Ok(out) = ffmpeg_out {
-        if !out.status.success() {
-            eprintln!(
-                "ffmpeg dummy generation skipped: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-            return;
-        }
-    } else {
-        eprintln!("ffmpeg not available on host, skipping physical M4A test");
-        return;
-    }
+        .await
+        .expect("ffmpeg must be available to run the physical M4A test");
+    assert!(
+        ffmpeg_out.status.success(),
+        "ffmpeg failed to generate the M4A fixture: {}",
+        String::from_utf8_lossy(&ffmpeg_out.stderr)
+    );
 
     let dummy_cover_jpeg = vec![
         0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x01, 0x00,

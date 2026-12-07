@@ -26,30 +26,43 @@ fn inputs(
 }
 
 #[test]
-fn a_supported_verdict_is_reused_for_the_same_environment_only() {
-    let dir = TempDir::new().unwrap();
-    let cache = dir.path().join(PROBE_CACHE_FILE);
-    store_probe_outcome(&cache, "fp-a", ProbeOutcome::Supported, 1_000).unwrap();
-    assert_eq!(
-        cached_probe_outcome(&cache, "fp-a", 1_000 + UNSUPPORTED_CACHE_TTL_SECS * 10),
-        Some(ProbeOutcome::Supported)
-    );
-    assert_eq!(cached_probe_outcome(&cache, "fp-b", 1_000), None);
-}
+fn a_verdict_is_reused_only_for_the_same_environment_and_expires_when_negative() {
+    // (resultado guardado, fingerprint guardado, fingerprint consultado, edad, esperado)
+    let cases = [
+        (
+            ProbeOutcome::Supported,
+            "fp-a",
+            "fp-a",
+            UNSUPPORTED_CACHE_TTL_SECS * 10,
+            Some(ProbeOutcome::Supported),
+        ),
+        (ProbeOutcome::Supported, "fp-a", "fp-b", 0, None),
+        (
+            ProbeOutcome::Unsupported,
+            "fp-a",
+            "fp-a",
+            1,
+            Some(ProbeOutcome::Unsupported),
+        ),
+        (
+            ProbeOutcome::Unsupported,
+            "fp-a",
+            "fp-a",
+            UNSUPPORTED_CACHE_TTL_SECS,
+            None,
+        ),
+    ];
 
-#[test]
-fn a_negative_verdict_expires_so_a_fixed_environment_is_retried() {
-    let dir = TempDir::new().unwrap();
-    let cache = dir.path().join(PROBE_CACHE_FILE);
-    store_probe_outcome(&cache, "fp-a", ProbeOutcome::Unsupported, 1_000).unwrap();
-    assert_eq!(
-        cached_probe_outcome(&cache, "fp-a", 1_001),
-        Some(ProbeOutcome::Unsupported)
-    );
-    assert_eq!(
-        cached_probe_outcome(&cache, "fp-a", 1_000 + UNSUPPORTED_CACHE_TTL_SECS),
-        None
-    );
+    for (stored, stored_fp, queried_fp, age, expected) in cases {
+        let dir = TempDir::new().unwrap();
+        let cache = dir.path().join(PROBE_CACHE_FILE);
+        store_probe_outcome(&cache, stored_fp, stored, 1_000).unwrap();
+        assert_eq!(
+            cached_probe_outcome(&cache, queried_fp, 1_000 + age),
+            expected,
+            "{stored:?} {stored_fp}->{queried_fp} edad {age}"
+        );
+    }
 }
 
 #[test]

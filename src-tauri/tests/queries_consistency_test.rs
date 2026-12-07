@@ -5,6 +5,7 @@
 //! SQLite database initialized with all migrations (sqlx::migrate!).
 
 use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
+use sqlx::Row;
 
 async fn create_migrated_db() -> SqlitePool {
     let pool = SqlitePoolOptions::new()
@@ -25,9 +26,36 @@ async fn create_migrated_db() -> SqlitePool {
 async fn test_dashboard_queries_compile_and_execute() {
     let pool = create_migrated_db().await;
 
+    // Datos sembrados: tres pistas del mismo álbum/artista repartidas en dos
+    // discos y con número de pista desordenado respecto al id, para que el
+    // orden de las consultas sea observable.
+    sqlx::query("INSERT INTO artists (id, name) VALUES (1, 'Test')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO albums (id, title) VALUES (1, 'Test')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO tracks (id, title, album_id, duration_ms, disc_number, track_number) VALUES
+         (1, 'Second', 1, 1000, 1, 2),
+         (2, 'First', 1, 1000, 1, 1),
+         (3, 'Other Disc', 1, 1000, 2, 1)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO track_artists (track_id, artist_id, role) VALUES
+         (1, 1, 'primary'), (2, 1, 'primary'), (3, 1, 'primary')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
     // 1. get_album_tracks query
     let get_album_tracks_sql = r#"
-        EXPLAIN QUERY PLAN
         SELECT
             t.id,
             t.title,
@@ -73,16 +101,23 @@ async fn test_dashboard_queries_compile_and_execute() {
         ORDER BY t.disc_number ASC NULLS LAST, t.track_number ASC NULLS LAST, t.title ASC
     "#;
 
-    let res = sqlx::query(get_album_tracks_sql).execute(&pool).await;
-    assert!(
-        res.is_ok(),
-        "get_album_tracks query plan failed: {:?}",
-        res.err()
+    let rows = sqlx::query(get_album_tracks_sql)
+        .fetch_all(&pool)
+        .await
+        .expect("get_album_tracks must execute");
+    let album_rows: Vec<(i64, String)> = rows.iter().map(|r| (r.get(0), r.get(1))).collect();
+    assert_eq!(
+        album_rows,
+        vec![
+            (2, "First".to_string()),
+            (1, "Second".to_string()),
+            (3, "Other Disc".to_string()),
+        ],
+        "orden por disco, número de pista y título"
     );
 
     // 2. get_artist_tracks query
     let get_artist_tracks_sql = r#"
-        EXPLAIN QUERY PLAN
         SELECT
             t.id,
             t.title,
@@ -113,11 +148,19 @@ async fn test_dashboard_queries_compile_and_execute() {
         ORDER BY alb.title NULLS LAST, t.disc_number ASC NULLS LAST, t.track_number ASC NULLS LAST, t.title ASC
     "#;
 
-    let res = sqlx::query(get_artist_tracks_sql).execute(&pool).await;
-    assert!(
-        res.is_ok(),
-        "get_artist_tracks query plan failed: {:?}",
-        res.err()
+    let rows = sqlx::query(get_artist_tracks_sql)
+        .fetch_all(&pool)
+        .await
+        .expect("get_artist_tracks must execute");
+    let artist_rows: Vec<(i64, String)> = rows.iter().map(|r| (r.get(0), r.get(1))).collect();
+    assert_eq!(
+        artist_rows,
+        vec![
+            (2, "First".to_string()),
+            (1, "Second".to_string()),
+            (3, "Other Disc".to_string()),
+        ],
+        "orden por álbum, disco, número de pista y título"
     );
 
     // 3. get_album_detail query

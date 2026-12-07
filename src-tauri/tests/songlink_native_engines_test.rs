@@ -290,11 +290,85 @@ fn test_id_extraction_from_entity_and_url() {
 }
 
 #[tokio::test]
-async fn test_songlink_qobuz_id_routes_to_qobuz_engine() {
+async fn test_songlink_candidates_follow_service_priority() {
     let (base_url, _tx) = spawn_mock_songlink_server().await;
+
+    // (spotify id, título, álbum, prioridad, candidatos esperados)
+    let cases: Vec<(&str, &str, &str, Vec<&str>, Vec<SongLinkEngineTarget>)> = vec![
+        (
+            "spotify_qobuz_only",
+            "Life on Mars?",
+            "Hunky Dory",
+            vec!["qobuz", "tidal", "amazon"],
+            vec![SongLinkEngineTarget::Qobuz("19827364".to_string())],
+        ),
+        (
+            "spotify_both_tidal_qobuz",
+            "Starman",
+            "Ziggy Stardust",
+            vec!["qobuz", "tidal", "amazon"],
+            vec![
+                SongLinkEngineTarget::Qobuz("777222".to_string()),
+                SongLinkEngineTarget::Tidal("555111".to_string()),
+                SongLinkEngineTarget::Amazon(
+                    "https://music.amazon.com/albums/B07AMAZON1".to_string(),
+                ),
+            ],
+        ),
+        (
+            "spotify_both_tidal_qobuz",
+            "Starman",
+            "Ziggy Stardust",
+            vec!["tidal", "qobuz", "amazon"],
+            vec![
+                SongLinkEngineTarget::Tidal("555111".to_string()),
+                SongLinkEngineTarget::Qobuz("777222".to_string()),
+            ],
+        ),
+    ];
+
+    for (index, (spotify_id, track_name, album_name, priority, expected)) in
+        cases.into_iter().enumerate()
+    {
+        let songlink = Arc::new(SongLinkClient::new().with_base_url(base_url.clone()));
+        let orchestrator = DownloadOrchestrator::new()
+            .with_songlink(songlink)
+            .with_priority(priority.iter().map(|s| s.to_string()).collect());
+        let req = DownloadRequest {
+            item_id: format!("test_priority_{index}"),
+            spotify_id: Some(spotify_id.to_string()),
+            service_name: Some("spotify".to_string()),
+            service_track_id: Some(spotify_id.to_string()),
+            track_name: track_name.to_string(),
+            artist_name: "David Bowie".to_string(),
+            album_name: album_name.to_string(),
+            quality: if spotify_id == "spotify_qobuz_only" {
+                "HI_RES_LOSSLESS".to_string()
+            } else {
+                "LOSSLESS".to_string()
+            },
+            allow_fallback: true,
+            ..Default::default()
+        };
+
+        let (candidates, avail) = orchestrator
+            .resolve_songlink_candidates(&req)
+            .await
+            .expect("SongLink candidates must resolve");
+        if spotify_id == "spotify_qobuz_only" {
+            assert_eq!(avail.qobuz_id.as_deref(), Some("19827364"));
+        }
+        assert!(!candidates.is_empty(), "caso {index} ({spotify_id})");
+        assert_eq!(
+            &candidates[..expected.len()],
+            &expected[..],
+            "caso {index} ({spotify_id})"
+        );
+    }
+
+    // El flujo de descarga sigue entrando al motor de Qobuz.
     let songlink = Arc::new(SongLinkClient::new().with_base_url(base_url));
     let orchestrator = DownloadOrchestrator::new().with_songlink(songlink);
-
     let req = DownloadRequest {
         item_id: "test_spotify_qobuz_1".to_string(),
         spotify_id: Some("spotify_qobuz_only".to_string()),
@@ -307,23 +381,6 @@ async fn test_songlink_qobuz_id_routes_to_qobuz_engine() {
         allow_fallback: true,
         ..Default::default()
     };
-
-    let (candidates, avail) = orchestrator
-        .resolve_songlink_candidates(&req)
-        .await
-        .expect("SongLink candidates must resolve");
-
-    assert_eq!(avail.qobuz_id.as_deref(), Some("19827364"));
-    assert!(
-        !candidates.is_empty(),
-        "Must resolve at least one candidate"
-    );
-    assert_eq!(
-        candidates[0],
-        SongLinkEngineTarget::Qobuz("19827364".to_string())
-    );
-
-    // Verify orchestrator execution flow routes to Qobuz
     let result = orchestrator.download_track(&req).await;
     assert!(
         result.is_err(),
@@ -336,81 +393,6 @@ async fn test_songlink_qobuz_id_routes_to_qobuz_engine() {
             || err_msg.contains("app_id"),
         "Error must originate from Qobuz engine pipeline, got: {}",
         err_msg
-    );
-}
-
-#[tokio::test]
-async fn test_songlink_both_matches_respects_service_priority() {
-    let (base_url, _tx) = spawn_mock_songlink_server().await;
-
-    let req = DownloadRequest {
-        item_id: "test_priority_1".to_string(),
-        spotify_id: Some("spotify_both_tidal_qobuz".to_string()),
-        service_name: Some("spotify".to_string()),
-        service_track_id: Some("spotify_both_tidal_qobuz".to_string()),
-        track_name: "Starman".to_string(),
-        artist_name: "David Bowie".to_string(),
-        album_name: "Ziggy Stardust".to_string(),
-        quality: "LOSSLESS".to_string(),
-        allow_fallback: true,
-        ..Default::default()
-    };
-
-    // 1. When priority is Qobuz -> Tidal -> Amazon
-    let songlink1 = Arc::new(SongLinkClient::new().with_base_url(base_url.clone()));
-    let orch_qobuz_first = DownloadOrchestrator::new()
-        .with_songlink(songlink1)
-        .with_priority(vec![
-            "qobuz".to_string(),
-            "tidal".to_string(),
-            "amazon".to_string(),
-        ]);
-
-    let (candidates_qobuz, _) = orch_qobuz_first
-        .resolve_songlink_candidates(&req)
-        .await
-        .unwrap();
-
-    assert_eq!(
-        candidates_qobuz[0],
-        SongLinkEngineTarget::Qobuz("777222".to_string()),
-        "Primary candidate must be Qobuz when Qobuz has top priority"
-    );
-    assert_eq!(
-        candidates_qobuz[1],
-        SongLinkEngineTarget::Tidal("555111".to_string()),
-        "Secondary candidate must be Tidal"
-    );
-    assert_eq!(
-        candidates_qobuz[2],
-        SongLinkEngineTarget::Amazon("https://music.amazon.com/albums/B07AMAZON1".to_string()),
-        "Tertiary candidate must be Amazon"
-    );
-
-    // 2. When priority is Tidal -> Qobuz -> Amazon
-    let songlink2 = Arc::new(SongLinkClient::new().with_base_url(base_url));
-    let orch_tidal_first = DownloadOrchestrator::new()
-        .with_songlink(songlink2)
-        .with_priority(vec![
-            "tidal".to_string(),
-            "qobuz".to_string(),
-            "amazon".to_string(),
-        ]);
-
-    let (candidates_tidal, _) = orch_tidal_first
-        .resolve_songlink_candidates(&req)
-        .await
-        .unwrap();
-
-    assert_eq!(
-        candidates_tidal[0],
-        SongLinkEngineTarget::Tidal("555111".to_string()),
-        "Primary candidate must be Tidal when Tidal has top priority"
-    );
-    assert_eq!(
-        candidates_tidal[1],
-        SongLinkEngineTarget::Qobuz("777222".to_string()),
-        "Secondary candidate must be Qobuz"
     );
 }
 
