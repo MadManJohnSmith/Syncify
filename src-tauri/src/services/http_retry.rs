@@ -391,44 +391,51 @@ mod tests {
     }
 
     #[test]
-    fn test_max_retries_exceeded() {
+    fn test_evaluate_response_decision_table() {
         let policy = HttpRetryPolicy::new();
         let headers = header::HeaderMap::new();
         let now = SystemTime::now();
 
-        let decision = policy.evaluate_response(
-            &Method::GET,
-            StatusCode::INTERNAL_SERVER_ERROR,
-            &headers,
-            3, // attempt 3 >= max_retries 3
-            false,
-            false,
-            now,
-        );
+        // (nombre, método, estado, intento, cancelado, esperado)
+        let cases = [
+            (
+                "máximo de reintentos alcanzado",
+                Method::GET,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                3, // attempt 3 >= max_retries 3
+                false,
+                RetryDecision::MaxRetriesExceeded,
+            ),
+            (
+                "cancelado",
+                Method::GET,
+                StatusCode::TOO_MANY_REQUESTS,
+                0,
+                true,
+                RetryDecision::DoNotRetry("Request cancelled".into()),
+            ),
+            (
+                "429 reintentable",
+                Method::GET,
+                StatusCode::TOO_MANY_REQUESTS,
+                0, // attempt 0 -> backoff 500ms
+                false,
+                RetryDecision::RetryAfter(Duration::from_millis(500)),
+            ),
+        ];
 
-        assert_eq!(decision, RetryDecision::MaxRetriesExceeded);
-    }
-
-    #[test]
-    fn test_cancellation_returns_donotretry() {
-        let policy = HttpRetryPolicy::new();
-        let headers = header::HeaderMap::new();
-        let now = SystemTime::now();
-
-        let decision = policy.evaluate_response(
-            &Method::GET,
-            StatusCode::TOO_MANY_REQUESTS,
-            &headers,
-            0,
-            false,
-            true, // cancelled
-            now,
-        );
-
-        assert_eq!(
-            decision,
-            RetryDecision::DoNotRetry("Request cancelled".into())
-        );
+        for (name, method, status, attempt, is_cancelled, expected) in cases {
+            let decision = policy.evaluate_response(
+                &method,
+                status,
+                &headers,
+                attempt,
+                false,
+                is_cancelled,
+                now,
+            );
+            assert_eq!(decision, expected, "{name}");
+        }
     }
 
     #[test]

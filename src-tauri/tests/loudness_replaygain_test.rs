@@ -8,14 +8,14 @@
 //! 5. MP4 Apple SoundCheck `iTunNORM` calculation and formatting contract.
 //! 6. SQLite persistence and index retrieval for loudness and ReplayGain fields.
 
+use syncify_core_domain::quality::AudioLoudnessMetrics;
 use syncify_tauri_lib::download::audio_inspector::{
     calculate_album_replaygain, parse_ebur128_output, LoudnessAnalysis,
 };
 use syncify_tauri_lib::services::mp4_writer::calculate_itunnorm;
 
-#[test]
-fn test_ebur128_parser_accuracy() {
-    let sample_stderr = r#"
+/// Salida ffmpeg normal: LRA presente y Peak real.
+const NORMAL_OUTPUT: &str = r#"
 [Parsed_ebur128_0 @ 0x559979e29340] Summary:
 
   Integrated loudness:
@@ -33,21 +33,83 @@ fn test_ebur128_parser_accuracy() {
 [out#0/null @ 0x559979e29340] video:0KiB audio:86KiB
 "#;
 
-    // Test with ReplayGain 2.0 reference (-18.0 LUFS)
-    let analysis_rg = parse_ebur128_output(sample_stderr, -18.0).expect("Parse ebur128");
-    assert_eq!(analysis_rg.integrated_lufs, -14.2);
-    assert_eq!(analysis_rg.true_peak_dbtp, -0.5);
-    assert_eq!(analysis_rg.loudness_range_lu, Some(6.5));
-    // -18.0 - (-14.2) = -3.80 dB
-    assert_eq!(analysis_rg.replaygain_track_gain, "-3.80 dB");
-    assert_eq!(analysis_rg.r128_track_gain, "-8.80 LU");
-    // Peak linear: 10^(-0.5/20) ~= 0.944061
-    assert!(analysis_rg.track_peak > 0.94 && analysis_rg.track_peak < 0.95);
+/// Silencio digital: ffmpeg reporta `-inf` de true peak.
+const SILENCE_OUTPUT: &str = r#"
+Summary:
 
-    // Test with streaming reference (-14.0 LUFS)
-    let analysis_streaming = parse_ebur128_output(sample_stderr, -14.0).expect("Parse ebur128");
-    // -14.0 - (-14.2) = +0.20 dB
-    assert_eq!(analysis_streaming.replaygain_track_gain, "+0.20 dB");
+  Integrated loudness:
+    I:         -70.0 LUFS
+    Threshold: -90.0 LUFS
+
+  True peak:
+    Peak:       -inf dBFS
+"#;
+
+/// Sin línea `Peak`: debe caer al suelo, no a "NaN".
+const NO_PEAK_OUTPUT: &str = r#"
+Summary:
+
+  Integrated loudness:
+    I:         -14.2 LUFS
+    Threshold: -24.3 LUFS
+"#;
+
+fn domain_peak_tag(analysis: &LoudnessAnalysis) -> String {
+    AudioLoudnessMetrics {
+        integrated_lufs: analysis.integrated_lufs,
+        true_peak_dbfs: analysis.true_peak_dbtp,
+        loudness_range_lu: analysis.loudness_range_lu.unwrap_or(0.0),
+    }
+    .format_replaygain_track_peak()
+}
+
+/// Tabla de salidas ffmpeg: normal (ReplayGain 2.0 y streaming), silencio y
+/// sin Peak; cada fila conserva las aserciones de su caso.
+#[test]
+fn test_ebur128_parser_accuracy() {
+    type Check = fn(&LoudnessAnalysis);
+
+    let cases: [(&str, &str, f64, Check); 4] = [
+        (
+            "normal, referencia ReplayGain 2.0",
+            NORMAL_OUTPUT,
+            -18.0,
+            |analysis| {
+                assert_eq!(analysis.integrated_lufs, -14.2);
+                assert_eq!(analysis.true_peak_dbtp, -0.5);
+                assert_eq!(analysis.loudness_range_lu, Some(6.5));
+                // -18.0 - (-14.2) = -3.80 dB
+                assert_eq!(analysis.replaygain_track_gain, "-3.80 dB");
+                assert_eq!(analysis.r128_track_gain, "-8.80 LU");
+                // Peak linear: 10^(-0.5/20) ~= 0.944061
+                assert!(analysis.track_peak > 0.94 && analysis.track_peak < 0.95);
+            },
+        ),
+        (
+            "normal, referencia streaming",
+            NORMAL_OUTPUT,
+            -14.0,
+            |analysis| {
+                // -14.0 - (-14.2) = +0.20 dB
+                assert_eq!(analysis.replaygain_track_gain, "+0.20 dB");
+            },
+        ),
+        ("silencio digital", SILENCE_OUTPUT, -18.0, |analysis| {
+            assert_eq!(analysis.track_peak, 0.0);
+            assert_eq!(analysis.replaygain_track_peak, "0.000000");
+        }),
+        ("sin línea Peak", NO_PEAK_OUTPUT, -18.0, |analysis| {
+            assert_eq!(analysis.true_peak_dbtp, -0.1);
+            assert_eq!(analysis.replaygain_track_peak, domain_peak_tag(analysis));
+            assert!(!analysis.replaygain_track_peak.contains("NaN"));
+        }),
+    ];
+
+    for (name, stderr, reference, check) in cases {
+        let analysis = parse_ebur128_output(stderr, reference)
+            .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        check(&analysis);
+    }
 }
 
 #[test]

@@ -394,10 +394,10 @@ async fn test_reconcile_m4a_by_isrc() {
     let m4a_path = music_dir.join("05 - Levitating.m4a");
     create_test_m4a(&m4a_path, Some("GBAYE2000001"), "Levitating", "Dua Lipa");
 
-    if !m4a_path.exists() {
-        eprintln!("ffmpeg not generating M4A in test environment, skipping M4A test");
-        return;
-    }
+    assert!(
+        m4a_path.exists(),
+        "ffmpeg debe generar el M4A de prueba; sin fichero no se prueba la reconciliación"
+    );
 
     // 3. Execute reconciliation
     let res = perform_reconcile_downloads_from_storage(&pool, Some(music_dir_str.to_string()))

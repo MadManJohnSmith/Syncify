@@ -255,49 +255,70 @@ async fn spotify_albums_recorre_todas_las_paginas_y_asigna_el_total_una_vez() {
     assert!(targets[1].contains("offset=2"), "{}", targets[1]);
 }
 
+/// Tidal y Qobuz comparten `collect_all_pages`: recorren todas las páginas y
+/// asignan el total una sola vez, con los 3 ítems de las dos páginas.
 #[tokio::test]
-async fn tidal_artists_recorre_todas_las_paginas_y_asigna_el_total_una_vez() {
-    let server = spawn_mock(offset_page_responder("tidal", "artists")).await;
-    let client = tidal_client(&server);
-    let source = TidalLibrarySource::new(&client);
+async fn tidal_y_qobuz_recorren_todas_las_paginas_y_asignan_el_total_una_vez() {
+    for (service, collection, expected) in [
+        (
+            "tidal",
+            "artists",
+            &["Tidal Artist 1", "Tidal Artist 2", "Tidal Artist 3"][..],
+        ),
+        ("qobuz", "albums", &["q-alb-1", "q-alb-2", "q-alb-3"][..]),
+    ] {
+        let server = spawn_mock(offset_page_responder(service, collection)).await;
 
-    let collected = collect_all_pages(50, |offset| source.fetch_artists_page(offset))
-        .await
-        .expect("recorrido de artistas");
+        let (labels, items, pages, total) = match service {
+            "tidal" => {
+                let client = tidal_client(&server);
+                let source = TidalLibrarySource::new(&client);
+                let collected = collect_all_pages(50, |offset| source.fetch_artists_page(offset))
+                    .await
+                    .expect("recorrido de artistas");
+                let labels: Vec<String> = collected
+                    .items
+                    .iter()
+                    .map(|item| item["item"]["name"].as_str().unwrap().to_string())
+                    .collect();
+                (
+                    labels,
+                    collected.items.len(),
+                    collected.pages,
+                    collected.reported_total,
+                )
+            }
+            "qobuz" => {
+                let client = qobuz_client(&server);
+                let source = QobuzLibrarySource::new(&client);
+                let collected = collect_all_pages(50, |offset| source.fetch_albums_page(offset))
+                    .await
+                    .expect("recorrido de álbumes");
+                let labels: Vec<String> = collected
+                    .items
+                    .iter()
+                    .map(|item| item["id"].as_str().unwrap().to_string())
+                    .collect();
+                (
+                    labels,
+                    collected.items.len(),
+                    collected.pages,
+                    collected.reported_total,
+                )
+            }
+            other => panic!("servicio sin adaptador: {other}"),
+        };
 
-    let names: Vec<&str> = collected
-        .items
-        .iter()
-        .map(|item| item["item"]["name"].as_str().unwrap())
-        .collect();
-    assert_eq!(
-        names,
-        vec!["Tidal Artist 1", "Tidal Artist 2", "Tidal Artist 3"]
-    );
-    assert_eq!(collected.pages, 2);
-    assert_eq!(collected.reported_total, Some(3));
-    assert_eq!(server.targets().len(), 2);
-}
-
-#[tokio::test]
-async fn qobuz_albums_recorre_todas_las_paginas_y_asigna_el_total_una_vez() {
-    let server = spawn_mock(offset_page_responder("qobuz", "albums")).await;
-    let client = qobuz_client(&server);
-    let source = QobuzLibrarySource::new(&client);
-
-    let collected = collect_all_pages(50, |offset| source.fetch_albums_page(offset))
-        .await
-        .expect("recorrido de álbumes");
-
-    let ids: Vec<&str> = collected
-        .items
-        .iter()
-        .map(|item| item["id"].as_str().unwrap())
-        .collect();
-    assert_eq!(ids, vec!["q-alb-1", "q-alb-2", "q-alb-3"]);
-    assert_eq!(collected.pages, 2);
-    assert_eq!(collected.reported_total, Some(3));
-    assert_eq!(server.targets().len(), 2);
+        assert_eq!(labels, expected, "{service}");
+        assert_eq!(items, 3, "{service}");
+        assert_eq!(pages, 2, "{service}: deben pedirse las dos páginas");
+        assert_eq!(
+            total,
+            Some(3),
+            "{service}: el total se asigna una vez; el proveedor lo repite en cada página"
+        );
+        assert_eq!(server.targets().len(), 2, "{service}");
+    }
 }
 
 #[tokio::test]
@@ -404,36 +425,42 @@ async fn spotify_401_se_mapea_a_credencial_invalida() {
     assert_eq!(error.kind, SourceErrorKind::AuthExpired);
 }
 
+/// Un 401 se mapea a `AuthExpired` tanto en Tidal como en Qobuz.
 #[tokio::test]
-async fn tidal_401_se_mapea_a_credencial_invalida() {
-    let server = spawn_mock(Arc::new(|_method, _target| {
-        MockResponse::status(401, "{\"status\":401}")
-    }))
-    .await;
-    let client = tidal_client(&server);
-    let source = TidalLibrarySource::new(&client);
+async fn tidal_y_qobuz_401_se_mapea_a_credencial_invalida() {
+    for (service, body) in [
+        ("tidal", "{\"status\":401}"),
+        ("qobuz", "{\"error\":\"unauthorized\"}"),
+    ] {
+        let server = spawn_mock(Arc::new(move |_method, _target| {
+            MockResponse::status(401, body)
+        }))
+        .await;
 
-    let error = source
-        .fetch_favorites_page(0)
-        .await
-        .expect_err("401 debe fallar");
-    assert_eq!(error.kind, SourceErrorKind::AuthExpired);
-}
+        let kind = match service {
+            "tidal" => {
+                let client = tidal_client(&server);
+                let source = TidalLibrarySource::new(&client);
+                source
+                    .fetch_favorites_page(0)
+                    .await
+                    .expect_err("401 debe fallar")
+                    .kind
+            }
+            "qobuz" => {
+                let client = qobuz_client(&server);
+                let source = QobuzLibrarySource::new(&client);
+                source
+                    .fetch_favorites_page(0)
+                    .await
+                    .expect_err("401 debe fallar")
+                    .kind
+            }
+            other => panic!("servicio sin adaptador: {other}"),
+        };
 
-#[tokio::test]
-async fn qobuz_401_se_mapea_a_credencial_invalida() {
-    let server = spawn_mock(Arc::new(|_method, _target| {
-        MockResponse::status(401, "{\"error\":\"unauthorized\"}")
-    }))
-    .await;
-    let client = qobuz_client(&server);
-    let source = QobuzLibrarySource::new(&client);
-
-    let error = source
-        .fetch_favorites_page(0)
-        .await
-        .expect_err("401 debe fallar");
-    assert_eq!(error.kind, SourceErrorKind::AuthExpired);
+        assert_eq!(kind, SourceErrorKind::AuthExpired, "{service}");
+    }
 }
 
 fn rate_limited_then_page(service: &str, collection: &str) -> (Responder, Arc<AtomicUsize>) {
@@ -467,32 +494,39 @@ async fn spotify_429_respeta_retry_after_y_reintenta() {
     assert_eq!(hits.load(Ordering::SeqCst), 2);
 }
 
+/// Tidal y Qobuz comparten el criterio del 429: respetar `Retry-After`,
+/// reintentar (2 hits) y devolver la página con sus 2 ítems.
 #[tokio::test]
-async fn tidal_429_respeta_retry_after_y_reintenta() {
-    let (responder, hits) = rate_limited_then_page("tidal", "favorites");
-    let server = spawn_mock(responder).await;
-    let client = tidal_client(&server);
-    let source = TidalLibrarySource::new(&client);
+async fn tidal_y_qobuz_429_respeta_retry_after_y_reintenta() {
+    for service in ["tidal", "qobuz"] {
+        let (responder, hits) = rate_limited_then_page(service, "favorites");
+        let server = spawn_mock(responder).await;
 
-    let page = source
-        .fetch_favorites_page(0)
-        .await
-        .expect("el 429 debe reintentarse");
-    assert_eq!(page.items.len(), 2);
-    assert_eq!(hits.load(Ordering::SeqCst), 2);
-}
+        let items = match service {
+            "tidal" => {
+                let client = tidal_client(&server);
+                let source = TidalLibrarySource::new(&client);
+                source
+                    .fetch_favorites_page(0)
+                    .await
+                    .expect("el 429 debe reintentarse")
+                    .items
+                    .len()
+            }
+            "qobuz" => {
+                let client = qobuz_client(&server);
+                let source = QobuzLibrarySource::new(&client);
+                source
+                    .fetch_favorites_page(0)
+                    .await
+                    .expect("el 429 debe reintentarse")
+                    .items
+                    .len()
+            }
+            other => panic!("servicio sin adaptador: {other}"),
+        };
 
-#[tokio::test]
-async fn qobuz_429_respeta_retry_after_y_reintenta() {
-    let (responder, hits) = rate_limited_then_page("qobuz", "favorites");
-    let server = spawn_mock(responder).await;
-    let client = qobuz_client(&server);
-    let source = QobuzLibrarySource::new(&client);
-
-    let page = source
-        .fetch_favorites_page(0)
-        .await
-        .expect("el 429 debe reintentarse");
-    assert_eq!(page.items.len(), 2);
-    assert_eq!(hits.load(Ordering::SeqCst), 2);
+        assert_eq!(items, 2, "{service}");
+        assert_eq!(hits.load(Ordering::SeqCst), 2, "{service}");
+    }
 }

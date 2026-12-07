@@ -287,12 +287,46 @@ mod tests {
 
     #[test]
     fn test_operation_type_and_phase_serialization() {
-        let op = OperationType::DownloadTidal;
-        assert_eq!(op.as_str(), "download_tidal");
-        assert_eq!(OperationType::from_str("download_tidal"), Some(op));
+        let types = [
+            (OperationType::ServiceSync, "service_sync"),
+            (OperationType::PlaylistImport, "playlist_import"),
+            (OperationType::QueueEnqueue, "queue_enqueue"),
+            (OperationType::DownloadQobuz, "download_qobuz"),
+            (OperationType::DownloadTidal, "download_tidal"),
+            (OperationType::DownloadAmazon, "download_amazon"),
+            (
+                OperationType::CrossProviderFallback,
+                "cross_provider_fallback",
+            ),
+            (OperationType::Tagging, "tagging"),
+            (OperationType::Promotion, "promotion"),
+            (
+                OperationType::CatalogIdentityRepair,
+                "catalog_identity_repair",
+            ),
+            (OperationType::MetadataPathRepair, "metadata_path_repair"),
+        ];
+        for (op, wire) in types {
+            assert_eq!(op.as_str(), wire);
+            assert_eq!(OperationType::from_str(wire), Some(op));
+        }
+        assert_eq!(OperationType::from_str("download_napster"), None);
 
-        let phase = OperationPhase::Promotion;
-        assert_eq!(phase.as_str(), "promotion");
-        assert_eq!(OperationPhase::from_str("promotion"), Some(phase));
+        let phases = [
+            (OperationPhase::Init, "init"),
+            (OperationPhase::Transfer, "transfer"),
+            (OperationPhase::Validate, "validate"),
+            (OperationPhase::Metadata, "metadata"),
+            (OperationPhase::Lyrics, "lyrics"),
+            (OperationPhase::Tagging, "tagging"),
+            (OperationPhase::Promotion, "promotion"),
+            (OperationPhase::Persist, "persist"),
+            (OperationPhase::Completed, "completed"),
+        ];
+        for (phase, wire) in phases {
+            assert_eq!(phase.as_str(), wire);
+            assert_eq!(OperationPhase::from_str(wire), Some(phase));
+        }
+        assert_eq!(OperationPhase::from_str("rewind"), None);
     }
 }
