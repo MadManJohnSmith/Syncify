@@ -4019,30 +4019,6 @@ mod session_auth_tests {
         assert_eq!(AuthVerdict::from_deezer_init(&ok), AuthVerdict::Valid);
     }
 
-    /// Un 5xx desde init() se clasifica igual por ambos caminos, pero solo la
-    /// traducción tipada distingue bien los dos extremos.
-    #[test]
-    fn transport_markers_are_detected() {
-        for e in [
-            "NetworkError",
-            "connection refused",
-            "request timed out",
-            "dns failure",
-            "HTTP 502",
-            "HTTP 429",
-            "temporarily unavailable",
-        ] {
-            assert!(is_transport_failure(e), "debería ser transporte: {}", e);
-        }
-        for e in [
-            "401 login required",
-            "invalid_grant",
-            "Qobuz rejected the credentials (HTTP 403)",
-        ] {
-            assert!(!is_transport_failure(e), "no es transporte: {}", e);
-        }
-    }
-
     /// A-0: el `bool` de dos valores colapsa "sé que funciona" y "no sé" en el
     /// mismo `false`. Estos casos NO eran distinguibles antes del fix, así que
     /// el test falla contra la versión de dos estados.

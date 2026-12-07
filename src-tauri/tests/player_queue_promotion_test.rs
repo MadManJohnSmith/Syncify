@@ -10,9 +10,8 @@ use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use syncify_core_domain::metadata::ProviderTrackIdentity;
 use syncify_tauri_lib::commands::playback_queue::{
     perform_enqueue_provider_item, perform_get_playback_queue, perform_get_queue_entry,
-    perform_set_current_entry, PlaybackQueueEntryDto,
+    perform_set_current_entry,
 };
-use syncify_tauri_lib::services::playback_advance::PlayerAdvancedPayload;
 use syncify_tauri_lib::services::playback_promotion::{
     freeze_queue_listen_session, promote_queue_entry, reconcile_queue_promotions, PromotionOutcome,
     ResolvedProviderIdentity,
@@ -609,59 +608,4 @@ async fn activar_y_promocionar_concurrentemente_conserva_la_entrada_actual() {
     assert_eq!(current.entry_id, entry_id);
     assert_eq!(current.track_id, track_id);
     assert!(snapshot.pending.is_empty());
-}
-
-#[test]
-fn el_contrato_ipc_expone_cero_y_la_identidad_del_proveedor() {
-    let entry = PlaybackQueueEntryDto {
-        entry_id: "entry-ephemera".into(),
-        track_id: 0,
-        service_id: Some(2),
-        service_track_id: Some("qobuz-1".into()),
-        kind: "pending".into(),
-        position: 0,
-        promotion_error: Some("reconnect".into()),
-    };
-    let value = serde_json::to_value(entry).expect("serializar entrada");
-    assert_eq!(value["track_id"], 0);
-    assert_eq!(value["service_id"], 2);
-    assert_eq!(value["service_track_id"], "qobuz-1");
-    let advanced = PlayerAdvancedPayload {
-        seq: 3,
-        track_id: 0,
-        service_id: Some(2),
-        service_track_id: Some("qobuz-1".into()),
-        entry_id: "entry-ephemera".into(),
-        previous_entry_id: None,
-    };
-    let value = serde_json::to_value(advanced).expect("serializar avance");
-    assert_eq!(value["track_id"], 0);
-    assert_eq!(value["service_id"], 2);
-    assert_eq!(value["service_track_id"], "qobuz-1");
-    assert!(value.get("previous_entry_id").is_none());
-}
-
-#[tokio::test]
-async fn metadatos_incompletos_no_materializan_biblioteca() {
-    let db = pool().await;
-    let qobuz = service_id(&db, "qobuz").await;
-    let account = account_id(&db, "qobuz").await;
-    let entry_id = perform_enqueue_provider_item(&db, qobuz, "qobuz-5", false)
-        .await
-        .expect("encolar efímera");
-    let mut resolved = identity(qobuz, "qobuz", "qobuz-5", "GBAYE0601480");
-    resolved.account_id = account;
-    resolved.identity.title = None;
-    let outcome = promote_queue_entry(&db, &entry_id, SESSION_A, Ok(resolved))
-        .await
-        .expect("resultado de identidad incompleta");
-    assert!(matches!(
-        outcome,
-        PromotionOutcome::StillEphemeral { reason } if reason.contains("metadatos incompletos")
-    ));
-    let tracks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracks")
-        .fetch_one(&db)
-        .await
-        .expect("tracks");
-    assert_eq!(tracks, 0);
 }

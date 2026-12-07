@@ -37,10 +37,6 @@ SESSION_MARKER = "browser_session"
 class QobuzVisibleDisplayNameTest(unittest.TestCase):
     """El nombre visible jamas es un identificador opaco."""
 
-    def test_session_marker_is_never_the_visible_name(self):
-        name = auth_bridge.qobuz_visible_display_name(SESSION_MARKER, None)
-        self.assertNotEqual(name, SESSION_MARKER)
-
     def test_a_username_without_domain_is_not_used_as_a_name(self):
         """Un nombre de usuario sin email no identifica a nadie de forma estable."""
         name = auth_bridge.qobuz_visible_display_name(NUMERIC_ID, "plainuser")

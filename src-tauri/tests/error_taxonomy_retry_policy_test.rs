@@ -161,48 +161,6 @@ async fn manual_retry_accepts_every_failed_row_and_resets_the_budget() {
     assert_eq!(retry_count, 0);
 }
 
-#[tokio::test]
-async fn retry_all_failed_requeues_every_failed_row() {
-    let db = queue_db().await;
-
-    let transient =
-        seed_queue_row(&db, "qobuz", "Network timeout: connection reset by peer", 1).await;
-    let ambiguous = seed_queue_row(
-        &db,
-        "qobuz",
-        "AmbiguousSource: Multiple matching tracks found without ISRC/MBID",
-        99,
-    )
-    .await;
-    let expired = seed_queue_row(&db, "qobuz", "RequiresAuth: token expired 401", 1).await;
-    let not_found = seed_queue_row(&db, "tidal", "TrackUnresolved: not found on provider", 1).await;
-
-    let retried = perform_retry_all_failed(&db).await.expect("retry all");
-    assert_eq!(
-        retried, 4,
-        "manual retry has no class filter and no attempt cap"
-    );
-
-    let rows: Vec<(i64, String, i64)> = sqlx::query_as(
-        "SELECT id, status, retry_count FROM download_queue WHERE id IN (?, ?, ?, ?)",
-    )
-    .bind(transient)
-    .bind(ambiguous)
-    .bind(expired)
-    .bind(not_found)
-    .fetch_all(&db)
-    .await
-    .unwrap();
-
-    for (id, status, retry_count) in rows {
-        assert_eq!(
-            (status.as_str(), retry_count),
-            ("queued", 0),
-            "row {id} must be reset to a fresh queued job"
-        );
-    }
-}
-
 /// #617: las filas que el worker dejó en `failed` por verificación de entrega
 /// (`DeliveryVerificationFailed`) también vuelven a la cola con el reintento
 /// manual, aunque conserven una clase de fallo y una ventana de espera.

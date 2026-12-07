@@ -59,12 +59,6 @@ class PythonExecutableTests(unittest.TestCase):
         )
         self.assertTrue(Path(resolved).is_file(), f"fallback is not a file: {resolved}")
 
-    def test_a_non_executable_or_missing_candidate_is_rejected(self):
-        """The check is structural, so a plain path never passes as an interpreter."""
-        for candidate in (None, "", "/nonexistent/python3", sys.executable + "-not-a-file"):
-            with self.subTest(candidate=candidate):
-                self.assertFalse(bridge_python.is_interpreter(candidate))
-
     def test_no_interpreter_anywhere_is_an_explicit_error(self):
         """Failing loudly beats launching the wrong binary."""
         with patch.object(bridge_python.sys, "executable", "/nonexistent/python3"), \

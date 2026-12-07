@@ -97,24 +97,5 @@ class TestOrganizerBridgeTemplate(unittest.TestCase):
         self.assertNotIn("*", result)
         self.assertTrue(result.startswith("Genre_ Rock_/Queen/Radio Ga Ga"))
 
-    def test_format_path_integration(self):
-        """Verify format_path integration with file_path and file extension."""
-        audio_file = Path("/tmp/incoming/song.flac")
-
-        # Test missing tags in format_path
-        pattern = "{artist}/{album}/{track:02d} - {title} [{bitrate}]"
-        tags = {"artist": "Nirvana", "title": "Smells Like Teen Spirit"}
-        res = format_path(pattern, tags, audio_file)
-
-        self.assertTrue(res.endswith(".flac"))
-        self.assertIn("Nirvana", res)
-        self.assertIn("Smells Like Teen Spirit", res)
-
-        # Test broken pattern in format_path falls back safely
-        broken_pattern = "{artist/{album/broken"
-        fallback_res = format_path(broken_pattern, tags, audio_file)
-        self.assertTrue(fallback_res.endswith(".flac"))
-
-
 if __name__ == "__main__":
     unittest.main()

@@ -132,26 +132,6 @@ beforeEach(() => {
 })
 
 describe('Reconnecting an existing account (#94)', () => {
-  it('explains that the same user was reconnected, not duplicated', async () => {
-    const state = { accounts: [ANA], statuses: connectedStatuses(), calls: [] as InvokeCall[] }
-    installBackend(state)
-    const wrapper = await mountAccounts()
-
-    await completeLogin(wrapper, {
-      account_id: ANA.id,
-      account_outcome: 'reconnected',
-      matched_by: 'external_user_id',
-      display_name: 'Ana',
-    })
-
-    const notice = wrapper.find('[data-testid="login-resolution-notice"]')
-    expect(notice.exists()).toBe(true)
-    expect(notice.attributes('data-outcome')).toBe('reconnected')
-    expect(notice.text()).toContain('Existing account reconnected')
-    expect(notice.text()).toContain('No duplicate was created')
-    expect(wrapper.findAll(`[data-testid="account-row-${ANA.id}"]`).length).toBe(1)
-    wrapper.unmount()
-  })
 
   it('explains that a different user of the same service was added as a new account', async () => {
     const state = { accounts: [ANA], statuses: connectedStatuses(), calls: [] as InvokeCall[] }

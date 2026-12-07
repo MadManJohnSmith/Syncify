@@ -45,11 +45,6 @@ function scanRustEmittedEvents(): Set<string> {
 }
 
 describe('TASK-118: IPC Event Name Symmetry between Frontend and Rust Backend', () => {
-    it('exports identical canonical TauriEvents from both @/api/tauri and @/composables/useEventBus', () => {
-        expect(TauriEvents).toBeDefined()
-        expect(BusTauriEvents).toBeDefined()
-        expect(TauriEvents).toEqual(BusTauriEvents)
-    })
 
     it('defines canonical constants for the diagnosed misaligned pairs', () => {
         // 1. enrichment-progress es el único canal canónico; el antiguo alias

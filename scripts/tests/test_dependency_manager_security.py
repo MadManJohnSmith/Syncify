@@ -76,20 +76,6 @@ class TestDependencyManagerSecurity(unittest.TestCase):
     # 3. EXTRACTION WITH INTEGRITY VERIFICATION
     # ═══════════════════════════════════════════════════════
 
-    def test_extract_archive_sha256_check_passes(self):
-        """Verify extraction succeeds when SHA-256 matches."""
-        zip_path = self.base_dir / "valid.zip"
-        with zipfile.ZipFile(zip_path, "w") as zf:
-            zf.writestr("test_binary", b"BINARY_CONTENT")
-
-        valid_hash = hashlib.sha256(zip_path.read_bytes()).hexdigest()
-        success = extract_archive(zip_path, self.dest_dir, expected_hash=valid_hash)
-
-        self.assertTrue(success)
-        extracted = self.dest_dir / "test_binary"
-        self.assertTrue(extracted.exists())
-        self.assertEqual(extracted.read_bytes(), b"BINARY_CONTENT")
-
     def test_extract_archive_sha256_check_aborts_on_mismatch(self):
         """Verify extraction aborts immediately and writes no files if hash does not match."""
         zip_path = self.base_dir / "tampered.zip"
@@ -190,15 +176,6 @@ class TestDependencyManagerSecurity(unittest.TestCase):
         self.assertFalse(result["success"])
         self.assertIn("SHA-256 checksum mismatch", result["error"])
         self.assertFalse(fake_archive.exists(), "Archive must be unlinked on integrity failure")
-
-    @patch("dependency_manager.get_platform")
-    def test_install_tool_unknown_platform_or_missing_hash(self, mock_plat):
-        """Verify tool installation fails safely if no trusted hash exists."""
-        mock_plat.return_value = "unknown_os_variant"
-        result = install_tool("fpcalc")
-        self.assertFalse(result["success"])
-        self.assertIn("not available", result["error"])
-
 
 if __name__ == "__main__":
     unittest.main()

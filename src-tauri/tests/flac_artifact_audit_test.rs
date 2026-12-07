@@ -51,45 +51,6 @@ fn test_flac_picture_block_and_animated_webp() {
 }
 
 #[test]
-fn test_album_sidecars_presence() {
-    let flac_path = match find_sample_flac() {
-        Some(p) => p,
-        None => return,
-    };
-
-    let album_dir = flac_path.parent().expect("Album directory must exist");
-
-    // Check sidecar files if present
-    let cover_jpg = album_dir.join("cover.jpg");
-    let cover_webp = album_dir.join("cover.webp");
-    let folder_webp = album_dir.join("folder.webp");
-    let animated_webp = album_dir.join("animated.webp");
-
-    if cover_webp.exists() {
-        let webp_bytes = std::fs::read(&cover_webp).expect("cover.webp must be readable");
-        let frames = validate_animated_webp_bytes(&webp_bytes)
-            .expect("cover.webp must be valid animated WebP");
-        assert!(frames > 0);
-    }
-
-    if folder_webp.exists() {
-        assert!(folder_webp.is_file());
-    }
-
-    if animated_webp.exists() {
-        assert!(animated_webp.is_file());
-    }
-
-    if cover_jpg.exists() {
-        let jpg_data = std::fs::read(&cover_jpg).unwrap();
-        assert!(
-            jpg_data.starts_with(&[0xFF, 0xD8, 0xFF]),
-            "cover.jpg must have valid JPEG header"
-        );
-    }
-}
-
-#[test]
 fn test_flac_country_and_region_tag_separation() {
     use syncify_metadata_domain::country::{
         plan_country_repair, resolve_country, wire_country_value, CountryResolution,

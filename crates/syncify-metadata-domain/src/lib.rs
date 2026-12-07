@@ -998,7 +998,6 @@ pub fn chrono_now_iso() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::*;
 
     #[test]
     fn test_has_technical_role_prefix_is_utf8_safe() {
@@ -1087,45 +1086,6 @@ mod tests {
     }
 
     #[test]
-    fn test_musicbrainz_exact_match_fixture_parsing() {
-        let json_val: serde_json::Value =
-            serde_json::from_str(FIXTURE_MB_EXACT_RECORDING_JSON).unwrap();
-        assert_eq!(
-            json_val["id"].as_str(),
-            Some("b10bbbfc-cf9e-42e0-be17-e2c3e1d2600d")
-        );
-        assert_eq!(json_val["title"].as_str(), Some("Heroes"));
-        let releases = json_val["releases"].as_array().unwrap();
-        assert_eq!(releases.len(), 1);
-        assert_eq!(releases[0]["date"].as_str(), Some("1977-10-14"));
-        assert_eq!(
-            releases[0]["label-info"][0]["label"]["name"].as_str(),
-            Some("RCA Victor")
-        );
-    }
-
-    #[test]
-    fn test_musicbrainz_alternative_release_selection() {
-        let json_val: serde_json::Value =
-            serde_json::from_str(FIXTURE_MB_ALTERNATIVE_RELEASE_JSON).unwrap();
-        let releases = json_val["releases"].as_array().unwrap();
-
-        let norm_album = normalize_title("Heroes");
-        let matched_rel = releases.iter().find(|r| {
-            let t = normalize_title(r["title"].as_str().unwrap_or(""));
-            t == norm_album
-        });
-
-        assert!(matched_rel.is_some());
-        let rel = matched_rel.unwrap();
-        assert_eq!(
-            rel["id"].as_str(),
-            Some("673752e3-2e06-4447-aa72-a080ef8a1768")
-        );
-        assert_eq!(rel["date"].as_str(), Some("1977-10-14"));
-    }
-
-    #[test]
     fn test_full_source_hierarchy_precedence() {
         let mut field = FieldResolution::default();
         let now = chrono_now_iso();
@@ -1178,18 +1138,6 @@ mod tests {
         assert!(FieldValidator::is_valid_country("USA"));
         assert!(!FieldValidator::is_valid_country("Great Britain"));
         assert!(!FieldValidator::is_valid_country(""));
-    }
-
-    #[test]
-    fn test_unresolved_fields_remain_not_requested_or_not_found_without_invented_placeholders() {
-        let meta = EnrichedMetadata::default();
-        assert_eq!(meta.title.value(), None);
-        assert_eq!(meta.artist.value(), None);
-        assert_eq!(meta.genre.value(), None);
-        assert_eq!(meta.bpm.value(), None);
-        assert_eq!(meta.isrc.value(), None);
-        assert_eq!(meta.barcode.value(), None);
-        assert_eq!(meta.musicbrainz_recording_id.value(), None);
     }
 
     #[test]

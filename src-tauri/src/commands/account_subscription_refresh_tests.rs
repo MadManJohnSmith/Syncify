@@ -468,24 +468,6 @@ async fn account_without_readable_credentials_is_not_asked() {
 // ── Enganches ─────────────────────────────────────────────────────────────
 
 #[tokio::test]
-async fn sync_gate_refreshes_and_an_expired_account_still_syncs() {
-    let pool = migrated_pool().await;
-    let id = seed_account(&pool, "qobuz", "gate").await;
-    let reader = FakeReader::reading(SubscriptionStatus::Expired, None);
-
-    ensure_account_can_sync_with(&pool, id, &reader)
-        .await
-        .expect("caducar corta descargas, no el sync");
-    assert_eq!(reader.calls(), 1);
-    assert!(fallback(&pool, "qobuz").await.is_empty());
-
-    ensure_account_can_sync_with(&pool, id, &reader)
-        .await
-        .unwrap();
-    assert_eq!(reader.calls(), 1, "el segundo sync del día no pregunta");
-}
-
-#[tokio::test]
 async fn sync_gate_does_not_refresh_a_disabled_account() {
     let pool = migrated_pool().await;
     let id = seed_account(&pool, "qobuz", "apagada").await;

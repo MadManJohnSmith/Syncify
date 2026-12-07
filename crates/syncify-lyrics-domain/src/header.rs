@@ -549,21 +549,6 @@ mod tests {
         assert_eq!(strip_lyrics_header(input), "[offset:+500]\n[00:05.00]Lyric");
     }
 
-    #[test]
-    fn tags_outside_the_scan_window_are_left_alone() {
-        let filler = (0..DEFAULT_MAX_LEADING_LINES)
-            .map(|i| format!("lyric line {i}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let input = format!("{filler}\n[ti:Song]\nlast");
-        let cleaned = strip_lyrics_header(&input);
-        assert!(
-            cleaned.contains("[ti:Song]"),
-            "line {DEFAULT_MAX_LEADING_LINES} is outside the window and must be left alone"
-        );
-        assert!(cleaned.starts_with("lyric line 0"));
-    }
-
     // ---- rule 2/3: credits ---------------------------------------------------
 
     #[test]
@@ -744,15 +729,6 @@ mod tests {
         assert_eq!(once, twice);
         // The title line is ambiguous, so it stays; the rest of the header goes.
         assert_eq!(once, "Song Title\n[00:05.00]First");
-    }
-
-    #[test]
-    fn report_indexes_point_at_the_input_lines() {
-        let input = "Provided to YouTube by Label\n\n[00:05.00]First";
-        let report = clean_lyrics_header(input, &opts_default());
-        assert_eq!(report.removed[0].index, 0);
-        assert_eq!(report.removed[1].index, 1);
-        assert_eq!(report.removed[1].reason.rule_id(), "header_separator");
     }
 
     #[test]

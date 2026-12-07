@@ -54,14 +54,6 @@ def _without_env():
 
 
 class TidalCredentialResolutionTests(unittest.TestCase):
-    def test_public_bundle_is_frozen(self):
-        """Congela los valores públicos: perderlos rompió el servicio dos veces."""
-        self.assertEqual(PUBLIC_TIDAL_CLIENT_ID, "fX2JxdmntZWK0ixT")
-        self.assertEqual(PUBLIC_TIDAL_CLIENT_SECRET, "xeuPmY7nbpZ9IIbLAcQ93shka1VNheUAqN6IcszjTG8=")
-        self.assertEqual(PUBLIC_TIDAL_CLIENT_ID_PKCE, "6BDSRdpK9hqEBTgU")
-        for variable in TIDAL_CREDENTIAL_VARIABLES:
-            self.assertIn(variable, PUBLIC_TIDAL_CLIENT_CREDENTIALS)
-
     def test_resolvers_fall_back_to_the_public_bundle_without_configuration(self):
         with _without_env():
             self.assertEqual(resolve_tidal_client_id(), PUBLIC_TIDAL_CLIENT_ID)

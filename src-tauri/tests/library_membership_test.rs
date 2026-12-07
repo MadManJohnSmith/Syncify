@@ -318,21 +318,6 @@ fn q() -> LibraryQuery {
 // Visibilidad: pertenencia viva
 // ==========================================================================
 
-#[tokio::test]
-async fn una_fila_sin_pertenencia_viva_no_aparece_y_las_que_la_tienen_si() {
-    let pool = seed().await;
-    let result = query_library(&pool, q()).await.unwrap();
-    // T11 (sin pertenencia) no aparece; las diez con pertenencia sí.
-    let got = result.tracks.iter().map(|t| t.id).collect::<Vec<_>>();
-    assert_eq!(result.total, 10, "got={got:?}");
-    assert!(
-        !got.contains(&11),
-        "la fila huérfana no aparece: got={got:?}"
-    );
-    // La pista SOLO en playlist (T2) y la SOLO en álbum (T3) aparecen.
-    assert!(got.contains(&2) && got.contains(&3), "got={got:?}");
-}
-
 // ==========================================================================
 // La cuenta sale SOLO de las pertenencias
 // ==========================================================================

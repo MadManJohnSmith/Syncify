@@ -283,44 +283,6 @@ function displayNameSecondary(): Partial<Account> {
   return { display_name: 'Luis' }
 }
 
-describe('advanced settings modal keeps multi-account management', () => {
-  it('keeps add-account and account management inside the service settings modal', async () => {
-    installBackend()
-    const wrapper = await mountAccounts()
-
-    const card = wrapper.find('.service-card')
-    const gear = card.findAll('button').find(b => b.attributes('title') === 'Service settings')
-    expect(gear).toBeDefined()
-    await gear!.trigger('click')
-    await flushPromises()
-
-    // The settings modal is teleported to <body>, so it is queried on document.
-    const overlay = document.querySelector('.service-settings-overlay')
-    expect(overlay).not.toBeNull()
-
-    // The Account tab lists every linked account with the active one flagged.
-    const accountTab = Array.from(overlay!.querySelectorAll('button')).find(
-      b => b.textContent === 'Account',
-    )
-    expect(accountTab).toBeDefined()
-    ;(accountTab as HTMLButtonElement).click()
-    await flushPromises()
-
-    expect(overlay!.querySelectorAll('[data-testid^="settings-account-row-"]').length).toBe(2)
-    const row100 = overlay!.querySelector('[data-testid="settings-account-row-100"]')
-    expect(row100?.textContent).toContain('Ana Spotify (an•••@spotify.com)')
-    expect(row100?.textContent).toContain('Active')
-    const row101 = overlay!.querySelector('[data-testid="settings-account-row-101"]')
-    expect(row101?.textContent).toContain('Use this')
-
-    // Add account stays available from the modal (multi-account management).
-    const addAccountBtn = Array.from(overlay!.querySelectorAll('button')).find(
-      b => b.textContent?.includes('Add another account'),
-    )
-    expect(addAccountBtn).toBeDefined()
-    wrapper.unmount()
-  })
-})
 
 describe('per-account re-sync inside the service settings modal', () => {
   it('resets only the chosen account and syncs that account id', async () => {

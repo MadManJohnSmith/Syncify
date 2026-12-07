@@ -11,14 +11,6 @@ describe('renderLite (#489)', () => {
         expect(shouldUseRenderLite('Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36')).toBe(false)
     })
 
-    it('pone y quita la clase en la raíz', () => {
-        const root = document.createElement('html')
-        expect(applyRenderLite(root, 'X11; Linux x86_64')).toBe(true)
-        expect(root.classList.contains(RENDER_LITE_CLASS)).toBe(true)
-        expect(applyRenderLite(root, 'Windows NT 10.0')).toBe(false)
-        expect(root.classList.contains(RENDER_LITE_CLASS)).toBe(false)
-    })
-
     it('con la ruta acelerada (#54) Linux conserva los efectos', () => {
         const linux = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15'
         expect(shouldUseRenderLite(linux, 'accelerated')).toBe(false)

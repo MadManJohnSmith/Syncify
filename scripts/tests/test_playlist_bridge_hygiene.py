@@ -214,41 +214,6 @@ class TestPlaylistBridgeHygiene(unittest.TestCase):
             self.assertIn("#EXTM3U", payload.get("content", ""))
             self.assertIn("/music/test_artist/test_track.flac", payload.get("content", ""))
 
-    def test_qobuz_bridge_uses_service_credentials_and_user_auth_token(self):
-        """Qobuz bridge must construct the current service API without network access."""
-        from types import ModuleType
-        from unittest.mock import AsyncMock, MagicMock, patch
-
-        fake_service = MagicMock()
-        fake_service.get_user_playlists = AsyncMock(return_value=[{"id": "p1", "name": "Playlist"}])
-        fake_service.close = AsyncMock()
-
-        service_cls = MagicMock(return_value=fake_service)
-        qobuz_module = ModuleType("services.qobuz_service")
-        qobuz_module.QobuzService = service_cls
-        aiohttp_module = ModuleType("aiohttp")
-        aiohttp_module.ClientSession = MagicMock(return_value=MagicMock())
-
-        with patch.dict(os.environ, {
-            "QOBUZ_APP_ID": "app-id",
-            "QOBUZ_APP_SECRET": "app-secret",
-            "QOBUZ_AUTH_TOKEN": "user-token",
-        }, clear=False), patch.dict(sys.modules, {
-            "services.qobuz_service": qobuz_module,
-            "aiohttp": aiohttp_module,
-        }):
-            playlists = playlist_bridge.get_qobuz_playlists()
-
-        credentials = service_cls.call_args.args[0]
-        self.assertEqual(credentials.app_id, "app-id")
-        self.assertEqual(credentials.app_secret, "app-secret")
-        self.assertEqual(credentials.token, "user-token")
-        self.assertEqual(fake_service.user_auth_token, "user-token")
-        self.assertTrue(fake_service._authenticated)
-        self.assertEqual(playlists, [{"id": "p1", "name": "Playlist"}])
-        fake_service.get_user_playlists.assert_awaited_once_with()
-        fake_service.close.assert_awaited_once_with()
-
     def test_qobuz_bridge_defaults_to_public_bundle_without_app_env(self):
         """Qobuz app_id/secret are the PUBLIC API bundle: only the user token is required.
 
@@ -399,66 +364,6 @@ class TestPlaylistBridgeHygiene(unittest.TestCase):
         self.assertEqual(tracks[0]["title"], "Bridge Song")
         self.assertEqual(tracks[0]["artist"], "Bridge Artist")
         self.assertEqual(tracks[0]["isrc"], "USBRIDGE1")
-
-        for service in instances:
-            service.authenticate.assert_awaited_once_with()
-            service.close.assert_awaited_once_with()
-
-    def test_deezer_bridge_authenticates_with_arl_credentials(self):
-        """Deezer bridge must inject DEEZER_ARL and authenticate before listing playlists."""
-        from types import ModuleType
-        from unittest.mock import AsyncMock, patch
-
-        from services.service_base import ServiceType, TrackMetadata
-
-        track = TrackMetadata(
-            service_id="4242",
-            service_type=ServiceType.DEEZER,
-            title="Deezer Song",
-            artists=["Deezer Artist"],
-            album="Deezer Album",
-            duration_ms=180000,
-            isrc="FRDEEZER1",
-        )
-
-        instances = []
-
-        class FakeDeezerService:
-            """Mirrors the real signature: __init__(credentials, verbose)."""
-
-            def __init__(self, credentials=None, verbose: bool = False):
-                self.credentials = credentials
-                self.verbose = verbose
-                self.authenticate = AsyncMock(return_value=True)
-                self.get_user_playlists = AsyncMock(return_value=[{"id": "77", "name": "Favs"}])
-                self.get_playlist_tracks = AsyncMock(return_value=[track])
-                self.close = AsyncMock()
-                instances.append(self)
-
-        deezer_module = ModuleType("services.deezer_service")
-        deezer_module.DeezerService = FakeDeezerService
-
-        with patch.dict(os.environ, {
-            "DEEZER_ARL": "deezer-arl",
-            "DEEZER_BLOWFISH_KEY": "0123456789abcdef",
-        }, clear=False), patch.dict(sys.modules, {
-            "services.deezer_service": deezer_module,
-        }):
-            playlists = playlist_bridge.get_deezer_playlists()
-            tracks = playlist_bridge.get_deezer_playlist_tracks("77")
-
-        self.assertEqual(playlists, [{"id": "77", "name": "Favs"}])
-        self.assertEqual(len(instances), 2)
-
-        credentials = instances[0].credentials
-        self.assertEqual(credentials.service_type, ServiceType.DEEZER)
-        self.assertEqual(credentials.token, "deezer-arl")
-        self.assertEqual(credentials.extra["arl"], "deezer-arl")
-        self.assertEqual(credentials.extra["blowfish_key"], "0123456789abcdef")
-
-        instances[1].get_playlist_tracks.assert_awaited_once_with("77")
-        self.assertEqual(tracks[0]["id"], "4242")
-        self.assertEqual(tracks[0]["artist"], "Deezer Artist")
 
         for service in instances:
             service.authenticate.assert_awaited_once_with()

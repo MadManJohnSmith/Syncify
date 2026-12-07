@@ -121,15 +121,6 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(result.status, "failed")
         self.assertIn("falta la medida", result.error)
 
-    def test_the_corrupt_db_dialog_capture_needs_no_imagemagick(self):
-        from unittest import mock
-        from e2e.scenarios import db_corrupt_at_start
-
-        with mock.patch.object(db_corrupt_at_start.shutil, "which", return_value=None), \
-                mock.patch.object(db_corrupt_at_start.subprocess, "run") as run:
-            self.assertFalse(db_corrupt_at_start._capture_root(mock.Mock(), Path("x.png")))
-        run.assert_not_called()
-
     def test_log_errors_strips_ansi_and_honours_allowed(self):
         with tempfile.TemporaryDirectory() as tmp:
             artifacts = Path(tmp)

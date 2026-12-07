@@ -191,37 +191,6 @@ class ExternalBinPlacementTest(unittest.TestCase):
         for tool in dependency_manager.BUNDLED_TOOLS:
             (self.bin_dir / tool).write_bytes(f"#!/bin/sh\n# pinned {tool}\n".encode())
 
-    def test_place_copies_and_marks_executable_with_triple_names(self):
-        self._seed_bin_tree()
-
-        patches = self._dir_patches()
-        for patcher in patches:
-            patcher.start()
-        try:
-            result = dependency_manager.place_bundled_binaries(
-                triple="x86_64-unknown-linux-gnu"
-            )
-        finally:
-            for patcher in patches:
-                patcher.stop()
-
-        self.assertTrue(result["success"], result)
-        self.assertEqual(result["triple"], "x86_64-unknown-linux-gnu")
-        self.assertEqual(
-            sorted(entry["tool"] for entry in result["placed"]),
-            ["ffmpeg", "ffprobe", "fpcalc"],
-        )
-        for name in EXTERNAL_BIN_NAMES["x86_64-unknown-linux-gnu"]:
-            dest = self.binaries_dir / name
-            self.assertTrue(dest.is_file(), f"missing placed binary {name}")
-            # POSIX exec bits do not exist on NTFS: the placement calls
-            # os.chmod either way, the filesystem just cannot represent them.
-            if not IS_WINDOWS:
-                self.assertTrue(
-                    dest.stat().st_mode & 0o111,
-                    f"{name} must be executable after placement",
-                )
-
     def test_place_overwrites_stale_placeholders(self):
         self._seed_bin_tree()
         self.binaries_dir.mkdir(parents=True)

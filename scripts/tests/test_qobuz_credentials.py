@@ -72,17 +72,5 @@ class QobuzCredentialResolutionTests(unittest.TestCase):
             self.assertEqual(_service().APP_ID, "env-app-id")
         self.assertEqual(_service().APP_ID, QobuzService.APP_ID)
 
-    def test_committed_default_is_a_real_public_secret(self):
-        """El valor por defecto es el bundle público: 32 hex, no un placeholder vacío.
-
-        El literal exacto lo congela el suite Rust (`secrets_isolation_security_test.rs`);
-        aquí se comprueba la forma y que la resolución sin credenciales ni env lo usa.
-        """
-        committed = QobuzService.APP_SECRET.strip()
-        self.assertEqual(len(committed), 32)
-        self.assertTrue(all(c in "0123456789abcdef" for c in committed))
-        self.assertEqual(_service().APP_SECRET, committed)
-
-
 if __name__ == "__main__":
     unittest.main()

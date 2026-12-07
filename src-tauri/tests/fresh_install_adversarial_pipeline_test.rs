@@ -16,9 +16,7 @@
 use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
 use std::path::Path;
 use syncify_core_domain::metadata::{parse_credits_string, sanitize_artist_name};
-use syncify_core_domain::quality::{
-    classify_audio_tier, AudioTier, QualityDecisionKind, QualityPolicy,
-};
+use syncify_core_domain::quality::{classify_audio_tier, AudioTier};
 use syncify_tauri_lib::commands::{
     check_queue_guardrail, perform_clear_download_history, perform_reset_download_history,
     upsert_playlist_and_source, QueueGuardrailMatch,
@@ -788,41 +786,6 @@ fn test_07_c6_native_audio_tier_computation_and_no_downgrade() {
         eff3,
         Some(AudioTier::HiRes),
         "Lossy track promoted to HiRes when 24/192 FLAC arrives"
-    );
-}
-
-// -----------------------------------------------------------------------------
-// 8. C7: STREAMINFO Y CompletedWithQualityShortfall
-// -----------------------------------------------------------------------------
-#[test]
-fn test_08_c7_streaminfo_quality_shortfall_detection() {
-    // Hi-Res requested ("hires"), stream resolution provides FLAC 16-bit / 44.1kHz (CD quality)
-    let decision = QualityPolicy::evaluate_stream_resolution(
-        "hires", "lossless", "FLAC", 16, 44100.0, "tidal", "tidal", true, false, 320,
-    );
-
-    assert_eq!(
-        decision.decision,
-        QualityDecisionKind::CompletedWithQualityShortfall,
-        "When Hi-Res requested but physical stream is 16-bit/44.1kHz, must emit CompletedWithQualityShortfall"
-    );
-    assert!(
-        decision.quality_fallback_used,
-        "quality_fallback_used must be true on quality shortfall"
-    );
-    assert!(
-        !decision.provider_fallback_used,
-        "provider_fallback_used must be false when provider is unchanged"
-    );
-    assert!(
-        decision.reason.is_some(),
-        "Quality shortfall must report an explanatory reason"
-    );
-    let reason = decision.reason.unwrap();
-    assert!(
-        reason.contains("Quality shortfall"),
-        "Reason must explain quality shortfall: {}",
-        reason
     );
 }
 

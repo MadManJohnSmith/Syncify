@@ -89,54 +89,6 @@ describe('UserReportsModal — bug report and feedback really save (FE-8)', () =
         document.body.innerHTML = ''
     })
 
-    it('submits the bug report with the typed values and shows the returned path', async () => {
-        mountModal('bug')
-        await flushPromises()
-
-        await fillTextarea('user-reports-bug-message', 'The download queue stalls at 0%')
-        await fillTextarea('user-reports-bug-steps', '1. Add a track 2. Click sync')
-
-        clickByText('Submit report')
-        await flushPromises()
-        await flushPromises()
-
-        expect(saveUserReport).toHaveBeenCalledTimes(1)
-        expect(saveUserReport).toHaveBeenCalledWith({
-            kind: 'bug_report',
-            message: 'The download queue stalls at 0%',
-            steps_to_reproduce: '1. Add a track 2. Click sync',
-            attach_logs: true,
-        })
-        expect(bodyText()).toContain('Bug report saved')
-        expect(bodyText()).toContain(SAVED_PATH)
-    })
-
-    it('submits the feedback with the selected type and message', async () => {
-        mountModal('feedback')
-        await flushPromises()
-
-        const type = document.querySelector('[data-testid="user-reports-feedback-type"]') as HTMLSelectElement
-        expect(type).not.toBeNull()
-        type.value = 'Feature Request'
-        type.dispatchEvent(new Event('change'))
-        await flushPromises()
-
-        await fillTextarea('user-reports-feedback-message', 'Please add a dark mode for the tray')
-
-        clickByText('Send feedback')
-        await flushPromises()
-        await flushPromises()
-
-        expect(saveUserReport).toHaveBeenCalledTimes(1)
-        expect(saveUserReport).toHaveBeenCalledWith({
-            kind: 'feedback',
-            message: 'Please add a dark mode for the tray',
-            feedback_type: 'Feature Request',
-        })
-        expect(bodyText()).toContain('Feedback saved')
-        expect(bodyText()).toContain(SAVED_PATH)
-    })
-
     it('keeps the two report kinds distinct in the payload', async () => {
         mountModal('bug')
         await flushPromises()

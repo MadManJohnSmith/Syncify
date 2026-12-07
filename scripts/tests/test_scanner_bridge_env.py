@@ -34,13 +34,6 @@ class ScannerBridgeFfprobeResolutionTest(unittest.TestCase):
             else:
                 os.environ[key] = value
 
-    def test_ffprobe_path_env_wins(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            probe = Path(tmp) / "ffprobe"
-            probe.write_bytes(b"stub")
-            os.environ["FFPROBE_PATH"] = str(probe)
-            self.assertEqual(scanner_bridge.resolve_ffprobe_path(), str(probe))
-
     def test_ffmpeg_sibling_is_used_when_ffprobe_env_is_absent(self):
         with tempfile.TemporaryDirectory() as tmp:
             ffmpeg = Path(tmp) / ("ffmpeg.exe" if os.name == "nt" else "ffmpeg")

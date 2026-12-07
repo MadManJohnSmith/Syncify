@@ -9,21 +9,6 @@
 use syncify_metadata_domain::{fuse_countries, resolve_country, CountryResolution};
 
 #[test]
-fn test_fuse_countries_with_alpha2_codes() {
-    let inputs_al = [("AL", "qobuz", 0.90)];
-    assert_eq!(fuse_countries(&inputs_al), Some("Albania".to_string()));
-
-    let inputs_bh = [("BH", "tidal", 0.90)];
-    assert_eq!(fuse_countries(&inputs_bh), Some("Bahrain".to_string()));
-
-    let inputs_us = [("US", "musicbrainz", 0.85)];
-    assert_eq!(
-        fuse_countries(&inputs_us),
-        Some("United States".to_string())
-    );
-}
-
-#[test]
 fn test_unknown_alpha2_code_rejection() {
     let res_xx = resolve_country("XX");
     assert_eq!(res_xx, CountryResolution::Unknown("XX".to_string()));

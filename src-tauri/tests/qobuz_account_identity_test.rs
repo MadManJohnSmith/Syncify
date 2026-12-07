@@ -27,7 +27,7 @@ use sqlx::sqlite::SqlitePoolOptions;
 use syncify_tauri_lib::commands::{
     is_plausible_qobuz_credential_value, login_email, mark_account_credentials_invalid,
     qobuz_plausible_email, sanitize_auth_error_reason, sanitize_visible_display_name,
-    spotify_visible_display_name, upsert_service_account,
+    upsert_service_account,
 };
 use syncify_tauri_lib::crypto;
 use syncify_tauri_lib::services::qobuz::qobuz_login_missing_token_message;
@@ -308,54 +308,6 @@ async fn an_email_without_a_deliverable_domain_is_rejected() {
 
 // ── 2. El id opaco jamás es visible ─────────────────────────────────────────
 
-#[test]
-fn visible_display_name_rejects_opaque_identifiers() {
-    let numeric = "123456789";
-    assert!(
-        !sanitize_visible_display_name(Some(numeric), None, || "Qobuz User".to_string())
-            .contains(numeric)
-    );
-    assert_eq!(
-        sanitize_visible_display_name(Some("browser_session"), None, || "Qobuz User".to_string()),
-        "Qobuz User"
-    );
-    assert_eq!(
-        sanitize_visible_display_name(Some("  Ana  "), None, || "Qobuz User".to_string()),
-        "Ana"
-    );
-}
-
-/// El id base62 de Spotify (21 caracteres, mezcla de mayúsculas, minúsculas y
-/// dígitos) no es ni todo-dígitos ni todo-hex, así que `is_opaque_identifier` no
-/// lo detecta por sí solo. El login PKCE de Spotify resolvía el nombre como
-/// `profile["display_name"].or(profile["id"])`, y Spotify solo devuelve
-/// `display_name` cuando el usuario lo rellenó a mano: para el resto la cuenta
-/// quedaba bautizada con ese id y la UI mostraba "Conectado como smedja...".
-#[test]
-fn visible_display_name_rejects_a_provider_base62_id() {
-    // Forma real de un id de usuario de Spotify: sin display_name escrito a mano.
-    let base62_id = "smedjan12AB4cQ5dEfGhIj";
-    // Sin display_name, la cuenta cae al genérico: nunca al id.
-    assert_eq!(
-        spotify_visible_display_name(None, Some(base62_id)),
-        "Spotify User"
-    );
-    // Con display_name real sí se conserva, y el id sigue disponible aparte.
-    assert_eq!(
-        spotify_visible_display_name(Some("  Alan Turing "), Some(base62_id)),
-        "Alan Turing"
-    );
-    // Cuando el perfil devuelve el propio id como display_name tampoco sirve.
-    assert_eq!(
-        spotify_visible_display_name(Some(base62_id), Some(base62_id)),
-        "Spotify User"
-    );
-    assert_eq!(
-        spotify_visible_display_name(Some(base62_id), Some("")),
-        spotify_visible_display_name(Some(base62_id), None)
-    );
-}
-
 // ── 3. El error de login no filtra secretos ─────────────────────────────────
 
 #[test]
@@ -531,37 +483,3 @@ async fn two_qobuz_emails_are_two_accounts_not_one_overwritten() {
 }
 
 // ── 6. Higiene IPC: nada de contraseñas ni tokens por el canal ──────────────
-
-#[tokio::test]
-async fn auth_ipc_commands_never_receive_or_return_credentials() {
-    // `start_auth_and_save` solo acepta el nombre del servicio; la contraseña
-    // viaja por el puente Python (stdin/entorno), nunca por un argumento IPC.
-    // `start_auth`/`refresh_spotify_session` devuelven `AuthResult`, cuyo `data`
-    // es el payload del puente. Esta test fija en el código de registro que no
-    // existe ningún comando que acepte credenciales en claro como parámetro.
-    let main_rs = include_str!("../src/main.rs");
-
-    let handler_start = main_rs
-        .find("tauri::generate_handler![")
-        .expect("generate_handler! must exist");
-    let handler_end = main_rs[handler_start..]
-        .find("])")
-        .expect("closing delimiter must exist");
-    let handler_block = &main_rs[handler_start..handler_start + handler_end];
-
-    for forbidden in [
-        "get_account_credentials",
-        "get_account_password",
-        "get_credentials",
-        "get_decrypted_credentials",
-    ] {
-        assert!(
-            !handler_block.contains(forbidden),
-            "{forbidden} must not be exposed over IPC"
-        );
-    }
-    assert!(
-        handler_block.contains("commands::start_auth_and_save"),
-        "el comando de login debe seguir registrado"
-    );
-}

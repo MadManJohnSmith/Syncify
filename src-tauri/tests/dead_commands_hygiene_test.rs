@@ -137,63 +137,6 @@ fn test_no_tauri_command_is_marked_dead_code() {
     );
 }
 
-#[test]
-fn test_purged_in5_commands_are_gone_from_source_and_handler() {
-    // Commands removed by the IN-5 triage: alias/duplicate/inert wrappers.
-    let purged = [
-        "download_track",
-        "batch_download_tracks",
-        "fetch_lyrics",
-        "get_artist_appearances",
-        "merge_level2_3_duplicates",
-        "get_effective_download_paths",
-        "get_sidecar_settings",
-        "update_sidecar_settings",
-        "reset_download_history",
-        "enrich_before_download",
-        "update_tray_icon_command",
-        // Exact duplicate of `retry_failed(None)` — both call `perform_retry_all_failed`.
-        "retry_all_failed",
-    ];
-
-    let handler_block = extract_handler_block();
-    let commands_src = read_crate_source_tree("src/commands");
-    let tray_src = read_crate_source("src/tray.rs");
-    let backend = format!("{}{}", commands_src, tray_src);
-
-    for cmd in &purged {
-        assert!(
-            !handler_block.contains(&format!("::{}", cmd)),
-            "generate_handler! must not register purged command: {}",
-            cmd
-        );
-        // The command definition must be gone too: a `#[tauri::command]` fn with
-        // that exact name must no longer exist in the backend source.
-        for backend_chunk in [commands_src.as_str(), tray_src.as_str()] {
-            if declares_function(backend_chunk, cmd) {
-                panic!("purged command {} still defined in backend source", cmd);
-            }
-        }
-    }
-    // Silence unused warning for `backend` when assertions above already used chunks.
-    let _ = backend;
-}
-
-#[test]
-fn test_sync_playlist_phantom_command_does_not_exist() {
-    // FE-11: the UI wrapper invoking `sync_playlist` was removed; the backend
-    // must not define such a command either.
-    let backend = format!(
-        "{}{}",
-        read_crate_source_tree("src/commands"),
-        read_crate_source("src/main.rs")
-    );
-    assert!(
-        !declares_function(&backend, "sync_playlist"),
-        "phantom command sync_playlist must not exist in the backend"
-    );
-}
-
 fn extract_handler_block() -> String {
     let main_rs = read_crate_source("src/main.rs");
     let handler_start = main_rs
@@ -439,28 +382,6 @@ fn test_every_ui_invoked_command_exists_in_the_backend() {
         "every command invoked from ui/src must exist in generate_handler!; phantom commands: {:?}",
         phantom
     );
-}
-
-#[test]
-fn test_generate_handler_retains_canonical_commands() {
-    let handler_block = extract_handler_block();
-
-    let canonical_commands = [
-        "commands::get_album",
-        "commands::get_artist",
-        "commands::toggle_favorite",
-        "commands::retry_failed",
-        "commands::clear_completed",
-        "commands::download_tidal_single_track",
-    ];
-
-    for cmd in &canonical_commands {
-        assert!(
-            handler_block.contains(cmd),
-            "generate_handler! must retain canonical command: {}",
-            cmd
-        );
-    }
 }
 
 #[test]

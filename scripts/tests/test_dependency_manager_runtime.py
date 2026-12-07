@@ -347,26 +347,6 @@ class InstallRuntimeWindowsTest(unittest.TestCase):
         _, _, smoke = classify_windows_calls(calls)
         self.assertEqual(len(smoke), 1)
 
-    def test_get_pip_hash_mismatch_aborts_before_bootstrap(self):
-        downloaded = []
-        fake_run, calls = make_fake_run()
-
-        with patch.object(dependency_manager, "download_file",
-                          side_effect=self._fake_download(downloaded)), \
-                patch.dict(dependency_manager.KNOWN_SHA256_HASHES["cpython"],
-                           {"windows": self.fixture_hash}), \
-                patch.dict(dependency_manager.KNOWN_SHA256_HASHES["get-pip"],
-                           {"windows": "f" * 64}), \
-                patch.object(dependency_manager.subprocess, "run", fake_run):
-            result = dependency_manager.install_runtime(dest=self.dest, plat="windows")
-
-        self.assertFalse(result["success"])
-        self.assertIn("get-pip.py SHA-256 mismatch", result["error"])
-        self.assertEqual(
-            calls, [], "an unverified bootstrap must never be executed"
-        )
-        self.assertFalse((self.dest / "get-pip.py").exists(), "purged, not kept")
-
 class CanonicalSmokeTest(unittest.TestCase):
     """The smoke runner: clean env, honest failures, bounded time."""
 

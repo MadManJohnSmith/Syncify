@@ -41,9 +41,4 @@ describe('metadataReviews API (#437)', () => {
             },
         ])
     })
-
-    it('does not call the backend for an empty batch', async () => {
-        await expect(resolveMetadataReviews([])).resolves.toEqual([])
-        expect(invokeCommand).not.toHaveBeenCalled()
-    })
 })

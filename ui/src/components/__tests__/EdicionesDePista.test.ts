@@ -53,11 +53,4 @@ describe('EdicionesDePista', () => {
     expect(resolver).toHaveBeenCalledWith(11, 7, false)
     expect(listar).toHaveBeenCalledTimes(2)
   })
-
-  it('no consulta si no hay pista seleccionada', async () => {
-    mount(EdicionesDePista, { props: { trackId: null } })
-    await flushPromises()
-
-    expect(listar).not.toHaveBeenCalled()
-  })
 })

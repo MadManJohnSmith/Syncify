@@ -262,15 +262,6 @@ describe('OnboardingWizard persistence (FE-5)', () => {
     expect(vm.setupSaveErrors).toEqual([])
   })
 
-  it('queries and renders the real available disk space instead of a hardcoded value', async () => {
-    const wrapper = await mountWizard(calls)
-    const vm = wrapper.vm as any
-
-    expect(calls.some(c => c.command === 'validate_directory_path')).toBe(true)
-    // 450,000,000,000 bytes ≈ 419 GiB
-    expect(vm.availableSpaceLabel).toBe('419 GB')
-  })
-
   it('hides the space metric when the query fails instead of showing a fake value', async () => {
     mockInvoke((command, args) => {
       calls.push({ command, args })

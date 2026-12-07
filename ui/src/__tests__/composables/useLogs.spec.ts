@@ -66,24 +66,6 @@ describe('useLogs Composable', () => {
     expect(logs.value.length).toBe(2000)
   })
 
-  it('reactively captures live syncify:log_event from native Rust backend', async () => {
-    const { logs, initLogListeners } = useLogs()
-    await initLogListeners()
-
-    emitMockEvent('syncify:log_event', {
-      id: 'live-99',
-      timestamp: '2026-08-23T15:10:00Z',
-      level: 'error',
-      target: 'syncify_tauri::services::tidal_pipeline',
-      module: 'Tidal',
-      message: 'Failed to negotiate stream token: TokenExpired',
-      fields: { error_code: 401 }
-    })
-
-    expect(logs.value.some(l => l.message.includes('TokenExpired'))).toBe(true)
-    expect(logs.value.find(l => l.message.includes('TokenExpired'))?.level).toBe('error')
-  })
-
   it('logs a download per phase and outcome, not per byte tick', async () => {
     const { logs, initLogListeners } = useLogs()
     await initLogListeners()

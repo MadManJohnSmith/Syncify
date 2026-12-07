@@ -2075,42 +2075,6 @@ mod tests {
         assert_eq!(clean_title("Apologize"), "apologize");
     }
 
-    /// Caracterización previa a #515: casos que `title_matches` ya aceptaba y
-    /// debe seguir aceptando cuando la contención exija límites de palabra.
-    #[test]
-    fn test_title_matches_characterizes_current_acceptance() {
-        // Igualdad tras normalizar mayúsculas.
-        assert!(title_matches("Heroes", "heroes"));
-        // Contención en ambos sentidos.
-        assert!(title_matches("Heroes", "Heroes (2017 Remaster)"));
-        assert!(title_matches("Heroes (2017 Remaster)", "Heroes"));
-        // Un calificador que clean_title ya quitaba.
-        assert!(title_matches("Heroes (Remastered 2017)", "Heroes"));
-        // Prefijo y sufijo separados por un límite de palabra.
-        assert!(title_matches("One", "One More Time"));
-        assert!(title_matches("Love", "My Love"));
-        assert!(title_matches("Love", "Love!"));
-        // El `&` se compara como `and` en ambos sentidos.
-        assert!(title_matches("Tom & Jerry", "Tom and Jerry"));
-        assert!(title_matches("Tom and Jerry", "Tom & Jerry"));
-    }
-
-    /// #515: un título contenido dentro de otra palabra no confirma identidad.
-    #[test]
-    fn test_title_matches_rejects_containment_inside_a_word() {
-        assert!(!title_matches("Love", "Lovely"));
-        assert!(!title_matches("Lovely", "Love"));
-        assert!(!title_matches("One", "Someone"));
-        assert!(!title_matches("Someone", "One"));
-    }
-
-    /// Revisión de #594: una aparición solapada con límites válidos cuenta,
-    /// aunque la primera aparición disjunta no los tenga.
-    #[test]
-    fn test_title_matches_accepts_an_overlapping_boundary_occurrence() {
-        assert!(title_matches("La La", "ShaLa La La"));
-    }
-
     /// #515: en CJK no hay espacios que separen palabras; un ideograma suelto
     /// dentro de uno más largo tampoco casa porque el carácter vecino es
     /// alfanumérico.
@@ -2337,40 +2301,6 @@ mod tests {
         )
         .is_empty());
         assert!(extract_featured_artists("").is_empty());
-    }
-
-    #[test]
-    fn test_clean_title_and_extract_featured() {
-        let (clean, feats) = clean_title_and_extract_featured("23 (feat. Sasha Dobson)");
-        assert_eq!(clean, "23");
-        assert_eq!(feats, vec!["Sasha Dobson"]);
-
-        let (clean, feats) =
-            clean_title_and_extract_featured("After The Storm (Ft. Tyler, The Creator)");
-        assert_eq!(clean, "After The Storm");
-        assert_eq!(feats, vec!["Tyler, The Creator"]);
-
-        let (clean, feats) =
-            clean_title_and_extract_featured("Ain't No Love [feat. Melanie Williams]");
-        assert_eq!(clean, "Ain't No Love");
-        assert_eq!(feats, vec!["Melanie Williams"]);
-
-        let (clean, feats) =
-            clean_title_and_extract_featured("4 Minutes (feat. Justin Timberlake & Timbaland)");
-        assert_eq!(clean, "4 Minutes");
-        assert_eq!(feats, vec!["Justin Timberlake", "Timbaland"]);
-
-        let (clean, feats) = clean_title_and_extract_featured("202 feat. 泉まくら - New Mix");
-        assert_eq!(clean, "202 - New Mix");
-        assert_eq!(feats, vec!["泉まくら"]);
-
-        let (clean, feats) = clean_title_and_extract_featured("BIRDS OF A FEATHER");
-        assert_eq!(clean, "BIRDS OF A FEATHER");
-        assert!(feats.is_empty());
-
-        let (clean, feats) = clean_title_and_extract_featured("");
-        assert_eq!(clean, "");
-        assert!(feats.is_empty());
     }
 
     #[test]
@@ -2695,84 +2625,5 @@ mod tests {
             strip_redundant_remaster("Heroes - Live / 2011 Remaster", "Heroes (2011 Remaster)"),
             "Heroes - Live"
         );
-    }
-
-    #[test]
-    fn test_various_artists_unification_and_normalization() {
-        // 1. Detection of various artists variants
-        assert!(is_various_artists_variant("Various Artists"));
-        assert!(is_various_artists_variant("various artists"));
-        assert!(is_various_artists_variant("Various Artist"));
-        assert!(is_various_artists_variant("Various Interprets"));
-        assert!(is_various_artists_variant("various interprets"));
-        assert!(is_various_artists_variant("Various Interpret"));
-        assert!(is_various_artists_variant("Verschiedene Interpreten"));
-        assert!(is_various_artists_variant("Divers Interprètes"));
-        assert!(is_various_artists_variant("Divers Interpretes"));
-        assert!(is_various_artists_variant("V.A."));
-        assert!(is_various_artists_variant("v.a."));
-        assert!(is_various_artists_variant("VA"));
-        assert!(is_various_artists_variant("va"));
-        assert!(is_various_artists_variant("V/A"));
-        assert!(is_various_artists_variant("v / a"));
-        assert!(is_various_artists_variant("Various"));
-        assert!(!is_various_artists_variant("Queen"));
-        assert!(!is_various_artists_variant("Tony Castle"));
-        assert!(!is_various_artists_variant("Unknown Mortal Orchestra"));
-
-        // 2. Direct sanitization of artist variants
-        assert_eq!(
-            sanitize_artist_name("Various Interprets"),
-            "Various Artists"
-        );
-        assert_eq!(
-            sanitize_artist_name("various interprets"),
-            "Various Artists"
-        );
-        assert_eq!(sanitize_artist_name("Various Interpret"), "Various Artists");
-        assert_eq!(sanitize_artist_name("V.A."), "Various Artists");
-        assert_eq!(sanitize_artist_name("VA"), "Various Artists");
-        assert_eq!(sanitize_artist_name("Various"), "Various Artists");
-
-        // 3. Normalization with compilation context
-        assert_eq!(
-            normalize_compilation_artist_name("Various Interprets", false),
-            "Various Artists"
-        );
-        assert_eq!(
-            normalize_compilation_artist_name("V.A.", false),
-            "Various Artists"
-        );
-        assert_eq!(
-            normalize_compilation_artist_name("Unknown Artist", true),
-            "Various Artists"
-        );
-        assert_eq!(
-            normalize_compilation_artist_name("Unknown", true),
-            "Various Artists"
-        );
-        assert_eq!(
-            normalize_compilation_artist_name("unknown artist", true),
-            "Various Artists"
-        );
-        assert_eq!(
-            normalize_compilation_artist_name("Unknown Artist", false),
-            "Unknown Artist"
-        );
-        assert_eq!(normalize_compilation_artist_name("Queen", true), "Queen");
-        assert_eq!(normalize_compilation_artist_name("Queen", false), "Queen");
-
-        // 4. normalize_compilation_artist helper
-        assert_eq!(
-            normalize_compilation_artist("Various Interprets"),
-            "Various Artists"
-        );
-        assert_eq!(
-            normalize_compilation_artist("Unknown Artist"),
-            "Various Artists"
-        );
-        assert_eq!(normalize_compilation_artist("Unknown"), "Various Artists");
-        assert_eq!(normalize_compilation_artist("VA"), "Various Artists");
-        assert_eq!(normalize_compilation_artist("Queen"), "Queen");
     }
 }

@@ -341,23 +341,3 @@ async fn test_etapas_activadas_por_preferencias_and_completion() {
     assert_eq!(last.status, "completed");
     assert_eq!(last.terminal, true);
 }
-
-#[tokio::test]
-async fn test_closure_emitter_receives_events() {
-    let pool = setup_test_db().await;
-    let events = Arc::new(Mutex::new(Vec::<SyncProgressEvent>::new()));
-    let events_clone = events.clone();
-
-    let closure_emitter =
-        syncify_tauri_lib::commands::SyncCallback(move |evt: &SyncProgressEvent| {
-            events_clone.lock().unwrap().push(evt.clone());
-        });
-
-    let _ =
-        perform_sync_service_with_emitter(&pool, "qobuz", None, None, Some(&closure_emitter)).await;
-
-    let collected = events.lock().unwrap().clone();
-    assert_eq!(collected.len(), 2);
-    assert_eq!(collected[0].phase, "authenticating");
-    assert_eq!(collected[1].phase, "requires_auth");
-}

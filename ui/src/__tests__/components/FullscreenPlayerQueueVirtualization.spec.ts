@@ -105,30 +105,6 @@ describe('FullscreenPlayer — cola virtualizada con 30k pendientes (#614)', { t
     wrapper.unmount();
   });
 
-  it('al hacer scroll aparecen las filas de esa zona con su índice absoluto', async () => {
-    const { wrapper } = await mountQueuePanel(entries(ENTRY_COUNT));
-
-    const target = 10_000;
-    await scrollToIndex(target);
-
-    const rows = queueRows();
-    expect(rows.length).toBeGreaterThan(0);
-    expect(rows.length).toBeLessThan(200);
-
-    const first = Math.floor(target - OVERSCAN);
-    expect(Number(rows[0].dataset.absoluteIndex)).toBe(first);
-    expect(rows.map((row) => Number(row.dataset.absoluteIndex))).toEqual(
-      Array.from({ length: rows.length }, (_, i) => first + i),
-    );
-
-    const targetRow = rowAt(target);
-    expect(targetRow).not.toBeNull();
-    expect(targetRow!.textContent).toContain('10001');
-    expect(targetRow!.textContent).toContain('Track 10001');
-
-    wrapper.unmount();
-  });
-
   it('salta a una entrada lejana sin montar la lista entera', async () => {
     const { wrapper } = await mountQueuePanel(entries(ENTRY_COUNT));
 

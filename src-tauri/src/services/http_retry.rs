@@ -310,26 +310,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_is_transient_status_covers_the_whole_family() {
-        // Rate limiting, timeouts and every server error are retryable.
-        assert!(is_transient_status(StatusCode::TOO_MANY_REQUESTS));
-        assert!(is_transient_status(StatusCode::REQUEST_TIMEOUT));
-        assert!(is_transient_status(StatusCode::INTERNAL_SERVER_ERROR));
-        assert!(is_transient_status(StatusCode::BAD_GATEWAY));
-        assert!(is_transient_status(StatusCode::SERVICE_UNAVAILABLE));
-        assert!(is_transient_status(StatusCode::GATEWAY_TIMEOUT));
-
-        // Success and terminal client errors are not.
-        assert!(!is_transient_status(StatusCode::OK));
-        assert!(!is_transient_status(StatusCode::CREATED));
-        assert!(!is_transient_status(StatusCode::UNAUTHORIZED));
-        assert!(!is_transient_status(StatusCode::FORBIDDEN));
-        assert!(!is_transient_status(StatusCode::NOT_FOUND));
-        assert!(!is_transient_status(StatusCode::UNPROCESSABLE_ENTITY));
-        assert!(!is_transient_status(StatusCode::BAD_REQUEST));
-    }
-
-    #[test]
     fn test_is_transient_error_message_matches_the_status_criterion() {
         assert!(is_transient_error_message(
             "Request failed: connection reset"

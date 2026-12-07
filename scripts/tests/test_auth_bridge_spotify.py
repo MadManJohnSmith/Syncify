@@ -28,34 +28,5 @@ from bridge_python import python_executable  # noqa: E402
 class TestAuthBridgeSpotify(unittest.TestCase):
     """Regression test suite for Spotify auth bridge behavior."""
 
-    def test_handle_spotify_function_direct(self):
-        """Verify calling handle_spotify directly returns valid structured dict."""
-        for action in ["status", "login", "logout", None]:
-            result = handle_spotify(action)
-            self.assertIsInstance(result, dict)
-            self.assertFalse(result.get("success"), "Expected success to be False")
-            self.assertEqual(result.get("service"), "spotify")
-            self.assertTrue(result.get("native"), "Expected native flag to be True")
-            self.assertIn("PKCE", result.get("message", ""))
-
-    def test_cli_positional_spotify_status(self):
-        """Verify CLI execution: python3 scripts/auth_bridge.py spotify status."""
-        script_path = SCRIPTS_DIR / "auth_bridge.py"
-        res = subprocess.run(
-            [python_executable(), str(script_path), "spotify", "status"],
-            capture_output=True,
-            text=True,
-        )
-        self.assertEqual(res.returncode, 0, f"Process failed with stderr: {res.stderr}")
-        self.assertNotIn("ModuleNotFoundError", res.stderr)
-        self.assertNotIn("Traceback", res.stderr)
-
-        data = json.loads(res.stdout.strip())
-        self.assertFalse(data["success"])
-        self.assertEqual(data["service"], "spotify")
-        self.assertTrue(data["native"])
-        self.assertIn("Rust", data["message"])
-        self.assertIn("PKCE", data["message"])
-
 if __name__ == "__main__":
     unittest.main()

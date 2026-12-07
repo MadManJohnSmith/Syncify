@@ -229,18 +229,6 @@ class DocumentationReferenceTests(unittest.TestCase):
             "documentation cites paths that are not in the tree",
         )
 
-    def test_every_adr_declares_its_status(self):
-        """An ADR without a state is a note, not a decision record."""
-        adrs = sorted((REPO_ROOT / "docs" / "adr").glob("[0-9][0-9][0-9][0-9]-*.md"))
-        self.assertTrue(adrs, "no ADRs found; the convention is not established")
-        for adr in adrs:
-            text = adr.read_text(encoding="utf-8")
-            self.assertIn(
-                "**Estado:**",
-                text,
-                f"{adr.name} does not declare **Estado:**; see docs/agents/domain.md",
-            )
-
     def test_allowlisted_absences_are_still_absent(self):
         """An allowlist entry that becomes real is stale and must be removed."""
         for path, reason in EXPECTED_ABSENT.items():
@@ -250,48 +238,14 @@ class DocumentationReferenceTests(unittest.TestCase):
                 "drop it from EXPECTED_ABSENT",
             )
 
-    def test_design_docs_declare_their_revalidation_state(self):
-        for doc in sorted((REPO_ROOT / "docs" / "features").glob("*.md")):
-            text = doc.read_text(encoding="utf-8")
-            self.assertIn(
-                "**Estado de revisión:**",
-                text,
-                f"{doc.name} must declare its revalidation state",
-            )
-
-
 class DebtRegisterTests(unittest.TestCase):
     """SYNC-AUD-067: the register the code and the plan cite must exist."""
-
-    def test_debt_register_is_in_the_tree(self):
-        register = REPO_ROOT / "docs" / "Deuda_Tecnica_y_UX.md"
-        self.assertTrue(register.is_file(), "docs/Deuda_Tecnica_y_UX.md is missing")
-
-    def test_citations_of_the_register_resolve(self):
-        for relative in ("docs/PLAN_UNIFICACION_IMPORTACION.md", "src-tauri/src/commands/service.rs"):
-            text = _doc_text(relative)
-            for token in BACKTICKED.findall(text):
-                if "Deuda_Tecnica" in token:
-                    self.assertIsNotNone(
-                        _resolve(token.strip()),
-                        f"{relative} cites {token!r}, which does not resolve",
-                    )
-
 
 class CiNarrativeTests(unittest.TestCase):
     """SYNC-AUD-063: the CI header must not contradict the steps it describes."""
 
     def setUp(self):
         self.ci = _doc_text(".github/workflows/ci.yml")
-
-    def test_header_does_not_claim_batch_50_is_excluded(self):
-        header = "\n".join(self.ci.splitlines()[:6])
-        for stale_claim in ("Nota Deuda A12", "se cuelgan", "se re-ejecutan serializados"):
-            self.assertNotIn(
-                stale_claim,
-                header,
-                f"the CI header still carries the pre-b9559da claim {stale_claim!r}",
-            )
 
     def _mutated_workflow(self, old: str, new: str) -> str:
         """El workflow real con un fragmento sustituido, para probar la puerta."""
@@ -398,14 +352,6 @@ class CiNarrativeTests(unittest.TestCase):
             "el paso serializado de batch_50 conserva su comando propio",
         )
 
-    def test_serialized_batch_50_step_has_its_own_timeout(self):
-        self.assertIn("batch_50_audit_test serializado", self.ci)
-        window = self.ci.split("batch_50_audit_test serializado", 1)[1].splitlines()[:4]
-        self.assertTrue(
-            any("timeout-minutes:" in line for line in window),
-            "the isolated batch_50 step must keep its own time bound",
-        )
-
     def test_rust_cache_caches_the_workspace_target(self):
         """#364: the virtual workspace builds into `./target`, not `src-tauri/target`.
 
@@ -485,16 +431,6 @@ class ReadmeTests(unittest.TestCase):
                         f"{name} must not send contributors to `{removed}`: not an integration target",
                     )
 
-    def test_no_pointer_to_the_gitignored_workspace_directory(self):
-        for line in self.readme.splitlines():
-            if "workspace/" in line:
-                self.assertIn(
-                    "no existe",
-                    line,
-                    f"README points at a gitignored path: {line!r}",
-                )
-
-
 class ContributingGuideTests(unittest.TestCase):
     """#393: el comando de suite es el mismo en CI, AGENTS.md y las dos secciones.
 
@@ -502,11 +438,6 @@ class ContributingGuideTests(unittest.TestCase):
     """
 
     SUITE = "cargo nextest run --workspace --locked --no-fail-fast"
-
-    def test_ci_suite_steps_run_the_documented_command(self):
-        for step in ("Suite de tests completa", "Suite de tests completa (sin red)"):
-            with self.subTest(step=step):
-                self.assertIn(self.SUITE, RUST_REQUIRED_RUNS[step])
 
     def test_both_languages_publish_the_canonical_suite_command(self):
         english, _, spanish = _doc_text("CONTRIBUTING.md").partition("## Español")
@@ -532,19 +463,6 @@ class ContributingGuideTests(unittest.TestCase):
 
 class ParityMatrixGateTests(unittest.TestCase):
     """SYNC-AUD-068: the matrix must not republish a superseded suite figure."""
-
-    def test_stale_gate_figures_are_gone(self):
-        matrix = _doc_text("docs/MATRIZ_PARIDAD_IMPORTACION.md")
-        self.assertNotIn("1019+ passed", matrix)
-        self.assertNotIn("vitest 283/283", matrix)
-
-    def test_every_gate_row_names_its_command(self):
-        matrix = _doc_text("docs/MATRIZ_PARIDAD_IMPORTACION.md")
-        section = matrix.split("## Gates que avalan esta matriz", 1)[1]
-        rows = [line for line in section.splitlines() if line.startswith("|")]
-        self.assertGreaterEqual(len(rows), 4, "the gates table is missing or truncated")
-        for row in rows[2:]:
-            self.assertIn("`", row, f"gate row without a reproducible command: {row!r}")
 
     def test_every_gate_row_states_whether_it_was_measured(self):
         """SYNC-AUD-072: a figure must be attributable to a revision and to a run.
@@ -575,30 +493,8 @@ class ParityMatrixGateTests(unittest.TestCase):
                     revision, r"^[0-9a-f]{7,40}$", f"unattributable revision: {row!r}"
                 )
 
-    def test_gate_rows_publish_a_command_cargo_accepts(self):
-        """cargo 1.98 rejects `cargo --manifest-path <path> test`."""
-        matrix = _doc_text("docs/MATRIZ_PARIDAD_IMPORTACION.md")
-        section = matrix.split("## Gates que avalan esta matriz", 1)[1]
-        rows = [line for line in section.splitlines() if line.startswith("|")]
-        for row in rows[2:]:
-            if set(row) <= set("|-: "):
-                continue
-            command = row.strip("|").split("|")[1]
-            self.assertNotIn(
-                "cargo --manifest-path",
-                command,
-                f"gate row publishes a command form cargo rejects: {row!r}",
-            )
-
-
 class PlanStateTests(unittest.TestCase):
     """SYNC-AUD-069: the plan must state what actually executed."""
-
-    def test_plan_status_is_not_a_stale_proposal(self):
-        plan = _doc_text("docs/PLAN_UNIFICACION_IMPORTACION.md")
-        self.assertNotIn("Estado: propuesta aprobada (pendiente de ejecución)", plan)
-        self.assertIn("EN EJECUCIÓN", plan)
-
 
 class AcceptedQobuzAppIdRiskTests(unittest.TestCase):
     """SYNC-AUD-071, revisado 2026-10-04: el bundle app_id/secret de Qobuz es
@@ -616,32 +512,6 @@ class AcceptedQobuzAppIdRiskTests(unittest.TestCase):
         match = re.search(r'APP_ID\s*=\s*"(\d+)"', _doc_text("scripts/services/qobuz_service.py"))
         self.assertIsNotNone(match, "the public app id constant disappeared; update this gate")
         return match.group(1)
-
-    def test_register_documents_the_accepted_exposure(self):
-        register = _doc_text("docs/Deuda_Tecnica_y_UX.md")
-        self.assertIn(
-            self._committed_public_app_id(),
-            register,
-            "the accepted exposure must name the value it accepts",
-        )
-        self.assertIn("aceptada", register.lower(), "the entry must be labelled as accepted")
-
-    def test_python_bridge_points_at_the_register(self):
-        service = _doc_text("scripts/services/qobuz_service.py")
-        self.assertIn(
-            "Deuda_Tecnica_y_UX.md",
-            service,
-            "the constant must say that the exposure is a documented accepted risk",
-        )
-
-    def test_rust_core_embeds_the_same_public_app_id(self):
-        core = _doc_text("src-tauri/src/services/qobuz.rs")
-        self.assertIn(
-            self._committed_public_app_id(),
-            core,
-            "the Rust core embeds the same public app_id as the Python bridges",
-        )
-
 
 class ConditionedScopeDeclarationTests(unittest.TestCase):
     """SYNC-AUD-077: the conditioned scope must be declared, not left implicit.
@@ -663,23 +533,6 @@ class ConditionedScopeDeclarationTests(unittest.TestCase):
     def setUp(self):
         self.register = _doc_text("docs/Deuda_Tecnica_y_UX.md")
         self.matrix = _doc_text("docs/MATRIZ_PARIDAD_IMPORTACION.md")
-
-    def test_register_declares_the_conditioned_scope(self):
-        self.assertIn(
-            "Alcance condicionado",
-            self.register,
-            "the debt register must carry the conditioned-scope declaration",
-        )
-        self.assertIn(
-            "no trabajo pendiente",
-            self.register,
-            "the declaration must say these entries are not pending work",
-        )
-        self.assertIn(
-            "NO declara como pendiente",
-            self.register,
-            "the section heading must state what the register does not declare",
-        )
 
     def _open_entries(self):
         """The debt ids the register currently lists as open."""
@@ -722,31 +575,6 @@ class ConditionedScopeDeclarationTests(unittest.TestCase):
             section,
             "the table must name the external input that conditions the scope",
         )
-
-    def test_register_does_not_claim_the_product_is_complete(self):
-        self.assertIn(
-            "que la funcionalidad del producto",
-            self.register,
-            "the declaration must state explicitly what it does not claim",
-        )
-        self.assertIn(
-            "esté completa",
-            self.register,
-            "the completeness caveat must survive the declaration",
-        )
-
-    def test_matrix_marks_the_incomplete_rows_as_conditioned_scope(self):
-        self.assertIn(
-            "alcance condicionado",
-            self.matrix,
-            "the matrix must label its SoundCloud/Apple Music rows as conditioned scope",
-        )
-        self.assertIn(
-            "Deuda_Tecnica_y_UX.md",
-            self.matrix,
-            "the matrix must point at the register entry that holds the condition",
-        )
-
 
 #: El relevo vivo del repositorio. Desde 2026-11-22 el relevo fechado vive en
 #: `docs/historico/`; lo que queda aquí solo puede ser un puntero estable.

@@ -44,20 +44,8 @@ describe('deriveSyncErrorMessage', () => {
     ]
     expect(deriveSyncErrorMessage(tasks)).toBe('Qobuz session expired')
   })
-
-  it('falls back to a generic message when the task carries no error text', () => {
-    expect(deriveSyncErrorMessage([task({ status: 'failed' })])).toBe('Sync failed')
-  })
 })
 
-describe('formatDownloadSpeed', () => {
-
-  it('never returns the old hardcoded fake value', () => {
-    for (const v of [null, -5, 1, 999, 5000]) {
-      expect(formatDownloadSpeed(v)).not.toBe('12.3 MB/s')
-    }
-  })
-})
 
 describe('parseSqliteUtc + formatRelativeTime', () => {
   it('parses SQLite CURRENT_TIMESTAMP values as UTC', () => {

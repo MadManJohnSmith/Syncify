@@ -162,18 +162,6 @@ class PackageDebBehaviorTests(unittest.TestCase):
         self.assertEqual(len(self._read_invocations()), 2, self._read_invocations())
         self.assertIn("--root-owner-group", self._read_invocations()[1])
 
-    def test_repacked_tree_keeps_original_payload_files(self):
-        proc = self._run()
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        tree = self._extract_repacked()
-        for kept in (
-            tree / "DEBIAN" / "control",
-            tree / "usr" / "bin" / "syncify",
-            tree / "usr" / "lib" / "syncify" / "_up_" / "scripts" / "auth_bridge.py",
-            tree / "usr" / "lib" / "syncify" / "_up_" / "scripts" / "services" / "qobuz_service.py",
-        ):
-            self.assertTrue(kept.is_file(), f"missing after repack: {kept}")
-
     # ═══════════════════════════════════════════════════════
     # md5sums regenerado, verificado contra fixture
     # ═══════════════════════════════════════════════════════

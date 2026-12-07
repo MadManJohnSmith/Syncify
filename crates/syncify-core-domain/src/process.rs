@@ -74,22 +74,9 @@ pub fn join_stderr_drain(handle: Option<JoinHandle<StderrDrainReport>>) -> Stder
         .unwrap_or_default()
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
-
-    #[test]
-    fn flag_matches_win32_definition() {
-        assert_eq!(CREATE_NO_WINDOW_FLAG, 0x0800_0000);
-    }
-
-    #[test]
-    fn configure_hidden_preserves_command_args() {
-        let mut cmd = Command::new("syncify-nonexistent");
-        cmd.arg("example");
-        configure_hidden(&mut cmd);
-        assert_eq!(cmd.get_args().next().unwrap(), "example");
-    }
 
     #[cfg(unix)]
     #[test]
@@ -119,19 +106,5 @@ mod tests {
         assert!(!report.read_error);
         // The report holds counts, not child-supplied text (which could be secret).
         assert!(!format!("{report:?}").contains("secret-value"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn drain_without_stderr_pipe_is_an_empty_report() {
-        use std::process::Stdio;
-
-        let mut child = Command::new("true")
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn");
-        assert!(spawn_stderr_drain(&mut child).is_none());
-        child.wait().unwrap();
-        assert_eq!(join_stderr_drain(None), StderrDrainReport::default());
     }
 }

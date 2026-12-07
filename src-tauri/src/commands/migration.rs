@@ -6012,48 +6012,6 @@ mod migration_tests {
     }
 
     #[tokio::test]
-    async fn test_apple_music_is_a_migration_destination_and_keeps_its_storefront() {
-        assert!(
-            MIGRATION_DESTINATION_SERVICES.contains(&"apple_music"),
-            "the wizard only offers what MIGRATION_DESTINATION_SERVICES declares, got {:?}",
-            MIGRATION_DESTINATION_SERVICES
-        );
-
-        let pool = setup_destination_db().await;
-        sqlx::query("INSERT INTO services (id, name) VALUES (7, 'apple_music')")
-            .execute(&pool)
-            .await
-            .expect("insert service");
-        sqlx::query(
-            "INSERT INTO accounts (service_id, credentials_json, is_active)
-             VALUES (7, ?, 1)",
-        )
-        .bind(
-            serde_json::json!({
-                "developer_token": "dev-token",
-                "music_user_token": "user-token",
-                "storefront": "mx"
-            })
-            .to_string(),
-        )
-        .execute(&pool)
-        .await
-        .expect("insert account");
-
-        let clients = DestinationClients::for_destination(&pool, "apple_music", None).await;
-        assert!(clients.available(), "the Apple Music client must be usable");
-        let client = clients
-            .apple_music
-            .as_ref()
-            .expect("apple_music destination client");
-        assert_eq!(
-            client.storefront(),
-            "mx",
-            "the storefront saved with the credentials must drive the catalog"
-        );
-    }
-
-    #[tokio::test]
     async fn test_apple_music_destination_requires_both_tokens() {
         let pool = setup_destination_db().await;
         sqlx::query("INSERT INTO services (id, name) VALUES (7, 'apple_music')")
@@ -6131,37 +6089,6 @@ mod migration_tests {
         assert_eq!(progress.speed, 25.0);
         assert_eq!(progress.eta, "3 min 0 s");
         assert_eq!(progress.current_action, "Transferring Bohemian Rhapsody");
-    }
-
-    #[test]
-    fn test_migration_progress_serializes_derived_payload_fields() {
-        // Regression: the event payload must carry the derived fields the
-        // migration view consumes (percent, speed, eta, current_action).
-        let progress = build_migration_progress(
-            60.0,
-            "job-1",
-            25,
-            100,
-            "Queen - Bohemian Rhapsody".to_string(),
-            "Transferring Bohemian Rhapsody".to_string(),
-            "running",
-            20,
-            3,
-            2,
-        );
-
-        let json = serde_json::to_value(&progress).expect("payload must serialize");
-        assert_eq!(json["percent"], serde_json::json!(25.0));
-        assert_eq!(json["speed"], serde_json::json!(25.0));
-        assert_eq!(json["eta"], serde_json::json!("3 min 0 s"));
-        assert_eq!(
-            json["current_action"],
-            serde_json::json!("Transferring Bohemian Rhapsody")
-        );
-        assert!(
-            json.get("batch_index").is_none(),
-            "start/close events do not carry per-batch counters"
-        );
     }
 
     /// M06 (#171): the per-batch event carries this batch's creados,

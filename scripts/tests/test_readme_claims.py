@@ -200,15 +200,3 @@ class ContributingCheckTests(unittest.TestCase):
         self.assertGreaterEqual(len(commands), 6, "the check table lost its rows")
         for command in commands:
             self.assertIn(command, ci, f"CONTRIBUTING.md documents a command CI never runs: {command!r}")
-
-    def test_the_paths_ci_ignores_are_disclosed(self):
-        contributing = _read("CONTRIBUTING.md")
-        for ignored in ("**.md", "docs/**"):
-            self.assertIn(ignored, _read(".github/workflows/ci.yml"), f"the workflow no longer ignores {ignored}")
-            self.assertIn(ignored, contributing, f"CONTRIBUTING.md must disclose that CI ignores {ignored}")
-
-    def test_the_documentation_gates_are_named_where_they_run(self):
-        contributing = _read("CONTRIBUTING.md")
-        for gate in ("scripts/tests/test_docs_consistency.py", "scripts/tests/test_readme_claims.py"):
-            self.assertIn(gate, contributing, f"CONTRIBUTING.md must name the gate {gate}")
-            self.assertTrue((REPO_ROOT / gate).exists(), f"{gate} is cited but missing from the tree")

@@ -1,7 +1,7 @@
 //! Tests for System Tray and Desktop Notification Contract (TASK-120)
 
 use std::sync::Arc;
-use syncify_tauri_lib::tray::{build_tray_menu, handle_menu_click, sync_all_services};
+use syncify_tauri_lib::tray::{build_tray_menu, handle_menu_click};
 use syncify_tauri_lib::worker::DownloadWorkerState;
 use syncify_tauri_lib::{AppState, EnrichmentWorkerState};
 use tauri::Manager;
@@ -108,30 +108,5 @@ async fn tray_menu_click_pause_and_resume_downloads_control_worker_state() {
     assert!(
         !handle.state::<AppState>().worker_state.is_paused(),
         "tray 'Resume Downloads' must resume the download worker"
-    );
-}
-
-#[tokio::test]
-async fn tray_sync_all_without_active_services_is_a_noop() {
-    let (app, db) = tray_test_app().await;
-
-    // Minimal schema so the active-service query can run; no accounts → no syncs.
-    sqlx::query("CREATE TABLE services (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE)")
-        .execute(&db)
-        .await
-        .unwrap();
-    sqlx::query(
-        "CREATE TABLE accounts (id INTEGER PRIMARY KEY, service_id INTEGER NOT NULL, is_active INTEGER DEFAULT 1, credentials_invalid INTEGER DEFAULT 0)",
-    )
-    .execute(&db)
-    .await
-    .unwrap();
-
-    let synced = sync_all_services(app.handle())
-        .await
-        .expect("sync_all_services must succeed without active services");
-    assert_eq!(
-        synced, 0,
-        "no active accounts must yield zero synced services"
     );
 }

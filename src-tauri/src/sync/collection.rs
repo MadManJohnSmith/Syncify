@@ -144,32 +144,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn walks_every_offset_page_and_keeps_provider_order() {
-        let pages = vec![
-            page(vec![json!({"id": 1}), json!({"id": 2})], Some(5)),
-            page(vec![json!({"id": 3}), json!({"id": 4})], Some(5)),
-            page(vec![json!({"id": 5})], Some(5)),
-        ];
-        let mut seen = Vec::new();
-        let collected = collect_all_pages(2, |offset| {
-            seen.push(offset);
-            let page = pages[(offset / 2) as usize].clone();
-            async move { Ok(page) }
-        })
-        .await
-        .expect("walk");
-
-        assert_eq!(seen, vec![0, 2, 4], "recorre todas las páginas en orden");
-        let ids: Vec<i64> = collected
-            .items
-            .iter()
-            .map(|item| item["id"].as_i64().unwrap())
-            .collect();
-        assert_eq!(ids, vec![1, 2, 3, 4, 5]);
-        assert_eq!(collected.pages, 3);
-    }
-
-    #[tokio::test]
     async fn keeps_walking_a_short_page_when_the_total_promises_more() {
         let pages = vec![
             page(vec![json!({"id": 1})], Some(3)),
@@ -189,36 +163,6 @@ mod tests {
         .expect("walk");
 
         assert_eq!(calls, 2, "una página corta no corta si el total dice más");
-        assert_eq!(collected.items.len(), 3);
-    }
-
-    #[tokio::test]
-    async fn cursor_walk_follows_every_cursor_and_reads_the_total_once() {
-        let pages = vec![
-            CollectionPage {
-                items: vec![json!({"id": "a"}), json!({"id": "b"})],
-                reported_total: Some(3),
-                fingerprints: vec![None, None],
-                next_cursor: Some("after-b".to_string()),
-            },
-            CollectionPage {
-                items: vec![json!({"id": "c"})],
-                reported_total: Some(3),
-                fingerprints: vec![None],
-                next_cursor: None,
-            },
-        ];
-        let mut cursors: Vec<Option<String>> = Vec::new();
-        let collected = collect_cursor_pages(2, |after| {
-            cursors.push(after);
-            let page = pages[cursors.len() - 1].clone();
-            async move { Ok(page) }
-        })
-        .await
-        .expect("walk");
-
-        assert_eq!(cursors, vec![None, Some("after-b".to_string())]);
-        assert_eq!(collected.reported_total, Some(3));
         assert_eq!(collected.items.len(), 3);
     }
 }

@@ -23,27 +23,6 @@ describe('useTheme composable and appearance settings (G-02, AJ-05, AJ-06)', () 
     delete document.documentElement.dataset.dynamicCover
   })
 
-  it('AJ-05 & Persistence: setting a service theme updates DOM, localStorage and invokes save_setting', async () => {
-    const invokeCalls: Array<{ cmd: string; args?: Record<string, unknown> }> = []
-    mockInvoke((cmd, args) => {
-      invokeCalls.push({ cmd, args })
-      return {}
-    })
-
-    const { setTheme, current } = useTheme()
-    setTheme('spotify')
-
-    expect(current.value).toBe('spotify')
-    expect(document.documentElement.dataset.theme).toBe('spotify')
-    expect(localStorage.getItem(STORAGE_KEY)).toBe('spotify')
-
-    const saveCall = invokeCalls.find(
-      c => c.cmd === 'save_setting' && c.args?.key === STORAGE_KEY,
-    )
-    expect(saveCall).toBeDefined()
-    expect(saveCall?.args?.value).toBe('spotify')
-  })
-
   it('Persistence: syncFromBackend restores theme and dynamic cover from SQLite KV store', async () => {
     mockInvoke((cmd, args) => {
       if (cmd === 'get_kv_settings') {

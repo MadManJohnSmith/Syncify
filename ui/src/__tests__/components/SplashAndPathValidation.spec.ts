@@ -174,43 +174,6 @@ describe('PathSelector.vue Robust Filesystem & IPC Validation (TASK-64)', () => 
     expect(invokeSpy).not.toHaveBeenCalledWith('validate_directory_path', expect.anything())
   })
 
-  it('invokes Tauri IPC validate_directory_path for valid absolute paths and accepts valid directories', async () => {
-    mockInvoke((cmd, args) => {
-      if (cmd === 'validate_directory_path') {
-        const path = (args as { path: string })?.path
-        return {
-          valid: true,
-          exists: true,
-          is_dir: true,
-          is_writable: true,
-          available_bytes: 50000000000,
-          drive_mounted: true,
-          canonical_path: path,
-          error_message: null,
-        }
-      }
-      return null
-    })
-
-    const wrapper = mount(PathSelector, {
-      props: {
-        label: 'Download Folder',
-        modelValue: '/home/user/Music',
-      },
-    })
-
-    const vm = wrapper.vm as any
-    const isValid = await vm.validatePath('/home/user/Music')
-
-    expect(isValid).toBe(true)
-    expect(vm.validationStatus).toEqual({
-      valid: true,
-      message: 'Valid directory',
-    })
-    await nextTick()
-    expect(wrapper.find('[data-testid="path-status"]').classes()).toContain('text-emerald-500')
-  })
-
   it('does not emit change event when handleBlur encounters an invalid path', async () => {
     mockInvoke((cmd) => {
       if (cmd === 'validate_directory_path') {

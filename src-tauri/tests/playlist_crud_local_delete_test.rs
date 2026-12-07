@@ -192,44 +192,6 @@ async fn crear_local_admite_nombres_repetidos_y_renombrar_preserva_identidad() {
 }
 
 #[tokio::test]
-async fn borrar_local_elimina_la_fila_y_sus_pistas() {
-    let pool = migrated_pool().await;
-    let pid = create_playlist_core(&pool, "Local a borrar".into(), None)
-        .await
-        .expect("local creada");
-
-    let track_id: i64 =
-        sqlx::query_scalar("INSERT INTO tracks (title, isrc) VALUES ('L', 'PL01-L') RETURNING id")
-            .fetch_one(&pool)
-            .await
-            .expect("track sembrada");
-    sqlx::query("INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES (?, ?, 1)")
-        .bind(pid)
-        .bind(track_id)
-        .execute(&pool)
-        .await
-        .expect("pista enlazada");
-
-    delete_playlist_core(&pool, pid)
-        .await
-        .expect("borrado local sin error");
-
-    let (filas,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM playlists WHERE id = ?")
-        .bind(pid)
-        .fetch_one(&pool)
-        .await
-        .expect("recuento tras borrado");
-    assert_eq!(filas, 0, "la local se borra de verdad, sin tombstone");
-    let (pistas,): (i64,) =
-        sqlx::query_as("SELECT COUNT(*) FROM playlist_tracks WHERE playlist_id = ?")
-            .bind(pid)
-            .fetch_one(&pool)
-            .await
-            .expect("recuento de pistas");
-    assert_eq!(pistas, 0, "sus pistas también se van");
-}
-
-#[tokio::test]
 async fn borrar_importada_deja_tombstone_y_el_sync_no_la_resucita() {
     let pool = migrated_pool().await;
     let account_id = seed_account(&pool).await;

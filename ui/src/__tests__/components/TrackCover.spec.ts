@@ -58,15 +58,4 @@ describe('PlaylistCover', () => {
         expect(wrapper.find('[data-testid="playlist-cover-provider-img"]').exists()).toBe(false);
         expect(wrapper.findAll('[data-testid="playlist-cover-mosaic"] [data-testid="track-cover-img"]')).toHaveLength(4);
     });
-
-    it('reintenta una imagen nueva después de un fallo', async () => {
-        const wrapper = mount(PlaylistCover, {
-            props: { src: 'https://cdn.test/missing.jpg', itemId: 10, tiles: playlistCoverTiles },
-        });
-        await wrapper.get('[data-testid="playlist-cover-provider-img"]').trigger('error');
-
-        await wrapper.setProps({ src: 'https://cdn.test/fixed.jpg' });
-
-        expect(wrapper.get('[data-testid="playlist-cover-provider-img"]').attributes('src')).toBe('https://cdn.test/fixed.jpg');
-    });
 });

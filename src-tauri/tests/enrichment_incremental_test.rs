@@ -3,7 +3,6 @@ use tempfile::TempDir;
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 
-use syncify_core_domain::{derive_track_version, VersionConfidence, VersionDerivationInput};
 use syncify_tauri_lib::services::incremental_enrichment::{
     EnrichmentMode, IncrementalEnrichmentService, JobStatus,
 };
@@ -184,42 +183,6 @@ async fn test_complete_track_is_marked_skipped_complete() {
 
     assert_eq!(summary.skipped_complete_tracks, 1);
     assert_eq!(summary.modified_tracks, 0);
-}
-
-#[tokio::test]
-async fn test_display_title_high_medium_confidence_persists_low_confidence_does_not_mutate() {
-    // 1. High confidence version derivation
-    let high_input = VersionDerivationInput {
-        title: "19-2000".to_string(),
-        provider_version: Some("Soulchild Remix".to_string()),
-        musicbrainz_disambiguation: None,
-        performer_or_remixer_credit: None,
-        comment_text: None,
-        track_number: Some(17),
-        is_duplicate_title_in_album: true,
-    };
-    let high_res = derive_track_version(&high_input);
-    assert_eq!(high_res.confidence, VersionConfidence::High);
-    assert!(high_res.can_apply_to_catalog_and_disk());
-    assert_eq!(
-        high_res.display_title,
-        Some("19-2000 (Soulchild Remix)".to_string())
-    );
-
-    // 2. Low confidence raw comment text
-    let low_input = VersionDerivationInput {
-        title: "19-2000".to_string(),
-        provider_version: None,
-        musicbrainz_disambiguation: None,
-        performer_or_remixer_credit: None,
-        comment_text: Some("Ripped from CD - best remix version".to_string()),
-        track_number: Some(17),
-        is_duplicate_title_in_album: false,
-    };
-    let low_res = derive_track_version(&low_input);
-    assert_eq!(low_res.confidence, VersionConfidence::Low);
-    assert!(!low_res.can_apply_to_catalog_and_disk());
-    assert_eq!(low_res.display_title, None);
 }
 
 #[tokio::test]

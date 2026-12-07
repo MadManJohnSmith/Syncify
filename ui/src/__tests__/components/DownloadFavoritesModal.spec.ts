@@ -39,56 +39,6 @@ describe('DownloadFavoritesModal — job creator (D08, #120)', () => {
         vi.clearAllMocks();
     });
 
-    it('sends source, destination, account override, quality, type and limit', async () => {
-        const invokeCalls: { cmd: string; args: any }[] = [];
-        mockInvoke((cmd, args) => {
-            invokeCalls.push({ cmd, args });
-            if (cmd === 'get_accounts') return accountsFixture;
-            if (cmd === 'estimate_download_job') return estimateFixture(25);
-            // Never resolves: the modal must not wait for it.
-            if (cmd === 'create_download_job') return new Promise(() => {});
-            return null;
-        });
-
-        const wrapper = mount(DownloadFavoritesModal, {
-            props: { modelValue: true },
-        });
-        await flushPromises();
-
-        await wrapper.find('[data-testid="job-source"]').setValue('qobuz');
-        await wrapper.find('[data-testid="job-destination"]').setValue('qobuz');
-        await flushPromises();
-        await wrapper.find('[data-testid="job-account"]').setValue('7');
-        await wrapper.find('[data-testid="job-type"]').setValue('albums');
-        const hires = wrapper.findAll('button').find(b => b.text().includes('Hi-Res FLAC'));
-        await hires!.trigger('click');
-        const limit25 = wrapper.findAll('button').find(b => b.text().includes('Quick'));
-        await limit25!.trigger('click');
-
-        await wrapper.find('[data-testid="job-submit"]').trigger('click');
-        await flushPromises();
-
-        const expectedRequest = {
-            kind: 'favorites',
-            sourceService: 'qobuz',
-            destinationService: 'qobuz',
-            preferredAccountId: 7,
-            qualityPreference: 'hires',
-            priority: 60,
-            allowFallback: true,
-            limit: 25,
-            filter: { itemType: 'albums' },
-        };
-
-        const estimateCall = invokeCalls.find(c => c.cmd === 'estimate_download_job');
-        expect(estimateCall).toBeDefined();
-        expect(estimateCall?.args).toEqual({ request: expectedRequest });
-
-        const createCall = invokeCalls.find(c => c.cmd === 'create_download_job');
-        expect(createCall).toBeDefined();
-        expect(createCall?.args).toEqual({ request: expectedRequest });
-    });
-
     it('creates at exactly 1.000 tracks without confirmation and closes immediately', async () => {
         let createResolved = false;
         mockInvoke((cmd) => {

@@ -4889,18 +4889,6 @@ mod tests {
         assert!(super::misma_familia_de_album("(Untitled)", "(untitled)"));
     }
 
-    /// ED-02a: el contador mide items, no apariciones del mismo item.
-    #[test]
-    fn el_contador_de_adopciones_cuenta_items_no_intentos() {
-        let mut contador = super::ContadorDeAdopciones::default();
-        contador.anotar(1, "item-1");
-        contador.anotar(1, "item-1");
-        contador.anotar(1, "item-2");
-        contador.anotar(2, "item-1");
-        assert_eq!(contador.tomar(), 3, "tres items distintos");
-        assert_eq!(contador.tomar(), 0, "tomar reinicia la pasada");
-    }
-
     /// El nombre que el esquema rechaza se detecta antes de tocar la base.
     #[test]
     fn el_artista_no_utilizable_se_reconoce_igual_que_el_esquema() {

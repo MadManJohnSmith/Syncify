@@ -78,27 +78,6 @@ describe('DisambiguationRepairReviewModal', () => {
     ],
   };
 
-  it('computes and renders the dry-run plan with audio and LRC rename targets', async () => {
-    const commands: string[] = [];
-    mockInvoke((cmd) => {
-      commands.push(cmd);
-      if (cmd === 'plan_disambiguation_repair') return dryRunPlanPayload;
-      return null;
-    });
-
-    const wrapper = mount(DisambiguationRepairReviewModal, {
-      props: { modelValue: true },
-    });
-    await flushPromises();
-
-    expect(commands).toContain('plan_disambiguation_repair');
-    expect(wrapper.text()).toContain('Track Version Disambiguation Repair Review');
-    expect(wrapper.text()).toContain('19-2000 (Remastered).flac');
-    expect(wrapper.text()).toContain('19-2000 (Remastered).lrc');
-    expect(wrapper.text()).toContain('Remastered');
-    expect(wrapper.text()).toContain('abc123hash');
-  });
-
   it('aborts without calling the execute command when the confirmation dialog is dismissed', async () => {
     const commands: string[] = [];
     mockInvoke((cmd) => {

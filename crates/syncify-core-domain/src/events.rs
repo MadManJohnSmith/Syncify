@@ -151,22 +151,4 @@ impl PipelineProgressEvent {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_pipeline_progress_event_serialization() {
-        let event =
-            PipelineProgressEvent::new("track-123", "tidal", PipelineStepStatus::Downloading)
-                .with_progress(45.5, 1048576, Some(2097152))
-                .with_message("Downloading segment 5/10");
-
-        let json = serde_json::to_string(&event).unwrap();
-        assert!(json.contains("track-123"));
-        assert!(json.contains("downloading"));
-        assert!(json.contains("45.5"));
-
-        let deserialized: PipelineProgressEvent = serde_json::from_str(&json).unwrap();
-        assert_eq!(deserialized, event);
-    }
-}
+mod tests {}

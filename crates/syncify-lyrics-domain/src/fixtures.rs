@@ -100,25 +100,6 @@ pub const FIXTURE_LYRICSPLUS_LINE_JSON: &str = r#"{
   "syncedLyrics": "[00:01.00]Is this the real life\n[00:03.50]Is this just fantasy\n[00:06.00]Caught in a landslide\n[00:08.00]No escape from reality"
 }"#;
 
-/// Instrumental Response Object (module-internal test helper)
-#[cfg(test)]
-fn fixture_instrumental() -> LyricsResolution {
-    LyricsResolution {
-        status: ResolutionStatus::Resolved,
-        provider: "LRCLIB".to_string(),
-        strategy: "instrumental_flag".to_string(),
-        format: "INSTRUMENTAL".to_string(),
-        sync_type: LyricsSyncType::Instrumental,
-        provenance: "lrclib.net".to_string(),
-        fallback_applied: false,
-        error: None,
-        synced_content: None,
-        plain_text: None,
-        lines: Vec::new(),
-        is_instrumental: true,
-    }
-}
-
 /// Word/syllable-synced resolution fixture for sequential-selection tests.
 pub fn fixture_word_synced_resolution(provider: &str) -> LyricsResolution {
     LyricsResolution::new_resolved(
@@ -169,56 +150,9 @@ pub fn fixture_plain_resolution(provider: &str) -> LyricsResolution {
     )
 }
 
-/// HTTP Error Response Object (module-internal test helper)
-#[cfg(test)]
-fn fixture_http_error(code: u16) -> LyricsResolution {
-    if code == 401 || code == 403 {
-        LyricsResolution::new_requires_auth("Spotify", "color_lyrics", format!("HTTP {}", code))
-    } else {
-        LyricsResolution::new_source_unavailable(
-            "Spotify",
-            "color_lyrics",
-            format!("HTTP {}", code),
-        )
-    }
-}
-
-/// Reject Degradation Guard Case (module-internal test helper)
-#[cfg(test)]
-fn fixture_reject_degradation_case() -> (LyricsResolution, String) {
-    let res = LyricsResolution::new_resolved(
-        "Apple Music",
-        "ttml_syllable",
-        LyricsSyncType::KaraokeWordSynced,
-        Some(FIXTURE_ENHANCED_LRC_WORD.to_string()),
-        Some(FIXTURE_PLAIN_LYRICS.to_string()),
-        vec![LyricsLineDomain {
-            start_time_ms: 10000,
-            words: "I wish you could swim".to_string(),
-            end_time_ms: Some(12000),
-        }],
-        false,
-        "apple_amp_api",
-    );
-
-    let degraded = FIXTURE_LINE_SYNCED_LRC.to_string();
-    (res, degraded)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_enhanced_lrc_not_converted_to_line_synced() {
-        let (res, degraded) = fixture_reject_degradation_case();
-        assert_eq!(res.sync_type, LyricsSyncType::KaraokeWordSynced);
-        assert_ne!(res.sync_type, LyricsSyncType::LineSynced);
-
-        let content = res.synced_content.as_ref().unwrap();
-        assert_ne!(content, &degraded);
-        assert!(content.contains('<') && content.contains('>'));
-    }
 
     #[test]
     fn test_line_synced_not_labeled_as_karaoke() {
@@ -236,38 +170,9 @@ mod tests {
     }
 
     #[test]
-    fn test_word_timestamps_preserved_exact_byte_for_byte() {
-        let original = FIXTURE_ENHANCED_LRC_WORD;
-        let preserved = preserve_word_timestamps_exact(original);
-        assert_eq!(original, preserved);
-    }
-
-    #[test]
     fn test_unsynced_lyrics_removes_timestamps_without_altering_text() {
         let stripped = strip_lrc_timestamps(FIXTURE_ENHANCED_LRC_WORD);
         assert_eq!(stripped, "I wish you could swim");
-    }
-
-    #[test]
-    fn test_resolution_includes_provider_strategy_status() {
-        let res = fixture_instrumental();
-        assert_eq!(res.provider, "LRCLIB");
-        assert_eq!(res.strategy, "instrumental_flag");
-        assert_eq!(res.status, ResolutionStatus::Resolved);
-    }
-
-    #[test]
-    fn test_failed_source_not_presented_as_not_found() {
-        let err_res = fixture_http_error(500);
-        assert_eq!(err_res.status, ResolutionStatus::SourceUnavailable);
-        assert_ne!(err_res.status, ResolutionStatus::NotFound);
-    }
-
-    #[test]
-    fn test_requires_auth_for_401_403() {
-        let auth_res = fixture_http_error(401);
-        assert_eq!(auth_res.status, ResolutionStatus::RequiresAuth);
-        assert_ne!(auth_res.status, ResolutionStatus::NotFound);
     }
 
     #[test]

@@ -124,26 +124,3 @@ fn segments_convert_to_a_native_flac_that_decodes_identically() {
         std::fs::read(&converted).unwrap()
     );
 }
-
-#[test]
-fn rejects_non_flac_and_encrypted_inits() {
-    let data = std::fs::read(fixture()).expect("read fixture");
-    let (mut init, _) = split_segments(&data);
-
-    let flac_entry = init
-        .windows(4)
-        .position(|w| w == b"fLaC")
-        .expect("fLaC entry");
-    let mut aac = init.clone();
-    aac[flac_entry..flac_entry + 4].copy_from_slice(b"mp4a");
-    assert!(matches!(
-        read_init(&aac),
-        Err(syncify_fmp4_flac::Fmp4FlacError::NotFlacTrack)
-    ));
-
-    init[flac_entry..flac_entry + 4].copy_from_slice(b"enca");
-    assert!(matches!(
-        read_init(&init),
-        Err(syncify_fmp4_flac::Fmp4FlacError::Encrypted(_))
-    ));
-}

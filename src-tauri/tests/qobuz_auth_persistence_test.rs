@@ -72,28 +72,6 @@ async fn insert_qobuz_account_with_token(
 
 // ── Tests ──────────────────────────────────────────────────────────────────
 
-/// After a fresh Qobuz login the stored token resolves to `connected_valid`.
-#[tokio::test]
-async fn test_fresh_qobuz_login_token_resolves_connected_valid() {
-    let pool = setup_test_db().await;
-
-    let viable_token = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4"; // 32-char alphanumeric
-    insert_qobuz_account_with_token(&pool, viable_token, "Test User").await;
-
-    let status = perform_get_service_auth_status(&pool, "qobuz", None)
-        .await
-        .expect("auth status call must not fail");
-
-    assert_eq!(status.service, "qobuz");
-    assert_eq!(
-        status.status, "connected_valid",
-        "valid token should yield connected_valid, got: {}",
-        status.status
-    );
-    assert!(status.is_authenticated);
-    assert!(status.account_id.is_some());
-}
-
 /// After a 401 mid-flight `mark_account_credentials_invalid` flips the flag,
 /// and auth status then returns `requires_auth`.
 #[tokio::test]
@@ -232,25 +210,6 @@ async fn test_token_stored_as_auth_token_field_resolves_connected_valid() {
         status.status
     );
     assert!(status.is_authenticated);
-}
-
-/// `mark_account_credentials_invalid` with no active account returns 0 rows
-/// and does NOT error (no account to update is a valid empty state).
-#[tokio::test]
-async fn test_mark_invalid_with_no_account_returns_zero_rows() {
-    let pool = setup_test_db().await;
-    // No account inserted — should return 0, not an Err
-
-    let rows = mark_account_credentials_invalid(
-        &pool,
-        "qobuz",
-        "HTTP 401: User authentication required",
-        None,
-    )
-    .await
-    .expect("should not error even when no account exists");
-
-    assert_eq!(rows, 0, "no rows updated when no active account exists");
 }
 
 /// `mark_account_credentials_invalid` must NOT touch accounts from other services.

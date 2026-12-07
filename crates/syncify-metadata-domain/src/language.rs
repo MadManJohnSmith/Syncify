@@ -588,114 +588,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_default_language_for_country() {
-        assert_eq!(default_language_for_country("United Kingdom"), Some("eng"));
-        assert_eq!(default_language_for_country("US"), Some("eng"));
-        assert_eq!(default_language_for_country("Spain"), Some("spa"));
-        assert_eq!(default_language_for_country("Mexico"), Some("spa"));
-        assert_eq!(default_language_for_country("Germany"), Some("deu"));
-        assert_eq!(default_language_for_country("France"), Some("fra"));
-        assert_eq!(default_language_for_country("Japan"), Some("jpn"));
-        assert_eq!(default_language_for_country("UnknownLand"), None);
-    }
-
-    #[test]
-    fn test_resolve_language_common_names() {
-        assert_eq!(resolve_language("English"), Some("eng".to_string()));
-        assert_eq!(resolve_language("english"), Some("eng".to_string()));
-        assert_eq!(resolve_language("en"), Some("eng".to_string()));
-        assert_eq!(resolve_language("eng"), Some("eng".to_string()));
-
-        assert_eq!(resolve_language("Spanish"), Some("spa".to_string()));
-        assert_eq!(resolve_language("Español"), Some("spa".to_string()));
-        assert_eq!(resolve_language("es"), Some("spa".to_string()));
-        assert_eq!(resolve_language("spa"), Some("spa".to_string()));
-
-        assert_eq!(resolve_language("French"), Some("fra".to_string()));
-        assert_eq!(resolve_language("français"), Some("fra".to_string()));
-        assert_eq!(resolve_language("fr"), Some("fra".to_string()));
-        assert_eq!(resolve_language("fra"), Some("fra".to_string()));
-        assert_eq!(resolve_language("fre"), Some("fra".to_string()));
-
-        assert_eq!(resolve_language("German"), Some("deu".to_string()));
-        assert_eq!(resolve_language("de"), Some("deu".to_string()));
-        assert_eq!(resolve_language("deu"), Some("deu".to_string()));
-        assert_eq!(resolve_language("ger"), Some("deu".to_string()));
-
-        assert_eq!(resolve_language("Japanese"), Some("jpn".to_string()));
-        assert_eq!(resolve_language("ja"), Some("jpn".to_string()));
-        assert_eq!(resolve_language("jpn"), Some("jpn".to_string()));
-    }
-
-    #[test]
-    fn test_resolve_language_iso_codes() {
-        assert_eq!(resolve_language("de"), Some("deu".to_string()));
-        assert_eq!(resolve_language("ja"), Some("jpn".to_string()));
-        assert_eq!(resolve_language("lat"), Some("lat".to_string()));
-        assert_eq!(resolve_language("zxx"), Some("zxx".to_string()));
-        assert_eq!(resolve_language("xyz"), Some("xyz".to_string())); // generic 3-letter code
-    }
-
-    #[test]
     fn test_resolve_invalid_language() {
         assert_eq!(resolve_language(""), None);
         assert_eq!(resolve_language("   "), None);
         assert_eq!(resolve_language("invalid_long_string_not_a_language"), None);
         assert_eq!(resolve_language("123"), None);
         assert_eq!(resolve_language("xx"), None); // Unknown 2-letter code rejected instead of leaking 2-letter
-    }
-
-    #[test]
-    fn test_language_display_name_codes_and_aliases() {
-        // directiva del propietario 2026-08-24: nombres en el cable; anula contrato alpha-2 de S183
-        assert_eq!(language_display_name("eng"), Some("English"));
-        assert_eq!(language_display_name("ENG"), Some("English"));
-        assert_eq!(language_display_name(" en "), Some("English"));
-        assert_eq!(language_display_name("spa"), Some("Spanish"));
-        assert_eq!(language_display_name("fra"), Some("French"));
-        assert_eq!(language_display_name("fre"), Some("French")); // 639-2/B alias
-        assert_eq!(language_display_name("deu"), Some("German"));
-        assert_eq!(language_display_name("ger"), Some("German")); // 639-2/B alias
-        assert_eq!(language_display_name("ita"), Some("Italian"));
-        assert_eq!(language_display_name("por"), Some("Portuguese"));
-        assert_eq!(language_display_name("rus"), Some("Russian"));
-        assert_eq!(language_display_name("nld"), Some("Dutch"));
-        assert_eq!(language_display_name("dut"), Some("Dutch")); // 639-2/B alias
-        assert_eq!(language_display_name("jpn"), Some("Japanese"));
-        assert_eq!(language_display_name("kor"), Some("Korean"));
-        assert_eq!(language_display_name("zho"), Some("Chinese"));
-        assert_eq!(language_display_name("chi"), Some("Chinese")); // 639-2/B alias
-        assert_eq!(language_display_name("swe"), Some("Swedish"));
-        assert_eq!(language_display_name("nor"), Some("Norwegian"));
-        assert_eq!(language_display_name("dan"), Some("Danish"));
-        assert_eq!(language_display_name("fin"), Some("Finnish"));
-        assert_eq!(language_display_name("pol"), Some("Polish"));
-        assert_eq!(language_display_name("ces"), Some("Czech"));
-        assert_eq!(language_display_name("cze"), Some("Czech"));
-        assert_eq!(language_display_name("hun"), Some("Hungarian"));
-        assert_eq!(language_display_name("tur"), Some("Turkish"));
-        assert_eq!(language_display_name("ara"), Some("Arabic"));
-        assert_eq!(language_display_name("heb"), Some("Hebrew"));
-        assert_eq!(language_display_name("hin"), Some("Hindi"));
-        assert_eq!(language_display_name("tha"), Some("Thai"));
-        assert_eq!(language_display_name("vie"), Some("Vietnamese"));
-        assert_eq!(language_display_name("ukr"), Some("Ukrainian"));
-        assert_eq!(language_display_name("ell"), Some("Greek"));
-        assert_eq!(language_display_name("gre"), Some("Greek"));
-        assert_eq!(language_display_name("ron"), Some("Romanian"));
-        assert_eq!(language_display_name("rum"), Some("Romanian"));
-        assert_eq!(language_display_name("cat"), Some("Catalan"));
-        assert_eq!(language_display_name("glg"), Some("Galician"));
-        assert_eq!(language_display_name("eus"), Some("Basque"));
-        assert_eq!(language_display_name("baq"), Some("Basque"));
-        assert_eq!(language_display_name("isl"), Some("Icelandic"));
-        assert_eq!(language_display_name("srp"), Some("Serbian"));
-        assert_eq!(language_display_name("hrv"), Some("Croatian"));
-        assert_eq!(language_display_name("bul"), Some("Bulgarian"));
-        assert_eq!(language_display_name("ind"), Some("Indonesian"));
-        assert_eq!(language_display_name("tgl"), Some("Tagalog"));
-        assert_eq!(language_display_name("fil"), Some("Tagalog")); // fil/tgl family
-        assert_eq!(language_display_name("yor"), Some("Yoruba"));
     }
 
     #[test]

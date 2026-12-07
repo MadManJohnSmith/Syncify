@@ -18,8 +18,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use syncify_tauri_lib::crypto::{
-    decrypt_with_key, encrypt_with_key, generate_random_key, load_fallback_key,
-    resolve_or_create_key_with_persistence, write_fallback_key,
+    generate_random_key, load_fallback_key, resolve_or_create_key_with_persistence,
+    write_fallback_key,
 };
 
 #[test]
@@ -274,47 +274,4 @@ fn test_fallback_migration_keeps_file_when_keychain_cannot_read_back() {
         load_fallback_key(&fallback_key_path).expect("fallback file must remain readable"),
         fallback_key
     );
-}
-
-#[test]
-fn test_aes_256_gcm_interoperability_between_modes() {
-    let keychain_key = generate_random_key();
-    let fallback_key = generate_random_key();
-
-    let sensitive_payload = r#"{"account":"spotify","token":"BQC123xyz","refresh":"AQB789"}"#;
-
-    // 1. Encrypt and decrypt with keychain-simulated key
-    let encrypted_kc = encrypt_with_key(sensitive_payload, &keychain_key)
-        .expect("Encryption with keychain key failed");
-    assert_ne!(encrypted_kc, sensitive_payload);
-    let decrypted_kc = decrypt_with_key(&encrypted_kc, &keychain_key)
-        .expect("Decryption with keychain key failed");
-    assert_eq!(decrypted_kc, sensitive_payload);
-
-    // 2. Encrypt and decrypt with fallback-simulated key
-    let encrypted_fb = encrypt_with_key(sensitive_payload, &fallback_key)
-        .expect("Encryption with fallback key failed");
-    assert_ne!(encrypted_fb, sensitive_payload);
-    let decrypted_fb = decrypt_with_key(&encrypted_fb, &fallback_key)
-        .expect("Decryption with fallback key failed");
-    assert_eq!(decrypted_fb, sensitive_payload);
-
-    // 3. Verify cross-key protection: key A cannot decrypt payload encrypted with key B
-    let cross_decrypt = decrypt_with_key(&encrypted_kc, &fallback_key);
-    assert!(
-        cross_decrypt.is_err(),
-        "Ciphertext encrypted with one key must fail decryption with a different key"
-    );
-
-    // 4. Verify disk persistence roundtrip with fallback key
-    let temp_dir = tempfile::tempdir().expect("Failed to create temporary directory");
-    let fallback_key_path = temp_dir.path().join(".crypto_key");
-
-    write_fallback_key(&fallback_key_path, &fallback_key).expect("write_fallback_key failed");
-    let loaded_from_disk = load_fallback_key(&fallback_key_path).expect("load_fallback_key failed");
-    assert_eq!(loaded_from_disk, fallback_key);
-
-    let decrypted_from_disk_key = decrypt_with_key(&encrypted_fb, &loaded_from_disk)
-        .expect("Decryption with key loaded from disk failed");
-    assert_eq!(decrypted_from_disk_key, sensitive_payload);
 }

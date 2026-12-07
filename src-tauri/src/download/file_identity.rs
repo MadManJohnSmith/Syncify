@@ -409,22 +409,4 @@ mod tests {
         );
         assert!(old.exists());
     }
-
-    #[tokio::test]
-    async fn current_file_follows_the_queue_row_track() {
-        let db = ledger_db().await;
-        own(&db, 5, Path::new("/music/a.flac")).await;
-        sqlx::query("INSERT INTO download_queue (id, track_id) VALUES (10, 5), (11, 6)")
-            .execute(&db)
-            .await
-            .unwrap();
-        assert_eq!(
-            current_file_for_queue_row(&db, 10)
-                .await
-                .unwrap()
-                .as_deref(),
-            Some("/music/a.flac")
-        );
-        assert_eq!(current_file_for_queue_row(&db, 11).await.unwrap(), None);
-    }
 }

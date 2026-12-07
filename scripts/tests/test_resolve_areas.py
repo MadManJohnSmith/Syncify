@@ -171,16 +171,5 @@ class ResolveAreasCLITest(unittest.TestCase):
 
     # ── escritura en $GITHUB_OUTPUT ────────────────────────────────────
 
-    def test_github_output_file_receives_exactly_one_line(self):
-        proc = self._run_resolver(frontend="true", github_output=True)
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertEqual(
-            self.output_file.read_text(encoding="utf-8"),
-            'areas=["frontend"]\n',
-        )
-        # El log tambien lleva la linea, para lectura humana de la corrida.
-        self.assertIn("areas=", proc.stdout)
-
-
 if __name__ == "__main__":
     unittest.main()

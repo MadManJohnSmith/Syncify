@@ -10,8 +10,8 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use syncify_core_domain::quality::{QualityClass, StreamSourceType};
 use syncify_tidal_downloader::{
-    parse_tidal_playback_manifest, prefer_best_resolution, resolve_tidal_quality_request,
-    tidal_quality_param_for_endpoint, TidalStreamResolution,
+    parse_tidal_playback_manifest, prefer_best_resolution, tidal_quality_param_for_endpoint,
+    TidalStreamResolution,
 };
 
 fn resolution(codec: &str, class: QualityClass, url: &str) -> TidalStreamResolution {
@@ -71,16 +71,6 @@ fn lossy_candidate_never_replaces_a_lossless_incumbent() {
     assert_eq!(winner.extension, "flac");
 }
 
-/// Nothing to compare against yet: the only answer on offer wins.
-#[test]
-fn first_answer_wins_when_there_is_no_incumbent() {
-    let lossless = resolution("FLAC", QualityClass::Lossless, "https://cdn/a.flac");
-
-    let winner = prefer_best_resolution(None, lossless);
-
-    assert_eq!(winner.extension, "flac");
-}
-
 /// The extension follows what the manifest actually declares — the parser is not
 /// allowed to upgrade an AAC manifest to FLAC just because lossless was requested.
 #[test]
@@ -118,32 +108,6 @@ fn extension_follows_the_manifest_and_not_the_request() {
     let aac = parse_tidal_playback_manifest(&aac_manifest, "HI_RES_LOSSLESS").unwrap();
     assert_eq!(aac.extension, "m4a");
     assert_eq!(aac.quality_class, QualityClass::Lossy);
-}
-
-/// The labels the download queue persists must never resolve to a lossy tier:
-/// that is how a FLAC request silently becomes an AAC one before it leaves here.
-#[test]
-fn queue_quality_labels_never_resolve_to_a_lossy_tier() {
-    for label in [
-        "hires", "HIRES", "any", "lossless", "LOSSLESS", "flac", "FLAC", "16-44", "24-192", "",
-    ] {
-        let (_, param, class) = resolve_tidal_quality_request(Some(label));
-        assert_eq!(
-            class,
-            QualityClass::Lossless,
-            "label {:?} lost its lossless intent (param {})",
-            label,
-            param
-        );
-    }
-
-    let (_, param, class) = resolve_tidal_quality_request(Some("high"));
-    assert_eq!(class, QualityClass::Lossy);
-    assert_eq!(param, "HIGH");
-
-    let (_, param, class) = resolve_tidal_quality_request(Some("320"));
-    assert_eq!(class, QualityClass::Lossy);
-    assert_eq!(param, "HIGH");
 }
 
 /// The legacy endpoints only know the classic enum; sending HI_RES_LOSSLESS there

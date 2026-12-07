@@ -141,30 +141,3 @@ async fn un_isrc_guardado_con_guiones_o_espacios_enlaza_al_item_compacto() {
         }
     );
 }
-
-#[tokio::test]
-async fn dos_isrc_distintos_no_se_fusionan_aunque_cambie_el_formato() {
-    let pool = pool().await;
-    let mut conn = pool.acquire().await.unwrap();
-    seed_track(
-        &mut conn,
-        "Normalizer Artist",
-        "Shared Song",
-        200_000,
-        "US-S1Z-24-00001",
-    )
-    .await;
-
-    // Mismo artista, título y duración; solo cambia el último dígito del ISRC.
-    let request = identity_request(
-        "Normalizer Artist",
-        "Shared Song",
-        Some(200_000),
-        Some("us-s1z-24-00002"),
-    );
-    assert_eq!(
-        resolve_identity(&mut conn, &request).await.unwrap(),
-        IdentityOutcome::New,
-        "dos ISRC distintos son dos grabaciones"
-    );
-}

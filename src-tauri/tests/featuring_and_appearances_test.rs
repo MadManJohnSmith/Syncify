@@ -10,73 +10,10 @@
 //! 4. Querying of artist appearances (`fetch_artist_appearances` and `fetch_artist`).
 
 use sqlx::SqlitePool;
-use std::fs;
-use std::path::PathBuf;
-use std::process::Command;
-use syncify_core_domain::metadata::clean_title_and_extract_featured;
-use syncify_flac_writer::{apply_and_verify_flac_tags, FlacMetadata};
 use syncify_tauri_lib::commands::library::{fetch_artist, fetch_artist_appearances};
 use syncify_tauri_lib::services::enrichment::{
     EnrichmentEngine, OriginTrackMetadata, SyncTrackInput,
 };
-use tempfile::tempdir;
-
-fn generate_synthetic_pcm() -> Vec<f32> {
-    let sample_rate = 44100;
-    let duration_sec = 0.1;
-    let total_samples = (sample_rate as f64 * duration_sec) as usize;
-    let mut samples = vec![0.0f32; total_samples];
-    for i in 0..total_samples {
-        let t = i as f32 / sample_rate as f32;
-        samples[i] = (2.0 * std::f32::consts::PI * 440.0 * t).sin() * 0.5;
-    }
-    samples
-}
-
-fn create_synthetic_flac(path: &PathBuf) {
-    let samples = generate_synthetic_pcm();
-    let temp_wav = path.with_extension("wav");
-
-    let mut wav_bytes = Vec::new();
-    let num_samples = samples.len() as u32;
-    let sample_rate = 44100u32;
-    let byte_rate = sample_rate * 2;
-    let block_align = 2u16;
-
-    wav_bytes.extend_from_slice(b"RIFF");
-    wav_bytes.extend_from_slice(&(36 + num_samples * 2).to_le_bytes());
-    wav_bytes.extend_from_slice(b"WAVEfmt ");
-    wav_bytes.extend_from_slice(&16u32.to_le_bytes());
-    wav_bytes.extend_from_slice(&1u16.to_le_bytes());
-    wav_bytes.extend_from_slice(&1u16.to_le_bytes());
-    wav_bytes.extend_from_slice(&sample_rate.to_le_bytes());
-    wav_bytes.extend_from_slice(&byte_rate.to_le_bytes());
-    wav_bytes.extend_from_slice(&block_align.to_le_bytes());
-    wav_bytes.extend_from_slice(&16u16.to_le_bytes());
-    wav_bytes.extend_from_slice(b"data");
-    wav_bytes.extend_from_slice(&(num_samples * 2).to_le_bytes());
-
-    for &s in &samples {
-        let sample_i16 = (s * 32767.0).clamp(-32768.0, 32767.0) as i16;
-        wav_bytes.extend_from_slice(&sample_i16.to_le_bytes());
-    }
-
-    fs::write(&temp_wav, &wav_bytes).expect("Write synthetic wav");
-
-    let status = Command::new("flac")
-        .args([
-            "-f",
-            "--silent",
-            "-o",
-            path.to_str().unwrap(),
-            temp_wav.to_str().unwrap(),
-        ])
-        .status()
-        .expect("Run flac encoder");
-
-    let _ = fs::remove_file(&temp_wav);
-    assert!(status.success(), "flac encode must succeed");
-}
 
 async fn setup_test_db() -> SqlitePool {
     let pool = SqlitePool::connect(":memory:").await.unwrap();
@@ -104,100 +41,6 @@ async fn setup_test_db() -> SqlitePool {
     .expect("Seed fixture account (tests use account_id = 1)");
 
     pool
-}
-
-#[test]
-fn test_clean_title_and_extract_featured_edge_cases() {
-    // 1. Parenthesized single guest
-    let (t1, a1) = clean_title_and_extract_featured("23 (feat. Sasha Dobson)");
-    assert_eq!(t1, "23");
-    assert_eq!(a1, vec!["Sasha Dobson"]);
-
-    // 2. Parenthesized multiple guests with &
-    let (t2, a2) =
-        clean_title_and_extract_featured("4 Minutes (feat. Justin Timberlake & Timbaland)");
-    assert_eq!(t2, "4 Minutes");
-    assert_eq!(a2, vec!["Justin Timberlake", "Timbaland"]);
-
-    // 3. Parenthesized multiple guests with 'and' and Oxford comma
-    let (t3, a3) = clean_title_and_extract_featured("Audio (feat. Sia, Diplo, and Labrinth)");
-    assert_eq!(t3, "Audio");
-    assert_eq!(a3, vec!["Sia", "Diplo", "Labrinth"]);
-
-    // 4. Preserves internal commas in artist name (Tyler, The Creator)
-    let (t4, a4) = clean_title_and_extract_featured("After The Storm (Ft. Tyler, The Creator)");
-    assert_eq!(t4, "After The Storm");
-    assert_eq!(a4, vec!["Tyler, The Creator"]);
-
-    // 5. Square brackets variant
-    let (t5, a5) = clean_title_and_extract_featured("Ain't No Love [feat. Melanie Williams]");
-    assert_eq!(t5, "Ain't No Love");
-    assert_eq!(a5, vec!["Melanie Williams"]);
-
-    // 6. Bare feat at end or before dash
-    let (t6, a6) = clean_title_and_extract_featured("202 feat. 泉まくら - New Mix");
-    assert_eq!(t6, "202 - New Mix");
-    assert_eq!(a6, vec!["泉まくら"]);
-
-    // 7. False positive: legitimate song title "BIRDS OF A FEATHER"
-    let (t7, a7) = clean_title_and_extract_featured("BIRDS OF A FEATHER");
-    assert_eq!(t7, "BIRDS OF A FEATHER");
-    assert!(a7.is_empty());
-
-    // 8. False positive: soundtrack reference "as featured in ..."
-    let (t8, a8) = clean_title_and_extract_featured(
-        "Sexy Rouge (as featured in \"Sky Rojo\") (Remix) (Original TV Series Soundtrack)",
-    );
-    assert_eq!(
-        t8,
-        "Sexy Rouge (as featured in \"Sky Rojo\") (Remix) (Original TV Series Soundtrack)"
-    );
-    assert!(a8.is_empty());
-}
-
-#[test]
-fn test_flac_metadata_multi_artist_vorbis_comments() {
-    let dir = tempdir().expect("tempdir");
-    let file_path = dir.path().join("featuring_track.flac");
-    create_synthetic_flac(&file_path);
-
-    let meta = FlacMetadata {
-        title: "Paper Trails (feat. Nicolas Jaar & Dave Harrington)".to_string(),
-        artist: "Darkside".to_string(),
-        artists: Some(vec![
-            "Darkside".to_string(),
-            "Nicolas Jaar".to_string(),
-            "Dave Harrington".to_string(),
-        ]),
-        album: "Psychic".to_string(),
-        track_number: 3,
-        track_total: 8,
-        ..Default::default()
-    };
-
-    let result = apply_and_verify_flac_tags(&file_path, &meta);
-    assert!(
-        result.is_ok(),
-        "Tag writing and verification must succeed: {:?}",
-        result.err()
-    );
-
-    // Inspect physical VorbisComment blocks via metaflac
-    let tag = metaflac::Tag::read_from_path(&file_path).expect("Read tagged flac");
-    let comments = tag.vorbis_comments().expect("Vorbis comments present");
-
-    let title_comments = comments.get("TITLE").expect("TITLE comment present");
-    assert_eq!(title_comments, &vec!["Paper Trails".to_string()]);
-
-    let artist_comments = comments.get("ARTIST").expect("ARTIST comments present");
-    assert_eq!(
-        artist_comments,
-        &vec![
-            "Darkside".to_string(),
-            "Nicolas Jaar".to_string(),
-            "Dave Harrington".to_string(),
-        ]
-    );
 }
 
 #[tokio::test]

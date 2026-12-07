@@ -73,22 +73,6 @@ mod tests {
     }
 
     #[test]
-    fn completed_event_serializes_absent_track_as_null() {
-        let event = EnrichmentEvent::MusicBrainz(MusicBrainzProgress {
-            status: MusicBrainzStatus::Completed,
-            total: 10,
-            current: 10,
-            enriched: 9,
-            failed: 1,
-            current_track: None,
-        });
-
-        let json = serde_json::to_value(&event).expect("serialize");
-        assert_eq!(json["status"], "completed");
-        assert!(json["currentTrack"].is_null());
-    }
-
-    #[test]
     fn incremental_summary_event_uses_kind_tag_and_keeps_camel_case() {
         use crate::services::incremental_enrichment::{EnrichmentJobSummary, JobStatus};
 

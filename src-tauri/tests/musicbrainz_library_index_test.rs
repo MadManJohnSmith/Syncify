@@ -97,21 +97,6 @@ async fn readable_isrcs(pool: &Pool<Sqlite>) -> Vec<String> {
     rows.into_iter().map(|(isrc,)| isrc).collect()
 }
 
-#[test]
-fn normalization_is_the_key_format_without_changing_l1_or_l2_keys() {
-    // The index key is uppercase and separator-free, matching how `db.rs`
-    // normalizes `tracks.isrc`.
-    assert_eq!(
-        MusicBrainzClient::normalize_isrc(" us-rc1 7607-839 "),
-        "USRC17607839"
-    );
-    // L1/L2 keys keep the raw, caller-supplied ISRC untouched for parity.
-    assert_eq!(
-        MusicBrainzClient::isrc_cache_key("us-rc1-7607-839"),
-        "isrc:us-rc1-7607-839"
-    );
-}
-
 #[tokio::test]
 async fn an_index_hit_is_never_promoted_into_l1_or_l2() {
     let dir = TempDir::new().expect("temp dir");

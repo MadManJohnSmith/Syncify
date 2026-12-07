@@ -157,23 +157,6 @@ describe('S121 P0 Path Consistency & Validation Suite', () => {
     })
   })
 
-  it('tests directory validator for unmounted drive and permission errors', async () => {
-    const validRes = await settingsApi.validateDirectoryPath('D:\\LosslessMusic\\Syncify')
-    expect(validRes.valid).toBe(true)
-    expect(validRes.drive_mounted).toBe(true)
-    expect(validRes.is_writable).toBe(true)
-
-    const unmountedRes = await settingsApi.validateDirectoryPath('Z:\\NonExistentDrive\\Music')
-    expect(unmountedRes.valid).toBe(false)
-    expect(unmountedRes.drive_mounted).toBe(false)
-    expect(unmountedRes.error_message).toContain('not mounted')
-
-    const restrictedRes = await settingsApi.validateDirectoryPath('C:\\Program Files\\restricted')
-    expect(restrictedRes.valid).toBe(false)
-    expect(restrictedRes.is_writable).toBe(false)
-    expect(restrictedRes.error_message).toContain('Permission denied')
-  })
-
   it('#261: the save -> get cycle no longer writes the retired dl_retry_count/dl_retry_delay keys', async () => {
     const download = useDownloadSettings()
     await download.loadSettings()

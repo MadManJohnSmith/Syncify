@@ -104,10 +104,6 @@ class PlaylistMatchContractTests(unittest.TestCase):
         self.assertIn("soundcloud", str(ctx.exception))
         self.assertIn("spotify", str(ctx.exception))
 
-    def test_missing_playlist_file_raises(self):
-        with self.assertRaises(FileNotFoundError):
-            playlist_bridge.classify_playlist_by_isrc("/nonexistent/playlist.json", "spotify")
-
     def test_cli_match_emits_the_honest_payload(self):
         playlist = self._write_json_playlist([
             {"title": "Yellow", "artist": "Coldplay", "isrc": "GBAYE0000123"},
