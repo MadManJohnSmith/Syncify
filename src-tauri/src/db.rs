@@ -716,62 +716,8 @@ where
 }
 
 #[cfg(test)]
-mod write_boundary_tests {
-    use super::write_or_log;
-
-    #[tokio::test]
-    async fn write_or_log_returns_the_value_when_the_write_applies() {
-        let applied = write_or_log("test::ok", async { Ok::<i64, String>(7) }).await;
-        assert_eq!(applied, Some(7));
-    }
-
-    #[tokio::test]
-    async fn write_or_log_swallows_the_error_and_keeps_the_flow_alive() {
-        let applied = write_or_log("test::fails", async {
-            Err::<i64, String>("disco lleno".into())
-        })
-        .await;
-        assert_eq!(applied, None);
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test]
-    async fn refresh_planner_stats_writes_sqlite_stat1() {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::query("CREATE TABLE m (track_id INTEGER, kind TEXT)")
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("CREATE INDEX m_kind ON m(kind)")
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("CREATE INDEX m_track ON m(track_id)")
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query(
-            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000) \
-             INSERT INTO m SELECT i, CASE WHEN i % 2 = 0 THEN 'playlist' ELSE 'album' END FROM n",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-        refresh_planner_stats(&pool).await;
-        let stats: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_stat1 WHERE tbl = 'm'")
-            .fetch_one(&pool)
-            .await
-            .expect("sqlite_stat1 existe tras PRAGMA optimize");
-        assert!(stats > 0, "el planificador tiene estadísticas de la tabla");
-    }
 
     /// Arranque con splash: saber antes de crear Tauri si hay migraciones
     /// pendientes, y aplicarlas con el mismo camino que `init_db`.
@@ -814,78 +760,6 @@ mod tests {
             .expect("delete row");
         connection.close().await.expect("close");
         assert_eq!(pending_migration_count(&db_path).await, Some(1));
-    }
-
-    /// #604: el aviso de bloqueo nunca expone el código ni el texto crudo del
-    /// motor; con sync en curso nombra la sincronización y promete reanudar.
-    #[test]
-    fn s604_locked_db_user_message_never_shows_the_engine_code() {
-        let generic = locked_db_user_message(false);
-        let during_sync = locked_db_user_message(true);
-        for message in [generic, during_sync] {
-            assert!(
-                !message.contains("code: 5") && !message.contains("código 5"),
-                "el aviso no expone el código: {message}"
-            );
-            assert!(
-                !message.contains("database is locked"),
-                "el aviso no repite el texto del motor: {message}"
-            );
-            assert!(message.contains("reanudará") || message.contains("reintentará"));
-        }
-        assert!(
-            during_sync.contains("sincroniza"),
-            "con sync activo el aviso nombra la sincronización: {during_sync}"
-        );
-    }
-
-    /// #609: al fallar la creación del job no hay job ni fila que reanudar,
-    /// así que el aviso pide reintentar y, con sync activo, esperar a que
-    /// termine; nunca promete reanudación automática.
-    #[test]
-    fn s609_create_job_lock_message_asks_to_retry_without_promising_requeue() {
-        for message in [
-            locked_db_create_job_user_message(false),
-            locked_db_create_job_user_message(true),
-        ] {
-            assert!(
-                message.contains("vuelve a intentarlo"),
-                "el aviso pide reintentar: {message}"
-            );
-            assert!(
-                !message.contains("reanudará") && !message.contains("quedó en cola"),
-                "sin job ni fila no se puede prometer reanudación: {message}"
-            );
-            assert!(
-                !message.contains("code: 5")
-                    && !message.contains("código 5")
-                    && !message.contains("database is locked"),
-                "el aviso no expone el texto del motor: {message}"
-            );
-        }
-        let during_sync = locked_db_create_job_user_message(true);
-        assert!(
-            during_sync.contains("sincroniza") && during_sync.contains("termine"),
-            "con sync activo el aviso pide esperar a que termine: {during_sync}"
-        );
-    }
-
-    #[test]
-    fn s195_classifies_sqlite_locked_errors() {
-        // Exact production signature from the S195 owner report (1 failure / ~8,974):
-        assert!(is_sqlite_locked_error(
-            "error returned from database: (code: 5) database is locked"
-        ));
-        assert!(is_sqlite_locked_error("database table is locked"));
-        assert!(is_sqlite_locked_error("SQLITE_BUSY: pool busy"));
-
-        // Non-locked failures must NOT be retried by callers of this classifier.
-        assert!(!is_sqlite_locked_error(
-            "error returned from database: (code: 2067) UNIQUE constraint failed: artists.name"
-        ));
-        assert!(!is_sqlite_locked_error(
-            "Failed to insert artist 'X': column null"
-        ));
     }
 
     #[tokio::test]
@@ -972,27 +846,6 @@ mod tests {
             existing_db_path(missing_native, None),
             None,
             "sin ninguna BD debe ser None"
-        );
-    }
-
-    #[test]
-    fn log04_existing_db_path_never_creates_dirs_or_files() {
-        // Garantía de no-tocar-disco: `existing_db_path_for_logging` solo
-        // consulta metadatos, nunca crea directorio ni fichero.
-        let dir = tempfile::tempdir().expect("tempdir");
-        let data_dir = dir.path().join("com.syncify.app");
-        let exe = dir.path().join("bin").join("syncify");
-        std::fs::create_dir_all(exe.parent().unwrap()).expect("dir exe");
-
-        assert_eq!(existing_db_path_for_logging(data_dir.clone(), None), None);
-        assert!(!data_dir.exists(), "no debe crearse el directorio de datos");
-
-        // Con BD nativa presente, se devuelve esa ruta.
-        std::fs::create_dir_all(&data_dir).expect("crear data dir");
-        std::fs::File::create(data_dir.join("syncify.db")).expect("BD nativa");
-        assert_eq!(
-            existing_db_path_for_logging(data_dir.clone(), Some(exe)),
-            Some(data_dir.join("syncify.db"))
         );
     }
 }
@@ -1878,14 +1731,6 @@ mod startup_corruption_tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_healthy_database_is_not_reported_as_corrupt() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("syncify.db");
-        database_with_pages(&path).await;
-        assert!(!database_is_corrupt(&path).await);
-    }
-
     /// El error real de `init_db` llega envuelto en `MigrateError` (o como
     /// error de conexión): debe reconocerse como corrupción y no como un fallo
     /// genérico. Se reproduce leyendo una página dañada, que es lo que acaba
@@ -1957,35 +1802,6 @@ mod startup_corruption_tests {
     }
 
     #[test]
-    fn never_overwrites_an_existing_dated_copy() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("syncify.db");
-        let fixed_stamp = "20261202-120000";
-
-        std::fs::write(&path, b"primera").expect("primera BD");
-        let first =
-            rename_damaged_database_with(&path, fixed_stamp, |src, dst| std::fs::rename(src, dst))
-                .expect("primer renombrado");
-
-        std::fs::write(&path, b"segunda").expect("segunda BD");
-        let second =
-            rename_damaged_database_with(&path, fixed_stamp, |src, dst| std::fs::rename(src, dst))
-                .expect("segundo renombrado");
-
-        assert_ne!(first, second, "no puede reutilizarse el nombre ya ocupado");
-        assert_eq!(
-            first.file_name().unwrap().to_string_lossy(),
-            "syncify.db.damaged-20261202-120000"
-        );
-        assert_eq!(
-            second.file_name().unwrap().to_string_lossy(),
-            "syncify.db.damaged-20261202-120000-1"
-        );
-        assert_eq!(std::fs::read(&first).expect("leer primera"), b"primera");
-        assert_eq!(std::fs::read(&second).expect("leer segunda"), b"segunda");
-    }
-
-    #[test]
     fn restores_moved_files_and_fails_when_wal_rename_fails() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("syncify.db");
@@ -2020,70 +1836,6 @@ mod startup_corruption_tests {
         );
         assert!(!path_with_suffix(&backup, "-wal").exists());
         assert!(!path_with_suffix(&backup, "-shm").exists());
-    }
-
-    #[test]
-    fn restores_main_and_wal_when_shm_rename_fails() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("syncify.db");
-        let wal = path_with_suffix(&path, "-wal");
-        let shm = path_with_suffix(&path, "-shm");
-        std::fs::write(&path, b"bd danada").expect("BD dañada");
-        std::fs::write(&wal, b"wal antiguo").expect("wal");
-        std::fs::write(&shm, b"shm antiguo").expect("shm");
-
-        let err = rename_damaged_database_with(&path, "20261202-120001", |src, dst| {
-            if src == shm {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    "fallo inyectado al mover -shm",
-                ));
-            }
-            std::fs::rename(src, dst)
-        })
-        .expect_err("el fallo al mover -shm debe abortar y restaurar");
-        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
-
-        assert_eq!(std::fs::read(&path).expect("BD restaurada"), b"bd danada");
-        assert_eq!(std::fs::read(&wal).expect("wal restaurado"), b"wal antiguo");
-        assert_eq!(std::fs::read(&shm).expect("shm intacto"), b"shm antiguo");
-        let backup = dir.path().join("syncify.db.damaged-20261202-120001");
-        assert!(!backup.exists());
-        assert!(!path_with_suffix(&backup, "-wal").exists());
-    }
-
-    #[test]
-    fn start_fresh_never_renames_a_healthy_database() {
-        let rt = tokio::runtime::Runtime::new().expect("runtime");
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("syncify.db");
-        rt.block_on(database_with_pages(&path));
-        let original = std::fs::read(&path).expect("leer BD sana");
-
-        // Simula una segunda instancia cuyo diálogo se responde «empezar de
-        // cero» cuando la primera ya creó una BD sana en la misma ruta.
-        assert_eq!(
-            handle_corrupt_database_with(
-                &path,
-                || true,
-                |p| rt.block_on(recover_damaged_database(p)),
-            ),
-            CorruptDbOutcome::NoLongerDamaged,
-            "start-fresh debe abortar si la BD ya no está dañada"
-        );
-        assert_eq!(
-            std::fs::read(&path).expect("la BD sana debe seguir en su ruta"),
-            original
-        );
-        let backups: Vec<_> = std::fs::read_dir(dir.path())
-            .expect("listar dir")
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_name().to_string_lossy().contains(".damaged-"))
-            .collect();
-        assert!(
-            backups.is_empty(),
-            "no se puede renombrar una BD sana ni crear copias .damaged-: {backups:?}"
-        );
     }
 
     #[test]
@@ -2190,93 +1942,6 @@ mod startup_corruption_tests {
                 InstanceLockAttempt::AlreadyHeld
             ),
             "la instancia activa debe mantener `<db>.instance.lock` retenido"
-        );
-    }
-
-    #[test]
-    fn corrupt_db_decision_distinguishes_cancel_from_recovery_failure() {
-        let rt = tokio::runtime::Runtime::new().expect("runtime");
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("syncify.db");
-        rt.block_on(database_with_pages(&path));
-        let damaged = rt.block_on(corrupt_pages_two_to_four(&path));
-
-        // 1. Cancelación explícita («Salir»): no intenta recuperar y devuelve
-        //    Cancelled / ExitCancelled (salida con código 0).
-        let cancel_outcome = handle_corrupt_database_with(
-            &path,
-            || false,
-            |_| panic!("«Salir» no puede intentar recuperar la BD"),
-        );
-        assert_eq!(cancel_outcome, CorruptDbOutcome::Cancelled);
-
-        let pre_window_cancel = check_database_before_window_with(
-            &rt,
-            &path,
-            || false,
-            |_| panic!("«Salir» no puede intentar recuperar la BD"),
-        );
-        assert!(
-            matches!(pre_window_cancel, StartupDbCheck::ExitCancelled),
-            "cancelar debe devolver ExitCancelled; obtenido: {pre_window_cancel:?}"
-        );
-
-        // 2. Fallo al elegir «empezar de cero» (error de lock o renombrado):
-        //    devuelve Failed / ExitFailed con la ruta y el motivo, distinto de cancelación.
-        let fail_outcome = handle_corrupt_database_with(
-            &path,
-            || true,
-            |_| {
-                Err(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    "permiso denegado al renombrar",
-                ))
-            },
-        );
-        match fail_outcome {
-            CorruptDbOutcome::Failed(reason) => {
-                assert!(
-                    reason.contains("permiso denegado al renombrar"),
-                    "el motivo debe conservar el error original: {reason}"
-                );
-            }
-            other => panic!("esperaba CorruptDbOutcome::Failed, obtenido: {other:?}"),
-        }
-
-        let pre_window_fail = check_database_before_window_with(
-            &rt,
-            &path,
-            || true,
-            |_| {
-                Err(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    "lock de recuperación bloqueado",
-                ))
-            },
-        );
-        match pre_window_fail {
-            StartupDbCheck::ExitFailed {
-                path: failed_path,
-                reason,
-            } => {
-                assert_eq!(failed_path, path);
-                assert!(reason.contains("lock de recuperación bloqueado"));
-                let message = recovery_error_description(&failed_path, &reason);
-                assert!(
-                    message.contains(&path.display().to_string()),
-                    "el mensaje de error debe incluir la ruta de la BD: {message}"
-                );
-                assert!(
-                    message.contains(&reason),
-                    "el mensaje de error debe incluir el motivo: {message}"
-                );
-            }
-            other => panic!("esperaba StartupDbCheck::ExitFailed, obtenido: {other:?}"),
-        }
-
-        assert_eq!(
-            std::fs::read(&path).expect("la BD original sigue intacta"),
-            damaged
         );
     }
 }

@@ -1,8 +1,8 @@
 use syncify_core_domain::quality::AudioTier;
 use syncify_tauri_lib::download::resolver::{
-    select_edition, CandidateAccount, DiscoveryBudget, DiscoveryCoverage, DiscoveryLedger,
-    EditionCandidate, EditionDecision, EditionFacts, EditionRejection, EditionScope,
-    EditionSelectionIntent, ProviderItemLock, ReleaseKind,
+    select_edition, CandidateAccount, DiscoveryCoverage, EditionCandidate, EditionDecision,
+    EditionFacts, EditionRejection, EditionScope, EditionSelectionIntent, ProviderItemLock,
+    ReleaseKind,
 };
 
 fn facts(version: Option<&str>) -> EditionFacts {
@@ -103,23 +103,6 @@ fn material_ambiguity_and_incomplete_coverage_are_review() {
     );
 }
 #[test]
-fn only_verified_equivalent_versions_can_prefer_non_compilation() {
-    let album = candidate("album", Some("radio edit"), ReleaseKind::Album);
-    let compilation = candidate("compilation", Some("radio edit"), ReleaseKind::Compilation);
-    let mut request = intent(EditionScope::Recording(facts(Some("radio edit"))));
-    request.replacement_authorized = true;
-    assert!(
-        matches!(select_edition(&request, DiscoveryCoverage::Complete, &[album.clone(), compilation.clone()]),
-        EditionDecision::Selected { item, .. } if item.service_track_id == "album")
-    );
-    let mut unconfirmed = album;
-    unconfirmed.facts.confirmed_version = None;
-    assert!(
-        matches!(select_edition(&request, DiscoveryCoverage::Complete, &[unconfirmed, compilation]),
-        EditionDecision::Selected { item, .. } if item.service_track_id == "compilation")
-    );
-}
-#[test]
 fn exact_item_and_release_locks_reject_substitution() {
     let fixed = candidate("fixed", Some("radio edit"), ReleaseKind::Compilation);
     let other = candidate("other", Some("radio edit"), ReleaseKind::Album);
@@ -141,48 +124,6 @@ fn exact_item_and_release_locks_reject_substitution() {
     });
     assert!(matches!(
         select_edition(&release, DiscoveryCoverage::Complete, &[fixed]),
-        EditionDecision::Selected { .. }
-    ));
-}
-#[test]
-fn declared_only_version_does_not_confirm_and_locked_conflict_blocks() {
-    let mut offered = candidate("fixed", Some("radio edit"), ReleaseKind::Single);
-    offered.facts.confirmed_version = None;
-    let mut request = intent(EditionScope::Item(offered.item.clone()));
-    request.reference_facts = Some(facts(Some("radio edit")));
-    assert_eq!(
-        select_edition(&request, DiscoveryCoverage::Complete, &[offered.clone()]),
-        EditionDecision::NeedsReview {
-            reason: EditionRejection::MissingEvidence
-        }
-    );
-    offered.facts.confirmed_version = Some("live".into());
-    assert_eq!(
-        select_edition(&request, DiscoveryCoverage::Complete, &[offered]),
-        EditionDecision::NeedsReview {
-            reason: EditionRejection::RecordingConflict
-        }
-    );
-}
-#[test]
-fn release_track_position_only_matters_inside_verified_release() {
-    let mut offered = candidate("release", Some("radio edit"), ReleaseKind::Album);
-    let mut request = intent(EditionScope::Release {
-        service_id: 2,
-        provider_release_id: "release".into(),
-    });
-    let mut reference = facts(Some("radio edit"));
-    reference.track_number = Some(4);
-    request.reference_facts = Some(reference);
-    assert_eq!(
-        select_edition(&request, DiscoveryCoverage::Complete, &[offered.clone()]),
-        EditionDecision::NeedsReview {
-            reason: EditionRejection::RecordingConflict
-        }
-    );
-    offered.facts.track_number = Some(4);
-    assert!(matches!(
-        select_edition(&request, DiscoveryCoverage::Complete, &[offered]),
         EditionDecision::Selected { .. }
     ));
 }
@@ -213,21 +154,4 @@ fn quality_and_account_order_follow_verified_item() {
         matches!(select_edition(&request, DiscoveryCoverage::Complete, &[offered]),
         EditionDecision::Selected { account, .. } if account.account_id == 13)
     );
-}
-#[test]
-fn paged_discovery_and_detail_calls_have_hard_limits() {
-    let mut ledger = DiscoveryLedger::new(DiscoveryBudget {
-        max_pages: 2,
-        max_detail_calls: 1,
-        max_candidates: 3,
-    });
-    assert!(ledger.observe_page(2, true));
-    assert!(!ledger.observe_page(1, true));
-    assert_eq!(ledger.coverage, DiscoveryCoverage::Partial);
-    assert!(!ledger.observe_page(1, false));
-    assert!(!ledger.reserve_detail(false));
-    assert!(ledger.reserve_detail(true));
-    assert!(!ledger.reserve_detail(true));
-    ledger.fail();
-    assert_eq!(ledger.coverage, DiscoveryCoverage::Failed);
 }

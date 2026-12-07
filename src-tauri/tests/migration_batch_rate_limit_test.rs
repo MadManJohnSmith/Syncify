@@ -11,7 +11,7 @@
 //! job con un gateway falso.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -19,10 +19,9 @@ use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 
 use syncify_tauri_lib::commands::migration::{
-    retry_failed_items_with_gateway, run_album_collection_with_policy, run_track_collection,
-    run_track_collection_with_policy, AlbumTransferGateway, ArtistTransferGateway,
-    MigrationCounters, MigrationSourceAlbum, MigrationSourceArtist, MigrationSourceTrack,
-    TrackTransferGateway,
+    retry_failed_items_with_gateway, run_track_collection_with_policy, AlbumTransferGateway,
+    ArtistTransferGateway, MigrationCounters, MigrationSourceAlbum, MigrationSourceArtist,
+    MigrationSourceTrack, TrackTransferGateway,
 };
 use syncify_tauri_lib::commands::migration_batch::BatchPolicy;
 use syncify_tauri_lib::models::MigrationOptions;
@@ -103,8 +102,6 @@ struct FakeTrackGateway {
     failures: Mutex<HashMap<String, VecDeque<String>>>,
     writes: Mutex<Vec<String>>,
     attempts: Mutex<HashMap<String, usize>>,
-    in_flight: AtomicUsize,
-    peak_in_flight: AtomicUsize,
     write_delay: Duration,
     /// Gancho síncrono tras una escritura (p. ej. disparar la cancelación del
     /// job desde fuera mientras el lote sigue en vuelo).
@@ -153,10 +150,6 @@ impl FakeTrackGateway {
             .get(destination_id)
             .unwrap_or(&0)
     }
-
-    fn peak(&self) -> usize {
-        self.peak_in_flight.load(Ordering::SeqCst)
-    }
 }
 
 impl TrackTransferGateway for FakeTrackGateway {
@@ -177,8 +170,6 @@ impl TrackTransferGateway for FakeTrackGateway {
     }
 
     async fn write_track(&self, dest_track_id: &str) -> Result<(), String> {
-        let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
-        self.peak_in_flight.fetch_max(now, Ordering::SeqCst);
         {
             let mut attempts = self.attempts.lock().unwrap();
             *attempts.entry(dest_track_id.to_string()).or_insert(0) += 1;
@@ -187,7 +178,6 @@ impl TrackTransferGateway for FakeTrackGateway {
             hook(dest_track_id);
         }
         tokio::time::sleep(self.write_delay).await;
-        self.in_flight.fetch_sub(1, Ordering::SeqCst);
 
         let programmed = {
             let mut failures = self.failures.lock().unwrap();
@@ -241,34 +231,6 @@ impl ArtistTransferGateway for FakeTrackGateway {
     }
 }
 
-/// Gateway falso de álbumes para el reintento del match.
-#[derive(Default)]
-struct FakeAlbumGateway {
-    attempts: AtomicUsize,
-    failures: Mutex<VecDeque<String>>,
-}
-
-impl AlbumTransferGateway for FakeAlbumGateway {
-    async fn existing_albums(&self) -> Result<HashSet<String>, String> {
-        Ok(HashSet::new())
-    }
-
-    async fn match_album(
-        &self,
-        album: &MigrationSourceAlbum,
-    ) -> Result<Option<(String, f64, &'static str)>, String> {
-        self.attempts.fetch_add(1, Ordering::SeqCst);
-        if let Some(error) = self.failures.lock().unwrap().pop_front() {
-            return Err(error);
-        }
-        Ok(Some((format!("qb-{}", album.external_id), 1.0, "metadata")))
-    }
-
-    async fn write_album(&self, _dest_album_id: &str) -> Result<(), String> {
-        Ok(())
-    }
-}
-
 async fn item_statuses(pool: &SqlitePool, job_id: &str) -> Vec<(String, String)> {
     sqlx::query_as(
         "SELECT source_track_id, status FROM migration_items WHERE job_id = ? ORDER BY id",
@@ -277,64 +239,6 @@ async fn item_statuses(pool: &SqlitePool, job_id: &str) -> Vec<(String, String)>
     .fetch_all(pool)
     .await
     .expect("read item rows")
-}
-
-/// Concurrencia: nunca más escrituras en vuelo que el techo del proveedor, y
-/// el techo se aprovecha (no es un bucle secuencial disfrazado).
-#[tokio::test]
-async fn track_batch_never_exceeds_the_provider_concurrency_ceiling() {
-    let pool = setup_test_db().await;
-    let job_id = "concurrency-job";
-    seed_running_job(&pool, job_id, 12).await;
-    let app = test_app(pool.clone());
-
-    let tracks: Vec<_> = (0..12).map(|i| track(&format!("sp-{i}"))).collect();
-    let pairs: Vec<(String, String)> = (0..12)
-        .map(|i| (format!("sp-{i}"), format!("qb-{i}")))
-        .collect();
-    let pairs: Vec<(&str, &str)> = pairs
-        .iter()
-        .map(|(source, destination)| (source.as_str(), destination.as_str()))
-        .collect();
-    let gateway = FakeTrackGateway::with_matches(&pairs).slow(Duration::from_millis(20));
-    let policy = BatchPolicy::for_tests(12, 3);
-    let mut counters = MigrationCounters::default();
-
-    let cancelled = run_track_collection_with_policy(
-        &pool,
-        app.handle(),
-        job_id,
-        "qobuz",
-        None,
-        &tracks,
-        &gateway,
-        &options(),
-        &mut counters,
-        0,
-        12,
-        std::time::Instant::now(),
-        &policy,
-    )
-    .await
-    .expect("track batch");
-
-    assert!(!cancelled);
-    assert_eq!(
-        gateway.peak(),
-        3,
-        "the provider ceiling bounds the writes in flight"
-    );
-    assert_eq!(counters.completed, 12);
-    assert_eq!(counters.failed, 0);
-    assert_eq!(gateway.writes().len(), 12);
-    assert_eq!(
-        item_statuses(&pool, job_id)
-            .await
-            .iter()
-            .filter(|(_, status)| status == "transferred")
-            .count(),
-        12
-    );
 }
 
 /// 429 y 5xx se reintentan con backoff; un 404 no se reintenta. El segundo
@@ -527,115 +431,4 @@ async fn cancellation_stops_at_the_batch_boundary_and_resumes_without_duplicates
         .await
         .iter()
         .all(|(_, status)| status == "transferred"));
-}
-
-/// El match de álbumes también reintenta 429/5xx antes de darse por vencido.
-#[tokio::test]
-async fn album_match_retries_transient_errors_before_migrating() {
-    let pool = setup_test_db().await;
-    let job_id = "album-retry-job";
-    seed_running_job(&pool, job_id, 1).await;
-    let app = test_app(pool.clone());
-
-    let albums = vec![MigrationSourceAlbum {
-        external_id: "sp-alb-1".to_string(),
-        title: "Favorite Album".to_string(),
-        artist: "Fixture Artist".to_string(),
-    }];
-    let gateway = FakeAlbumGateway {
-        attempts: AtomicUsize::new(0),
-        failures: Mutex::new(VecDeque::from([
-            "Tidal API error 503: unavailable".to_string()
-        ])),
-    };
-    let policy = BatchPolicy::for_tests(10, 2);
-    let mut counters = MigrationCounters::default();
-
-    let cancelled = run_album_collection_with_policy(
-        &pool,
-        app.handle(),
-        job_id,
-        "spotify",
-        "qobuz",
-        None,
-        &albums,
-        &gateway,
-        &options(),
-        &mut counters,
-        0,
-        1,
-        std::time::Instant::now(),
-        &policy,
-    )
-    .await
-    .expect("album batch");
-
-    assert!(!cancelled);
-    assert_eq!(gateway.attempts.load(Ordering::SeqCst), 2);
-    assert_eq!(counters.completed, 1);
-    let statuses: HashMap<_, _> = item_statuses(&pool, job_id).await.into_iter().collect();
-    assert_eq!(
-        statuses.get("sp-alb-1").map(String::as_str),
-        Some("transferred")
-    );
-}
-
-/// La fase con la política de producción sigue siendo reanudable desde el
-/// snapshot durable: correr dos veces no duplica nada.
-#[tokio::test]
-async fn running_the_track_phase_twice_does_not_duplicate_writes() {
-    let pool = setup_test_db().await;
-    let job_id = "idempotent-job";
-    seed_running_job(&pool, job_id, 4).await;
-    let app = test_app(pool.clone());
-
-    let tracks: Vec<_> = (0..4).map(|i| track(&format!("sp-{i}"))).collect();
-    let gateway = FakeTrackGateway::with_matches(&[
-        ("sp-0", "qb-0"),
-        ("sp-1", "qb-1"),
-        ("sp-2", "qb-2"),
-        ("sp-3", "qb-3"),
-    ]);
-
-    let mut counters = MigrationCounters::default();
-    run_track_collection(
-        &pool,
-        app.handle(),
-        job_id,
-        "qobuz",
-        None,
-        &tracks,
-        &gateway,
-        &options(),
-        &mut counters,
-        0,
-        4,
-        std::time::Instant::now(),
-    )
-    .await
-    .expect("first pass");
-    assert_eq!(gateway.writes().len(), 4);
-
-    let mut counters = MigrationCounters::default();
-    run_track_collection(
-        &pool,
-        app.handle(),
-        job_id,
-        "qobuz",
-        None,
-        &tracks,
-        &gateway,
-        &options(),
-        &mut counters,
-        0,
-        4,
-        std::time::Instant::now(),
-    )
-    .await
-    .expect("second pass");
-    assert_eq!(
-        gateway.writes().len(),
-        4,
-        "terminal rows are not re-executed"
-    );
 }

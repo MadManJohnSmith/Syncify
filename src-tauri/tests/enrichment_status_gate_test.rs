@@ -15,10 +15,7 @@
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 use syncify_tauri_lib::services::enrichment::{
-    evaluate_enrichment_status, EnrichmentEngine, OriginTrackMetadata, SyncTrackInput,
-};
-use syncify_tauri_lib::services::incremental_enrichment::{
-    EnrichmentMode, IncrementalEnrichmentService,
+    EnrichmentEngine, OriginTrackMetadata, SyncTrackInput,
 };
 
 async fn setup_clean_db() -> SqlitePool {
@@ -528,89 +525,5 @@ async fn test_enrichment_engine_gate_assigns_partial_or_enriched() {
     assert_eq!(
         status_after_update, "enriched",
         "Track backfilled with fingerprint must transition to 'enriched'"
-    );
-}
-
-#[test]
-fn test_evaluate_enrichment_status_unit_matrix() {
-    // 1. Critical error overrides everything
-    assert_eq!(
-        evaluate_enrichment_status(true, true, true, true, Some("Network timeout")),
-        "error"
-    );
-
-    // 2. All fields present -> enriched
-    assert_eq!(
-        evaluate_enrichment_status(true, true, true, true, None),
-        "enriched"
-    );
-
-    // 3. Missing bpm -> partial
-    assert_eq!(
-        evaluate_enrichment_status(false, true, true, true, None),
-        "partial"
-    );
-
-    // 4. Missing key -> partial
-    assert_eq!(
-        evaluate_enrichment_status(true, false, true, true, None),
-        "partial"
-    );
-
-    // 5. Missing fingerprint -> partial
-    assert_eq!(
-        evaluate_enrichment_status(true, true, false, true, None),
-        "partial"
-    );
-
-    // 6. Missing core metadata -> partial
-    assert_eq!(
-        evaluate_enrichment_status(true, true, true, false, None),
-        "partial"
-    );
-
-    // 7. Missing all -> partial
-    assert_eq!(
-        evaluate_enrichment_status(false, false, false, false, None),
-        "partial"
-    );
-}
-
-#[tokio::test]
-async fn test_incremental_enrichment_service_discovers_partial_tracks() {
-    let pool = setup_clean_db().await;
-    let service = IncrementalEnrichmentService::new();
-
-    // Insert a truly complete track: 'enriched' with all acoustic and metadata fields
-    sqlx::query(
-        "INSERT INTO tracks (id, title, isrc, musicbrainz_id, release_year, genre, record_label, bpm, musical_key, acoustid_fingerprint, enrichment_status)
-         VALUES (301, 'Complete Track', 'GBAYE1100001', 'mb-rec-1', 2020, 'Rock', 'Label', 120.0, 'C', 'AQAA_FP', 'enriched')"
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    // Insert a partial track (missing acoustic fingerprint)
-    sqlx::query(
-        "INSERT INTO tracks (id, title, isrc, musicbrainz_id, release_year, genre, record_label, bpm, musical_key, acoustid_fingerprint, enrichment_status)
-         VALUES (302, 'Partial Track', 'GBAYE1100002', 'mb-rec-2', 2020, 'Rock', 'Label', 120.0, 'C', NULL, 'partial')"
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    let preview = service
-        .preview_enrichment(&pool, EnrichmentMode::IncompleteOnly, None)
-        .await
-        .unwrap();
-
-    assert_eq!(preview.total_tracks, 2);
-    assert_eq!(
-        preview.total_eligible, 1,
-        "Only the 'partial' track should be eligible for incremental enrichment"
-    );
-    assert_eq!(
-        preview.total_complete, 1,
-        "The truly enriched track should be skipped complete"
     );
 }

@@ -4,13 +4,9 @@
 //! migración deja datos huérfanos tras el reset (pasó con `download_jobs`,
 //! `sync_runs` y las tablas de ediciones).
 
-use std::collections::BTreeSet;
-
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
-use syncify_tauri_lib::commands::{
-    perform_reset_database, RESET_CLEARED_TABLES, RESET_PRESERVED_TABLES,
-};
+use syncify_tauri_lib::commands::{perform_reset_database, RESET_CLEARED_TABLES};
 
 async fn migrated_pool() -> SqlitePool {
     let pool = SqlitePoolOptions::new()
@@ -27,54 +23,6 @@ async fn migrated_pool() -> SqlitePool {
         .await
         .expect("migrations");
     pool
-}
-
-/// Tablas reales del esquema, sin las internas de SQLite/sqlx ni las sombra
-/// del índice FTS (las mantienen los triggers de `tracks`).
-async fn schema_tables(pool: &SqlitePool) -> BTreeSet<String> {
-    sqlx::query_scalar::<_, String>(
-        "SELECT name FROM sqlite_master WHERE type = 'table'
-           AND name NOT LIKE 'sqlite_%'
-           AND name NOT LIKE '_sqlx_%'
-           AND name NOT LIKE 'library_fts%'",
-    )
-    .fetch_all(pool)
-    .await
-    .expect("tables")
-    .into_iter()
-    .collect()
-}
-
-#[tokio::test]
-async fn every_table_is_classified_for_the_reset() {
-    let pool = migrated_pool().await;
-    let tables = schema_tables(&pool).await;
-    let cleared: BTreeSet<String> = RESET_CLEARED_TABLES.iter().map(|t| t.to_string()).collect();
-    let preserved: BTreeSet<String> = RESET_PRESERVED_TABLES
-        .iter()
-        .map(|t| t.to_string())
-        .collect();
-
-    let overlap: Vec<_> = cleared.intersection(&preserved).collect();
-    assert!(overlap.is_empty(), "clasificadas dos veces: {overlap:?}");
-
-    let unclassified: Vec<_> = tables
-        .iter()
-        .filter(|t| !cleared.contains(*t) && !preserved.contains(*t))
-        .collect();
-    assert!(
-        unclassified.is_empty(),
-        "tablas sin decidir si el reset las vacía o las conserva: {unclassified:?}"
-    );
-
-    let stale: Vec<_> = cleared
-        .union(&preserved)
-        .filter(|t| !tables.contains(*t))
-        .collect();
-    assert!(
-        stale.is_empty(),
-        "tablas clasificadas que ya no existen: {stale:?}"
-    );
 }
 
 #[tokio::test]

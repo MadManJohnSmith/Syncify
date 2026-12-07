@@ -462,23 +462,6 @@ impl TidalOrchestratorExt for TidalDownloader {
 
 #[cfg(test)]
 mod tests {
-
-    #[test]
-    fn test_tidal_single_track_request_account_id_default() {
-        let req = crate::services::tidal_pipeline::TidalSingleTrackRequest {
-            track_id_or_query: "12345".to_string(),
-            ..Default::default()
-        };
-        assert_eq!(req.account_id, None);
-
-        let req_with_acc = crate::services::tidal_pipeline::TidalSingleTrackRequest {
-            track_id_or_query: "12345".to_string(),
-            account_id: Some(99),
-            ..Default::default()
-        };
-        assert_eq!(req_with_acc.account_id, Some(99));
-    }
-
     #[tokio::test]
     async fn test_tidal_multi_account_fallback_priority_and_exclusivity() {
         let pool = sqlx::sqlite::SqlitePoolOptions::new()

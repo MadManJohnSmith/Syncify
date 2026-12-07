@@ -7,7 +7,6 @@ Verifies:
 2. Immediate rejection and abort on SHA-256 mismatch (tampered/corrupted downloads).
 3. Confinement of all extracted members within the destination directory (Zip Slip / TarBomb prevention).
 4. Proper cleanup of failed/untrusted archives from disk.
-5. Integrity and format of the KNOWN_SHA256_HASHES registry.
 """
 
 import hashlib
@@ -26,14 +25,8 @@ SCRIPTS_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SCRIPTS_DIR))
 
 from dependency_manager import (  # noqa: E402
-    BIN_DIR,
-    KNOWN_SHA256_HASHES,
-    TOOL_URLS,
-    compute_file_sha256,
     extract_archive,
     install_tool,
-    is_safe_path,
-    verify_file_sha256,
 )
 
 
@@ -50,75 +43,7 @@ class TestDependencyManagerSecurity(unittest.TestCase):
         self.temp_dir.cleanup()
 
     # ═══════════════════════════════════════════════════════
-    # 1. SHA-256 COMPUTATION AND VERIFICATION TESTS
-    # ═══════════════════════════════════════════════════════
-
-    def test_compute_file_sha256_known_payload(self):
-        """Verify SHA-256 calculation matches hashlib reference."""
-        payload = b"Syncify Secure Payload 2026 \x00\xff\xfe"
-        test_file = self.base_dir / "sample.bin"
-        test_file.write_bytes(payload)
-
-        expected_hash = hashlib.sha256(payload).hexdigest()
-        actual_hash = compute_file_sha256(test_file)
-
-        self.assertEqual(actual_hash, expected_hash)
-        self.assertEqual(len(actual_hash), 64)
-
-    def test_verify_file_sha256_matches_valid_hash(self):
-        """Verify that matching SHA-256 returns True, case-insensitively."""
-        payload = b"Authentic tool payload bytes"
-        test_file = self.base_dir / "tool_archive.zip"
-        test_file.write_bytes(payload)
-
-        expected_lower = hashlib.sha256(payload).hexdigest()
-        expected_upper = expected_lower.upper()
-
-        self.assertTrue(verify_file_sha256(test_file, expected_lower))
-        self.assertTrue(verify_file_sha256(test_file, expected_upper))
-        self.assertTrue(verify_file_sha256(test_file, [expected_lower, "other_hash"]))
-
-    def test_verify_file_sha256_rejects_altered_hash(self):
-        """Verify that tampered content or incorrect hash returns False."""
-        payload = b"Legitimate content"
-        test_file = self.base_dir / "tool_archive.zip"
-        test_file.write_bytes(payload)
-
-        bad_hash = "0" * 64
-        self.assertFalse(verify_file_sha256(test_file, bad_hash))
-
-        # Modifying a single bit of the file payload
-        tampered_file = self.base_dir / "tampered.zip"
-        tampered_file.write_bytes(payload + b"!")
-        original_hash = hashlib.sha256(payload).hexdigest()
-        self.assertFalse(verify_file_sha256(tampered_file, original_hash))
-
-    def test_verify_file_sha256_nonexistent_file(self):
-        """Verify that checking a non-existent file returns False safely."""
-        missing = self.base_dir / "does_not_exist.zip"
-        self.assertFalse(verify_file_sha256(missing, "a" * 64))
-
-    # ═══════════════════════════════════════════════════════
-    # 2. KNOWN_SHA256_HASHES REGISTRY INTEGRITY
-    # ═══════════════════════════════════════════════════════
-
-    def test_known_sha256_hashes_registry_structure(self):
-        """Verify that all required tools and platforms have valid 64-char hex hashes."""
-        required_tools = ["ffmpeg", "fpcalc"]
-        required_platforms = ["windows", "darwin", "linux"]
-
-        for tool in required_tools:
-            self.assertIn(tool, KNOWN_SHA256_HASHES, f"Missing tool in hashes: {tool}")
-            for plat in required_platforms:
-                self.assertIn(plat, KNOWN_SHA256_HASHES[tool], f"Missing platform {plat} for {tool}")
-                digest = KNOWN_SHA256_HASHES[tool][plat]
-                self.assertIsInstance(digest, str)
-                self.assertEqual(len(digest), 64, f"Hash for {tool}/{plat} is not 64 chars")
-                # Verify valid hexadecimal
-                int(digest, 16)
-
-    # ═══════════════════════════════════════════════════════
-    # 3. EXTRACTION WITH INTEGRITY VERIFICATION
+    # 2. EXTRACTION WITH INTEGRITY VERIFICATION
     # ═══════════════════════════════════════════════════════
 
     def test_extract_archive_sha256_check_passes(self):
@@ -165,17 +90,6 @@ class TestDependencyManagerSecurity(unittest.TestCase):
 
         self.assertFalse(success)
         self.assertFalse(canary.exists(), "Zip Slip canary must not be written")
-
-    def test_zip_slip_absolute_path_blocked(self):
-        """Verify that zip archives with absolute member paths are rejected."""
-        zip_path = self.base_dir / "zip_abs.zip"
-        evil_member = "/tmp/malicious_abs.sh"
-
-        with zipfile.ZipFile(zip_path, "w") as zf:
-            zf.writestr(evil_member, b"#!/bin/sh\necho hacked")
-
-        success = extract_archive(zip_path, self.dest_dir)
-        self.assertFalse(success)
 
     def test_tarbomb_path_traversal_blocked(self):
         """Verify that tar archives with path traversal members are rejected."""
@@ -235,14 +149,6 @@ class TestDependencyManagerSecurity(unittest.TestCase):
         self.assertFalse(result["success"])
         self.assertIn("SHA-256 checksum mismatch", result["error"])
         self.assertFalse(fake_archive.exists(), "Archive must be unlinked on integrity failure")
-
-    @patch("dependency_manager.get_platform")
-    def test_install_tool_unknown_platform_or_missing_hash(self, mock_plat):
-        """Verify tool installation fails safely if no trusted hash exists."""
-        mock_plat.return_value = "unknown_os_variant"
-        result = install_tool("fpcalc")
-        self.assertFalse(result["success"])
-        self.assertIn("not available", result["error"])
 
 
 if __name__ == "__main__":

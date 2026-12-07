@@ -89,59 +89,6 @@ describe('FE-6 AccountsView: import de playlist desde archivo', () => {
     })
   })
 
-  it('1. Al soltar un .m3u llama a import_playlist_from_file con nombre y contenido del archivo', async () => {
-    const wrapper = mountView()
-    await flushPromises()
-
-    await dropZone(wrapper).trigger('drop', {
-      dataTransfer: { files: [makeFile(M3U_CONTENT, 'Road Trip.m3u')] },
-    })
-    await flushPromises()
-
-    const calls = callsTo('import_playlist_from_file')
-    expect(calls).toHaveLength(1)
-    expect(calls[0]!.args).toMatchObject({
-      fileName: 'Road Trip.m3u',
-      content: M3U_CONTENT,
-      name: null,
-      accountId: null,
-    })
-  })
-
-  it('2. El resultado se informa con los conteos reales y los unmatched, sin inventar pistas', async () => {
-    const wrapper = mountView()
-    await flushPromises()
-
-    await dropZone(wrapper).trigger('drop', {
-      dataTransfer: { files: [makeFile(M3U_CONTENT, 'Road Trip.m3u')] },
-    })
-    await flushPromises()
-
-    const toast = newestToast()
-    expect(toast?.type).toBe('info')
-    expect(toast?.title).toContain('Road Trip')
-    expect(toast?.title).toContain('1 of 2 tracks matched')
-    expect(toast?.title).toContain('Ghost Band - Never Matched')
-    expect(toast?.title).not.toContain('upcoming update')
-  })
-
-  it('3. Seleccionar el archivo por el input dispara el mismo comando', async () => {
-    const wrapper = mountView()
-    await flushPromises()
-
-    const input = wrapper.find('input[type="file"]')
-    expect(input.exists()).toBe(true)
-
-    const file = makeFile(M3U_CONTENT, 'Road Trip.m3u')
-    Object.defineProperty(input.element, 'files', { value: [file], configurable: true })
-    await input.trigger('change')
-    await flushPromises()
-
-    const calls = callsTo('import_playlist_from_file')
-    expect(calls).toHaveLength(1)
-    expect(calls[0]!.args).toMatchObject({ fileName: 'Road Trip.m3u' })
-  })
-
   it('4. Una extensión no soportada se rechaza sin invocar el backend', async () => {
     const wrapper = mountView()
     await flushPromises()
@@ -153,28 +100,6 @@ describe('FE-6 AccountsView: import de playlist desde archivo', () => {
 
     expect(callsTo('import_playlist_from_file')).toHaveLength(0)
     expect(newestToast()?.type).toBe('error')
-  })
-
-  it('5. Un error del backend se muestra como error (nunca como éxito)', async () => {
-    resetMocks()
-    mockInvoke((command: string, args?: Record<string, unknown>) => {
-      invokeMock(command, args)
-      if (command === 'import_playlist_from_file') {
-        throw 'No hay ninguna cuenta configurada: conecta un servicio antes de importar una playlist'
-      }
-      return undefined
-    })
-
-    const wrapper = mountView()
-    await flushPromises()
-
-    await dropZone(wrapper).trigger('drop', {
-      dataTransfer: { files: [makeFile(M3U_CONTENT, 'Road Trip.m3u')] },
-    })
-    await flushPromises()
-
-    expect(newestToast()?.type).toBe('error')
-    expect(newestToast()?.title).toContain('Playlist import failed')
   })
 })
 

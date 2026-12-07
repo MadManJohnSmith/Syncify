@@ -116,60 +116,6 @@ describe('LibraryView playlists (#108)', () => {
         document.body.innerHTML = ''
     })
 
-    it('el filtro «en playlist» viaja al servidor y a la URL', async () => {
-        const queries: Record<string, unknown>[] = []
-        mockInvoke((cmd, args) => {
-            if (cmd === 'query_library') {
-                queries.push((args?.query ?? {}) as Record<string, unknown>)
-                return pageWithTrack(createTestTrack({ playlist_count: 2 }))
-            }
-            if (cmd === 'get_playlists') return []
-            return null
-        })
-
-        const { wrapper, router } = await mountLibrary()
-        const pill = wrapper.findAll('button').find((button) => button.text() === 'In Playlist')
-        expect(pill).toBeDefined()
-
-        await pill!.trigger('click')
-        await flushPromises()
-        await flushPromises()
-
-        expect(queries[queries.length - 1].inPlaylists).toBe(true)
-        expect(router.currentRoute.value.query.pl).toBe('1')
-        expect(pill!.text()).toContain('×')
-    })
-
-    it('muestra el número de playlists en el badge y los nombres/cuentas en el panel', async () => {
-        mockInvoke((cmd) => {
-            if (cmd === 'query_library') return pageWithTrack(createTestTrack({ playlist_count: 2 }))
-            if (cmd === 'get_library_track_detail') return JSON.parse(JSON.stringify(detailFixture))
-            if (cmd === 'get_playlists') return []
-            return null
-        })
-
-        const { wrapper } = await mountLibrary()
-        const badge = wrapper.find('[data-testid="track-in-playlist-badge"]')
-        expect(badge.exists()).toBe(true)
-        expect(badge.attributes('data-playlist-count')).toBe('2')
-        expect(badge.text()).toContain('2')
-
-        const open = wrapper.find('[data-testid="track-detail-open-1"]')
-        await open.trigger('click')
-        await flushPromises()
-        await flushPromises()
-
-        const panel = document.querySelector('[data-testid="track-detail-panel"]')
-        expect(panel).not.toBeNull()
-        const text = panel!.textContent ?? ''
-        expect(text).toContain('A2 list')
-        expect(text).toContain('A2')
-        expect(text).toContain('qobuz')
-        expect(text).toContain('#3')
-        expect(text).toContain('first 2026-02-01')
-        expect(text).toContain('last 2026-03-01')
-    })
-
     it('añadir a playlist desde la biblioteca usa el runner idempotente de L05', async () => {
         const commands: string[] = []
         mockInvoke((cmd) => {

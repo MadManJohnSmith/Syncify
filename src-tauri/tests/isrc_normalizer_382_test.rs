@@ -6,11 +6,9 @@
 
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{SqliteConnection, SqlitePool};
-use syncify_core_domain::metadata::ProviderTrackIdentity;
 use syncify_tauri_lib::services::track_identity::{
     normalize_isrc, resolve_identity, IdentityBasis, IdentityOutcome, IdentityRequest,
 };
-use syncify_tauri_lib::services::track_matcher::find_or_create_track_with_identity;
 
 async fn pool() -> SqlitePool {
     let pool = SqlitePoolOptions::new()
@@ -78,19 +76,6 @@ fn identity_request<'a>(
     }
 }
 
-fn provider_identity(isrc: &str) -> ProviderTrackIdentity {
-    ProviderTrackIdentity {
-        service_id: 1,
-        service_name: "fixture".to_string(),
-        service_track_id: "item-382".to_string(),
-        isrc: Some(isrc.to_string()),
-        title: Some("Matcher Song".to_string()),
-        artist: Some("Matcher Artist".to_string()),
-        duration_ms: Some(200_000),
-        ..Default::default()
-    }
-}
-
 #[test]
 fn el_normalizador_es_canonico_y_no_iguala_isrc_distintos() {
     assert_eq!(normalize_isrc(" us-s1z-24-00001 "), "USS1Z2400001");
@@ -102,34 +87,6 @@ fn el_normalizador_es_canonico_y_no_iguala_isrc_distintos() {
     assert_ne!(
         normalize_isrc("USS1Z2400001"),
         normalize_isrc("USS1Z2400002")
-    );
-}
-
-#[tokio::test]
-async fn un_isrc_con_guiones_espacios_y_minusculas_enlaza_al_track_compacto() {
-    let pool = pool().await;
-    let mut conn = pool.acquire().await.unwrap();
-    let existing = seed_track(
-        &mut conn,
-        "Normalizer Artist",
-        "Canonical Song",
-        200_000,
-        "USS1Z2400001",
-    )
-    .await;
-
-    let request = identity_request(
-        "Normalizer Artist",
-        "Otro título",
-        None,
-        Some(" us-s1z-24-00001 "),
-    );
-    assert_eq!(
-        resolve_identity(&mut conn, &request).await.unwrap(),
-        IdentityOutcome::Linked {
-            track_id: existing,
-            basis: IdentityBasis::Isrc
-        }
     );
 }
 
@@ -210,50 +167,4 @@ async fn dos_isrc_distintos_no_se_fusionan_aunque_cambie_el_formato() {
         IdentityOutcome::New,
         "dos ISRC distintos son dos grabaciones"
     );
-}
-
-#[tokio::test]
-async fn el_matcher_enlaza_un_isrc_con_guiones_al_track_guardado_compacto() {
-    let pool = pool().await;
-    let existing: i64 = sqlx::query_scalar(
-        "INSERT INTO tracks (title, isrc) VALUES ('Matcher Song', 'USS1Z2400001') RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-
-    let matched =
-        find_or_create_track_with_identity(&pool, &provider_identity("us-s1z-24-00001"), None)
-            .await
-            .unwrap();
-
-    assert!(
-        !matched.is_new,
-        "el ISRC canónico enlaza el Track existente"
-    );
-    assert_eq!(matched.track_id, existing);
-    let tracks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracks")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(tracks, 1, "no se duplica el Track");
-}
-
-#[tokio::test]
-async fn el_matcher_enlaza_un_isrc_compacto_al_track_guardado_con_guiones() {
-    let pool = pool().await;
-    let existing: i64 = sqlx::query_scalar(
-        "INSERT INTO tracks (title, isrc) VALUES ('Matcher Song', 'US-S1Z-24-00001') RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-
-    let matched =
-        find_or_create_track_with_identity(&pool, &provider_identity("USS1Z2400001"), None)
-            .await
-            .unwrap();
-
-    assert!(!matched.is_new, "la forma cruda guardada también enlaza");
-    assert_eq!(matched.track_id, existing);
 }

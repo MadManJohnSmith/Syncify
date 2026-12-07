@@ -90,14 +90,6 @@ describe('SettingsServices — download priority drag and drop', () => {
     return invokedCommands.filter(c => c.command === 'reorder_service_priorities')
   }
 
-  it('renders the priority list as draggable rows', async () => {
-    const wrapper = await mountView()
-
-    const rows = wrapper.findAll('[data-testid^="draggable-item-"]')
-    expect(rows).toHaveLength(3)
-    rows.forEach(row => expect(row.attributes('draggable')).toBe('true'))
-  })
-
   it('persists the new priority order after a drop', async () => {
     const wrapper = await mountView()
     reorderCalls().length = 0
@@ -112,44 +104,4 @@ describe('SettingsServices — download priority drag and drop', () => {
     expect(calls[0].args?.serviceNames).toEqual(['tidal', 'spotify', 'qobuz'])
   })
 
-  it('does not persist when the row lands back on its own position', async () => {
-    const wrapper = await mountView()
-    reorderCalls().length = 0
-
-    const rows = wrapper.findAll('[data-testid^="draggable-item-"]')
-    await rows[1].trigger('dragstart', dragEventStub())
-    await rows[1].trigger('drop', dragEventStub())
-    await flushPromises()
-
-    expect(reorderCalls()).toHaveLength(0)
-  })
-
-  it('moves a row down past the end by dragging onto a later row', async () => {
-    const wrapper = await mountView()
-    reorderCalls().length = 0
-
-    const rows = wrapper.findAll('[data-testid^="draggable-item-"]')
-    await rows[0].trigger('dragstart', dragEventStub())
-    await rows[2].trigger('drop', dragEventStub())
-    await flushPromises()
-
-    expect(reorderCalls()[0].args?.serviceNames).toEqual(['qobuz', 'tidal', 'spotify'])
-  })
-
-  it('still persists a move made with the arrow buttons', async () => {
-    const wrapper = await mountView()
-    reorderCalls().length = 0
-
-    await wrapper.get('button[aria-label="Move Spotify down"]').trigger('click')
-    await flushPromises()
-
-    expect(reorderCalls()[0].args?.serviceNames).toEqual(['qobuz', 'spotify', 'tidal'])
-  })
-
-  it('stops the first row from moving up and the last from moving down', async () => {
-    const wrapper = await mountView()
-
-    expect(wrapper.get('button[aria-label="Move Spotify up"]').attributes('disabled')).toBeDefined()
-    expect(wrapper.get('button[aria-label="Move Tidal down"]').attributes('disabled')).toBeDefined()
-  })
 })

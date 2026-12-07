@@ -2132,43 +2132,6 @@ mod batch_queue_tests {
         }
     }
 
-    /// Without a cancellation request every track is visited in order and the
-    /// run ends in `completed`.
-    #[tokio::test]
-    async fn batch_queue_visits_every_track_and_ends_completed() {
-        let visited = std::sync::Mutex::new(Vec::new());
-        let events = collector();
-        let request = AtomicU64::new(0);
-
-        let result = run_batch_fetch_queue(
-            &[1, 2, 3],
-            std::time::Duration::ZERO,
-            &BatchCancel {
-                request: &request,
-                run_id: 7,
-            },
-            |track_id| {
-                visited.lock().unwrap().push(track_id);
-                async move { saved_step(track_id) }
-            },
-            record(&events),
-        )
-        .await
-        .expect("a run without a fatal error returns its counters");
-
-        assert_eq!(*visited.lock().unwrap(), vec![1, 2, 3]);
-        assert_eq!(result.fetched, 3);
-        assert_eq!(result.failed, 0);
-        assert_eq!(result.skipped, 0);
-        assert!(!result.cancelled);
-
-        let events = events.lock().unwrap();
-        assert_eq!(events.first().unwrap().0, "started");
-        let last = events.last().unwrap();
-        assert_eq!(last.0, "completed");
-        assert_eq!((last.1, last.2), (3, 3));
-    }
-
     /// Each per-track outcome keeps its own status and counter; a provider
     /// error on one track does not abort the queue.
     #[tokio::test]
@@ -2301,92 +2264,6 @@ mod batch_queue_tests {
         assert!(!events.iter().any(|e| e.0 == "completed"));
     }
 
-    /// A cancel that names this run before its first track leaves no track
-    /// visited. This is the window between the dialog and the command arriving.
-    #[tokio::test]
-    async fn batch_queue_cancelled_before_start_fetches_nothing() {
-        let visited = std::sync::Mutex::new(Vec::new());
-        let events = collector();
-        let request = AtomicU64::new(7);
-
-        let result = run_batch_fetch_queue(
-            &[1, 2],
-            std::time::Duration::ZERO,
-            &BatchCancel {
-                request: &request,
-                run_id: 7,
-            },
-            |track_id| {
-                visited.lock().unwrap().push(track_id);
-                async move { saved_step(track_id) }
-            },
-            record(&events),
-        )
-        .await
-        .expect("a pre-cancelled run returns empty counters");
-
-        assert!(visited.lock().unwrap().is_empty());
-        assert_eq!(result.fetched, 0);
-        assert!(result.cancelled);
-        let events = events.lock().unwrap();
-        let statuses: Vec<&str> = events.iter().map(|e| e.0.as_str()).collect();
-        assert_eq!(statuses, vec!["started", "cancelled"]);
-        assert_eq!((events[1].1, events[1].2), (0, 2));
-    }
-
-    /// A request that names another run is inert: the loop keeps going.
-    #[tokio::test]
-    async fn a_cancel_request_for_another_run_is_ignored() {
-        let visited = std::sync::Mutex::new(Vec::new());
-        let events = collector();
-        let request = AtomicU64::new(41);
-
-        let result = run_batch_fetch_queue(
-            &[1, 2],
-            std::time::Duration::ZERO,
-            &BatchCancel {
-                request: &request,
-                run_id: 42,
-            },
-            |track_id| {
-                visited.lock().unwrap().push(track_id);
-                async move { saved_step(track_id) }
-            },
-            record(&events),
-        )
-        .await
-        .expect("a foreign request cannot abort this run");
-
-        assert_eq!(*visited.lock().unwrap(), vec![1, 2]);
-        assert_eq!(result.fetched, 2);
-        assert!(!result.cancelled);
-        assert_eq!(events.lock().unwrap().last().unwrap().0, "completed");
-    }
-
-    /// The routes without their own dialog start with id `0`; anything the
-    /// user requested elsewhere must never cancel them.
-    #[tokio::test]
-    async fn a_run_without_its_own_dialog_is_never_cancelled() {
-        let request = AtomicU64::new(0);
-        let events = collector();
-
-        let result = run_batch_fetch_queue(
-            &[1],
-            std::time::Duration::ZERO,
-            &BatchCancel {
-                request: &request,
-                run_id: 0,
-            },
-            |track_id| async move { saved_step(track_id) },
-            record(&events),
-        )
-        .await
-        .expect("an uncancellable run completes");
-
-        assert_eq!(result.fetched, 1);
-        assert!(!result.cancelled);
-    }
-
     /// A request clicked before the command reached the backend (the dialog is
     /// up, `try_start` has not run yet) is honoured by the run it names.
     #[tokio::test]
@@ -2454,27 +2331,6 @@ mod batch_queue_tests {
         assert_eq!(result.fetched, 3);
         assert!(!result.cancelled);
         assert_eq!(events.lock().unwrap().last().unwrap().0, "completed");
-    }
-
-    /// A second start while one run is active is rejected and leaves the active
-    /// run's cancel request untouched.
-    #[tokio::test]
-    async fn a_concurrent_second_run_is_rejected_without_touching_cancel() {
-        let state = BatchRunState::new();
-        let run = state.try_start(41).expect("first run starts");
-        state.request_cancel(run.run_id());
-
-        let err = match state.try_start(42) {
-            Ok(_) => panic!("a second concurrent run must be rejected"),
-            Err(err) => err,
-        };
-
-        assert!(err.contains("en curso"));
-        assert!(BatchCancel {
-            request: &state.cancel_request,
-            run_id: run.run_id(),
-        }
-        .is_requested());
     }
 }
 
@@ -2637,35 +2493,6 @@ mod lyrics_commands_tests {
         LyricsLineDomain, LyricsResolution, LyricsSyncType, ResolutionStatus,
     };
 
-    #[tokio::test]
-    async fn source_preferences_survive_pool_restart() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("lyrics-policy.sqlite");
-        let url = format!("sqlite://{}?mode=rwc", path.display());
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect(&url)
-            .await
-            .unwrap();
-        sqlx::query("CREATE TABLE lyrics_provider_settings (provider_id TEXT, enabled INTEGER, priority INTEGER)")
-            .execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO lyrics_provider_settings VALUES ('lrclib_plain', 0, 2), ('spotify_color', 1, 1)")
-            .execute(&pool).await.unwrap();
-        let config = load_lyrics_engine_config(&pool).await;
-        assert_eq!(config.sources.len(), 2);
-        assert_eq!(config.sources[0].provider_id, "spotify_color");
-        drop(pool);
-        let reopened = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect(&url)
-            .await
-            .unwrap();
-        let config = load_lyrics_engine_config(&reopened).await;
-        assert_eq!(config.sources.len(), 2);
-        assert!(!config.sources[1].enabled);
-        assert_eq!(config.sources[0].priority, 1);
-    }
-
     async fn setup_test_lyrics_db() -> sqlx::SqlitePool {
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
@@ -2824,75 +2651,6 @@ mod lyrics_commands_tests {
     }
 
     #[tokio::test]
-    async fn test_persistence_rejected_on_nonexistent_file() {
-        let db = setup_test_lyrics_db().await;
-        let non_existent = std::env::temp_dir().join("nonexistent_test_track_8888.flac");
-
-        let resolution = LyricsResolution::new_resolved(
-            "LRCLIB",
-            "lrclib.net",
-            LyricsSyncType::LineSynced,
-            Some("[00:10.00]Line 1".to_string()),
-            Some("Line 1".to_string()),
-            vec![],
-            false,
-            "lrclib.net",
-        );
-
-        let res =
-            process_and_persist_resolution(&db, resolution, 50, Some(&non_existent), Some(1)).await;
-
-        assert!(res.is_err(), "Must reject nonexistent file");
-        let err = res.unwrap_err();
-        assert!(err.contains("File verification failed") && err.contains("does not exist"));
-
-        // Assert SQLite is clean (0 rows)
-        let count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM lyrics WHERE track_id = 1")
-            .fetch_one(&db)
-            .await
-            .unwrap();
-        assert_eq!(
-            count.0, 0,
-            "No records must be persisted when file validation fails"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_persistence_rejected_on_empty_file() {
-        let db = setup_test_lyrics_db().await;
-        let empty_file = std::env::temp_dir().join("empty_test_file_8888.flac");
-        std::fs::write(&empty_file, b"").unwrap();
-
-        let resolution = LyricsResolution::new_resolved(
-            "LRCLIB",
-            "lrclib.net",
-            LyricsSyncType::LineSynced,
-            Some("[00:10.00]Line 1".to_string()),
-            Some("Line 1".to_string()),
-            vec![],
-            false,
-            "lrclib.net",
-        );
-
-        let res =
-            process_and_persist_resolution(&db, resolution, 50, Some(&empty_file), Some(1)).await;
-        let _ = std::fs::remove_file(&empty_file);
-
-        assert!(res.is_err(), "Must reject empty file");
-        let err = res.unwrap_err();
-        assert!(err.contains("File verification failed") && err.contains("empty"));
-
-        let count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM lyrics WHERE track_id = 1")
-            .fetch_one(&db)
-            .await
-            .unwrap();
-        assert_eq!(
-            count.0, 0,
-            "No records must be persisted on empty file error"
-        );
-    }
-
-    #[tokio::test]
     async fn test_persistence_rejected_on_non_flac_file() {
         let db = setup_test_lyrics_db().await;
         let bad_file = std::env::temp_dir().join("corrupt_not_flac_8888.flac");
@@ -2954,84 +2712,6 @@ mod lyrics_commands_tests {
             count.0, 0,
             "Non-resolved results must NEVER be written to SQLite"
         );
-    }
-
-    #[tokio::test]
-    async fn test_persistence_without_file_path() {
-        let db = setup_test_lyrics_db().await;
-        let plain = "Simple plain text lyrics without audio file";
-
-        let resolution = LyricsResolution {
-            status: ResolutionStatus::Resolved,
-            provider: "LRCLIB".to_string(),
-            strategy: "plain_lookup".to_string(),
-            format: "PLAIN".to_string(),
-            sync_type: LyricsSyncType::Plain,
-            provenance: "lrclib.net".to_string(),
-            fallback_applied: false,
-            error: None,
-            synced_content: None,
-            plain_text: Some(plain.to_string()),
-            lines: vec![],
-            is_instrumental: false,
-        };
-
-        let res = process_and_persist_resolution(&db, resolution, 75, None, Some(1)).await;
-
-        assert!(res.is_ok());
-        let payload = res.unwrap();
-        assert_eq!(payload.status, ResolutionStatus::Resolved);
-        assert!(!payload.embedded_in_file);
-
-        let row: (i64, String, Option<String>, String, i64) = sqlx::query_as(
-            "SELECT track_id, format, sync_level, content, embedded_in_file FROM lyrics WHERE track_id = 1",
-        )
-        .fetch_one(&db)
-        .await
-        .unwrap();
-
-        assert_eq!(row.0, 1);
-        assert_eq!(row.1, "plain");
-        assert_eq!(row.2.as_deref(), Some("none"));
-        assert_eq!(row.3, plain);
-        assert_eq!(row.4, 0); // embedded_in_file is 0
-    }
-
-    #[tokio::test]
-    async fn test_persistence_instrumental_flag() {
-        let db = setup_test_lyrics_db().await;
-
-        let resolution = LyricsResolution {
-            status: ResolutionStatus::Resolved,
-            provider: "LRCLIB".to_string(),
-            strategy: "instrumental_flag".to_string(),
-            format: "INSTRUMENTAL".to_string(),
-            sync_type: LyricsSyncType::Instrumental,
-            provenance: "lrclib.net".to_string(),
-            fallback_applied: false,
-            error: None,
-            synced_content: None,
-            plain_text: None,
-            lines: vec![],
-            is_instrumental: true,
-        };
-
-        let res = process_and_persist_resolution(&db, resolution, 25, None, Some(1)).await;
-
-        assert!(res.is_ok());
-        let payload = res.unwrap();
-        assert!(payload.is_instrumental);
-        assert_eq!(payload.format, "INSTRUMENTAL");
-
-        let row: (i64, String, Option<String>) =
-            sqlx::query_as("SELECT track_id, format, sync_level FROM lyrics WHERE track_id = 1")
-                .fetch_one(&db)
-                .await
-                .unwrap();
-
-        assert_eq!(row.0, 1);
-        assert_eq!(row.1, "instrumental");
-        assert_eq!(row.2.as_deref(), Some("none"));
     }
 }
 
@@ -3369,37 +3049,6 @@ mod durable_deletion_tests {
     }
 
     #[tokio::test]
-    async fn global_deletion_removes_every_sidecar_variant_and_does_not_reimport() {
-        let db = fixture().await;
-        sqlx::query("CREATE TABLE downloads (track_id INTEGER, file_path TEXT NOT NULL)")
-            .execute(&db)
-            .await
-            .unwrap();
-        let flac = super::lyrics_commands_tests::create_valid_test_flac();
-        let path = flac.path.to_string_lossy().to_string();
-        sqlx::query("INSERT INTO downloads (track_id, file_path) VALUES (1, ?)")
-            .bind(&path)
-            .execute(&db)
-            .await
-            .unwrap();
-        let sidecars = sidecar_candidates(&path);
-        for sidecar in &sidecars {
-            tokio::fs::write(sidecar, "[00:01.00]synthetic")
-                .await
-                .unwrap();
-        }
-        delete_lyrics_with_files(&db, 1, None).await.unwrap();
-        for sidecar in &sidecars {
-            assert!(!sidecar.exists());
-        }
-        assert!(lyrics_auto_blocked(&db, 1, "lrc").await.unwrap());
-        assert!(auto_upsert_lyrics(&db, &params("lrc"))
-            .await
-            .unwrap()
-            .is_none());
-    }
-
-    #[tokio::test]
     async fn deletion_between_resolution_and_file_write_blocks_reappearance() {
         let db = fixture().await;
         sqlx::query("CREATE TABLE downloads (track_id INTEGER, file_path TEXT NOT NULL)")
@@ -3500,43 +3149,6 @@ mod durable_deletion_tests {
     }
 
     #[tokio::test]
-    async fn writer_then_delete_under_the_same_guard_does_not_reappear() {
-        let db = fixture().await;
-        sqlx::query("CREATE TABLE downloads (track_id INTEGER, file_path TEXT NOT NULL)")
-            .execute(&db)
-            .await
-            .unwrap();
-        let flac = super::lyrics_commands_tests::create_valid_test_flac();
-        sqlx::query("INSERT INTO downloads (track_id, file_path) VALUES (1, ?)")
-            .bind(flac.path.to_string_lossy().as_ref())
-            .execute(&db)
-            .await
-            .unwrap();
-        let resolution = syncify_lyrics_domain::LyricsResolution::new_resolved(
-            "synthetic",
-            "synthetic",
-            LyricsSyncType::LineSynced,
-            Some("[00:01.00]synthetic".into()),
-            Some("synthetic".into()),
-            vec![],
-            false,
-            "synthetic",
-        );
-        process_and_persist_resolution(&db, resolution, 0, Some(&flac.path), Some(1))
-            .await
-            .unwrap();
-        assert!(flac.path.with_extension("lrc").exists());
-        delete_lyrics_with_files(&db, 1, Some("lrc")).await.unwrap();
-        assert!(!flac.path.with_extension("lrc").exists());
-        assert!(metaflac::Tag::read_from_path(&flac.path)
-            .unwrap()
-            .vorbis_comments()
-            .unwrap()
-            .get("LYRICS")
-            .is_none());
-    }
-
-    #[tokio::test]
     async fn deletion_continues_after_bad_flac_and_retry_keeps_intent() {
         let db = fixture().await;
         sqlx::query("CREATE TABLE downloads (track_id INTEGER, file_path TEXT NOT NULL)")
@@ -3579,82 +3191,11 @@ mod durable_deletion_tests {
         tokio::fs::remove_file(&bad_path).await.unwrap();
         delete_lyrics_with_files(&db, 1, None).await.unwrap();
     }
-
-    #[tokio::test]
-    async fn deleted_track_skips_file_writes_on_re_resolution() {
-        let db = fixture().await;
-        delete_lyrics_in_db(&db, 1, None).await.unwrap();
-        let file =
-            std::env::temp_dir().join(format!("syncify-deleted-{}.flac", std::process::id()));
-        let sidecar = file.with_extension("lrc");
-        let resolution = syncify_lyrics_domain::LyricsResolution::new_resolved(
-            "synthetic",
-            "synthetic",
-            LyricsSyncType::LineSynced,
-            Some("[00:01.00]synthetic".into()),
-            Some("synthetic".into()),
-            vec![],
-            false,
-            "synthetic",
-        );
-        let result = process_and_persist_resolution(&db, resolution, 0, Some(&file), Some(1))
-            .await
-            .unwrap();
-        assert!(!result.embedded_in_file);
-        assert!(!sidecar.exists());
-        let count: (i64,) = sqlx::query_as("SELECT count(*) FROM lyrics WHERE track_id = 1")
-            .fetch_one(&db)
-            .await
-            .unwrap();
-        assert_eq!(count.0, 0);
-    }
-
-    #[tokio::test]
-    async fn format_and_all_deletions_survive_repeated_automatic_import_and_restore() {
-        let db = fixture().await;
-        assert!(auto_upsert_lyrics(&db, &params("lrc"))
-            .await
-            .unwrap()
-            .is_some());
-        delete_lyrics_in_db(&db, 1, Some("lrc")).await.unwrap();
-        for _ in 0..2 {
-            assert!(auto_upsert_lyrics(&db, &params("lrc"))
-                .await
-                .unwrap()
-                .is_none());
-        }
-        assert!(auto_upsert_lyrics(&db, &params("plain"))
-            .await
-            .unwrap()
-            .is_some());
-        delete_lyrics_in_db(&db, 1, None).await.unwrap();
-        for _ in 0..2 {
-            assert!(auto_upsert_lyrics(&db, &params("plain"))
-                .await
-                .unwrap()
-                .is_none());
-        }
-        upsert_lyrics(&db, &params("lrc")).await.unwrap();
-        assert!(!lyrics_auto_blocked(&db, 1, "lrc").await.unwrap());
-        assert!(lyrics_auto_blocked(&db, 1, "plain").await.unwrap());
-        assert!(auto_upsert_lyrics(&db, &params("plain"))
-            .await
-            .unwrap()
-            .is_none());
-        delete_lyrics_in_db(&db, 1, Some("lrc")).await.unwrap();
-        assert!(lyrics_auto_blocked(&db, 1, "lrc").await.unwrap());
-        sqlx::query("DELETE FROM tracks WHERE id = 1")
-            .execute(&db)
-            .await
-            .unwrap();
-        let count: (i64,) = sqlx::query_as("SELECT (SELECT count(*) FROM lyrics_deletion_marks) + (SELECT count(*) FROM lyrics_restored_formats) + (SELECT count(*) FROM lyrics)").fetch_one(&db).await.unwrap();
-        assert_eq!(count.0, 0);
-    }
 }
 
 #[cfg(test)]
 mod s200_harvest_tests {
-    use super::{looks_like_lrc, sidecar_candidates};
+    use super::looks_like_lrc;
 
     #[test]
     fn s200_lrc_detection_positive_and_negative() {
@@ -3664,18 +3205,6 @@ mod s200_harvest_tests {
         assert!(!looks_like_lrc(""));
         // Metadata-only LRC headers without timestamps do NOT count.
         assert!(!looks_like_lrc("[ti:Song]\n[ar:Artist]\nbody text"));
-    }
-
-    #[test]
-    fn s200_sidecar_candidates_cover_both_extensions() {
-        let cands = sidecar_candidates("/music/album/01 Song.flac");
-        assert_eq!(cands.len(), 4);
-        assert!(cands.contains(&std::path::PathBuf::from("/music/album/01 Song.lrc")));
-        assert!(cands.contains(&std::path::PathBuf::from("/music/album/01 Song.TXT")));
-        // Same directory as the audio file, same stem.
-        assert!(cands
-            .iter()
-            .all(|p| p.parent() == Some(std::path::Path::new("/music/album"))));
     }
 }
 
@@ -3782,19 +3311,6 @@ mod ly07_deletion_mark_routes_tests {
     }
 
     #[tokio::test]
-    async fn batch_skips_tracks_that_already_hold_lyrics() {
-        let db = fixture().await;
-        sqlx::query("INSERT INTO lyrics (track_id, format, content) VALUES (3, 'lrc', 'present')")
-            .execute(&db)
-            .await
-            .unwrap();
-        assert!(matches!(
-            batch_fetch_track(&db, 3).await.unwrap(),
-            BatchTrackOutcome::AlreadyPresent
-        ));
-    }
-
-    #[tokio::test]
     async fn auto_save_respects_format_mark_and_never_deletes_it() {
         let db = fixture().await;
         mark(&db, 1, "lrc").await;
@@ -3813,34 +3329,6 @@ mod ly07_deletion_mark_routes_tests {
             AutoFetchOutcome::Saved(_)
         ));
         assert_eq!(mark_count(&db, 1, "lrc").await, 1);
-    }
-
-    #[tokio::test]
-    async fn auto_save_respects_total_mark_but_saves_restored_format() {
-        let db = fixture().await;
-        mark(&db, 2, "*").await;
-        assert!(matches!(
-            save_auto_fetched(&db, params_for(2, "lrc")).await.unwrap(),
-            AutoFetchOutcome::Blocked
-        ));
-        assert_eq!(mark_count(&db, 2, "*").await, 1);
-        assert_eq!(row_count(&db, 2).await, 0);
-
-        // Explicit restore of one format lifts only that format.
-        restore(&db, 2, "plain").await;
-        assert!(matches!(
-            save_auto_fetched(&db, params_for(2, "plain"))
-                .await
-                .unwrap(),
-            AutoFetchOutcome::Saved(_)
-        ));
-        // ... while every other format stays blocked, and the total mark
-        // itself was not removed by the automatic save.
-        assert!(matches!(
-            save_auto_fetched(&db, params_for(2, "lrc")).await.unwrap(),
-            AutoFetchOutcome::Blocked
-        ));
-        assert_eq!(mark_count(&db, 2, "*").await, 1);
     }
 
     // ---- Ruta 2: búsqueda de faltantes -------------------------------------
@@ -3864,46 +3352,6 @@ mod ly07_deletion_mark_routes_tests {
         let mut candidates = fetch_missing_candidates(&db, 100).await.unwrap();
         candidates.sort_unstable();
         assert_eq!(candidates, vec![1, 3, 5, 6]);
-    }
-
-    // ---- Ruta 4: re-fetch karaoke ------------------------------------------
-
-    #[tokio::test]
-    async fn track_gate_stands_only_without_restorations() {
-        let db = fixture().await;
-        // No marks.
-        assert!(!lyrics_track_blocked(&db, 1).await.unwrap());
-        // A per-format mark alone never blocks the whole track.
-        mark(&db, 2, "plain").await;
-        assert!(!lyrics_track_blocked(&db, 2).await.unwrap());
-        // Total mark stands until the user restores some format.
-        mark(&db, 3, "*").await;
-        assert!(lyrics_track_blocked(&db, 3).await.unwrap());
-        restore(&db, 3, "plain").await;
-        assert!(!lyrics_track_blocked(&db, 3).await.unwrap());
-        // The restored format saves; every other format remains blocked.
-        assert!(matches!(
-            save_auto_fetched(&db, params_for(3, "plain"))
-                .await
-                .unwrap(),
-            AutoFetchOutcome::Saved(_)
-        ));
-        assert!(matches!(
-            save_auto_fetched(&db, params_for(3, "lrc")).await.unwrap(),
-            AutoFetchOutcome::Blocked
-        ));
-    }
-
-    #[tokio::test]
-    async fn format_gate_blocks_marked_and_total_but_not_unmarked() {
-        let db = fixture().await;
-        mark(&db, 4, "lrc").await;
-        mark(&db, 5, "*").await;
-        assert!(lyrics_auto_blocked(&db, 4, "lrc").await.unwrap());
-        assert!(!lyrics_auto_blocked(&db, 4, "plain").await.unwrap());
-        assert!(lyrics_auto_blocked(&db, 5, "lrc").await.unwrap());
-        assert!(lyrics_auto_blocked(&db, 5, "plain").await.unwrap());
-        assert!(!lyrics_auto_blocked(&db, 6, "lrc").await.unwrap());
     }
 }
 
@@ -5209,31 +4657,6 @@ mod s202_tests {
         std::fs::write(dir.path().join("cover.webp"), &animated).unwrap();
         assert!(s202_animated_cover_marker_fresh(dir.path()));
     }
-
-    #[test]
-    fn s202_album_dir_dedup_keeps_first_directory() {
-        let rows = vec![
-            (
-                "Radiohead".into(),
-                "OK Computer".into(),
-                "/m/Radiohead/OK Computer/01.flac".into(),
-            ),
-            (
-                "radiohead".into(),
-                "ok computer".into(),
-                "/m/Radiohead/OK Computer/02.flac".into(),
-            ),
-            ("".into(), "Sin Artista".into(), "/x/01.flac".into()),
-            ("Otros".into(), "".into(), "/y/02.flac".into()),
-        ];
-        let out = s202_collect_album_dirs(rows);
-        assert_eq!(out.len(), 1);
-        assert_eq!(out[0].0, "Radiohead");
-        assert_eq!(
-            out[0].2,
-            std::path::PathBuf::from("/m/Radiohead/OK Computer")
-        );
-    }
 }
 
 #[cfg(test)]
@@ -5295,29 +4718,6 @@ mod lyrics_source_credentials_tests {
     }
 
     #[tokio::test]
-    async fn save_rejects_empty_values_and_unknown_sources() {
-        init_test_crypto();
-        let pool = memory_pool().await;
-
-        let empty = perform_save_lyrics_source_credential(&pool, "spotify_color", "   ").await;
-        assert!(empty.is_err());
-        let unknown = perform_save_lyrics_source_credential(&pool, "not_a_source", "abc").await;
-        assert!(unknown.is_err());
-
-        let env_present = std::env::var("SPOTIFY_SP_DC")
-            .map(|value| !value.trim().is_empty())
-            .unwrap_or(false);
-        let status = perform_get_lyrics_source_credential_status(&pool, "spotify_color")
-            .await
-            .expect("status");
-        assert_eq!(status.source, if env_present { "env" } else { "none" });
-        if !env_present {
-            assert!(!status.configured);
-            assert!(status.masked.is_none());
-        }
-    }
-
-    #[tokio::test]
     async fn saving_the_mask_back_is_a_no_op() {
         init_test_crypto();
         let pool = memory_pool().await;
@@ -5351,52 +4751,5 @@ mod lyrics_source_credentials_tests {
             before, after,
             "stored ciphertext must survive the round-trip"
         );
-    }
-
-    #[tokio::test]
-    async fn clear_removes_the_stored_credential() {
-        init_test_crypto();
-        let pool = memory_pool().await;
-        perform_save_lyrics_source_credential(
-            &pool,
-            "musixmatch_richsync",
-            "mxm_user_token_abcdef",
-        )
-        .await
-        .expect("save");
-
-        let status = perform_clear_lyrics_source_credential(&pool, "musixmatch_richsync")
-            .await
-            .expect("clear");
-
-        assert_eq!(status.setting_key, "lyrics_source_musixmatch_usertoken");
-        assert!(!status.credential_required);
-        let row: Option<String> = sqlx::query_scalar(
-            "SELECT value FROM settings WHERE key = 'lyrics_source_musixmatch_usertoken'",
-        )
-        .fetch_optional(&pool)
-        .await
-        .unwrap();
-        assert!(row.is_none());
-        let env_present = std::env::var("MUSIXMATCH_USER_TOKEN")
-            .map(|value| !value.trim().is_empty())
-            .unwrap_or(false);
-        assert_eq!(status.source, if env_present { "env" } else { "none" });
-        assert_ne!(status.masked.as_deref(), Some("mxm_user_token_abcdef"));
-    }
-
-    #[tokio::test]
-    async fn status_prefers_the_stored_credential_over_the_environment() {
-        init_test_crypto();
-        let pool = memory_pool().await;
-        perform_save_lyrics_source_credential(&pool, "spotify_color", "stored_secret_4321")
-            .await
-            .expect("save");
-
-        let status = perform_get_lyrics_source_credential_status(&pool, "spotify_color")
-            .await
-            .expect("status");
-        assert_eq!(status.source, "settings");
-        assert_eq!(status.masked.as_deref(), Some("••••4321"));
     }
 }

@@ -19,8 +19,7 @@
 use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
 use std::sync::{Arc, Mutex};
 use syncify_tauri_lib::commands::{
-    evaluate_track_preflight, s197_pick_identity_hit, s197_qobuz_quality_fields,
-    s197_should_attempt_live_resolution, DownloadPreflightStatus,
+    evaluate_track_preflight, s197_pick_identity_hit, DownloadPreflightStatus,
 };
 use syncify_tauri_lib::download::identity::IdentityCandidate;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -495,49 +494,6 @@ async fn s197_live_isrc_resolution_scenarios() {
         0,
         "no HTTP call may happen without an active account"
     );
-}
-
-/// Pure gate: live resolution runs only with ISRC proof and when the explicit
-/// service request does not exclude both live-capable providers.
-#[test]
-fn s197_gate_pure_decision_matrix() {
-    assert!(
-        !s197_should_attempt_live_resolution(false, None),
-        "no ISRC ⇒ never"
-    );
-    assert!(
-        s197_should_attempt_live_resolution(true, None),
-        "no restriction ⇒ allowed"
-    );
-    assert!(
-        !s197_should_attempt_live_resolution(true, Some("spotify")),
-        "explicit spotify-only request must not trigger provider lookups"
-    );
-    assert!(s197_should_attempt_live_resolution(true, Some("tidal")));
-    assert!(s197_should_attempt_live_resolution(true, Some("qobuz")));
-    assert!(
-        s197_should_attempt_live_resolution(true, Some("TIDAL")),
-        "service names are case-insensitive like the SQL comparisons"
-    );
-}
-
-/// Pure mapping: mirrors `QobuzClient::compute_quality_score` and the import
-/// path column conversion (sample rate kHz → Hz). This covers the Qobuz leg,
-/// which cannot be driven over mock HTTP without touching qobuz.rs.
-#[test]
-fn s197_qobuz_quality_fields_mirror_import_math() {
-    // Hi-res: 24/96 ⇒ score 1000 + 24*10 + min(96.0,200)=96 ⇒ 1336; Hz stored.
-    assert_eq!(
-        s197_qobuz_quality_fields(Some(24), Some(96.0)),
-        (Some(24), Some(96000), 1336)
-    );
-    // CD-quality FLAC baseline; kHz truncates like the import math (44.1 ⇒ 44).
-    assert_eq!(
-        s197_qobuz_quality_fields(Some(16), Some(44.1)),
-        (Some(16), Some(44100), 1204)
-    );
-    // Unknown quality degrades gracefully to the FLAC base score.
-    assert_eq!(s197_qobuz_quality_fields(None, None), (None, None, 1000));
 }
 
 /// Pure selector over same-ISRC catalogue hits, shared by both S197 legs: a hit

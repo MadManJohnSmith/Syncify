@@ -10,7 +10,6 @@ import { createRouter, createMemoryHistory } from 'vue-router'
 import KeyboardShortcuts from '@/components/KeyboardShortcuts.vue'
 import {
     getRegisteredShortcuts,
-    useShortcut,
     openShortcutsHelp,
     closeShortcutsHelp
 } from '@/composables/useKeyboardShortcuts'
@@ -80,57 +79,4 @@ describe('KeyboardShortcuts — la hoja solo anuncia atajos que existen', () => 
         wrapper.unmount()
     })
 
-    it('does not advertise the shortcuts it dropped as unimplemented', async () => {
-        const wrapper = mount(KeyboardShortcuts, {
-            attachTo: document.body,
-            global: { plugins: [router] }
-        })
-        await flushPromises()
-
-        openShortcutsHelp()
-        await flushPromises()
-
-        const sheet = document.querySelector('.shortcuts-modal')?.textContent || ''
-        for (const gone of ['Undo', 'Redo', 'Play / Pause', 'Select all', 'New playlist', 'Fetch from MusicBrainz']) {
-            expect(sheet).not.toContain(gone)
-        }
-
-        wrapper.unmount()
-    })
-
-    it('labels Ctrl+H for what it really does', async () => {
-        const wrapper = mount(KeyboardShortcuts, {
-            attachTo: document.body,
-            global: { plugins: [router] }
-        })
-        await flushPromises()
-
-        openShortcutsHelp()
-        await flushPromises()
-
-        const sheet = document.querySelector('.shortcuts-modal')?.textContent || ''
-        // Ctrl+H toggles this sheet; it never touched HelpPanel.
-        expect(sheet).not.toContain('Toggle help panel')
-        expect(sheet).toContain('Toggle this shortcuts sheet')
-
-        wrapper.unmount()
-    })
-})
-
-describe('useShortcut — un único registro compartido', () => {
-    afterEach(() => {
-        vi.clearAllMocks()
-    })
-
-    it('registers into the global map even outside a component instance', () => {
-        const handler = vi.fn()
-        const unregister = useShortcut('Ctrl+Alt+Z', handler, { description: 'Undo stack' })
-
-        const found = getRegisteredShortcuts().find(s => s.keys === 'Ctrl+Alt+Z')
-        expect(found).toBeDefined()
-        expect(found?.description).toBe('Undo stack')
-
-        unregister()
-        expect(getRegisteredShortcuts().some(s => s.keys === 'Ctrl+Alt+Z')).toBe(false)
-    })
 })

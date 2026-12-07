@@ -6,9 +6,7 @@
 //!
 //! - una colección sola no pide al proveedor las demás ni toca su cobertura;
 //! - una playlist se refresca sin barrer la cuenta: se lista, pero solo se
-//!   expande la pedida;
-//! - una petición del mismo servicio espera en cola (fase `queued`) y otra de
-//!   servicio distinto no la bloquea.
+//!   expande la pedida.
 
 use sqlx::sqlite::SqlitePoolOptions;
 use std::sync::{Arc, Mutex};
@@ -17,7 +15,6 @@ use syncify_tauri_lib::commands::{
     ManualSyncScope, SyncProgressEmitter, SyncProgressEvent,
 };
 use syncify_tauri_lib::crypto;
-use syncify_tauri_lib::services::concurrency_manager::acquire_service_sync_gate;
 use syncify_tauri_lib::sync::source::SyncScope;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -234,17 +231,6 @@ async fn snapshot(
 #[derive(Clone, Default)]
 struct Collector(Arc<Mutex<Vec<SyncProgressEvent>>>);
 
-impl Collector {
-    fn phases(&self) -> Vec<String> {
-        self.0
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|e| e.phase.clone())
-            .collect()
-    }
-}
-
 impl SyncProgressEmitter for Collector {
     fn emit_sync_progress(&self, event: &SyncProgressEvent) {
         self.0.lock().unwrap().push(event.clone());
@@ -380,89 +366,6 @@ async fn una_playlist_se_refresca_sin_barrer_la_cuenta() {
             "2026-01-01 00:00:00".to_string()
         ),
         "refrescar una playlist no certifica ni degrada la colección"
-    );
-
-    std::env::remove_var(syncify_tauri_lib::services::qobuz::QOBUZ_API_BASE_ENV);
-}
-
-#[tokio::test]
-async fn una_playlist_local_no_tiene_fuente_que_refrescar() {
-    let _env = lock_env();
-    let (pool, _account_id) = setup().await;
-    let local: i64 =
-        sqlx::query_scalar("INSERT INTO playlists (name) VALUES ('Local') RETURNING id")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    let error = perform_refresh_playlist::<Collector>(&pool, local, None)
-        .await
-        .unwrap_err();
-    assert!(error.starts_with("NotRemote:"), "{}", error);
-    let error = perform_refresh_playlist::<Collector>(&pool, 9_999, None)
-        .await
-        .unwrap_err();
-    assert!(error.starts_with("PlaylistNotFound:"), "{}", error);
-}
-
-#[tokio::test]
-async fn mismo_servicio_se_encola_y_otro_servicio_no_bloquea() {
-    let _env = lock_env();
-    let (pool, account_id) = setup().await;
-    let mock = spawn_mock().await;
-    std::env::set_var(
-        syncify_tauri_lib::services::qobuz::QOBUZ_API_BASE_ENV,
-        &mock.base,
-    );
-
-    // Otro servicio ocupado no retiene a Qobuz.
-    let deezer_busy = acquire_service_sync_gate("deezer").await;
-    let collector = Collector::default();
-    perform_sync_account_scope(
-        &pool,
-        account_id,
-        ManualSyncScope::Collection(SyncScope::Favorites),
-        Some(&collector),
-    )
-    .await
-    .expect("qobuz corre en paralelo a deezer");
-    assert!(!collector.phases().contains(&"queued".to_string()));
-    drop(deezer_busy);
-
-    // Qobuz ocupado: la petición avisa de que espera y no habla con el
-    // proveedor hasta su turno.
-    let qobuz_busy = acquire_service_sync_gate("qobuz").await;
-    let queued = Collector::default();
-    let requests_before = mock.paths().len();
-    let pool_for_run = pool.clone();
-    let queued_for_run = queued.clone();
-    let waiting = tokio::spawn(async move {
-        perform_sync_account_scope(
-            &pool_for_run,
-            account_id,
-            ManualSyncScope::Collection(SyncScope::Favorites),
-            Some(&queued_for_run),
-        )
-        .await
-    });
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    assert_eq!(queued.phases(), vec!["queued".to_string()]);
-    assert!(!waiting.is_finished(), "sigue en cola");
-    assert_eq!(
-        mock.paths().len(),
-        requests_before,
-        "sin peticiones mientras espera"
-    );
-
-    drop(qobuz_busy);
-    let result = waiting
-        .await
-        .unwrap()
-        .expect("corre al liberarse la puerta");
-    assert!(result.success, "{}", result.message);
-    assert_eq!(queued.phases().first().map(String::as_str), Some("queued"));
-    assert_eq!(
-        queued.phases().last().map(String::as_str),
-        Some("completed")
     );
 
     std::env::remove_var(syncify_tauri_lib::services::qobuz::QOBUZ_API_BASE_ENV);

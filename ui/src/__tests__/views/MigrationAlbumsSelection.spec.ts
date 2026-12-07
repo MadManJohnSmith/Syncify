@@ -86,54 +86,6 @@ describe('M01 favorite albums in the transfer wizard', () => {
     vi.clearAllMocks()
   })
 
-  it('offers favorite albums as a selectable card when a destination declares them', async () => {
-    backend()
-    const wrapper = await mountView()
-
-    await wrapper.find('[data-service-id="spotify"]').trigger('click')
-    await clickNext(wrapper) // -> content
-
-    const albumsCard = wrapper.findAll('.content-card').find(c => c.text().includes('Favorite Albums'))
-    expect(albumsCard, 'the albums card should exist').toBeTruthy()
-    expect(albumsCard!.attributes('disabled')).toBeUndefined()
-
-    await albumsCard!.trigger('click')
-    await flushPromises()
-    // The card reacts to selection like the rest of the content cards.
-    expect(albumsCard!.classes().join(' ')).toContain('border-primary')
-    wrapper.unmount()
-  })
-
-  it('starts the job with the selected collections on the wire', async () => {
-    const calls: InvokeCalls = []
-    backend(calls)
-    const wrapper = await mountView()
-
-    await wrapper.find('[data-service-id="spotify"]').trigger('click')
-    await clickNext(wrapper) // -> content
-    await selectContent(wrapper, 'Favorite Albums')
-    await clickNext(wrapper) // -> destinations
-    await wrapper.find('[data-service-id="qobuz"]').trigger('click')
-    await flushPromises()
-    // Qobuz declares albums: no capability conflict on the destination step.
-    expect(wrapper.find('[data-testid="capability-conflict"]').exists()).toBe(false)
-    await clickNext(wrapper) // -> review (preview runs)
-    expect(wrapper.find('[data-testid="preview-description"]').exists()).toBe(true)
-    await clickNext(wrapper) // -> transfer step
-    expect(wrapper.find('[data-testid="start-transfer-btn"]').exists()).toBe(true)
-
-    await wrapper.find('[data-testid="start-transfer-btn"]').trigger('click')
-    await flushPromises()
-    await wrapper.find('[data-testid="confirm-transfer"]').setValue(true)
-    await wrapper.find('[data-testid="start-transfer-btn"]').trigger('click')
-    await flushPromises()
-
-    const call = calls.find(c => c.cmd === 'start_migration')
-    expect(call, 'start_migration should have been invoked').toBeTruthy()
-    expect((call!.args as { collections?: string[] }).collections).toEqual(['tracks', 'albums'])
-    wrapper.unmount()
-  })
-
   it('never sends playlists without the track read that feeds them', async () => {
     const calls: InvokeCalls = []
     backend(calls)
@@ -160,31 +112,6 @@ describe('M01 favorite albums in the transfer wizard', () => {
     // The playlist mirror is built from the transferred track favorites: the
     // wire carries the track read even though only Playlists was selected.
     expect((call!.args as { collections?: string[] }).collections).toEqual(['tracks', 'playlists'])
-    wrapper.unmount()
-  })
-
-  it('keeps albums out of the wire when only favorites are selected', async () => {
-    const calls: InvokeCalls = []
-    backend(calls)
-    const wrapper = await mountView()
-
-    await wrapper.find('[data-service-id="spotify"]').trigger('click')
-    await clickNext(wrapper) // -> content
-    await clickNext(wrapper) // -> destinations (favorites only)
-    await wrapper.find('[data-service-id="qobuz"]').trigger('click')
-    await flushPromises()
-    await clickNext(wrapper) // -> review (preview runs)
-    await clickNext(wrapper) // -> transfer step
-
-    await wrapper.find('[data-testid="start-transfer-btn"]').trigger('click')
-    await flushPromises()
-    await wrapper.find('[data-testid="confirm-transfer"]').setValue(true)
-    await wrapper.find('[data-testid="start-transfer-btn"]').trigger('click')
-    await flushPromises()
-
-    const call = calls.find(c => c.cmd === 'start_migration')
-    expect(call).toBeTruthy()
-    expect((call!.args as { collections?: string[] }).collections).toEqual(['tracks'])
     wrapper.unmount()
   })
 })

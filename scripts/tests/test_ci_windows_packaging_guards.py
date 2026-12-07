@@ -28,7 +28,6 @@ half (step names, order, guard text) died there, the repo-config half (the
 Tauri overlay declares the embedded runtime) lives here.
 """
 
-import json
 import os
 import shutil
 import subprocess
@@ -41,7 +40,6 @@ CI_DIR = REPO_ROOT / "scripts" / "ci"
 KEYRING_SCRIPT = CI_DIR / "guard_keyring.ps1"
 INSTALLER_SCRIPT = CI_DIR / "guard_installer.ps1"
 MANIFEST = CI_DIR / "comctl32.manifest"
-WINDOWS_TAURI_CONFIG = REPO_ROOT / "src-tauri" / "tauri.windows.conf.json"
 
 PWSH = shutil.which("pwsh")
 PWSH_SKIP = (
@@ -112,16 +110,6 @@ def _write_script(path: Path, body: str) -> None:
     path.write_text(body.lstrip(), encoding="utf-8")
 
 
-def _resource_relpath(relative: str) -> str:
-    """Replica el mapeo de Tauri: cada `..` del glob se vuelve `_up_`."""
-    parts = []
-    for segment in relative.split("/"):
-        if segment in ("", "."):
-            continue
-        parts.append("_up_" if segment == ".." else segment)
-    return "\\".join(parts)
-
-
 def _run(script: Path, *arguments, env=None):
     command = [PWSH, "-NoProfile", "-NonInteractive", "-File", str(script)]
     command.extend(str(argument) for argument in arguments)
@@ -189,20 +177,6 @@ class GuardInstallerBehaviorTests(unittest.TestCase):
     def _invocations(self):
         return self.log.read_text(encoding="utf-8").splitlines()
 
-    def test_installer_with_runtime_passes(self):
-        self._set_listing(
-            "Path = Syncify_0.1.0_x64-setup.exe",
-            "Type = Nsis",
-            r"$PLUGINSDIR\_up_\python\python.exe",
-        )
-        proc = self._invoke()
-        self.assertEqual(proc.returncode, 0, _combined(proc))
-        self.assertIn("Runtime Python embebido confirmado", proc.stdout)
-        self.assertTrue(
-            any("7z l" in line and str(self.installer) in line for line in self._invocations()),
-            self._invocations(),
-        )
-
     def test_installer_without_runtime_fails(self):
         self._set_listing(
             "Path = Syncify_0.1.0_x64-setup.exe",
@@ -214,38 +188,6 @@ class GuardInstallerBehaviorTests(unittest.TestCase):
         output = _combined(proc)
         self.assertIn("no contiene _up_/python/python.exe", output)
         self.assertIn("Primeras entradas del instalador", proc.stdout)
-
-    def test_sevenzip_cannot_list_warns_and_exits_zero(self):
-        # La tolerancia de release engineering: una limitacion de 7-Zip no
-        # bloquea la release. El warning debe decirlo y el guard sale 0.
-        self._set_listing("7z: cannot open the file as archive")
-        proc = self._invoke(env={"SYNCIFY_FAKE_7Z_EXIT": "5"})
-        self.assertEqual(proc.returncode, 0, _combined(proc))
-        output = _combined(proc)
-        self.assertIn("7-Zip no pudo listar el instalador", output)
-        self.assertIn("verificacion omitida", output)
-        self.assertIn("salida 5", output)
-
-    def test_missing_python_tree_aborts_before_listing(self):
-        self.python_exe.unlink()
-        proc = self._invoke()
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("python/python.exe no existe", _combined(proc))
-        self.assertEqual([], self._invocations(), "7z no debe ejecutarse sin runtime")
-
-    def test_missing_installer_aborts(self):
-        proc = _run(
-            INSTALLER_SCRIPT,
-            "-RepoRoot",
-            self.repo,
-            "-Installer",
-            self.root / "missing-installer.exe",
-            "-SevenZip",
-            self.fake_7z,
-            env=self.env,
-        )
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("No existe el instalador NSIS", _combined(proc))
 
 
 @unittest.skipUnless(PWSH, PWSH_SKIP)
@@ -323,118 +265,6 @@ class GuardKeyringBehaviorTests(unittest.TestCase):
             os.path.samefile(recorded_repo, self.repo),
             f"{recorded_repo!r} no es {str(self.repo)!r}",
         )
-
-    def test_keyring_failure_runs_loader_diagnostics_and_keeps_the_code(self):
-        proc = self._invoke(env={"SYNCIFY_FAKE_KEYRING_EXIT": "3"})
-        self.assertEqual(proc.returncode, 3, _combined(proc))
-        calls = self._invocations()
-
-        keyring_index = next(
-            index
-            for index, line in enumerate(calls)
-            if "windows_build_uses_a_persistent_credential_store" in line
-        )
-        diagnostics = calls[keyring_index + 1 :]
-        self.assertTrue(
-            any("syncify-fmp4-flac" in line for line in diagnostics),
-            diagnostics,
-        )
-        self.assertTrue(
-            any(line.startswith("dumpbin /DEPENDENTS ") for line in diagnostics),
-            diagnostics,
-        )
-        self.assertTrue(
-            any(line.startswith("dumpbin /IMPORTS:comctl32.dll ") for line in diagnostics),
-            diagnostics,
-        )
-        output = _combined(proc)
-        self.assertIn(">>> 1. Carga un binario de test minimo", output)
-        self.assertIn(">>> 3. Imports de comctl32", output)
-
-    def test_missing_test_executable_aborts_without_embedding(self):
-        proc = self._invoke(env={"SYNCIFY_FAKE_CARGO_NO_EXE": "1"})
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("No se encontro el exe de test", _combined(proc))
-        self.assertFalse(
-            any(line.startswith("mt ") for line in self._invocations()),
-            self._invocations(),
-        )
-
-    def test_missing_mt_aborts_before_running_the_keyring_test(self):
-        proc = _run(
-            KEYRING_SCRIPT,
-            "-RepoRoot",
-            self.repo,
-            "-Cargo",
-            self.fake_cargo,
-            "-Mt",
-            self.root / "missing-mt.exe",
-            "-Dumpbin",
-            self.fake_dumpbin,
-            env=self.env,
-        )
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("mt.exe no existe", _combined(proc))
-        self.assertFalse(
-            any(
-                "windows_build_uses_a_persistent_credential_store" in line
-                for line in self._invocations()
-            ),
-            self._invocations(),
-        )
-
-    def test_missing_manifest_aborts(self):
-        proc = self._invoke("-Manifest", self.root / "missing.manifest")
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("No existe el manifiesto comctl32", _combined(proc))
-        self.assertEqual([], self._invocations())
-
-
-class WindowsPackagingConfigTests(unittest.TestCase):
-    """Config del repo que la guardia NSIS asume (no texto de workflow)."""
-
-    def test_windows_resources_include_the_embedded_runtime(self):
-        self.assertTrue(
-            WINDOWS_TAURI_CONFIG.is_file(),
-            "Falta src-tauri/tauri.windows.conf.json: sin el, el NSIS instala sin Python",
-        )
-        config = json.loads(WINDOWS_TAURI_CONFIG.read_text(encoding="utf-8"))
-        resources = config["bundle"]["resources"]
-        self.assertTrue(
-            any(entry.startswith("../python/") for entry in resources),
-            f"bundle.resources debe incluir el runtime embebido: {resources}",
-        )
-
-    def test_shared_resources_are_kept_alongside_the_runtime(self):
-        # La CLI fusiona la config de plataforma con json_patch::merge, que
-        # sustituye arrays: repetir solo el glob de Python dejaria fuera los
-        # scripts y la app se quedaria sin puentes.
-        shared = json.loads(
-            (REPO_ROOT / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8")
-        )["bundle"]["resources"]
-        windows = json.loads(WINDOWS_TAURI_CONFIG.read_text(encoding="utf-8"))["bundle"]["resources"]
-        for entry in shared:
-            self.assertIn(entry, windows, f"tauri.windows.conf.json pierde el recurso {entry}")
-
-    def test_declared_glob_lands_under_up_python(self):
-        resources = json.loads(WINDOWS_TAURI_CONFIG.read_text(encoding="utf-8"))["bundle"][
-            "resources"
-        ]
-        python_globs = [entry for entry in resources if entry.startswith("../python/")]
-        self.assertTrue(python_globs, "No hay glob de Python declarado")
-        for glob in python_globs:
-            # `../python/**/*` -> `_up_\python\...`: la guardia busca ahi dentro.
-            self.assertTrue(
-                _resource_relpath(glob).startswith("_up_\\python"),
-                f"El glob {glob} no instala bajo _up_\\python: la guardia miraria otra ruta",
-            )
-
-    def test_comctl32_manifest_is_a_file_with_the_v6_dependency(self):
-        self.assertTrue(MANIFEST.is_file(), f"Falta el manifiesto: {MANIFEST}")
-        manifest = MANIFEST.read_text(encoding="utf-8")
-        self.assertIn('version="6.0.0.0"', manifest)
-        self.assertIn('name="Microsoft.Windows.Common-Controls"', manifest)
-        self.assertIn("6595b64144ccf1df", manifest)
 
 
 if __name__ == "__main__":

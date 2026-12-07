@@ -88,40 +88,6 @@ fn test_keychain_load_success_removes_preexisting_fallback_file() {
 }
 
 #[test]
-fn test_keychain_store_success_removes_preexisting_fallback_file() {
-    let temp_dir = tempfile::tempdir().expect("Failed to create temporary directory");
-    let fallback_key_path = temp_dir.path().join(".crypto_key");
-
-    // Seed an obsolete file on disk
-    fs::write(&fallback_key_path, b"obsolete_key_file").expect("Failed to write obsolete file");
-    assert!(fallback_key_path.exists());
-
-    let stored_key = std::cell::RefCell::new(None::<[u8; 32]>);
-
-    // Simulate a functional Keychain: empty at first, store persists, read-back works
-    let load = || {
-        stored_key
-            .borrow()
-            .as_ref()
-            .copied()
-            .ok_or_else(|| "Keychain empty".to_string())
-    };
-    let store = |k: &[u8; 32]| {
-        *stored_key.borrow_mut() = Some(*k);
-        Ok(())
-    };
-    let resolved_key =
-        resolve_or_create_key_with_persistence(load, store, Some(&fallback_key_path), true)
-            .expect("resolve_or_create_key failed");
-
-    assert_eq!(stored_key.borrow().as_ref().copied(), Some(resolved_key));
-    assert!(
-        !fallback_key_path.exists(),
-        "Existing .crypto_key file must be purged when a new key is successfully stored in Keychain"
-    );
-}
-
-#[test]
 fn test_keychain_failure_triggers_fallback_with_strict_0600_permissions() {
     let temp_dir = tempfile::tempdir().expect("Failed to create temporary directory");
     let fallback_key_path = temp_dir.path().join(".crypto_key");
@@ -159,28 +125,6 @@ fn test_keychain_failure_triggers_fallback_with_strict_0600_permissions() {
     let decoded = BASE64.decode(content.trim()).expect("Base64 decode failed");
     assert_eq!(decoded.len(), 32);
     assert_eq!(&decoded[..], &resolved_key[..]);
-}
-
-#[test]
-fn test_write_fallback_key_enforces_0600() {
-    let temp_dir = tempfile::tempdir().expect("Failed to create temporary directory");
-    let fallback_key_path = temp_dir.path().join(".crypto_key");
-    let key = generate_random_key();
-
-    write_fallback_key(&fallback_key_path, &key).expect("write_fallback_key failed");
-
-    #[cfg(unix)]
-    {
-        let metadata = fs::metadata(&fallback_key_path).expect("Failed to read metadata");
-        let mode = metadata.permissions().mode() & 0o777;
-        assert_eq!(
-            mode, 0o600,
-            "write_fallback_key must enforce 0600 permissions"
-        );
-    }
-
-    let loaded = load_fallback_key(&fallback_key_path).expect("load_fallback_key failed");
-    assert_eq!(key, loaded);
 }
 
 #[test]

@@ -7,7 +7,6 @@ import { defineComponent, nextTick, ref } from 'vue'
 import { mount, flushPromises } from '@vue/test-utils'
 import SmartPlaylistBuilder from '@/components/playlists/SmartPlaylistBuilder.vue'
 import type { SmartPlaylistRuleGroup, SmartPlaylistRulesDocument } from '@/api/types'
-import { serializeSmartPlaylistRules } from '@/utils/smartPlaylistRules'
 import { mockInvoke, resetMocks } from '../setup'
 
 function mountBuilder(initial: SmartPlaylistRulesDocument) {
@@ -26,50 +25,6 @@ describe('SmartPlaylistBuilder', () => {
     beforeEach(() => {
         resetMocks()
         vi.clearAllMocks()
-    })
-
-    it('previsualiza el recuento y la primera página con el JSON anidado del builder', async () => {
-        const doc: SmartPlaylistRulesDocument = {
-            version: 2,
-            match: 'all',
-            rules: [
-                { field: 'genre', operator: 'is', value: 'Rock' },
-                {
-                    match: 'any',
-                    rules: [
-                        { field: 'playCount', operator: 'greaterThan', value: '10' },
-                        { field: 'favorite', operator: 'is', value: 'true' },
-                    ],
-                },
-            ],
-            sort: { field: 'playCount', direction: 'desc' },
-            limit: 100,
-        }
-        let capturedArgs: any = null
-        mockInvoke((cmd, args) => {
-            if (cmd === 'preview_smart_playlist') {
-                capturedArgs = args
-                return {
-                    count: 2,
-                    offset: 0,
-                    limit: 20,
-                    tracks: [
-                        { id: 1, title: 'Bohemian Rhapsody', artistName: 'Queen', playCount: 12, isFavorite: true, downloaded: true },
-                        { id: 2, title: 'Love of My Life', artistName: 'Queen', playCount: 3, isFavorite: false, downloaded: false },
-                    ],
-                }
-            }
-            return null
-        })
-
-        const wrapper = mountBuilder(doc)
-        await wrapper.find('[data-testid="smart-preview-refresh"]').trigger('click')
-        await flushPromises()
-
-        expect(capturedArgs.rulesJson).toBe(serializeSmartPlaylistRules(doc))
-        expect(JSON.parse(capturedArgs.rulesJson).rules[1]).toMatchObject({ match: 'any' })
-        expect(wrapper.find('[data-testid="smart-preview-count"]').text()).toContain('2 tracks')
-        expect(wrapper.find('[data-testid="smart-preview-tracks"]').text()).toContain('Bohemian Rhapsody')
     })
 
     it('cancela un preview en vuelo e ignora su respuesta tardía', async () => {

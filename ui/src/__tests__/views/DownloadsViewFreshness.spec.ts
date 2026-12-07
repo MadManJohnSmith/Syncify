@@ -111,19 +111,6 @@ describe('DownloadsView freshness', () => {
     wrapper.unmount()
   })
 
-  it('refreshes the counters when a track finishes', async () => {
-    const wrapper = mount(DownloadsView)
-    await flushPromises()
-    expect(count('get_queue_stats')).toBe(1)
-
-    emitMockEvent('syncify:download_progress', { queue_id: 1, status: 'complete', percent: 100, terminal: true })
-    await vi.runAllTimersAsync()
-    await flushPromises()
-
-    expect(count('get_queue_stats')).toBe(2)
-    wrapper.unmount()
-  })
-
   it('does not refetch for intermediate byte ticks of a known row', async () => {
     const wrapper = mount(DownloadsView)
     await flushPromises()

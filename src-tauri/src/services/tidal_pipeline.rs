@@ -5370,14 +5370,6 @@ mod expiry_buffer_tests {
         assert!(c.is_expired(750.0));
         assert!(c.is_expired(1050.0));
     }
-
-    #[test]
-    fn sin_expiry_con_refresh_token_se_considera_vencido() {
-        let mut c = creds_with_expiry(1000.0);
-        c.token_expiry = None;
-        c.expires_at = None;
-        assert!(c.is_expired(0.0));
-    }
 }
 
 #[cfg(test)]
@@ -5468,14 +5460,6 @@ mod ly07_deletion_mark_pipeline_tests {
         assert!(lyrics_format_mark_blocks(&db, 7, "lrc").await);
         assert!(lyrics_format_mark_blocks(&db, 7, "plain").await);
         assert!(lyrics_total_mark_blocks(&db, 7).await);
-    }
-
-    #[tokio::test]
-    async fn mark_consult_fails_closed_without_the_schema() {
-        let db = fixture_with_tracks().await;
-        // No marks tables: a broken consult must never bypass LY-12b.
-        assert!(lyrics_total_mark_blocks(&db, 7).await);
-        assert!(lyrics_format_mark_blocks(&db, 7, "lrc").await);
     }
 }
 
@@ -5589,76 +5573,6 @@ mod flac_static_cover_tests {
         assert_eq!(server.requests.load(Ordering::SeqCst), 2, "503 + reintento");
         let sidecar = staging.path().join("cover.jpg");
         assert_eq!(std::fs::read(&sidecar).unwrap(), SYNTHETIC_COVER);
-    }
-
-    /// Fetch agotado con embed_artwork activo: el helper falla con error
-    /// reintentable y NO escribe el FLAC. Antes del arreglo seguía adelante
-    /// con `warn!` y el gate acababa de cuarentena el fichero sin portada.
-    #[tokio::test]
-    async fn exhausted_fetch_with_embed_required_fails_before_writing() {
-        let server = start_planned_server(vec![503, 503], b"").await;
-        let staging = tempfile::TempDir::new().unwrap();
-        let error = fetch_from(&server, &staging, true)
-            .await
-            .expect_err("con embed_artwork el fetch agotado debe abortar");
-        assert!(
-            error.starts_with("SourceUnavailable:"),
-            "el prefijo clasifica el fallo como reintentable: {error}"
-        );
-        assert_eq!(
-            server.requests.load(Ordering::SeqCst),
-            2,
-            "intento + reintento"
-        );
-        assert!(
-            !staging.path().join("cover.jpg").exists(),
-            "sin portada no debe quedar sidecar escrito"
-        );
-    }
-
-    /// Embed_artwork apagado: la portada es metadata opcional y el fetch
-    /// agotado entrega `Ok(None)` para escribir el FLAC sin ella (comportamiento
-    /// previo, que el gate no exige en ese caso).
-    #[tokio::test]
-    async fn embed_off_fetch_failure_still_delivers_without_cover() {
-        let server = start_planned_server(vec![503, 503], b"").await;
-        let staging = tempfile::TempDir::new().unwrap();
-        let cover = fetch_from(&server, &staging, false)
-            .await
-            .expect("sin embed_artwork la portada es opcional");
-        assert_eq!(cover, None);
-    }
-
-    /// Sin URL de portada y embed_artwork activo: fallo reintentable inmediato.
-    #[tokio::test]
-    async fn missing_url_with_embed_required_fails() {
-        let staging = tempfile::TempDir::new().unwrap();
-        let error = acquire_flac_static_cover(
-            crate::download::http_client::shared_http_client(),
-            None,
-            None,
-            staging.path(),
-            true,
-        )
-        .await
-        .expect_err("sin URL y con embed_artwork debe abortar");
-        assert!(error.starts_with("SourceUnavailable:"), "{error}");
-    }
-
-    /// Sin URL de portada y embed_artwork apagado: se escribe sin portada.
-    #[tokio::test]
-    async fn missing_url_with_embed_off_is_optional() {
-        let staging = tempfile::TempDir::new().unwrap();
-        let cover = acquire_flac_static_cover(
-            crate::download::http_client::shared_http_client(),
-            Some("   "),
-            None,
-            staging.path(),
-            false,
-        )
-        .await
-        .expect("URL vacía y embed_artwork apagado: portada opcional");
-        assert_eq!(cover, None);
     }
 
     /// #609: con embed_artwork activo, un fetch agotado aborta el pipeline

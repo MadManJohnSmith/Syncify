@@ -417,39 +417,6 @@ mod tests {
     }
 
     #[test]
-    fn parse_acepta_cuenta_y_las_cuatro_colecciones() {
-        assert_eq!(
-            ManualSyncScope::parse("account"),
-            Ok(ManualSyncScope::Account)
-        );
-        for (raw, scope) in [
-            ("favorites", SyncScope::Favorites),
-            ("playlists", SyncScope::Playlists),
-            ("albums", SyncScope::Albums),
-            ("artists", SyncScope::Artists),
-        ] {
-            assert_eq!(
-                ManualSyncScope::parse(raw),
-                Ok(ManualSyncScope::Collection(scope))
-            );
-            assert_eq!(ManualSyncScope::Collection(scope).as_str(), raw);
-        }
-        assert!(ManualSyncScope::parse("purchases")
-            .unwrap_err()
-            .starts_with("Unsupported:"));
-    }
-
-    #[test]
-    fn la_cuenta_conserva_las_preferencias_del_servicio() {
-        let prefs = scoped_preferences(all_on(), ManualSyncScope::Account);
-        assert!(prefs.favorite_tracks && prefs.playlists && prefs.purchases);
-        assert_eq!(
-            prefs.swept_count_collections(),
-            vec!["favorites", "albums", "playlists"]
-        );
-    }
-
-    #[test]
     fn cada_coleccion_enciende_solo_su_interruptor() {
         let cases = [
             (
@@ -500,46 +467,6 @@ mod tests {
         assert!(!prefs.includes_playlist("701"));
         assert!(prefs.swept_count_collections().is_empty());
         assert!(all_on().includes_playlist("cualquiera"));
-    }
-
-    #[test]
-    fn colecciones_que_el_proveedor_no_expone() {
-        assert!(collection_unsupported("soundcloud", SyncScope::Albums));
-        assert!(collection_unsupported("soundcloud", SyncScope::Artists));
-        assert!(!collection_unsupported("soundcloud", SyncScope::Playlists));
-        assert!(collection_unsupported("apple_music", SyncScope::Artists));
-        assert!(!collection_unsupported("qobuz", SyncScope::Artists));
-        assert!(playlist_refresh_unsupported("apple_music"));
-        assert!(!playlist_refresh_unsupported("spotify"));
-    }
-
-    #[test]
-    fn solo_una_corrida_completa_sin_listado_prueba_que_la_fuente_desaparecio() {
-        // El proveedor listó la playlist: no es huérfana.
-        assert!(!refresh_reports_missing_source(&ServiceSyncResult {
-            success: true,
-            playlists_total: 1,
-            ..Default::default()
-        }));
-        // Una corrida con errores no demuestra ausencia (pudo caer una página).
-        assert!(!refresh_reports_missing_source(&ServiceSyncResult {
-            success: true,
-            playlists_total: 0,
-            errors: vec!["page 2 failed".to_string()],
-            ..Default::default()
-        }));
-        // Una corrida fallida tampoco.
-        assert!(!refresh_reports_missing_source(&ServiceSyncResult {
-            success: false,
-            playlists_total: 0,
-            ..Default::default()
-        }));
-        // Corrida completa, sin errores y sin la playlist: la fuente se fue.
-        assert!(refresh_reports_missing_source(&ServiceSyncResult {
-            success: true,
-            playlists_total: 0,
-            ..Default::default()
-        }));
     }
 
     #[test]

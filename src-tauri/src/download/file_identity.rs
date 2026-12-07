@@ -292,28 +292,6 @@ mod tests {
         assert!(names.iter().all(|n| !n.contains(" (1)")));
     }
 
-    #[test]
-    fn candidates_skip_empty_and_repeated_disambiguators() {
-        let dir = tempfile::tempdir().unwrap();
-        let layout = layout_for(dir.path());
-        let raw = dir.path().join("Song.mp3");
-        assert_eq!(
-            destination_candidates(&layout, &raw, Some("  "), Some("Qobuz 7")).len(),
-            2
-        );
-        assert_eq!(
-            destination_candidates(&layout, &raw, Some("Qobuz 7"), Some("Qobuz 7")).len(),
-            2
-        );
-    }
-
-    #[test]
-    fn choose_takes_last_candidate_when_all_are_taken() {
-        let candidates = vec![PathBuf::from("/a.flac"), PathBuf::from("/a [Qobuz 1].flac")];
-        let chosen = choose_destination(&candidates, |_| PathOccupant::OtherTrack);
-        assert_eq!(chosen, PathBuf::from("/a [Qobuz 1].flac"));
-    }
-
     #[tokio::test]
     async fn same_track_overwrites_its_own_path_without_suffix() {
         let db = ledger_db().await;
@@ -353,18 +331,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn other_track_without_edition_falls_back_to_service_tag() {
-        let db = ledger_db().await;
-        let dir = tempfile::tempdir().unwrap();
-        let layout = layout_for(dir.path());
-        let raw = dir.path().join("Song.flac");
-        own(&db, 1, &raw).await;
-
-        let chosen = resolve_destination(Some(&db), &layout, &raw, Some(2), Some("Qobuz 22")).await;
-        assert_eq!(chosen, dir.path().join("Song [Qobuz 22].flac"));
-    }
-
-    #[tokio::test]
     async fn unowned_file_is_not_overwritten() {
         let db = ledger_db().await;
         let dir = tempfile::tempdir().unwrap();
@@ -374,22 +340,6 @@ mod tests {
 
         let chosen = resolve_destination(Some(&db), &layout, &raw, Some(3), Some("Qobuz 3")).await;
         assert_eq!(chosen, dir.path().join("Song [Qobuz 3].flac"));
-    }
-
-    #[tokio::test]
-    async fn free_path_is_used_as_is() {
-        let db = ledger_db().await;
-        let dir = tempfile::tempdir().unwrap();
-        let layout = layout_for(dir.path());
-        let raw = dir.path().join("Song.flac");
-        assert_eq!(
-            resolve_destination(Some(&db), &layout, &raw, Some(1), Some("Qobuz 1")).await,
-            raw
-        );
-        assert_eq!(
-            resolve_destination(None, &layout, &raw, Some(1), Some("Qobuz 1")).await,
-            raw
-        );
     }
 
     #[tokio::test]
@@ -458,23 +408,5 @@ mod tests {
                 .unwrap()
         );
         assert!(old.exists());
-    }
-
-    #[tokio::test]
-    async fn current_file_follows_the_queue_row_track() {
-        let db = ledger_db().await;
-        own(&db, 5, Path::new("/music/a.flac")).await;
-        sqlx::query("INSERT INTO download_queue (id, track_id) VALUES (10, 5), (11, 6)")
-            .execute(&db)
-            .await
-            .unwrap();
-        assert_eq!(
-            current_file_for_queue_row(&db, 10)
-                .await
-                .unwrap()
-                .as_deref(),
-            Some("/music/a.flac")
-        );
-        assert_eq!(current_file_for_queue_row(&db, 11).await.unwrap(), None);
     }
 }

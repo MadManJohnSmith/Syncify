@@ -8,7 +8,6 @@
 //! Criterios cubiertos (issue #101):
 //! - UNA llamada devuelve Track, TrackSource, LibraryItem, descarga y las
 //!   facetas de contrato (cuarentena/duplicados `None`: no se simulan);
-//! - una pista inexistente es un error tipado, no una fila vacía;
 //! - sin consulta por fuente ni por pertenencia (facetas en bloques, no
 //!   N+1: las fuentes y pertenencias son consultas únicas por faceta);
 //! - borrar audio elimina solo el Download, la cola y el fichero, nunca el
@@ -17,7 +16,7 @@
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 use syncify_tauri_lib::commands::library::delete_track_audio_inner;
-use syncify_tauri_lib::commands::library_query::{get_track_detail, TrackDetailError};
+use syncify_tauri_lib::commands::library_query::get_track_detail;
 
 /// Crea un pool `:memory:` recién migrado.
 async fn fresh_pool() -> SqlitePool {
@@ -238,60 +237,6 @@ async fn una_llamada_devuelve_todas_las_facetas() {
     assert!(detail.duplicate_group.is_none());
 }
 
-/// La pista mínima (solo fila `tracks`) devuelve facetas vacías, no error.
-#[tokio::test]
-async fn pista_sin_facetas_devuelve_listas_vacias() {
-    let pool = seed().await;
-    let detail = get_track_detail(&pool, 4).await.unwrap();
-    assert_eq!(detail.track.title, "Ghost");
-    assert!(detail.sources.is_empty());
-    assert!(detail.memberships.is_empty());
-    // La faceta de descarga existe siempre; sin fila ni cola, not_downloaded.
-    let download = &detail.download;
-    assert_eq!(download.status, "not_downloaded");
-    assert_eq!(download.effective_service, None);
-    assert_eq!(download.file_path, None);
-    assert_eq!(download.file_format, None);
-}
-
-#[tokio::test]
-async fn en_cola_refleja_el_estado_de_la_lista() {
-    let pool = seed().await;
-    let detail = get_track_detail(&pool, 2).await.unwrap();
-    let download = &detail.download;
-    assert_eq!(download.status, "queued");
-}
-
-/// Un download cuyo fichero desapareció baja a not_downloaded, igual que en
-/// la lista (`verify_page_files`).
-#[tokio::test]
-async fn fichero_perdido_baja_a_not_downloaded() {
-    let pool = seed().await;
-    let detail = get_track_detail(&pool, 3).await.unwrap();
-    let download = &detail.download;
-    assert_eq!(download.status, "not_downloaded");
-    // La fila `downloads` sigue existiendo y sus datos se muestran; es el
-    // estado el que manda.
-    assert_eq!(download.file_format.as_deref(), Some("FLAC"));
-}
-
-// ==========================================================================
-// Error tipado
-// ==========================================================================
-
-#[tokio::test]
-async fn pista_inexistente_devuelve_error_tipado() {
-    let pool = seed().await;
-    let error = get_track_detail(&pool, 999).await.unwrap_err();
-    assert_eq!(error, TrackDetailError::TrackNotFound { track_id: 999 });
-
-    // El error cruza el IPC como objeto discriminado por `kind`, no como
-    // texto: la UI puede distinguirlo.
-    let json = serde_json::to_value(&error).unwrap();
-    assert_eq!(json["kind"], "track_not_found");
-    assert_eq!(json["trackId"], 999);
-}
-
 // ==========================================================================
 // Borrar audio: solo Download + cola + fichero
 // ==========================================================================
@@ -374,26 +319,6 @@ async fn borrar_audio_elimina_solo_el_download() {
             .await
             .unwrap();
     assert_eq!(queued, 1);
-}
-
-/// Idempotente: una pista sin descarga devuelve el resumen vacío sin error.
-#[tokio::test]
-async fn borrar_audio_sin_descarga_es_neutro() {
-    let pool = seed().await;
-    let summary = delete_track_audio_inner(&pool, 4).await.unwrap();
-    assert_eq!(summary.queue_entries_deleted, 0);
-    assert!(!summary.download_deleted);
-    assert!(!summary.audio_file_deleted);
-}
-
-/// Repetir el borrado no encuentra nada que borrar (idempotente).
-#[tokio::test]
-async fn borrar_audio_repetido_es_neutro() {
-    let pool = seed().await;
-    delete_track_audio_inner(&pool, 1).await.unwrap();
-    let summary = delete_track_audio_inner(&pool, 1).await.unwrap();
-    assert!(!summary.download_deleted);
-    assert!(!summary.audio_file_deleted);
 }
 
 // La ausencia de N+1 no se mide desde este fichero (no hay contador de

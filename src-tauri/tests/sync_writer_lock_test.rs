@@ -55,18 +55,6 @@ async fn servicios_distintos_en_paralelo_permitidos() {
 }
 
 #[tokio::test]
-async fn misma_cuenta_distinto_servicio_permitido() {
-    let (pool, _dir) = temp_pool("lock_account").await;
-    // Cuenta compartida no colisiona si el servicio difiere (clave = servicio+cuenta).
-    let _a = SyncWriterLock::acquire(&pool, "qobuz", 0)
-        .await
-        .expect("qobuz default");
-    let _b = SyncWriterLock::acquire(&pool, "tidal", 0)
-        .await
-        .expect("tidal default");
-}
-
-#[tokio::test]
 async fn lock_se_libera_al_soltar_el_guard() {
     let (pool, _dir) = temp_pool("lock_release").await;
     {

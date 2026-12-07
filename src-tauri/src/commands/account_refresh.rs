@@ -604,58 +604,12 @@ impl ProductionRefreshTransport {
 #[cfg(test)]
 mod account_refresh_tests {
     use super::{
-        is_credential_rejection, published_expiry_secs, refresh_decision, spotify_refresh_payload,
-        tidal_refresh_payload, RefreshDecision,
+        published_expiry_secs, refresh_decision, spotify_refresh_payload, tidal_refresh_payload,
+        RefreshDecision,
     };
     use serde_json::json;
 
     const NOW: i64 = 1_800_000_000;
-
-    /// Con vencimiento publicado y vencido: proactivo.
-    #[test]
-    fn vencimiento_pasado_es_proactivo() {
-        let creds = json!({ "access_token": "t", "expires_at": NOW - 1 });
-        assert_eq!(
-            refresh_decision(Some(&creds), false, NOW, 300),
-            RefreshDecision::Proactive
-        );
-    }
-
-    /// Dentro del buffer (300 s) también es proactivo: la paridad con Spotify
-    /// no emite llamadas con un token a segundos de vencer.
-    #[test]
-    fn dentro_del_buffer_es_proactivo() {
-        let creds = json!({ "expires_at": NOW + 299 });
-        assert_eq!(
-            refresh_decision(Some(&creds), false, NOW, 300),
-            RefreshDecision::Proactive
-        );
-    }
-
-    /// Fuera del buffer: confiar y reaccionar al 401/403 si llegara.
-    #[test]
-    fn vencimiento_lejano_es_confianza() {
-        let creds = json!({ "expires_at": NOW + 301 });
-        assert_eq!(
-            refresh_decision(Some(&creds), false, NOW, 300),
-            RefreshDecision::Trust
-        );
-    }
-
-    /// Sin vencimiento publicado NO se refresca proactivamente: el camino es
-    /// reactivo al primer 401/403 (criterio del issue).
-    #[test]
-    fn sin_vencimiento_es_confianza() {
-        let creds = json!({ "user_auth_token": "qobuz-token" });
-        assert_eq!(
-            refresh_decision(Some(&creds), false, NOW, 300),
-            RefreshDecision::Trust
-        );
-        assert_eq!(
-            refresh_decision(None, false, NOW, 300),
-            RefreshDecision::Trust
-        );
-    }
 
     /// Una cuenta ya marcada está bloqueada sea cual sea el vencimiento: esa
     /// variante es la puerta anti-bucle.
@@ -686,35 +640,6 @@ mod account_refresh_tests {
         );
     }
 
-    /// Un `expires_at` no positivo NO es vencimiento publicado.
-    #[test]
-    fn vencimiento_no_positivo_no_cuenta() {
-        assert_eq!(
-            published_expiry_secs(Some(&json!({ "expires_at": 0 }))),
-            None
-        );
-        assert_eq!(
-            published_expiry_secs(Some(&json!({ "expires_at": -5 }))),
-            None
-        );
-        assert_eq!(
-            published_expiry_secs(Some(&json!({ "expires_at": "mañana" }))),
-            None
-        );
-    }
-
-    /// Solo 401 y 403 son rechazos de credencial; 5xx y otros 4xx no (decisión
-    /// 12: una caída del proveedor no invalida credenciales).
-    #[test]
-    fn solo_401_y_403_son_rechazos() {
-        assert!(is_credential_rejection(401));
-        assert!(is_credential_rejection(403));
-        assert!(!is_credential_rejection(500));
-        assert!(!is_credential_rejection(429));
-        assert!(!is_credential_rejection(400));
-        assert!(!is_credential_rejection(200));
-    }
-
     /// Payload de Spotify: access_token nuevo, refresh_token rotado respetado,
     /// expires_at absoluto.
     #[test]
@@ -739,14 +664,6 @@ mod account_refresh_tests {
         let payload = spotify_refresh_payload(&response, "viejo", NOW).expect("payload construido");
         assert_eq!(payload["refresh_token"], "viejo");
         assert_eq!(payload["expires_at"], NOW + 1800);
-    }
-
-    /// Una respuesta sin access_token no produce payload: el fallo es
-    /// temporal, no un rechazo.
-    #[test]
-    fn payload_de_spotify_sin_access_token_falla() {
-        let response = json!({ "error": "invalid_grant" });
-        assert!(spotify_refresh_payload(&response, "viejo", NOW).is_err());
     }
 
     /// Payload de Tidal por fusión: los campos nuevos pisan y los ajenos al

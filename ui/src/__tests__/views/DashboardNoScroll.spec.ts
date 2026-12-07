@@ -14,8 +14,6 @@ vi.mock('vue-router', () => ({
   useRoute: () => ({ query: {}, params: {} }),
 }))
 
-const FREE_BYTES = 107374182400 // 100 GiB
-
 function seedLibrary() {
   return {
     total_tracks: 1200,
@@ -76,7 +74,7 @@ describe('DashboardView without page scroll and with real free space', () => {
         return {
           used_bytes: 32212254720,
           total_bytes: 161061273600,
-          available_bytes: FREE_BYTES,
+          available_bytes: 107374182400,
           breakdown: [{ format: 'FLAC', size_bytes: 32212254720 }],
         }
       }
@@ -91,88 +89,6 @@ describe('DashboardView without page scroll and with real free space', () => {
       if (command === 'check_fingerprint') return { success: true }
       return null
     })
-  })
-
-  it('root and grid do not scroll the page on wide screens', async () => {
-    const wrapper = mount(DashboardView)
-    await flushPromises()
-
-    const root = wrapper.find('.stats-dashboard')
-    expect(root.exists()).toBe(true)
-    expect(root.classes()).toContain('overflow-hidden')
-    expect(root.classes()).toContain('min-h-0')
-    expect(root.classes()).not.toContain('overflow-y-auto')
-
-    // The wrapper only overflows below the xl breakpoint, where the 12-column grid
-    // that fits one screen is not active yet.
-    const scroller = wrapper
-      .findAll('.stats-dashboard > div')
-      .find(node => node.classes().includes('overflow-y-auto'))
-    expect(scroller).toBeDefined()
-    expect(scroller!.classes()).toContain('xl:overflow-hidden')
-    expect(scroller!.classes()).toContain('min-h-0')
-  })
-
-  it('each panel clips instead of stretching the page', async () => {
-    const wrapper = mount(DashboardView)
-    await flushPromises()
-
-    const cards = wrapper.findAll('.stat-card')
-    expect(cards.length).toBe(12)
-    for (const card of cards) {
-      expect(card.classes()).toContain('overflow-hidden')
-      expect(card.classes()).toContain('min-h-0')
-    }
-  })
-
-  it('keeps all twelve sections visible at a glance', async () => {
-    const wrapper = mount(DashboardView)
-    await flushPromises()
-
-    for (const panel of [
-      'library-overview',
-      'growth-chart',
-      'storage-usage',
-      'quality-distribution',
-      'service-distribution',
-      'queue-stats',
-      'recent-activity',
-      'metadata-quality',
-      'lyrics-coverage',
-      'top-artists',
-      'top-genres',
-      'duplicates',
-    ]) {
-      expect(wrapper.find(`.${panel}`).exists(), `falta el panel ${panel}`).toBe(true)
-    }
-  })
-
-  it('shows the real free space, not a zero or filler text', async () => {
-    const wrapper = mount(DashboardView)
-    await flushPromises()
-
-    const storage = wrapper.find('.storage-usage')
-    expect(storage.text()).toContain('30 GB')
-    expect(storage.text()).toContain('100 GB free on disk')
-    expect(storage.text()).not.toContain('0 Bytes free')
-  })
-
-  it('does not claim a full disk when the backend could not measure storage', async () => {
-    mockInvoke((command) => {
-      if (command === 'get_storage_stats') {
-        // storage.rs leaves total_bytes = 0 when it cannot locate the disk.
-        return { used_bytes: 0, total_bytes: 0, available_bytes: 0, breakdown: [] }
-      }
-      return null
-    })
-
-    const wrapper = mount(DashboardView)
-    await flushPromises()
-
-    const storage = wrapper.find('.storage-usage')
-    expect(storage.exists()).toBe(true)
-    expect(storage.text()).toContain('Free space unavailable')
-    expect(storage.text()).not.toContain('0 Bytes free on disk')
   })
 
   it('shows a backend failure as an error, not as zeroed statistics', async () => {

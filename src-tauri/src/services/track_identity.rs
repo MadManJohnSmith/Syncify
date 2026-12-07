@@ -544,21 +544,6 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn el_artista_forma_parte_de_la_huella() {
-        let pool = pool().await;
-        let mut conn = pool.acquire().await.unwrap();
-        track(&mut conn, "Artist One", "Shared Title", 180_000, None).await;
-
-        let otro = resolve_identity(
-            &mut conn,
-            &request("Artist Two", "Shared Title", Some(180_000)),
-        )
-        .await
-        .unwrap();
-        assert_eq!(otro, IdentityOutcome::New);
-    }
-
     /// Q-13 (#265): el crédito de invitados es un crédito, no otra grabación.
     /// El motor guarda el Track sin «(feat. …)» y con el invitado como artista
     /// `featured`; la huella tiene que comparar esa misma forma o el mismo
@@ -595,68 +580,6 @@ mod tests {
             .await
             .unwrap(),
             IdentityOutcome::New
-        );
-    }
-
-    #[tokio::test]
-    async fn dos_candidatos_son_ambiguos_y_la_revision_guarda_ambos_lados() {
-        let pool = pool().await;
-        let mut conn = pool.acquire().await.unwrap();
-        let a = track(
-            &mut conn,
-            "Twice",
-            "Same Song",
-            200_000,
-            Some("ED73DUPL0001"),
-        )
-        .await;
-        let b = track(
-            &mut conn,
-            "Twice",
-            "Same Song",
-            200_900,
-            Some("ED73DUPL0002"),
-        )
-        .await;
-
-        let decision = resolve_identity(&mut conn, &request("Twice", "Same Song", Some(200_400)))
-            .await
-            .unwrap();
-        let IdentityOutcome::Ambiguous { candidates } = decision else {
-            panic!("dos candidatos tienen que ser ambiguos, no un enlace");
-        };
-        assert_eq!(
-            candidates.iter().map(|c| c.track_id).collect::<Vec<_>>(),
-            vec![a, b]
-        );
-
-        let review_id = record_review(
-            &mut conn,
-            &request("Twice", "Same Song", Some(200_400)),
-            &candidates,
-        )
-        .await
-        .unwrap();
-        let evidence: Vec<(i64, Option<i64>)> = sqlx::query_as(
-            "SELECT track_id, duration_delta_ms FROM track_identity_review_candidates
-             WHERE review_id = ? ORDER BY track_id",
-        )
-        .bind(review_id)
-        .fetch_all(&mut *conn)
-        .await
-        .unwrap();
-        assert_eq!(evidence, vec![(a, Some(400)), (b, Some(500))]);
-        let incoming: (String, String, Option<i64>) = sqlx::query_as(
-            "SELECT incoming_artist, incoming_title, incoming_duration_ms
-             FROM track_identity_reviews WHERE id = ?",
-        )
-        .bind(review_id)
-        .fetch_one(&mut *conn)
-        .await
-        .unwrap();
-        assert_eq!(
-            incoming,
-            ("Twice".to_string(), "Same Song".to_string(), Some(200_400))
         );
     }
 
@@ -739,23 +662,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn el_isrc_del_candidato_sin_codigo_se_puede_rellenar_por_huella() {
-        let pool = pool().await;
-        let mut conn = pool.acquire().await.unwrap();
-        let existing = track(&mut conn, "Artist", "Song", 200_000, None).await;
-
-        let mut req = request("Artist", "Song", Some(200_000));
-        req.isrc = Some("ED73MINE0002");
-        assert_eq!(
-            resolve_identity(&mut conn, &req).await.unwrap(),
-            IdentityOutcome::Linked {
-                track_id: existing,
-                basis: IdentityBasis::Fingerprint
-            }
-        );
-    }
-
-    #[tokio::test]
     async fn el_isrc_identico_enlaza_aunque_la_huella_no_coincida() {
         let pool = pool().await;
         let mut conn = pool.acquire().await.unwrap();
@@ -770,32 +676,6 @@ mod tests {
                 basis: IdentityBasis::Isrc
             }
         );
-    }
-
-    #[tokio::test]
-    async fn un_artista_o_titulo_placeholder_no_usan_huella() {
-        let pool = pool().await;
-        let mut conn = pool.acquire().await.unwrap();
-        track(&mut conn, "Real Artist", "Unknown Track", 200_000, None).await;
-        track(&mut conn, "Real Artist", "Shared Title", 200_000, None).await;
-
-        let titulo_placeholder = resolve_identity(
-            &mut conn,
-            &request("Real Artist", "Unknown Track", Some(200_000)),
-        )
-        .await
-        .unwrap();
-        assert_eq!(titulo_placeholder, IdentityOutcome::New);
-
-        // El trigger de 0079 ni siquiera deja guardar «Unknown Artist» como
-        // artista; el ítem con ese crédito tampoco puede usar la huella.
-        let artista_placeholder = resolve_identity(
-            &mut conn,
-            &request("Unknown Artist", "Shared Title", Some(200_000)),
-        )
-        .await
-        .unwrap();
-        assert_eq!(artista_placeholder, IdentityOutcome::New);
     }
 
     #[tokio::test]

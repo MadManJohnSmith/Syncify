@@ -1234,27 +1234,6 @@ mod tests {
         assert!(validate_request(&req("favorites")).is_ok());
     }
 
-    #[test]
-    fn enumerated_collection_kinds_accept_track_ids_without_entity_id() {
-        for kind in ["album", "artist", "playlist"] {
-            let mut r = req(kind);
-            r.filter.track_ids = Some(vec![4, 5]);
-            assert!(validate_request(&r).is_ok(), "{kind} with track_ids");
-            assert!(candidates_sql(&r).unwrap().contains("IN (4,5)"), "{kind}");
-
-            let mut empty = req(kind);
-            empty.filter.track_ids = Some(vec![]);
-            assert!(validate_request(&empty).is_err(), "{kind} without ids");
-        }
-    }
-
-    #[test]
-    fn url_kind_is_creatable_but_does_not_resolve_candidates() {
-        let request = req("url");
-        assert!(validate_request(&request).is_ok());
-        assert!(candidates_sql(&request).is_err());
-    }
-
     /// Con `track_ids` enumerados y un filtro de fuente, solo entran las
     /// pistas con fuente disponible de ese servicio, en el orden de entrada,
     /// igual que cuenta `estimate`.

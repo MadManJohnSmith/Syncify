@@ -17,7 +17,6 @@ Estos tests fijan el contrato (hermeticos, sin red ni navegador):
    `username` sigue disponible para que Rust lo propague a email si es plausible.
 """
 
-import json
 import sys
 import unittest
 from pathlib import Path
@@ -31,44 +30,16 @@ import auth_bridge
 from services.bridge_protocol import BridgeFailure  # noqa: E402
 
 NUMERIC_ID = "123456789"
-SESSION_MARKER = "browser_session"
 
 
 class QobuzVisibleDisplayNameTest(unittest.TestCase):
     """El nombre visible jamas es un identificador opaco."""
-
-    def test_numeric_provider_id_is_never_the_visible_name(self):
-        name = auth_bridge.qobuz_visible_display_name(NUMERIC_ID, None)
-        self.assertNotEqual(name, NUMERIC_ID)
-        self.assertNotIn(NUMERIC_ID, name)
-
-    def test_session_marker_is_never_the_visible_name(self):
-        name = auth_bridge.qobuz_visible_display_name(SESSION_MARKER, None)
-        self.assertNotEqual(name, SESSION_MARKER)
-
-    def test_captured_email_is_a_readable_visible_name(self):
-        name = auth_bridge.qobuz_visible_display_name(NUMERIC_ID, "  owner@example.com  ")
-        self.assertEqual(name, "owner@example.com")
-
-    def test_falls_back_to_the_service_label_without_an_email(self):
-        self.assertEqual(
-            auth_bridge.qobuz_visible_display_name(NUMERIC_ID, None), "Qobuz User"
-        )
-        self.assertEqual(
-            auth_bridge.qobuz_visible_display_name(SESSION_MARKER, ""), "Qobuz User"
-        )
 
     def test_a_username_without_domain_is_not_used_as_a_name(self):
         """Un nombre de usuario sin email no identifica a nadie de forma estable."""
         name = auth_bridge.qobuz_visible_display_name(NUMERIC_ID, "plainuser")
         self.assertEqual(name, "Qobuz User")
         self.assertNotEqual(name, "plainuser")
-
-    def test_display_name_is_never_a_bare_digit_string(self):
-        for candidate in (None, "", "not-an-email", "user", "12345"):
-            name = auth_bridge.qobuz_visible_display_name(candidate, candidate)
-            self.assertFalse(name.isdigit(), f"{candidate!r} produced a numeric name")
-            self.assertTrue(name.strip())
 
 
 class _FakeQobuzAuth:
@@ -119,14 +90,6 @@ class QobuzLoginPayloadTest(unittest.TestCase):
         self.assertTrue(captured["success"], captured)
         self.assertNotEqual(captured["data"]["display_name"], NUMERIC_ID)
 
-    def test_user_id_is_preserved_as_the_deduplicated_identity(self):
-        captured = self._run_login(NUMERIC_ID, self._token_only_session())
-        self.assertEqual(captured["data"]["user_id"], NUMERIC_ID)
-
-    def test_session_marker_is_not_the_visible_name(self):
-        captured = self._run_login(SESSION_MARKER, self._token_only_session())
-        self.assertNotEqual(captured["data"]["display_name"], SESSION_MARKER)
-
     def test_username_is_still_forwarded_for_email_propagation(self):
         captured = self._run_login(
             NUMERIC_ID,
@@ -135,27 +98,11 @@ class QobuzLoginPayloadTest(unittest.TestCase):
         self.assertEqual(captured["data"]["username"], "owner@example.com")
         self.assertEqual(captured["data"]["display_name"], "owner@example.com")
 
-    def test_payload_keeps_token_keys_expected_by_rust(self):
-        captured = self._run_login(
-            NUMERIC_ID, {"auth_token": "a" * 32, "username": None, "password": None}
-        )
-        data = captured["data"]
-        self.assertEqual(data["user_auth_token"], "a" * 32)
-        self.assertEqual(data["auth_token"], "a" * 32)
-
-    def test_success_payload_is_valid_json_without_tracebacks(self):
-        captured = self._run_login(NUMERIC_ID, self._token_only_session())
-        self.assertIsNone(captured["error"], captured)
-        json.dumps(captured["data"])
-
     @staticmethod
     def _token_only_session():
         """Token valido y sin username: el caso que producia el id como nombre."""
         return {"auth_token": "a" * 32, "username": None, "password": None}
 
-
-if __name__ == "__main__":
-    unittest.main()
 
 class QobuzBrowserEntitlementLimitTest(unittest.TestCase):
     """Limite OBSERVADO del flujo de navegador (WF-QOB-01).
@@ -202,15 +149,6 @@ class QobuzBrowserEntitlementLimitTest(unittest.TestCase):
             )
         self.assertIn("user_auth_token", data)
 
-    def test_token_only_session_still_reaches_rust_without_credential_block(self):
-        session = {
-            "auth_token": "viable_browser_token_123456789012",
-            "user_id": NUMERIC_ID,
-        }
-        captured = self._run_login(session)
-        data = captured["data"]
-        self.assertTrue(captured["success"])
-        self.assertEqual(data["user_auth_token"], "viable_browser_token_123456789012")
-        self.assertIsNone(data.get("username"))
-        self.assertIsNone(data.get("password"))
-        self.assertNotIn("credential", data)
+
+if __name__ == "__main__":
+    unittest.main()

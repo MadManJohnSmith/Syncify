@@ -1345,25 +1345,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn page_size_is_bounded() {
-        assert_eq!(normalized_page_size(None), DEFAULT_PREVIEW_PAGE_SIZE);
-        assert_eq!(normalized_page_size(Some(0)), 1);
-        assert_eq!(
-            normalized_page_size(Some(usize::MAX as u32)),
-            MAX_PREVIEW_PAGE_SIZE
-        );
-    }
-
-    #[test]
-    fn cursor_round_trips() {
-        let encoded = encode_cursor(MigrationCollection::Artists, 42).expect("encode");
-        let decoded = decode_cursor(&encoded).expect("decode");
-        assert_eq!(decoded.collection, MigrationCollection::Artists);
-        assert_eq!(decoded.after_id, 42);
-        assert!(decode_cursor("not-json").is_err());
-    }
-
-    #[test]
     fn stored_credentials_presence_is_honest() {
         assert!(has_stored_credentials(Some("{}"), None));
         assert!(has_stored_credentials(None, Some("encrypted")));

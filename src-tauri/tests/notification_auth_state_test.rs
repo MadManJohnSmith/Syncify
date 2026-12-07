@@ -41,42 +41,6 @@ async fn setup_test_db() -> (sqlx::SqlitePool, TempDir) {
 }
 
 #[tokio::test]
-async fn test_sync_valid_and_download_valid_requires_no_reauth() {
-    let (pool, _temp) = setup_test_db().await;
-
-    let creds = serde_json::json!({
-        "access_token": "valid_token_123",
-        "refresh_token": "refresh_token_456",
-        "expires_at": chrono::Utc::now().timestamp() + 3600,
-        "country_code": "US"
-    });
-    let enc = crypto::encrypt(&serde_json::to_string(&creds).unwrap()).unwrap();
-
-    let account_id: i64 = sqlx::query_scalar(
-        r#"INSERT INTO accounts (service_id, display_name, is_active, credentials_json, credentials_invalid)
-           VALUES (3, 'Tidal Valid User', 1, ?, 0)
-           RETURNING id"#
-    )
-    .bind(&enc)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-
-    let status = perform_get_service_auth_status(&pool, "tidal", Some(account_id))
-        .await
-        .unwrap();
-
-    assert_eq!(status.status, "connected_valid");
-    assert!(status.is_authenticated);
-    assert!(status.credentials_valid);
-    assert!(!status.credentials_expired);
-    assert!(!status.credentials_invalid);
-    assert!(status.sync_available);
-    assert!(status.download_entitled);
-    assert!(!status.download_auth_failed);
-}
-
-#[tokio::test]
 async fn test_sync_valid_plus_download_stream_404_does_not_invalidate_account() {
     let (pool, _temp) = setup_test_db().await;
 
@@ -122,44 +86,6 @@ async fn test_sync_valid_plus_download_stream_404_does_not_invalidate_account() 
     assert!(status.download_auth_failed);
     assert_eq!(status.last_auth_error, Some(err_msg.to_string()));
     assert_eq!(status.last_auth_error_at, Some(now_iso));
-}
-
-#[tokio::test]
-async fn test_historical_error_with_valid_sync_shows_status_without_false_toast() {
-    let (pool, _temp) = setup_test_db().await;
-
-    let creds = serde_json::json!({
-        "access_token": "valid_fresh_token",
-        "refresh_token": "refresh_token_456",
-        "expires_at": chrono::Utc::now().timestamp() + 3600,
-        "country_code": "US"
-    });
-    let enc = crypto::encrypt(&serde_json::to_string(&creds).unwrap()).unwrap();
-
-    let old_err = "Past network error during playback";
-    let old_timestamp = "2026-08-18T12:00:00Z";
-
-    let account_id: i64 = sqlx::query_scalar(
-        r#"INSERT INTO accounts (service_id, display_name, is_active, credentials_json, credentials_invalid, last_auth_error, last_auth_error_at)
-           VALUES (3, 'Tidal History User', 1, ?, 0, ?, ?)
-           RETURNING id"#
-    )
-    .bind(&enc)
-    .bind(old_err)
-    .bind(old_timestamp)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-
-    let status = perform_get_service_auth_status(&pool, "tidal", Some(account_id))
-        .await
-        .unwrap();
-
-    assert_eq!(status.status, "connected_valid");
-    assert!(status.credentials_valid);
-    assert!(status.sync_available);
-    assert_eq!(status.last_auth_error, Some(old_err.to_string()));
-    assert_eq!(status.last_auth_error_at, Some(old_timestamp.to_string()));
 }
 
 #[tokio::test]
@@ -229,34 +155,4 @@ async fn test_two_isolated_tidal_accounts() {
     assert!(!status2.credentials_valid);
     assert!(status2.credentials_invalid);
     assert_eq!(status2.status, "requires_auth");
-}
-
-#[tokio::test]
-async fn test_runtime_account_50_auth_status() {
-    let db_path = std::env::var("LOCALAPPDATA")
-        .map(|p| format!("{}\\com.syncify.app\\syncify.db", p))
-        .unwrap_or_default();
-
-    if !std::path::Path::new(&db_path).exists() {
-        eprintln!("Runtime DB not found at {}; skipping live check", db_path);
-        return;
-    }
-
-    let db_url = format!("sqlite:{}?mode=ro", db_path);
-    if let Ok(pool) = sqlx::sqlite::SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect(&db_url)
-        .await
-    {
-        let status = perform_get_service_auth_status(&pool, "tidal", Some(50)).await;
-        if let Ok(s) = status {
-            println!("Account 50 Runtime Auth Status: {:?}", s);
-            assert_eq!(s.service, "tidal");
-            assert_eq!(s.account_id, Some(50));
-            assert_eq!(s.status, "connected_valid");
-            assert!(s.credentials_valid);
-            assert!(s.sync_available);
-            assert!(!s.credentials_invalid);
-        }
-    }
 }

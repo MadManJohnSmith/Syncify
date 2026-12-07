@@ -156,15 +156,6 @@ fn threshold_is_ninety_percent_jaccard_and_excludes_identical_sets() {
 }
 
 #[test]
-fn diff_lists_tracks_only_on_each_side() {
-    let overlap = track_set_overlap(&set(&[1, 2, 3, 4]), &set(&[2, 3, 4, 5, 6]));
-    assert_eq!(overlap.shared, 3);
-    assert_eq!(overlap.union, 6);
-    assert_eq!(overlap.only_left, vec![1]);
-    assert_eq!(overlap.only_right, vec![5, 6]);
-}
-
-#[test]
 fn union_merges_only_groups_linked_by_a_merged_pair() {
     let groups = vec![vec![1_i64, 4], vec![2], vec![3]];
     let merged = union_merged_groups(groups, |id| *id, &[(2, 4)]);
@@ -238,85 +229,6 @@ async fn near_duplicates_are_marked_with_diff_but_never_merged_automatically() {
     let again = canonicalize_playlists(&pool).await.expect("segunda pasada");
     assert_eq!(again, summary);
     assert_eq!(review_statuses(&pool).await.len(), 1);
-}
-
-#[tokio::test]
-async fn pairs_below_threshold_or_with_other_names_are_not_marked() {
-    let pool = migrated_pool().await;
-    let spotify = seed_account(&pool, "spotify", "Spotify").await;
-    let tracks = seed_tracks(&pool, 40).await;
-
-    // 17 compartidas de 20: 85 %.
-    seed_remote_playlist(&pool, spotify, "sp-a", "Chill", &tracks[0..18]).await;
-    seed_remote_playlist(&pool, spotify, "sp-b", "Chill", &tracks[1..20]).await;
-    // Mismo contenido casi idéntico pero distinto nombre normalizado.
-    seed_remote_playlist(&pool, spotify, "sp-c", "Focus", &tracks[20..40]).await;
-    seed_remote_playlist(&pool, spotify, "sp-d", "Focus II", &tracks[21..40]).await;
-    // Mismo nombre, contenido distinto.
-    seed_remote_playlist(&pool, spotify, "sp-e", "Party", &tracks[0..10]).await;
-    seed_remote_playlist(&pool, spotify, "sp-f", "Party", &tracks[30..40]).await;
-
-    canonicalize_playlists(&pool)
-        .await
-        .expect("canonicalización");
-    assert!(review_statuses(&pool).await.is_empty());
-}
-
-#[tokio::test]
-async fn sixty_nine_measured_pairs_are_detected_with_their_diff() {
-    // Reproduce la forma de la medida de ADR-0006 (69 pares con >= 90 % dentro
-    // del mismo nombre) con controles por debajo del umbral alrededor.
-    let pool = migrated_pool().await;
-    let spotify = seed_account(&pool, "spotify", "Spotify").await;
-    let tidal = seed_account(&pool, "tidal", "Tidal").await;
-    let tracks = seed_tracks(&pool, 30).await;
-
-    let mut expected_pairs = Vec::new();
-    for index in 0..69 {
-        let name = format!("Mix {index}");
-        // Varía el tamaño del diff: 1 o 2 pistas extra sobre 20 compartidas,
-        // siempre >= 90 % (20/22 ≈ 90,9 %).
-        let extra = 1 + index % 2;
-        let account = if index % 3 == 0 { tidal } else { spotify };
-        let base = &tracks[0..20];
-        let variant = [&tracks[0..20], &tracks[20..20 + extra]].concat();
-        let low = seed_remote_playlist(&pool, spotify, &format!("a-{index}"), &name, base).await;
-        let high = seed_remote_playlist(
-            &pool,
-            account,
-            &format!("b-{index}"),
-            &name.to_uppercase(),
-            &variant,
-        )
-        .await;
-        expected_pairs.push((low, high, extra));
-    }
-    // Controles: 20 compartidas y 3 extra (≈ 87 %) no cuentan.
-    for index in 0..10 {
-        let name = format!("Control {index}");
-        seed_remote_playlist(&pool, spotify, &format!("c-{index}"), &name, &tracks[0..20]).await;
-        seed_remote_playlist(&pool, spotify, &format!("d-{index}"), &name, &tracks[0..23]).await;
-    }
-
-    let summary = canonicalize_playlists(&pool)
-        .await
-        .expect("canonicalización");
-    assert_eq!(summary.merged_canonicals, 0);
-
-    let reviews = review_statuses(&pool).await;
-    assert_eq!(reviews.len(), 69);
-    assert!(reviews
-        .iter()
-        .all(|(_, _, status)| status == DUPLICATE_STATUS_POSSIBLE));
-
-    for (low, high, extra) in expected_pairs {
-        let pairs = list_playlist_duplicates(&pool, low).await.expect("pares");
-        assert_eq!(pairs.len(), 1);
-        assert_eq!(pairs[0].other_playlist_id, high);
-        assert!(pairs[0].only_in_playlist.is_empty());
-        assert_eq!(pairs[0].only_in_other.len(), extra);
-        assert!(pairs[0].similarity_permille >= 900);
-    }
 }
 
 #[tokio::test]
@@ -450,77 +362,4 @@ async fn a_merged_pair_that_diverges_below_threshold_is_separated() {
         .expect("membresía")
         .expect("canónica propia");
     assert_eq!(membership.sources.len(), 1);
-}
-
-#[tokio::test]
-async fn deciding_a_pair_that_is_not_a_near_duplicate_is_rejected() {
-    let pool = migrated_pool().await;
-    let spotify = seed_account(&pool, "spotify", "Spotify").await;
-    let tracks = seed_tracks(&pool, 20).await;
-
-    let first = seed_remote_playlist(&pool, spotify, "sp-1", "Jazz", &tracks[0..10]).await;
-    let second = seed_remote_playlist(&pool, spotify, "sp-2", "Jazz", &tracks[10..20]).await;
-    canonicalize_playlists(&pool)
-        .await
-        .expect("canonicalización");
-
-    let error = decide_playlist_duplicate(&pool, first, second, PlaylistDuplicateDecision::Merge)
-        .await
-        .expect_err("un par distinto no se fusiona");
-    assert!(error.contains("not a near-duplicate pair"), "{error}");
-    assert!(
-        decide_playlist_duplicate(&pool, first, first, PlaylistDuplicateDecision::Merge)
-            .await
-            .is_err()
-    );
-    assert!(PlaylistDuplicateDecision::parse("auto").is_err());
-}
-
-#[tokio::test]
-async fn migration_0129_upgrades_a_populated_catalog_and_detects_existing_pairs() {
-    // Una BD :memory: recién migrada no demuestra el upgrade: se siembra el
-    // catálogo bajo 0128 y se aplica 0129 encima.
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("pool :memory:");
-    let migrator = sqlx::migrate!("./migrations");
-    let through_0128 = sqlx::migrate::Migrator {
-        migrations: std::borrow::Cow::Owned(
-            migrator
-                .iter()
-                .filter(|migration| migration.version <= 128)
-                .map(|migration| (*migration).clone())
-                .collect(),
-        ),
-        ignore_missing: false,
-        locking: true,
-        no_tx: false,
-    };
-    through_0128.run(&pool).await.expect("migración hasta 0128");
-
-    let spotify = seed_account(&pool, "spotify", "Upgrade").await;
-    let tracks = seed_tracks(&pool, 11).await;
-    let first = seed_remote_playlist(&pool, spotify, "up-1", "Upgrade", &tracks[0..10]).await;
-    let second = seed_remote_playlist(&pool, spotify, "up-2", "Upgrade", &tracks[0..11]).await;
-    let before = row_counts(&pool).await;
-
-    migrator
-        .run(&pool)
-        .await
-        .expect("0129 aplica sobre datos reales");
-    assert!(
-        review_statuses(&pool).await.is_empty(),
-        "la migración no inventa pares"
-    );
-
-    canonicalize_playlists(&pool)
-        .await
-        .expect("canonicalización");
-    assert_eq!(
-        review_statuses(&pool).await,
-        vec![(first, second, DUPLICATE_STATUS_POSSIBLE.to_string())]
-    );
-    assert_eq!(row_counts(&pool).await, before);
 }

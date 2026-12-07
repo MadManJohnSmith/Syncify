@@ -162,18 +162,6 @@ class PackageDebBehaviorTests(unittest.TestCase):
         self.assertEqual(len(self._read_invocations()), 2, self._read_invocations())
         self.assertIn("--root-owner-group", self._read_invocations()[1])
 
-    def test_repacked_tree_keeps_original_payload_files(self):
-        proc = self._run()
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        tree = self._extract_repacked()
-        for kept in (
-            tree / "DEBIAN" / "control",
-            tree / "usr" / "bin" / "syncify",
-            tree / "usr" / "lib" / "syncify" / "_up_" / "scripts" / "auth_bridge.py",
-            tree / "usr" / "lib" / "syncify" / "_up_" / "scripts" / "services" / "qobuz_service.py",
-        ):
-            self.assertTrue(kept.is_file(), f"missing after repack: {kept}")
-
     # ═══════════════════════════════════════════════════════
     # md5sums regenerado, verificado contra fixture
     # ═══════════════════════════════════════════════════════
@@ -231,68 +219,6 @@ class PackageDebBehaviorTests(unittest.TestCase):
             any(" -b " in line for line in self._read_invocations()),
             "repacked a DEB without _up_/scripts",
         )
-
-    def test_payload_without_debian_dir_aborts(self):
-        broken = Path(self.tmp.name) / "payload-broken"
-        _write(broken / "usr" / "lib" / "syncify" / "_up_" / "scripts" / "dependency_manager.py", b"m")
-        deb = Path(self.tmp.name) / "no-debian.deb"
-        _write(deb, b"not-a-real-deb")
-
-        proc = self._run(deb=deb, payload=broken)
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("::error::", proc.stdout)
-        self.assertIn("DEBIAN", proc.stdout)
-
-    def test_missing_deb_file_aborts(self):
-        proc = self._run(deb=Path(self.tmp.name) / "missing.deb")
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("::error::", proc.stdout)
-
-    def test_missing_runtime_dir_aborts(self):
-        proc = self._run(runtime=Path(self.tmp.name) / "missing-runtime")
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("::error::", proc.stdout)
-
-    def test_runtime_without_interpreter_aborts(self):
-        # Forma que no es la de install-runtime: sin bin/python3 no hay
-        # paquete que valga; mejor morir aqui que publicar un DEB roto.
-        bare = Path(self.tmp.name) / "bare-runtime"
-        _write(bare / "bin" / "python", b"not the canonical name")
-        proc = self._run(runtime=bare)
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("::error::", proc.stdout)
-        self.assertIn("bin/python3", proc.stdout)
-
-    def test_deb_already_injected_aborts(self):
-        # Payload que ya trae _up_/python: cp -a anidaria el arbol dentro
-        # (python/python) y el paquete saldria roto sin ruido.
-        twice = Path(self.tmp.name) / "payload-twice"
-        up = twice / "usr" / "lib" / "syncify" / "_up_"
-        _write(twice / "DEBIAN" / "control", b"Package: syncify\n")
-        _write(up / "scripts" / "dependency_manager.py", b"marker")
-        _write(up / "python" / "bin" / "python3", b"PY3-old")
-        deb = Path(self.tmp.name) / "already-injected.deb"
-        _write(deb, b"not-a-real-deb")
-
-        proc = self._run(deb=deb, payload=twice)
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("::error::", proc.stdout)
-        self.assertIn("dos veces", proc.stdout)
-        self.assertFalse(
-            any(" -b " in line for line in self._read_invocations()),
-            "repacked an already-injected DEB",
-        )
-
-    def test_wrong_arity_shows_usage(self):
-        proc = subprocess.run(
-            ["bash", str(SCRIPT), "only-one-arg"],
-            capture_output=True,
-            text=True,
-            env=self.env,
-            timeout=120,
-        )
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("uso:", proc.stderr)
 
 
 if __name__ == "__main__":

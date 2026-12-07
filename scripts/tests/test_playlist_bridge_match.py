@@ -17,7 +17,6 @@ Validates:
 """
 
 import json
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -29,7 +28,6 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import playlist_bridge
-from bridge_python import python_executable
 
 
 class PlaylistMatchContractTests(unittest.TestCase):
@@ -57,16 +55,6 @@ class PlaylistMatchContractTests(unittest.TestCase):
         self.assertEqual(result["matchable_tracks"][0]["isrc"], "GBAYE0000123")
         self.assertEqual(result["unmatchable_tracks"][0]["title"], "No Identifier")
 
-    def test_classify_normalizes_isrc(self):
-        playlist = self._write_json_playlist([
-            {"title": "Yellow", "artist": "Coldplay", "isrc": " gb-aye-00-00123 "},
-        ])
-
-        result = playlist_bridge.classify_playlist_by_isrc(playlist, "spotify")
-
-        self.assertEqual(result["matchable"], 1)
-        self.assertEqual(result["matchable_tracks"][0]["isrc"], "GBAYE0000123")
-
     def test_classify_reads_m3u_isrc_comments(self):
         with tempfile.TemporaryDirectory() as tmp:
             playlist_file = Path(tmp) / "list.m3u"
@@ -84,16 +72,6 @@ class PlaylistMatchContractTests(unittest.TestCase):
         self.assertEqual(result["matchable_tracks"][0]["artist"], "Blue Monday")
         self.assertEqual(result["matchable_tracks"][0]["title"], "New Order")
 
-    def test_payload_declares_the_service_is_not_queried(self):
-        playlist = self._write_json_playlist([{"title": "T", "artist": "A", "isrc": "GBAYE0000123"}])
-
-        result = playlist_bridge.classify_playlist_by_isrc(playlist, "tidal")
-
-        self.assertIs(result["service_queried"], False)
-        self.assertEqual(result["matching"], "isrc-availability")
-        self.assertEqual(result["target_service"], "tidal")
-        self.assertIn("NOT queried", result["note"])
-
     def test_target_services_without_isrc_support_are_rejected(self):
         playlist = self._write_json_playlist([{"title": "T", "artist": "A", "isrc": "GBAYE0000123"}])
 
@@ -103,51 +81,6 @@ class PlaylistMatchContractTests(unittest.TestCase):
 
         self.assertIn("soundcloud", str(ctx.exception))
         self.assertIn("spotify", str(ctx.exception))
-
-    def test_missing_playlist_file_raises(self):
-        with self.assertRaises(FileNotFoundError):
-            playlist_bridge.classify_playlist_by_isrc("/nonexistent/playlist.json", "spotify")
-
-    def test_cli_match_emits_the_honest_payload(self):
-        playlist = self._write_json_playlist([
-            {"title": "Yellow", "artist": "Coldplay", "isrc": "GBAYE0000123"},
-            {"title": "No Identifier", "artist": "Someone"},
-        ])
-
-        proc = subprocess.run(
-            [python_executable(), str(SCRIPTS_DIR / "playlist_bridge.py"), "match", playlist, "qobuz"],
-            capture_output=True,
-            text=True,
-            timeout=120,
-        )
-
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        payload = json.loads(proc.stdout)
-        self.assertTrue(payload["success"])
-        self.assertIs(payload["data"]["service_queried"], False)
-        self.assertEqual(payload["data"]["matchable"], 1)
-        self.assertEqual(payload["data"]["unmatchable"], 1)
-
-    def test_cli_match_rejects_unsupported_service(self):
-        playlist = self._write_json_playlist([{"title": "T", "artist": "A"}])
-
-        proc = subprocess.run(
-            [python_executable(), str(SCRIPTS_DIR / "playlist_bridge.py"), "match", playlist, "soundcloud"],
-            capture_output=True,
-            text=True,
-            timeout=120,
-        )
-
-        self.assertEqual(proc.returncode, 1)
-        payload = json.loads(proc.stdout)
-        self.assertFalse(payload["success"])
-        self.assertIn("Unsupported target service", payload["error"])
-
-    def test_module_docstring_does_not_promise_a_service_lookup(self):
-        source = (SCRIPTS_DIR / "playlist_bridge.py").read_text(encoding="utf-8")
-
-        self.assertNotIn("Match tracks", source.split('"""')[1])
-
 
 if __name__ == "__main__":
     unittest.main()

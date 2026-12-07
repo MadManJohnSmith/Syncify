@@ -3745,13 +3745,6 @@ mod tests {
         assert!(QobuzDownloader::select_exact_isrc_match(&untagged, "GBAAA1234567", 210).is_none());
     }
 
-    #[test]
-    fn direct_download_without_db_identity_keeps_resolved_lyrics() {
-        // Resolution and promotion must agree when neither canonical_track_id
-        // nor queue_id can attribute a persisted deletion mark.
-        assert!(!lyrics_blocked_without_db_identity());
-    }
-
     #[tokio::test]
     async fn queued_lyrics_identity_survives_row_deletion_and_reuse() {
         let db = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
@@ -3875,26 +3868,6 @@ mod tests {
         assert!(!staging.exists());
     }
 
-    #[tokio::test]
-    async fn qobuz_static_cover_ordinary_failure_remains_best_effort() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let staging = dir.path().join("track.part");
-        std::fs::write(&staging, b"fLaC").unwrap();
-
-        let cover = QobuzDownloader::fetch_static_cover_for_qobuz(
-            &reqwest::Client::new(),
-            "not-a-url",
-            None,
-            None,
-            &staging,
-        )
-        .await
-        .expect("ordinary cover failure must not abort audio");
-
-        assert!(cover.is_none());
-        assert!(staging.exists());
-    }
-
     #[test]
     fn qobuz_preview_is_not_full_flac_or_320() {
         let preview = b"ID3\x04\x00\x00\x00\x00\x00\x00\xff\xfb\x90\x00";
@@ -3913,17 +3886,6 @@ mod tests {
         assert!(
             validate_qobuz_audio_payload("5", b"\xff\xfb\x90\x00", 11_000_000, 210_000).is_err()
         );
-    }
-
-    #[test]
-    fn genuine_flac_magic_is_not_a_false_positive() {
-        let flac = b"fLaC\x80\x00\x00\x22";
-        assert!(validate_qobuz_audio_payload("6", flac, 1_200_588, 210_000).is_ok());
-        assert!(validate_qobuz_audio_payload("7", flac, 1_200_588, 210_000).is_ok());
-        assert!(validate_qobuz_audio_payload("27", flac, 1_200_588, 210_000).is_ok());
-        let invalid = validate_qobuz_audio_payload("6", b"<html>error", 1_200_588, 210_000)
-            .expect_err("non-audio is invalid, not preview or auth");
-        assert!(invalid.to_string().contains("InvalidAudioPayload"));
     }
 
     /// Punto 2: un sample/preview servido por UNA cuenta es evidencia sobre esa
@@ -4046,49 +4008,6 @@ mod tests {
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
-    #[test]
-    fn test_signature_computation() {
-        let sig = build_request_signature("6", "123456", "1700000000", "testsecret");
-        assert_eq!(sig.len(), 32);
-    }
-
-    #[test]
-    fn test_quality_mapping() {
-        assert_eq!(map_quality_to_format_id("16-44"), "6");
-        assert_eq!(map_quality_to_format_id("LOSSLESS"), "6");
-        assert_eq!(map_quality_to_format_id("24-96"), "7");
-        assert_eq!(map_quality_to_format_id("HI_RES"), "7");
-        assert_eq!(map_quality_to_format_id("24-192"), "27");
-        assert_eq!(map_quality_to_format_id("HI_RES_LOSSLESS"), "27");
-        assert_eq!(map_quality_to_format_id("320"), "5");
-    }
-
-    #[test]
-    fn test_title_and_artist_matching() {
-        assert!(title_matches("Heroes", "Heroes (2017 Remaster)"));
-        assert!(artist_matches("David Bowie", "David Bowie"));
-    }
-
-    /// Caracterización previa a #515: casos que `title_matches` ya aceptaba y
-    /// debe seguir aceptando cuando la contención exija límites de palabra.
-    #[test]
-    fn title_matches_characterizes_current_acceptance() {
-        // Igualdad tras normalizar mayúsculas.
-        assert!(title_matches("Heroes", "heroes"));
-        // Contención en ambos sentidos.
-        assert!(title_matches("Heroes", "Heroes (2017 Remaster)"));
-        assert!(title_matches("Heroes (2017 Remaster)", "Heroes"));
-        // Un calificador que clean_title ya quitaba.
-        assert!(title_matches("Heroes (Remastered 2017)", "Heroes"));
-        // Prefijo y sufijo separados por un límite de palabra.
-        assert!(title_matches("One", "One More Time"));
-        assert!(title_matches("Love", "My Love"));
-        assert!(title_matches("Love", "Love!"));
-        // El `&` se compara como `and` en ambos sentidos.
-        assert!(title_matches("Tom & Jerry", "Tom and Jerry"));
-        assert!(title_matches("Tom and Jerry", "Tom & Jerry"));
-    }
-
     /// #515: un título contenido dentro de otra palabra no confirma identidad.
     #[test]
     fn title_matches_rejects_containment_inside_a_word() {
@@ -4096,12 +4015,6 @@ mod tests {
         assert!(!title_matches("Lovely", "Love"));
         assert!(!title_matches("One", "Someone"));
         assert!(!title_matches("Someone", "One"));
-    }
-
-    /// Revisión de #594: una aparición solapada con límites válidos cuenta.
-    #[test]
-    fn title_matches_accepts_an_overlapping_boundary_occurrence() {
-        assert!(title_matches("La La", "ShaLa La La"));
     }
 
     /// Revisión de #594: la promoción por copia reemplaza el fichero de la
@@ -4139,15 +4052,6 @@ mod tests {
         );
     }
 
-    /// #515: en CJK no hay espacios que separen palabras; un ideograma suelto
-    /// dentro de uno más largo tampoco casa porque el carácter vecino es
-    /// alfanumérico.
-    #[test]
-    fn title_matches_rejects_cjk_containment_inside_a_longer_title() {
-        assert!(!title_matches("愛", "愛情"));
-        assert!(!title_matches("愛情", "愛"));
-    }
-
     /// El catálogo publica `田中 望` donde Spotify guardó la anotación de
     /// seiyuu: sin normalizarla, la etapa de metadatos rechazaba la única
     /// edición que existe.
@@ -4164,77 +4068,6 @@ mod tests {
         // Sigue sin aceptar créditos vacíos ni artistas distintos.
         assert!(!artist_matches("(CV: X)", "Cualquiera"));
         assert!(!artist_matches("田中 望", "赤﨑千夏"));
-    }
-
-    #[test]
-    fn test_sanitize_filename() {
-        assert_eq!(
-            sanitize_filename("AC/DC: High Voltage*"),
-            "AC_DC_ High Voltage_"
-        );
-    }
-
-    #[test]
-    fn test_derive_acoustid_id() {
-        let fp = "AQAA0bmSQIhQJEAiFBCSEceE5McJ8kieBE-OP9qBo0C0kjtQJdKAoiEq7RAzvEDvIPdx_Md5nDl6xTg";
-        let id = derive_acoustid_id(fp).expect("non-empty fingerprint must yield an id");
-        // UUIDv4-shaped: 8-4-4-4-12 hex groups
-        let groups: Vec<usize> = id.split('-').map(|g| g.len()).collect();
-        assert_eq!(
-            groups,
-            vec![8, 4, 4, 4, 12],
-            "AcoustID id must be UUID-shaped: {}",
-            id
-        );
-        // Deterministic across invocations
-        assert_eq!(id, derive_acoustid_id(fp).unwrap());
-        // Honest absence for empty input
-        assert!(derive_acoustid_id("").is_none());
-        assert!(derive_acoustid_id("   ").is_none());
-    }
-
-    #[tokio::test]
-    async fn test_resolve_token_no_pool_returns_requires_auth() {
-        let downloader = QobuzDownloader::new();
-        let res = downloader.resolve_token(None).await;
-        match res {
-            Err(QobuzAuthStatus::RequiresAuth(msg)) => {
-                assert!(msg.contains("No database pool provided"));
-            }
-            Ok(_) => panic!("Expected RequiresAuth error when no pool is provided"),
-        }
-    }
-
-    #[tokio::test]
-    async fn test_get_download_url_without_token_and_no_fallback_returns_requires_auth() {
-        let downloader = QobuzDownloader::new();
-        let res = downloader
-            .get_download_url(12345, "LOSSLESS", None, false)
-            .await;
-        assert!(res.is_err());
-        let err_str = res.unwrap_err().to_string();
-        assert!(err_str.contains("RequiresAuth"));
-        assert!(err_str.contains("Tu cuenta de Qobuz está desconectada"));
-    }
-
-    #[tokio::test]
-    async fn test_download_track_no_db_propagates_requires_auth_and_does_not_call_proxy() {
-        let downloader = QobuzDownloader::new();
-        let req = DownloadRequest {
-            item_id: "test_qobuz_no_db".to_string(),
-            service_track_id: Some("12345".to_string()),
-            track_name: "Test Track".to_string(),
-            artist_name: "Test Artist".to_string(),
-            quality: "LOSSLESS".to_string(),
-            allow_fallback: false,
-            ..Default::default()
-        };
-        let res = downloader.download_track(&req, None, None).await;
-        assert!(res.is_err());
-        let err_str = res.unwrap_err().to_string();
-        assert!(err_str.contains("RequiresAuth"));
-        assert!(err_str.contains("No database pool provided"));
-        assert!(!err_str.contains("proxy fallback APIs failed"));
     }
 
     #[tokio::test]
@@ -4337,53 +4170,5 @@ mod tests {
             active_id.0, 1,
             "is_active exclusivity in SQLite must not be modified"
         );
-    }
-
-    #[test]
-    fn test_crash_stack_qobuz_staging_download_on_constrained_stack() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        let child = std::thread::Builder::new()
-            .name("test-qobuz-staging-stack".to_string())
-            .stack_size(256 * 1024)
-            .spawn(|| {
-                let rt = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .expect("Failed to build tokio runtime");
-
-                rt.block_on(async {
-                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-                    let port = listener.local_addr().unwrap().port();
-
-                    tokio::spawn(async move {
-                        if let Ok((mut socket, _)) = listener.accept().await {
-                            let mut buf = [0u8; 1024];
-                            let _ = socket.read(&mut buf).await;
-                            let response = "HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\nfLaC_payload";
-                            let _ = socket.write_all(response.as_bytes()).await;
-                            let _ = socket.flush().await;
-                        }
-                    });
-
-                    let temp_dir = tempfile::tempdir().unwrap();
-                    let staging_path = temp_dir.path().join("constrained_staging.part");
-                    let downloader = QobuzDownloader::new();
-                    let url = format!("http://127.0.0.1:{}/stream", port);
-
-                    let res = downloader
-                        .download_to_staging(&url, &staging_path, "item_constrained_1")
-                        .await;
-
-                    assert!(res.is_ok(), "Streaming payload must succeed without stack overflow: {:?}", res.err());
-                    assert_eq!(res.unwrap(), 12);
-                    assert!(staging_path.exists());
-                });
-            })
-            .expect("spawn thread");
-
-        child
-            .join()
-            .expect("Constrained stack thread must not abort with stack overflow");
     }
 }

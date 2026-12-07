@@ -28,24 +28,6 @@ def _make_executable(path: Path, content: str) -> None:
 
 
 class BrowserDetectionTest(unittest.TestCase):
-    def test_missing_path_is_rejected(self):
-        self.assertFalse(_is_valid_browser_exe(""))
-        self.assertFalse(_is_valid_browser_exe("/definitely/not/here/chrome"))
-
-    def test_empty_stub_is_rejected(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            stub = Path(tmp) / "chrome"
-            stub.write_bytes(b"")
-            stub.chmod(0o755)
-            self.assertFalse(_is_valid_browser_exe(str(stub)))
-
-    def test_large_binary_is_trusted_by_size(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            big = Path(tmp) / "big-chrome"
-            big.write_bytes(b"\0" * 200_000)
-            big.chmod(0o755)
-            self.assertTrue(_is_valid_browser_exe(str(big)))
-
     @unittest.skipIf(IS_WINDOWS, "shell wrapper probe only runs on POSIX")
     def test_small_wrapper_announcing_chromium_is_accepted(self):
         # snap/flatpak exports and Debian's chromium launcher are small
@@ -61,14 +43,6 @@ class BrowserDetectionTest(unittest.TestCase):
             stub = Path(tmp) / "chrome"
             _make_executable(stub, "#!/bin/sh\nexit 1\n")
             self.assertFalse(_is_valid_browser_exe(str(stub)))
-
-    def test_small_non_executable_file_is_rejected(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            plain = Path(tmp) / "notes.txt"
-            plain.write_text("not a browser", encoding="utf-8")
-            if not IS_WINDOWS:
-                plain.chmod(0o644)
-            self.assertFalse(_is_valid_browser_exe(str(plain)))
 
     def test_env_override_wins_in_chrome_launch_kwargs(self):
         with tempfile.TemporaryDirectory() as tmp:

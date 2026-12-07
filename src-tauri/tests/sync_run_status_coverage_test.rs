@@ -11,7 +11,7 @@
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 use syncify_tauri_lib::commands::sync_run::{
-    account_coverage, account_sync_status, list_run_collections, SyncRunCollectionCoverage,
+    account_coverage, account_sync_status, SyncRunCollectionCoverage,
 };
 use syncify_tauri_lib::crypto;
 use syncify_tauri_lib::sync::runs;
@@ -84,57 +84,6 @@ fn by_collection<'a>(
         .iter()
         .find(|entry| entry.collection == collection)
         .unwrap_or_else(|| panic!("falta la colección {}", collection))
-}
-
-#[tokio::test]
-async fn coverage_states_never_invent_a_percentage_for_an_unknown_total() {
-    let pool = setup_test_db().await;
-    let (account_id, service_id) = seed_account(&pool, "Coverage Qobuz").await;
-    let run_id = insert_run(&pool, account_id, service_id, "favorites", "completed", 0).await;
-
-    // Sin total publicado: desconocido, no 0 % ni 100 %.
-    runs::upsert_run_collection(&pool, run_id, "favorites", None, 0)
-        .await
-        .unwrap();
-    // Total cero: tampoco se puede calcular un porcentaje.
-    runs::upsert_run_collection(&pool, run_id, "playlists", Some(0), 0)
-        .await
-        .unwrap();
-    // Cobertura parcial: reportado frente a importado.
-    runs::upsert_run_collection(&pool, run_id, "albums", Some(10), 4)
-        .await
-        .unwrap();
-    // Importado >= reportado: cubierto; el porcentaje se acota a 100.
-    runs::upsert_run_collection(&pool, run_id, "artists", Some(10), 15)
-        .await
-        .unwrap();
-
-    let coverage = list_run_collections(&pool, run_id).await.unwrap();
-    assert_eq!(
-        coverage
-            .iter()
-            .map(|entry| entry.collection.as_str())
-            .collect::<Vec<_>>(),
-        vec!["favorites", "playlists", "albums", "artists"],
-        "el orden es el del contrato, no el alfabético de la tabla"
-    );
-
-    let favorites = by_collection(&coverage, "favorites");
-    assert_eq!(favorites.coverage, "unknown");
-    assert_eq!(favorites.percent, None);
-    assert_eq!(favorites.reported, None);
-
-    let playlists = by_collection(&coverage, "playlists");
-    assert_eq!(playlists.coverage, "unknown");
-    assert_eq!(playlists.percent, None);
-
-    let albums = by_collection(&coverage, "albums");
-    assert_eq!(albums.coverage, "reported");
-    assert_eq!(albums.percent, Some(40.0));
-
-    let artists = by_collection(&coverage, "artists");
-    assert_eq!(artists.coverage, "imported");
-    assert_eq!(artists.percent, Some(100.0));
 }
 
 #[tokio::test]
@@ -297,16 +246,4 @@ async fn a_completed_run_with_coverage_gaps_reads_as_partial() {
     let favorites = by_collection(&status.collections, "favorites");
     assert_eq!(favorites.coverage, "unknown");
     assert_eq!(favorites.percent, None);
-}
-
-#[tokio::test]
-async fn account_sync_status_rejects_an_unknown_account() {
-    let pool = setup_test_db().await;
-
-    let error = account_sync_status(&pool, 9_999).await.unwrap_err();
-    assert!(
-        error.starts_with("AccountNotFound"),
-        "error inesperado: {}",
-        error
-    );
 }

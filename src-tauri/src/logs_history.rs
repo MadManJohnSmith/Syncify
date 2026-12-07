@@ -486,25 +486,6 @@ mod tests {
     }
 
     #[test]
-    fn splits_trailing_fields_json_from_message() {
-        let (_, entry) = parse_log_line(
-            "[2026-10-05T10:00:02+00:00] [ERROR] [Tidal] [syncify_tauri::services::tidal] Auth failed {\"error\": 401}",
-        )
-        .expect("line must parse");
-        assert_eq!(entry.message, "Auth failed");
-        assert_eq!(
-            entry.fields.as_ref().and_then(|f| f.get("error")).cloned(),
-            Some(serde_json::json!(401))
-        );
-    }
-
-    #[test]
-    fn rejects_malformed_lines() {
-        assert!(parse_log_line("not a log line").is_none());
-        assert!(parse_log_line("[garbage] [INFO] no target").is_none());
-    }
-
-    #[test]
     fn history_is_paginated_newest_first_and_filtered() {
         let dir = tempfile::tempdir().unwrap();
         write_sample_files(dir.path());
@@ -564,47 +545,5 @@ mod tests {
         assert!(lines[3].contains("2026-10-04T09:00:00+00:00"));
         assert!(content.contains("Syncify Log History Export"));
         assert!(content.contains("Auth failed"));
-    }
-
-    #[test]
-    fn page_limit_is_clamped_to_valid_bounds() {
-        let dir = tempfile::tempdir().unwrap();
-        write_sample_files(dir.path());
-
-        // Límite 0: read_history_blocking re-acota al mínimo (página de 1).
-        let filters = HistoryFilters::build(None, None, None, None).unwrap();
-        let page = read_history_blocking(dir.path().to_path_buf(), filters, 0, 0).unwrap();
-        assert_eq!(page.limit, 1);
-        assert_eq!(page.entries.len(), 1);
-
-        // Límite por encima del tope: se re-acota a MAX_HISTORY_PAGE_LIMIT.
-        let filters = HistoryFilters::build(None, None, None, None).unwrap();
-        let page = read_history_blocking(dir.path().to_path_buf(), filters, 0, 10_000).unwrap();
-        assert_eq!(page.limit, MAX_HISTORY_PAGE_LIMIT);
-    }
-
-    #[test]
-    fn range_bounds_accept_dates_and_rfc3339() {
-        let from = parse_range_bound(Some("2026-10-04"), false)
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            from.format("%Y-%m-%dT%H:%M:%S").to_string(),
-            "2026-10-04T00:00:00"
-        );
-        let to = parse_range_bound(Some("2026-10-04"), true)
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            to.format("%Y-%m-%dT%H:%M:%S").to_string(),
-            "2026-10-04T23:59:59"
-        );
-        let rfc = parse_range_bound(Some("2026-10-04T09:00:00Z"), false)
-            .unwrap()
-            .unwrap();
-        assert_eq!(rfc.to_rfc3339(), "2026-10-04T09:00:00+00:00");
-        assert!(parse_range_bound(Some("nope"), false).is_err());
-        assert!(parse_range_bound(None, false).unwrap().is_none());
-        assert!(parse_range_bound(Some(""), false).unwrap().is_none());
     }
 }

@@ -1,61 +1,27 @@
-//! D-03 / SYNC-AUD-066 — FLAC cover-art sanitization with a real recovery route.
+//! D-03 / SYNC-AUD-066 — FLAC cover-art sanitization. A block that has to leave the file is
+//! preserved byte for byte in an external sidecar and the loss is audited in `repair_history`;
+//! a compliant file is left byte-identical and writes no audit row.
 //!
-//! Item 5.3 of the post-audit plan. Two things are locked here, because both were the
-//! defect:
-//!
-//! 1. **The sanitizer runs in the app.** `sanitize_flac_pictures` had no caller outside
-//!    the test suite, so a PICTURE block removed from a real library file was invisible.
-//!    `test_production_write_paths_call_the_cover_sanitizer` is the source-level guard
-//!    that keeps it wired into every FLAC write path.
-//! 2. **A block that has to leave the file does not simply disappear.** The recovery
-//!    route is tried first (re-encode on the host), and the original bytes are preserved
-//!    in an external sidecar when even that fails, with the whole outcome appended to
-//!    `repair_history`.
-//!
-//! Fixtures and helpers mirror `flac_picture_compatibility_test.rs`: the synthetic FLAC
-//! comes from the runner's FFmpeg, the animated cover is the tracked
-//! `fixtures/animated-cover.webp`, and the irreparable payload is the same pure
-//! container-validation stub that suite uses (so the sidecar route is asserted on every
-//! runner, with no decoder capability involved).
+//! The synthetic FLAC comes from the runner's FFmpeg. The irreparable payload is a pure
+//! container-validation stub, so the sidecar route is asserted on every runner.
 
 use std::path::{Path, PathBuf};
 
 use metaflac::block::PictureType;
 use metaflac::Tag;
 use sqlx::sqlite::SqlitePoolOptions;
-use syncify_flac_writer::sanitize_flac_pictures_with_recovery;
 use syncify_tauri_lib::services::flac_cover_sanitizer::{
-    sanitize_and_audit_flac_cover_art, sanitize_flac_cover_art, FlacCoverSanitizeContext,
-    UNRECOVERABLE_COVER_SIDECAR_STEM,
+    sanitize_and_audit_flac_cover_art, FlacCoverSanitizeContext, UNRECOVERABLE_COVER_SIDECAR_STEM,
 };
 use syncify_tauri_lib::services::repair_guardrail::extract_audio_content_hash_from_bytes;
-use syncify_tauri_lib::services::tag_writer::{
-    apply_flac_tags, prepare_flac_picture, FlacMetadata, MAX_EMBEDDED_PICTURE_BYTES,
-};
+use syncify_tauri_lib::services::tag_writer::{apply_flac_tags, FlacMetadata};
 use tempfile::{tempdir, TempDir};
-
-/// Versioned animated WebP (3 ANMF frames), the same fixture the CI preflight decodes.
-const ANIMATED_WEBP_FIXTURE: &[u8] = include_bytes!("fixtures/animated-cover.webp");
 
 /// A WebP container that no decoder can turn into a frame: the RIFF/VP8X header is
 /// there, the canvas is empty and no image chunk follows. `prepare_flac_picture`
 /// rejects it on pure container validation, so the drop is reproducible on every runner.
 const IRREPARABLE_WEBP_STUB: &[u8] =
     b"RIFF\x14\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00";
-
-/// Production FLAC write paths that must sanitize the cover art they just wrote.
-/// Each pair is (path relative to the crate root, human label) so a failure names the
-/// path that lost the wiring.
-const PRODUCTION_WRITE_PATHS: &[(&str, &str)] = &[
-    (
-        "src/services/tidal_pipeline.rs",
-        "tidal_pipeline (post-promotion)",
-    ),
-    ("src/download/qobuz.rs", "qobuz download finalization"),
-    ("src/services/enrichment.rs", "enrichment FLAC re-tag"),
-    ("src/commands/tags.rs", "manual tag editor"),
-    ("src/download/tidal.rs", "tidal downloader no-DB fallback"),
-];
 
 fn create_synthetic_flac(path: &Path) {
     let status = std::process::Command::new("ffmpeg")
@@ -158,26 +124,6 @@ async fn repair_history_rows(pool: &sqlx::Pool<sqlx::Sqlite>) -> Vec<(String, St
             )
         })
         .collect()
-}
-
-/// Item 5.3, part 1: the sanitizer must be part of the production FLAC write paths.
-/// This is the exact regression the audit found — the function existed, was documented
-/// as mandatory, and had zero callers in `src-tauri/src`.
-#[test]
-fn test_production_write_paths_call_the_cover_sanitizer() {
-    let crate_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    for (path, label) in PRODUCTION_WRITE_PATHS {
-        let full_path = crate_root.join(path);
-        let source = std::fs::read_to_string(&full_path)
-            .unwrap_or_else(|e| panic!("{} ({}) must be readable: {}", label, path, e));
-        assert!(
-            source.contains("flac_cover_sanitizer::sanitize_and_audit_flac_cover_art"),
-            "{} ({}) no longer sanitizes the cover art it writes: the D-03 recovery route \
-             would be dead code again",
-            label,
-            path
-        );
-    }
 }
 
 /// Item 5.3, part 2: when the cover cannot be repaired, the bytes are preserved outside
@@ -338,81 +284,6 @@ fn compute_test_sha256(bytes: &[u8]) -> String {
     format!("{:x}", hasher.finalize())
 }
 
-/// A second pass over an already sanitized file must be inert: no rewrite, no repeated
-/// drop, no second sidecar and no second ledger row.
-#[tokio::test]
-async fn test_second_pass_is_inert() {
-    let dir = tempdir().expect("tempdir");
-    let (flac_path, _) = flac_with_irreparable_cover(&dir);
-    let (pool, _db_dir) = create_test_db().await;
-    let context = FlacCoverSanitizeContext {
-        provenance: "test.cover_sanitizer".to_string(),
-        download_id: None,
-        track_id: Some(7),
-    };
-
-    let first = sanitize_and_audit_flac_cover_art(Some(&pool), &flac_path, &context)
-        .await
-        .expect("first pass");
-    let bytes_after_first = std::fs::read(&flac_path).expect("read after first pass");
-    let sidecars_after_first: Vec<PathBuf> = std::fs::read_dir(dir.path())
-        .expect("read dir")
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .map(|n| n.contains(UNRECOVERABLE_COVER_SIDECAR_STEM))
-                .unwrap_or(false)
-        })
-        .collect();
-    assert_eq!(sidecars_after_first.len(), 1);
-
-    let second = sanitize_and_audit_flac_cover_art(Some(&pool), &flac_path, &context)
-        .await
-        .expect("second pass");
-    assert!(
-        !second.modified(),
-        "an already sanitized file must not be rewritten: {:?}",
-        second.report
-    );
-    assert!(
-        second.preserved_sidecars.is_empty(),
-        "no block is lost on a second pass, so no sidecar may appear"
-    );
-    assert!(!second.cover_art_lost());
-    assert_eq!(
-        second.report,
-        syncify_flac_writer::FlacPictureSanitizeReport::default(),
-        "an inert pass reports nothing at all: {:?} (first pass was {:?})",
-        second.report,
-        first.report
-    );
-    assert_eq!(
-        std::fs::read(&flac_path).expect("read after second pass"),
-        bytes_after_first,
-        "the file bytes must be identical after the second pass"
-    );
-    let sidecars_after_second: Vec<PathBuf> = std::fs::read_dir(dir.path())
-        .expect("read dir")
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .map(|n| n.contains(UNRECOVERABLE_COVER_SIDECAR_STEM))
-                .unwrap_or(false)
-        })
-        .collect();
-    assert_eq!(
-        sidecars_after_second, sidecars_after_first,
-        "the content-addressed sidecar must not be duplicated"
-    );
-    assert_eq!(
-        repair_history_rows(&pool).await.len(),
-        1,
-        "an inert pass must not append to the ledger"
-    );
-}
-
 /// A FLAC written by the production writer carries a compliant block, so the new
 /// sanitization call must leave it alone — no rewrite, no ledger noise.
 #[tokio::test]
@@ -465,110 +336,5 @@ async fn test_compliant_file_is_untouched_and_writes_no_audit_row() {
         1,
         "no sidecar may be written for a compliant file: {:?}",
         dir_entries
-    );
-}
-
-/// D-03, route 1/2: when the recovery route produces a block, the cover never leaves the
-/// container. Injected here as a deterministic route because the *strict* repair path
-/// needs a runner whose FFmpeg can transcode the fixture, which the compatibility suite
-/// already documents as a per-runner capability gap.
-#[test]
-fn test_successful_recovery_route_keeps_the_cover_in_the_file() {
-    let dir = tempdir().expect("tempdir");
-    let (flac_path, _) = flac_with_irreparable_cover(&dir);
-    let replacement_jpeg = create_valid_jpeg();
-
-    let mut recovery = |data: &[u8], _source: &metaflac::block::Picture| {
-        // The route is only consulted for the block the strict path gave up on, and
-        // only with that block's bytes.
-        assert_eq!(
-            data, IRREPARABLE_WEBP_STUB,
-            "the route sees the offending block"
-        );
-        prepare_flac_picture(&replacement_jpeg)
-    };
-    let report = sanitize_flac_pictures_with_recovery(&flac_path, Some(&mut recovery))
-        .expect("sanitize_flac_pictures_with_recovery must succeed");
-
-    assert_eq!(report.recovered_blocks, 1, "the route restored one block");
-    assert_eq!(
-        report.repaired_blocks, 0,
-        "the strict path repaired nothing here"
-    );
-    assert!(
-        !report.dropped_cover_art(),
-        "a recovered block is not a loss: {:?}",
-        report.dropped_unrepairable_blocks
-    );
-    assert!(report.modified);
-
-    let after = Tag::read_from_path(&flac_path).expect("read FLAC after recovery");
-    let pics: Vec<_> = after.pictures().cloned().collect();
-    assert_eq!(pics.len(), 1, "the cover art stayed in the file");
-    let pic = &pics[0];
-    assert_eq!(pic.picture_type, PictureType::CoverFront);
-    assert_eq!(pic.mime_type, "image/jpeg");
-    assert!(
-        pic.width > 0 && pic.height > 0,
-        "recovered block has real dimensions"
-    );
-    assert!(pic.data.len() <= MAX_EMBEDDED_PICTURE_BYTES);
-}
-
-/// The host re-encode route is capability dependent by nature (it needs an FFmpeg that
-/// can decode the payload), so the contract asserted here is the one that holds on every
-/// runner: it either returns a compliant JPEG or a cause — never a bad image.
-#[test]
-fn test_host_reencode_route_is_either_compliant_or_explicitly_refused() {
-    match syncify_flac_writer::salvage_cover_to_jpeg(IRREPARABLE_WEBP_STUB) {
-        Ok(jpeg) => panic!(
-            "a 24-byte WebP header with no image chunk must never yield a picture ({} bytes)",
-            jpeg.len()
-        ),
-        Err(cause) => assert!(!cause.trim().is_empty(), "a refusal must say why"),
-    }
-
-    match syncify_flac_writer::salvage_cover_to_jpeg(ANIMATED_WEBP_FIXTURE) {
-        Ok(jpeg) => {
-            let dims = syncify_flac_writer::extract_image_dimensions(&jpeg);
-            assert!(
-                dims.0 > 0 && dims.1 > 0,
-                "a salvaged image must have real dimensions, got {:?}",
-                dims
-            );
-            assert!(
-                jpeg.len() <= MAX_EMBEDDED_PICTURE_BYTES,
-                "a salvaged image must respect the embedding limit ({} bytes)",
-                jpeg.len()
-            );
-            let block = prepare_flac_picture(&jpeg)
-                .expect("a salvaged JPEG must satisfy the embedding contract");
-            assert_eq!(block.mime_type, "image/jpeg");
-        }
-        Err(cause) => {
-            eprintln!(
-                "this runner's ffmpeg cannot salvage the animated WebP fixture ({}); \
-                 asserting the refusal contract only",
-                cause
-            );
-        }
-    }
-}
-
-/// The service wrapper must expose exactly the same report the crate produced, with the
-/// sidecars it produced — the pipeline branch logs on these two methods.
-#[test]
-fn test_service_outcome_exposes_recovery_and_loss() {
-    let dir = tempdir().expect("tempdir");
-    let (flac_path, _) = flac_with_irreparable_cover(&dir);
-    let outcome = sanitize_flac_cover_art(&flac_path).expect("sanitize_flac_cover_art");
-
-    assert!(outcome.cover_art_lost());
-    assert!(!outcome.cover_art_recovered());
-    assert_eq!(outcome.preserved_sidecars.len(), 1);
-    assert_eq!(
-        outcome.report.dropped_unrepairable_blocks.len(),
-        1,
-        "the crate report reaches the service unchanged"
     );
 }

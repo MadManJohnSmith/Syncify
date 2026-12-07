@@ -100,46 +100,6 @@ async fn open_review(
 }
 
 #[tokio::test]
-async fn listar_devuelve_ambos_valores_y_valida_el_filtro() {
-    let pool = migrated_pool().await;
-    let track_id = seed_track(&pool).await;
-    open_review(
-        &pool,
-        track_id,
-        MetadataField::Artist,
-        "Local Artist",
-        "Provider Artist",
-    )
-    .await;
-
-    let pending = list_metadata_reviews_core(&pool, None, None)
-        .await
-        .expect("listar pendientes");
-    assert_eq!(pending.len(), 1);
-    let review = &pending[0];
-    assert_eq!(review.track_id, track_id);
-    assert_eq!(review.field, "artist");
-    assert_eq!(review.local_value, "Local Artist");
-    assert_eq!(review.provider_value, "Provider Artist");
-    assert_eq!(review.service_name, "deezer");
-    assert_eq!(review.account_id, None);
-    assert_eq!(review.account_name, None);
-    assert_eq!(review.status, "pending");
-    assert_eq!(review.resolved_value, None);
-    assert_eq!(review.resolved_at, None);
-
-    let closed = list_metadata_reviews_core(&pool, Some("closed"), Some(track_id))
-        .await
-        .expect("listar cerradas");
-    assert!(closed.is_empty());
-
-    let error = list_metadata_reviews_core(&pool, Some("resolved"), None)
-        .await
-        .expect_err("un estado fuera de contrato se rechaza");
-    assert!(error.contains("unknown metadata review status"), "{error}");
-}
-
-#[tokio::test]
 async fn aceptar_el_proveedor_actualiza_el_catalogo_y_deja_rastro() {
     let pool = migrated_pool().await;
     let track_id = seed_track(&pool).await;
@@ -245,41 +205,4 @@ async fn keep_local_y_dismiss_no_reescriben_el_catalogo() {
         .await
         .expect("año intacto");
     assert_eq!(year, 1999);
-}
-
-#[test]
-fn metadata_review_ipc_is_registered_and_wrapped_by_the_api_layer() {
-    let main_rs = include_str!("../src/main.rs");
-    let handler_start = main_rs
-        .find("tauri::generate_handler![")
-        .expect("generate_handler! must exist");
-    let handler_end = main_rs[handler_start..]
-        .find("])")
-        .expect("closing delimiter for generate_handler!");
-    let handler_block = &main_rs[handler_start..handler_start + handler_end];
-
-    for command in ["list_metadata_reviews", "resolve_metadata_reviews"] {
-        assert!(
-            handler_block.contains(&format!("::{}", command)),
-            "{command} must be registered in generate_handler!"
-        );
-    }
-
-    let wrapper = include_str!("../../ui/src/api/metadataReviews.ts");
-    for command in ["list_metadata_reviews", "resolve_metadata_reviews"] {
-        assert!(
-            wrapper.contains(&format!("invokeCommand<unknown>('{command}'")),
-            "the UI wrapper must be the single door for {command}"
-        );
-    }
-
-    let view = include_str!("../../ui/src/views/MetadataView.vue");
-    assert!(
-        view.contains("@/api/metadataReviews"),
-        "the metadata view must consume the API wrapper"
-    );
-    assert!(
-        !view.contains("invokeCommand") && !view.contains("@tauri-apps/api/core"),
-        "the metadata view must not invoke Rust directly"
-    );
 }

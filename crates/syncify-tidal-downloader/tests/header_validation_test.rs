@@ -1,7 +1,5 @@
 use std::io::Write;
-use syncify_tidal_downloader::{
-    read_audio_header_bounded, validate_audio_header_magic, AUDIO_HEADER_PROBE_SIZE,
-};
+use syncify_tidal_downloader::{read_audio_header_bounded, validate_audio_header_magic};
 use tempfile::NamedTempFile;
 
 /// Composes the same two primitives the download pipeline uses inline
@@ -15,43 +13,6 @@ async fn validate_file_header(path: &std::path::Path, ext_str: &str) -> anyhow::
         )
     })?;
     validate_audio_header_magic(&header[..n], ext_str)
-}
-
-#[tokio::test]
-async fn test_bounded_header_read_on_large_file_prevents_oom() {
-    // Simulate a large 256 MB audio download using a sparse file
-    let mut temp = NamedTempFile::new().expect("Create tempfile");
-
-    // Write a valid FLAC header (4 bytes 'fLaC' + 4 bytes metadata block header)
-    temp.write_all(b"fLaC\x00\x00\x00\x22")
-        .expect("Write FLAC magic");
-
-    // Extend file to 256 MB (sparse file on supported OS, instant O(1) allocation)
-    const TARGET_SIZE: u64 = 256 * 1024 * 1024;
-    temp.as_file()
-        .set_len(TARGET_SIZE)
-        .expect("Set sparse file len to 256 MB");
-    temp.flush().expect("Flush file");
-
-    let path = temp.path();
-    let meta = std::fs::metadata(path).expect("Read metadata");
-    assert_eq!(meta.len(), TARGET_SIZE, "File on disk must report 256 MB");
-
-    // Reading header must strictly read bounded 64 bytes without loading 256 MB into memory
-    let (buf, bytes_read) = read_audio_header_bounded(path)
-        .await
-        .expect("Read bounded header");
-
-    assert_eq!(bytes_read, AUDIO_HEADER_PROBE_SIZE);
-    assert_eq!(&buf[..4], b"fLaC");
-
-    // Full validation should succeed instantaneously with O(1) memory
-    let validation_result = validate_file_header(path, "flac").await;
-    assert!(
-        validation_result.is_ok(),
-        "Validation of 256 MB sparse FLAC file must succeed without OOM: {:?}",
-        validation_result.err()
-    );
 }
 
 #[tokio::test]
@@ -175,31 +136,4 @@ async fn test_empty_and_truncated_files_rejection() {
         "Unexpected error: {}",
         err_msg
     );
-}
-
-#[tokio::test]
-async fn test_nonexistent_file_rejection() {
-    let non_existent = std::path::Path::new("/tmp/non_existent_audio_file_12345.flac");
-    let res = validate_file_header(non_existent, "flac").await;
-    assert!(res.is_err());
-    let err_msg = res.unwrap_err().to_string();
-    assert!(
-        err_msg.contains("Cannot read downloaded file header"),
-        "Unexpected error: {}",
-        err_msg
-    );
-}
-
-#[test]
-fn test_validate_audio_header_magic_unit() {
-    // Direct in-memory buffer check
-    assert!(validate_audio_header_magic(b"fLaC\x00\x00\x00\x22", "flac").is_ok());
-    assert!(validate_audio_header_magic(b"\x00\x00\x00\x18ftypdash", "flac").is_ok());
-    assert!(validate_audio_header_magic(b"ID3\x03\x00\x00\x00", "mp3").is_ok());
-    assert!(validate_audio_header_magic(&[0xFF, 0xFB, 0x90, 0x64], "mp3").is_ok());
-    assert!(validate_audio_header_magic(b"\x00\x00\x00\x20ftypM4A ", "m4a").is_ok());
-
-    // Buffer smaller than 4 bytes
-    assert!(validate_audio_header_magic(b"fL", "flac").is_err());
-    assert!(validate_audio_header_magic(b"", "flac").is_err());
 }

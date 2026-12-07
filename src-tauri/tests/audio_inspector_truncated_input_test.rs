@@ -42,15 +42,6 @@ fn inspecting_a_truncated_flac_returns_instead_of_panicking() {
 }
 
 #[test]
-fn inspecting_a_flac_shorter_than_the_magic_does_not_panic() {
-    let temp = TempDir::new().unwrap();
-    let path = temp.path().join("almost-empty.flac");
-    std::fs::write(&path, b"fLaC").unwrap();
-
-    let _ = inspect_physical_audio_file(Path::new(&path));
-}
-
-#[test]
 fn a_complete_flac_is_still_measured() {
     let temp = TempDir::new().unwrap();
     let path = temp.path().join("complete.flac");

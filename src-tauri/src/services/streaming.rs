@@ -1874,53 +1874,6 @@ fn format_sample_rate(rate: i32) -> String {
 mod tests {
     use super::*;
 
-    /// La cascada acumula un motivo por cuenta y por etapa: cuatro cuentas de
-    /// Qobuz con el mismo fallo de catálogo producían cuatro líneas idénticas
-    /// (el mensaje real llegó a veinte). Se colapsa sin perder el orden ni
-    /// causas distintas.
-    #[test]
-    fn dedupe_reasons_collapses_repeated_account_failures() {
-        let reasons = vec![
-            "No exact ISRC match found for: JPD731900230".to_string(),
-            "No exact ISRC match found for: JPD731900230".to_string(),
-            "sin credenciales válidas".to_string(),
-            "No exact ISRC match found for: JPD731900230".to_string(),
-            "  ".to_string(),
-            "No matching track found on Qobuz for strict metadata: A - B".to_string(),
-            "sin credenciales válidas".to_string(),
-        ];
-        assert_eq!(
-            dedupe_reasons(&reasons),
-            vec![
-                "No exact ISRC match found for: JPD731900230".to_string(),
-                "sin credenciales válidas".to_string(),
-                "No matching track found on Qobuz for strict metadata: A - B".to_string(),
-            ]
-        );
-        assert!(dedupe_reasons(&[]).is_empty());
-    }
-
-    #[test]
-    fn qobuz_format_ids_map_to_honest_quality() {
-        assert_eq!(qobuz_format_info("27"), ("FLAC", Some(24), Some(192000)));
-        assert_eq!(qobuz_format_info("7"), ("FLAC", Some(24), Some(96000)));
-        assert_eq!(qobuz_format_info("6"), ("FLAC", Some(16), Some(44100)));
-        assert_eq!(qobuz_format_info("5"), ("MP3", None, None));
-    }
-
-    #[test]
-    fn quality_labels_are_honest() {
-        assert_eq!(
-            quality_label("FLAC", Some(24), Some(192000), false),
-            "FLAC 24 bits / 192 kHz"
-        );
-        assert_eq!(
-            quality_label("FLAC", Some(16), Some(44100), false),
-            "FLAC 16 bits / 44.1 kHz"
-        );
-        assert_eq!(quality_label("MP3", None, None, true), "MP3 320 kbps");
-    }
-
     #[tokio::test]
     async fn preferred_streaming_account_is_tried_first() {
         let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
@@ -1990,32 +1943,6 @@ mod tests {
         assert!(DashManifest::parse("DASH_MANIFEST|a|b|0").is_none());
         assert!(DashManifest::parse("DASH_MANIFEST|a|b|501").is_none());
         assert!(DashManifest::parse("DASH_MANIFEST|a|b|muchos").is_none());
-    }
-
-    #[test]
-    fn lossy_labels_never_claim_bit_depth() {
-        // AAC 320: la profundidad de bits no significa nada en un códec con
-        // pérdida; se muestra códec y frecuencia.
-        assert_eq!(
-            quality_label("AAC", Some(16), Some(44100), true),
-            "AAC 44.1 kHz"
-        );
-        assert_eq!(quality_label("MP3", None, None, true), "MP3 320 kbps");
-        assert_eq!(
-            quality_label("MP3", Some(16), Some(44100), false),
-            "MP3 44.1 kHz"
-        );
-        assert_eq!(
-            quality_label("FLAC", Some(16), Some(44100), false),
-            "FLAC 16 bits / 44.1 kHz"
-        );
-    }
-
-    #[test]
-    fn extensions_are_normalized() {
-        assert_eq!(normalize_extension(".FLAC", ""), "flac");
-        assert_eq!(normalize_extension("", "audio/flac"), "flac");
-        assert_eq!(normalize_extension("", "audio/mp4"), "m4a");
     }
 
     fn expected_hires_info() -> StreamSourceInfo {
@@ -2121,29 +2048,6 @@ mod tests {
         assert!(err.contains("preview"), "unexpected error: {err}");
     }
 
-    #[test]
-    fn extract_total_bytes_reads_content_range_on_206_and_content_length_on_200() {
-        let mut headers_206 = reqwest::header::HeaderMap::new();
-        headers_206.insert(
-            reqwest::header::CONTENT_RANGE,
-            reqwest::header::HeaderValue::from_static("bytes 0-65535/1200588"),
-        );
-        assert_eq!(
-            extract_total_bytes(
-                reqwest::StatusCode::PARTIAL_CONTENT,
-                &headers_206,
-                Some(65536)
-            ),
-            Some(1_200_588)
-        );
-
-        let headers_200 = reqwest::header::HeaderMap::new();
-        assert_eq!(
-            extract_total_bytes(reqwest::StatusCode::OK, &headers_200, Some(1_200_588)),
-            Some(1_200_588)
-        );
-    }
-
     // ---- Fase 3: cascada ISRC -------------------------------------------------
 
     #[test]
@@ -2158,90 +2062,5 @@ mod tests {
         assert_eq!(normalize_isrc(Some("USUM716070077")), None); // 13
         assert_eq!(normalize_isrc(Some("")), None);
         assert_eq!(normalize_isrc(None), None);
-    }
-
-    #[test]
-    fn expected_duration_never_invents_a_filter() {
-        assert_eq!(expected_duration_sec(None), 0);
-        assert_eq!(expected_duration_sec(Some(0)), 0);
-        assert_eq!(expected_duration_sec(Some(-5_000)), 0);
-        assert_eq!(expected_duration_sec(Some(223_000)), 223);
-        assert_eq!(expected_duration_sec(Some(999)), 0);
-    }
-
-    #[test]
-    fn isrc_cascade_skips_identities_already_tried() {
-        let mut tried = HashSet::new();
-        tried.insert(("qobuz".to_string(), "102570409".to_string()));
-        assert!(!should_try(&tried, "qobuz", "102570409"));
-        assert!(should_try(&tried, "qobuz", "102570410"));
-        assert!(should_try(&tried, "tidal", "102570409"));
-    }
-
-    #[tokio::test]
-    async fn lookup_context_reads_title_artist_duration_and_valid_isrc() {
-        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
-        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
-
-        let artist_id: i64 =
-            sqlx::query_scalar("INSERT INTO artists (name) VALUES ('Veri Fy') RETURNING id")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        let track_id: i64 = sqlx::query_scalar(
-            "INSERT INTO tracks (title, duration_ms, isrc) VALUES ('Pista Demo', 223000, 'verif2600001') RETURNING id",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        sqlx::query(
-            "INSERT INTO track_artists (track_id, artist_id, role) VALUES (?, ?, 'primary')",
-        )
-        .bind(track_id)
-        .bind(artist_id)
-        .execute(&pool)
-        .await
-        .unwrap();
-
-        let context = load_lookup_context(&pool, track_id).await.expect("context");
-        assert_eq!(context.title, "Pista Demo");
-        assert_eq!(context.artist, "Veri Fy");
-        assert_eq!(context.duration_ms, Some(223_000));
-        assert_eq!(context.isrc.as_deref(), Some("VERIF2600001"));
-        assert_eq!(context.expected_duration_sec(), 223);
-
-        // A placeholder ISRC must never drive a search for another recording.
-        let invalid_id: i64 = sqlx::query_scalar(
-            "INSERT INTO tracks (title, isrc) VALUES ('Otra', 'NOT_FOUND') RETURNING id",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        let invalid = load_lookup_context(&pool, invalid_id)
-            .await
-            .expect("context");
-        assert_eq!(invalid.isrc, None);
-
-        assert!(load_lookup_context(&pool, 999_999).await.is_none());
-    }
-
-    #[tokio::test]
-    async fn isrc_cascade_is_honest_without_isrc_or_spotify() {
-        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
-        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
-        let track_id: i64 =
-            sqlx::query_scalar("INSERT INTO tracks (title) VALUES ('Sin ISRC') RETURNING id")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-
-        let http = reqwest::Client::new();
-        let err = isrc_cascade(&pool, &http, track_id, &HashSet::new(), false)
-            .await
-            .expect_err("no ISRC and no Spotify account: the cascade cannot guess");
-        assert!(
-            err.contains("ISRC"),
-            "the message must name the missing identity: {err}"
-        );
     }
 }

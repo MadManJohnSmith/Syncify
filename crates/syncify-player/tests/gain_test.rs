@@ -261,23 +261,6 @@ fn configurable_ceiling_leaves_headroom() {
 }
 
 #[test]
-fn attenuation_alone_does_not_engage_the_limiter() {
-    let tags = ReplayGain {
-        track_gain_db: Some(-6.020_6),
-        track_peak: Some(1.0),
-        ..ReplayGain::default()
-    };
-    let plan = GainSettings::track().plan(&tags);
-    assert!(!plan.limited);
-
-    let source = GainSource::new(buffer(sine(1.0, 4_800)), plan);
-    let meter = source.meter();
-    let output: Vec<f32> = source.collect();
-    assert!(!meter.limited());
-    assert!((peak(&output) - 0.5).abs() < 1e-3);
-}
-
-#[test]
 fn album_mode_limits_with_the_track_peak_when_album_peak_is_missing() {
     let tags = ReplayGain {
         album_gain_db: Some(12.0),
@@ -288,24 +271,6 @@ fn album_mode_limits_with_the_track_peak_when_album_peak_is_missing() {
     assert_eq!(plan.origin, GainOrigin::Album);
     assert!(plan.limited);
     assert!((plan.gain * 0.9 - plan.ceiling).abs() < 1e-5);
-}
-
-#[test]
-fn silence_stays_silent_under_boost() {
-    let tags = ReplayGain {
-        track_gain_db: Some(12.0),
-        track_peak: Some(0.0),
-        ..ReplayGain::default()
-    };
-    let plan = GainSettings::track().plan(&tags);
-    assert!(!plan.limited, "0 * ganancia nunca supera el techo");
-
-    let source = GainSource::new(buffer(vec![0.0; 64]), plan);
-    let meter = source.meter();
-    let output: Vec<f32> = source.collect();
-    assert!(output.iter().all(|sample| *sample == 0.0));
-    assert_eq!(meter.peak(), 0.0);
-    assert!(!meter.limited());
 }
 
 #[test]

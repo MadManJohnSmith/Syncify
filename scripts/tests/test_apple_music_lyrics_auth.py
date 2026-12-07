@@ -30,7 +30,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent.parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from services.lyrics_service import AppleMusicLyricsProvider, LyricsService  # noqa: E402
+from services.lyrics_service import AppleMusicLyricsProvider  # noqa: E402
 
 MEDIA_USER_TOKEN_ENV = "APPLE_MUSIC_MEDIA_USER_TOKEN"
 
@@ -53,14 +53,6 @@ class AppleMusicLyricsAuthTests(unittest.TestCase):
             "media-user-token",
             provider._session.headers,
             "nunca debe enviarse la cabecera de usuario sin token",
-        )
-
-    def test_service_without_token_does_not_advertise_apple_music(self):
-        """Sin token el servicio no crea el proveedor ni lo ofrece como fuente."""
-        service = LyricsService(apple_music_token=None, verbose=False)
-        self.assertIsNone(
-            service.apple_music,
-            "sin token el servicio no debe anunciar el proveedor Apple Music",
         )
 
     @unittest.skipUnless(

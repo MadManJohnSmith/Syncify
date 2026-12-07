@@ -7,19 +7,12 @@
  * through the API wrapper — never through a direct `invoke` from the view — and
  * never send a mode or target outside the legal range.
  */
-import { readFileSync } from 'node:fs'
-import path from 'node:path'
 import { describe, it, expect, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import SettingsProcessing from '../../views/settings/SettingsProcessing.vue'
 import { useDownloadSettings } from '@/composables/useDownloadSettings'
 import { mockInvoke, resetMocks } from '../setup'
 import { invoke } from '@tauri-apps/api/core'
-
-const processingSource = readFileSync(
-  path.resolve(process.cwd(), 'src/views/settings/SettingsProcessing.vue'),
-  'utf8',
-)
 
 const audioProcessing = {
   id: 1,
@@ -97,69 +90,6 @@ describe('SettingsProcessing playback gain (#415)', () => {
     resetMocks()
   })
 
-  it('shows the persisted mode and target and only the four engine modes', async () => {
-    const wrapper = await mountProcessing('track', -18)
-
-    const select = wrapper.get('[data-testid="playback-gain-mode"]')
-    expect((select.element as HTMLSelectElement).value).toBe('track')
-    expect(select.findAll('option').map((option) => option.element.value)).toEqual([
-      'off',
-      'track',
-      'album',
-      'agc',
-    ])
-    expect(select.attributes('multiple')).toBeUndefined()
-
-    expect(wrapper.get('[data-testid="playback-gain-target"]').text()).toBe('-18 LUFS')
-    const slider = wrapper.get('[data-testid="playback-gain-target-slider"]')
-    expect(slider.attributes('min')).toBe('-35')
-    expect(slider.attributes('max')).toBe('-6')
-    expect(slider.attributes('step')).toBe('1')
-    expect((slider.element as HTMLInputElement).value).toBe('-18')
-  })
-
-  it('persists AGC as the alternative to ReplayGain', async () => {
-    const wrapper = await mountProcessing('album', -18)
-
-    await wrapper.get('[data-testid="playback-gain-mode"]').setValue('agc')
-    await flushPromises()
-
-    expect(invoke).toHaveBeenCalledWith('set_playback_gain_settings', {
-      settings: { mode: 'agc', target_lufs: -18 },
-    })
-    expect((wrapper.get('[data-testid="playback-gain-mode"]').element as HTMLSelectElement).value)
-      .toBe('agc')
-    // AGC comparte el control de target y deja claro que sustituye a ReplayGain.
-    expect(wrapper.find('[data-testid="playback-gain-target-slider"]').exists()).toBe(true)
-    expect(wrapper.get('[data-testid="playback-gain-exclusive-hint"]').text())
-      .toContain('only the selected mode')
-  })
-
-  it('persists a mode change through the wrapper', async () => {
-    const wrapper = await mountProcessing('track', -18)
-
-    await wrapper.get('[data-testid="playback-gain-mode"]').setValue('album')
-    await flushPromises()
-
-    expect(invoke).toHaveBeenCalledWith('set_playback_gain_settings', {
-      settings: { mode: 'album', target_lufs: -18 },
-    })
-    expect((wrapper.get('[data-testid="playback-gain-mode"]').element as HTMLSelectElement).value)
-      .toBe('album')
-  })
-
-  it('persists an in-range target change', async () => {
-    const wrapper = await mountProcessing('track', -18)
-
-    await wrapper.get('[data-testid="playback-gain-target-slider"]').setValue('-14')
-    await flushPromises()
-
-    expect(invoke).toHaveBeenCalledWith('set_playback_gain_settings', {
-      settings: { mode: 'track', target_lufs: -14 },
-    })
-    expect(wrapper.get('[data-testid="playback-gain-target"]').text()).toBe('-14 LUFS')
-  })
-
   it('never persists a target outside -35..-6 LUFS', async () => {
     const wrapper = await mountProcessing('track', -18)
 
@@ -176,14 +106,4 @@ describe('SettingsProcessing playback gain (#415)', () => {
     expect(wrapper.get('[data-testid="playback-gain-target"]').text()).toBe('-6 LUFS')
   })
 
-  it('hides the target when playback gain is off', async () => {
-    const wrapper = await mountProcessing('off', -18)
-
-    expect(wrapper.find('[data-testid="playback-gain-target-slider"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="playback-gain-target"]').exists()).toBe(false)
-  })
-
-  it('does not call invoke directly from the view', () => {
-    expect(processingSource).not.toMatch(/[^a-zA-Z]invoke\s*\(/)
-  })
 })

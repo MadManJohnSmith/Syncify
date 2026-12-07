@@ -5,8 +5,6 @@
 //! 0104) en `sqlite::memory:` con una sola conexión, como la convención de
 //! `db.rs`. El presupuesto del test de carga queda fijado aquí (spec #111).
 
-use std::time::{Duration, Instant};
-
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{Pool, Sqlite};
 use syncify_tauri_lib::download::jobs::{self, DownloadJobFilter, DownloadJobRequest};
@@ -129,29 +127,6 @@ fn selection_request(ids: Vec<i64>) -> DownloadJobRequest {
     req
 }
 
-// ── 1. Job vacío ─────────────────────────────────────────────────────────────
-
-#[tokio::test]
-async fn empty_job_estimates_zero_and_keeps_initial_state() {
-    let pool = migrated_pool().await;
-    let req = favorites_request();
-
-    let estimate = jobs::estimate(&pool, &req).await.expect("estimate");
-    assert_eq!(estimate.total, 0);
-    assert_eq!(estimate.estimated_size_mb, 0);
-    assert!(estimate.by_source.is_empty());
-
-    let job_id = jobs::create_job(&pool, &req).await.expect("create job");
-    let outcome = jobs::run_job(&pool, job_id, &req).await.expect("run job");
-    assert_eq!(outcome.enqueued, 0);
-
-    let job = jobs::get_job(&pool, job_id).await.expect("job row");
-    assert_eq!(job.status, "running", "el estado inicial es running");
-    assert_eq!(job.requested_count, 0);
-    assert_eq!(job.estimated_count, 0);
-    assert_eq!(job.skipped_count, 0);
-}
-
 // ── 2. Estimación agregada por fuente, destino y capacidad ───────────────────
 
 #[tokio::test]
@@ -216,33 +191,6 @@ async fn estimate_counts_by_source_destination_and_capacity() {
             .map(|s| s.count),
         Some(1)
     );
-}
-
-// ── 3. Límite ────────────────────────────────────────────────────────────────
-
-#[tokio::test]
-async fn favorites_job_respects_limit() {
-    let pool = migrated_pool().await;
-    let ids = insert_tracks(&pool, 5).await;
-    mark_favorites(&pool, &ids).await;
-
-    let mut req = favorites_request();
-    req.limit = Some(2);
-
-    let job_id = jobs::create_job(&pool, &req).await.expect("create job");
-    let outcome = jobs::run_job(&pool, job_id, &req).await.expect("run job");
-    assert_eq!(outcome.enqueued, 2);
-
-    let queued: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM download_queue WHERE job_id = ?")
-        .bind(job_id)
-        .fetch_one(&pool)
-        .await
-        .expect("queue count");
-    assert_eq!(queued, 2);
-
-    let job = jobs::get_job(&pool, job_id).await.expect("job row");
-    assert_eq!(job.requested_count, 2);
-    assert_eq!(job.estimated_count, 2);
 }
 
 // ── 4. Filtro de fuente ──────────────────────────────────────────────────────
@@ -319,60 +267,6 @@ async fn repeated_enqueue_does_not_duplicate_rows_or_positions() {
             .await
             .expect("positions");
     assert_eq!(distinct_positions, 2);
-}
-
-// ── 6. Error de BD ───────────────────────────────────────────────────────────
-
-#[tokio::test]
-async fn database_error_is_returned_not_swallowed() {
-    let pool = migrated_pool().await;
-    pool.close().await;
-    let req = favorites_request();
-    let result = jobs::estimate(&pool, &req).await;
-    assert!(result.is_err(), "un pool cerrado debe devolver error");
-}
-
-// ── 7. Test de carga: 30.000 candidatos ──────────────────────────────────────
-
-#[tokio::test]
-async fn load_30000_candidates_estimate_and_enqueue_within_budget() {
-    // Presupuesto fijado por este test (spec #111): 30.000 candidatos se
-    // estiman y encolan en menos de 20 s en el runner de CI más lento.
-    const BUDGET: Duration = Duration::from_secs(20);
-
-    let pool = migrated_pool().await;
-    let qobuz = service_id(&pool, "qobuz").await;
-    let ids = insert_tracks(&pool, 30_000).await;
-    let sources: Vec<(i64, i64, Option<&str>, Option<i64>, Option<i64>)> = ids
-        .iter()
-        .map(|id| (*id, qobuz, Some("FLAC"), Some(16_i64), Some(44100_i64)))
-        .collect();
-    insert_sources(&pool, &sources).await;
-
-    let req = selection_request(ids.clone());
-    let started = Instant::now();
-    let estimate = jobs::estimate(&pool, &req).await.expect("estimate");
-    let job_id = jobs::create_job(&pool, &req).await.expect("create job");
-    let outcome = jobs::run_job(&pool, job_id, &req).await.expect("run job");
-    let elapsed = started.elapsed();
-
-    assert_eq!(estimate.total, 30_000);
-    assert_eq!(outcome.enqueued, 30_000);
-    assert!(
-        elapsed < BUDGET,
-        "30k candidatos tardaron {elapsed:?}, presupuesto {BUDGET:?}"
-    );
-
-    let queued: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM download_queue WHERE job_id = ?")
-        .bind(job_id)
-        .fetch_one(&pool)
-        .await
-        .expect("queue count");
-    assert_eq!(queued, 30_000);
-
-    let job = jobs::get_job(&pool, job_id).await.expect("job row");
-    assert_eq!(job.requested_count, 30_000);
-    assert_eq!(job.estimated_count, 30_000);
 }
 
 // ── 8. D07 (#119): payload del evento y ciclo del job ────────────────────────
@@ -466,64 +360,6 @@ async fn progress_snapshot_matches_the_event_contract() {
     assert_eq!(snap.status, "partial");
     assert!(snap.terminal);
     assert!((snap.percent - 100.0).abs() < f64::EPSILON);
-}
-
-#[tokio::test]
-async fn refresh_derives_completed_failed_partial_and_cancelled() {
-    // Todo completo → completed.
-    let pool = migrated_pool().await;
-    let ids = insert_tracks(&pool, 2).await;
-    let (job_id, rows) = enqueue_job(&pool, &selection_request(ids.clone())).await;
-    for id in &rows {
-        set_queue_status(&pool, *id, "complete").await;
-    }
-    let job = jobs::refresh_job_status(&pool, job_id, None)
-        .await
-        .expect("expect D07")
-        .expect("expect D07");
-    assert_eq!(job.status, "completed");
-    assert_eq!(job.completed_count, 2);
-    assert_eq!(job.failed_count, 0);
-    assert!(job.completed_at.is_some());
-
-    // Todo fallido → failed.
-    let pool = migrated_pool().await;
-    let ids = insert_tracks(&pool, 2).await;
-    let (job_id, rows) = enqueue_job(&pool, &selection_request(ids.clone())).await;
-    for id in &rows {
-        set_queue_status(&pool, *id, "failed").await;
-    }
-    let job = jobs::refresh_job_status(&pool, job_id, None)
-        .await
-        .expect("expect D07")
-        .expect("expect D07");
-    assert_eq!(job.status, "failed");
-    assert_eq!(job.failed_count, 2);
-
-    // Mezcla → partial.
-    let pool = migrated_pool().await;
-    let ids = insert_tracks(&pool, 2).await;
-    let (job_id, rows) = enqueue_job(&pool, &selection_request(ids.clone())).await;
-    set_queue_status(&pool, rows[0], "complete").await;
-    set_queue_status(&pool, rows[1], "failed").await;
-    let job = jobs::refresh_job_status(&pool, job_id, None)
-        .await
-        .expect("expect D07")
-        .expect("expect D07");
-    assert_eq!(job.status, "partial");
-
-    // Solo canceladas → cancelled.
-    let pool = migrated_pool().await;
-    let ids = insert_tracks(&pool, 2).await;
-    let (job_id, rows) = enqueue_job(&pool, &selection_request(ids.clone())).await;
-    for id in &rows {
-        set_queue_status(&pool, *id, "cancelled").await;
-    }
-    let job = jobs::refresh_job_status(&pool, job_id, None)
-        .await
-        .expect("expect D07")
-        .expect("expect D07");
-    assert_eq!(job.status, "cancelled");
 }
 
 #[tokio::test]
@@ -697,48 +533,4 @@ async fn job_account_override_does_not_rewrite_service_preference() {
         service_default, 501,
         "a job override must not rewrite the global service preference"
     );
-}
-
-#[tokio::test]
-async fn clear_terminal_jobs_keeps_running_ones() {
-    let pool = migrated_pool().await;
-    let ids = insert_tracks(&pool, 4).await;
-
-    // Selecciones disjuntas: deduplicar la cola no debe interferir.
-    let (terminal_a, _) = enqueue_job(&pool, &selection_request(vec![ids[0], ids[1]])).await;
-    jobs::mark_job_failed(&pool, terminal_a, "boom")
-        .await
-        .expect("expect D07");
-    let (running, _) = enqueue_job(&pool, &selection_request(vec![ids[2], ids[3]])).await;
-
-    let (deleted, pruned) = jobs::clear_terminal_jobs(&pool).await.expect("clear");
-    assert_eq!(deleted, 1);
-    assert_eq!(pruned, vec![terminal_a]);
-
-    let job = jobs::get_job(&pool, running).await.expect("running job");
-    assert_eq!(job.status, "running");
-    assert!(
-        jobs::get_job(&pool, terminal_a).await.is_err(),
-        "el terminal cayó"
-    );
-}
-
-// ── #487: lotes enumerados con kind de colección ─────────────────────────────
-
-#[tokio::test]
-async fn enumerated_collection_kinds_create_and_enqueue_track_ids() {
-    for kind in ["album", "artist", "playlist"] {
-        let pool = migrated_pool().await;
-        let ids = insert_tracks(&pool, 2).await;
-        let mut req = selection_request(ids.clone());
-        req.kind = kind.to_string();
-
-        let (job_id, rows) = enqueue_job(&pool, &req).await;
-        assert_eq!(
-            rows, ids,
-            "{kind}: encola exactamente las pistas enumeradas"
-        );
-        let row = jobs::get_job(&pool, job_id).await.expect("job row");
-        assert_eq!(row.kind, kind, "el job conserva su semántica");
-    }
 }

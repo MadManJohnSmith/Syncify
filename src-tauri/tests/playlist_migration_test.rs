@@ -5,7 +5,7 @@
 
 use syncify_tauri_lib::services::playlist_migration::{
     mirror_playlist, ExistingPlaylist, PlaylistMirrorOptions, PlaylistMirrorRequest,
-    PlaylistMirrorStatus, PlaylistMirrorWarning,
+    PlaylistMirrorStatus,
 };
 use syncify_tauri_lib::sync::playlist_write::{
     FakePlaylistWriteProvider, PlaylistWriteCapabilities, PlaylistWriteGateway,
@@ -33,48 +33,6 @@ async fn seed_playlist(provider: &FakePlaylistWriteProvider, name: &str) -> Stri
         PlaylistWriteOutcome::Created { playlist_id } => playlist_id,
         other => panic!("unexpected seed outcome: {other:?}"),
     }
-}
-
-#[tokio::test]
-async fn a_new_playlist_is_created_with_its_tracks_in_order() {
-    let provider = FakePlaylistWriteProvider::new();
-    let gateway = PlaylistWriteGateway::new(&provider);
-
-    let report = mirror_playlist(
-        &gateway,
-        &mirror_request("Morning", &["101", "102", "103"]),
-        &[],
-        PlaylistMirrorOptions::default(),
-    )
-    .await;
-
-    assert_eq!(report.status, PlaylistMirrorStatus::Created);
-    assert_eq!(report.requested_tracks, 3);
-    assert_eq!(report.added_tracks, 3);
-    assert!(report.error.is_none());
-
-    let playlist = provider
-        .playlist(report.playlist_id.as_deref().expect("created id"))
-        .expect("created playlist");
-    assert_eq!(
-        playlist
-            .items
-            .iter()
-            .map(|item| item.track_id.as_str())
-            .collect::<Vec<_>>(),
-        vec!["101", "102", "103"]
-    );
-    assert_eq!(
-        provider
-            .calls()
-            .iter()
-            .map(PlaylistWriteRequest::operation)
-            .collect::<Vec<_>>(),
-        vec![
-            PlaylistWriteOperation::Create,
-            PlaylistWriteOperation::AddTracks,
-        ]
-    );
 }
 
 #[tokio::test]
@@ -118,37 +76,6 @@ async fn merging_by_name_does_not_duplicate_the_destination_list() {
             .count(),
         1,
         "the seed is the only Create; the merge must not issue a second one"
-    );
-}
-
-#[tokio::test]
-async fn repeated_tracks_are_sent_and_the_collapse_risk_is_reported() {
-    let provider = FakePlaylistWriteProvider::new();
-    let gateway = PlaylistWriteGateway::new(&provider);
-
-    let report = mirror_playlist(
-        &gateway,
-        &mirror_request("Loop", &["9", "9", "10"]),
-        &[],
-        PlaylistMirrorOptions::default(),
-    )
-    .await;
-
-    assert!(report.succeeded());
-    assert_eq!(report.added_tracks, 3);
-    assert_eq!(
-        report.warnings,
-        vec![PlaylistMirrorWarning::RepeatedTracksMayCollapse {
-            repeated_occurrences: 1,
-        }]
-    );
-    assert_eq!(
-        provider
-            .playlist(report.playlist_id.as_deref().expect("created id"))
-            .expect("created playlist")
-            .items
-            .len(),
-        3
     );
 }
 

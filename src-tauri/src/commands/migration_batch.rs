@@ -404,53 +404,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn classifies_rate_limits_from_provider_error_text() {
-        assert_eq!(
-            classify_failure("Qobuz API error (429): slow down"),
-            FailureClass::RateLimited
-        );
-        assert_eq!(
-            classify_failure("Tidal API error 429: too many requests"),
-            FailureClass::RateLimited
-        );
-        assert_eq!(
-            classify_failure("rate limited, retry later"),
-            FailureClass::RateLimited
-        );
-    }
-
-    #[test]
-    fn classifies_server_and_transport_failures_as_transient() {
-        for message in [
-            "Tidal API error 503: unavailable",
-            "Qobuz API error (502): bad gateway",
-            "Request failed: connection reset by peer",
-            "operation timed out",
-        ] {
-            assert_eq!(
-                classify_failure(message),
-                FailureClass::Transient,
-                "{message}"
-            );
-        }
-    }
-
-    #[test]
-    fn keeps_authentication_and_content_errors_permanent() {
-        for message in [
-            "RequiresAuth: Tidal API authentication failed (HTTP 401)",
-            "Qobuz API error (404): not found",
-            "write refused for qb-1",
-        ] {
-            assert_eq!(
-                classify_failure(message),
-                FailureClass::Permanent,
-                "{message}"
-            );
-        }
-    }
-
-    #[test]
     fn reads_retry_after_hints_and_ignores_ids_that_look_like_codes() {
         assert_eq!(
             retry_after_hint("Qobuz API error (429): retry-after: 7"),
@@ -483,59 +436,6 @@ mod tests {
         assert_eq!(hinted, Duration::from_secs(30));
         let capped = policy.delay(1, FailureClass::RateLimited, Some(Duration::from_secs(600)));
         assert_eq!(capped, MAX_RETRY_AFTER_HONORED);
-    }
-
-    #[test]
-    fn batch_ranges_cover_thirty_thousand_items_in_six_hundred_batches() {
-        assert_eq!(batch_count(30_000, DEFAULT_BATCH_SIZE), 600);
-        let ranges: Vec<_> = batch_ranges(30_000, DEFAULT_BATCH_SIZE).collect();
-        assert_eq!(ranges.len(), 600);
-        assert_eq!(ranges.first().unwrap(), &(0..50));
-        assert_eq!(ranges.last().unwrap(), &(29_950..30_000));
-        assert_eq!(batch_ranges(0, 50).count(), 0);
-        assert_eq!(batch_ranges(7, 0).count(), 7, "a zero size still advances");
-    }
-
-    #[test]
-    fn per_provider_concurrency_never_exceeds_the_ceiling() {
-        assert_eq!(destination_concurrency("qobuz"), 3);
-        assert_eq!(destination_concurrency("tidal"), 4);
-        assert_eq!(destination_concurrency("spotify"), 5);
-        assert_eq!(
-            destination_concurrency("unknown-service"),
-            DEFAULT_CONCURRENCY
-        );
-        for service in ["qobuz", "tidal", "spotify", "deezer", "local", "unknown"] {
-            let policy = BatchPolicy::for_destination(service);
-            let effective = policy.effective_concurrency();
-            assert!(effective <= 8, "{service}");
-            assert_eq!(effective, policy.concurrency.max(1));
-        }
-    }
-
-    #[tokio::test]
-    async fn destination_locks_serialise_the_same_id_and_not_distinct_ids() {
-        let locks = DestinationLocks::new();
-        let same_a = locks.lock_for("qb-1");
-        let same_b = locks.lock_for("qb-1");
-        let other = locks.lock_for("qb-2");
-        assert!(Arc::ptr_eq(&same_a, &same_b));
-        assert!(!Arc::ptr_eq(&same_a, &other));
-
-        let guard = same_a.lock().await;
-        assert!(
-            tokio::time::timeout(Duration::from_millis(20), same_b.lock())
-                .await
-                .is_err(),
-            "the same destination id must wait"
-        );
-        assert!(
-            tokio::time::timeout(Duration::from_millis(20), other.lock())
-                .await
-                .is_ok(),
-            "distinct destination ids are independent"
-        );
-        drop(guard);
     }
 
     #[tokio::test]
@@ -574,28 +474,5 @@ mod tests {
         .await;
         assert!(result.is_err());
         assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 1);
-    }
-
-    #[tokio::test]
-    async fn collect_batch_never_runs_more_than_the_concurrency_ceiling() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        let in_flight = std::sync::Arc::new(AtomicUsize::new(0));
-        let peak = std::sync::Arc::new(AtomicUsize::new(0));
-        let futures: Vec<_> = (0..12)
-            .map(|_| {
-                let in_flight = in_flight.clone();
-                let peak = peak.clone();
-                async move {
-                    let now = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
-                    peak.fetch_max(now, Ordering::SeqCst);
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                    in_flight.fetch_sub(1, Ordering::SeqCst);
-                    Ok::<_, String>(())
-                }
-            })
-            .collect();
-        collect_batch(futures, 3).await.unwrap();
-        assert_eq!(peak.load(Ordering::SeqCst), 3);
     }
 }

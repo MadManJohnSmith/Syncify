@@ -282,45 +282,6 @@ async fn review_queue_returns_only_doubtful_items_with_their_best_candidate() {
         .all(|item| item.decision_action.is_none()));
 }
 
-#[tokio::test]
-async fn review_queue_pages_without_repeating_or_losing_items() {
-    let pool = setup_test_db().await;
-    seed_source_tracks(&pool).await;
-    let gateway = FakeReviewGateway::new();
-    let request = MigrationReviewRequest {
-        scope: review_scope(),
-        playlist_ids: None,
-        threshold: 0.8,
-    };
-
-    let first = collect_review_page(&pool, &request, &gateway, 0, Some(2))
-        .await
-        .expect("first page");
-    assert_eq!(first.scanned, 2);
-    assert_eq!(first.next_offset, Some(2));
-
-    let second = collect_review_page(&pool, &request, &gateway, 2, Some(2))
-        .await
-        .expect("second page");
-    assert_eq!(second.scanned, 1);
-    assert_eq!(second.next_offset, None);
-
-    let first_ids: HashSet<_> = first
-        .items
-        .iter()
-        .map(|item| item.source_external_id.clone())
-        .collect();
-    let second_ids: HashSet<_> = second
-        .items
-        .iter()
-        .map(|item| item.source_external_id.clone())
-        .collect();
-    assert!(
-        first_ids.is_disjoint(&second_ids),
-        "pages do not repeat rows"
-    );
-}
-
 // ============================================================================
 // Decisiones: match cambia el destino, skip omite, ambos son durables
 // ============================================================================

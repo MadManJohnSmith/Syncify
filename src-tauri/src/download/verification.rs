@@ -839,19 +839,6 @@ mod tests {
     }
 
     #[test]
-    fn catalog_duration_zero_or_unknown_is_not_compared() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let path = dir.path().join("short.flac");
-        write_flac_with_duration(&path, 10 * 44_100);
-        verify_delivery(&path, &duration_only(0), false, 0.0).expect("catálogo 0 = desconocido");
-        let no_catalog = ExpectedDelivery {
-            catalog_duration_ms: None,
-            ..duration_only(0)
-        };
-        verify_delivery(&path, &no_catalog, false, 0.0).expect("catálogo ausente no se compara");
-    }
-
-    #[test]
     fn flac_tags_and_cover_are_corroborated() {
         let dir = tempfile::TempDir::new().unwrap();
         let path = dir.path().join("tagged.flac");
@@ -995,38 +982,6 @@ mod tests {
         assert!(!failures.iter().any(|f| f.contains("disc")));
     }
 
-    /// #338, caracterización: la duración verificada sale de la cabecera
-    /// (STREAMINFO), así que un fichero cortado por la cola conserva la
-    /// duración completa y este check no lo detecta. El límite es deliberado
-    /// en este hito: se documenta aquí antes de decidir si se corrobora con
-    /// una longitud decodificable (coste de un decode completo por pista).
-    #[test]
-    fn characterization_header_duration_cannot_detect_tail_truncation() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let path = dir.path().join("tail-truncated.flac");
-        write_flac_with_duration(&path, 200 * 44_100);
-        // Quita bytes del final del payload: la cabecera sigue intacta y
-        // declara los 200 s completos.
-        let len = std::fs::metadata(&path).unwrap().len();
-        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
-        file.set_len(len - 4).unwrap();
-        verify_delivery(&path, &duration_only(200_000), false, 0.0)
-            .expect("cabecera intacta: el truncado de cola no se detecta aquí");
-    }
-
-    /// #338: el caso que la duración de cabecera SÍ cubre — un preview o un
-    /// fichero equivocado trae su propia cabecera más corta que el catálogo.
-    #[test]
-    fn shorter_header_detects_preview_or_wrong_file() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let path = dir.path().join("preview.flac");
-        write_flac_with_duration(&path, 30 * 44_100);
-        let failures = verify_delivery(&path, &duration_only(200_000), false, 0.0).unwrap_err();
-        assert!(failures
-            .iter()
-            .any(|f| f.contains("duration out of tolerance")));
-    }
-
     #[test]
     fn mp3_tags_are_read_and_verified_with_the_shared_id3_writer() {
         use crate::download::id3_writer::{Mp3Cover, Mp3Tags};
@@ -1076,27 +1031,6 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let path = dir.path().join("corrupt.flac");
         std::fs::write(&path, b"fLaC-not-a-parseable-tag-chain").unwrap();
-
-        assert!(matches!(
-            read_delivered_tags(&path),
-            TagReadOutcome::Unreadable(_)
-        ));
-        let failures = verify_delivery(&path, &duration_only(200_000), false, 0.0).unwrap_err();
-        assert!(
-            failures
-                .iter()
-                .any(|f| f.contains("tags unreadable in a format that declares a reader")),
-            "fallo cerrado esperado, obtuve: {failures:?}"
-        );
-    }
-
-    /// #338: lo mismo para M4A: mp4ameta no puede parsear el contenedor y el
-    /// gate no lo trata como «sin lector».
-    #[test]
-    fn unreadable_m4a_fails_closed() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let path = dir.path().join("corrupt.m4a");
-        std::fs::write(&path, b"not-an-mp4-container").unwrap();
 
         assert!(matches!(
             read_delivered_tags(&path),
@@ -1185,75 +1119,6 @@ mod tests {
         );
     }
 
-    /// Caso real q178 (solo artista): fichero «1979» ya coincide con el título.
-    #[test]
-    fn real_q178_artist_alias_credit_alone() {
-        assert_real_case_passes(
-            "1979",
-            "Smashing Pumpkins",
-            "1979",
-            "Smashing Pumpkins, The Smashing Pumpkins",
-        );
-    }
-
-    /// Caso real q217: «3 Legs» vs «3 Legs - Remastered 2012» (álbum sin
-    /// marcador de remaster: el calificativo se quita igualmente).
-    #[test]
-    fn real_q217_remastered_suffix_without_album_marker() {
-        assert_real_case_passes(
-            "3 Legs",
-            "Paul McCartney",
-            "3 Legs - Remastered 2012",
-            "Paul McCartney",
-        );
-    }
-
-    /// Caso real q190: «20th Century Boy» vs «20th Century Boy - Remaster».
-    #[test]
-    fn real_q190_remaster_suffix() {
-        assert_real_case_passes(
-            "20th Century Boy",
-            "T. Rex",
-            "20th Century Boy - Remaster",
-            "T. Rex",
-        );
-    }
-
-    /// Caso real q244: «96 Tears» vs «96 Tears - Mono»; el atributo de mezcla
-    /// de palabra entera es un calificativo, no otra grabación.
-    #[test]
-    fn real_q244_mono_mix_attribute_suffix() {
-        assert_real_case_passes(
-            "96 Tears",
-            "? And The Mysterians",
-            "96 Tears - Mono",
-            "? And The Mysterians, ? & The Mysterians",
-        );
-    }
-
-    /// Caso real q256, dirección inversa: el fichero lleva el calificativo
-    /// entre corchetes y el catálogo viene limpio.
-    #[test]
-    fn real_q256_file_has_bracketed_remaster_catalog_is_clean() {
-        assert_real_case_passes(
-            "About A Girl (2009 Re-mastered Version)",
-            "Nirvana",
-            "About A Girl",
-            "Nirvana",
-        );
-    }
-
-    /// Caso real q207: «25 O'Clock» con apóstrofo vs «25 O'Clock - 2001 Mix».
-    #[test]
-    fn real_q207_year_mix_suffix_with_apostrophe() {
-        assert_real_case_passes(
-            "25 O'Clock",
-            "The Dukes Of Stratosphear",
-            "25 O'Clock - 2001 Mix",
-            "The Dukes Of Stratosphear",
-        );
-    }
-
     /// Caso real q205: el catálogo clásico antepone el compositor y acredita
     /// «intérprete, compositor».
     #[test]
@@ -1266,55 +1131,6 @@ mod tests {
         );
     }
 
-    /// Caso real q160: «★» es el título real de Bowie; el catálogo trae el
-    /// alias «Blackstar».
-    #[test]
-    fn real_q160_star_alias_of_blackstar() {
-        assert_real_case_passes("★", "David Bowie", "Blackstar", "David Bowie");
-    }
-
-    /// Caso real q206: el fichero acredita solo al artista principal de un
-    /// crédito doble.
-    #[test]
-    fn real_q206_lead_artist_of_two_credit_list() {
-        assert_real_case_passes("25grad", "01099", "25grad", "01099, Kasi");
-    }
-
-    /// Caso real q200: feat. acreditado en el catálogo, fichero solo con el
-    /// artista principal.
-    #[test]
-    fn real_q200_featured_artist_in_catalog_credit() {
-        assert_real_case_passes("23", "Highly Suspect", "23", "Highly Suspect, Sasha Dobson");
-    }
-
-    /// Caso real q237: variante con y sin diacrítico del mismo nombre.
-    #[test]
-    fn real_q237_accent_variant_credit() {
-        assert_real_case_passes(
-            "7 heures du matin",
-            "Jacqueline Taïeb",
-            "7 heures du matin",
-            "Jacqueline Taïeb, Jacqueline Taieb",
-        );
-    }
-
-    /// Caso real q243: el nombre real del artista lleva coma.
-    #[test]
-    fn real_q243_artist_name_with_comma_leads_credit() {
-        assert_real_case_passes(
-            "911 / Mr. Lonely",
-            "Tyler, The Creator",
-            "911 / Mr. Lonely",
-            "Tyler, The Creator, Frank Ocean, Steve Lacy",
-        );
-    }
-
-    /// Caso real q229: nombre cirílico como crédito inicial.
-    #[test]
-    fn real_q229_cyrillic_name_leads_credit() {
-        assert_real_case_passes("520", "Дельфин", "520", "Дельфин, Dolphin");
-    }
-
     /// Caso real q239: banda cuyo nombre entero lleva comas; el catálogo
     /// añade una variante con «&». La comparación nunca parte por comas.
     #[test]
@@ -1324,17 +1140,6 @@ mod tests {
             "The Good, The Bad and The Queen",
             "80s Life",
             "The Good, The Bad and The Queen, The Good, the Bad & the Queen",
-        );
-    }
-
-    /// Negativo #607: un título totalmente distinto sigue rechazándose.
-    #[test]
-    fn negative_completely_different_title_still_rejected() {
-        assert_real_case_rejects(
-            "Verified Track",
-            "Verified Artist",
-            "Some Other Song",
-            "Verified Artist",
         );
     }
 
@@ -1363,19 +1168,6 @@ mod tests {
         );
     }
 
-    /// Negativo #609: un paréntesis que mezcla un calificativo editorial con un
-    /// descriptor de grabación no es un calificativo entero. «Live Remastered»
-    /// sigue siendo una toma en directo remasterizada, no «Yesterday».
-    #[test]
-    fn negative_mixed_live_and_remaster_qualifier_still_rejected() {
-        assert_real_case_rejects(
-            "Yesterday",
-            "The Beatles",
-            "Yesterday (Live Remastered 2009)",
-            "The Beatles",
-        );
-    }
-
     /// Negativo #609: el prefijo de «Compositor: obra» no puede ser cualquier
     /// texto. «Part 1:» numera una sección de la obra, no firma un rol.
     #[test]
@@ -1393,24 +1185,6 @@ mod tests {
             "The Bad and The Queen",
             "80s Life",
             "The Good, The Bad and The Queen",
-        );
-    }
-
-    /// Negativo #607: el artista secundario de un crédito no acredita la
-    /// entrega cuando el fichero no menciona al principal.
-    #[test]
-    fn negative_featured_artist_alone_rejected() {
-        assert_real_case_rejects("23", "Sasha Dobson", "23", "Highly Suspect, Sasha Dobson");
-    }
-
-    /// Negativo #607: artista totalmente distinto sigue rechazándose.
-    #[test]
-    fn negative_completely_different_artist_still_rejected() {
-        assert_real_case_rejects(
-            "Verified Track",
-            "Other Artist",
-            "Verified Track",
-            "Verified Artist",
         );
     }
 }

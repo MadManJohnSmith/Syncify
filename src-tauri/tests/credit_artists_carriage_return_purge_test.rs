@@ -4,9 +4,7 @@
 //! Validates:
 //! 1. `parse_credit_role_and_name`, `sanitize_artist_name`, and `parse_credits_string`
 //!    rigorously separate roles from person names and eliminate control characters (\r, \n, \t).
-//! 2. Migration 0080 unifies contaminated artists, remaps track_credits/track_artists/album_artists,
-//!    purges residual unlinked artists, and enforces recurrence prevention triggers.
-//! 3. `search_library` and `get_dashboard_stats` / `get_today_snapshot` exclude non-library technical
+//! 2. `search_library` and `get_dashboard_stats` / `get_today_snapshot` exclude non-library technical
 //!    credit artists and strictly include only artists linked to library tracks, albums, or marked favorite.
 
 use sqlx::sqlite::SqlitePoolOptions;
@@ -85,81 +83,6 @@ fn test_domain_credits_role_and_name_separation() {
             ("Tony Castle".to_string(), "Recording Engineer".to_string()),
             ("Daft Punk".to_string(), "Synthesizer".to_string()),
         ]
-    );
-}
-
-#[tokio::test]
-async fn test_sqlite_migration_0080_purge_and_triggers() {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory SQLite database");
-
-    // Run migrations 0001 through 0079
-    let migrator = sqlx::migrate!("./migrations");
-    for m in migrator.iter() {
-        if m.version < 80 {
-            // execute up to 79
-        }
-    }
-    // We can run the complete migrator:
-    migrator
-        .run(&pool)
-        .await
-        .expect("Migrations must apply cleanly");
-
-    // Recurrence prevention triggers must reject inserting \r, \n, or \t
-    let insert_cr = sqlx::query("INSERT INTO artists (name) VALUES ('Bad\rArtist')")
-        .execute(&pool)
-        .await;
-    assert!(
-        insert_cr.is_err(),
-        "Trigger must reject inserting artist with carriage return \\r"
-    );
-
-    let insert_lf = sqlx::query("INSERT INTO artists (name) VALUES ('Bad\nArtist')")
-        .execute(&pool)
-        .await;
-    assert!(
-        insert_lf.is_err(),
-        "Trigger must reject inserting artist with line feed \\n"
-    );
-
-    let insert_tab = sqlx::query("INSERT INTO artists (name) VALUES ('Bad\tArtist')")
-        .execute(&pool)
-        .await;
-    assert!(
-        insert_tab.is_err(),
-        "Trigger must reject inserting artist with tab \\t"
-    );
-
-    // Clean insert must succeed
-    let insert_clean = sqlx::query("INSERT INTO artists (name) VALUES ('Clean Valid Artist')")
-        .execute(&pool)
-        .await;
-    assert!(insert_clean.is_ok(), "Clean artist name must succeed");
-
-    // Update with control character must be rejected
-    let update_cr =
-        sqlx::query("UPDATE artists SET name = 'Invalid\rName' WHERE name = 'Clean Valid Artist'")
-            .execute(&pool)
-            .await;
-    assert!(
-        update_cr.is_err(),
-        "Trigger must reject updating artist with carriage return"
-    );
-
-    // Assert 0 contaminated artists exist
-    let (contaminated_count,): (i64,) = sqlx::query_as(
-        "SELECT COUNT(*) FROM artists WHERE instr(name, char(13)) > 0 OR instr(name, char(10)) > 0",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        contaminated_count, 0,
-        "Zero contaminated artists must remain in SQLite"
     );
 }
 

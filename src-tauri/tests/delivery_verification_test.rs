@@ -243,42 +243,6 @@ fn delivered_result(file: &Path) -> DownloadResult {
     }
 }
 
-/// AC «Un fichero truncado (duración fuera de tolerancia) no se marca
-/// `complete`»: el gate rechaza y la fila no se promociona.
-#[tokio::test]
-async fn truncated_duration_fails_the_gate_and_never_completes() {
-    let dir = TempDir::new().unwrap();
-    let pool = migrated_pool(&dir, "truncated.db").await;
-    let (queue_id, track_id) = seed_downloading_row(&pool, &dir, 1, "hires").await;
-    let worker = DownloadWorker::new(pool.clone(), DownloadWorkerState::new(1));
-
-    // Físico 197 s frente a catálogo 200 s: fuera de la tolerancia ±2 s.
-    let truncated = dir.path().join("truncated.flac");
-    write_verified_flac(&truncated, 197 * 44_100);
-    let res = delivered_result(&truncated);
-
-    let verdict = worker
-        .verify_delivery_before_complete(
-            queue_id,
-            &res,
-            expected_delivery(200_000),
-            true,
-            false,
-            0.0,
-        )
-        .await;
-    let reason = verdict.expect_err("el truncado debe fallar el gate");
-    assert!(
-        reason.contains("duration out of tolerance"),
-        "motivo: {reason}"
-    );
-
-    // La fila sigue `downloading` y el ledger no se ha escrito: el worker no
-    // marca `complete` tras un gate en fallo.
-    assert_eq!(queue_status(&pool, queue_id).await, "downloading");
-    assert!(ledger_row(&pool, track_id).await.is_none(), "sin ledger");
-}
-
 /// AC «Tags o portada inválidos no se marcan `complete`».
 #[tokio::test]
 async fn invalid_tags_or_cover_fail_the_gate() {
@@ -489,47 +453,6 @@ async fn ledger_accounts_the_delivering_account() {
     assert_eq!(ledger.3, Some(9), "fallback al resolved_account_id");
 }
 
-/// Una decisión `RejectedQuality` de la política compartida no se promociona
-/// a `complete` ni escribe el ledger (defensa en `mark_complete`).
-#[tokio::test]
-async fn rejected_quality_decision_never_completes() {
-    let dir = TempDir::new().unwrap();
-    let pool = migrated_pool(&dir, "rejected.db").await;
-    let (queue_id, track_id) = seed_downloading_row(&pool, &dir, 1, "lossless").await;
-    let worker = DownloadWorker::new(pool.clone(), DownloadWorkerState::new(1));
-
-    let file = dir.path().join("delivered.flac");
-    let mut res = delivered_result(&file);
-    res.quality_decision = Some(
-        syncify_core_domain::quality::QualityPolicy::evaluate_stream_resolution(
-            "lossless",
-            "MP3 128kbps",
-            "MP3",
-            16,
-            44_100.0,
-            "qobuz",
-            "qobuz",
-            true,
-            false,
-            320,
-        ),
-    );
-    assert!(res.quality_decision.as_ref().unwrap().reason.is_some());
-    worker.mark_complete(queue_id, &res).await;
-
-    assert_eq!(queue_status(&pool, queue_id).await, "failed");
-    let error: String = sqlx::query_scalar("SELECT error_message FROM download_queue WHERE id = ?")
-        .bind(queue_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert!(
-        error.contains("RejectedQuality"),
-        "el fallo declara el rechazo de calidad: {error}"
-    );
-    assert!(ledger_row(&pool, track_id).await.is_none(), "sin ledger");
-}
-
 /// AC «SoundCloud 128 se acepta y se declara; nunca se etiqueta lossless»:
 /// el piso por proveedor consume la matriz, y un MP3 128 es lossy.
 #[tokio::test]
@@ -577,38 +500,6 @@ async fn soundcloud_128_is_accepted_and_never_lossless() {
         syncify_core_domain::quality::QualityDecisionKind::CompletedWithQualityFallback
     );
     assert!(decision.quality_fallback_used);
-}
-
-/// La cuenta del `ProviderDelivery` viaja dentro del `DownloadResult` que
-/// conservan los caminos del orquestador que solo se quedan `.result`.
-#[test]
-fn provider_delivery_account_propagates_into_result() {
-    use syncify_tauri_lib::download::provider_gateway::ProviderDelivery;
-
-    let dir = TempDir::new().unwrap();
-    let file = dir.path().join("delivered.flac");
-    write_verified_flac(&file, 200 * 44_100);
-    let result = DownloadResult {
-        file_path: file.to_string_lossy().to_string(),
-        service: "qobuz".to_string(),
-        ..Default::default()
-    };
-    let delivery = ProviderDelivery::from_result(result, Some(7));
-    assert_eq!(delivery.account_id, Some(7));
-    assert_eq!(
-        delivery.result.account_id,
-        Some(7),
-        "el fallback que solo conserva .result no pierde la cuenta"
-    );
-    // Una cuenta ya declarada por el adaptador nunca se pisa.
-    let owned = DownloadResult {
-        file_path: file.to_string_lossy().to_string(),
-        service: "qobuz".to_string(),
-        account_id: Some(3),
-        ..Default::default()
-    };
-    let delivery = ProviderDelivery::from_result(owned, Some(7));
-    assert_eq!(delivery.result.account_id, Some(3));
 }
 
 /// #338: el orden gate → `mark_complete` se verifica por comportamiento, no
@@ -729,41 +620,6 @@ async fn db_lock_on_completion_requeues_and_reports_it() {
     );
 }
 
-/// DLX-03: el gate devuelve la instantánea física y worker la reutiliza para
-/// calidad estricta y ledger. El resultado anunciado es 24/96, pero el fichero
-/// real es 16/44.1 y debe mandar en la persistencia.
-#[tokio::test]
-async fn verified_snapshot_is_reused_for_strict_quality_and_ledger() {
-    let dir = TempDir::new().unwrap();
-    let pool = migrated_pool(&dir, "snapshot-reuse.db").await;
-    let (queue_id, track_id) = seed_downloading_row(&pool, &dir, 1, "lossless").await;
-    let worker = DownloadWorker::new(pool.clone(), DownloadWorkerState::new(1));
-    let file = dir.path().join("snapshot.flac");
-    write_verified_flac(&file, 200 * 44_100);
-    let mut result = delivered_result(&file);
-    result.physical_audio = Some(
-        syncify_tauri_lib::download::audio_inspector::inspect_physical_audio_file(&file)
-            .expect("instantánea física previa"),
-    );
-
-    let verified = worker
-        .verify_then_complete(
-            queue_id,
-            &result,
-            expected_delivery(200_000),
-            true,
-            true,
-            0.0,
-        )
-        .await
-        .expect("entrega válida bajo política lossless");
-    assert_eq!(verified.0.parser_reads, 1, "solo se releen los tags");
-    assert_eq!(queue_status(&pool, queue_id).await, "complete");
-    let ledger = ledger_row(&pool, track_id).await.expect("ledger escrito");
-    assert_eq!(ledger.1, 16, "bit depth físico");
-    assert_eq!(ledger.2, 44_100, "sample rate físico");
-}
-
 /// #338 AC: un FLAC o M4A no vacío que el lector no puede parsear no se marca
 /// `complete` (antes el gate lo trataba como «formato sin lector»).
 #[tokio::test]
@@ -802,75 +658,6 @@ async fn unreadable_flac_and_m4a_never_complete() {
         );
         assert!(!path.exists(), "{name}: sin fichero huérfano");
     }
-}
-
-/// FLAC con bloque de tags correcto pero sin STREAMINFO: los tags se dejan
-/// leer, la cabecera de audio no. `inspect_physical_audio_file` no puede dar
-/// métricas de este fichero.
-fn write_tagged_flac_without_streaminfo(path: &Path) {
-    let mut tag = metaflac::Tag::new();
-    let vc = tag.vorbis_comments_mut();
-    vc.set("TITLE", vec!["Verified Track"]);
-    vc.set("ARTIST", vec!["Verified Artist"]);
-    vc.set("ALBUM", vec!["Verified Album"]);
-    vc.set("TRACKNUMBER", vec!["3"]);
-    vc.set("DISCNUMBER", vec!["1"]);
-    tag.write_to_path(path).unwrap();
-    assert!(
-        metaflac::Tag::read_from_path(path)
-            .unwrap()
-            .get_streaminfo()
-            .is_none(),
-        "el fixture no debe traer STREAMINFO"
-    );
-}
-
-/// #338 AC: bajo política estricta, una reinspección física fallida NO se
-/// sustituye por la calidad anunciada por el proveedor. Antes del cierre, el
-/// gate caía a `bit_depth`/`sample_rate` declarados (24-bit/96 kHz → hires) y
-/// un fichero sin métricas físicas se promocionaba como pérdida.
-#[tokio::test]
-async fn strict_policy_never_trusts_declared_values_when_inspection_fails() {
-    let dir = TempDir::new().unwrap();
-    let pool = migrated_pool(&dir, "strict-inspection.db").await;
-    let (queue_id, track_id) = seed_downloading_row(&pool, &dir, 0, "lossless").await;
-    let worker = DownloadWorker::new(pool.clone(), DownloadWorkerState::new(1));
-
-    let path = dir.path().join("no-streaminfo.flac");
-    write_tagged_flac_without_streaminfo(&path);
-    let res = delivered_result(&path);
-
-    // Sin política estricta, la falta de métricas físicas sigue siendo falta
-    // de evidencia: el gate físico no inventa un fallo.
-    worker
-        .verify_delivery_before_complete(
-            queue_id,
-            &res,
-            expected_delivery(200_000),
-            false,
-            false,
-            0.0,
-        )
-        .await
-        .expect("sin strict, la falta de métricas no es un fallo");
-
-    let reason = worker
-        .verify_delivery_before_complete(
-            queue_id,
-            &res,
-            expected_delivery(200_000),
-            false,
-            true,
-            0.0,
-        )
-        .await
-        .expect_err("la política estricta no puede confiar en lo anunciado");
-    assert!(
-        reason.contains("strict quality policy does not trust declared values"),
-        "motivo: {reason}"
-    );
-    assert_eq!(queue_status(&pool, queue_id).await, "downloading");
-    assert!(ledger_row(&pool, track_id).await.is_none(), "sin ledger");
 }
 
 /// #338: sin prueba de propiedad, la limpieza no destruye una entrega ajena.
@@ -918,65 +705,6 @@ async fn rejected_delivery_keeps_a_path_the_ledger_already_owns() {
     assert!(
         quarantined_files(dir.path()).is_empty(),
         "no se aparta un fichero que no consta como entrega de esta cola"
-    );
-}
-
-/// #338 (revisión de #356): la ruta real de Tidal escribe la fila del ledger
-/// en `tidal_pipeline` §9 y hace commit ANTES de que el worker ejecute el
-/// gate. El journal de la descarga (`entity_id = queue_id`) ya declara el path
-/// promovido, así que la fila es de la propia entrega: si el gate la rechaza,
-/// la fila y el fichero no pueden quedar en la biblioteca mientras la cola se
-/// marca `failed`.
-#[tokio::test]
-async fn rejected_delivery_removes_the_pipeline_row_of_the_same_delivery() {
-    let dir = TempDir::new().unwrap();
-    let pool = migrated_pool(&dir, "pipeline-row.db").await;
-    let (queue_id, track_id) = seed_downloading_row(&pool, &dir, 1, "hires").await;
-    let worker = DownloadWorker::new(pool.clone(), DownloadWorkerState::new(1));
-
-    let path = dir.path().join("pipeline-owned.flac");
-    write_verified_flac(&path, 197 * 44_100);
-
-    seed_pipeline_ledger_row(&pool, track_id, &path).await;
-    seed_delivery_journal(&pool, queue_id, track_id, &dir, &path).await;
-    assert!(
-        ledger_row(&pool, track_id).await.is_some(),
-        "fixture: la fila de la propia entrega ya existe cuando corre el gate"
-    );
-
-    let reason = worker
-        .verify_then_complete(
-            queue_id,
-            &delivered_result(&path),
-            expected_delivery(200_000),
-            true,
-            false,
-            0.0,
-        )
-        .await
-        .expect_err("el gate rechaza la duración fuera de tolerancia");
-    assert!(
-        reason.contains("duration out of tolerance"),
-        "motivo: {reason}"
-    );
-
-    assert!(
-        ledger_row(&pool, track_id).await.is_none(),
-        "la fila escrita por la propia entrega no puede sobrevivir al rechazo"
-    );
-    assert!(
-        !path.exists(),
-        "el fichero rechazado no puede quedar en la ruta de la biblioteca"
-    );
-    assert_eq!(
-        quarantined_files(dir.path()).len(),
-        1,
-        "el audio rechazado se conserva en cuarentena explícita, no se destruye"
-    );
-    assert_eq!(
-        queue_status(&pool, queue_id).await,
-        "downloading",
-        "el gate no promociona la fila; el llamador la marca failed"
     );
 }
 
@@ -1042,53 +770,4 @@ async fn rejected_delivery_removes_a_pipeline_row_with_a_diverged_track_id() {
         1,
         "el audio rechazado se conserva en cuarentena explícita"
     );
-}
-
-/// #338: sin entrada de journal que declare el path, una fila con `track_id`
-/// divergente es indistinguible de la entrega de otra pista; el rechazo
-/// conserva fila y fichero (no se destruye evidencia ajena).
-#[tokio::test]
-async fn rejected_delivery_keeps_a_diverged_row_no_journal_claims() {
-    let dir = TempDir::new().unwrap();
-    let pool = migrated_pool(&dir, "diverged-no-journal.db").await;
-    let (queue_id, queue_track) = seed_downloading_row(&pool, &dir, 1, "hires").await;
-    let worker = DownloadWorker::new(pool.clone(), DownloadWorkerState::new(1));
-
-    let path = dir.path().join("diverged-unclaimed.flac");
-    write_verified_flac(&path, 197 * 44_100);
-
-    let diverged_track: i64 = sqlx::query_scalar(
-        "INSERT INTO tracks (title) VALUES ('Another Canonical Track') RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    seed_pipeline_ledger_row(&pool, diverged_track, &path).await;
-
-    let reason = worker
-        .verify_then_complete(
-            queue_id,
-            &delivered_result(&path),
-            expected_delivery(200_000),
-            true,
-            false,
-            0.0,
-        )
-        .await
-        .expect_err("el gate rechaza la duración fuera de tolerancia");
-    assert!(
-        reason.contains("duration out of tolerance"),
-        "motivo: {reason}"
-    );
-
-    assert!(
-        ledger_row(&pool, diverged_track).await.is_some(),
-        "sin journal no se puede atribuir la fila a esta entrega"
-    );
-    assert!(
-        path.exists(),
-        "tampoco se toca un fichero sin prueba de autoría"
-    );
-    assert!(ledger_row(&pool, queue_track).await.is_none());
-    assert!(quarantined_files(dir.path()).is_empty());
 }

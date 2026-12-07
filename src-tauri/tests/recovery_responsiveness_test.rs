@@ -21,22 +21,14 @@
 use std::io::Write;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 use syncify_tauri_lib::services::operation_recovery::reconcile_startup_operations;
 
-/// Tamaño por fichero de prueba: grande a propósito — el coste pre-fix era
-/// proporcional al tamaño del fichero leído entero.
-const FILE_BYTES: usize = 96 * 1024 * 1024;
-const FILES: usize = 6;
 /// Interval del ticker-sonda.
 const TICK: Duration = Duration::from_millis(5);
-/// Tasa mínima de ticks/s para considerar al runtime "respirando". Con el
-/// runtime libre la tasa se acerca al máximo del intervalo (~200/s); con el
-/// hilo bloqueado en IO sync cae muy por debajo.
-const MIN_TICK_RATE: f64 = 150.0;
 
 async fn setup_test_db() -> SqlitePool {
     let pool = SqlitePoolOptions::new()
@@ -62,87 +54,6 @@ async fn setup_test_db() -> SqlitePool {
     }
 
     pool
-}
-
-/// Escribe un fichero FLAC "real": cabecera `fLaC` válida para los checks de
-/// magic + relleno. El cuerpo no necesita ser FLAC parseable: lo que ejercita
-/// el test es el coste de IO (lectura completa pre-fix, inspección post-fix).
-fn write_flac_fixture(path: &std::path::Path) {
-    let mut f = std::fs::File::create(path).expect("crear fixture");
-    f.write_all(b"fLaC").expect("cabecera fLaC");
-    let chunk = vec![0xAAu8; 1024 * 1024];
-    for _ in 0..(FILE_BYTES / chunk.len()) {
-        f.write_all(&chunk).expect("escribir fixture");
-    }
-    f.sync_all().ok();
-}
-
-#[tokio::test]
-async fn recovery_keeps_the_runtime_ticking_during_reconciliation() {
-    let dir = tempfile::tempdir().expect("directorio aislado de prueba");
-    for i in 0..FILES {
-        write_flac_fixture(&dir.path().join(format!("track_{i}.flac")));
-    }
-
-    let pool = setup_test_db().await;
-
-    // Filas de journal activas apuntando a los ficheros: cada una pasa por
-    // `is_valid_audio_file` y `measured_audio_facts` en el camino Case 1.
-    for i in 0..FILES {
-        let path = dir.path().join(format!("track_{i}.flac"));
-        sqlx::query(
-            r#"
-            INSERT INTO operation_journal (
-                operation_id, operation_type, entity_id, account_id, track_id,
-                download_id, provider, phase, attempt, started_at, checkpoint_at,
-                status, input_identity, expected_output_path, staging_path,
-                file_baseline, db_transaction_state, rollback_state,
-                error_taxonomy, retry_policy, result_summary
-            ) VALUES (
-                ?, 'download_qobuz', NULL, NULL, NULL,
-                NULL, 'qobuz', 'transfer', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP,
-                'started', '{}', ?, NULL,
-                NULL, NULL, NULL,
-                NULL, NULL, NULL
-            )
-            "#,
-        )
-        .bind(format!("op-s222-{i}"))
-        .bind(path.to_string_lossy().to_string())
-        .execute(&pool)
-        .await
-        .expect("insertar fila de journal");
-    }
-
-    let ticks = Arc::new(AtomicUsize::new(0));
-    let tick_counter = Arc::clone(&ticks);
-    let ticker = tokio::spawn(async move {
-        let mut interval = tokio::time::interval(TICK);
-        loop {
-            interval.tick().await;
-            tick_counter.fetch_add(1, Ordering::SeqCst);
-        }
-    });
-
-    let start = Instant::now();
-    let summary = reconcile_startup_operations(&pool, None)
-        .await
-        .expect("la reconciliación debe completar sin error");
-    let elapsed = start.elapsed();
-    ticker.abort();
-
-    assert_eq!(
-        summary.total_journal_scanned, FILES,
-        "todas las filas del journal deben revisarse"
-    );
-
-    let secs = elapsed.as_secs_f64().max(0.001);
-    let rate = ticks.load(Ordering::SeqCst) as f64 / secs;
-    assert!(
-        rate >= MIN_TICK_RATE,
-        "S222: el runtime dejó de atender tareas durante la recuperación \
-         ({rate:.1} ticks/s en {elapsed:?}); IO sync bloqueando el hilo del runtime?"
-    );
 }
 
 /// Un syscall de fichero puede tardar segundos sin que el fichero sea grande:

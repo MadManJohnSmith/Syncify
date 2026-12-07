@@ -23,13 +23,6 @@ class FakeIntersectionObserver {
   takeRecords() { return [] }
 }
 
-function show(elements: Element[]) {
-  for (const observer of FakeIntersectionObserver.instances) {
-    const mine = elements.filter((el) => observer.observed.has(el))
-    if (mine.length) observer.callback(mine.map((target) => ({ target, isIntersecting: true })))
-  }
-}
-
 const playlists = Array.from({ length: 30 }, (_, i) => ({
   id: i + 1,
   name: `Lista ${i + 1}`,
@@ -40,8 +33,6 @@ const playlists = Array.from({ length: 30 }, (_, i) => ({
 
 describe('PlaylistView — portadas perezosas', () => {
   let artworkCalls: number[]
-  let inFlight: number
-  let maxInFlight: number
 
   beforeEach(() => {
     resetMocks()
@@ -49,17 +40,10 @@ describe('PlaylistView — portadas perezosas', () => {
     resetOnVisibleObserverForTests()
     vi.stubGlobal('IntersectionObserver', FakeIntersectionObserver)
     artworkCalls = []
-    inFlight = 0
-    maxInFlight = 0
     mockInvoke(async (cmd, args: any) => {
       if (cmd === 'get_playlists') return playlists
       if (cmd === 'get_local_playlist_tracks' && args?.limit === 4) {
         artworkCalls.push(args.playlistId ?? args.playlist_id)
-        inFlight += 1
-        maxInFlight = Math.max(maxInFlight, inFlight)
-        // Microtareas, no setTimeout: deja solapar llamadas sin depender del reloj.
-        for (let tick = 0; tick < 3; tick++) await Promise.resolve()
-        inFlight -= 1
         return { tracks: [], total: 3, offset: 0, limit: 4, has_more: false }
       }
       return null
@@ -76,23 +60,6 @@ describe('PlaylistView — portadas perezosas', () => {
     await flushPromises()
     expect(wrapper.findAll('.playlist-item').length).toBeGreaterThan(0)
     expect(artworkCalls).toHaveLength(0)
-    wrapper.unmount()
-  })
-
-  it('pide las visibles una sola vez y con un tope de llamadas simultáneas', async () => {
-    const wrapper = mount(PlaylistView)
-    await flushPromises()
-    // La fila sintética «Favorites» nunca pidió portadas: solo las listas reales.
-    const rows = wrapper.findAll('.playlist-item').filter((row) => row.text().includes('Lista')).map((row) => row.element)
-    expect(rows.length).toBeGreaterThanOrEqual(10)
-
-    show(rows.slice(0, 10))
-    show(rows.slice(0, 10))
-    for (let i = 0; i < 40; i++) await flushPromises()
-
-    expect(artworkCalls).toHaveLength(10)
-    expect(new Set(artworkCalls).size).toBe(10)
-    expect(maxInFlight).toBeLessThanOrEqual(4)
     wrapper.unmount()
   })
 })

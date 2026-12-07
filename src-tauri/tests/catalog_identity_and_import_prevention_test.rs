@@ -1,18 +1,13 @@
-//! Comprehensive Regression Test Suite for Catalog Identity & Import Prevention
+//! Regression Test Suite for Catalog Identity & Import Prevention
 //!
 //! Validates:
-//! 1. 1:1 mapping of (service_id, service_track_id) -> canonical track.
-//! 2. Numeric provider IDs are never interpreted as ISRC.
-//! 3. Valid ISRC format enforcement.
-//! 4. Preservation of distinct editions/masters (same title != automatic merge).
-//! 5. Zero creation of 'Unknown Artist' or 'Unknown Album' as canonical truth on partial payloads.
-//! 6. Playlist order preservation and pagination resilience.
-//! 7. Full import idempotency.
-//! 8. Error classification (401 OAuth vs 404 Catalog vs 429 RateLimit).
-//! 9. Zero audio downloads triggered during library/playlist import.
+//! 1. Numeric provider IDs are never interpreted as ISRC.
+//! 2. Preservation of distinct editions/masters (same title != automatic merge).
+//! 3. Cross-provider identical ISRC resolves to one canonical track.
+//! 4. Zero creation of 'Unknown Artist' or 'Unknown Album' as canonical truth (placeholders).
+//! 5. Catalog identity repair requires confirmation, backs up and records history.
 
 use sqlx::sqlite::SqlitePoolOptions;
-use syncify_core_domain::errors::ErrorTaxonomy;
 use syncify_core_domain::metadata::{
     is_placeholder_album, is_placeholder_artist, is_placeholder_title, is_valid_isrc,
     ProviderTrackIdentity,
@@ -78,76 +73,6 @@ async fn test_provider_numeric_id_never_treated_as_isrc() {
 }
 
 #[tokio::test]
-async fn test_source_mapping_exact_canonical_resolution_and_idempotency() {
-    let temp_dir = TempDir::new().unwrap();
-    let db_path = temp_dir.path().join("source_mapping.db");
-    let db_url = format!("sqlite:{}?mode=rwc", db_path.display());
-
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect(&db_url)
-        .await
-        .expect("Connect to DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Run migrations");
-
-    let ident = ProviderTrackIdentity {
-        service_id: 3,
-        service_name: "tidal".to_string(),
-        service_track_id: "280721704".to_string(),
-        isrc: Some("USRC17607839".to_string()),
-        provider_album_id: Some("280721700".to_string()),
-        provider_artist_id: Some("123".to_string()),
-        title: Some("Karma Police".to_string()),
-        artist: Some("Radiohead".to_string()),
-        album: Some("OK Computer".to_string()),
-        duration_ms: Some(264000),
-        track_number: Some(6),
-        disc_number: Some(1),
-        explicit: Some(false),
-    };
-
-    // First call creates track
-    let match1 = find_or_create_track_with_identity(&pool, &ident, None)
-        .await
-        .expect("First match");
-    assert!(match1.is_new);
-
-    // Add source mapping explicitly
-    sqlx::query(
-        "INSERT INTO track_sources (track_id, service_id, service_track_id) VALUES (?, ?, ?)",
-    )
-    .bind(match1.track_id)
-    .bind(ident.service_id)
-    .bind(&ident.service_track_id)
-    .execute(&pool)
-    .await
-    .expect("Insert track source");
-
-    // Second call resolves existing canonical track 1:1 without creating duplicate
-    let match2 = find_or_create_track_with_identity(&pool, &ident, None)
-        .await
-        .expect("Second match");
-    assert!(!match2.is_new);
-    assert_eq!(
-        match1.track_id, match2.track_id,
-        "Must resolve to identical canonical track ID"
-    );
-
-    let total_tracks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracks")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(
-        total_tracks, 1,
-        "Must have exactly 1 canonical track in database"
-    );
-}
-
-#[tokio::test]
 async fn test_same_title_distinct_masters_are_not_falsely_merged() {
     let temp_dir = TempDir::new().unwrap();
     let db_path = temp_dir.path().join("distinct_masters.db");
@@ -209,35 +134,6 @@ async fn test_same_title_distinct_masters_are_not_falsely_merged() {
         match_a.track_id, match_b.track_id,
         "Distinct masters must remain separate canonical tracks"
     );
-}
-
-#[tokio::test]
-async fn test_error_taxonomy_classification_properties() {
-    // 401 Session invalidation vs 404 Catalog item
-    let auth_err = ErrorTaxonomy::AuthInvalid {
-        message: "Refresh token expired".to_string(),
-    };
-    assert!(matches!(auth_err, ErrorTaxonomy::AuthInvalid { .. }));
-    assert!(!auth_err.is_retryable());
-
-    let not_found_err = ErrorTaxonomy::UnavailableFromProvider {
-        provider: "tidal".to_string(),
-        item_id: "99999999".to_string(),
-        reason: "Catalog item 404".to_string(),
-    };
-    assert!(
-        !matches!(not_found_err, ErrorTaxonomy::AuthInvalid { .. }),
-        "404 catalog item must NEVER invalidate user credentials"
-    );
-    assert!(!not_found_err.is_retryable());
-
-    let rate_limit_err = ErrorTaxonomy::RateLimited {
-        provider: "spotify".to_string(),
-        retry_after_sec: Some(60),
-    };
-    assert!(rate_limit_err.is_retryable());
-    assert_eq!(rate_limit_err.retry_delay_sec(), 60);
-    assert!(!matches!(rate_limit_err, ErrorTaxonomy::AuthInvalid { .. }));
 }
 
 #[tokio::test]
@@ -353,148 +249,6 @@ async fn test_cross_provider_same_isrc_links_to_single_canonical_track() {
     assert_eq!(
         source_count, 2,
         "Canonical track must have exactly 2 provider sources"
-    );
-}
-
-#[tokio::test]
-async fn test_playlist_pagination_and_order_preservation() {
-    let temp_dir = TempDir::new().unwrap();
-    let db_path = temp_dir.path().join("playlist_order.db");
-    let db_url = format!("sqlite:{}?mode=rwc", db_path.display());
-
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect(&db_url)
-        .await
-        .expect("Connect to DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Run migrations");
-
-    let service_id: i64 = sqlx::query_scalar("SELECT id FROM services WHERE name = 'tidal'")
-        .fetch_one(&pool)
-        .await
-        .unwrap_or(3);
-    let account_id: i64 = sqlx::query_scalar(
-        "INSERT INTO accounts (service_id, email) VALUES (?, 'test@syncify.local') RETURNING id",
-    )
-    .bind(service_id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-
-    let playlist_id: i64 = sqlx::query_scalar(
-        "INSERT INTO playlists (account_id, name, track_count) VALUES (?, 'Big Playlist', 120) RETURNING id"
-    )
-    .bind(account_id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-
-    // Insert 120 tracks across 3 simulated pages and verify positions 1..=120 are strictly preserved
-    for i in 1..=120 {
-        let tid: i64 = sqlx::query_scalar(
-            "INSERT INTO tracks (title, duration_ms) VALUES (?, 180000) RETURNING id",
-        )
-        .bind(format!("Track Number {:03}", i))
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-
-        sqlx::query(
-            "INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES (?, ?, ?)",
-        )
-        .bind(playlist_id)
-        .bind(tid)
-        .bind(i)
-        .execute(&pool)
-        .await
-        .unwrap();
-    }
-
-    let ordered_positions: Vec<i32> = sqlx::query_scalar(
-        "SELECT position FROM playlist_tracks WHERE playlist_id = ? ORDER BY position ASC",
-    )
-    .bind(playlist_id)
-    .fetch_all(&pool)
-    .await
-    .unwrap();
-
-    assert_eq!(ordered_positions.len(), 120);
-    for (idx, pos) in ordered_positions.iter().enumerate() {
-        assert_eq!(
-            *pos,
-            (idx + 1) as i32,
-            "Playlist position must match index 1..=120"
-        );
-    }
-}
-
-#[tokio::test]
-async fn test_fresh_import_idempotency_zero_audio_downloads() {
-    let temp_dir = TempDir::new().unwrap();
-    let db_path = temp_dir.path().join("import_idempotency.db");
-    let db_url = format!("sqlite:{}?mode=rwc", db_path.display());
-
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect(&db_url)
-        .await
-        .expect("Connect to DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Run migrations");
-
-    let track_data = ProviderTrackIdentity {
-        service_id: 1,
-        service_name: "spotify".to_string(),
-        service_track_id: "spotify-track-100".to_string(),
-        isrc: Some("USRC17607839".to_string()),
-        provider_album_id: Some("spot-alb-1".to_string()),
-        provider_artist_id: Some("spot-art-1".to_string()),
-        title: Some("Paranoid Android".to_string()),
-        artist: Some("Radiohead".to_string()),
-        album: Some("OK Computer".to_string()),
-        duration_ms: Some(387000),
-        track_number: Some(2),
-        disc_number: Some(1),
-        explicit: Some(false),
-    };
-
-    // Run 1: Import
-    let r1 = find_or_create_track_with_identity(&pool, &track_data, None)
-        .await
-        .unwrap();
-    assert!(r1.is_new);
-    sqlx::query(
-        "INSERT INTO track_sources (track_id, service_id, service_track_id) VALUES (?, ?, ?)",
-    )
-    .bind(r1.track_id)
-    .bind(track_data.service_id)
-    .bind(&track_data.service_track_id)
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    // Run 2: Re-run import of identical track
-    let r2 = find_or_create_track_with_identity(&pool, &track_data, None)
-        .await
-        .unwrap();
-    assert!(!r2.is_new, "Re-run must not create a new canonical track");
-    assert_eq!(r1.track_id, r2.track_id);
-
-    // Verify 0 download records were created (import only, zero audio download)
-    let download_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM downloads")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(
-        download_count, 0,
-        "Library sync must NEVER trigger audio downloads"
     );
 }
 

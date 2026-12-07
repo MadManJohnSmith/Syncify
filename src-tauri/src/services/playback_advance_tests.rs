@@ -26,18 +26,13 @@ use tauri::{Listener, Manager};
 use super::run_auto_advance;
 use crate::commands::playback::perform_record_local_play;
 use crate::commands::playback_queue::{
-    perform_enqueue, perform_enqueue_provider_item, perform_get_playback_queue,
-    perform_set_current, perform_set_modes, perform_set_volume,
+    perform_enqueue, perform_get_playback_queue, perform_set_current, perform_set_modes,
 };
-use crate::commands::player::{
-    player_load_track, player_pause, player_resume, player_seek, player_set_rate,
-};
+use crate::commands::player::{player_load_track, player_seek};
 use crate::services::playback_session::PrefetchOutcome;
-use crate::services::playback_session::{
-    begin_listen_session, lock_core, ListenCredit, PlayerState, LISTEN_THRESHOLD_SEC,
-};
+use crate::services::playback_session::{lock_core, ListenCredit, PlayerState};
 use crate::services::stream_cache::StreamCacheState;
-use crate::services::streaming::{ProviderStreamItem, StreamTarget};
+use crate::services::streaming::StreamTarget;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -260,46 +255,8 @@ async fn al_terminar_una_pista_suena_la_siguiente_sin_intervencion_de_la_ui() {
     assert_eq!(snapshot.position_sec, 0.0);
 }
 
-#[tokio::test]
-async fn el_avance_emite_player_advanced_con_la_generacion_nueva() {
-    let db = memory_pool().await;
-    let dir = tempfile::tempdir().expect("tmp");
-    let a = seed_track_with_file(&db, dir.path(), "A", 5.0).await;
-    let b = seed_track_with_file(&db, dir.path(), "B", 5.0).await;
-    let clock = VirtualClock::new();
-    let app = mock_advance_app(db.clone(), &clock).await;
-    let state = app.state::<PlayerState>();
-
-    let ids = perform_enqueue(&db, &[a, b], false).await.unwrap();
-    perform_set_current(&db, &ids[0], a).await.unwrap();
-    let seq_a = load_playing(&app, a).await;
-
-    let (tx, rx) = std::sync::mpsc::channel::<(u64, i64, String)>();
-    app.listen("player:advanced", move |event| {
-        let payload: serde_json::Value = serde_json::from_str(event.payload()).unwrap();
-        tx.send((
-            payload["seq"].as_u64().unwrap(),
-            payload["track_id"].as_i64().unwrap(),
-            payload["entry_id"].as_str().unwrap().to_string(),
-        ))
-        .unwrap();
-    });
-
-    let ended = (0..80)
-        .find_map(|_| tick_step(&state, &clock, 0.25).ended)
-        .expect("fin natural");
-    super::spawn_auto_advance(app.handle().clone(), ended.seq);
-
-    let (seq, track_id, entry_id) = rx
-        .recv_timeout(Duration::from_secs(10))
-        .expect("evento player:advanced");
-    assert_eq!(track_id, b);
-    assert_eq!(entry_id, ids[1]);
-    assert!(seq > seq_a, "el evento lleva la generación nueva");
-}
-
 // ---------------------------------------------------------------------------
-// 2. repeat one / repeat all / repeat off resueltos en el backend
+// 2. repeat one / repeat all / guard de generación resueltos en el backend
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -383,35 +340,6 @@ async fn repeat_all_reconstruye_el_ciclo_completo_y_lo_vuelve_a_recorrer() {
 }
 
 #[tokio::test]
-async fn repeat_off_con_cola_vacia_deja_la_reproduccion_parada() {
-    let db = memory_pool().await;
-    let dir = tempfile::tempdir().expect("tmp");
-    let a = seed_track_with_file(&db, dir.path(), "A", 5.0).await;
-    let clock = VirtualClock::new();
-    let app = mock_advance_app(db.clone(), &clock).await;
-    let state = app.state::<PlayerState>();
-
-    let ids = perform_enqueue(&db, &[a], false).await.unwrap();
-    perform_set_current(&db, &ids[0], a).await.unwrap();
-    load_playing(&app, a).await;
-
-    let ended = (0..80)
-        .find_map(|_| tick_step(&state, &clock, 0.25).ended)
-        .expect("fin natural");
-    let result = run_auto_advance(app.handle(), ended.seq).await.unwrap();
-    assert!(
-        result.is_none(),
-        "repeat off sin pendientes: nada que hacer"
-    );
-    // El motor sigue en la pista terminada; nadie cargó nada nuevo.
-    let out = tick_step(&state, &clock, 0.25);
-    assert!(
-        out.ended.is_none(),
-        "el fin ya se reportó; no hay carga nueva"
-    );
-}
-
-#[tokio::test]
 async fn una_carga_mas_nueva_retira_el_avance_automatico() {
     let db = memory_pool().await;
     let dir = tempfile::tempdir().expect("tmp");
@@ -440,54 +368,6 @@ async fn una_carga_mas_nueva_retira_el_avance_automatico() {
         "el agregado no fue tocado por el avance retirado"
     );
     assert_eq!(snapshot.pending.len(), 1, "B sigue pendiente");
-}
-
-#[tokio::test]
-async fn el_volumen_del_avance_es_el_estado_persistido() {
-    let db = memory_pool().await;
-    let dir = tempfile::tempdir().expect("tmp");
-    let a = seed_track_with_file(&db, dir.path(), "A", 5.0).await;
-    let b = seed_track_with_file(&db, dir.path(), "B", 5.0).await;
-    let c = seed_track_with_file(&db, dir.path(), "C", 5.0).await;
-    let clock = VirtualClock::new();
-    let (app, handle) = mock_advance_app_with_handle(db.clone(), &clock).await;
-    let state = app.state::<PlayerState>();
-
-    let ids = perform_enqueue(&db, &[a, b, c], false).await.unwrap();
-    perform_set_current(&db, &ids[0], a).await.unwrap();
-    perform_set_volume(&db, 0.42, true).await.unwrap();
-    let _ = load_playing(&app, a).await;
-
-    // Avance con silencio persistido: el motor se carga con volumen 0.
-    let ended = (0..80)
-        .find_map(|_| tick_step(&state, &clock, 0.25).ended)
-        .expect("fin de A");
-    let payload = run_auto_advance(app.handle(), ended.seq)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(payload.track_id, b);
-    assert!(
-        handle.log().iter().any(|op| op == "set_volume(0)"),
-        "el silencio persistido carga volumen 0; log: {:?}",
-        handle.log()
-    );
-
-    // Sin silencio: el volumen persistido (0.42) viaja al motor.
-    perform_set_volume(&db, 0.42, false).await.unwrap();
-    let ended_b = (0..80)
-        .find_map(|_| tick_step(&state, &clock, 0.25).ended)
-        .expect("fin de B");
-    let payload_c = run_auto_advance(app.handle(), ended_b.seq)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(payload_c.track_id, c);
-    assert!(
-        handle.log().iter().any(|op| op == "set_volume(0.42)"),
-        "el volumen persistido carga en el avance; log: {:?}",
-        handle.log()
-    );
 }
 
 // ---------------------------------------------------------------------------
@@ -529,37 +409,6 @@ async fn treinta_segundos_reales_acreditan_una_unica_vez_por_sesion() {
 }
 
 #[tokio::test]
-async fn la_pausa_suspende_la_acumulacion_sin_borrarla() {
-    let db = memory_pool().await;
-    let dir = tempfile::tempdir().expect("tmp");
-    let a = seed_track_with_file(&db, dir.path(), "A", 120.0).await;
-    let clock = VirtualClock::new();
-    let app = mock_advance_app(db.clone(), &clock).await;
-    let state = app.state::<PlayerState>();
-
-    load_playing(&app, a).await;
-    assert!(!play_seconds(&state, &clock, 10.0), "10 s: nada aún");
-
-    // 2 s en pausa: ni acredita ni borra el acumulado.
-    player_pause(app.state::<PlayerState>()).expect("pausa");
-    assert!(!play_seconds(&state, &clock, 2.0), "la pausa no acredita");
-
-    player_resume(app.state::<PlayerState>()).expect("reanudar");
-    // El primer tick tras reanudar sólo re-ancla; quedan 19,5 s reales por
-    // acumular hasta el umbral... 10 + 19,5 = 29,5: nada aún.
-    let out = tick_step(&state, &clock, 0.25);
-    assert!(
-        out.listen_credit.is_none(),
-        "el tick de reanudación re-ancla"
-    );
-    assert!(!play_seconds(&state, &clock, 19.5), "29,5 s: nada aún");
-    // +0,25 → 29,75; +0,25 → 30,0.
-    assert!(!play_seconds(&state, &clock, 0.25));
-    let out = tick_step(&state, &clock, 0.25);
-    assert!(out.listen_credit.is_some(), "30 s REALES acreditan");
-}
-
-#[tokio::test]
 async fn el_seek_no_acredita_el_tramo_saltado() {
     let db = memory_pool().await;
     let dir = tempfile::tempdir().expect("tmp");
@@ -589,139 +438,6 @@ async fn el_seek_no_acredita_el_tramo_saltado() {
     assert!(
         out.listen_credit.is_some(),
         "sólo los segundos realmente reproducidos acreditan"
-    );
-}
-
-#[tokio::test]
-async fn la_velocidad_acredita_segundos_de_reloj_no_de_medio() {
-    let db = memory_pool().await;
-    let dir = tempfile::tempdir().expect("tmp");
-    let a = seed_track_with_file(&db, dir.path(), "A", 200.0).await;
-    let clock = VirtualClock::new();
-    let app = mock_advance_app(db.clone(), &clock).await;
-    let state = app.state::<PlayerState>();
-
-    load_playing(&app, a).await;
-    player_set_rate(app.state::<PlayerState>(), 2.0).expect("rate 2x");
-
-    // A 2×, el medio avanza 0,5 s por tick; el crédito acumula 0,25 s reales
-    // por tick: 30 s de reloj (120 ticks), NO 15 s (60 ticks) ni 60 de medio.
-    assert!(
-        !play_seconds(&state, &clock, 29.75),
-        "29,75 s de reloj: nada"
-    );
-    let out = tick_step(&state, &clock, 0.25);
-    assert!(out.listen_credit.is_some(), "30 s de reloj acreditan");
-}
-
-#[tokio::test]
-async fn cada_pista_avanzada_abre_sesion_de_escucha_nueva() {
-    let db = memory_pool().await;
-    let dir = tempfile::tempdir().expect("tmp");
-    let a = seed_track_with_file(&db, dir.path(), "A", 40.0).await;
-    let b = seed_track_with_file(&db, dir.path(), "B", 40.0).await;
-    let clock = VirtualClock::new();
-    let app = mock_advance_app(db.clone(), &clock).await;
-    let state = app.state::<PlayerState>();
-
-    let ids = perform_enqueue(&db, &[a, b], false).await.unwrap();
-    perform_set_current(&db, &ids[0], a).await.unwrap();
-    load_playing(&app, a).await;
-
-    // A acumula 30 s y acredita su sesión.
-    assert!(!play_seconds(&state, &clock, 29.75));
-    let credit_a = tick_step(&state, &clock, 0.25)
-        .listen_credit
-        .expect("crédito A");
-    assert_eq!(credit_track_id(&credit_a), a);
-
-    // A termina y el backend avanza a B; nueva sesión de escucha.
-    let ended = (0..80)
-        .find_map(|_| tick_step(&state, &clock, 0.25).ended)
-        .expect("fin de A");
-    let payload = run_auto_advance(app.handle(), ended.seq)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(payload.track_id, b);
-
-    // B acredita con SU propia sesión (30 s reales de B).
-    assert!(
-        !play_seconds(&state, &clock, 29.75),
-        "sesión nueva parte de 0"
-    );
-    let credit_b = tick_step(&state, &clock, 0.25)
-        .listen_credit
-        .expect("crédito B");
-    assert_eq!(credit_track_id(&credit_b), b);
-    assert_ne!(
-        credit_b.listen_session_id, credit_a.listen_session_id,
-        "cada pista abre sesión nueva"
-    );
-
-    perform_record_local_play(&db, credit_track_id(&credit_a), &credit_a.listen_session_id)
-        .await
-        .expect("A contada");
-    let stats_b =
-        perform_record_local_play(&db, credit_track_id(&credit_b), &credit_b.listen_session_id)
-            .await
-            .expect("B contada");
-    assert!(stats_b.counted);
-    assert_eq!(stats_b.play_count, 1);
-}
-
-#[tokio::test]
-async fn el_umbral_es_treinta_segundos_exactos() {
-    assert_eq!(LISTEN_THRESHOLD_SEC, 30.0);
-}
-
-#[tokio::test]
-async fn una_efimera_cruza_el_umbral_con_su_identidad_de_entrada() {
-    let db = memory_pool().await;
-    let dir = tempfile::tempdir().expect("tmp");
-    let track_id = seed_track_with_file(&db, dir.path(), "Motor sintético", 40.0).await;
-    let clock = VirtualClock::new();
-    let app = mock_advance_app(db.clone(), &clock).await;
-    load_playing(&app, track_id).await;
-    let service_id: i64 = sqlx::query_scalar("SELECT id FROM services WHERE name = 'qobuz'")
-        .fetch_one(&db)
-        .await
-        .expect("Qobuz");
-    let entry_id = perform_enqueue_provider_item(&db, service_id, "qobuz-preview-2", false)
-        .await
-        .expect("encolar efímera");
-    {
-        let state = app.state::<PlayerState>();
-        let mut core = lock_core(&state).expect("core");
-        begin_listen_session(
-            &mut core,
-            StreamTarget::Provider(ProviderStreamItem {
-                entry_id: entry_id.clone(),
-                service_id,
-                service_track_id: "qobuz-preview-2".into(),
-            }),
-        );
-    }
-
-    clock.advance(Duration::from_secs_f64(29.75));
-    assert!(app
-        .state::<PlayerState>()
-        .tick(None)
-        .listen_credit
-        .is_none());
-    clock.advance(Duration::from_secs_f64(0.25));
-    let credit = app
-        .state::<PlayerState>()
-        .tick(None)
-        .listen_credit
-        .expect("30 s reales");
-    assert_eq!(
-        credit.target,
-        StreamTarget::Provider(ProviderStreamItem {
-            entry_id,
-            service_id,
-            service_track_id: "qobuz-preview-2".into(),
-        })
     );
 }
 

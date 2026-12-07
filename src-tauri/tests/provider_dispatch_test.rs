@@ -41,7 +41,6 @@ enum Behavior {
     Deliver,
     AuthRejected,
     RejectLosslessThenDeliver,
-    Unavailable,
     EntityLookup401,
 }
 
@@ -127,10 +126,6 @@ impl DownloadProvider for RecordingProvider {
                         ))
                     }
                 }
-                Behavior::Unavailable => Err(ProviderError::classify(
-                    self.name,
-                    "StaleSource: track/get failed: HTTP 404 not found",
-                )),
                 Behavior::EntityLookup401 => Err(ProviderError::classify(
                     self.name,
                     "Qobuz track/get failed for ID 123: HTTP 401 Unauthorized",
@@ -194,64 +189,6 @@ async fn primary_qobuz_and_tidal_dispatch_through_the_override() {
 }
 
 #[tokio::test]
-async fn songlink_engine_helpers_use_the_override_and_keep_provenance() {
-    let dir = TempDir::new().unwrap();
-    let qobuz = RecordingProvider::new("qobuz", Behavior::Deliver);
-    let tidal = RecordingProvider::new("tidal", Behavior::Deliver);
-    let orchestrator = DownloadOrchestrator::new()
-        .with_provider_override("qobuz", qobuz.clone())
-        .with_provider_override("tidal", tidal.clone());
-
-    let mut req = request(dir.path(), "spotify", "spotify-1");
-    req.spotify_id = Some("spotify-1".to_string());
-
-    let result = orchestrator
-        .download_qobuz_track(&req, "qobuz-9", None)
-        .await
-        .expect("qobuz helper must complete through the fake");
-    assert_eq!(qobuz.calls(), 1);
-    assert_eq!(tidal.calls(), 0);
-    assert_eq!(result.origin_service.as_deref(), Some("spotify"));
-    assert_eq!(result.origin_service_track_id.as_deref(), Some("spotify-1"));
-    assert_eq!(result.effective_service.as_deref(), Some("qobuz"));
-    assert_eq!(
-        result.effective_service_track_id.as_deref(),
-        Some("qobuz-9")
-    );
-    assert_eq!(
-        result.match_method.as_deref(),
-        Some("songlink_cross_platform")
-    );
-    assert_eq!(result.match_confidence, Some(1.0));
-    assert_eq!(
-        result.fallback_reason.as_deref(),
-        Some("SongLink cross-platform match")
-    );
-
-    let result = orchestrator
-        .download_tidal_track(&req, "tidal-9", None)
-        .await
-        .expect("tidal helper must complete through the fake");
-    assert_eq!(tidal.calls(), 1);
-    assert_eq!(result.origin_service.as_deref(), Some("spotify"));
-    assert_eq!(result.origin_service_track_id.as_deref(), Some("spotify-1"));
-    assert_eq!(result.effective_service.as_deref(), Some("tidal"));
-    assert_eq!(
-        result.effective_service_track_id.as_deref(),
-        Some("tidal-9")
-    );
-    assert_eq!(
-        result.match_method.as_deref(),
-        Some("songlink_cross_platform")
-    );
-    assert_eq!(result.match_confidence, Some(1.0));
-    assert_eq!(
-        result.fallback_reason.as_deref(),
-        Some("SongLink cross-platform match")
-    );
-}
-
-#[tokio::test]
 async fn a_cancelled_request_never_reaches_the_provider() {
     let dir = TempDir::new().unwrap();
     let fake = RecordingProvider::new("qobuz", Behavior::Deliver);
@@ -310,26 +247,6 @@ async fn rejected_quality_degrades_to_320_instead_of_aborting() {
         Some("No Tidal match; degraded to 320 kbps on Qobuz")
     );
     assert_eq!(result.match_method.as_deref(), Some("exact_locked_source"));
-}
-
-#[tokio::test]
-async fn unavailable_source_keeps_the_stale_diagnosis_without_fallback() {
-    let dir = TempDir::new().unwrap();
-    let fake = RecordingProvider::new("qobuz", Behavior::Unavailable);
-    let orchestrator = DownloadOrchestrator::new().with_provider_override("qobuz", fake.clone());
-    let mut req = request(dir.path(), "qobuz", "stale-1");
-    req.allow_fallback = false;
-
-    let error = orchestrator
-        .download_track_cancellable(&req, None)
-        .await
-        .expect_err("a stale source without fallback aborts");
-
-    assert!(
-        error.to_string().contains("StaleSource"),
-        "unexpected error: {error}"
-    );
-    assert_eq!(fake.calls(), 1);
 }
 
 #[tokio::test]

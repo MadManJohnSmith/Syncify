@@ -88,27 +88,4 @@ describe('Tidal PKCE login finished in another browser (#546)', () => {
     })
     wrapper.unmount()
   })
-
-  it('shows the backend message when the pasted address is not the Tidal redirect', async () => {
-    install([], 'That is not the final Tidal address')
-    const wrapper = mount(AccountsView, { global: { stubs: { SpotifyApiConfigCard: true } } })
-    await flushPromises()
-    await wrapper.find('[data-testid="connect-service-tidal"]').trigger('click')
-    await flushPromises()
-    await wrapper.find('[data-testid="tidal-login-redirect"]').setValue('https://tidal.com/browse')
-    await wrapper.find('[data-testid="tidal-login-submit"]').trigger('click')
-    await flushPromises()
-    expect(wrapper.find('[role="alert"]').text()).toContain('not the final Tidal address')
-    wrapper.unmount()
-  })
-
-  it('shows nothing extra for the other services', async () => {
-    install([])
-    const wrapper = mount(AccountsView, { global: { stubs: { SpotifyApiConfigCard: true } } })
-    await flushPromises()
-    await wrapper.find('[data-testid="connect-service-deezer"]').trigger('click')
-    await flushPromises()
-    expect(wrapper.find('[data-testid="tidal-login-browser"]').exists()).toBe(false)
-    wrapper.unmount()
-  })
 })

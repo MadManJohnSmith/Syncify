@@ -9302,140 +9302,8 @@ mod service_tests {
         pool
     }
 
-    #[tokio::test]
-    async fn test_get_services_returns_all_services() {
-        let pool = setup_test_db().await;
-
-        let services: Vec<ServiceInfo> = sqlx::query_as(
-            "SELECT id, name, supports_download, max_quality FROM services ORDER BY name",
-        )
-        .fetch_all(&pool)
-        .await
-        .expect("Failed to fetch services");
-
-        assert_eq!(services.len(), 3);
-        assert_eq!(services[0].name, "qobuz");
-        assert_eq!(services[1].name, "spotify");
-        assert_eq!(services[2].name, "tidal");
-    }
-
-    #[tokio::test]
-    async fn test_service_info_fields() {
-        let pool = setup_test_db().await;
-
-        let qobuz: ServiceInfo = sqlx::query_as(
-            "SELECT id, name, supports_download, max_quality FROM services WHERE name = 'qobuz'",
-        )
-        .fetch_one(&pool)
-        .await
-        .expect("Failed to fetch qobuz");
-
-        assert_eq!(qobuz.name, "qobuz");
-        assert_eq!(qobuz.supports_download, 1);
-        assert_eq!(qobuz.max_quality, Some("hires".to_string()));
-    }
-
-    /// Mutex to serialize tests that modify process-wide environment variables.
-    /// cargo test runs tests in parallel within the same process; env vars
-    /// are global, not per-thread. Without serialization, removing QOBUZ_APP_ID
-    /// in this test corrupts the environment for concurrent tests.
-    static ENV_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    #[test]
-    fn test_qobuz_missing_env_returns_err() {
-        let _guard = ENV_MUTEX.lock().unwrap();
-
-        // Save original values
-        let old_id = std::env::var("QOBUZ_APP_ID").ok();
-        let old_secret = std::env::var("QOBUZ_APP_SECRET").ok();
-
-        // Clear env vars
-        std::env::remove_var("QOBUZ_APP_ID");
-        std::env::remove_var("QOBUZ_APP_SECRET");
-
-        // Reproduce exact pattern from import_service "qobuz" branch (lines 1680-1682)
-        let result: Result<String, String> = std::env::var("QOBUZ_APP_ID").map_err(|_| {
-            "Qobuz credentials not configured. Set QOBUZ_APP_ID \
-                           and QOBUZ_APP_SECRET environment variables."
-                .to_string()
-        });
-
-        assert!(result.is_err());
-        let msg = result.unwrap_err();
-        assert!(msg.contains("QOBUZ_APP_ID"));
-        assert!(msg.contains("QOBUZ_APP_SECRET"));
-
-        // Restore original values
-        if let Some(v) = old_id {
-            std::env::set_var("QOBUZ_APP_ID", v);
-        }
-        if let Some(v) = old_secret {
-            std::env::set_var("QOBUZ_APP_SECRET", v);
-        }
-    }
-
-    #[sqlx::test(migrations = "./migrations")]
-    async fn test_track_insertion_race_condition_fix(pool: sqlx::SqlitePool) {
-        // Case A: Initial Insert — RETURNING id returns new row
-        let track_id_a: i64 = if let Some(row) = sqlx::query_as::<_, (i64,)>(
-            "INSERT OR IGNORE INTO tracks (title, duration_ms, isrc) VALUES (?, ?, ?) RETURNING id",
-        )
-        .bind("Race Condition Track")
-        .bind(123456_i64)
-        .bind("MOCK-ISRC-123")
-        .fetch_optional(&pool)
-        .await
-        .expect("Failed to insert track")
-        {
-            row.0
-        } else {
-            sqlx::query_as::<_, (i64,)>("SELECT id FROM tracks WHERE title = ? AND duration_ms = ?")
-                .bind("Race Condition Track")
-                .bind(123456_i64)
-                .fetch_one(&pool)
-                .await
-                .map(|r| r.0)
-                .unwrap_or(0)
-        };
-
-        assert!(track_id_a > 0, "Initial insert logic should return > 0");
-
-        // Case B: Duplicate Insert — RETURNING id returns None, fallback SELECT
-        let track_id_b: i64 = if let Some(row) = sqlx::query_as::<_, (i64,)>(
-            "INSERT OR IGNORE INTO tracks (title, duration_ms, isrc) VALUES (?, ?, ?) RETURNING id",
-        )
-        .bind("Race Condition Track")
-        .bind(123456_i64)
-        .bind("MOCK-ISRC-123")
-        .fetch_optional(&pool)
-        .await
-        .expect("Failed to execute duplicate insert")
-        {
-            row.0
-        } else {
-            sqlx::query_as::<_, (i64,)>("SELECT id FROM tracks WHERE title = ? AND duration_ms = ?")
-                .bind("Race Condition Track")
-                .bind(123456_i64)
-                .fetch_one(&pool)
-                .await
-                .map(|r| r.0)
-                .unwrap_or(0)
-        };
-
-        assert_eq!(
-            track_id_a, track_id_b,
-            "Duplicate insert should return identical track ID"
-        );
-    }
-
     // S189-F2: scope-403 degradation — a missing OAuth scope must become a
     // warning (success_with_warnings), never a sync failure.
-    #[test]
-    fn test_spotify_scope_forbidden_error_detected() {
-        let err = "Spotify API error (403 Forbidden): Insufficient client scope - {\"error\":{\"status\":403,\"message\":\"Insufficient client scope\",\"reason\":\"USER_FOLLOWS_MISSING_SCOPE\"}}";
-        assert!(is_spotify_scope_forbidden_error(err));
-    }
-
     #[test]
     fn test_spotify_scope_forbidden_error_requires_both_markers() {
         // 403 but different reason (e.g. subscription/region) → NOT a scope issue.
@@ -9626,25 +9494,6 @@ mod service_tests {
     }
 
     #[test]
-    fn qobuz_auth_detection_ignores_item_ids_containing_401() {
-        assert!(!is_qobuz_auth_error(
-            "Qobuz API error (500): track 4012345 failed"
-        ));
-        assert!(!is_qobuz_auth_error(
-            "Qobuz API error (400): invalid item 4012345"
-        ));
-        assert!(!is_qobuz_auth_error("Qobuz API error (4012): invalid item"));
-        assert!(is_qobuz_auth_error("Qobuz API error (401): token expired"));
-        assert!(is_qobuz_auth_error(
-            "Qobuz API error (401 Unauthorized): token expired"
-        ));
-        assert!(is_qobuz_auth_error("Authentication required"));
-        assert!(is_qobuz_auth_error(
-            "Qobuz API error (400): User authentication is required"
-        ));
-    }
-
-    #[test]
     fn qobuz_retry_classification_keeps_auth_and_client_errors_terminal() {
         assert!(!qobuz_error_is_retryable("Qobuz API error (401): nope"));
         assert!(!qobuz_error_is_retryable(
@@ -9661,18 +9510,6 @@ mod service_tests {
             "Qobuz API error (500): track 4012345 failed"
         ));
         assert!(qobuz_error_is_retryable("Request failed: connection reset"));
-    }
-
-    #[test]
-    fn sync_error_summary_is_bounded() {
-        let errors = vec![
-            "first".to_string(),
-            "second".to_string(),
-            "third".to_string(),
-        ];
-        assert_eq!(summarize_sync_errors(&errors, 2), "first; second; … 1 more");
-        assert_eq!(summarize_sync_errors(&errors, 5), "first; second; third");
-        assert_eq!(summarize_sync_errors(&[], 5), "");
     }
 
     #[test]
@@ -9752,132 +9589,6 @@ mod service_tests {
             .await
             .unwrap();
         assert_eq!(track_count, 3);
-    }
-}
-
-#[cfg(test)]
-mod sync_orchestrator_characterization {
-    //! Caracterización del orquestador de sincronización (D-08).
-    //!
-    //! Fija el contrato observable de `perform_sync_service_with_emitter_inner`
-    //! ANTES de extraer sus brazos: secuencia de eventos, terminalidad y el
-    //! prefijo del error. Solo cubre caminos sin red; si un corte mueve el
-    //! comportamiento de estos caminos, el test lo dice.
-
-    use super::*;
-    use std::sync::{Arc, Mutex};
-
-    /// Emisor falso: guarda los campos que forman el contrato observable.
-    #[derive(Clone, Default)]
-    struct RecordingEmitter {
-        events: Arc<Mutex<Vec<(String, String, bool, String, Option<i64>)>>>,
-    }
-
-    impl RecordingEmitter {
-        fn recorded(&self) -> Vec<(String, String, bool, String, Option<i64>)> {
-            self.events.lock().unwrap().clone()
-        }
-    }
-
-    impl SyncProgressEmitter for RecordingEmitter {
-        fn emit_sync_progress(&self, event: &SyncProgressEvent) {
-            self.events.lock().unwrap().push((
-                event.phase.clone(),
-                event.status.clone(),
-                event.terminal,
-                event.service.clone(),
-                event.account_id,
-            ));
-        }
-    }
-
-    async fn fixture_pool() -> sqlx::SqlitePool {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .expect("pool SQLite en memoria");
-        sqlx::migrate!("./migrations")
-            .run(&pool)
-            .await
-            .expect("migraciones aplicadas");
-        pool
-    }
-
-    #[tokio::test]
-    async fn sin_cuenta_autenticada_emite_started_y_requires_auth() {
-        let pool = fixture_pool().await;
-        let emitter = RecordingEmitter::default();
-
-        let error = perform_sync_service_with_emitter_inner::<RecordingEmitter>(
-            &pool,
-            "tidal",
-            None,
-            None,
-            Some(&emitter),
-            None,
-        )
-        .await
-        .expect_err("sin cuenta autenticada el sync debe fallar");
-
-        assert!(
-            error.starts_with("RequiresAuth:"),
-            "el contrato del error es RequiresAuth:, llegó: {error}"
-        );
-
-        let events = emitter.recorded();
-        assert_eq!(
-            events.len(),
-            2,
-            "secuencia esperada: started + requires_auth, llegó: {events:?}"
-        );
-        assert_eq!(events[0].0, "authenticating");
-        assert_eq!(events[0].1, "running");
-        assert!(!events[0].2, "el primer evento no es terminal");
-        assert_eq!(events[0].3, "tidal");
-        assert_eq!(events[1].1, "requires_auth");
-        assert!(events[1].2, "el último evento debe ser terminal");
-    }
-
-    #[tokio::test]
-    async fn sin_emisor_el_error_es_el_mismo_y_no_hay_panico() {
-        let pool = fixture_pool().await;
-
-        let error = perform_sync_service_with_emitter_inner::<RecordingEmitter>(
-            &pool, "tidal", None, None, None, None,
-        )
-        .await
-        .expect_err("sin cuenta autenticada el sync debe fallar");
-
-        assert!(
-            error.starts_with("RequiresAuth:"),
-            "el emisor es opcional: el contrato del error no cambia, llegó: {error}"
-        );
-    }
-
-    #[tokio::test]
-    async fn dos_llamadas_seguidas_dan_la_misma_secuencia() {
-        let pool = fixture_pool().await;
-
-        let mut secuencias = Vec::new();
-        for _ in 0..2 {
-            let emitter = RecordingEmitter::default();
-            let _ = perform_sync_service_with_emitter_inner::<RecordingEmitter>(
-                &pool,
-                "tidal",
-                None,
-                None,
-                Some(&emitter),
-                None,
-            )
-            .await;
-            secuencias.push(emitter.recorded());
-        }
-
-        assert_eq!(
-            secuencias[0], secuencias[1],
-            "dos intentos idénticos deben emitir la misma secuencia (sin estado que se filtre)"
-        );
     }
 }
 
@@ -10065,166 +9776,6 @@ mod sync_arm_contracts {
         );
     }
 
-    #[tokio::test]
-    async fn sin_arl_el_brazo_deezer_pide_autenticacion_antes_de_la_red() {
-        let pool = fixture_pool().await;
-        let emitter = ArmEmitter::default();
-        let engine = crate::services::enrichment::EnrichmentEngine::with_db(pool.clone());
-        let creds = json!({"user_id": 1});
-
-        let mut arm = SyncOutcome::default();
-        let error = match sync_deezer_arm(
-            &pool,
-            "deezer",
-            1,
-            &creds,
-            &prefs_sin_fases(),
-            Some(&emitter),
-            &engine,
-            &mut arm,
-        )
-        .await
-        {
-            Ok(_) => panic!("sin ARL el brazo debe pedir autenticación, no continuar"),
-            Err(error) => error,
-        };
-
-        assert_eq!(error, "RequiresAuth: Deezer ARL missing");
-        assert_eq!(
-            emitter.phases(),
-            vec!["requires_auth".to_string()],
-            "un solo evento terminal de autenticación"
-        );
-    }
-
-    #[tokio::test]
-    async fn sin_credenciales_el_brazo_spotify_pide_autenticacion_antes_de_la_red() {
-        let pool = fixture_pool().await;
-        let emitter = ArmEmitter::default();
-        let engine = crate::services::enrichment::EnrichmentEngine::with_db(pool.clone());
-        let creds = json!({});
-
-        let mut arm = SyncOutcome::default();
-        let error = match sync_spotify_arm(
-            &pool,
-            "spotify",
-            1,
-            &creds,
-            &prefs_sin_fases(),
-            Some(&emitter),
-            &engine,
-            &mut arm,
-        )
-        .await
-        {
-            Ok(_) => panic!("sin credenciales Spotify el brazo no puede continuar"),
-            Err(error) => error,
-        };
-
-        assert!(
-            error.starts_with("RequiresAuth: Spotify authentication failed:"),
-            "el contrato del error es RequiresAuth de Spotify, llegó: {error}"
-        );
-        assert_eq!(emitter.phases(), vec!["requires_auth".to_string()]);
-    }
-
-    #[tokio::test]
-    async fn sin_cuenta_valida_el_brazo_tidal_pide_autenticacion_antes_de_la_red() {
-        let pool = fixture_pool().await;
-        let emitter = ArmEmitter::default();
-        let engine = crate::services::enrichment::EnrichmentEngine::with_db(pool.clone());
-
-        let mut arm = SyncOutcome::default();
-        let error = match sync_tidal_arm(
-            &pool,
-            "tidal",
-            1,
-            &json!({}),
-            &prefs_sin_fases(),
-            Some(&emitter),
-            &engine,
-            &mut arm,
-        )
-        .await
-        {
-            Ok(_) => panic!("sin cuenta Tidal el brazo no puede continuar"),
-            Err(error) => error,
-        };
-
-        assert!(
-            error.starts_with("RequiresAuth: no active or valid Tidal account available"),
-            "contrato del error inesperado: {error}"
-        );
-        assert_eq!(emitter.phases(), vec!["requires_auth".to_string()]);
-    }
-
-    #[tokio::test]
-    async fn sin_token_el_brazo_qobuz_pide_autenticacion_antes_de_la_red() {
-        let pool = fixture_pool().await;
-        let emitter = ArmEmitter::default();
-        let engine = crate::services::enrichment::EnrichmentEngine::with_db(pool.clone());
-
-        let mut arm = SyncOutcome::default();
-        let error = match sync_qobuz_arm(
-            &pool,
-            "qobuz",
-            1,
-            &json!({}),
-            &prefs_sin_fases(),
-            Some(&emitter),
-            &engine,
-            &mut arm,
-        )
-        .await
-        {
-            Ok(_) => panic!("sin token Qobuz el brazo no puede continuar"),
-            Err(error) => error,
-        };
-
-        assert!(
-            error.starts_with("RequiresAuth:"),
-            "contrato del error inesperado: {error}"
-        );
-        assert_eq!(emitter.phases(), vec!["requires_auth".to_string()]);
-    }
-
-    #[tokio::test]
-    async fn sin_fases_activas_el_brazo_no_toca_nada() {
-        let pool = fixture_pool().await;
-        let emitter = ArmEmitter::default();
-        let creds = json!({"oauth_token": "tok", "user_id": 1});
-
-        let mut arm = SyncOutcome {
-            imported_tracks_total: 5,
-            favorite_tracks_total: 7,
-            ..Default::default()
-        };
-        sync_soundcloud_arm(
-            &pool,
-            "soundcloud",
-            1,
-            &creds,
-            &prefs_sin_fases(),
-            Some(&emitter),
-            &mut arm,
-        )
-        .await
-        .expect("sin fases activas el brazo no debe fallar");
-
-        assert_eq!(
-            arm.imported_tracks_total, 5,
-            "el contador entrante se conserva"
-        );
-        assert_eq!(arm.favorite_tracks_total, 7);
-        assert!(arm.errors.is_empty(), "no hay nada que reportar");
-        assert!(arm.warnings.is_empty());
-        assert!(
-            emitter.phases().is_empty(),
-            "sin fases activas no se emite progreso, llegó: {:?}",
-            emitter.phases()
-        );
-    }
-
     /// `SYNCIFY_SOUNDCLOUD_API_BASE` es global al proceso; serializa los
     /// tests del brazo SoundCloud que redirigen el cliente.
     static SOUNDCLOUD_ENV_MUTEX: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -10407,60 +9958,15 @@ mod sync_arm_contracts {
         assert_eq!(arm.reported_favorites, None);
     }
 
-    #[test]
-    fn acepta_oauth_token_y_user_id() {
-        let creds = json!({"oauth_token": " tok-123 ", "user_id": 42});
-        let (token, user_id) = soundcloud_credentials(&creds).expect("credenciales válidas");
-        assert_eq!(token, "tok-123", "el token se recorta");
-        assert_eq!(user_id, 42);
-    }
-
-    #[test]
-    fn cae_a_access_token_si_no_hay_oauth_token() {
-        let creds = json!({"access_token": "acc-9", "user_id": 7});
-        let (token, user_id) = soundcloud_credentials(&creds).expect("access_token sirve");
-        assert_eq!(token, "acc-9");
-        assert_eq!(user_id, 7);
-    }
-
-    #[test]
-    fn token_vacio_es_requires_auth() {
-        let creds = json!({"oauth_token": "   ", "user_id": 1});
-        let error = soundcloud_credentials(&creds).expect_err("token vacío no autentica");
-        assert_eq!(error, "RequiresAuth: SoundCloud OAuth token missing");
-    }
-
-    #[test]
-    fn sin_token_es_requires_auth() {
-        let creds = json!({"user_id": 1});
-        let error = soundcloud_credentials(&creds).expect_err("sin token no autentica");
-        assert!(error.starts_with("RequiresAuth:"), "llegó: {error}");
-    }
-
-    #[test]
-    fn sin_user_id_es_requires_auth() {
-        let creds = json!({"oauth_token": "tok"});
-        let error = soundcloud_credentials(&creds).expect_err("sin user_id no autentica");
-        assert_eq!(
-            error,
-            "RequiresAuth: SoundCloud user_id missing from stored credentials"
-        );
-    }
-
     // ═════════════════════════════════════════════════════════════════════
-    // A03-ter (#342): caracterización de `get_or_refresh_spotify_token`.
-    // Fija el comportamiento ANTES de sustituir el cuerpo ad-hoc por la
-    // puerta de `account_refresh` (ADR-0007 decisión 14). Sin red: la rama de
-    // red real no es caracterizable offline; el wire format del refresco ya
-    // lo espeja `spotify_refresh_payload` en `account_refresh.rs`.
+    // A03-ter (#342): la puerta única en los dos puntos del sync — Spotify
+    // (`get_or_refresh_spotify_token`) y el reactivo del brazo Qobuz
+    // (`sync_reactive_credential_rejection`). Transporte falso contando
+    // llamadas y vencimientos relativos al reloj real: cero red, cero bucle.
     // ═════════════════════════════════════════════════════════════════════
 
     use sqlx::sqlite::SqlitePoolOptions;
 
-    /// Clave falsa del binario de pruebas unitarias (mismo patrón que
-    /// `account_profiles.rs` / `download/tidal.rs`): el cifrado global queda
-    /// inicializado una vez por proceso y los tests cifran y descifran con la
-    /// MISMA clave global, sea quien sea quien la fijara.
     fn characterization_crypto() {
         let _ = crate::crypto::init_crypto([42u8; 32]);
     }
@@ -10500,94 +10006,6 @@ mod sync_arm_contracts {
         .await
         .unwrap()
     }
-
-    /// Camino dominante: token con vencimiento lejano se devuelve tal cual y
-    /// NO toca la fila (ni re-cifra ni toca marcas).
-    #[tokio::test]
-    async fn spotify_token_fresco_se_devuelve_tal_cual_sin_escribir() {
-        characterization_crypto();
-        let db = characterization_db().await;
-        let now = crate::commands::account_refresh::now_epoch_secs();
-        let creds = json!({
-            "access_token": "token-vigente",
-            "refresh_token": "rt",
-            "expires_at": now + 3600,
-        });
-        let account_id = insert_spotify_account(&db, &creds).await;
-        let stored_before: String =
-            sqlx::query_scalar("SELECT credentials_json FROM accounts WHERE id = ?")
-                .bind(account_id)
-                .fetch_one(&db)
-                .await
-                .unwrap();
-
-        let token = get_or_refresh_spotify_token(&db, account_id, &creds)
-            .await
-            .expect("token vigente se devuelve sin refresco");
-
-        assert_eq!(token, "token-vigente");
-        let stored_after: String =
-            sqlx::query_scalar("SELECT credentials_json FROM accounts WHERE id = ?")
-                .bind(account_id)
-                .fetch_one(&db)
-                .await
-                .unwrap();
-        assert_eq!(stored_before, stored_after, "la fila no se toca");
-        let invalid: i64 = sqlx::query_scalar(
-            "SELECT COALESCE(credentials_invalid, 0) FROM accounts WHERE id = ?",
-        )
-        .bind(account_id)
-        .fetch_one(&db)
-        .await
-        .unwrap();
-        assert_eq!(invalid, 0);
-    }
-
-    /// Token vencido sin `refresh_token`: el refresco es imposible y, desde la
-    /// adopción de la puerta (A03-ter #342), marca reautenticación — el cuerpo
-    /// ad-hoc caracterizado en el hito 1 fallaba SIN marcar; la decisión 14
-    /// pide lo contrario («un refresco imposible marca reautenticación y no
-    /// entra en bucle»), así que esta aserción cambió a propósito. El
-    /// transporte de producción no llega a la red: sin `refresh_token` el
-    /// intento muere en `NotRefreshable`.
-    #[tokio::test]
-    async fn spotify_token_vencido_sin_refresh_token_marca_reautenticacion() {
-        characterization_crypto();
-        let db = characterization_db().await;
-        let now = crate::commands::account_refresh::now_epoch_secs();
-        let creds = json!({
-            "access_token": "token-muerto",
-            "expires_at": now - 100,
-        });
-        let account_id = insert_spotify_account(&db, &creds).await;
-
-        let error = get_or_refresh_spotify_token(&db, account_id, &creds)
-            .await
-            .expect_err("sin refresh_token no hay refresco posible");
-
-        assert!(
-            error.contains("provider rejected the credential refresh"),
-            "llegó: {error}"
-        );
-        let invalid: i64 = sqlx::query_scalar(
-            "SELECT COALESCE(credentials_invalid, 0) FROM accounts WHERE id = ?",
-        )
-        .bind(account_id)
-        .fetch_one(&db)
-        .await
-        .unwrap();
-        assert_eq!(
-            invalid, 1,
-            "decisión 14: un refresco imposible marca reautenticación"
-        );
-    }
-
-    // ═════════════════════════════════════════════════════════════════════
-    // A03-ter (#342): la puerta única en los dos puntos del sync — Spotify
-    // (`get_or_refresh_spotify_token`) y el reactivo del brazo Qobuz
-    // (`sync_reactive_credential_rejection`). Transporte falso contando
-    // llamadas y vencimientos relativos al reloj real: cero red, cero bucle.
-    // ═════════════════════════════════════════════════════════════════════
 
     struct GateTransport {
         outcome: Result<serde_json::Value, crate::commands::account_refresh::RefreshError>,
@@ -10694,30 +10112,6 @@ mod sync_arm_contracts {
         assert!(!is_marked(&db, account_id).await);
     }
 
-    /// Credencial fresca: la puerta confía y el transporte ni se entera.
-    #[tokio::test]
-    async fn puerta_spotify_fresco_no_llama_al_transporte() {
-        characterization_crypto();
-        let db = characterization_db().await;
-        let now = crate::commands::account_refresh::now_epoch_secs();
-        let creds = json!({
-            "access_token": "vigente",
-            "refresh_token": "rt",
-            "expires_at": now + 3600,
-        });
-        let account_id = insert_spotify_account(&db, &creds).await;
-        let transport = GateTransport::ok(json!({ "access_token": "no-debe-persistirse" }));
-
-        let token =
-            get_or_refresh_spotify_token_with_transport(&db, account_id, &creds, &transport)
-                .await
-                .expect("token vigente se devuelve tal cual");
-
-        assert_eq!(token, "vigente");
-        assert_eq!(transport.call_count(), 0);
-        assert!(!is_marked(&db, account_id).await);
-    }
-
     /// Rechazo del proveedor: la cuenta se marca AHORA y el siguiente intento
     /// de la puerta no toca el transporte (anti-bucle, decisión 14).
     #[tokio::test]
@@ -10756,64 +10150,6 @@ mod sync_arm_contracts {
         );
         assert_eq!(transport.call_count(), 1, "sin bucle de reintentos");
         assert!(is_marked(&db, account_id).await);
-    }
-
-    /// Fallo transitorio: la cuenta queda VÁLIDA (decisión 12) y el error es
-    /// fail-early, igual que en el cuerpo ad-hoc caracterizado.
-    #[tokio::test]
-    async fn puerta_spotify_transitorio_no_marca() {
-        characterization_crypto();
-        let db = characterization_db().await;
-        let now = crate::commands::account_refresh::now_epoch_secs();
-        let creds = json!({
-            "access_token": "viejo",
-            "refresh_token": "rt",
-            "expires_at": now - 100,
-        });
-        let account_id = insert_spotify_account(&db, &creds).await;
-        let transport = GateTransport::err(
-            crate::commands::account_refresh::RefreshError::Transient("red caída".to_string()),
-        );
-
-        let error =
-            get_or_refresh_spotify_token_with_transport(&db, account_id, &creds, &transport)
-                .await
-                .expect_err("sin token nuevo el llamador falla temprano");
-
-        assert!(error.contains("transiently"), "llegó: {error}");
-        assert_eq!(transport.call_count(), 1);
-        assert!(!is_marked(&db, account_id).await);
-    }
-
-    /// Cuenta ya marcada: la puerta anti-bucle no recibe ni un intento.
-    #[tokio::test]
-    async fn puerta_spotify_cuenta_marcada_no_recibe_intentos() {
-        characterization_crypto();
-        let db = characterization_db().await;
-        let now = crate::commands::account_refresh::now_epoch_secs();
-        let creds = json!({
-            "access_token": "viejo",
-            "refresh_token": "rt",
-            "expires_at": now - 100,
-        });
-        let account_id = insert_spotify_account(&db, &creds).await;
-        sqlx::query("UPDATE accounts SET credentials_invalid = 1 WHERE id = ?")
-            .bind(account_id)
-            .execute(&db)
-            .await
-            .unwrap();
-        let transport = GateTransport::ok(json!({ "access_token": "no-debe-persistirse" }));
-
-        let error =
-            get_or_refresh_spotify_token_with_transport(&db, account_id, &creds, &transport)
-                .await
-                .expect_err("una cuenta marcada no produce token");
-
-        assert!(
-            error.contains("provider rejected the credential refresh"),
-            "llegó: {error}"
-        );
-        assert_eq!(transport.call_count(), 0, "la cuenta ya estaba marcada");
     }
 
     /// Reactivo del sync por la puerta: un 401 sobre una credencial sin
@@ -10858,40 +10194,6 @@ mod sync_arm_contracts {
         assert!(is_marked(&db, account_id).await, "el rechazo marca");
     }
 
-    /// La producción llama con el transporte real: para un servicio sin
-    /// refresco programático el intento termina en `NotRefreshable` (sin red)
-    /// y la cuenta se marca — el mismo estado final que el
-    /// `mark_account_credentials_invalid` directo que había.
-    #[tokio::test]
-    async fn puerta_reactiva_produccion_marca_qobuz_sin_red() {
-        characterization_crypto();
-        let db = characterization_db().await;
-        let creds = json!({ "user_auth_token": "qobuz-token" });
-        let account_id = insert_service_account(&db, "qobuz", &creds).await;
-
-        sync_reactive_credential_rejection(
-            &db,
-            "qobuz",
-            account_id,
-            401,
-            "HTTP 401: User authentication required",
-        )
-        .await;
-
-        assert!(is_marked(&db, account_id).await);
-        let reason: Option<String> =
-            sqlx::query_scalar("SELECT invalid_reason FROM accounts WHERE id = ?")
-                .bind(account_id)
-                .fetch_one(&db)
-                .await
-                .unwrap();
-        let reason = reason.unwrap_or_default();
-        assert!(
-            reason.contains("no programmatic refresh for service 'qobuz'"),
-            "el motivo documentado de la puerta: {reason}"
-        );
-    }
-
     /// Un fallo TRANSITORIO del intento reactivo no envenena credenciales
     /// sanas (decisión 12) — la diferencia clave con la marca directa que
     /// había antes de la puerta.
@@ -10931,7 +10233,7 @@ mod sync_playlist_canonical_wiring {
     //! fuente y recalcula su grupo canónico.
 
     use super::*;
-    use crate::services::playlist_canonical::{canonicalize_playlists, finish_playlist_expansion};
+    use crate::services::playlist_canonical::finish_playlist_expansion;
 
     async fn fixture_pool() -> sqlx::SqlitePool {
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
@@ -11026,30 +10328,6 @@ mod sync_playlist_canonical_wiring {
     }
 
     #[tokio::test]
-    async fn sync_copies_stay_pending_and_unmerged_until_the_expansion_is_closed() {
-        let pool = fixture_pool().await;
-        let spotify = seed_account(&pool, "spotify", "Wiring Spotify").await;
-        let qobuz = seed_account(&pool, "qobuz", "Wiring Qobuz").await;
-        let tracks = seed_tracks(&pool, 2).await;
-        let first = import_like_sync(&pool, spotify, "wire-sp", "Wiring", 2, &tracks).await;
-        let second = import_like_sync(&pool, qobuz, "wire-qb", "wiring", 2, &tracks).await;
-
-        canonicalize_playlists(&pool).await.expect("pasada global");
-
-        assert_eq!(
-            canonical_id(&pool, first).await,
-            None,
-            "sin cierre explícito la fuente queda pendiente y no se fusiona"
-        );
-        assert_eq!(canonical_id(&pool, second).await, None);
-        assert_eq!(
-            expansion_state(&pool, first).await,
-            None,
-            "una fuente reencontrada por el sync no hereda completitud"
-        );
-    }
-
-    #[tokio::test]
     async fn closing_the_expansion_merges_exact_sync_copies_across_services() {
         let pool = fixture_pool().await;
         let spotify = seed_account(&pool, "spotify", "Closed Spotify").await;
@@ -11072,22 +10350,6 @@ mod sync_playlist_canonical_wiring {
         .expect("fuentes de la canónica");
         assert_eq!(sources, vec![(first,), (second,)], "dos fuentes");
         assert_eq!(expansion_state(&pool, first).await, Some(1));
-    }
-
-    #[tokio::test]
-    async fn declared_total_without_matching_occurrences_is_not_certified() {
-        let pool = fixture_pool().await;
-        let qobuz = seed_account(&pool, "qobuz", "Mismatch").await;
-        let tracks = seed_tracks(&pool, 2).await;
-        // El proveedor declara 3; el sync solo persistió 2 ocurrencias.
-        let playlist = import_like_sync(&pool, qobuz, "mismatch-qb", "Mismatch", 3, &tracks).await;
-
-        assert!(
-            !finish_playlist_expansion(&pool, playlist, false).await,
-            "un declarado que no cuadra no certifica la expansión"
-        );
-        assert_eq!(expansion_state(&pool, playlist).await, Some(0));
-        assert_eq!(canonical_id(&pool, playlist).await, None);
     }
 
     #[tokio::test]

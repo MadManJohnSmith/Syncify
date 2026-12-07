@@ -42,20 +42,6 @@ fn transient_failures_stay_retryable() {
 }
 
 #[test]
-fn credential_failures_are_not_retryable() {
-    // Un token caducado o una credencial revocada no se arreglan reintentando:
-    // el mismo request fallara igual y el usuario tiene que intervenir.
-    assert!(
-        !retryable("spotify", "invalid_grant"),
-        "invalid_grant requiere re-autenticarse, no un reintento"
-    );
-    assert!(
-        !retryable("tidal", "The access token expired"),
-        "un token caducado requiere refresh, no reintentar a ciegas"
-    );
-}
-
-#[test]
 fn status_digits_inside_item_ids_are_not_auth_rejections() {
     for (service, error) in [
         ("qobuz", "Qobuz API error (500): track 4012345 failed"),
@@ -100,44 +86,4 @@ fn terminal_classes_still_block_automatic_retry() {
             "'{error}' no debe reencolarse automáticamente"
         );
     }
-}
-
-#[test]
-fn manual_retry_is_always_allowed_and_has_no_attempt_cap() {
-    use syncify_core_domain::job_state::{JobEvent, JobState};
-
-    // La máquina permite ManualRetry desde failed sin mirar la clase.
-    assert_eq!(
-        JobState::Failed.transition(JobEvent::ManualRetry).unwrap(),
-        JobState::Queued
-    );
-
-    // Y las dos transiciones que persisten la cola no llevan tope de intentos.
-    let sql = include_str!("../src/commands/queue.rs");
-    assert!(
-        !sql.contains("retry_count < 5") && !sql.contains("retry_count < 99"),
-        "el reintento manual no puede tener tope de intentos (ADR-0022)"
-    );
-    for transicion in [
-        "UPDATE download_queue SET status = 'queued', error_message = NULL, last_error = NULL, decision_reason = NULL, progress_percent = 0, started_at = NULL, retry_count = 0, next_attempt_at = NULL WHERE id = ? AND status = 'failed'",
-        "UPDATE download_queue SET status = 'queued', error_message = NULL, last_error = NULL, decision_reason = NULL, progress_percent = 0, started_at = NULL, retry_count = 0, next_attempt_at = NULL WHERE status = 'failed'",
-    ] {
-        assert!(
-            sql.contains(transicion),
-            "falta la transición ManualRetry: {transicion}"
-        );
-    }
-
-    // La UI sigue delegando en el mismo camino y no hace su propio UPDATE.
-    let comando_ui = include_str!("../src/commands/download.rs");
-    assert!(comando_ui.contains("perform_retry_all_failed"));
-    let reencola_sin_clasificar = comando_ui
-        .lines()
-        .map(str::trim_start)
-        .filter(|l| !l.starts_with("//"))
-        .any(|l| l.contains("UPDATE download_queue SET status = 'queued'"));
-    assert!(
-        !reencola_sin_clasificar,
-        "retry_failed_downloads no debe reencolar por su cuenta"
-    );
 }

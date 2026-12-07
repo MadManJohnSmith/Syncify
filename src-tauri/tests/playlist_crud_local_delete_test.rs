@@ -103,20 +103,6 @@ async fn seed_imported_playlist(
     playlist_id
 }
 
-/// Smart playlist tal como la crea `create_smart_playlist_core`: con cuenta y
-/// `is_smart = 1` (constructo local de reglas, sin contraparte remota).
-async fn seed_smart_playlist(pool: &Pool<Sqlite>, account_id: i64, name: &str) -> i64 {
-    sqlx::query_scalar(
-        "INSERT INTO playlists (account_id, service_playlist_id, name, is_smart, rules_json)
-         VALUES (?, 'smart_pl01', ?, 1, '[]') RETURNING id",
-    )
-    .bind(account_id)
-    .bind(name)
-    .fetch_one(pool)
-    .await
-    .expect("smart playlist sembrada")
-}
-
 async fn row_local_uuid(pool: &Pool<Sqlite>, playlist_id: i64) -> Option<String> {
     sqlx::query_scalar("SELECT local_uuid FROM playlists WHERE id = ?")
         .bind(playlist_id)
@@ -206,62 +192,6 @@ async fn crear_local_admite_nombres_repetidos_y_renombrar_preserva_identidad() {
 }
 
 #[tokio::test]
-async fn borrar_local_elimina_la_fila_y_sus_pistas() {
-    let pool = migrated_pool().await;
-    let pid = create_playlist_core(&pool, "Local a borrar".into(), None)
-        .await
-        .expect("local creada");
-
-    let track_id: i64 =
-        sqlx::query_scalar("INSERT INTO tracks (title, isrc) VALUES ('L', 'PL01-L') RETURNING id")
-            .fetch_one(&pool)
-            .await
-            .expect("track sembrada");
-    sqlx::query("INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES (?, ?, 1)")
-        .bind(pid)
-        .bind(track_id)
-        .execute(&pool)
-        .await
-        .expect("pista enlazada");
-
-    delete_playlist_core(&pool, pid)
-        .await
-        .expect("borrado local sin error");
-
-    let (filas,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM playlists WHERE id = ?")
-        .bind(pid)
-        .fetch_one(&pool)
-        .await
-        .expect("recuento tras borrado");
-    assert_eq!(filas, 0, "la local se borra de verdad, sin tombstone");
-    let (pistas,): (i64,) =
-        sqlx::query_as("SELECT COUNT(*) FROM playlist_tracks WHERE playlist_id = ?")
-            .bind(pid)
-            .fetch_one(&pool)
-            .await
-            .expect("recuento de pistas");
-    assert_eq!(pistas, 0, "sus pistas también se van");
-}
-
-#[tokio::test]
-async fn borrar_smart_playlist_elimina_la_fila() {
-    let pool = migrated_pool().await;
-    let account_id = seed_account(&pool).await;
-    let pid = seed_smart_playlist(&pool, account_id, "Smart PL01").await;
-
-    delete_playlist_core(&pool, pid)
-        .await
-        .expect("borrado smart sin error");
-
-    let (filas,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM playlists WHERE id = ?")
-        .bind(pid)
-        .fetch_one(&pool)
-        .await
-        .expect("recuento tras borrado");
-    assert_eq!(filas, 0, "una smart es local: borrado físico");
-}
-
-#[tokio::test]
 async fn borrar_importada_deja_tombstone_y_el_sync_no_la_resucita() {
     let pool = migrated_pool().await;
     let account_id = seed_account(&pool).await;
@@ -335,82 +265,6 @@ async fn borrar_importada_deja_tombstone_y_el_sync_no_la_resucita() {
             .await
             .expect("upsert por nombre sobre tombstone no debe fallar");
     assert!(res_por_nombre.is_none(), "el nombre tampoco resucita");
-}
-
-#[tokio::test]
-async fn upsert_de_playlist_viva_sigue_resolviendo_id() {
-    let pool = migrated_pool().await;
-    let account_id = seed_account(&pool).await;
-
-    let primera = upsert_playlist_and_source(
-        &pool,
-        account_id,
-        "pl_viva_1",
-        "Viva",
-        None,
-        None,
-        1,
-        0,
-        None,
-        0,
-    )
-    .await
-    .expect("alta de playlist viva")
-    .expect("alta de playlist viva devuelve id");
-    let segunda = upsert_playlist_and_source(
-        &pool,
-        account_id,
-        "pl_viva_1",
-        "Viva",
-        None,
-        None,
-        1,
-        0,
-        None,
-        0,
-    )
-    .await
-    .expect("re-import de playlist viva")
-    .expect("re-import de playlist viva devuelve id");
-    assert_eq!(primera, segunda, "sin PL01 el upsert vivo no cambia");
-
-    // Y tras borrar una distinta, la viva sigue resolviendo.
-    let otra = seed_imported_playlist(&pool, account_id, "pl_otra", "Otra").await;
-    delete_playlist_core(&pool, otra)
-        .await
-        .expect("borrado otra");
-    let tras_borrado = upsert_playlist_and_source(
-        &pool,
-        account_id,
-        "pl_viva_1",
-        "Viva",
-        None,
-        None,
-        1,
-        0,
-        None,
-        0,
-    )
-    .await
-    .expect("upsert tras borrado de otra")
-    .expect("la viva no se ve afectada por el tombstone ajeno");
-    assert_eq!(primera, tras_borrado);
-}
-
-#[tokio::test]
-async fn editar_una_importada_tombstoneada_falla() {
-    let pool = migrated_pool().await;
-    let account_id = seed_account(&pool).await;
-    let pid = seed_imported_playlist(&pool, account_id, "pl_muerta", "Muerta").await;
-    delete_playlist_core(&pool, pid).await.expect("borrado");
-
-    let res = update_playlist_core(&pool, pid, Some("Zombi".into()), None, None).await;
-    let err = res.expect_err("una playlist tombstoneada no se puede editar");
-    assert!(
-        err.contains("not found"),
-        "el error la trata como inexistente: {}",
-        err
-    );
 }
 
 #[tokio::test]

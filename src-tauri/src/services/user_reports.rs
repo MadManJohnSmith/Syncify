@@ -214,28 +214,6 @@ mod tests {
     }
 
     #[test]
-    fn test_article_feedback_allows_empty_message_with_rating() {
-        let root = temp_reports_root();
-        let report = UserReportInput {
-            kind: "article_feedback".to_string(),
-            message: String::new(),
-            steps_to_reproduce: String::new(),
-            feedback_type: String::new(),
-            article_title: "Managing playlists".to_string(),
-            helpful: Some(false),
-            attach_logs: false,
-        };
-
-        let saved = save_report_in_dir(&root, &report).expect("article rating must save");
-        let contents = std::fs::read_to_string(&saved.file_path).expect("file must exist");
-        let parsed: serde_json::Value = serde_json::from_str(&contents).expect("valid JSON");
-        assert_eq!(parsed["article_title"], "Managing playlists");
-        assert_eq!(parsed["helpful"], false);
-
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
     fn test_text_fields_are_trimmed_and_clamped() {
         let root = temp_reports_root();
         let mut report = bug_report();

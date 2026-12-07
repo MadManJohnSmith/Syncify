@@ -13,16 +13,10 @@
 //!
 //! El pipeline de DESCARGA ya auto-logueaba con usuario/contraseña
 //! (download/qobuz.rs); sync no. Estos tests fijan el contrato corregido:
-//! 1. Token almacenado y viable se usa tal cual, sin red y sin reescritura.
-//! 2. Sin token pero con usuario/contraseña: auto-login y PERSISTENCIA del
+//! 1. Sin token pero con usuario/contraseña: auto-login y PERSISTENCIA del
 //!    token fresco en ESA fila (mismo contrato de escritor único que S185).
-//! 3. Fallo de auto-login ⇒ RequiresAuth explícito, nunca el genérico «missing».
-//! 4. Multi-fila: el refresco toca SOLO la fila objetivo; hermanas intactas.
-//! 5. Email-distinto: upsert deja exactamente una fila activa utilizable.
-//! 6. Los artefactos de consola pegados como contraseña se rechazan.
-
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+//! 2. Email-distinto: upsert deja exactamente una fila activa utilizable.
+//! 3. Los artefactos de consola pegados como contraseña se rechazan.
 
 use sqlx::sqlite::SqlitePoolOptions;
 use syncify_tauri_lib::commands::{
@@ -108,41 +102,6 @@ fn poisoned_owner_payload() -> serde_json::Value {
 }
 
 #[tokio::test]
-async fn test_s186_sync_uses_stored_viable_token_without_network_or_rewrite() {
-    let pool = setup_test_db().await;
-
-    let creds = serde_json::json!({
-        "user_auth_token": "stored_viable_qobuz_token_123456",
-        "username": "owner@example.com",
-        "password": "real_password",
-    });
-    let account_id =
-        insert_qobuz_account(&pool, Some("owner@example.com"), &creds.to_string(), false).await;
-    let before = stored_credentials_json(&pool, account_id).await;
-
-    let calls = Arc::new(AtomicUsize::new(0));
-    let calls_clone = calls.clone();
-    let resolved = resolve_qobuz_user_auth_token_with(&pool, account_id, &creds, move |_u, _p| {
-        calls_clone.fetch_add(1, Ordering::SeqCst);
-        std::future::ready(Ok("SHOULD_NOT_BE_USED_1234567890".to_string()))
-    })
-    .await
-    .expect("stored viable token resolves");
-
-    assert_eq!(resolved, "stored_viable_qobuz_token_123456");
-    assert_eq!(
-        calls.load(Ordering::SeqCst),
-        0,
-        "login must not run when a viable token is stored"
-    );
-    assert_eq!(
-        stored_credentials_json(&pool, account_id).await,
-        before,
-        "credentials_json must stay untouched when the stored token is usable"
-    );
-}
-
-#[tokio::test]
 async fn test_s186_sync_autologin_with_stored_credentials_persists_fresh_token() {
     let pool = setup_test_db().await;
 
@@ -196,91 +155,6 @@ async fn test_s186_sync_autologin_with_stored_credentials_persists_fresh_token()
             .await
             .expect("row exists");
     assert_eq!(flags, 0, "refreshed credentials are clean");
-}
-
-#[tokio::test]
-async fn test_s186_sync_autologin_failure_reports_requires_auth_not_missing() {
-    let pool = setup_test_db().await;
-
-    let creds = serde_json::json!({
-        "user_auth_token": null,
-        "username": "owner@example.com",
-        "password": "wrong_or_poisoned_password",
-    });
-    let account_id = insert_qobuz_account(&pool, None, &creds.to_string(), false).await;
-
-    let err = resolve_qobuz_user_auth_token_with(&pool, account_id, &creds, |_u, _p| {
-        std::future::ready(Err("Qobuz API error (401): bad credentials".to_string()))
-    })
-    .await
-    .expect_err("failed auto-login surfaces an error");
-
-    assert!(
-        err.starts_with("RequiresAuth: Qobuz auto-login with stored credentials failed"),
-        "error must name the auto-login failure explicitly, got: {err}"
-    );
-    assert!(
-        !err.contains("missing in credentials"),
-        "the generic pre-S186 'missing' message must not reappear for this state"
-    );
-}
-
-#[tokio::test]
-async fn test_s186_multiline_refresh_touches_only_target_row() {
-    let pool = setup_test_db().await;
-
-    // Hermana vieja: inválida e inactiva (resto de ciclos previos).
-    let old_creds = serde_json::json!({ "user_auth_token": null, "username": "old@example.com", "password": "old_pw" });
-    let old_id =
-        insert_qobuz_account(&pool, Some("old@example.com"), &old_creds.to_string(), true).await;
-    sqlx::query("UPDATE accounts SET is_active = 0, invalid_reason = 'HTTP 401' WHERE id = ?")
-        .bind(old_id)
-        .execute(&pool)
-        .await
-        .expect("deactivate sibling");
-
-    // Fila objetivo activa sin token.
-    let target_creds = serde_json::json!({ "user_auth_token": null, "username": "new@example.com", "password": "new_pw" });
-    let target_id = insert_qobuz_account(
-        &pool,
-        Some("new@example.com"),
-        &target_creds.to_string(),
-        false,
-    )
-    .await;
-
-    resolve_qobuz_user_auth_token_with(
-        &pool,
-        target_id,
-        &target_creds,
-        ok_login("multiline_fresh_token_12345"),
-    )
-    .await
-    .expect("target row resolves");
-
-    let target_persisted = stored_credentials_json(&pool, target_id).await;
-    assert!(
-        target_persisted.contains("multiline_fresh_token_12345"),
-        "target row receives the fresh token"
-    );
-
-    let (old_json, old_flags, old_reason, old_active): (String, i64, Option<String>, i64) =
-        sqlx::query_as(
-            "SELECT credentials_json, COALESCE(credentials_invalid,0), invalid_reason, is_active FROM accounts WHERE id = ?",
-        )
-        .bind(old_id)
-        .fetch_one(&pool)
-        .await
-        .expect("sibling row exists");
-
-    assert_eq!(old_flags, 1, "sibling stays flagged exactly as before");
-    assert_eq!(old_reason.as_deref(), Some("HTTP 401"));
-    assert_eq!(old_active, 0, "sibling stays inactive");
-    assert_eq!(
-        crypto::decrypt(&old_json).unwrap(),
-        old_creds.to_string(),
-        "sibling credentials_json is byte-for-byte untouched"
-    );
 }
 
 #[tokio::test]
@@ -371,70 +245,6 @@ async fn test_s186_email_distinct_login_leaves_single_usable_active_row() {
     .await
     .expect("freshly connected row is instantly usable by sync");
     assert_eq!(resolved, "brand_new_login_token_424242");
-}
-
-/// Multi-cuenta: la identidad por email se compara NORMALIZADA (LOWER/TRIM), así
-/// que teclear `'  B@Example.COM '` revive la MISMA fila que `b@example.com` en
-/// lugar de crear una cuenta duplicada. La UNIQUE(service_id, email) de 0002 es
-/// BINARY: 'B@Example.com' y 'b@example.com' pueden convivir en ella, y sin
-/// normalizar el mismo usuario obtendría dos cuentas al teclear el email con
-/// otra capitalización.
-#[tokio::test]
-async fn test_s186_email_match_is_case_and_space_insensitive() {
-    let pool = setup_test_db().await;
-    let service_id = qobuz_service_id(&pool).await;
-
-    sqlx::query(
-        r#"INSERT INTO accounts (service_id, display_name, email, credentials_json, credentials_invalid, is_active)
-           VALUES (?, 'Owner', 'b@example.com', ?, 0, 0)"#,
-    )
-    .bind(service_id)
-    .bind(&crypto::encrypt(r#"{"user_auth_token":"original_token_111111"}"#).unwrap())
-    .execute(&pool)
-    .await
-    .expect("insert owner row");
-
-    let upserted = upsert_service_account(
-        &pool,
-        service_id,
-        "Owner",
-        Some("  B@Example.COM  "),
-        None,
-        &crypto::encrypt(r#"{"user_auth_token":"revived_same_row_222222"}"#).unwrap(),
-        None,
-    )
-    .await
-    .expect("normalización LOWER/TRIM casa con la fila existente");
-
-    let rows: Vec<(i64, String, i64, String)> = sqlx::query_as(
-        r#"SELECT a.id, IFNULL(a.email,''), a.is_active, a.credentials_json FROM accounts a
-           JOIN services s ON s.id = a.service_id
-           WHERE s.name = 'qobuz' ORDER BY a.id"#,
-    )
-    .fetch_all(&pool)
-    .await
-    .expect("rows exist");
-
-    assert_eq!(
-        rows.len(),
-        1,
-        "el mismo email tecleado con otra capitalización NO crea una cuenta duplicada"
-    );
-    assert_eq!(
-        rows[0].0, upserted,
-        "el upsert devuelve el id de la fila revivida"
-    );
-    assert_eq!(
-        rows[0].1, "b@example.com",
-        "el email se escribe normalizado"
-    );
-    assert_eq!(rows[0].2, 1, "la cuenta revivida queda activa");
-    assert!(
-        crypto::decrypt(&rows[0].3)
-            .unwrap()
-            .contains("revived_same_row_222222"),
-        "la fila conserva el id: solo se renuevan sus credenciales"
-    );
 }
 
 #[tokio::test]

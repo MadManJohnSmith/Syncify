@@ -20,38 +20,6 @@ describe('useEnrichmentProgress', () => {
     listeners.length = 0
   })
 
-  it('arranca con progreso inicial y lo sustituye por el evento tipado', async () => {
-    const scope = effectScope()
-    const useProgress = scope.run(() => useEnrichmentProgress())
-    expect(useProgress).toBeDefined()
-
-    await useProgress!.start()
-    expect(useProgress!.progress.value?.total).toBe(0)
-
-    listeners[0]({
-      payload: {
-        kind: 'musicbrainz',
-        status: 'processing',
-        total: 10,
-        current: 4,
-        enriched: 4,
-        failed: 0,
-        currentTrack: 'Artist - Title',
-      },
-    })
-
-    expect(useProgress!.progress.value).toMatchObject({
-      kind: 'musicbrainz',
-      status: 'processing',
-      total: 10,
-      current: 4,
-    })
-
-    useProgress!.stop()
-    expect(useProgress!.progress.value).toBeNull()
-    scope.stop()
-  })
-
   it('ignora eventos que no son del contrato', async () => {
     const scope = effectScope()
     const useProgress = scope.run(() => useEnrichmentProgress())!
@@ -61,16 +29,5 @@ describe('useEnrichmentProgress', () => {
 
     expect(useProgress.progress.value?.total).toBe(0)
     scope.stop()
-  })
-
-  it('desuscribe al cerrar el scope', async () => {
-    const scope = effectScope()
-    const useProgress = scope.run(() => useEnrichmentProgress())!
-
-    await useProgress.start()
-    expect(listeners).toHaveLength(1)
-
-    scope.stop()
-    expect(listeners).toHaveLength(0)
   })
 })

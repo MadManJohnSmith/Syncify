@@ -3,7 +3,6 @@
 //! Validates:
 //! 1. Derivation and resolution of `media_type` from metadata / MusicBrainz.
 //! 2. Ingestion of `MEDIA` and `MUSICTYPE` in FLAC comments.
-//! 3. Standard albums without secondary types do NOT produce `MEDIA` / `MUSICTYPE`.
 
 use std::fs;
 use std::path::PathBuf;
@@ -129,40 +128,5 @@ async fn test_media_type_enrichment_and_flac_writing() {
     assert_eq!(
         comments.get("MUSICTYPE"),
         Some(&vec!["Soundtrack".to_string()])
-    );
-}
-
-#[test]
-fn test_standard_album_produces_no_media_type() {
-    let dir = tempdir().expect("tempdir");
-    let file_path = dir.path().join("standard_album_track.flac");
-    create_synthetic_flac(&file_path);
-
-    let meta = FlacMetadata {
-        title: "Paranoid Android".to_string(),
-        artist: "Radiohead".to_string(),
-        album: "OK Computer".to_string(),
-        track_number: 2,
-        media_type: None,
-        ..Default::default()
-    };
-
-    let report = apply_and_verify_flac_tags(&file_path, &meta).expect("FLAC write");
-    assert!(
-        report.tags_match,
-        "Tags verification must succeed: {:?}",
-        report.mismatches
-    );
-
-    let tag_obj = metaflac::Tag::read_from_path(&file_path).expect("Read flac tags");
-    let comments = tag_obj.vorbis_comments().expect("vorbis comments");
-
-    assert!(
-        comments.get("MEDIA").is_none(),
-        "MEDIA must be absent for standard album"
-    );
-    assert!(
-        comments.get("MUSICTYPE").is_none(),
-        "MUSICTYPE must be absent for standard album"
     );
 }

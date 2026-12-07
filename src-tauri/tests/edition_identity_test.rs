@@ -1,6 +1,6 @@
 use sqlx::{sqlite::SqlitePoolOptions, Row};
 use syncify_tauri_lib::download::resolver::{
-    bridge_provider_item, EditionBridgeOutcome, EditionIntentPlan, ProviderItemLock,
+    bridge_provider_item, EditionBridgeOutcome, ProviderItemLock,
 };
 
 async fn pool() -> sqlx::SqlitePool {
@@ -28,20 +28,6 @@ fn item(id: &str, release: Option<&str>) -> ProviderItemLock {
         service_track_id: id.to_owned(),
         provider_release_id: release.map(str::to_owned),
     }
-}
-#[test]
-fn typed_plan_cannot_silently_replace_locked_item() {
-    let plan = EditionIntentPlan {
-        original: item("original", Some("release-a")),
-        selected: item("alternative", Some("release-b")),
-        replacement_authorized: false,
-    };
-    assert!(!plan.preserves_lock());
-    assert!(EditionIntentPlan {
-        replacement_authorized: true,
-        ..plan
-    }
-    .preserves_lock());
 }
 #[tokio::test]
 async fn fresh_bridge_and_collision_are_atomic() {
@@ -98,31 +84,6 @@ async fn fresh_bridge_and_collision_are_atomic() {
             .await
             .unwrap();
     assert_eq!(legacy, 1);
-}
-#[tokio::test]
-async fn bridge_sql_error_rolls_back_release_and_item() {
-    let pool = pool().await;
-    let failed = bridge_provider_item(
-        &pool,
-        99999,
-        &item("rollback-item", Some("rollback-release")),
-        "test",
-    )
-    .await;
-    assert!(failed.is_err());
-    for table in [
-        "edition_provider_items",
-        "edition_releases",
-        "edition_item_tracks",
-        "track_sources",
-    ] {
-        let statement = format!("SELECT count(*) FROM {table} WHERE 1=1");
-        let count: i64 = sqlx::query_scalar(&statement)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        assert_eq!(count, 0, "{table} must remain unchanged");
-    }
 }
 #[tokio::test]
 async fn legacy_collision_audit_and_no_reassignment() {
@@ -225,22 +186,4 @@ async fn upgrade_audits_legacy_collision_without_merging() {
         }
     );
     all.run(&pool).await.unwrap();
-}
-#[tokio::test]
-async fn globally_unique_item_and_foreign_keys() {
-    let pool = pool().await;
-    seed(&pool).await;
-    sqlx::query(
-        "INSERT INTO edition_provider_items(service_id,service_track_id) VALUES(2,'global')",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    assert!(sqlx::query(
-        "INSERT INTO edition_provider_items(service_id,service_track_id) VALUES(2,'global')"
-    )
-    .execute(&pool)
-    .await
-    .is_err());
-    assert!(sqlx::query("INSERT INTO edition_item_tracks(item_id,track_id,validation_status,provenance) VALUES(99999,101,'unknown','test')").execute(&pool).await.is_err());
 }

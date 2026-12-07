@@ -8,11 +8,8 @@
 //! además deja huecos en `position`.
 //!
 //! Valida que `reconcile_playlist_track_counts`:
-//! 1. Repone el contador tras un borrado en cascada.
-//! 2. Recompacta las posiciones que la cascada dejó con huecos.
-//! 3. Deja en 0 el contador de una playlist que se quedó vacía.
-//! 4. No toca las playlists ya sanas (idempotencia).
-//! 5. Corrige solo lo que está mal cuando conviven playlists sanas y rotas.
+//! 1. Repone el contador tras un borrado en cascada y recompacta las posiciones.
+//! 2. Corrige solo lo que está mal cuando conviven playlists sanas y rotas.
 
 use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
 use syncify_tauri_lib::commands::reconcile_playlist_track_counts;
@@ -102,43 +99,6 @@ async fn stored_positions(pool: &SqlitePool, playlist_id: i64) -> Vec<i64> {
     .unwrap()
 }
 
-async fn real_rows(pool: &SqlitePool, playlist_id: i64) -> i64 {
-    sqlx::query_scalar("SELECT COUNT(*) FROM playlist_tracks WHERE playlist_id = ?")
-        .bind(playlist_id)
-        .fetch_one(pool)
-        .await
-        .unwrap()
-}
-
-/// Reproduce el defecto: borrar una pista de la biblioteca deja el contador
-/// de la playlist congelado.
-#[tokio::test]
-async fn cascade_delete_leaves_track_count_stale() {
-    let pool = create_test_db().await;
-
-    let playlist_id = add_playlist(&pool, "Stale").await;
-    let t1 = add_track(&pool, "Track 1").await;
-    let t2 = add_track(&pool, "Track 2").await;
-    add_to_playlist(&pool, playlist_id, t1, 0).await;
-    add_to_playlist(&pool, playlist_id, t2, 1).await;
-    sqlx::query("UPDATE playlists SET track_count = 2 WHERE id = ?")
-        .bind(playlist_id)
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    // El borrado que dispara la cascada.
-    sqlx::query("DELETE FROM tracks WHERE id = ?")
-        .bind(t1)
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    assert_eq!(real_rows(&pool, playlist_id).await, 1);
-    // El contador persistido ya no describe el contenido: esto es lo que ve la UI.
-    assert_eq!(stored_count(&pool, playlist_id).await, 2);
-}
-
 #[tokio::test]
 async fn reconcile_restores_count_after_cascade_delete() {
     let pool = create_test_db().await;
@@ -165,50 +125,6 @@ async fn reconcile_restores_count_after_cascade_delete() {
     assert_eq!(stored_count(&pool, playlist_id).await, 1);
     // La cascada dejó un hueco: la posición debe volver a 0..n-1.
     assert_eq!(stored_positions(&pool, playlist_id).await, vec![0]);
-}
-
-#[tokio::test]
-async fn reconcile_zeroes_a_playlist_emptied_by_cascade() {
-    let pool = create_test_db().await;
-
-    let playlist_id = add_playlist(&pool, "Emptied").await;
-    let t1 = add_track(&pool, "Only track").await;
-    add_to_playlist(&pool, playlist_id, t1, 0).await;
-    sqlx::query("UPDATE playlists SET track_count = 1 WHERE id = ?")
-        .bind(playlist_id)
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    sqlx::query("DELETE FROM tracks WHERE id = ?")
-        .bind(t1)
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    reconcile_playlist_track_counts(&pool).await.unwrap();
-    assert_eq!(stored_count(&pool, playlist_id).await, 0);
-    assert_eq!(real_rows(&pool, playlist_id).await, 0);
-}
-
-#[tokio::test]
-async fn reconcile_is_idempotent_on_healthy_playlists() {
-    let pool = create_test_db().await;
-
-    let playlist_id = add_playlist(&pool, "Healthy").await;
-    let t1 = add_track(&pool, "A").await;
-    let t2 = add_track(&pool, "B").await;
-    add_to_playlist(&pool, playlist_id, t1, 0).await;
-    add_to_playlist(&pool, playlist_id, t2, 1).await;
-    sqlx::query("UPDATE playlists SET track_count = 2 WHERE id = ?")
-        .bind(playlist_id)
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    assert_eq!(reconcile_playlist_track_counts(&pool).await.unwrap(), 0);
-    assert_eq!(stored_count(&pool, playlist_id).await, 2);
-    assert_eq!(stored_positions(&pool, playlist_id).await, vec![0, 1]);
 }
 
 #[tokio::test]

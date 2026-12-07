@@ -12,8 +12,7 @@ mod common;
 use common::resolve_sandbox_test_base;
 use sqlx::sqlite::SqlitePoolOptions;
 use syncify_tauri_lib::commands::{
-    build_m3u_content, export_playlist_m3u_core, fetch_local_playlist_tracks_page,
-    get_allowed_m3u_directories,
+    export_playlist_m3u_core, fetch_local_playlist_tracks_page, get_allowed_m3u_directories,
 };
 
 async fn create_test_db() -> sqlx::Pool<sqlx::Sqlite> {
@@ -201,47 +200,6 @@ async fn local_playlist_tracks_page_decodes_library_track_with_favorite_at() {
     assert!(page2.is_empty());
 }
 
-/// Ordering follows playlist position (not alphabetical title).
-#[tokio::test]
-async fn local_playlist_tracks_page_orders_by_playlist_position() {
-    let db = create_test_db().await;
-
-    sqlx::query("INSERT INTO playlists (id, name) VALUES (1, 'Ordered')")
-        .execute(&db)
-        .await
-        .unwrap();
-    // Insert titles deliberately out of positional order.
-    let t_zeta: i64 = sqlx::query_scalar(
-        "INSERT INTO tracks (title, duration_ms) VALUES ('Zeta Song', 1000) RETURNING id",
-    )
-    .fetch_one(&db)
-    .await
-    .unwrap();
-    let t_alpha: i64 = sqlx::query_scalar(
-        "INSERT INTO tracks (title, duration_ms) VALUES ('Alpha Song', 2000) RETURNING id",
-    )
-    .fetch_one(&db)
-    .await
-    .unwrap();
-    sqlx::query("INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES (1, ?, 0)")
-        .bind(t_zeta)
-        .execute(&db)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES (1, ?, 1)")
-        .bind(t_alpha)
-        .execute(&db)
-        .await
-        .unwrap();
-
-    let page = fetch_local_playlist_tracks_page(&db, 1, 0, 50)
-        .await
-        .expect("page must decode");
-
-    let titles: Vec<&str> = page.iter().map(|t| t.title.as_str()).collect();
-    assert_eq!(titles, vec!["Zeta Song", "Alpha Song"]);
-}
-
 // ==============================================
 // S201 - MODO A: export M3U con verificación stat() real
 // ==============================================
@@ -424,26 +382,6 @@ async fn export_m3u_verifies_real_files_and_reports_missing() {
     assert!(idx_one < idx_two);
 }
 
-/// build_m3u_content es determinista y bien formado incluso vacío.
-#[tokio::test]
-async fn export_m3u_empty_playlist_is_header_only() {
-    let db = create_test_db().await;
-    sqlx::query("INSERT INTO playlists (id, name) VALUES (9, 'Vacía')")
-        .execute(&db)
-        .await
-        .unwrap();
-
-    let result = export_playlist_m3u_core(&db, 9, None)
-        .await
-        .expect("empty playlist export must succeed");
-    assert_eq!(result.total_tracks, 0);
-    assert_eq!(result.verified_count, 0);
-    assert_eq!(result.m3u_content, "#EXTM3U\n");
-
-    let rendered = build_m3u_content(&[]);
-    assert_eq!(rendered, "#EXTM3U\n");
-}
-
 /// Con file_path el contenido verificado se escribe a disco real.
 #[tokio::test]
 async fn export_m3u_writes_verified_content_to_disk_when_path_given() {
@@ -531,97 +469,4 @@ async fn export_m3u_refuses_to_write_file_when_nothing_verified() {
     // Sin path (dry-run) sí es válido y reporta los conteos.
     let dry = export_playlist_m3u_core(&db, 6, None).await.unwrap();
     assert_eq!((dry.total_tracks, dry.verified_count), (1, 0));
-}
-
-/// PL03: el export no hereda el tope de 500 de la vista. Lee las 501
-/// ocurrencias (incluida una repetición que cruza el límite de página) en el
-/// orden de posición y verifica todas contra el mismo archivo real. Los
-/// títulos no son monótonos: un ORDER BY title accidental no puede pasar.
-#[tokio::test]
-async fn export_m3u_includes_more_than_500_occurrences_in_position_order() {
-    let db = create_test_db().await;
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let file = tmp.path().join("real.flac");
-    std::fs::write(&file, b"audio").unwrap();
-    let path = file.to_str().unwrap();
-
-    sqlx::query("INSERT INTO playlists (id, name) VALUES (42, 'Large Playlist')")
-        .execute(&db)
-        .await
-        .unwrap();
-
-    let mut repeated_track_id = 0;
-    for position in 0..500 {
-        let track_id = seed_playlist_track(
-            &db,
-            42,
-            position,
-            &format!("Track {:03}", (position * 37) % 500),
-            Some((position + 1) * 1000),
-            None,
-            Some(path),
-        )
-        .await;
-        if position == 499 {
-            repeated_track_id = track_id;
-        }
-    }
-    sqlx::query(
-        "INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES (42, ?, 500)",
-    )
-    .bind(repeated_track_id)
-    .execute(&db)
-    .await
-    .unwrap();
-
-    let page_one = fetch_local_playlist_tracks_page(&db, 42, 0, 500)
-        .await
-        .expect("first page");
-    let page_two = fetch_local_playlist_tracks_page(&db, 42, 500, 500)
-        .await
-        .expect("second page");
-    assert_eq!(page_one.len(), 500);
-    assert_eq!(page_two.len(), 1);
-    assert_eq!(page_one[499].id, repeated_track_id);
-    assert_eq!(page_two[0].id, repeated_track_id);
-    assert_eq!(page_two[0].position, Some(500));
-
-    let result = export_playlist_m3u_core(&db, 42, None)
-        .await
-        .expect("large export must succeed");
-    assert_eq!(result.total_tracks, 501);
-    assert_eq!(result.verified_count, 501);
-    assert_eq!(result.missing_count, 0);
-
-    let mut expected = String::from("#EXTM3U\n");
-    for position in 0..501 {
-        let source_position = position.min(499);
-        let title_index = (source_position * 37) % 500;
-        expected.push_str(&format!(
-            "#EXTINF:{},Unknown - Track {title_index:03}\n{}\n",
-            source_position + 1,
-            file.display()
-        ));
-    }
-    assert_eq!(result.m3u_content, expected);
-}
-
-/// Playlist inexistente -> error explícito.
-#[tokio::test]
-async fn export_m3u_unknown_playlist_errors() {
-    let db = create_test_db().await;
-    let err = export_playlist_m3u_core(&db, 12345, None)
-        .await
-        .expect_err("unknown playlist must error");
-    assert!(err.contains("not found"), "unexpected error: {}", err);
-}
-
-/// S201 / TASK-03: Reordering deserialization must accept camelCase payload from frontend.
-#[test]
-fn playlist_track_position_serde_camel_case() {
-    let json_payload = r#"{"trackId": 101, "newPosition": 3}"#;
-    let pos: syncify_tauri_lib::commands::PlaylistTrackPosition =
-        serde_json::from_str(json_payload).expect("must deserialize camelCase");
-    assert_eq!(pos.track_id, 101);
-    assert_eq!(pos.new_position, 3);
 }

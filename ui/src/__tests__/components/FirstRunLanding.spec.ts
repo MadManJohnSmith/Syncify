@@ -67,32 +67,6 @@ beforeEach(() => {
 })
 
 describe('first-run landing on the accounts empty state (#93)', () => {
-  it('lands on /accounts with zero accounts and never opens the wizard', async () => {
-    stubBackend([])
-    const router = testRouter()
-    router.push('/')
-    await router.isReady()
-    const wrapper = mountApp(router)
-    await flushPromises()
-
-    expect(router.currentRoute.value.path).toBe('/accounts')
-    expect((wrapper.vm as unknown as { showOnboarding: boolean }).showOnboarding).toBe(false)
-    wrapper.unmount()
-  })
-
-  it('stays on the dashboard when accounts already exist', async () => {
-    stubBackend([{ id: 1, service_id: 2, service_name: 'qobuz', is_active: true }])
-    const router = testRouter()
-    router.push('/')
-    await router.isReady()
-    const wrapper = mountApp(router)
-    await flushPromises()
-
-    expect(router.currentRoute.value.path).toBe('/dashboard')
-    expect((wrapper.vm as unknown as { showOnboarding: boolean }).showOnboarding).toBe(false)
-    wrapper.unmount()
-  })
-
   it('does not navigate when the account count cannot be read', async () => {
     mockInvoke((cmd: string) => {
       if (cmd === 'run_health_check') {

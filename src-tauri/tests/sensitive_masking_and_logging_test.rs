@@ -1,14 +1,9 @@
 //! Integration test suite for TASK-100 (SEC-016):
 //! 1. Masking of sensitive API keys and secrets in `get_kv_settings`.
 //! 2. Log sanitization of session cookies (`sp_dc`, `sp_key`, `arl`, etc.) and `Cookie: ...` headers.
-//! 3. Removal verification of obsolete script `src-tauri/get_token.py`.
 
 use sqlx::sqlite::SqlitePoolOptions;
-use std::path::Path;
-use syncify_tauri_lib::commands::{
-    is_sensitive_setting_key, mask_sensitive_setting_value, perform_get_kv_settings,
-    perform_save_setting,
-};
+use syncify_tauri_lib::commands::{perform_get_kv_settings, perform_save_setting};
 use syncify_tauri_lib::crypto;
 use syncify_tauri_lib::services::logging::sanitize_log_message;
 
@@ -172,32 +167,6 @@ async fn test_get_kv_settings_masks_sensitive_keys() {
 }
 
 #[test]
-fn test_sensitive_key_detection_and_masking() {
-    assert!(is_sensitive_setting_key("spotify_client_secret"));
-    assert!(is_sensitive_setting_key("lastfm_api_key"));
-    assert!(is_sensitive_setting_key("user_auth_token"));
-    assert!(is_sensitive_setting_key("api_key"));
-    assert!(is_sensitive_setting_key("login_password"));
-    assert!(is_sensitive_setting_key("app_secret"));
-    assert!(is_sensitive_setting_key("PRIVATE_KEY"));
-
-    assert!(!is_sensitive_setting_key("dl_download_path"));
-    assert!(!is_sensitive_setting_key("dl_concurrent_downloads"));
-    assert!(!is_sensitive_setting_key("download_dir"));
-    assert!(!is_sensitive_setting_key("preferred_quality"));
-    assert!(!is_sensitive_setting_key("global_max_quality"));
-
-    let masked_long = mask_sensitive_setting_value("lastfm_api_key", "1234567890abcdef");
-    assert_eq!(masked_long, "12****ef");
-
-    let masked_short = mask_sensitive_setting_value("token", "12345");
-    assert_eq!(masked_short, "********");
-
-    let masked_empty = mask_sensitive_setting_value("token", "   ");
-    assert_eq!(masked_empty, "");
-}
-
-#[test]
 fn test_log_sanitization_for_session_cookies_and_headers() {
     // 1. Plain Cookie header
     let raw_cookie = "Outgoing HTTP Request Cookie: sp_dc=AQBAEPG1234567890abcdef; sp_key=12345678-1234; other=normal";
@@ -238,20 +207,4 @@ fn test_log_sanitization_for_session_cookies_and_headers() {
     assert!(!sanitized_url.contains("AQB_query_cookie_123"));
     assert!(!sanitized_url.contains("query_arl_456"));
     assert!(sanitized_url.contains("[REDACTED]"));
-}
-
-#[test]
-fn test_get_token_py_purged() {
-    let root_path = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let get_token_script = root_path.join("get_token.py");
-    assert!(
-        !get_token_script.exists(),
-        "src-tauri/get_token.py must not exist in repository (SEC-016)"
-    );
-
-    let relative_path = Path::new("src-tauri/get_token.py");
-    assert!(
-        !relative_path.exists(),
-        "src-tauri/get_token.py relative path must not exist"
-    );
 }

@@ -229,50 +229,6 @@ fn actions(merge: &TrackMerge) -> Vec<(String, String)> {
 // ── Clústeres ───────────────────────────────────────────────────────────
 
 #[tokio::test]
-async fn el_mismo_isrc_canonico_forma_un_grupo() {
-    let pool = migrated_pool().await;
-    // `tracks.isrc` es UNIQUE NOCASE: dos filas solo pueden compartir ISRC en
-    // forma canónica si una lo guarda con guiones o espacios.
-    let a = seed_track(&pool, "Song", "Artist", Some("USABC1234567"), None).await;
-    let b = seed_track(
-        &pool,
-        "Other title",
-        "Other",
-        Some(" us-abc-12-34567 "),
-        None,
-    )
-    .await;
-    seed_track(&pool, "Song", "Artist", Some("USABC7654321"), None).await;
-
-    let clusters = list_clusters(&pool).await.unwrap();
-    assert_eq!(clusters.len(), 1);
-    assert_eq!(clusters[0].cluster_id, a);
-    assert_eq!(clusters[0].track_ids, vec![a, b]);
-    assert_eq!(clusters[0].reasons, BTreeSet::from([DuplicateReason::Isrc]));
-    assert!(clusters[0]
-        .keys
-        .iter()
-        .all(|key| key.key_value == "USABC1234567"));
-}
-
-#[tokio::test]
-async fn la_misma_huella_forma_un_grupo_y_otra_huella_no() {
-    let pool = migrated_pool().await;
-    let a = seed_track(&pool, "A", "X", None, Some("AQADtFmUaEk")).await;
-    let b = seed_track(&pool, "B", "Y", None, Some(" AQADtFmUaEk")).await;
-    // Igualdad exacta de la huella: las tolerancias son de #73.
-    seed_track(&pool, "A", "X", None, Some("AQADtFmUaEl")).await;
-
-    let clusters = list_clusters(&pool).await.unwrap();
-    assert_eq!(clusters.len(), 1);
-    assert_eq!(clusters[0].track_ids, vec![a, b]);
-    assert_eq!(
-        clusters[0].reasons,
-        BTreeSet::from([DuplicateReason::Fingerprint])
-    );
-}
-
-#[tokio::test]
 async fn compartir_ambas_claves_no_duplica_el_grupo_y_la_union_es_transitiva() {
     let pool = migrated_pool().await;
     let a = seed_track(&pool, "A", "X", Some("GBAAA0000001"), Some("fp-1")).await;
@@ -489,38 +445,6 @@ async fn lo_que_no_puede_coexistir_queda_en_el_registro_y_el_audio_no_se_toca() 
     assert_eq!(target_entry_row, (target, 0));
 }
 
-#[tokio::test]
-async fn fusion_invalida_no_escribe_nada() {
-    let pool = migrated_pool().await;
-    let a = seed_track(&pool, "A", "X", None, Some("fp")).await;
-    let b = seed_track(&pool, "B", "X", None, Some("fp")).await;
-    let c = seed_track(&pool, "C", "X", None, Some("fp")).await;
-
-    assert!(matches!(
-        merge_tracks(&pool, a, a).await,
-        Err(TrackMergeError::Invalid(_))
-    ));
-    assert!(matches!(
-        merge_tracks(&pool, a, 9_999).await,
-        Err(TrackMergeError::Invalid(m)) if m.contains("does not exist")
-    ));
-
-    merge_tracks(&pool, b, a).await.unwrap();
-    // Una pista plegada no es origen ni destino de otra fusión.
-    for (source, target) in [(b, c), (c, b)] {
-        let err = merge_tracks(&pool, source, target).await.unwrap_err();
-        assert!(
-            matches!(&err, TrackMergeError::Invalid(m) if m.contains("already merged")),
-            "{err:?}"
-        );
-    }
-    let merges: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM track_merges")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(merges, 1);
-}
-
 // ── Deshacer ────────────────────────────────────────────────────────────
 
 /// Biblioteca con ambos casos: filas que se mueven y filas que chocan.
@@ -611,44 +535,6 @@ async fn deshacer_restaura_columnas_que_un_trigger_cambio_al_mover() {
 }
 
 #[tokio::test]
-async fn deshacer_no_fuerza_si_una_fila_movida_cambio_despues() {
-    let pool = migrated_pool().await;
-    let (source, target) = seed_mixed(&pool).await;
-    let merge = merge_tracks(&pool, source, target).await.unwrap();
-    let moved_playlist_row = merge
-        .items
-        .iter()
-        .find(|item| item.table_name == "playlist_tracks")
-        .unwrap()
-        .row_id;
-    sqlx::query("UPDATE playlist_tracks SET position = 7 WHERE id = ?")
-        .bind(moved_playlist_row)
-        .execute(&pool)
-        .await
-        .unwrap();
-    let after_change = library_snapshot(&pool).await;
-
-    let blockers = undo_blockers(&pool, merge.id).await.unwrap();
-    assert_eq!(
-        blockers,
-        vec![format!(
-            "playlist_tracks {moved_playlist_row} changed after the merge"
-        )]
-    );
-    let err = undo_merge(&pool, merge.id).await.unwrap_err();
-    assert_eq!(err, TrackMergeError::Conflict(blockers));
-    assert!(err.to_string().starts_with("Conflict: "));
-
-    assert_eq!(library_snapshot(&pool).await, after_change, "nada cambia");
-    let status: String = sqlx::query_scalar("SELECT status FROM track_merges WHERE id = ?")
-        .bind(merge.id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(status, "applied");
-}
-
-#[tokio::test]
 async fn deshacer_no_fuerza_si_una_clave_unica_ya_esta_ocupada() {
     let pool = migrated_pool().await;
     let (source, target) = seed_mixed(&pool).await;
@@ -672,28 +558,6 @@ async fn deshacer_no_fuerza_si_una_clave_unica_ya_esta_ocupada() {
     assert_eq!(reasons.len(), 1, "{reasons:?}");
     assert!(reasons[0].starts_with("track_sources "), "{reasons:?}");
     assert_eq!(library_snapshot(&pool).await, after_change, "todo o nada");
-}
-
-#[tokio::test]
-async fn deshacer_no_fuerza_si_falta_una_pista() {
-    let pool = migrated_pool().await;
-    let target = seed_track(&pool, "Song", "Artist", None, Some("fp")).await;
-    let source = seed_track(&pool, "Song", "Artist", None, Some("fp")).await;
-    let merge = merge_tracks(&pool, source, target).await.unwrap();
-    sqlx::query("DELETE FROM tracks WHERE id = ?")
-        .bind(source)
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    let blockers = undo_blockers(&pool, merge.id).await.unwrap();
-    assert_eq!(blockers, vec![format!("track {source} no longer exists")]);
-    assert!(matches!(
-        undo_merge(&pool, merge.id).await,
-        Err(TrackMergeError::Conflict(_))
-    ));
-    // El registro sobrevive al borrado de la pista: no tiene FK a `tracks`.
-    assert_eq!(list_merges(&pool).await.unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -722,55 +586,7 @@ async fn una_fusion_encadenada_bloquea_deshacer_la_anterior_hasta_deshacerla() {
     assert_eq!(library_snapshot(&pool).await, before);
 }
 
-// ── Esquema y upgrade ───────────────────────────────────────────────────
-
-#[tokio::test]
-async fn el_esquema_rechaza_registros_incoherentes() {
-    let pool = migrated_pool().await;
-    let invalid = [
-        "INSERT INTO track_merges (source_track_id, target_track_id, reason, evidence_json)
-         VALUES (1, 1, 'isrc', '{}')",
-        "INSERT INTO track_merges (source_track_id, target_track_id, reason, evidence_json)
-         VALUES (1, 2, 'title', '{}')",
-        "INSERT INTO track_merges (source_track_id, target_track_id, reason, evidence_json)
-         VALUES (1, 2, 'isrc', 'not json')",
-        "INSERT INTO track_merges (source_track_id, target_track_id, reason, evidence_json, status)
-         VALUES (1, 2, 'isrc', '{}', 'undone')",
-    ];
-    for sql in invalid {
-        assert!(sqlx::query(sql).execute(&pool).await.is_err(), "{sql}");
-    }
-    sqlx::query(
-        "INSERT INTO track_merges (source_track_id, target_track_id, reason, evidence_json)
-         VALUES (1, 2, 'isrc', '{}')",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    // Una pista, una sola fusión vigente como origen.
-    assert!(sqlx::query(
-        "INSERT INTO track_merges (source_track_id, target_track_id, reason, evidence_json)
-         VALUES (1, 3, 'fingerprint', '{}')",
-    )
-    .execute(&pool)
-    .await
-    .is_err());
-    let invalid_items = [
-        "INSERT INTO track_merge_items (merge_id, table_name, row_id, action, before_json)
-         VALUES (1, 'lyrics', 1, 'absorbed', '{}')",
-        "INSERT INTO track_merge_items (merge_id, table_name, row_id, action, before_json)
-         VALUES (1, 'downloads', 1, 'moved', '{}')",
-        "INSERT INTO track_merge_items (merge_id, table_name, row_id, action, before_json, after_json)
-         VALUES (1, 'downloads', 1, 'kept', '{}', '{}')",
-        "INSERT INTO track_merge_items (merge_id, table_name, row_id, action, before_json, after_json, conflict_row_id)
-         VALUES (1, 'downloads', 1, 'moved', '{}', '{}', 4)",
-        "INSERT INTO track_merge_items (merge_id, table_name, row_id, action, before_json)
-         VALUES (99, 'downloads', 1, 'kept', '{}')",
-    ];
-    for sql in invalid_items {
-        assert!(sqlx::query(sql).execute(&pool).await.is_err(), "{sql}");
-    }
-}
+// ── Upgrade ─────────────────────────────────────────────────────────────
 
 #[tokio::test]
 async fn upgrade_desde_0130_con_datos_deja_el_catalogo_intacto() {

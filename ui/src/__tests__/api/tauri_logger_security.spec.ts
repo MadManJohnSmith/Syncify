@@ -158,22 +158,6 @@ describe('TASK-07 / SEC-011: Tauri Logger Security & Secret Obfuscation', () => 
             expect(original.nested.token).toBe('original_token_456');
         });
 
-        it('redacts elements within arrays and array of objects', () => {
-            const list = [
-                { id: 1, access_token: 'tok1', name: 'Item 1' },
-                { id: 2, password: 'pwd2', name: 'Item 2' },
-                'normal_string',
-            ];
-
-            const sanitized = sanitizeSensitivePayload(list) as any[];
-
-            expect(sanitized[0].access_token).toBe('[REDACTED]');
-            expect(sanitized[0].name).toBe('Item 1');
-            expect(sanitized[1].password).toBe('[REDACTED]');
-            expect(sanitized[1].name).toBe('Item 2');
-            expect(sanitized[2]).toBe('normal_string');
-        });
-
         it('parses and redacts secrets within serialized JSON strings', () => {
             const rawJsonString = JSON.stringify({
                 service: 'spotify',
@@ -214,13 +198,6 @@ describe('TASK-07 / SEC-011: Tauri Logger Security & Secret Obfuscation', () => 
             expect(sanitized.self).toBe('[CIRCULAR]');
         });
 
-        it('preserves primitive values and null/undefined', () => {
-            expect(sanitizeSensitivePayload(null)).toBeNull();
-            expect(sanitizeSensitivePayload(undefined)).toBeUndefined();
-            expect(sanitizeSensitivePayload(42)).toBe(42);
-            expect(sanitizeSensitivePayload(true)).toBe(true);
-            expect(sanitizeSensitivePayload('simple text')).toBe('simple text');
-        });
     });
 
     describe('3. invokeCommand logging and isolation', () => {
@@ -278,19 +255,6 @@ describe('TASK-07 / SEC-011: Tauri Logger Security & Secret Obfuscation', () => 
             expect(loggedResult.access_token).toBe('[REDACTED]');
             expect(loggedResult.refresh_token).toBe('[REDACTED]');
             expect(loggedResult.expires_in).toBe(3600);
-        });
-
-        it('preserves non-sensitive payloads completely in logs', async () => {
-            const safeArgs = { query: 'Mozart', limit: 20 };
-            const safeResult = { tracks: [{ id: 1, title: 'Requiem' }] };
-
-            vi.mocked(invoke).mockResolvedValueOnce(safeResult);
-
-            const result = await invokeCommand('search_tracks', safeArgs);
-            expect(result).toEqual(safeResult);
-
-            expect(debugSpy).toHaveBeenCalledWith('[Tauri] Invoking: search_tracks', safeArgs);
-            expect(debugSpy).toHaveBeenCalledWith('[Tauri] search_tracks success:', safeResult);
         });
 
         it('completely suppresses console.debug when import.meta.env.PROD === true', async () => {

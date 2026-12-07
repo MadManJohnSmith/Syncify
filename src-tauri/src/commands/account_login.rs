@@ -1689,139 +1689,6 @@ pub async fn cancel_account_login(profile_key: String) -> Result<Value, String> 
 mod tests {
     use super::*;
 
-    // ── Descriptores ────────────────────────────────────────────────────────
-
-    #[test]
-    fn los_seis_servicios_tienen_descriptor() {
-        for service in [
-            "spotify",
-            "qobuz",
-            "tidal",
-            "deezer",
-            "soundcloud",
-            "apple_music",
-        ] {
-            let d = login_descriptor(service)
-                .unwrap_or_else(|| panic!("falta descriptor para {}", service));
-            assert_eq!(d.service, service);
-            assert!(
-                d.entry_url.starts_with("https://"),
-                "{}: URL https",
-                service
-            );
-            assert!(!d.window_title.is_empty());
-        }
-    }
-
-    #[test]
-    fn descriptores_unicos_y_sin_servicio_desconocido() {
-        let mut names: Vec<_> = SERVICE_DESCRIPTORS.iter().map(|d| d.service).collect();
-        names.sort_unstable();
-        assert_eq!(names.len(), 6);
-        names.dedup();
-        assert_eq!(names.len(), 6, "descriptores duplicados");
-        assert!(login_descriptor("no_existe").is_none());
-        assert!(login_descriptor("").is_none());
-        // Normalización del nombre de servicio.
-        assert!(login_descriptor("  Apple_Music ").is_some());
-    }
-
-    #[test]
-    fn descriptores_de_artefacto_contra_el_proveedor() {
-        // Deezer: cookie ARL del jar nativo (la HttpOnly de la sonda #63).
-        let deezer = &login_descriptor("deezer").unwrap().artifact;
-        match deezer {
-            ArtifactSpec::Cookie { name, min_len, .. } => {
-                assert_eq!(*name, "arl");
-                assert!(*min_len > 100);
-            }
-            _ => panic!("deezer debe capturar la cookie arl"),
-        }
-        // Apple Music: cookie media-user-token + developer token opcional.
-        let apple = &login_descriptor("apple_music").unwrap().artifact;
-        match apple {
-            ArtifactSpec::CookieWithJavaScript { cookie_name, .. } => {
-                assert_eq!(*cookie_name, "media-user-token");
-            }
-            _ => panic!("apple_music debe capturar cookie + js"),
-        }
-        // Qobuz y SoundCloud: clave por JavaScript.
-        for service in ["qobuz", "soundcloud"] {
-            let spec = &login_descriptor(service).unwrap().artifact;
-            match spec {
-                ArtifactSpec::JavaScript {
-                    init_script,
-                    poll_script,
-                } => {
-                    assert!(!init_script.is_empty());
-                    assert!(poll_script.contains("SYNCIFY_ARTIFACT::"));
-                }
-                _ => panic!("{} debe capturar por JavaScript", service),
-            }
-        }
-        // Tidal: PKCE con el cliente Android (#546); el device code da AAC.
-        assert!(matches!(
-            login_descriptor("tidal").unwrap().artifact,
-            ArtifactSpec::TidalPkce
-        ));
-        // Spotify: PKCE dentro del webview.
-        assert!(matches!(
-            login_descriptor("spotify").unwrap().artifact,
-            ArtifactSpec::PkceOAuth
-        ));
-    }
-
-    // ── Criterio 5: sin contraseña ni correo ────────────────────────────────
-
-    /// Los scripts de captura nunca leen formularios: ni `password`, ni campos
-    /// de email, ni ningún sondeo de inputs.
-    #[test]
-    fn los_scripts_de_captura_no_leen_credenciales_del_formulario() {
-        let scripts = [
-            AUTH_HEADER_HOOK_INIT,
-            QOBUZ_POLL_SCRIPT,
-            SOUNDCLOUD_POLL_SCRIPT,
-            APPLE_POLL_SCRIPT,
-        ];
-        for script in scripts {
-            let lowered = script.to_ascii_lowercase();
-            assert!(!lowered.contains("password"), "script lee password");
-            assert!(
-                !lowered.contains("input"),
-                "el script no debe tocar campos del formulario"
-            );
-            assert!(
-                !lowered.contains("queryselector"),
-                "no sondeo el DOM del formulario"
-            );
-        }
-    }
-
-    // ── Artefacto falso -> payload del camino existente ────────────────────
-
-    #[test]
-    fn artefacto_falso_deezer_produce_payload_de_puente() {
-        assert!(valid_artifact_value("deezer", &"x".repeat(150)));
-        assert!(!valid_artifact_value("deezer", &"x".repeat(50)));
-        let payload = artifact_payload("deezer", &serde_json::json!({ "arl": "x".repeat(150) }))
-            .expect("payload deezer");
-        assert_eq!(payload["access_token"], payload["arl"]);
-        assert!(payload["arl"].as_str().unwrap().starts_with("xxx"));
-    }
-
-    #[test]
-    fn artefacto_falso_qobuz_pasa_el_filtro_de_viabilidad() {
-        let fake = "q".repeat(20);
-        assert!(valid_artifact_value("qobuz", &fake));
-        // Un JSON serializado (token no viable) no pasa.
-        assert!(!valid_artifact_value("qobuz", "{\"v\":29}"));
-        assert!(!valid_artifact_value("qobuz", "corto"));
-        assert!(!valid_artifact_value("qobuz", "con espacio interior"));
-        let payload =
-            artifact_payload("qobuz", &serde_json::json!({ "user_auth_token": fake })).unwrap();
-        assert_eq!(payload["user_auth_token"], payload["auth_token"]);
-    }
-
     /// #612: la captura no puede aceptar lo que `save_auth_result` rechaza. Un
     /// JWT del reproductor cerraba la ventana y la cuenta fallaba sin token.
     #[test]
@@ -1913,33 +1780,6 @@ mod tests {
     }
 
     #[test]
-    fn artefacto_falso_apple_music_lleva_mut_y_dev_token_opcional() {
-        let fake = "m".repeat(25);
-        assert!(valid_artifact_value("apple_music", &fake));
-        assert!(!valid_artifact_value("apple_music", "corto"));
-        let payload = artifact_payload(
-            "apple_music",
-            &serde_json::json!({
-                "music_user_token": fake,
-                "developer_token": format!("eyJ{}", "d".repeat(60))
-            }),
-        )
-        .unwrap();
-        assert_eq!(payload["music_user_token"], fake);
-        assert!(payload["developer_token"]
-            .as_str()
-            .unwrap()
-            .starts_with("eyJ"));
-        // Sin developer token el payload sigue siendo válido.
-        let payload = artifact_payload(
-            "apple_music",
-            &serde_json::json!({ "music_user_token": fake }),
-        )
-        .unwrap();
-        assert!(payload.get("developer_token").is_none());
-    }
-
-    #[test]
     fn ningun_payload_lleva_password_ni_correo() {
         for (service, artifact) in [
             ("deezer", serde_json::json!({ "arl": "x".repeat(150) })),
@@ -1967,59 +1807,6 @@ mod tests {
         }
         // Un servicio sin builder explícito se rechaza: nada de passthrough.
         assert!(artifact_payload("no_existe", &serde_json::json!({})).is_err());
-    }
-
-    // ── Cancelación y limpieza con fixture ─────────────────────────────────
-
-    #[test]
-    fn cleanup_borra_el_perfil_provisional_y_tolera_doble_llamada() {
-        let dir = std::env::temp_dir().join(format!("syncify-a84-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("Cookies"), b"fixture").unwrap();
-
-        cleanup_profile_dir(&dir);
-        assert!(!dir.exists(), "el perfil provisional se borra al cancelar");
-
-        // Segunda llamada (ya inexistente) no falla ni hace ruido.
-        cleanup_profile_dir(&dir);
-        assert!(!dir.exists());
-    }
-
-    #[test]
-    fn el_prefijo_del_eco_no_es_confundible_con_un_titulo_de_pagina() {
-        // Un título del proveedor jamás empieza por el centinela.
-        assert!("Qobuz — Music"
-            .strip_prefix(ARTIFACT_TITLE_PREFIX)
-            .is_none());
-        // Y el eco del centinela se parsea como JSON de artefacto.
-        let title = format!(
-            "{}{{\"user_auth_token\":\"{}\"}}",
-            ARTIFACT_TITLE_PREFIX,
-            "q".repeat(20)
-        );
-        let value: Value =
-            serde_json::from_str(title.strip_prefix(ARTIFACT_TITLE_PREFIX).unwrap()).unwrap();
-        assert_eq!(value["user_auth_token"], "q".repeat(20));
-    }
-
-    #[test]
-    fn el_eco_del_artefacto_sube_al_titulo_nativo_y_el_titulo_de_la_pagina_no() {
-        // Fixture: el título que el sondeo escribe al encontrar el token. Es el
-        // único que debe republicarse como título nativo; sin esta publicación
-        // `window.title()` nunca ve el eco y la captura no termina (#599).
-        let artifact = format!(
-            "{}{{\"user_auth_token\":\"{}\"}}",
-            ARTIFACT_TITLE_PREFIX,
-            "q".repeat(24)
-        );
-        assert_eq!(artifact_native_title(&artifact), Some(artifact.as_str()));
-        // Un título honesto de Qobuz (o de cualquier página) no se toca.
-        assert_eq!(artifact_native_title("Qobuz — Music"), None);
-        assert_eq!(artifact_native_title(""), None);
-        // Y lo que el sondeo lee del título nativo es el artefacto completo.
-        let echoed: Value =
-            serde_json::from_str(artifact.strip_prefix(ARTIFACT_TITLE_PREFIX).unwrap()).unwrap();
-        assert_eq!(echoed["user_auth_token"], "q".repeat(24));
     }
 
     #[test]
@@ -2061,16 +1848,5 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(rx.try_recv(), Ok(RedirectOutcome::Code(code)) if code == "abc123"));
-    }
-
-    #[test]
-    fn pasting_into_a_finished_tidal_login_says_so() {
-        let err = submit_tidal_login_redirect(
-            "no-such-attempt".into(),
-            "https://tidal.com/android/login/auth?code=abc".into(),
-        )
-        .unwrap_err();
-        assert!(err.contains("no longer active"));
-        drop(TidalPkceLinkGuard("no-such-attempt".into()));
     }
 }

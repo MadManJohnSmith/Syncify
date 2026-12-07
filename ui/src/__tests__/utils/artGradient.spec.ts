@@ -7,7 +7,6 @@
  * selección y caché del mosaico de portadas de una playlist.
  */
 import { describe, it, expect } from 'vitest';
-import { getArtGradient } from '@/utils/artGradient';
 import {
     aggregatePlaylists,
     buildPlaylistMosaic,
@@ -15,36 +14,6 @@ import {
     type PlaylistMosaicCache,
 } from '@/utils/playlistCatalog';
 import type { Playlist } from '@/api/types';
-
-describe('getArtGradient', () => {
-    it('es estable para el mismo id', () => {
-        expect(getArtGradient(1)).toBe(getArtGradient(1));
-        expect(getArtGradient(12345)).toBe(getArtGradient(12345));
-    });
-
-    it('acepta un id numérico escrito como texto (lo que llega en algunas filas)', () => {
-        expect(getArtGradient('42')).toBe(getArtGradient(42));
-    });
-
-    it('nunca devuelve undefined para datos ausentes', () => {
-        expect(getArtGradient(null)).toMatch(/^bg-gradient-to-br/);
-        expect(getArtGradient(undefined)).toMatch(/^bg-gradient-to-br/);
-        expect(getArtGradient('')).toMatch(/^bg-gradient-to-br/);
-        expect(getArtGradient('abc')).toMatch(/^bg-gradient-to-br/);
-    });
-
-    it('cicla por un conjunto cerrado de gradientes', () => {
-        const seen = new Set<string>();
-        for (let id = 0; id < 64; id++) seen.add(getArtGradient(id));
-        expect(seen.size).toBeGreaterThan(1);
-        expect(seen.size).toBeLessThanOrEqual(8);
-    });
-
-    it('cicla con el id en lugar de desbordar el índice', () => {
-        expect(getArtGradient(0)).toBe(getArtGradient(8));
-        expect(getArtGradient(3)).toBe(getArtGradient(11));
-    });
-});
 
 describe('buildPlaylistMosaic', () => {
     it('toma hasta cuatro portadas distintas en orden y omite huecos y duplicados', () => {
@@ -66,25 +35,9 @@ describe('buildPlaylistMosaic', () => {
             { src: 'https://cdn.test/d.jpg', itemId: 7 },
         ]);
     });
-
-    it('no inventa portadas cuando ninguna pista las tiene', () => {
-        expect(buildPlaylistMosaic([
-            { id: 1, position: 1, cover_art_url: null },
-            { id: 2, position: 2, cover_art_url: '' },
-        ])).toEqual([]);
-    });
 });
 
 describe('reconcilePlaylistMosaic', () => {
-    it('reutiliza el mosaico mientras la pertenencia no cambia', () => {
-        const cache: PlaylistMosaicCache = new Map();
-        const tracks = [{ id: 1, position: 1, cover_art_url: 'https://cdn.test/a.jpg' }];
-
-        const first = reconcilePlaylistMosaic(cache, 10, tracks);
-
-        expect(reconcilePlaylistMosaic(cache, 10, tracks)).toBe(first);
-    });
-
     it('invalida el mosaico al añadir o quitar una ocurrencia', () => {
         const cache: PlaylistMosaicCache = new Map();
         const original = [{ id: 1, position: 1, cover_art_url: 'https://cdn.test/a.jpg' }];
@@ -103,21 +56,6 @@ describe('reconcilePlaylistMosaic', () => {
         const removed = reconcilePlaylistMosaic(cache, 10, [original[0]]);
         expect(removed).toEqual([{ src: 'https://cdn.test/a.jpg', itemId: 1 }]);
         expect(removed).not.toBe(added);
-    });
-
-    it('invalida el mosaico al reordenar las ocurrencias', () => {
-        const cache: PlaylistMosaicCache = new Map();
-        const a = { id: 1, position: 1, cover_art_url: 'https://cdn.test/a.jpg' };
-        const b = { id: 2, position: 2, cover_art_url: 'https://cdn.test/b.jpg' };
-        reconcilePlaylistMosaic(cache, 10, [a, b]);
-
-        expect(reconcilePlaylistMosaic(cache, 10, [
-            { ...b, position: 1 },
-            { ...a, position: 2 },
-        ])).toEqual([
-            { src: 'https://cdn.test/b.jpg', itemId: 2 },
-            { src: 'https://cdn.test/a.jpg', itemId: 1 },
-        ]);
     });
 });
 

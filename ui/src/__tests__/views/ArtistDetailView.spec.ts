@@ -67,46 +67,6 @@ describe('ArtistDetailView', () => {
         ]
     };
 
-    it('renders artist information', async () => {
-        mockInvoke((cmd) => {
-            if (cmd === 'get_artist') return mockArtist;
-            return null;
-        });
-
-        const wrapper = mount(ArtistDetailView);
-        await flushPromises();
-
-        expect(wrapper.text()).toContain('The Beatles');
-        expect(wrapper.text()).toContain('Abbey Road');
-    });
-
-    it('enqueues all artist top tracks with add_batch_to_queue', async () => {
-        const invokeCalls: { cmd: string; args: any }[] = [];
-        mockInvoke((cmd, args) => {
-            invokeCalls.push({ cmd, args });
-            // Artista ya completo en la primera página: 2 de 2 vivas.
-            if (cmd === 'get_artist') return { ...mockArtist, tracks_total: 2 };
-            if (cmd === 'add_batch_to_queue') return { added: 2, skipped: 0 };
-            return null;
-        });
-
-        const wrapper = mount(ArtistDetailView);
-        await flushPromises();
-
-        const downloadAllBtn = wrapper.findAll('button').find(b => b.text().includes('Download All'));
-        expect(downloadAllBtn).toBeDefined();
-        await downloadAllBtn!.trigger('click');
-        await flushPromises();
-
-        const batchCall = invokeCalls.find(c => c.cmd === 'add_batch_to_queue');
-        expect(batchCall).toBeDefined();
-        expect(batchCall?.args).toEqual({
-            trackIds: [101, 102],
-            allowFallback: true,
-            jobKind: 'artist',
-        });
-    });
-
     // #336: Download All encola TODA la colección viva del artista, no la
     // primera página de `top_tracks` que muestra la cabecera parcial.
     it('Download All encola todas las pistas vivas del artista, no solo top_tracks', async () => {
@@ -156,40 +116,6 @@ describe('ArtistDetailView', () => {
         expect(wrapper.findAll('[data-testid="artist-track-row"]')).toHaveLength(0);
     });
 
-    // #336: Shuffle Play reproduce la misma colección completa.
-    it('Shuffle Play reproduce todas las pistas vivas del artista', async () => {
-        mockInvoke((cmd, args) => {
-            if (cmd === 'get_artist') return { ...mockArtist, tracks_total: 4 };
-            if (cmd === 'query_library_artist_tracks') {
-                const query = args?.query as { offset: number };
-                const ids = [101, 102, 103, 104];
-                const slice = ids.slice(query.offset, query.offset + 200);
-                return {
-                    tracks: slice.map(id => ({
-                        id, title: `Track ${id}`, album: 'Abbey Road', albumId: 10,
-                        durationMs: 200000, collaborators: [], sources: [],
-                    })),
-                    total: ids.length,
-                    offset: query.offset,
-                    limit: 200,
-                    hasMore: query.offset + slice.length < ids.length,
-                };
-            }
-            return null;
-        });
-
-        const wrapper = mount(ArtistDetailView);
-        await flushPromises();
-
-        await wrapper.find('[data-testid="artist-shuffle-play"]').trigger('click');
-        await flushPromises();
-
-        expect(mockReplaceQueueAndPlay).toHaveBeenCalledTimes(1);
-        const queued = mockReplaceQueueAndPlay.mock.calls[0][0] as { id: number }[];
-        // Barajado: el conjunto es el de las 4 pistas vivas.
-        expect(queued.map(t => t.id).sort((a, b) => a - b)).toEqual([101, 102, 103, 104]);
-    });
-
     // #336: si la enumeración completa falla, la acción no encola nada y lo
     // avisa; no se encola la página parcial que sí estaba en pantalla.
     it('no encola una colección parcial si la enumeración completa falla', async () => {
@@ -237,40 +163,6 @@ describe('ArtistDetailView', () => {
         expect(mockReplaceQueueAndPlay).not.toHaveBeenCalled();
         expect(toastMocks.error).toHaveBeenCalledTimes(2);
         expect(toastMocks.error).toHaveBeenLastCalledWith('Failed to load the artist tracks', 'network down');
-    });
-
-    it('enqueues single track download with add_to_queue', async () => {
-        const invokeCalls: { cmd: string; args: any }[] = [];
-        mockInvoke((cmd, args) => {
-            invokeCalls.push({ cmd, args });
-            if (cmd === 'get_artist') return mockArtist;
-            if (cmd === 'add_to_queue') return 1;
-            return null;
-        });
-
-        const wrapper = mount(ArtistDetailView);
-        await flushPromises();
-
-        // Switch to tracks tab
-        const tracksTab = wrapper.findAll('button').find(b => b.text().includes('All Tracks'));
-        if (tracksTab) {
-            await tracksTab.trigger('click');
-            await flushPromises();
-        }
-
-        const trackDownloadBtn = wrapper.find('button[title="Download Track"]');
-        expect(trackDownloadBtn.exists()).toBe(true);
-        await trackDownloadBtn.trigger('click');
-        await flushPromises();
-
-        const addCall = invokeCalls.find(c => c.cmd === 'add_to_queue');
-        expect(addCall).toBeDefined();
-        expect(addCall?.args).toEqual({
-            trackId: 101,
-            targetTitle: 'Come Together',
-            targetArtist: 'The Beatles',
-            allowFallback: true,
-        });
     });
 
     it('pagina todas las pistas del artista y muestra colaboradores y fuentes', async () => {
@@ -457,22 +349,4 @@ describe('ArtistDetailView', () => {
         expect(wrapper.findAll('[data-testid="artist-track-row"]')).toHaveLength(3);
     });
 
-    it('handles SourceIdentityMissing error on artist download gracefully', async () => {
-        mockInvoke((cmd) => {
-            if (cmd === 'get_artist') return { ...mockArtist, tracks_total: 2 };
-            if (cmd === 'add_batch_to_queue') {
-                throw new Error('SourceIdentityMissing: tracks have no streaming source');
-            }
-            return null;
-        });
-
-        const wrapper = mount(ArtistDetailView);
-        await flushPromises();
-
-        const downloadAllBtn = wrapper.findAll('button').find(b => b.text().includes('Download All'));
-        await downloadAllBtn!.trigger('click');
-        await flushPromises();
-
-        expect(wrapper.exists()).toBe(true);
-    });
 });

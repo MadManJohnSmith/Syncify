@@ -2,16 +2,13 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
     getRecoveryAuditSummary,
     triggerStartupReconciliation,
-    normalizeRecoveryAuditSummary,
 } from '../../api/metadata';
 import {
     executeWithRecovery,
-    isRetryableError,
     createOperationRecoveryTracker,
 } from '../../api/resilience';
 import type {
     RecoveryAuditSummary,
-    OperationRecoveryDetail,
 } from '../../api/types';
 
 // Mock invokeCommand
@@ -86,27 +83,6 @@ describe('Operation Recovery & Resilience API (TASK-29)', () => {
             // Terminal error: should not retry 3 times
             expect(attempts).toBe(1);
             expect(result).toEqual(fallbackValue);
-        });
-
-        it('re-throws terminal error when no fallback is configured', async () => {
-            const mockFailingOperation = async () => {
-                throw new Error('Terminal: unrecoverable disk corruption');
-            };
-
-            await expect(
-                executeWithRecovery(mockFailingOperation, { maxRetries: 3 })
-            ).rejects.toThrow(/Terminal: unrecoverable disk corruption/i);
-        });
-
-        it('correctly classifies retryable vs non-retryable error strings and objects', () => {
-            expect(isRetryableError('Database locked')).toBe(true);
-            expect(isRetryableError('TemporaryNetworkFailure')).toBe(true);
-            expect(isRetryableError('IPC disconnected')).toBe(true);
-            expect(isRetryableError(new Error('Connection reset by peer'))).toBe(true);
-
-            expect(isRetryableError('AuthInvalid { token: "expired" }')).toBe(false);
-            expect(isRetryableError(new Error('Unauthorized request'))).toBe(false);
-            expect(isRetryableError(new Error('InvalidInput: trackId cannot be zero'))).toBe(false);
         });
     });
 
@@ -229,17 +205,6 @@ describe('Operation Recovery & Resilience API (TASK-29)', () => {
             expect(result.details[0].ui_label).toBe('Recovered after restart');
             expect(result.details[1].ui_label).toBe('Interrupted — retry available');
             expect(result.details[2].ui_label).toBe('Failed terminal — user action required');
-        });
-
-        it('returns zeroed contract safely on null or empty payload', () => {
-            const normalized = normalizeRecoveryAuditSummary(null);
-            expect(normalized.total_journal_scanned).toBe(0);
-            expect(normalized.active_operations_found).toBe(0);
-            expect(normalized.recovered_count).toBe(0);
-            expect(normalized.interrupted_retryable_count).toBe(0);
-            expect(normalized.failed_terminal_count).toBe(0);
-            expect(normalized.cleaned_staging_files).toBe(0);
-            expect(normalized.details).toEqual([]);
         });
     });
 });

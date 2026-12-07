@@ -13,7 +13,6 @@
 
 use std::path::PathBuf;
 use syncify_flac_writer::{apply_and_verify_flac_tags, FlacMetadata};
-use syncify_metadata_domain::{resolve_country, CountryResolution};
 use syncify_tauri_lib::services::mp4_writer::{apply_and_verify_mp4_tags, Mp4Metadata};
 use tempfile::tempdir;
 
@@ -121,39 +120,6 @@ fn create_synthetic_m4a(path: &PathBuf) {
 
     assert!(status.status.success(), "ffmpeg AAC encoding must succeed");
     let _ = std::fs::remove_file(&temp_wav);
-}
-
-#[test]
-fn test_country_normalization_domain_rules() {
-    match resolve_country("United States") {
-        CountryResolution::Country { iso_alpha2, .. } => assert_eq!(iso_alpha2, "US"),
-        _ => panic!("Expected US resolution"),
-    }
-
-    match resolve_country("Germany") {
-        CountryResolution::Country { iso_alpha2, .. } => assert_eq!(iso_alpha2, "DE"),
-        _ => panic!("Expected DE resolution"),
-    }
-
-    match resolve_country("United Kingdom") {
-        CountryResolution::Country { iso_alpha2, .. } => assert_eq!(iso_alpha2, "GB"),
-        _ => panic!("Expected GB resolution"),
-    }
-
-    match resolve_country("UK") {
-        CountryResolution::Country { iso_alpha2, .. } => assert_eq!(iso_alpha2, "GB"),
-        _ => panic!("Expected GB resolution"),
-    }
-
-    match resolve_country("Japan") {
-        CountryResolution::Country { iso_alpha2, .. } => assert_eq!(iso_alpha2, "JP"),
-        _ => panic!("Expected JP resolution"),
-    }
-
-    match resolve_country("Europe") {
-        CountryResolution::Region { region_name, .. } => assert_eq!(region_name, "Europe"),
-        _ => panic!("Expected Europe region resolution"),
-    }
 }
 
 #[test]

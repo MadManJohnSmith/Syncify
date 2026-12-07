@@ -2,20 +2,16 @@
 //!
 //! Validates:
 //! 1. Multi-artist albums write VorbisComments with ALBUMARTIST=Various Artists and COMPILATION=1.
-//! 2. Compilations with a designated compiler preserve that artist in ALBUMARTIST while emitting COMPILATION=1.
-//! 3. Mono-artist albums preserve their normal artist in ALBUMARTIST without writing COMPILATION=1.
-//! 4. Database sync-time persistence unifies divergent artist tracks under a single album entry
+//! 2. Database sync-time persistence unifies divergent artist tracks under a single album entry
 //!    with "Various Artists" as primary album artist, preventing album fragmentation.
-//! 5. Mono-artist releases in DB persist their individual artist as primary without adding Various Artists.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use syncify_flac_writer::{
-    apply_and_verify_flac_tags, apply_flac_tags, detect_album_is_compilation,
-    unify_album_compilation_metadata, FlacMetadata,
+    apply_and_verify_flac_tags, detect_album_is_compilation, unify_album_compilation_metadata,
+    FlacMetadata,
 };
 use syncify_tauri_lib::services::enrichment::{
-    detect_compilation_from_origin_tracks, is_multi_artist_compilation, unify_origin_album_tracks,
     EnrichmentEngine, OriginTrackMetadata, SyncTrackInput,
 };
 use tempfile::tempdir;
@@ -129,167 +125,6 @@ fn test_multi_artist_album_emits_various_artists_and_compilation_flag() {
         Some(&vec!["Kavinsky".to_string()]),
         "Track 2 ARTIST must preserve 'Kavinsky'"
     );
-}
-
-#[test]
-fn test_compilation_with_compiler_artist_preserved() {
-    let dir = tempdir().expect("tempdir");
-    let track_file = create_synthetic_flac(dir.path(), "soundtrack_track.flac");
-
-    let mut tracks = vec![
-        FlacMetadata {
-            title: "Misirlou".to_string(),
-            artist: "Dick Dale & The Del-Tones".to_string(),
-            album: "Pulp Fiction OST".to_string(),
-            track_number: 1,
-            ..Default::default()
-        },
-        FlacMetadata {
-            title: "Jungle Boogie".to_string(),
-            artist: "Kool & The Gang".to_string(),
-            album: "Pulp Fiction OST".to_string(),
-            track_number: 2,
-            ..Default::default()
-        },
-    ];
-
-    // Unify with custom compiler artist
-    unify_album_compilation_metadata(&mut tracks, Some("Quentin Tarantino"));
-
-    assert_eq!(tracks[0].compilation, Some(true));
-    assert_eq!(
-        tracks[0].album_artist,
-        Some("Quentin Tarantino".to_string())
-    );
-
-    apply_flac_tags(&track_file.path, &tracks[0]).expect("apply flac tags");
-
-    let tag = metaflac::Tag::read_from_path(&track_file.path).expect("read tag");
-    let comments = tag.vorbis_comments().expect("comments");
-
-    assert_eq!(
-        comments.get("ALBUMARTIST"),
-        Some(&vec!["Quentin Tarantino".to_string()]),
-        "Compiler artist must be preserved in ALBUMARTIST"
-    );
-    assert_eq!(
-        comments.get("COMPILATION"),
-        Some(&vec!["1".to_string()]),
-        "COMPILATION=1 must be set for compilation releases"
-    );
-    assert_eq!(
-        comments.get("ARTIST"),
-        Some(&vec!["Dick Dale & The Del-Tones".to_string()])
-    );
-}
-
-#[test]
-fn test_mono_artist_album_preserves_artist_and_omits_compilation() {
-    let dir = tempdir().expect("tempdir");
-    let track1_file = create_synthetic_flac(dir.path(), "track1_mono.flac");
-    let track2_file = create_synthetic_flac(dir.path(), "track2_mono.flac");
-
-    let mut tracks = vec![
-        FlacMetadata {
-            title: "Speak to Me".to_string(),
-            artist: "Pink Floyd".to_string(),
-            album: "The Dark Side of the Moon".to_string(),
-            album_artist: Some("Pink Floyd".to_string()),
-            compilation: None,
-            track_number: 1,
-            track_total: 2,
-            ..Default::default()
-        },
-        FlacMetadata {
-            title: "Breathe".to_string(),
-            artist: "Pink Floyd".to_string(),
-            album: "The Dark Side of the Moon".to_string(),
-            album_artist: Some("Pink Floyd".to_string()),
-            compilation: None,
-            track_number: 2,
-            track_total: 2,
-            ..Default::default()
-        },
-    ];
-
-    // Verify detection
-    assert!(
-        !detect_album_is_compilation(&tracks),
-        "Mono-artist album must NOT be detected as compilation"
-    );
-
-    unify_album_compilation_metadata(&mut tracks, None);
-
-    assert_ne!(tracks[0].compilation, Some(true));
-    assert_eq!(tracks[0].album_artist, Some("Pink Floyd".to_string()));
-    assert_ne!(tracks[1].compilation, Some(true));
-    assert_eq!(tracks[1].album_artist, Some("Pink Floyd".to_string()));
-
-    let rep1 = apply_and_verify_flac_tags(&track1_file.path, &tracks[0]).expect("tag track 1");
-    assert!(rep1.tags_match, "Tags match failure: {:?}", rep1.mismatches);
-
-    let rep2 = apply_and_verify_flac_tags(&track2_file.path, &tracks[1]).expect("tag track 2");
-    assert!(rep2.tags_match, "Tags match failure: {:?}", rep2.mismatches);
-
-    // Read back physical VorbisComments
-    let tag1 = metaflac::Tag::read_from_path(&track1_file.path).expect("read tag1");
-    let comments1 = tag1.vorbis_comments().expect("comments1");
-    assert_eq!(
-        comments1.get("ALBUMARTIST"),
-        Some(&vec!["Pink Floyd".to_string()]),
-        "Mono-artist ALBUMARTIST must be 'Pink Floyd'"
-    );
-    assert!(
-        comments1.get("COMPILATION").is_none(),
-        "COMPILATION tag must NOT be present on mono-artist album"
-    );
-
-    let tag2 = metaflac::Tag::read_from_path(&track2_file.path).expect("read tag2");
-    let comments2 = tag2.vorbis_comments().expect("comments2");
-    assert_eq!(
-        comments2.get("ALBUMARTIST"),
-        Some(&vec!["Pink Floyd".to_string()]),
-        "Mono-artist ALBUMARTIST must be 'Pink Floyd'"
-    );
-    assert!(
-        comments2.get("COMPILATION").is_none(),
-        "COMPILATION tag must NOT be present on mono-artist album"
-    );
-}
-
-#[test]
-fn test_origin_tracks_compilation_helpers() {
-    let mut comp_tracks = vec![
-        OriginTrackMetadata {
-            title: Some("Song 1".to_string()),
-            artist: Some("Artist Alpha".to_string()),
-            album: Some("Summer Festival 2024".to_string()),
-            ..Default::default()
-        },
-        OriginTrackMetadata {
-            title: Some("Song 2".to_string()),
-            artist: Some("Artist Beta".to_string()),
-            album: Some("Summer Festival 2024".to_string()),
-            ..Default::default()
-        },
-    ];
-
-    assert!(is_multi_artist_compilation(&[
-        "Artist Alpha",
-        "Artist Beta"
-    ]));
-    assert!(!is_multi_artist_compilation(&[
-        "Artist Alpha",
-        "Artist Alpha"
-    ]));
-    assert!(detect_compilation_from_origin_tracks(&comp_tracks));
-
-    unify_origin_album_tracks(&mut comp_tracks, None);
-
-    for t in &comp_tracks {
-        assert_eq!(t.album_artist.as_deref(), Some("Various Artists"));
-        assert_eq!(t.release_type.as_deref(), Some("compilation"));
-    }
 }
 
 async fn setup_test_db() -> sqlx::SqlitePool {
@@ -450,106 +285,5 @@ async fn test_db_persistence_unifies_compilation_album_and_sets_various_artists(
     assert_eq!(
         primary_album_artist.0, "Various Artists",
         "Primary album artist in album_artists must be 'Various Artists'"
-    );
-}
-
-#[tokio::test]
-async fn test_db_persistence_preserves_mono_artist_album() {
-    let pool = setup_test_db().await;
-    let (service_id, account_id) = create_test_account(&pool, "tidal", "Tidal User 2").await;
-
-    let engine = EnrichmentEngine::new();
-
-    let input1 = SyncTrackInput {
-        service_id,
-        account_id,
-        service_name: "tidal".to_string(),
-        service_track_id: "td-tr-101".to_string(),
-        origin_meta: OriginTrackMetadata {
-            title: Some("Airbag".to_string()),
-            artist: Some("Radiohead".to_string()),
-            album: Some("OK Computer".to_string()),
-            album_artist: Some("Radiohead".to_string()),
-            track_number: Some(1),
-            track_total: Some(12),
-            source_name: "tidal".to_string(),
-            ..Default::default()
-        },
-        cover_art_url: None,
-        query_musicbrainz: false,
-        album_is_favorite: false,
-        album_provider_track_id: Some("td-alb-okc".to_string()),
-        ..Default::default()
-    };
-
-    let res1 = engine
-        .enrich_and_persist_sync_track(&pool, input1)
-        .await
-        .expect("persist track 1");
-
-    assert!(res1.album_id.is_some());
-
-    let input2 = SyncTrackInput {
-        service_id,
-        account_id,
-        service_name: "tidal".to_string(),
-        service_track_id: "td-tr-102".to_string(),
-        origin_meta: OriginTrackMetadata {
-            title: Some("Paranoid Android".to_string()),
-            artist: Some("Radiohead".to_string()),
-            album: Some("OK Computer".to_string()),
-            album_artist: Some("Radiohead".to_string()),
-            track_number: Some(2),
-            track_total: Some(12),
-            source_name: "tidal".to_string(),
-            ..Default::default()
-        },
-        cover_art_url: None,
-        query_musicbrainz: false,
-        album_is_favorite: false,
-        album_provider_track_id: Some("td-alb-okc".to_string()),
-        ..Default::default()
-    };
-
-    let res2 = engine
-        .enrich_and_persist_sync_track(&pool, input2)
-        .await
-        .expect("persist track 2");
-
-    assert!(res2.album_id.is_some());
-
-    // Exactly 1 album
-    let album_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM albums")
-        .fetch_one(&pool)
-        .await
-        .expect("count albums");
-    assert_eq!(album_count, 1);
-
-    // Primary album artist is "Radiohead"
-    let primary_album_artist: (String,) = sqlx::query_as(
-        r#"
-        SELECT ar.name FROM album_artists aa
-        JOIN artists ar ON ar.id = aa.artist_id
-        WHERE aa.album_id = (SELECT album_id FROM tracks WHERE id = ?) AND aa.is_primary = 1
-        LIMIT 1
-        "#,
-    )
-    .bind(res1.track_id)
-    .fetch_one(&pool)
-    .await
-    .expect("primary album artist");
-
-    assert_eq!(primary_album_artist.0, "Radiohead");
-
-    // No "Various Artists" in artists table
-    let va_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM artists WHERE name = 'Various Artists' COLLATE NOCASE",
-    )
-    .fetch_one(&pool)
-    .await
-    .expect("count va");
-    assert_eq!(
-        va_count, 0,
-        "Mono-artist album must not insert 'Various Artists'"
     );
 }

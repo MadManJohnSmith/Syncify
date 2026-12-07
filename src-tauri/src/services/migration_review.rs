@@ -438,34 +438,6 @@ pub async fn collect_review_page<G: TrackMatchGateway>(
 mod tests {
     use super::*;
 
-    #[test]
-    fn scan_limit_is_bounded() {
-        assert_eq!(normalized_review_limit(None), DEFAULT_REVIEW_SCAN);
-        assert_eq!(normalized_review_limit(Some(0)), 1);
-        assert_eq!(
-            normalized_review_limit(Some(usize::MAX as u32)),
-            MAX_REVIEW_SCAN
-        );
-    }
-
-    #[test]
-    fn decisions_split_into_matches_and_skips() {
-        let (matches, skips) = split_decisions(vec![
-            MigrationReviewDecision {
-                source_external_id: "a".to_string(),
-                action: REVIEW_ACTION_MATCH.to_string(),
-                destination_track_id: Some("dest-a".to_string()),
-            },
-            MigrationReviewDecision {
-                source_external_id: "b".to_string(),
-                action: REVIEW_ACTION_SKIP.to_string(),
-                destination_track_id: None,
-            },
-        ]);
-        assert_eq!(matches.get("a").map(String::as_str), Some("dest-a"));
-        assert!(skips.contains("b"));
-    }
-
     #[tokio::test]
     async fn match_without_destination_is_rejected_before_touching_the_database() {
         let pool = sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy pool");

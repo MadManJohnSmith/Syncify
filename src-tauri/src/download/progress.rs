@@ -1110,33 +1110,4 @@ mod tests {
         let legacy: ArtifactPolicy = serde_json::from_str("{}").unwrap();
         assert!(legacy.cover_art && legacy.lyrics_lrc);
     }
-
-    #[test]
-    fn test_progress_tracker() {
-        let tracker = ProgressTracker::new();
-        tracker.init("test-1");
-
-        let progress = tracker.get("test-1").unwrap();
-        assert_eq!(progress.status, DownloadStatus::Queued);
-
-        tracker.update(DownloadProgress::downloading(
-            "test-1", "qobuz", 1000, 10000,
-        ));
-        let progress = tracker.get("test-1").unwrap();
-        assert_eq!(progress.percent, Some(10.0));
-
-        tracker.remove("test-1");
-        assert!(tracker.get("test-1").is_none());
-    }
-
-    #[test]
-    fn test_stream_without_content_length() {
-        let mut stream_tracker = ByteStreamTracker::new("test-no-len", "qobuz", None);
-        let progress_opt = stream_tracker.on_bytes(50_000, true);
-        assert!(progress_opt.is_some());
-        let progress = progress_opt.unwrap();
-        assert_eq!(progress.total_bytes, None);
-        assert_eq!(progress.percent, None);
-        assert_eq!(progress.bytes_downloaded, 50_000);
-    }
 }

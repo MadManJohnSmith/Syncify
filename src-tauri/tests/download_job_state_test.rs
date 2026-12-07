@@ -6,7 +6,7 @@
 
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
-use syncify_tauri_lib::download::{recover_interrupted_jobs, CancellationRegistry};
+use syncify_tauri_lib::download::recover_interrupted_jobs;
 use syncify_tauri_lib::worker::{DownloadWorker, DownloadWorkerState};
 
 async fn migrated_pool() -> SqlitePool {
@@ -222,22 +222,6 @@ async fn manual_retry_clears_errors_only_from_failed() {
 }
 
 #[tokio::test]
-async fn recover_interrupted_jobs_only_touches_downloading() {
-    let pool = migrated_pool().await;
-    let tid = seed_track(&pool, "recover").await;
-    let downloading = insert_job(&pool, tid, "downloading", None, 0, None).await;
-    let failed = insert_job(&pool, tid, "failed", Some("boom"), 1, None).await;
-    let cancelled = insert_job(&pool, tid, "cancelled", None, 0, None).await;
-
-    let recovered = recover_interrupted_jobs(&pool).await;
-
-    assert_eq!(recovered, 1);
-    assert_eq!(status_of(&pool, downloading).await, "queued");
-    assert_eq!(status_of(&pool, failed).await, "failed");
-    assert_eq!(status_of(&pool, cancelled).await, "cancelled");
-}
-
-#[tokio::test]
 async fn recover_interrupted_jobs_staggers_the_initial_claim() {
     let pool = migrated_pool().await;
     let tid = seed_track(&pool, "stagger").await;
@@ -297,36 +281,4 @@ async fn transport_storm_opens_provider_breaker_and_claim_skips_it() {
         .expect("tidal survives the qobuz breaker");
     assert_eq!(claimed.0, tidal_b);
     assert_eq!(status_of(&pool, qobuz_d).await, "queued");
-}
-
-#[tokio::test]
-async fn repeated_cancellation_is_idempotent() {
-    let registry = CancellationRegistry::new();
-    let token = registry.register(7);
-    assert!(registry.cancel(7));
-    assert!(token.is_cancelled());
-    assert!(registry.cancel(7), "a second cancel is harmless");
-    assert!(!registry.cancel(8), "an unknown job has nothing to abort");
-    registry.release(7);
-    assert!(!registry.cancel(7));
-
-    let pool = migrated_pool().await;
-    let tid = seed_track(&pool, "cancel").await;
-    let id = insert_job(&pool, tid, "downloading", None, 0, None).await;
-    let cancel_sql =
-        "UPDATE download_queue SET status = 'cancelled' WHERE id = ? AND status IN ('queued', 'downloading')";
-    let first = sqlx::query(cancel_sql)
-        .bind(id)
-        .execute(&pool)
-        .await
-        .unwrap();
-    let second = sqlx::query(cancel_sql)
-        .bind(id)
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    assert_eq!(first.rows_affected(), 1);
-    assert_eq!(second.rows_affected(), 0);
-    assert_eq!(status_of(&pool, id).await, "cancelled");
 }

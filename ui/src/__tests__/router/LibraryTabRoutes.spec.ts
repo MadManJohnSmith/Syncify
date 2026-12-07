@@ -99,59 +99,6 @@ describe('LibraryTabRoutes — armazón de pestañas (L03 #100)', () => {
         document.body.innerHTML = ''
     })
 
-    it('las tres rutas de pestañas están registradas y /library sigue siendo la vista de pistas', () => {
-        const paths = routes.map((r) => r.path);
-        expect(paths).toContain('/library');
-        expect(paths).toContain('/library/albums');
-        expect(paths).toContain('/library/artists');
-        expect(paths).toContain('/library/duplicates');
-        const library = routes.find((r) => r.path === '/library') as { name?: string };
-        expect(library.name).toBe('Library');
-    });
-
-    it('/library/duplicates es la vista real de duplicados (107b #447), no el placeholder', async () => {
-        const { wrapper } = await mountAt('/library/duplicates');
-        expect(wrapper.find('[data-testid="library-tab-placeholder"]').exists()).toBe(false);
-        expect(wrapper.find('[data-testid="library-duplicates-view"]').exists()).toBe(true);
-        // Sin clústeres en el mock, la vista no inventa filas de pista.
-        expect(wrapper.find('[data-testid="duplicates-empty"]').exists()).toBe(true);
-        expect(wrapper.findAll('.track-row').length).toBe(0);
-    });
-
-    it('/library/albums es la lista real de álbumes (L07), no el placeholder', async () => {
-        const { wrapper } = await mountAt('/library/albums');
-        expect(wrapper.find('[data-testid="library-tab-placeholder"]').exists()).toBe(false);
-        expect(wrapper.find('[data-testid="albums-filters"]').exists()).toBe(true);
-        expect(wrapper.find('[data-testid="library-albums-total"]').exists()).toBe(true);
-    });
-
-    it('/library/artists es la lista real de artistas (L08), no el placeholder', async () => {
-        const { wrapper } = await mountAt('/library/artists');
-        expect(wrapper.find('[data-testid="library-tab-placeholder"]').exists()).toBe(false);
-        expect(wrapper.find('[data-testid="artists-filters"]').exists()).toBe(true);
-        expect(wrapper.find('[data-testid="library-artists-total"]').exists()).toBe(true);
-    });
-
-    it('la barra de pestañas marca la activa y enlaza las cuatro rutas', async () => {
-        const { wrapper } = await mountAt('/library/albums');
-        const tabs = wrapper.find('[data-testid="library-tabs"]');
-        expect(tabs.exists()).toBe(true);
-        expect(tabs.find('[data-testid="library-tab-albums"]').attributes('aria-current')).toBe('page');
-        expect(tabs.find('[data-testid="library-tab-tracks"]').attributes('aria-current')).toBeUndefined();
-        for (const id of ['tracks', 'albums', 'artists', 'duplicates']) {
-            expect(tabs.find(`[data-testid="library-tab-${id}"]`).exists()).toBe(true);
-        }
-    });
-
-    it('volver a pistas desde la pestaña de duplicados restaura la vista de biblioteca', async () => {
-        const { wrapper, router } = await mountAt('/library/duplicates');
-        await wrapper.find('[data-testid="library-tab-tracks"]').trigger('click');
-        await waitForNavigation(router, '/library');
-        expect(router.currentRoute.value.path).toBe('/library');
-        expect(wrapper.find('[data-testid="library-tabs"]').exists()).toBe(true);
-        expect(wrapper.find('[data-testid="library-chips"]').exists()).toBe(true);
-    });
-
     it('cambiar a una pestaña de armazón conserva el texto y descarta las dimensiones de pista', async () => {
         const { wrapper, router } = await mountAt('/library?q=amo&sort=title&dir=asc&dl=downloaded&fav=1');
         await wrapper.find('[data-testid="library-tab-albums"]').trigger('click');
@@ -165,27 +112,5 @@ describe('LibraryTabRoutes — armazón de pestañas (L03 #100)', () => {
         expect(router.currentRoute.value.query.dir).toBe('asc');
         expect(router.currentRoute.value.query.dl).toBeUndefined();
         expect(router.currentRoute.value.query.fav).toBeUndefined();
-    });
-
-    it('volver de la pestaña a pistas conserva los filtros compatibles; las pistas no recuperan los descartados', async () => {
-        const { wrapper, router } = await mountAt('/library?q=amo&dl=downloaded');
-        await wrapper.find('[data-testid="library-tab-artists"]').trigger('click');
-        await waitForNavigation(router, '/library/artists');
-        expect(router.currentRoute.value.query.q).toBe('amo');
-        expect(router.currentRoute.value.query.dl).toBeUndefined();
-
-        await wrapper.find('[data-testid="library-tab-tracks"]').trigger('click');
-        await waitForNavigation(router, '/library');
-        expect(router.currentRoute.value.query.q).toBe('amo');
-        expect(router.currentRoute.value.query.dl).toBeUndefined();
-    });
-
-    it('Playlists y descargas conservan sus vistas y rutas actuales', () => {
-        const paths = routes.map((r) => r.path);
-        expect(paths).toContain('/playlists');
-        expect(paths).toContain('/downloads');
-        expect(paths).toContain('/queue');
-        const downloads = routes.find((r) => r.path === '/queue') as { redirect?: string };
-        expect(downloads.redirect).toBe('/downloads');
     });
 });

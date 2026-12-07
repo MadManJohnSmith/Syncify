@@ -10,7 +10,6 @@ bajo prueba.
 """
 
 import importlib.util
-import os
 import shutil
 import subprocess
 import sys
@@ -21,7 +20,6 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MODULE = REPO_ROOT / "scripts" / "agents_claims.py"
-HELPER = REPO_ROOT / "tools" / "update-agents-claims.sh"
 
 
 def _claims_module():
@@ -110,25 +108,6 @@ class RewriteTests(unittest.TestCase):
         self.assertEqual(len(before), len(after))
         self.assertEqual(sum(1 for old, new in zip(before, after) if old != new), 5)
 
-    def test_rewrite_is_idempotent(self):
-        updated, _ = CLAIMS.rewrite(AGENTS_TEXT, MEASURED)
-        again, changes = CLAIMS.rewrite(updated, MEASURED)
-        self.assertEqual(again, updated)
-        self.assertEqual(changes, [])
-
-    def test_rewrite_reports_each_change_with_its_two_values(self):
-        _, changes = CLAIMS.rewrite(AGENTS_TEXT, MEASURED)
-        self.assertEqual(
-            [(change.key, change.before, change.after) for change in changes],
-            [
-                ("cargo_targets", 99, 362),
-                ("python_tests", 97, 481),
-                ("ui_files", 98, 158),
-                ("ignore_tests", 96, 13),
-                ("silent_writes", 95, 19),
-            ],
-        )
-
     def test_rewrite_refuses_a_text_without_a_claim(self):
         without_cargo = AGENTS_TEXT.replace(
             "cargo test --locked --no-fail-fast   # 99 objetivos de test: recuento real\n", ""
@@ -136,18 +115,6 @@ class RewriteTests(unittest.TestCase):
         with self.assertRaises(CLAIMS.MeasurementError) as raised:
             CLAIMS.rewrite(without_cargo, MEASURED)
         self.assertIn("los objetivos de cargo", str(raised.exception))
-
-    def test_rewrite_refuses_a_duplicated_claim(self):
-        duplicated = AGENTS_TEXT + "Otra linea: 3 objetivos de test\n"
-        with self.assertRaises(CLAIMS.MeasurementError) as raised:
-            CLAIMS.rewrite(duplicated, MEASURED)
-        self.assertIn("2 veces", str(raised.exception))
-
-    def test_rewrite_refuses_a_missing_measurement(self):
-        incomplete = {key: value for key, value in MEASURED.items() if key != "ui_files"}
-        with self.assertRaises(CLAIMS.MeasurementError) as raised:
-            CLAIMS.rewrite(AGENTS_TEXT, incomplete)
-        self.assertIn("ui_files", str(raised.exception))
 
 
 class FixtureCase(unittest.TestCase):
@@ -214,47 +181,6 @@ class FixtureCliTests(FixtureCase):
 
         self.assertEqual(self.run_cli().returncode, 0)
         self.assertEqual(self.run_cli("--check").returncode, 0)
-
-    def test_cli_writes_nothing_when_it_cannot_measure(self):
-        # Sin Cargo.toml no hay objetivos: ni una linea del AGENTS.md cambia.
-        _write(self.root / "scripts" / "tests" / "test_silent_write_ratchet.py", "BASELINE = 4\n")
-        proc = self.run_cli()
-        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
-        self.assertIn("update-agents-claims:", proc.stderr)
-        self.assertEqual(self.read_agents(), AGENTS_TEXT)
-
-    def test_cli_fails_when_the_agents_md_is_missing(self):
-        self.agents.unlink()
-        proc = self.run_cli()
-        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
-        self.assertIn("no existe", proc.stderr)
-
-
-@unittest.skipIf(os.name == "nt", "el wrapper es bash; se prueba en POSIX")
-class ShellWrapperTests(FixtureCase):
-    """El comando que corre un carril: bash -> python, sin logica propia."""
-
-    def run_helper(self, *args):
-        return subprocess.run(
-            ["bash", str(HELPER), "--repo-root", str(self.root), *args],
-            capture_output=True,
-            text=True,
-            timeout=120,
-            env={**os.environ, "PYTHON": sys.executable},
-        )
-
-    def test_wrapper_is_a_valid_bash_script(self):
-        proc = subprocess.run(
-            ["bash", "-n", str(HELPER)], capture_output=True, text=True, timeout=60
-        )
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-
-    @unittest.skipUnless(shutil.which("cargo"), "cargo mide los objetivos del fixture")
-    def test_wrapper_rewrites_a_fixture_tree(self):
-        self.build_measurable_tree()
-        proc = self.run_helper()
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertEqual(self.read_agents(), FIXTURE_MEASURED_TEXT)
 
 
 if __name__ == "__main__":

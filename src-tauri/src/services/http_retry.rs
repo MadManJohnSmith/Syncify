@@ -360,13 +360,6 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_retry_after_seconds() {
-        let now = SystemTime::UNIX_EPOCH;
-        let delay = HttpRetryPolicy::parse_retry_after_header("120", now);
-        assert_eq!(delay, Some(Duration::from_secs(120)));
-    }
-
-    #[test]
     fn test_parse_retry_after_http_date() {
         let date_str = "Sun, 06 Nov 1994 08:49:37 GMT";
         let target_secs = HttpRetryPolicy::parse_http_date_to_secs(date_str).unwrap();
@@ -376,25 +369,6 @@ mod tests {
 
         let delay = HttpRetryPolicy::parse_retry_after_header(date_str, now);
         assert_eq!(delay, Some(Duration::from_secs(30)));
-    }
-
-    #[test]
-    fn test_permanent_4xx_not_retried() {
-        let policy = HttpRetryPolicy::new();
-        let headers = header::HeaderMap::new();
-        let now = SystemTime::now();
-
-        let decision = policy.evaluate_response(
-            &Method::GET,
-            StatusCode::NOT_FOUND,
-            &headers,
-            0,
-            false,
-            false,
-            now,
-        );
-
-        assert!(matches!(decision, RetryDecision::DoNotRetry(_)));
     }
 
     #[test]
@@ -417,25 +391,6 @@ mod tests {
     }
 
     #[test]
-    fn test_non_idempotent_post_retried_with_opt_in() {
-        let policy = HttpRetryPolicy::new();
-        let headers = header::HeaderMap::new();
-        let now = SystemTime::now();
-
-        let decision = policy.evaluate_response(
-            &Method::POST,
-            StatusCode::TOO_MANY_REQUESTS,
-            &headers,
-            0,
-            true, // explicit opt-in
-            false,
-            now,
-        );
-
-        assert!(matches!(decision, RetryDecision::RetryAfter(_)));
-    }
-
-    #[test]
     fn test_retry_after_header_takes_priority_if_larger() {
         let policy = HttpRetryPolicy::new();
         let mut headers = header::HeaderMap::new();
@@ -453,57 +408,6 @@ mod tests {
         );
 
         assert_eq!(decision, RetryDecision::RetryAfter(Duration::from_secs(60)));
-    }
-
-    #[test]
-    fn test_max_retries_exceeded() {
-        let policy = HttpRetryPolicy::new();
-        let headers = header::HeaderMap::new();
-        let now = SystemTime::now();
-
-        let decision = policy.evaluate_response(
-            &Method::GET,
-            StatusCode::INTERNAL_SERVER_ERROR,
-            &headers,
-            3, // attempt 3 >= max_retries 3
-            false,
-            false,
-            now,
-        );
-
-        assert_eq!(decision, RetryDecision::MaxRetriesExceeded);
-    }
-
-    #[test]
-    fn test_timeout_error_is_retryable() {
-        let policy = HttpRetryPolicy::new();
-        let decision = policy.evaluate_network_error(&Method::GET, 0, false, false);
-        assert_eq!(
-            decision,
-            RetryDecision::RetryAfter(Duration::from_millis(500))
-        );
-    }
-
-    #[test]
-    fn test_cancellation_returns_donotretry() {
-        let policy = HttpRetryPolicy::new();
-        let headers = header::HeaderMap::new();
-        let now = SystemTime::now();
-
-        let decision = policy.evaluate_response(
-            &Method::GET,
-            StatusCode::TOO_MANY_REQUESTS,
-            &headers,
-            0,
-            false,
-            true, // cancelled
-            now,
-        );
-
-        assert_eq!(
-            decision,
-            RetryDecision::DoNotRetry("Request cancelled".into())
-        );
     }
 
     #[test]

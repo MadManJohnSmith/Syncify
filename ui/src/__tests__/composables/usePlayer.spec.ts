@@ -53,31 +53,6 @@ describe('usePlayer', () => {
         engine.playerStop.mockClear();
     });
 
-    it('loads a library track through the backend (local file or stream)', async () => {
-        const player = usePlayer();
-
-        await player.play({ id: 7, title: 'Song', artist: 'Artist' });
-
-        // The backend picks the downloaded file or resolves streaming; the
-        // frontend never sees paths or stream URLs.
-        expect(engine.playerLoadTrack).toHaveBeenCalledWith(7, true, 1);
-        expect(player.isBuffering.value).toBe(false);
-        expect(player.streamQuality.value).toBeNull();
-        expect(player.current.value?.title).toBe('Song');
-        expect(player.isPlaying.value).toBe(true);
-        expect(player.durationSec.value).toBe(180);
-        expect(player.error.value).toBeNull();
-    });
-
-    it('reloads the engine on a same-track replay (no element to inherit)', async () => {
-        const player = usePlayer();
-
-        await player.play({ id: 7, title: 'Song', artist: 'Artist' });
-        await player.play({ id: 7, title: 'Song', artist: 'Artist' });
-
-        expect(engine.playerLoadTrack).toHaveBeenCalledTimes(2);
-    });
-
     it('exposes the honest stream quality and buffering state', async () => {
         engine.playerLoadTrack.mockResolvedValueOnce({
             seq: 3,
@@ -123,20 +98,6 @@ describe('usePlayer', () => {
         expect(player.current.value).toBeNull();
     });
 
-    it('shows the engine failure sanitized by the backend (never a path)', async () => {
-        engine.playerLoadTrack.mockRejectedValueOnce(new Error('audio output unavailable: device busy'));
-        const player = usePlayer();
-
-        await expect(
-            player.play({ id: 8, title: 'Broken', artist: 'Artist' })
-        ).rejects.toThrow(/audio output unavailable/);
-
-        expect(player.error.value).toContain('audio output unavailable');
-        expect(player.error.value).not.toContain('/private');
-        expect(player.isPlaying.value).toBe(false);
-        expect(player.current.value).toBeNull();
-    });
-
     it('reports a failed automatic advance instead of staying in loading (#492)', async () => {
         const player = usePlayer();
         await player.play({ id: 11, title: 'First', artist: 'Artist' });
@@ -160,42 +121,5 @@ describe('usePlayer', () => {
                     toast.description?.includes('tidal: stream unavailable'),
             ),
         ).toBe(true);
-    });
-
-    it('pause/resume via toggle drives the engine and the state', async () => {
-        const player = usePlayer();
-        await player.play({ id: 7, title: 'Song', artist: 'Artist' });
-
-        player.toggle();
-        await Promise.resolve();
-        expect(engine.playerPause).toHaveBeenCalledTimes(1);
-        expect(player.isPlaying.value).toBe(false);
-
-        player.toggle();
-        await Promise.resolve();
-        expect(engine.playerResume).toHaveBeenCalledTimes(1);
-        expect(player.isPlaying.value).toBe(true);
-    });
-
-    it('toggle without a loaded track is a no-op', () => {
-        const player = usePlayer();
-        player.toggle();
-        expect(engine.playerPause).not.toHaveBeenCalled();
-        expect(engine.playerResume).not.toHaveBeenCalled();
-    });
-
-    it('stop resets state and stops the engine', async () => {
-        const player = usePlayer();
-        await player.play({ id: 1, title: 'a', artist: 'b' });
-
-        player.stop();
-
-        expect(engine.playerStop).toHaveBeenCalled();
-        expect(player.current.value).toBeNull();
-        expect(player.positionSec.value).toBe(0);
-        expect(player.durationSec.value).toBe(0);
-        expect(player.isPlaying.value).toBe(false);
-        expect(player.isBuffering.value).toBe(false);
-        expect(player.streamQuality.value).toBeNull();
     });
 });

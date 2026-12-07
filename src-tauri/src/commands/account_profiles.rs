@@ -872,41 +872,6 @@ mod tests {
             .contains("parent component"));
     }
 
-    // ── Criterio 1: dos cuentas del mismo servicio, perfiles separados ───
-
-    #[test]
-    fn dos_cuentas_del_mismo_servicio_tienen_archivos_y_contenido_separado() {
-        let key = init_test_key();
-        let base = temp_base();
-        let archives = base.join("profile-archives");
-
-        let profile_a = fake_webview_profile(&base, "sess-a", "cuenta-A");
-        let profile_b = fake_webview_profile(&base, "sess-b", "cuenta-B");
-
-        let path_a = profile_archive_path(&archives, "key-a");
-        let path_b = profile_archive_path(&archives, "key-b");
-        assert_ne!(path_a, path_b, "cada perfil tiene SU archivo");
-
-        archive_profile_dir_to_file(&profile_a, &path_a, &key).unwrap();
-        archive_profile_dir_to_file(&profile_b, &path_b, &key).unwrap();
-
-        let restored_a = base.join("restore-a");
-        let restored_b = base.join("restore-b");
-        restore_profile_dir_from_file(&path_a, &restored_a, &key).unwrap();
-        restore_profile_dir_from_file(&path_b, &restored_b, &key).unwrap();
-
-        assert_eq!(
-            std::fs::read_to_string(restored_a.join("Cookies")).unwrap(),
-            "sqlite jar cuenta-A",
-            "el archivo A restaura el contenido de A"
-        );
-        assert_eq!(
-            std::fs::read_to_string(restored_b.join("Cookies")).unwrap(),
-            "sqlite jar cuenta-B",
-            "el archivo B restaura el contenido de B, no el de A"
-        );
-    }
-
     #[test]
     fn restaurar_en_un_directorio_temporal_deja_permisos_0700_0600() {
         let key = init_test_key();

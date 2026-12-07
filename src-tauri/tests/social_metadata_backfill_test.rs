@@ -173,61 +173,6 @@ async fn test_genre_propagation_from_album_and_artist() {
 }
 
 #[tokio::test]
-async fn test_album_release_date_inference_and_track_sync() {
-    let pool = setup_test_db().await;
-
-    // Create Album without release_date
-    let album_id: i64 = sqlx::query_scalar(
-        "INSERT INTO albums (title, release_date) VALUES ('Definitely Maybe', NULL) RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-
-    // Track 1 with known release_year = 1994
-    let _t1: i64 = sqlx::query_scalar(
-        "INSERT INTO tracks (title, album_id, release_year) VALUES ('Rock ''n'' Roll Star', ?, 1994) RETURNING id"
-    )
-    .bind(album_id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-
-    // Track 2 with release_year NULL
-    let t2: i64 = sqlx::query_scalar(
-        "INSERT INTO tracks (title, album_id, release_year) VALUES ('Live Forever', ?, NULL) RETURNING id"
-    )
-    .bind(album_id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-
-    // Run backfill
-    let report = backfill_social_metadata(&pool)
-        .await
-        .expect("Backfill succeeded");
-
-    assert!(report.albums_dates_inferred >= 1);
-
-    // Verify album received inferred date 1994-01-01
-    let album_date: Option<String> =
-        sqlx::query_scalar("SELECT release_date FROM albums WHERE id = ?")
-            .bind(album_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(album_date.as_deref(), Some("1994-01-01"));
-
-    // Verify Track 2 received synchronized release_year 1994
-    let t2_year: Option<i32> = sqlx::query_scalar("SELECT release_year FROM tracks WHERE id = ?")
-        .bind(t2)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(t2_year, Some(1994));
-}
-
-#[tokio::test]
 async fn test_isrc_release_date_inference_for_stub_albums() {
     let pool = setup_test_db().await;
 

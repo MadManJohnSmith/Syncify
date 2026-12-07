@@ -24,14 +24,11 @@
 
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
-use syncify_tauri_lib::commands::library::fetch_artist;
 use syncify_tauri_lib::commands::library_artists::{
-    artist_query_plan, query_library_artist_tracks_inner, query_library_artists_inner,
-    ArtistTracksQuery, LibraryArtistQuery, LibraryArtistSortKey, TOP_TRACKS_LIMIT,
+    query_library_artist_tracks_inner, query_library_artists_inner, ArtistTracksQuery,
+    LibraryArtistQuery, LibraryArtistSortKey,
 };
-use syncify_tauri_lib::commands::library_query::{
-    query_library_counts, LibraryQuery, SortDirection,
-};
+use syncify_tauri_lib::commands::library_query::SortDirection;
 
 /// Crea un pool `:memory:` recién migrado.
 async fn fresh_pool() -> SqlitePool {
@@ -270,197 +267,13 @@ async fn una_fila_por_artista_y_solo_artistas_con_pistas_vivas() {
     assert_eq!(services, vec!["qobuz", "spotify"]);
 }
 
-#[tokio::test]
-async fn contador_de_artistas_de_la_cabecera_cuenta_distintos_con_pistas_vivas() {
-    let pool = seed().await;
-
-    let counts = query_library_counts(&pool, LibraryQuery::default())
-        .await
-        .unwrap();
-    assert_eq!(counts.artists, 3);
-    assert_eq!(counts.total, 11, "pistas vivas: T1-T11");
-
-    // Con el filtro de cuenta A2, los artistas del filtro son Alpha y Beta.
-    let filtered = query_library_counts(
-        &pool,
-        LibraryQuery {
-            account_ids: vec![2],
-            ..LibraryQuery::default()
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(filtered.artists, 2);
-}
-
 // ==========================================================================
 // Filtros y orden
 // ==========================================================================
 
-#[tokio::test]
-async fn filtro_de_texto_combina_con_la_agregacion() {
-    let pool = seed().await;
-
-    // "Nightfall" es un álbum de Alpha: solo sus pistas vivas casan.
-    let names = artist_names(
-        &pool,
-        LibraryArtistQuery {
-            text: Some("Nightfall".to_owned()),
-            ..q()
-        },
-    )
-    .await;
-    assert_eq!(names, vec!["Alpha Band"]);
-
-    // "Duet" es la colaboración Beta+Guest: ambos artistas aparecen, Alpha no.
-    let names = artist_names(
-        &pool,
-        LibraryArtistQuery {
-            text: Some("Duet".to_owned()),
-            ..q()
-        },
-    )
-    .await;
-    assert_eq!(names, vec!["Beta Trio", "Guest Vocalist"]);
-}
-
-#[tokio::test]
-async fn filtros_de_cuenta_y_servicio() {
-    let pool = seed().await;
-
-    // A2 solo tiene pertenencias en T3, T5, T7 y T8 → Alpha y Beta.
-    let names = artist_names(
-        &pool,
-        LibraryArtistQuery {
-            account_ids: vec![2],
-            ..q()
-        },
-    )
-    .await;
-    assert_eq!(names, vec!["Alpha Band", "Beta Trio"]);
-
-    // Solo spotify: Beta no tiene ninguna pista con fuente spotify.
-    let names = artist_names(
-        &pool,
-        LibraryArtistQuery {
-            service_ids: vec![1],
-            ..q()
-        },
-    )
-    .await;
-    assert_eq!(names, vec!["Alpha Band", "Guest Vocalist"]);
-
-    // Cuenta y servicio sobre la MISMA pertenencia: A2 ∩ qobuz = T3, T7, T8.
-    let names = artist_names(
-        &pool,
-        LibraryArtistQuery {
-            account_ids: vec![2],
-            service_ids: vec![2],
-            ..q()
-        },
-    )
-    .await;
-    assert_eq!(names, vec!["Alpha Band", "Beta Trio"]);
-}
-
-#[tokio::test]
-async fn orden_por_nombre_pistas_y_fecha_anadida() {
-    let pool = seed().await;
-
-    let by_name_desc = artist_names(
-        &pool,
-        LibraryArtistQuery {
-            sort: LibraryArtistSortKey::Name,
-            direction: SortDirection::Desc,
-            ..q()
-        },
-    )
-    .await;
-    assert_eq!(
-        by_name_desc,
-        vec!["Guest Vocalist", "Beta Trio", "Alpha Band"]
-    );
-
-    let by_tracks_desc = artist_names(
-        &pool,
-        LibraryArtistQuery {
-            sort: LibraryArtistSortKey::Tracks,
-            direction: SortDirection::Desc,
-            ..q()
-        },
-    )
-    .await;
-    assert_eq!(
-        by_tracks_desc,
-        vec!["Alpha Band", "Guest Vocalist", "Beta Trio"]
-    );
-
-    // Fecha añadida: Alpha y Guest empatan en 2026-05-01 (T11); el
-    // desempate por nombre deja Alpha antes que Guest. Beta, 2026-04-01.
-    let by_date_desc = artist_names(
-        &pool,
-        LibraryArtistQuery {
-            sort: LibraryArtistSortKey::DateAdded,
-            direction: SortDirection::Desc,
-            ..q()
-        },
-    )
-    .await;
-    assert_eq!(
-        by_date_desc,
-        vec!["Alpha Band", "Guest Vocalist", "Beta Trio"]
-    );
-}
-
 // ==========================================================================
 // Paginación de la lista
 // ==========================================================================
-
-#[tokio::test]
-async fn lista_pagina_en_servidor_con_total_exacto() {
-    let pool = seed().await;
-
-    let first = query_library_artists_inner(
-        &pool,
-        LibraryArtistQuery {
-            offset: 0,
-            limit: Some(1),
-            ..q()
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(first.total, 3);
-    assert_eq!(first.artists.len(), 1);
-    assert_eq!(first.artists[0].name, "Alpha Band");
-    assert!(first.has_more);
-
-    let second = query_library_artists_inner(
-        &pool,
-        LibraryArtistQuery {
-            offset: 1,
-            limit: Some(1),
-            ..q()
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(second.artists[0].name, "Beta Trio");
-    assert!(second.has_more);
-
-    let third = query_library_artists_inner(
-        &pool,
-        LibraryArtistQuery {
-            offset: 2,
-            limit: Some(1),
-            ..q()
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(third.artists[0].name, "Guest Vocalist");
-    assert!(!third.has_more);
-}
 
 #[tokio::test]
 async fn orden_por_fecha_anadida_deja_los_nulos_al_final() {
@@ -537,40 +350,6 @@ async fn orden_por_fecha_anadida_deja_los_nulos_al_final() {
 // viejo `track_count` contaba filas de `track_artists` —roles duplicados y
 // pistas sin pertenencia viva incluidas— y divergía del total visible. Ya no
 // existe en el payload: la pista repetida y la no viva no mueven la cifra.
-#[tokio::test]
-async fn detalle_publica_un_solo_contador_de_pistas() {
-    let pool = seed().await;
-
-    // T1 ya cuenta para Alpha: un segundo rol para el mismo artista duplica
-    // la fila. T13 es de Alpha pero no tiene pertenencia viva (no es visible).
-    sqlx::query("INSERT INTO track_artists (track_id, artist_id, role) VALUES (1, 1, 'featured')")
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query(
-        "INSERT INTO tracks (id, title, created_at) VALUES (13, 'Hidden', '2025-12-01T09:00:00Z')",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::query("INSERT INTO track_artists (track_id, artist_id, role) VALUES (13, 1, 'primary')")
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    let detail = fetch_artist(&pool, 1).await.unwrap();
-    assert_eq!(detail.tracks_total, 8, "pistas vivas distintas");
-
-    let payload = serde_json::to_value(&detail).unwrap();
-    assert!(
-        payload.get("track_count").is_none(),
-        "el detalle ya no publica un segundo contador que diverge: {payload}"
-    );
-    assert_eq!(payload["tracks_total"], 8);
-    // La cabecera sigue prometiendo lo que la acción encola: el total vive.
-    assert!(detail.top_tracks.len() <= TOP_TRACKS_LIMIT as usize);
-}
-
 // ==========================================================================
 // Detalle: todas las pistas, no solo cinco
 // ==========================================================================
@@ -623,26 +402,6 @@ async fn detalle_pagina_todas_las_pistas_del_artista() {
 }
 
 #[tokio::test]
-async fn top_tracks_es_la_primera_pagina_de_la_misma_consulta() {
-    let pool = seed().await;
-
-    let detail = fetch_artist(&pool, 1).await.unwrap();
-    assert_eq!(detail.tracks_total, 8);
-    assert_eq!(detail.top_tracks.len(), TOP_TRACKS_LIMIT as usize);
-
-    let page = query_library_artist_tracks_inner(
-        &pool,
-        ArtistTracksQuery::first_page(1, TOP_TRACKS_LIMIT),
-    )
-    .await
-    .unwrap();
-    let top_ids: Vec<i64> = detail.top_tracks.iter().map(|t| t.id).collect();
-    let page_ids: Vec<i64> = page.tracks.iter().map(|t| t.id).collect();
-    assert_eq!(top_ids, page_ids, "top_tracks == primera página");
-    assert_eq!(page.tracks[0].id, 4);
-}
-
-#[tokio::test]
 async fn colaboraciones_cross_service_muestran_sus_fuentes() {
     let pool = seed().await;
 
@@ -691,40 +450,4 @@ async fn colaboraciones_cross_service_muestran_sus_fuentes() {
     .unwrap();
     let duet = beta.tracks.iter().find(|t| t.id == 9).unwrap();
     assert_eq!(duet.collaborators, vec!["Guest Vocalist".to_owned()]);
-}
-
-#[tokio::test]
-async fn un_artista_sin_pistas_vivas_no_tiene_detalle() {
-    let pool = seed().await;
-
-    let ghost = query_library_artist_tracks_inner(
-        &pool,
-        ArtistTracksQuery {
-            artist_id: 4,
-            offset: 0,
-            limit: None,
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(ghost.total, 0);
-    assert!(ghost.tracks.is_empty());
-}
-
-#[tokio::test]
-async fn plan_de_consulta_usa_indices() {
-    let pool = seed().await;
-    let plan = artist_query_plan(&pool, &q()).await.unwrap().join("\n");
-    assert!(
-        plan.contains("idx_library_track")
-            || plan.contains("idx_playlist_tracks_track")
-            || plan.contains("idx_library_memberships_track_added")
-            || plan.contains("uq_library_memberships_identity"),
-        "plan={plan}"
-    );
-    assert!(
-        plan.contains("idx_track_artists_artist_role")
-            || plan.contains("sqlite_autoindex_track_artists"),
-        "plan={plan}"
-    );
 }

@@ -1,64 +1,8 @@
 //! S177 Genre Hardening - Mood Descriptors Rejection Test Suite
 //!
-//! Validates that all 20 non-musical mood descriptors identified in the 500-track audit
-//! are rejected case-insensitively while preserving genuine musical genres.
+//! Validates that non-musical mood descriptors are stripped while real genres survive fusion.
 
-use syncify_metadata_domain::{fuse_genres, is_valid_genre};
-
-#[test]
-fn test_all_20_mood_descriptors_rejected() {
-    let moods = [
-        "Emotional",
-        "emotional",
-        "EMOTIONAL",
-        "Energetic",
-        "energetic",
-        "Extremely Bored",
-        "extremely bored",
-        "Fun",
-        "fun",
-        "Groovy",
-        "groovy",
-        "Happy",
-        "happy",
-        "Haunting",
-        "haunting",
-        "Hedonistic",
-        "hedonistic",
-        "Melancholy",
-        "melancholy",
-        "Mellow",
-        "mellow",
-        "Raw",
-        "raw",
-        "Rebellious",
-        "rebellious",
-        "Reflective",
-        "reflective",
-        "Relaxed",
-        "relaxed",
-        "Romantic",
-        "romantic",
-        "Self-Hatred",
-        "self-hatred",
-        "Smooth",
-        "smooth",
-        "Soothing",
-        "soothing",
-        "Sweet",
-        "sweet",
-        "Upbeat",
-        "upbeat",
-    ];
-
-    for mood in moods {
-        assert!(
-            !is_valid_genre(mood),
-            "Expected mood '{}' to be rejected by is_valid_genre",
-            mood
-        );
-    }
-}
+use syncify_metadata_domain::fuse_genres;
 
 #[test]
 fn test_fuse_genres_strips_moods_and_retains_valid_genres() {

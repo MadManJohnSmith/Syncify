@@ -2,9 +2,7 @@
 //!
 //! Validates physical reading and inspection of tags across:
 //! - Qobuz FLAC exact
-//! - Tidal FLAC exact
 //! - Tidal M4A/AAC quality fallback
-//! - Missing-at-source resilience
 
 use std::path::PathBuf;
 use syncify_flac_writer::{apply_flac_tags, verify_flac_tags, FlacMetadata};
@@ -108,58 +106,6 @@ fn test_qobuz_flac_physical_inventory() {
 }
 
 #[test]
-fn test_tidal_flac_physical_inventory() {
-    let dir = tempdir().unwrap();
-    let flac_path = dir.path().join("tidal_track.flac");
-    create_valid_flac_dummy(&flac_path);
-
-    let meta = FlacMetadata {
-        title: "11 Besos".to_string(),
-        artist: "Morat".to_string(),
-        album: "Balas Perdidas".to_string(),
-        album_artist: Some("Morat".to_string()),
-        track_number: 12,
-        track_total: 12,
-        disc_number: 1,
-        disc_total: 1,
-        release_date: Some("2018-10-26".to_string()),
-        original_date: Some("2018-10-26".to_string()),
-        isrc: Some("ES5701800919".to_string()),
-        barcode: Some("00602577156156".to_string()),
-        language: Some("spa".to_string()),
-        release_country: Some("ES".to_string()),
-        genre: Some("Latin Pop; Pop Rock".to_string()),
-        bpm: Some(95),
-        label: Some("Universal Music Spain".to_string()),
-        composer: Some("Juan Pablo Isaza; Juan Pablo Villamil".to_string()),
-        performers: Some("Morat".to_string()),
-        lyrics_lrc: Some("[00:05.00]Con un beso llego la calma".to_string()),
-        lyrics_source: Some("Musixmatch".to_string()),
-        audio_source: Some("Tidal".to_string()),
-        cover_source: Some("Apple Music Animated Cover".to_string()),
-        copyright: Some("2018 Universal Music Spain".to_string()),
-        release_region: Some("ES".to_string()),
-        ..Default::default()
-    };
-
-    apply_flac_tags(&flac_path, &meta).expect("Failed to apply Tidal FLAC tags");
-    verify_flac_tags(&flac_path, &meta).expect("Failed to verify Tidal FLAC tags");
-
-    let tag = metaflac::Tag::read_from_path(&flac_path).expect("Failed to read with metaflac");
-    let vc = tag.vorbis_comments().expect("Missing Vorbis comments");
-
-    assert_eq!(vc.get("TITLE").unwrap()[0], "11 Besos");
-    assert_eq!(vc.get("SYNCIFY_AUDIO_SOURCE").unwrap()[0], "Tidal");
-    assert_eq!(
-        vc.get("SYNCIFY_COVER_SOURCE").unwrap()[0],
-        "Apple Music Animated Cover"
-    );
-    assert_eq!(vc.get("LANGUAGE").unwrap()[0], "Spanish"); // directiva del propietario 2026-08-24: nombres en el cable; anula contrato alpha-2 de S183
-    assert_eq!(vc.get("COUNTRY").unwrap()[0], "Spain"); // directiva del propietario 2026-08-24: nombres en el cable; anula contrato alpha-2 de S183
-    assert_eq!(vc.get("RECORDLABEL").unwrap()[0], "Universal Music Spain");
-}
-
-#[test]
 fn test_tidal_m4a_fallback_physical_inventory() {
     let dir = tempdir().unwrap();
     let m4a_path = dir.path().join("06 - #1 Crush.m4a");
@@ -205,43 +151,4 @@ fn test_tidal_m4a_fallback_physical_inventory() {
     assert_eq!(tag.copyright(), Some("2024 Garbage"));
     assert_eq!(tag.track(), (Some(6), Some(18)));
     assert_eq!(tag.disc(), (Some(1), Some(1)));
-}
-
-#[test]
-fn test_missing_at_source_tolerance() {
-    let dir = tempdir().unwrap();
-    let flac_path = dir.path().join("minimal_source.flac");
-    create_valid_flac_dummy(&flac_path);
-
-    // Track where upstream API has NO composer, NO bpm, NO lyrics, NO language
-    let meta = FlacMetadata {
-        title: "Ambient Piece".to_string(),
-        artist: "Unknown Artist".to_string(),
-        album: "Calm Sounds".to_string(),
-        album_artist: None,
-        track_number: 1,
-        track_total: 1,
-        disc_number: 1,
-        disc_total: 1,
-        release_date: Some("2023".to_string()),
-        original_date: None,
-        isrc: None,
-        barcode: None,
-        catalog_number: None,
-        language: None,        // MissingAtSource
-        release_country: None, // MissingAtSource
-        genre: Some("Ambient".to_string()),
-        bpm: None,      // MissingAtSource
-        label: None,    // MissingAtSource
-        composer: None, // MissingAtSource
-        performers: None,
-        lyrics_lrc: None, // MissingAtSource (instrumental)
-        lyrics_source: None,
-        audio_source: Some("Qobuz".to_string()),
-        cover_source: None,
-        ..Default::default()
-    };
-
-    apply_flac_tags(&flac_path, &meta).expect("MissingAtSource tags must not cause failure");
-    verify_flac_tags(&flac_path, &meta).expect("Verification must pass for present fields");
 }

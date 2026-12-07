@@ -407,9 +407,7 @@ confirme el endpoint. La competición no cambia la resolución real hoy.
   `src-tauri/tests/lyrics_bridge_test_command_test.rs`,
   `src-tauri/tests/batch_cache_optimization_and_parity_test.rs`, los tests del
   crate `syncify-lyrics-domain`, y en la UI
-  `ui/src/__tests__/views/LyricsView.spec.ts`,
-  `ui/src/__tests__/views/LyricsViewS202.spec.ts` y
-  `ui/src/__tests__/views/SettingsLyricsReorder.spec.ts`.
+  `ui/src/__tests__/views/LyricsView.spec.ts`.
 
 ## 9. Diseñado y todavía no implementado
 

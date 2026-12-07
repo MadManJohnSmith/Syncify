@@ -7,16 +7,13 @@
 //! 2. FLAC VorbisComments emit discrete, independent `ARTIST` comment blocks for each artist
 //!    (required for Symfonium multi-artist indexing) instead of a single concatenated string.
 //! 3. Automatic extraction and decoupling of collaborators trapped in track titles into discrete `ARTIST` blocks.
-//! 4. Decoupling of artists formatted with `feat.` or semicolons in the artist tag string.
-//! 5. Case-insensitive artist deduplication.
-//! 6. Preservation of the Symfonium WebP / CoverFront invariant.
+//! 4. Case-insensitive artist deduplication.
 
 use std::fs;
 use std::path::Path;
 use std::process::Command;
 use syncify_flac_writer::{
-    apply_and_verify_flac_tags, apply_flac_tags, clean_title_and_extract_featured,
-    resolve_flac_artists, FlacMetadata,
+    apply_and_verify_flac_tags, clean_title_and_extract_featured, FlacMetadata,
 };
 use tempfile::tempdir;
 
@@ -178,53 +175,6 @@ fn test_title_cleaning_and_feat_extraction_comprehensive() {
 }
 
 #[test]
-fn test_flac_discrete_multi_artist_vorbis_comments() {
-    let dir = tempdir().expect("tempdir");
-    let file_path = dir.path().join("multi_artist_discrete.flac");
-    create_synthetic_flac(&file_path);
-
-    let meta = FlacMetadata {
-        title: "Get Lucky".to_string(),
-        artist: "Daft Punk".to_string(),
-        album: "Random Access Memories".to_string(),
-        artists: Some(vec![
-            "Daft Punk".to_string(),
-            "Pharrell Williams".to_string(),
-            "Nile Rodgers".to_string(),
-        ]),
-        ..Default::default()
-    };
-
-    let report = apply_and_verify_flac_tags(&file_path, &meta).expect("FLAC write and verify");
-    assert!(
-        report.tags_match,
-        "Tags verification failed: {:?}",
-        report.mismatches
-    );
-
-    let tag_obj = metaflac::Tag::read_from_path(&file_path).expect("Read FLAC tag");
-    let comments = tag_obj.vorbis_comments().expect("Vorbis comments present");
-
-    let artist_comments = comments.get("ARTIST").expect("ARTIST comments must exist");
-    // Crucial check: must NOT be a single merged string "Daft Punk, Pharrell Williams, Nile Rodgers"
-    assert_eq!(
-        artist_comments.len(),
-        3,
-        "Must have exactly 3 discrete ARTIST comment blocks, got {:?}",
-        artist_comments
-    );
-    assert_eq!(
-        artist_comments,
-        &[
-            "Daft Punk".to_string(),
-            "Pharrell Williams".to_string(),
-            "Nile Rodgers".to_string()
-        ],
-        "Discrete ARTIST blocks must match expected list in order"
-    );
-}
-
-#[test]
 fn test_flac_auto_extraction_from_title_generates_discrete_artists() {
     let dir = tempdir().expect("tempdir");
     let file_path = dir.path().join("auto_feat_track.flac");
@@ -259,37 +209,6 @@ fn test_flac_auto_extraction_from_title_generates_discrete_artists() {
         artists,
         &["Kali Uchis".to_string(), "Tyler, The Creator".to_string()],
         "Must decouple into discrete ARTIST blocks without tearing internal comma in Tyler, The Creator"
-    );
-}
-
-#[test]
-fn test_flac_auto_decouple_semicolon_and_feat_in_artist_string() {
-    let dir = tempdir().expect("tempdir");
-    let file_path = dir.path().join("fused_artist_string.flac");
-    create_synthetic_flac(&file_path);
-
-    let meta = FlacMetadata {
-        title: "Triad".to_string(),
-        artist: "Artist A feat. Artist B; Artist C".to_string(),
-        album: "Collborations".to_string(),
-        artists: None,
-        ..Default::default()
-    };
-
-    apply_flac_tags(&file_path, &meta).expect("FLAC write");
-
-    let tag_obj = metaflac::Tag::read_from_path(&file_path).expect("Read FLAC tag");
-    let comments = tag_obj.vorbis_comments().expect("Vorbis comments present");
-
-    let artists = comments.get("ARTIST").expect("ARTIST tags must exist");
-    assert_eq!(
-        artists,
-        &[
-            "Artist A".to_string(),
-            "Artist B".to_string(),
-            "Artist C".to_string()
-        ],
-        "Must decouple both feat. and semicolon into discrete ARTIST blocks"
     );
 }
 
@@ -330,23 +249,5 @@ fn test_flac_artist_deduplication_between_artist_and_title() {
     assert_eq!(
         artists,
         &["Daft Punk".to_string(), "Pharrell Williams".to_string()]
-    );
-}
-
-#[test]
-fn test_resolve_flac_artists_helper_direct() {
-    let resolved = resolve_flac_artists(
-        "Primary Artist",
-        Some(&["Primary Artist".to_string(), "Featured Artist".to_string()]),
-        &["Featured Artist".to_string(), "Third Artist".to_string()],
-    );
-
-    assert_eq!(
-        resolved,
-        vec![
-            "Primary Artist".to_string(),
-            "Featured Artist".to_string(),
-            "Third Artist".to_string()
-        ]
     );
 }

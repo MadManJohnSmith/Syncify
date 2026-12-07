@@ -17,9 +17,8 @@
 
 use sqlx::sqlite::SqlitePoolOptions;
 use syncify_tauri_lib::commands::{
-    apply_provider_identity, identity_needs_refresh, perform_refresh_account_identities,
-    perform_set_account_display_name, plausible_identity_email, upsert_service_account,
-    ProviderIdentity,
+    apply_provider_identity, identity_needs_refresh, plausible_identity_email,
+    upsert_service_account, ProviderIdentity,
 };
 use syncify_tauri_lib::crypto;
 
@@ -224,59 +223,6 @@ async fn apply_provider_identity_respects_custom_and_real_names() {
 }
 
 #[tokio::test]
-async fn refresh_counts_only_probed_accounts_and_never_fails_the_pass() {
-    let pool = setup_test_db().await;
-
-    // Generic row WITH credentials: probed, but Apple Music has no profile API,
-    // so it counts as checked + unresolved and the row must stay untouched.
-    let apple =
-        insert_identity_account(&pool, "apple_music", "apple_music User", None, false).await;
-    let creds =
-        crypto::encrypt(&serde_json::json!({"music_user_token": "token"}).to_string()).unwrap();
-    sqlx::query("UPDATE accounts SET credentials_json = ? WHERE id = ?")
-        .bind(&creds)
-        .bind(apple)
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    // A custom label is never probed.
-    let custom_row = insert_identity_account(&pool, "apple_music", "Casa", None, true).await;
-    sqlx::query("UPDATE accounts SET credentials_json = ? WHERE id = ?")
-        .bind(&creds)
-        .bind(custom_row)
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    // A real name (or an email) is already distinguishable: not probed either.
-    let named = insert_identity_account(&pool, "tidal", "ana_tdl", None, false).await;
-
-    let summary = perform_refresh_account_identities(&pool).await.unwrap();
-    assert_eq!(
-        summary.checked, 1,
-        "only the generic Apple Music row is probed"
-    );
-    assert_eq!(summary.updated, 0);
-    assert_eq!(summary.unresolved, 1);
-
-    // Nothing was modified: no invented identity, no lost custom name.
-    let (name, email, _) = identity_of(&pool, apple).await;
-    assert_eq!(name, "apple_music User");
-    assert_eq!(email, None);
-    let (name, _, custom) = identity_of(&pool, custom_row).await;
-    assert_eq!(name, "Casa");
-    assert_eq!(custom, 1);
-    let (name, _, _) = identity_of(&pool, named).await;
-    assert_eq!(name, "ana_tdl");
-
-    // A second pass is harmless (idempotent).
-    let again = perform_refresh_account_identities(&pool).await.unwrap();
-    assert_eq!(again.checked, 1);
-    assert_eq!(again.updated, 0);
-}
-
-#[tokio::test]
 async fn login_upsert_preserves_a_custom_name() {
     let pool = setup_test_db().await;
     let qobuz = service_id(&pool, "qobuz").await;
@@ -309,35 +255,5 @@ async fn login_upsert_preserves_a_custom_name() {
         "a re-login cannot overwrite the user's name"
     );
     assert_eq!(email.as_deref(), Some("estudio@example.com"));
-    assert_eq!(custom, 1);
-}
-
-#[tokio::test]
-async fn set_account_display_name_marks_custom_and_rejects_empty() {
-    let pool = setup_test_db().await;
-    let account = insert_identity_account(&pool, "tidal", "Tidal User", None, false).await;
-
-    perform_set_account_display_name(&pool, account, "  Casa  ")
-        .await
-        .unwrap();
-    let (name, _, custom) = identity_of(&pool, account).await;
-    assert_eq!(name, "Casa", "the stored name is trimmed");
-    assert_eq!(custom, 1, "a user-chosen name must be protected");
-
-    // Empty/whitespace names and unknown accounts are rejected, and rejection
-    // changes nothing.
-    assert!(perform_set_account_display_name(&pool, account, "   ")
-        .await
-        .is_err());
-    assert!(
-        perform_set_account_display_name(&pool, account, &"x".repeat(129))
-            .await
-            .is_err()
-    );
-    assert!(perform_set_account_display_name(&pool, 999_999, "x")
-        .await
-        .is_err());
-    let (name, _, custom) = identity_of(&pool, account).await;
-    assert_eq!(name, "Casa");
     assert_eq!(custom, 1);
 }

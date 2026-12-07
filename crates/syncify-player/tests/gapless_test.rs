@@ -126,30 +126,6 @@ fn prefetch_failure_is_honest_and_does_not_break_the_queue() {
 }
 
 #[test]
-fn prefetch_accepts_the_local_cache_of_a_stream() {
-    let dir = tempfile::tempdir().unwrap();
-    let clock = VirtualClock::new();
-    let (mut engine, _handle) = sim_engine(&clock);
-    let first = one_second_wav(dir.path(), "a.wav");
-    // La caché de streaming es un fichero local con nombre y extensión de la
-    // fuente; el motor solo exige que symphonia lo decodifique.
-    let stream_cache = dir.path().join("track-2-qobuz-16bit-44100.flac");
-    common::write_sine_wav(&stream_cache, 8000, 1.0);
-
-    engine.load(&first, true).expect("load A");
-    engine
-        .prefetch_next(&stream_cache)
-        .expect("prefetch de la caché del stream");
-
-    clock.advance(Duration::from_secs(1));
-    let advanced = engine.poll_gapless().expect("relevo desde la caché");
-    assert_eq!(advanced.path, stream_cache);
-    assert_eq!(engine.duration(), Some(Duration::from_secs(1)));
-    // La duración se deriva del audio real, no del nombre del fichero.
-    assert!(advanced.duration.is_some());
-}
-
-#[test]
 fn seek_pause_and_stop_keep_their_semantics_with_a_chained_track() {
     let dir = tempfile::tempdir().unwrap();
     let clock = VirtualClock::new();

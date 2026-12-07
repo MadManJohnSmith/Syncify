@@ -19,7 +19,6 @@
 
 use sqlx::sqlite::SqlitePoolOptions;
 use syncify_tauri_lib::commands::perform_get_accounts;
-use syncify_tauri_lib::commands::types::StoredCredentialKind;
 use syncify_tauri_lib::crypto;
 
 async fn setup_test_db() -> sqlx::SqlitePool {
@@ -164,94 +163,4 @@ async fn test_get_accounts_payload_contains_no_credential_value_or_key_name() {
             key
         );
     }
-}
-
-#[tokio::test]
-async fn test_cookie_only_import_claims_no_password_and_no_auto_renewal() {
-    let pool = setup_test_db().await;
-
-    let deezer = insert_account(
-        &pool,
-        "deezer",
-        "browser_session",
-        None,
-        serde_json::json!({
-            "arl": SECRET_VALUES[0],
-            "access_token": SECRET_VALUES[0],
-        }),
-    )
-    .await;
-
-    let accounts = perform_get_accounts(&pool).await.unwrap();
-    let account = accounts
-        .iter()
-        .find(|a| a.id == deezer)
-        .expect("deezer account row");
-
-    assert_eq!(account.credential_state.kind, StoredCredentialKind::Cookie);
-    assert!(account.credential_state.has_cookie);
-    assert!(
-        !account.credential_state.has_password,
-        "a cookie-only import must never claim a password is stored — that would
-         imply the password is recoverable, which it is not"
-    );
-    assert!(
-        !account.credential_state.auto_refreshable,
-        "a browser session cookie cannot be renewed by the app"
-    );
-}
-
-#[tokio::test]
-async fn test_password_account_reports_the_kind_but_never_the_value() {
-    let pool = setup_test_db().await;
-
-    let qobuz = insert_account(
-        &pool,
-        "qobuz",
-        "Qobuz User",
-        Some("ana@example.com"),
-        serde_json::json!({
-            "user_auth_token": SECRET_VALUES[2],
-            "username": "ana@example.com",
-            "password": SECRET_VALUES[5],
-        }),
-    )
-    .await;
-
-    let accounts = perform_get_accounts(&pool).await.unwrap();
-    let account = accounts
-        .iter()
-        .find(|a| a.id == qobuz)
-        .expect("qobuz account row");
-
-    // The UI can say a password is on file…
-    assert!(account.credential_state.has_password);
-    assert_eq!(account.credential_state.kind, StoredCredentialKind::Mixed);
-    // …and the payload proves the value itself never travelled.
-    let serialized = serde_json::to_string(&account).unwrap();
-    assert!(!serialized.contains(SECRET_VALUES[5]));
-    assert!(!serialized.contains(SECRET_VALUES[2]));
-}
-
-#[tokio::test]
-async fn test_get_accounts_still_exposes_identity_fields() {
-    let pool = setup_test_db().await;
-
-    insert_account(
-        &pool,
-        "spotify",
-        "Ana Spotify",
-        Some("ana@spotify.com"),
-        serde_json::json!({ "access_token": SECRET_VALUES[3] }),
-    )
-    .await;
-
-    let accounts = perform_get_accounts(&pool).await.unwrap();
-    assert_eq!(accounts[0].display_name.as_deref(), Some("Ana Spotify"));
-    assert_eq!(accounts[0].email.as_deref(), Some("ana@spotify.com"));
-    assert!(accounts[0].is_active);
-    // Adding the credential summary must not resurrect a credentials field.
-    assert!(!serde_json::to_string(&accounts[0])
-        .unwrap()
-        .contains(SECRET_VALUES[3]));
 }

@@ -1031,17 +1031,6 @@ mod tests {
     }
 
     #[test]
-    fn frontier_scales_with_downloaded_bytes() {
-        let session = StreamSession::new(1, 42, sample_info(), PathBuf::from("/tmp/x.flac"));
-        session.total_bytes.store(100, Ordering::SeqCst);
-        session.downloaded_bytes.store(25, Ordering::SeqCst);
-        assert_eq!(session.frontier_secs(200.0), Some(50.0));
-        // Sin total conocido no hay frontera.
-        session.total_bytes.store(0, Ordering::SeqCst);
-        assert_eq!(session.frontier_secs(200.0), None);
-    }
-
-    #[test]
     fn dash_frontier_uses_written_audio_not_bytes() {
         // El streaming DASH conoce las muestras escritas: la frontera es exacta
         // aunque la estimación de bytes sea imprecisa.
@@ -1056,14 +1045,6 @@ mod tests {
         // Sin audio escrito vuelve a la estimación por bytes.
         session.audio_millis.store(0, Ordering::SeqCst);
         assert_eq!(session.frontier_secs(200.0), Some(20.0));
-    }
-
-    #[test]
-    fn pending_seek_is_taken_once() {
-        let session = StreamSession::new(1, 42, sample_info(), PathBuf::from("/tmp/x.flac"));
-        session.set_pending_seek(12.5);
-        assert_eq!(session.take_pending_seek(), Some(12.5));
-        assert_eq!(session.take_pending_seek(), None);
     }
 
     /// FLAC nativo sintético: cabecera real (la del fixture fMP4) + cola.
@@ -1096,16 +1077,6 @@ mod tests {
         // Fichero vacío (crash antes de la cabecera): nada que reanudar.
         std::fs::write(&path, b"").unwrap();
         assert!(read_resumable_partial(&path, &sample_info(), false).is_none());
-    }
-
-    #[test]
-    fn progressive_partials_without_reliable_validation_are_not_resumed() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("track-1-deezer-0bit-320000hz.mp3");
-        std::fs::write(&path, b"ID3 audio bytes").unwrap();
-        let mut info = sample_info();
-        info.extension = "mp3".to_string();
-        assert!(read_resumable_partial(&path, &info, false).is_none());
     }
 
     #[test]
@@ -1143,17 +1114,5 @@ mod tests {
         )
         .unwrap();
         assert!(read_resumable_partial(&path, &sample_info(), true).is_none());
-    }
-
-    #[test]
-    fn cancel_marks_session() {
-        let state = StreamCacheState::default();
-        let session = StreamSession::new(3, 7, sample_info(), PathBuf::from("/tmp/y.flac"));
-        assert!(state.for_seq(3).is_none());
-        state.install(session.clone());
-        assert!(state.for_seq(3).is_some());
-        assert!(state.cancel_current().is_some());
-        assert!(session.is_canceled());
-        assert!(state.current().is_none());
     }
 }

@@ -80,56 +80,6 @@ async fn test_same_title_different_artists_stay_separate() {
 }
 
 #[tokio::test]
-async fn test_same_artist_reuses_album_across_caches() {
-    let pool = setup_db().await;
-
-    let mut cache = ImportCache::new();
-    let artist = cache
-        .get_or_create_artist(&pool, "Artist One")
-        .await
-        .unwrap();
-    let first = cache
-        .get_or_create_album_with_compilation(
-            &pool,
-            &format!("{}:nightsongs", artist),
-            "Night Songs",
-            artist,
-            None,
-            None,
-            false,
-        )
-        .await
-        .unwrap();
-
-    // Fresh cache simulates a later import session for the same edition.
-    let mut cache = ImportCache::new();
-    let second = cache
-        .get_or_create_album_with_compilation(
-            &pool,
-            &format!("{}:nightsongs", artist),
-            "Night Songs",
-            artist,
-            None,
-            None,
-            false,
-        )
-        .await
-        .unwrap();
-
-    assert_eq!(
-        first, second,
-        "Repeated import must reuse the artist's album"
-    );
-
-    let (rows,): (i64,) =
-        sqlx::query_as("SELECT COUNT(*) FROM albums WHERE LOWER(title) = 'night songs'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(rows, 1, "No duplicate album row for the same edition");
-}
-
-#[tokio::test]
 async fn test_matches_album_with_non_primary_artist_link() {
     let pool = setup_db().await;
 

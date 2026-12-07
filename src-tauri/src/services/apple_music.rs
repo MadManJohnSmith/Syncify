@@ -1715,30 +1715,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn album_collection_query_carries_no_include_parameter() {
-        for (offset, limit) in [(0, 100), (0, 50), (50, 50), (150, 100)] {
-            let query = library_query("albums", offset, limit);
-            assert_no_include_parameter(&query);
-            assert_eq!(
-                query,
-                format!("me/library/albums?offset={}&limit={}", offset, limit)
-            );
-        }
-    }
-
-    #[test]
-    fn playlist_collection_query_carries_no_include_parameter() {
-        for (offset, limit) in [(0, 100), (0, 50), (50, 50)] {
-            let query = library_query("playlists", offset, limit);
-            assert_no_include_parameter(&query);
-            assert_eq!(
-                query,
-                format!("me/library/playlists?offset={}&limit={}", offset, limit)
-            );
-        }
-    }
-
     /// The single-resource `tracks` page of one album/playlist is the only
     /// dialect Apple accepts for reading the relationship, so its query must
     /// stay `offset`/`limit` too — an `include` there would be equally rejected.

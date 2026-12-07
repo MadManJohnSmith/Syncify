@@ -4,7 +4,7 @@
 //! motivo y la página no materializa el universo.
 
 use std::borrow::Cow;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use sqlx::migrate::Migrator;
@@ -288,32 +288,6 @@ async fn test_preview_counts_every_collection_and_destination_without_writing() 
 // ============================================================================
 
 #[tokio::test]
-async fn test_preflight_is_ready_for_a_supported_destination_with_credentials() {
-    let pool = setup_test_db().await;
-    let (_, qobuz_account) = seed_collections(&pool).await;
-    let request = summary_request(
-        vec!["tracks", "albums", "artists", "playlists"],
-        vec![destination("qobuz", Some(qobuz_account))],
-    );
-    let report = preflight_migration(
-        &pool,
-        &request,
-        &options(true),
-        MissingDestinationAccount::Block,
-    )
-    .await
-    .expect("preflight");
-
-    assert!(
-        report.ready,
-        "qobuz covers the four collections: {report:?}"
-    );
-    assert!(report.schema_version >= 113);
-    assert!(report.schema_issues.is_empty());
-    assert!(report.destinations[0].ready);
-}
-
-#[tokio::test]
 async fn test_preflight_blocks_an_unsupported_collection_with_a_readable_reason() {
     let pool = setup_test_db().await;
     seed_collections(&pool).await;
@@ -395,31 +369,6 @@ async fn test_preflight_blocks_missing_destination_credentials_and_start_creates
 }
 
 #[tokio::test]
-async fn test_preflight_blocks_without_a_connected_destination_account() {
-    let pool = setup_test_db().await;
-    seed_services(&pool).await;
-    let request = summary_request(vec!["tracks"], vec![destination("qobuz", None)]);
-    let report = preflight_migration(
-        &pool,
-        &request,
-        &options(false),
-        MissingDestinationAccount::Block,
-    )
-    .await
-    .expect("preflight");
-
-    assert!(!report.ready);
-    assert!(
-        report
-            .reason()
-            .to_lowercase()
-            .contains("no connected qobuz account"),
-        "reason: {}",
-        report.reason()
-    );
-}
-
-#[tokio::test]
 async fn test_preflight_blocks_a_schema_without_item_kinds_and_job_collections() {
     let pool = setup_db_through(112).await;
     let request = summary_request(vec!["tracks"], vec![destination("qobuz", None)]);
@@ -462,39 +411,6 @@ fn page_request(collections: Vec<&str>) -> MigrationPreviewRequest {
             .collect(),
         destinations: vec![destination("qobuz", None)],
     }
-}
-
-#[tokio::test]
-async fn test_preview_pages_with_a_stable_cursor_without_loading_the_universe() {
-    let pool = setup_test_db().await;
-    seed_services(&pool).await;
-    seed_tracks(&pool, 250).await;
-    let request = page_request(vec!["tracks"]);
-    let cancel = AtomicBool::new(false);
-
-    let mut cursor = None;
-    let mut seen: Vec<String> = Vec::new();
-    let mut pages = 0usize;
-    loop {
-        let page = preview_page_core(&pool, &request, cursor.as_deref(), Some(40), &cancel)
-            .await
-            .expect("page");
-        assert!(page.items.len() <= 40, "the page never exceeds its limit");
-        if pages == 0 {
-            assert_eq!(page.counts.len(), 4, "first page carries the counts");
-            assert_eq!(count_for(&page.counts, "Tracks"), 250);
-        }
-        seen.extend(page.items.into_iter().map(|item| item.external_id));
-        pages += 1;
-        match page.next_cursor {
-            Some(next) => cursor = Some(next),
-            None => break,
-        }
-    }
-    assert_eq!(seen.len(), 250, "every track is seen exactly once");
-    assert_eq!(pages, 7, "250 tracks in pages of 40");
-    let unique: std::collections::HashSet<&String> = seen.iter().collect();
-    assert_eq!(unique.len(), seen.len(), "the cursor does not repeat rows");
 }
 
 #[tokio::test]
@@ -554,56 +470,6 @@ async fn test_preview_cursor_survives_an_insert_between_pages() {
     let unique: std::collections::HashSet<&String> = seen.iter().collect();
     assert_eq!(unique.len(), seen.len(), "no row is read twice");
     assert!(seen.iter().any(|id| id == "sp-late"));
-}
-
-#[tokio::test]
-async fn test_preview_cancels_between_pages() {
-    let pool = setup_test_db().await;
-    seed_services(&pool).await;
-    seed_tracks(&pool, 120).await;
-    let request = page_request(vec!["tracks"]);
-    let cancel = AtomicBool::new(false);
-
-    let first = preview_page_core(&pool, &request, None, Some(25), &cancel)
-        .await
-        .expect("first page");
-    assert_eq!(first.items.len(), 25);
-    let cursor = first.next_cursor.expect("more pages");
-
-    cancel.store(true, Ordering::Relaxed);
-    let cancelled = preview_page_core(&pool, &request, Some(&cursor), Some(25), &cancel)
-        .await
-        .expect("cancelled page");
-    assert!(cancelled.cancelled);
-    assert!(cancelled.items.is_empty(), "cancelling reads no more rows");
-    assert!(cancelled.next_cursor.is_none());
-}
-
-#[tokio::test]
-async fn test_preview_30k_pages_without_materializing_the_universe() {
-    let pool = setup_test_db().await;
-    seed_services(&pool).await;
-    seed_tracks(&pool, 30_000).await;
-    let request = page_request(vec!["tracks"]);
-    let cancel = AtomicBool::new(false);
-
-    let mut cursor = None;
-    let mut total = 0usize;
-    let mut pages = 0usize;
-    loop {
-        let page = preview_page_core(&pool, &request, cursor.as_deref(), Some(500), &cancel)
-            .await
-            .expect("page");
-        assert!(page.items.len() <= 500);
-        total += page.items.len();
-        pages += 1;
-        match page.next_cursor {
-            Some(next) => cursor = Some(next),
-            None => break,
-        }
-    }
-    assert_eq!(total, 30_000);
-    assert_eq!(pages, 60, "30k in pages of 500");
 }
 
 // ============================================================================

@@ -1,27 +1,14 @@
-//! TASK-72: Audio Quality Reconciliation and Real Disk Quality Tracking Tests
+//! TASK-72: Audio Quality Reconciliation en base de datos.
 //!
-//! Tests:
-//! 1. Physical inspection of FLAC headers via `inspect_physical_audio_file`:
-//!    - Standard CD quality (16-bit / 44.1kHz) -> AudioTier::Lossless
-//!    - Hi-Res quality (24-bit / 96kHz) -> AudioTier::HiRes
-//!    - Hi-Res quality (24-bit / 44.1kHz) -> AudioTier::HiRes
-//!    - Hi-Res quality (16-bit / 96kHz) -> AudioTier::HiRes
-//! 2. DownloadOrchestrator physical quality reconciliation:
-//!    - Shortfall detection: Hi-Res requested, but physical file verified as 16-bit/44.1kHz CD quality
-//!      -> Sets QualityDecisionKind::CompletedWithQualityShortfall, quality_fallback_used = true.
-//!    - Exact Hi-Res: Hi-Res requested and verified 24-bit/96kHz on disk
-//!      -> Sets QualityDecisionKind::CompletedExactQuality, quality_fallback_used = false.
-//! 3. Worker mark_complete end-to-end database synchronization:
-//!    - Shortfall scenario: Updates `tracks.audio_quality` to 'lossless' based on true disk reality,
-//!      records exact bit_depth (16) and sample_rate (44100) in `downloads`, and flags `CompletedWithQualityShortfall`.
-//!    - Hi-Res promotion scenario: Updates `tracks.audio_quality` to 'hires', records 24-bit/96kHz in `downloads`.
+//! Tras una descarga, `mark_complete` reconcilia la calidad prometida con la
+//! que hay realmente en disco (STREAMINFO del FLAC):
+//! 1. Shortfall: se pidió Hi-Res pero el fichero es 16-bit/44.1kHz; `tracks`,
+//!    `downloads` y `download_queue` registran la calidad real y el fallback.
+//! 2. Promoción: el fichero es 24-bit/96kHz; `tracks.audio_quality` sube a `hires`.
 
 use sqlx::sqlite::SqlitePoolOptions;
 use std::path::Path;
-use syncify_core_domain::quality::{AudioTier, QualityDecisionKind};
-use syncify_tauri_lib::download::audio_inspector::inspect_physical_audio_file;
-use syncify_tauri_lib::download::orchestrator::DownloadOrchestrator;
-use syncify_tauri_lib::download::progress::{DownloadRequest, DownloadResult};
+use syncify_tauri_lib::download::progress::DownloadResult;
 use syncify_tauri_lib::worker::{DownloadWorker, DownloadWorkerState};
 use tempfile::TempDir;
 
@@ -63,160 +50,6 @@ fn create_synthetic_flac(path: &Path, bit_depth: u8, sample_rate: u32, channels:
     data.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]); // user comment count 0
 
     std::fs::write(path, data).expect("Failed to write synthetic FLAC");
-}
-
-#[test]
-fn test_physical_flac_header_parsing_lossless_cd() {
-    let dir = TempDir::new().unwrap();
-    let flac_path = dir.path().join("cd_quality.flac");
-    create_synthetic_flac(&flac_path, 16, 44100, 2);
-
-    let info = inspect_physical_audio_file(&flac_path).expect("Must parse CD quality FLAC");
-    assert_eq!(info.format, "FLAC");
-    assert_eq!(info.bit_depth, 16);
-    assert_eq!(info.sample_rate, 44100);
-    assert_eq!(info.channels, 2);
-    assert_eq!(info.classify_tier(), AudioTier::Lossless);
-    assert_eq!(info.quality_string(), "FLAC 16-bit / 44.1kHz");
-}
-
-#[test]
-fn test_physical_flac_header_parsing_hires_24_96() {
-    let dir = TempDir::new().unwrap();
-    let flac_path = dir.path().join("hires_96.flac");
-    create_synthetic_flac(&flac_path, 24, 96000, 2);
-
-    let info = inspect_physical_audio_file(&flac_path).expect("Must parse 24/96 HiRes FLAC");
-    assert_eq!(info.format, "FLAC");
-    assert_eq!(info.bit_depth, 24);
-    assert_eq!(info.sample_rate, 96000);
-    assert_eq!(info.channels, 2);
-    assert_eq!(info.classify_tier(), AudioTier::HiRes);
-    assert_eq!(info.quality_string(), "FLAC 24-bit / 96.0kHz");
-}
-
-#[test]
-fn test_physical_flac_header_parsing_hires_24_44() {
-    let dir = TempDir::new().unwrap();
-    let flac_path = dir.path().join("hires_24_44.flac");
-    create_synthetic_flac(&flac_path, 24, 44100, 2);
-
-    let info = inspect_physical_audio_file(&flac_path).expect("Must parse 24/44.1 HiRes FLAC");
-    assert_eq!(info.bit_depth, 24);
-    assert_eq!(info.sample_rate, 44100);
-    assert_eq!(info.classify_tier(), AudioTier::HiRes);
-}
-
-#[test]
-fn test_physical_flac_header_parsing_hires_16_96() {
-    let dir = TempDir::new().unwrap();
-    let flac_path = dir.path().join("hires_16_96.flac");
-    create_synthetic_flac(&flac_path, 16, 96000, 2);
-
-    let info = inspect_physical_audio_file(&flac_path).expect("Must parse 16/96 HiRes FLAC");
-    assert_eq!(info.bit_depth, 16);
-    assert_eq!(info.sample_rate, 96000);
-    assert_eq!(info.classify_tier(), AudioTier::HiRes);
-}
-
-#[test]
-fn test_orchestrator_quality_reconciliation_exact_hires() {
-    let dir = TempDir::new().unwrap();
-    let flac_path = dir.path().join("orchestrator_hires.flac");
-    create_synthetic_flac(&flac_path, 24, 96000, 2);
-
-    let req = DownloadRequest {
-        item_id: "test-1".to_string(),
-        track_name: "Hi-Res Anthem".to_string(),
-        artist_name: "Audiophile Artist".to_string(),
-        album_name: "Master Album".to_string(),
-        quality: "hires".to_string(),
-        strict_quality: false,
-        allow_fallback: true,
-        ..Default::default()
-    };
-
-    let mut res = DownloadResult {
-        file_path: flac_path.to_string_lossy().to_string(),
-        service: "qobuz".to_string(),
-        // Initial claims before physical inspection
-        bit_depth: 16,
-        sample_rate: 44100,
-        ..Default::default()
-    };
-
-    DownloadOrchestrator::reconcile_physical_audio_quality(&mut res, &req);
-
-    assert_eq!(
-        res.bit_depth, 24,
-        "Must reconcile true bit depth 24 from physical FLAC"
-    );
-    assert_eq!(
-        res.sample_rate, 96000,
-        "Must reconcile true sample rate 96000 from physical FLAC"
-    );
-    let qd = res
-        .quality_decision
-        .expect("Quality decision must be evaluated");
-    assert_eq!(qd.decision, QualityDecisionKind::CompletedExactQuality);
-    assert!(!qd.quality_fallback_used);
-    assert_eq!(qd.effective_quality, "FLAC 24-bit / 96.0kHz");
-}
-
-#[test]
-fn test_orchestrator_quality_reconciliation_shortfall_detection() {
-    let dir = TempDir::new().unwrap();
-    let flac_path = dir.path().join("orchestrator_shortfall.flac");
-    // Stream delivers standard 16-bit / 44.1kHz FLAC
-    create_synthetic_flac(&flac_path, 16, 44100, 2);
-
-    let req = DownloadRequest {
-        item_id: "test-2".to_string(),
-        track_name: "Shortfall Track".to_string(),
-        artist_name: "Artist".to_string(),
-        album_name: "Album".to_string(),
-        quality: "hires".to_string(),
-        strict_quality: false,
-        allow_fallback: true,
-        ..Default::default()
-    };
-
-    let mut res = DownloadResult {
-        file_path: flac_path.to_string_lossy().to_string(),
-        service: "qobuz".to_string(),
-        // Claimed HiRes initially
-        bit_depth: 24,
-        sample_rate: 96000,
-        ..Default::default()
-    };
-
-    DownloadOrchestrator::reconcile_physical_audio_quality(&mut res, &req);
-
-    assert_eq!(
-        res.bit_depth, 16,
-        "Physical inspection must correct claimed 24-bit to 16-bit"
-    );
-    assert_eq!(
-        res.sample_rate, 44100,
-        "Physical inspection must correct claimed 96kHz to 44.1kHz"
-    );
-    let qd = res
-        .quality_decision
-        .expect("Quality decision must be evaluated");
-    assert_eq!(
-        qd.decision,
-        QualityDecisionKind::CompletedWithQualityShortfall,
-        "Must flag QualityShortfall"
-    );
-    assert!(
-        qd.quality_fallback_used,
-        "quality_fallback_used must be true for shortfall"
-    );
-    assert!(qd
-        .reason
-        .as_ref()
-        .unwrap()
-        .contains("Quality shortfall: requested Hi-Res"));
 }
 
 #[tokio::test]

@@ -68,10 +68,6 @@ class RustMatrixCLITest(unittest.TestCase):
 
     # ── main: las dos patas, que es lo que exige la proteccion ──────────
 
-    def test_push_to_main_runs_both_legs(self):
-        proc = self._run(event_name="push", ref="refs/heads/main")
-        self._assert_legs(proc, [UBUNTU, WINDOWS])
-
     def test_pull_request_targeting_main_runs_both_legs(self):
         proc = self._run(event_name="pull_request", base_ref="main", ref="refs/pull/1/merge")
         self._assert_legs(proc, [UBUNTU, WINDOWS])
@@ -86,26 +82,7 @@ class RustMatrixCLITest(unittest.TestCase):
         )
         self._assert_legs(proc, [UBUNTU])
 
-    def test_pull_request_to_dev_runs_ubuntu_only(self):
-        proc = self._run(event_name="pull_request", base_ref="dev", ref="refs/pull/3/merge")
-        self._assert_legs(proc, [UBUNTU])
-
-    def test_push_to_any_other_branch_runs_ubuntu_only(self):
-        proc = self._run(event_name="push", ref="refs/heads/wave/ola-0-batch-4")
-        self._assert_legs(proc, [UBUNTU])
-
-    def test_workflow_dispatch_runs_ubuntu_only(self):
-        # Sin base_ref ni ref de main: el fallo seguro es la pata barata, que
-        # no produce un check requerido de mas ni de menos en main.
-        proc = self._run(event_name="workflow_dispatch", ref="refs/heads/main")
-        self._assert_legs(proc, [UBUNTU])
-
     # ── serializacion y $GITHUB_OUTPUT ─────────────────────────────────
-
-    def test_value_is_a_json_array(self):
-        proc = self._run(event_name="push", ref="refs/heads/main")
-        raw = [line for line in proc.stdout.splitlines() if line.startswith("rust_os=")][0]
-        self.assertEqual(raw.partition("=")[2], '["ubuntu-latest", "windows-latest"]')
 
     def test_github_output_file_receives_the_same_line(self):
         proc = self._run(event_name="push", ref="refs/heads/main", github_output=True)

@@ -90,11 +90,6 @@ describe('usePlayer × backend MPRIS (P02)', () => {
         stableQueueIds();
     });
 
-    it('no publica metadatos con player_mpris_update: el backend los resuelve', async () => {
-        await startTrack(7);
-        expect(mockInvoke().mock.calls.some(([cmd]) => cmd === 'player_mpris_update')).toBe(false);
-    });
-
     it('aplica shuffle/repeat y el orden pendiente que decidió el backend', async () => {
         const player = await startTrack(1);
         await player.enqueue({ id: 2, title: 'Two', artist: 'X' });

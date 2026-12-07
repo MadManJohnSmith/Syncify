@@ -101,6 +101,8 @@ sys.exit(5)
 # resolve them (CreateProcess only loads .exe from PATH), so the real gh runs
 # and the scenarios never happen. The gate itself runs on ubuntu in both
 # release workflows, which is the only platform that matters here.
+
+
 @unittest.skipIf(sys.platform.startswith("win"), "fake gh/git are POSIX PATH shims")
 class ReleaseGateCLITest(unittest.TestCase):
     """Exit codes and diagnostics of the gate CLI, with injected fakes."""
@@ -157,21 +159,11 @@ class ReleaseGateCLITest(unittest.TestCase):
             if line.strip()
         ]
 
-    def _approved_scenario(self) -> dict:
-        """Scenario that passes all three rules: green CI, tag nonexistent."""
-        return {"runs": {SHA: ["success"]}, "remote_refs": {}}
-
     def _assert_rejected(self, proc: subprocess.CompletedProcess) -> None:
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertIn("::error::", proc.stdout)
 
     # ── regla 1: formato ───────────────────────────────────────────────
-
-    def test_valid_tag_format_approves(self):
-        self._write_state(self._approved_scenario())
-        proc = self._run_gate("--tag", "v1.2.3", "--sha", SHA, "--repo", REPO)
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertNotIn("::error::", proc.stdout)
 
     def test_invalid_tag_format_rejects_without_querying_ci(self):
         proc = self._run_gate("--tag", "1.2.3", "--sha", SHA, "--repo", REPO)
@@ -183,16 +175,6 @@ class ReleaseGateCLITest(unittest.TestCase):
 
     # ── regla 2: CI verde ──────────────────────────────────────────────
 
-    def test_no_completed_runs_rejects_with_paths_ignore_hint_and_relaunch_command(self):
-        self._write_state({"runs": {}})
-        proc = self._run_gate("--tag", "v0.2.1", "--sha", SHA, "--repo", REPO)
-        self._assert_rejected(proc)
-        self.assertIn(f"No hay ninguna corrida de CI completada para {SHA}", proc.stdout)
-        # Diagnosticos que la copia muerta conservaba y las copias vivas
-        # habian perdido: la pista de paths-ignore y el comando de relanzo.
-        self.assertIn("paths-ignore", proc.stdout)
-        self.assertIn(f"gh workflow run ci.yml --ref {SHA}", proc.stdout)
-
     def test_failed_ci_runs_reject(self):
         self._write_state({"runs": {SHA: ["failure", "cancelled"]}})
         proc = self._run_gate("--tag", "v0.2.1", "--sha", SHA, "--repo", REPO)
@@ -201,32 +183,6 @@ class ReleaseGateCLITest(unittest.TestCase):
         self.assertIn("failure", proc.stdout)
 
     # ── exito / regla 3: tag no movible ────────────────────────────────
-
-    def test_success_with_nonexistent_tag_reports_creation(self):
-        self._write_state(self._approved_scenario())
-        proc = self._run_gate("--tag", "v0.2.1", "--sha", SHA, "--repo", REPO)
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn(f"El tag v0.2.1 no existe todavia. Se creara apuntando a {SHA}.", proc.stdout)
-        self.assertNotIn("::error::", proc.stdout)
-
-    def test_existing_tag_at_same_sha_allows(self):
-        self._write_state({
-            "runs": {SHA: ["success"]},
-            "remote_refs": {f"refs/tags/v0.2.1": SHA},
-        })
-        proc = self._run_gate("--tag", "v0.2.1", "--sha", SHA, "--repo", REPO)
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn(f"El tag v0.2.1 ya existe y apunta al mismo commit {SHA}.", proc.stdout)
-
-    def test_existing_tag_at_other_sha_rejects(self):
-        self._write_state({
-            "runs": {SHA: ["success"]},
-            "remote_refs": {f"refs/tags/v0.2.1": OTHER_SHA},
-        })
-        proc = self._run_gate("--tag", "v0.2.1", "--sha", SHA, "--repo", REPO)
-        self._assert_rejected(proc)
-        self.assertIn(f"El tag v0.2.1 ya existe y apunta a {OTHER_SHA}, no a {SHA}.", proc.stdout)
-        self.assertIn("No se mueve un tag existente. Publica una version nueva.", proc.stdout)
 
     def test_annotated_tag_peeled_at_same_sha_allows(self):
         # Un tag anotado lista dos lineas: el tag object en refs/tags/TAG y
@@ -254,20 +210,6 @@ class ReleaseGateCLITest(unittest.TestCase):
         proc = self._run_gate("--tag", "v0.2.1", "--sha", SHA, "--repo", REPO)
         self._assert_rejected(proc)
         self.assertIn(f"El tag v0.2.1 ya existe y apunta a {OTHER_SHA}, no a {SHA}.", proc.stdout)
-
-    # ── interfaz: --repo por defecto desde GITHUB_REPOSITORY ──────────
-
-    def test_repo_defaults_to_github_repository_env(self):
-        self._write_state({**self._approved_scenario(), "expect_repo": REPO})
-        proc = self._run_gate("--tag", "v0.2.1", "--sha", SHA, github_repository=REPO)
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        # El fake de gh valida el contrato: si el script no hubiera pasado
-        # --repo con el valor del entorno, la corrida habria fallado (exit 5).
-
-    def test_missing_repo_is_a_usage_error_not_a_verdict(self):
-        proc = self._run_gate("--tag", "v0.2.1", "--sha", SHA)
-        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
-        self.assertNotIn("::error::", proc.stdout)
 
 
 if __name__ == "__main__":

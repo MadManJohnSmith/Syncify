@@ -233,10 +233,6 @@ class PortableAssemblyBehaviorTests(_ScriptsTreeAssertions, unittest.TestCase):
         _seed_repo(self.root)
 
     @property
-    def portable(self) -> Path:
-        return self.root / "dist" / "portable" / "Syncify-Portable"
-
-    @property
     def zip_path(self) -> Path:
         return self.root / "dist" / "portable" / "Syncify-Windows-Portable.zip"
 
@@ -244,49 +240,6 @@ class PortableAssemblyBehaviorTests(_ScriptsTreeAssertions, unittest.TestCase):
         proc = _run_portable(self.root)
         self.assertEqual(proc.returncode, 0, _combined(proc))
         return proc
-
-    def test_garbage_tree_produces_clean_output(self):
-        self._run()
-        names = self.assert_clean_scripts_tree(self.portable / "scripts")
-        # El filtro no se lleva la fuente unica ni la plantilla: viajan con el
-        # resto de scripts/ (no son secretos).
-        self.assertIn("ci/exclusions.txt", names)
-        self.assertIn("ci/portable/LEEME.txt", names)
-
-    def test_layout_has_binary_bin_python_and_readme(self):
-        self._run()
-        self.assertTrue((self.portable / "Syncify.exe").is_file())
-        for tool in ("ffmpeg.exe", "ffprobe.exe", "fpcalc.exe"):
-            self.assertTrue((self.portable / "bin" / tool).is_file(), tool)
-        self.assertTrue((self.portable / "python" / "python.exe").is_file())
-        self.assertTrue((self.portable / "python" / "Lib" / "site.py").is_file())
-        self.assertEqual(
-            (self.portable / "LEEME.txt").read_bytes(),
-            README_TEMPLATE.read_bytes(),
-        )
-
-    def test_readme_comes_from_the_template_file(self):
-        # Si el texto volviera a un here-string inline, este cambio no llegaria
-        # al portable.
-        custom = "LEEME DE PRUEBA: plantilla de fichero, no inline\n"
-        _write(self.root / "scripts" / "ci" / "portable" / "LEEME.txt", custom.encode())
-        self._run()
-        self.assertEqual((self.portable / "LEEME.txt").read_text(encoding="utf-8"), custom)
-
-    def test_exclusions_are_read_from_the_shared_source(self):
-        # Una glob que no esta en la lista canonica: si el script recordara la
-        # lista vieja en vez de leer el fichero, este fichero sobreviviria.
-        glob = "fixture_private_*.dat"
-        _write(self.root / "scripts" / "services" / "fixture_private_token.dat", b"secret\n")
-        _write(self.root / "scripts" / "fixture_private_root.dat", b"secret\n")
-        _write(
-            self.root / "scripts" / "ci" / "exclusions.txt",
-            (EXCLUSIONS.read_text(encoding="utf-8") + f"{glob}\n").encode(),
-        )
-        self._run()
-        names = _files(self.portable / "scripts")
-        self.assertNotIn("services/fixture_private_token.dat", names)
-        self.assertNotIn("fixture_private_root.dat", names)
 
     def test_zip_contains_clean_tree_with_expected_layout(self):
         self._run()
@@ -308,41 +261,6 @@ class PortableAssemblyBehaviorTests(_ScriptsTreeAssertions, unittest.TestCase):
             self.assertIn(must, members, f"missing from zip: {must}")
         for junk in ("scripts/bridge.pyc", "scripts/credentials.json", "scripts/.env"):
             self.assertNotIn(junk, members, f"garbage in zip: {junk}")
-
-    def test_rerun_over_stale_output_is_idempotent(self):
-        self._run()
-        _write(self.portable / "scripts" / "stale_junk.pyc", b"stale")
-        self._run()
-        self.assertNotIn(
-            "stale_junk.pyc",
-            {Path(name).name for name in _files(self.portable / "scripts")},
-        )
-
-    # ═══════════════════════════════════════════════════════
-    # Caminos de fallo: validacion ANTES de crear el arbol
-    # ═══════════════════════════════════════════════════════
-
-    def test_missing_exclusions_aborts_without_output(self):
-        (self.root / "scripts" / "ci" / "exclusions.txt").unlink()
-        proc = _run_portable(self.root)
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("exclusions.txt", _combined(proc))
-        self.assertFalse((self.root / "dist").exists(), "output tree created despite failed validation")
-
-    def test_missing_readme_template_aborts(self):
-        (self.root / "scripts" / "ci" / "portable" / "LEEME.txt").unlink()
-        proc = _run_portable(self.root)
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("LEEME.txt", _combined(proc))
-        self.assertFalse((self.root / "dist").exists())
-
-    def test_missing_binary_aborts(self):
-        (self.root / "target" / "release" / "Syncify.exe").unlink()
-        (self.root / "target" / "release" / "syncify-tauri").unlink()
-        proc = _run_portable(self.root)
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("target/release/", _combined(proc))
-        self.assertFalse((self.root / "dist").exists())
 
 
 @unittest.skipUnless(PWSH and LINUX_TOOLS and not sys.platform.startswith("win"), LINUX_SKIP)

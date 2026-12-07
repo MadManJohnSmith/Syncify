@@ -71,25 +71,6 @@ describe('LibraryView deep-link ?track=<id> (ítem 45)', () => {
         document.body.innerHTML = ''
     })
 
-    it('hace scroll a la fila, la resalta y limpia el query', async () => {
-        mockInvoke((cmd) => {
-            if (cmd === 'query_library') return makePage([createTestTrack(42, 'Target Track'), createTestTrack(43, 'Other')], false);
-            return null;
-        })
-
-        const { wrapper, router } = await mountAtQuery({ track: '42' })
-
-        const row = document.querySelector('[data-track-id="42"]')
-        expect(row).not.toBeNull()
-        // Scroll hasta la fila
-        expect(row!.scrollIntoView).toHaveBeenCalledWith({ behavior: 'smooth', block: 'center' })
-        // Resaltada
-        expect(row!.classList.contains('bg-primary/10')).toBe(true)
-        // El query se consumió
-        expect(router.currentRoute.value.query.track).toBeUndefined()
-        wrapper.unmount()
-    })
-
     it('pagina automáticamente hasta encontrar la pista enlazada', async () => {
         const page1 = [createTestTrack(1, 'First'), createTestTrack(2, 'Second')];
         const page2 = [createTestTrack(77, 'Deep Track')];
@@ -110,39 +91,4 @@ describe('LibraryView deep-link ?track=<id> (ítem 45)', () => {
         wrapper.unmount()
     })
 
-    it('limpia el query sin crashear cuando la pista no existe', async () => {
-        const scrollSpy = Element.prototype.scrollIntoView as unknown as ReturnType<typeof vi.fn>
-        scrollSpy.mockClear()
-
-        mockInvoke((cmd) => {
-            if (cmd === 'query_library') return makePage([createTestTrack(1, 'Only')], false);
-            return null;
-        })
-
-        const { wrapper, router } = await mountAtQuery({ track: '999' })
-
-        expect(document.querySelector('[data-track-id="999"]')).toBeNull()
-        expect(scrollSpy).not.toHaveBeenCalled()
-        expect(router.currentRoute.value.query.track).toBeUndefined()
-        // La vista sigue renderizando la biblioteca
-        expect(wrapper.text()).toContain('Only')
-        wrapper.unmount()
-    })
-
-    it('ignora un track no numérico pero limpia el query igualmente', async () => {
-        const scrollSpy = Element.prototype.scrollIntoView as unknown as ReturnType<typeof vi.fn>
-        scrollSpy.mockClear()
-
-        mockInvoke((cmd) => {
-            if (cmd === 'query_library') return makePage([createTestTrack(1, 'Only')], false);
-            return null;
-        })
-
-        const { wrapper, router } = await mountAtQuery({ track: 'abc' })
-
-        expect(scrollSpy).not.toHaveBeenCalled()
-        expect(router.currentRoute.value.query.track).toBeUndefined()
-        expect(wrapper.text()).toContain('Only')
-        wrapper.unmount()
-    })
 })

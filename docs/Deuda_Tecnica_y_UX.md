@@ -337,8 +337,7 @@ condicionado, cuyo contrato es declarar solo lo que espera a un tercero.
 - **Corrección que lo cerraría**: en un carril que toque `src-tauri/**`, quitar
   `download_bridge.py` de la lista de puentes requeridos, retirar el caso de
   override de Qobuz (su sujeto ya no existe) y borrar el fichero junto con sus
-  entradas en las listas de empaquetado y en el guardián
-  `scripts/tests/test_python_download_retirement.py`.
+  entradas en las listas de empaquetado.
 - **Cierra**: el fichero y sus referencias desaparecen del árbol y las suites
   Rust siguen verdes.
 

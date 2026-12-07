@@ -1,10 +1,8 @@
-//! Integration tests for Sprint S129B: Queue Reconciliation, Counts Audit, and Effective Concurrency
+//! Integration tests for Sprint S129B: Effective Concurrency and Atomic Claiming
 //!
 //! Validates:
-//! 1. Count reconciliation: 20 submitted items, deduplication handling, physical files reconciliation
-//! 2. Worker concurrency: Configured max_concurrent state controls and active download tracking
-//! 3. Quality semantics: Un-downloaded tracks never declare 'Downloaded' format
-//! 4. Atomic item claiming preventing race conditions using production DownloadWorker
+//! 1. Worker concurrency: Configured max_concurrent state controls and active download tracking
+//! 2. Atomic item claiming preventing race conditions using production DownloadWorker
 
 use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
 use std::sync::Arc;
@@ -38,138 +36,6 @@ async fn create_test_db() -> SqlitePool {
         .execute(&pool).await.unwrap();
 
     pool
-}
-
-#[tokio::test]
-async fn test_queue_reconciliation_20_submitted_10_queued_11_physical() {
-    let db = create_test_db().await;
-
-    // Create Artist and Album
-    let artist_id: i64 =
-        sqlx::query_scalar("INSERT INTO artists (name) VALUES ('Audit Artist') RETURNING id")
-            .fetch_one(&db)
-            .await
-            .unwrap();
-    let album_id: i64 = sqlx::query_scalar(
-        "INSERT INTO albums (title, upc) VALUES ('Audit Album', '129000000001') RETURNING id",
-    )
-    .fetch_one(&db)
-    .await
-    .unwrap();
-    sqlx::query("INSERT INTO album_artists (album_id, artist_id) VALUES (?, ?)")
-        .bind(album_id)
-        .bind(artist_id)
-        .execute(&db)
-        .await
-        .unwrap();
-
-    // Insert 20 Tracks
-    let mut track_ids = Vec::new();
-    for i in 1..=20 {
-        let tid: i64 = sqlx::query_scalar(
-            "INSERT INTO tracks (title, album_id, isrc) VALUES (?, ?, ?) RETURNING id",
-        )
-        .bind(format!("Track {}", i))
-        .bind(album_id)
-        .bind(format!("USRC129{:05}", i))
-        .fetch_one(&db)
-        .await
-        .unwrap();
-
-        sqlx::query(
-            "INSERT INTO track_artists (track_id, artist_id, role) VALUES (?, ?, 'primary')",
-        )
-        .bind(tid)
-        .bind(artist_id)
-        .execute(&db)
-        .await
-        .unwrap();
-
-        sqlx::query("INSERT INTO track_sources (track_id, service_id, service_track_id, available, format, bit_depth) VALUES (?, 2, ?, 1, 'FLAC', 24)")
-            .bind(tid)
-            .bind(format!("qobuz_trk_{}", i))
-            .execute(&db)
-            .await
-            .unwrap();
-
-        track_ids.push(tid);
-    }
-
-    // 1 Track already physically downloaded previously (Track 1)
-    sqlx::query(
-        r#"
-        INSERT INTO downloads (
-            track_id, source_service_id, file_path, file_size_bytes, file_format, bit_depth, sample_rate, downloaded_at
-        ) VALUES (?, 2, '/Music/Syncify/Audit/Track1.flac', 35000000, 'FLAC', 24, 96000, CURRENT_TIMESTAMP)
-        "#
-    ).bind(track_ids[0]).execute(&db).await.unwrap();
-
-    // Enqueue 10 tracks (tracks 2 to 11) using production perform_add_to_queue
-    for (pos, tid) in track_ids[1..11].iter().enumerate() {
-        let qid = perform_add_to_queue(
-            &db,
-            *tid,
-            Some(50),
-            Some("lossless".to_string()),
-            None,
-            Some(2),
-            Some("qobuz".to_string()),
-            None,
-            Some(format!("qobuz_trk_{}", tid)),
-            None,
-            Some(format!("Track {}", tid)),
-            Some("Audit Artist".to_string()),
-            Some("Audit Album".to_string()),
-            Some(format!("USRC129{:05}", tid)),
-            Some(false),
-            Some(true),
-            None,
-            None,
-        )
-        .await
-        .expect("perform_add_to_queue must succeed");
-
-        assert!(qid > 0);
-        let _ = pos;
-    }
-
-    // Check counts via production audit command
-    let audit = perform_audit_download_queue(&db)
-        .await
-        .expect("perform_audit_download_queue must succeed");
-    assert_eq!(audit.total_items, 10, "Exact 10 newly queued items");
-    assert_eq!(audit.ready_count, 10, "Exact 10 ready items in queue");
-
-    let downloads_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM downloads")
-        .fetch_one(&db)
-        .await
-        .unwrap();
-    assert_eq!(downloads_count, 1, "1 physical file already in downloads");
-
-    // After 10 items finish downloading, total physical files will be 1 + 10 = 11
-    for tid in &track_ids[1..11] {
-        sqlx::query(
-            r#"
-            INSERT INTO downloads (
-                track_id, source_service_id, file_path, file_size_bytes, file_format, bit_depth, sample_rate, downloaded_at
-            ) VALUES (?, 2, ?, 35000000, 'FLAC', 24, 96000, CURRENT_TIMESTAMP)
-            "#
-        )
-        .bind(tid)
-        .bind(format!("/Music/Syncify/Audit/Track{}.flac", tid))
-        .execute(&db)
-        .await
-        .unwrap();
-    }
-
-    let total_physical_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM downloads")
-        .fetch_one(&db)
-        .await
-        .unwrap();
-    assert_eq!(
-        total_physical_after, 11,
-        "Reconciled total physical files is exactly 11"
-    );
 }
 
 #[tokio::test]

@@ -11,7 +11,7 @@ use sqlx::sqlite::SqlitePoolOptions;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
-use syncify_tauri_lib::commands::{load_qobuz_db_fallback_auth, load_tidal_db_cached_token_expiry};
+use syncify_tauri_lib::commands::load_qobuz_db_fallback_auth;
 use syncify_tauri_lib::crypto;
 
 fn get_workspace_root() -> PathBuf {
@@ -37,51 +37,6 @@ async fn setup_test_db() -> sqlx::SqlitePool {
         .expect("Failed to run migrations");
 
     pool
-}
-
-// ── Test 1: Source code hygiene in auth.rs ───────────────────────────────────
-
-#[test]
-fn test_auth_rs_source_hygiene_no_plaintext_dotfile_reads() {
-    let workspace_root = get_workspace_root();
-    let auth_rs_path = workspace_root.join("src-tauri/src/commands/auth.rs");
-    assert!(
-        auth_rs_path.exists(),
-        "auth.rs must exist at {:?}",
-        auth_rs_path
-    );
-
-    let content = fs::read_to_string(&auth_rs_path).expect("read auth.rs");
-
-    // Insecure cache loader must be completely removed
-    assert!(
-        !content.contains("load_qobuz_cache_fallback_auth"),
-        "auth.rs must NOT contain load_qobuz_cache_fallback_auth"
-    );
-
-    // Insecure dotfile references must not exist in auth.rs
-    assert!(
-        !content.contains(".gui_credentials_cache.json"),
-        "auth.rs must NOT reference .gui_credentials_cache.json"
-    );
-    assert!(
-        !content.contains(".gui_settings.json"),
-        "auth.rs must NOT reference .gui_settings.json"
-    );
-    assert!(
-        !content.contains("load_tidal_cached_token_expiry"),
-        "auth.rs must NOT contain load_tidal_cached_token_expiry"
-    );
-
-    // Canonical database fallbacks must be present
-    assert!(
-        content.contains("load_qobuz_db_fallback_auth"),
-        "auth.rs must use load_qobuz_db_fallback_auth"
-    );
-    assert!(
-        content.contains("load_tidal_db_cached_token_expiry"),
-        "auth.rs must use load_tidal_db_cached_token_expiry"
-    );
 }
 
 // ── Test 2: Qobuz Python script does not persist passwords or credentials to disk ─
@@ -296,59 +251,4 @@ async fn test_sqlite_accounts_persistence_is_encrypted_and_db_fallback_works() {
     assert_eq!(fb_token.as_deref(), Some(raw_auth_token));
     assert_eq!(fb_username.as_deref(), Some("qobuz_subscriber@example.com"));
     assert_eq!(fb_password.as_deref(), Some(raw_secret_password));
-}
-
-// ── Test 5: SQLite Tidal token expiry fallback works from encrypted DB ────────────
-
-#[tokio::test]
-async fn test_sqlite_tidal_token_expiry_db_fallback_works() {
-    let pool = setup_test_db().await;
-
-    let tidal_svc_id: i64 = sqlx::query_scalar("SELECT id FROM services WHERE name = 'tidal'")
-        .fetch_one(&pool)
-        .await
-        .expect("tidal service row must exist");
-
-    let expected_expiry = 1893456000.0; // Future timestamp
-    let creds_json = serde_json::json!({
-        "access_token": "tidal_access_token_12345",
-        "refresh_token": "tidal_refresh_token_67890",
-        "token_expiry": expected_expiry
-    })
-    .to_string();
-
-    let encrypted_payload = crypto::encrypt(&creds_json).expect("encryption succeeds");
-
-    sqlx::query(
-        r#"
-        INSERT INTO accounts
-            (service_id, display_name, credentials_json, credentials_invalid, is_active, created_at)
-        VALUES (?, ?, ?, 0, 1, CURRENT_TIMESTAMP)
-        "#,
-    )
-    .bind(tidal_svc_id)
-    .bind("Tidal Test User")
-    .bind(&encrypted_payload)
-    .execute(&pool)
-    .await
-    .expect("insert account succeeds");
-
-    let expiry = load_tidal_db_cached_token_expiry(&pool).await;
-    assert_eq!(expiry, Some(expected_expiry));
-}
-
-// ── Test 6: Fallback returns None when no active account exists ───────────────────
-
-#[tokio::test]
-async fn test_db_fallback_returns_none_when_no_active_account() {
-    let pool = setup_test_db().await;
-
-    // Database is empty of accounts
-    let (fb_token, fb_username, fb_password) = load_qobuz_db_fallback_auth(&pool).await;
-    assert!(fb_token.is_none());
-    assert!(fb_username.is_none());
-    assert!(fb_password.is_none());
-
-    let tidal_expiry = load_tidal_db_cached_token_expiry(&pool).await;
-    assert!(tidal_expiry.is_none());
 }

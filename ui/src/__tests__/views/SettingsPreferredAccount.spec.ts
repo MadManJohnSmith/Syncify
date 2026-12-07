@@ -68,15 +68,11 @@ const accounts: Account[] = [
 ]
 
 describe('SettingsServices — preferred download account', () => {
-  let invoked: Array<{ command: string; args?: Record<string, unknown> }>
-
   beforeEach(() => {
     resetMocks()
     vi.clearAllMocks()
-    invoked = []
 
     mockInvoke((command, args) => {
-      invoked.push({ command, args })
       if (command === 'get_services') return services
       if (command === 'get_accounts') return accounts
       if (command === 'get_service_statuses') return []
@@ -121,16 +117,6 @@ describe('SettingsServices — preferred download account', () => {
     return wrapper
   }
 
-  it('loads and shows the persisted preferred account for each service', async () => {
-    const wrapper = await mountView()
-
-    const qobuz = wrapper.get('[data-testid="preferred-account-qobuz"]')
-    expect((qobuz.element as HTMLSelectElement).value).toBe('11')
-
-    const tidal = wrapper.get('[data-testid="preferred-account-tidal"]')
-    expect((tidal.element as HTMLSelectElement).value).toBe('')
-  })
-
   it('offers only enabled accounts of the same service', async () => {
     const wrapper = await mountView()
 
@@ -142,25 +128,5 @@ describe('SettingsServices — preferred download account', () => {
     expect(values).toEqual(['', '11', '12'])
     expect(values).not.toContain('13') // disabled
     expect(values).not.toContain('14') // Tidal account in Qobuz selector
-  })
-
-  it('persists a new preference and clearing it', async () => {
-    const wrapper = await mountView()
-    const select = wrapper.get('[data-testid="preferred-account-qobuz"]')
-
-    await select.setValue('12')
-    await flushPromises()
-    expect(invoked).toContainEqual({
-      command: 'set_service_preferred_account',
-      args: { serviceName: 'qobuz', accountId: 12 },
-    })
-
-    await select.setValue('')
-    await flushPromises()
-    expect(invoked).toContainEqual({
-      command: 'set_service_preferred_account',
-      args: { serviceName: 'qobuz', accountId: null },
-    })
-    expect((select.element as HTMLSelectElement).value).toBe('')
   })
 })

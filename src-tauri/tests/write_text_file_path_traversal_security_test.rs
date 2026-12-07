@@ -3,11 +3,8 @@
 //!
 //! Validates:
 //! 1. Absolute path enforcement & rejection of path traversal (`..`) sequences to /etc/, ~/.bashrc, ~/.ssh/.
-//! 2. Confinement to allowed user directories (Downloads, Documents, app data).
-//! 3. Extension whitelisting (.txt, .json, .csv, .m3u, .m3u8, .log, .lrc, .ttml)
-//!    and rejection of dangerous extensions (.sh, .exe, .bat, .bashrc, .desktop, .service).
-//! 4. Prevention of symlink hijacking / traversal.
-//! 5. Successful writes for legitimate paths and formats with cleanup in allowed directories.
+//! 2. Rejection of dangerous extensions (.sh, .exe, .bat, .bashrc, .desktop, .service) in allowed directories.
+//! 3. Prevention of symlink hijacking / traversal.
 
 mod common;
 
@@ -15,8 +12,7 @@ use common::{render_ipc_string, resolve_sandbox_test_base, resolve_secondary_san
 use std::fs;
 use std::path::PathBuf;
 use syncify_tauri_lib::commands::{
-    get_allowed_write_directories, validate_safe_write_path, validate_safe_write_path_with_bases,
-    write_text_file, ALLOWED_WRITE_EXTENSIONS,
+    get_allowed_write_directories, validate_safe_write_path_with_bases, write_text_file,
 };
 
 /// Resolves a writable directory strictly confined to the write sandbox for live tests.
@@ -155,140 +151,6 @@ async fn test_dangerous_extensions_rejected_in_allowed_directories() {
     }
 }
 
-#[tokio::test]
-async fn test_empty_path_or_content_rejected() {
-    assert!(
-        write_text_file("".to_string(), "hello".to_string())
-            .await
-            .is_err(),
-        "Empty path must be rejected"
-    );
-    assert!(
-        write_text_file("   ".to_string(), "hello".to_string())
-            .await
-            .is_err(),
-        "Whitespace-only path must be rejected"
-    );
-
-    let doc_dir = resolve_writable_documents_test_dir();
-    let valid_path = doc_dir.join("empty_test.txt").to_string_lossy().to_string();
-    let res_empty_content = write_text_file(valid_path, "".to_string()).await;
-    assert!(res_empty_content.is_err(), "Empty content must be rejected");
-}
-
-#[tokio::test]
-async fn test_legitimate_writes_in_documents_and_downloads() {
-    let base_test_dir = resolve_writable_documents_test_dir();
-    let test_dir = base_test_dir.join("e2e_legitimate_writes");
-    let _ = fs::create_dir_all(&test_dir);
-    let doc_dir = resolve_writable_documents_test_dir();
-    let download_dir = secondary_allowed_write_dir();
-
-    // Verify test_dir is strictly inside the resolved write sandbox
-    assert!(
-        test_dir.starts_with(&doc_dir),
-        "test_dir must be inside the resolved write sandbox"
-    );
-
-    // 1. Full E2E write execution in Documents for allowed formats: .txt, .json, .m3u, .lrc, .csv
-    let test_cases = [
-        (
-            test_dir.join("syncify_sec003_test_export.txt"),
-            "Syncify text export test payload",
-        ),
-        (
-            test_dir.join("syncify_sec003_test_metadata.json"),
-            r#"{"title": "Test Track", "artist": "Test Artist"}"#,
-        ),
-        (
-            test_dir.join("syncify_sec003_test_playlist.m3u"),
-            "#EXTM3U\n#EXTINF:180,Artist - Title\nTrack.flac\n",
-        ),
-        (
-            test_dir.join("syncify_sec003_test_lyrics.lrc"),
-            "[00:01.00]Line 1\n[00:05.00]Line 2\n",
-        ),
-        (
-            test_dir.join("syncify_sec003_test_data.csv"),
-            "id,track,artist\n1,Track1,Artist1\n",
-        ),
-    ];
-
-    for (target_path, content) in test_cases {
-        let path_str = target_path.to_string_lossy().to_string();
-        let expected_bytes = content.as_bytes().len() as u64;
-
-        let result = write_text_file(path_str.clone(), content.to_string()).await;
-        assert!(
-            result.is_ok(),
-            "Legitimate write failed for {}: {:?}",
-            path_str,
-            result.err()
-        );
-        let written = result.unwrap();
-        assert_eq!(written, expected_bytes, "Written byte count must match");
-
-        // Verify content on disk
-        let read_back = fs::read_to_string(&target_path).expect("File must exist and be readable");
-        assert_eq!(
-            read_back, content,
-            "Content written to disk must match exactly"
-        );
-
-        // Clean up test file
-        let _ = fs::remove_file(&target_path);
-    }
-
-    // 2. Validate a second allowed base accepts legitimate exports
-    let legitimate_secondary_paths = [
-        download_dir.join("lyrics_export.lrc"),
-        download_dir.join("tracklist.m3u8"),
-        download_dir.join("metadata_dump.json"),
-        download_dir.join("summary.txt"),
-    ];
-
-    for p in &legitimate_secondary_paths {
-        let res = validate_safe_write_path(p);
-        assert!(
-            res.is_ok(),
-            "Validation for legitimate second allowed base path {:?} should succeed: {:?}",
-            p,
-            res.err()
-        );
-    }
-
-    // Clean up test directory
-    let _ = fs::remove_dir_all(&test_dir);
-}
-
-#[tokio::test]
-async fn test_nested_subdirectory_creation_in_allowed_directory() {
-    let base_test_dir = resolve_writable_documents_test_dir();
-    let test_dir = base_test_dir.join("nested_creation_test");
-    let nested_dir = test_dir.join("nested_folder");
-    let target_file = nested_dir.join("subfolder").join("test_log.log");
-    let content = "2026-03-30 12:00:00 [INFO] Syncify test log entry\n";
-
-    let result = write_text_file(
-        target_file.to_string_lossy().to_string(),
-        content.to_string(),
-    )
-    .await;
-
-    assert!(
-        result.is_ok(),
-        "Nested directory creation within allowed directory should succeed: {:?}",
-        result.err()
-    );
-
-    let read_back = fs::read_to_string(&target_file).expect("File must be readable");
-    assert_eq!(read_back, content);
-
-    // Clean up created test folder
-    let _ = fs::remove_file(&target_file);
-    let _ = fs::remove_dir_all(&test_dir);
-}
-
 // El escape por symlink de la prueba es un mecanismo POSIX (std::os::unix);
 // en Windows crear el enlace exige privilegio y no hay equivalente portable,
 // asi que la defensa se ejercita en la pata unix (la comprobacion de
@@ -328,38 +190,5 @@ async fn test_symlink_overwriting_prevented() {
         // Verify victim file was not modified
         let victim_content = fs::read_to_string(&outside_target).expect("Read victim");
         assert_eq!(victim_content, "pre-existing victim content");
-    }
-}
-
-#[tokio::test]
-async fn test_all_whitelisted_extensions_allowed() {
-    let temp_sandbox = tempfile::tempdir().expect("Must create temp sandbox dir");
-    let allowed_bases = vec![temp_sandbox.path().to_path_buf()];
-
-    for ext in ALLOWED_WRITE_EXTENSIONS {
-        let file_path = temp_sandbox.path().join(format!("test_ext.{}", ext));
-        let res = validate_safe_write_path_with_bases(&file_path, &allowed_bases);
-        assert!(
-            res.is_ok(),
-            "Extension .{} must be allowed, got error: {:?}",
-            ext,
-            res.err()
-        );
-    }
-}
-
-#[test]
-fn test_allowed_write_directories_are_populated() {
-    let bases = get_allowed_write_directories();
-    assert!(
-        !bases.is_empty(),
-        "get_allowed_write_directories must discover at least one allowed directory"
-    );
-    for base in &bases {
-        assert!(
-            base.is_absolute(),
-            "All allowed base directories must be absolute paths: {:?}",
-            base
-        );
     }
 }

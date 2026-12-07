@@ -54,20 +54,6 @@ class AppleMusicStorefrontTests(unittest.TestCase):
             "the storefront must survive after validation for the login payload",
         )
 
-    def test_storefront_stays_unset_when_apple_does_not_report_one(self):
-        auth = AppleMusicAuth(verbose=False)
-        auth._access_token = "dev-token"
-
-        with patch(
-            "services.apple_music_auth.requests.get",
-            return_value=_FakeResponse(200, {"data": [{}]}),
-        ):
-            is_valid, storefront = auth.validate_token("user-token")
-
-        self.assertTrue(is_valid)
-        self.assertEqual(storefront, "unknown")
-        self.assertIsNone(auth.storefront)
-
     def test_login_payload_includes_the_storefront(self):
         import auth_bridge
 

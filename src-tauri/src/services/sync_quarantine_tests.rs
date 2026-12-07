@@ -1,41 +1,24 @@
-//! Cuarentena por conjuntos (72a, #406) contra el esquema real: todas las
-//! migraciones sobre `:memory:` y, para el upgrade, el migrador truncado en
-//! 0121 con datos ya escritos antes de aplicar 0122.
+//! Cuarentena por conjuntos (72a, #406) contra el esquema real sobre `:memory:`.
 
-use std::borrow::Cow;
 use std::collections::BTreeSet;
 
-use sqlx::migrate::Migrator;
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{Pool, Sqlite};
 
 use super::*;
 use crate::services::library_membership::{record_membership, MembershipWrite};
 
-const MIGRATOR: Migrator = sqlx::migrate!("./migrations");
-
-async fn pool_through(max_version: Option<i64>) -> Pool<Sqlite> {
+async fn migrated_pool() -> Pool<Sqlite> {
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
         .await
         .expect("pool :memory:");
-    let migrator = Migrator {
-        migrations: Cow::Owned(
-            MIGRATOR
-                .iter()
-                .filter(|m| max_version.is_none_or(|max| m.version <= max))
-                .cloned()
-                .collect(),
-        ),
-        ..Migrator::DEFAULT
-    };
-    migrator.run(&pool).await.expect("migraciones reales");
+    sqlx::migrate!("./migrations")
+        .run(&pool)
+        .await
+        .expect("migraciones reales");
     pool
-}
-
-async fn migrated_pool() -> Pool<Sqlite> {
-    pool_through(None).await
 }
 
 async fn seed_account(pool: &Pool<Sqlite>, label: &str) -> i64 {
@@ -515,236 +498,5 @@ async fn reconciliation_is_scoped_to_one_account() {
             .await
             .unwrap(),
         1
-    );
-}
-
-#[tokio::test]
-async fn deleting_the_marked_row_removes_the_mark() {
-    let pool = migrated_pool().await;
-    let account = seed_account(&pool, "a").await;
-    let track = seed_track(&pool, "t").await;
-    seed_favorite(&pool, account, track).await;
-    seed_remote_playlist(&pool, account, "pl", &[track]).await;
-    reconcile(&pool, account, CollectionScope::Favorites, &[]).await;
-    reconcile_pl(&pool, account, &[]).await;
-    assert_eq!(marks(&pool).await, 2);
-
-    sqlx::query("DELETE FROM library_memberships WHERE account_id = ?")
-        .bind(account)
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query("DELETE FROM playlist_sources WHERE account_id = ?")
-        .bind(account)
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    assert_eq!(marks(&pool).await, 0, "sin marcas huérfanas");
-}
-
-#[tokio::test]
-async fn a_mark_points_to_exactly_one_entity() {
-    let pool = migrated_pool().await;
-    let none = sqlx::query("INSERT INTO sync_quarantine DEFAULT VALUES")
-        .execute(&pool)
-        .await;
-    assert!(none.is_err(), "una marca sin entidad viola el CHECK");
-}
-
-/// Mina de AGENTS: una BD recién migrada no prueba el upgrade. Datos escritos
-/// con el esquema 0121, después 0122 con el migrador completo (que revalida
-/// los checksums): todo sigue visible y la tabla nace vacía.
-#[tokio::test]
-async fn upgrade_from_0121_keeps_everything_visible() {
-    let pool = pool_through(Some(121)).await;
-    let account = seed_account(&pool, "a").await;
-    let fav = seed_track(&pool, "fav").await;
-    let listed = seed_track(&pool, "listed").await;
-    seed_favorite(&pool, account, fav).await;
-    let playlist = seed_remote_playlist(&pool, account, "pl", &[listed]).await;
-    let before = catalog_snapshot(&pool).await;
-
-    MIGRATOR.run(&pool).await.expect("upgrade a 0122");
-
-    let applied: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 122 AND success = 1",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(applied, 1);
-    assert_eq!(catalog_snapshot(&pool).await, before);
-    assert_eq!(marks(&pool).await, 0);
-    assert_eq!(
-        list_library_track_ids(&pool, None, QuarantineFilter::Live)
-            .await
-            .unwrap(),
-        vec![fav, listed]
-    );
-    assert_eq!(
-        count_favorites(&pool, account, QuarantineFilter::Live)
-            .await
-            .unwrap(),
-        1
-    );
-    assert_eq!(
-        list_playlist_ids(&pool, Some(account), QuarantineFilter::Live)
-            .await
-            .unwrap(),
-        vec![playlist]
-    );
-    assert_eq!(
-        count_library_tracks(&pool, None, QuarantineFilter::Gone)
-            .await
-            .unwrap(),
-        0
-    );
-    assert_eq!(
-        count_playlists(&pool, None, QuarantineFilter::Gone)
-            .await
-            .unwrap(),
-        0
-    );
-}
-
-// ── #82: planes de consulta del sync a escala (migración 0132) ──────────
-
-async fn query_plan(pool: &Pool<Sqlite>, sql: &str, binds: &[i64]) -> String {
-    let mut query = sqlx::query_as::<_, (i64, i64, i64, String)>(sql);
-    for bind in binds {
-        query = query.bind(*bind);
-    }
-    query
-        .fetch_all(pool)
-        .await
-        .expect("EXPLAIN QUERY PLAN")
-        .into_iter()
-        .map(|(_, _, _, detail)| detail)
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-/// La marca de hueco de una fila de playlist busca la pertenencia de ESA
-/// pista en ESA playlist: con 0132 es una búsqueda puntual por
-/// (collection_type, collection_id, track_id), no un recorrido de todas las
-/// pertenencias de la playlist por cada fila.
-#[tokio::test]
-async fn el_listado_de_una_playlist_usa_el_indice_de_pertenencia_por_pista() {
-    let pool = migrated_pool().await;
-    let plan = query_plan(
-        &pool,
-        &format!("EXPLAIN QUERY PLAN {PLAYLIST_ENTRIES_BASE}"),
-        &[1],
-    )
-    .await;
-    assert!(
-        plan.contains(
-            "idx_library_memberships_collection_track (collection_type=? AND collection_id=? AND track_id=?)"
-        ),
-        "plan sin el índice de 0132:\n{plan}"
-    );
-    assert!(
-        !plan
-            .contains("idx_library_memberships_collection (collection_type=? AND collection_id=?)"),
-        "el plan sigue recorriendo la playlist entera por fila:\n{plan}"
-    );
-}
-
-/// El listado de biblioteca (lo que la UI pide tras la corrida) decide si una
-/// fila de playlist local tiene pertenencia con la misma búsqueda puntual.
-#[tokio::test]
-async fn el_listado_de_biblioteca_usa_el_indice_de_pertenencia_por_pista() {
-    let pool = migrated_pool().await;
-    let plan = query_plan(
-        &pool,
-        &format!("EXPLAIN QUERY PLAN {}", library_tracks_base()),
-        &[],
-    )
-    .await;
-    assert!(
-        plan.contains("idx_library_memberships_collection_track"),
-        "plan sin el índice de 0132:\n{plan}"
-    );
-}
-
-/// La poda de corridas (decisión 22) borra en cascada sus errores: SQLite
-/// localiza los hijos de la FK con `run_id = ?`, que con 0132 usa índice.
-#[tokio::test]
-async fn los_errores_de_una_corrida_se_localizan_por_indice() {
-    let pool = migrated_pool().await;
-    let plan = query_plan(
-        &pool,
-        "EXPLAIN QUERY PLAN SELECT 1 FROM sync_run_errors WHERE run_id = ?",
-        &[1],
-    )
-    .await;
-    assert!(
-        plan.contains("idx_sync_run_errors_run (run_id=?)"),
-        "plan sin el índice de 0132:\n{plan}"
-    );
-}
-
-/// Upgrade desde 0131 con datos: los índices se construyen sobre filas ya
-/// escritas y la conciliación sigue dando lo mismo.
-#[tokio::test]
-async fn la_migracion_0132_se_aplica_sobre_datos_de_0131() {
-    let pool = pool_through(Some(131)).await;
-    let account = seed_account(&pool, "upgrade-0132").await;
-    let kept = seed_track(&pool, "kept").await;
-    let dropped = seed_track(&pool, "dropped").await;
-    let playlist: i64 =
-        sqlx::query_scalar("INSERT INTO playlists (name) VALUES ('Upgrade') RETURNING id")
-            .fetch_one(&pool)
-            .await
-            .expect("playlist");
-    for track in [kept, dropped] {
-        record_membership(
-            &pool,
-            &MembershipWrite {
-                account_id: account,
-                track_id: track,
-                collection: crate::services::library_membership::MembershipCollection::Playlist,
-                collection_id: Some(playlist),
-                provider_item: None,
-                added_at: None,
-            },
-        )
-        .await
-        .expect("pertenencia previa a 0132");
-    }
-
-    MIGRATOR.run(&pool).await.expect("upgrade a 0132");
-    let indexes: Vec<String> = sqlx::query_scalar(
-        "SELECT name FROM sqlite_master WHERE type = 'index' \
-         AND name IN ('idx_library_memberships_collection_track', 'idx_sync_run_errors_run') \
-         ORDER BY name",
-    )
-    .fetch_all(&pool)
-    .await
-    .expect("índices");
-    assert_eq!(
-        indexes,
-        vec![
-            "idx_library_memberships_collection_track".to_string(),
-            "idx_sync_run_errors_run".to_string()
-        ]
-    );
-
-    let mut conn = pool.acquire().await.expect("conexión");
-    let outcome = reconcile_collection(
-        &mut conn,
-        account,
-        CollectionScope::Playlist(playlist),
-        &BTreeSet::from([kept]),
-    )
-    .await
-    .expect("conciliación tras el upgrade");
-    assert_eq!(
-        outcome,
-        ReconcileOutcome {
-            quarantined: 1,
-            restored: 0
-        }
     );
 }

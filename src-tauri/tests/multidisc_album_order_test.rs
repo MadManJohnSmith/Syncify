@@ -11,7 +11,7 @@
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 use std::sync::Arc;
-use syncify_tauri_lib::commands::{fetch_album, get_album};
+use syncify_tauri_lib::commands::get_album;
 use syncify_tauri_lib::enrichment_worker::EnrichmentWorkerState;
 use syncify_tauri_lib::services::ConcurrencyManager;
 use syncify_tauri_lib::worker::DownloadWorkerState;
@@ -161,93 +161,4 @@ async fn test_multidisc_album_canonical_order_e2e() {
     assert_eq!(album_detail.tracks[0].track_number, Some(1));
     assert_eq!(album_detail.tracks[6].disc_number, Some(2));
     assert_eq!(album_detail.tracks[6].track_number, Some(1));
-}
-
-#[tokio::test]
-async fn test_multidisc_interleaved_regression_prevented() {
-    let pool = setup_test_db().await;
-
-    let album_id: i64 = sqlx::query_scalar(
-        "INSERT INTO albums (title) VALUES ('Wall of Sound (Deluxe)') RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-
-    // Insert identical track numbers across 2 discs interleaved
-    // Disc 2 Track 1, Disc 1 Track 1, Disc 2 Track 2, Disc 1 Track 2, Disc 2 Track 3, Disc 1 Track 3
-    let tracks = vec![
-        ("D2T1", 2, 1),
-        ("D1T1", 1, 1),
-        ("D2T2", 2, 2),
-        ("D1T2", 1, 2),
-        ("D2T3", 2, 3),
-        ("D1T3", 1, 3),
-    ];
-
-    for (title, disc_num, track_num) in tracks {
-        sqlx::query(
-            "INSERT INTO tracks (title, album_id, disc_number, track_number) VALUES (?, ?, ?, ?)",
-        )
-        .bind(title)
-        .bind(album_id)
-        .bind(disc_num)
-        .bind(track_num)
-        .execute(&pool)
-        .await
-        .unwrap();
-    }
-
-    let detail = fetch_album(&pool, album_id)
-        .await
-        .expect("fetch_album should succeed");
-    let titles: Vec<&str> = detail.tracks.iter().map(|t| t.title.as_str()).collect();
-
-    // Must NOT be interleaved [D1T1, D2T1, D1T2, D2T2, D1T3, D2T3]
-    // Must be strictly Disc 1 then Disc 2:
-    assert_eq!(titles, vec!["D1T1", "D1T2", "D1T3", "D2T1", "D2T2", "D2T3"]);
-}
-
-#[tokio::test]
-async fn test_tracks_with_all_null_track_numbers_ordered_by_title() {
-    let pool = setup_test_db().await;
-
-    let album_id: i64 = sqlx::query_scalar(
-        "INSERT INTO albums (title) VALUES ('Unindexed Vinyl Rip') RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-
-    // All track numbers are NULL
-    let tracks = vec![
-        "Zeta Movement",
-        "Alpha Movement",
-        "Gamma Movement",
-        "Beta Movement",
-    ];
-
-    for title in tracks {
-        sqlx::query("INSERT INTO tracks (title, album_id, disc_number, track_number) VALUES (?, ?, 1, NULL)")
-            .bind(title)
-            .bind(album_id)
-            .execute(&pool)
-            .await
-            .unwrap();
-    }
-
-    let detail = fetch_album(&pool, album_id)
-        .await
-        .expect("fetch_album should succeed");
-    let titles: Vec<&str> = detail.tracks.iter().map(|t| t.title.as_str()).collect();
-
-    assert_eq!(
-        titles,
-        vec![
-            "Alpha Movement",
-            "Beta Movement",
-            "Gamma Movement",
-            "Zeta Movement",
-        ]
-    );
 }

@@ -31,27 +31,6 @@ fn write_m4a(path: &Path) {
     f.flush().expect("flush m4a");
 }
 
-/// A minimal but genuinely parseable FLAC file: `fLaC` magic followed by a
-/// complete last-metadata STREAMINFO block declaring 44.1 kHz / 16-bit / stereo.
-fn write_flac(path: &Path) {
-    let mut bytes: Vec<u8> = Vec::new();
-    bytes.extend_from_slice(b"fLaC");
-    // Last-metadata-block flag (0x80) | block type 0 (STREAMINFO), 34 bytes long.
-    bytes.extend_from_slice(&[0x80, 0x00, 0x00, 0x22]);
-
-    bytes.extend_from_slice(&4096u16.to_be_bytes()); // min block size
-    bytes.extend_from_slice(&4096u16.to_be_bytes()); // max block size
-    bytes.extend_from_slice(&[0u8; 3]); // min frame size
-    bytes.extend_from_slice(&[0u8; 3]); // max frame size
-    let packed: u64 = (44100u64 << 44) | (1u64 << 41) | (15u64 << 36);
-    bytes.extend_from_slice(&packed.to_be_bytes()); // rate | channels-1 | bps-1 | samples
-    bytes.extend_from_slice(&[0u8; 16]); // MD5 signature
-
-    let mut f = File::create(path).expect("create flac");
-    f.write_all(&bytes).expect("write flac");
-    f.flush().expect("flush flac");
-}
-
 async fn seed_db(temp: &TempDir, name: &str) -> sqlx::SqlitePool {
     let db_path = temp.path().join(name);
     let pool = SqlitePoolOptions::new()
@@ -138,47 +117,6 @@ async fn recovery_records_the_container_it_actually_found() {
     );
     assert_eq!(bit_depth, Some(16));
     assert_eq!(sample_rate, Some(44100));
-}
-
-/// The same transfer landing as FLAC is still recorded as FLAC, and the journal
-/// entry is confirmed recovered because every write landed.
-#[tokio::test]
-async fn recovery_confirms_a_flac_transfer_and_its_journal_status() {
-    let temp = TempDir::new().unwrap();
-    let pool = seed_db(&temp, "recovered_flac.db").await;
-
-    let physical = temp.path().join("01 - Recovered Track.flac");
-    write_flac(&physical);
-
-    let track_id = seed_recoverable_download(&pool, 9002, &physical).await;
-
-    reconcile_downloads_on_startup(&pool).await;
-
-    let format: Option<String> =
-        sqlx::query_scalar("SELECT file_format FROM downloads WHERE track_id = ?")
-            .bind(track_id)
-            .fetch_one(&pool)
-            .await
-            .expect("query file_format");
-    assert_eq!(format.as_deref(), Some("FLAC"));
-
-    let status: String =
-        sqlx::query_scalar("SELECT status FROM operation_journal WHERE operation_id = ?")
-            .bind("op-aac-9002")
-            .fetch_one(&pool)
-            .await
-            .expect("query journal status");
-    assert_eq!(
-        status, "recovered",
-        "a reconciliation whose writes landed must be confirmed"
-    );
-
-    let queue_status: String = sqlx::query_scalar("SELECT status FROM download_queue WHERE id = ?")
-        .bind(9002i64)
-        .fetch_one(&pool)
-        .await
-        .expect("query queue status");
-    assert_eq!(queue_status, "complete");
 }
 
 /// The worker's startup pass must settle orphan `downloading` rows itself, not

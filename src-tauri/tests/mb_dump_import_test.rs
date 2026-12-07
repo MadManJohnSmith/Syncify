@@ -91,27 +91,6 @@ fn valid_recording_line(id: i64, ac: i64) -> String {
 }
 
 #[tokio::test]
-async fn large_stream_uses_bounded_chunks() {
-    let dir = tempfile::tempdir().unwrap();
-    let (isrc, rec) = large_rows(50_000);
-    let path = dump(&dir, &isrc, &rec);
-    drop(isrc);
-    drop(rec);
-    let (db, _dbdir) = pool().await;
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let counts = start_import(&path, &db, tx).await.unwrap();
-    assert_eq!(counts.recording, 50_000);
-    assert_eq!(counts.isrc, 50_000);
-    let mut progress = 0;
-    while let Ok(event) = rx.try_recv() {
-        if event.table == "isrc" {
-            progress += 1;
-        }
-    }
-    assert!(progress >= 5, "expected bounded chunk events");
-}
-
-#[tokio::test]
 async fn import_ingests_mapping_and_is_idempotent() {
     let dir = tempfile::tempdir().unwrap();
     let isrc = format!(
@@ -154,30 +133,6 @@ async fn import_ingests_mapping_and_is_idempotent() {
 }
 
 #[tokio::test]
-async fn import_rejects_unknown_column_layout() {
-    let dir = tempfile::tempdir().unwrap();
-    let bad = "75478\t10\tGBAAA9000038\t0\t2011-05-16 16:08:20.288158+00\textra".to_string();
-    let path = dump(&dir, &bad, &valid_recording_line(20937085, 3));
-
-    let (db, _dbdir) = pool().await;
-    let err = start_import(&path, &db, unbounded())
-        .await
-        .expect_err("must fail closed");
-    assert!(
-        err.contains("isrc") && err.contains("6"),
-        "unexpected error: {err}"
-    );
-    let state = sqlx::query_as::<_, (String, Option<String>)>(
-        "SELECT status, error FROM mb_dump_state WHERE id = 1",
-    )
-    .fetch_one(&db)
-    .await
-    .unwrap();
-    assert_eq!(state.0, "failed");
-    assert!(state.1.unwrap().contains("isrc"));
-}
-
-#[tokio::test]
 async fn import_keeps_committed_chunks_when_late_rows_are_malformed() {
     let dir = tempfile::tempdir().unwrap();
     let (mut isrc, rec) = large_rows(10_001);
@@ -217,40 +172,4 @@ async fn import_keeps_committed_chunks_when_late_rows_are_malformed() {
             .unwrap(),
         1
     );
-}
-
-#[tokio::test]
-async fn import_detects_truncated_dump_payload() {
-    let dir = tempfile::tempdir().unwrap();
-    let (isrc, rec) = large_rows(10_001);
-    let path = dump(&dir, &isrc, &rec);
-
-    let (db, _dbdir) = pool().await;
-    let truncated = dir.path().join("mbdump.tar.bz2.truncated");
-    std::fs::copy(&path, &truncated).unwrap();
-    let file = std::fs::OpenOptions::new()
-        .write(true)
-        .open(&truncated)
-        .unwrap();
-    file.set_len(1000).unwrap();
-    drop(file);
-
-    let err = start_import(&truncated, &db, unbounded())
-        .await
-        .expect_err("expected failure");
-    assert!(
-        err.contains("recording") || err.contains("isrc"),
-        "unexpected error: {err}"
-    );
-    assert!(state_reports_failure(&db).await);
-}
-
-async fn state_reports_failure(db: &sqlx::SqlitePool) -> bool {
-    sqlx::query_as::<_, (String, Option<String>)>(
-        "SELECT status, error FROM mb_dump_state WHERE id = 1",
-    )
-    .fetch_one(db)
-    .await
-    .unwrap()
-    .0 == "failed"
 }

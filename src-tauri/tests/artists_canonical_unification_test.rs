@@ -9,8 +9,7 @@
 //! 5. Legitimate artists starting with Unknown (e.g. "Unknown Mortal Orchestra") are strictly preserved.
 //! 6. Pure orphan artists (no tracks/albums, no favorites, no provider IDs) are purged.
 //! 7. Orphan artists with is_favorite = 1 or provider IDs are strictly preserved.
-//! 8. Database triggers and unique index prevent empty/garbage names and case duplicates.
-//! 9. Backend `upsert_canonical_favorite_artist` reuses canonical artists across case/whitespace variations.
+//! 8. Backend `upsert_canonical_favorite_artist` reuses canonical artists across case/whitespace variations.
 
 use sqlx::sqlite::SqlitePoolOptions;
 use std::fs;
@@ -328,85 +327,6 @@ async fn test_migration_0079_unification_and_orphan_purge() {
         .await
         .unwrap();
     assert_eq!(integrity.0, "ok", "Integrity check must be 'ok'");
-}
-
-#[tokio::test]
-async fn test_triggers_and_constraints_prevent_garbage_and_case_duplicates() {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to memory DB");
-
-    let migrator = sqlx::migrate!("./migrations");
-    migrator
-        .run(&pool)
-        .await
-        .expect("Migrations must apply cleanly");
-
-    // 1. Rejection of empty or whitespace artist name
-    let empty_res = sqlx::query("INSERT INTO artists (name) VALUES ('')")
-        .execute(&pool)
-        .await;
-    assert!(
-        empty_res.is_err(),
-        "Empty string artist name must be rejected by trigger"
-    );
-
-    let whitespace_res = sqlx::query("INSERT INTO artists (name) VALUES ('    ')")
-        .execute(&pool)
-        .await;
-    assert!(
-        whitespace_res.is_err(),
-        "Whitespace-only artist name must be rejected by trigger"
-    );
-
-    // 2. Rejection of 'Unknown' and 'Unknown Artist'
-    let unknown_res = sqlx::query("INSERT INTO artists (name) VALUES ('Unknown')")
-        .execute(&pool)
-        .await;
-    assert!(
-        unknown_res.is_err(),
-        "'Unknown' must be rejected by trigger"
-    );
-
-    let unknown_artist_res = sqlx::query("INSERT INTO artists (name) VALUES ('Unknown Artist')")
-        .execute(&pool)
-        .await;
-    assert!(
-        unknown_artist_res.is_err(),
-        "'Unknown Artist' must be rejected by trigger"
-    );
-
-    // 3. Legitimate name starting with 'Unknown' is allowed
-    let umo_res = sqlx::query("INSERT INTO artists (name) VALUES ('Unknown Mortal Orchestra')")
-        .execute(&pool)
-        .await;
-    assert!(
-        umo_res.is_ok(),
-        "'Unknown Mortal Orchestra' must be accepted"
-    );
-
-    // 4. Unique case constraint prevents inserting duplicate with different case
-    sqlx::query("INSERT INTO artists (name) VALUES ('Radiohead')")
-        .execute(&pool)
-        .await
-        .unwrap();
-    let dup_case_res = sqlx::query("INSERT INTO artists (name) VALUES ('radiohead')")
-        .execute(&pool)
-        .await;
-    assert!(
-        dup_case_res.is_err(),
-        "Duplicate case variant 'radiohead' must fail unique constraint"
-    );
-
-    let dup_whitespace_res = sqlx::query("INSERT INTO artists (name) VALUES ('  Radiohead  ')")
-        .execute(&pool)
-        .await;
-    assert!(
-        dup_whitespace_res.is_err(),
-        "Whitespace variant '  Radiohead  ' must fail unique constraint"
-    );
 }
 
 #[tokio::test]

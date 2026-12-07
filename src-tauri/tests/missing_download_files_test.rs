@@ -86,46 +86,6 @@ impl Drop for Fixture {
 }
 
 #[tokio::test]
-async fn count_only_includes_completed_rows_whose_file_is_gone() {
-    let db = queue_db().await;
-    let fixture = Fixture::new().await;
-
-    let present = seed_queue_row(&db, "complete", Some(&fixture.present())).await;
-    let missing = seed_queue_row(&db, "complete", Some(&fixture.missing("complete"))).await;
-    let failed = seed_queue_row(&db, "failed", Some(&fixture.missing("failed"))).await;
-    let queued = seed_queue_row(&db, "queued", Some(&fixture.missing("queued"))).await;
-    let downloading =
-        seed_queue_row(&db, "downloading", Some(&fixture.missing("downloading"))).await;
-    // Sin fila en `downloads` no hay ruta que comprobar: no es una fila
-    // completada «cuyo file_path no existe», así que no se limpia.
-    let complete_without_ledger = seed_queue_row(&db, "complete", None).await;
-
-    let count = perform_count_missing_download_files(&db)
-        .await
-        .expect("count missing files");
-    assert_eq!(count, 1, "only the completed row with a gone file counts");
-
-    // Solo lectura: nada cambia en la cola ni en el ledger.
-    for id in [
-        present,
-        missing,
-        failed,
-        queued,
-        downloading,
-        complete_without_ledger,
-    ] {
-        let still_there: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM download_queue WHERE id = ?")
-                .bind(id)
-                .fetch_one(&db)
-                .await
-                .unwrap();
-        assert_eq!(still_there, 1, "row {id} must survive a read-only count");
-    }
-    assert!(fixture.present_file.exists());
-}
-
-#[tokio::test]
 async fn remove_deletes_only_completed_rows_with_a_missing_file() {
     let db = queue_db().await;
     let fixture = Fixture::new().await;

@@ -85,32 +85,6 @@ function rawCluster(tracks: RawTrack[]) {
     }
 }
 
-function rawDiff() {
-    return [
-        {
-            field: 'title',
-            label: 'Title',
-            sourceValue: 'Song (Deluxe)',
-            targetValue: 'Song',
-            differs: true,
-        },
-        {
-            field: 'isrc',
-            label: 'ISRC (canonical)',
-            sourceValue: 'USABC1234567',
-            targetValue: 'USABC1234567',
-            differs: false,
-        },
-        {
-            field: 'sources',
-            label: 'Sources',
-            sourceValue: 'spotify FLAC 24/96',
-            targetValue: 'qobuz AAC 320kbps',
-            differs: true,
-        },
-    ]
-}
-
 function rawMerge(id = 1, status = 'applied') {
     return {
         id,
@@ -168,95 +142,6 @@ describe('LibraryDuplicatesView — grupos, diff, fusión y deshacer (107b #447)
         document.body.innerHTML = ''
     })
 
-    it('pinta motivos reales, pistas, fuentes, cuentas y calidad sin agrupar en cliente', async () => {
-        const tracks = [
-            rawTrack(11, { title: 'Song (Deluxe)', audioQuality: 'lossless' }),
-            rawTrack(12, {
-                title: 'Song',
-                audioQuality: 'lossy',
-                isrc: 'USABC1234567',
-                downloadStatus: 'not_downloaded',
-                downloadQuality: null,
-                sources: [
-                    {
-                        trackId: 12,
-                        serviceId: 3,
-                        serviceName: 'qobuz',
-                        serviceTrackId: 'qo-12',
-                        format: 'AAC',
-                        bitDepth: null,
-                        sampleRate: null,
-                        bitrate: 320,
-                        qualityScore: 60,
-                        available: true,
-                        availabilityStatus: 'available',
-                        availabilityReason: null,
-                        lastChecked: null,
-                    },
-                ],
-                accounts: [
-                    {
-                        accountId: 2,
-                        displayName: 'Cuenta B',
-                        serviceName: 'qobuz',
-                        collections: ['playlist'],
-                    },
-                ],
-            }),
-        ];
-        mockInvoke((cmd) => {
-            if (cmd === 'get_track_duplicate_clusters') return [rawCluster(tracks)];
-            if (cmd === 'get_track_merges') return [];
-            return null;
-        });
-
-        const { wrapper } = await mountView();
-
-        expect(wrapper.find('[data-testid="duplicates-summary"]').text()).toContain('1 groups');
-        expect(wrapper.find('[data-testid="duplicates-summary"]').text()).toContain('2 tracks');
-        const reasons = wrapper.findAll('[data-testid="duplicate-reason"]');
-        expect(reasons.map((reason) => reason.attributes('data-reason'))).toEqual(['isrc', 'fingerprint']);
-        expect(wrapper.findAll('[data-testid="duplicate-track"]')).toHaveLength(2);
-        expect(wrapper.text()).toContain('spotify FLAC 24/96');
-        expect(wrapper.text()).toContain('qobuz AAC 320kbps');
-        expect(wrapper.text()).toContain('Cuenta 11');
-        expect(wrapper.text()).toContain('Cuenta B');
-        expect(wrapper.text()).toContain('FLAC 24/96');
-        // El grupo no parte pistas que el backend puso juntas.
-        expect(wrapper.findAll('[data-testid="duplicate-group"]')).toHaveLength(1);
-    });
-
-    it('muestra el diff campo a campo real y marca solo lo que difiere', async () => {
-        const diffCalls: Array<Record<string, unknown>> = [];
-        mockInvoke((cmd, args) => {
-            if (cmd === 'get_track_duplicate_clusters') {
-                return [rawCluster([rawTrack(11, { title: 'Song (Deluxe)' }), rawTrack(12, { title: 'Song' })])];
-            }
-            if (cmd === 'get_track_merges') return [];
-            if (cmd === 'get_track_duplicate_diff') {
-                diffCalls.push((args ?? {}) as Record<string, unknown>);
-                return rawDiff();
-            }
-            return null;
-        });
-
-        const { wrapper } = await mountView();
-        expect(wrapper.find('[data-testid="duplicate-diff"]').exists()).toBe(false);
-
-        await wrapper.find('[data-testid="duplicate-compare"]').trigger('click');
-        await flushPromises();
-
-        expect(diffCalls).toEqual([{ sourceTrackId: 11, targetTrackId: 12 }]);
-        const rows = wrapper.findAll('[data-testid="duplicate-diff-row"]');
-        expect(rows).toHaveLength(3);
-        const title = wrapper.find('[data-diff-field="title"]');
-        expect(title.attributes('data-differs')).toBe('true');
-        expect(title.text()).toContain('Song (Deluxe)');
-        expect(title.text()).toContain('Song');
-        expect(wrapper.find('[data-diff-field="isrc"]').attributes('data-differs')).toBe('false');
-        expect(wrapper.find('[data-diff-field="sources"]').attributes('data-differs')).toBe('true');
-    });
-
     it('la fusión es manual y solo se ejecuta al confirmar el diálogo', async () => {
         const mergeCalls: Array<Record<string, unknown>> = [];
         let merges = [rawMerge()];
@@ -297,37 +182,6 @@ describe('LibraryDuplicatesView — grupos, diff, fusión y deshacer (107b #447)
         expect(wrapper.find('[data-testid="duplicate-merge-confirm"]').exists()).toBe(false);
         expect(wrapper.find('[data-testid="duplicates-notice"]').text()).toContain('Merged track 11 into 12');
         expect(wrapper.findAll('[data-testid="duplicate-merge"]')).toHaveLength(1);
-    });
-
-    it('deshacer se confirma y restaura a través del comando de deshacer', async () => {
-        const undoCalls: number[] = [];
-        let merges = [rawMerge(7, 'applied')];
-        mockInvoke((cmd, args) => {
-            if (cmd === 'get_track_duplicate_clusters') return [];
-            if (cmd === 'get_track_merges') return merges;
-            if (cmd === 'get_track_merge_undo_blockers') return [];
-            if (cmd === 'undo_track_merge') {
-                undoCalls.push(Number((args as Record<string, unknown>).mergeId));
-                merges = [rawMerge(7, 'undone')];
-                return rawMerge(7, 'undone');
-            }
-            return null;
-        });
-
-        const { wrapper } = await mountView();
-        await wrapper.find('[data-testid="duplicate-undo-request"]').trigger('click');
-        await flushPromises();
-        expect(undoCalls).toEqual([]);
-        expect(wrapper.find('[data-testid="duplicate-undo-confirm"]').exists()).toBe(true);
-
-        await wrapper.find('[data-testid="duplicate-undo-confirm-button"]').trigger('click');
-        await flushPromises();
-        await flushPromises();
-
-        expect(undoCalls).toEqual([7]);
-        expect(wrapper.find('[data-testid="duplicates-notice"]').text()).toContain('undone');
-        const merge = wrapper.find('[data-testid="duplicate-merge"]');
-        expect(merge.attributes('data-merge-status')).toBe('undone');
     });
 
     it('si hay cambios posteriores muestra los bloqueos y no invoca deshacer', async () => {

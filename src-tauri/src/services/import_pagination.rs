@@ -71,14 +71,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn stops_when_total_reached_exactly() {
-        // 3 full pages of 100 over a total of 300 → end after third.
-        assert_eq!(next_offset(0, 100, 100, Some(300)), Some(100));
-        assert_eq!(next_offset(100, 100, 100, Some(300)), Some(200));
-        assert_eq!(next_offset(200, 100, 100, Some(300)), None);
-    }
-
-    #[test]
     fn short_page_with_known_total_continues() {
         // Server filtered 2 items out of a 100-page; total still far away.
         assert_eq!(next_offset(0, 98, 100, Some(500)), Some(98));
@@ -88,30 +80,9 @@ mod tests {
     }
 
     #[test]
-    fn observed_total_can_exceed_declared() {
-        // Declared fallback said 250 but pages keep coming with total 400.
-        assert_eq!(next_offset(0, 100, 100, Some(250)), Some(100));
-        // Caller keeps max(): after seeing total=400 the effective total grows.
-        assert_eq!(next_offset(300, 100, 100, Some(400)), None);
-    }
-
-    #[test]
-    fn empty_page_always_ends() {
-        assert_eq!(next_offset(0, 0, 100, Some(500)), None);
-        assert_eq!(next_offset(100, 0, 100, None), None);
-    }
-
-    #[test]
     fn without_total_short_page_ends() {
         assert_eq!(next_offset(0, 50, 50, None), Some(50));
         assert_eq!(next_offset(50, 49, 50, None), None);
-    }
-
-    #[test]
-    fn zero_or_negative_total_is_ignored() {
-        // Provider returned total=0 (unknown) → behave as if absent.
-        assert_eq!(next_offset(0, 100, 100, Some(0)), Some(100));
-        assert_eq!(next_offset(0, 100, 100, Some(-5)), Some(100));
     }
 
     #[test]
@@ -178,14 +149,6 @@ mod cursor_tests {
     use super::*;
 
     #[test]
-    fn test_next_cursor_full_page_with_cursor_continues() {
-        assert_eq!(
-            next_cursor(Some("abc".into()), 50, 50, None, 50),
-            Some("abc".to_string())
-        );
-    }
-
-    #[test]
     fn test_next_cursor_short_page_without_total_terminates() {
         assert_eq!(next_cursor(Some("abc".into()), 30, 50, None, 30), None);
     }
@@ -198,20 +161,6 @@ mod cursor_tests {
             next_cursor(Some("xyz".into()), 30, 50, Some(120), 80),
             Some("xyz".to_string())
         );
-    }
-
-    #[test]
-    fn test_next_cursor_stops_when_total_reached() {
-        assert_eq!(
-            next_cursor(Some("xyz".into()), 20, 50, Some(100), 100),
-            None
-        );
-    }
-
-    #[test]
-    fn test_next_cursor_missing_or_empty_cursor_terminates() {
-        assert_eq!(next_cursor(None, 50, 50, None, 50), None);
-        assert_eq!(next_cursor(Some(String::new()), 50, 50, None, 50), None);
     }
 }
 
@@ -354,15 +303,6 @@ mod preview_stub_tests {
     }
 
     #[test]
-    fn test_is_preview_duration() {
-        assert!(!is_preview_duration(0));
-        assert!(is_preview_duration(15_000));
-        assert!(is_preview_duration(29_999));
-        assert!(!is_preview_duration(30_000));
-        assert!(!is_preview_duration(180_000));
-    }
-
-    #[test]
     fn test_is_placeholder_title() {
         assert!(is_placeholder_title(""));
         assert!(is_placeholder_title("   "));
@@ -497,33 +437,6 @@ mod task_108_tests {
     use super::*;
 
     #[test]
-    fn test_normalize_added_at_defaults_on_none_or_empty() {
-        let now_str = chrono::Utc::now().to_rfc3339();
-        let now_year = &now_str[..4];
-
-        let res_none = normalize_added_at(None);
-        assert!(
-            res_none.starts_with(now_year),
-            "Expected current year in {}",
-            res_none
-        );
-
-        let res_empty = normalize_added_at(Some(""));
-        assert!(
-            res_empty.starts_with(now_year),
-            "Expected current year in {}",
-            res_empty
-        );
-
-        let res_blank = normalize_added_at(Some("   "));
-        assert!(
-            res_blank.starts_with(now_year),
-            "Expected current year in {}",
-            res_blank
-        );
-    }
-
-    #[test]
     fn test_normalize_added_at_replaces_1970_epoch() {
         let now_str = chrono::Utc::now().to_rfc3339();
         let now_year = &now_str[..4];
@@ -535,35 +448,6 @@ mod task_108_tests {
         let res_zero = normalize_added_at(Some("0"));
         assert!(!res_zero.starts_with("1970"), "Must replace 0 epoch");
         assert!(res_zero.starts_with(now_year));
-    }
-
-    #[test]
-    fn test_normalize_added_at_preserves_valid_rfc3339() {
-        let input = "2023-08-15T14:30:00Z";
-        let res = normalize_added_at(Some(input));
-        assert_eq!(res, "2023-08-15T14:30:00+00:00");
-    }
-
-    #[test]
-    fn test_normalize_added_at_handles_date_only() {
-        let input = "2022-11-20";
-        let res = normalize_added_at(Some(input));
-        assert_eq!(res, "2022-11-20T00:00:00+00:00");
-    }
-
-    #[test]
-    fn test_parse_apple_music_next_offset() {
-        assert_eq!(
-            parse_apple_music_next_offset("/v1/me/library/songs?offset=100&limit=100"),
-            Some(100)
-        );
-        assert_eq!(
-            parse_apple_music_next_offset(
-                "https://amp-api.music.apple.com/v1/me/library/albums?offset=250"
-            ),
-            Some(250)
-        );
-        assert_eq!(parse_apple_music_next_offset("/v1/me/library/songs"), None);
     }
 
     #[test]

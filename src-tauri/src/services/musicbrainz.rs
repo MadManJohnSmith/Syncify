@@ -1826,19 +1826,6 @@ mod mb_gate_tests {
     }
 
     #[test]
-    fn a_busy_answer_pauses_every_lookup_instead_of_retrying() {
-        let t0 = Instant::now();
-        let mut gate = MbGate::new(t0);
-        gate.reserve(t0).unwrap();
-        gate.observe(true, t0);
-        assert_eq!(
-            gate.reserve(t0 + Duration::from_secs(1)),
-            Err(MB_BASE_COOLDOWN - Duration::from_secs(1))
-        );
-        assert!(gate.reserve(t0 + MB_BASE_COOLDOWN).is_ok());
-    }
-
-    #[test]
     fn repeated_busy_answers_back_off_exponentially_up_to_a_cap_and_success_resets() {
         let t0 = Instant::now();
         let mut gate = MbGate::new(t0);

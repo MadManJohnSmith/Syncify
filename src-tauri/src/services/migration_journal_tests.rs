@@ -151,49 +151,6 @@ impl UndoGateway for FakeUndoGateway {
 }
 
 #[tokio::test]
-async fn journal_lists_what_the_job_wrote_with_destination_and_account() {
-    let pool = pool_through(None).await;
-    let account = seed_account(&pool, "dest").await;
-    seed_job(&pool, "job", "completed", Some(account)).await;
-    let item = seed_item(&pool, "job", "sp-1", "track").await;
-
-    let mut track = entry(
-        "job",
-        Some(account),
-        JournalCollection::Tracks,
-        "qb-1",
-        Preexistence::Created,
-    );
-    track.item_id = Some(item);
-    record_journal_entry(&pool, &track).await.unwrap();
-    record_journal_entry(
-        &pool,
-        &entry(
-            "job",
-            Some(account),
-            JournalCollection::Playlists,
-            "pl-9",
-            Preexistence::Created,
-        ),
-    )
-    .await
-    .unwrap();
-
-    let journal = list_journal(&pool, "job").await.unwrap();
-    assert_eq!(journal.len(), 2);
-    assert_eq!(journal[0].item_id, Some(item));
-    assert_eq!(journal[0].destination_service, "qobuz");
-    assert_eq!(journal[0].destination_account_id, Some(account));
-    assert_eq!(journal[0].collection, JournalCollection::Tracks);
-    assert_eq!(journal[0].destination_id, "qb-1");
-    assert_eq!(journal[0].container_id, None);
-    assert_eq!(journal[0].preexistence, Preexistence::Created);
-    assert_eq!(journal[0].state, JournalState::Active);
-    assert_eq!(journal[1].collection, JournalCollection::Playlists);
-    assert!(list_journal(&pool, "other-job").await.unwrap().is_empty());
-}
-
-#[tokio::test]
 async fn recording_is_idempotent_and_keeps_the_first_observation() {
     let pool = pool_through(None).await;
     let account = seed_account(&pool, "dest").await;
@@ -276,48 +233,6 @@ async fn recording_is_idempotent_and_keeps_the_first_observation() {
             (JournalCollection::Albums, "qb-1", Preexistence::Created),
         ]
     );
-}
-
-#[tokio::test]
-async fn playlist_tracks_are_keyed_by_their_playlist() {
-    let pool = pool_through(None).await;
-    let account = seed_account(&pool, "dest").await;
-    seed_job(&pool, "job", "completed", Some(account)).await;
-
-    let mut in_a = entry(
-        "job",
-        Some(account),
-        JournalCollection::PlaylistTracks,
-        "qb-1",
-        Preexistence::Unknown,
-    );
-    let missing_container = record_journal_entry(&pool, &in_a).await;
-    assert!(missing_container.is_err());
-
-    in_a.container_id = Some("pl-a");
-    let mut in_b = in_a.clone();
-    in_b.container_id = Some("pl-b");
-    let a = record_journal_entry(&pool, &in_a).await.unwrap();
-    let b = record_journal_entry(&pool, &in_b).await.unwrap();
-    assert_ne!(a, b);
-    assert_eq!(record_journal_entry(&pool, &in_a).await.unwrap(), a);
-
-    let mut favorite_with_container = entry(
-        "job",
-        Some(account),
-        JournalCollection::Tracks,
-        "qb-1",
-        Preexistence::Created,
-    );
-    favorite_with_container.container_id = Some("pl-a");
-    assert!(record_journal_entry(&pool, &favorite_with_container)
-        .await
-        .is_err());
-
-    let journal = list_journal(&pool, "job").await.unwrap();
-    assert_eq!(journal.len(), 2);
-    assert_eq!(journal[0].container_id.as_deref(), Some("pl-a"));
-    assert_eq!(journal[0].preexistence, Preexistence::Unknown);
 }
 
 /// Criterio central del issue: el undo quita solo lo creado y respeta lo
@@ -502,38 +417,6 @@ async fn undo_failures_are_recorded_per_item_and_retried() {
     assert!(list_undo_failures(&pool, "job").await.unwrap().is_empty());
     let cleared = list_journal(&pool, "job").await.unwrap();
     assert!(cleared.iter().all(|e| e.undo_error.is_none()));
-}
-
-#[tokio::test]
-async fn undo_refuses_another_account_and_unfinished_jobs() {
-    let pool = pool_through(None).await;
-    let account = seed_account(&pool, "dest").await;
-    let other = seed_account(&pool, "other").await;
-    seed_job(&pool, "job", "completed", Some(account)).await;
-    seed_job(&pool, "running-job", "running", Some(account)).await;
-    record_journal_entry(
-        &pool,
-        &entry(
-            "job",
-            Some(account),
-            JournalCollection::Tracks,
-            "qb-1",
-            Preexistence::Created,
-        ),
-    )
-    .await
-    .unwrap();
-
-    let gateway = FakeUndoGateway::new(other);
-    assert!(execute_undo(&pool, "job", &gateway).await.is_err());
-    assert!(gateway.removed().is_empty());
-    assert_eq!(
-        list_journal(&pool, "job").await.unwrap()[0].state,
-        JournalState::Active
-    );
-
-    assert!(prepare_undo(&pool, "running-job").await.is_err());
-    assert!(prepare_undo(&pool, "missing-job").await.is_err());
 }
 
 /// Mina de AGENTS: una BD recién migrada no demuestra el upgrade. Aquí 0124

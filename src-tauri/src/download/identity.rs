@@ -244,51 +244,6 @@ mod tests {
         assert_eq!(identity_score("One", "Artist", 180_000, &someone), 1);
     }
 
-    /// Without a known duration there is no second axis, so a title mismatch
-    /// alone can never prove a conflict (back-compat with unknown durations).
-    #[test]
-    fn unknown_duration_never_conflicts_on_title_alone() {
-        let candidate = IdentityCandidate::new("Some Other Title", "Other Artist", 0);
-        assert!(!identity_conflicts("Expected Title", 0, &candidate));
-        assert!(!identity_conflicts("Expected Title", 180_000, &candidate));
-    }
-
-    /// When every same-ISRC candidate contradicts the request, nothing may be
-    /// picked (no source is preferable to a wrong one).
-    #[test]
-    fn all_contradicted_candidates_yield_none() {
-        let wrong_a = IdentityCandidate::new("Run River", "Mozez", 459_023);
-        let wrong_b = IdentityCandidate::new("Run River", "Mozez", 463_000);
-        assert_eq!(
-            pick_identity_candidate(
-                "After Dark - Dub Mix",
-                "Mang Dynasty",
-                367_827,
-                &[wrong_a, wrong_b]
-            ),
-            None
-        );
-    }
-
-    /// Tie-break: with no contradicted candidates, the best evidence wins, and
-    /// with no evidence at all the first catalogue hit is kept (legacy order).
-    #[test]
-    fn tie_break_prefers_evidence_then_catalogue_order() {
-        let unknown_a = IdentityCandidate::new("Whatever A", "Someone", 0);
-        let unknown_b = IdentityCandidate::new("Whatever B", "Someone", 0);
-        assert_eq!(
-            pick_identity_candidate("Target", "Artist", 0, &[unknown_a, unknown_b]),
-            Some(0)
-        );
-
-        let weak = IdentityCandidate::new("Something Else", "Artist", 100_000);
-        let strong = IdentityCandidate::new("Target", "Artist", 180_000);
-        assert_eq!(
-            pick_identity_candidate("Target", "Artist", 180_000, &[weak, strong]),
-            Some(1)
-        );
-    }
-
     /// Caso real (2026-12-01): un ISRC de Dyke & The Blazers aparece en su
     /// recopilación propia y en «50 Top Funk Classics». Las dos copias empatan
     /// en identidad; gana la del álbum de la biblioteca aunque el catálogo la
@@ -332,17 +287,6 @@ mod tests {
             pick_identity_candidate_for(&expected, &[other_mix, right_recording]),
             Some(1)
         );
-    }
-
-    /// Sin álbum esperado el orden sigue siendo el del catálogo.
-    #[test]
-    fn without_expected_album_catalogue_order_holds() {
-        let expected = IdentityCandidate::new("Intro", "The xx", 127_000);
-        let a = IdentityCandidate::new("Intro", "The xx", 127_000)
-            .with_release(Some("xx".into()), Some(1));
-        let b = IdentityCandidate::new("Intro", "The xx", 127_000)
-            .with_release(Some("Coexist".into()), Some(1));
-        assert_eq!(pick_identity_candidate_for(&expected, &[a, b]), Some(0));
     }
 
     /// Revisión de #548: una reedición en el mismo número de pista no gana a

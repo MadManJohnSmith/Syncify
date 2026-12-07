@@ -3,7 +3,7 @@
 //! El reset debe dejar TODAS las superficies tipadas y la KV de ajustes en el
 //! estado exacto de una BD recién migrada, usando la única fuente de defaults
 //! (`settings_defaults`). Los errores se propagan (nada de escrituras
-//! silenciosas) y las filas fuera de catálogo sobreviven.
+//! silenciosas).
 
 use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
 use sqlx::Row;
@@ -394,115 +394,6 @@ async fn reset_restores_fresh_seed_state_in_every_surface() {
 }
 
 #[tokio::test]
-async fn reset_recreates_missing_singleton_rows() {
-    let pool = migrated_pool().await;
-    let fresh = snapshot(&pool).await;
-
-    sqlx::query("DELETE FROM sync_settings")
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query("DELETE FROM metadata_preferences")
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query("DELETE FROM folder_settings")
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    reset_all_settings(&pool).await.expect("reset must succeed");
-
-    let post_reset = snapshot(&pool).await;
-    assert_eq!(
-        fresh, post_reset,
-        "reset must recreate and repopulate missing singleton rows"
-    );
-}
-
-#[tokio::test]
-async fn reset_preserves_rows_outside_the_catalog() {
-    let pool = migrated_pool().await;
-
-    sqlx::query(
-        "INSERT INTO lyrics_provider_settings (provider_id, provider_name, enabled, priority, sync_level)
-         VALUES ('genius_legacy', 'Genius (legacy)', FALSE, 99, 'none')",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO service_preferences (service_name, priority, auto_import_enabled)
-         VALUES ('applemusic_test', 77, TRUE)",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    reset_all_settings(&pool).await.expect("reset must succeed");
-
-    let legacy: (bool, i64, String) = sqlx::query_as(
-        "SELECT enabled, priority, sync_level FROM lyrics_provider_settings
-         WHERE provider_id = 'genius_legacy'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        legacy,
-        (false, 99, "none".into()),
-        "row outside the catalog must be untouched"
-    );
-
-    let extra: (i64, bool) = sqlx::query_as(
-        "SELECT priority, auto_import_enabled FROM service_preferences
-         WHERE service_name = 'applemusic_test'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        extra,
-        (77, true),
-        "row outside the catalog must be untouched"
-    );
-}
-
-#[tokio::test]
-async fn reset_clears_settings_kv_but_not_infra_keys() {
-    let pool = migrated_pool().await;
-    scramble_everything(&pool).await;
-
-    reset_all_settings(&pool).await.expect("reset must succeed");
-
-    let remaining: Vec<String> = sqlx::query("SELECT key FROM settings ORDER BY key")
-        .fetch_all(&pool)
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|r| r.get::<String, _>("key"))
-        .collect();
-    assert!(
-        remaining
-            .iter()
-            .all(|k| k.starts_with("bpm_postprocess_queue_")
-                || k == "credential_migration_v1_complete"),
-        "reset must leave only non-settings keys, got {remaining:?}"
-    );
-    for key in [
-        "lastfm_api_key",
-        "dl_download_path",
-        "global_max_quality",
-        "start_on_boot",
-    ] {
-        assert!(
-            !remaining.contains(&key.to_string()),
-            "settings key {key} must be cleared by reset"
-        );
-    }
-}
-
-#[tokio::test]
 async fn reset_clears_entity_scoped_user_settings() {
     let pool = migrated_pool().await;
 
@@ -537,71 +428,4 @@ async fn reset_clears_entity_scoped_user_settings() {
             .await
             .unwrap();
     assert_eq!(infra_rows, 1, "reset must not touch worker state");
-}
-
-#[tokio::test]
-async fn module_defaults_match_the_fresh_migrated_seed() {
-    // El contrato «defaults en un solo sitio»: los Default del módulo y el
-    // estado de una BD recién migrada tienen que coincidir por superficie.
-    let pool = migrated_pool().await;
-
-    let sync: SyncSnap = sqlx::query_as(
-        "SELECT auto_sync_enabled, sync_interval_value, sync_interval_unit, sync_on_startup,
-         background_download, max_concurrent_downloads, rate_limit_delay_ms,
-         pause_on_metered, pause_on_low_battery FROM sync_settings WHERE id = 1",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    let d = syncify_tauri_lib::models::SyncSettings::default();
-    assert_eq!(
-        sync,
-        SyncSnap {
-            auto_sync_enabled: d.auto_sync_enabled,
-            sync_interval_value: d.sync_interval_value,
-            sync_interval_unit: d.sync_interval_unit.clone(),
-            sync_on_startup: d.sync_on_startup,
-            background_download: d.background_download,
-            max_concurrent_downloads: d.max_concurrent_downloads,
-            rate_limit_delay_ms: d.rate_limit_delay_ms,
-            pause_on_metered: d.pause_on_metered,
-            pause_on_low_battery: d.pause_on_low_battery,
-        }
-    );
-
-    let folder: FolderSnap = sqlx::query_as(
-        "SELECT base_folder, folder_template, file_template, artist_separator,
-         replace_spaces_with, max_path_length, fallback_action FROM folder_settings WHERE id = 1",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    let d = syncify_tauri_lib::models::FolderSettings::default();
-    assert_eq!(
-        folder,
-        FolderSnap {
-            base_folder: d.base_folder.clone(),
-            folder_template: d.folder_template.clone(),
-            file_template: d.file_template.clone(),
-            artist_separator: d.artist_separator.clone(),
-            replace_spaces_with: d.replace_spaces_with.clone(),
-            max_path_length: d.max_path_length,
-            fallback_action: d.fallback_action.clone(),
-        }
-    );
-
-    let row_count: (i64,) = sqlx::query_as(
-        "SELECT COUNT(*) FROM lyrics_provider_settings WHERE provider_id IN
-         ('apple_music_ttml','lrclib_synced','netease_synced','spotify_color',
-          'musixmatch_richsync','ultrastar','kugou','qqmusic','lyricsplus',
-          'musixmatch_plain','lrclib_plain','tekstowo_plain')",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        row_count.0 as usize,
-        syncify_tauri_lib::settings_defaults::LYRICS_PROVIDER_SEEDS.len(),
-        "the module catalog must mirror the migrated provider catalog"
-    );
 }

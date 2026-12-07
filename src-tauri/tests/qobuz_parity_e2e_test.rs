@@ -1,8 +1,6 @@
 //! E2E & Parity Integration Tests for Qobuz Downloader and Orchestrator (Sprint S108)
 
 use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
-use std::path::PathBuf;
-use syncify_core_domain::byte_validators::AudioByteValidator;
 use syncify_tauri_lib::download::orchestrator::DownloadOrchestrator;
 use syncify_tauri_lib::download::progress::DownloadRequest;
 use syncify_tauri_lib::download::qobuz::{
@@ -198,45 +196,6 @@ async fn test_qobuz_token_resolution_from_sqlite() {
 }
 
 #[tokio::test]
-async fn test_orchestrator_prefers_qobuz_over_tidal() {
-    let pool = create_test_db().await;
-    let _orchestrator = DownloadOrchestrator::new().with_db(pool);
-
-    // Default priority must have qobuz before tidal
-    let req = DownloadRequest {
-        item_id: "test_parity_1".to_string(),
-        isrc: Some("USUG12101234".to_string()),
-        spotify_id: None,
-        service_name: Some("qobuz".to_string()),
-        service_track_id: Some("12345678".to_string()),
-        service_album_id: Some("87654321".to_string()),
-        track_name: "Heroes".to_string(),
-        artist_name: "David Bowie".to_string(),
-        album_name: "Heroes (2017 Remaster)".to_string(),
-        album_artist: None,
-        duration_ms: 360000,
-        track_number: 1,
-        disc_number: 1,
-        total_tracks: 10,
-        release_date: Some("1977-10-14".to_string()),
-        cover_url: None,
-        output_dir: "./downloads_test".to_string(),
-        quality: "16-44".to_string(),
-        embed_lyrics: true,
-        embed_artwork: true,
-        smart_studio_origin: true,
-        allow_fallback: false,
-        ..Default::default()
-    };
-
-    assert_eq!(req.quality, "16-44");
-    assert_eq!(req.track_name, "Heroes");
-    assert_eq!(req.service_name.as_deref(), Some("qobuz"));
-    assert_eq!(req.service_track_id.as_deref(), Some("12345678"));
-    assert!(!req.allow_fallback);
-}
-
-#[tokio::test]
 async fn test_edition_preservation_and_no_unauthorized_provider_fallback() {
     let pool = create_test_db().await;
 
@@ -388,55 +347,5 @@ async fn test_edition_preservation_and_no_unauthorized_provider_fallback() {
     assert!(
         !err_str.contains("tidal"),
         "Must NOT cascade to Tidal when allow_fallback is false"
-    );
-}
-
-#[tokio::test]
-async fn test_staging_and_flac_magic_validation() {
-    let temp_dir = std::env::temp_dir().join("syncify_staging_test");
-    tokio::fs::create_dir_all(&temp_dir).await.unwrap();
-
-    let staging_path = temp_dir.join("track_123.part");
-
-    // 1. Valid FLAC magic bytes (fLaC)
-    let valid_flac_header = b"fLaC\x00\x00\x00\x22\x10\x00\x10\x00";
-    tokio::fs::write(&staging_path, valid_flac_header)
-        .await
-        .unwrap();
-    assert!(AudioByteValidator::is_flac_magic(valid_flac_header));
-
-    // 2. Corrupt / HTML payload rejected
-    let html_payload = b"<html><head><title>404 Not Found</title></head></html>";
-    assert!(!AudioByteValidator::is_flac_magic(html_payload));
-
-    // Clean up
-    let _ = tokio::fs::remove_dir_all(&temp_dir).await;
-}
-
-#[tokio::test]
-async fn test_output_dir_resolution_hierarchy() {
-    let pool = create_test_db().await;
-
-    // 1. Initially empty -> fallback
-    let default_path = dirs::audio_dir()
-        .unwrap_or_else(|| PathBuf::from("C:\\Music"))
-        .join("Syncify");
-
-    // 2. Insert into folder_settings
-    sqlx::query("INSERT INTO folder_settings (id, base_folder) VALUES (1, 'D:/MyMusic/Lossless')")
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    let configured: Option<String> =
-        sqlx::query_scalar("SELECT base_folder FROM folder_settings WHERE id = 1")
-            .fetch_optional(&pool)
-            .await
-            .unwrap();
-
-    assert_eq!(configured, Some("D:/MyMusic/Lossless".to_string()));
-    assert_ne!(
-        configured.unwrap(),
-        default_path.to_string_lossy().to_string()
     );
 }

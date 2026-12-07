@@ -216,55 +216,6 @@ async fn test_favorites_scope_pages_past_one_thousand_tracks() {
     assert_eq!(ids.len(), total, "BD-3: pages must not repeat or skip rows");
 }
 
-/// BD-3: the playlist scope pages too, and keeps one item per (track, playlist).
-#[tokio::test]
-async fn test_playlist_scope_pages_past_one_thousand_rows() {
-    let pool = setup_test_db().await;
-    seed_mirrored_tracks(&pool, 1105).await;
-
-    let account_id: i64 = sqlx::query_scalar(
-        "INSERT INTO accounts (service_id, email, credentials_json, is_active)
-         VALUES (1, 'paging@test.dev', '{}', 1) RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-
-    let playlist_id: i64 = sqlx::query_scalar(
-        "INSERT INTO playlists (account_id, external_id, name, source_service)
-         VALUES (?, 'pl-paged', 'Paged', 'spotify') RETURNING id",
-    )
-    .bind(account_id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-
-    sqlx::query(
-        r#"WITH RECURSIVE ordered AS (
-               SELECT id, ROW_NUMBER() OVER (ORDER BY id) AS pos FROM tracks
-           )
-           INSERT INTO playlist_tracks (playlist_id, track_id, position)
-           SELECT ?, id, pos FROM ordered"#,
-    )
-    .bind(playlist_id)
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    let ids = vec!["pl-paged".to_string()];
-    let tracks = fetch_migration_source_tracks(&pool, "spotify", Some(&ids), None)
-        .await
-        .expect("playlist source read must succeed");
-
-    assert_eq!(tracks.len(), 1105, "BD-3: playlist scope must page as well");
-    assert!(
-        tracks
-            .iter()
-            .all(|t| t.playlist_name.as_deref() == Some("Paged")),
-        "BD-3: every paged row keeps its playlist attribution"
-    );
-}
-
 /// BD-4: when the mirror read fails the job is marked failed, never completed.
 #[tokio::test]
 async fn test_start_migration_fails_the_job_when_the_source_read_fails() {

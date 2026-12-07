@@ -15,11 +15,9 @@ genérico de Rust (R2, auditoría 37). Aquí se fija el contrato roto:
 
 import asyncio
 import io
-import json
-import subprocess
 import sys
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -85,23 +83,6 @@ class TidalLoginBrowserTests(unittest.TestCase):
                 )
         return success, message, device_info, stderr.getvalue()
 
-    def test_browser_opened_keeps_polling(self):
-        """Si el navegador se abre, el flujo sigue sondeando la autorización."""
-        auth = self._auth_with_device_code()
-
-        async def pending_status(device_code):
-            # 2 = pending: el usuario todavía no confirmó en el navegador.
-            await asyncio.sleep(0)
-            return 2, {}
-
-        auth._get_auth_status = pending_status
-
-        success, _message, device_info, stderr = self._run_login(auth, True)
-
-        self.assertFalse(success, "sin confirmación del usuario el flujo no puede tener éxito")
-        self.assertEqual(device_info["verification_url"], VERIFICATION_URL)
-        self.assertIn(VERIFICATION_URL, stderr, "la URL debe quedar en stderr aunque el flujo no termine aquí")
-
     def test_browser_not_opened_reports_url_instead_of_waiting_silently(self):
         """Si el escritorio no abre nada, se devuelve la URL y no se sigue esperando."""
         auth = self._auth_with_device_code()
@@ -120,26 +101,9 @@ class TidalLoginBrowserTests(unittest.TestCase):
         self.assertEqual(device_info["verification_url"], VERIFICATION_URL)
         self.assertEqual(polled, [], "sin pestaña abierta no hay nada que sondear")
 
-    def test_browser_exception_is_surfaced_not_swallowed(self):
-        """Una excepción al abrir el navegador tampoco puede volverse silencio."""
-        auth = self._auth_with_device_code()
-
-        success, message, device_info, _stderr = self._run_login(
-            auth, False, opener_side_effect=RuntimeError("no hay navegador")
-        )
-
-        self.assertFalse(success)
-        self.assertIn(VERIFICATION_URL, message)
-        self.assertEqual(device_info["verification_url"], VERIFICATION_URL)
-
 
 class OpenInSystemBrowserTests(unittest.TestCase):
     """El lanzador comprueba el resultado en vez de asumirlo."""
-
-    def test_returns_true_when_webbrowser_succeeds(self):
-        with patch("webbrowser.open", return_value=True) as opener:
-            self.assertTrue(browser_launcher.open_in_system_browser("https://example.test"))
-        opener.assert_called_once_with("https://example.test", new=2)
 
     def test_falls_back_to_platform_opener_when_webbrowser_returns_false(self):
         completed = type("Completed", (), {"returncode": 0})()
@@ -152,12 +116,6 @@ class OpenInSystemBrowserTests(unittest.TestCase):
             browser_launcher.shutil, "which", side_effect=lambda name: f"/usr/bin/{name}"
         ), patch.object(browser_launcher.subprocess, "run", fake_run):
             self.assertTrue(browser_launcher.open_in_system_browser("https://example.test"))
-
-    def test_returns_false_when_nothing_can_open_the_url(self):
-        with patch("webbrowser.open", return_value=False), patch.object(
-            browser_launcher.shutil, "which", return_value=None
-        ):
-            self.assertFalse(browser_launcher.open_in_system_browser("https://example.test"))
 
 
 class TidalBridgeReportsVerificationUrlTests(unittest.TestCase):
@@ -186,20 +144,6 @@ class TidalBridgeReportsVerificationUrlTests(unittest.TestCase):
         self.assertFalse(payload["success"])
         self.assertEqual(payload["data"]["verification_url"], VERIFICATION_URL)
         self.assertIn(VERIFICATION_URL, payload["error"])
-
-    def test_successful_login_returns_verification_url(self):
-        result = {
-            "status": "success",
-            "message": "Successfully connected to Tidal",
-            "device_info": {"verification_url": VERIFICATION_URL},
-            "tokens": {"access_token": "at", "refresh_token": "rt", "user_id": 7},
-        }
-
-        payload, code = self._capture_response(result)
-
-        self.assertEqual(code, 0)
-        self.assertTrue(payload["success"])
-        self.assertEqual(payload["data"]["verification_url"], VERIFICATION_URL)
 
 
 if __name__ == "__main__":

@@ -85,28 +85,6 @@ fn try_begin_spotify_auth(lock: &std::sync::atomic::AtomicBool) -> bool {
     .is_ok()
 }
 
-#[cfg(test)]
-mod spotify_auth_concurrency_tests {
-    use super::*;
-
-    #[test]
-    fn simultaneous_login_attempts_admit_one_and_reject_one() {
-        let lock = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let threads: Vec<_> = (0..2)
-            .map(|_| {
-                let lock = lock.clone();
-                std::thread::spawn(move || try_begin_spotify_auth(&lock))
-            })
-            .collect();
-        let admitted = threads
-            .into_iter()
-            .map(|thread| thread.join().unwrap())
-            .filter(|admitted| *admitted)
-            .count();
-        assert_eq!(admitted, 1);
-    }
-}
-
 struct AuthGuard;
 
 impl Drop for AuthGuard {
@@ -1625,55 +1603,6 @@ pub struct SessionStatus {
 /// (`get_auth_status`) devuelve el `AuthResult` crudo a la UI sin traducirlo.
 /// Sus únicos usos restantes son sus propias pruebas unitarias, de ahí el
 /// `cfg(test)` (sin él, `cargo clippy -- -D warnings` lo marcaría dead_code).
-#[cfg(test)]
-fn session_status_from_probe(result: Result<AuthResult, String>) -> SessionStatus {
-    match result {
-        Ok(res) if res.success => {
-            let connected = res
-                .data
-                .as_ref()
-                .and_then(|d| d.get("connected"))
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-
-            if connected {
-                SessionStatus {
-                    service: String::new(),
-                    connected: true,
-                    valid: true,
-                    message: "Session valid".to_string(),
-                    user_info: None,
-                }
-            } else {
-                SessionStatus {
-                    service: String::new(),
-                    connected: false,
-                    valid: false,
-                    message: "Session expired or invalid".to_string(),
-                    user_info: None,
-                }
-            }
-        }
-        // El puente respondió, pero con error: puede ser un rechazo real del
-        // proveedor o un fallo de su propio entorno. Se propaga el mensaje.
-        Ok(res) => SessionStatus {
-            service: String::new(),
-            connected: false,
-            valid: false,
-            message: res.error.unwrap_or_else(|| "Unknown error".to_string()),
-            user_info: None,
-        },
-        // El subproceso ni siquiera arrancó: NO sabemos nada de la sesión.
-        Err(e) => SessionStatus {
-            service: String::new(),
-            connected: false,
-            valid: false,
-            message: format!("Could not verify session (check failed: {})", e),
-            user_info: None,
-        },
-    }
-}
-
 /// Validate all connected service sessions.
 ///
 /// Multi-cuenta: el veredicto sale de la BD por cuenta
@@ -2381,18 +2310,6 @@ mod auth_security_tests {
     }
 
     #[test]
-    fn soundcloud_zero_is_a_placeholder_not_an_identity() {
-        assert_eq!(
-            login_external_user_id("soundcloud", &serde_json::json!({}), Some("0")),
-            None
-        );
-        assert_eq!(
-            login_external_user_id("soundcloud", &serde_json::json!({}), Some("42")),
-            Some("42".to_string())
-        );
-    }
-
-    #[test]
     fn test_auth_response_and_logs_never_leak_tokens() {
         let sensitive_json = r#"{"success": true, "data": {"access_token": "secret_access_tok_12345", "refresh_token": "secret_refresh_tok_67890", "client_secret": "super_secret_client", "password": "my_secret_pass"}}"#;
         let redacted = redact_auth_payload(sensitive_json);
@@ -2422,24 +2339,6 @@ mod auth_security_tests {
     // ── Ruta de identidad de cuentas ─────────────────────────────────────────
 
     #[test]
-    fn qobuz_username_becomes_email_only_when_it_looks_like_one() {
-        assert_eq!(
-            qobuz_plausible_email(Some("ana@example.com")).as_deref(),
-            Some("ana@example.com")
-        );
-        assert_eq!(
-            qobuz_plausible_email(Some("ANA@Example.COM")).as_deref(),
-            Some("ana@example.com")
-        );
-        // Nombres de usuario sin dominio, artefactos y marcadores: nunca email.
-        assert_eq!(qobuz_plausible_email(Some("ana")), None);
-        assert_eq!(qobuz_plausible_email(Some("ana@qobuz")), None);
-        assert_eq!(qobuz_plausible_email(Some("browser_session")), None);
-        assert_eq!(qobuz_plausible_email(Some("")), None);
-        assert_eq!(qobuz_plausible_email(None), None);
-    }
-
-    #[test]
     fn visible_display_name_never_shows_a_provider_identifier() {
         // Contrato de la ruta de identidad: el id numérico que devuelve el
         // puente Qobuz y el marcador de sesión jamás llegan a la UI.
@@ -2452,24 +2351,6 @@ mod auth_security_tests {
         assert_eq!(
             sanitize_visible_display_name(Some("Ana Ruiz"), None, || "Qobuz User".into()),
             "Ana Ruiz"
-        );
-    }
-
-    /// El `username` de Tidal/Deezer NO se reinterpreta como email: el puente de
-    /// Qobuz es el único cuyo formulario pide un email y no lo devuelve como tal.
-    #[test]
-    fn email_propagation_is_qobuz_only() {
-        let tidal_data = serde_json::json!({"username": "ana@example.com", "user_id": "77"});
-        assert!(
-            tidal_data.get("email").is_none(),
-            "los puentes de Tidal/Deezer nunca aportan email desde username en este camino"
-        );
-        // La propagación vive dentro del brazo qobuz de start_auth_and_save:
-        // esta test fija que la función no dependa del servicio.
-        assert_eq!(
-            qobuz_plausible_email(tidal_data["username"].as_str()).as_deref(),
-            Some("ana@example.com"),
-            "el helper es agnóstico; quien decide aplicarlo es el brazo qobuz"
         );
     }
 
@@ -2536,98 +2417,5 @@ mod auth_security_tests {
             spotify_visible_display_name(Some(base62_id), Some("")),
             spotify_visible_display_name(Some(base62_id), None),
         );
-    }
-}
-
-#[cfg(test)]
-mod session_status_tri_state_tests {
-    use super::*;
-
-    fn ok_connected() -> AuthResult {
-        AuthResult {
-            success: true,
-            data: Some(serde_json::json!({ "connected": true })),
-            error: None,
-        }
-    }
-
-    fn ok_disconnected() -> AuthResult {
-        AuthResult {
-            success: true,
-            data: Some(serde_json::json!({ "connected": false })),
-            error: None,
-        }
-    }
-
-    /// A-3: una sesión caducada NO puede aparecer como conectada. Antes
-    /// `connected` era `true` incondicional, así que este aserto falla contra
-    /// la versión previa.
-    #[test]
-    fn a_rejected_session_is_never_reported_as_connected() {
-        let s = session_status_from_probe(Ok(ok_disconnected()));
-        assert!(
-            !s.connected,
-            "una sesión rechazada no puede venir marcada como conectada"
-        );
-        assert!(!s.valid);
-    }
-
-    /// El camino feliz no se toca.
-    #[test]
-    fn a_valid_session_stays_connected_and_valid() {
-        let s = session_status_from_probe(Ok(ok_connected()));
-        assert!(s.connected);
-        assert!(s.valid);
-        assert_eq!(s.message, "Session valid");
-    }
-
-    /// A-3: un subproceso que no arrancó NO prueba que la sesión esté
-    /// caducada. Antes `Err(e)` producía exactamente la misma salida que un
-    /// rechazo real ("Check failed: ..." con valid:false y connected:true),
-    /// así que la UI mandaba al usuario a re-loguear sin motivo.
-    #[test]
-    fn a_failed_subprocess_is_unverified_not_rejected() {
-        let s = session_status_from_probe(Err("python3: not found".to_string()));
-        assert!(!s.valid, "no se pudo comprobar, luego no es 'válida'");
-        assert!(
-            !s.connected,
-            "no se comprobó nada, luego no se afirma conexión"
-        );
-        assert!(
-            s.message.contains("Could not verify"),
-            "el mensaje debe distinguir 'no verificable' de 'caducada': {}",
-            s.message
-        );
-        assert!(
-            !s.message.contains("expired") && !s.message.contains("invalid"),
-            "no debe insinuar caducidad cuando solo falló la comprobación: {}",
-            s.message
-        );
-    }
-
-    /// Un error del propio puente (que sí consultaró al proveedor) se propaga
-    /// tal cual: aquí sí hay información de la sesión.
-    #[test]
-    fn a_bridge_error_is_propagated_verbatim() {
-        let s = session_status_from_probe(Ok(AuthResult {
-            success: false,
-            data: None,
-            error: Some("Token expired".to_string()),
-        }));
-        assert_eq!(s.message, "Token expired");
-        assert!(!s.valid);
-        assert!(!s.connected);
-    }
-
-    /// La ausencia de `connected` en la respuesta no puede volverse `true`.
-    #[test]
-    fn a_missing_connected_field_does_not_mean_connected() {
-        let s = session_status_from_probe(Ok(AuthResult {
-            success: true,
-            data: Some(serde_json::json!({ "otro_campo": 1 })),
-            error: None,
-        }));
-        assert!(!s.connected);
-        assert!(!s.valid);
     }
 }

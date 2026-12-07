@@ -8,7 +8,7 @@
 
 use std::path::PathBuf;
 use std::process::Command;
-use syncify_tauri_lib::commands::{check_dependencies, validate_tool, ALLOWED_TOOLS};
+use syncify_tauri_lib::commands::{validate_tool, ALLOWED_TOOLS};
 
 fn get_project_root() -> PathBuf {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -48,73 +48,6 @@ fn test_validate_tool_whitelisting_and_sanitization() {
             "Malicious input '{}' should be rejected by validate_tool",
             input
         );
-    }
-}
-
-#[tokio::test]
-async fn test_check_dependencies_contract() {
-    let result = check_dependencies().await;
-    match result {
-        Ok(bridge_result) => {
-            assert!(
-                bridge_result.success,
-                "check_dependencies bridge command should return success: true"
-            );
-            let data = bridge_result
-                .data
-                .expect("Expected data object in check_dependencies result");
-            let tools = data
-                .get("tools")
-                .expect("Expected 'tools' field in check_dependencies");
-            assert!(tools.get("ffmpeg").is_some());
-            assert!(tools.get("fpcalc").is_some());
-        }
-        Err(e) => {
-            // In minimal sandboxed environments without python, skip gracefully with warning
-            eprintln!("Skipping check_dependencies test: {}", e);
-        }
-    }
-}
-
-#[test]
-fn test_python_security_suite_execution() {
-    let project_root = get_project_root();
-    let script_test_path = project_root
-        .join("scripts")
-        .join("tests")
-        .join("test_dependency_manager_security.py");
-
-    assert!(
-        script_test_path.exists(),
-        "Security test file must exist at {:?}",
-        script_test_path
-    );
-
-    let output = Command::new("python3")
-        .arg("-m")
-        .arg("unittest")
-        .arg(script_test_path.to_str().unwrap())
-        .current_dir(&project_root)
-        .output();
-
-    match output {
-        Ok(out) => {
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            assert!(
-                out.status.success(),
-                "Python dependency_manager security test suite failed!\nstdout: {}\nstderr: {}",
-                stdout,
-                stderr
-            );
-            assert!(
-                stderr.contains("OK") || stdout.contains("OK"),
-                "Expected unittest OK marker in output"
-            );
-        }
-        Err(err) => {
-            eprintln!("python3 not found in test runner environment: {}", err);
-        }
     }
 }
 

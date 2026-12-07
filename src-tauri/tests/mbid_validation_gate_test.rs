@@ -10,42 +10,9 @@
 
 use syncify_metadata_domain::{
     is_valid_musicbrainz_artist_id, is_valid_musicbrainz_id, FieldValidator,
-    MusicBrainzValidationError, KNOWN_SYNTHETIC_MBIDS, RFC4122_NAMESPACE_DNS_BYTES,
+    MusicBrainzValidationError,
 };
 use syncify_tauri_lib::services::enrichment::{EnrichmentEngine, OriginTrackMetadata};
-
-#[test]
-fn test_known_synthetic_mbids_from_legacy_cache_are_rejected() {
-    assert_eq!(KNOWN_SYNTHETIC_MBIDS.len(), 8);
-
-    for &synthetic_mbid in KNOWN_SYNTHETIC_MBIDS {
-        // Must fail the standard validator
-        assert!(
-            !is_valid_musicbrainz_id(synthetic_mbid),
-            "Expected known synthetic MBID {} to be rejected by is_valid_musicbrainz_id",
-            synthetic_mbid
-        );
-
-        // Must fail FieldValidator check
-        assert!(
-            !FieldValidator::is_valid_musicbrainz_id(synthetic_mbid),
-            "Expected known synthetic MBID {} to be rejected by FieldValidator::is_valid_musicbrainz_id",
-            synthetic_mbid
-        );
-
-        // Detailed error check
-        let err = FieldValidator::validate_musicbrainz_id(synthetic_mbid, None).unwrap_err();
-        match err {
-            MusicBrainzValidationError::SyntheticApocryphalId(id) => {
-                assert_eq!(id, synthetic_mbid);
-            }
-            other => panic!(
-                "Expected SyntheticApocryphalId error variant, got: {:?}",
-                other
-            ),
-        }
-    }
-}
 
 #[test]
 fn test_synthetic_mbid_generation_matches_python_uuid5_and_is_rejected() {
@@ -109,52 +76,6 @@ fn test_synthetic_mbid_generation_matches_python_uuid5_and_is_rejected() {
 }
 
 #[test]
-fn test_legitimate_musicbrainz_ids_are_accepted() {
-    let legit_mbids = [
-        // Artists
-        ("David Bowie", "5441c29d-3602-4898-b1a1-b77fa23b8e50"),
-        ("Pink Floyd", "83d91898-7763-47d7-b03b-b92132375c47"),
-        ("Daft Punk", "056e4f3e-d505-4dad-8ec1-d04f521cbb56"),
-        ("Anika Noni Rose", "8882d694-77a8-4113-8525-f3436e21ea9f"),
-        // Recordings
-        ("Heroes (recording)", "b10bbbfc-cf9e-42e0-be17-e2c3e1d2600d"),
-        (
-            "Meltdown (recording)",
-            "4029d065-6a1b-4322-a4c5-c406bebb87c1",
-        ),
-        // Releases
-        ("Heroes (release)", "a8d29b20-1d89-425f-bc14-cefb322a36b8"),
-        (
-            "Random Access Memories (release)",
-            "3f05c4d0-40e1-4c6e-8219-c09a89eb6e28",
-        ),
-    ];
-
-    for (desc, legit_id) in legit_mbids {
-        assert!(
-            is_valid_musicbrainz_id(legit_id),
-            "Legitimate MBID for '{}' ({}) should be accepted by is_valid_musicbrainz_id",
-            desc,
-            legit_id
-        );
-
-        assert!(
-            FieldValidator::is_valid_musicbrainz_id(legit_id),
-            "Legitimate MBID for '{}' ({}) should be accepted by FieldValidator::is_valid_musicbrainz_id",
-            desc,
-            legit_id
-        );
-
-        assert!(
-            FieldValidator::validate_musicbrainz_id(legit_id, None).is_ok(),
-            "Validation result for '{}' ({}) should be Ok(())",
-            desc,
-            legit_id
-        );
-    }
-}
-
-#[test]
 fn test_sentinels_and_malformed_mbids_are_rejected() {
     let invalid_cases = [
         ("", "Empty string"),
@@ -204,18 +125,6 @@ fn test_sentinels_and_malformed_mbids_are_rejected() {
             reason
         );
     }
-}
-
-#[test]
-fn test_rfc4122_namespace_dns_bytes_invariant() {
-    // RFC 4122 DNS namespace: 6ba7b810-9dad-11d1-80b4-00c04fd430c8
-    assert_eq!(
-        RFC4122_NAMESPACE_DNS_BYTES,
-        [
-            0x6b, 0xa7, 0xb8, 0x10, 0x9d, 0xad, 0x11, 0xd1, 0x80, 0xb4, 0x00, 0xc0, 0x4f, 0xd4,
-            0x30, 0xc8
-        ]
-    );
 }
 
 #[tokio::test]

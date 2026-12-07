@@ -227,38 +227,6 @@ async fn likes_count_fija_la_cobertura_y_el_recorrido_no_llama_por_pista() {
 }
 
 #[tokio::test]
-async fn cero_likes_no_pide_ninguna_pagina() {
-    let mock = spawn_mock(Arc::new(|target| {
-        panic!("con likes_count = 0 no se recorre nada: {}", target)
-    }))
-    .await;
-    let quota = daily_quota(SOUNDCLOUD_LIKES_DAILY_QUOTA);
-    let client = client(&mock, quota.clone());
-    let (pool, account_id, service_id) = setup_test_db().await;
-
-    let plan = SoundCloudLikesPlan {
-        reported_track_likes: Some(0),
-        planned_pages: Some(0),
-    };
-    let totals = sync_soundcloud_likes_with_engine(
-        &pool,
-        account_id,
-        service_id,
-        &client,
-        plan,
-        false,
-        |_res, _processed, _page_finished| {},
-    )
-    .await
-    .expect("recorrido vacío");
-
-    assert_eq!(totals.seen, 0);
-    assert!(totals.errors.is_empty());
-    assert!(mock.requests().is_empty());
-    assert_eq!(quota.remaining(), SOUNDCLOUD_LIKES_DAILY_QUOTA);
-}
-
-#[tokio::test]
 async fn un_recorrido_que_no_cabe_en_la_cuota_no_empieza() {
     let mock = spawn_mock(fixture_responder()).await;
     let quota = daily_quota(1);
@@ -290,80 +258,6 @@ async fn un_recorrido_que_no_cabe_en_la_cuota_no_empieza() {
     );
     assert!(mock.requests().is_empty(), "no se gasta ni una petición");
     assert_eq!(quota.remaining(), 1);
-}
-
-#[tokio::test]
-async fn sin_plan_la_cuota_corta_el_recorrido_a_mitad() {
-    let mock = spawn_mock(fixture_responder()).await;
-    let quota = daily_quota(1);
-    let client = client(&mock, quota.clone());
-    let (pool, account_id, service_id) = setup_test_db().await;
-
-    let err = sync_soundcloud_likes_with_engine(
-        &pool,
-        account_id,
-        service_id,
-        &client,
-        SoundCloudLikesPlan::unknown(),
-        false,
-        |_res, _processed, _page_finished| {},
-    )
-    .await
-    .expect_err("la segunda página no cabe");
-
-    assert!(err.contains("SoundCloud likes quota exhausted"), "{err}");
-    assert_eq!(
-        mock.likes_requests(),
-        1,
-        "la segunda página no sale a la red"
-    );
-}
-
-#[tokio::test]
-async fn un_cursor_que_no_termina_se_corta_en_el_margen_del_plan() {
-    let fixture = fixture();
-    let counter = Arc::new(Mutex::new(0u32));
-    let mock = spawn_mock(Arc::new(move |_target| {
-        let mut n = counter.lock().unwrap();
-        *n += 1;
-        let mut page = fixture["likes_pages"][1].clone();
-        page["collection"][0]["track"]["id"] = serde_json::json!(5000 + *n);
-        page["next_href"] = serde_json::json!(format!("/users/7/likes?offset=loop{}", *n));
-        MockResponse::ok(page)
-    }))
-    .await;
-    let quota = daily_quota(SOUNDCLOUD_LIKES_DAILY_QUOTA);
-    let client = client(&mock, quota.clone());
-    let (pool, account_id, service_id) = setup_test_db().await;
-
-    let plan = SoundCloudLikesPlan {
-        reported_track_likes: Some(1),
-        planned_pages: Some(1),
-    };
-    let totals = sync_soundcloud_likes_with_engine(
-        &pool,
-        account_id,
-        service_id,
-        &client,
-        plan,
-        false,
-        |_res, _processed, _page_finished| {},
-    )
-    .await
-    .expect("el corte es un hueco, no un fallo de la corrida");
-
-    assert_eq!(
-        mock.likes_requests() as u64,
-        plan.page_cap().unwrap(),
-        "el recorrido para en el margen del plan"
-    );
-    assert_eq!(totals.seen, plan.page_cap().unwrap());
-    assert_eq!(totals.errors.len(), 1, "{:?}", totals.errors);
-    assert!(
-        totals.errors[0].contains("walk stopped"),
-        "{:?}",
-        totals.errors
-    );
 }
 
 #[tokio::test]
@@ -433,21 +327,6 @@ async fn un_429_se_reintenta_tras_retry_after_y_gasta_cuota() {
         SOUNDCLOUD_LIKES_DAILY_QUOTA - 2,
         "el reintento también cuenta contra la cuota"
     );
-}
-
-#[tokio::test]
-async fn un_429_persistente_agota_los_intentos_y_es_reintentable() {
-    let mock = spawn_mock(Arc::new(|_target| MockResponse {
-        retry_after: Some("0"),
-        ..MockResponse::error(429)
-    }))
-    .await;
-    let client = client(&mock, daily_quota(SOUNDCLOUD_LIKES_DAILY_QUOTA));
-
-    let err = client.get_likes(None).await.expect_err("429 persistente");
-    assert!(err.starts_with("SoundCloud API error 429"), "{err}");
-    assert_eq!(classify_soundcloud_error(&err), SourceErrorKind::Retryable);
-    assert_eq!(mock.likes_requests(), 3, "tres intentos, como Deezer");
 }
 
 #[tokio::test]

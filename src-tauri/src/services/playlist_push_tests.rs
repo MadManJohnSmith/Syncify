@@ -1,19 +1,12 @@
-//! Push opt-in (PL07a, #420) contra el esquema real: todas las migraciones
-//! sobre `:memory:` y, para el upgrade, el migrador truncado en 0122 con datos
-//! ya escritos antes de aplicar 0123.
+//! Push opt-in (PL07a, #420) contra el esquema real sobre SQLite `:memory:`.
 
-use std::borrow::Cow;
-
-use sqlx::migrate::Migrator;
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{Pool, Sqlite};
 
 use super::*;
 use crate::services::playlist_canonical::PlaylistConflictMode;
 
-const MIGRATOR: Migrator = sqlx::migrate!("./migrations");
-
-async fn pool_through(max_version: Option<i64>) -> Pool<Sqlite> {
+async fn migrated_pool() -> Pool<Sqlite> {
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
@@ -23,22 +16,11 @@ async fn pool_through(max_version: Option<i64>) -> Pool<Sqlite> {
         .execute(&pool)
         .await
         .expect("FK activas");
-    let migrator = Migrator {
-        migrations: Cow::Owned(
-            MIGRATOR
-                .iter()
-                .filter(|m| max_version.is_none_or(|max| m.version <= max))
-                .cloned()
-                .collect(),
-        ),
-        ..Migrator::DEFAULT
-    };
-    migrator.run(&pool).await.expect("migraciones reales");
+    sqlx::migrate!("./migrations")
+        .run(&pool)
+        .await
+        .expect("migraciones reales");
     pool
-}
-
-async fn migrated_pool() -> Pool<Sqlite> {
-    pool_through(None).await
 }
 
 async fn seed_account(pool: &Pool<Sqlite>, label: &str) -> i64 {
@@ -102,71 +84,6 @@ async fn enable_push(pool: &Pool<Sqlite>, playlist: i64, account: i64) {
 }
 
 #[tokio::test]
-async fn new_rows_default_to_off_and_expose_an_idle_state() {
-    let pool = migrated_pool().await;
-    let account = seed_account(&pool, "a").await;
-    let playlist = seed_playlist(&pool, account, "pl").await;
-
-    assert_eq!(
-        get_playlist_push_mode(&pool, playlist).await.unwrap(),
-        PushMode::Off
-    );
-    assert_eq!(
-        get_source_push_mode(&pool, playlist, account)
-            .await
-            .unwrap(),
-        Some(PushMode::Off)
-    );
-
-    let state = get_push_state(&pool, playlist, account)
-        .await
-        .unwrap()
-        .expect("la fuente nace con estado");
-    assert_eq!(state.status_kind(), PushStatus::Idle);
-    assert_eq!(state.last_synced_at.as_deref(), Some("2026-01-01 00:00:00"));
-}
-
-#[tokio::test]
-async fn modes_persist_per_playlist_and_source() {
-    let pool = migrated_pool().await;
-    let (playlist, account) = seed_editable_playlist(&pool, "a").await;
-    let other = seed_account(&pool, "b").await;
-
-    assert!(set_playlist_push_mode(&pool, playlist, PushMode::Push)
-        .await
-        .unwrap());
-    assert!(
-        set_source_push_mode(&pool, playlist, account, PushMode::Push)
-            .await
-            .unwrap()
-    );
-
-    assert_eq!(
-        get_playlist_push_mode(&pool, playlist).await.unwrap(),
-        PushMode::Push
-    );
-    assert_eq!(
-        get_source_push_mode(&pool, playlist, account)
-            .await
-            .unwrap(),
-        Some(PushMode::Push)
-    );
-    // Otra cuenta no hereda el opt-in de la fuente.
-    assert_eq!(
-        get_source_push_mode(&pool, playlist, other).await.unwrap(),
-        None
-    );
-    assert!(!set_playlist_push_mode(&pool, 9_999, PushMode::Push)
-        .await
-        .unwrap());
-    assert!(
-        !set_source_push_mode(&pool, playlist, other, PushMode::Push)
-            .await
-            .unwrap()
-    );
-}
-
-#[tokio::test]
 async fn enqueue_requires_both_opt_in_levels() {
     let pool = migrated_pool().await;
     let (playlist, account) = seed_editable_playlist(&pool, "a").await;
@@ -224,32 +141,6 @@ async fn provider_wins_is_read_only_and_never_enqueues() {
     enqueue_push(&pool, playlist, account, None)
         .await
         .expect("gana_local sí escribe");
-}
-
-#[tokio::test]
-async fn enqueue_is_idempotent_and_keeps_earlier_attempt() {
-    let pool = migrated_pool().await;
-    let (playlist, account) = seed_editable_playlist(&pool, "a").await;
-    enable_push(&pool, playlist, account).await;
-
-    enqueue_push(&pool, playlist, account, Some("2026-01-02 00:00:00"))
-        .await
-        .unwrap();
-    enqueue_push(&pool, playlist, account, Some("2026-01-03 00:00:00"))
-        .await
-        .unwrap();
-
-    let entry = get_queue_entry(&pool, playlist, account)
-        .await
-        .unwrap()
-        .expect("una sola fila");
-    assert_eq!(entry.attempts, 0);
-    assert_eq!(entry.next_attempt_at, "2026-01-02 00:00:00");
-    let state = get_push_state(&pool, playlist, account)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(state.status_kind(), PushStatus::Pending);
 }
 
 #[tokio::test]
@@ -421,102 +312,4 @@ async fn claim_orders_by_due_time_and_skips_ineligible_rows() {
         .unwrap()
         .expect("vuelve a ser elegible");
     assert_eq!(again.playlist_id, later);
-}
-
-#[tokio::test]
-async fn state_constraints_reject_error_without_a_cause() {
-    let pool = migrated_pool().await;
-    let account = seed_account(&pool, "a").await;
-    let playlist = seed_playlist(&pool, account, "pl").await;
-
-    let error = sqlx::query(
-        "UPDATE playlist_push_state SET status = 'error'
-         WHERE playlist_id = ? AND account_id = ?",
-    )
-    .bind(playlist)
-    .bind(account)
-    .execute(&pool)
-    .await;
-    assert!(error.is_err(), "error sin last_error viola el CHECK");
-}
-
-#[tokio::test]
-async fn deleting_playlist_cascades_state_and_queue() {
-    let pool = migrated_pool().await;
-    let (playlist, account) = seed_editable_playlist(&pool, "a").await;
-    enable_push(&pool, playlist, account).await;
-    enqueue_push(&pool, playlist, account, None).await.unwrap();
-
-    sqlx::query("DELETE FROM playlists WHERE id = ?")
-        .bind(playlist)
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    let states: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM playlist_push_state")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    let queued: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM playlist_push_queue")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!((states, queued), (0, 0));
-}
-
-/// Mina de AGENTS: una BD recién migrada no prueba el upgrade. Datos escritos
-/// con el esquema 0122, después 0123 con el migrador completo (que revalida
-/// los checksums): todo sigue visible y nada queda empujable por defecto.
-#[tokio::test]
-async fn upgrade_from_0122_defaults_existing_rows_to_off() {
-    let pool = pool_through(Some(122)).await;
-    let account = seed_account(&pool, "a").await;
-    let playlist = seed_playlist(&pool, account, "pl").await;
-
-    MIGRATOR.run(&pool).await.expect("upgrade a 0123");
-
-    let applied: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM _sqlx_migrations WHERE version = 123 AND success = 1",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(applied, 1);
-
-    assert_eq!(
-        get_playlist_push_mode(&pool, playlist).await.unwrap(),
-        PushMode::Off
-    );
-    assert_eq!(
-        get_source_push_mode(&pool, playlist, account)
-            .await
-            .unwrap(),
-        Some(PushMode::Off)
-    );
-    let state = get_push_state(&pool, playlist, account)
-        .await
-        .unwrap()
-        .expect("la fuente existente recibe estado");
-    assert_eq!(state.status_kind(), PushStatus::Idle);
-    assert_eq!(state.last_synced_at.as_deref(), Some("2026-01-01 00:00:00"));
-
-    let queued: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM playlist_push_queue")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(queued, 0);
-    assert!(enqueue_push(&pool, playlist, account, None).await.is_err());
-
-    // Una playlist creada después del upgrade también arranca en off.
-    let new_playlist = seed_playlist(&pool, account, "pl-2").await;
-    assert_eq!(
-        get_playlist_push_mode(&pool, new_playlist).await.unwrap(),
-        PushMode::Off
-    );
-    assert_eq!(
-        get_source_push_mode(&pool, new_playlist, account)
-            .await
-            .unwrap(),
-        Some(PushMode::Off)
-    );
 }

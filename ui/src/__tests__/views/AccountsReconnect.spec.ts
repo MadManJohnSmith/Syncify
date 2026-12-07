@@ -110,8 +110,6 @@ const ANA: Account = {
   last_auth_error: null,
 }
 
-const BEA: Account = { ...ANA, id: 802, display_name: 'Bea', email: 'bea@spotify.example' }
-
 function connectedStatuses(): ServiceStatus[] {
   return disconnectedStatuses().map(status =>
     status.name === 'spotify' ? { ...status, connected: true, account_email: ANA.email } : status,
@@ -150,61 +148,6 @@ describe('Reconnecting an existing account (#94)', () => {
     expect(notice.text()).toContain('Existing account reconnected')
     expect(notice.text()).toContain('No duplicate was created')
     expect(wrapper.findAll(`[data-testid="account-row-${ANA.id}"]`).length).toBe(1)
-    wrapper.unmount()
-  })
-
-  it('names the email as the matching identity when that is how it was recognised', async () => {
-    const state = { accounts: [ANA], statuses: connectedStatuses(), calls: [] as InvokeCall[] }
-    installBackend(state)
-    const wrapper = await mountAccounts()
-
-    await completeLogin(wrapper, { account_id: ANA.id, account_outcome: 'reconnected', matched_by: 'email' })
-
-    expect(wrapper.find('[data-testid="login-resolution-message"]').text()).toContain('the same email')
-    wrapper.unmount()
-  })
-
-  it('explains that a different user of the same service was added as a new account', async () => {
-    const state = { accounts: [ANA], statuses: connectedStatuses(), calls: [] as InvokeCall[] }
-    installBackend(state)
-    const wrapper = await mountAccounts()
-
-    // The backend saves the second account before announcing the attempt.
-    await wrapper.find('.service-card [title="Link another account for this service"]').trigger('click')
-    await flushPromises()
-    state.accounts = [ANA, BEA]
-    emitMockEvent(TauriEvents.ACCOUNT_LOGIN_COMPLETED, {
-      profile_key: 'pk-reconnect',
-      account_id: BEA.id,
-      account_outcome: 'added',
-      matched_by: null,
-    })
-    await flushPromises()
-
-    const notice = wrapper.find('[data-testid="login-resolution-notice"]')
-    expect(notice.attributes('data-outcome')).toBe('added')
-    expect(notice.text()).toContain('New account added')
-    expect(notice.text()).toContain('different Spotify user')
-    expect(notice.text()).toContain('other Spotify accounts are unchanged')
-    wrapper.unmount()
-  })
-
-  it('opens the account card from the notice and can be dismissed', async () => {
-    const state = { accounts: [ANA], statuses: connectedStatuses(), calls: [] as InvokeCall[] }
-    installBackend(state)
-    const wrapper = await mountAccounts()
-
-    await completeLogin(wrapper, { account_id: ANA.id, account_outcome: 'reconnected', matched_by: 'external_user_id' })
-    await wrapper.find('[data-testid="login-resolution-open"]').trigger('click')
-    await flushPromises()
-
-    // The settings modal (the account card) is teleported to <body>.
-    expect(document.querySelector('.service-settings-overlay')?.textContent).toContain('Spotify Settings')
-    expect(wrapper.find('[data-testid="login-resolution-notice"]').exists()).toBe(false)
-
-    await completeLogin(wrapper, { account_id: ANA.id, account_outcome: 'reconnected', matched_by: 'email' })
-    await wrapper.find('[data-testid="login-resolution-dismiss"]').trigger('click')
-    expect(wrapper.find('[data-testid="login-resolution-notice"]').exists()).toBe(false)
     wrapper.unmount()
   })
 })

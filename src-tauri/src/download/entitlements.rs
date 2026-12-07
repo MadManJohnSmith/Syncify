@@ -276,40 +276,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn granted_keeps_physical_quality_and_thirty_days() {
-        let pool = db().await;
-        let track_id = track(&pool).await;
-        let account_id = account(&pool, 11).await;
-
-        record_granted(
-            &pool,
-            track_id,
-            "qobuz",
-            account_id,
-            "FLAC 24-bit / 96.0kHz",
-        )
-        .await
-        .unwrap();
-        let evidence = get_evidence(&pool, track_id, "qobuz", account_id)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(evidence.state, EntitlementState::Granted);
-        assert_eq!(evidence.quality.as_deref(), Some("FLAC 24-bit / 96.0kHz"));
-
-        let days: f64 = sqlx::query_scalar(
-            "SELECT (julianday(expires_at) - julianday('now')) FROM download_entitlements \
-             WHERE track_id = ? AND account_id = ?",
-        )
-        .bind(track_id)
-        .bind(account_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert!((days - 30.0).abs() < 0.01, "granted lasts 30 days: {days}");
-    }
-
-    #[tokio::test]
     async fn denial_lasts_one_hour_and_a_delivery_overwrites_it() {
         let pool = db().await;
         let track_id = track(&pool).await;

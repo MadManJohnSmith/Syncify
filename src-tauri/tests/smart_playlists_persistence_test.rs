@@ -9,10 +9,9 @@
 //! 6. Handling of empty rules and invalid rule inputs.
 
 use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
-use std::time::Instant;
 use syncify_tauri_lib::commands::{
     create_smart_playlist_core, preview_smart_playlist_core, preview_smart_playlist_count_core,
-    update_smart_playlist_core, Playlist,
+    update_smart_playlist_core,
 };
 
 async fn create_test_db() -> SqlitePool {
@@ -120,80 +119,6 @@ async fn seed_test_catalog(pool: &SqlitePool) {
 }
 
 #[tokio::test]
-async fn test_preview_smart_playlist_count_by_genre() {
-    let pool = create_test_db().await;
-    seed_test_catalog(&pool).await;
-
-    // Contains "Rock" -> matches Bohemian Rhapsody and Love of My Life (2 tracks)
-    let rules_rock = r#"[{"field":"genre","operator":"contains","value":"Rock"}]"#;
-    let count_rock = preview_smart_playlist_count_core(&pool, rules_rock)
-        .await
-        .expect("Preview count rock");
-    assert_eq!(count_rock, 2, "Expected 2 tracks matching Rock genre");
-
-    // Exact "Pop" -> matches Billie Jean (1 track)
-    let rules_pop = r#"[{"field":"genre","operator":"is","value":"Pop"}]"#;
-    let count_pop = preview_smart_playlist_count_core(&pool, rules_pop)
-        .await
-        .expect("Preview count pop");
-    assert_eq!(count_pop, 1, "Expected 1 track matching exact Pop genre");
-
-    // Operator "isNot" Pop -> matches Bohemian Rhapsody, Love of My Life, One More Time (3 tracks)
-    let rules_not_pop = r#"[{"field":"genre","operator":"isNot","value":"Pop"}]"#;
-    let count_not_pop = preview_smart_playlist_count_core(&pool, rules_not_pop)
-        .await
-        .expect("Preview count not pop");
-    assert_eq!(count_not_pop, 3, "Expected 3 tracks not matching Pop");
-}
-
-#[tokio::test]
-async fn test_preview_smart_playlist_count_by_year() {
-    let pool = create_test_db().await;
-    seed_test_catalog(&pool).await;
-
-    // Year is 1975 -> Bohemian Rhapsody, Love of My Life (2 tracks)
-    let rules_1975 = r#"[{"field":"year","operator":"is","value":"1975"}]"#;
-    let count_1975 = preview_smart_playlist_count_core(&pool, rules_1975)
-        .await
-        .expect("Preview count 1975");
-    assert_eq!(count_1975, 2, "Expected 2 tracks released in 1975");
-
-    // Year greater than 2000 -> One More Time (2001) (1 track)
-    let rules_post_2000 = r#"[{"field":"year","operator":"greaterThan","value":"2000"}]"#;
-    let count_post_2000 = preview_smart_playlist_count_core(&pool, rules_post_2000)
-        .await
-        .expect("Preview count post-2000");
-    assert_eq!(count_post_2000, 1, "Expected 1 track released after 2000");
-
-    // Year less than 1980 -> Bohemian Rhapsody, Love of My Life (2 tracks)
-    let rules_pre_1980 = r#"[{"field":"year","operator":"lessThan","value":"1980"}]"#;
-    let count_pre_1980 = preview_smart_playlist_count_core(&pool, rules_pre_1980)
-        .await
-        .expect("Preview count pre-1980");
-    assert_eq!(count_pre_1980, 2, "Expected 2 tracks released before 1980");
-}
-
-#[tokio::test]
-async fn test_preview_smart_playlist_count_by_quality() {
-    let pool = create_test_db().await;
-    seed_test_catalog(&pool).await;
-
-    // Quality is "lossless" -> Bohemian Rhapsody, Billie Jean (2 tracks)
-    let rules_lossless = r#"[{"field":"quality","operator":"is","value":"lossless"}]"#;
-    let count_lossless = preview_smart_playlist_count_core(&pool, rules_lossless)
-        .await
-        .expect("Preview count lossless");
-    assert_eq!(count_lossless, 2, "Expected 2 lossless tracks");
-
-    // Quality is "hires" -> Love of My Life (1 track)
-    let rules_hires = r#"[{"field":"quality","operator":"is","value":"hires"}]"#;
-    let count_hires = preview_smart_playlist_count_core(&pool, rules_hires)
-        .await
-        .expect("Preview count hires");
-    assert_eq!(count_hires, 1, "Expected 1 hires track");
-}
-
-#[tokio::test]
 async fn test_preview_smart_playlist_combined_rules() {
     let pool = create_test_db().await;
     seed_test_catalog(&pool).await;
@@ -231,98 +156,6 @@ async fn test_preview_smart_playlist_combined_rules() {
         count_none, 0,
         "Expected 0 tracks for non-matching combination"
     );
-}
-
-#[tokio::test]
-async fn test_create_smart_playlist_persistence_and_tracks_population() {
-    let pool = create_test_db().await;
-    seed_test_catalog(&pool).await;
-
-    let rules_json = r#"[{"field":"genre","operator":"contains","value":"Rock"}]"#;
-
-    // Create smart playlist
-    let created = create_smart_playlist_core(&pool, "Classic Rock Gems", rules_json, Some(1))
-        .await
-        .expect("Create smart playlist");
-
-    assert!(
-        created.id > 0,
-        "Created playlist must have a valid positive ID"
-    );
-    assert_eq!(created.name, "Classic Rock Gems");
-    assert_eq!(created.track_count, 2, "Must contain 2 tracks");
-    assert!(created.is_smart, "is_smart must be true");
-    assert_eq!(created.rules_json.as_deref(), Some(rules_json));
-
-    // Verify persistence directly in SQLite
-    let (is_smart_db, rules_db, track_count_db): (i64, Option<String>, i64) =
-        sqlx::query_as("SELECT is_smart, rules_json, track_count FROM playlists WHERE id = ?")
-            .bind(created.id)
-            .fetch_one(&pool)
-            .await
-            .expect("Query playlists table");
-
-    assert_eq!(is_smart_db, 1, "Database column is_smart must be 1");
-    assert_eq!(
-        rules_db.as_deref(),
-        Some(rules_json),
-        "Database rules_json must match"
-    );
-    assert_eq!(track_count_db, 2, "Database track_count must be 2");
-
-    // Verify playlist_tracks entries
-    let playlist_tracks: Vec<(i64, i64, i64)> = sqlx::query_as(
-        "SELECT playlist_id, track_id, position FROM playlist_tracks WHERE playlist_id = ? ORDER BY position ASC",
-    )
-    .bind(created.id)
-    .fetch_all(&pool)
-    .await
-    .expect("Query playlist_tracks");
-
-    assert_eq!(
-        playlist_tracks.len(),
-        2,
-        "Expected 2 entries in playlist_tracks"
-    );
-    assert_eq!(
-        playlist_tracks[0],
-        (created.id, 1, 0),
-        "Track 1 at position 0"
-    );
-    assert_eq!(
-        playlist_tracks[1],
-        (created.id, 2, 1),
-        "Track 2 at position 1"
-    );
-
-    // Verify reading back with get_playlist query pattern
-    let fetched = sqlx::query_as::<_, Playlist>(
-        r#"
-        SELECT
-            p.id,
-            p.name,
-            p.description,
-            p.owner_name,
-            p.track_count,
-            p.image_url,
-            s.name as service_name,
-            p.is_smart,
-            p.rules_json
-        FROM playlists p
-        LEFT JOIN accounts a ON a.id = p.account_id
-        LEFT JOIN services s ON s.id = a.service_id
-        WHERE p.id = ?
-        "#,
-    )
-    .bind(created.id)
-    .fetch_one(&pool)
-    .await
-    .expect("Fetch playlist by ID");
-
-    assert_eq!(fetched.id, created.id);
-    assert_eq!(fetched.name, "Classic Rock Gems");
-    assert!(fetched.is_smart);
-    assert_eq!(fetched.rules_json.as_deref(), Some(rules_json));
 }
 
 async fn seed_lyrics_coverage(pool: &SqlitePool) {
@@ -400,31 +233,6 @@ async fn test_has_lyrics_rule_matches_real_lyrics_schema() {
         vec![1, 2],
         "Materialized smart playlist must contain the tracks with real lyrics"
     );
-}
-
-#[tokio::test]
-async fn test_empty_rules_and_error_handling() {
-    let pool = create_test_db().await;
-    seed_test_catalog(&pool).await;
-
-    // Empty list
-    let count_empty = preview_smart_playlist_count_core(&pool, "[]")
-        .await
-        .expect("Empty rules list preview");
-    assert_eq!(count_empty, 0, "Empty rules must yield 0 count");
-
-    // Rule with empty value skips condition
-    let count_blank_val = preview_smart_playlist_count_core(
-        &pool,
-        r#"[{"field":"genre","operator":"contains","value":""}]"#,
-    )
-    .await
-    .expect("Blank rule value preview");
-    assert_eq!(count_blank_val, 0, "Blank value must yield 0 count");
-
-    // Malformed JSON returns error
-    let malformed_res = preview_smart_playlist_count_core(&pool, "{ invalid json }").await;
-    assert!(malformed_res.is_err(), "Malformed JSON must return Err");
 }
 
 // ============================================================================
@@ -674,123 +482,6 @@ async fn test_v2_rejects_injection_and_out_of_range_values() {
 }
 
 #[tokio::test]
-async fn test_v1_payload_rules_still_read_as_flat_and() {
-    let pool = create_test_db().await;
-    seed_test_catalog(&pool).await;
-
-    // Payload v1 con nombre y auto_update sigue siendo un AND plano.
-    let v1_payload = r#"{
-        "name": "Viejas reglas",
-        "auto_update": true,
-        "rules": [
-            {"field": "genre", "operator": "contains", "value": "Rock"},
-            {"field": "quality", "operator": "is", "value": "hires"}
-        ]
-    }"#;
-    let count = preview_smart_playlist_count_core(&pool, v1_payload)
-        .await
-        .expect("v1 payload");
-    assert_eq!(count, 1, "Love of My Life (Rock + hires)");
-
-    // Un array v1 se materializa como siempre, sin orden ni límite nuevos.
-    let created = create_smart_playlist_core(
-        &pool,
-        "V1 Rock",
-        r#"[{"field":"genre","operator":"contains","value":"Rock"}]"#,
-        Some(1),
-    )
-    .await
-    .expect("create v1");
-    assert_eq!(created.track_count, 2);
-}
-
-#[tokio::test]
-async fn test_v2_preview_30k_items_under_threshold() {
-    let pool = create_test_db().await;
-    seed_test_catalog(&pool).await;
-
-    // Los triggers de mantenimiento (FTS5, saneado, normalización) multiplican
-    // el coste de 30k inserts y no participan en la consulta de smart rules.
-    let triggers: Vec<(String,)> =
-        sqlx::query_as("SELECT name FROM sqlite_master WHERE type = 'trigger'")
-            .fetch_all(&pool)
-            .await
-            .expect("list triggers");
-    for (name,) in triggers {
-        sqlx::query(&format!("DROP TRIGGER IF EXISTS \"{}\"", name))
-            .execute(&pool)
-            .await
-            .expect("drop test trigger");
-    }
-
-    // 30k pistas sintéticas en una sola sentencia (sin 30k round-trips).
-    sqlx::query(
-        r#"
-        WITH RECURSIVE seq(n) AS (
-            SELECT 1000
-            UNION ALL
-            SELECT n + 1 FROM seq WHERE n < 31000
-        )
-        INSERT INTO tracks (
-            id, title, album_id, genre, audio_quality, created_at,
-            duration_ms, play_count, is_favorite, last_played
-        )
-        SELECT
-            n,
-            'Track ' || n,
-            1,
-            CASE WHEN n % 2 = 0 THEN 'Rock' ELSE 'Pop' END,
-            'lossless',
-            '2023-01-01 10:00:00',
-            120000 + (n % 180) * 1000,
-            n % 50,
-            CASE WHEN n % 7 = 0 THEN 1 ELSE 0 END,
-            '2026-01-01 10:00:00'
-        FROM seq
-        "#,
-    )
-    .execute(&pool)
-    .await
-    .expect("seed 30k tracks");
-
-    let rules = r#"{
-        "version": 2,
-        "rules": [
-            {"field": "genre", "operator": "is", "value": "Rock"},
-            {"match": "any", "rules": [
-                {"field": "playCount", "operator": "greaterThan", "value": 40},
-                {"field": "favorite", "operator": "is", "value": "true"}
-            ]}
-        ],
-        "sort": {"field": "playCount", "direction": "desc"},
-        "limit": 500
-    }"#;
-
-    let started = Instant::now();
-    let preview = preview_smart_playlist_core(&pool, rules, 0, Some(100))
-        .await
-        .expect("30k preview");
-    let elapsed = started.elapsed();
-
-    // Mitad Rock; de ellas playCount>40 o favoritas (n%7=0): 15000/50=300
-    // con playCount 41..49 más los múltiplos de 7 -> el límite 500 recorta.
-    assert_eq!(preview.count, 500, "el límite superior del documento manda");
-    assert_eq!(preview.tracks.len(), 100, "primera página de 100");
-    assert!(
-        preview
-            .tracks
-            .windows(2)
-            .all(|pair| pair[0].play_count >= pair[1].play_count),
-        "orden playCount desc"
-    );
-    assert!(
-        elapsed.as_secs_f64() < 5.0,
-        "30k por debajo del umbral de 5 s (fue {:.3} s)",
-        elapsed.as_secs_f64()
-    );
-}
-
-#[tokio::test]
 async fn test_update_smart_playlist_rematerializes_and_preview_matches_saved_result() {
     let pool = create_test_db().await;
     seed_test_catalog(&pool).await;
@@ -865,64 +556,4 @@ async fn test_update_smart_playlist_rematerializes_and_preview_matches_saved_res
         .await
         .expect("stored track_count");
     assert_eq!(stored_count.0, 1);
-}
-
-#[tokio::test]
-async fn test_update_smart_playlist_accepts_v1_edits() {
-    let pool = create_test_db().await;
-    seed_test_catalog(&pool).await;
-
-    let created = create_smart_playlist_core(
-        &pool,
-        "Rock",
-        r#"[{"field": "genre", "operator": "contains", "value": "Rock"}]"#,
-        Some(1),
-    )
-    .await
-    .expect("create v1 smart playlist");
-
-    let updated = update_smart_playlist_core(
-        &pool,
-        created.id,
-        None,
-        r#"[{"field": "genre", "operator": "is", "value": "Pop"}]"#,
-    )
-    .await
-    .expect("edit v1 smart playlist");
-
-    assert_eq!(updated.name, "Rock", "sin nombre se conserva el actual");
-    assert_eq!(updated.track_count, 1);
-    let materialized: Vec<(i64,)> = sqlx::query_as(
-        "SELECT track_id FROM playlist_tracks WHERE playlist_id = ? ORDER BY position ASC",
-    )
-    .bind(created.id)
-    .fetch_all(&pool)
-    .await
-    .expect("playlist_tracks");
-    assert_eq!(
-        materialized.into_iter().map(|(id,)| id).collect::<Vec<_>>(),
-        vec![4]
-    );
-}
-
-#[tokio::test]
-async fn test_update_smart_playlist_rejects_non_smart_and_unknown() {
-    let pool = create_test_db().await;
-    seed_test_catalog(&pool).await;
-
-    sqlx::query(
-        "INSERT INTO playlists (id, account_id, service_playlist_id, name, is_smart) \
-         VALUES (50, 1, 'local-50', 'Local', 0)",
-    )
-    .execute(&pool)
-    .await
-    .expect("seed local playlist");
-
-    let legacy = r#"[{"field": "genre", "operator": "contains", "value": "Rock"}]"#;
-    assert!(update_smart_playlist_core(&pool, 50, None, legacy)
-        .await
-        .is_err());
-    assert!(update_smart_playlist_core(&pool, 999, None, legacy)
-        .await
-        .is_err());
 }

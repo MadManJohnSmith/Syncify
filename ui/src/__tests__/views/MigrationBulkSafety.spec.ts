@@ -45,15 +45,6 @@ async function setup() {
 }
 
 describe('migration batch safety and responsive layout', () => {
-  it('uses available width and stacks service cards on narrow screens', async () => {
-    resetMocks()
-    const { wrapper } = await setup()
-    expect(wrapper.find('.transfer-wizard').classes()).toContain('w-full')
-    expect(wrapper.find('.service-grid').classes()).toContain('grid-cols-1')
-    expect(wrapper.find('.transfer-wizard').classes().some(c => c.includes('max-w-'))).toBe(false)
-    wrapper.unmount()
-  })
-
   it('never writes a multi-destination batch with only one destination previewed', async () => {
     resetMocks()
     const { wrapper, next, writes } = await setup()

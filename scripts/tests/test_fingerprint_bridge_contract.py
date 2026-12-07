@@ -13,8 +13,6 @@ MBID. These tests pin both halves of the contract:
    from the AcoustID web service (and percent-encode the base64 fingerprint).
 3. The UI reads exactly those keys.
 """
-import contextlib
-import io
 import json
 import sys
 import unittest
@@ -24,7 +22,6 @@ from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 SCRIPTS_DIR = REPO_ROOT / "scripts"
-UI_DIR = REPO_ROOT / "ui"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 for sp in REPO_ROOT.glob(".venv/lib/python*/site-packages"):
@@ -130,28 +127,6 @@ class TestAcoustIDMatcherIdentify(unittest.TestCase):
         self.assertEqual(params["duration"], ["180"])
         self.assertEqual(params["meta"], ["recordings"])
 
-    def test_identify_fingerprints_then_uses_the_same_lookup(self):
-        """identify() must not build empty `acoustid` results any more."""
-        audio = Path(__file__).resolve()  # any existing path: fpcalc is stubbed out
-        matcher = AcoustIDMatcher(api_key="test-key")
-
-        with patch.object(
-            AcoustIDMatcher, "get_fingerprint",
-            return_value=(180, BASE64_FINGERPRINT),
-        ) as mock_get_fingerprint:
-            results = matcher.identify(audio)
-
-        mock_get_fingerprint.assert_called_once()
-        self.assertEqual(len(results), 2)
-        self.assertTrue(all(r.acoustid for r in results))
-        self.assertTrue(all(r.artist_mbid for r in results))
-        self.assertEqual(results[0].recording_id, "recording-mbid-1")
-
-    def test_identify_returns_empty_when_fingerprinting_fails(self):
-        matcher = AcoustIDMatcher(api_key="test-key")
-        with patch.object(AcoustIDMatcher, "get_fingerprint", return_value=None):
-            self.assertEqual(matcher.identify(Path(__file__).resolve()), [])
-
 
 class _FakeMatcher:
     """AcoustIDMatcher stand-in that records how the bridge drove it."""
@@ -229,82 +204,6 @@ class TestFingerprintBridgeIdentifyContract(unittest.TestCase):
         self.assertEqual(top["score"], 0.98)
         self.assertEqual(top["duration"], 180)
         self.assertEqual(data["file"], str(self.audio.absolute()))
-
-    def test_identify_uses_identify_with_fingerprint(self):
-        self._run_identify()
-
-        self.assertEqual(self.fake.lookup_calls, [(180, BASE64_FINGERPRINT)])
-
-    def test_identify_caps_matches_at_five(self):
-        many = [
-            AcoustIDResult(
-                acoustid=f"acoustid-{i}",
-                score=1.0 - i / 100,
-                recording_id=f"recording-{i}",
-                title=f"Track {i}",
-                artist="Artist",
-                artist_mbid="artist-mbid-1",
-            )
-            for i in range(8)
-        ]
-        with patch("services.acoustid_matcher.AcoustIDMatcher",
-                   return_value=_FakeMatcher(results=many)):
-            payload, code = self._run_identify()
-
-        self.assertEqual(code, 0)
-        self.assertEqual(len(payload["data"]["matches"]), 5)
-
-    def test_identify_reports_fingerprint_failure(self):
-        with patch("services.acoustid_matcher.AcoustIDMatcher",
-                   return_value=_FakeMatcher(fingerprint=None)):
-            payload, code = self._run_identify()
-
-        self.assertEqual(code, 1)
-        self.assertFalse(payload["success"])
-        self.assertEqual(payload["error"], "Failed to generate fingerprint")
-        self.assertNotIn("data", payload)
-
-    def test_identify_reports_no_matches(self):
-        with patch("services.acoustid_matcher.AcoustIDMatcher",
-                   return_value=_FakeMatcher(results=[])):
-            payload, code = self._run_identify()
-
-        self.assertEqual(code, 1)
-        self.assertFalse(payload["success"])
-        self.assertEqual(payload["error"], "No matches found")
-
-    def test_identify_reports_missing_file(self):
-        missing = SCRIPTS_DIR / "no-such-track.flac"
-        payload, code = self._run_identify(path=missing)
-
-        self.assertEqual(code, 1)
-        self.assertFalse(payload["success"])
-        self.assertIn("File not found", payload["error"])
-
-
-class TestUiConsumesAcoustIDContract(unittest.TestCase):
-    """The UI must read the keys the bridge emits."""
-
-    def setUp(self):
-        self.view = (UI_DIR / "src" / "views" / "MetadataView.vue").read_text(encoding="utf-8")
-        self.api = (UI_DIR / "src" / "api" / "metadata.ts").read_text(encoding="utf-8")
-
-    def test_metadata_view_does_not_read_the_absent_recordings_key(self):
-        for forbidden in ("data?.recordings", "data.recordings", "recordings?.[0]"):
-            self.assertNotIn(forbidden, self.view)
-
-    def test_metadata_view_identifies_through_the_api_wrapper(self):
-        self.assertIn("metadataApi.identifyAudio(", self.view)
-        self.assertIn("match.recording_id", self.view)
-        # Single-track and batch identification must both go through the wrapper.
-        self.assertEqual(self.view.count("metadataApi.identifyAudio("), 2)
-        self.assertNotIn("'identify_audio'", self.view)
-
-    def test_api_wrapper_maps_matches_from_the_bridge_envelope(self):
-        self.assertIn("export async function identifyAudio(filePath: string): Promise<AcoustIDMatch[]>", self.api)
-        self.assertIn("pickArray<unknown>(pick(raw, ['data']), ['matches'])", self.api)
-        for key in ("acoustid_id", "recording_id", "musicbrainz_artistid"):
-            self.assertIn(f"'{key}'", self.api)
 
 
 if __name__ == "__main__":

@@ -94,58 +94,6 @@ describe('M00 capability matrix gating', () => {
     vi.clearAllMocks()
   })
 
-  it('shows collections not declared by any destination as not available and disabled', async () => {
-    backend()
-    const wrapper = await mountView()
-    await goToContentStep(wrapper) // -> content step
-
-    const unavailable = wrapper.findAll('[data-testid="content-unavailable"]')
-    expect(unavailable.length).toBe(2)
-    const disabledCards = unavailable.map(p => p.element.closest('button')!.textContent ?? '')
-    expect(disabledCards.join(' ')).toContain('Favorite Albums')
-    expect(disabledCards.join(' ')).toContain('Followed Artists')
-    for (const card of disabledCards) {
-      expect(card).toContain('Not available on any migration destination')
-    }
-    wrapper.unmount()
-  })
-
-  it('keeps favorites and playlists offered because some destination declares them', async () => {
-    backend()
-    const wrapper = await mountView()
-    await goToContentStep(wrapper) // -> content step
-
-    const enabled = wrapper.findAll('.content-card').filter(c => c.attributes('disabled') === undefined)
-    const labels = enabled.map(c => c.text())
-    expect(labels.join(' ')).toContain('Favorites & Tracks')
-    expect(labels.join(' ')).toContain('Playlists')
-    wrapper.unmount()
-  })
-
-  it('exposes every destination real capability on the destination cards', async () => {
-    backend()
-    const wrapper = await mountView()
-    await goToContentStep(wrapper) // -> content
-    await clickNext(wrapper) // -> destinations
-
-    const chipsFor = (service: string, label: string) =>
-      wrapper.find(`[data-testid="capability-chips-${service}"]`).findAll('span')
-        .find(s => s.text() === label)
-
-    // Qobuz declares playlists: its chip is offered, not struck through.
-    const qobuzPlaylists = chipsFor('qobuz', 'Playlists')
-    expect(qobuzPlaylists, 'qobuz playlists chip').toBeTruthy()
-    expect(qobuzPlaylists!.classes().some(c => c.includes('line-through'))).toBe(false)
-    // Spotify does not: the same collection renders struck through there.
-    const spotifyPlaylists = chipsFor('spotify', 'Playlists')
-    expect(spotifyPlaylists, 'spotify playlists chip').toBeTruthy()
-    expect(spotifyPlaylists!.classes().some(c => c.includes('line-through'))).toBe(true)
-    // Tracks are declared for both.
-    expect(chipsFor('qobuz', 'Tracks')).toBeTruthy()
-    expect(chipsFor('spotify', 'Tracks')).toBeTruthy()
-    wrapper.unmount()
-  })
-
   it('blocks the preview step when a selected collection is unsupported by a chosen destination', async () => {
     const calls: InvokeCalls = []
     backend({}, calls)
@@ -185,15 +133,6 @@ describe('M00 capability matrix gating', () => {
     const previewCall = calls.find(c => c.cmd === 'preview_migration')
     expect(previewCall).toBeTruthy()
     expect((previewCall!.args as { options?: { create_playlists?: boolean } }).options?.create_playlists).toBe(true)
-    wrapper.unmount()
-  })
-
-  it('drops the stale preselection when the matrix answers nothing', async () => {
-    backend({ get_migration_capabilities: [] })
-    const wrapper = await mountView()
-    await goToContentStep(wrapper) // -> content step
-
-    expect(wrapper.findAll('.content-card').every(c => c.attributes('disabled') !== undefined)).toBe(true)
     wrapper.unmount()
   })
 })

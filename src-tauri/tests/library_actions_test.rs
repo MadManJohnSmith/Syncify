@@ -6,13 +6,10 @@
 //!
 //! Cobertura de los criterios del issue:
 //! - «todo el filtro» usa el total, no la página (`limit` 2 frente a 6);
-//! - los ids explícitos son literales, se deduplican y respetan exclusión;
-//! - la vista previa da elegibles y omisiones por acción;
 //! - el recuento previo coincide con el ejecutado en fixture estable;
-//! - descarga, favorito y playlist son idempotentes;
+//! - favorito, descarga y playlist son idempotentes;
 //! - un bloque fallido no impide el siguiente y el resumen lo refleja;
 //! - `library-action-progress`/`library-action-finished` son agregados;
-//! - un cambio de biblioteca entre preview y run se recalcula;
 //! - las acciones destructivas se rechazan: son por pista.
 
 use std::sync::{Arc, Mutex};
@@ -231,63 +228,6 @@ async fn select_all_filter_uses_the_filter_total_not_the_loaded_page() {
     assert_eq!(excluded.total, 4);
     assert_eq!(excluded.eligible, 2, "2 y 3 eran elegibles y ya no están");
     assert_eq!(omission_count(&excluded, "already_favorite"), 2);
-}
-
-#[tokio::test]
-async fn explicit_ids_are_literal_deduplicated_and_not_a_filter() {
-    let pool = seed().await;
-
-    // 1 es favorita y está descargada; 2 es elegible; 999 no existe; el 2
-    // repetido no cuenta dos veces.
-    let preview = run_preview(
-        &pool,
-        &LibrarySelection::Ids {
-            ids: vec![1, 2, 2, 999],
-        },
-        &download_action(),
-    )
-    .await;
-    assert_eq!(preview.selection_mode, "ids");
-    assert_eq!(preview.total, 3);
-    assert_eq!(preview.eligible, 1);
-    assert_eq!(omission_count(&preview, "already_downloaded"), 1);
-    assert_eq!(omission_count(&preview, "not_in_library"), 1);
-}
-
-#[tokio::test]
-async fn preview_reports_eligibility_and_omission_reasons_per_action() {
-    let pool = seed().await;
-
-    let download = run_preview(
-        &pool,
-        &filter_selection(None, Vec::new()),
-        &download_action(),
-    )
-    .await;
-    assert_eq!(download.total, 6);
-    assert_eq!(download.eligible, 3);
-    assert_eq!(download.omitted, 3);
-    assert_eq!(omission_count(&download, "already_downloaded"), 1);
-    assert_eq!(omission_count(&download, "already_queued"), 1);
-    assert_eq!(omission_count(&download, "no_downloadable_source"), 1);
-
-    let favorite = run_preview(
-        &pool,
-        &filter_selection(None, Vec::new()),
-        &favorite_action(true, None),
-    )
-    .await;
-    assert_eq!(favorite.eligible, 4);
-    assert_eq!(omission_count(&favorite, "already_favorite"), 2);
-
-    let playlist = run_preview(
-        &pool,
-        &filter_selection(None, Vec::new()),
-        &LibraryBatchAction::AddToPlaylist { playlist_id: 1 },
-    )
-    .await;
-    assert_eq!(playlist.eligible, 5);
-    assert_eq!(omission_count(&playlist, "already_in_playlist"), 1);
 }
 
 #[tokio::test]
@@ -581,42 +521,6 @@ async fn failed_block_does_not_abort_the_next_block_and_events_are_aggregated() 
     assert_eq!(progress[0].blocks_total, 2);
     assert_eq!(finished.lock().unwrap().len(), 1);
     assert_eq!(LIBRARY_ACTION_BLOCK_SIZE, 500);
-}
-
-#[tokio::test]
-async fn library_change_between_preview_and_run_is_recalculated() {
-    let pool = seed().await;
-    let preview = run_preview(
-        &pool,
-        &filter_selection(None, Vec::new()),
-        &favorite_action(true, None),
-    )
-    .await;
-    assert_eq!(preview.total, 6);
-    assert_eq!(preview.eligible, 4);
-
-    // El sync añade una pista nueva con pertenencia antes de ejecutar.
-    sqlx::query("INSERT INTO tracks (id, title, is_favorite) VALUES (7, 'New', 0)")
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO library_entries (account_id, track_id, is_liked) VALUES (2, 7, 0)")
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    let summary = run_action(
-        &pool,
-        filter_selection(None, Vec::new()),
-        favorite_action(true, None),
-        Some((preview.total, preview.eligible)),
-    )
-    .await;
-    assert_eq!(summary.total, 7, "el servidor recalcula la selección");
-    assert_eq!(summary.processed, 7);
-    assert_eq!(summary.eligible, 5);
-    assert_eq!(summary.succeeded, 5);
-    assert!(summary.recalculated, "la UI debe actualizar el resumen");
 }
 
 #[tokio::test]

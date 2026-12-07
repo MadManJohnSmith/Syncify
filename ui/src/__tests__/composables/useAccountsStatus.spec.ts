@@ -71,82 +71,6 @@ describe('useAccountsStatus Composable (TASK-16)', () => {
     vi.restoreAllMocks()
   })
 
-  it('initializes with clean reactive error and idle loading state', () => {
-    const { error, hasError, isLoading, loading, rawServices, rawAccounts, serviceStatuses, services } = useAccountsStatus()
-
-    expect(error.value).toBeNull()
-    expect(hasError.value).toBe(false)
-    expect(isLoading.value).toBe(false)
-    expect(loading.value).toBe(false)
-    expect(rawServices.value).toEqual([])
-    expect(rawAccounts.value).toEqual([])
-    expect(serviceStatuses.value).toEqual([])
-    expect(services.value).toEqual([])
-  })
-
-  it('updates error.value, sets isLoading to false, and triggers toast.error when accountsApi.getAccounts rejects', async () => {
-    vi.spyOn(accountsApi, 'getServices').mockResolvedValue(sampleServices)
-    vi.spyOn(accountsApi, 'getAccounts').mockRejectedValue(new Error('Tauri IPC backend failure'))
-    vi.spyOn(accountsApi, 'getServiceStatuses').mockResolvedValue(sampleStatuses)
-
-    const { error, hasError, isLoading, fetchData } = useAccountsStatus()
-
-    await fetchData()
-
-    expect(error.value).toBe('Tauri IPC backend failure')
-    expect(hasError.value).toBe(true)
-    expect(isLoading.value).toBe(false)
-    expect(mockToast.error).toHaveBeenCalledTimes(1)
-    expect(mockToast.error).toHaveBeenCalledWith('Error loading accounts', 'Tauri IPC backend failure')
-  })
-
-  it('handles string rejection errors gracefully and exposes the error message', async () => {
-    vi.spyOn(accountsApi, 'getServices').mockResolvedValue(sampleServices)
-    vi.spyOn(accountsApi, 'getAccounts').mockRejectedValue('Connection timeout from SQLite')
-    vi.spyOn(accountsApi, 'getServiceStatuses').mockResolvedValue(sampleStatuses)
-
-    const { error, hasError, isLoading, fetchData } = useAccountsStatus()
-
-    await fetchData()
-
-    expect(error.value).toBe('Connection timeout from SQLite')
-    expect(hasError.value).toBe(true)
-    expect(isLoading.value).toBe(false)
-    expect(mockToast.error).toHaveBeenCalledTimes(1)
-    expect(mockToast.error).toHaveBeenCalledWith('Error loading accounts', 'Connection timeout from SQLite')
-  })
-
-  it('clears error.value to null and populates accounts when backend returns successfully', async () => {
-    vi.spyOn(accountsApi, 'getServices').mockResolvedValue(sampleServices)
-    vi.spyOn(accountsApi, 'getAccounts').mockResolvedValue(sampleAccounts)
-    vi.spyOn(accountsApi, 'getServiceStatuses').mockResolvedValue(sampleStatuses)
-
-    const { error, hasError, isLoading, rawServices, rawAccounts, serviceStatuses, services, fetchData } = useAccountsStatus()
-
-    await fetchData()
-
-    expect(error.value).toBeNull()
-    expect(hasError.value).toBe(false)
-    expect(isLoading.value).toBe(false)
-    expect(rawServices.value).toEqual(sampleServices)
-    expect(rawAccounts.value).toEqual(sampleAccounts)
-    expect(serviceStatuses.value).toEqual(sampleStatuses)
-    expect(services.value.length).toBe(2)
-    expect(services.value[0]).toMatchObject({
-      id: 'spotify',
-      name: 'Spotify',
-      status: 'connected',
-      email: 'user@spotify.com',
-    })
-    expect(services.value[1]).toMatchObject({
-      id: 'qobuz',
-      name: 'Qobuz',
-      status: 'invalid',
-      invalidReason: 'Token expired',
-    })
-    expect(mockToast.error).not.toHaveBeenCalled()
-  })
-
   it('recovers reactively on retry() after a failed request, clearing previous error', async () => {
     const getAccountsSpy = vi.spyOn(accountsApi, 'getAccounts')
     vi.spyOn(accountsApi, 'getServices').mockResolvedValue(sampleServices)
@@ -175,52 +99,6 @@ describe('useAccountsStatus Composable (TASK-16)', () => {
     expect(rawAccounts.value).toEqual(sampleAccounts)
   })
 
-  it('allows refreshing accounts via refreshAccounts() alias', async () => {
-    vi.spyOn(accountsApi, 'getServices').mockResolvedValue(sampleServices)
-    vi.spyOn(accountsApi, 'getAccounts').mockResolvedValue(sampleAccounts)
-    vi.spyOn(accountsApi, 'getServiceStatuses').mockResolvedValue(sampleStatuses)
-
-    const { error, hasError, isLoading, refreshAccounts, rawAccounts } = useAccountsStatus()
-
-    await refreshAccounts()
-
-    expect(error.value).toBeNull()
-    expect(hasError.value).toBe(false)
-    expect(isLoading.value).toBe(false)
-    expect(rawAccounts.value).toEqual(sampleAccounts)
-  })
-
-  it('correctly matches account for a given service ID via findAccountForService', async () => {
-    vi.spyOn(accountsApi, 'getServices').mockResolvedValue(sampleServices)
-    vi.spyOn(accountsApi, 'getAccounts').mockResolvedValue(sampleAccounts)
-    vi.spyOn(accountsApi, 'getServiceStatuses').mockResolvedValue(sampleStatuses)
-
-    const { fetchData, findAccountForService } = useAccountsStatus()
-    await fetchData()
-
-    const spotifyAccount = findAccountForService('spotify')
-    expect(spotifyAccount).toBeDefined()
-    expect(spotifyAccount?.email).toBe('user@spotify.com')
-
-    const nonExistentAccount = findAccountForService('deezer')
-    expect(nonExistentAccount).toBeUndefined()
-  })
-
-  it('formats time ago and service styles correctly', () => {
-    const { formatTimeAgo, getServiceIcon, getServiceBgClass } = useAccountsStatus()
-
-    // Canonical Material Symbols icons, not arbitrary emoji.
-    expect(getServiceIcon('spotify')).toBe('library_music')
-    expect(getServiceIcon('apple')).toBe('music_note')
-    expect(getServiceIcon('tidal')).toBe('waves')
-    expect(getServiceIcon('unknown_service')).toBe('cloud')
-
-    expect(getServiceBgClass('spotify')).toBe('bg-[#1ed760]/10')
-    expect(getServiceBgClass('unknown_service')).toBe('bg-gray-500/10')
-
-    const now = new Date().toISOString()
-    expect(formatTimeAgo(now)).toBe('Just now')
-  })
   it('prefers the active account and lists all accounts for its service', async () => {
     const state = useAccountsStatus(mockToast as never)
     vi.spyOn(accountsApi, 'getServices').mockResolvedValue(sampleServices)

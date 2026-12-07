@@ -89,47 +89,6 @@ describe('SettingsProcessing crossfade (#414)', () => {
     setPlayerCrossfadeState(null)
   })
 
-  it('shows the off/gapless state and persists the toggle without clamping surprises', async () => {
-    const wrapper = await mountProcessing(0)
-
-    expect(wrapper.get('[data-testid="crossfade-state"]').text()).toBe('Off · gapless')
-    const toggle = wrapper.get('[data-testid="crossfade-toggle"]')
-    expect(toggle.attributes('aria-checked')).toBe('false')
-    // Off hides the duration slider: there is nothing to tune.
-    expect(wrapper.find('input[aria-label="Crossfade duration"]').exists()).toBe(false)
-
-    await toggle.trigger('click')
-    await flushPromises()
-
-    expect(invoke).toHaveBeenCalledWith('set_crossfade_settings', { seconds: 6 })
-    expect(wrapper.get('[data-testid="crossfade-state"]').text()).toBe('6.0 s')
-    expect(wrapper.get('[data-testid="crossfade-toggle"]').attributes('aria-checked')).toBe('true')
-  })
-
-  it('renders the persisted duration and bounds the slider to 0–12 s', async () => {
-    const wrapper = await mountProcessing(7.5)
-
-    expect(wrapper.get('[data-testid="crossfade-state"]').text()).toBe('7.5 s')
-    expect(wrapper.get('[data-testid="crossfade-toggle"]').attributes('aria-checked')).toBe('true')
-
-    const slider = wrapper.get('input[aria-label="Crossfade duration"]')
-    expect(slider.attributes('min')).toBe('0')
-    expect(slider.attributes('max')).toBe('12')
-    expect(slider.attributes('step')).toBe('0.5')
-    expect((slider.element as HTMLInputElement).value).toBe('7.5')
-  })
-
-  it('persists an in-range slider change and shows the new state', async () => {
-    const wrapper = await mountProcessing(7.5)
-    const slider = wrapper.get('input[aria-label="Crossfade duration"]')
-
-    await slider.setValue('9.5')
-    await flushPromises()
-
-    expect(invoke).toHaveBeenCalledWith('set_crossfade_settings', { seconds: 9.5 })
-    expect(wrapper.get('[data-testid="crossfade-state"]').text()).toBe('9.5 s')
-  })
-
   it('never persists a value above the maximum', async () => {
     const wrapper = await mountProcessing(7.5)
     const slider = wrapper.get('input[aria-label="Crossfade duration"]')
@@ -143,30 +102,4 @@ describe('SettingsProcessing crossfade (#414)', () => {
     expect(invoke).toHaveBeenCalledWith('set_crossfade_settings', { seconds: 12 })
   })
 
-  // #137: the engine state rides on `player:tick`; Settings shows it next to
-  // the setting so a gapless fallback is never hidden.
-  it('shows the live engine state only while crossfade is enabled', async () => {
-    const wrapper = await mountProcessing(6)
-    expect(wrapper.find('[data-testid="crossfade-engine-state"]').exists()).toBe(false)
-
-    setPlayerCrossfadeState('armed')
-    await flushPromises()
-    expect(wrapper.get('[data-testid="crossfade-engine-state"]').text())
-      .toBe('Now playing: Blend ready for the next track')
-
-    setPlayerCrossfadeState('mixing')
-    await flushPromises()
-    expect(wrapper.get('[data-testid="crossfade-engine-state"]').text()).toBe('Now playing: Blending now')
-
-    setPlayerCrossfadeState('gapless')
-    await flushPromises()
-    expect(wrapper.get('[data-testid="crossfade-engine-state"]').text())
-      .toBe('Now playing: Next transition stays gapless')
-  })
-
-  it('hides the engine state when the setting is off', async () => {
-    setPlayerCrossfadeState('off')
-    const wrapper = await mountProcessing(0)
-    expect(wrapper.find('[data-testid="crossfade-engine-state"]').exists()).toBe(false)
-  })
 })

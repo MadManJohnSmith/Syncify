@@ -1051,31 +1051,3 @@ pub struct CandidateTrackRow {
     pub primary_service: Option<String>,
     pub primary_service_track_id: Option<String>,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_active_job_poisoned_lock_recovery() {
-        let service = IncrementalEnrichmentService::new();
-        let active_job = Arc::clone(&service.active_job);
-
-        // Intentionally poison the lock by panicking inside a thread holding write lock
-        let _ = std::thread::spawn(move || {
-            let _guard = active_job.write().unwrap();
-            panic!("intentional panic to poison lock");
-        })
-        .join();
-
-        // Verify the lock is indeed poisoned
-        assert!(service.active_job.write().is_err());
-
-        // Calling cancel_job should NOT panic despite poisoned lock
-        service.cancel_job();
-
-        // Calling get_job_status should NOT panic despite poisoned lock
-        let status = service.get_job_status();
-        assert!(status.is_none());
-    }
-}

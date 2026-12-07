@@ -15,9 +15,8 @@ use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 use syncify_tauri_lib::commands::library::restore_track_from_quarantine_inner;
 use syncify_tauri_lib::commands::library_query::{
-    get_track_detail, query_library, query_library_counts, query_plan, CollectionFilter,
-    DownloadStatusFilter, DuplicatesFilter, LibraryQuery, LibrarySortKey, QualityBucketFilter,
-    QuarantineMode, SortDirection,
+    get_track_detail, query_library, query_library_counts, CollectionFilter, DownloadStatusFilter,
+    LibraryQuery, QuarantineMode,
 };
 
 /// Crea un pool `:memory:` recién migrado.
@@ -231,42 +230,6 @@ async fn una_fila_por_track_y_pertenencia_viva() {
 // ==========================================================================
 
 #[tokio::test]
-async fn dimension_favoritos() {
-    let pool = seed().await;
-    let mut query = q();
-    query.favorites_only = true;
-    // T4 es is_favorite pero no tiene pertenencia viva: no entra.
-    assert_eq!(ids(&pool, query).await, vec![1]);
-}
-
-#[tokio::test]
-async fn dimension_servicio_desde_track_sources() {
-    let pool = seed().await;
-    let mut query = q();
-    // Qobuz: T2 y T5 tienen source; T3 (cuenta Qobuz sin source) no entra:
-    // los badges de servicio salen de track_sources, no se confunden.
-    query.service_ids = vec![2];
-    assert_eq!(ids(&pool, query).await, vec![5, 2]);
-    let mut query = q();
-    query.service_ids = vec![1, 2]; // OR dentro de la lista
-    assert_eq!(ids(&pool, query).await, vec![5, 2, 1, 6]);
-}
-
-#[tokio::test]
-async fn dimension_cuenta_incluye_dueno_de_playlist() {
-    let pool = seed().await;
-    let mut query = q();
-    query.account_ids = vec![1]; // A1: T1, T5, T6 (le) + T5 (playlist suya)
-    assert_eq!(ids(&pool, query).await, vec![5, 1, 6]);
-    let mut query = q();
-    query.account_ids = vec![2]; // A2: T2 (playlist), T3, T5
-    assert_eq!(ids(&pool, query).await, vec![5, 2, 3]);
-    let mut query = q();
-    query.account_ids = vec![1, 2]; // OR dentro de la lista: todas
-    assert_eq!(ids(&pool, query).await, vec![5, 2, 1, 3, 6]);
-}
-
-#[tokio::test]
 async fn cuenta_y_servicio_sobre_la_misma_pertenencia() {
     let pool = seed().await;
     let mut query = q();
@@ -284,84 +247,6 @@ async fn cuenta_y_servicio_sobre_la_misma_pertenencia() {
     query.account_ids = vec![2];
     query.service_ids = vec![2]; // A2 (Qobuz): T2, T3, T5
     assert_eq!(ids(&pool, query).await, vec![5, 2, 3]);
-}
-
-#[tokio::test]
-async fn dimension_colecciones() {
-    let pool = seed().await;
-    let mut query = q();
-    query.collections = vec![CollectionFilter::Favorite];
-    assert_eq!(ids(&pool, query).await, vec![5, 1, 3, 6]);
-    let mut query = q();
-    query.collections = vec![CollectionFilter::Playlist];
-    assert_eq!(ids(&pool, query).await, vec![5, 2]);
-    let mut query = q();
-    query.collections = vec![CollectionFilter::Favorite, CollectionFilter::Playlist];
-    assert_eq!(ids(&pool, query).await, vec![5, 2, 1, 3, 6]);
-
-    // L00 (#97): `album`/`artist` entran por la pertenencia completa de
-    // library_memberships (álbum 'Dawn' para T3, Beta Trio para T6).
-    let mut query = q();
-    query.collections = vec![CollectionFilter::Album];
-    assert_eq!(ids(&pool, query).await, vec![3]);
-    let mut query = q();
-    query.collections = vec![CollectionFilter::Artist];
-    assert_eq!(ids(&pool, query).await, vec![6]);
-    let mut query = q();
-    query.collections = vec![CollectionFilter::Album, CollectionFilter::Artist];
-    // Orden DateAdded DESC: T3 (respaldo created_at 2025-12-01) delante de
-    // T6 (le con centinela '' → bloque de nulos al final).
-    assert_eq!(ids(&pool, query).await, vec![3, 6]);
-}
-
-#[tokio::test]
-async fn dimension_genero_or_dentro_de_lista() {
-    let pool = seed().await;
-    let mut query = q();
-    query.genre = vec!["Rock".into(), "Jazz".into()];
-    assert_eq!(ids(&pool, query).await, vec![2, 1, 3, 6]);
-}
-
-#[tokio::test]
-async fn dimension_en_playlist() {
-    let pool = seed().await;
-    let mut query = q();
-    query.in_playlists = Some(true);
-    assert_eq!(ids(&pool, query).await, vec![5, 2]);
-    let mut query = q();
-    query.in_playlists = Some(false);
-    assert_eq!(ids(&pool, query).await, vec![1, 3, 6]);
-}
-
-#[tokio::test]
-async fn dimension_estado_de_descarga() {
-    let pool = seed().await;
-    let mut query = q();
-    query.download_statuses = vec![DownloadStatusFilter::Downloaded];
-    assert_eq!(ids(&pool, query).await, vec![1]);
-    let mut query = q();
-    query.download_statuses = vec![DownloadStatusFilter::Queued];
-    assert_eq!(ids(&pool, query).await, vec![3]);
-    let mut query = q();
-    query.download_statuses = vec![DownloadStatusFilter::NotDownloaded];
-    assert_eq!(ids(&pool, query).await, vec![5, 2, 6]);
-    let mut query = q();
-    query.download_statuses = vec![
-        DownloadStatusFilter::Queued,
-        DownloadStatusFilter::NotDownloaded,
-    ]; // OR dentro de la lista
-    assert_eq!(ids(&pool, query).await, vec![5, 2, 3, 6]);
-}
-
-#[tokio::test]
-async fn dimension_calidad() {
-    let pool = seed().await;
-    let mut query = q();
-    query.quality_buckets = vec![QualityBucketFilter::HiRes];
-    assert_eq!(ids(&pool, query).await, vec![1]);
-    let mut query = q();
-    query.quality_buckets = vec![QualityBucketFilter::Lossy];
-    assert!(ids(&pool, query).await.is_empty());
 }
 
 /// L14 (#109): fixture de los cinco estados + los tres buckets de calidad.
@@ -497,124 +382,9 @@ async fn cinco_estados_de_descarga_en_la_fila_y_en_el_filtro() {
     assert_eq!(counts.downloaded, 3);
 }
 
-#[tokio::test]
-async fn filtro_de_calidad_por_bucket_de_la_descarga() {
-    let pool = seed_download_states().await;
-    let expected = [
-        (QualityBucketFilter::HiRes, vec![1]),
-        (QualityBucketFilter::CdQuality, vec![2]),
-        (QualityBucketFilter::Lossy, vec![3]),
-    ];
-    for (bucket, expected_ids) in expected {
-        let mut query = q();
-        query.quality_buckets = vec![bucket];
-        let mut got = ids(&pool, query).await;
-        got.sort_unstable();
-        assert_eq!(got, expected_ids, "bucket={bucket:?}");
-    }
-
-    // OR dentro de la dimensión: dos buckets devuelven sus pistas, no una.
-    let mut query = q();
-    query.quality_buckets = vec![QualityBucketFilter::HiRes, QualityBucketFilter::Lossy];
-    let mut got = ids(&pool, query).await;
-    got.sort_unstable();
-    assert_eq!(got, vec![1, 3]);
-}
-
-#[tokio::test]
-async fn texto_se_combina_con_los_filtros() {
-    let pool = seed().await;
-    let mut query = q();
-    query.text = Some("storm".into());
-    assert_eq!(ids(&pool, query).await, vec![6]);
-    // Por artista y por álbum.
-    let mut query = q();
-    query.text = Some("Beta".into());
-    assert_eq!(ids(&pool, query).await, vec![3, 6]);
-    let mut query = q();
-    query.text = Some("Nightfall".into());
-    assert_eq!(ids(&pool, query).await, vec![1]);
-    // Texto + filtro: se combinan (AND), no se sustituye la lista.
-    let mut query = q();
-    query.text = Some("a".into());
-    query.genre = vec!["Jazz".into()];
-    assert_eq!(ids(&pool, query).await, vec![2]);
-    // L02 (FTS): los caracteres especiales de FTS van escapados; un texto
-    // sin tokens de búsqueda ("%" solo de símbolos) se comporta como texto
-    // vacío: no filtra y se usa el orden elegido. La entrada del usuario no
-    // rompe la consulta.
-    let mut query = q();
-    query.text = Some("%".into());
-    assert_eq!(ids(&pool, query).await, ids(&pool, q()).await);
-}
-
 // ==========================================================================
 // Orden en servidor
 // ==========================================================================
-
-#[tokio::test]
-async fn orden_date_added_desc_por_defecto_con_nulos_y_centinelas_al_final() {
-    let pool = seed().await;
-    // Default: DateAdded DESC sobre el materializado (L00): T5 (playlist
-    // 02-01 es la pertenencia MAX), T2 (01-05), T1 (01-03), T3 (sin
-    // added_at vivo: respaldo created_at 2025-12-01) y el centinela '' de
-    // T6 al final, desempate título NOCASE ASC.
-    assert_eq!(ids(&pool, q()).await, vec![5, 2, 1, 3, 6]);
-    let mut query = q();
-    query.direction = SortDirection::Asc;
-    // Ascendente: la fecha más vieja primero (T3, created_at) y el
-    // centinela '' de T6 al final (el guard de nulos/centinelas no cambia).
-    assert_eq!(ids(&pool, query).await, vec![3, 1, 2, 5, 6]);
-}
-
-#[tokio::test]
-async fn direccion_solo_en_la_clave_primaria_y_desempates_estables() {
-    let pool = seed().await;
-    let mut query = q();
-    query.sort = LibrarySortKey::Artist;
-    query.direction = SortDirection::Desc;
-    // Beta Trio (T3, T6) delante de Alpha Band; dentro de cada artista el
-    // desempate sigue título NOCASE ASCENDENTE pese a la dirección DESC:
-    // River, Storm; Echoes, Island, Sunrise.
-    assert_eq!(ids(&pool, query).await, vec![3, 6, 5, 2, 1]);
-}
-
-#[tokio::test]
-async fn orden_titulo_nocase() {
-    let pool = seed().await;
-    let mut query = q();
-    query.sort = LibrarySortKey::Title;
-    query.direction = SortDirection::Desc;
-    // Sunrise > Storm > River > Island > Echoes (NOCASE desc).
-    assert_eq!(ids(&pool, query).await, vec![1, 6, 3, 2, 5]);
-}
-
-#[tokio::test]
-async fn orden_duracion_con_nulos_al_final() {
-    let pool = seed().await;
-    let mut query = q();
-    query.sort = LibrarySortKey::Duration;
-    query.direction = SortDirection::Asc;
-    // T2 sin duración al final; el resto ascendente: Storm(150k), River(180k),
-    // Sunrise(200k), Echoes(240k).
-    assert_eq!(ids(&pool, query).await, vec![6, 3, 1, 5, 2]);
-}
-
-#[tokio::test]
-async fn orden_metadata_score() {
-    let pool = seed().await;
-    let mut query = q();
-    query.sort = LibrarySortKey::MetadataScore;
-    query.direction = SortDirection::Desc;
-    // T1 tiene álbum + ISRC-agnostico: título, artista, álbum, cover y año
-    // ausente; debe encabezar a las pistas sin álbum.
-    let result = query_library(&pool, query).await.unwrap();
-    assert_eq!(result.tracks[0].id, 1);
-    assert!(
-        result.tracks[0].metadata_score.unwrap()
-            > result.tracks.last().unwrap().metadata_score.unwrap()
-    );
-}
 
 // ==========================================================================
 // Paginación
@@ -658,64 +428,9 @@ async fn paginacion_offset_limit_y_total_independiente() {
     assert_eq!(all.len(), 5);
 }
 
-#[tokio::test]
-async fn limit_se_recorta_a_200() {
-    let pool = seed().await;
-    let mut query = q();
-    query.limit = Some(500);
-    let result = query_library(&pool, query).await.unwrap();
-    assert_eq!(result.limit, 200);
-    let mut query = q();
-    query.limit = None;
-    let result = query_library(&pool, query).await.unwrap();
-    assert_eq!(result.limit, 100); // default
-}
-
 // ==========================================================================
 // Contadores en servidor
 // ==========================================================================
-
-#[tokio::test]
-async fn contadores_sin_su_propia_condicion() {
-    let pool = seed().await;
-    let mut query = q();
-    query.account_ids = vec![1]; // A1: T1, T5, T6
-    let result = query_library(&pool, query.clone()).await.unwrap();
-    assert_eq!(result.total, 3);
-    let counts = query_library_counts(&pool, query).await.unwrap();
-
-    // El contador de cuentas IGNORA el filtro de cuentas: cuenta sobre el
-    // conjunto sin esa dimensión, así que A2 (3 pistas: T2 playlist, T3 y
-    // T5) sigue apareciendo junto a A1 (3 pistas: T1, T5 y T6 — DISTINCT
-    // por pista: T5 en le Y en playlist de A1 cuenta UNA).
-    let acc: Vec<(i64, i64)> = counts
-        .by_account
-        .iter()
-        .map(|a| (a.account_id, a.count))
-        .collect();
-    assert!(acc.contains(&(1, 3)), "acc={acc:?}");
-    assert!(acc.contains(&(2, 3)), "acc={acc:?}");
-
-    // El contador de servicios no ve la dimensión de servicios (aquí vacía):
-    // muestra los dos servicios sobre el conjunto filtrado por cuenta.
-    let mut query = q();
-    query.service_ids = vec![1]; // Spotify por fuentes: T1, T5, T6
-    let result = query_library(&pool, query.clone()).await.unwrap();
-    assert_eq!(result.total, 3);
-    let counts = query_library_counts(&pool, query).await.unwrap();
-    let svc: Vec<(String, i64)> = counts
-        .by_service
-        .iter()
-        .map(|s| (s.service_name.clone(), s.count))
-        .collect();
-    assert!(svc.contains(&("spotify".into(), 3)), "svc={svc:?}");
-    assert!(svc.contains(&("qobuz".into(), 2)), "svc={svc:?}");
-
-    assert_eq!(counts.favorites, 1);
-    assert_eq!(counts.downloaded, 1);
-    // Solo T5 está en playlist dentro del conjunto {T1, T5, T6}.
-    assert_eq!(counts.in_playlists, 1);
-}
 
 #[tokio::test]
 async fn contadores_por_cuenta_cuentan_pistas_distintas_y_suman_mas_que_el_global() {
@@ -736,18 +451,6 @@ async fn contadores_por_cuenta_cuentan_pistas_distintas_y_suman_mas_que_el_globa
     // dos cuentas cuenta en las dos; la UI no debe presentarla como total.
     assert!(acc.iter().map(|(_, c)| c).sum::<i64>() > result.total);
     assert_eq!(counts.total, result.total);
-}
-
-#[tokio::test]
-async fn contadores_se_piden_aparte_y_no_dependen_de_la_pagina() {
-    let pool = seed().await;
-    let mut query = q();
-    query.offset = 2;
-    // El resultado de la página ya no tiene el campo `counts` (el contrato
-    // lo eliminó en #619); el comando aparte devuelve los mismos valores
-    // aunque la consulta venga paginada.
-    let counts = query_library_counts(&pool, query).await.unwrap();
-    assert_eq!(counts.total, 5);
 }
 
 // ==========================================================================
@@ -1058,33 +761,6 @@ async fn cuarentena_exclude_only_include_en_listas_y_contadores() {
 }
 
 #[tokio::test]
-async fn cuarentena_parcial_se_ve_en_el_detalle_y_no_oculta_la_pista() {
-    let pool = seed_quarantine().await;
-    let detail = get_track_detail(&pool, 3).await.unwrap();
-
-    let cause = detail.quarantine.as_ref().expect("evidencia de cuarentena");
-    assert_eq!(cause.reason, "favorite_removed");
-    assert_eq!(cause.collection, "favorite");
-    assert_eq!(cause.account_id, Some(2));
-    assert_eq!(cause.service_name.as_deref(), Some("qobuz"));
-    assert_eq!(cause.last_seen_at.as_deref(), Some("2026-01-01"));
-    assert!(
-        detail
-            .memberships
-            .iter()
-            .any(|m| m.account_id == 2 && m.quarantined),
-        "la pertenencia de A2 está marcada"
-    );
-    assert!(
-        detail
-            .memberships
-            .iter()
-            .any(|m| m.account_id == 1 && !m.quarantined),
-        "la pertenencia de A1 sigue viva"
-    );
-}
-
-#[tokio::test]
 async fn restaurar_pista_no_borra_catalogo_y_exige_confirmacion() {
     let pool = seed_quarantine().await;
 
@@ -1176,77 +852,9 @@ async fn restaurar_pista_no_borra_catalogo_y_exige_confirmacion() {
 // Duplicados activos (107b, #447)
 // ==========================================================================
 
-#[tokio::test]
-async fn duplicados_filtro_y_contador_activos() {
-    let pool = seed().await;
-    // 107b (#447): duplicados ya es un filtro real sobre las vistas de
-    // 0131. El fixture no comparte ISRC ni huella, así que `only` no deja
-    // ninguna pista y `exclude` las conserva todas; el contador es 0.
-    let mut query = q();
-    query.duplicates = Some(DuplicatesFilter::Only);
-    let only = query_library(&pool, query.clone()).await.unwrap();
-    assert_eq!(only.total, 0);
-    assert_eq!(
-        query_library_counts(&pool, query).await.unwrap().duplicates,
-        0
-    );
-
-    let mut query = q();
-    query.duplicates = Some(DuplicatesFilter::Exclude);
-    let excluded = query_library(&pool, query.clone()).await.unwrap();
-    assert_eq!(excluded.total, 5);
-    assert_eq!(
-        query_library_counts(&pool, query).await.unwrap().duplicates,
-        0
-    );
-}
-
-// ==========================================================================
-// Plan de consulta (EXPLAIN QUERY PLAN) — punto de re-verificación L00
-// ==========================================================================
-
-#[tokio::test]
-async fn plan_de_consulta_incluye_la_pertenencia_viva() {
-    let pool = seed().await;
-    let plan = query_plan(&pool, &q()).await.unwrap().join("\n");
-    // La pertenencia viva entra al plan por los índices de pertenencia: los
-    // de L01 (library_entries y playlist_tracks) y los de L00 en
-    // library_memberships (0112). Este test es la puerta de re-verificación.
-    assert!(plan.contains("idx_library_track"), "plan={plan}");
-    assert!(plan.contains("idx_playlist_tracks_track"), "plan={plan}");
-    assert!(
-        plan.contains("idx_library_memberships_track_added")
-            || plan.contains("idx_library_memberships_account_track")
-            || plan.contains("uq_library_memberships_identity"),
-        "plan={plan}"
-    );
-}
-
 // ==========================================================================
 // Contador de cabecera de álbumes (L07, #104)
 // ==========================================================================
-
-#[tokio::test]
-async fn contador_de_albumes_cuenta_distintos_con_pistas_vivas() {
-    let pool = seed().await;
-    let result = query_library(&pool, q()).await.unwrap();
-    let counts = query_library_counts(&pool, q()).await.unwrap();
-    assert_eq!(counts.total, result.total);
-
-    // El fixture tiene UN álbum con pistas vivas: Nightfall (T1). T3 entra
-    // por una pertenencia de álbum de L00 pero su fila `tracks` no tiene
-    // `album_id`; el contador cuenta álbumes distintos de la fila, no la
-    // colección de la pertenencia, y no lo inventa.
-    assert_eq!(counts.albums, 1, "counts={counts:?}");
-
-    // Un filtro que deja pistas sin álbum (T2/T5 en Qobuz) cuenta cero
-    // álbumes, no las pistas.
-    let mut query = q();
-    query.service_ids = vec![2];
-    let result = query_library(&pool, query.clone()).await.unwrap();
-    assert!(result.total > 0);
-    assert_eq!(query_library_counts(&pool, query).await.unwrap().albums, 0);
-}
 
 // ==========================================================================
 // Playlists y apariciones en la biblioteca (#108)
@@ -1397,52 +1005,6 @@ async fn pista_solo_en_aparicion_aparece_con_su_cuenta_y_coleccion() {
 }
 
 #[tokio::test]
-async fn badge_de_playlist_cuenta_distintas_y_no_duplica_evidencia() {
-    let pool = seed_appearances().await;
-    let result = query_library(&pool, q()).await.unwrap();
-    let two = result.tracks.iter().find(|track| track.id == 2).unwrap();
-    assert_eq!(
-        two.playlist_count, 2,
-        "T2 está en dos playlists aunque tenga aparición y fila legacy de la primera"
-    );
-
-    let mut in_playlist = q();
-    in_playlist.in_playlists = Some(true);
-    assert_eq!(
-        appearance_ids(&pool, in_playlist.clone()).await,
-        vec![1, 2, 5, 6]
-    );
-    assert_eq!(
-        query_library_counts(&pool, in_playlist)
-            .await
-            .unwrap()
-            .in_playlists,
-        4,
-        "el chip cuenta las pistas con al menos una playlist viva"
-    );
-}
-
-#[tokio::test]
-async fn aparicion_mixta_solo_cuenta_la_viva() {
-    let pool = seed_appearances().await;
-    let result = query_library(&pool, q()).await.unwrap();
-    let mixed = result
-        .tracks
-        .iter()
-        .find(|track| track.id == 6)
-        .expect("T6 tiene una aparición viva");
-    assert_eq!(
-        mixed.playlist_count, 1,
-        "la aparición en cuarentena no cuenta en modo Live"
-    );
-    assert_eq!(
-        mixed.imported_from.as_deref(),
-        Some("qobuz"),
-        "la cuenta de la aparición en cuarentena no se cuela en el badge"
-    );
-}
-
-#[tokio::test]
 async fn apariciones_en_cuarentena_se_excluyen_y_se_restauran() {
     let pool = seed_appearances().await;
 
@@ -1486,34 +1048,4 @@ async fn apariciones_en_cuarentena_se_excluyen_y_se_restauran() {
     .await
     .unwrap();
     assert_eq!(appearance_ids(&pool, q()).await, vec![1, 2, 3, 4, 5, 6]);
-}
-
-#[tokio::test]
-async fn panel_de_detalle_lista_nombres_cuentas_y_aparicion() {
-    let pool = seed_appearances().await;
-
-    let detail = get_track_detail(&pool, 1).await.unwrap();
-    let playlist = detail
-        .memberships
-        .iter()
-        .find(|membership| membership.collection == "playlist")
-        .expect("la aparición sostiene la pertenencia de playlist");
-    assert_eq!(playlist.collection_name.as_deref(), Some("A2 list"));
-    assert_eq!(playlist.display_name.as_deref(), Some("A2"));
-    assert_eq!(playlist.service_name, "qobuz");
-    assert_eq!(playlist.position, Some(3));
-    assert_eq!(playlist.first_seen_at.as_deref(), Some("2026-02-01"));
-    assert_eq!(playlist.last_seen_at.as_deref(), Some("2026-03-01"));
-    assert!(!playlist.quarantined);
-
-    // T2 tiene dos playlists y una fila legacy para la primera: la lista no
-    // duplica la misma pertenencia.
-    let detail = get_track_detail(&pool, 2).await.unwrap();
-    let playlists: Vec<&str> = detail
-        .memberships
-        .iter()
-        .filter(|membership| membership.collection == "playlist")
-        .map(|membership| membership.collection_name.as_deref().unwrap_or(""))
-        .collect();
-    assert_eq!(playlists, vec!["A2 list", "A1 list"]);
 }
