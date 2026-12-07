@@ -172,45 +172,161 @@ async fn test_genre_propagation_from_album_and_artist() {
     assert_eq!(remaining_null, 0);
 }
 
-#[tokio::test]
-async fn test_isrc_release_date_inference_for_stub_albums() {
-    let pool = setup_test_db().await;
+struct DerivationCatalog {
+    cerulean_album: i64,
+    isrc_track: i64,
+    rainbows_album: i64,
+    artist: i64,
+    sibling: i64,
+}
 
-    // Album without release_date and tracks without release_year, but with valid ISRC
-    let album_id: i64 = sqlx::query_scalar(
+/// Catálogo compartido por los casos de derivación de año/género: un álbum
+/// stub con ISRC, y un álbum con release_date, artista y pista hermana.
+async fn seed_derivation_catalog(pool: &sqlx::SqlitePool) -> DerivationCatalog {
+    let cerulean_album: i64 = sqlx::query_scalar(
         "INSERT INTO albums (title, release_date) VALUES ('Cerulean', NULL) RETURNING id",
     )
-    .fetch_one(&pool)
+    .fetch_one(pool)
     .await
     .unwrap();
 
     // ISRC US2CT1010021 has '10' -> year 2010
-    let track_id: i64 = sqlx::query_scalar(
-        "INSERT INTO tracks (title, album_id, isrc, release_year) VALUES ('♥', ?, 'US2CT1010021', NULL) RETURNING id"
+    let isrc_track: i64 = sqlx::query_scalar(
+        "INSERT INTO tracks (title, album_id, isrc, release_year) VALUES ('♥', ?, 'US2CT1010021', NULL) RETURNING id",
     )
-    .bind(album_id)
-    .fetch_one(&pool)
+    .bind(cerulean_album)
+    .fetch_one(pool)
     .await
     .unwrap();
 
-    let report = backfill_social_metadata(&pool).await.unwrap();
-    assert!(report.albums_dates_inferred >= 1);
-
-    let album_date: Option<String> =
-        sqlx::query_scalar("SELECT release_date FROM albums WHERE id = ?")
-            .bind(album_id)
-            .fetch_one(&pool)
+    let artist: i64 =
+        sqlx::query_scalar("INSERT INTO artists (name) VALUES ('Radiohead') RETURNING id")
+            .fetch_one(pool)
             .await
             .unwrap();
-    assert_eq!(album_date.as_deref(), Some("2010-01-01"));
 
-    let track_year: Option<i32> =
-        sqlx::query_scalar("SELECT release_year FROM tracks WHERE id = ?")
-            .bind(track_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(track_year, Some(2010));
+    let rainbows_album: i64 = sqlx::query_scalar(
+        "INSERT INTO albums (title, release_date) VALUES ('In Rainbows', '2007-10-10') RETURNING id",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+
+    sqlx::query("INSERT INTO album_artists (album_id, artist_id) VALUES (?, ?)")
+        .bind(rainbows_album)
+        .bind(artist)
+        .execute(pool)
+        .await
+        .unwrap();
+
+    let sibling: i64 = sqlx::query_scalar(
+        "INSERT INTO tracks (title, album_id, genre, release_year) VALUES ('15 Step', ?, 'Art Rock', 2007) RETURNING id",
+    )
+    .bind(rainbows_album)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+
+    DerivationCatalog {
+        cerulean_album,
+        isrc_track,
+        rainbows_album,
+        artist,
+        sibling,
+    }
+}
+
+#[tokio::test]
+async fn test_year_and_genre_derivation_cases() {
+    for case in ["isrc", "hermano"] {
+        let pool = setup_test_db().await;
+        let catalog = seed_derivation_catalog(&pool).await;
+
+        match case {
+            "isrc" => {
+                let report = backfill_social_metadata(&pool).await.unwrap();
+                assert!(report.albums_dates_inferred >= 1);
+
+                let album_date: Option<String> =
+                    sqlx::query_scalar("SELECT release_date FROM albums WHERE id = ?")
+                        .bind(catalog.cerulean_album)
+                        .fetch_one(&pool)
+                        .await
+                        .unwrap();
+                assert_eq!(album_date.as_deref(), Some("2010-01-01"));
+
+                let track_year: Option<i32> =
+                    sqlx::query_scalar("SELECT release_year FROM tracks WHERE id = ?")
+                        .bind(catalog.isrc_track)
+                        .fetch_one(&pool)
+                        .await
+                        .unwrap();
+                assert_eq!(track_year, Some(2010));
+            }
+            "hermano" => {
+                let engine = EnrichmentEngine::new();
+                let origin = OriginTrackMetadata {
+                    title: Some("Bodysnatchers".to_string()),
+                    artist: Some("Radiohead".to_string()),
+                    album: Some("In Rainbows".to_string()),
+                    release_year: Some("2021".to_string()),
+                    source_name: "qobuz".to_string(),
+                    genre: None,
+                    ..Default::default()
+                };
+
+                let sync_res = engine
+                    .enrich_and_persist_sync_track(
+                        &pool,
+                        syncify_tauri_lib::services::enrichment::SyncTrackInput {
+                            service_id: 2,
+                            service_name: "qobuz".to_string(),
+                            service_track_id: "qb_radiohead_bodysnatchers".to_string(),
+                            account_id: 1,
+                            include_appearances: false,
+                            is_favorite: true,
+                            is_purchased: false,
+                            album_provider_track_id: None,
+                            cover_art_url: None,
+                            origin_meta: origin.clone(),
+                            duration_ms: Some(242000),
+                            format: Some("FLAC".to_string()),
+                            bit_depth: Some(24),
+                            sample_rate: Some(96000),
+                            quality_score: Some(150),
+                            audio_quality: Some("hires".to_string()),
+                            album_is_favorite: false,
+                            query_musicbrainz: false,
+                        },
+                    )
+                    .await
+                    .expect("Persist track succeeded");
+
+                let track_id = sync_res.track_id;
+
+                // Canonical year 2007 from the parent album, not the remaster 2021.
+                let year: Option<i32> =
+                    sqlx::query_scalar("SELECT release_year FROM tracks WHERE id = ?")
+                        .bind(track_id)
+                        .fetch_one(&pool)
+                        .await
+                        .unwrap();
+                assert_eq!(year, Some(2007));
+
+                let genre: Option<String> =
+                    sqlx::query_scalar("SELECT genre FROM tracks WHERE id = ?")
+                        .bind(track_id)
+                        .fetch_one(&pool)
+                        .await
+                        .unwrap();
+                assert_eq!(genre.as_deref(), Some("Art Rock"));
+            }
+            other => panic!("caso desconocido: {other}"),
+        }
+
+        // El seed compartido sigue siendo el mismo catálogo en ambos casos.
+        assert!(catalog.rainbows_album > 0 && catalog.artist > 0 && catalog.sibling > 0);
+    }
 }
 
 #[tokio::test]
@@ -287,96 +403,4 @@ async fn test_divergent_track_years_canonical_reconciliation() {
     .await
     .unwrap();
     assert_eq!(post_div, 0, "Divergence must reduce to 0");
-}
-
-#[tokio::test]
-async fn test_enrichment_engine_canonical_year_and_genre_derivation() {
-    let pool = setup_test_db().await;
-    let engine = EnrichmentEngine::new();
-
-    // 1. Seed artist and album with genre & release_date
-    let artist_id: i64 =
-        sqlx::query_scalar("INSERT INTO artists (name) VALUES ('Radiohead') RETURNING id")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-
-    let album_id: i64 = sqlx::query_scalar(
-        "INSERT INTO albums (title, release_date) VALUES ('In Rainbows', '2007-10-10') RETURNING id"
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-
-    sqlx::query("INSERT INTO album_artists (album_id, artist_id) VALUES (?, ?)")
-        .bind(album_id)
-        .bind(artist_id)
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    // Seed sibling track with genre "Art Rock"
-    let _s_id: i64 = sqlx::query_scalar(
-        "INSERT INTO tracks (title, album_id, genre, release_year) VALUES ('15 Step', ?, 'Art Rock', 2007) RETURNING id"
-    )
-    .bind(album_id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-
-    // 2. Persist new track for this album without genre and with a remaster year 2021
-    let origin = OriginTrackMetadata {
-        title: Some("Bodysnatchers".to_string()),
-        artist: Some("Radiohead".to_string()),
-        album: Some("In Rainbows".to_string()),
-        release_year: Some("2021".to_string()),
-        source_name: "qobuz".to_string(),
-        genre: None,
-        ..Default::default()
-    };
-
-    let sync_res = engine
-        .enrich_and_persist_sync_track(
-            &pool,
-            syncify_tauri_lib::services::enrichment::SyncTrackInput {
-                service_id: 2,
-                service_name: "qobuz".to_string(),
-                service_track_id: "qb_radiohead_bodysnatchers".to_string(),
-                account_id: 1,
-                include_appearances: false,
-                is_favorite: true,
-                is_purchased: false,
-                album_provider_track_id: None,
-                cover_art_url: None,
-                origin_meta: origin.clone(),
-                duration_ms: Some(242000),
-                format: Some("FLAC".to_string()),
-                bit_depth: Some(24),
-                sample_rate: Some(96000),
-                quality_score: Some(150),
-                audio_quality: Some("hires".to_string()),
-                album_is_favorite: false,
-                query_musicbrainz: false,
-            },
-        )
-        .await
-        .expect("Persist track succeeded");
-
-    let track_id = sync_res.track_id;
-
-    // Assert that the track received canonical year 2007 from parent album (not 2021)
-    let year: Option<i32> = sqlx::query_scalar("SELECT release_year FROM tracks WHERE id = ?")
-        .bind(track_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(year, Some(2007));
-
-    // Assert that the track inherited the genre "Art Rock" from the album sibling
-    let genre: Option<String> = sqlx::query_scalar("SELECT genre FROM tracks WHERE id = ?")
-        .bind(track_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(genre.as_deref(), Some("Art Rock"));
 }

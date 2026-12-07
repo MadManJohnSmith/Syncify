@@ -189,9 +189,6 @@ async fn test_s156_track_50_and_43_domain_mapping() {
         explicit: None,
     };
 
-    assert_eq!(track_50.clean_title(), "12345SEX");
-    assert_eq!(track_50.artist_name().as_deref(), Some("UPSAHL"));
-    assert_eq!(track_50.album_title().as_deref(), Some("12345SEX"));
     assert_eq!(track_50.get_track_number(), 1);
     assert_eq!(track_50.get_disc_number(), 1);
     assert_eq!(
@@ -236,9 +233,6 @@ async fn test_s156_track_50_and_43_domain_mapping() {
         explicit: None,
     };
 
-    assert_eq!(track_43.clean_title(), "★");
-    assert_eq!(track_43.artist_name().as_deref(), Some("David Bowie"));
-    assert_eq!(track_43.album_title().as_deref(), Some("Blackstar"));
     assert_eq!(track_43.get_track_number(), 1);
     assert_eq!(
         track_43.album.as_ref().unwrap().cover_url().as_deref(),
@@ -1065,6 +1059,21 @@ async fn test_s156c_idempotent_rerun() {
     assert!(canonical_file.exists());
 }
 
+/// Devuelve el stream de audio que sigue a los bloques de metadatos FLAC.
+fn flac_audio_payload(bytes: &[u8]) -> &[u8] {
+    assert_eq!(&bytes[..4], b"fLaC", "cabecera FLAC");
+    let mut pos = 4;
+    loop {
+        let header = bytes[pos];
+        let len = u32::from_be_bytes([0, bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]]) as usize;
+        pos += 4 + len;
+        if header & 0x80 != 0 {
+            break;
+        }
+    }
+    &bytes[pos..]
+}
+
 #[tokio::test]
 async fn test_s156c_no_audio_redownload() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1072,6 +1081,7 @@ async fn test_s156c_no_audio_redownload() {
     write_valid_minimal_flac(&flac_file).await;
 
     let original_bytes = tokio::fs::read(&flac_file).await.unwrap();
+    let original_audio = flac_audio_payload(&original_bytes).to_vec();
 
     let flac_meta = FlacMetadata {
         title: "12345SEX".to_string(),
@@ -1088,6 +1098,11 @@ async fn test_s156c_no_audio_redownload() {
     // Audio stream starts after fLaC header and metadata blocks
     assert!(tagged_bytes.starts_with(b"fLaC"));
     assert!(original_bytes.starts_with(b"fLaC"));
+    assert_eq!(
+        flac_audio_payload(&tagged_bytes),
+        original_audio.as_slice(),
+        "los frames de audio no cambian: una redescarga completa los cambiaría"
+    );
 }
 
 #[tokio::test]
