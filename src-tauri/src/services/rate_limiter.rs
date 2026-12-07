@@ -426,6 +426,13 @@ mod tests {
     async fn test_penalize_on_rate_limit_only_fires_on_429() {
         let headers = HeaderMap::new();
 
+        // 429 sin Retry-After: penaliza con el fallback por defecto.
+        assert_eq!(
+            penalize_on_rate_limit(NO_PENALTY_SERVICE, StatusCode::TOO_MANY_REQUESTS, &headers)
+                .await,
+            Some(DEFAULT_429_PENALTY)
+        );
+
         // 5xx is transient but carries no "slow down" instruction.
         assert!(penalize_on_rate_limit(
             NO_PENALTY_SERVICE,

@@ -284,10 +284,12 @@ mod tests {
             weight_genre: 10,
         };
 
-        let score_heavy = calculate_metadata_score(&weights_album_heavy, &track);
-        let score_light = calculate_metadata_score(&weights_album_light, &track);
-
-        assert!(score_heavy > score_light);
+        // Solo hay album entre los campos configurables: el peso relativo del
+        // álbum reparte el pool de 80 puntos sobre una base de 20 (título +
+        // artista). heavy: 20 + 10/15 * 80 = 73.33 -> 73; light: 20 + 1/51 *
+        // 80 = 21.57 -> 22.
+        assert_eq!(calculate_metadata_score(&weights_album_heavy, &track), 73);
+        assert_eq!(calculate_metadata_score(&weights_album_light, &track), 22);
     }
 
     #[test]

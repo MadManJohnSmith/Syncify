@@ -237,8 +237,10 @@ impl SyncProgressEmitter for Collector {
     }
 }
 
+/// Los dos alcances parciales comparten pool y mock para no pagar dos veces el
+/// setup; cada escenario limpia el registro del mock antes de mirarlo.
 #[tokio::test]
-async fn solo_favoritos_no_pide_otras_colecciones_ni_toca_su_cobertura() {
+async fn alcance_parcial_comparte_setup_sin_barrer_la_cuenta() {
     let _env = lock_env();
     let (pool, account_id) = setup().await;
     let mock = spawn_mock().await;
@@ -247,6 +249,7 @@ async fn solo_favoritos_no_pide_otras_colecciones_ni_toca_su_cobertura() {
         &mock.base,
     );
 
+    // Escenario 1: solo favoritos no pide otras colecciones ni toca su cobertura.
     let result = perform_sync_account_scope::<Collector>(
         &pool,
         account_id,
@@ -292,23 +295,16 @@ async fn solo_favoritos_no_pide_otras_colecciones_ni_toca_su_cobertura() {
         );
     }
 
-    std::env::remove_var(syncify_tauri_lib::services::qobuz::QOBUZ_API_BASE_ENV);
-}
+    // El registro del mock es del escenario anterior: se limpia para que el
+    // segundo mire solo sus propias peticiones.
+    mock.seen.lock().unwrap().clear();
 
-#[tokio::test]
-async fn una_playlist_se_refresca_sin_barrer_la_cuenta() {
-    let _env = lock_env();
-    let (pool, account_id) = setup().await;
+    // Escenario 2: una playlist se refresca sin barrer la cuenta.
     let playlist_id =
         upsert_playlist_and_source(&pool, account_id, "702", "Dos", None, None, 1, 0, None, 1)
             .await
             .unwrap()
             .expect("playlist sembrada");
-    let mock = spawn_mock().await;
-    std::env::set_var(
-        syncify_tauri_lib::services::qobuz::QOBUZ_API_BASE_ENV,
-        &mock.base,
-    );
 
     let result = perform_refresh_playlist::<Collector>(&pool, playlist_id, None)
         .await

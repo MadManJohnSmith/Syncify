@@ -416,8 +416,11 @@ mod tests {
         }
     }
 
+    /// Alcance de la corrida: cada colección enciende solo su interruptor y
+    /// certifica solo lo que barre; una playlist concreta no certifica la
+    /// colección de playlists y respeta espacios en el id.
     #[test]
-    fn cada_coleccion_enciende_solo_su_interruptor() {
+    fn alcance_de_sincronizacion_y_colecciones_barridas() {
         let cases = [
             (
                 SyncScope::Favorites,
@@ -456,10 +459,8 @@ mod tests {
             );
             assert_eq!(prefs.swept_count_collections(), swept, "{:?}", scope);
         }
-    }
 
-    #[test]
-    fn una_playlist_no_certifica_la_coleccion_de_playlists() {
+        // Refrescar una playlist concreta no es barrer la colección entera.
         let prefs = playlist_preferences(all_on(), vec!["702".to_string()]);
         assert!(prefs.playlists && !prefs.favorite_tracks && !prefs.favorite_albums);
         assert!(prefs.includes_playlist("702"));

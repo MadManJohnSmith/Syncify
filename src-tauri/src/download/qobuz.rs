@@ -4039,24 +4039,41 @@ mod tests {
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
-    /// Caracterización previa a #515: casos que `title_matches` ya aceptaba y
-    /// debe seguir aceptando cuando la contención exija límites de palabra.
+    /// Tabla de `title_matches`: aceptación caracterizada antes de #515,
+    /// aparición solapada con límites válidos (#594) y contención CJK (#515).
     #[test]
-    fn title_matches_characterizes_current_acceptance() {
-        // Igualdad tras normalizar mayúsculas.
-        assert!(title_matches("Heroes", "heroes"));
-        // Contención en ambos sentidos.
-        assert!(title_matches("Heroes", "Heroes (2017 Remaster)"));
-        assert!(title_matches("Heroes (2017 Remaster)", "Heroes"));
-        // Un calificador que clean_title ya quitaba.
-        assert!(title_matches("Heroes (Remastered 2017)", "Heroes"));
-        // Prefijo y sufijo separados por un límite de palabra.
-        assert!(title_matches("One", "One More Time"));
-        assert!(title_matches("Love", "My Love"));
-        assert!(title_matches("Love", "Love!"));
-        // El `&` se compara como `and` en ambos sentidos.
-        assert!(title_matches("Tom & Jerry", "Tom and Jerry"));
-        assert!(title_matches("Tom and Jerry", "Tom & Jerry"));
+    fn title_matches_boundary_cases() {
+        let cases = [
+            // Igualdad tras normalizar mayúsculas.
+            ("Heroes", "heroes", true),
+            // Contención en ambos sentidos.
+            ("Heroes", "Heroes (2017 Remaster)", true),
+            ("Heroes (2017 Remaster)", "Heroes", true),
+            // Un calificador que clean_title ya quitaba.
+            ("Heroes (Remastered 2017)", "Heroes", true),
+            // Prefijo y sufijo separados por un límite de palabra.
+            ("One", "One More Time", true),
+            ("Love", "My Love", true),
+            ("Love", "Love!", true),
+            // El `&` se compara como `and` en ambos sentidos.
+            ("Tom & Jerry", "Tom and Jerry", true),
+            ("Tom and Jerry", "Tom & Jerry", true),
+            // #594: una aparición solapada con límites válidos cuenta.
+            ("La La", "ShaLa La La", true),
+            // #515: en CJK no hay espacios que separen palabras; un ideograma
+            // suelto dentro de uno más largo tampoco casa porque el carácter
+            // vecino es alfanumérico.
+            ("愛", "愛情", false),
+            ("愛情", "愛", false),
+        ];
+
+        for (title, found, expected) in cases {
+            assert_eq!(
+                title_matches(title, found),
+                expected,
+                "title_matches({title:?}, {found:?})"
+            );
+        }
     }
 
     /// #515: un título contenido dentro de otra palabra no confirma identidad.
@@ -4066,12 +4083,6 @@ mod tests {
         assert!(!title_matches("Lovely", "Love"));
         assert!(!title_matches("One", "Someone"));
         assert!(!title_matches("Someone", "One"));
-    }
-
-    /// Revisión de #594: una aparición solapada con límites válidos cuenta.
-    #[test]
-    fn title_matches_accepts_an_overlapping_boundary_occurrence() {
-        assert!(title_matches("La La", "ShaLa La La"));
     }
 
     /// Revisión de #594: la promoción por copia reemplaza el fichero de la
@@ -4107,15 +4118,6 @@ mod tests {
             b"fLaC old",
             "la copia local sigue igual"
         );
-    }
-
-    /// #515: en CJK no hay espacios que separen palabras; un ideograma suelto
-    /// dentro de uno más largo tampoco casa porque el carácter vecino es
-    /// alfanumérico.
-    #[test]
-    fn title_matches_rejects_cjk_containment_inside_a_longer_title() {
-        assert!(!title_matches("愛", "愛情"));
-        assert!(!title_matches("愛情", "愛"));
     }
 
     /// El catálogo publica `田中 望` donde Spotify guardó la anotación de
