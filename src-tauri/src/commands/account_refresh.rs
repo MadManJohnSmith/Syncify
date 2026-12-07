@@ -625,30 +625,36 @@ mod account_refresh_tests {
         );
     }
 
-    /// Payload de Spotify: access_token nuevo, refresh_token rotado respetado,
-    /// expires_at absoluto.
+    /// Payload de Spotify: access_token nuevo, refresh_token rotado respetado
+    /// (o el anterior si no rota), expires_at absoluto.
     #[test]
-    fn payload_de_spotify_con_rotacion() {
-        let response = json!({
-            "access_token": "nuevo",
-            "refresh_token": "rotado",
-            "expires_in": 3600,
-            "token_type": "Bearer",
-            "scope": "user-read-email",
-        });
-        let payload = spotify_refresh_payload(&response, "viejo", NOW).expect("payload construido");
-        assert_eq!(payload["access_token"], "nuevo");
-        assert_eq!(payload["refresh_token"], "rotado");
-        assert_eq!(payload["expires_at"], NOW + 3600);
-    }
+    fn payload_de_spotify_con_y_sin_rotacion() {
+        let cases = [
+            (
+                json!({
+                    "access_token": "nuevo",
+                    "refresh_token": "rotado",
+                    "expires_in": 3600,
+                    "token_type": "Bearer",
+                    "scope": "user-read-email",
+                }),
+                "rotado",
+                NOW + 3600,
+            ),
+            (
+                json!({ "access_token": "nuevo", "expires_in": 1800 }),
+                "viejo",
+                NOW + 1800,
+            ),
+        ];
 
-    /// Si la respuesta no rota el refresh_token, se conserva el anterior.
-    #[test]
-    fn payload_de_spotify_sin_rotacion_conserva_el_anterior() {
-        let response = json!({ "access_token": "nuevo", "expires_in": 1800 });
-        let payload = spotify_refresh_payload(&response, "viejo", NOW).expect("payload construido");
-        assert_eq!(payload["refresh_token"], "viejo");
-        assert_eq!(payload["expires_at"], NOW + 1800);
+        for (response, expected_refresh_token, expected_expires_at) in cases {
+            let payload =
+                spotify_refresh_payload(&response, "viejo", NOW).expect("payload construido");
+            assert_eq!(payload["access_token"], "nuevo");
+            assert_eq!(payload["refresh_token"], expected_refresh_token);
+            assert_eq!(payload["expires_at"], expected_expires_at);
+        }
     }
 
     /// Payload de Tidal por fusión: los campos nuevos pisan y los ajenos al

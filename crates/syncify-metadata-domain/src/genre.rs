@@ -576,43 +576,35 @@ mod tests {
     }
 
     #[test]
-    fn test_canonicalize_genre_intact_single_variant_facets() {
-        // Single-variant and facet-distinct terms must never fuse or mutate
-        assert_eq!(canonicalize_genre("Early R&B"), "Early R&B");
-        assert_eq!(canonicalize_genre("Rhythm And Blues"), "Rhythm And Blues");
-        assert_eq!(canonicalize_genre("Rhythm & Blues"), "Rhythm & Blues");
-        assert_eq!(
-            canonicalize_genre("Adult Contemporary R&B"),
-            "Adult Contemporary R&B"
-        );
-        assert_eq!(canonicalize_genre("Emo-Pop"), "Emo-Pop");
-        assert_eq!(canonicalize_genre("World-Fusion"), "World-Fusion");
+    fn test_canonicalize_genre_leaves_facets_and_compounds_intact() {
+        // Ni las facetas de una sola variante ni los compuestos que comparten
+        // palabras con filas de la matriz se fusionan o mutan.
+        let cases = [
+            "Early R&B",
+            "Rhythm And Blues",
+            "Rhythm & Blues",
+            "Adult Contemporary R&B",
+            "Emo-Pop",
+            "World-Fusion",
+            // Jazz vocal facets stay separate (owner decision, documented in matrix)
+            "Jazz Vocal",
+            "Jazz Vocals",
+            "Vocal Jazz",
+            "Party Rap",
+            "Oldies Rock",
+            "English Folk",
+            "Spanish Pop",
+            "Post-Punk",
+            "Indie Rock",
+            "K-Pop",
+            "Synthpop Legends",
+            "Progressive / Ambient",
+            "Glam Rock / Berlin Trilogy",
+        ];
 
-        // Jazz vocal facets stay separate (owner decision, documented in matrix)
-        assert_eq!(canonicalize_genre("Jazz Vocal"), "Jazz Vocal");
-        assert_eq!(canonicalize_genre("Jazz Vocals"), "Jazz Vocals");
-        assert_eq!(canonicalize_genre("Vocal Jazz"), "Vocal Jazz");
-    }
-
-    #[test]
-    fn test_canonicalize_genre_no_false_positives_exact_match_only() {
-        // Compounds sharing words with matrix rows must pass through untouched
-        assert_eq!(canonicalize_genre("Party Rap"), "Party Rap");
-        assert_eq!(canonicalize_genre("Oldies Rock"), "Oldies Rock");
-        assert_eq!(canonicalize_genre("English Folk"), "English Folk");
-        assert_eq!(canonicalize_genre("Spanish Pop"), "Spanish Pop");
-        assert_eq!(canonicalize_genre("Post-Punk"), "Post-Punk");
-        assert_eq!(canonicalize_genre("Indie Rock"), "Indie Rock");
-        assert_eq!(canonicalize_genre("K-Pop"), "K-Pop");
-        assert_eq!(canonicalize_genre("Synthpop Legends"), "Synthpop Legends");
-        assert_eq!(
-            canonicalize_genre("Progressive / Ambient"),
-            "Progressive / Ambient"
-        );
-        assert_eq!(
-            canonicalize_genre("Glam Rock / Berlin Trilogy"),
-            "Glam Rock / Berlin Trilogy"
-        );
+        for genre in cases {
+            assert_eq!(canonicalize_genre(genre), genre, "{genre} no debe mutar");
+        }
     }
 
     #[test]

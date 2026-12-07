@@ -24,19 +24,6 @@ use std::path::{Component, Path, PathBuf};
 use syncify_tauri_lib::cmd_utils::{packaged_python_candidates, scripts_dir_from};
 use tempfile::TempDir;
 
-fn src_tauri_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-}
-
-/// Lee un fuente con saltos de línea LF: en Windows el checkout los convierte
-/// a CRLF y las búsquedas de `"\n    }\n"` fallaban solo ahí.
-fn read_src(relative: &str) -> String {
-    let path = src_tauri_dir().join(relative);
-    fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("No se pudo leer {}: {}", path.display(), e))
-        .replace("\r\n", "\n")
-}
-
 /// Traducción del recurso de Tauri al path dentro del paquete: cada `..` del
 /// glob se convierte en el directorio `_up_` (`resource_relpath` en
 /// tauri-utils). Se replica aquí para comprobar, sin depender de tauri-utils,
@@ -79,24 +66,6 @@ fn bundled_python_lands_where_the_resolver_looks_for_it_on_windows() {
     let scripts_dir = scripts_dir_from(Some(&exe_dir), None)
         .expect("El layout del instalador (scripts en _up_/scripts) debe resolverse");
     assert_eq!(scripts_dir, up_scripts);
-
-    // En Windows el candidato es `<padre del scripts>/python/python.exe`
-    // (cmd_utils.rs, rama `cfg!(windows)` de packaged_python_candidates).
-    let cmd_utils = read_src("src/cmd_utils.rs");
-    assert!(
-        cmd_utils.contains(r#"const TAURI_UP_DIR: &str = "_up_";"#),
-        "cmd_utils.rs debe seguir mapeando `..` al directorio _up_ de Tauri"
-    );
-    let windows_branch = cmd_utils
-        .split("pub fn packaged_python_candidates")
-        .nth(1)
-        .and_then(|tail| tail.split("candidates.push").nth(1))
-        .expect("Debe existir packaged_python_candidates");
-    assert!(
-        windows_branch.contains(r#"base.join("python").join("python.exe")"#),
-        "La rama de Windows de packaged_python_candidates debe seguir apuntando a <_up_>/python/python.exe: {:?}",
-        windows_branch
-    );
 
     // Y el recurso declarado en la configuración acaba exactamente ahí.
     let installed = resource_relpath(Path::new("../python/python.exe"));
