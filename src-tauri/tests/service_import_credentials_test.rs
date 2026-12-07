@@ -265,103 +265,144 @@ async fn test_import_service_plaintext_credentials_fallback() {
         .contains("Bearer plaintext_tok_555"));
 }
 
-#[tokio::test]
-async fn test_import_service_user_id_extracted_from_jwt() {
-    let _guard = ENV_LOCK.lock().unwrap();
+enum ExpectedCredentials {
+    Resolved {
+        user_id: String,
+        token: String,
+        country: String,
+    },
+    ErrContains(&'static str),
+}
 
-    let pool = setup_test_db().await;
-    let tidal_svc_id: i64 =
-        sqlx::query_scalar("SELECT id FROM services WHERE LOWER(name) = 'tidal'")
-            .fetch_one(&pool)
-            .await
-            .expect("tidal service");
+struct CredentialsCase {
+    name: &'static str,
+    /// (credentials_json, credentials_invalid)
+    account: Option<(String, i64)>,
+    env_access_token: Option<String>,
+    env_user_id: Option<String>,
+    expected: ExpectedCredentials,
+}
+
+#[tokio::test]
+async fn test_resolve_tidal_import_credentials_by_case() {
+    let _guard = ENV_LOCK.lock().unwrap();
 
     let jwt = make_test_jwt("jwt_extracted_user_888");
+    let cases = [
+        CredentialsCase {
+            name: "credencial en BD",
+            account: Some((
+                serde_json::json!({
+                    "access_token": "tidal_dyn_token_abc123",
+                    "user_id": "real_tidal_user_789",
+                    "country_code": "DE"
+                })
+                .to_string(),
+                0,
+            )),
+            env_access_token: None,
+            env_user_id: None,
+            expected: ExpectedCredentials::Resolved {
+                user_id: "real_tidal_user_789".to_string(),
+                token: "tidal_dyn_token_abc123".to_string(),
+                country: "DE".to_string(),
+            },
+        },
+        CredentialsCase {
+            name: "user_id del JWT",
+            account: Some((
+                serde_json::json!({ "access_token": jwt.clone() }).to_string(),
+                0,
+            )),
+            env_access_token: None,
+            env_user_id: None,
+            expected: ExpectedCredentials::Resolved {
+                user_id: "jwt_extracted_user_888".to_string(),
+                token: jwt,
+                country: "US".to_string(),
+            },
+        },
+        CredentialsCase {
+            name: "credencial inválida",
+            account: Some((
+                serde_json::json!({
+                    "access_token": "expired_tok",
+                    "user_id": "expired_usr"
+                })
+                .to_string(),
+                1,
+            )),
+            env_access_token: None,
+            env_user_id: None,
+            expected: ExpectedCredentials::ErrContains("RequiresAuth"),
+        },
+        CredentialsCase {
+            name: "fallback sin user id",
+            account: None,
+            env_access_token: Some("opaque_test_token".to_string()),
+            env_user_id: None,
+            expected: ExpectedCredentials::ErrContains("TIDAL_USER_ID not configured"),
+        },
+    ];
 
-    // No explicit user_id in JSON payload — only JWT access_token
-    let creds_json = serde_json::json!({
-        "access_token": jwt
-    })
-    .to_string();
+    for case in cases {
+        let pool = setup_test_db().await;
+        std::env::remove_var("TIDAL_ACCESS_TOKEN");
+        std::env::remove_var("TIDAL_USER_ID");
+        std::env::remove_var("TIDAL_COUNTRY_CODE");
 
-    sqlx::query(
-        "INSERT INTO accounts (service_id, display_name, credentials_json, is_active) VALUES (?, 'JWT User', ?, 1)"
-    )
-    .bind(tidal_svc_id)
-    .bind(creds_json)
-    .execute(&pool)
-    .await
-    .expect("insert");
-
-    let (_, _, uid, _) = resolve_tidal_import_credentials(&pool)
-        .await
-        .expect("must extract user_id from JWT");
-
-    assert_eq!(uid, "jwt_extracted_user_888");
-}
-
-#[tokio::test]
-async fn test_import_service_invalid_credentials_returns_requires_auth() {
-    let _guard = ENV_LOCK.lock().unwrap();
-
-    let pool = setup_test_db().await;
-    let tidal_svc_id: i64 =
-        sqlx::query_scalar("SELECT id FROM services WHERE LOWER(name) = 'tidal'")
-            .fetch_one(&pool)
+        if let Some((creds_json, credentials_invalid)) = &case.account {
+            let tidal_svc_id: i64 =
+                sqlx::query_scalar("SELECT id FROM services WHERE LOWER(name) = 'tidal'")
+                    .fetch_one(&pool)
+                    .await
+                    .expect("tidal service");
+            sqlx::query(
+                "INSERT INTO accounts (service_id, display_name, credentials_json, credentials_invalid, is_active) \
+                 VALUES (?, 'Tidal User', ?, ?, 1)",
+            )
+            .bind(tidal_svc_id)
+            .bind(creds_json)
+            .bind(credentials_invalid)
+            .execute(&pool)
             .await
-            .expect("tidal service");
+            .expect("insert");
+        }
+        if let Some(token) = &case.env_access_token {
+            std::env::set_var("TIDAL_ACCESS_TOKEN", token);
+        }
+        if let Some(user_id) = &case.env_user_id {
+            std::env::set_var("TIDAL_USER_ID", user_id);
+        }
 
-    let creds_json = serde_json::json!({
-        "access_token": "expired_tok",
-        "user_id": "expired_usr"
-    })
-    .to_string();
+        let res = resolve_tidal_import_credentials(&pool).await;
 
-    sqlx::query(
-        "INSERT INTO accounts (service_id, display_name, credentials_json, credentials_invalid, is_active) \
-         VALUES (?, 'Invalid User', ?, 1, 1)"
-    )
-    .bind(tidal_svc_id)
-    .bind(creds_json)
-    .execute(&pool)
-    .await
-    .expect("insert");
+        std::env::remove_var("TIDAL_ACCESS_TOKEN");
+        std::env::remove_var("TIDAL_USER_ID");
+        std::env::remove_var("TIDAL_COUNTRY_CODE");
 
-    let app = create_test_app(pool);
-    let state = app.state::<AppState>();
-
-    let res = import_service("tidal".to_string(), state).await;
-    assert!(res.is_err());
-    let err = res.unwrap_err();
-    assert!(
-        err.contains("RequiresAuth"),
-        "Error must require auth: {}",
-        err
-    );
-}
-
-#[tokio::test]
-async fn test_dev_fallback_without_user_id_rejected() {
-    let _guard = ENV_LOCK.lock().unwrap();
-
-    let pool = setup_test_db().await;
-
-    // No account in DB, but TIDAL_ACCESS_TOKEN is set as opaque non-JWT string and NO TIDAL_USER_ID
-    std::env::set_var("TIDAL_ACCESS_TOKEN", "opaque_test_token");
-    std::env::remove_var("TIDAL_USER_ID");
-
-    let res = resolve_tidal_import_credentials(&pool).await;
-
-    std::env::remove_var("TIDAL_ACCESS_TOKEN");
-
-    assert!(
-        res.is_err(),
-        "Should reject fallback without configured user ID"
-    );
-    let err = res.unwrap_err();
-    assert!(
-        err.contains("TIDAL_USER_ID not configured"),
-        "Must require user ID and not use hardcoded mock: {}",
-        err
-    );
+        match &case.expected {
+            ExpectedCredentials::Resolved {
+                user_id,
+                token,
+                country,
+            } => {
+                let (_, got_token, got_user_id, got_country) = res
+                    .unwrap_or_else(|e| panic!("{}: debe resolver credenciales: {}", case.name, e));
+                assert_eq!(got_user_id, *user_id, "{}", case.name);
+                assert_eq!(got_token, *token, "{}", case.name);
+                assert_eq!(got_country, *country, "{}", case.name);
+            }
+            ExpectedCredentials::ErrContains(fragment) => {
+                let err = res.expect_err(&format!("{}: debe fallar", case.name));
+                assert!(
+                    err.contains(fragment),
+                    "{}: '{}' no contiene '{}'",
+                    case.name,
+                    err,
+                    fragment
+                );
+            }
+        }
+    }
 }

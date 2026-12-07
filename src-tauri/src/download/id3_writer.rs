@@ -749,24 +749,68 @@ mod tests {
     }
 
     #[test]
-    fn missing_title_or_artist_is_rejected_before_touching_the_file() {
+    fn invalid_entries_are_rejected_without_touching_the_file() {
+        enum ExpectedTagError {
+            InvalidInput,
+            InvalidCover,
+        }
+
         let dir = tempfile::TempDir::new().unwrap();
         let path = write_temp(&dir, "track.mp3", &real_mp3());
         let original = std::fs::read(&path).unwrap();
 
-        for tags in [
-            Mp3Tags {
-                title: None,
-                ..full_tags()
-            },
-            Mp3Tags {
-                artist: Some("   ".to_string()),
-                ..full_tags()
-            },
-        ] {
+        let cases = [
+            (
+                "title ausente",
+                Mp3Tags {
+                    title: None,
+                    ..full_tags()
+                },
+                ExpectedTagError::InvalidInput,
+            ),
+            (
+                "artist en blanco",
+                Mp3Tags {
+                    artist: Some("   ".to_string()),
+                    ..full_tags()
+                },
+                ExpectedTagError::InvalidInput,
+            ),
+            (
+                "cover inválida",
+                {
+                    let mut tags = full_tags();
+                    tags.cover = Some(Mp3Cover {
+                        mime_type: "image/jpeg".to_string(),
+                        data: b"not-an-image".to_vec(),
+                    });
+                    tags
+                },
+                ExpectedTagError::InvalidCover,
+            ),
+        ];
+
+        for (name, tags, expected) in cases {
             let error = apply_and_verify_mp3_tags(&path, &tags).unwrap_err();
-            assert!(matches!(error, Mp3TagError::InvalidInput(_)), "{error}");
-            assert_eq!(std::fs::read(&path).unwrap(), original);
+            match expected {
+                ExpectedTagError::InvalidInput => {
+                    assert!(
+                        matches!(error, Mp3TagError::InvalidInput(_)),
+                        "{name}: {error}"
+                    )
+                }
+                ExpectedTagError::InvalidCover => {
+                    assert!(
+                        matches!(error, Mp3TagError::InvalidCover(_)),
+                        "{name}: {error}"
+                    )
+                }
+            }
+            assert_eq!(
+                std::fs::read(&path).unwrap(),
+                original,
+                "{name}: el fichero debe quedar intacto"
+            );
         }
     }
 
@@ -822,21 +866,6 @@ mod tests {
         let second = std::fs::read(&path).unwrap();
         assert_eq!(first, second, "reescribir los mismos tags es determinista");
         assert_eq!(audio_payload(&path), audio);
-    }
-
-    #[test]
-    fn invalid_cover_is_rejected_without_writing() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let path = write_temp(&dir, "track.mp3", &real_mp3());
-        let original = std::fs::read(&path).unwrap();
-        let mut tags = full_tags();
-        tags.cover = Some(Mp3Cover {
-            mime_type: "image/jpeg".to_string(),
-            data: b"not-an-image".to_vec(),
-        });
-        let error = apply_and_verify_mp3_tags(&path, &tags).unwrap_err();
-        assert!(matches!(error, Mp3TagError::InvalidCover(_)), "{error}");
-        assert_eq!(std::fs::read(&path).unwrap(), original);
     }
 
     #[test]

@@ -1228,9 +1228,20 @@ mod tests {
 
     #[test]
     fn rejects_unknown_kinds_and_missing_filters() {
-        assert!(validate_request(&req("bogus")).is_err());
-        assert!(validate_request(&req("album")).is_err());
-        assert!(validate_request(&req("selection")).is_err());
+        let cases = [
+            ("bogus", "unknown download job kind 'bogus'"),
+            ("album", "album_id is required for kind=album"),
+            ("selection", "track_ids is required for kind=selection"),
+        ];
+
+        for (kind, expected) in cases {
+            match validate_request(&req(kind)) {
+                Err(JobError::Invalid(message)) => {
+                    assert_eq!(message, expected, "kind {kind}");
+                }
+                other => panic!("kind {kind}: se esperaba JobError::Invalid, fue {other:?}"),
+            }
+        }
         assert!(validate_request(&req("favorites")).is_ok());
     }
 
@@ -1286,12 +1297,30 @@ mod tests {
         assert_eq!(resolve_candidate_ids(&pool, &r).await.unwrap(), vec![3]);
     }
 
-    #[test]
-    fn candidate_sql_uses_validated_iddentifiers() {
+    #[tokio::test]
+    async fn candidate_sql_uses_validated_iddentifiers() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        sqlx::query("INSERT INTO tracks (id, title) VALUES (1, 'a'), (2, 'b'), (3, 'c')")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        // El SQL generado se ejecuta sobre una BD migrada real.
         let mut r = req("selection");
         r.filter.track_ids = Some(vec![1, 2, 3]);
-        let sql = candidates_sql(&r).unwrap();
-        assert!(sql.contains("IN (1,2,3)"));
+        let candidates = candidates_sql(&r).unwrap();
+        let rows: Vec<(i64,)> = sqlx::query_as(&format!(
+            "WITH candidates(track_id) AS ({candidates}) SELECT track_id FROM candidates ORDER BY track_id"
+        ))
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(rows, vec![(1,), (2,), (3,)]);
 
         let mut r = req("favorites");
         r.source_service = Some("qobuz' OR 1=1 --".to_string());

@@ -506,4 +506,15 @@ async fn test_download_persistence_in_library_table() {
         .await
         .expect("perform_run_integrity_audit must succeed");
     assert_eq!(audit_res.total_tracks_scanned, 1);
+    assert_eq!(
+        audit_res.missing_files,
+        vec![format!(
+            "File registered in DB does not exist on disk: {test_path}"
+        )],
+        "el fichero ausente debe aparecer en missing_files"
+    );
+    assert!(
+        !audit_res.is_healthy,
+        "una biblioteca con un fichero ausente no puede ser healthy"
+    );
 }

@@ -198,86 +198,116 @@ async fn test_bd1_force_redownload_prefers_latest_queue_identity_over_ledger() {
 }
 
 #[tokio::test]
-async fn test_bd1_force_redownload_skips_identityless_queue_rows() {
-    let db = setup_test_db().await;
-    let track_id = seed_track(&db, "BD1 Fallback Song", Some("USBD10000003")).await;
+async fn test_bd1_force_redownload_identity_sources_table() {
+    struct Case {
+        name: &'static str,
+        /// Fuente disponible que resolvería por prioridad, si la hay.
+        track_source: Option<&'static str>,
+        /// Filas previas de cola: (status, service_name, service_track_id).
+        queue: &'static [(&'static str, Option<&'static str>, Option<&'static str>)],
+        ledger_source_service_id: Option<i64>,
+        ledger_origin_service: Option<&'static str>,
+        ledger_origin_track_id: Option<&'static str>,
+        ledger_effective_service: Option<&'static str>,
+        ledger_effective_track_id: Option<&'static str>,
+        /// (service_name, service_track_id) de la fila reencolada.
+        expected: (&'static str, &'static str),
+    }
 
-    // A failed retry row without any service identity must not shadow the ledger identity.
-    sqlx::query("INSERT INTO download_queue (track_id, status) VALUES (?, 'failed')")
+    // La cola manda si trae identidad; si no, el origen del ledger; y si el
+    // ledger tampoco tiene identidad, se resuelve la fuente por prioridad.
+    let cases = [
+        Case {
+            name: "cola sin identidad no tapa al ledger",
+            track_source: None,
+            queue: &[("failed", None, None)],
+            ledger_source_service_id: Some(2),
+            ledger_origin_service: Some("qobuz"),
+            ledger_origin_track_id: Some("qb-origin-id"),
+            ledger_effective_service: None,
+            ledger_effective_track_id: None,
+            expected: ("qobuz", "qb-origin-id"),
+        },
+        Case {
+            name: "sin identidad previa resuelve la fuente",
+            track_source: Some("qobuz-resolved"),
+            queue: &[],
+            ledger_source_service_id: None,
+            ledger_origin_service: None,
+            ledger_origin_track_id: None,
+            ledger_effective_service: None,
+            ledger_effective_track_id: None,
+            expected: ("qobuz", "qobuz-resolved"),
+        },
+    ];
+
+    for case in cases {
+        let db = setup_test_db().await;
+        let track_id = seed_track(&db, case.name, Some("USBD10000003")).await;
+
+        if let Some(service_track_id) = case.track_source {
+            sqlx::query(
+                "INSERT INTO track_sources (track_id, service_id, service_track_id, format, quality_score, available) VALUES (?, 2, ?, 'FLAC', 95, 1)",
+            )
+            .bind(track_id)
+            .bind(service_track_id)
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+
+        for (status, service_name, service_track_id) in case.queue {
+            sqlx::query(
+                "INSERT INTO download_queue (track_id, status, service_name, service_track_id) VALUES (?, ?, ?, ?)",
+            )
+            .bind(track_id)
+            .bind(status)
+            .bind(service_name)
+            .bind(service_track_id)
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+
+        sqlx::query(
+            "INSERT INTO downloads (track_id, source_service_id, file_path, origin_service, origin_service_track_id, effective_service, effective_service_track_id) VALUES (?, ?, '/music/table.flac', ?, ?, ?, ?)",
+        )
         .bind(track_id)
+        .bind(case.ledger_source_service_id)
+        .bind(case.ledger_origin_service)
+        .bind(case.ledger_origin_track_id)
+        .bind(case.ledger_effective_service)
+        .bind(case.ledger_effective_track_id)
         .execute(&db)
         .await
         .unwrap();
-    sqlx::query(
-        "INSERT INTO downloads (track_id, source_service_id, file_path, origin_service, origin_service_track_id, effective_service, effective_service_track_id) VALUES (?, 2, '/music/fallback.flac', 'qobuz', 'qb-origin-id', NULL, NULL)",
-    )
-    .bind(track_id)
-    .execute(&db)
-    .await
-    .unwrap();
 
-    let (state, _temp) = make_app_state(db.clone());
-    perform_force_redownload_tracks(&state, vec![track_id], None, None)
+        let (state, _temp) = make_app_state(db.clone());
+        perform_force_redownload_tracks(&state, vec![track_id], None, None)
+            .await
+            .unwrap_or_else(|e| panic!("{}: force redownload must succeed: {e}", case.name));
+
+        let (service_name, service_track_id): (Option<String>, Option<String>) = sqlx::query_as(
+            "SELECT service_name, service_track_id FROM download_queue WHERE track_id = ? AND status = 'queued'",
+        )
+        .bind(track_id)
+        .fetch_one(&db)
         .await
-        .expect("force redownload must succeed");
+        .unwrap();
 
-    let (service_name, service_track_id): (Option<String>, Option<String>) = sqlx::query_as(
-        "SELECT service_name, service_track_id FROM download_queue WHERE track_id = ? AND status = 'queued'",
-    )
-    .bind(track_id)
-    .fetch_one(&db)
-    .await
-    .unwrap();
-
-    assert_eq!(service_name.as_deref(), Some("qobuz"));
-    assert_eq!(
-        service_track_id.as_deref(),
-        Some("qb-origin-id"),
-        "BD-1: with no queue identity the origin fallback from the ledger must be used"
-    );
-}
-
-#[tokio::test]
-async fn test_bd1_force_redownload_without_identity_falls_back_to_resolution() {
-    let db = setup_test_db().await;
-    let track_id = seed_track(&db, "BD1 Resolve Song", Some("USBD10000004")).await;
-
-    sqlx::query(
-        "INSERT INTO track_sources (track_id, service_id, service_track_id, format, quality_score, available) VALUES (?, 2, 'qobuz-resolved', 'FLAC', 95, 1)",
-    )
-    .bind(track_id)
-    .execute(&db)
-    .await
-    .unwrap();
-
-    // Ledger row carrying no identity at all.
-    sqlx::query(
-        "INSERT INTO downloads (track_id, source_service_id, file_path) VALUES (?, NULL, '/music/no-identity.flac')",
-    )
-    .bind(track_id)
-    .execute(&db)
-    .await
-    .unwrap();
-
-    let (state, _temp) = make_app_state(db.clone());
-    perform_force_redownload_tracks(&state, vec![track_id], None, None)
-        .await
-        .expect("force redownload must succeed even without a previous identity");
-
-    let (service_name, service_track_id): (Option<String>, Option<String>) = sqlx::query_as(
-        "SELECT service_name, service_track_id FROM download_queue WHERE track_id = ? AND status = 'queued'",
-    )
-    .bind(track_id)
-    .fetch_one(&db)
-    .await
-    .unwrap();
-
-    assert_eq!(service_name.as_deref(), Some("qobuz"));
-    assert_eq!(
-        service_track_id.as_deref(),
-        Some("qobuz-resolved"),
-        "BD-1: with no previous identity anywhere the normal source resolution must apply"
-    );
+        assert_eq!(
+            service_name.as_deref(),
+            Some(case.expected.0),
+            "{}: service_name",
+            case.name
+        );
+        assert_eq!(
+            service_track_id.as_deref(),
+            Some(case.expected.1),
+            "{}: service_track_id",
+            case.name
+        );
+    }
 }
 
 // ============================================================================

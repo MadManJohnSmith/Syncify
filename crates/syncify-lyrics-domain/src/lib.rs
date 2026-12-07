@@ -792,11 +792,19 @@ mod tests {
                 words: "Next".to_string(),
                 end_time_ms: None,
             },
+            // Duplicado NO consecutivo: debe conservarse.
+            LyricsLineDomain {
+                start_time_ms: 3000,
+                words: "Echo".to_string(),
+                end_time_ms: None,
+            },
         ];
         let deduped = deduplicate_lines(raw);
-        assert_eq!(deduped.len(), 2);
+        assert_eq!(deduped.len(), 3, "solo se deduplica lo consecutivo");
         assert_eq!(deduped[0].start_time_ms, 1000);
         assert_eq!(deduped[1].start_time_ms, 2000);
+        assert_eq!(deduped[2].start_time_ms, 3000);
+        assert_eq!(deduped[2].words, "Echo");
     }
 
     #[test]

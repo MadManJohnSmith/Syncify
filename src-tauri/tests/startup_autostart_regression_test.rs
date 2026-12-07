@@ -9,44 +9,63 @@ use syncify_tauri_lib::tray::{
     linux_autostart_desktop_entry, pick_autostart_exe, windows_autostart_command,
 };
 
-#[test]
-fn linux_autostart_entry_keeps_spaces_in_the_path() {
-    let entry =
-        linux_autostart_desktop_entry(std::path::Path::new("/home/user/My Apps/Syncify/syncify"));
+#[derive(Clone, Copy)]
+enum Os {
+    Linux,
+    Windows,
+}
 
-    assert!(
-        entry.contains("Exec=\"/home/user/My Apps/Syncify/syncify\""),
-        "a path with spaces must be quoted in the Exec line: {}",
-        entry
-    );
+struct AutostartCase {
+    path: &'static str,
+    os: Os,
+    /// Subcadena de la línea Exec en Linux, o el comando Run exacto en Windows.
+    expected: &'static str,
 }
 
 #[test]
-fn linux_autostart_entry_escapes_exec_reserved_characters() {
-    // `%` starts a field code in a desktop Exec line and must be doubled;
-    // quotes, backslashes, dollars and backticks are escaped inside the quoted
-    // argument (freedesktop Desktop Entry spec, "The Exec key").
-    let entry = linux_autostart_desktop_entry(std::path::Path::new(
-        "/home/user/100% Music/\"mix\"/$app`x`\\bin/syncify",
-    ));
+fn autostart_entries_quote_and_escape_the_path() {
+    let cases = [
+        AutostartCase {
+            path: "/home/user/My Apps/Syncify/syncify",
+            os: Os::Linux,
+            expected: "Exec=\"/home/user/My Apps/Syncify/syncify\"",
+        },
+        // `%` starts a field code in a desktop Exec line and must be doubled;
+        // quotes, backslashes, dollars and backticks are escaped inside the quoted
+        // argument (freedesktop Desktop Entry spec, "The Exec key").
+        AutostartCase {
+            path: "/home/user/100% Music/\"mix\"/$app`x`\\bin/syncify",
+            os: Os::Linux,
+            expected: "Exec=\"/home/user/100%% Music/\\\"mix\\\"/\\$app\\`x\\`\\\\bin/syncify\"",
+        },
+        AutostartCase {
+            path: r"C:\Program Files\Syncify\syncify.exe",
+            os: Os::Windows,
+            expected: r#""C:\Program Files\Syncify\syncify.exe""#,
+        },
+    ];
 
-    assert!(
-        entry.contains("Exec=\"/home/user/100%% Music/\\\"mix\\\"/\\$app\\`x\\`\\\\bin/syncify\""),
-        "Exec escaping broken: {}",
-        entry
-    );
-}
-
-#[test]
-fn windows_autostart_command_quotes_the_install_path() {
-    let command = windows_autostart_command(std::path::Path::new(
-        r"C:\Program Files\Syncify\syncify.exe",
-    ));
-
-    assert_eq!(
-        command, r#""C:\Program Files\Syncify\syncify.exe""#,
-        "a Run value with spaces must stay quoted or the entry silently fails"
-    );
+    for case in cases {
+        let path = std::path::Path::new(case.path);
+        match case.os {
+            Os::Linux => {
+                let entry = linux_autostart_desktop_entry(path);
+                assert!(
+                    entry.contains(case.expected),
+                    "Exec line for {:?} broken: {}",
+                    case.path,
+                    entry
+                );
+            }
+            Os::Windows => {
+                let command = windows_autostart_command(path);
+                assert_eq!(
+                    command, case.expected,
+                    "a Run value with spaces must stay quoted or the entry silently fails"
+                );
+            }
+        }
+    }
 }
 
 #[test]

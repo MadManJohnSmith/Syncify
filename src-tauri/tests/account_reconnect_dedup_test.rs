@@ -51,63 +51,131 @@ async fn stored_credentials(pool: &SqlitePool, account_id: i64) -> String {
 }
 
 #[tokio::test]
-async fn same_external_user_id_reconnects_the_existing_account() {
-    let pool = setup_test_db().await;
-    let svc = service_id(&pool, "tidal").await;
+async fn upsert_service_account_resolved_dedupes_by_identity() {
+    struct Step {
+        name: &'static str,
+        email: Option<&'static str>,
+        external_user_id: Option<&'static str>,
+        credentials: &'static str,
+        expected_outcome: &'static str,
+        expected_matched_by: Option<AccountMatch>,
+        /// `Some(true)`: misma fila que la primera cuenta; `Some(false)`: otra.
+        expected_same_account_as_first: Option<bool>,
+        expected_first_account_credentials: &'static str,
+        expected_account_count: i64,
+    }
 
-    let first =
-        upsert_service_account_resolved(&pool, svc, "Ana", None, Some("tid-1"), "enc_1", None)
+    // Mismo external_user_id (aunque llegue con espacios) reconecta la fila;
+    // un usuario distinto del mismo servicio se añade como cuenta nueva sin
+    // pisar las credenciales de la anterior.
+    let cases: [(&str, &[Step]); 2] = [
+        (
+            "tidal",
+            &[
+                Step {
+                    name: "Ana",
+                    email: None,
+                    external_user_id: Some("tid-1"),
+                    credentials: "enc_1",
+                    expected_outcome: "added",
+                    expected_matched_by: None,
+                    expected_same_account_as_first: None,
+                    expected_first_account_credentials: "enc_1",
+                    expected_account_count: 1,
+                },
+                Step {
+                    name: "Ana",
+                    email: None,
+                    external_user_id: Some(" tid-1 "),
+                    credentials: "enc_2",
+                    expected_outcome: "reconnected",
+                    expected_matched_by: Some(AccountMatch::ExternalUserId),
+                    expected_same_account_as_first: Some(true),
+                    expected_first_account_credentials: "enc_2",
+                    expected_account_count: 1,
+                },
+            ],
+        ),
+        (
+            "spotify",
+            &[
+                Step {
+                    name: "Ana",
+                    email: Some("ana@example.com"),
+                    external_user_id: Some("sp-ana"),
+                    credentials: "enc_ana",
+                    expected_outcome: "added",
+                    expected_matched_by: None,
+                    expected_same_account_as_first: None,
+                    expected_first_account_credentials: "enc_ana",
+                    expected_account_count: 1,
+                },
+                Step {
+                    name: "Bea",
+                    email: Some("bea@example.com"),
+                    external_user_id: Some("sp-bea"),
+                    credentials: "enc_bea",
+                    expected_outcome: "added",
+                    expected_matched_by: None,
+                    expected_same_account_as_first: Some(false),
+                    expected_first_account_credentials: "enc_ana",
+                    expected_account_count: 2,
+                },
+            ],
+        ),
+    ];
+
+    for (service, steps) in cases {
+        let pool = setup_test_db().await;
+        let svc = service_id(&pool, service).await;
+        let mut first_account_id = None;
+
+        for step in steps {
+            let res = upsert_service_account_resolved(
+                &pool,
+                svc,
+                step.name,
+                step.email,
+                step.external_user_id,
+                step.credentials,
+                None,
+            )
             .await
-            .expect("first login");
-    assert_eq!(first.matched_by, None);
-    assert_eq!(first.outcome(), "added");
+            .unwrap_or_else(|e| panic!("{}: {e}", step.name));
 
-    let again =
-        upsert_service_account_resolved(&pool, svc, "Ana", None, Some(" tid-1 "), "enc_2", None)
-            .await
-            .expect("relogin");
-    assert_eq!(again.account_id, first.account_id, "same row, no duplicate");
-    assert_eq!(again.matched_by, Some(AccountMatch::ExternalUserId));
-    assert_eq!(again.outcome(), "reconnected");
-    assert_eq!(account_count(&pool, "tidal").await, 1);
-    assert_eq!(stored_credentials(&pool, first.account_id).await, "enc_2");
-}
+            assert_eq!(res.outcome(), step.expected_outcome, "{}", step.name);
+            assert_eq!(res.matched_by, step.expected_matched_by, "{}", step.name);
+            match step.expected_same_account_as_first {
+                Some(true) => assert_eq!(
+                    res.account_id,
+                    first_account_id.expect("primera cuenta"),
+                    "{}: same row, no duplicate",
+                    step.name
+                ),
+                Some(false) => assert_ne!(
+                    res.account_id,
+                    first_account_id.expect("primera cuenta"),
+                    "{}: cuenta nueva",
+                    step.name
+                ),
+                None => {}
+            }
 
-#[tokio::test]
-async fn a_different_user_of_the_same_service_is_added_as_a_new_account() {
-    let pool = setup_test_db().await;
-    let svc = service_id(&pool, "spotify").await;
-
-    let ana = upsert_service_account_resolved(
-        &pool,
-        svc,
-        "Ana",
-        Some("ana@example.com"),
-        Some("sp-ana"),
-        "enc_ana",
-        None,
-    )
-    .await
-    .expect("ana");
-    let bea = upsert_service_account_resolved(
-        &pool,
-        svc,
-        "Bea",
-        Some("bea@example.com"),
-        Some("sp-bea"),
-        "enc_bea",
-        None,
-    )
-    .await
-    .expect("bea");
-
-    assert_ne!(bea.account_id, ana.account_id);
-    assert_eq!(bea.matched_by, None);
-    assert_eq!(bea.outcome(), "added");
-    assert_eq!(account_count(&pool, "spotify").await, 2);
-    assert_eq!(
-        stored_credentials(&pool, ana.account_id).await,
-        "enc_ana",
-        "the other account keeps its own credentials"
-    );
+            if first_account_id.is_none() {
+                first_account_id = Some(res.account_id);
+            }
+            assert_eq!(
+                stored_credentials(&pool, first_account_id.unwrap()).await,
+                step.expected_first_account_credentials,
+                "{}: credenciales de la primera cuenta",
+                step.name
+            );
+            assert_eq!(
+                account_count(&pool, service).await,
+                step.expected_account_count,
+                "{}",
+                step.name
+            );
+        }
+    }
 }

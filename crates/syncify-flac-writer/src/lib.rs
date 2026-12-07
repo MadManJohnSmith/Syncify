@@ -3310,63 +3310,37 @@ mod tests {
     }
 
     #[test]
-    fn test_explicit_tag_omitted_when_false_or_none() {
-        let temp_file = create_test_flac_file();
-        let path = &temp_file.path;
+    fn test_explicit_tag_written_only_when_true() {
+        let cases: [(Option<bool>, Option<&str>); 3] =
+            [(None, None), (Some(false), None), (Some(true), Some("1"))];
 
-        let meta_false = FlacMetadata {
-            title: "Clean Track".to_string(),
-            artist: "Artist".to_string(),
-            album: "Album".to_string(),
-            explicit: Some(false),
-            ..Default::default()
-        };
-        apply_flac_tags(path, &meta_false).expect("apply_flac_tags failed");
+        for (explicit, expected) in cases {
+            let temp_file = create_test_flac_file();
+            let path = &temp_file.path;
 
-        let read_tag = metaflac::Tag::read_from_path(path).expect("Failed to read FLAC tag");
-        let comments = read_tag.vorbis_comments().expect("No vorbis comments");
-        assert!(
-            comments.get("EXPLICIT").is_none(),
-            "EXPLICIT tag should be omitted when explicit == false"
-        );
+            let meta = FlacMetadata {
+                title: "Track".to_string(),
+                artist: "Artist".to_string(),
+                album: "Album".to_string(),
+                explicit,
+                ..Default::default()
+            };
+            apply_flac_tags(path, &meta).expect("apply_flac_tags failed");
 
-        let meta_none = FlacMetadata {
-            title: "Clean Track 2".to_string(),
-            artist: "Artist".to_string(),
-            album: "Album".to_string(),
-            explicit: None,
-            ..Default::default()
-        };
-        apply_flac_tags(path, &meta_none).expect("apply_flac_tags failed");
-
-        let read_tag = metaflac::Tag::read_from_path(path).expect("Failed to read FLAC tag");
-        let comments = read_tag.vorbis_comments().expect("No vorbis comments");
-        assert!(
-            comments.get("EXPLICIT").is_none(),
-            "EXPLICIT tag should be omitted when explicit == None"
-        );
-    }
-
-    #[test]
-    fn test_explicit_tag_written_when_true() {
-        let temp_file = create_test_flac_file();
-        let path = &temp_file.path;
-
-        let meta_true = FlacMetadata {
-            title: "Explicit Track".to_string(),
-            artist: "Artist".to_string(),
-            album: "Album".to_string(),
-            explicit: Some(true),
-            ..Default::default()
-        };
-        apply_flac_tags(path, &meta_true).expect("apply_flac_tags failed");
-
-        let read_tag = metaflac::Tag::read_from_path(path).expect("Failed to read FLAC tag");
-        let comments = read_tag.vorbis_comments().expect("No vorbis comments");
-        let explicit_comments = comments
-            .get("EXPLICIT")
-            .expect("EXPLICIT tag should be written when explicit == true");
-        assert_eq!(explicit_comments, &vec!["1".to_string()]);
+            let read_tag = metaflac::Tag::read_from_path(path).expect("Failed to read FLAC tag");
+            let comments = read_tag.vorbis_comments().expect("No vorbis comments");
+            match expected {
+                None => assert!(
+                    comments.get("EXPLICIT").is_none(),
+                    "EXPLICIT tag should be omitted when explicit == {explicit:?}"
+                ),
+                Some(value) => assert_eq!(
+                    comments.get("EXPLICIT"),
+                    Some(&vec![value.to_string()]),
+                    "EXPLICIT tag should be written when explicit == {explicit:?}"
+                ),
+            }
+        }
     }
 
     #[test]
@@ -3420,70 +3394,52 @@ mod tests {
 
     /// LY-02: the derived UNSYNCEDLYRICS copy is the only thing that passes through
     /// the boundary header cleaner. LYRICS must stay byte-identical to the provider
-    /// payload, and UltraStar-style `-` / `#` lines must survive the cleanup.
+    /// payload, and UltraStar-style `-` / `#` lines must survive the cleanup. A
+    /// payload with no removable header keeps the plain timestamp stripping.
     #[test]
-    fn test_apply_flac_tags_cleans_unsynced_lyrics_header_only() {
-        let temp_file = create_test_flac_file();
-        let path = &temp_file.path;
+    fn test_apply_flac_tags_unsynced_lyrics_for_payloads() {
+        let cases = [
+            (
+                "[ti:Song]\n[by:Someone]\n[00:10.00] First verse\n[00:20.00]- gap marker\n[00:30.00] #BPM: 120",
+                "First verse\n- gap marker\n#BPM: 120",
+            ),
+            (
+                "[00:10.00] First verse\n[00:20.00] Second verse",
+                "First verse\nSecond verse",
+            ),
+        ];
 
-        let payload =
-            "[ti:Song]\n[by:Someone]\n[00:10.00] First verse\n[00:20.00]- gap marker\n[00:30.00] #BPM: 120";
-        let meta = FlacMetadata {
-            title: "Track".to_string(),
-            artist: "Artist".to_string(),
-            album: "Album".to_string(),
-            lyrics_lrc: Some(payload.to_string()),
-            ..Default::default()
-        };
+        for (payload, expected_unsynced) in cases {
+            let temp_file = create_test_flac_file();
+            let path = &temp_file.path;
 
-        apply_flac_tags(path, &meta).expect("apply_flac_tags failed");
+            let meta = FlacMetadata {
+                title: "Track".to_string(),
+                artist: "Artist".to_string(),
+                album: "Album".to_string(),
+                lyrics_lrc: Some(payload.to_string()),
+                ..Default::default()
+            };
 
-        let comments = metaflac::Tag::read_from_path(path)
-            .expect("Failed to read FLAC tag")
-            .vorbis_comments()
-            .expect("No vorbis comments")
-            .clone();
+            apply_flac_tags(path, &meta).expect("apply_flac_tags failed");
 
-        assert_eq!(
-            comments.get("LYRICS").map(|v| v.as_slice()),
-            Some([payload.to_string()].as_slice()),
-            "LYRICS must preserve the synced original verbatim"
-        );
-        assert_eq!(
-            comments.get("UNSYNCEDLYRICS").map(|v| v.as_slice()),
-            Some(["First verse\n- gap marker\n#BPM: 120".to_string()].as_slice()),
-            "only the id-tag header is removed; verses and metadata content stay"
-        );
-    }
+            let comments = metaflac::Tag::read_from_path(path)
+                .expect("Failed to read FLAC tag")
+                .vorbis_comments()
+                .expect("No vorbis comments")
+                .clone();
 
-    /// A payload with no removable header must produce the same UNSYNCEDLYRICS as
-    /// plain timestamp stripping did before LY-02.
-    #[test]
-    fn test_apply_flac_tags_keeps_unsynced_lyrics_when_no_header() {
-        let temp_file = create_test_flac_file();
-        let path = &temp_file.path;
-
-        let payload = "[00:10.00] First verse\n[00:20.00] Second verse";
-        let meta = FlacMetadata {
-            title: "Track".to_string(),
-            artist: "Artist".to_string(),
-            album: "Album".to_string(),
-            lyrics_lrc: Some(payload.to_string()),
-            ..Default::default()
-        };
-
-        apply_flac_tags(path, &meta).expect("apply_flac_tags failed");
-
-        let comments = metaflac::Tag::read_from_path(path)
-            .expect("Failed to read FLAC tag")
-            .vorbis_comments()
-            .expect("No vorbis comments")
-            .clone();
-
-        assert_eq!(
-            comments.get("UNSYNCEDLYRICS").map(|v| v.as_slice()),
-            Some(["First verse\nSecond verse".to_string()].as_slice())
-        );
+            assert_eq!(
+                comments.get("LYRICS").map(|v| v.as_slice()),
+                Some([payload.to_string()].as_slice()),
+                "LYRICS must preserve the synced original verbatim for {payload:?}"
+            );
+            assert_eq!(
+                comments.get("UNSYNCEDLYRICS").map(|v| v.as_slice()),
+                Some([expected_unsynced.to_string()].as_slice()),
+                "UNSYNCEDLYRICS mismatch for {payload:?}"
+            );
+        }
     }
 
     #[test]
@@ -3602,158 +3558,109 @@ mod tests {
     }
 
     #[test]
-    fn test_compilation_various_artists_emitted() {
-        let temp_file = create_test_flac_file();
-        let path = &temp_file.path;
-
-        let meta = FlacMetadata {
-            title: "Track from Compilation".to_string(),
-            artist: "Soloist Artist".to_string(),
-            album: "Top Hits 2024".to_string(),
-            compilation: Some(true),
-            album_artist: None, // Unset: should automatically emit "Various Artists"
-            ..Default::default()
-        };
-
-        let ver =
-            apply_and_verify_flac_tags(path, &meta).expect("apply_and_verify_flac_tags failed");
-        assert!(ver.tags_match, "Tags must match: {:?}", ver.mismatches);
-
-        let read_tag = metaflac::Tag::read_from_path(path).expect("Failed to read FLAC tag");
-        let comments = read_tag.vorbis_comments().expect("No vorbis comments");
-
-        assert_eq!(
-            comments.get("ALBUMARTIST"),
-            Some(&vec!["Various Artists".to_string()])
-        );
-        assert_eq!(comments.get("COMPILATION"), Some(&vec!["1".to_string()]));
-        assert_eq!(
-            comments.get("ARTIST"),
-            Some(&vec!["Soloist Artist".to_string()])
-        );
-    }
-
-    #[test]
-    fn test_compilation_with_compiler_artist_preserved() {
-        let temp_file = create_test_flac_file();
-        let path = &temp_file.path;
-
-        let meta = FlacMetadata {
-            title: "Misirlou".to_string(),
-            artist: "Dick Dale".to_string(),
-            album: "Pulp Fiction Soundtrack".to_string(),
-            compilation: Some(true),
-            album_artist: Some("Various Artists".to_string()),
-            ..Default::default()
-        };
-
-        let ver =
-            apply_and_verify_flac_tags(path, &meta).expect("apply_and_verify_flac_tags failed");
-        assert!(ver.tags_match, "Tags must match: {:?}", ver.mismatches);
-
-        let read_tag = metaflac::Tag::read_from_path(path).expect("Failed to read FLAC tag");
-        let comments = read_tag.vorbis_comments().expect("No vorbis comments");
-
-        assert_eq!(
-            comments.get("ALBUMARTIST"),
-            Some(&vec!["Various Artists".to_string()])
-        );
-        assert_eq!(comments.get("COMPILATION"), Some(&vec!["1".to_string()]));
-        assert_eq!(comments.get("ARTIST"), Some(&vec!["Dick Dale".to_string()]));
-    }
-
-    #[test]
-    fn test_mono_artist_album_artist_preserved_no_compilation() {
-        let temp_file = create_test_flac_file();
-        let path = &temp_file.path;
-
-        let meta = FlacMetadata {
-            title: "Time".to_string(),
-            artist: "Pink Floyd".to_string(),
-            album: "The Dark Side of the Moon".to_string(),
-            album_artist: Some("Pink Floyd".to_string()),
-            compilation: None,
-            ..Default::default()
-        };
-
-        let ver =
-            apply_and_verify_flac_tags(path, &meta).expect("apply_and_verify_flac_tags failed");
-        assert!(ver.tags_match, "Tags must match: {:?}", ver.mismatches);
-
-        let read_tag = metaflac::Tag::read_from_path(path).expect("Failed to read FLAC tag");
-        let comments = read_tag.vorbis_comments().expect("No vorbis comments");
-
-        assert_eq!(
-            comments.get("ALBUMARTIST"),
-            Some(&vec!["Pink Floyd".to_string()])
-        );
-        assert!(
-            comments.get("COMPILATION").is_none(),
-            "COMPILATION tag must NOT be present on mono-artist album"
-        );
-        assert_eq!(
-            comments.get("ARTIST"),
-            Some(&vec!["Pink Floyd".to_string()])
-        );
-    }
-
-    #[test]
-    fn test_unify_album_compilation_metadata_multi_artist() {
-        let mut tracks = vec![
-            FlacMetadata {
-                title: "Track 1".to_string(),
-                artist: "Artist A".to_string(),
-                album: "Unified Hits".to_string(),
-                album_artist: None,
-                compilation: None,
-                ..Default::default()
-            },
-            FlacMetadata {
-                title: "Track 2".to_string(),
-                artist: "Artist B".to_string(),
-                album: "Unified Hits".to_string(),
-                album_artist: None,
-                compilation: None,
-                ..Default::default()
-            },
+    fn test_album_artist_and_compilation_tag_matrix() {
+        // (album_artist, compilation, artist) -> (ALBUMARTIST, COMPILATION)
+        let cases = [
+            (
+                None,
+                Some(true),
+                "Soloist Artist",
+                "Various Artists",
+                Some("1"),
+            ),
+            (
+                Some("Various Artists"),
+                Some(true),
+                "Dick Dale",
+                "Various Artists",
+                Some("1"),
+            ),
+            (Some("Pink Floyd"), None, "Pink Floyd", "Pink Floyd", None),
         ];
 
-        assert!(detect_album_is_compilation(&tracks));
-        unify_album_compilation_metadata(&mut tracks, None);
+        for (album_artist, compilation, artist, expected_album_artist, expected_compilation) in
+            cases
+        {
+            let temp_file = create_test_flac_file();
+            let path = &temp_file.path;
 
-        for t in &tracks {
-            assert_eq!(t.compilation, Some(true));
-            assert_eq!(t.album_artist, Some("Various Artists".to_string()));
+            let meta = FlacMetadata {
+                title: "Track".to_string(),
+                artist: artist.to_string(),
+                album: "Album".to_string(),
+                compilation,
+                album_artist: album_artist.map(str::to_string),
+                ..Default::default()
+            };
+
+            let ver =
+                apply_and_verify_flac_tags(path, &meta).expect("apply_and_verify_flac_tags failed");
+            assert!(ver.tags_match, "Tags must match: {:?}", ver.mismatches);
+
+            let read_tag = metaflac::Tag::read_from_path(path).expect("Failed to read FLAC tag");
+            let comments = read_tag.vorbis_comments().expect("No vorbis comments");
+
+            assert_eq!(
+                comments.get("ALBUMARTIST"),
+                Some(&vec![expected_album_artist.to_string()]),
+                "ALBUMARTIST mismatch for album_artist={album_artist:?} compilation={compilation:?}"
+            );
+            match expected_compilation {
+                Some(value) => assert_eq!(
+                    comments.get("COMPILATION"),
+                    Some(&vec![value.to_string()]),
+                    "COMPILATION mismatch for album_artist={album_artist:?} compilation={compilation:?}"
+                ),
+                None => assert!(
+                    comments.get("COMPILATION").is_none(),
+                    "COMPILATION tag must NOT be present on mono-artist album"
+                ),
+            }
+            assert_eq!(
+                comments.get("ARTIST"),
+                Some(&vec![artist.to_string()]),
+                "ARTIST must be preserved"
+            );
         }
     }
 
     #[test]
-    fn test_unify_album_compilation_metadata_mono_artist() {
-        let mut tracks = vec![
-            FlacMetadata {
-                title: "Track 1".to_string(),
-                artist: "Solo Artist".to_string(),
-                album: "Solo Album".to_string(),
-                album_artist: None,
-                compilation: None,
-                ..Default::default()
-            },
-            FlacMetadata {
-                title: "Track 2".to_string(),
-                artist: "Solo Artist".to_string(),
-                album: "Solo Album".to_string(),
-                album_artist: None,
-                compilation: None,
-                ..Default::default()
-            },
+    fn test_unify_album_compilation_metadata_by_artist_set() {
+        // (artists, is_compilation) -> expected album_artist
+        let cases: [(&[&str], bool, &str); 2] = [
+            (&["Artist A", "Artist B"], true, "Various Artists"),
+            (&["Solo Artist", "Solo Artist"], false, "Solo Artist"),
         ];
 
-        assert!(!detect_album_is_compilation(&tracks));
-        unify_album_compilation_metadata(&mut tracks, None);
+        for (artists, is_compilation, expected_album_artist) in cases {
+            let mut tracks: Vec<FlacMetadata> = artists
+                .iter()
+                .enumerate()
+                .map(|(i, artist)| FlacMetadata {
+                    title: format!("Track {}", i + 1),
+                    artist: artist.to_string(),
+                    album: "Album".to_string(),
+                    album_artist: None,
+                    compilation: None,
+                    ..Default::default()
+                })
+                .collect();
 
-        for t in &tracks {
-            assert_ne!(t.compilation, Some(true));
-            assert_eq!(t.album_artist, Some("Solo Artist".to_string()));
+            assert_eq!(
+                detect_album_is_compilation(&tracks),
+                is_compilation,
+                "detect_album_is_compilation mismatch for artists {artists:?}"
+            );
+            unify_album_compilation_metadata(&mut tracks, None);
+
+            for t in &tracks {
+                if is_compilation {
+                    assert_eq!(t.compilation, Some(true));
+                } else {
+                    assert_ne!(t.compilation, Some(true));
+                }
+                assert_eq!(t.album_artist, Some(expected_album_artist.to_string()));
+            }
         }
     }
 

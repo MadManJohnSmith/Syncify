@@ -2075,13 +2075,27 @@ mod tests {
         assert_eq!(clean_title("Apologize"), "apologize");
     }
 
-    /// #515: en CJK no hay espacios que separen palabras; un ideograma suelto
-    /// dentro de uno más largo tampoco casa porque el carácter vecino es
-    /// alfanumérico.
+    /// #515: la contención solo casa en límites de palabra. En latín "Love" no
+    /// casa con "Lovely" ni "One" con "Someone"; en CJK no hay espacios que
+    /// separen palabras, pero un ideograma suelto dentro de uno más largo
+    /// tampoco casa porque el carácter vecino es alfanumérico.
     #[test]
-    fn test_title_matches_rejects_cjk_containment_inside_a_longer_title() {
-        assert!(!title_matches("愛", "愛情"));
-        assert!(!title_matches("愛情", "愛"));
+    fn test_title_matches_rejects_containment_inside_a_longer_title() {
+        let rejections = [
+            ("Love", "Lovely"),
+            ("Lovely", "Love"),
+            ("One", "Someone"),
+            ("Someone", "One"),
+            ("愛", "愛情"),
+            ("愛情", "愛"),
+        ];
+
+        for (expected, candidate) in rejections {
+            assert!(
+                !title_matches(expected, candidate),
+                "{expected:?} no debe casar por contención con {candidate:?}"
+            );
+        }
     }
 
     #[test]

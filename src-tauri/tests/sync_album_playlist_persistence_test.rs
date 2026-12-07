@@ -64,8 +64,34 @@ async fn create_test_account(
     (service_id, account_id)
 }
 
+#[derive(Clone, Copy)]
+enum PersistenceScenario {
+    Album,
+    Playlist,
+    SharedTrackDedup,
+}
+
+/// Un solo test por tabla de escenarios: cada caso conserva sus datos y sus
+/// aserciones de persistencia (hijos en library_entries/playlist_tracks y dedup
+/// de una pista compartida entre álbum y playlist).
 #[tokio::test]
-async fn test_clean_db_sync_album_persists_child_tracks_in_library() {
+async fn test_sync_album_and_playlist_persistence_table() {
+    let cases = [
+        PersistenceScenario::Album,
+        PersistenceScenario::Playlist,
+        PersistenceScenario::SharedTrackDedup,
+    ];
+
+    for scenario in cases {
+        match scenario {
+            PersistenceScenario::Album => scenario_album_persists_child_tracks().await,
+            PersistenceScenario::Playlist => scenario_playlist_persists_child_tracks().await,
+            PersistenceScenario::SharedTrackDedup => scenario_shared_track_deduplication().await,
+        }
+    }
+}
+
+async fn scenario_album_persists_child_tracks() {
     let pool = setup_test_db().await;
     let (service_id, account_id) =
         create_test_account(&pool, "qobuz", "album_sync@test.local").await;
@@ -198,8 +224,7 @@ async fn test_clean_db_sync_album_persists_child_tracks_in_library() {
     assert_eq!(library_tracks[0].4.as_deref(), Some("qobuz"));
 }
 
-#[tokio::test]
-async fn test_clean_db_sync_playlist_persists_child_tracks_in_library_and_playlist_tracks() {
+async fn scenario_playlist_persists_child_tracks() {
     let pool = setup_test_db().await;
     let (service_id, account_id) =
         create_test_account(&pool, "spotify", "playlist_sync@test.local").await;
@@ -316,8 +341,7 @@ async fn test_clean_db_sync_playlist_persists_child_tracks_in_library_and_playli
     assert_eq!(pl_items[2].2, "Bohemian Rhapsody");
 }
 
-#[tokio::test]
-async fn test_album_and_playlist_sharing_track_deduplication() {
+async fn scenario_shared_track_deduplication() {
     let pool = setup_test_db().await;
     let (service_id, account_id) =
         create_test_account(&pool, "tidal", "shared_tracks@test.local").await;

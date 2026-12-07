@@ -129,7 +129,7 @@ async fn setup_test_context() -> (tauri::App<tauri::test::MockRuntime>, SqlitePo
 // =========================================================================
 
 #[tokio::test]
-async fn test_lyrics_import_path_traversal_rejected() {
+async fn test_lyrics_import_unauthorized_paths_rejected() {
     let (app, _pool, track_id) = setup_test_context().await;
     let app_state = app.state::<AppState>();
     let test_dir = resolve_writable_test_dir("lyrics_traversal");
@@ -138,19 +138,34 @@ async fn test_lyrics_import_path_traversal_rejected() {
     // STRING crudo (superficie real de IPC), sin prefijo verbatim: sobre
     // `\\?\` el parseo de components() no clasifica los `..` como ParentDir.
     let base = render_ipc_string(&test_dir);
-    let traversal_cases = [
-        format!("{base}/../.bashrc"),
-        format!("{base}/../../etc/passwd"),
-        format!("{base}/sub/../../.ssh/id_rsa.txt"),
+    // (ruta, ¿puede fallar por no existir antes de mirar el sandbox?)
+    let cases = [
+        (format!("{base}/../.bashrc"), false),
+        (format!("{base}/../../etc/passwd"), false),
+        (format!("{base}/sub/../../.ssh/id_rsa.txt"), false),
+        ("/etc/passwd".to_string(), true),
+        ("/etc/shadow.txt".to_string(), true),
+        ("/etc/hosts.lrc".to_string(), true),
+        ("/var/log/syslog.txt".to_string(), true),
+        ("/dev/random.txt".to_string(), true),
+        ("/proc/cpuinfo.txt".to_string(), true),
+        (format!("{base}/no_existe.lrc"), true),
     ];
 
-    for path in traversal_cases {
+    for (path, may_be_missing) in cases {
         let res = import_lyrics_file(app_state.clone(), track_id, path.clone()).await;
-        assert!(res.is_err(), "Path traversal '{}' must be rejected", path);
+        assert!(
+            res.is_err(),
+            "Unauthorized path '{}' must be rejected",
+            path
+        );
         let err = res.unwrap_err();
         assert!(
-            err.contains("sandbox violation") || err.contains("Acceso denegado"),
-            "Error must indicate sandbox violation: {}",
+            err.contains("sandbox violation")
+                || err.contains("Acceso denegado")
+                || (may_be_missing && err.contains("no existe")),
+            "Expected confinement rejection for '{}', got: {}",
+            path,
             err
         );
     }
@@ -234,39 +249,6 @@ async fn test_lyrics_import_oversized_file_rejected() {
 }
 
 #[tokio::test]
-async fn test_lyrics_import_unauthorized_system_paths_rejected() {
-    let (app, _pool, track_id) = setup_test_context().await;
-    let app_state = app.state::<AppState>();
-
-    let sensitive_paths = [
-        "/etc/passwd",
-        "/etc/shadow.txt",
-        "/etc/hosts.lrc",
-        "/var/log/syslog.txt",
-        "/dev/random.txt",
-        "/proc/cpuinfo.txt",
-    ];
-
-    for path in sensitive_paths {
-        let res = import_lyrics_file(app_state.clone(), track_id, path.to_string()).await;
-        assert!(
-            res.is_err(),
-            "Access to system sensitive path '{}' must be rejected",
-            path
-        );
-        let err = res.unwrap_err();
-        assert!(
-            err.contains("sandbox violation")
-                || err.contains("Acceso denegado")
-                || err.contains("no existe"),
-            "Expected confinement rejection for '{}', got: {}",
-            path,
-            err
-        );
-    }
-}
-
-#[tokio::test]
 async fn test_lyrics_import_legitimate_files_succeed() {
     let (app, _pool, track_id) = setup_test_context().await;
     let app_state = app.state::<AppState>();
@@ -323,14 +305,15 @@ async fn test_lyrics_import_legitimate_files_succeed() {
 // =========================================================================
 
 #[test]
-fn test_m3u_write_relative_and_traversal_paths_rejected() {
+fn test_m3u_write_unauthorized_destinations_rejected() {
     let test_dir = resolve_writable_test_dir("m3u_traversal");
     let _guard = TestDirGuard(test_dir.clone());
 
     // STRING crudo (superficie real de IPC), sin prefijo verbatim: sobre
     // `\\?\` el parseo de components() no clasifica los `..` como ParentDir.
     let base = render_ipc_string(&test_dir);
-    let invalid_cases = vec![
+    let cases = [
+        // Relativas y traversals.
         "playlist.m3u".to_string(),
         "./playlist.m3u".to_string(),
         "../playlist.m3u".to_string(),
@@ -339,10 +322,15 @@ fn test_m3u_write_relative_and_traversal_paths_rejected() {
         "   ".to_string(),
         format!("{base}/../escape.m3u"),
         format!("{base}/../../etc/cron.m3u"),
+        // Destinos absolutos fuera de los directorios del usuario.
+        "/etc/malicious.m3u".to_string(),
+        "/etc/cron.d/test.m3u8".to_string(),
+        "/var/log/test.m3u".to_string(),
+        "/tmp/outside_user_dirs.m3u".to_string(),
     ];
 
-    for path in &invalid_cases {
-        let res = write_m3u_to_disk(path, "#EXTM3U\n#EXTINF:100,Test\n/song.flac");
+    for path in cases {
+        let res = write_m3u_to_disk(&path, "#EXTM3U\n#EXTINF:100,Test\n/song.flac");
         assert!(
             res.is_err(),
             "Path '{}' must be rejected by write_m3u_to_disk",
@@ -392,32 +380,6 @@ fn test_m3u_write_invalid_extensions_rejected() {
 }
 
 #[test]
-fn test_m3u_write_unauthorized_destinations_rejected() {
-    let sensitive_cases = [
-        "/etc/malicious.m3u",
-        "/etc/cron.d/test.m3u8",
-        "/var/log/test.m3u",
-        "/tmp/outside_user_dirs.m3u",
-    ];
-
-    for path in sensitive_cases {
-        let res = write_m3u_to_disk(path, "#EXTM3U\n");
-        assert!(
-            res.is_err(),
-            "Destination '{}' outside authorized user directories must be rejected",
-            path
-        );
-        let err = res.unwrap_err();
-        assert!(
-            err.contains("sandbox violation") || err.contains("Acceso denegado"),
-            "Expected sandbox violation for '{}', got: {}",
-            path,
-            err
-        );
-    }
-}
-
-#[test]
 fn test_m3u_write_legitimate_files_succeed() {
     let test_dir = resolve_writable_test_dir("m3u_legitimate");
     let _guard = TestDirGuard(test_dir.clone());
@@ -450,7 +412,7 @@ fn test_m3u_write_legitimate_files_succeed() {
 // =========================================================================
 
 #[tokio::test]
-async fn test_backup_export_relative_and_traversal_paths_rejected() {
+async fn test_backup_export_unauthorized_destinations_rejected() {
     let (app, _pool, _track_id) = setup_test_context().await;
     let app_state = app.state::<AppState>();
     let test_dir = resolve_writable_test_dir("backup_traversal");
@@ -459,7 +421,8 @@ async fn test_backup_export_relative_and_traversal_paths_rejected() {
     // STRING crudo (superficie real de IPC), sin prefijo verbatim: sobre
     // `\\?\` el parseo de components() no clasifica los `..` como ParentDir.
     let base = render_ipc_string(&test_dir);
-    let invalid_cases = vec![
+    let cases = [
+        // Relativas y traversals.
         "backup.json".to_string(),
         "./backup.json".to_string(),
         "../backup.json".to_string(),
@@ -468,9 +431,13 @@ async fn test_backup_export_relative_and_traversal_paths_rejected() {
         "   ".to_string(),
         format!("{base}/../escape.json"),
         format!("{base}/../../etc/backup.json"),
+        // Destinos absolutos fuera de los directorios del usuario.
+        "/etc/backup.json".to_string(),
+        "/var/backups/backup.json".to_string(),
+        "/tmp/unconfined_backup.json".to_string(),
     ];
 
-    for path in invalid_cases {
+    for path in cases {
         let res = export_library(app_state.clone(), Some(path.clone())).await;
         assert!(
             res.is_err(),
@@ -517,34 +484,6 @@ async fn test_backup_export_invalid_extensions_rejected() {
             err.contains("sandbox violation") || err.contains("Acceso denegado"),
             "Expected sandbox violation for '{}', got: {}",
             file_name,
-            err
-        );
-    }
-}
-
-#[tokio::test]
-async fn test_backup_export_unauthorized_destinations_rejected() {
-    let (app, _pool, _track_id) = setup_test_context().await;
-    let app_state = app.state::<AppState>();
-
-    let sensitive_cases = [
-        "/etc/backup.json",
-        "/var/backups/backup.json",
-        "/tmp/unconfined_backup.json",
-    ];
-
-    for path in sensitive_cases {
-        let res = export_library(app_state.clone(), Some(path.to_string())).await;
-        assert!(
-            res.is_err(),
-            "Destination '{}' outside authorized user directories must be rejected",
-            path
-        );
-        let err = res.unwrap_err();
-        assert!(
-            err.contains("sandbox violation") || err.contains("Acceso denegado"),
-            "Expected sandbox violation for '{}', got: {}",
-            path,
             err
         );
     }
