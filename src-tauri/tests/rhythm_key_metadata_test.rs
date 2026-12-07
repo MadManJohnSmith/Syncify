@@ -268,17 +268,16 @@ async fn test_dsp_acoustic_feature_analysis_camelot_and_energy() {
     assert!(result.bpm.is_some(), "BPM must be detected");
     let bpm = result.bpm.unwrap();
     assert!(
-        (bpm as i32 - 120).abs() <= 3,
-        "Detected BPM {} should be near 120",
+        (119..=121).contains(&bpm),
+        "Detected BPM {} should be within 1 BPM of 120",
         bpm
     );
 
     assert!(result.key.is_some(), "Harmonic key must be detected");
     let key = result.key.unwrap();
-    assert!(
-        key == "8A" || key == "11B" || key.ends_with('A') || key.ends_with('B'),
-        "Key '{}' should be valid Camelot notation",
-        key
+    assert_eq!(
+        key, "8A",
+        "An A minor chord must map to 8A in Camelot notation"
     );
 
     assert!(result.energy.is_some(), "Energy must be estimated");

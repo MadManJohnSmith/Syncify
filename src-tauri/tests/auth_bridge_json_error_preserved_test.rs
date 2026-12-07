@@ -13,38 +13,44 @@
 
 use syncify_tauri_lib::commands::{parse_auth_bridge_output, AUTH_BRIDGE_TIMEOUT_SECS};
 
+/// Tabla de payloads del puente de auth: `success`, `error` y
+/// `verification_url` deben llegar íntegros al caller aunque el proceso salga
+/// con código distinto de cero. El segundo payload es exactamente el que
+/// produce `handle_tidal` cuando el escritorio no abre el navegador (R2): el
+/// usuario necesita la URL para terminar a mano.
 #[test]
-fn json_error_survives_non_zero_exit_code() {
-    // `json_response(False, error=...)` escribe esto y sale con 1.
-    let stdout = r#"{"success": false, "error": "MissingTidalCredentialsError: TIDAL_CLIENT_ID is required"}"#;
+fn auth_bridge_payloads_reach_the_caller() {
+    let cases = [
+        (
+            // `json_response(False, error=...)` escribe esto y sale con 1.
+            r#"{"success": false, "error": "MissingTidalCredentialsError: TIDAL_CLIENT_ID is required"}"#,
+            false,
+            Some("MissingTidalCredentialsError: TIDAL_CLIENT_ID is required"),
+            None,
+        ),
+        (
+            r#"{"success": false, "data": {"verification_url": "https://link.tidal.com/ABC123"}, "error": "No se pudo abrir el navegador automaticamente. Abre esta URL para conectar Tidal: https://link.tidal.com/ABC123"}"#,
+            false,
+            Some(
+                "No se pudo abrir el navegador automaticamente. Abre esta URL para conectar Tidal: https://link.tidal.com/ABC123",
+            ),
+            Some("https://link.tidal.com/ABC123"),
+        ),
+    ];
 
-    let result = parse_auth_bridge_output("tidal", stdout, "", false, Some(1));
+    for (stdout, expected_success, expected_error, expected_url) in cases {
+        let auth_result = parse_auth_bridge_output("tidal", stdout, "", false, Some(1))
+            .expect("el JSON de error debe deserializarse, no descartarse");
 
-    let auth_result = result.expect("el JSON de error debe deserializarse, no descartarse");
-    assert!(!auth_result.success);
-    assert_eq!(
-        auth_result.error.as_deref(),
-        Some("MissingTidalCredentialsError: TIDAL_CLIENT_ID is required")
-    );
-}
-
-#[test]
-fn verification_url_reaches_the_caller_on_failed_tidal_login() {
-    // Exactamente el payload que produce `handle_tidal` cuando el escritorio no
-    // abre el navegador (R2): el usuario necesita la URL para terminar a mano.
-    let stdout = r#"{"success": false, "data": {"verification_url": "https://link.tidal.com/ABC123"}, "error": "No se pudo abrir el navegador automaticamente. Abre esta URL para conectar Tidal: https://link.tidal.com/ABC123"}"#;
-
-    let auth_result = parse_auth_bridge_output("tidal", stdout, "", false, Some(1))
-        .expect("el JSON de error debe deserializarse");
-
-    assert!(!auth_result.success);
-    let url = auth_result
-        .data
-        .as_ref()
-        .and_then(|d| d.get("verification_url"))
-        .and_then(|v| v.as_str())
-        .expect("la URL de verificación debe viajar en data");
-    assert_eq!(url, "https://link.tidal.com/ABC123");
+        assert_eq!(auth_result.success, expected_success);
+        assert_eq!(auth_result.error.as_deref(), expected_error);
+        let url = auth_result
+            .data
+            .as_ref()
+            .and_then(|d| d.get("verification_url"))
+            .and_then(|v| v.as_str());
+        assert_eq!(url, expected_url);
+    }
 }
 
 #[test]

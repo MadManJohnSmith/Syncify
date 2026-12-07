@@ -199,40 +199,33 @@ async fn test_partial_import_keeps_the_declared_release_total() {
     assert_eq!(local, Some(3), "BD-5: the imported count is tracked apart");
 }
 
+/// BD-5: `None` y `Some(0)` significan «no declarado»; en ambos casos el
+/// total se deriva de las pistas importadas.
 #[tokio::test]
-async fn test_album_without_declared_total_still_derives_it() {
-    let pool = setup_test_db().await;
-    let album = seed_album(&pool, "Undeclared Album", None, 0).await;
+async fn test_undeclared_album_total_still_derives_it() {
+    let cases = [
+        (
+            None,
+            "an album that never declared a total still derives it from its tracks",
+        ),
+        (
+            Some(0),
+            "zero means 'not declared', the derived total must follow every insert",
+        ),
+    ];
 
-    for n in 1..=3 {
-        seed_mirrored_track(&pool, &format!("Undeclared {}", n), Some(album)).await;
+    for (declared, reason) in cases {
+        let pool = setup_test_db().await;
+        let album = seed_album(&pool, "Undeclared Album", declared, 0).await;
+
+        for n in 1..=3 {
+            seed_mirrored_track(&pool, &format!("Undeclared {}", n), Some(album)).await;
+        }
+
+        let (total, local) = album_totals(&pool, album).await;
+        assert_eq!(total, Some(3), "BD-5: {reason}");
+        assert_eq!(local, Some(3));
     }
-
-    let (total, local) = album_totals(&pool, album).await;
-    assert_eq!(
-        total,
-        Some(3),
-        "BD-5: an album that never declared a total still derives it from its tracks"
-    );
-    assert_eq!(local, Some(3));
-}
-
-#[tokio::test]
-async fn test_album_with_zero_total_still_derives_it() {
-    let pool = setup_test_db().await;
-    let album = seed_album(&pool, "Zero Album", Some(0), 0).await;
-
-    for n in 1..=3 {
-        seed_mirrored_track(&pool, &format!("Zero {}", n), Some(album)).await;
-    }
-
-    let (total, local) = album_totals(&pool, album).await;
-    assert_eq!(
-        total,
-        Some(3),
-        "BD-5: zero means 'not declared', the derived total must follow every insert"
-    );
-    assert_eq!(local, Some(3));
 }
 
 #[tokio::test]

@@ -119,44 +119,124 @@ async fn seed_test_catalog(pool: &SqlitePool) {
         .unwrap();
 }
 
+/// Reglas JSON -> conteo esperado sobre el mismo catálogo sembrado. Agrupa
+/// las reglas combinadas v1, los campos nuevos v2 y los grupos anidados con su
+/// precedencia: solo cambian las reglas y el conteo.
 #[tokio::test]
-async fn test_preview_smart_playlist_combined_rules() {
+async fn test_preview_rule_tables_count_on_seeded_catalog() {
     let pool = create_test_db().await;
     seed_test_catalog(&pool).await;
+    seed_v2_fields(&pool).await;
 
-    // Combined: Genre contains "Rock" AND Quality is "lossless" -> Bohemian Rhapsody (1 track)
-    let rules_rock_lossless = r#"[
-        {"field":"genre","operator":"contains","value":"Rock"},
-        {"field":"quality","operator":"is","value":"lossless"}
-    ]"#;
-    let count = preview_smart_playlist_count_core(&pool, rules_rock_lossless)
-        .await
-        .expect("Preview combined count");
-    assert_eq!(count, 1, "Expected exactly 1 rock lossless track");
+    // (reglas JSON, conteo esperado, descripción)
+    let cases = [
+        // Combinadas v1: Rock AND lossless -> Bohemian Rhapsody.
+        (
+            r#"[
+                {"field":"genre","operator":"contains","value":"Rock"},
+                {"field":"quality","operator":"is","value":"lossless"}
+            ]"#,
+            1,
+            "Expected exactly 1 rock lossless track",
+        ),
+        // Combinadas v1: Rock AND year < 1980 AND hires -> Love of My Life.
+        (
+            r#"[
+                {"field":"genre","operator":"contains","value":"Rock"},
+                {"field":"year","operator":"lessThan","value":"1980"},
+                {"field":"quality","operator":"is","value":"hires"}
+            ]"#,
+            1,
+            "Expected 1 track for complex query",
+        ),
+        // Combinadas v1 sin coincidencias.
+        (
+            r#"[
+                {"field":"genre","operator":"contains","value":"Rock"},
+                {"field":"year","operator":"greaterThan","value":"2010"}
+            ]"#,
+            0,
+            "Expected 0 tracks for non-matching combination",
+        ),
+        // Campos nuevos v2.
+        (
+            r#"{"version":2,"rules":[{"field":"album","operator":"contains","value":"thriller"}]}"#,
+            1,
+            "álbum Thriller es la pista 4",
+        ),
+        (
+            r#"{"version":2,"rules":[{"field":"duration","operator":"lessThan","value":200}]}"#,
+            1,
+            "menos de 200 s es la pista 2",
+        ),
+        (
+            r#"{"version":2,"rules":[{"field":"playCount","operator":"greaterThan","value":10}]}"#,
+            2,
+            "más de 10 reproducciones: 1 y 3",
+        ),
+        (
+            r#"{"version":2,"rules":[{"field":"lastPlayed","operator":"greaterThanOrEqual","value":"2026-11-15"}]}"#,
+            1,
+            "último play reciente: pista 3",
+        ),
+        (
+            r#"{"version":2,"rules":[{"field":"favorite","operator":"is","value":"true"}]}"#,
+            2,
+            "favoritas: pistas 1 y 3",
+        ),
+        (
+            r#"{"version":2,"rules":[{"field":"downloaded","operator":"is","value":"true"}]}"#,
+            2,
+            "descargadas: pistas 1 y 4",
+        ),
+        (
+            r#"{"version":2,"rules":[{"field":"downloaded","operator":"isNot","value":"true"}]}"#,
+            2,
+            "sin descarga: pistas 2 y 3",
+        ),
+        // Grupos anidados: (Rock AND 1975) OR (Electronic AND playCount > 10) -> 1, 2 y 3.
+        (
+            r#"{
+                "version": 2,
+                "rules": [
+                    {"match": "all", "rules": [
+                        {"field": "genre", "operator": "contains", "value": "Rock"},
+                        {"field": "year", "operator": "is", "value": "1975"}
+                    ]},
+                    {"match": "all", "rules": [
+                        {"field": "genre", "operator": "is", "value": "Electronic"},
+                        {"field": "playCount", "operator": "greaterThan", "value": 10}
+                    ]}
+                ],
+                "match": "any"
+            }"#,
+            3,
+            "OR de dos AND anidados",
+        ),
+        // Precedencia: Rock AND (hires OR año 2001) -> sólo pista 2. Un AND/OR
+        // plano mal agrupado también incluiría la pista 3 (2001).
+        (
+            r#"{
+                "version": 2,
+                "rules": [
+                    {"field": "genre", "operator": "contains", "value": "Rock"},
+                    {"match": "any", "rules": [
+                        {"field": "quality", "operator": "is", "value": "hires"},
+                        {"field": "year", "operator": "is", "value": "2001"}
+                    ]}
+                ]
+            }"#,
+            1,
+            "los paréntesis del grupo OR deben respetarse",
+        ),
+    ];
 
-    // Combined: Genre contains "Rock" AND Year < 1980 AND Quality is "hires" -> Love of My Life (1 track)
-    let rules_complex = r#"[
-        {"field":"genre","operator":"contains","value":"Rock"},
-        {"field":"year","operator":"lessThan","value":"1980"},
-        {"field":"quality","operator":"is","value":"hires"}
-    ]"#;
-    let count_complex = preview_smart_playlist_count_core(&pool, rules_complex)
-        .await
-        .expect("Preview complex count");
-    assert_eq!(count_complex, 1, "Expected 1 track for complex query");
-
-    // Combined with no match
-    let rules_no_match = r#"[
-        {"field":"genre","operator":"contains","value":"Rock"},
-        {"field":"year","operator":"greaterThan","value":"2010"}
-    ]"#;
-    let count_none = preview_smart_playlist_count_core(&pool, rules_no_match)
-        .await
-        .expect("Preview no match count");
-    assert_eq!(
-        count_none, 0,
-        "Expected 0 tracks for non-matching combination"
-    );
+    for (rules, expected, case) in cases {
+        let count = preview_smart_playlist_count_core(&pool, rules)
+            .await
+            .unwrap_or_else(|err| panic!("preview falló en '{case}': {err}"));
+        assert_eq!(count, expected, "caso '{case}'");
+    }
 }
 
 async fn seed_lyrics_coverage(pool: &SqlitePool) {
@@ -275,104 +355,6 @@ async fn seed_v2_fields(pool: &SqlitePool) {
         .execute(pool)
         .await
         .unwrap();
-}
-
-#[tokio::test]
-async fn test_v2_new_fields_filter() {
-    let pool = create_test_db().await;
-    seed_test_catalog(&pool).await;
-    seed_v2_fields(&pool).await;
-
-    async fn count(pool: &SqlitePool, rules: &str) -> i64 {
-        preview_smart_playlist_count_core(pool, rules)
-            .await
-            .expect("v2 preview count")
-    }
-
-    let album =
-        r#"{"version":2,"rules":[{"field":"album","operator":"contains","value":"thriller"}]}"#;
-    assert_eq!(count(&pool, album).await, 1, "álbum Thriller es la pista 4");
-
-    let short = r#"{"version":2,"rules":[{"field":"duration","operator":"lessThan","value":200}]}"#;
-    assert_eq!(count(&pool, short).await, 1, "menos de 200 s es la pista 2");
-
-    let plays =
-        r#"{"version":2,"rules":[{"field":"playCount","operator":"greaterThan","value":10}]}"#;
-    assert_eq!(
-        count(&pool, plays).await,
-        2,
-        "más de 10 reproducciones: 1 y 3"
-    );
-
-    let recent = r#"{"version":2,"rules":[{"field":"lastPlayed","operator":"greaterThanOrEqual","value":"2026-11-15"}]}"#;
-    assert_eq!(
-        count(&pool, recent).await,
-        1,
-        "último play reciente: pista 3"
-    );
-
-    let favorite = r#"{"version":2,"rules":[{"field":"favorite","operator":"is","value":"true"}]}"#;
-    assert_eq!(count(&pool, favorite).await, 2, "favoritas: pistas 1 y 3");
-
-    let downloaded =
-        r#"{"version":2,"rules":[{"field":"downloaded","operator":"is","value":"true"}]}"#;
-    assert_eq!(
-        count(&pool, downloaded).await,
-        2,
-        "descargadas: pistas 1 y 4"
-    );
-
-    let not_downloaded =
-        r#"{"version":2,"rules":[{"field":"downloaded","operator":"isNot","value":"true"}]}"#;
-    assert_eq!(
-        count(&pool, not_downloaded).await,
-        2,
-        "sin descarga: pistas 2 y 3"
-    );
-}
-
-#[tokio::test]
-async fn test_v2_nested_groups_and_precedence() {
-    let pool = create_test_db().await;
-    seed_test_catalog(&pool).await;
-    seed_v2_fields(&pool).await;
-
-    // (Rock AND 1975) OR (Electronic AND playCount > 10) -> pistas 1, 2 y 3.
-    let rules = r#"{
-        "version": 2,
-        "rules": [
-            {"match": "all", "rules": [
-                {"field": "genre", "operator": "contains", "value": "Rock"},
-                {"field": "year", "operator": "is", "value": "1975"}
-            ]},
-            {"match": "all", "rules": [
-                {"field": "genre", "operator": "is", "value": "Electronic"},
-                {"field": "playCount", "operator": "greaterThan", "value": 10}
-            ]}
-        ],
-        "match": "any"
-    }"#;
-    let count = preview_smart_playlist_count_core(&pool, rules)
-        .await
-        .expect("nested groups");
-    assert_eq!(count, 3, "OR de dos AND anidados");
-
-    // Precedencia: Rock AND (hires OR año 2001) -> sólo pista 2.
-    // Un AND/OR plano mal agrupado también incluiría la pista 3 (2001).
-    let precedence = r#"{
-        "version": 2,
-        "rules": [
-            {"field": "genre", "operator": "contains", "value": "Rock"},
-            {"match": "any", "rules": [
-                {"field": "quality", "operator": "is", "value": "hires"},
-                {"field": "year", "operator": "is", "value": "2001"}
-            ]}
-        ]
-    }"#;
-    let count = preview_smart_playlist_count_core(&pool, precedence)
-        .await
-        .expect("precedence");
-    assert_eq!(count, 1, "los paréntesis del grupo OR deben respetarse");
 }
 
 #[tokio::test]

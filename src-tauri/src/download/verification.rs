@@ -1137,6 +1137,7 @@ mod tests {
         file_artist: &str,
         catalog_title: &str,
         catalog_artist: &str,
+        motivo: &str,
     ) {
         let dir = tempfile::TempDir::new().unwrap();
         let path = dir.path().join("case.flac");
@@ -1150,191 +1151,179 @@ mod tests {
         .unwrap_err();
         assert!(
             failures.iter().any(|f| f.contains("mismatch")),
-            "debe haber un mismatch de tag, obtuve: {failures:?}"
+            "debe haber un mismatch de tag ({motivo}), obtuve: {failures:?}"
         );
     }
 
-    /// Caso real q177: catálogo «1979 - Remastered 2012», fichero «1979»; el
-    /// catálogo también acredita la variante «The Smashing Pumpkins».
+    /// Casos reales de la auditoría (#605, #607): el fichero lleva los tags
+    /// que escribió el pipeline (el ARTIST es el primer crédito del proveedor)
+    /// y el catálogo promete otra grafía. Todos deben pasar el gate.
     #[test]
-    fn real_q177_remastered_year_suffix_and_artist_alias_credit() {
-        assert_real_case_passes(
-            "1979",
-            "Smashing Pumpkins",
-            "1979 - Remastered 2012",
-            "Smashing Pumpkins, The Smashing Pumpkins",
-        );
+    fn real_catalog_cases_pass_the_gate() {
+        let cases = [
+            // q177: catálogo «1979 - Remastered 2012», fichero «1979»; el
+            // catálogo también acredita la variante «The Smashing Pumpkins».
+            (
+                "1979",
+                "Smashing Pumpkins",
+                "1979 - Remastered 2012",
+                "Smashing Pumpkins, The Smashing Pumpkins",
+            ),
+            // q244: «96 Tears» vs «96 Tears - Mono»; el atributo de mezcla de
+            // palabra entera es un calificativo, no otra grabación.
+            (
+                "96 Tears",
+                "? And The Mysterians",
+                "96 Tears - Mono",
+                "? And The Mysterians, ? & The Mysterians",
+            ),
+            // q207: «25 O'Clock» con apóstrofo vs «25 O'Clock - 2001 Mix».
+            (
+                "25 O'Clock",
+                "The Dukes Of Stratosphear",
+                "25 O'Clock - 2001 Mix",
+                "The Dukes Of Stratosphear",
+            ),
+            // q205: el catálogo clásico antepone el compositor y acredita
+            // «intérprete, compositor».
+            (
+                "24 Preludes, Op. 28: No. 15 in D-Flat Major \"Raindrop\"",
+                "Nikolai Lugansky",
+                "Chopin: 24 Preludes, Op. 28: No. 15 in D-Flat Major \"Raindrop\"",
+                "Nikolai Lugansky, Frédéric Chopin",
+            ),
+            // q160: «★» es el título real de Bowie; el catálogo trae el alias
+            // «Blackstar».
+            ("★", "David Bowie", "Blackstar", "David Bowie"),
+            // q206: el fichero acredita solo al artista principal de un
+            // crédito doble.
+            ("25grad", "01099", "25grad", "01099, Kasi"),
+            // q200: feat. acreditado en el catálogo, fichero solo con el
+            // artista principal.
+            ("23", "Highly Suspect", "23", "Highly Suspect, Sasha Dobson"),
+            // q237: variante con y sin diacrítico del mismo nombre.
+            (
+                "7 heures du matin",
+                "Jacqueline Taïeb",
+                "7 heures du matin",
+                "Jacqueline Taïeb, Jacqueline Taieb",
+            ),
+            // q229: nombre cirílico como crédito inicial.
+            ("520", "Дельфин", "520", "Дельфин, Dolphin"),
+            // q239: banda cuyo nombre entero lleva comas; el catálogo añade
+            // una variante con «&». La comparación nunca parte por comas.
+            (
+                "80s Life",
+                "The Good, The Bad and The Queen",
+                "80s Life",
+                "The Good, The Bad and The Queen, The Good, the Bad & the Queen",
+            ),
+        ];
+        for (file_title, file_artist, catalog_title, catalog_artist) in cases {
+            assert_real_case_passes(file_title, file_artist, catalog_title, catalog_artist);
+        }
     }
 
-    /// Caso real q244: «96 Tears» vs «96 Tears - Mono»; el atributo de mezcla
-    /// de palabra entera es un calificativo, no otra grabación.
+    /// Casos negativos (#607, #609): variantes de grabación, prefijos de
+    /// sección y créditos parciales no acreditan la entrega.
     #[test]
-    fn real_q244_mono_mix_attribute_suffix() {
-        assert_real_case_passes(
-            "96 Tears",
-            "? And The Mysterians",
-            "96 Tears - Mono",
-            "? And The Mysterians, ? & The Mysterians",
-        );
-    }
-
-    /// Caso real q207: «25 O'Clock» con apóstrofo vs «25 O'Clock - 2001 Mix».
-    #[test]
-    fn real_q207_year_mix_suffix_with_apostrophe() {
-        assert_real_case_passes(
-            "25 O'Clock",
-            "The Dukes Of Stratosphear",
-            "25 O'Clock - 2001 Mix",
-            "The Dukes Of Stratosphear",
-        );
-    }
-
-    /// Caso real q205: el catálogo clásico antepone el compositor y acredita
-    /// «intérprete, compositor».
-    #[test]
-    fn real_q205_composer_role_prefix_and_performer_first_credit() {
-        assert_real_case_passes(
-            "24 Preludes, Op. 28: No. 15 in D-Flat Major \"Raindrop\"",
-            "Nikolai Lugansky",
-            "Chopin: 24 Preludes, Op. 28: No. 15 in D-Flat Major \"Raindrop\"",
-            "Nikolai Lugansky, Frédéric Chopin",
-        );
-    }
-
-    /// Caso real q160: «★» es el título real de Bowie; el catálogo trae el
-    /// alias «Blackstar».
-    #[test]
-    fn real_q160_star_alias_of_blackstar() {
-        assert_real_case_passes("★", "David Bowie", "Blackstar", "David Bowie");
-    }
-
-    /// Caso real q206: el fichero acredita solo al artista principal de un
-    /// crédito doble.
-    #[test]
-    fn real_q206_lead_artist_of_two_credit_list() {
-        assert_real_case_passes("25grad", "01099", "25grad", "01099, Kasi");
-    }
-
-    /// Caso real q200: feat. acreditado en el catálogo, fichero solo con el
-    /// artista principal.
-    #[test]
-    fn real_q200_featured_artist_in_catalog_credit() {
-        assert_real_case_passes("23", "Highly Suspect", "23", "Highly Suspect, Sasha Dobson");
-    }
-
-    /// Caso real q237: variante con y sin diacrítico del mismo nombre.
-    #[test]
-    fn real_q237_accent_variant_credit() {
-        assert_real_case_passes(
-            "7 heures du matin",
-            "Jacqueline Taïeb",
-            "7 heures du matin",
-            "Jacqueline Taïeb, Jacqueline Taieb",
-        );
-    }
-
-    /// Caso real q229: nombre cirílico como crédito inicial.
-    #[test]
-    fn real_q229_cyrillic_name_leads_credit() {
-        assert_real_case_passes("520", "Дельфин", "520", "Дельфин, Dolphin");
-    }
-
-    /// Caso real q239: banda cuyo nombre entero lleva comas; el catálogo
-    /// añade una variante con «&». La comparación nunca parte por comas.
-    #[test]
-    fn real_q239_comma_band_name_leads_credit() {
-        assert_real_case_passes(
-            "80s Life",
-            "The Good, The Bad and The Queen",
-            "80s Life",
-            "The Good, The Bad and The Queen, The Good, the Bad & the Queen",
-        );
-    }
-
-    /// Negativo #607: un título totalmente distinto sigue rechazándose.
-    #[test]
-    fn negative_completely_different_title_still_rejected() {
-        assert_real_case_rejects(
-            "Verified Track",
-            "Verified Artist",
-            "Some Other Song",
-            "Verified Artist",
-        );
-    }
-
-    /// Negativo #607: una variante real de grabación («- Live», «(Remix)») no
-    /// es un calificativo de edición: debe seguir rechazándose. Tampoco un
-    /// crédito largo de remezcla entre corchetes.
-    #[test]
-    fn negative_live_or_remix_variant_still_rejected() {
-        assert_real_case_rejects(
-            "Yesterday",
-            "The Beatles",
-            "Yesterday - Live",
-            "The Beatles",
-        );
-        assert_real_case_rejects(
-            "Yesterday",
-            "The Beatles",
-            "Yesterday (Remix)",
-            "The Beatles",
-        );
-        assert_real_case_rejects(
-            "Blue (Da Ba Dee) (DJ Ponte Ice Pop Mix)",
-            "Eiffel 65",
-            "Blue (Da Ba Dee)",
-            "Eiffel 65",
-        );
-    }
-
-    /// Negativo #609: un paréntesis que mezcla un calificativo editorial con un
-    /// descriptor de grabación no es un calificativo entero. «Live Remastered»
-    /// sigue siendo una toma en directo remasterizada, no «Yesterday».
-    #[test]
-    fn negative_mixed_live_and_remaster_qualifier_still_rejected() {
-        assert_real_case_rejects(
-            "Yesterday",
-            "The Beatles",
-            "Yesterday (Live Remastered 2009)",
-            "The Beatles",
-        );
-    }
-
-    /// Negativo #609: el prefijo de «Compositor: obra» no puede ser cualquier
-    /// texto. «Part 1:» numera una sección de la obra, no firma un rol.
-    #[test]
-    fn negative_section_prefix_is_not_a_role_prefix() {
-        assert_real_case_rejects("Arrival", "ABBA", "Part 1: Arrival", "ABBA");
-        assert_real_case_rejects("Arrival", "ABBA", "Act II: Arrival", "ABBA");
-    }
-
-    /// Negativo #607: un fragmento del nombre de una banda con comas no
-    /// acredita al artista (el riesgo que evita no partir por comas).
-    #[test]
-    fn negative_fragment_of_comma_name_rejected() {
-        assert_real_case_rejects(
-            "80s Life",
-            "The Bad and The Queen",
-            "80s Life",
-            "The Good, The Bad and The Queen",
-        );
-    }
-
-    /// Negativo #607: el artista secundario de un crédito no acredita la
-    /// entrega cuando el fichero no menciona al principal.
-    #[test]
-    fn negative_featured_artist_alone_rejected() {
-        assert_real_case_rejects("23", "Sasha Dobson", "23", "Highly Suspect, Sasha Dobson");
-    }
-
-    /// Negativo #607: artista totalmente distinto sigue rechazándose.
-    #[test]
-    fn negative_completely_different_artist_still_rejected() {
-        assert_real_case_rejects(
-            "Verified Track",
-            "Other Artist",
-            "Verified Track",
-            "Verified Artist",
-        );
+    fn negative_cases_are_still_rejected() {
+        let cases = [
+            // Un título totalmente distinto sigue rechazándose.
+            (
+                "Verified Track",
+                "Verified Artist",
+                "Some Other Song",
+                "Verified Artist",
+                "título distinto",
+            ),
+            // Una variante real de grabación («- Live») no es un
+            // calificativo de edición.
+            (
+                "Yesterday",
+                "The Beatles",
+                "Yesterday - Live",
+                "The Beatles",
+                "toma en directo",
+            ),
+            // Tampoco «(Remix)».
+            (
+                "Yesterday",
+                "The Beatles",
+                "Yesterday (Remix)",
+                "The Beatles",
+                "remezcla",
+            ),
+            // Ni un crédito largo de remezcla entre corchetes.
+            (
+                "Blue (Da Ba Dee) (DJ Ponte Ice Pop Mix)",
+                "Eiffel 65",
+                "Blue (Da Ba Dee)",
+                "Eiffel 65",
+                "crédito de remezcla entre corchetes",
+            ),
+            // #609: un paréntesis que mezcla un calificativo editorial con un
+            // descriptor de grabación no es un calificativo entero. «Live
+            // Remastered» sigue siendo una toma en directo remasterizada, no
+            // «Yesterday».
+            (
+                "Yesterday",
+                "The Beatles",
+                "Yesterday (Live Remastered 2009)",
+                "The Beatles",
+                "live + remaster",
+            ),
+            // #609: «Part 1:» numera una sección de la obra, no firma un rol
+            // de compositor.
+            (
+                "Arrival",
+                "ABBA",
+                "Part 1: Arrival",
+                "ABBA",
+                "prefijo de sección, no de rol",
+            ),
+            (
+                "Arrival",
+                "ABBA",
+                "Act II: Arrival",
+                "ABBA",
+                "prefijo de sección, no de rol",
+            ),
+            // Un fragmento del nombre de una banda con comas no acredita al
+            // artista (el riesgo que evita no partir por comas).
+            (
+                "80s Life",
+                "The Bad and The Queen",
+                "80s Life",
+                "The Good, The Bad and The Queen",
+                "fragmento de un nombre con comas",
+            ),
+            // El artista secundario de un crédito no acredita la entrega
+            // cuando el fichero no menciona al principal.
+            (
+                "23",
+                "Sasha Dobson",
+                "23",
+                "Highly Suspect, Sasha Dobson",
+                "feat. solo",
+            ),
+            // Artista totalmente distinto.
+            (
+                "Verified Track",
+                "Other Artist",
+                "Verified Track",
+                "Verified Artist",
+                "artista distinto",
+            ),
+        ];
+        for (file_title, file_artist, catalog_title, catalog_artist, motivo) in cases {
+            assert_real_case_rejects(
+                file_title,
+                file_artist,
+                catalog_title,
+                catalog_artist,
+                motivo,
+            );
+        }
     }
 }

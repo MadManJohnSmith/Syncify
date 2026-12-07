@@ -65,8 +65,7 @@ fn test_find_scripts_dir_falls_back_to_project_root() {
     // Sin layout empaquetado real en el runner de tests, el fallback dev debe
     // preservar el comportamiento histórico: <project_root>/scripts.
     let root = std::env::temp_dir();
-    assert!(find_scripts_dir(&root).starts_with(&root));
-    assert!(find_scripts_dir(&root).ends_with("scripts"));
+    assert_eq!(find_scripts_dir(&root), root.join("scripts"));
 }
 
 #[test]
@@ -226,18 +225,18 @@ async fn test_run_command_with_timeout_terminates_cleanly() {
     cmd.args(["-n", "6", "127.0.0.1"]);
 
     let start = std::time::Instant::now();
-    let res = run_command_with_timeout(cmd, Duration::from_secs(1)).await;
+    let res = run_command_with_timeout(cmd, Duration::from_millis(250)).await;
     let elapsed = start.elapsed();
 
     assert!(res.is_err(), "Command should have timed out");
     let err_msg = res.unwrap_err();
     assert!(
-        err_msg.contains("timed out after 1 seconds"),
+        err_msg.contains("timed out"),
         "Error message should indicate timeout: {}",
         err_msg
     );
     assert!(
-        elapsed < Duration::from_secs(4),
+        elapsed < Duration::from_secs(2),
         "Execution should abort near timeout duration, elapsed: {:?}",
         elapsed
     );
