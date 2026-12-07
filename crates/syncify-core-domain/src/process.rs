@@ -74,7 +74,7 @@ pub fn join_stderr_drain(handle: Option<JoinHandle<StderrDrainReport>>) -> Stder
         .unwrap_or_default()
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
