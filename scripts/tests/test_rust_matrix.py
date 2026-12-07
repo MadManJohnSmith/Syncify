@@ -66,21 +66,19 @@ class RustMatrixCLITest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertEqual(self._emitted(proc), expected)
 
-    # ── main: las dos patas, que es lo que exige la proteccion ──────────
+    # ── PR: la base decide las patas (main ambas, carril solo Ubuntu) ──
 
-    def test_pull_request_targeting_main_runs_both_legs(self):
-        proc = self._run(event_name="pull_request", base_ref="main", ref="refs/pull/1/merge")
-        self._assert_legs(proc, [UBUNTU, WINDOWS])
-
-    # ── carriles: solo Ubuntu ──────────────────────────────────────────
-
-    def test_pull_request_to_a_wave_branch_runs_ubuntu_only(self):
-        proc = self._run(
-            event_name="pull_request",
-            base_ref="wave/ola-0-batch-4",
-            ref="refs/pull/2/merge",
-        )
-        self._assert_legs(proc, [UBUNTU])
+    def test_pull_request_legs_follow_the_base_branch(self):
+        cases = [
+            # main: las dos patas, que es lo que exige la proteccion.
+            ("main", "refs/pull/1/merge", [UBUNTU, WINDOWS]),
+            # carriles: solo Ubuntu.
+            ("wave/ola-0-batch-4", "refs/pull/2/merge", [UBUNTU]),
+        ]
+        for base_ref, ref, expected in cases:
+            with self.subTest(base_ref=base_ref):
+                proc = self._run(event_name="pull_request", base_ref=base_ref, ref=ref)
+                self._assert_legs(proc, expected)
 
     def test_push_to_any_other_branch_runs_ubuntu_only(self):
         proc = self._run(event_name="push", ref="refs/heads/wave/ola-0-batch-4")

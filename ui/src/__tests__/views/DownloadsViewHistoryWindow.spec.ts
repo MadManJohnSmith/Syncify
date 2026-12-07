@@ -141,116 +141,113 @@ describe('DownloadsView — historial paginado (#609)', () => {
         wrapper.unmount()
     })
 
-    it('A2: una activa que termina no adelanta el cursor de «Show More»', async () => {
-        const calls = installBackend({
-            active: [
-                {
-                    id: 1000,
-                    track_id: 2000,
-                    status: 'downloading',
-                    target_title: 'Live Track',
-                    target_artist: 'Artist',
-                    target_album: 'Album',
-                    service_name: 'tidal',
-                    quality_preference: 'lossless',
-                    progress_percent: 40,
-                    error_message: null,
-                    created_at: '2026-12-02T00:00:00Z',
-                },
-            ],
-            completePage: (call) =>
-                call.afterId === undefined
-                    ? completedRows(101, 250)
-                    : completedRows(call.afterId as number + 1, 50),
-        })
-        const wrapper = mount(DownloadsView)
-        await flushPromises()
-
-        // La activa id 1000 termina en vivo: entra en completadas con un id muy
-        // por encima del watermark real (350). El cursor no debe moverse.
-        emitMockEvent('syncify:download_progress', {
-            queue_id: 1000,
-            status: 'completed',
-            percent: 100,
-            terminal: true,
-        })
-        await flushPromises()
-
-        const showMore = findShowMore(wrapper, '.completed-section')
-        expect(showMore).toBeDefined()
-        await showMore!.trigger('click')
-        await flushPromises()
-
-        const pageCall = calls.find((c) => c.statusFilter === 'complete' && c.afterId !== undefined)
-        expect(pageCall?.afterId).toBe(350)
-        // La fila completada en vivo sigue en la lista…
-        expect(wrapper.text()).toContain('Live Track')
-        // …y la página pedida aterrizó: más clics revelan del historial cargado
-        // (el límite visible es de 50 en 50; solo el primer clic pide página).
-        for (let i = 0; i < 4; i += 1) {
-            await showMore!.trigger('click')
-            await flushPromises()
-        }
-        expect(wrapper.text()).toContain('History 351')
-        expect(calls.filter((c) => c.afterId !== undefined).length).toBe(1)
-        wrapper.unmount()
+    const activeRow = () => ({
+        id: 1000,
+        track_id: 2000,
+        status: 'downloading',
+        target_title: 'Live Track',
+        target_artist: 'Artist',
+        target_album: 'Album',
+        service_name: 'tidal',
+        quality_preference: 'lossless',
+        progress_percent: 40,
+        error_message: null,
+        created_at: '2026-12-02T00:00:00Z',
     })
 
-    it('A2: una respuesta vacía del cursor real marca agotado, sin saltar filas', async () => {
-        const calls = installBackend({
-            active: [
-                {
-                    id: 1000,
-                    track_id: 2000,
-                    status: 'downloading',
-                    target_title: 'Live Track',
-                    target_artist: 'Artist',
-                    target_album: 'Album',
-                    service_name: 'tidal',
-                    quality_preference: 'lossless',
-                    progress_percent: 40,
-                    error_message: null,
-                    created_at: '2026-12-02T00:00:00Z',
-                },
-            ],
-            completePage: (call) =>
-                call.afterId === undefined
-                    ? completedRows(101, 250)
-                    : (call.afterId as number) < 600
-                        ? completedRows((call.afterId as number) + 1, 250)
-                        : [],
-            stats: { ...stats, completed: 600, total: 600 },
-        })
-        const wrapper = mount(DownloadsView)
-        await flushPromises()
+    const cursorCases: Array<{ name: string; scenario: () => Promise<void> }> = [
+        {
+            name: 'una activa que termina no adelanta el cursor de «Show More»',
+            scenario: async () => {
+                const calls = installBackend({
+                    active: [activeRow()],
+                    completePage: (call) =>
+                        call.afterId === undefined
+                            ? completedRows(101, 250)
+                            : completedRows(call.afterId as number + 1, 50),
+                })
+                const wrapper = mount(DownloadsView)
+                await flushPromises()
 
-        emitMockEvent('syncify:download_progress', {
-            queue_id: 1000,
-            status: 'completed',
-            percent: 100,
-            terminal: true,
-        })
-        await flushPromises()
+                // La activa id 1000 termina en vivo: entra en completadas con un id muy
+                // por encima del watermark real (350). El cursor no debe moverse.
+                emitMockEvent('syncify:download_progress', {
+                    queue_id: 1000,
+                    status: 'completed',
+                    percent: 100,
+                    terminal: true,
+                })
+                await flushPromises()
 
-        // Click 1 trae la página real (ids 351-600) y deja el cursor en 600;
-        // click 2 pide la siguiente y recibe una página vacía: agotado, no error.
-        const showMore = findShowMore(wrapper, '.completed-section')
-        await showMore!.trigger('click')
-        await flushPromises()
-        const afterFirst = calls.filter((c) => c.afterId !== undefined).length
-        expect(afterFirst).toBe(1)
+                const showMore = findShowMore(wrapper, '.completed-section')
+                expect(showMore).toBeDefined()
+                await showMore!.trigger('click')
+                await flushPromises()
 
-        await showMore!.trigger('click')
-        await flushPromises()
-        const pageCalls = calls.filter((c) => c.afterId !== undefined)
-        expect(pageCalls.length).toBe(2)
-        expect(pageCalls[1]?.afterId).toBe(600)
+                const pageCall = calls.find((c) => c.statusFilter === 'complete' && c.afterId !== undefined)
+                expect(pageCall?.afterId).toBe(350)
+                // La fila completada en vivo sigue en la lista…
+                expect(wrapper.text()).toContain('Live Track')
+                // …y la página pedida aterrizó: más clics revelan del historial cargado
+                // (el límite visible es de 50 en 50; solo el primer clic pide página).
+                for (let i = 0; i < 4; i += 1) {
+                    await showMore!.trigger('click')
+                    await flushPromises()
+                }
+                expect(wrapper.text()).toContain('History 351')
+                expect(calls.filter((c) => c.afterId !== undefined).length).toBe(1)
+                wrapper.unmount()
+            },
+        },
+        {
+            name: 'una respuesta vacía del cursor real marca agotado, sin saltar filas',
+            scenario: async () => {
+                const calls = installBackend({
+                    active: [activeRow()],
+                    completePage: (call) =>
+                        call.afterId === undefined
+                            ? completedRows(101, 250)
+                            : (call.afterId as number) < 600
+                                ? completedRows((call.afterId as number) + 1, 250)
+                                : [],
+                    stats: { ...stats, completed: 600, total: 600 },
+                })
+                const wrapper = mount(DownloadsView)
+                await flushPromises()
 
-        // Un tercer clic ya no pide nada: el historial está agotado.
-        await showMore!.trigger('click')
-        await flushPromises()
-        expect(calls.filter((c) => c.afterId !== undefined).length).toBe(2)
-        wrapper.unmount()
+                emitMockEvent('syncify:download_progress', {
+                    queue_id: 1000,
+                    status: 'completed',
+                    percent: 100,
+                    terminal: true,
+                })
+                await flushPromises()
+
+                // Click 1 trae la página real (ids 351-600) y deja el cursor en 600;
+                // click 2 pide la siguiente y recibe una página vacía: agotado, no error.
+                const showMore = findShowMore(wrapper, '.completed-section')
+                await showMore!.trigger('click')
+                await flushPromises()
+                const afterFirst = calls.filter((c) => c.afterId !== undefined).length
+                expect(afterFirst).toBe(1)
+
+                await showMore!.trigger('click')
+                await flushPromises()
+                const pageCalls = calls.filter((c) => c.afterId !== undefined)
+                expect(pageCalls.length).toBe(2)
+                expect(pageCalls[1]?.afterId).toBe(600)
+
+                // Un tercer clic ya no pide nada: el historial está agotado.
+                await showMore!.trigger('click')
+                await flushPromises()
+                expect(calls.filter((c) => c.afterId !== undefined).length).toBe(2)
+                wrapper.unmount()
+            },
+        },
+    ]
+
+    it.each(cursorCases)('A2: $name', async ({ scenario }) => {
+        await scenario()
     })
 
     it('A3: una respuesta de «Show More» que llega tras Clear All no se añade', async () => {
@@ -295,98 +292,110 @@ describe('DownloadsView — historial paginado (#609)', () => {
         wrapper.unmount()
     })
 
-    it('A4: el progreso de una fila desconocida bajo el watermark recarga el conjunto de trabajo', async () => {
-        const workingSet: unknown[] = []
-        const calls = installBackend({
-            active: workingSet,
-            completePage: (call) => (call.afterId === undefined ? completedRows(101, 250) : []),
-        })
-        const wrapper = mount(DownloadsView)
-        await flushPromises()
+    const workSetCases: Array<{ name: string; scenario: () => Promise<void> }> = [
+        {
+            name: 'el progreso de una fila desconocida bajo el watermark recarga el conjunto de trabajo',
+            scenario: async () => {
+                const workingSet: unknown[] = []
+                const calls = installBackend({
+                    active: workingSet,
+                    completePage: (call) => (call.afterId === undefined ? completedRows(101, 250) : []),
+                })
+                const wrapper = mount(DownloadsView)
+                await flushPromises()
 
-        // Un reintento reencola la fila id 5 (por debajo del watermark 350);
-        // `id > ?` no la trae nunca: hace falta releer activos + en cola.
-        workingSet.push({
-            id: 5,
-            track_id: 2005,
-            status: 'downloading',
-            target_title: 'Retried Track',
-            target_artist: 'Artist',
-            target_album: 'Album',
-            service_name: 'tidal',
-            quality_preference: 'lossless',
-            progress_percent: 10,
-            error_message: null,
-            created_at: '2026-12-02T00:00:00Z',
-        })
-        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-        emitMockEvent('syncify:download_progress', {
-            queue_id: 5,
-            status: 'downloading',
-            percent: 10,
-            phase: 'transfer',
-        })
-        await vi.runAllTimersAsync()
-        await flushPromises()
+                // Un reintento reencola la fila id 5 (por debajo del watermark 350);
+                // `id > ?` no la trae nunca: hace falta releer activos + en cola.
+                workingSet.push({
+                    id: 5,
+                    track_id: 2005,
+                    status: 'downloading',
+                    target_title: 'Retried Track',
+                    target_artist: 'Artist',
+                    target_album: 'Album',
+                    service_name: 'tidal',
+                    quality_preference: 'lossless',
+                    progress_percent: 10,
+                    error_message: null,
+                    created_at: '2026-12-02T00:00:00Z',
+                })
+                vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+                emitMockEvent('syncify:download_progress', {
+                    queue_id: 5,
+                    status: 'downloading',
+                    percent: 10,
+                    phase: 'transfer',
+                })
+                await vi.runAllTimersAsync()
+                await flushPromises()
 
-        expect(wrapper.find('[data-testid="active-download-5"]').exists()).toBe(true)
-        const workReads = calls.filter(
-            (c) => (c.statusFilter === 'downloading' || c.statusFilter === 'queued') && c.afterId === undefined && c.limit === undefined,
-        )
-        expect(workReads.length).toBeGreaterThan(2) // 2 de la carga inicial + releído
-        wrapper.unmount()
-    })
+                expect(wrapper.find('[data-testid="active-download-5"]').exists()).toBe(true)
+                const workReads = calls.filter(
+                    (c) => (c.statusFilter === 'downloading' || c.statusFilter === 'queued') && c.afterId === undefined && c.limit === undefined,
+                )
+                expect(workReads.length).toBeGreaterThan(2) // 2 de la carga inicial + releído
+                wrapper.unmount()
+                vi.useRealTimers()
+            },
+        },
+        {
+            name: 'tras reintentar un job, las filas reencoladas aparecen en Up Next',
+            scenario: async () => {
+                const workingSet: unknown[] = []
+                const job = {
+                    id: 7,
+                    kind: 'album',
+                    label: 'Job Seven',
+                    status: 'partial',
+                    allowFallback: 1,
+                    requestedCount: 3,
+                    estimatedCount: 3,
+                    completedCount: 2,
+                    failedCount: 1,
+                    skippedCount: 0,
+                    createdAt: '2026-12-02T00:00:00Z',
+                    updatedAt: '2026-12-02T00:01:00Z',
+                }
+                const calls = installBackend({
+                    active: workingSet,
+                    completePage: (call) => (call.afterId === undefined ? completedRows(101, 250) : []),
+                    jobs: [job],
+                    stats: { ...stats },
+                })
+                const wrapper = mount(DownloadsView)
+                await flushPromises()
 
-    it('A4: tras reintentar un job, las filas reencoladas aparecen en Up Next', async () => {
-        const workingSet: unknown[] = []
-        const job = {
-            id: 7,
-            kind: 'album',
-            label: 'Job Seven',
-            status: 'partial',
-            allowFallback: 1,
-            requestedCount: 3,
-            estimatedCount: 3,
-            completedCount: 2,
-            failedCount: 1,
-            skippedCount: 0,
-            createdAt: '2026-12-02T00:00:00Z',
-            updatedAt: '2026-12-02T00:01:00Z',
-        }
-        const calls = installBackend({
-            active: workingSet,
-            completePage: (call) => (call.afterId === undefined ? completedRows(101, 250) : []),
-            jobs: [job],
-            stats: { ...stats },
-        })
-        const wrapper = mount(DownloadsView)
-        await flushPromises()
+                const retry = wrapper.find('[data-testid="job-retry"]')
+                expect(retry.exists()).toBe(true)
+                workingSet.push({
+                    id: 5,
+                    track_id: 2005,
+                    status: 'queued',
+                    target_title: 'Retried Track',
+                    target_artist: 'Artist',
+                    target_album: 'Album',
+                    service_name: 'tidal',
+                    quality_preference: 'lossless',
+                    progress_percent: 0,
+                    error_message: null,
+                    created_at: '2026-12-02T00:00:00Z',
+                })
 
-        const retry = wrapper.find('[data-testid="job-retry"]')
-        expect(retry.exists()).toBe(true)
-        workingSet.push({
-            id: 5,
-            track_id: 2005,
-            status: 'queued',
-            target_title: 'Retried Track',
-            target_artist: 'Artist',
-            target_album: 'Album',
-            service_name: 'tidal',
-            quality_preference: 'lossless',
-            progress_percent: 0,
-            error_message: null,
-            created_at: '2026-12-02T00:00:00Z',
-        })
+                await retry.trigger('click')
+                await flushPromises()
 
-        await retry.trigger('click')
-        await flushPromises()
+                expect(wrapper.text()).toContain('Retried Track')
+                const workReads = calls.filter(
+                    (c) => (c.statusFilter === 'downloading' || c.statusFilter === 'queued') && c.afterId === undefined && c.limit === undefined,
+                )
+                expect(workReads.length).toBeGreaterThan(2)
+                wrapper.unmount()
+            },
+        },
+    ]
 
-        expect(wrapper.text()).toContain('Retried Track')
-        const workReads = calls.filter(
-            (c) => (c.statusFilter === 'downloading' || c.statusFilter === 'queued') && c.afterId === undefined && c.limit === undefined,
-        )
-        expect(workReads.length).toBeGreaterThan(2)
-        wrapper.unmount()
+    it.each(workSetCases)('A4: $name', async ({ scenario }) => {
+        await scenario()
     })
 
     it('A5: con búsqueda activa carga las páginas restantes del historial (una vez)', async () => {

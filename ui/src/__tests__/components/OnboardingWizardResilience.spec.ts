@@ -116,79 +116,45 @@ describe('OnboardingWizard Resilience & Determinism (TASK-62)', () => {
 
   describe('Events and Persistence in App.vue', () => {
 
-    it('App.vue saves completion state in localStorage when OnboardingWizard emits @skip', async () => {
-      mockInvoke((cmd) => {
-        if (cmd === 'get_worker_status') return { running: true, paused: false, active_downloads: 0, max_concurrent: 3 }
-        if (cmd === 'get_queue_stats') return { total: 0, queued: 0, downloading: 0, completed: 0, failed: 0, paused: 0 }
-        return []
-      })
+    it.each(['skip', 'complete'])(
+      'App.vue saves completion state in localStorage when OnboardingWizard emits @%s',
+      async (event) => {
+        mockInvoke((cmd) => {
+          if (cmd === 'get_worker_status') return { running: true, paused: false, active_downloads: 0, max_concurrent: 3 }
+          if (cmd === 'get_queue_stats') return { total: 0, queued: 0, downloading: 0, completed: 0, failed: 0, paused: 0 }
+          return []
+        })
 
-      const wrapper = mount(App, {
-        global: {
-          stubs: {
-            RouterView: true,
-            RouterLink: true,
-            OnboardingWizard: {
-              name: 'OnboardingWizard',
-              template: '<div class="stubbed-onboarding"><button class="btn-skip" @click="$emit(\'skip\')">Skip</button></div>',
-              emits: ['complete', 'skip'],
+        const wrapper = mount(App, {
+          global: {
+            stubs: {
+              RouterView: true,
+              RouterLink: true,
+              OnboardingWizard: {
+                name: 'OnboardingWizard',
+                template: `<div class="stubbed-onboarding"><button class="btn-${event}" @click="$emit('${event}')">${event}</button></div>`,
+                emits: ['complete', 'skip'],
+              },
             },
           },
-        },
-      })
-      await flushPromises()
+        })
+        await flushPromises()
 
-      // Force showOnboarding to true for testing handler
-      const vm = wrapper.vm as any
-      vm.showOnboarding = true
-      await wrapper.vm.$nextTick()
+        // Force showOnboarding to true for testing handler
+        const vm = wrapper.vm as any
+        vm.showOnboarding = true
+        await wrapper.vm.$nextTick()
 
-      const skipBtn = wrapper.find('.btn-skip')
-      expect(skipBtn.exists()).toBe(true)
+        const button = wrapper.find(`.btn-${event}`)
+        expect(button.exists()).toBe(true)
 
-      await skipBtn.trigger('click')
-      await flushPromises()
+        await button.trigger('click')
+        await flushPromises()
 
-      expect(localStorage.getItem('syncify_onboarding_completed')).toBe('true')
-      expect(localStorage.getItem('syncify_onboarding_complete')).toBe('true')
-      expect(vm.showOnboarding).toBe(false)
-    })
-
-    it('App.vue saves completion state in localStorage when OnboardingWizard emits @complete', async () => {
-      mockInvoke((cmd) => {
-        if (cmd === 'get_worker_status') return { running: true, paused: false, active_downloads: 0, max_concurrent: 3 }
-        if (cmd === 'get_queue_stats') return { total: 0, queued: 0, downloading: 0, completed: 0, failed: 0, paused: 0 }
-        return []
-      })
-
-      const wrapper = mount(App, {
-        global: {
-          stubs: {
-            RouterView: true,
-            RouterLink: true,
-            OnboardingWizard: {
-              name: 'OnboardingWizard',
-              template: '<div class="stubbed-onboarding"><button class="btn-complete" @click="$emit(\'complete\')">Complete</button></div>',
-              emits: ['complete', 'skip'],
-            },
-          },
-        },
-      })
-      await flushPromises()
-
-      const vm = wrapper.vm as any
-      vm.showOnboarding = true
-      await wrapper.vm.$nextTick()
-
-      const completeBtn = wrapper.find('.btn-complete')
-      expect(completeBtn.exists()).toBe(true)
-
-      await completeBtn.trigger('click')
-      await flushPromises()
-
-      expect(localStorage.getItem('syncify_onboarding_completed')).toBe('true')
-      expect(localStorage.getItem('syncify_onboarding_complete')).toBe('true')
-      expect(vm.showOnboarding).toBe(false)
-    })
+        expect(localStorage.getItem('syncify_onboarding_completed')).toBe('true')
+        expect(localStorage.getItem('syncify_onboarding_complete')).toBe('true')
+        expect(vm.showOnboarding).toBe(false)
+      },
+    )
   })
 })

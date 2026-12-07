@@ -25,24 +25,30 @@ function task(overrides: Partial<SyncTaskLike>): SyncTaskLike {
 }
 
 describe('deriveSyncState', () => {
+  const cases: Array<{ name: string; actual: () => unknown; expected: unknown }> = [
+    {
+      name: 'reports error for requires_auth sync failures',
+      actual: () => deriveSyncState([task({ status: 'requires_auth' })]),
+      expected: 'error',
+    },
+    {
+      name: 'keeps syncing while other tasks run even if a sync already failed',
+      actual: () => deriveSyncState([task({ status: 'failed' }), task({ status: 'running' })]),
+      expected: 'syncing',
+    },
+    {
+      name: 'returns the real error message of the latest failed sync',
+      actual: () =>
+        deriveSyncErrorMessage([
+          task({ status: 'failed', error: 'Old failure', startedAt: 1 }),
+          task({ status: 'failed', error: 'Qobuz session expired', startedAt: 2 }),
+        ]),
+      expected: 'Qobuz session expired',
+    },
+  ]
 
-  it('reports error for requires_auth sync failures', () => {
-    expect(deriveSyncState([task({ status: 'requires_auth' })])).toBe('error')
-  })
-
-  it('keeps syncing while other tasks run even if a sync already failed', () => {
-    expect(deriveSyncState([task({ status: 'failed' }), task({ status: 'running' })])).toBe('syncing')
-  })
-})
-
-describe('deriveSyncErrorMessage', () => {
-
-  it('returns the real error message of the latest failed sync', () => {
-    const tasks: SyncTaskLike[] = [
-      task({ status: 'failed', error: 'Old failure', startedAt: 1 }),
-      task({ status: 'failed', error: 'Qobuz session expired', startedAt: 2 }),
-    ]
-    expect(deriveSyncErrorMessage(tasks)).toBe('Qobuz session expired')
+  it.each(cases)('$name', ({ actual, expected }) => {
+    expect(actual()).toBe(expected)
   })
 })
 
@@ -54,11 +60,30 @@ describe('parseSqliteUtc + formatRelativeTime', () => {
     expect(parsed!.getTime()).toBe(Date.UTC(2026, 9, 1, 11, 55, 0))
   })
 
-  it('formats relative times from the real last_synced value', () => {
-    expect(formatRelativeTime(new Date(NOW - 30_000), NOW)).toBe('Just now')
-    expect(formatRelativeTime(new Date(NOW - 5 * 60_000), NOW)).toBe('5 min ago')
-    expect(formatRelativeTime(new Date(NOW - 2 * 3_600_000), NOW)).toBe('2 hours ago')
-    expect(formatRelativeTime(new Date(NOW - 26 * 3_600_000), NOW)).toBe('Yesterday')
+  const cases: Array<{ name: string; actual: () => unknown; expected: unknown }> = [
+    { name: 'Just now', actual: () => formatRelativeTime(new Date(NOW - 30_000), NOW), expected: 'Just now' },
+    { name: '5 min ago', actual: () => formatRelativeTime(new Date(NOW - 5 * 60_000), NOW), expected: '5 min ago' },
+    { name: '2 hours ago', actual: () => formatRelativeTime(new Date(NOW - 2 * 3_600_000), NOW), expected: '2 hours ago' },
+    { name: 'Yesterday', actual: () => formatRelativeTime(new Date(NOW - 26 * 3_600_000), NOW), expected: 'Yesterday' },
+    {
+      name: 'no estimate without progress',
+      actual: () => estimateRemainingMs(NOW - 100_000, 0, NOW),
+      expected: null,
+    },
+    {
+      name: 'no estimate when progress is complete',
+      actual: () => estimateRemainingMs(NOW - 100_000, 100, NOW),
+      expected: null,
+    },
+    {
+      name: 'no estimate without elapsed time',
+      actual: () => estimateRemainingMs(NOW, 50, NOW),
+      expected: null,
+    },
+  ]
+
+  it.each(cases)('formats telemetry: $name', ({ actual, expected }) => {
+    expect(actual()).toBe(expected)
   })
 })
 
@@ -69,12 +94,6 @@ describe('estimateRemainingMs (sync ETA)', () => {
     expect(estimateRemainingMs(startedAt, 50, NOW)).toBeCloseTo(100_000, 0)
   })
 
-  it('returns null when progress gives no basis for an estimate', () => {
-    const startedAt = NOW - 100_000
-    expect(estimateRemainingMs(startedAt, 0, NOW)).toBeNull()
-    expect(estimateRemainingMs(startedAt, 100, NOW)).toBeNull()
-    expect(estimateRemainingMs(NOW, 50, NOW)).toBeNull()
-  })
 })
 
 

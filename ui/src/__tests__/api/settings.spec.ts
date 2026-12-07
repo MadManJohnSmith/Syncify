@@ -69,18 +69,17 @@ describe('crossfade settings wrappers', () => {
 // ReplayGain.
 
 describe('download quality label (#606)', () => {
-    it('asks for the top tier when no cap applies', () => {
-        expect(downloadQualityLabelForCaps()).toBe('hires');
-        expect(downloadQualityLabelForCaps('any')).toBe('hires');
-        expect(downloadQualityLabelForCaps('hires')).toBe('hires');
+    it.each([
+        { args: [] as string[], expected: 'hires' },
+        { args: ['any'], expected: 'hires' },
+        { args: ['hires'], expected: 'hires' },
         // Tidal's seed row (`master`) is the top tier, not lossless.
-        expect(downloadQualityLabelForCaps('master')).toBe('hires');
-    });
-
-    it('takes the strictest of the global and per-service caps', () => {
-        expect(downloadQualityLabelForCaps('any', 'lossless')).toBe('lossless');
-        expect(downloadQualityLabelForCaps('lossless', 'hires')).toBe('lossless');
-        expect(downloadQualityLabelForCaps('lossless', 'high')).toBe('high');
-        expect(downloadQualityLabelForCaps('hires', 'inherit')).toBe('hires');
+        { args: ['master'], expected: 'hires' },
+        { args: ['any', 'lossless'], expected: 'lossless' },
+        { args: ['lossless', 'hires'], expected: 'lossless' },
+        { args: ['lossless', 'high'], expected: 'high' },
+        { args: ['hires', 'inherit'], expected: 'hires' },
+    ])('takes the strictest of the global and per-service caps: $args', ({ args, expected }) => {
+        expect(downloadQualityLabelForCaps(...args)).toBe(expected);
     });
 });

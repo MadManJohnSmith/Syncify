@@ -83,15 +83,8 @@ describe('PlaylistView Player Integration', () => {
                 coverUrl: 'http://img2.jpg',
             },
         ]);
-    });
-
-    it('playAll() preserves playlist order in the queue (fase 1 corrige la inversión de playNext)', async () => {
-        const wrapper = await setupPlaylistViewWithTracks();
-
-        const playAllBtn = wrapper.findAll('button').find(b => b.text().includes('Play All'));
-        await playAllBtn!.trigger('click');
-        await flushPromises();
-
+        // El orden de la playlist se conserva en la cola (fase 1 corrige la
+        // inversión de playNext).
         const queuedIds = mockPlayerReplaceQueue.mock.calls[0][0].map((t: { id: number }) => t.id);
         expect(queuedIds).toEqual([301, 302]);
     });

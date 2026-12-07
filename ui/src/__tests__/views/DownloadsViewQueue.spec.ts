@@ -84,42 +84,48 @@ describe('DownloadsView — la cola no es un ref profundo (R11)', () => {
      * contador explícito. Si ese aviso se perdiera, la fila se quedaría
      * congelada: esta prueba falla si el progreso deja de pintarse.
      */
-    it('un evento de progreso sigue actualizando la fila visible', async () => {
+    it.each([
+        {
+            name: 'progreso: sigue actualizando la fila visible',
+            event: {
+                queue_id: 1,
+                percent: 42,
+                status: 'downloading',
+                total_bytes: 1000,
+                bytes_downloaded: 420,
+            },
+            verify: (wrapper: any) => {
+                const item = wrapper.find('.download-item')
+                expect(item.exists()).toBe(true)
+                expect(item.text()).toContain('42%')
+            },
+        },
+        {
+            name: 'terminal: mueve la descarga de activas a completadas',
+            event: {
+                queue_id: 1,
+                percent: 100,
+                status: 'completed',
+                total_bytes: 1000,
+                bytes_downloaded: 1000,
+            },
+            verify: (wrapper: any) => {
+                // Deja de estar en la lista de activas...
+                expect(wrapper.find('.download-item').exists()).toBe(false);
+                expect(wrapper.text()).toContain('No active downloads running');
+                // ...y aparece en la de completadas.
+                const completed = wrapper.findAll('.completed-item');
+                expect(completed.length).toBe(1);
+                expect(completed[0].text()).toContain('Track One');
+            },
+        },
+    ])('un evento de $name', async ({ event, verify }) => {
         const wrapper = await mountView(baseInvoke([queueItem()]));
 
-        emitMockEvent('syncify:download_progress', {
-            queue_id: 1,
-            percent: 42,
-            status: 'downloading',
-            total_bytes: 1000,
-            bytes_downloaded: 420,
-        })
+        emitMockEvent('syncify:download_progress', event)
         await flushPromises()
 
-        const item = wrapper.find('.download-item')
-        expect(item.exists()).toBe(true)
-        expect(item.text()).toContain('42%')
-    })
-
-    it('un evento terminal mueve la descarga de activas a completadas', async () => {
-        const wrapper = await mountView(baseInvoke([queueItem()]));
-
-        emitMockEvent('syncify:download_progress', {
-            queue_id: 1,
-            percent: 100,
-            status: 'completed',
-            total_bytes: 1000,
-            bytes_downloaded: 1000,
-        })
-        await flushPromises()
-
-        // Deja de estar en la lista de activas...
-        expect(wrapper.find('.download-item').exists()).toBe(false);
-        expect(wrapper.text()).toContain('No active downloads running');
-        // ...y aparece en la de completadas.
-        const completed = wrapper.findAll('.completed-item');
-        expect(completed.length).toBe(1);
-        expect(completed[0].text()).toContain('Track One');
+        verify(wrapper)
     })
 });
 
