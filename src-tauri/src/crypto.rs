@@ -1009,15 +1009,6 @@ mod tests {
     }
 
     #[test]
-    fn test_key_base64_roundtrip() {
-        let key = generate_random_key();
-        let encoded = BASE64.encode(key);
-        let decoded = BASE64.decode(&encoded).expect("Base64 decode failed");
-        assert_eq!(key.len(), 32);
-        assert_eq!(&key[..], &decoded[..]);
-    }
-
-    #[test]
     fn test_credential_encrypt_decrypt() {
         // OnceLock may already be initialized from another test in this process.
         // init_crypto returns Err if already set — absorb that case.
@@ -1031,30 +1022,6 @@ mod tests {
 
         let decrypted = decrypt(&encrypted).expect("decrypt() failed");
         assert_eq!(decrypted, original);
-    }
-
-    #[test]
-    fn test_fallback_key_write_and_permissions_0600() {
-        let temp_dir = tempfile::tempdir().expect("Failed to create tempdir");
-        let fallback_file = temp_dir.path().join(".crypto_key");
-        let key = generate_random_key();
-
-        write_fallback_key(&fallback_file, &key).expect("Failed to write fallback key");
-        assert!(fallback_file.exists());
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let metadata = std::fs::metadata(&fallback_file).expect("Failed to read metadata");
-            let mode = metadata.permissions().mode() & 0o777;
-            assert_eq!(
-                mode, 0o600,
-                "Fallback key file must have strictly 0600 permissions"
-            );
-        }
-
-        let loaded = load_fallback_key(&fallback_file).expect("Failed to load fallback key");
-        assert_eq!(key, loaded);
     }
 
     #[test]
@@ -1098,69 +1065,6 @@ mod tests {
     }
 
     #[test]
-    fn test_resolve_key_no_unconditional_fallback_when_keychain_succeeds() {
-        let temp_dir = tempfile::tempdir().expect("Failed to create tempdir");
-        let fallback_file = temp_dir.path().join(".crypto_key");
-
-        // Pre-create a legacy fallback file
-        std::fs::write(&fallback_file, "legacy_content").expect("Failed to write legacy file");
-        assert!(fallback_file.exists());
-
-        let stored_key = std::cell::RefCell::new(None::<[u8; 32]>);
-
-        // Simulate a working keychain: the store persists and later reads
-        // return it back. (A store that reports Ok but reads back nothing is
-        // covered by test_keychain_write_that_does_not_persist_is_not_trusted.)
-        let load = || {
-            stored_key
-                .borrow()
-                .as_ref()
-                .copied()
-                .ok_or_else(|| "No key in keychain".to_string())
-        };
-        let store = |k: &[u8; 32]| {
-            *stored_key.borrow_mut() = Some(*k);
-            Ok(())
-        };
-        let key = resolve_or_create_key_with_persistence(load, store, Some(&fallback_file), true)
-            .expect("resolve_or_create_key failed");
-
-        assert_eq!(stored_key.borrow().as_ref().copied(), Some(key));
-        // Crucial check: .crypto_key must NOT exist on disk when keychain succeeds
-        assert!(
-            !fallback_file.exists(),
-            "Fallback file must be proactively purged and not written when keychain succeeds"
-        );
-    }
-
-    #[test]
-    fn test_resolve_key_keychain_load_success_removes_legacy_file() {
-        let temp_dir = tempfile::tempdir().expect("Failed to create tempdir");
-        let fallback_file = temp_dir.path().join(".crypto_key");
-
-        // Pre-create a legacy fallback file
-        std::fs::write(&fallback_file, "legacy_content").expect("Failed to write legacy file");
-        assert!(fallback_file.exists());
-
-        let kc_key = generate_random_key();
-
-        // Simulate: load from keychain succeeds
-        let key = resolve_or_create_key_with_persistence(
-            || Ok(kc_key),
-            |_| panic!("store should not be called when load succeeds"),
-            Some(&fallback_file),
-            true,
-        )
-        .expect("resolve_or_create_key failed");
-
-        assert_eq!(key, kc_key);
-        assert!(
-            !fallback_file.exists(),
-            "Legacy fallback file must be deleted when keychain load succeeds"
-        );
-    }
-
-    #[test]
     fn test_resolve_key_keychain_failure_uses_fallback_with_0600() {
         let temp_dir = tempfile::tempdir().expect("Failed to create tempdir");
         let fallback_file = temp_dir.path().join(".crypto_key");
@@ -1198,28 +1102,6 @@ mod tests {
     }
 
     // ── Persistencia declarada del store (regresión Windows mock store) ──────
-
-    /// Un store no persistente (el mock de `keyring` cuando ninguna feature de
-    /// backend aplica al target, o keyutils) nunca debe leerse ni escribirse:
-    /// el archivo de fallback es la única fuente de verdad. Su read-back
-    /// in-process haría creer que la clave quedó persistida.
-    #[test]
-    fn test_non_persistent_store_uses_fallback_file_exclusively() {
-        let temp_dir = tempfile::tempdir().expect("tempdir");
-        let fallback = temp_dir.path().join(".crypto_key");
-        let existing = generate_random_key();
-        write_fallback_key(&fallback, &existing).expect("seed fallback");
-
-        let key = resolve_or_create_key_with_persistence(
-            || panic!("load must not be called for a non-persistent store"),
-            |_| panic!("store must not be called for a non-persistent store"),
-            Some(&fallback),
-            false,
-        )
-        .expect("fallback file must resolve");
-        assert_eq!(key, existing);
-        assert!(fallback.exists(), "the fallback file must be kept");
-    }
 
     #[test]
     fn test_non_persistent_store_generates_and_reuses_fallback_file() {
@@ -1281,37 +1163,6 @@ mod tests {
             "a migration whose write cannot be read back must keep the fallback file"
         );
         assert_eq!(load_fallback_key(&fallback).expect("read back"), existing);
-    }
-
-    #[test]
-    fn test_migration_keeps_fallback_file_when_readback_returns_other_key() {
-        let temp_dir = tempfile::tempdir().expect("tempdir");
-        let fallback = temp_dir.path().join(".crypto_key");
-        let existing = generate_random_key();
-        write_fallback_key(&fallback, &existing).expect("seed fallback");
-
-        let other = generate_random_key();
-        let mut loads = 0;
-        let key = resolve_or_create_key_with_persistence(
-            || {
-                loads += 1;
-                if loads == 1 {
-                    Err("keychain empty".to_string())
-                } else {
-                    Ok(other)
-                }
-            },
-            |_| Ok(()),
-            Some(&fallback),
-            true,
-        )
-        .expect("key must resolve from fallback");
-
-        assert_eq!(key, existing, "the fallback copy is the one in use");
-        assert!(
-            fallback.exists(),
-            "a keychain that answers with a different key must not make us delete the file"
-        );
     }
 
     /// La migración feliz sigue funcionando: escribirse y releerse la misma

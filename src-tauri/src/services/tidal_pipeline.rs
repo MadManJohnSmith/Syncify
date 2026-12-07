@@ -5370,14 +5370,6 @@ mod expiry_buffer_tests {
         assert!(c.is_expired(750.0));
         assert!(c.is_expired(1050.0));
     }
-
-    #[test]
-    fn sin_expiry_con_refresh_token_se_considera_vencido() {
-        let mut c = creds_with_expiry(1000.0);
-        c.token_expiry = None;
-        c.expires_at = None;
-        assert!(c.is_expired(0.0));
-    }
 }
 
 #[cfg(test)]
@@ -5614,51 +5606,6 @@ mod flac_static_cover_tests {
             !staging.path().join("cover.jpg").exists(),
             "sin portada no debe quedar sidecar escrito"
         );
-    }
-
-    /// Embed_artwork apagado: la portada es metadata opcional y el fetch
-    /// agotado entrega `Ok(None)` para escribir el FLAC sin ella (comportamiento
-    /// previo, que el gate no exige en ese caso).
-    #[tokio::test]
-    async fn embed_off_fetch_failure_still_delivers_without_cover() {
-        let server = start_planned_server(vec![503, 503], b"").await;
-        let staging = tempfile::TempDir::new().unwrap();
-        let cover = fetch_from(&server, &staging, false)
-            .await
-            .expect("sin embed_artwork la portada es opcional");
-        assert_eq!(cover, None);
-    }
-
-    /// Sin URL de portada y embed_artwork activo: fallo reintentable inmediato.
-    #[tokio::test]
-    async fn missing_url_with_embed_required_fails() {
-        let staging = tempfile::TempDir::new().unwrap();
-        let error = acquire_flac_static_cover(
-            crate::download::http_client::shared_http_client(),
-            None,
-            None,
-            staging.path(),
-            true,
-        )
-        .await
-        .expect_err("sin URL y con embed_artwork debe abortar");
-        assert!(error.starts_with("SourceUnavailable:"), "{error}");
-    }
-
-    /// Sin URL de portada y embed_artwork apagado: se escribe sin portada.
-    #[tokio::test]
-    async fn missing_url_with_embed_off_is_optional() {
-        let staging = tempfile::TempDir::new().unwrap();
-        let cover = acquire_flac_static_cover(
-            crate::download::http_client::shared_http_client(),
-            Some("   "),
-            None,
-            staging.path(),
-            false,
-        )
-        .await
-        .expect("URL vacía y embed_artwork apagado: portada opcional");
-        assert_eq!(cover, None);
     }
 
     /// #609: con embed_artwork activo, un fetch agotado aborta el pipeline

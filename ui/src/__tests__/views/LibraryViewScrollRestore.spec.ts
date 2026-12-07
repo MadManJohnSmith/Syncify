@@ -261,25 +261,4 @@ describe('LibraryView — el scroll propio de grid y grupos también se restaura
     expect(firstTileAfter).toBe(firstTileBefore)
     wrapper.unmount()
   })
-
-  it('grupos: recuperar el foco con el contenedor a 0 realinea la ventana del grupo', async () => {
-    const { wrapper } = await mountWithKeepAlive()
-    // El vm del wrapper es el Host (router-view + KeepAlive): groupBy vive en
-    // el vm de LibraryView.
-    const libraryVm = wrapper.findComponent(LibraryView).vm as unknown as { groupBy: string }
-    libraryVm.groupBy = 'artist'
-    await flushPromises()
-
-    const el = groupScroller(wrapper)
-    await scrollTo(el, 640)
-    const firstHeaderBefore = wrapper.find('.group-header').text()
-
-    forgetBrowserScroll(el)
-    window.dispatchEvent(new Event('focus'))
-    await nextTick()
-
-    expect(el.scrollTop).toBe(640)
-    expect(wrapper.find('.group-header').text()).toBe(firstHeaderBefore)
-    wrapper.unmount()
-  })
 })

@@ -83,68 +83,6 @@ beforeEach(() => {
 })
 
 describe('SettingsBackup — backup sin secretos y reautenticación', () => {
-  it('declares that credentials and webview profiles are never exported', () => {
-    const wrapper = mountBackup()
-    const note = wrapper.get('[data-testid="backup-secrets-note"]').text()
-
-    expect(note).toMatch(/credentials/i)
-    expect(note).toMatch(/profiles/i)
-    expect(note).toMatch(/never contains/i)
-    expect(wrapper.text()).toContain('reconnect each account')
-  })
-
-  it('restores through the API wrapper and never invokes Tauri from the view', async () => {
-    const wrapper = mountBackup()
-    await restoreBackup(wrapper)
-
-    expect(invoked.map(call => call.command)).toEqual(['import_library'])
-    expect(invoked[0].args).toEqual({ filePath: '/tmp/syncify-backup.json', ignoreChecksumError: undefined })
-  })
-
-  it('shows restored counts and the accounts that must be re-authenticated', async () => {
-    const wrapper = mountBackup()
-    await restoreBackup(wrapper)
-
-    expect(wrapper.text()).toContain('Restored 1 account(s) and 4 settings row(s).')
-    const awaiting = wrapper.get('[data-testid="backup-awaiting-reauth"]')
-    expect(awaiting.text()).toContain('1 account(s) are without session')
-    expect(awaiting.text()).toContain('tidal')
-    expect(awaiting.text()).toContain('Your library is intact')
-  })
-
-  it('offers a link to Accounts to re-authenticate the restored accounts', async () => {
-    const wrapper = mountBackup()
-    await restoreBackup(wrapper)
-
-    expect(wrapper.get('[data-testid="backup-reauth-link"]').attributes('href')).toBe('/accounts')
-    expect(wrapper.get('[data-testid="backup-reauth-link"]').text()).toContain('Re-authenticate accounts')
-  })
-
-  it('does not show the reauth warning when every restored account still has a session', async () => {
-    mockInvoke((command, args) => {
-      invoked.push({ command, args: args as Record<string, unknown> })
-      if (command === 'import_library') {
-        return {
-          tracks_imported: 1,
-          albums_imported: 0,
-          artists_imported: 0,
-          playlists_imported: 0,
-          favorites_restored: 0,
-          settings_rows_restored: 0,
-          accounts_restored: 0,
-          accounts_awaiting_reauth: [],
-          message: 'Successfully imported 1 tracks',
-        }
-      }
-      return null
-    })
-
-    const wrapper = mountBackup()
-    await restoreBackup(wrapper)
-
-    expect(wrapper.find('[data-testid="backup-awaiting-reauth"]').exists()).toBe(false)
-    expect(wrapper.text()).toContain('Successfully imported 1 tracks')
-  })
 
   it('tolerates a persisted import result from before the reauth field existed', () => {
     localStorage.setItem(

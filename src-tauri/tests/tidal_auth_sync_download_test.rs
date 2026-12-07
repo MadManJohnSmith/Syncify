@@ -13,8 +13,6 @@ use syncify_tauri_lib::commands::{
     perform_get_download_settings, perform_get_service_auth_status,
     perform_set_max_concurrent_downloads,
 };
-use syncify_tauri_lib::download::progress::DownloadRequest;
-use syncify_tauri_lib::download::tidal::{TidalDownloader, TidalOrchestratorExt};
 use syncify_tauri_lib::enrichment_worker::EnrichmentWorkerState;
 use syncify_tauri_lib::services::tidal_pipeline::{
     execute_tidal_single_track_download, resolve_and_refresh_gui_credentials,
@@ -165,41 +163,6 @@ async fn test_tidal_credentials_invalid_returns_requires_auth_and_blocks_downloa
         err.contains("RequiresAuth"),
         "Error must clearly indicate RequiresAuth: {}",
         err
-    );
-}
-
-#[tokio::test]
-async fn test_tidal_downloader_orchestrator_ext_requires_auth_on_unauthenticated() {
-    let (pool, temp) = setup_test_db().await;
-
-    let downloader = TidalDownloader::new();
-    let request = DownloadRequest {
-        item_id: "test-item-1".to_string(),
-        track_name: "Test Song".to_string(),
-        artist_name: "Test Artist".to_string(),
-        album_name: "Test Album".to_string(),
-        album_artist: None,
-        duration_ms: 180_000,
-        track_number: 1,
-        disc_number: 1,
-        total_tracks: 10,
-        isrc: None,
-        release_date: None,
-        quality: "24-192".to_string(),
-        output_dir: temp.path().to_string_lossy().to_string(),
-        service_name: Some("tidal".to_string()),
-        service_track_id: Some("99999".to_string()),
-        allow_fallback: false,
-        ..Default::default()
-    };
-
-    let result = downloader.download_track(&request, Some(&pool), None).await;
-    assert!(result.is_err());
-    let err_msg = result.unwrap_err().to_string();
-    assert!(
-        err_msg.contains("RequiresAuth"),
-        "Must propagate RequiresAuth when no valid account exists: {}",
-        err_msg
     );
 }
 

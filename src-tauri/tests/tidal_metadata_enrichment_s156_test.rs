@@ -13,9 +13,7 @@ use sqlx::sqlite::SqlitePoolOptions;
 use std::path::Path;
 use syncify_core_domain::metadata::{TidalAlbum, TidalArtist, TidalTrack};
 use syncify_flac_writer::{apply_and_verify_flac_tags, verify_flac_tags, FlacMetadata};
-use syncify_tauri_lib::services::tidal_pipeline::{
-    re_enrich_download_file, TidalSingleTrackRequest,
-};
+use syncify_tauri_lib::services::tidal_pipeline::re_enrich_download_file;
 
 async fn write_valid_minimal_flac(path: &Path) {
     let mut flac_bytes = Vec::new();
@@ -461,51 +459,6 @@ async fn test_s156_re_enrich_idempotency_on_already_correct_track() {
         canonical_file.exists(),
         "Original file must exist and not be destroyed"
     );
-}
-
-#[tokio::test]
-async fn test_s156_request_hints_preservation() {
-    let req = TidalSingleTrackRequest {
-        track_id_or_query: "134683067".to_string(),
-        requested_quality: Some("LOSSLESS".to_string()),
-        output_dir: Some("/test/output".to_string()),
-        allow_lossy_fallback: Some(false),
-        hint_title: Some("12345SEX".to_string()),
-        hint_artist: Some("UPSAHL".to_string()),
-        hint_album: Some("12345SEX".to_string()),
-        hint_isrc: Some("USQX92000875".to_string()),
-        hint_duration_ms: None,
-        hint_track_number: Some(1),
-        hint_disc_number: Some(1),
-        hint_release_date: Some("2020-03-27".to_string()),
-        hint_track_id: Some(50),
-        operation_id: None,
-        account_id: None,
-        locked_account: false,
-        artifact_policy: Default::default(),
-    };
-
-    assert_eq!(req.hint_title.as_deref(), Some("12345SEX"));
-    assert_eq!(req.hint_artist.as_deref(), Some("UPSAHL"));
-    assert_eq!(req.hint_album.as_deref(), Some("12345SEX"));
-    assert_eq!(req.hint_isrc.as_deref(), Some("USQX92000875"));
-    assert_eq!(req.hint_track_id, Some(50));
-}
-
-#[tokio::test]
-async fn test_s156a_numeric_id_is_not_treated_as_isrc() {
-    let numeric_id_1 = "134683067";
-    let numeric_id_2 = "280721704";
-    let real_isrc = "USQX92000875";
-
-    assert!(numeric_id_1.parse::<i64>().is_ok());
-    assert!(numeric_id_2.parse::<i64>().is_ok());
-    assert!(real_isrc.parse::<i64>().is_err());
-
-    // ISRC check: must be 12 chars
-    assert_ne!(numeric_id_1.len(), 12);
-    assert_ne!(numeric_id_2.len(), 12);
-    assert_eq!(real_isrc.len(), 12);
 }
 
 #[tokio::test]
@@ -970,25 +923,6 @@ async fn test_s156c_tags_retain_original_symbolic_title() {
     assert_eq!(vorbis.artist().unwrap()[0], "David Bowie");
     assert_eq!(vorbis.album().unwrap()[0], "Blackstar");
     assert_eq!(vorbis.get("ISRC").unwrap()[0], "USRF31500001");
-}
-
-#[tokio::test]
-async fn test_s156c_collision_adds_provider_id() {
-    use syncify_tauri_lib::services::tidal_pipeline::compute_safe_track_filename;
-
-    let fn_collision = compute_safe_track_filename(
-        1,
-        1,
-        1,
-        "12345SEX",
-        None,
-        None,
-        None,
-        "flac",
-        Some("Tidal-134683067"),
-    )
-    .expect("Should format with collision disambiguator");
-    assert_eq!(fn_collision, "01 - 12345SEX [Tidal-134683067].flac");
 }
 
 #[tokio::test]

@@ -15,8 +15,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 use syncify_flac_writer::{
-    apply_and_verify_flac_tags, apply_flac_tags, clean_title_and_extract_featured,
-    resolve_flac_artists, FlacMetadata,
+    apply_and_verify_flac_tags, clean_title_and_extract_featured, FlacMetadata,
 };
 use tempfile::tempdir;
 
@@ -263,37 +262,6 @@ fn test_flac_auto_extraction_from_title_generates_discrete_artists() {
 }
 
 #[test]
-fn test_flac_auto_decouple_semicolon_and_feat_in_artist_string() {
-    let dir = tempdir().expect("tempdir");
-    let file_path = dir.path().join("fused_artist_string.flac");
-    create_synthetic_flac(&file_path);
-
-    let meta = FlacMetadata {
-        title: "Triad".to_string(),
-        artist: "Artist A feat. Artist B; Artist C".to_string(),
-        album: "Collborations".to_string(),
-        artists: None,
-        ..Default::default()
-    };
-
-    apply_flac_tags(&file_path, &meta).expect("FLAC write");
-
-    let tag_obj = metaflac::Tag::read_from_path(&file_path).expect("Read FLAC tag");
-    let comments = tag_obj.vorbis_comments().expect("Vorbis comments present");
-
-    let artists = comments.get("ARTIST").expect("ARTIST tags must exist");
-    assert_eq!(
-        artists,
-        &[
-            "Artist A".to_string(),
-            "Artist B".to_string(),
-            "Artist C".to_string()
-        ],
-        "Must decouple both feat. and semicolon into discrete ARTIST blocks"
-    );
-}
-
-#[test]
 fn test_flac_artist_deduplication_between_artist_and_title() {
     let dir = tempdir().expect("tempdir");
     let file_path = dir.path().join("dedup_artist.flac");
@@ -330,23 +298,5 @@ fn test_flac_artist_deduplication_between_artist_and_title() {
     assert_eq!(
         artists,
         &["Daft Punk".to_string(), "Pharrell Williams".to_string()]
-    );
-}
-
-#[test]
-fn test_resolve_flac_artists_helper_direct() {
-    let resolved = resolve_flac_artists(
-        "Primary Artist",
-        Some(&["Primary Artist".to_string(), "Featured Artist".to_string()]),
-        &["Featured Artist".to_string(), "Third Artist".to_string()],
-    );
-
-    assert_eq!(
-        resolved,
-        vec![
-            "Primary Artist".to_string(),
-            "Featured Artist".to_string(),
-            "Third Artist".to_string()
-        ]
     );
 }

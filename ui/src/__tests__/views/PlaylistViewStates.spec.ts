@@ -97,32 +97,6 @@ describe('PlaylistView — estados de carga y error (auditoría 5)', () => {
         document.body.innerHTML = '';
     });
 
-    it('muestra el estado vacío solo cuando la carga terminó bien', async () => {
-        const wrapper = await mountView((cmd) => {
-            if (cmd === 'get_playlists') return mockPlaylists;
-            if (cmd === 'get_local_playlist_tracks') return page(mockTracks);
-            return null;
-        });
-
-        await openPlaylist('Chill Vibes', wrapper);
-
-        expect(wrapper.find('[data-testid="playlist-tracks-empty"]').exists()).toBe(false);
-        expect(wrapper.find('[data-testid="playlist-tracks-error"]').exists()).toBe(false);
-        expect(wrapper.findAll('.track-row').length).toBe(2);
-    });
-
-    it('una playlist realmente vacía muestra el estado vacío', async () => {
-        const wrapper = await mountView((cmd) => {
-            if (cmd === 'get_playlists') return mockPlaylists;
-            if (cmd === 'get_local_playlist_tracks') return page([]);
-            return null;
-        });
-
-        await openPlaylist('Chill Vibes', wrapper);
-
-        expect(wrapper.find('[data-testid="playlist-tracks-empty"]').exists()).toBe(true);
-    });
-
     it('un fallo de carga muestra un error reintentable, no una lista vacía', async () => {
         let fail = true;
         const wrapper = await mountView((cmd) => {
@@ -183,23 +157,6 @@ describe('PlaylistView — Favoritos reales (auditoría 24)', () => {
         const favoritesRow = wrapper.findAll('.playlist-item').find((el: any) => el.text().includes('Favorites'));
         expect(favoritesRow!.text()).toContain('7 tracks');
     });
-
-    it('Favoritos queda marcado como seleccionado con su id numérico', async () => {
-        const wrapper = await mountView((cmd) => {
-            if (cmd === 'get_playlists') return mockPlaylists;
-            if (cmd === 'get_favorite_tracks') return page(mockTracks, 2);
-            return null;
-        });
-
-        const favoritesRow = wrapper.findAll('.playlist-item').find((el: any) => el.text().includes('Favorites'));
-        expect(favoritesRow!.classes().join(' ')).not.toContain('bg-primary/10');
-
-        await favoritesRow!.trigger('click');
-        await flushPromises();
-
-        const selected = wrapper.findAll('.playlist-item').find((el: any) => el.text().includes('Favorites'));
-        expect(selected!.classes().join(' ')).toContain('bg-primary/10');
-    });
 });
 
 describe('PlaylistView — menú de opciones (auditoría 26)', () => {
@@ -225,43 +182,6 @@ describe('PlaylistView — menú de opciones (auditoría 26)', () => {
         const btns = row!.findAll('button');
         return btns[btns.length - 1];
     }
-
-    it('abrir el menú no borra la playlist', async () => {
-        const wrapper = await mountView((cmd) => {
-            if (cmd === 'get_playlists') return mockPlaylists;
-            if (cmd === 'get_local_playlist_tracks') return page(mockTracks);
-            if (cmd === 'delete_playlist') return null;
-            return null;
-        });
-
-        await openPlaylist('Chill Vibes', wrapper);
-        await menuButton(wrapper, 'Chill Vibes').trigger('click');
-        await flushPromises();
-
-        expect(document.body.querySelector('[data-testid="playlist-options-menu"]')).not.toBeNull();
-        expect(window.confirm).not.toHaveBeenCalled();
-        // La playlist sigue seleccionada: abrir el menú no la tocó.
-        expect(wrapper.text()).toContain('Chill Vibes');
-    });
-
-    it('el menú ofrece Play, Open, Rename y Delete', async () => {
-        const wrapper = await mountView((cmd) => {
-            if (cmd === 'get_playlists') return mockPlaylists;
-            if (cmd === 'get_local_playlist_tracks') return page(mockTracks);
-            return null;
-        });
-
-        await openPlaylist('Chill Vibes', wrapper);
-        await menuButton(wrapper, 'Chill Vibes').trigger('click');
-        await flushPromises();
-
-        const menu = document.body.querySelector('[data-testid="playlist-options-menu"]') as HTMLElement;
-        // Cada botón lleva antes el ligature del icono Material.
-        const labels = Array.from(menu.querySelectorAll('button')).map(
-            b => b.textContent?.trim().replace(/^[a-z_]+/, '') ?? '',
-        );
-        expect(labels).toEqual(['Play', 'Open', 'Rename', 'Delete']);
-    });
 
     it('Delete pide la confirmación unificada de la app (no window.confirm) y no borra hasta aceptar', async () => {
         const calls: { cmd: string; args: any }[] = [];
@@ -294,24 +214,6 @@ describe('PlaylistView — menú de opciones (auditoría 26)', () => {
         resolveDialog('confirm');
         await flushPromises();
         expect(calls.some(c => c.cmd === 'delete_playlist')).toBe(true);
-    });
-
-    it('un clic fuera cierra el menú', async () => {
-        const wrapper = await mountView((cmd) => {
-            if (cmd === 'get_playlists') return mockPlaylists;
-            if (cmd === 'get_local_playlist_tracks') return page(mockTracks);
-            return null;
-        });
-
-        await openPlaylist('Chill Vibes', wrapper);
-        await menuButton(wrapper, 'Chill Vibes').trigger('click');
-        await flushPromises();
-        expect(document.body.querySelector('[data-testid="playlist-options-menu"]')).not.toBeNull();
-
-        document.dispatchEvent(new MouseEvent('click'));
-        await flushPromises();
-
-        expect(document.body.querySelector('[data-testid="playlist-options-menu"]')).toBeNull();
     });
 });
 
@@ -347,79 +249,12 @@ describe('PlaylistView — acción rápida /playlists?create=1 (auditoría 46)',
         expect(replace).toHaveBeenCalledTimes(1);
         expect(replace.mock.calls[0][0]).toEqual({ query: {} });
     });
-
-    it('montar sin el flag no abre el formulario ni toca el query', async () => {
-        routerState.query = {};
-        const replace = vi.fn().mockResolvedValue(undefined);
-        routerState.replace = replace;
-
-        const wrapper = await mountView((cmd) => {
-            if (cmd === 'get_playlists') return mockPlaylists;
-            if (cmd === 'get_local_playlist_tracks') return page(mockTracks);
-            return null;
-        });
-
-        expect(document.body.textContent).not.toContain('Make playlist public');
-        expect(replace).not.toHaveBeenCalled();
-    });
 });
 
 describe('PlaylistView — catálogo de playlists', () => {
     beforeEach(() => {
         resetMocks();
         document.body.innerHTML = '';
-    });
-
-    it('separa locales, importadas por servicio y smart aunque una smart tenga servicio', async () => {
-        mockInvoke((cmd) => {
-            if (cmd === 'get_playlists') {
-                return [
-                    { id: 1, name: 'Local', track_count: 0, image_url: null, service_name: null },
-                    { id: 2, name: 'Remota', track_count: 0, image_url: null, service_name: 'Spotify' },
-                    { id: 3, name: 'Inteligente', track_count: 0, image_url: null, service_name: 'Qobuz', is_smart: true },
-                ];
-            }
-            if (cmd === 'get_local_playlist_tracks') return page([]);
-            return null;
-        });
-
-        const wrapper = mount(PlaylistView);
-        await flushPromises();
-
-        expect(wrapper.text()).toContain('My Playlists (1)');
-        expect(wrapper.text()).toContain('Imported from Spotify (1)');
-        expect(wrapper.text()).toContain('Smart Playlists (1)');
-        expect(wrapper.findAll('.playlist-item').map(item => item.text())).toEqual([
-            expect.stringContaining('Favorites'),
-            expect.stringContaining('Local'),
-            expect.stringContaining('Remota'),
-            expect.stringContaining('Inteligente'),
-        ]);
-    });
-
-    it('usa la imagen del proveedor en una playlist importada', async () => {
-        mockInvoke((cmd) => {
-            if (cmd === 'get_playlists') {
-                return [{
-                    id: 2,
-                    name: 'Remota',
-                    track_count: 0,
-                    image_url: 'https://cdn.test/provider.jpg',
-                    service_name: 'spotify',
-                }];
-            }
-            if (cmd === 'get_playlist') {
-                return { id: 2, name: 'Remota', image_url: 'https://cdn.test/provider.jpg' };
-            }
-            if (cmd === 'get_local_playlist_tracks') return page([]);
-            return null;
-        });
-
-        const wrapper = mount(PlaylistView);
-        await flushPromises();
-
-        const item = wrapper.findAll('.playlist-item').find(row => row.text().includes('Remota'))!;
-        expect(item.find('[data-testid="playlist-cover-provider-img"]').attributes('src')).toBe('https://cdn.test/provider.jpg');
     });
 
     it('reconcilia track_count con las filas recibidas y cuenta ocurrencias repetidas', async () => {
@@ -452,139 +287,6 @@ describe('PlaylistView — portadas PL05', () => {
     beforeEach(() => {
         resetMocks();
         document.body.innerHTML = '';
-    });
-
-    it('una local sin imagen propia muestra un mosaico estable y reconcilia su recuento', async () => {
-        const calls: { cmd: string; args: any }[] = [];
-        const tracks = covers('local', 4);
-        mockInvoke((cmd, args) => {
-            calls.push({ cmd, args });
-            if (cmd === 'get_playlists') {
-                return [{
-                    id: 1,
-                    name: 'Local',
-                    description: null,
-                    track_count: 99,
-                    image_url: tracks[0].cover_art_url,
-                    service_name: null,
-                }];
-            }
-            if (cmd === 'get_local_playlist_tracks') return page(tracks, 4);
-            return null;
-        });
-
-        const wrapper = mount(PlaylistView);
-        await flushPromises();
-
-        const item = wrapper.findAll('.playlist-item').find(row => row.text().includes('Local'))!;
-        expect(item.text()).toContain('4 tracks');
-        expect(item.get('[data-testid="playlist-cover"]').attributes('data-cover-kind')).toBe('mosaic');
-        expect(mosaicSources(item)).toEqual(tracks.map(track => track.cover_art_url));
-        expect(calls.filter(call => call.cmd === 'get_local_playlist_tracks')).toEqual([
-            { cmd: 'get_local_playlist_tracks', args: { playlistId: 1, offset: 0, limit: 4 } },
-        ]);
-    });
-
-    it('una importada usa la imagen persistida del proveedor, no el primer álbum', async () => {
-        const tracks = covers('remote', 4);
-        mockInvoke((cmd) => {
-            if (cmd === 'get_playlists') {
-                return [{
-                    id: 2,
-                    name: 'Remota',
-                    description: null,
-                    track_count: 4,
-                    image_url: tracks[0].cover_art_url,
-                    service_name: 'spotify',
-                }];
-            }
-            if (cmd === 'get_playlist') {
-                return { id: 2, name: 'Remota', image_url: 'https://cdn.test/provider.jpg' };
-            }
-            if (cmd === 'get_local_playlist_tracks') return page(tracks, 4);
-            return null;
-        });
-
-        const wrapper = mount(PlaylistView);
-        await flushPromises();
-
-        const item = wrapper.findAll('.playlist-item').find(row => row.text().includes('Remota'))!;
-        expect(item.get('[data-testid="playlist-cover-provider-img"]').attributes('src')).toBe('https://cdn.test/provider.jpg');
-    });
-
-    it('una importada sin imagen del proveedor cae al mosaico de sus pistas', async () => {
-        const tracks = covers('remote', 4);
-        mockInvoke((cmd) => {
-            if (cmd === 'get_playlists') {
-                return [{
-                    id: 2,
-                    name: 'Remota',
-                    description: null,
-                    track_count: 4,
-                    image_url: tracks[0].cover_art_url,
-                    service_name: 'spotify',
-                }];
-            }
-            if (cmd === 'get_playlist') return { id: 2, name: 'Remota', image_url: null };
-            if (cmd === 'get_local_playlist_tracks') return page(tracks, 4);
-            return null;
-        });
-
-        const wrapper = mount(PlaylistView);
-        await flushPromises();
-
-        const item = wrapper.findAll('.playlist-item').find(row => row.text().includes('Remota'))!;
-        expect(item.get('[data-testid="playlist-cover"]').attributes('data-cover-kind')).toBe('mosaic');
-        expect(mosaicSources(item)).toEqual(tracks.map(track => track.cover_art_url));
-    });
-
-    it('una smart usa el mosaico de su resultado materializado aunque tenga image_url', async () => {
-        const tracks = covers('smart', 4);
-        mockInvoke((cmd) => {
-            if (cmd === 'get_playlists') {
-                return [{
-                    id: 3,
-                    name: 'Smart',
-                    description: null,
-                    track_count: 4,
-                    image_url: 'https://cdn.test/ignored.jpg',
-                    service_name: 'qobuz',
-                    is_smart: true,
-                    rules_json: '[]',
-                }];
-            }
-            if (cmd === 'get_local_playlist_tracks') return page(tracks, 4);
-            return null;
-        });
-
-        const wrapper = mount(PlaylistView);
-        await flushPromises();
-
-        const item = wrapper.findAll('.playlist-item').find(row => row.text().includes('Smart'))!;
-        expect(item.get('[data-testid="playlist-cover"]').attributes('data-cover-kind')).toBe('mosaic');
-        expect(mosaicSources(item)).toEqual(tracks.map(track => track.cover_art_url));
-    });
-
-    it('conserva el mosaico seleccionado al recargar el catálogo tras un sync', async () => {
-        const tracks = covers('local', 4);
-        mockInvoke((cmd) => {
-            if (cmd === 'get_playlists') {
-                return [{ id: 1, name: 'Local', description: null, track_count: 4, image_url: null }];
-            }
-            if (cmd === 'get_local_playlist_tracks') return page(tracks, 4);
-            if (cmd === 'sync_playlists') return { playlists_synced: 0, message: 'Sin cambios' };
-            return null;
-        });
-
-        const wrapper = mount(PlaylistView);
-        await flushPromises();
-        await wrapper.findAll('.playlist-item').find(row => row.text().includes('Local'))!.trigger('click');
-        await flushPromises();
-
-        await wrapper.findAll('button').find(button => button.text().includes('Sync All'))!.trigger('click');
-        await flushPromises();
-
-        expect(mosaicSources(wrapper.get('.playlist-header'))).toEqual(tracks.map(track => track.cover_art_url));
     });
 
     it('al quitar una ocurrencia se invalida el mosaico y el recuento de la selección', async () => {

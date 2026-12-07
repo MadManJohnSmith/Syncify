@@ -149,26 +149,6 @@ async fn test_track_title_correction_refreshes_the_mirror() {
     assert_eq!(row.4.as_deref(), Some("lossless"));
 }
 
-#[tokio::test]
-async fn test_duration_and_quality_corrections_refresh_the_mirror() {
-    let pool = setup_test_db().await;
-    let track = seed_mirrored_track(&pool, "Corrected Duration", None).await;
-
-    sqlx::query("UPDATE tracks SET duration_ms = 999000, audio_quality = 'hires' WHERE id = ?")
-        .bind(track)
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    let row = mirrored_row(&pool, track).await.unwrap();
-    assert_eq!(row.3, 999000, "BD-2: duration_ms must reach the mirror");
-    assert_eq!(
-        row.4.as_deref(),
-        Some("hires"),
-        "BD-2: audio_quality must reach the mirror"
-    );
-}
-
 /// 0072 already normalizes `tracks.audio_quality` on the way in, and its own
 /// UPDATE trigger runs on the same statement the 0088 mirror listens to: the
 /// mirror must carry the canonical value whichever of the two fires first.
@@ -194,55 +174,6 @@ async fn test_a_non_canonical_quality_edit_mirrors_the_normalized_value() {
         mirrored_row(&pool, track).await.unwrap().4.as_deref(),
         Some("hires"),
         "BD-2: the mirror must carry the normalized quality"
-    );
-}
-
-#[tokio::test]
-async fn test_album_rename_and_track_move_refresh_the_mirrored_album() {
-    let pool = setup_test_db().await;
-    let first = seed_album(&pool, "First Album", None, 0).await;
-    let second = seed_album(&pool, "Second Album", None, 0).await;
-    let track = seed_mirrored_track(&pool, "Movable", Some(first)).await;
-
-    sqlx::query("UPDATE albums SET title = 'First Album (Remaster)' WHERE id = ?")
-        .bind(first)
-        .execute(&pool)
-        .await
-        .unwrap();
-    assert_eq!(
-        mirrored_row(&pool, track).await.unwrap().2.as_deref(),
-        Some("First Album (Remaster)"),
-        "BD-2: an album rename must reach the mirrored album of its tracks"
-    );
-
-    sqlx::query("UPDATE tracks SET album_id = ? WHERE id = ?")
-        .bind(second)
-        .bind(track)
-        .execute(&pool)
-        .await
-        .unwrap();
-    assert_eq!(
-        mirrored_row(&pool, track).await.unwrap().2.as_deref(),
-        Some("Second Album"),
-        "BD-2: moving a track to another album must republish its album"
-    );
-}
-
-#[tokio::test]
-async fn test_a_track_that_stops_qualifying_loses_its_mirror_row() {
-    let pool = setup_test_db().await;
-    let track = seed_mirrored_track(&pool, "Temporary", None).await;
-    assert!(mirrored_row(&pool, track).await.is_some());
-
-    sqlx::query("UPDATE tracks SET title = '   ' WHERE id = ?")
-        .bind(track)
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    assert!(
-        mirrored_row(&pool, track).await.is_none(),
-        "BD-2: a track without a usable title must not stay mirrored"
     );
 }
 

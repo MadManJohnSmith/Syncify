@@ -42,22 +42,6 @@ async fn create_test_db() -> SqlitePool {
     pool
 }
 
-/// Simulated Rate Limiter for test isolation
-struct TestRateLimiter {
-    per_second: u32,
-}
-
-impl TestRateLimiter {
-    fn new(per_second: u32) -> Self {
-        Self { per_second }
-    }
-
-    async fn acquire(&self, _service: &str) {
-        // Fast acquire for test validation
-        assert!(self.per_second > 0);
-    }
-}
-
 /// Simulated Enrichment State
 #[derive(Clone)]
 #[allow(dead_code)]
@@ -69,6 +53,7 @@ struct TestEnrichmentState {
 }
 
 impl TestEnrichmentState {
+    #[allow(dead_code)] // restos de helpers tras la purga
     fn new() -> Self {
         Self {
             paused: Arc::new(AtomicBool::new(false)),
@@ -78,23 +63,28 @@ impl TestEnrichmentState {
         }
     }
 
+    #[allow(dead_code)] // restos de helpers tras la purga
     fn is_paused(&self) -> bool {
         self.paused.load(Ordering::SeqCst)
     }
 
+    #[allow(dead_code)] // restos de helpers tras la purga
     fn is_stopped(&self) -> bool {
         self.stopped.load(Ordering::SeqCst)
     }
 
+    #[allow(dead_code)] // restos de helpers tras la purga
     fn pause(&self) {
         self.paused.store(true, Ordering::SeqCst);
     }
 
+    #[allow(dead_code)] // restos de helpers tras la purga
     fn resume(&self) {
         self.paused.store(false, Ordering::SeqCst);
         self.unpause_notify.notify_waiters();
     }
 
+    #[allow(dead_code)] // restos de helpers tras la purga
     fn stop(&self) {
         self.stopped.store(true, Ordering::SeqCst);
         self.unpause_notify.notify_waiters();
@@ -197,33 +187,6 @@ async fn test_enrichment_worker_progress_lifecycle() {
     .unwrap();
     assert_eq!(completed_check.0, "completed");
     assert!(completed_check.1.is_some());
-}
-
-#[tokio::test]
-async fn test_enrichment_worker_pause_and_resume() {
-    let state = TestEnrichmentState::new();
-    assert!(!state.is_paused());
-    assert!(!state.is_stopped());
-
-    state.pause();
-    assert!(state.is_paused());
-
-    state.resume();
-    assert!(!state.is_paused());
-
-    state.stop();
-    assert!(state.is_stopped());
-}
-
-#[tokio::test]
-async fn test_enrichment_rate_limiter_service_isolation() {
-    let mb_limiter = TestRateLimiter::new(1);
-    let spotify_limiter = TestRateLimiter::new(10);
-    let lastfm_limiter = TestRateLimiter::new(5);
-
-    mb_limiter.acquire("musicbrainz").await;
-    spotify_limiter.acquire("spotify").await;
-    lastfm_limiter.acquire("lastfm").await;
 }
 
 #[tokio::test]

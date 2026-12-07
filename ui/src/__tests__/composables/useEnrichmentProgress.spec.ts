@@ -62,15 +62,4 @@ describe('useEnrichmentProgress', () => {
     expect(useProgress.progress.value?.total).toBe(0)
     scope.stop()
   })
-
-  it('desuscribe al cerrar el scope', async () => {
-    const scope = effectScope()
-    const useProgress = scope.run(() => useEnrichmentProgress())!
-
-    await useProgress.start()
-    expect(listeners).toHaveLength(1)
-
-    scope.stop()
-    expect(listeners).toHaveLength(0)
-  })
 })

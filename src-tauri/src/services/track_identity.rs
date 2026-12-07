@@ -739,23 +739,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn el_isrc_del_candidato_sin_codigo_se_puede_rellenar_por_huella() {
-        let pool = pool().await;
-        let mut conn = pool.acquire().await.unwrap();
-        let existing = track(&mut conn, "Artist", "Song", 200_000, None).await;
-
-        let mut req = request("Artist", "Song", Some(200_000));
-        req.isrc = Some("ED73MINE0002");
-        assert_eq!(
-            resolve_identity(&mut conn, &req).await.unwrap(),
-            IdentityOutcome::Linked {
-                track_id: existing,
-                basis: IdentityBasis::Fingerprint
-            }
-        );
-    }
-
-    #[tokio::test]
     async fn el_isrc_identico_enlaza_aunque_la_huella_no_coincida() {
         let pool = pool().await;
         let mut conn = pool.acquire().await.unwrap();

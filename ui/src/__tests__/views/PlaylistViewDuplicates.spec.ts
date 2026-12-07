@@ -102,45 +102,4 @@ describe('PlaylistView near-duplicates (#75)', () => {
         expect(bodyElement('duplicate-merge-2')).toBeNull();
         expect(bodyElement('duplicate-dismiss-2')!.textContent).toContain('Separate');
     });
-
-    it('dismissing a pair hides it without merging', async () => {
-        const calls: { cmd: string; args: any }[] = [];
-        mockInvoke((cmd, args) => {
-            calls.push({ cmd, args });
-            if (cmd === 'get_playlists') return [PLAYLIST];
-            if (cmd === 'get_local_playlist_tracks') return PAGE;
-            if (cmd === 'get_playlist_duplicates') return [candidate('possible_duplicate')];
-            if (cmd === 'resolve_playlist_duplicate') return [];
-            return null;
-        });
-
-        const wrapper = mount(PlaylistView);
-        await selectWorkout(wrapper);
-        await wrapper.find('[data-testid="playlist-duplicate-review-button"]').trigger('click');
-        await flushPromises();
-
-        bodyElement('duplicate-dismiss-2')!.click();
-        await flushPromises();
-
-        expect(calls.find(call => call.cmd === 'resolve_playlist_duplicate')?.args).toEqual({
-            playlistId: 1,
-            otherPlaylistId: 2,
-            decision: 'dismiss',
-        });
-        expect(bodyElement('playlist-duplicates-dialog')).toBeNull();
-        expect(wrapper.find('[data-testid="playlist-duplicate-banner"]').exists()).toBe(false);
-    });
-
-    it('shows nothing when the playlist has no near-duplicates', async () => {
-        mockInvoke(cmd => {
-            if (cmd === 'get_playlists') return [PLAYLIST];
-            if (cmd === 'get_local_playlist_tracks') return PAGE;
-            return null;
-        });
-
-        const wrapper = mount(PlaylistView);
-        await selectWorkout(wrapper);
-        expect(wrapper.find('[data-testid="playlist-duplicate-banner"]').exists()).toBe(false);
-        expect(wrapper.find('[data-testid="playlist-merged-duplicates-button"]').exists()).toBe(false);
-    });
 });

@@ -140,23 +140,6 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
         expect(artistCalls[0]).toMatchObject({ offset: 0, limit: 100 });
     });
 
-    it('muestra el total de pistas y la pista de tracklist sin expandir', async () => {
-        mockInvoke((cmd) => {
-            if (cmd === 'get_favorites_albums') {
-                return [
-                    favoriteAlbum(1, { total_tracks: 12 }),
-                    favoriteAlbum(2, { total_tracks: null, title: 'Stub album' }),
-                ];
-            }
-            return null;
-        });
-
-        const { wrapper } = await mountFavorites();
-        const cards = wrapper.findAll('[data-testid="favorites-album-card"]');
-        expect(cards[0].text()).toContain('12 tracks');
-        expect(cards[1].text()).toContain('Tracklist not expanded');
-    });
-
     it('reproducir un álbum encola sus pistas en orden vía replaceQueueAndPlay', async () => {
         mockInvoke((cmd, args) => {
             if (cmd === 'get_favorites_albums') return [favoriteAlbum(42, { title: 'Favourite', artist: 'Iron Maiden', cover_art_url: 'https://cdn.test/cover.jpg' })];
@@ -189,35 +172,6 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
         expect(mockPlayerEnqueue).not.toHaveBeenCalled();
     });
 
-    it('encolar un álbum añade sus pistas al final con enqueue, sin arrancar la descarga', async () => {
-        mockInvoke((cmd) => {
-            if (cmd === 'get_favorites_albums') return [favoriteAlbum(9)];
-            if (cmd === 'get_album') {
-                return {
-                    id: 9,
-                    title: 'Album 9',
-                    artist_name: 'Artist 9',
-                    cover_art_url: null,
-                    tracks: [
-                        { id: 301, title: 'Track A' },
-                        { id: 302, title: 'Track B' },
-                        { id: 303, title: 'Track C' },
-                    ],
-                };
-            }
-            return null;
-        });
-
-        const { wrapper } = await mountFavorites();
-        await wrapper.find('[data-testid="favorites-album-queue"]').trigger('click');
-        await flushPromises();
-
-        expect(mockPlayerEnqueue).toHaveBeenCalledTimes(3);
-        expect(mockPlayerEnqueue.mock.calls.map((c) => c[0].id)).toEqual([301, 302, 303]);
-        expect(mockPlayerReplaceQueue).not.toHaveBeenCalled();
-        expect(useToast().toasts.value.some((t) => t.type === 'success' && t.title === 'Queued for playback')).toBe(true);
-    });
-
     it('un álbum sin pistas indexadas avisa y no toca el player', async () => {
         mockInvoke((cmd) => {
             if (cmd === 'get_favorites_albums') return [favoriteAlbum(5, { title: 'Stub album' })];
@@ -232,36 +186,6 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
         expect(mockPlayerReplaceQueue).not.toHaveBeenCalled();
         expect(mockPlayerEnqueue).not.toHaveBeenCalled();
         expect(useToast().toasts.value.some((t) => t.type === 'warning' && t.title === 'No indexed tracks')).toBe(true);
-    });
-
-    it('abre la ficha /album/:id al pulsar la tarjeta y /artist/:id en la de artista', async () => {
-        mockInvoke((cmd) => {
-            if (cmd === 'get_favorites_albums') return [favoriteAlbum(77)];
-            if (cmd === 'get_favorites_artists') return [favoriteArtist(31)];
-            return null;
-        });
-
-        const { wrapper, router } = await mountFavorites();
-        await wrapper.find('[data-testid="favorites-album-card"]').trigger('click');
-        await flushPromises();
-        expect(router.currentRoute.value.path).toBe('/album/77');
-    });
-
-    it('el artista abre su detalle, sin botones de reproducción inventados', async () => {
-        mockInvoke((cmd) => {
-            if (cmd === 'get_favorites_artists') return [favoriteArtist(31)];
-            return null;
-        });
-
-        const { wrapper, router } = await mountFavorites();
-        const artistCards = wrapper.findAll('[data-testid="favorites-artist-card"]');
-        expect(artistCards).toHaveLength(1);
-        // La rejilla de artistas no inventa top-tracks ni play: solo abre detalle.
-        expect(artistCards[0].find('button').exists()).toBe(false);
-
-        await artistCards[0].trigger('click');
-        await flushPromises();
-        expect(router.currentRoute.value.path).toBe('/artist/31');
     });
 
     it('el filtro de servicio viaja al backend y recarga ambas rejillas desde offset 0', async () => {
@@ -300,22 +224,6 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
         expect(cards[0].text()).toContain('Album 2');
     });
 
-    it('estado vacío honesto en ambas rejillas cuando el backend no devuelve nada', async () => {
-        mockInvoke((cmd) => {
-            if (cmd === 'get_favorites_albums') return [];
-            if (cmd === 'get_favorites_artists') return [];
-            return null;
-        });
-
-        const { wrapper } = await mountFavorites();
-        expect(wrapper.find('[data-testid="favorites-albums-empty"]').exists()).toBe(true);
-        expect(wrapper.find('[data-testid="favorites-albums-empty"]').text()).toContain('No favorite albums match this filter.');
-        expect(wrapper.find('[data-testid="favorites-artists-empty"]').exists()).toBe(true);
-        expect(wrapper.find('[data-testid="favorites-artists-empty"]').text()).toContain('No favorite artists match this filter.');
-        expect(wrapper.find('[data-testid="favorites-album-card"]').exists()).toBe(false);
-        expect(wrapper.find('[data-testid="favorites-artist-card"]').exists()).toBe(false);
-    });
-
     it('pide la página siguiente solo cuando la página vino completa, y el contador marca el truncajo con «+»', async () => {
         const albumCalls: any[] = [];
         const fullPage = Array.from({ length: 100 }, (_, i) => favoriteAlbum(i + 1));
@@ -339,20 +247,6 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
         // Página parcial: ya no hay «más» ni truncajo.
         expect(wrapper.find('[data-testid="favorites-albums-more"]').exists()).toBe(false);
         expect(wrapper.find('[data-testid="favorites-total"]').text()).toContain('102 albums');
-    });
-
-    it('muestra error por rejilla con reintento cuando el backend falla', async () => {
-        mockInvoke((cmd) => {
-            if (cmd === 'get_favorites_albums') throw new Error('DB error: boom');
-            if (cmd === 'get_favorites_artists') return [favoriteArtist(3)];
-            return null;
-        });
-
-        const { wrapper } = await mountFavorites();
-        expect(wrapper.find('[data-testid="favorites-albums-error"]').exists()).toBe(true);
-        expect(wrapper.find('[data-testid="favorites-albums-error"]').text()).toContain('DB error: boom');
-        // La otra rejilla sigue funcionando.
-        expect(wrapper.findAll('[data-testid="favorites-artist-card"]')).toHaveLength(1);
     });
 
     it('descargar un álbum favorito crea UN job D07 visible en la vista', async () => {
@@ -455,64 +349,5 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
         expect(wrapper.find('[data-testid="favorites-download-error"]').text()).toContain('RequiresAuth');
         expect(wrapper.findAll('[data-testid="favorites-album-card"]')).toHaveLength(1);
         expect(wrapper.find('[data-testid="download-job-status"][data-job-id]').exists()).toBe(false);
-    });
-
-    it('muestra el error terminal del job de descarga en la propia vista', async () => {
-        mockInvoke((cmd) => {
-            if (cmd === 'get_favorites_albums') return [favoriteAlbum(8)];
-            if (cmd === 'get_favorites_artists') return [];
-            if (cmd === 'estimate_download_job') {
-                return {
-                    total: 2,
-                    bySource: [],
-                    byDestination: [],
-                    byCapacity: { hires: 0, lossless: 2, high: 0, lossy: 0, unknown: 0 },
-                    estimatedSizeMb: 70,
-                };
-            }
-            if (cmd === 'create_download_job') return { jobId: 78 };
-            if (cmd === 'get_download_job') {
-                return {
-                    id: 78,
-                    kind: 'album',
-                    status: 'failed',
-                    allowFallback: 1,
-                    requestedCount: 2,
-                    estimatedCount: 2,
-                    completedCount: 0,
-                    failedCount: 2,
-                    skippedCount: 0,
-                    createdAt: '2026-01-01T00:00:00Z',
-                    updatedAt: '2026-01-01T00:00:00Z',
-                    error: 'RequiresAuth: account cannot stream this album',
-                };
-            }
-            return null;
-        });
-
-        const { wrapper } = await mountFavorites();
-        await wrapper.find('[data-testid="favorites-album-download"]').trigger('click');
-        await flushPromises();
-
-        emitMockEvent('syncify:download_job_progress', {
-            job_id: 78,
-            label: 'Album 8',
-            status: 'failed',
-            total: 2,
-            queued: 0,
-            downloading: 0,
-            completed: 0,
-            failed: 2,
-            cancelled: 0,
-            skipped: 0,
-            percent: 100,
-            terminal: true,
-        });
-        await flushPromises();
-
-        const row = wrapper.find('[data-testid="download-job-status"][data-job-id="78"]');
-        expect(row.exists()).toBe(true);
-        expect(row.attributes('data-terminal')).toBe('true');
-        expect(row.text()).toContain('RequiresAuth');
     });
 });

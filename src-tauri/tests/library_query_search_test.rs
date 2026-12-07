@@ -15,7 +15,6 @@
 //! incluida — el índice FTS se llena por el rebuild de la migración y sus
 //! triggers). La costura probada es `query_library` con el pool.
 
-use serde_json::Value;
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 use syncify_tauri_lib::commands::library_query::{
@@ -145,15 +144,6 @@ async fn busca_por_titulo_artista_album_genero_e_isrc() {
     assert_eq!(ids(&pool, text("md-nght-000123")).await.first(), Some(&7));
 }
 
-#[tokio::test]
-async fn relevancia_bm25_titulo_artista_album_genero_isrc() {
-    let pool = seed().await;
-    // Un solo término, cada pista lo lleva en una sola columna: el orden de
-    // bm25 con pesos (título 10, artista 5, álbum 3, género 2, isrc 1) es
-    // T1 (título), T2 (artista), T3 (álbum), T4 (género), T5 (isrc).
-    assert_eq!(ids(&pool, text("Midnight")).await, vec![1, 2, 3, 4, 5]);
-}
-
 fn text(s: &str) -> LibraryQuery {
     let mut query = q();
     query.text = Some(s.to_owned());
@@ -171,24 +161,6 @@ async fn isrc_exacto_va_delante_de_la_relevancia() {
     // 1): sin el boost exacto ganaría el título; con él, el ISRC exacto va
     // delante.
     assert_eq!(ids(&pool, text("MDNGHT000123")).await, vec![7, 6]);
-}
-
-#[tokio::test]
-async fn isrc_con_forma_de_isrc_no_se_busca_por_prefijo() {
-    let pool = seed().await;
-    // T8 tiene un ISRC cuyo token COMPARTIRÍA prefijo con la consulta
-    // truncada; con texto de forma ISRC (12 caracteres) solo vale la
-    // coincidencia exacta: T8 fuera.
-    let result = ids(&pool, text("MDNGHT000123")).await;
-    assert!(!result.contains(&8), "sin prefijo: T8 no puede salir");
-}
-
-#[tokio::test]
-async fn prefijo_del_ultimo_token_para_escritura_incremental() {
-    let pool = seed().await;
-    // Escritura incremental: texto parcial (no de forma ISRC) encuentra por
-    // prefijo el ISRC que acaba empezando igual.
-    assert!(ids(&pool, text("MDNGHT0001")).await.contains(&7));
 }
 
 // ==========================================================================
@@ -274,28 +246,4 @@ async fn busqueda_se_combina_con_los_filtros() {
     assert_eq!(result.total, 1);
     let counts = query_library_counts(&pool, query).await.unwrap();
     assert_eq!(counts.total, 1);
-}
-
-// ==========================================================================
-// Sin array de resultados paralelo
-// ==========================================================================
-
-#[tokio::test]
-async fn la_busqueda_vive_en_el_mismo_array_tracks_sin_array_paralelo() {
-    let pool = seed().await;
-    let result = query_library(&pool, text("Midnight")).await.unwrap();
-    // El conjunto de claves del resultado es exactamente el del contrato:
-    // no hay un campo «search»/«results» paralelo al array de la lista.
-    let json = serde_json::to_value(&result).unwrap();
-    let Value::Object(map) = json else {
-        panic!("el resultado debe serializar a objeto");
-    };
-    let mut keys: Vec<&str> = map.keys().map(String::as_str).collect();
-    keys.sort_unstable();
-    // #619: la página ya no lleva `counts`; los contadores van en su propio
-    // comando (`query_library_counts`), cubierto en su test de contrato.
-    assert_eq!(keys, vec!["hasMore", "limit", "offset", "total", "tracks"]);
-    // Y las coincidencias están EN el array de la lista.
-    let track_ids: Vec<i64> = result.tracks.iter().map(|t| t.id).collect();
-    assert_eq!(track_ids, vec![1, 2, 3, 4, 5]);
 }

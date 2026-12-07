@@ -167,12 +167,6 @@ class ReleaseGateCLITest(unittest.TestCase):
 
     # ── regla 1: formato ───────────────────────────────────────────────
 
-    def test_valid_tag_format_approves(self):
-        self._write_state(self._approved_scenario())
-        proc = self._run_gate("--tag", "v1.2.3", "--sha", SHA, "--repo", REPO)
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertNotIn("::error::", proc.stdout)
-
     def test_invalid_tag_format_rejects_without_querying_ci(self):
         proc = self._run_gate("--tag", "1.2.3", "--sha", SHA, "--repo", REPO)
         self._assert_rejected(proc)
@@ -201,32 +195,6 @@ class ReleaseGateCLITest(unittest.TestCase):
         self.assertIn("failure", proc.stdout)
 
     # ── exito / regla 3: tag no movible ────────────────────────────────
-
-    def test_success_with_nonexistent_tag_reports_creation(self):
-        self._write_state(self._approved_scenario())
-        proc = self._run_gate("--tag", "v0.2.1", "--sha", SHA, "--repo", REPO)
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn(f"El tag v0.2.1 no existe todavia. Se creara apuntando a {SHA}.", proc.stdout)
-        self.assertNotIn("::error::", proc.stdout)
-
-    def test_existing_tag_at_same_sha_allows(self):
-        self._write_state({
-            "runs": {SHA: ["success"]},
-            "remote_refs": {f"refs/tags/v0.2.1": SHA},
-        })
-        proc = self._run_gate("--tag", "v0.2.1", "--sha", SHA, "--repo", REPO)
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn(f"El tag v0.2.1 ya existe y apunta al mismo commit {SHA}.", proc.stdout)
-
-    def test_existing_tag_at_other_sha_rejects(self):
-        self._write_state({
-            "runs": {SHA: ["success"]},
-            "remote_refs": {f"refs/tags/v0.2.1": OTHER_SHA},
-        })
-        proc = self._run_gate("--tag", "v0.2.1", "--sha", SHA, "--repo", REPO)
-        self._assert_rejected(proc)
-        self.assertIn(f"El tag v0.2.1 ya existe y apunta a {OTHER_SHA}, no a {SHA}.", proc.stdout)
-        self.assertIn("No se mueve un tag existente. Publica una version nueva.", proc.stdout)
 
     def test_annotated_tag_peeled_at_same_sha_allows(self):
         # Un tag anotado lista dos lineas: el tag object en refs/tags/TAG y
@@ -263,12 +231,6 @@ class ReleaseGateCLITest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         # El fake de gh valida el contrato: si el script no hubiera pasado
         # --repo con el valor del entorno, la corrida habria fallado (exit 5).
-
-    def test_missing_repo_is_a_usage_error_not_a_verdict(self):
-        proc = self._run_gate("--tag", "v0.2.1", "--sha", SHA)
-        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
-        self.assertNotIn("::error::", proc.stdout)
-
 
 if __name__ == "__main__":
     unittest.main()

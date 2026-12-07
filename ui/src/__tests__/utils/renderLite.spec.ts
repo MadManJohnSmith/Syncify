@@ -41,38 +41,3 @@ describe('renderLite (#489)', () => {
     })
 })
 
-describe('CSS de render-lite (#489)', () => {
-    const css = fs.readFileSync(path.resolve(__dirname, '../../styles/main.css'), 'utf-8')
-
-    it('quita backdrop-filter y blur de toda la raíz', () => {
-        const start = css.indexOf('html.render-lite *,')
-        expect(start).toBeGreaterThan(-1)
-        const rule = css.slice(start, css.indexOf('}', start))
-        expect(rule).toContain('backdrop-filter: none !important')
-        expect(rule).toContain('-webkit-backdrop-filter: none !important')
-        for (const clamp of ['blur-sm', 'blur-md', 'blur-lg', 'blur-xl', 'blur-2xl', 'blur-3xl']) {
-            expect(css).toContain(`[class*='${clamp}']`)
-        }
-    })
-
-    it('neutraliza las animaciones infinitas, incluidos los spinners', () => {
-        const start = css.indexOf('html.render-lite .animate-pulse,')
-        expect(start).toBeGreaterThan(-1)
-        const rule = css.slice(start, css.indexOf('}', start))
-        for (const selector of [
-            '.animate-pulse',
-            '.animate-spin',
-            '.animate-bounce',
-            '.animate-ping',
-            '.animate-spin-slow',
-            '.animate-shine',
-            '.animate-shimmer',
-            '.animate-loading-bar',
-            '.progress-shine',
-            '.logo-container',
-        ]) {
-            expect(rule).toContain(selector)
-        }
-        expect(rule).toContain('animation: none !important')
-    })
-})

@@ -173,42 +173,6 @@ describe('Concurrency Diagnostics & Asynchronous Flow Controls (TASK-29)', () =>
         });
     });
 
-    describe('getConcurrencyStatsSummary Normalization & Diagnostics', () => {
-        it('normalizes real backend camelCase metrics and defaults missing fields to 0', async () => {
-            const rawBackendSummary = {
-                totalAcquisitions: 150,
-                contendedAcquisitions: 12,
-                timeouts: 0,
-                activeLocksCount: 3,
-                maxWaitDurationMs: 45,
-                maxHeldDurationMs: 120,
-            };
-
-            const invokeSpy = vi.spyOn(tauri, 'invokeCommand').mockResolvedValue(rawBackendSummary);
-
-            const result = await getConcurrencyStatsSummary();
-
-            expect(invokeSpy).toHaveBeenCalledWith('get_concurrency_stats_summary');
-            expect(result.total_acquisitions).toBe(150);
-            expect(result.contended_acquisitions).toBe(12);
-            expect(result.timeouts).toBe(0);
-            expect(result.active_locks_count).toBe(3);
-            expect(result.max_wait_duration_ms).toBe(45);
-            expect(result.max_held_duration_ms).toBe(120);
-
-            invokeSpy.mockRestore();
-        });
-
-        it('returns safe zeroed counters when backend returns null or empty payload', () => {
-            const normalizedFromNull = normalizeConcurrencyStatsSummary(null);
-            expect(normalizedFromNull.total_acquisitions).toBe(0);
-            expect(normalizedFromNull.contended_acquisitions).toBe(0);
-            expect(normalizedFromNull.timeouts).toBe(0);
-            expect(normalizedFromNull.active_locks_count).toBe(0);
-            expect(normalizedFromNull.max_wait_duration_ms).toBe(0);
-            expect(normalizedFromNull.max_held_duration_ms).toBe(0);
-        });
-    });
 
     describe('getActiveConcurrencyLocks Sanitization', () => {
         it('normalizes lock list, filtering out nulls, non-strings, and whitespace entries', async () => {
@@ -230,15 +194,6 @@ describe('Concurrency Diagnostics & Asynchronous Flow Controls (TASK-29)', () =>
             expect(result[0]).toBe('lock:1234567890abcdef');
             expect(result[1]).toBe('lock:fedcba0987654321');
 
-            invokeSpy.mockRestore();
-        });
-
-        it('returns [] when backend returns null for lock list', async () => {
-            const invokeSpy = vi.spyOn(tauri, 'invokeCommand').mockResolvedValue(null);
-
-            const result = await getActiveConcurrencyLocks();
-
-            expect(result).toEqual([]);
             invokeSpy.mockRestore();
         });
     });

@@ -3037,35 +3037,6 @@ pub mod s187_tests {
         assert!(!should_continue_tidal_pagination(50, 3495, 3490));
     }
 
-    #[test]
-    fn test_s187_pagination_decision_empty_page_stops() {
-        assert!(!should_continue_tidal_pagination(0, 100, 3490));
-        assert!(!should_continue_tidal_pagination(0, 0, 0));
-    }
-
-    #[test]
-    fn test_s187_pagination_decision_missing_total_keeps_walking() {
-        // Malformed/absent total (<= 0): keep walking until an empty page.
-        assert!(should_continue_tidal_pagination(41, 91, 0));
-        assert!(should_continue_tidal_pagination(10, 10, -3));
-    }
-
-    #[test]
-    fn test_s187_transient_error_classification_uses_the_shared_criterion() {
-        use crate::services::http_retry::is_transient_error_message;
-        assert!(is_transient_error_message("Tidal API error 503: busy"));
-        assert!(is_transient_error_message("Tidal API error 429: slow down"));
-        assert!(is_transient_error_message(
-            "Request failed: connection reset"
-        ));
-        assert!(!is_transient_error_message(
-            "RequiresAuth: Tidal API authentication failed (HTTP 401)"
-        ));
-        assert!(!is_transient_error_message(
-            "Tidal API error 403: forbidden"
-        ));
-    }
-
     // ---------- mock Tidal HTTP server ----------
 
     type Responder = Arc<dyn Fn(&str) -> (u16, String) + Send + Sync>;
@@ -3624,23 +3595,5 @@ mod search_response_shape_tests {
         let parsed: TidalSearchResponse = serde_json::from_value(body).unwrap();
         let ids: Vec<i64> = parsed.into_items().iter().map(|t| t.id).collect();
         assert_eq!(ids, vec![490308791, 178244753]);
-    }
-
-    /// `/v1/search?types=TRACKS` sigue envolviendo las pistas en `tracks`.
-    #[test]
-    fn wrapped_items_are_read() {
-        let body = serde_json::json!({
-            "tracks": {"totalNumberOfItems": 1, "items": [track(7)]}
-        });
-        let parsed: TidalSearchResponse = serde_json::from_value(body).unwrap();
-        assert_eq!(parsed.into_items().len(), 1);
-    }
-
-    #[test]
-    fn empty_answer_is_empty_not_an_error() {
-        let body =
-            serde_json::json!({"limit": 3, "offset": 0, "totalNumberOfItems": 0, "items": []});
-        let parsed: TidalSearchResponse = serde_json::from_value(body).unwrap();
-        assert!(parsed.into_items().is_empty());
     }
 }

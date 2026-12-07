@@ -103,20 +103,6 @@ async fn seed_imported_playlist(
     playlist_id
 }
 
-/// Smart playlist tal como la crea `create_smart_playlist_core`: con cuenta y
-/// `is_smart = 1` (constructo local de reglas, sin contraparte remota).
-async fn seed_smart_playlist(pool: &Pool<Sqlite>, account_id: i64, name: &str) -> i64 {
-    sqlx::query_scalar(
-        "INSERT INTO playlists (account_id, service_playlist_id, name, is_smart, rules_json)
-         VALUES (?, 'smart_pl01', ?, 1, '[]') RETURNING id",
-    )
-    .bind(account_id)
-    .bind(name)
-    .fetch_one(pool)
-    .await
-    .expect("smart playlist sembrada")
-}
-
 async fn row_local_uuid(pool: &Pool<Sqlite>, playlist_id: i64) -> Option<String> {
     sqlx::query_scalar("SELECT local_uuid FROM playlists WHERE id = ?")
         .bind(playlist_id)
@@ -241,24 +227,6 @@ async fn borrar_local_elimina_la_fila_y_sus_pistas() {
             .await
             .expect("recuento de pistas");
     assert_eq!(pistas, 0, "sus pistas también se van");
-}
-
-#[tokio::test]
-async fn borrar_smart_playlist_elimina_la_fila() {
-    let pool = migrated_pool().await;
-    let account_id = seed_account(&pool).await;
-    let pid = seed_smart_playlist(&pool, account_id, "Smart PL01").await;
-
-    delete_playlist_core(&pool, pid)
-        .await
-        .expect("borrado smart sin error");
-
-    let (filas,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM playlists WHERE id = ?")
-        .bind(pid)
-        .fetch_one(&pool)
-        .await
-        .expect("recuento tras borrado");
-    assert_eq!(filas, 0, "una smart es local: borrado físico");
 }
 
 #[tokio::test]

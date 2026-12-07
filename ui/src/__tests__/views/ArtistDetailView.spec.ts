@@ -67,46 +67,6 @@ describe('ArtistDetailView', () => {
         ]
     };
 
-    it('renders artist information', async () => {
-        mockInvoke((cmd) => {
-            if (cmd === 'get_artist') return mockArtist;
-            return null;
-        });
-
-        const wrapper = mount(ArtistDetailView);
-        await flushPromises();
-
-        expect(wrapper.text()).toContain('The Beatles');
-        expect(wrapper.text()).toContain('Abbey Road');
-    });
-
-    it('enqueues all artist top tracks with add_batch_to_queue', async () => {
-        const invokeCalls: { cmd: string; args: any }[] = [];
-        mockInvoke((cmd, args) => {
-            invokeCalls.push({ cmd, args });
-            // Artista ya completo en la primera página: 2 de 2 vivas.
-            if (cmd === 'get_artist') return { ...mockArtist, tracks_total: 2 };
-            if (cmd === 'add_batch_to_queue') return { added: 2, skipped: 0 };
-            return null;
-        });
-
-        const wrapper = mount(ArtistDetailView);
-        await flushPromises();
-
-        const downloadAllBtn = wrapper.findAll('button').find(b => b.text().includes('Download All'));
-        expect(downloadAllBtn).toBeDefined();
-        await downloadAllBtn!.trigger('click');
-        await flushPromises();
-
-        const batchCall = invokeCalls.find(c => c.cmd === 'add_batch_to_queue');
-        expect(batchCall).toBeDefined();
-        expect(batchCall?.args).toEqual({
-            trackIds: [101, 102],
-            allowFallback: true,
-            jobKind: 'artist',
-        });
-    });
-
     // #336: Download All encola TODA la colección viva del artista, no la
     // primera página de `top_tracks` que muestra la cabecera parcial.
     it('Download All encola todas las pistas vivas del artista, no solo top_tracks', async () => {

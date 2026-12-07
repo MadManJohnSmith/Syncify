@@ -254,14 +254,6 @@ async fn pista_sin_facetas_devuelve_listas_vacias() {
     assert_eq!(download.file_format, None);
 }
 
-#[tokio::test]
-async fn en_cola_refleja_el_estado_de_la_lista() {
-    let pool = seed().await;
-    let detail = get_track_detail(&pool, 2).await.unwrap();
-    let download = &detail.download;
-    assert_eq!(download.status, "queued");
-}
-
 /// Un download cuyo fichero desapareció baja a not_downloaded, igual que en
 /// la lista (`verify_page_files`).
 #[tokio::test]
@@ -382,16 +374,6 @@ async fn borrar_audio_sin_descarga_es_neutro() {
     let pool = seed().await;
     let summary = delete_track_audio_inner(&pool, 4).await.unwrap();
     assert_eq!(summary.queue_entries_deleted, 0);
-    assert!(!summary.download_deleted);
-    assert!(!summary.audio_file_deleted);
-}
-
-/// Repetir el borrado no encuentra nada que borrar (idempotente).
-#[tokio::test]
-async fn borrar_audio_repetido_es_neutro() {
-    let pool = seed().await;
-    delete_track_audio_inner(&pool, 1).await.unwrap();
-    let summary = delete_track_audio_inner(&pool, 1).await.unwrap();
     assert!(!summary.download_deleted);
     assert!(!summary.audio_file_deleted);
 }

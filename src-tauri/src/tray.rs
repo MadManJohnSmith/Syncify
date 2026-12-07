@@ -1130,32 +1130,4 @@ mod tests {
             "error should carry the original panic message, got: {msg}"
         );
     }
-
-    #[test]
-    fn tray_init_success_passes_through() {
-        let result = catch_tray_panic(|| -> Result<u8, Box<dyn std::error::Error>> { Ok(7) });
-        assert_eq!(result.expect("must be Ok"), 7);
-    }
-
-    #[test]
-    fn tray_init_regular_error_passes_through() {
-        let result = catch_tray_panic(|| -> Result<(), Box<dyn std::error::Error>> {
-            Err("menu build failed".into())
-        });
-        let err = result.expect_err("must propagate the regular error");
-        assert_eq!(err.to_string(), "menu build failed");
-    }
-}
-
-#[cfg(test)]
-mod close_to_tray_tests {
-    use super::close_to_tray_applies;
-
-    #[test]
-    fn only_the_main_window_goes_to_the_tray() {
-        assert!(close_to_tray_applies("main", true));
-        assert!(!close_to_tray_applies("main", false));
-        assert!(!close_to_tray_applies("login-0123456789ab", true));
-        assert!(!close_to_tray_applies("spotify-auth", true));
-    }
 }

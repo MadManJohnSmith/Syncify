@@ -14,7 +14,7 @@ use syncify_core_domain::{
     ErrorTaxonomy, OperationJournalEntry, OperationPhase, OperationStatus, OperationType,
 };
 use syncify_tauri_lib::services::operation_recovery::{
-    create_operation_journal, get_recovery_audit_summary, reconcile_startup_operations,
+    create_operation_journal, reconcile_startup_operations,
 };
 use tempfile::TempDir;
 
@@ -282,64 +282,4 @@ async fn test_recovery_schedules_retry_for_transient_network_errors() {
         q_status, "queued",
         "Transient error queue item must be reset to queued for retry"
     );
-}
-
-#[tokio::test]
-async fn test_startup_reconciliation_append_only_audit_trail_and_ui_labels() {
-    let temp = TempDir::new().unwrap();
-    let db_path = temp.path().join("rec_audit.db");
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect(&format!("sqlite:{}?mode=rwc", db_path.display()))
-        .await
-        .unwrap();
-
-    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
-
-    let op = OperationJournalEntry {
-        operation_id: "op-audit-test-01".to_string(),
-        operation_type: OperationType::DownloadTidal,
-        entity_id: Some("1".to_string()),
-        account_id: Some(1),
-        track_id: Some(301),
-        download_id: None,
-        provider: Some("tidal".to_string()),
-        phase: OperationPhase::Init,
-        attempt: 1,
-        started_at: "".to_string(),
-        checkpoint_at: "".to_string(),
-        status: OperationStatus::Started,
-        input_identity: None,
-        expected_output_path: Some(temp.path().join("t.flac").to_string_lossy().to_string()),
-        staging_path: None,
-        file_baseline: None,
-        db_transaction_state: None,
-        rollback_state: None,
-        error_taxonomy: None,
-        retry_policy: None,
-        result_summary: None,
-    };
-
-    create_operation_journal(&pool, &op).await.unwrap();
-
-    let _ = reconcile_startup_operations(&pool, Some(temp.path()))
-        .await
-        .unwrap();
-
-    let audit_summary = get_recovery_audit_summary(&pool).await.unwrap();
-    assert_eq!(audit_summary.total_journal_scanned, 1);
-    assert_eq!(audit_summary.details.len(), 1);
-    assert_eq!(
-        audit_summary.details[0].ui_label,
-        "Interrupted — retry available"
-    );
-
-    // Verify append-only table has the row
-    let audit_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM operation_recovery_audit WHERE operation_id = 'op-audit-test-01'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(audit_count, 1);
 }

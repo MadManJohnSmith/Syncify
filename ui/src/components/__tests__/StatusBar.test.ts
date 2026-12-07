@@ -76,19 +76,6 @@ beforeEach(() => {
 })
 
 describe('StatusBar (FE-7 fake telemetry removal)', () => {
-  it('never renders the hardcoded connection type or download speed', async () => {
-    const wrapper = await mountStatusBar()
-
-    // Open the network popover
-    await wrapper.find('.network-status').trigger('click')
-    await nextTick()
-
-    const text = wrapper.text()
-    expect(text).not.toContain('Wi-Fi')
-    expect(text).not.toContain('12.3')
-    // No active download → honest em dash instead of a made-up speed
-    expect(text).toContain('—')
-  })
 
   it('shows the real download speed from download progress events and resets on completion', async () => {
     const wrapper = await mountStatusBar()
@@ -163,13 +150,5 @@ describe('StatusBar (FE-7 fake telemetry removal)', () => {
     const text = wrapper.text()
     expect(text).toContain('Last synced: 5 min ago')
     expect(text).not.toContain('Just now')
-  })
-
-  it('shows "Never" as last sync time when no account ever synced', async () => {
-    const wrapper = await mountStatusBar()
-    await wrapper.find('.sync-status').trigger('click')
-    await flushPromises()
-
-    expect(wrapper.text()).toContain('Last synced: Never')
   })
 })

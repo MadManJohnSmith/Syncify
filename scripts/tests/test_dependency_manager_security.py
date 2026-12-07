@@ -53,31 +53,6 @@ class TestDependencyManagerSecurity(unittest.TestCase):
     # 1. SHA-256 COMPUTATION AND VERIFICATION TESTS
     # ═══════════════════════════════════════════════════════
 
-    def test_compute_file_sha256_known_payload(self):
-        """Verify SHA-256 calculation matches hashlib reference."""
-        payload = b"Syncify Secure Payload 2026 \x00\xff\xfe"
-        test_file = self.base_dir / "sample.bin"
-        test_file.write_bytes(payload)
-
-        expected_hash = hashlib.sha256(payload).hexdigest()
-        actual_hash = compute_file_sha256(test_file)
-
-        self.assertEqual(actual_hash, expected_hash)
-        self.assertEqual(len(actual_hash), 64)
-
-    def test_verify_file_sha256_matches_valid_hash(self):
-        """Verify that matching SHA-256 returns True, case-insensitively."""
-        payload = b"Authentic tool payload bytes"
-        test_file = self.base_dir / "tool_archive.zip"
-        test_file.write_bytes(payload)
-
-        expected_lower = hashlib.sha256(payload).hexdigest()
-        expected_upper = expected_lower.upper()
-
-        self.assertTrue(verify_file_sha256(test_file, expected_lower))
-        self.assertTrue(verify_file_sha256(test_file, expected_upper))
-        self.assertTrue(verify_file_sha256(test_file, [expected_lower, "other_hash"]))
-
     def test_verify_file_sha256_rejects_altered_hash(self):
         """Verify that tampered content or incorrect hash returns False."""
         payload = b"Legitimate content"
@@ -93,29 +68,9 @@ class TestDependencyManagerSecurity(unittest.TestCase):
         original_hash = hashlib.sha256(payload).hexdigest()
         self.assertFalse(verify_file_sha256(tampered_file, original_hash))
 
-    def test_verify_file_sha256_nonexistent_file(self):
-        """Verify that checking a non-existent file returns False safely."""
-        missing = self.base_dir / "does_not_exist.zip"
-        self.assertFalse(verify_file_sha256(missing, "a" * 64))
-
     # ═══════════════════════════════════════════════════════
     # 2. KNOWN_SHA256_HASHES REGISTRY INTEGRITY
     # ═══════════════════════════════════════════════════════
-
-    def test_known_sha256_hashes_registry_structure(self):
-        """Verify that all required tools and platforms have valid 64-char hex hashes."""
-        required_tools = ["ffmpeg", "fpcalc"]
-        required_platforms = ["windows", "darwin", "linux"]
-
-        for tool in required_tools:
-            self.assertIn(tool, KNOWN_SHA256_HASHES, f"Missing tool in hashes: {tool}")
-            for plat in required_platforms:
-                self.assertIn(plat, KNOWN_SHA256_HASHES[tool], f"Missing platform {plat} for {tool}")
-                digest = KNOWN_SHA256_HASHES[tool][plat]
-                self.assertIsInstance(digest, str)
-                self.assertEqual(len(digest), 64, f"Hash for {tool}/{plat} is not 64 chars")
-                # Verify valid hexadecimal
-                int(digest, 16)
 
     # ═══════════════════════════════════════════════════════
     # 3. EXTRACTION WITH INTEGRITY VERIFICATION

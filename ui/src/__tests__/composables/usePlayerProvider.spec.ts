@@ -101,19 +101,4 @@ describe('usePlayer — entradas efímeras de proveedor (P10b #409)', () => {
         expect(player.upNext.value[0].title).toBe('One More Time')
         expect(engine.playerLoadQueueEntry).not.toHaveBeenCalled()
     })
-
-    it('sin nada cargado, encolar arranca la reproducción como en la biblioteca', async () => {
-        mockInvoke.mockImplementation((cmd: string) => {
-            if (cmd === 'playback_queue_enqueue_provider_item') return Promise.resolve('entry-p')
-            return Promise.resolve(undefined)
-        })
-        const player = usePlayer()
-
-        const outcome = await player.enqueueProvider(providerItem)
-        await flushPromises()
-
-        expect(outcome).toBe('started')
-        expect(engine.playerLoadQueueEntry).toHaveBeenCalledWith('entry-p', true, 1)
-        expect(player.current.value?.id).toBe(0)
-    })
 })

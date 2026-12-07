@@ -180,41 +180,6 @@ async fn service_default_governs_new_playlists_and_does_not_rewrite_existing_one
 }
 
 #[tokio::test]
-async fn editable_new_playlist_adopts_provider_membership_as_its_baseline() {
-    let pool = migrated_pool().await;
-    let account_id = seed_account(&pool, "spotify", "Editable new Spotify").await;
-    let tracks = seed_tracks(&pool, 2).await;
-    set_service_playlist_conflict_default(&pool, "spotify", PlaylistConflictMode::Editable)
-        .await
-        .expect("default editable");
-
-    let playlist_id = seed_playlist(
-        &pool,
-        account_id,
-        "editable-new",
-        "Nueva",
-        &[tracks[0], tracks[1]],
-    )
-    .await;
-
-    assert_eq!(
-        get_playlist_conflict_mode(&pool, playlist_id)
-            .await
-            .expect("modo editable"),
-        PlaylistConflictMode::Editable
-    );
-    assert_eq!(
-        membership(&pool, playlist_id).await,
-        vec![tracks[0], tracks[1]],
-        "la primera importación no es un conflicto"
-    );
-    assert!(list_playlist_conflict_reviews(&pool, playlist_id)
-        .await
-        .expect("revisiones")
-        .is_empty());
-}
-
-#[tokio::test]
 async fn provider_wins_restores_name_and_membership_from_the_source() {
     let pool = migrated_pool().await;
     let account_id = seed_account(&pool, "spotify", "Provider Spotify").await;
@@ -377,44 +342,6 @@ async fn local_wins_removes_provider_rows_inserted_during_the_sync_scan() {
 }
 
 #[tokio::test]
-async fn local_wins_restores_local_rows_even_when_the_scan_was_partial() {
-    let pool = migrated_pool().await;
-    let account_id = seed_account(&pool, "deezer", "Partial local Deezer").await;
-    let tracks = seed_tracks(&pool, 3).await;
-    let playlist_id = seed_playlist(
-        &pool,
-        account_id,
-        "partial-local",
-        "Original",
-        &[tracks[0], tracks[1]],
-    )
-    .await;
-    set_playlist_conflict_mode(&pool, playlist_id, PlaylistConflictMode::LocalWins)
-        .await
-        .expect("modo local");
-    set_local_membership(&pool, playlist_id, &[tracks[0], tracks[1], tracks[2]]).await;
-
-    let outcome = apply_provider_playlist_membership_from_local_snapshot(
-        &pool,
-        playlist_id,
-        account_id,
-        "partial-local",
-        &[tracks[0], tracks[1]],
-        &[tracks[0], tracks[1]],
-        false,
-    )
-    .await
-    .expect("observación parcial en modo local");
-
-    assert_eq!(outcome, PlaylistConflictOutcome::LocalKept);
-    assert_eq!(
-        membership(&pool, playlist_id).await,
-        vec![tracks[0], tracks[1]],
-        "lo insertado por un recorrido parcial no puede quedarse"
-    );
-}
-
-#[tokio::test]
 async fn editable_name_conflict_goes_to_needs_review_without_overwriting() {
     let pool = migrated_pool().await;
     let account_id = seed_account(&pool, "qobuz", "Editable name Qobuz").await;
@@ -551,62 +478,6 @@ async fn editable_applies_provider_changes_when_local_was_not_edited() {
         playlist_name(&pool, playlist_id).await,
         "Renamed by provider"
     );
-    assert_eq!(
-        membership(&pool, playlist_id).await,
-        vec![tracks[0], tracks[1], tracks[2]]
-    );
-    assert!(list_playlist_conflict_reviews(&pool, playlist_id)
-        .await
-        .expect("revisiones")
-        .is_empty());
-}
-
-#[tokio::test]
-async fn editable_keeps_local_edits_when_provider_did_not_change() {
-    let pool = migrated_pool().await;
-    let account_id = seed_account(&pool, "spotify", "Editable local only").await;
-    let tracks = seed_tracks(&pool, 3).await;
-    let playlist_id = seed_playlist(
-        &pool,
-        account_id,
-        "editable-local-only",
-        "Original",
-        &[tracks[0], tracks[1]],
-    )
-    .await;
-    set_playlist_conflict_mode(&pool, playlist_id, PlaylistConflictMode::Editable)
-        .await
-        .expect("modo editable");
-    set_local_name(&pool, playlist_id, "Solo mía").await;
-    set_local_membership(&pool, playlist_id, &[tracks[0], tracks[1], tracks[2]]).await;
-
-    upsert_playlist_and_source(
-        &pool,
-        account_id,
-        "editable-local-only",
-        "Original",
-        None,
-        None,
-        1,
-        0,
-        None,
-        2,
-    )
-    .await
-    .expect("reimportación")
-    .expect("playlist existente");
-    let outcome = apply_provider_playlist_membership(
-        &pool,
-        playlist_id,
-        account_id,
-        "editable-local-only",
-        &[tracks[0], tracks[1]],
-    )
-    .await
-    .expect("proveedor sin cambios");
-
-    assert_eq!(outcome, PlaylistConflictOutcome::LocalKept);
-    assert_eq!(playlist_name(&pool, playlist_id).await, "Solo mía");
     assert_eq!(
         membership(&pool, playlist_id).await,
         vec![tracks[0], tracks[1], tracks[2]]

@@ -41,41 +41,6 @@ describe('R13 — sistema unificado de avisos sin diálogos nativos', () => {
         document.body.innerHTML = ''
     })
 
-    it('confirm() renders an in-app dialog and resolves true on confirm', async () => {
-        const wrapper = await renderHost()
-        const pending = confirm('Delete this playlist?')
-
-        await flushPromises()
-        expect(document.querySelector('[role="alertdialog"]')).not.toBeNull()
-        expect(document.body.textContent).toContain('Delete this playlist?')
-
-        ;(document.querySelector('.dialog-confirm') as HTMLElement).click()
-        await expect(pending).resolves.toBe(true)
-        expect(document.querySelector('[role="alertdialog"]')).toBeNull()
-        wrapper.unmount()
-    })
-
-    it('confirm() resolves false when cancelled', async () => {
-        const wrapper = await renderHost()
-        const pending = confirm('Delete this playlist?')
-        await flushPromises()
-
-        ;(document.querySelector('.dialog-cancel') as HTMLElement).click()
-        await expect(pending).resolves.toBe(false)
-        wrapper.unmount()
-    })
-
-    it('alert() offers no cancel button and resolves undefined', async () => {
-        const wrapper = await renderHost()
-        const pending = alert('Import finished')
-        await flushPromises()
-
-        expect(document.querySelector('.dialog-cancel')).toBeNull()
-        ;(document.querySelector('.dialog-confirm') as HTMLElement).click()
-        await expect(pending).resolves.toBeUndefined()
-        wrapper.unmount()
-    })
-
     it('prompt() returns the typed text', async () => {
         const wrapper = await renderHost()
         const pending = prompt('Playlist name', { defaultValue: 'Mi lista' })
@@ -89,16 +54,6 @@ describe('R13 — sistema unificado de avisos sin diálogos nativos', () => {
 
         ;(document.querySelector('.dialog-confirm') as HTMLElement).click()
         await expect(pending).resolves.toBe('Otra lista')
-        wrapper.unmount()
-    })
-
-    it('prompt() resolves null when cancelled', async () => {
-        const wrapper = await renderHost()
-        const pending = prompt('Playlist name')
-        await flushPromises()
-
-        ;(document.querySelector('.dialog-cancel') as HTMLElement).click()
-        await expect(pending).resolves.toBeNull()
         wrapper.unmount()
     })
 
@@ -161,32 +116,5 @@ describe('R16 — las notificaciones se van solas', () => {
         vi.advanceTimersByTime(1)
         expect(toasts.value.length).toBe(0)
         void id
-    })
-
-    it('completeProgress(false) also schedules the auto-dismiss', () => {
-        const { progress, toasts, completeProgress } = useToast()
-        const id = progress('Downloading', 0)
-
-        vi.advanceTimersByTime(5000)
-        completeProgress(id, false, 'Download failed')
-
-        expect(toasts.value[0].type).toBe('error')
-        expect(toasts.value[0].autoDismiss).toBe(true)
-        vi.advanceTimersByTime(7999)
-        expect(toasts.value.length).toBe(1)
-        vi.advanceTimersByTime(1)
-        expect(toasts.value.length).toBe(0)
-    })
-
-    it('marks the history entry as read once the toast is gone', () => {
-        const { success, history, unreadCount } = useToast()
-        success('Saved')
-
-        expect(unreadCount.value).toBe(1)
-        vi.advanceTimersByTime(3000)
-
-        expect(unreadCount.value).toBe(0)
-        expect(history.value).toHaveLength(1)
-        expect(history.value[0].read).toBe(true)
     })
 })

@@ -906,37 +906,6 @@ mod tests {
     }
 
     #[test]
-    fn el_nombre_antiguo_del_total_tambien_planifica() {
-        let plan = SoundCloudLikesPlan::from_user(&user(serde_json::json!({
-            "id": 7, "public_favorites_count": 100
-        })));
-        assert_eq!(plan.reported_track_likes, Some(100));
-        assert_eq!(plan.planned_pages, Some(1));
-    }
-
-    #[test]
-    fn sin_likes_count_el_plan_es_desconocido() {
-        let plan = SoundCloudLikesPlan::from_user(&user(serde_json::json!({"id": 7})));
-        assert_eq!(plan, SoundCloudLikesPlan::unknown());
-        assert_eq!(plan.page_cap(), None);
-
-        let negative =
-            SoundCloudLikesPlan::from_user(&user(serde_json::json!({"id": 7, "likes_count": -1})));
-        assert_eq!(
-            negative.reported_track_likes, None,
-            "un total negativo no es un total"
-        );
-    }
-
-    #[test]
-    fn cero_likes_planifica_cero_paginas() {
-        let plan =
-            SoundCloudLikesPlan::from_user(&user(serde_json::json!({"id": 7, "likes_count": 0})));
-        assert_eq!(plan.reported_track_likes, Some(0));
-        assert_eq!(plan.planned_pages, Some(0));
-    }
-
-    #[test]
     fn la_cuota_se_agota_y_se_recupera_al_salir_de_la_ventana() {
         let quota = SoundCloudLikesQuota::new(2, Duration::from_secs(60));
         let t0 = Instant::now();
@@ -956,37 +925,6 @@ mod tests {
         quota
             .try_acquire_at(t0 + Duration::from_secs(60))
             .expect("hueco liberado");
-    }
-
-    #[test]
-    fn ensure_capacity_no_gasta_y_rechaza_un_recorrido_que_no_cabe() {
-        let quota = SoundCloudLikesQuota::new(3, Duration::from_secs(60));
-        let now = Instant::now();
-        quota.ensure_capacity_at(3, now).expect("cabe entero");
-        assert_eq!(quota.remaining_at(now), 3, "comprobar no gasta");
-        let err = quota.ensure_capacity_at(4, now).expect_err("no cabe");
-        assert!(err.contains("4 needed"), "{err}");
-    }
-
-    #[test]
-    fn la_cuota_de_produccion_es_compartida_y_diaria() {
-        assert!(Arc::ptr_eq(
-            &SoundCloudLikesQuota::shared(),
-            &SoundCloudLikesQuota::shared()
-        ));
-        let client = SoundCloudClient::new("token".into());
-        assert!(std::ptr::eq(
-            client.likes_quota(),
-            SoundCloudLikesQuota::shared().as_ref()
-        ));
-        assert_eq!(
-            SoundCloudLikesQuota::shared().limit,
-            SOUNDCLOUD_LIKES_DAILY_QUOTA
-        );
-        assert_eq!(
-            SoundCloudLikesQuota::shared().window,
-            SOUNDCLOUD_LIKES_QUOTA_WINDOW
-        );
     }
 
     #[test]

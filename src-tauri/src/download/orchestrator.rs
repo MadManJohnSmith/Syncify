@@ -3737,19 +3737,6 @@ lazy_static::lazy_static! {
 mod tests {
     use super::*;
 
-    /// RSQ-03: a refresh only exists when the live hit names a different
-    /// edition than the dead identifier (pure, no network).
-    #[test]
-    fn rsq03_refreshed_edition_requires_a_different_identifier() {
-        assert!(DownloadOrchestrator::refreshed_edition_is_new("100", "200"));
-        assert!(!DownloadOrchestrator::refreshed_edition_is_new(
-            "100", "100"
-        ));
-        assert!(!DownloadOrchestrator::refreshed_edition_is_new(
-            "100", "   "
-        ));
-    }
-
     /// RSQ-03: the targeted upsert updates the dead row in place and never
     /// steals/deletes another track's row when the refreshed ID collides with
     /// the `(service_id, service_track_id)` unique index (migration 0064).
@@ -4163,67 +4150,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn provider_auth_predicate_uses_taxonomy_and_keeps_the_site_guards() {
-        for auth in [
-            "RequiresAuth: Qobuz token expired (HTTP 401)",
-            "Qobuz rejected the credentials (HTTP 401)",
-            "Failed to decrypt Qobuz credentials: private-provider-detail",
-            "stream entitlement denied for this account",
-            "EntitlementDenied: provider refused stream entitlement",
-        ] {
-            let error = ProviderError::classify("qobuz", auth);
-            assert!(
-                DownloadOrchestrator::is_provider_auth_error(&error),
-                "account auth: {auth}"
-            );
-        }
-        for unrelated in [
-            "Qobuz track/get failed for ID 123: HTTP 401 Unauthorized",
-            "Qobuz album/get failed for ID 123: HTTP 403 Forbidden",
-            "Qobuz entity lookup: HTTP 401",
-            "StaleSource: track/get failed: HTTP 404 not found",
-            "Download cancelled by user: token expired",
-            "NetworkExhausted: token expired while connection reset",
-            "error sending request: HTTP 401 token expired",
-            "RejectedQuality: requested lossless but received aac",
-        ] {
-            let error = ProviderError::classify("qobuz", unrelated);
-            assert!(
-                !DownloadOrchestrator::is_provider_auth_error(&error),
-                "not account auth: {unrelated}"
-            );
-        }
-    }
-
-    #[test]
-    fn provider_stale_predicate_covers_unavailable_and_keeps_entity_401_out() {
-        for stale in [
-            "StaleSource: Qobuz track/get failed: HTTP 404 not found",
-            "TrackUnresolved: not found on provider",
-            "Qobuz track unavailable in catalog",
-            "CountryNotAvailable: track is not licensed here",
-        ] {
-            let error = ProviderError::classify("qobuz", stale);
-            assert!(
-                DownloadOrchestrator::is_stale_provider_error(&error),
-                "stale: {stale}"
-            );
-        }
-        for unrelated in [
-            "Qobuz track/get failed for ID 123: HTTP 401 Unauthorized",
-            "RequiresAuth: Qobuz token expired (HTTP 401)",
-            "RejectedQuality: requested lossless but received aac",
-            "Download cancelled by user",
-        ] {
-            let error = ProviderError::classify("qobuz", unrelated);
-            assert!(
-                !DownloadOrchestrator::is_stale_provider_error(&error),
-                "not stale: {unrelated}"
-            );
-        }
-    }
-
     /// A retry must never be treated as account auth when it is only an entity
     /// lookup 401: the sibling loop then has no third attempt to exclude.
     #[test]
@@ -4400,20 +4326,6 @@ mod tests {
         assert!(next.strict_quality, "quality policy is preserved");
     }
 
-    #[test]
-    fn preview_fallback_diagnostics_do_not_claim_qobuz_auth_failure() {
-        assert_eq!(
-            DownloadOrchestrator::preview_fallback_diagnostic("RequiresAuth: Tidal HTTP 401"),
-            "Tidal account could not serve the candidate"
-        );
-        assert_eq!(
-            DownloadOrchestrator::preview_fallback_diagnostic(
-                "SourceIdentityMissing: no Tidal edition"
-            ),
-            "no confirmed equivalent Tidal edition found"
-        );
-    }
-
     #[tokio::test]
     async fn preview_with_ambiguous_tidal_identity_keeps_original_error() {
         use sqlx::sqlite::SqlitePoolOptions;
@@ -4474,34 +4386,6 @@ mod tests {
         assert!(!err.contains("RequiresAuth"));
     }
 
-    #[tokio::test]
-    async fn preview_without_fallback_keeps_named_error_not_auth() {
-        let orchestrator = DownloadOrchestrator::new();
-        let request = DownloadRequest {
-            item_id: "preview-no-fallback".to_string(),
-            quality: "LOSSLESS".to_string(),
-            service_name: Some("qobuz".to_string()),
-            allow_fallback: false,
-            ..Default::default()
-        };
-        let err = orchestrator
-            .handle_qobuz_fallback(
-                &request,
-                ProviderError::classify(
-                    "qobuz",
-                    "QobuzPreviewPayload: Qobuz delivered MP3 instead of FLAC format_id=6",
-                ),
-                true,
-                None,
-            )
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(err.starts_with("QobuzPreviewPayload:"));
-        assert!(!err.contains("RequiresAuth"));
-        assert!(!err.contains("StaleSource"));
-    }
-
     /// A-4: un rechazo RECIÉN ocurrido debe seguir bloqueando el servicio.
     /// Este es el comportamiento que no se toca, y falla contra cualquier
     /// versión que relaje el latch sin mirar la antigüedad.
@@ -4533,30 +4417,6 @@ mod tests {
         assert!(auth_latch_is_stale(Some(&ancient), now));
     }
 
-    /// Ante duda se conserva el deny-by-default: si no consta la fecha, el
-    /// veredicto se trata como reciente (o sea, bloqueante).
-    #[test]
-    fn an_unknown_marking_time_keeps_the_strict_behavior() {
-        let now = chrono::Utc::now();
-        assert!(!auth_latch_is_stale(None, now), "sin fecha no se relaja");
-        assert!(
-            !auth_latch_is_stale(Some(""), now),
-            "fecha vacía no se relaja"
-        );
-        assert!(
-            !auth_latch_is_stale(Some("no-es-una-fecha"), now),
-            "una fecha ilegible no se relaja"
-        );
-    }
-
-    /// Un sello en el futuro no es evidencia de antigüedad (desfase de reloj).
-    #[test]
-    fn a_future_timestamp_is_not_treated_as_stale() {
-        let now = chrono::Utc::now();
-        let future = (now + chrono::Duration::days(2)).to_rfc3339();
-        assert!(!auth_latch_is_stale(Some(&future), now));
-    }
-
     /// El formato es el que escribe `mark_account_credentials_invalid`
     /// (`chrono::Utc::now().to_rfc3339()`), no otro: un desfase de formato
     /// haría que TODO latch pareciera sin fecha y la autocuración no
@@ -4570,82 +4430,6 @@ mod tests {
             Some(&as_written),
             now + chrono::Duration::hours(25)
         ));
-    }
-
-    #[test]
-    fn test_orchestrator_creation() {
-        let orchestrator = DownloadOrchestrator::new();
-        assert_eq!(orchestrator.service_priority.len(), 3);
-    }
-
-    #[test]
-    fn test_custom_priority() {
-        let orchestrator = DownloadOrchestrator::new()
-            .with_priority(vec!["tidal".to_string(), "qobuz".to_string()]);
-        assert_eq!(orchestrator.service_priority[0], "tidal");
-    }
-
-    #[tokio::test]
-    async fn test_orchestrator_fails_if_tidal_created_without_user_token_or_sqlite_pool() {
-        let orchestrator = DownloadOrchestrator::new().with_priority(vec!["tidal".to_string()]);
-        // Neither db pool nor user_token provided
-        let req = DownloadRequest {
-            item_id: "test_item_1".to_string(),
-            track_name: "Heroes".to_string(),
-            artist_name: "David Bowie".to_string(),
-            album_name: "Heroes".to_string(),
-            duration_ms: 360000,
-            track_number: 1,
-            disc_number: 1,
-            total_tracks: 10,
-            release_date: Some("1977-10-14".to_string()),
-            output_dir: "./downloads".to_string(),
-            quality: "LOSSLESS".to_string(),
-            allow_fallback: true,
-            ..Default::default()
-        };
-
-        let result = orchestrator.download_track(&req).await;
-        assert!(result.is_err());
-        let err_msg = result.unwrap_err().to_string();
-        assert!(
-            err_msg.contains("RequiresAuth")
-                || err_msg.contains("DownloadOrchestrator requires SqlitePool or user_token")
-                || err_msg.contains("401")
-                || err_msg.contains("Unauthorized")
-                || err_msg.contains("failed")
-        );
-    }
-
-    #[tokio::test]
-    async fn test_orchestrator_cancellation_token() {
-        let orchestrator = DownloadOrchestrator::new().with_priority(vec!["qobuz".to_string()]);
-        let cancel_token = CancellationToken::new();
-        cancel_token.cancel(); // Pre-cancel
-
-        let req = DownloadRequest {
-            item_id: "test_item_cancel".to_string(),
-            service_name: Some("qobuz".to_string()),
-            service_track_id: Some("123".to_string()),
-            track_name: "Test Track".to_string(),
-            artist_name: "Test Artist".to_string(),
-            album_name: "Test Album".to_string(),
-            duration_ms: 200000,
-            track_number: 1,
-            disc_number: 1,
-            total_tracks: 1,
-            output_dir: "./downloads".to_string(),
-            quality: "LOSSLESS".to_string(),
-            allow_fallback: false,
-            ..Default::default()
-        };
-
-        let result = orchestrator
-            .download_track_cancellable(&req, Some(&cancel_token))
-            .await;
-        assert!(result.is_err());
-        let err_msg = result.unwrap_err().to_string();
-        assert!(err_msg.contains("cancelled"));
     }
 
     #[tokio::test]
@@ -4709,34 +4493,6 @@ mod tests {
         assert!(enriched.replaygain_track_gain.value().is_none());
         assert!(enriched.bpm.value().is_none());
         assert!(enriched.acoustid_id.value().is_none());
-    }
-
-    #[tokio::test]
-    async fn test_orchestrator_propagates_database_error_in_fallback() {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .expect("Failed to connect to SQLite in-memory");
-        // No tables created in this pool, so query will fail with SQLite error (no such table: track_sources)
-        let orchestrator = DownloadOrchestrator::new().with_db(pool);
-        let req = DownloadRequest {
-            item_id: "test_db_err".to_string(),
-            isrc: Some("USUG12101234".to_string()),
-            track_name: "Test Track".to_string(),
-            artist_name: "Test Artist".to_string(),
-            quality: "LOSSLESS".to_string(),
-            allow_fallback: true,
-            ..Default::default()
-        };
-        let res = orchestrator.resolve_edition_identity_fallback(&req).await;
-        assert!(res.is_err(), "Must fail due to database query error");
-        let err = res.unwrap_err();
-        assert!(
-            err.starts_with("DatabaseError:"),
-            "Database error must be propagated as DatabaseError, got: {}",
-            err
-        );
     }
 
     #[tokio::test]

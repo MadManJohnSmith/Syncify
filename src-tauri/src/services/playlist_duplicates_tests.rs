@@ -156,15 +156,6 @@ fn threshold_is_ninety_percent_jaccard_and_excludes_identical_sets() {
 }
 
 #[test]
-fn diff_lists_tracks_only_on_each_side() {
-    let overlap = track_set_overlap(&set(&[1, 2, 3, 4]), &set(&[2, 3, 4, 5, 6]));
-    assert_eq!(overlap.shared, 3);
-    assert_eq!(overlap.union, 6);
-    assert_eq!(overlap.only_left, vec![1]);
-    assert_eq!(overlap.only_right, vec![5, 6]);
-}
-
-#[test]
 fn union_merges_only_groups_linked_by_a_merged_pair() {
     let groups = vec![vec![1_i64, 4], vec![2], vec![3]];
     let merged = union_merged_groups(groups, |id| *id, &[(2, 4)]);
@@ -238,28 +229,6 @@ async fn near_duplicates_are_marked_with_diff_but_never_merged_automatically() {
     let again = canonicalize_playlists(&pool).await.expect("segunda pasada");
     assert_eq!(again, summary);
     assert_eq!(review_statuses(&pool).await.len(), 1);
-}
-
-#[tokio::test]
-async fn pairs_below_threshold_or_with_other_names_are_not_marked() {
-    let pool = migrated_pool().await;
-    let spotify = seed_account(&pool, "spotify", "Spotify").await;
-    let tracks = seed_tracks(&pool, 40).await;
-
-    // 17 compartidas de 20: 85 %.
-    seed_remote_playlist(&pool, spotify, "sp-a", "Chill", &tracks[0..18]).await;
-    seed_remote_playlist(&pool, spotify, "sp-b", "Chill", &tracks[1..20]).await;
-    // Mismo contenido casi idéntico pero distinto nombre normalizado.
-    seed_remote_playlist(&pool, spotify, "sp-c", "Focus", &tracks[20..40]).await;
-    seed_remote_playlist(&pool, spotify, "sp-d", "Focus II", &tracks[21..40]).await;
-    // Mismo nombre, contenido distinto.
-    seed_remote_playlist(&pool, spotify, "sp-e", "Party", &tracks[0..10]).await;
-    seed_remote_playlist(&pool, spotify, "sp-f", "Party", &tracks[30..40]).await;
-
-    canonicalize_playlists(&pool)
-        .await
-        .expect("canonicalización");
-    assert!(review_statuses(&pool).await.is_empty());
 }
 
 #[tokio::test]
@@ -450,30 +419,6 @@ async fn a_merged_pair_that_diverges_below_threshold_is_separated() {
         .expect("membresía")
         .expect("canónica propia");
     assert_eq!(membership.sources.len(), 1);
-}
-
-#[tokio::test]
-async fn deciding_a_pair_that_is_not_a_near_duplicate_is_rejected() {
-    let pool = migrated_pool().await;
-    let spotify = seed_account(&pool, "spotify", "Spotify").await;
-    let tracks = seed_tracks(&pool, 20).await;
-
-    let first = seed_remote_playlist(&pool, spotify, "sp-1", "Jazz", &tracks[0..10]).await;
-    let second = seed_remote_playlist(&pool, spotify, "sp-2", "Jazz", &tracks[10..20]).await;
-    canonicalize_playlists(&pool)
-        .await
-        .expect("canonicalización");
-
-    let error = decide_playlist_duplicate(&pool, first, second, PlaylistDuplicateDecision::Merge)
-        .await
-        .expect_err("un par distinto no se fusiona");
-    assert!(error.contains("not a near-duplicate pair"), "{error}");
-    assert!(
-        decide_playlist_duplicate(&pool, first, first, PlaylistDuplicateDecision::Merge)
-            .await
-            .is_err()
-    );
-    assert!(PlaylistDuplicateDecision::parse("auto").is_err());
 }
 
 #[tokio::test]

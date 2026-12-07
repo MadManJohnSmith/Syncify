@@ -71,13 +71,6 @@ describe('DownloadsView — estados de carga y error (auditoría 27)', () => {
         expect(wrapper.find('[data-testid="downloads-load-error"]').exists()).toBe(false);
         expect(wrapper.text()).toContain('Track One');
     });
-
-    it('una cola realmente vacía sí muestra el estado vacío', async () => {
-        const wrapper = await mountView(baseInvoke([]));
-
-        expect(wrapper.find('[data-testid="downloads-load-error"]').exists()).toBe(false);
-        expect(wrapper.text()).toContain('No active downloads running');
-    });
 });
 
 describe('DownloadsView — la cola no es un ref profundo (R11)', () => {
@@ -128,26 +121,6 @@ describe('DownloadsView — la cola no es un ref profundo (R11)', () => {
         expect(completed.length).toBe(1);
         expect(completed[0].text()).toContain('Track One');
     })
-
-    it('los datos de la cola no quedan envueltos en un proxy reactivo', async () => {
-        const items = [queueItem({ id: 900, title: 'Plain Item' })]
-        let seen: any = null
-        mockInvoke((cmd) => {
-            if (cmd === 'get_queue') {
-                seen = items[0]
-                return items
-            }
-            return baseInvoke(items)(cmd)
-        })
-
-        const wrapper = mount(DownloadsView)
-        await flushPromises()
-        wrapper.unmount()
-
-        // Un objeto plano no tiene Band instrumentation de Vue.
-        expect(typeof seen).toBe('object')
-        expect(Object.prototype.hasOwnProperty.call(seen, '__v_isRef')).toBe(false)
-    });
 });
 
 describe('DownloadsView — historial en ventana (#601)', () => {

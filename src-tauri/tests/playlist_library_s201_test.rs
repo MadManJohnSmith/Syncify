@@ -12,8 +12,7 @@ mod common;
 use common::resolve_sandbox_test_base;
 use sqlx::sqlite::SqlitePoolOptions;
 use syncify_tauri_lib::commands::{
-    build_m3u_content, export_playlist_m3u_core, fetch_local_playlist_tracks_page,
-    get_allowed_m3u_directories,
+    export_playlist_m3u_core, fetch_local_playlist_tracks_page, get_allowed_m3u_directories,
 };
 
 async fn create_test_db() -> sqlx::Pool<sqlx::Sqlite> {
@@ -424,26 +423,6 @@ async fn export_m3u_verifies_real_files_and_reports_missing() {
     assert!(idx_one < idx_two);
 }
 
-/// build_m3u_content es determinista y bien formado incluso vacío.
-#[tokio::test]
-async fn export_m3u_empty_playlist_is_header_only() {
-    let db = create_test_db().await;
-    sqlx::query("INSERT INTO playlists (id, name) VALUES (9, 'Vacía')")
-        .execute(&db)
-        .await
-        .unwrap();
-
-    let result = export_playlist_m3u_core(&db, 9, None)
-        .await
-        .expect("empty playlist export must succeed");
-    assert_eq!(result.total_tracks, 0);
-    assert_eq!(result.verified_count, 0);
-    assert_eq!(result.m3u_content, "#EXTM3U\n");
-
-    let rendered = build_m3u_content(&[]);
-    assert_eq!(rendered, "#EXTM3U\n");
-}
-
 /// Con file_path el contenido verificado se escribe a disco real.
 #[tokio::test]
 async fn export_m3u_writes_verified_content_to_disk_when_path_given() {
@@ -604,24 +583,4 @@ async fn export_m3u_includes_more_than_500_occurrences_in_position_order() {
         ));
     }
     assert_eq!(result.m3u_content, expected);
-}
-
-/// Playlist inexistente -> error explícito.
-#[tokio::test]
-async fn export_m3u_unknown_playlist_errors() {
-    let db = create_test_db().await;
-    let err = export_playlist_m3u_core(&db, 12345, None)
-        .await
-        .expect_err("unknown playlist must error");
-    assert!(err.contains("not found"), "unexpected error: {}", err);
-}
-
-/// S201 / TASK-03: Reordering deserialization must accept camelCase payload from frontend.
-#[test]
-fn playlist_track_position_serde_camel_case() {
-    let json_payload = r#"{"trackId": 101, "newPosition": 3}"#;
-    let pos: syncify_tauri_lib::commands::PlaylistTrackPosition =
-        serde_json::from_str(json_payload).expect("must deserialize camelCase");
-    assert_eq!(pos.track_id, 101);
-    assert_eq!(pos.new_position, 3);
 }

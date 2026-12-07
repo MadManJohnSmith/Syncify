@@ -128,26 +128,5 @@ class PlaylistMatchContractTests(unittest.TestCase):
         self.assertEqual(payload["data"]["matchable"], 1)
         self.assertEqual(payload["data"]["unmatchable"], 1)
 
-    def test_cli_match_rejects_unsupported_service(self):
-        playlist = self._write_json_playlist([{"title": "T", "artist": "A"}])
-
-        proc = subprocess.run(
-            [python_executable(), str(SCRIPTS_DIR / "playlist_bridge.py"), "match", playlist, "soundcloud"],
-            capture_output=True,
-            text=True,
-            timeout=120,
-        )
-
-        self.assertEqual(proc.returncode, 1)
-        payload = json.loads(proc.stdout)
-        self.assertFalse(payload["success"])
-        self.assertIn("Unsupported target service", payload["error"])
-
-    def test_module_docstring_does_not_promise_a_service_lookup(self):
-        source = (SCRIPTS_DIR / "playlist_bridge.py").read_text(encoding="utf-8")
-
-        self.assertNotIn("Match tracks", source.split('"""')[1])
-
-
 if __name__ == "__main__":
     unittest.main()

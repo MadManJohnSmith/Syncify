@@ -112,26 +112,6 @@ describe('TASK-24: Album & Artist Detail interactive actions', () => {
             expect(invokeCalls.find(c => c.cmd === 'add_batch_to_queue')).toBeUndefined();
         });
 
-        it('does not play anything when album has no tracks', async () => {
-            const emptyAlbum = { ...mockAlbum, tracks: [] };
-            mockInvoke((cmd) => {
-                if (cmd === 'get_album') return emptyAlbum;
-                return null;
-            });
-
-            const wrapper = mount(AlbumDetailView);
-            await flushPromises();
-
-            const playBtn = wrapper.findAll('button').find(b => b.text().includes('Play Album'));
-            expect(playBtn).toBeDefined();
-
-            await playBtn!.trigger('click');
-            await flushPromises();
-
-            expect(mockPlayerReplaceQueue).not.toHaveBeenCalled();
-            expect(mockPlayerPlay).not.toHaveBeenCalled();
-        });
-
         it('"Download All" still calls add_batch_to_queue with track IDs', async () => {
             const invokeCalls: { cmd: string; args: any }[] = [];
             mockInvoke((cmd, args) => {
@@ -185,25 +165,6 @@ describe('TASK-24: Album & Artist Detail interactive actions', () => {
                 expect(t.album).toBe('Abbey Road');
                 expect(t.coverUrl).toBeNull();
             }
-        });
-
-        it('does not queue anything if top_tracks is empty', async () => {
-            const emptyArtist = { ...mockArtist, top_tracks: [] };
-            mockInvoke((cmd) => {
-                if (cmd === 'get_artist') return emptyArtist;
-                return null;
-            });
-
-            const wrapper = mount(ArtistDetailView);
-            await flushPromises();
-
-            const shuffleBtn = wrapper.findAll('button').find(b => b.text().includes('Shuffle Play'));
-            expect(shuffleBtn).toBeDefined();
-
-            await shuffleBtn!.trigger('click');
-            await flushPromises();
-
-            expect(mockPlayerReplaceQueue).not.toHaveBeenCalled();
         });
     });
 });

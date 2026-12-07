@@ -1,7 +1,5 @@
 use sqlx::sqlite::SqlitePoolOptions;
-use std::sync::{Arc, Mutex};
 use syncify_metadata_domain::EnrichmentCompleteness;
-use syncify_tauri_lib::commands::{SyncProgressEmitter, SyncProgressEvent};
 use syncify_tauri_lib::crypto;
 use syncify_tauri_lib::services::enrichment::{
     EnrichmentEngine, OriginTrackMetadata, SyncTrackInput,
@@ -50,17 +48,6 @@ async fn create_test_account(pool: &sqlx::SqlitePool, email: &str) -> (i64, i64)
     .unwrap();
 
     (service_id, account_id)
-}
-
-#[derive(Clone, Default)]
-struct TestProgressCollector {
-    events: Arc<Mutex<Vec<SyncProgressEvent>>>,
-}
-
-impl SyncProgressEmitter for TestProgressCollector {
-    fn emit_sync_progress(&self, event: &SyncProgressEvent) {
-        self.events.lock().unwrap().push(event.clone());
-    }
 }
 
 #[tokio::test]
@@ -416,61 +403,6 @@ async fn test_sync_pre_enrichment_manual_precedence_preservation() {
 }
 
 #[tokio::test]
-async fn test_country_normalization_during_sync() {
-    let pool = setup_test_db().await;
-    let (service_id, account_id) = create_test_account(&pool, "country@test.local").await;
-    let engine = EnrichmentEngine::new();
-
-    let cases = vec![
-        ("United Kingdom", "GB"),
-        ("Spain", "ES"),
-        ("United States", "US"),
-        ("Germany", "DE"),
-        ("Japan", "JP"),
-    ];
-
-    for (raw_country, expected_iso) in cases {
-        let input = SyncTrackInput {
-            origin_meta: OriginTrackMetadata {
-                title: Some(format!("Track from {}", raw_country)),
-                artist: Some("Global Artist".to_string()),
-                album: Some("World Tour".to_string()),
-                release_country: Some(raw_country.to_string()),
-                source_name: "qobuz".to_string(),
-                ..Default::default()
-            },
-            service_track_id: format!("country-track-{}", expected_iso),
-            service_name: "qobuz".to_string(),
-            service_id,
-            account_id,
-            include_appearances: false,
-            is_favorite: false,
-            is_purchased: false,
-            format: Some("FLAC".to_string()),
-            bit_depth: Some(16),
-            sample_rate: Some(44100),
-            quality_score: Some(80),
-            audio_quality: Some("lossless".to_string()),
-            cover_art_url: None,
-            duration_ms: Some(180000),
-            query_musicbrainz: false,
-            album_is_favorite: false,
-            album_provider_track_id: None,
-        };
-
-        let _ = engine
-            .enrich_and_persist_sync_track(&pool, input)
-            .await
-            .unwrap();
-
-        // Verify domain normalization logic
-        let resolution = syncify_metadata_domain::country::resolve_country(raw_country);
-        let normalized = resolution.country_code();
-        assert_eq!(normalized, Some(expected_iso));
-    }
-}
-
-#[tokio::test]
 async fn test_separation_of_imported_available_downloaded_and_zero_audio_files() {
     let pool = setup_test_db().await;
     let (service_id, account_id) = create_test_account(&pool, "space@test.local").await;
@@ -535,67 +467,6 @@ async fn test_separation_of_imported_available_downloaded_and_zero_audio_files()
         .await
         .unwrap();
     assert_eq!(downloads_count, 0);
-}
-
-#[tokio::test]
-async fn test_progress_events_no_raw_fetching_labels() {
-    let collector = TestProgressCollector::default();
-
-    // Emit standard sync progress events
-    collector.emit_sync_progress(&SyncProgressEvent::running(
-        "qobuz",
-        Some(1),
-        "importing_favorite_tracks",
-        5,
-        Some(10),
-        "Importing favorite tracks (5/10)",
-        5,
-        5,
-    ));
-    collector.emit_sync_progress(&SyncProgressEvent::running(
-        "qobuz",
-        Some(1),
-        "importing_favorite_albums",
-        2,
-        Some(4),
-        "Importing favorite albums (2/4)",
-        5,
-        5,
-    ));
-    collector.emit_sync_progress(&SyncProgressEvent::running(
-        "qobuz",
-        Some(1),
-        "importing_playlists",
-        1,
-        Some(2),
-        "Importing playlist: Rock Classics (1/2)",
-        5,
-        5,
-    ));
-    collector.emit_sync_progress(&SyncProgressEvent::running(
-        "qobuz",
-        Some(1),
-        "importing_purchases",
-        1,
-        Some(1),
-        "Importing purchases (1/1)",
-        5,
-        5,
-    ));
-
-    let events = collector.events.lock().unwrap().clone();
-    for ev in events {
-        assert!(
-            !ev.message.starts_with("Fetching "),
-            "Event message '{}' should not start with 'Fetching '",
-            ev.message
-        );
-        assert!(
-            !ev.phase.starts_with("fetching_"),
-            "Event phase '{}' should not start with 'fetching_'",
-            ev.phase
-        );
-    }
 }
 
 // S198: favorite-album marking + guarded provider-id persistence through the

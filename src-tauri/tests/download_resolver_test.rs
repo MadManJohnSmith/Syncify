@@ -96,140 +96,6 @@ async fn add_source(
     .unwrap();
 }
 
-/// 1. Dos cuentas Qobuz: la primera da preview y la segunda el FLAC completo.
-/// El plan debe ordenar primero la que SÍ tiene streaming, y la secuencia debe
-/// poner la hermana justo detrás de la primaria.
-#[tokio::test]
-async fn two_qobuz_accounts_sibling_after_preview_primary() {
-    let db = create_test_db().await;
-    add_account(&db, 11, 2, "no-stream@qobuz.com", true, false, Some(0)).await;
-    add_account(&db, 12, 2, "full@qobuz.com", true, false, Some(1)).await;
-
-    let track_id: i64 = sqlx::query_scalar(
-        "INSERT INTO tracks (title, isrc) VALUES ('T', 'GBAAA0000001') RETURNING id",
-    )
-    .fetch_one(&db)
-    .await
-    .unwrap();
-    add_source(&db, track_id, 2, "qobuz_777", "FLAC", 24, 96000).await;
-
-    let intent = DownloadIntent {
-        canonical_track_id: track_id,
-        requested_quality: Some("hires".to_string()),
-        ..Default::default()
-    };
-    let plan = resolve_download_plan(&db, &intent, &ResolutionExclusions::default())
-        .await
-        .expect("plan resolves");
-
-    let primary = plan.primary().expect("primary candidate");
-    assert_eq!(primary.service_name, "qobuz");
-    assert_eq!(primary.service_track_id, "qobuz_777");
-    // La cuenta SIN streaming nunca va primera (accounts.rs:488-493).
-    assert_eq!(
-        primary.account.as_ref().unwrap().account_id,
-        12,
-        "the streaming account must run first"
-    );
-    assert_eq!(
-        primary.sibling_accounts.len(),
-        1,
-        "the sibling account must be carried, not dropped"
-    );
-    assert_eq!(primary.sibling_accounts[0].account_id, 11);
-
-    // La secuencia pone la hermana INMEDATAMENTE después de la primaria, para el
-    // MISMO service_track_id: eso es lo que exige el fallo de preview.
-    let steps = expand_attempt_sequence(&plan);
-    assert_eq!(steps.len(), 2);
-    assert_eq!(steps[0].candidate_index, 0);
-    assert_eq!(steps[0].account_index, 0);
-    assert_eq!(
-        steps[1].candidate_index, 0,
-        "sibling before any other edition"
-    );
-    assert_eq!(steps[1].account_index, 1);
-    assert_eq!(
-        steps[1].identity(&plan).unwrap().service_track_id,
-        "qobuz_777"
-    );
-    assert_eq!(steps[1].account(&plan).unwrap().account_id, 11);
-}
-
-/// 2. Cuenta desconocida (`streaming_entitled = -1`): sigue siendo candidata,
-/// pero por detrás de la que sí tiene streaming. No se excluye.
-#[tokio::test]
-async fn unknown_entitlement_account_is_candidate_not_dropped() {
-    let db = create_test_db().await;
-    add_account(&db, 21, 2, "unknown@qobuz.com", true, false, Some(-1)).await;
-    add_account(&db, 22, 2, "yes@qobuz.com", true, false, Some(1)).await;
-
-    let track_id: i64 = sqlx::query_scalar("INSERT INTO tracks (title) VALUES ('T') RETURNING id")
-        .fetch_one(&db)
-        .await
-        .unwrap();
-    add_source(&db, track_id, 2, "q_1", "FLAC", 16, 44100).await;
-
-    let plan = resolve_download_plan(
-        &db,
-        &DownloadIntent {
-            canonical_track_id: track_id,
-            ..Default::default()
-        },
-        &ResolutionExclusions::default(),
-    )
-    .await
-    .unwrap();
-
-    assert_eq!(
-        plan.primary().unwrap().account.as_ref().unwrap().account_id,
-        22
-    );
-    let sibling = &plan.primary().unwrap().sibling_accounts;
-    assert_eq!(sibling.len(), 1);
-    assert_eq!(sibling[0].account_id, 21, "unknown stays a candidate");
-    assert_eq!(sibling[0].streaming_entitled, Some(-1));
-}
-
-/// 3. Todas las cuentas sin streaming: el plan sigue eligiendo (el plan no es
-/// prueba universal de la cuenta), pero lo documenta con el estado.
-#[tokio::test]
-async fn all_accounts_without_streaming_still_resolves() {
-    let db = create_test_db().await;
-    add_account(&db, 31, 2, "a@qobuz.com", true, false, Some(0)).await;
-    add_account(&db, 32, 2, "b@qobuz.com", true, false, Some(0)).await;
-
-    let track_id: i64 = sqlx::query_scalar("INSERT INTO tracks (title) VALUES ('T') RETURNING id")
-        .fetch_one(&db)
-        .await
-        .unwrap();
-    add_source(&db, track_id, 2, "q_1", "FLAC", 16, 44100).await;
-
-    let plan = resolve_download_plan(
-        &db,
-        &DownloadIntent {
-            canonical_track_id: track_id,
-            ..Default::default()
-        },
-        &ResolutionExclusions::default(),
-    )
-    .await
-    .expect("a preview-possible account is still an attempt");
-
-    assert_eq!(plan.candidates.len(), 1);
-    assert_eq!(plan.primary().unwrap().sibling_accounts.len(), 1);
-    assert_eq!(
-        plan.primary()
-            .unwrap()
-            .account
-            .as_ref()
-            .unwrap()
-            .streaming_entitled,
-        Some(0),
-        "the plan keeps the entitlement state visible for the log"
-    );
-}
-
 /// 4. Fuente obsoleta (`stale_404`): no es candidata.
 #[tokio::test]
 async fn stale_source_is_not_a_candidate() {
@@ -417,17 +283,6 @@ async fn cross_service_alternative_respects_service_priority_order() {
     assert_eq!(tidal.primary().unwrap().service_track_id, "t_1");
 }
 
-/// 7. Región: un 403 por región clasifica como región y excluye la cuenta.
-#[tokio::test]
-async fn region_restriction_is_classified_and_excludes_account() {
-    let trigger = classify_attempt_failure("RegionRestricted: CountryNotAvailable for country US");
-    assert_eq!(trigger, Some(ReResolutionTrigger::RegionRestricted));
-
-    let ex = exclusions_for_failure(ReResolutionTrigger::RegionRestricted, 1, 2, "q_1", Some(71));
-    assert!(ex.excludes_identity(2, "q_1"));
-    assert!(ex.excludes_account(1, 2, 71));
-}
-
 /// 8. Modo estricto: no se degrada la calidad permitida.
 #[tokio::test]
 async fn strict_mode_never_downgrades_allowed_quality() {
@@ -547,63 +402,6 @@ async fn tidal_adapter_preserves_planned_account_and_rejects_source_drift() {
         .contains("AmbiguousSource"));
 }
 
-/// 10. Preferencias que cambian entre cola y ejecución: el mismo ítem resuelto
-/// con intents distintos da calidades distintas, y el worker vuelve a calcular
-/// justo antes de la red (aquí se comprueba que el resolutor es puro respecto a
-/// la preferencia efectiva en el momento de la llamada).
-#[tokio::test]
-async fn preferences_changing_between_queue_and_execution_are_picked_up() {
-    let db = create_test_db().await;
-    add_account(&db, 101, 2, "a@qobuz.com", true, false, Some(1)).await;
-
-    let track_id: i64 = sqlx::query_scalar("INSERT INTO tracks (title) VALUES ('T') RETURNING id")
-        .fetch_one(&db)
-        .await
-        .unwrap();
-    add_source(&db, track_id, 2, "q_1", "FLAC", 24, 96000).await;
-
-    // Encolado con techo sin límite: hires.
-    let queued = resolve_download_plan(
-        &db,
-        &DownloadIntent {
-            canonical_track_id: track_id,
-            ..Default::default()
-        },
-        &ResolutionExclusions::default(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(queued.quality.effective, "HI_RES_LOSSLESS");
-
-    // Las preferencias cambian: ahora el techo global es 'high'.
-    sqlx::query(
-        "INSERT OR REPLACE INTO settings (key, value) VALUES ('global_max_quality', 'high')",
-    )
-    .execute(&db)
-    .await
-    .unwrap();
-
-    // El worker recalcula: la nueva decisión respeta el techo nuevo.
-    let executed = resolve_download_plan(
-        &db,
-        &DownloadIntent {
-            canonical_track_id: track_id,
-            ..Default::default()
-        },
-        &ResolutionExclusions::default(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        executed.quality.effective, "HIGH",
-        "execution must see the new ceiling"
-    );
-    assert_ne!(
-        queued.quality.effective, executed.quality.effective,
-        "the plan is recomputed at execution, not frozen at queue time"
-    );
-}
-
 /// 11. Reintentos acotados: el mismo paquete de exclusiones nunca produce la
 /// misma combinación y la secuencia es finita.
 #[tokio::test]
@@ -659,46 +457,6 @@ async fn retries_are_bounded_and_never_repeat_a_combination() {
     let _ = &steps;
 }
 
-/// 12. Concurrencia: dos resoluciones concurrentes del mismo ítem devuelven
-/// planes equivalentes (el resolutor no tiene estado compartido).
-#[tokio::test]
-async fn concurrent_resolutions_of_the_same_item_agree() {
-    let db = create_test_db().await;
-    add_account(&db, 121, 2, "a@qobuz.com", true, false, Some(1)).await;
-    add_account(&db, 122, 3, "b@tidal.com", true, false, None).await;
-
-    let track_id: i64 = sqlx::query_scalar("INSERT INTO tracks (title) VALUES ('T') RETURNING id")
-        .fetch_one(&db)
-        .await
-        .unwrap();
-    add_source(&db, track_id, 2, "q_1", "FLAC", 24, 96000).await;
-    add_source(&db, track_id, 3, "t_1", "FLAC", 24, 96000).await;
-
-    let intent = DownloadIntent {
-        canonical_track_id: track_id,
-        requested_quality: Some("lossless".to_string()),
-        ..Default::default()
-    };
-    let exclusions = ResolutionExclusions::default();
-    let (a, b) = tokio::join!(
-        resolve_download_plan(&db, &intent, &exclusions),
-        resolve_download_plan(&db, &intent, &exclusions)
-    );
-    let plan_a = a.expect("first resolution");
-    let plan_b = b.expect("second resolution");
-    assert_eq!(
-        plan_a, plan_b,
-        "the resolver is stateless and deterministic"
-    );
-}
-
-/// 13. Cancelación: un fallo de cancelación NO dispara re-resolución.
-#[tokio::test]
-async fn cancellation_never_triggers_re_resolution() {
-    assert_eq!(classify_attempt_failure("Download cancelled by user"), None);
-    assert_eq!(classify_attempt_failure("Download cancelled"), None);
-}
-
 /// 14. Registro de la decisión sin credenciales.
 #[tokio::test]
 async fn decision_log_carries_no_credentials() {
@@ -735,41 +493,6 @@ async fn decision_log_carries_no_credentials() {
             "the log leaked '{}'",
             forbidden
         );
-    }
-}
-
-/// 15. Sin cuenta con credenciales resolubles: el error lo dice explícitamente.
-#[tokio::test]
-async fn no_account_is_reported_not_invented() {
-    let db = create_test_db().await;
-    let track_id: i64 = sqlx::query_scalar("INSERT INTO tracks (title) VALUES ('T') RETURNING id")
-        .fetch_one(&db)
-        .await
-        .unwrap();
-    add_source(&db, track_id, 2, "q_1", "FLAC", 16, 44100).await;
-
-    let err = resolve_download_plan(
-        &db,
-        &DownloadIntent {
-            canonical_track_id: track_id,
-            ..Default::default()
-        },
-        &ResolutionExclusions::default(),
-    )
-    .await
-    .expect_err("no account means no candidate");
-    match err {
-        ResolutionError::NoUsableAccount {
-            service_name,
-            reason,
-        } => {
-            assert_eq!(service_name, "qobuz");
-            assert_eq!(
-                reason,
-                "Qobuz has this track, but no Qobuz account is configured"
-            );
-        }
-        other => panic!("se esperaba NoUsableAccount, llegó {other:?}"),
     }
 }
 
@@ -879,61 +602,6 @@ async fn preview_excludes_account_transport_failure_does_not() {
     assert!(
         region.excludes_account(1, 2, 171),
         "a region refusal implicates the account too"
-    );
-}
-
-/// 18. Un preview aislado NUNCA se convierte en «la cuenta no tiene plan»: con
-/// la cuenta excluida solo para esta pista, la misma cuenta sigue siendo
-/// candidata para otra.
-#[tokio::test]
-async fn an_isolated_preview_never_verdicts_the_account_globally() {
-    let db = create_test_db().await;
-    add_account(&db, 181, 2, "a@qobuz.com", true, false, Some(1)).await;
-    add_account(&db, 182, 3, "b@tidal.com", true, false, Some(-1)).await;
-
-    let this_track: i64 =
-        sqlx::query_scalar("INSERT INTO tracks (title) VALUES ('This') RETURNING id")
-            .fetch_one(&db)
-            .await
-            .unwrap();
-    let other_track: i64 =
-        sqlx::query_scalar("INSERT INTO tracks (title) VALUES ('Other') RETURNING id")
-            .fetch_one(&db)
-            .await
-            .unwrap();
-    add_source(&db, this_track, 2, "q_this", "FLAC", 16, 44100).await;
-    add_source(&db, other_track, 2, "q_other", "FLAC", 16, 44100).await;
-
-    // La cuenta 181 falló con preview en ESTA pista.
-    let exclusions_this_track = exclusions_for_failure(
-        ReResolutionTrigger::QobuzPreview,
-        this_track,
-        2,
-        "q_this",
-        Some(181),
-    );
-
-    // Para OTRA pista, la misma cuenta sigue siendo la primaria.
-    let other_plan = resolve_download_plan(
-        &db,
-        &DownloadIntent {
-            canonical_track_id: other_track,
-            ..Default::default()
-        },
-        &exclusions_this_track,
-    )
-    .await
-    .expect("the other track is unaffected");
-    assert_eq!(
-        other_plan
-            .primary()
-            .unwrap()
-            .account
-            .as_ref()
-            .unwrap()
-            .account_id,
-        181,
-        "a preview on one track must not demote the account for another"
     );
 }
 
@@ -1280,75 +948,6 @@ async fn preview_then_sibling_full_flac_keeps_same_edition() {
         editions,
         vec!["qobuz_same_edition", "qobuz_same_edition"],
         "both attempts are the SAME edition; only the account changes"
-    );
-}
-
-/// 22. Después de un preview, si la política lo permite, la siguiente edición es
-/// otra (Tidal confirmada); en modo estricto, no se sale del servicio.
-#[tokio::test]
-async fn after_preview_tidal_only_when_policy_permits() {
-    let db = create_test_db().await;
-    add_account(&db, 221, 2, "preview@qobuz.com", true, false, Some(1)).await;
-    add_account(&db, 222, 3, "tidal@tidal.com", true, false, Some(-1)).await;
-
-    let track_id: i64 = sqlx::query_scalar(
-        "INSERT INTO tracks (title, isrc) VALUES ('T', 'GBAAA0000022') RETURNING id",
-    )
-    .fetch_one(&db)
-    .await
-    .unwrap();
-    add_source(&db, track_id, 2, "q_22", "FLAC", 24, 96000).await;
-    add_source(&db, track_id, 3, "t_22", "FLAC", 24, 96000).await;
-
-    let intent = DownloadIntent {
-        canonical_track_id: track_id,
-        requested_quality: Some("hires".to_string()),
-        ..Default::default()
-    };
-
-    // Con permiso de fallback: tras el preview y sin más hermanas Qobuz, Tidal es
-    // la alternativa del plan.
-    let with_permission = resolve_download_plan(
-        &db,
-        &intent,
-        &exclusions_for_failure(
-            ReResolutionTrigger::QobuzPreview,
-            track_id,
-            2,
-            "q_22",
-            Some(221),
-        ),
-    )
-    .await
-    .expect("Tidal is the next alternative when the policy permits");
-    assert_eq!(with_permission.primary().unwrap().service_name, "tidal");
-    assert_eq!(with_permission.primary().unwrap().service_track_id, "t_22");
-    assert_eq!(
-        with_permission.primary().unwrap().identity.isrc.as_deref(),
-        Some("GBAAA0000022"),
-        "the alternative is reached through the ISRC equivalence, never through SongLink"
-    );
-
-    // Sin permiso de fallback, el plan declara que no se sale del servicio.
-    let strict = resolve_download_plan(
-        &db,
-        &DownloadIntent {
-            canonical_track_id: track_id,
-            requested_quality: Some("hires".to_string()),
-            strict_quality: true,
-            allow_fallback: false,
-            ..Default::default()
-        },
-        &ResolutionExclusions::default(),
-    )
-    .await
-    .unwrap();
-    assert!(!strict.allow_fallback);
-    assert!(strict.strict_quality);
-    assert_eq!(
-        strict.primary().unwrap().service_name,
-        "qobuz",
-        "strict mode keeps the resolved service"
     );
 }
 

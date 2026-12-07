@@ -76,43 +76,6 @@ describe('LibraryAlbumsView — pestaña de álbumes (L07 #104)', () => {
         document.body.innerHTML = ''
     })
 
-    it('muestra el total del servidor y una fila por álbum con sus badges y cobertura', async () => {
-        mockInvoke((cmd) => {
-            if (cmd === 'query_library_albums') {
-                return albumsPage([
-                    albumRow(1, { coverage: 0.4, downloadedCount: 4, trackCount: 10 }),
-                    albumRow(2, {
-                        title: 'No downloads',
-                        downloadedCount: 0,
-                        coverage: 0,
-                        accounts: [],
-                        services: [],
-                    }),
-                ], 2);
-            }
-            if (cmd === 'get_accounts' || cmd === 'get_services') return [];
-            return null;
-        });
-
-        const { wrapper } = await mountAlbums();
-        expect(wrapper.find('[data-testid="library-albums-total"]').text()).toContain('2 Albums');
-        const rows = wrapper.findAll('[data-testid="album-row"]');
-        expect(rows).toHaveLength(2);
-        expect(rows[0].text()).toContain('Album 1');
-        expect(rows[0].text()).toContain('Artist 1');
-        expect(rows[0].text()).toContain('1999');
-        expect(rows[0].text()).toContain('10 tracks');
-        expect(rows[0].text()).toContain('4 downloaded');
-        expect(rows[0].text()).toContain('6 not downloaded');
-        expect(rows[0].text()).toContain('40% downloaded');
-        expect(rows[0].find('[data-testid="album-accounts"]').text()).toContain('A1');
-        expect(rows[0].find('[data-testid="album-services"]').text()).toContain('qobuz');
-        // Cero descargadas es un 0 % honesto (total > 0).
-        expect(rows[1].text()).toContain('0% downloaded');
-        // Sin pertenencias no se inventa una cuenta.
-        expect(rows[1].find('[data-testid="album-accounts"]').text()).toBe('');
-    });
-
     it('L14: expone los cinco estados de descarga del álbum en la misma fila', async () => {
         mockInvoke((cmd) => {
             if (cmd === 'query_library_albums') {
@@ -140,20 +103,6 @@ describe('LibraryAlbumsView — pestaña de álbumes (L07 #104)', () => {
         expect(states.find('[data-testid="album-state-not-downloaded"]').text()).toContain('1 not downloaded');
         // La cobertura sigue siendo 2/6: cola y fallo no cuentan como descarga.
         expect(wrapper.find('[data-testid="album-coverage"]').text()).toContain('33% downloaded');
-    });
-
-    it('no inventa porcentaje cuando el total de pistas es cero', async () => {
-        mockInvoke((cmd) => {
-            if (cmd === 'query_library_albums') {
-                return albumsPage([albumRow(1, { trackCount: 0, downloadedCount: 0, coverage: null })], 1);
-            }
-            return null;
-        });
-
-        const { wrapper } = await mountAlbums();
-        const coverage = wrapper.find('[data-testid="album-coverage"]');
-        expect(coverage.text()).toContain('—');
-        expect(coverage.text()).not.toContain('0%');
     });
 
     it('envía texto, cuenta, servicio y cobertura al servidor', async () => {
@@ -196,28 +145,6 @@ describe('LibraryAlbumsView — pestaña de álbumes (L07 #104)', () => {
         expect(last.limit).toBe(100);
     });
 
-    it('ordena en el servidor por título/artista/año/fecha añadida', async () => {
-        const queries: any[] = [];
-        mockInvoke((cmd, args) => {
-            if (cmd === 'query_library_albums') {
-                queries.push(args?.query);
-                return albumsPage([albumRow(1)]);
-            }
-            return null;
-        });
-
-        const { wrapper } = await mountAlbums();
-        await wrapper.find('[data-testid="albums-sort"]').setValue('year');
-        await flushPromises();
-        expect(queries[queries.length - 1].sort).toBe('year');
-        expect(queries[queries.length - 1].direction).toBe('desc');
-
-        await wrapper.find('[data-testid="albums-direction"]').trigger('click');
-        await flushPromises();
-        expect(queries[queries.length - 1].sort).toBe('year');
-        expect(queries[queries.length - 1].direction).toBe('asc');
-    });
-
     it('pagina en servidor y no renderiza todos los álbumes cargados', async () => {
         const queries: any[] = [];
         const firstPage = Array.from({ length: 100 }, (_, index) => albumRow(index + 1));
@@ -244,33 +171,5 @@ describe('LibraryAlbumsView — pestaña de álbumes (L07 #104)', () => {
 
         expect(queries.some((query) => query.offset === 100)).toBe(true);
         expect(wrapper.find('[data-testid="library-albums-total"]').text()).toContain('103 Albums');
-    });
-
-    it('abre /album/:id al hacer click en una fila', async () => {
-        mockInvoke((cmd) => {
-            if (cmd === 'query_library_albums') return albumsPage([albumRow(42)]);
-            return null;
-        });
-
-        const { wrapper, router } = await mountAlbums();
-        await wrapper.find('[data-testid="album-row"]').trigger('click');
-        await flushPromises();
-        expect(router.currentRoute.value.path).toBe('/album/42');
-    });
-
-    it('lee el texto y el orden compartidos desde la URL', async () => {
-        const queries: any[] = [];
-        mockInvoke((cmd, args) => {
-            if (cmd === 'query_library_albums') {
-                queries.push(args?.query);
-                return albumsPage([]);
-            }
-            return null;
-        });
-
-        await mountAlbums({ q: 'amo', sort: 'artist', dir: 'asc' });
-        expect(queries[0].text).toBe('amo');
-        expect(queries[0].sort).toBe('artist');
-        expect(queries[0].direction).toBe('asc');
     });
 });

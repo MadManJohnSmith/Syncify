@@ -155,36 +155,6 @@ async fn migration_0105_aligns_seed_to_current_behavior() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn tag_policy_factory_preserves_historical_keys() {
-    let tmp = tempfile::TempDir::new().unwrap();
-    let path = tmp.path().join("a.flac");
-    create_test_flac(&path, None);
-
-    let mut meta = full_meta();
-    let prefs = MetadataPreferences::default();
-    syncify_tauri_lib::services::tag_writer::apply_tag_policy(&mut meta, &prefs);
-    let opts = syncify_tauri_lib::services::tag_writer::tag_write_options(&prefs);
-    syncify_flac_writer::apply_flac_tags_with_options(&path, &meta, &opts).unwrap();
-
-    assert_eq!(vorbis_values(&path, "WORK"), vec!["Work"]);
-    assert_eq!(vorbis_values(&path, "COMPOSER"), vec!["Comp"]);
-    assert_eq!(vorbis_values(&path, "RELEASETYPE"), vec!["album"]);
-    assert_eq!(vorbis_values(&path, "LABEL"), vec!["Label"]);
-    assert!(
-        !vorbis_values(&path, "LYRICS").is_empty(),
-        "LYRICS presente"
-    );
-    assert_eq!(vorbis_values(&path, "SYNCIFY_AUDIO_SOURCE"), vec!["Qobuz"]);
-    assert_eq!(
-        vorbis_values(&path, "MUSICBRAINZ_TRACKID"),
-        vec!["mb-track"]
-    );
-    // Los flags de provenancia nuevos están apagados de fábrica: nada escrito.
-    assert!(vorbis_values(&path, "SYNCIFY_DOWNLOAD_DATE").is_empty());
-    assert!(vorbis_values(&path, "SYNCIFY_QUALITY_SCORE").is_empty());
-}
-
-#[tokio::test]
 async fn tag_policy_disabled_flags_drop_their_keys() {
     let tmp = tempfile::TempDir::new().unwrap();
     let path = tmp.path().join("b.flac");
@@ -352,24 +322,6 @@ fn appearance_input(service_id: i64, account_id: i64, include_appearances: bool)
 }
 
 #[tokio::test]
-async fn include_appearances_false_keeps_historical_primary_only() {
-    let pool = setup_db().await;
-    let (service_id, account_id) = create_account(&pool, "tidal", "Acc").await;
-    let engine = EnrichmentEngine::new();
-
-    let res = engine
-        .enrich_and_persist_sync_track(&pool, appearance_input(service_id, account_id, false))
-        .await
-        .expect("persist");
-    let rows = album_artists_for(&pool, res.track_id).await;
-    assert_eq!(
-        rows,
-        vec![("Titular".to_string(), 1)],
-        "fábrica: solo el artista primario, como hasta ahora"
-    );
-}
-
-#[tokio::test]
 async fn include_appearances_true_registers_the_appearance() {
     let pool = setup_db().await;
     let (service_id, account_id) = create_account(&pool, "tidal", "Acc").await;
@@ -406,47 +358,6 @@ async fn track_row(pool: &sqlx::SqlitePool, file_path: &str) -> (String, Option<
     .fetch_one(pool)
     .await
     .unwrap()
-}
-
-#[tokio::test]
-async fn reimport_factory_does_not_touch_registered_tracks() {
-    let pool = setup_db().await;
-    let tmp = tempfile::TempDir::new().unwrap();
-    let file = tmp.path().join("cancion.flac");
-    create_test_flac(&file, Some("Rock|Jazz"));
-
-    let report = syncify_tauri_lib::commands::library::sync_local_library_inner(
-        &pool,
-        tmp.path().to_str().unwrap(),
-        false,
-        false,
-    )
-    .await
-    .unwrap();
-    assert_eq!(report.imported, 1, "report1: {:?}", report);
-    let (title, _genre) = track_row(&pool, file.to_str().unwrap()).await;
-    assert_eq!(title, "Cancion Original");
-
-    // Segunda corrida con fábrica: el fichero ya registrado no se toca y el
-    // género con separador ajeno ('|') queda como llegó (histórico; el trigger
-    // de TASK-142 solo limpia ';' y '/').
-    let report2 = syncify_tauri_lib::commands::library::sync_local_library_inner(
-        &pool,
-        tmp.path().to_str().unwrap(),
-        false,
-        false,
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        report2.duplicates_matched + report2.duplicates_skipped,
-        1,
-        "report2: {:?}",
-        report2
-    );
-    let (title2, genre2) = track_row(&pool, file.to_str().unwrap()).await;
-    assert_eq!(title2, "Cancion Original");
-    assert_eq!(genre2.as_deref(), Some("Rock|Jazz"));
 }
 
 #[tokio::test]

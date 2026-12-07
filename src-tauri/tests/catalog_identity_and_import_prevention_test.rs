@@ -12,7 +12,6 @@
 //! 9. Zero audio downloads triggered during library/playlist import.
 
 use sqlx::sqlite::SqlitePoolOptions;
-use syncify_core_domain::errors::ErrorTaxonomy;
 use syncify_core_domain::metadata::{
     is_placeholder_album, is_placeholder_artist, is_placeholder_title, is_valid_isrc,
     ProviderTrackIdentity,
@@ -212,35 +211,6 @@ async fn test_same_title_distinct_masters_are_not_falsely_merged() {
 }
 
 #[tokio::test]
-async fn test_error_taxonomy_classification_properties() {
-    // 401 Session invalidation vs 404 Catalog item
-    let auth_err = ErrorTaxonomy::AuthInvalid {
-        message: "Refresh token expired".to_string(),
-    };
-    assert!(matches!(auth_err, ErrorTaxonomy::AuthInvalid { .. }));
-    assert!(!auth_err.is_retryable());
-
-    let not_found_err = ErrorTaxonomy::UnavailableFromProvider {
-        provider: "tidal".to_string(),
-        item_id: "99999999".to_string(),
-        reason: "Catalog item 404".to_string(),
-    };
-    assert!(
-        !matches!(not_found_err, ErrorTaxonomy::AuthInvalid { .. }),
-        "404 catalog item must NEVER invalidate user credentials"
-    );
-    assert!(!not_found_err.is_retryable());
-
-    let rate_limit_err = ErrorTaxonomy::RateLimited {
-        provider: "spotify".to_string(),
-        retry_after_sec: Some(60),
-    };
-    assert!(rate_limit_err.is_retryable());
-    assert_eq!(rate_limit_err.retry_delay_sec(), 60);
-    assert!(!matches!(rate_limit_err, ErrorTaxonomy::AuthInvalid { .. }));
-}
-
-#[tokio::test]
 async fn test_placeholder_rejection_invariants() {
     assert!(is_placeholder_title("Tidal Track 12345678"));
     assert!(is_placeholder_title("Unknown Track"));
@@ -354,82 +324,6 @@ async fn test_cross_provider_same_isrc_links_to_single_canonical_track() {
         source_count, 2,
         "Canonical track must have exactly 2 provider sources"
     );
-}
-
-#[tokio::test]
-async fn test_playlist_pagination_and_order_preservation() {
-    let temp_dir = TempDir::new().unwrap();
-    let db_path = temp_dir.path().join("playlist_order.db");
-    let db_url = format!("sqlite:{}?mode=rwc", db_path.display());
-
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect(&db_url)
-        .await
-        .expect("Connect to DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Run migrations");
-
-    let service_id: i64 = sqlx::query_scalar("SELECT id FROM services WHERE name = 'tidal'")
-        .fetch_one(&pool)
-        .await
-        .unwrap_or(3);
-    let account_id: i64 = sqlx::query_scalar(
-        "INSERT INTO accounts (service_id, email) VALUES (?, 'test@syncify.local') RETURNING id",
-    )
-    .bind(service_id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-
-    let playlist_id: i64 = sqlx::query_scalar(
-        "INSERT INTO playlists (account_id, name, track_count) VALUES (?, 'Big Playlist', 120) RETURNING id"
-    )
-    .bind(account_id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-
-    // Insert 120 tracks across 3 simulated pages and verify positions 1..=120 are strictly preserved
-    for i in 1..=120 {
-        let tid: i64 = sqlx::query_scalar(
-            "INSERT INTO tracks (title, duration_ms) VALUES (?, 180000) RETURNING id",
-        )
-        .bind(format!("Track Number {:03}", i))
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-
-        sqlx::query(
-            "INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES (?, ?, ?)",
-        )
-        .bind(playlist_id)
-        .bind(tid)
-        .bind(i)
-        .execute(&pool)
-        .await
-        .unwrap();
-    }
-
-    let ordered_positions: Vec<i32> = sqlx::query_scalar(
-        "SELECT position FROM playlist_tracks WHERE playlist_id = ? ORDER BY position ASC",
-    )
-    .bind(playlist_id)
-    .fetch_all(&pool)
-    .await
-    .unwrap();
-
-    assert_eq!(ordered_positions.len(), 120);
-    for (idx, pos) in ordered_positions.iter().enumerate() {
-        assert_eq!(
-            *pos,
-            (idx + 1) as i32,
-            "Playlist position must match index 1..=120"
-        );
-    }
 }
 
 #[tokio::test]

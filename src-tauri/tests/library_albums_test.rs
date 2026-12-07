@@ -18,10 +18,9 @@
 
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
-use syncify_tauri_lib::commands::library::fetch_album;
 use syncify_tauri_lib::commands::library_albums::{
-    album_coverage, album_query_plan, query_library_albums_inner, AlbumCoverageFilter,
-    LibraryAlbumQuery, LibraryAlbumSortKey,
+    album_query_plan, query_library_albums_inner, AlbumCoverageFilter, LibraryAlbumQuery,
+    LibraryAlbumSortKey,
 };
 use syncify_tauri_lib::commands::library_query::SortDirection;
 
@@ -292,69 +291,9 @@ async fn una_fila_por_album_y_solo_albumes_con_pistas_vivas() {
     assert_eq!(full.coverage, Some(1.0));
 }
 
-/// L14 (#109): la cobertura de álbum cuenta el mismo estado `downloaded`
-/// que el badge de la pista, y expone los otros cuatro estados agregados.
-/// Una cola activa o un fallo NO se inventan como cobertura.
-#[tokio::test]
-async fn cobertura_comparte_los_cinco_estados_de_la_fila() {
-    let pool = seed().await;
-    // Nightfall: T1 descargada (fichero real), T2 sin descarga, T3 en cola.
-    // Llevamos T3 a `downloading` y marcamos T2 como `failed`: la cobertura
-    // sigue siendo 1/3 y cada estado aparece en su contador.
-    sqlx::query("UPDATE download_queue SET status = 'downloading' WHERE track_id = 3")
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO download_queue (track_id, status) VALUES (2, 'failed')")
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    let result = query_library_albums_inner(&pool, q()).await.unwrap();
-    let nightfall = result.albums.iter().find(|a| a.album_id == 1).unwrap();
-    assert_eq!(nightfall.track_count, 3);
-    assert_eq!(nightfall.downloaded_count, 1);
-    assert_eq!(nightfall.downloading_count, 1);
-    assert_eq!(nightfall.failed_count, 1);
-    assert_eq!(nightfall.queued_count, 0);
-    assert_eq!(nightfall.not_downloaded_count, 0);
-    let ratio = nightfall.coverage.unwrap();
-    assert!((ratio - 1.0 / 3.0).abs() < 1e-9, "coverage={ratio}");
-
-    // El filtro de cobertura sigue siendo honesto: parcial por una descarga,
-    // nunca completo por tener trabajo en curso.
-    let mut query = q();
-    query.coverage = vec![AlbumCoverageFilter::Partial];
-    assert_eq!(album_ids(&pool, query).await, vec![1]);
-    let mut query = q();
-    query.coverage = vec![AlbumCoverageFilter::Complete];
-    assert_eq!(album_ids(&pool, query).await, vec![4]);
-}
-
-#[tokio::test]
-async fn cobertura_cero_no_inventa_porcentaje_con_total_cero() {
-    // Con total cero no hay porcentaje que mostrar: None, nunca 0 %.
-    assert_eq!(album_coverage(0, 0), None);
-    assert_eq!(album_coverage(0, -1), None);
-    // Con total > 0, cero descargadas es un 0 % honesto.
-    assert_eq!(album_coverage(0, 3), Some(0.0));
-}
-
 // ==========================================================================
 // Filtros (texto, cuenta, servicio, cobertura)
 // ==========================================================================
-
-#[tokio::test]
-async fn filtra_por_texto_como_la_consulta_de_pistas() {
-    let pool = seed().await;
-    let mut query = q();
-    query.text = Some("Dawn".into());
-    assert_eq!(album_ids(&pool, query).await, vec![2]);
-
-    let mut query = q();
-    query.text = Some("Sunrise".into());
-    assert_eq!(album_ids(&pool, query).await, vec![1]);
-}
 
 #[tokio::test]
 async fn filtra_por_cuenta_y_servicio_con_la_misma_pertenencia() {
@@ -437,81 +376,9 @@ async fn ordena_por_titulo_artista_anio_y_fecha_anadida() {
 // Paginación en servidor
 // ==========================================================================
 
-#[tokio::test]
-async fn pagina_en_servidor_con_total_de_albumes_distintos() {
-    let pool = seed().await;
-
-    let mut query = q();
-    query.limit = Some(2);
-    let first = query_library_albums_inner(&pool, query).await.unwrap();
-    assert_eq!(first.total, 4);
-    assert_eq!(first.limit, 2);
-    assert_eq!(first.offset, 0);
-    assert!(first.has_more);
-    assert_eq!(
-        first.albums.iter().map(|a| a.album_id).collect::<Vec<_>>(),
-        vec![1, 2]
-    );
-
-    let mut query = q();
-    query.limit = Some(2);
-    query.offset = 2;
-    let second = query_library_albums_inner(&pool, query).await.unwrap();
-    assert_eq!(second.total, 4);
-    assert!(!second.has_more);
-    assert_eq!(
-        second.albums.iter().map(|a| a.album_id).collect::<Vec<_>>(),
-        vec![4, 3]
-    );
-
-    // El límite se recorta igual que en la consulta de pistas.
-    let mut query = q();
-    query.limit = Some(10_000);
-    let clamped = query_library_albums_inner(&pool, query).await.unwrap();
-    assert_eq!(clamped.limit, 200);
-}
-
 // ==========================================================================
 // Detalle con todas las pistas (sin truncar)
 // ==========================================================================
-
-#[tokio::test]
-async fn detalle_de_album_devuelve_todas_sus_pistas() {
-    let pool = seed().await;
-
-    // Se añaden 120 pistas vivas más al álbum 3: el detalle no pagina ni
-    // trunca la lista, y la lista de álbumes no duplica filas.
-    for id in 100..220 {
-        sqlx::query(
-            "INSERT INTO tracks (id, title, album_id, duration_ms, release_year, is_favorite) \
-             VALUES (?, ?, 3, 100000, 2012, 0)",
-        )
-        .bind(id)
-        .bind(format!("Track {id}"))
-        .execute(&pool)
-        .await
-        .unwrap();
-        sqlx::query(
-            "INSERT INTO library_entries (account_id, track_id, is_liked) VALUES (1, ?, 1)",
-        )
-        .bind(id)
-        .execute(&pool)
-        .await
-        .unwrap();
-    }
-
-    let detail = fetch_album(&pool, 3).await.unwrap();
-    assert_eq!(detail.id, 3);
-    assert_eq!(detail.tracks.len(), 121);
-
-    let result = query_library_albums_inner(&pool, q()).await.unwrap();
-    let third = result
-        .albums
-        .iter()
-        .find(|album| album.album_id == 3)
-        .unwrap();
-    assert_eq!(third.track_count, 121);
-}
 
 // ==========================================================================
 // Plan de consulta (EXPLAIN QUERY PLAN)

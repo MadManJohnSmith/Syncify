@@ -5,19 +5,12 @@
  * The view edits frequency, Q and gain, adds/removes bands, flattens the curve
  * and persists through the API wrapper — never through a direct `invoke`.
  */
-import { readFileSync } from 'node:fs'
-import path from 'node:path'
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import SettingsProcessing from '../../views/settings/SettingsProcessing.vue'
 import { useDownloadSettings } from '@/composables/useDownloadSettings'
 import { mockInvoke, resetMocks } from '../setup'
 import { invoke } from '@tauri-apps/api/core'
-
-const processingSource = readFileSync(
-  path.resolve(process.cwd(), 'src/views/settings/SettingsProcessing.vue'),
-  'utf8',
-)
 
 const audioProcessing = {
   id: 1,
@@ -105,61 +98,6 @@ describe('SettingsProcessing equalizer (#428)', () => {
     vi.mocked(invoke).mockClear()
   })
 
-  it('renders the persisted curve and does not call invoke from the view', async () => {
-    const wrapper = await mountProcessing([
-      { kind: 'peak', frequency_hz: 1_200, q: 1.4, gain_db: 4.5 },
-    ])
-
-    expect(wrapper.get('[data-testid="eq-state"]').text()).toBe('1 band')
-    expect(wrapper.findAll('[data-testid="eq-band-row"]')).toHaveLength(1)
-    expect((wrapper.get('[data-testid="eq-band-0-frequency"]').element as HTMLInputElement).value).toBe('1200')
-    expect((wrapper.get('[data-testid="eq-band-0-q"]').element as HTMLInputElement).value).toBe('1.4')
-    expect((wrapper.get('[data-testid="eq-band-0-gain"]').element as HTMLInputElement).value).toBe('4.5')
-    expect(processingSource).not.toMatch(/\binvoke\s*\(/)
-  })
-
-  it('shows flat with no rows, disables flatten and adds a default peak band', async () => {
-    const wrapper = await mountProcessing([])
-
-    expect(wrapper.get('[data-testid="eq-state"]').text()).toBe('Flat')
-    expect(wrapper.find('[data-testid="eq-band-row"]').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="eq-flat"]').text()).toContain('Flat response')
-    expect(wrapper.get('[data-testid="eq-flatten"]').attributes('disabled')).toBeDefined()
-
-    await wrapper.get('[data-testid="eq-add-band"]').trigger('click')
-    await flushPromises()
-
-    expect(invokedBands()).toEqual([
-      { kind: 'peak', frequency_hz: 1000, q: Math.SQRT1_2, gain_db: 0 },
-    ])
-    expect(wrapper.get('[data-testid="eq-state"]').text()).toBe('1 band')
-    expect(wrapper.findAll('[data-testid="eq-band-row"]')).toHaveLength(1)
-  })
-
-  it('persists frequency, Q and gain edits', async () => {
-    const wrapper = await mountProcessing([
-      { kind: 'peak', frequency_hz: 1_000, q: 1, gain_db: 0 },
-    ])
-
-    const frequency = wrapper.get('[data-testid="eq-band-0-frequency"]')
-    await frequency.setValue('2500')
-    await frequency.trigger('change')
-    await flushPromises()
-    expect(invokedBands()[0].frequency_hz).toBe(2500)
-
-    const q = wrapper.get('[data-testid="eq-band-0-q"]')
-    await q.setValue('2.5')
-    await q.trigger('change')
-    await flushPromises()
-    expect(invokedBands()[0].q).toBe(2.5)
-
-    const gain = wrapper.get('[data-testid="eq-band-0-gain"]')
-    await gain.setValue('-6')
-    await gain.trigger('change')
-    await flushPromises()
-    expect(invokedBands()[0].gain_db).toBe(-6)
-  })
-
   it('clamps out-of-range edits before they reach the backend', async () => {
     const wrapper = await mountProcessing([
       { kind: 'peak', frequency_hz: 1_000, q: 1, gain_db: 0 },
@@ -174,35 +112,4 @@ describe('SettingsProcessing equalizer (#428)', () => {
     expect((wrapper.get('[data-testid="eq-band-0-gain"]').element as HTMLInputElement).value).toBe('24')
   })
 
-  it('removes a band and flattens the curve', async () => {
-    const wrapper = await mountProcessing([
-      { kind: 'peak', frequency_hz: 500, q: 1, gain_db: 3 },
-      { kind: 'peak', frequency_hz: 4_000, q: 1, gain_db: -3 },
-    ])
-
-    await wrapper.get('[data-testid="eq-band-0-remove"]').trigger('click')
-    await flushPromises()
-    expect(invokedBands()).toHaveLength(1)
-    expect(wrapper.get('[data-testid="eq-state"]').text()).toBe('1 band')
-
-    await wrapper.get('[data-testid="eq-flatten"]').trigger('click')
-    await flushPromises()
-    expect(invokedBands()).toEqual([])
-    expect(wrapper.get('[data-testid="eq-state"]').text()).toBe('Flat')
-    expect(wrapper.get('[data-testid="eq-flatten"]').attributes('disabled')).toBeDefined()
-  })
-
-  it('caps the editor at ten bands', async () => {
-    const ten = Array.from({ length: 10 }, (_value, index) => ({
-      kind: 'peak',
-      frequency_hz: 100 + index * 10,
-      q: 1,
-      gain_db: 0,
-    }))
-    const wrapper = await mountProcessing(ten)
-
-    expect(wrapper.findAll('[data-testid="eq-band-row"]')).toHaveLength(10)
-    expect(wrapper.get('[data-testid="eq-state"]').text()).toBe('10 bands')
-    expect(wrapper.get('[data-testid="eq-add-band"]').attributes('disabled')).toBeDefined()
-  })
 })

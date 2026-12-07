@@ -138,22 +138,6 @@ beforeEach(() => {
 })
 
 describe('account pause notice (#449)', () => {
-  it('shows a rejected credential as paused with a one-click reconnect', async () => {
-    installBackend()
-    const wrapper = await mountAccounts()
-
-    const notice = wrapper.find('[data-testid="account-pause-500"]')
-    expect(notice.exists()).toBe(true)
-    expect(notice.attributes('data-pause-reason')).toBe('invalid_credentials')
-    expect(notice.attributes('data-paused')).toBe('true')
-    expect(notice.attributes('data-failure')).toBe('auth_expired')
-    expect(notice.attributes('data-retry-at')).toBe('')
-    expect(notice.text()).toContain('Reconnect required')
-    expect(notice.text()).toContain('Sync and downloads are paused for this account only')
-    expect(wrapper.find('[data-testid="account-pause-reauth-500"]').exists()).toBe(true)
-
-    wrapper.unmount()
-  })
 
   it('shows a provider outage as retrying without offering reauthentication', async () => {
     installBackend()

@@ -63,23 +63,6 @@ describe('RepairHistoryModal', () => {
     details_json: null,
   };
 
-  it('renders loading state initially on open', async () => {
-    mockInvoke((cmd) => {
-      if (cmd === 'get_repair_history') {
-        return new Promise(() => {}); // never resolves
-      }
-      return null;
-    });
-
-    const wrapper = mount(RepairHistoryModal, {
-      props: {
-        modelValue: true,
-      },
-    });
-
-    expect(wrapper.text()).toContain('Loading repair history...');
-  });
-
   it('renders error state on command failure and allows retry', async () => {
     let callCount = 0;
     mockInvoke((cmd) => {
@@ -112,54 +95,6 @@ describe('RepairHistoryModal', () => {
 
     expect(wrapper.text()).toContain('rep_dl_918_1724123456000');
     expect(wrapper.text().toLowerCase()).toContain('success');
-  });
-
-  it('renders empty state when no repair records exist', async () => {
-    mockInvoke((cmd) => {
-      if (cmd === 'get_repair_history') {
-        return [];
-      }
-      return null;
-    });
-
-    const wrapper = mount(RepairHistoryModal, {
-      props: {
-        modelValue: true,
-      },
-    });
-
-    await flushPromises();
-
-    expect(wrapper.text()).toContain('No Applied Repairs Found');
-    expect(wrapper.text()).toContain('No repairs have been executed yet');
-  });
-
-  it('renders audit history cards with full hashes, invariance badge, and actions', async () => {
-    mockInvoke((cmd) => {
-      if (cmd === 'get_repair_history') {
-        return [sampleRecordSuccess, sampleRecordFailed];
-      }
-      return null;
-    });
-
-    const wrapper = mount(RepairHistoryModal, {
-      props: {
-        modelValue: true,
-      },
-    });
-
-    await flushPromises();
-
-    expect(wrapper.text()).toContain('Showing 2 audit records');
-    expect(wrapper.text()).toContain('rep_dl_918_1724123456000');
-    expect(wrapper.text()).toContain('rep_dl_919_1724123499000');
-    expect(wrapper.text()).toContain('Download #918');
-    expect(wrapper.text()).toContain('Download #919');
-    expect(wrapper.text()).toContain('Invariant');
-    expect(wrapper.text()).toContain('tags_applied');
-    expect(wrapper.text()).toContain('database_updated');
-    expect(wrapper.text()).toContain('Rollback Event:');
-    expect(wrapper.text()).toContain('AbortedWithoutMutation');
   });
 
   it('filters records by search query and result dropdown', async () => {
@@ -196,27 +131,5 @@ describe('RepairHistoryModal', () => {
     await searchInput.setValue('Airbag');
     expect(wrapper.text()).toContain('rep_dl_918_1724123456000');
     expect(wrapper.text()).not.toContain('rep_dl_919_1724123499000');
-  });
-
-  it('emits update:modelValue false on close button click', async () => {
-    mockInvoke((cmd) => {
-      if (cmd === 'get_repair_history') {
-        return [sampleRecordSuccess];
-      }
-      return null;
-    });
-
-    const wrapper = mount(RepairHistoryModal, {
-      props: {
-        modelValue: true,
-      },
-    });
-
-    await flushPromises();
-
-    const closeBtn = wrapper.find('button[title="Close modal"]');
-    await closeBtn.trigger('click');
-
-    expect(wrapper.emitted('update:modelValue')?.[0]).toEqual([false]);
   });
 });

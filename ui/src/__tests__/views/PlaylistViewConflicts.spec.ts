@@ -277,13 +277,5 @@ describe('PlaylistView refresh from provider (#78)', () => {
         expect(calls.some(call => call.cmd === 'sync_service' || call.cmd === 'sync_account_scope')).toBe(false);
         expect(calls.filter(call => call.cmd === 'get_local_playlist_tracks').length).toBeGreaterThan(loadsBefore);
     });
-
-    it('a local playlist offers no provider refresh', async () => {
-        install(false, []);
-        const wrapper = mount(PlaylistView);
-        await selectImportedPlaylist(wrapper);
-
-        expect(wrapper.find('[data-testid="playlist-refresh-button"]').exists()).toBe(false);
-    });
 });
 

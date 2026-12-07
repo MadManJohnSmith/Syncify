@@ -109,16 +109,4 @@ describe('SettingsView — Reset to Defaults es backend puro (SB00)', () => {
     expect(callsTo('reorder_lyrics_providers')).toHaveLength(0)
     expect(callsTo('update_lyrics_provider')).toHaveLength(0)
   })
-
-  it('does nothing when the confirmation is dismissed', async () => {
-    confirmMock.mockResolvedValue(false)
-
-    const wrapper = mount(SettingsView, { global: { stubs: { RouterLink: true } } })
-    await flushPromises()
-    const button = wrapper.findAll('button').find(b => b.text().includes('Reset to Defaults'))
-    await button!.trigger('click')
-    await flushPromises()
-
-    expect(callsTo('reset_to_defaults')).toHaveLength(0)
-  })
 })

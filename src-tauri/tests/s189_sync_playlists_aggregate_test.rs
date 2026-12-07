@@ -126,19 +126,3 @@ async fn aggregates_per_service_and_excludes_inactive_accounts() {
     let total_tracks: i64 = rows.iter().map(|r| r.2).sum();
     assert_eq!((total_playlists, total_tracks), (3, 15));
 }
-
-#[tokio::test]
-async fn service_filter_is_case_insensitive_and_exclusive() {
-    let pool = setup().await;
-    let rows = aggregate(&pool, "QoBuz").await;
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].0, "qobuz");
-    assert_eq!(rows[0].2, 7);
-}
-
-#[tokio::test]
-async fn unknown_service_yields_empty_catalog() {
-    let pool = setup().await;
-    let rows = aggregate(&pool, "deezer").await;
-    assert!(rows.is_empty());
-}

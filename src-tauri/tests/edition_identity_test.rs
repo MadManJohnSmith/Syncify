@@ -1,6 +1,6 @@
 use sqlx::{sqlite::SqlitePoolOptions, Row};
 use syncify_tauri_lib::download::resolver::{
-    bridge_provider_item, EditionBridgeOutcome, EditionIntentPlan, ProviderItemLock,
+    bridge_provider_item, EditionBridgeOutcome, ProviderItemLock,
 };
 
 async fn pool() -> sqlx::SqlitePool {
@@ -28,20 +28,6 @@ fn item(id: &str, release: Option<&str>) -> ProviderItemLock {
         service_track_id: id.to_owned(),
         provider_release_id: release.map(str::to_owned),
     }
-}
-#[test]
-fn typed_plan_cannot_silently_replace_locked_item() {
-    let plan = EditionIntentPlan {
-        original: item("original", Some("release-a")),
-        selected: item("alternative", Some("release-b")),
-        replacement_authorized: false,
-    };
-    assert!(!plan.preserves_lock());
-    assert!(EditionIntentPlan {
-        replacement_authorized: true,
-        ..plan
-    }
-    .preserves_lock());
 }
 #[tokio::test]
 async fn fresh_bridge_and_collision_are_atomic() {

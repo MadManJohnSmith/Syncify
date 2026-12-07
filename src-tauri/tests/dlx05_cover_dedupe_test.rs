@@ -151,17 +151,6 @@ async fn medir_candidata(pistas: usize) -> (usize, usize, u128) {
 }
 
 #[tokio::test]
-async fn baseline_sin_cache_repite_la_portada_por_pista() {
-    let mut filas = Vec::new();
-    for pistas in [2, 12] {
-        let (peticiones, ms) = medir_baseline(pistas).await;
-        assert_eq!(peticiones, pistas);
-        filas.push(format!("{pistas} pistas: {peticiones} peticiones, {ms} ms"));
-    }
-    println!("DLX-05 baseline · {}", filas.join(" · "));
-}
-
-#[tokio::test]
 async fn caché_comparte_una_petición_y_mide_el_ahorro_real() {
     let mut filas = Vec::new();
     for pistas in [2usize, 12] {

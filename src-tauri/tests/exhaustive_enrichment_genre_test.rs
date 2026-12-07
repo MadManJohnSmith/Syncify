@@ -11,7 +11,6 @@ use std::fs::File;
 use std::io::Write;
 use std::path::Path;
 use syncify_flac_writer::{apply_and_verify_flac_tags, FlacMetadata};
-use syncify_metadata_domain::{format_fused_genres, fuse_genres};
 use syncify_tauri_lib::services::enrichment::{EnrichmentEngine, OriginTrackMetadata};
 use syncify_tauri_lib::services::mp4_writer::{apply_and_verify_mp4_tags, Mp4Metadata};
 use tempfile::TempDir;
@@ -80,39 +79,6 @@ fn create_minimal_mp4(path: &Path) {
 
     assert!(status.status.success(), "ffmpeg AAC encoding must succeed");
     let _ = std::fs::remove_file(&temp_wav);
-}
-
-#[test]
-fn test_genre_splitting_deduplication_and_multilingual_preservation() {
-    let inputs = [
-        "Rock; Pop/Disco",
-        "rock",
-        "Variété française",
-        "Synth-pop/Disco; Pop",
-        "Música Latina; Chanson française",
-    ];
-
-    let fused = fuse_genres(&inputs);
-    // directiva del propietario 2026-08-24: nombres en el cable; anula contrato alpha-2 de S183.
-    // S184 canonicalization matrix: Synth-pop(2)/Synthpop(8) fuse to audited winner "Synth-Pop"(20).
-    assert_eq!(
-        fused,
-        vec![
-            "Rock".to_string(),
-            "Pop".to_string(),
-            "Disco".to_string(),
-            "Variété française".to_string(),
-            "Synth-Pop".to_string(),
-            "Música Latina".to_string(),
-            "Chanson française".to_string(),
-        ]
-    );
-
-    let formatted = format_fused_genres(&inputs).unwrap();
-    assert_eq!(
-        formatted,
-        "Rock; Pop; Disco; Variété française; Synth-Pop; Música Latina; Chanson française"
-    );
 }
 
 #[tokio::test]

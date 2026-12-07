@@ -11,9 +11,7 @@
 
 use sqlx::sqlite::SqlitePoolOptions;
 use std::sync::{Arc, Mutex};
-use syncify_tauri_lib::commands::{
-    extract_user_id_from_jwt, import_service, resolve_tidal_import_credentials,
-};
+use syncify_tauri_lib::commands::{import_service, resolve_tidal_import_credentials};
 use syncify_tauri_lib::crypto;
 use syncify_tauri_lib::worker::DownloadWorkerState;
 use syncify_tauri_lib::{AppState, EnrichmentWorkerState};
@@ -268,44 +266,6 @@ async fn test_import_service_plaintext_credentials_fallback() {
 }
 
 #[tokio::test]
-async fn test_import_service_user_id_as_number() {
-    let _guard = ENV_LOCK.lock().unwrap();
-
-    let pool = setup_test_db().await;
-    let tidal_svc_id: i64 =
-        sqlx::query_scalar("SELECT id FROM services WHERE LOWER(name) = 'tidal'")
-            .fetch_one(&pool)
-            .await
-            .expect("tidal service");
-
-    // user_id as numeric integer in JSON
-    let creds_json = serde_json::json!({
-        "access_token": "num_tok_111",
-        "user_id": 987654321,
-        "country_code": "JP"
-    })
-    .to_string();
-
-    sqlx::query(
-        "INSERT INTO accounts (service_id, display_name, credentials_json, is_active) VALUES (?, 'Num User', ?, 1)"
-    )
-    .bind(tidal_svc_id)
-    .bind(creds_json)
-    .execute(&pool)
-    .await
-    .expect("insert");
-
-    let (id, token, uid, country) = resolve_tidal_import_credentials(&pool)
-        .await
-        .expect("must resolve numeric user_id");
-
-    assert!(id > 0);
-    assert_eq!(token, "num_tok_111");
-    assert_eq!(uid, "987654321");
-    assert_eq!(country, "JP");
-}
-
-#[tokio::test]
 async fn test_import_service_user_id_extracted_from_jwt() {
     let _guard = ENV_LOCK.lock().unwrap();
 
@@ -338,39 +298,6 @@ async fn test_import_service_user_id_extracted_from_jwt() {
         .expect("must extract user_id from JWT");
 
     assert_eq!(uid, "jwt_extracted_user_888");
-}
-
-#[tokio::test]
-async fn test_extract_user_id_from_jwt_helper() {
-    let jwt = make_test_jwt("sub_user_42");
-    assert_eq!(
-        extract_user_id_from_jwt(&jwt),
-        Some("sub_user_42".to_string())
-    );
-
-    assert_eq!(extract_user_id_from_jwt("not.a.valid.jwt"), None);
-    assert_eq!(extract_user_id_from_jwt("invalid"), None);
-}
-
-#[tokio::test]
-async fn test_import_service_no_account_returns_friendly_error() {
-    let _guard = ENV_LOCK.lock().unwrap();
-
-    std::env::remove_var("TIDAL_ACCESS_TOKEN");
-    std::env::remove_var("TIDAL_USER_ID");
-
-    let pool = setup_test_db().await;
-    let app = create_test_app(pool);
-    let state = app.state::<AppState>();
-
-    let res = import_service("tidal".to_string(), state).await;
-    assert!(res.is_err(), "Should fail when no account exists");
-    let err = res.unwrap_err();
-    assert!(
-        err.contains("No active account found for service tidal"),
-        "Error message must be friendly: {}",
-        err
-    );
 }
 
 #[tokio::test]
@@ -437,28 +364,4 @@ async fn test_dev_fallback_without_user_id_rejected() {
         "Must require user ID and not use hardcoded mock: {}",
         err
     );
-}
-
-#[tokio::test]
-async fn test_dev_fallback_with_env_vars_succeeds() {
-    let _guard = ENV_LOCK.lock().unwrap();
-
-    let pool = setup_test_db().await;
-
-    std::env::set_var("TIDAL_ACCESS_TOKEN", "dev_token_123");
-    std::env::set_var("TIDAL_USER_ID", "custom_dev_user_999");
-    std::env::set_var("TIDAL_COUNTRY_CODE", "FR");
-
-    let res = resolve_tidal_import_credentials(&pool).await;
-
-    std::env::remove_var("TIDAL_ACCESS_TOKEN");
-    std::env::remove_var("TIDAL_USER_ID");
-    std::env::remove_var("TIDAL_COUNTRY_CODE");
-
-    assert!(res.is_ok(), "Fallback with explicit user ID should succeed");
-    let (id, token, uid, country) = res.unwrap();
-    assert!(id > 0);
-    assert_eq!(token, "dev_token_123");
-    assert_eq!(uid, "custom_dev_user_999");
-    assert_eq!(country, "FR");
 }

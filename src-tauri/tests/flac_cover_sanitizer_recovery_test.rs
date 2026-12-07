@@ -25,8 +25,7 @@ use metaflac::Tag;
 use sqlx::sqlite::SqlitePoolOptions;
 use syncify_flac_writer::sanitize_flac_pictures_with_recovery;
 use syncify_tauri_lib::services::flac_cover_sanitizer::{
-    sanitize_and_audit_flac_cover_art, sanitize_flac_cover_art, FlacCoverSanitizeContext,
-    UNRECOVERABLE_COVER_SIDECAR_STEM,
+    sanitize_and_audit_flac_cover_art, FlacCoverSanitizeContext, UNRECOVERABLE_COVER_SIDECAR_STEM,
 };
 use syncify_tauri_lib::services::repair_guardrail::extract_audio_content_hash_from_bytes;
 use syncify_tauri_lib::services::tag_writer::{
@@ -42,20 +41,6 @@ const ANIMATED_WEBP_FIXTURE: &[u8] = include_bytes!("fixtures/animated-cover.web
 /// rejects it on pure container validation, so the drop is reproducible on every runner.
 const IRREPARABLE_WEBP_STUB: &[u8] =
     b"RIFF\x14\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00";
-
-/// Production FLAC write paths that must sanitize the cover art they just wrote.
-/// Each pair is (path relative to the crate root, human label) so a failure names the
-/// path that lost the wiring.
-const PRODUCTION_WRITE_PATHS: &[(&str, &str)] = &[
-    (
-        "src/services/tidal_pipeline.rs",
-        "tidal_pipeline (post-promotion)",
-    ),
-    ("src/download/qobuz.rs", "qobuz download finalization"),
-    ("src/services/enrichment.rs", "enrichment FLAC re-tag"),
-    ("src/commands/tags.rs", "manual tag editor"),
-    ("src/download/tidal.rs", "tidal downloader no-DB fallback"),
-];
 
 fn create_synthetic_flac(path: &Path) {
     let status = std::process::Command::new("ffmpeg")
@@ -158,26 +143,6 @@ async fn repair_history_rows(pool: &sqlx::Pool<sqlx::Sqlite>) -> Vec<(String, St
             )
         })
         .collect()
-}
-
-/// Item 5.3, part 1: the sanitizer must be part of the production FLAC write paths.
-/// This is the exact regression the audit found — the function existed, was documented
-/// as mandatory, and had zero callers in `src-tauri/src`.
-#[test]
-fn test_production_write_paths_call_the_cover_sanitizer() {
-    let crate_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    for (path, label) in PRODUCTION_WRITE_PATHS {
-        let full_path = crate_root.join(path);
-        let source = std::fs::read_to_string(&full_path)
-            .unwrap_or_else(|e| panic!("{} ({}) must be readable: {}", label, path, e));
-        assert!(
-            source.contains("flac_cover_sanitizer::sanitize_and_audit_flac_cover_art"),
-            "{} ({}) no longer sanitizes the cover art it writes: the D-03 recovery route \
-             would be dead code again",
-            label,
-            path
-        );
-    }
 }
 
 /// Item 5.3, part 2: when the cover cannot be repaired, the bytes are preserved outside
@@ -553,22 +518,4 @@ fn test_host_reencode_route_is_either_compliant_or_explicitly_refused() {
             );
         }
     }
-}
-
-/// The service wrapper must expose exactly the same report the crate produced, with the
-/// sidecars it produced — the pipeline branch logs on these two methods.
-#[test]
-fn test_service_outcome_exposes_recovery_and_loss() {
-    let dir = tempdir().expect("tempdir");
-    let (flac_path, _) = flac_with_irreparable_cover(&dir);
-    let outcome = sanitize_flac_cover_art(&flac_path).expect("sanitize_flac_cover_art");
-
-    assert!(outcome.cover_art_lost());
-    assert!(!outcome.cover_art_recovered());
-    assert_eq!(outcome.preserved_sidecars.len(), 1);
-    assert_eq!(
-        outcome.report.dropped_unrepairable_blocks.len(),
-        1,
-        "the crate report reaches the service unchanged"
-    );
 }

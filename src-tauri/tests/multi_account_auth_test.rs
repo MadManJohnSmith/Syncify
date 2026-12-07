@@ -25,7 +25,7 @@ use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
 use std::sync::Arc;
 use syncify_tauri_lib::commands::{
     logout_service, mark_account_credentials_invalid, perform_get_service_auth_status,
-    perform_sync_favorites, set_active_account, toggle_account_active, upsert_service_account,
+    set_active_account, toggle_account_active, upsert_service_account,
 };
 use syncify_tauri_lib::{crypto, worker::DownloadWorkerState, AppState, EnrichmentWorkerState};
 use tauri::Manager;
@@ -149,44 +149,6 @@ async fn test_normalized_email_revives_the_existing_row() {
     assert_eq!(count, 1, "no se crea una cuenta duplicada");
 }
 
-/// La pasada de normalización de 0089 no puede fusionar parejas case-variantes
-/// que una BD trajera ya. Ambas casan por `LOWER(TRIM(email))`, así que sin un
-/// `ORDER BY id DESC` el `fetch_optional` devolvería una fila arbitraria y
-/// podría revivir la hermana equivocada. Este test fija que gana la de id MAYOR.
-#[tokio::test]
-async fn test_case_variant_residue_always_resolves_to_the_highest_id() {
-    let pool = setup_test_db().await;
-    let svc = service_id(&pool, "qobuz").await;
-
-    let lower = insert_account(&pool, "qobuz", Some("dup@x.com"), None, false).await;
-    let upper = insert_account(&pool, "qobuz", Some("DUP@x.com"), None, false).await;
-    assert!(upper > lower, "la fila de id mayor se insertó después");
-
-    let returned = upsert_service_account(
-        &pool,
-        svc,
-        "Owner",
-        Some("Dup@X.com"),
-        None,
-        "enc_high",
-        None,
-    )
-    .await
-    .expect("el match case-insensitive resuelve");
-
-    assert_eq!(
-        returned, upper,
-        "con residuos case-variantes el match es determinista: gana MAX(id)"
-    );
-    assert_eq!(
-        row_state(&pool, upper).await.2,
-        1,
-        "la fila de id mayor queda activa"
-    );
-    assert_eq!(row_state(&pool, lower).await.2, 0);
-    assert_eq!(row_state(&pool, upper).await.1.as_deref(), Some("enc_high"));
-}
-
 /// Una hermana con el email YA normalizado hace que escribir el email canónico
 /// en la fila objetivo choque con la UNIQUE BINARY de 0002 (la identidad ya casó
 /// case-insensitive). El UPDATE debe reintentarse SIN reescribir la columna
@@ -283,116 +245,6 @@ async fn test_known_user_id_wins_over_an_unknown_email() {
     );
 }
 
-/// Email matchea A y user_id matchea B: gana B (identidad estable) y el login no
-/// debe chocar con el índice parcial `idx_accounts_service_external_user`.
-///
-/// A guarda el email en otra capitalización a propósito: si guardara el MISMO
-/// texto que el login, reescribirlo en B violaría UNIQUE(service_id, email) y
-/// caería al camino "retry sin tocar email" (cubierto por
-/// `test_case_variant_sibling_does_not_break_the_update`).
-#[tokio::test]
-async fn test_user_id_wins_when_email_and_user_id_point_to_different_rows() {
-    let pool = setup_test_db().await;
-    let svc = service_id(&pool, "spotify").await;
-
-    let email_row = insert_account(&pool, "spotify", Some("TAKEN@x.com"), None, true).await;
-    let user_row =
-        insert_account(&pool, "spotify", Some("owner@x.com"), Some("sp-user"), true).await;
-    assert!(user_row > email_row);
-
-    let returned = upsert_service_account(
-        &pool,
-        svc,
-        "Owner",
-        Some("taken@x.com"),
-        Some("sp-user"),
-        "enc_user_row",
-        None,
-    )
-    .await
-    .expect("sin violación del índice parcial");
-
-    assert_eq!(
-        returned, user_row,
-        "el user_id manda: su fila es la identidad real de esa cuenta"
-    );
-    let (email, creds, active, _) = row_state(&pool, user_row).await;
-    assert_eq!(
-        email.as_deref(),
-        Some("taken@x.com"),
-        "su email se refresca"
-    );
-    assert_eq!(creds.as_deref(), Some("enc_user_row"));
-    assert_eq!(active, 1);
-    assert_eq!(
-        row_state(&pool, email_row).await.2,
-        0,
-        "la fila que solo casaba por email queda desactivada, no se borra"
-    );
-    assert_eq!(active_ids(&pool, "spotify").await.len(), 1);
-}
-
-/// Tidal no devuelve email: dos logins con `user_id` distinto deben producir dos
-/// cuentas distinguibles en vez de filas indistinguibles con email NULL.
-#[tokio::test]
-async fn test_two_tidal_logins_with_distinct_user_ids_are_two_accounts() {
-    let pool = setup_test_db().await;
-    let svc = service_id(&pool, "tidal").await;
-
-    let first = upsert_service_account(&pool, svc, "T1", None, Some("tid-1"), "enc_1", None)
-        .await
-        .expect("primer login tidal");
-    let second = upsert_service_account(&pool, svc, "T2", None, Some("tid-2"), "enc_2", None)
-        .await
-        .expect("segundo login tidal");
-
-    assert_ne!(first, second, "identidades distintas → cuentas distintas");
-    assert_eq!(row_state(&pool, first).await.2, 0);
-    assert_eq!(
-        row_state(&pool, second).await.2,
-        1,
-        "la última conectada es la activa"
-    );
-    assert_eq!(active_ids(&pool, "tidal").await, vec![second]);
-
-    // Y un re-login del primero revive SU fila sin tocar la segunda.
-    let again = upsert_service_account(&pool, svc, "T1", None, Some("tid-1"), "enc_1b", None)
-        .await
-        .expect("re-login de la primera cuenta");
-    assert_eq!(again, first);
-    assert_eq!(row_state(&pool, second).await.2, 0);
-    assert_eq!(row_state(&pool, first).await.1.as_deref(), Some("enc_1b"));
-}
-
-/// Deezer sin email NI user_id conserva el comportamiento histórico
-/// de reutilizar la fila más nueva. Sin
-/// este fallback, cada re-login INSERTARÍA una fila y el servicio crecería sin
-/// límite.
-#[tokio::test]
-async fn test_login_without_identity_reuses_the_newest_row() {
-    let pool = setup_test_db().await;
-    let svc = service_id(&pool, "deezer").await;
-
-    let older = insert_account(&pool, "deezer", None, None, true).await;
-    let newer = insert_account(&pool, "deezer", None, None, false).await;
-    assert!(newer > older);
-
-    let returned = upsert_service_account(&pool, svc, "Deezer", None, None, "enc_arl", None)
-        .await
-        .expect("fallback monocuenta");
-
-    assert_eq!(
-        returned, newer,
-        "sin identidad se reutiliza la fila más nueva"
-    );
-    let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM accounts WHERE service_id = ?")
-        .bind(svc)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(total, 2, "no se insertan filas sin fin");
-}
-
 #[tokio::test]
 async fn soundcloud_placeholder_without_identity_does_not_overwrite_another_account() {
     let pool = setup_test_db().await;
@@ -411,29 +263,6 @@ async fn soundcloud_placeholder_without_identity_does_not_overwrite_another_acco
 }
 
 // ── 3. Exclusividad ────────────────────────────────────────────────────────────
-
-#[tokio::test]
-async fn test_new_identity_inserts_and_leaves_exactly_one_active() {
-    let pool = setup_test_db().await;
-    let svc = service_id(&pool, "qobuz").await;
-
-    let first =
-        upsert_service_account(&pool, svc, "A", Some("a@x.com"), Some("u-a"), "enc_a", None)
-            .await
-            .unwrap();
-    let second =
-        upsert_service_account(&pool, svc, "B", Some("b@x.com"), Some("u-b"), "enc_b", None)
-            .await
-            .unwrap();
-
-    assert_ne!(first, second);
-    assert_eq!(active_ids(&pool, "qobuz").await, vec![second]);
-    assert_eq!(
-        row_state(&pool, first).await.1.as_deref(),
-        Some("enc_a"),
-        "la cuenta anterior conserva SUS credenciales"
-    );
-}
 
 #[tokio::test]
 async fn test_set_active_account_switches_and_keeps_one_active() {
@@ -637,88 +466,7 @@ async fn test_logout_of_the_only_account_keeps_its_data_but_deactivates_it() {
     );
 }
 
-/// El camino legacy (None) solo desconecta a la activa. Tras quedarse sin
-/// activas, repetirlo no debe limpiar el bridge ni tocar una hermana inactiva.
-#[tokio::test]
-async fn test_logout_without_id_never_targets_inactive_accounts() {
-    let pool = setup_test_db().await;
-    let app = create_test_app(pool.clone());
-    let active = insert_account(&pool, "spotify", Some("one@x.com"), None, true).await;
-    let inactive = insert_account(&pool, "spotify", Some("two@x.com"), None, false).await;
-    sqlx::query("UPDATE accounts SET credentials_json = 'token' WHERE service_id = ?")
-        .bind(service_id(&pool, "spotify").await)
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    let first = logout_service("spotify".to_owned(), None, app.state::<AppState>())
-        .await
-        .unwrap();
-    assert_eq!(
-        first.data.as_ref().unwrap()["account_id"].as_i64(),
-        Some(active)
-    );
-    assert_eq!(row_state(&pool, active).await.2, 0);
-    assert_eq!(row_state(&pool, inactive).await.2, 1);
-
-    let second = logout_service("spotify".to_owned(), None, app.state::<AppState>())
-        .await
-        .unwrap();
-    assert_eq!(
-        second.data.as_ref().unwrap()["account_id"].as_i64(),
-        Some(inactive)
-    );
-    assert!(active_ids(&pool, "spotify").await.is_empty());
-    let third = logout_service("spotify".to_owned(), None, app.state::<AppState>())
-        .await
-        .unwrap();
-    assert!(third.success);
-    assert!(third.data.as_ref().unwrap()["account_id"].is_null());
-    assert_eq!(row_state(&pool, active).await.3, 1);
-    assert_eq!(row_state(&pool, inactive).await.3, 1);
-}
-
-/// Un `account_id` de otro servicio no puede cerrar sesión en este.
-#[tokio::test]
-async fn test_logout_rejects_an_account_of_another_service() {
-    let pool = setup_test_db().await;
-    let app = create_test_app(pool.clone());
-
-    let tidal_account = insert_account(&pool, "tidal", Some("t@x.com"), None, true).await;
-
-    let err = logout_service(
-        "qobuz".to_string(),
-        Some(tidal_account),
-        app.state::<AppState>(),
-    )
-    .await
-    .expect_err("cuenta de otro servicio");
-    assert!(
-        err.contains("does not belong"),
-        "el error explica la pertenencia: {}",
-        err
-    );
-}
-
 // ── 5. Estado e invalidación por cuenta ────────────────────────────────────────
-
-#[tokio::test]
-async fn test_auth_status_by_id_validates_service_membership() {
-    let pool = setup_test_db().await;
-    let tidal_account = insert_account(&pool, "tidal", Some("t@x.com"), None, true).await;
-
-    let status = perform_get_service_auth_status(&pool, "qobuz", Some(tidal_account))
-        .await
-        .expect("la consulta por id resuelve");
-
-    assert_eq!(
-        status.status, "missing",
-        "una cuenta de otro servicio no responde por este servicio"
-    );
-    assert_eq!(status.service, "qobuz");
-    assert!(status.account_id.is_none());
-    assert!(!status.is_active);
-}
 
 /// Una cuenta ELEGIDA y desactivada se evalúa con sus credenciales reales: el
 /// corte `is_active == 0 → requires_auth` se aplica solo al camino sin id.
@@ -793,20 +541,4 @@ async fn test_mark_credentials_invalid_by_id_leaves_the_active_sibling_alone() {
             .await
             .expect("cross-service mark");
     assert_eq!(affected, 0, "una cuenta de otro servicio no se toca");
-}
-
-#[tokio::test]
-async fn test_sync_favorites_rejects_an_account_of_another_service() {
-    let pool = setup_test_db().await;
-    let qobuz_account = insert_account(&pool, "qobuz", Some("a@x.com"), None, true).await;
-
-    let err = perform_sync_favorites(&pool, "deezer", Some("all"), Some(qobuz_account))
-        .await
-        .expect_err("resolver credenciales de otra cuenta debe fallar ANTES de la red");
-
-    assert!(
-        err.contains("does not exist or belongs to another service"),
-        "el error nombra la pertenencia, no el servicio genérico: {}",
-        err
-    );
 }

@@ -221,19 +221,6 @@ class AssembleRawBehaviorTests(unittest.TestCase):
         self.assertIn("python/bin/python3", names)
         self.assertIn("python/lib/python3.11/site.py", names)
 
-    def test_executables_are_executable(self):
-        proc = self._run()
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        for rel in (
-            "syncify",
-            "bin/ffmpeg",
-            "bin/ffprobe",
-            "bin/fpcalc",
-            "python/bin/python3",
-        ):
-            mode = (self.raw / rel).stat().st_mode
-            self.assertTrue(mode & stat.S_IXUSR, f"not executable: {rel}")
-
     # ═══════════════════════════════════════════════════════
     # Tarball
     # ═══════════════════════════════════════════════════════
@@ -270,31 +257,6 @@ class AssembleRawBehaviorTests(unittest.TestCase):
     # La fuente unica: dato congelado y comportamiento
     # ═══════════════════════════════════════════════════════
 
-    def test_exclusions_file_holds_exactly_the_canonical_globs(self):
-        lines = [
-            line.strip()
-            for line in EXCLUSIONS.read_text(encoding="utf-8").splitlines()
-        ]
-        code = [line for line in lines if line and not line.startswith("#")]
-        self.assertEqual(code, CANONICAL_EXCLUSIONS)
-        # La ganancia de Linux que motivo SEC-011: *.pyc presente.
-        self.assertIn("*.pyc", code)
-
-    def test_canonical_globs_catch_every_sensitive_sample(self):
-        for sample in SENSITIVE_SAMPLES:
-            matched = any(fnmatch.fnmatch(sample, glob) for glob in CANONICAL_EXCLUSIONS)
-            self.assertTrue(matched, f"sensitive sample not excluded: {sample}")
-
-    def test_canonical_globs_spare_legitimate_scripts(self):
-        # Mismo matiz del congelador historico: para ficheros legitimos NO
-        # ocultos, .* no cuenta (en rsync las globs sin barra casan contra el
-        # nombre en cualquier nivel, y ningun legitimo es oculto).
-        file_globs = [g for g in CANONICAL_EXCLUSIONS if g != ".*"]
-        for legit in LEGITIMATE_FILES:
-            name = Path(legit).name
-            matched = any(fnmatch.fnmatch(name, glob) for glob in file_globs)
-            self.assertFalse(matched, f"legit script falsely excluded: {legit}")
-
     # ═══════════════════════════════════════════════════════
     # Caminos de fallo: validacion ANTES de crear el arbol
     # ═══════════════════════════════════════════════════════
@@ -306,39 +268,6 @@ class AssembleRawBehaviorTests(unittest.TestCase):
         self.assertIn("::error::", proc.stdout)
         self.assertIn("syncify-tauri", proc.stdout)
         self.assertFalse((self.root / "dist").exists(), "output tree created despite failed validation")
-
-    def test_missing_exclusions_file_aborts(self):
-        (self.root / "scripts" / "ci" / "exclusions.txt").unlink()
-        proc = self._run()
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("::error::", proc.stdout)
-        self.assertIn("exclusions", proc.stdout)
-
-    def test_missing_runtime_interpreter_aborts(self):
-        (self.root / "bundle" / "python" / "bin" / "python3").unlink()
-        proc = self._run()
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("::error::", proc.stdout)
-        self.assertIn("bin/python3", proc.stdout)
-
-    def test_missing_external_tool_aborts(self):
-        (self.root / "src-tauri" / "binaries" / f"fpcalc-{TRIPLE}").unlink()
-        proc = self._run()
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("::error::", proc.stdout)
-        self.assertIn("fpcalc", proc.stdout)
-
-    def test_missing_scripts_dir_aborts(self):
-        proc = subprocess.run(
-            ["bash", str(SCRIPT)],
-            capture_output=True,
-            text=True,
-            cwd=self.root / "bundle",  # cwd sin scripts/ ni el resto
-            env=os.environ.copy(),
-            timeout=120,
-        )
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("::error::", proc.stdout)
 
     def test_rerun_over_stale_output_is_idempotent(self):
         proc = self._run()

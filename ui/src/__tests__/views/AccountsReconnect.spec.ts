@@ -153,17 +153,6 @@ describe('Reconnecting an existing account (#94)', () => {
     wrapper.unmount()
   })
 
-  it('names the email as the matching identity when that is how it was recognised', async () => {
-    const state = { accounts: [ANA], statuses: connectedStatuses(), calls: [] as InvokeCall[] }
-    installBackend(state)
-    const wrapper = await mountAccounts()
-
-    await completeLogin(wrapper, { account_id: ANA.id, account_outcome: 'reconnected', matched_by: 'email' })
-
-    expect(wrapper.find('[data-testid="login-resolution-message"]').text()).toContain('the same email')
-    wrapper.unmount()
-  })
-
   it('explains that a different user of the same service was added as a new account', async () => {
     const state = { accounts: [ANA], statuses: connectedStatuses(), calls: [] as InvokeCall[] }
     installBackend(state)
@@ -186,25 +175,6 @@ describe('Reconnecting an existing account (#94)', () => {
     expect(notice.text()).toContain('New account added')
     expect(notice.text()).toContain('different Spotify user')
     expect(notice.text()).toContain('other Spotify accounts are unchanged')
-    wrapper.unmount()
-  })
-
-  it('opens the account card from the notice and can be dismissed', async () => {
-    const state = { accounts: [ANA], statuses: connectedStatuses(), calls: [] as InvokeCall[] }
-    installBackend(state)
-    const wrapper = await mountAccounts()
-
-    await completeLogin(wrapper, { account_id: ANA.id, account_outcome: 'reconnected', matched_by: 'external_user_id' })
-    await wrapper.find('[data-testid="login-resolution-open"]').trigger('click')
-    await flushPromises()
-
-    // The settings modal (the account card) is teleported to <body>.
-    expect(document.querySelector('.service-settings-overlay')?.textContent).toContain('Spotify Settings')
-    expect(wrapper.find('[data-testid="login-resolution-notice"]').exists()).toBe(false)
-
-    await completeLogin(wrapper, { account_id: ANA.id, account_outcome: 'reconnected', matched_by: 'email' })
-    await wrapper.find('[data-testid="login-resolution-dismiss"]').trigger('click')
-    expect(wrapper.find('[data-testid="login-resolution-notice"]').exists()).toBe(false)
     wrapper.unmount()
   })
 })

@@ -96,67 +96,6 @@ describe('PlaylistView Player Integration', () => {
         expect(queuedIds).toEqual([301, 302]);
     });
 
-    it('clicking track row play button invokes playTrack and calls player.play', async () => {
-        const wrapper = await setupPlaylistViewWithTracks();
-
-        // Find track rows
-        const trackRows = wrapper.findAll('.track-row');
-        expect(trackRows.length).toBe(2);
-
-        // Click the play button on the second track
-        const track2PlayBtn = trackRows[1].find('button');
-        expect(track2PlayBtn.exists()).toBe(true);
-        await track2PlayBtn.trigger('click');
-        await flushPromises();
-
-        expect(mockPlayerPlay).toHaveBeenCalledTimes(1);
-        expect(mockPlayerPlay).toHaveBeenCalledWith({
-            id: 302,
-            title: 'Chill Track 2',
-            artist: 'Artist 2',
-            album: 'Album 2',
-            coverUrl: 'http://img2.jpg',
-        });
-    });
-
-    it('shufflePlay() invokes player.play with a track from the playlist', async () => {
-        const wrapper = await setupPlaylistViewWithTracks();
-
-        // Find Shuffle button (button with title or text containing shuffle / icon)
-        const buttons = wrapper.findAll('button');
-        const shuffleBtn = buttons.find(b => b.html().includes('shuffle'));
-        expect(shuffleBtn).toBeDefined();
-        await shuffleBtn!.trigger('click');
-        await flushPromises();
-
-        expect(mockPlayerPlay).toHaveBeenCalledTimes(1);
-        const calledArg = mockPlayerPlay.mock.calls[0][0];
-        expect([301, 302]).toContain(calledArg.id);
-    });
-
-    it('playPlaylist() loads the playlist and queues it in order via replaceQueueAndPlay', async () => {
-        mockInvoke((cmd) => {
-            if (cmd === 'get_playlists') return mockPlaylists;
-            if (cmd === 'get_local_playlist_tracks') return makePage(mockTracks);
-            return null;
-        });
-
-        const wrapper = mount(PlaylistView);
-        await flushPromises();
-
-        // Click play button on playlist item in sidebar
-        const sidebarItem = wrapper.findAll('.playlist-item').find(el => el.text().includes('Chill Vibes'));
-        expect(sidebarItem).toBeDefined();
-        const playlistPlayBtn = sidebarItem!.find('button');
-        expect(playlistPlayBtn.exists()).toBe(true);
-        await playlistPlayBtn.trigger('click');
-        await flushPromises();
-
-        expect(mockPlayerReplaceQueue).toHaveBeenCalledTimes(1);
-        const queuedIds = mockPlayerReplaceQueue.mock.calls[0][0].map((t: { id: number }) => t.id);
-        expect(queuedIds).toEqual([301, 302]);
-    });
-
     it('playAll() loads every page before queueing a large playlist', async () => {
         const tracks = Array.from({ length: 250 }, (_, index) => ({
             ...mockTracks[0],

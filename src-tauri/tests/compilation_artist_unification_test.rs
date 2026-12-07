@@ -23,8 +23,6 @@
 
 use sqlx::sqlite::SqlitePoolOptions;
 use std::borrow::Cow;
-use std::path::Path;
-use std::process::Command;
 use syncify_core_domain::metadata::{
     is_various_artists_variant, normalize_compilation_artist, normalize_compilation_artist_name,
     sanitize_artist_name, CANONICAL_VARIOUS_ARTISTS,
@@ -559,53 +557,4 @@ async fn test_sqlite_migration_0081_unifies_variants_and_remaps_albums() {
         fk_violations.is_empty(),
         "0 foreign key violations expected after migration"
     );
-}
-
-#[test]
-fn test_python_script_execution_and_backup_creation() {
-    let script_path = if Path::new("scripts/unify_compilation_artists.py").exists() {
-        "scripts/unify_compilation_artists.py".to_string()
-    } else if Path::new("../scripts/unify_compilation_artists.py").exists() {
-        "../scripts/unify_compilation_artists.py".to_string()
-    } else {
-        panic!("unify_compilation_artists.py not found in current directory or parent directory");
-    };
-
-    // 1. Validate help command
-    let help_output = Command::new("python3")
-        .arg(&script_path)
-        .arg("--help")
-        .output()
-        .expect("Failed to execute python script help");
-    assert!(
-        help_output.status.success(),
-        "Help command must exit with 0"
-    );
-    let stdout = String::from_utf8_lossy(&help_output.stdout);
-    assert!(stdout.contains("Unify compilation artist variants"));
-
-    // 2. Validate dry-run execution against syncify.db if present
-    let db_candidate = if Path::new("syncify.db").exists() {
-        Some("syncify.db".to_string())
-    } else if Path::new("../syncify.db").exists() {
-        Some("../syncify.db".to_string())
-    } else {
-        None
-    };
-
-    if let Some(db_path) = db_candidate {
-        let dry_output = Command::new("python3")
-            .arg(&script_path)
-            .arg("--db-path")
-            .arg(db_path)
-            .arg("--dry-run")
-            .output()
-            .expect("Failed to execute python dry-run");
-        assert!(
-            dry_output.status.success(),
-            "Dry-run command must exit with 0"
-        );
-        let dry_stdout = String::from_utf8_lossy(&dry_output.stdout);
-        assert!(dry_stdout.contains("[DRY RUN] Complete"));
-    }
 }

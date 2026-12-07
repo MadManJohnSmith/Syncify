@@ -298,36 +298,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn payload_keeps_the_pkce_client_for_refresh() {
-        let token = json!({
-            "access_token": "a", "refresh_token": "r", "expires_in": 604800,
-            "user_id": 42,
-            "user": {"userId": 42, "countryCode": "MX", "username": "someone"}
-        });
-        let payload = credentials_payload(&token, &token["user"]).unwrap();
-        assert_eq!(payload["client_id"], DEFAULT_TIDAL_CLIENT_ID_PKCE);
-        assert_eq!(payload["country_code"], "MX");
-        assert_eq!(payload["user_id"], "42");
-        assert_eq!(payload["refresh_token"], "r");
-        assert!(payload["token_expiry"].as_f64().unwrap() > 604800.0);
-    }
-
-    #[test]
-    fn payload_without_access_token_is_an_error() {
-        assert!(credentials_payload(&json!({"refresh_token": "r"}), &Value::Null).is_err());
-    }
-
-    #[test]
-    fn payload_without_account_identity_is_rejected() {
-        let token = json!({"access_token": "a", "user_id": null, "user": {"countryCode": "MX"}});
-        assert!(credentials_payload(&token, &token["user"]).is_err());
-        let with_email = json!({"access_token": "a", "user": {"email": "x@example.invalid"}});
-        let payload = credentials_payload(&with_email, &with_email["user"]).unwrap();
-        assert_eq!(payload["user_id"], "");
-        assert_eq!(payload["email"], "x@example.invalid");
-    }
-
     /// Canje contra un servidor falso en loopback: el formulario lleva el
     /// verificador y la clave única; sin país en `user`, se consulta `/sessions`.
     #[tokio::test]

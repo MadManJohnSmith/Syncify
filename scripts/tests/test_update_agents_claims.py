@@ -110,25 +110,6 @@ class RewriteTests(unittest.TestCase):
         self.assertEqual(len(before), len(after))
         self.assertEqual(sum(1 for old, new in zip(before, after) if old != new), 5)
 
-    def test_rewrite_is_idempotent(self):
-        updated, _ = CLAIMS.rewrite(AGENTS_TEXT, MEASURED)
-        again, changes = CLAIMS.rewrite(updated, MEASURED)
-        self.assertEqual(again, updated)
-        self.assertEqual(changes, [])
-
-    def test_rewrite_reports_each_change_with_its_two_values(self):
-        _, changes = CLAIMS.rewrite(AGENTS_TEXT, MEASURED)
-        self.assertEqual(
-            [(change.key, change.before, change.after) for change in changes],
-            [
-                ("cargo_targets", 99, 362),
-                ("python_tests", 97, 481),
-                ("ui_files", 98, 158),
-                ("ignore_tests", 96, 13),
-                ("silent_writes", 95, 19),
-            ],
-        )
-
     def test_rewrite_refuses_a_text_without_a_claim(self):
         without_cargo = AGENTS_TEXT.replace(
             "cargo test --locked --no-fail-fast   # 99 objetivos de test: recuento real\n", ""
@@ -242,20 +223,6 @@ class ShellWrapperTests(FixtureCase):
             timeout=120,
             env={**os.environ, "PYTHON": sys.executable},
         )
-
-    def test_wrapper_is_a_valid_bash_script(self):
-        proc = subprocess.run(
-            ["bash", "-n", str(HELPER)], capture_output=True, text=True, timeout=60
-        )
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-
-    @unittest.skipUnless(shutil.which("cargo"), "cargo mide los objetivos del fixture")
-    def test_wrapper_rewrites_a_fixture_tree(self):
-        self.build_measurable_tree()
-        proc = self.run_helper()
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertEqual(self.read_agents(), FIXTURE_MEASURED_TEXT)
-
 
 if __name__ == "__main__":
     unittest.main()

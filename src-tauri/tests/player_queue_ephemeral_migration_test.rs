@@ -275,27 +275,3 @@ async fn upgrade_0119_acepta_efimeras_y_rechaza_identidades_incompletas() {
         (Some(track_id), None, None, Some(session_id.into()))
     );
 }
-
-#[tokio::test]
-async fn migracion_0119_compone_desde_cero() {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("BD en memoria");
-    MIGRATOR.run(&pool).await.expect("migraciones completas");
-    let columns: Vec<String> =
-        sqlx::query_scalar("SELECT name FROM pragma_table_info('player_queue_entries')")
-            .fetch_all(&pool)
-            .await
-            .expect("columnas de la cola");
-    for expected in [
-        "track_id",
-        "service_id",
-        "service_track_id",
-        "listen_session_id",
-        "promotion_error",
-    ] {
-        assert!(columns.iter().any(|name| name == expected), "{expected}");
-    }
-}

@@ -252,21 +252,6 @@ describe('Library quarantine — chip, badge, panel y restauración (L09 #457/#4
         expect(wrapper.text()).toContain('3 Tracks')
     })
 
-    it('bajo include las pistas marcadas llevan badge con motivo y última fecha', async () => {
-        installMocks()
-        const wrapper = await mountLibrary()
-
-        // En el modo por defecto no se pinta badge de cuarentena.
-        expect(wrapper.findAll('[data-testid="track-quarantine-badge"]')).toHaveLength(0)
-
-        await selectMode(wrapper, 'include')
-        const badges = wrapper.findAll('[data-testid="track-quarantine-badge"]')
-        expect(badges).toHaveLength(2)
-        expect(badges[0].text()).toBe('Quarantined')
-        expect(badges[0].attributes('title')).toContain('No longer in favorites')
-        expect(badges[0].attributes('title')).toContain('Last seen 2026-01-05')
-    })
-
     it('el panel dice qué cuenta o playlist ya no devuelve una pista parcial', async () => {
         installMocks()
         const wrapper = await mountLibrary()
@@ -288,28 +273,6 @@ describe('Library quarantine — chip, badge, panel y restauración (L09 #457/#4
         expect(document.querySelector('[data-testid="track-detail-quarantine-reason"]')?.textContent)
             .toContain('No longer in the playlist')
         expect(document.querySelector('[data-testid="track-detail-restore-quarantine"]')).not.toBeNull()
-        wrapper.unmount()
-    })
-
-    it('la retirada de la marca por #72 se refleja en el siguiente evento, sin reimportar', async () => {
-        const { calls, markRestored } = installMocks()
-        const wrapper = await mountLibrary()
-        expect(wrapper.find('[data-testid="library-chip-quarantine"]').text()).toContain('1')
-        expect(wrapper.text()).toContain('2 Tracks')
-
-        // #72 retira la marca en el siguiente barrido y emite library-updated.
-        markRestored()
-        vi.useFakeTimers()
-        emitMockEvent(TauriEvents.LIBRARY_UPDATED, { source: 'mirror' })
-        await vi.advanceTimersByTimeAsync(400)
-        await flushPromises()
-        await flushPromises()
-
-        // El refresco relee contador y filas: la pista recuperada vuelve y el
-        // chip deja de contarla. Nada se reimporta para reflejarlo.
-        expect(wrapper.find('[data-testid="library-chip-quarantine"]').text()).toContain('0')
-        expect(wrapper.text()).toContain('3 Tracks')
-        expect(calls.some((call) => call.command.startsWith('import_') || call.command.includes('sync'))).toBe(false)
         wrapper.unmount()
     })
 

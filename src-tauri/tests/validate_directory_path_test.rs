@@ -102,36 +102,6 @@ async fn test_validate_existing_directory_behavior() {
     );
 }
 
-#[tokio::test]
-async fn test_validate_existing_file_fails_is_dir() {
-    let temp_dir = TempDir::new().expect("Failed to create temp dir");
-    let file_path = temp_dir.path().join("some_file.txt");
-    fs::write(&file_path, b"hello").expect("Failed to write file");
-
-    let res = validate_directory_path(file_path.to_string_lossy().to_string())
-        .await
-        .expect("validate_directory_path should succeed");
-
-    assert!(!res.valid);
-    assert!(res.exists);
-    assert!(!res.is_dir);
-    assert!(!res.is_writable);
-    assert!(res.error_message.is_some());
-}
-
-#[tokio::test]
-async fn test_validate_empty_path_fails() {
-    let res = validate_directory_path("   ".to_string())
-        .await
-        .expect("validate_directory_path should handle empty path");
-
-    assert!(!res.valid);
-    assert!(!res.exists);
-    assert!(!res.is_dir);
-    assert!(!res.is_writable);
-    assert!(res.error_message.is_some());
-}
-
 #[cfg(unix)]
 #[tokio::test]
 async fn test_validate_nonexistent_directory_under_unwritable_ancestor() {

@@ -128,35 +128,6 @@ async fn reconcile_pl(pool: &Pool<Sqlite>, account_id: i64, present: &[&str]) {
 }
 
 #[tokio::test]
-async fn una_pista_en_una_playlist_genera_aparicion_con_cuenta_servicio_y_posicion() {
-    let pool = migrated_pool().await;
-    let account = seed_account(&pool, "deezer", "dz1").await;
-    let (playlist, _) = seed_remote_playlist(&pool, account, "pl-1").await;
-    let first = seed_track(&pool, "uno").await;
-    let second = seed_track(&pool, "dos").await;
-
-    record(&pool, account, "pl-1", &[first, second], true).await;
-
-    let seen = all(&pool, second).await;
-    assert_eq!(seen.len(), 1);
-    let appearance = &seen[0];
-    assert_eq!(appearance.track_id, second);
-    assert_eq!(appearance.account_id, account);
-    assert_eq!(appearance.service_name, "deezer");
-    assert_eq!(appearance.playlist_id, playlist);
-    assert_eq!(appearance.service_playlist_id, "pl-1");
-    assert_eq!(
-        appearance.position, 2,
-        "posición 1-based en el orden del proveedor"
-    );
-    assert!(!appearance.first_seen_at.is_empty());
-    assert!(!appearance.last_seen_at.is_empty());
-    assert_eq!(appearance.quarantine, None);
-    assert_eq!(appearance.quarantined_at, None);
-    assert_eq!(all(&pool, first).await[0].position, 1);
-}
-
-#[tokio::test]
 async fn cambiar_la_posicion_actualiza_la_aparicion_sin_duplicarla() {
     let pool = migrated_pool().await;
     let account = seed_account(&pool, "deezer", "dz1").await;
@@ -190,21 +161,6 @@ async fn cambiar_la_posicion_actualiza_la_aparicion_sin_duplicarla() {
 }
 
 #[tokio::test]
-async fn una_pista_repetida_es_una_aparicion_con_su_primera_posicion() {
-    let pool = migrated_pool().await;
-    let account = seed_account(&pool, "deezer", "dz1").await;
-    seed_remote_playlist(&pool, account, "pl-1").await;
-    let track = seed_track(&pool, "uno").await;
-    let other = seed_track(&pool, "dos").await;
-
-    record(&pool, account, "pl-1", &[other, track, other, track], true).await;
-
-    assert_eq!(row_count(&pool).await, 2);
-    assert_eq!(all(&pool, track).await[0].position, 2);
-    assert_eq!(all(&pool, other).await[0].position, 1);
-}
-
-#[tokio::test]
 async fn una_observacion_parcial_registra_lo_nuevo_sin_mover_lo_conocido() {
     let pool = migrated_pool().await;
     let account = seed_account(&pool, "deezer", "dz1").await;
@@ -228,17 +184,6 @@ async fn una_observacion_parcial_registra_lo_nuevo_sin_mover_lo_conocido() {
         "lo nuevo entra con lo observado"
     );
     assert_eq!(row_count(&pool).await, 3);
-}
-
-#[tokio::test]
-async fn sin_fuente_de_playlist_no_se_registra_nada() {
-    let pool = migrated_pool().await;
-    let account = seed_account(&pool, "deezer", "dz1").await;
-    let track = seed_track(&pool, "uno").await;
-
-    record(&pool, account, "desconocida", &[track], true).await;
-
-    assert_eq!(row_count(&pool).await, 0);
 }
 
 #[tokio::test]

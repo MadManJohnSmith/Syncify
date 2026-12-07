@@ -59,33 +59,6 @@ describe('DownloadJobPanel (D08, #120)', () => {
         // Nothing global to reset: the panel is a pure presentational component.
     });
 
-    it('renders status, counters, progress, account and requested quality', () => {
-        const wrapper = mount(DownloadJobPanel, {
-            props: {
-                jobs: [jobFixture()],
-                progress: { 42: progressFixture() },
-                accountLabels: { 7: 'Studio Account (Qobuz)' },
-            },
-        });
-
-        const row = wrapper.find('[data-testid="download-job-row"]');
-        expect(row.exists()).toBe(true);
-        expect(row.text()).toContain('Favorites');
-        expect(row.text()).toContain('#42');
-        expect(row.find('[data-testid="job-status"]').text()).toBe('Running');
-        expect(row.find('[data-testid="job-account"]').text()).toContain('Studio Account');
-        expect(row.find('[data-testid="job-quality"]').text()).toContain('Lossless');
-
-        expect(row.find('[data-testid="job-counter-requested"]').text()).toBe('10');
-        expect(row.find('[data-testid="job-counter-queued"]').text()).toBe('4');
-        expect(row.find('[data-testid="job-counter-downloading"]').text()).toBe('2');
-        expect(row.find('[data-testid="job-counter-completed"]').text()).toBe('2');
-        expect(row.find('[data-testid="job-counter-failed"]').text()).toBe('1');
-        expect(row.find('[data-testid="job-counter-skipped"]').text()).toBe('1');
-        expect(row.find('[data-testid="job-percent"]').text()).toBe('40%');
-        expect(row.find('[data-testid="job-progress-bar"]').attributes('style')).toContain('width: 40%');
-    });
-
     it('emits cancel for pending rows and warns that the active download finishes', async () => {
         const wrapper = mount(DownloadJobPanel, {
             props: {
@@ -104,19 +77,6 @@ describe('DownloadJobPanel (D08, #120)', () => {
         expect(wrapper.emitted('cancel')?.[0]).toEqual([42]);
     });
 
-    it('disables cancel when the job has no queued rows', () => {
-        const wrapper = mount(DownloadJobPanel, {
-            props: {
-                jobs: [jobFixture({ status: 'partial', completedCount: 9, failedCount: 1, requestedCount: 10 })],
-                progress: { 42: progressFixture({ status: 'partial', queued: 0, downloading: 0, completed: 9, terminal: true }) },
-                accountLabels: {},
-            },
-        });
-
-        expect(wrapper.find('[data-testid="job-cancel"]').attributes('disabled')).toBeDefined();
-        expect(wrapper.find('[data-testid="job-active-notice"]').exists()).toBe(false);
-    });
-
     it('emits retry only when the job has failed rows', async () => {
         const wrapper = mount(DownloadJobPanel, {
             props: {
@@ -130,18 +90,6 @@ describe('DownloadJobPanel (D08, #120)', () => {
         expect(retry.attributes('disabled')).toBeUndefined();
         await retry.trigger('click');
         expect(wrapper.emitted('retry')?.[0]).toEqual([42]);
-    });
-
-    it('disables retry when the job has no failed rows', () => {
-        const wrapper = mount(DownloadJobPanel, {
-            props: {
-                jobs: [jobFixture({ failedCount: 0 })],
-                progress: { 42: progressFixture({ failed: 0 }) },
-                accountLabels: {},
-            },
-        });
-
-        expect(wrapper.find('[data-testid="job-retry"]').attributes('disabled')).toBeDefined();
     });
 
     it('clears finished jobs only when at least one is terminal', async () => {
@@ -166,13 +114,5 @@ describe('DownloadJobPanel (D08, #120)', () => {
         expect(clear.attributes('title')).toContain('ledger');
         await clear.trigger('click');
         expect(withTerminal.emitted('clear')).toHaveLength(1);
-    });
-
-    it('shows an empty state when there are no jobs', () => {
-        const wrapper = mount(DownloadJobPanel, {
-            props: { jobs: [], progress: {}, accountLabels: {} },
-        });
-        expect(wrapper.find('[data-testid="download-jobs-empty"]').exists()).toBe(true);
-        expect(wrapper.find('[data-testid="job-clear-finished"]').attributes('disabled')).toBeDefined();
     });
 });

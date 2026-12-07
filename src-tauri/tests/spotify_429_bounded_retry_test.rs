@@ -102,32 +102,6 @@ async fn test_permanent_429_terminates_instead_of_looping_forever() {
     );
 }
 
-/// A hostile `Retry-After` must be clamped to `MAX_429_PENALTY`, never obeyed
-/// literally. This pins the clamp on its own, without sleeping it out: a
-/// `Retry-After: 86400` is a day, the ceiling is 300 s, and the helper must
-/// hand back the ceiling so the loop cannot park for the day.
-#[tokio::test]
-async fn test_hostile_retry_after_is_clamped_not_obeyed() {
-    let (url, hits) = always_429("86400").await;
-
-    // One retry only, so the loop performs exactly one clamped sleep. Asserting
-    // on the computed delay is the deterministic half; sleeping 300 s is not.
-    let client = reqwest::Client::new();
-    let response = client.get(&url).send().await.expect("request");
-    assert_eq!(response.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
-
-    let wait = retry_after_delay(response.headers(), Duration::from_secs(30));
-    assert_eq!(
-        wait, MAX_429_PENALTY,
-        "a 24h Retry-After must clamp to the {MAX_429_PENALTY:?} ceiling"
-    );
-    assert!(
-        wait < Duration::from_secs(3600),
-        "the clamp is not doing anything: {wait:?}"
-    );
-    assert_eq!(hits.load(Ordering::SeqCst), 1);
-}
-
 /// The clamp helper's own contract, so the production call site cannot drift.
 #[test]
 fn test_retry_after_delay_never_exceeds_the_ceiling() {

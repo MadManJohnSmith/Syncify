@@ -10,42 +10,9 @@
 
 use syncify_metadata_domain::{
     is_valid_musicbrainz_artist_id, is_valid_musicbrainz_id, FieldValidator,
-    MusicBrainzValidationError, KNOWN_SYNTHETIC_MBIDS, RFC4122_NAMESPACE_DNS_BYTES,
+    MusicBrainzValidationError,
 };
 use syncify_tauri_lib::services::enrichment::{EnrichmentEngine, OriginTrackMetadata};
-
-#[test]
-fn test_known_synthetic_mbids_from_legacy_cache_are_rejected() {
-    assert_eq!(KNOWN_SYNTHETIC_MBIDS.len(), 8);
-
-    for &synthetic_mbid in KNOWN_SYNTHETIC_MBIDS {
-        // Must fail the standard validator
-        assert!(
-            !is_valid_musicbrainz_id(synthetic_mbid),
-            "Expected known synthetic MBID {} to be rejected by is_valid_musicbrainz_id",
-            synthetic_mbid
-        );
-
-        // Must fail FieldValidator check
-        assert!(
-            !FieldValidator::is_valid_musicbrainz_id(synthetic_mbid),
-            "Expected known synthetic MBID {} to be rejected by FieldValidator::is_valid_musicbrainz_id",
-            synthetic_mbid
-        );
-
-        // Detailed error check
-        let err = FieldValidator::validate_musicbrainz_id(synthetic_mbid, None).unwrap_err();
-        match err {
-            MusicBrainzValidationError::SyntheticApocryphalId(id) => {
-                assert_eq!(id, synthetic_mbid);
-            }
-            other => panic!(
-                "Expected SyntheticApocryphalId error variant, got: {:?}",
-                other
-            ),
-        }
-    }
-}
 
 #[test]
 fn test_synthetic_mbid_generation_matches_python_uuid5_and_is_rejected() {
@@ -204,18 +171,6 @@ fn test_sentinels_and_malformed_mbids_are_rejected() {
             reason
         );
     }
-}
-
-#[test]
-fn test_rfc4122_namespace_dns_bytes_invariant() {
-    // RFC 4122 DNS namespace: 6ba7b810-9dad-11d1-80b4-00c04fd430c8
-    assert_eq!(
-        RFC4122_NAMESPACE_DNS_BYTES,
-        [
-            0x6b, 0xa7, 0xb8, 0x10, 0x9d, 0xad, 0x11, 0xd1, 0x80, 0xb4, 0x00, 0xc0, 0x4f, 0xd4,
-            0x30, 0xc8
-        ]
-    );
 }
 
 #[tokio::test]

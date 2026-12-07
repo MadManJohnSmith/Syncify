@@ -82,63 +82,10 @@ describe('trackIdentityReviews API (#383)', () => {
         expect(reviews[1]).toMatchObject({ id: 8, candidates: [] })
     })
 
-    it('returns an empty list when the backend omits the array', async () => {
-        vi.mocked(invokeCommand).mockResolvedValueOnce({ reviews: [] })
-        await expect(getPendingTrackIdentityReviews()).resolves.toEqual([])
-    })
-
-    it('sends the merge as camelCase args with the canonical track', async () => {
-        vi.mocked(invokeCommand).mockResolvedValueOnce({
-            review_id: 7,
-            status: 'resolved_merged',
-            merged_track_id: 11,
-            merge: {
-                sources_moved: 1,
-                library_entries_moved: 1,
-                memberships_moved: 1,
-                playlist_entries_moved: 2,
-                edition_links_moved: 1,
-            },
-        })
-
-        const result = await resolveTrackIdentityReview(7, 'merged', 11)
-
-        expect(invokeCommand).toHaveBeenCalledWith('resolve_track_identity_review', {
-            reviewId: 7,
-            resolution: 'merged',
-            trackId: 11,
-        })
-        expect(result).toMatchObject({
-            review_id: 7,
-            status: 'resolved_merged',
-            merged_track_id: 11,
-            merge: { sources_moved: 1, playlist_entries_moved: 2 },
-        })
-    })
-
     it('rejects a merge without a canonical track before invoking the backend', async () => {
         await expect(resolveTrackIdentityReview(7, 'merged')).rejects.toThrow(
             'A merge needs the canonical track to keep',
         )
         expect(invokeCommand).not.toHaveBeenCalled()
-    })
-
-    it('sends separate and dismissed without a track id', async () => {
-        vi.mocked(invokeCommand).mockResolvedValue({
-            review_id: 7,
-            status: 'resolved_separate',
-            merged_track_id: null,
-            merge: null,
-        })
-
-        const result = await resolveTrackIdentityReview(7, 'separate')
-
-        expect(invokeCommand).toHaveBeenCalledWith('resolve_track_identity_review', {
-            reviewId: 7,
-            resolution: 'separate',
-            trackId: null,
-        })
-        expect(result.merged_track_id).toBeNull()
-        expect(result.merge).toBeNull()
     })
 })

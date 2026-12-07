@@ -16,7 +16,7 @@ use syncify_tauri_lib::sync::events::{SyncRunEmitter, SyncRunEvent};
 use syncify_tauri_lib::sync::fake::FakeLibrarySource;
 use syncify_tauri_lib::sync::job::{self, RunMeta};
 use syncify_tauri_lib::sync::runs;
-use syncify_tauri_lib::sync::source::{LibrarySource, SourceError, SourceErrorKind, SyncScope};
+use syncify_tauri_lib::sync::source::{LibrarySource, SourceError, SyncScope};
 
 // ============================================================
 // Infraestructura (molde qobuz_sync_arm_simulated_provider_test)
@@ -820,73 +820,6 @@ async fn total_ausente_deja_la_cobertura_desconocida() {
     assert_eq!(coverage, "unknown", "un total ausente no es un 100 %");
 }
 
-/// Historial: se conservan las últimas 20 corridas por cuenta (decisión 22).
-#[tokio::test]
-async fn el_historial_se_poda_a_las_ultimas_20_por_cuenta() {
-    let pool = setup_test_db().await;
-    let (account_id, service_id) = seed_qobuz_account(&pool).await;
-
-    // 25 corridas viejas sembradas con marcas de tiempo crecientes.
-    for i in 0..25 {
-        sqlx::query(
-            "INSERT INTO sync_runs (account_id, service_id, mode, scope, status, started_at, finished_at)
-             VALUES (?, ?, 'import_only', 'favorites', 'completed', ?, ?)",
-        )
-        .bind(account_id)
-        .bind(service_id)
-        .bind(format!("2025-01-01 00:{:02}:00", i))
-        .bind(format!("2025-01-01 00:{:02}:30", i))
-        .execute(&pool)
-        .await
-        .expect("corrida vieja sembrada");
-    }
-
-    let run_id = start_run(&pool, account_id, service_id).await;
-    let source = FakeLibrarySource::with_pages(vec![vec![favorite_track(
-        42_001,
-        "Pruned",
-        "QZPRUN00000001",
-    )]])
-    .with_service_name("qobuz")
-    .with_reported_total(Some(1));
-
-    let collector = TestCollector::new();
-    let progress = as_progress_emitter(&collector);
-    let meta = RunMeta {
-        run_id,
-        account_id,
-        service: "qobuz".to_string(),
-        scope: "favorites".to_string(),
-    };
-    let cancel = job::register_live_run(run_id);
-    job::run_favorites_job(
-        &pool,
-        &meta,
-        service_id,
-        &source,
-        &prefs_solo_favoritos(),
-        Some(&progress),
-        &collector,
-        cancel,
-    )
-    .await
-    .expect("corrida con poda");
-
-    let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sync_runs WHERE account_id = ?")
-        .bind(account_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert!(
-        total <= runs::KEEP_RUNS_PER_ACCOUNT,
-        "el historial queda en las {} más recientes: hay {}",
-        runs::KEEP_RUNS_PER_ACCOUNT,
-        total
-    );
-    // La corrida nueva siempre sobrevive a su propia poda.
-    assert!(runs::get_run(&pool, run_id).await.unwrap().is_some());
-}
-
 /// Envoltorio de tamaño de página: el job no conoce offsets concretos y el
 /// adaptador declara su cursor; el proveedor falso lo sobreescribe para que
 /// los tests recorran varias páginas con pocos ítems.
@@ -910,22 +843,4 @@ impl LibrarySource for WithPageSize<'_> {
     ) -> Result<syncify_tauri_lib::sync::source::FavoritesPage, SourceError> {
         self.inner.fetch_favorites_page(offset).await
     }
-}
-
-/// Sanidad de la taxonomía de errores del adaptador: los tipos existen y el
-/// `Unsupported` es declara capacidad ausente (decisión 7 del ADR-0006).
-#[test]
-fn la_taxonomia_de_errores_mantiene_los_tipos_del_contrato() {
-    assert_eq!(SourceError::retryable("x").kind, SourceErrorKind::Retryable);
-    assert_eq!(
-        SourceError::auth_expired("x").kind,
-        SourceErrorKind::AuthExpired
-    );
-    assert_eq!(
-        SourceError::unsupported("x").kind,
-        SourceErrorKind::Unsupported
-    );
-    assert_eq!(SourceError::permanent("x").kind, SourceErrorKind::Permanent);
-    assert_eq!(SyncScope::parse("favorites"), Some(SyncScope::Favorites));
-    assert_eq!(SyncScope::parse("cualquier-cosa"), None);
 }

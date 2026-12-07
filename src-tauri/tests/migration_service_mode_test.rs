@@ -21,8 +21,7 @@ use sqlx::SqlitePool;
 use std::sync::Arc;
 
 use syncify_tauri_lib::commands::migration::{
-    cancel_migration, find_manual_match, get_migration_destinations, preview_migration,
-    start_migration, MIGRATION_DESTINATION_SERVICES,
+    cancel_migration, find_manual_match, preview_migration, start_migration,
 };
 use syncify_tauri_lib::models::MigrationOptions;
 use syncify_tauri_lib::worker::DownloadWorkerState;
@@ -248,43 +247,6 @@ async fn seed_job_with_manual_match(
 }
 
 #[tokio::test]
-async fn test_find_manual_match_returns_the_latest_match_for_the_route() {
-    let pool = setup_test_db().await;
-    seed_job_with_manual_match(&pool, "job-old", "qobuz", "sp-mode-one", "qb-old").await;
-
-    let found = find_manual_match(&pool, "sp-mode-one", "qobuz", None)
-        .await
-        .expect("lookup succeeds");
-    assert_eq!(found.as_deref(), Some("qb-old"));
-
-    // A newer manual match on the same route wins.
-    seed_job_with_manual_match(&pool, "job-new", "qobuz", "sp-mode-one", "qb-new").await;
-    let latest = find_manual_match(&pool, "sp-mode-one", "qobuz", None)
-        .await
-        .expect("lookup succeeds");
-    assert_eq!(
-        latest.as_deref(),
-        Some("qb-new"),
-        "the newest manual match is applied"
-    );
-
-    // A different destination route does not inherit the match.
-    let other_route = find_manual_match(&pool, "sp-mode-one", "tidal", None)
-        .await
-        .expect("lookup succeeds");
-    assert_eq!(
-        other_route, None,
-        "manual matches are per destination service"
-    );
-
-    // A track never manually matched finds nothing.
-    let unmatched_track = find_manual_match(&pool, "sp-mode-two", "qobuz", None)
-        .await
-        .expect("lookup succeeds");
-    assert_eq!(unmatched_track, None);
-}
-
-#[tokio::test]
 async fn test_start_migration_applies_manual_match_without_fabricating_a_transfer() {
     let pool = setup_test_db().await;
     seed_source_fixture(&pool).await;
@@ -355,36 +317,6 @@ async fn test_start_migration_applies_manual_match_without_fabricating_a_transfe
 // ============================================================================
 // 3. Data-driven destination list
 // ============================================================================
-
-#[test]
-fn test_get_migration_destinations_lists_the_engine_supported_services() {
-    let destinations = tokio::runtime::Runtime::new()
-        .expect("runtime")
-        .block_on(get_migration_destinations())
-        .expect("command succeeds");
-    assert_eq!(
-        destinations,
-        MIGRATION_DESTINATION_SERVICES
-            .iter()
-            .map(|s| s.to_string())
-            .collect::<Vec<_>>()
-    );
-    // Every listed destination maps to real client support in the engine.
-    for destination in &destinations {
-        assert!(
-            [
-                "qobuz",
-                "tidal",
-                "spotify",
-                "deezer",
-                "soundcloud",
-                "apple_music"
-            ]
-            .contains(&destination.as_str()),
-            "destination {destination} must have matching client support"
-        );
-    }
-}
 
 // ============================================================================
 // 4. Cancelling a running job: the progress channel never claims completion

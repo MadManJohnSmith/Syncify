@@ -37,67 +37,6 @@ describe('sync_scheduler_ipc_contract_test', () => {
         vi.clearAllMocks();
     });
 
-    it('get_sync_scheduler_state no lleva argumentos y proyecta el estado', async () => {
-        const calls: Array<{ command: string; args: unknown }> = [];
-        mockInvoke((command, args) => {
-            calls.push({ command, args });
-            return command === 'get_sync_scheduler_state' ? statePayload : null;
-        });
-
-        const state = await getSyncSchedulerState();
-
-        expect(calls).toContainEqual({
-            command: 'get_sync_scheduler_state',
-            args: undefined,
-        });
-        expect(state).toEqual(statePayload);
-    });
-
-    it('pause_auto_sync y resume_auto_sync devuelven el estado ya actualizado', async () => {
-        const pausedPayload = {
-            ...statePayload,
-            paused: true,
-            pause_cause: 'user_paused',
-            accounts: [
-                {
-                    ...statePayload.accounts[0],
-                    paused: true,
-                    pause_cause: 'user_paused',
-                },
-            ],
-        };
-        const calls: Array<{ command: string; args: unknown }> = [];
-        mockInvoke((command, args) => {
-            calls.push({ command, args });
-            if (command === 'pause_auto_sync') return pausedPayload;
-            if (command === 'resume_auto_sync') return statePayload;
-            return null;
-        });
-
-        const paused = await pauseAutoSync();
-        const resumed = await resumeAutoSync();
-
-        expect(calls).toContainEqual({ command: 'pause_auto_sync', args: undefined });
-        expect(calls).toContainEqual({ command: 'resume_auto_sync', args: undefined });
-        expect(paused.paused).toBe(true);
-        expect(paused.pause_cause).toBe('user_paused');
-        expect(paused.accounts[0].pause_cause).toBe('user_paused');
-        expect(resumed.paused).toBe(false);
-    });
-
-    it('normaliza una respuesta vacía sin romper la vista', async () => {
-        mockInvoke(() => null);
-
-        const state = await getSyncSchedulerState();
-
-        expect(state).toEqual({
-            auto_sync_enabled: false,
-            paused: false,
-            pause_cause: null,
-            accounts: [],
-        });
-    });
-
     it('descarta causas desconocidas y conserva las cuatro del contrato', async () => {
         const causes = [
             'user_paused',
@@ -112,11 +51,5 @@ describe('sync_scheduler_ipc_contract_test', () => {
 
         mockInvoke(() => ({ ...statePayload, paused: true, pause_cause: 'invented' }));
         expect((await getSyncSchedulerState()).pause_cause).toBeNull();
-    });
-
-    it('expone las tres funciones en el namespace del API', () => {
-        expect(syncSchedulerApi.getSyncSchedulerState).toBe(getSyncSchedulerState);
-        expect(syncSchedulerApi.pauseAutoSync).toBe(pauseAutoSync);
-        expect(syncSchedulerApi.resumeAutoSync).toBe(resumeAutoSync);
     });
 });

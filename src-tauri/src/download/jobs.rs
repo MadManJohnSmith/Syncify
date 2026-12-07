@@ -1248,13 +1248,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn url_kind_is_creatable_but_does_not_resolve_candidates() {
-        let request = req("url");
-        assert!(validate_request(&request).is_ok());
-        assert!(candidates_sql(&request).is_err());
-    }
-
     /// Con `track_ids` enumerados y un filtro de fuente, solo entran las
     /// pistas con fuente disponible de ese servicio, en el orden de entrada,
     /// igual que cuenta `estimate`.

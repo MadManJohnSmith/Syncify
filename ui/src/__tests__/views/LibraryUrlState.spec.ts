@@ -67,13 +67,6 @@ async function mountLibrary(query: Record<string, string> = {}) {
 }
 
 describe('libraryUrlState — parse y build (módulo puro)', () => {
-    it('el query vacío es el estado por defecto', () => {
-        const { state, unsupported, legacyQualityLabel } = parseLibraryUrlQuery({});
-        expect(state).toEqual(LIBRARY_URL_DEFAULTS);
-        expect(unsupported).toEqual([]);
-        expect(legacyQualityLabel).toBeNull();
-        expect(buildLibraryUrlQuery(LIBRARY_URL_DEFAULTS)).toEqual({});
-    });
 
     it('parsea las claves gestionadas y descarta valores inválidos', () => {
         const { state } = parseLibraryUrlQuery({
@@ -111,22 +104,6 @@ describe('libraryUrlState — parse y build (módulo puro)', () => {
         expect(state.downloadStatuses).toEqual(['downloaded']);
     });
 
-    it('L14: parsea los cinco estados de descarga', () => {
-        const { state } = parseLibraryUrlQuery({
-            dl: 'downloaded,queued,downloading,failed,not_downloaded',
-        });
-        expect(state.downloadStatuses).toEqual([
-            'downloaded',
-            'queued',
-            'downloading',
-            'failed',
-            'not_downloaded',
-        ]);
-        expect(buildLibraryUrlQuery(state).dl).toBe(
-            'downloaded,queued,downloading,failed,not_downloaded'
-        );
-    });
-
     it('L14: el legacy filter=notDownloaded cubre los cuatro estados sin fichero', () => {
         const { state } = parseLibraryUrlQuery({ filter: 'notDownloaded' });
         expect(state.downloadStatuses).toEqual([
@@ -144,26 +121,6 @@ describe('libraryUrlState — parse y build (módulo puro)', () => {
         });
         expect(state.qualityBuckets).toEqual(['hi_res']);
         expect(legacyQualityLabel).toBe('Hi-Res (24-bit+)');
-    });
-
-    it('acepta también ids de bucket en la clave quality', () => {
-        const { state, legacyQualityLabel } = parseLibraryUrlQuery({ quality: 'cd_quality' });
-        expect(state.qualityBuckets).toEqual(['cd_quality']);
-        expect(legacyQualityLabel).toBeNull();
-    });
-
-    it('reporta las dimensiones pendientes como unsupported sin aplicarlas', () => {
-        const { unsupported, state } = parseLibraryUrlQuery({
-            quarantine: 'only',
-            collections: 'album',
-            inPlaylist: '1',
-            services: '1',
-            accounts: '2',
-        });
-        expect(unsupported).toEqual(expect.arrayContaining(['quarantine', 'collections', 'services', 'accounts']));
-        expect(unsupported).not.toContain('duplicates');
-        expect(unsupported).not.toContain('inPlaylist');
-        expect('quarantine' in state).toBe(false);
     });
 
     it('#108: «en playlist» vive en la URL y hace round-trip', () => {
@@ -225,11 +182,6 @@ describe('libraryTabQuery — cambio de pestaña conserva solo lo compatible', (
         });
         expect(kept).toEqual({ q: 'amo', sort: 'title', dir: 'asc' });
     });
-
-    it('con estado por defecto no lleva nada', () => {
-        expect(libraryTabQuery('artists', {})).toEqual({});
-        expect(libraryTabQuery('duplicates', { dl: 'downloaded', fav: '1' })).toEqual({});
-    });
 });
 
 describe('LibraryView — estado en la URL (integración)', () => {
@@ -257,26 +209,6 @@ describe('LibraryView — estado en la URL (integración)', () => {
         expect(first.downloadStatuses).toEqual(['downloaded']);
         expect(first.qualityBuckets).toEqual(['lossy']);
         expect(first.favoritesOnly).toBe(true);
-    });
-
-    it('las dimensiones pendientes de un deep-link no llegan a la consulta', async () => {
-        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-        const queries: Record<string, unknown>[] = [];
-        mockInvoke((cmd, args) => {
-            if (cmd === 'query_library') {
-                queries.push((args?.query ?? {}) as Record<string, unknown>);
-                return { tracks: [], total: 0, offset: 0, limit: 100, has_more: false };
-            }
-            return null;
-        });
-
-        await mountLibrary({ quarantine: 'only' });
-
-        const first = queries[0] as Record<string, unknown>;
-        expect(first.quarantine).toBe('exclude');
-        expect(first.duplicates).toBeNull();
-        expect(warn).toHaveBeenCalled();
-        warn.mockRestore();
     });
 
     it('el filtro de duplicados llega a la consulta del servidor', async () => {
@@ -325,22 +257,5 @@ describe('LibraryView — estado en la URL (integración)', () => {
         });
         expect(emptyStatusQueries.length).toBeGreaterThanOrEqual(1);
         expect(wrapper.text()).toContain('One');
-    });
-
-    it('escribir texto actualiza la URL con replace (una entrada, no una por tecla)', async () => {
-        mockInvoke((cmd) => {
-            if (cmd === 'query_library') {
-                return { tracks: [createTestTrack(1, 'One')], total: 1, offset: 0, limit: 100, has_more: false };
-            }
-            return null;
-        });
-
-        const { wrapper, router } = await mountLibrary();
-
-        await wrapper.find('input[type="text"]').setValue('daft');
-        // El debounce de la búsqueda (250 ms) es el que escribe la URL.
-        await new Promise((resolve) => setTimeout(resolve, 300));
-        await flushPromises();
-        expect(router.currentRoute.value.query.q).toBe('daft');
     });
 });

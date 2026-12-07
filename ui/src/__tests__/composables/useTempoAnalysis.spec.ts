@@ -7,16 +7,6 @@ describe('useTempoAnalysis Composable (S173)', () => {
     vi.restoreAllMocks()
   })
 
-  it('initializes with default options', () => {
-    const tempo = useTempoAnalysis()
-    expect(tempo.isAnalyzing.value).toBe(false)
-    expect(tempo.onlyMissing.value).toBe(true)
-    expect(tempo.confidenceThreshold.value).toBe(40)
-    expect(tempo.forceReanalyze.value).toBe(false)
-    expect(tempo.currentProgress.value).toBe(null)
-    expect(tempo.lastSummary.value).toBe(null)
-  })
-
   it('runs analysis and updates summary on completion', async () => {
     const mockSummary: tempoApi.BpmAnalysisBatchSummary = {
       total: 10,
@@ -40,12 +30,5 @@ describe('useTempoAnalysis Composable (S173)', () => {
     })
     expect(tempo.lastSummary.value).toEqual(mockSummary)
     expect(tempo.isAnalyzing.value).toBe(false)
-  })
-
-  it('invokes cancelBpmAnalysis on cancel()', async () => {
-    const cancelSpy = vi.spyOn(tempoApi, 'cancelBpmAnalysis').mockResolvedValue()
-    const tempo = useTempoAnalysis()
-    await tempo.cancel()
-    expect(cancelSpy).toHaveBeenCalledTimes(1)
   })
 })

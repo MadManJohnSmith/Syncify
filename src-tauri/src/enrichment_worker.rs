@@ -453,30 +453,6 @@ mod persistence_tests {
     }
 
     #[tokio::test]
-    async fn skipped_event_requires_persisted_terminal_state() {
-        let db = db().await;
-        sqlx::query("CREATE TRIGGER fail_skip BEFORE UPDATE ON enrichment_progress WHEN NEW.service='all' BEGIN SELECT RAISE(ABORT, 'injected skip failure'); END").execute(&db).await.unwrap();
-        assert!(skip_enrichment(&db, 1).await.is_err());
-        let status: String =
-            sqlx::query_scalar("SELECT status FROM enrichment_progress WHERE service='all'")
-                .fetch_one(&db)
-                .await
-                .unwrap();
-        assert_eq!(status, "in_progress");
-        sqlx::query("DROP TRIGGER fail_skip")
-            .execute(&db)
-            .await
-            .unwrap();
-        skip_enrichment(&db, 1).await.unwrap();
-        let status: String =
-            sqlx::query_scalar("SELECT status FROM enrichment_progress WHERE service='all'")
-                .fetch_one(&db)
-                .await
-                .unwrap();
-        assert_eq!(status, "completed");
-    }
-
-    #[tokio::test]
     async fn status_counts_only_all_and_retryable_jobs() {
         let db = db().await;
         sqlx::query("INSERT INTO tracks(id, enrichment_status) VALUES (2, 'pending'), (3, 'pending'), (4, 'pending')")

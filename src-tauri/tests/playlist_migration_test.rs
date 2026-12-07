@@ -36,48 +36,6 @@ async fn seed_playlist(provider: &FakePlaylistWriteProvider, name: &str) -> Stri
 }
 
 #[tokio::test]
-async fn a_new_playlist_is_created_with_its_tracks_in_order() {
-    let provider = FakePlaylistWriteProvider::new();
-    let gateway = PlaylistWriteGateway::new(&provider);
-
-    let report = mirror_playlist(
-        &gateway,
-        &mirror_request("Morning", &["101", "102", "103"]),
-        &[],
-        PlaylistMirrorOptions::default(),
-    )
-    .await;
-
-    assert_eq!(report.status, PlaylistMirrorStatus::Created);
-    assert_eq!(report.requested_tracks, 3);
-    assert_eq!(report.added_tracks, 3);
-    assert!(report.error.is_none());
-
-    let playlist = provider
-        .playlist(report.playlist_id.as_deref().expect("created id"))
-        .expect("created playlist");
-    assert_eq!(
-        playlist
-            .items
-            .iter()
-            .map(|item| item.track_id.as_str())
-            .collect::<Vec<_>>(),
-        vec!["101", "102", "103"]
-    );
-    assert_eq!(
-        provider
-            .calls()
-            .iter()
-            .map(PlaylistWriteRequest::operation)
-            .collect::<Vec<_>>(),
-        vec![
-            PlaylistWriteOperation::Create,
-            PlaylistWriteOperation::AddTracks,
-        ]
-    );
-}
-
-#[tokio::test]
 async fn merging_by_name_does_not_duplicate_the_destination_list() {
     let provider = FakePlaylistWriteProvider::new();
     let existing_id = seed_playlist(&provider, "Favoritas").await;

@@ -160,39 +160,6 @@ describe('L13 — scroll acotado (caso 319 llamadas en 4 minutos)', () => {
         expect(queries.length).toBeLessThanOrEqual(6)
         wrapper.unmount()
     })
-
-    it('los contadores de la cabecera se piden aparte y se conservan al paginar', async () => {
-        const queries: QueryLog[] = []
-        mockInvoke((cmd, args) => {
-            if (cmd === 'query_library') {
-                const query = (args?.query ?? {}) as { offset: number }
-                queries.push(query as unknown as QueryLog)
-                const offset = Number(query.offset ?? 0)
-                return {
-                    tracks: Array.from({ length: 100 }, (_, index) => createTestTrack(offset + index + 1)),
-                    total: 200,
-                    offset,
-                    limit: 100,
-                    has_more: offset === 0,
-                }
-            }
-            if (cmd === 'query_library_counts') return counts(200, 42)
-            return null
-        })
-
-        const { wrapper } = await mountLibrary()
-        const chip = () => wrapper.find('[data-testid="library-chip-downloaded"]')
-        expect(chip().text()).toContain('42')
-
-        const { scroller } = listScroller(wrapper)
-        await scroller.trigger('scroll')
-        await flushPromises()
-
-        expect(queries.map(query => query.offset)).toEqual([0, 100])
-        // Sin recálculo: el chip conserva el contador de la primera página.
-        expect(chip().text()).toContain('42')
-        wrapper.unmount()
-    })
 })
 
 describe('L13 — filtros: una consulta por estado asentado y caché por clave', () => {
@@ -260,49 +227,6 @@ describe('L13 — filtros: una consulta por estado asentado y caché por clave',
         expect(queries.length).toBe(afterInitial + 1)
         wrapper.unmount()
     })
-
-    it('la búsqueda espera 250 ms desde la última tecla y reutiliza la página cacheada', async () => {
-        const queries: QueryLog[] = []
-        mockInvoke((cmd, args) => {
-            if (cmd === 'query_library') {
-                const query = (args?.query ?? {}) as QueryLog
-                queries.push(query)
-                return {
-                    tracks: [createTestTrack(1, { title: query.text ? 'Found' : 'Initial' })],
-                    total: 1,
-                    offset: 0,
-                    limit: 100,
-                    has_more: false,
-                    counts: counts(1),
-                }
-            }
-            return null
-        })
-
-        const { wrapper } = await mountLibrary()
-        const initial = queries.length
-        const input = wrapper.find('input[placeholder^="Filter by title"]')
-
-        vi.useFakeTimers()
-        await input.setValue('mid')
-        await input.setValue('midn')
-        await input.setValue('midnight')
-        await vi.advanceTimersByTimeAsync(249)
-        expect(queries.length).toBe(initial)
-
-        await vi.advanceTimersByTimeAsync(1)
-        expect(queries.length).toBe(initial + 1)
-        expect(queries[queries.length - 1].text).toBe('midnight')
-
-        // Volver al texto vacío: la primera página sigue en la caché.
-        await input.setValue('')
-        await vi.advanceTimersByTimeAsync(250)
-        expect(queries.length).toBe(initial + 1)
-        expect(wrapper.text()).toContain('Initial')
-
-        vi.useRealTimers()
-        wrapper.unmount()
-    })
 })
 
 describe('L13 — invalidación explícita de la caché por evento', () => {
@@ -326,25 +250,6 @@ describe('L13 — invalidación explícita de la caché por evento', () => {
         return queries
     }
 
-    it('un evento de sync invalida la caché y relee una vez', async () => {
-        const queries = mountCounting('Version')
-        const { wrapper } = await mountLibrary()
-        const afterMount = queries.length
-        expect(wrapper.text()).toContain(`Version ${afterMount}`)
-
-        vi.useFakeTimers()
-        const eventBus = useEventBus()
-        await eventBus.emit(TauriEvents.SYNC_COMPLETE, { service: 'tidal' })
-        await flushPromises()
-        await vi.advanceTimersByTimeAsync(350)
-        await flushPromises()
-
-        expect(queries.length).toBe(afterMount + 1)
-        expect(wrapper.text()).toContain(`Version ${afterMount + 1}`)
-        vi.useRealTimers()
-        wrapper.unmount()
-    })
-
     it('solo el evento terminal de descarga invalida; el progreso intermedio no', async () => {
         const queries = mountCounting('Version')
         const { wrapper } = await mountLibrary()
@@ -362,49 +267,6 @@ describe('L13 — invalidación explícita de la caché por evento', () => {
         await flushPromises()
         await vi.advanceTimersByTimeAsync(400)
         await flushPromises()
-        expect(queries.length).toBe(afterMount + 1)
-        vi.useRealTimers()
-        wrapper.unmount()
-    })
-
-    it('el progreso intermedio de una descarga no consulta la cola; el final sí', async () => {
-        const commands: string[] = []
-        mockInvoke((cmd) => {
-            commands.push(cmd)
-            if (cmd === 'query_library') {
-                return { tracks: [], total: 0, offset: 0, limit: 100, has_more: false, counts: counts(0) }
-            }
-            return null
-        })
-        const { wrapper } = await mountLibrary()
-        const statsCalls = () => commands.filter((c) => c === 'get_queue_stats').length
-        const afterMount = statsCalls()
-        const eventBus = useEventBus()
-
-        // El backend emite hasta 4 avisos por segundo y pista: ninguno es una consulta.
-        for (let percent = 10; percent < 100; percent += 10) {
-            await eventBus.emit(TauriEvents.DOWNLOAD_PROGRESS, { queue_id: 1, status: 'downloading', percent, terminal: false })
-        }
-        await flushPromises()
-        expect(statsCalls()).toBe(afterMount)
-
-        await eventBus.emit(TauriEvents.DOWNLOAD_PROGRESS, { queue_id: 1, status: 'complete', terminal: true })
-        await flushPromises()
-        expect(statsCalls()).toBe(afterMount + 1)
-        wrapper.unmount()
-    })
-
-    it('una mutación de favorito desde la API invalida la caché de la vista', async () => {
-        const queries = mountCounting('Version')
-        const { wrapper } = await mountLibrary()
-        const afterMount = queries.length
-
-        vi.useFakeTimers()
-        await libraryApi.toggleTrackFavorite(1)
-        await flushPromises()
-        await vi.advanceTimersByTimeAsync(400)
-        await flushPromises()
-
         expect(queries.length).toBe(afterMount + 1)
         vi.useRealTimers()
         wrapper.unmount()

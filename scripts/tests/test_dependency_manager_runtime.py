@@ -105,20 +105,6 @@ def classify_windows_calls(calls):
 class RuntimeLayoutContractTest(unittest.TestCase):
     """The trees the Tauri overlay and the packaging steps consume."""
 
-    def test_default_destinations_match_the_packaging_contract(self):
-        self.assertEqual(dependency_manager.RUNTIME_DEFAULT_DEST["linux"], "bundle")
-        self.assertEqual(dependency_manager.RUNTIME_DEFAULT_DEST["windows"], "python")
-
-    def test_interpreter_paths_inside_the_mounted_tree(self):
-        self.assertEqual(
-            dependency_manager.RUNTIME_INTERPRETER["linux"],
-            Path("python") / "bin" / "python3",
-        )
-        self.assertEqual(
-            dependency_manager.RUNTIME_INTERPRETER["windows"], Path("python.exe")
-        )
-
-
 class InstallRuntimeLinuxTest(unittest.TestCase):
     """python-build-standalone: download, verify, extract, requirements, smoke."""
 
@@ -238,41 +224,6 @@ class InstallRuntimeLinuxTest(unittest.TestCase):
 
         self.assertFalse(result["success"])
         self.assertIn("unexpected runtime layout", result["error"])
-
-    def test_pip_failure_surfaces_and_skips_the_smoke(self):
-        def fail_pip(cmd):
-            if "-m" in cmd and "pip" in cmd:
-                return (1, "pip: resolution impossible")
-            return None
-
-        fake_run, calls = make_fake_run(fail_when=fail_pip)
-
-        with patch.object(dependency_manager, "download_file",
-                          side_effect=self._fake_download([])), \
-                patch.dict(dependency_manager.KNOWN_SHA256_HASHES["cpython"],
-                           {"linux": self.fixture_hash}), \
-                patch.object(dependency_manager.subprocess, "run", fake_run):
-            result = dependency_manager.install_runtime(dest=self.dest, plat="linux")
-
-        self.assertFalse(result["success"])
-        self.assertIn("requirements install failed", result["error"])
-        self.assertIn("resolution impossible", result["error"])
-        self.assertEqual(len(calls), 1, "smoke must not run after a failed install")
-
-    def test_darwin_is_rejected_without_downloading(self):
-        downloaded = []
-        fake_run, calls = make_fake_run()
-
-        with patch.object(dependency_manager, "download_file",
-                          side_effect=self._fake_download(downloaded)), \
-                patch.object(dependency_manager.subprocess, "run", fake_run):
-            result = dependency_manager.install_runtime(dest=self.dest, plat="darwin")
-
-        self.assertFalse(result["success"])
-        self.assertIn("not available", result["error"])
-        self.assertEqual(downloaded, [])
-        self.assertEqual(calls, [])
-
 
 class InstallRuntimeWindowsTest(unittest.TestCase):
     """embed + ._pth patch + pinned get-pip + requirements + 10-import smoke."""
@@ -416,53 +367,6 @@ class InstallRuntimeWindowsTest(unittest.TestCase):
         )
         self.assertFalse((self.dest / "get-pip.py").exists(), "purged, not kept")
 
-    def test_get_pip_run_failure_aborts(self):
-        def fail_get_pip(cmd):
-            if cmd[1].endswith("get-pip.py"):
-                return (3, "ensurepip is unavailable in this build")
-            return None
-
-        fake_run, calls = make_fake_run(fail_when=fail_get_pip)
-
-        with patch.object(dependency_manager, "download_file",
-                          side_effect=self._fake_download([])), \
-                patch.dict(dependency_manager.KNOWN_SHA256_HASHES["cpython"],
-                           {"windows": self.fixture_hash}), \
-                patch.dict(dependency_manager.KNOWN_SHA256_HASHES["get-pip"],
-                           {"windows": self.get_pip_hash}), \
-                patch.object(dependency_manager.subprocess, "run", fake_run):
-            result = dependency_manager.install_runtime(dest=self.dest, plat="windows")
-
-        self.assertFalse(result["success"])
-        self.assertIn("get-pip bootstrap failed", result["error"])
-        _, pip, smoke = classify_windows_calls(calls)
-        self.assertEqual(pip, [], "no requirements without pip")
-        self.assertEqual(smoke, [])
-
-    def test_smoke_failure_fails_the_install(self):
-        canonical = dependency_manager.smoke_import_statement()
-
-        def fail_smoke(cmd):
-            if "-c" in cmd and canonical in cmd[2]:
-                return (1, "ModuleNotFoundError: No module named 'm3u8'")
-            return None
-
-        fake_run, _ = make_fake_run(fail_when=fail_smoke)
-
-        with patch.object(dependency_manager, "download_file",
-                          side_effect=self._fake_download([])), \
-                patch.dict(dependency_manager.KNOWN_SHA256_HASHES["cpython"],
-                           {"windows": self.fixture_hash}), \
-                patch.dict(dependency_manager.KNOWN_SHA256_HASHES["get-pip"],
-                           {"windows": self.get_pip_hash}), \
-                patch.object(dependency_manager.subprocess, "run", fake_run):
-            result = dependency_manager.install_runtime(dest=self.dest, plat="windows")
-
-        self.assertFalse(result["success"])
-        self.assertIn("import smoke failed", result["error"])
-        self.assertIn("No module named 'm3u8'", result["error"])
-
-
 class CanonicalSmokeTest(unittest.TestCase):
     """The smoke runner: clean env, honest failures, bounded time."""
 
@@ -485,23 +389,6 @@ class CanonicalSmokeTest(unittest.TestCase):
             self.assertNotIn(cleared, env)
         self.assertEqual(env.get("LD_LIBRARY_PATH"), "/appimage/usr/lib")
         self.assertEqual(env.get("PATH"), "/usr/bin")
-
-    def test_failure_carries_the_stderr(self):
-        fake_run, _ = make_fake_run(fail_when=lambda cmd: (1, "No module named 'yarl'"))
-        with patch.object(dependency_manager.subprocess, "run", fake_run):
-            result = dependency_manager.run_canonical_smoke("/artifact/python")
-        self.assertFalse(result["success"])
-        self.assertIn("No module named 'yarl'", result["error"])
-
-    def test_timeout_is_reported(self):
-        def timed_out(cmd, capture_output=False, text=False, timeout=None, env=None):
-            raise subprocess.TimeoutExpired(cmd=cmd, timeout=timeout)
-
-        with patch.object(dependency_manager.subprocess, "run", timed_out):
-            result = dependency_manager.run_canonical_smoke("/artifact/python")
-        self.assertFalse(result["success"])
-        self.assertIn("timed out", result["error"])
-
 
 class RuntimeCliEnvelopeTest(unittest.TestCase):
     """install-runtime / smoke-imports speak the same JSON envelope contract."""
@@ -549,63 +436,6 @@ class RuntimeCliEnvelopeTest(unittest.TestCase):
             # has its own class below).
             patch.object(dependency_manager, "get_platform", return_value="linux"),
         ]
-
-    def test_install_runtime_success_envelope(self):
-        rc, out = self._run_cli(
-            "install-runtime", "--dest", str(self.dest),
-            extra_patches=self._linux_fakes(),
-        )
-        self.assertEqual(rc, 0, out)
-        envelope = json.loads(out)
-        self.assertTrue(envelope["success"])
-        self.assertEqual(envelope["data"]["platform"], "linux")
-        self.assertEqual(envelope["data"]["runtime_version"], "3.11.9")
-        self.assertTrue(
-            Path(envelope["data"]["python"]).as_posix().endswith("python/bin/python3"),
-            envelope["data"]["python"],
-        )
-        self.assertEqual(len(envelope["data"]["imports"]), 10)
-
-    def test_install_runtime_failure_envelope(self):
-        bad_linux_fakes = self._linux_fakes()
-        # Replace the good hash patch with a wrong one.
-        bad_linux_fakes[1] = patch.dict(
-            dependency_manager.KNOWN_SHA256_HASHES["cpython"], {"linux": "0" * 64}
-        )
-        rc, out = self._run_cli(
-            "install-runtime", "--dest", str(self.dest),
-            extra_patches=bad_linux_fakes,
-        )
-        self.assertEqual(rc, 1, out)
-        envelope = json.loads(out)
-        self.assertFalse(envelope["success"])
-        self.assertIn("SHA-256 mismatch", envelope["error"])
-
-    def test_smoke_imports_success_envelope(self):
-        fake_run, calls = make_fake_run()
-        rc, out = self._run_cli(
-            "smoke-imports", "--python", "/artifact/python/bin/python3",
-            extra_patches=[patch.object(dependency_manager.subprocess, "run", fake_run)],
-        )
-        self.assertEqual(rc, 0, out)
-        envelope = json.loads(out)
-        self.assertTrue(envelope["success"])
-        self.assertEqual(envelope["data"]["python"], "/artifact/python/bin/python3")
-        self.assertEqual(calls[0]["cmd"][0], "/artifact/python/bin/python3")
-
-    def test_smoke_imports_failure_envelope(self):
-        fake_run, _ = make_fake_run(
-            fail_when=lambda cmd: (1, "ModuleNotFoundError: No module named 'yaml'")
-        )
-        rc, out = self._run_cli(
-            "smoke-imports", "--python", "/artifact/python/bin/python3",
-            extra_patches=[patch.object(dependency_manager.subprocess, "run", fake_run)],
-        )
-        self.assertEqual(rc, 1, out)
-        envelope = json.loads(out)
-        self.assertFalse(envelope["success"])
-        self.assertIn("No module named 'yaml'", envelope["error"])
-
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

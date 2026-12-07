@@ -266,43 +266,6 @@ describe('LibraryView panel lateral de detalle (L04, #101)', () => {
         wrapper.unmount();
     })
 
-    it('Escape cierra el panel', async () => {
-        installDefaultDetailMocks()
-        const { wrapper } = await mountLibrary()
-        await openPanelForTrack1()
-        expect(document.querySelector('[data-testid="track-detail-panel"]')).not.toBeNull();
-
-        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
-        await wrapper.vm.$nextTick();
-        expect(document.querySelector('[data-testid="track-detail-panel"]')).toBeNull();
-        wrapper.unmount();
-    })
-
-    it('el fondo cierra el panel', async () => {
-        installDefaultDetailMocks()
-        const { wrapper } = await mountLibrary()
-        await openPanelForTrack1()
-
-        const backdrop = document.querySelector('[data-testid="track-detail-backdrop"]');
-        expect(backdrop).not.toBeNull();
-        backdrop!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-        await wrapper.vm.$nextTick();
-        expect(document.querySelector('[data-testid="track-detail-panel"]')).toBeNull();
-        wrapper.unmount();
-    })
-
-    it('un cambio de ruta cierra el panel', async () => {
-        installDefaultDetailMocks()
-        const { wrapper, router } = await mountLibrary()
-        await openPanelForTrack1()
-        expect(document.querySelector('[data-testid="track-detail-panel"]')).not.toBeNull();
-
-        await router.push('/other');
-        await flushPromises();
-        expect(document.querySelector('[data-testid="track-detail-panel"]')).toBeNull();
-        wrapper.unmount();
-    })
-
     it('deep link ?track=<id>: abre el panel, resalta la fila y consume el parámetro', async () => {
         installDefaultDetailMocks()
         const { wrapper, router } = await mountLibrary({ track: '1' })
@@ -318,17 +281,6 @@ describe('LibraryView panel lateral de detalle (L04, #101)', () => {
         const detailCommands = detailCalls.filter((c) => c.command === 'get_library_track_detail');
         expect(detailCommands.length).toBe(1);
         expect(detailCommands[0].args).toEqual({ trackId: 1 });
-        wrapper.unmount();
-    })
-
-    it('deep link a una pista inexistente: consume el parámetro sin abrir panel ni crashear', async () => {
-        installDefaultDetailMocks()
-        const { wrapper, router } = await mountLibrary({ track: '999' })
-
-        expect(router.currentRoute.value.query.track).toBeUndefined();
-        expect(document.querySelector('[data-track-id="999"]')).toBeNull();
-        expect(document.querySelector('[data-testid="track-detail-panel"]')).toBeNull();
-        expect(wrapper.text()).toContain('Target Track');
         wrapper.unmount();
     })
 

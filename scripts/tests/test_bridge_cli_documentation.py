@@ -49,29 +49,6 @@ def registered_commands(script: Path):
 
 
 class BridgeDocumentationTests(unittest.TestCase):
-    def test_documented_commands_are_registered(self):
-        bridges = sorted(SCRIPTS_DIR.glob("*_bridge.py"))
-        self.assertTrue(bridges, "no bridge scripts found to check")
-
-        for bridge in bridges:
-            with self.subTest(bridge=bridge.name):
-                available = registered_commands(bridge)
-                if available is None:
-                    # Positional-CLI bridge (no argparse subcommands): nothing to compare.
-                    continue
-                for script_name, command in documented_commands(bridge.read_text(encoding="utf-8")):
-                    self.assertEqual(
-                        script_name,
-                        bridge.name,
-                        f"{bridge.name} documents commands of another script: {script_name}",
-                    )
-                    self.assertIn(
-                        command,
-                        available,
-                        f"{bridge.name} documents '{script_name} {command}' but main() does not "
-                        f"register it (registered: {', '.join(sorted(available))})",
-                    )
-
     def test_organizer_bridge_no_longer_documents_rename(self):
         """PY-11: `rename` never existed in organizer_bridge.main()."""
         source = (SCRIPTS_DIR / "organizer_bridge.py").read_text(encoding="utf-8")

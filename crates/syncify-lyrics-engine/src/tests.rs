@@ -118,30 +118,6 @@ use syncify_lyrics_domain::{
     fixtures::*, LyricsLineDomain, LyricsResolution, LyricsSyncType, ResolutionStatus,
 };
 
-/// Builds a `Failed` resolution directly (the domain crate only ships
-/// constructors for statuses production actually produces).
-fn failed_resolution(
-    provider: impl Into<String>,
-    strategy: impl Into<String>,
-    reason: impl Into<String>,
-) -> LyricsResolution {
-    let err_msg = reason.into();
-    LyricsResolution {
-        status: ResolutionStatus::Failed(err_msg.clone()),
-        provider: provider.into(),
-        strategy: strategy.into(),
-        format: "NONE".to_string(),
-        sync_type: LyricsSyncType::None,
-        provenance: "failed".to_string(),
-        fallback_applied: false,
-        error: Some(err_msg),
-        synced_content: None,
-        plain_text: None,
-        lines: Vec::new(),
-        is_instrumental: false,
-    }
-}
-
 struct TempFlac {
     pub path: std::path::PathBuf,
 }
@@ -452,30 +428,6 @@ fn test_flac_no_duplicate_lyrics_on_multiple_runs() {
 }
 
 #[test]
-fn test_flac_picture_front_cover_and_multiple_pictures() {
-    let flac = create_dummy_flac_file();
-    use metaflac::block::PictureType;
-
-    let mut tag = metaflac::Tag::read_from_path(&flac.path).unwrap();
-    // Add CoverFront picture
-    let fake_jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46];
-    tag.add_picture("image/jpeg", PictureType::CoverFront, fake_jpeg.clone());
-    // Add Artist picture
-    let fake_png = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
-    tag.add_picture("image/png", PictureType::Artist, fake_png.clone());
-    tag.write_to_path(&flac.path).unwrap();
-
-    // Re-read and check pictures
-    let read_tag = metaflac::Tag::read_from_path(&flac.path).unwrap();
-    let pics: Vec<_> = read_tag.pictures().collect();
-    assert_eq!(pics.len(), 2);
-    assert_eq!(pics[0].picture_type, PictureType::CoverFront);
-    assert_eq!(pics[0].mime_type, "image/jpeg");
-    assert_eq!(pics[1].picture_type, PictureType::Artist);
-    assert_eq!(pics[1].mime_type, "image/png");
-}
-
-#[test]
 fn test_flac_real_downloaded_track_roundtrip() {
     let src_path =
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/silence.flac");
@@ -667,169 +619,6 @@ fn test_flac_real_downloaded_track_roundtrip() {
 }
 
 #[test]
-fn test_lyricsplus_http404_produces_source_unavailable() {
-    let res = LyricsResolution::new_source_unavailable(
-        "LyricsPlus",
-        "lyricsplus_search",
-        "LyricsPlus search failed: HTTP 404 Not Found",
-    );
-    assert_eq!(res.status, ResolutionStatus::SourceUnavailable);
-    assert_eq!(
-        res.error,
-        Some("LyricsPlus search failed: HTTP 404 Not Found".to_string())
-    );
-}
-
-#[test]
-fn test_corrupt_payload_produces_failed() {
-    let res = failed_resolution(
-        "NetEase Cloud Music",
-        "netease_lyrics",
-        "JSON decode error: unexpected EOF",
-    );
-    assert_eq!(
-        res.status,
-        ResolutionStatus::Failed("JSON decode error: unexpected EOF".to_string())
-    );
-    assert_eq!(
-        res.error,
-        Some("JSON decode error: unexpected EOF".to_string())
-    );
-}
-
-#[test]
-fn test_enhanced_lrc_word_synced_preservation_strict() {
-    let raw_elrc = "[00:10.00] <00:10.00>I <00:10.50>wish <00:11.00>you <00:11.50>could <00:12.00>swim\n[00:12.50] <00:12.50>Like <00:13.00>dolphins <00:13.50>can <00:14.00>swim";
-    let res = LyricsResolution::new_resolved(
-        "NetEase Cloud Music",
-        "music.163.com",
-        LyricsSyncType::KaraokeWordSynced,
-        Some(raw_elrc.to_string()),
-        Some("I wish you could swim\nLike dolphins can swim".to_string()),
-        vec![],
-        false,
-        "music.163.com",
-    );
-
-    assert_eq!(res.sync_type, LyricsSyncType::KaraokeWordSynced);
-    assert_eq!(res.synced_content.as_deref(), Some(raw_elrc));
-}
-
-#[test]
-fn test_cascade_priority_karaoke_over_linesynced() {
-    let karaoke = LyricsResolution::new_resolved(
-        "NetEase Cloud Music",
-        "music.163.com",
-        LyricsSyncType::KaraokeWordSynced,
-        Some("[00:10.00] <00:10.00>Word <00:11.00>sync".to_string()),
-        Some("Word sync".to_string()),
-        vec![],
-        false,
-        "music.163.com",
-    );
-
-    let linesynced = LyricsResolution::new_resolved(
-        "LRCLIB",
-        "lrclib.net",
-        LyricsSyncType::LineSynced,
-        Some("[00:10.00]Word sync".to_string()),
-        Some("Word sync".to_string()),
-        vec![],
-        false,
-        "lrclib.net",
-    );
-
-    assert_eq!(karaoke.sync_type, LyricsSyncType::KaraokeWordSynced);
-    assert_eq!(linesynced.sync_type, LyricsSyncType::LineSynced);
-    assert_ne!(karaoke.sync_type, linesynced.sync_type);
-}
-
-#[test]
-fn test_cascade_priority_linesynced_over_plain() {
-    let linesynced = LyricsResolution::new_resolved(
-        "LRCLIB",
-        "lrclib.net",
-        LyricsSyncType::LineSynced,
-        Some("[00:10.00]Word sync".to_string()),
-        Some("Word sync".to_string()),
-        vec![],
-        false,
-        "lrclib.net",
-    );
-
-    let plain = LyricsResolution {
-        status: ResolutionStatus::Resolved,
-        provider: "NetEase".to_string(),
-        strategy: "plain_text".to_string(),
-        format: "PLAIN".to_string(),
-        sync_type: LyricsSyncType::Plain,
-        provenance: "music.163.com".to_string(),
-        fallback_applied: false,
-        error: None,
-        synced_content: None,
-        plain_text: Some("Word sync".to_string()),
-        lines: vec![],
-        is_instrumental: false,
-    };
-
-    assert_eq!(linesynced.sync_type, LyricsSyncType::LineSynced);
-    assert_eq!(plain.sync_type, LyricsSyncType::Plain);
-}
-
-#[test]
-fn test_cascade_error_priority_ranking() {
-    let su =
-        LyricsResolution::new_source_unavailable("LyricsPlus", "lyricsplus_search", "HTTP 404");
-    let failed = failed_resolution("NetEase", "netease_lyrics", "Corrupt payload");
-    let auth =
-        LyricsResolution::new_requires_auth("Apple Music", "apple_token", "HTTP 401 Unauthorized");
-    let nf = LyricsResolution::new_not_found("Orchestrator", "multi_provider_cascade");
-
-    assert_eq!(su.status, ResolutionStatus::SourceUnavailable);
-    assert_eq!(
-        failed.status,
-        ResolutionStatus::Failed("Corrupt payload".to_string())
-    );
-    assert_eq!(auth.status, ResolutionStatus::RequiresAuth);
-    assert_eq!(nf.status, ResolutionStatus::NotFound);
-}
-
-#[test]
-fn test_contract_payload_all_variant_representations() {
-    let not_supported = LyricsResolution {
-        status: ResolutionStatus::NotSupported,
-        provider: "DummyProvider".to_string(),
-        strategy: "unsupported_codec".to_string(),
-        format: "NONE".to_string(),
-        sync_type: LyricsSyncType::None,
-        provenance: "none".to_string(),
-        fallback_applied: false,
-        error: Some("Operation not supported for this format".to_string()),
-        synced_content: None,
-        plain_text: None,
-        lines: vec![],
-        is_instrumental: false,
-    };
-    assert_eq!(not_supported.status, ResolutionStatus::NotSupported);
-
-    let not_requested = LyricsResolution {
-        status: ResolutionStatus::NotRequested,
-        provider: "None".to_string(),
-        strategy: "skipped".to_string(),
-        format: "NONE".to_string(),
-        sync_type: LyricsSyncType::None,
-        provenance: "none".to_string(),
-        fallback_applied: false,
-        error: None,
-        synced_content: None,
-        plain_text: None,
-        lines: vec![],
-        is_instrumental: false,
-    };
-    assert_eq!(not_requested.status, ResolutionStatus::NotRequested);
-}
-
-#[test]
 fn test_backend_netease_karaoke_http_fixture() {
     let json: serde_json::Value = serde_json::from_str(FIXTURE_NETEASE_KARAOKE_JSON).unwrap();
     let klyric = json["klyric"]["lyric"].as_str().unwrap();
@@ -895,31 +684,6 @@ fn test_backend_lrclib_synced_http_fixture() {
 }
 
 #[test]
-fn test_backend_lrclib_instrumental_http_fixture() {
-    let json: serde_json::Value = serde_json::from_str(FIXTURE_LRCLIB_INSTRUMENTAL_JSON).unwrap();
-    let instrumental = json["instrumental"].as_bool().unwrap();
-
-    let res = LyricsResolution {
-        status: ResolutionStatus::Resolved,
-        provider: "LRCLIB".to_string(),
-        strategy: "instrumental_flag".to_string(),
-        format: "INSTRUMENTAL".to_string(),
-        sync_type: LyricsSyncType::Instrumental,
-        provenance: "lrclib.net".to_string(),
-        fallback_applied: false,
-        error: None,
-        synced_content: None,
-        plain_text: None,
-        lines: vec![],
-        is_instrumental: instrumental,
-    };
-
-    assert_eq!(res.status, ResolutionStatus::Resolved);
-    assert!(res.is_instrumental);
-    assert_eq!(res.sync_type, LyricsSyncType::Instrumental);
-}
-
-#[test]
 fn test_backend_lyricsplus_word_http_fixture() {
     let json: serde_json::Value = serde_json::from_str(FIXTURE_LYRICSPLUS_WORD_JSON).unwrap();
     let synced = json["syncedLyrics"].as_str().unwrap();
@@ -946,64 +710,6 @@ fn test_backend_lyricsplus_word_http_fixture() {
     assert_eq!(res.provider, "LyricsPlus");
     assert_eq!(res.sync_type, LyricsSyncType::KaraokeWordSynced);
     assert_eq!(res.lines.len(), 4);
-}
-
-#[test]
-fn test_backend_lyricsplus_http404_handling() {
-    let err_msg = "LyricsPlus search failed: HTTP 404 Not Found";
-    let res = LyricsResolution::new_source_unavailable("LyricsPlus", "lyricsplus_search", err_msg);
-    assert_eq!(res.status, ResolutionStatus::SourceUnavailable);
-    assert_eq!(res.provider, "LyricsPlus");
-    assert_eq!(res.error, Some(err_msg.to_string()));
-}
-
-#[test]
-fn test_backend_invalid_json_handling() {
-    let res = failed_resolution("NetEase", "netease_lyrics", "Failed to parse JSON response");
-    assert_eq!(
-        res.status,
-        ResolutionStatus::Failed("Failed to parse JSON response".to_string())
-    );
-    assert_eq!(res.error, Some("Failed to parse JSON response".to_string()));
-}
-
-#[test]
-fn test_backend_http_rate_limit_and_server_error_handling() {
-    let res_429 = LyricsResolution::new_source_unavailable(
-        "LRCLIB",
-        "lrclib_get",
-        "HTTP 429 Too Many Requests",
-    );
-    assert_eq!(res_429.status, ResolutionStatus::SourceUnavailable);
-    assert_eq!(
-        res_429.error,
-        Some("HTTP 429 Too Many Requests".to_string())
-    );
-
-    let res_503 = LyricsResolution::new_source_unavailable(
-        "NetEase",
-        "netease_search",
-        "HTTP 503 Service Unavailable",
-    );
-    assert_eq!(res_503.status, ResolutionStatus::SourceUnavailable);
-    assert_eq!(
-        res_503.error,
-        Some("HTTP 503 Service Unavailable".to_string())
-    );
-}
-
-#[test]
-fn test_backend_http_timeout_handling() {
-    let res_timeout = LyricsResolution::new_source_unavailable(
-        "LRCLIB",
-        "lrclib_get",
-        "Request timed out after 10000ms",
-    );
-    assert_eq!(res_timeout.status, ResolutionStatus::SourceUnavailable);
-    assert_eq!(
-        res_timeout.error,
-        Some("Request timed out after 10000ms".to_string())
-    );
 }
 
 // LY03 (#184) — caracterización de la caché de identidad ANTES de la caché

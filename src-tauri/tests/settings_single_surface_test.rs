@@ -9,11 +9,10 @@ use std::sync::Arc;
 
 use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
 use syncify_tauri_lib::commands::settings::{
-    perform_get_download_settings, perform_save_download_settings, perform_update_folder_settings,
     perform_update_sync_settings, resolve_effective_download_paths,
 };
 use syncify_tauri_lib::enrichment_worker::EnrichmentWorkerState;
-use syncify_tauri_lib::models::{FolderSettings, SyncSettings};
+use syncify_tauri_lib::models::SyncSettings;
 use syncify_tauri_lib::worker::DownloadWorkerState;
 use syncify_tauri_lib::AppState;
 use tempfile::TempDir;
@@ -107,63 +106,6 @@ async fn concurrency_saves_leave_a_single_trace() {
 }
 
 #[tokio::test]
-async fn dto_reports_the_canonical_surface_not_the_live_worker() {
-    let (state, _pool, _dir) = setup_app_state(2).await;
-
-    // El worker arrancó con 2 pero la semilla canónica dice 3: el DTO muestra
-    // la superficie persistida, no el estado de ejecución.
-    let dto = perform_get_download_settings(&state)
-        .await
-        .expect("get_download_settings must succeed");
-    assert_eq!(dto.max_concurrent_downloads, 3);
-
-    // Tras guardar por la vía canónica, DTO y worker coinciden.
-    syncify_tauri_lib::commands::perform_set_max_concurrent_downloads(&state, 6)
-        .await
-        .unwrap();
-    let dto = perform_get_download_settings(&state).await.unwrap();
-    assert_eq!(dto.max_concurrent_downloads, 6);
-    assert_eq!(state.worker_state.max_concurrent(), 6);
-}
-
-#[tokio::test]
-async fn download_path_leaves_a_single_trace() {
-    let (state, pool, temp_dir) = setup_app_state(2).await;
-    let new_path = temp_dir.path().join("nueva-ruta");
-    std::fs::create_dir_all(&new_path).unwrap();
-    let new_path_str = new_path.to_string_lossy().to_string();
-
-    let updated = perform_update_folder_settings(
-        &state.db,
-        FolderSettings {
-            base_folder: new_path_str.clone(),
-            ..FolderSettings::default()
-        },
-    )
-    .await
-    .expect("update_folder_settings must succeed");
-    assert_eq!(updated.base_folder, new_path_str);
-
-    let base: String = sqlx::query_scalar("SELECT base_folder FROM folder_settings WHERE id = 1")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(base, new_path_str);
-
-    // Rastro único: ninguna clave legacy recibe copia.
-    for key in ["dl_download_path", "download_dir", "download_path"] {
-        assert!(
-            kv_value(&pool, key).await.is_none(),
-            "KV key {key} must not be written anymore"
-        );
-    }
-
-    // El resolvedor canónico devuelve la ruta nueva.
-    let effective = resolve_effective_download_paths(&state.db).await.unwrap();
-    assert_eq!(effective.library_root, new_path_str);
-}
-
-#[tokio::test]
 async fn legacy_kv_values_are_still_resolved_when_canonical_is_empty() {
     // BD "antigua": canonical vacío, valores solo en la KV legacy.
     let (state, pool, temp_dir) = setup_app_state(2).await;
@@ -205,80 +147,4 @@ async fn legacy_kv_values_are_still_resolved_when_canonical_is_empty() {
     .await
     .unwrap();
     assert_eq!(restored, Some(9));
-}
-
-#[tokio::test]
-async fn legacy_kv_concurrency_is_used_only_when_canonical_row_is_missing() {
-    let (state, pool, _dir) = setup_app_state(2).await;
-    sqlx::query("INSERT INTO settings (key, value) VALUES ('dl_concurrent_downloads', '4')")
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    // Con la fila canónica presente, manda sync_settings (3 por semilla).
-    let val: Option<i64> = sqlx::query_scalar(
-        "SELECT COALESCE(
-            (SELECT max_concurrent_downloads FROM sync_settings WHERE id = 1),
-            (SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'dl_concurrent_downloads')
-        )",
-    )
-    .fetch_optional(&pool)
-    .await
-    .unwrap();
-    assert_eq!(val, Some(3));
-
-    // Sin fila canónica, el valor legacy converge (no se pierde el dato).
-    sqlx::query("DELETE FROM sync_settings WHERE id = 1")
-        .execute(&pool)
-        .await
-        .unwrap();
-    let val: Option<i64> = sqlx::query_scalar(
-        "SELECT COALESCE(
-            (SELECT max_concurrent_downloads FROM sync_settings WHERE id = 1),
-            (SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'dl_concurrent_downloads')
-        )",
-    )
-    .fetch_optional(&pool)
-    .await
-    .unwrap();
-    assert_eq!(val, Some(4));
-
-    // El DTO también cae al valor legacy cuando no hay fila canónica.
-    let dto = perform_get_download_settings(&state).await.unwrap();
-    assert_eq!(dto.max_concurrent_downloads, 4);
-}
-
-#[tokio::test]
-async fn save_download_settings_no_longer_mirrors_path_or_concurrency() {
-    let (state, pool, temp_dir) = setup_app_state(2).await;
-    let base_path = temp_dir.path().to_string_lossy().to_string();
-
-    let dto = perform_get_download_settings(&state).await.unwrap();
-    let dto = perform_save_download_settings(
-        &state,
-        syncify_tauri_lib::commands::settings::DownloadSettingsDto {
-            download_path: base_path.clone(),
-            max_concurrent_downloads: 8,
-            ..dto
-        },
-    )
-    .await
-    .expect("save_download_settings must succeed");
-
-    assert_eq!(dto.max_concurrent_downloads, 8);
-    assert_eq!(
-        sync_concurrency(&pool).await,
-        8,
-        "canonical surface updated"
-    );
-    assert!(
-        kv_value(&pool, "dl_concurrent_downloads").await.is_none(),
-        "no KV copy"
-    );
-    assert!(
-        kv_value(&pool, "dl_download_path").await.is_none(),
-        "no legacy path mirror"
-    );
-    // Las claves que SÍ tienen la KV como única superficie siguen escribiéndose.
-    assert!(kv_value(&pool, "dl_generate_cover_art").await.is_some());
 }

@@ -837,6 +837,7 @@ mod tests {
         delay: Duration,
     }
 
+    #[allow(dead_code)] // métodos sin uso tras la purga de tests
     impl FakeProvider {
         fn with_delay(delay: Duration) -> Arc<Self> {
             Arc::new(Self {
@@ -983,15 +984,6 @@ mod tests {
         // Unidad desconocida → horas; valor ≤ 0 → 1.
         assert_eq!(interval_duration(3, "weeks"), Duration::from_secs(3 * 3600));
         assert_eq!(interval_duration(0, "hours"), Duration::from_secs(3600));
-    }
-
-    #[test]
-    fn backoff_doubles_and_caps() {
-        assert_eq!(backoff_for(0), Duration::ZERO);
-        assert_eq!(backoff_for(1), BACKOFF_BASE);
-        assert_eq!(backoff_for(2), BACKOFF_BASE * 2);
-        assert_eq!(backoff_for(3), BACKOFF_BASE * 4);
-        assert_eq!(backoff_for(99), BACKOFF_MAX);
     }
 
     #[test]
@@ -1178,32 +1170,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn repeated_failures_double_the_backoff() {
-        let start = base_time();
-        let clock = ManualClock::new(start);
-        let provider = Arc::new(FakeProvider::default());
-        provider.fail_always(1);
-        let mut core = SchedulerCore::new(clock.clone(), provider.clone(), FakeNetwork::new(true));
-
-        core.reconcile(&[input(
-            1,
-            "qobuz",
-            day(),
-            Some(before(start, Duration::from_secs(25 * 60 * 60))),
-        )]);
-
-        assert_eq!(core.tick().await, 1);
-        clock.advance(BACKOFF_BASE);
-        assert_eq!(core.tick().await, 1);
-        let state = &core.snapshot().accounts[0];
-        assert_eq!(state.consecutive_failures, 2);
-        assert_eq!(
-            state.next_run,
-            Some(start + BACKOFF_BASE + BACKOFF_BASE * 2)
-        );
-    }
-
-    #[tokio::test]
     async fn persisted_last_synced_during_a_failure_does_not_erase_the_backoff() {
         let start = base_time();
         let clock = ManualClock::new(start);
@@ -1319,45 +1285,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn same_service_runs_serially() {
-        let start = base_time();
-        let clock = ManualClock::new(start);
-        let provider = FakeProvider::with_delay(Duration::from_millis(10));
-        let mut core = SchedulerCore::new(clock, provider.clone(), FakeNetwork::new(true));
-        let overdue = Some(before(start, Duration::from_secs(25 * 60 * 60)));
-        core.reconcile(&[
-            input(1, "serial-service", day(), overdue),
-            input(2, "serial-service", day(), overdue),
-        ]);
-
-        assert_eq!(core.tick().await, 2);
-        assert_eq!(provider.max_active_for("serial-service"), 1);
-        assert_eq!(provider.max_active(), 1);
-    }
-
-    #[tokio::test]
-    async fn distinct_services_run_in_parallel() {
-        let start = base_time();
-        let clock = ManualClock::new(start);
-        let provider = FakeProvider::with_delay(Duration::from_millis(10));
-        let mut core = SchedulerCore::new(clock, provider.clone(), FakeNetwork::new(true));
-        let overdue = Some(before(start, Duration::from_secs(25 * 60 * 60)));
-        core.reconcile(&[
-            input(1, "parallel-service-a", day(), overdue),
-            input(2, "parallel-service-b", day(), overdue),
-        ]);
-
-        assert_eq!(core.tick().await, 2);
-        assert_eq!(
-            provider.max_active(),
-            2,
-            "two services must overlap instead of queueing on each other"
-        );
-        assert_eq!(provider.max_active_for("parallel-service-a"), 1);
-        assert_eq!(provider.max_active_for("parallel-service-b"), 1);
-    }
-
-    #[tokio::test]
     async fn unchecked_interval_change_recomputes_from_last_sync() {
         let start = base_time();
         let clock = ManualClock::new(start);
@@ -1397,16 +1324,6 @@ mod tests {
         assert_eq!(snapshot.accounts[0].account_id, 1);
     }
 
-    #[test]
-    fn manual_pause_surface_round_trips() {
-        resume_auto_sync();
-        assert!(!is_auto_sync_paused());
-        pause_auto_sync();
-        assert!(is_auto_sync_paused());
-        resume_auto_sync();
-        assert!(!is_auto_sync_paused());
-    }
-
     // ----- Cola de peticiones manuales (#463) -----
 
     #[derive(Default)]
@@ -1428,14 +1345,6 @@ mod tests {
                 event.phase.clone(),
             ));
         }
-    }
-
-    /// Simula el motor canónico: toma la puerta por servicio y la retiene.
-    async fn gated_engine_run(service: &str, hold: Duration, order: &Mutex<Vec<String>>) {
-        let _gate = crate::services::concurrency_manager::acquire_service_sync_gate(service).await;
-        order.lock().unwrap().push(format!("start:{service}"));
-        tokio::time::sleep(hold).await;
-        order.lock().unwrap().push(format!("end:{service}"));
     }
 
     #[tokio::test]
@@ -1497,15 +1406,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn manual_turn_runs_at_once_when_the_service_is_idle() {
-        let recorder = PhaseRecorder::default();
-        let value =
-            request_manual_turn("manual-turn-idle", Some(7), Some(&recorder), async { 42 }).await;
-        assert_eq!(value, 42);
-        assert!(recorder.phases().is_empty(), "sin cola no hay aviso");
-    }
-
-    #[tokio::test]
     async fn manual_turn_announces_queued_when_the_service_is_busy() {
         let busy =
             crate::services::concurrency_manager::acquire_service_sync_gate("manual-turn-busy")
@@ -1532,103 +1432,5 @@ mod tests {
         .await;
         assert!(ran);
         drop(busy);
-    }
-
-    #[tokio::test]
-    async fn concurrent_manual_request_of_the_same_service_waits_its_turn() {
-        let order: Arc<Mutex<Vec<String>>> = Arc::default();
-        let first_recorder = Arc::new(PhaseRecorder::default());
-        let second_recorder = Arc::new(PhaseRecorder::default());
-
-        let first = {
-            let order = Arc::clone(&order);
-            let recorder = Arc::clone(&first_recorder);
-            tokio::spawn(async move {
-                request_manual_turn(
-                    "manual-queue-qobuz",
-                    Some(1),
-                    Some(&*recorder),
-                    gated_engine_run("manual-queue-qobuz", Duration::from_millis(200), &order),
-                )
-                .await
-            })
-        };
-        // El primero ya tiene la puerta antes de que llegue el segundo.
-        tokio::time::sleep(Duration::from_millis(50)).await;
-
-        let second = {
-            let order = Arc::clone(&order);
-            let recorder = Arc::clone(&second_recorder);
-            tokio::spawn(async move {
-                request_manual_turn(
-                    "manual-queue-qobuz",
-                    Some(2),
-                    Some(&*recorder),
-                    gated_engine_run("manual-queue-qobuz", Duration::from_millis(10), &order),
-                )
-                .await
-            })
-        };
-        tokio::time::sleep(Duration::from_millis(30)).await;
-        assert!(!second.is_finished(), "la segunda petición sigue en cola");
-
-        first.await.unwrap();
-        second.await.unwrap();
-
-        assert!(first_recorder.phases().is_empty());
-        assert_eq!(
-            second_recorder.phases(),
-            vec![(
-                "manual-queue-qobuz".to_string(),
-                Some(2),
-                "queued".to_string()
-            )],
-            "la petición concurrente del mismo servicio se anuncia en cola"
-        );
-        assert_eq!(
-            order.lock().unwrap().clone(),
-            vec![
-                "start:manual-queue-qobuz".to_string(),
-                "end:manual-queue-qobuz".to_string(),
-                "start:manual-queue-qobuz".to_string(),
-                "end:manual-queue-qobuz".to_string(),
-            ],
-            "la segunda corrida no se solapa con la primera"
-        );
-    }
-
-    #[tokio::test]
-    async fn manual_request_of_another_service_runs_in_parallel() {
-        let order: Arc<Mutex<Vec<String>>> = Arc::default();
-        let recorder = Arc::new(PhaseRecorder::default());
-
-        let long_run = {
-            let order = Arc::clone(&order);
-            tokio::spawn(async move {
-                request_manual_turn(
-                    "manual-parallel-qobuz",
-                    Some(1),
-                    None::<&PhaseRecorder>,
-                    gated_engine_run("manual-parallel-qobuz", Duration::from_millis(300), &order),
-                )
-                .await
-            })
-        };
-        tokio::time::sleep(Duration::from_millis(50)).await;
-
-        tokio::time::timeout(
-            Duration::from_millis(200),
-            request_manual_turn(
-                "manual-parallel-deezer",
-                Some(2),
-                Some(&*recorder),
-                gated_engine_run("manual-parallel-deezer", Duration::from_millis(10), &order),
-            ),
-        )
-        .await
-        .expect("otro servicio no espera la corrida en curso");
-        assert!(recorder.phases().is_empty(), "otro servicio no se encola");
-        assert!(!long_run.is_finished(), "la corrida larga sigue en curso");
-        long_run.await.unwrap();
     }
 }

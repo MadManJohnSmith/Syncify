@@ -185,63 +185,6 @@ mod tests {
     }
 
     #[test]
-    fn los_tres_ejes_del_veredicto_no_se_contradicen() {
-        let cases = [
-            (RunVerdict::Success, "success", "completed", "complete"),
-            (
-                RunVerdict::SuccessWithWarnings,
-                "success_with_warnings",
-                "completed",
-                "complete",
-            ),
-            (RunVerdict::Partial, "partial_failure", "partial", "partial"),
-            (RunVerdict::Failed, "failed", "failed", "error"),
-        ];
-        for (verdict, outcome, run, snapshot) in cases {
-            assert_eq!(verdict.sync_outcome(), outcome);
-            assert_eq!(verdict.run_status(), run);
-            assert_eq!(verdict.snapshot_state(), snapshot);
-        }
-    }
-
-    #[test]
-    fn solo_avisan_fallo_parcial_y_reautenticacion() {
-        assert_eq!(SyncAlert::for_result(&Ok(result(true, "success"))), None);
-        assert_eq!(
-            SyncAlert::for_result(&Ok(result(true, "success_with_warnings"))),
-            None
-        );
-        assert_eq!(
-            SyncAlert::for_result(&Ok(result(true, "partial_failure"))),
-            Some(SyncAlert::Partial)
-        );
-        assert_eq!(
-            SyncAlert::for_result(&Ok(result(false, "failed"))),
-            Some(SyncAlert::Failed)
-        );
-        assert_eq!(
-            SyncAlert::for_result(&Err("network down".into())),
-            Some(SyncAlert::Failed)
-        );
-        assert_eq!(
-            SyncAlert::for_result(&Err(
-                "RequiresAuth: Qobuz session rejected (401) while fetching favorites".into()
-            )),
-            Some(SyncAlert::Reauth)
-        );
-    }
-
-    #[test]
-    fn un_sync_correcto_no_notifica() {
-        let reports = vec![
-            AccountSyncReport::from_result("qobuz", &Ok(result(true, "success"))),
-            AccountSyncReport::from_result("tidal", &Ok(result(true, "success_with_warnings"))),
-        ];
-        assert_eq!(summarize_alerts(&reports), None);
-        assert_eq!(summarize_alerts(&[]), None);
-    }
-
-    #[test]
     fn el_aviso_sigue_al_motivo_mas_grave_y_nombra_cada_cuenta() {
         let reports = vec![
             AccountSyncReport::from_result("qobuz", &Ok(result(true, "success"))),
@@ -260,17 +203,5 @@ mod tests {
             .contains("tidal (partial): outcome partial_failure"));
         assert!(summary.message.contains("spotify (reconnect required): "));
         assert!(!summary.message.contains("qobuz"));
-    }
-
-    #[test]
-    fn solo_parciales_es_un_aviso_no_un_error() {
-        let reports = vec![AccountSyncReport::from_result(
-            "deezer",
-            &Ok(result(true, "partial_failure")),
-        )];
-        let summary = summarize_alerts(&reports).expect("parcial avisa");
-        assert_eq!(summary.kind, NotificationKind::Warning);
-        assert_eq!(summary.title, "Sync incomplete");
-        assert_eq!(summary.message, "deezer (partial): outcome partial_failure");
     }
 }

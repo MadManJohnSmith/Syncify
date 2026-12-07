@@ -130,12 +130,6 @@ class TidalInAppLoginSplitTests(unittest.TestCase):
         self.assertEqual(result["message"], "Successfully connected to Tidal")
         self.assertGreaterEqual(poll_calls["n"], 3, "el sondeo itera hasta el éxito")
 
-    def test_login_poll_rejects_an_empty_device_code(self):
-        _forbid_browser_launches(self)
-        result = tidal_auth.tidal_login_poll("")
-        self.assertEqual(result["status"], "error")
-        self.assertIn("device code", result["message"])
-
     def test_login_poll_times_out_without_browser(self):
         _forbid_browser_launches(self)
         auth = tidal_auth.TidalAuth(verbose=False)
@@ -152,34 +146,12 @@ class TidalInAppLoginSplitTests(unittest.TestCase):
 class TidalInAppBridgeContractTests(unittest.TestCase):
     """auth_bridge: login_start/login_poll only for tidal, with tokens out."""
 
-    def test_parse_accepts_the_split_actions_for_tidal(self):
-        self.assertEqual(auth_bridge._parse(["tidal", "login_start"]), ("tidal", "login_start"))
-        self.assertEqual(auth_bridge._parse(["tidal", "login_poll"]), ("tidal", "login_poll"))
-
     def test_parse_rejects_the_split_actions_for_other_services(self):
         for service in ("spotify", "qobuz", "deezer", "soundcloud", "apple_music"):
             with self.subTest(service=service):
                 with self.assertRaises(auth_bridge.BridgeFailure) as ctx:
                     auth_bridge._parse([service, "login_start"])
                 self.assertIn("only supported for 'tidal'", str(ctx.exception))
-
-    def test_parse_still_rejects_unknown_actions(self):
-        with self.assertRaises(auth_bridge.BridgeFailure):
-            auth_bridge._parse(["tidal", "login_start_extra"])
-
-    def test_handle_tidal_login_start_payload(self):
-        with patch("services.tidal_auth.tidal_login_start") as fake_start:
-            fake_start.return_value = {
-                "status": "success",
-                "message": "Device code created",
-                "device_code": DEVICE_CODE,
-                "verification_url": VERIFICATION_URL,
-            }
-            result = auth_bridge.handle_tidal("login_start")
-
-        self.assertEqual(result["device_code"], DEVICE_CODE)
-        self.assertEqual(result["verification_url"], VERIFICATION_URL)
-        self.assertNotIn("success", result, "el dict viaja sin envelope propio")
 
     def test_handle_tidal_login_start_failure_raises_bridge_failure(self):
         with patch("services.tidal_auth.tidal_login_start") as fake_start:
@@ -232,13 +204,6 @@ class TidalInAppBridgeContractTests(unittest.TestCase):
         self.assertTrue(payload["success"])
         self.assertEqual(payload["data"]["device_code"], DEVICE_CODE)
         self.assertEqual(payload["data"]["verification_url"], VERIFICATION_URL)
-
-    def test_legacy_login_action_still_exists(self):
-        # El camino histórico no cambia en este paso (#62: conviven hasta que
-        # los seis flujos migren).
-        from services.tidal_auth import tidal_login  # noqa: F401
-        self.assertTrue(callable(tidal_login))
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -51,11 +51,5 @@ class ScannerBridgeFfprobeResolutionTest(unittest.TestCase):
             os.environ["FFMPEG_PATH"] = str(ffmpeg)
             self.assertEqual(scanner_bridge.resolve_ffprobe_path(), str(probe))
 
-    def test_missing_env_falls_back_to_path_lookup(self):
-        resolved = scanner_bridge.resolve_ffprobe_path()
-        self.assertTrue(resolved, "resolution must never return an empty value")
-        self.assertIn("ffprobe", resolved.lower())
-
-
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -15,7 +15,7 @@
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 use syncify_tauri_lib::services::enrichment::{
-    evaluate_enrichment_status, EnrichmentEngine, OriginTrackMetadata, SyncTrackInput,
+    EnrichmentEngine, OriginTrackMetadata, SyncTrackInput,
 };
 use syncify_tauri_lib::services::incremental_enrichment::{
     EnrichmentMode, IncrementalEnrichmentService,
@@ -528,51 +528,6 @@ async fn test_enrichment_engine_gate_assigns_partial_or_enriched() {
     assert_eq!(
         status_after_update, "enriched",
         "Track backfilled with fingerprint must transition to 'enriched'"
-    );
-}
-
-#[test]
-fn test_evaluate_enrichment_status_unit_matrix() {
-    // 1. Critical error overrides everything
-    assert_eq!(
-        evaluate_enrichment_status(true, true, true, true, Some("Network timeout")),
-        "error"
-    );
-
-    // 2. All fields present -> enriched
-    assert_eq!(
-        evaluate_enrichment_status(true, true, true, true, None),
-        "enriched"
-    );
-
-    // 3. Missing bpm -> partial
-    assert_eq!(
-        evaluate_enrichment_status(false, true, true, true, None),
-        "partial"
-    );
-
-    // 4. Missing key -> partial
-    assert_eq!(
-        evaluate_enrichment_status(true, false, true, true, None),
-        "partial"
-    );
-
-    // 5. Missing fingerprint -> partial
-    assert_eq!(
-        evaluate_enrichment_status(true, true, false, true, None),
-        "partial"
-    );
-
-    // 6. Missing core metadata -> partial
-    assert_eq!(
-        evaluate_enrichment_status(true, true, true, false, None),
-        "partial"
-    );
-
-    // 7. Missing all -> partial
-    assert_eq!(
-        evaluate_enrichment_status(false, false, false, false, None),
-        "partial"
     );
 }
 

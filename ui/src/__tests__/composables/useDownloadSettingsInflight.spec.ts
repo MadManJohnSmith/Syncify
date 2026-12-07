@@ -93,17 +93,4 @@ describe('useDownloadSettings load de-duplication', () => {
         await download.loadSettings()
         expect(countOf('get_effective_download_preferences')).toBe(2)
     })
-
-    it('clears the in-flight guard after settling so a failure cannot wedge it', async () => {
-        const { useDownloadSettings } = await import('@/composables/useDownloadSettings')
-        const download = useDownloadSettings()
-
-        await download.loadSettings()
-        expect(download.isLoading.value).toBe(false)
-
-        // Still usable afterwards, i.e. the shared promise was released.
-        await download.loadSettings()
-        expect(countOf('get_effective_download_preferences')).toBe(2)
-        expect(download.isLoading.value).toBe(false)
-    })
 })

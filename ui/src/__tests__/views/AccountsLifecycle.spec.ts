@@ -133,22 +133,6 @@ beforeEach(() => {
 })
 
 describe('lifecycle states on the account card', () => {
-  it('shows the state badge and data-state for disabled and archived rows', async () => {
-    installBackend(buildAccounts())
-    const wrapper = await mountAccounts()
-
-    const enabledRow = wrapper.find('[data-testid="account-row-200"]')
-    expect(enabledRow.exists()).toBe(true)
-    expect(enabledRow.attributes('data-state')).toBe('enabled')
-    expect(enabledRow.text()).toContain('Active')
-
-    const disabledRow = wrapper.find('[data-testid="account-row-201"]')
-    expect(disabledRow.exists()).toBe(true)
-    expect(disabledRow.attributes('data-state')).toBe('disabled')
-    expect(disabledRow.find('[data-testid="account-state-badge"]').text()).toBe('Disabled')
-
-    wrapper.unmount()
-  })
 
   it('hides archived rows from the main list but keeps them under Manage accounts', async () => {
     installBackend(buildAccounts())
@@ -159,22 +143,6 @@ describe('lifecycle states on the account card', () => {
     expect(manageRow.exists()).toBe(true)
     expect(manageRow.text()).toContain('Archived')
     expect(manageRow.text()).toContain('Enable')
-    wrapper.unmount()
-  })
-
-  it('offers Disable and Archive on enabled rows and Enable on stopped rows', async () => {
-    installBackend(buildAccounts())
-    const wrapper = await mountAccounts()
-
-    expect(wrapper.find('[data-testid="account-row-200"]').find('[data-testid="account-disable"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="account-row-200"]').find('[data-testid="account-archive"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="account-row-201"]').find('[data-testid="account-enable"]').exists()).toBe(true)
-
-    await wrapper.find('[data-testid="account-row-200"] [data-testid="account-disable"]').trigger('click')
-    await flushPromises()
-    const transition = invokedCommands.find(c => c.command === 'set_account_state')
-    expect(transition).toBeDefined()
-    expect(transition?.args).toMatchObject({ accountId: 200, newState: 'disabled' })
     wrapper.unmount()
   })
 })

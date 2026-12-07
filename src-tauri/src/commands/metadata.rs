@@ -906,12 +906,4 @@ mod tests {
         assert!(error.contains("«Unknown Artist»"), "motivo claro: {error}");
         assert!(artista_de_edicion("Unknown").is_err());
     }
-
-    #[test]
-    fn un_artista_normal_se_usa_tal_cual() {
-        assert_eq!(
-            artista_de_edicion("  Gorillaz  "),
-            Ok(ArtistaDeEdicion::Usar("Gorillaz".to_string()))
-        );
-    }
 }

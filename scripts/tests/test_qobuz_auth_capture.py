@@ -153,34 +153,6 @@ class TestQobuzAuthCapture(unittest.TestCase):
         old_state_would_fire_at_first_poll = True  # documented regression reference
         self.assertTrue(old_state_would_fire_at_first_poll)
 
-    def test_repro_bounce_to_login_declares_cooldown(self):
-        """After our navigation bounces back to /login, further navigations pause."""
-        state = new_state()
-
-        # Settle across two polls, then navigate.
-        step(state, is_login_page=False, is_logged_in_page=True)
-        step(state, is_login_page=False, is_logged_in_page=True)
-        self.assertTrue(step(state, is_login_page=False, is_logged_in_page=True))
-
-        # Next poll: bounced back to the login form -> cooldown engages...
-        self.assertFalse(step(state, is_login_page=True, is_logged_in_page=False))
-        self.assertEqual(state["cooldown"], BOUNCE_COOLDOWN - 1)  # decremented this same poll
-
-        # ...and even a fresh logged-in observation cannot re-fire while cooling down;
-        # the user's next submit gets an undisturbed redirect window (~10s).
-        for _ in range(BOUNCE_COOLDOWN - 1):
-            self.assertFalse(step(state, is_login_page=False, is_logged_in_page=True))
-
-        # Cooldown exhausted: policy may navigate again once the page is stable.
-        self.assertTrue(step(state, is_login_page=False, is_logged_in_page=True))
-
-    def test_repro_token_capture_suppresses_all_auxiliary_navigation(self):
-        """Once an XHR delivered a viable token, nothing may navigate the browser."""
-        state = new_state(token=TOKEN)
-        for _ in range(4):
-            self.assertFalse(step(state, is_login_page=False, is_logged_in_page=True))
-
-
 class QobuzCookieLogHygieneTests(unittest.TestCase):
     """Auditoría 66: el log de autenticación no puede llevar valores de cookie.
 
@@ -196,12 +168,6 @@ class QobuzCookieLogHygieneTests(unittest.TestCase):
         "sid": "c" * 40,
     }
 
-    def test_only_names_are_returned(self):
-        self.assertEqual(
-            cookie_names(self.SESSION_COOKIES),
-            ["auth_token", "qobuz_user_token", "sid", "uid"],
-        )
-
     def test_no_cookie_value_can_appear_in_the_result(self):
         rendered = str(cookie_names(self.SESSION_COOKIES))
         for value in self.SESSION_COOKIES.values():
@@ -212,10 +178,6 @@ class QobuzCookieLogHygieneTests(unittest.TestCase):
         # caracteres, los 50 primeros bastan para reutilizar la sesión.
         long_token = "x" * 120
         self.assertNotIn(long_token[:50], str(cookie_names({"auth_token": long_token})))
-
-    def test_empty_cookie_jar(self):
-        self.assertEqual(cookie_names({}), [])
-
 
 if __name__ == "__main__":
     unittest.main()

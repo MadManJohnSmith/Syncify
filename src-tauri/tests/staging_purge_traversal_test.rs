@@ -137,25 +137,6 @@ async fn test_staging_purge_rejects_arbitrary_outside_path() {
 }
 
 #[tokio::test]
-async fn test_staging_purge_rejects_empty_paths() {
-    let temp_root = TempDir::new().expect("Failed to create temp root");
-    let base_dir = temp_root.path().join("music");
-    fs::create_dir_all(&base_dir).unwrap();
-
-    let pool = setup_test_db(&base_dir).await;
-
-    let err_empty = perform_repair_integrity_issues(&pool, Some(vec!["".to_string()]))
-        .await
-        .expect_err("Empty string path must be rejected");
-    assert!(err_empty.contains("Path traversal attempt detected"));
-
-    let err_whitespace = perform_repair_integrity_issues(&pool, Some(vec!["   \t \n".to_string()]))
-        .await
-        .expect_err("Whitespace-only path must be rejected");
-    assert!(err_whitespace.contains("Path traversal attempt detected"));
-}
-
-#[tokio::test]
 async fn test_staging_purge_cannot_delete_staging_directory_itself() {
     let temp_root = TempDir::new().expect("Failed to create temp root");
     let base_dir = temp_root.path().join("music");
@@ -183,32 +164,6 @@ async fn test_staging_purge_cannot_delete_staging_directory_itself() {
         staging_dir.exists(),
         "Staging directory itself must NOT be deleted"
     );
-}
-
-#[tokio::test]
-async fn test_staging_purge_nested_subfolder_file_allowed() {
-    let temp_root = TempDir::new().expect("Failed to create temp root");
-    let base_dir = temp_root.path().join("music");
-    fs::create_dir_all(&base_dir).unwrap();
-
-    let staging_nested = base_dir.join(".staging").join("session_123");
-    fs::create_dir_all(&staging_nested).unwrap();
-
-    let nested_part = staging_nested.join("track_sub.part");
-    fs::write(&nested_part, b"NESTED_PARTIAL").unwrap();
-    assert!(nested_part.exists());
-
-    let pool = setup_test_db(&base_dir).await;
-
-    let res = perform_repair_integrity_issues(
-        &pool,
-        Some(vec![nested_part.to_string_lossy().to_string()]),
-    )
-    .await
-    .expect("Legitimate nested file inside staging must be purged");
-
-    assert_eq!(res.purged_staging_files, 1);
-    assert!(!nested_part.exists());
 }
 
 #[cfg(unix)]

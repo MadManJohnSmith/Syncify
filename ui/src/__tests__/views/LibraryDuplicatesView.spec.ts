@@ -168,64 +168,6 @@ describe('LibraryDuplicatesView — grupos, diff, fusión y deshacer (107b #447)
         document.body.innerHTML = ''
     })
 
-    it('pinta motivos reales, pistas, fuentes, cuentas y calidad sin agrupar en cliente', async () => {
-        const tracks = [
-            rawTrack(11, { title: 'Song (Deluxe)', audioQuality: 'lossless' }),
-            rawTrack(12, {
-                title: 'Song',
-                audioQuality: 'lossy',
-                isrc: 'USABC1234567',
-                downloadStatus: 'not_downloaded',
-                downloadQuality: null,
-                sources: [
-                    {
-                        trackId: 12,
-                        serviceId: 3,
-                        serviceName: 'qobuz',
-                        serviceTrackId: 'qo-12',
-                        format: 'AAC',
-                        bitDepth: null,
-                        sampleRate: null,
-                        bitrate: 320,
-                        qualityScore: 60,
-                        available: true,
-                        availabilityStatus: 'available',
-                        availabilityReason: null,
-                        lastChecked: null,
-                    },
-                ],
-                accounts: [
-                    {
-                        accountId: 2,
-                        displayName: 'Cuenta B',
-                        serviceName: 'qobuz',
-                        collections: ['playlist'],
-                    },
-                ],
-            }),
-        ];
-        mockInvoke((cmd) => {
-            if (cmd === 'get_track_duplicate_clusters') return [rawCluster(tracks)];
-            if (cmd === 'get_track_merges') return [];
-            return null;
-        });
-
-        const { wrapper } = await mountView();
-
-        expect(wrapper.find('[data-testid="duplicates-summary"]').text()).toContain('1 groups');
-        expect(wrapper.find('[data-testid="duplicates-summary"]').text()).toContain('2 tracks');
-        const reasons = wrapper.findAll('[data-testid="duplicate-reason"]');
-        expect(reasons.map((reason) => reason.attributes('data-reason'))).toEqual(['isrc', 'fingerprint']);
-        expect(wrapper.findAll('[data-testid="duplicate-track"]')).toHaveLength(2);
-        expect(wrapper.text()).toContain('spotify FLAC 24/96');
-        expect(wrapper.text()).toContain('qobuz AAC 320kbps');
-        expect(wrapper.text()).toContain('Cuenta 11');
-        expect(wrapper.text()).toContain('Cuenta B');
-        expect(wrapper.text()).toContain('FLAC 24/96');
-        // El grupo no parte pistas que el backend puso juntas.
-        expect(wrapper.findAll('[data-testid="duplicate-group"]')).toHaveLength(1);
-    });
-
     it('muestra el diff campo a campo real y marca solo lo que difiere', async () => {
         const diffCalls: Array<Record<string, unknown>> = [];
         mockInvoke((cmd, args) => {

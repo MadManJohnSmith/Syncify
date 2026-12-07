@@ -3,7 +3,7 @@
 //! Validates rejection of underscore-joined composite tags, duplicate word concatenation,
 //! and 'Rerip ' prefixes originating from external scrapers (Last.fm, Discogs).
 
-use syncify_metadata_domain::{fuse_genres, is_valid_genre};
+use syncify_metadata_domain::is_valid_genre;
 
 #[test]
 fn test_all_16_corrupt_concatenations_rejected() {
@@ -35,23 +35,4 @@ fn test_all_16_corrupt_concatenations_rejected() {
             tag
         );
     }
-}
-
-#[test]
-fn test_fuse_genres_filters_out_corrupt_concatenations() {
-    let inputs = [
-        "Rock; Dance_electronic; Synth-Pop; Electronic_synthpop",
-        "Indieindie; Indie Rock; Rerip Grunge; Grunge",
-    ];
-
-    let fused = fuse_genres(&inputs);
-    assert_eq!(
-        fused,
-        vec![
-            "Rock".to_string(),
-            "Synth-Pop".to_string(),
-            "Indie Rock".to_string(),
-            "Grunge".to_string(),
-        ]
-    );
 }

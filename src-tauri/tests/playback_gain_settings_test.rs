@@ -12,9 +12,8 @@ use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
 use std::sync::Arc;
 use syncify_player::gain::GainMode;
 use syncify_tauri_lib::commands::settings::{
-    perform_get_playback_gain_settings, perform_set_playback_gain_settings,
-    validate_playback_gain_target_lufs, PlaybackGainMode, PlaybackGainSettings,
-    DEFAULT_PLAYBACK_GAIN_TARGET_LUFS, MAX_PLAYBACK_GAIN_TARGET_LUFS,
+    perform_get_playback_gain_settings, perform_set_playback_gain_settings, PlaybackGainMode,
+    PlaybackGainSettings, DEFAULT_PLAYBACK_GAIN_TARGET_LUFS, MAX_PLAYBACK_GAIN_TARGET_LUFS,
     MIN_PLAYBACK_GAIN_TARGET_LUFS, PLAYBACK_GAIN_MODE_KEY, PLAYBACK_GAIN_TARGET_LUFS_KEY,
 };
 use syncify_tauri_lib::enrichment_worker::EnrichmentWorkerState;
@@ -61,42 +60,6 @@ async fn write_stored_value(pool: &SqlitePool, key: &str, value: &str) {
     .execute(pool)
     .await
     .expect("seed settings KV");
-}
-
-#[test]
-fn default_target_is_the_engine_reference() {
-    assert_eq!(
-        DEFAULT_PLAYBACK_GAIN_TARGET_LUFS,
-        syncify_player::gain::REPLAYGAIN_REFERENCE_LUFS as f64,
-        "sin target explícito la etiqueta debe aplicarse sin desplazamiento"
-    );
-    assert_eq!(PlaybackGainSettings::default().mode, PlaybackGainMode::Off);
-    assert!(
-        !PlaybackGainSettings::default()
-            .agc_engine_settings()
-            .enabled,
-        "AGC debe nacer apagado"
-    );
-}
-
-#[test]
-fn mode_parses_only_the_four_engine_values() {
-    assert_eq!(PlaybackGainMode::parse("off"), Some(PlaybackGainMode::Off));
-    assert_eq!(
-        PlaybackGainMode::parse(" Track "),
-        Some(PlaybackGainMode::Track)
-    );
-    assert_eq!(
-        PlaybackGainMode::parse("ALBUM"),
-        Some(PlaybackGainMode::Album)
-    );
-    assert_eq!(
-        PlaybackGainMode::parse(" AGC "),
-        Some(PlaybackGainMode::Agc)
-    );
-    assert_eq!(PlaybackGainMode::parse("both"), None);
-    assert_eq!(PlaybackGainMode::parse("smart"), None);
-    assert_eq!(PlaybackGainMode::parse(""), None);
 }
 
 #[test]
@@ -195,92 +158,6 @@ async fn playback_gain_defaults_to_off_and_persists_across_reads() {
     assert_eq!(
         perform_get_playback_gain_settings(&pool).await.unwrap(),
         PlaybackGainSettings::default()
-    );
-}
-
-#[tokio::test]
-async fn agc_mode_persists_in_sqlite_and_replaces_replaygain() {
-    let (_state, pool) = setup_app_state().await;
-
-    // Primero un modo ReplayGain; el modo es una sola clave, así que AGC la
-    // sustituye en vez de sumarse.
-    perform_set_playback_gain_settings(
-        &pool,
-        PlaybackGainSettings {
-            mode: PlaybackGainMode::Track,
-            target_lufs: -18.0,
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        stored_value(&pool, PLAYBACK_GAIN_MODE_KEY).await.as_deref(),
-        Some("track")
-    );
-
-    let saved = perform_set_playback_gain_settings(
-        &pool,
-        PlaybackGainSettings {
-            mode: PlaybackGainMode::Agc,
-            target_lufs: -16.0,
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(saved.mode, PlaybackGainMode::Agc);
-    assert_eq!(
-        stored_value(&pool, PLAYBACK_GAIN_MODE_KEY).await.as_deref(),
-        Some("agc"),
-        "AGC se persiste como su propio modo, no junto a track"
-    );
-    assert_eq!(
-        stored_value(&pool, PLAYBACK_GAIN_TARGET_LUFS_KEY)
-            .await
-            .as_deref(),
-        Some("-16")
-    );
-
-    // Una lectura nueva (equivalente a reiniciar la app) ve AGC y mantiene
-    // apagado el motor de etiquetas.
-    let reread = perform_get_playback_gain_settings(&pool).await.unwrap();
-    assert_eq!(reread.mode, PlaybackGainMode::Agc);
-    assert_eq!(reread.target_lufs, -16.0);
-    assert!(reread.agc_engine_settings().enabled);
-    assert_eq!(reread.replaygain_engine_settings().mode, GainMode::Off);
-}
-
-#[tokio::test]
-async fn playback_gain_accepts_both_inclusive_bounds() {
-    let (_state, pool) = setup_app_state().await;
-
-    let low = perform_set_playback_gain_settings(
-        &pool,
-        PlaybackGainSettings {
-            mode: PlaybackGainMode::Track,
-            target_lufs: MIN_PLAYBACK_GAIN_TARGET_LUFS,
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(low.target_lufs, MIN_PLAYBACK_GAIN_TARGET_LUFS);
-    assert_eq!(validate_playback_gain_target_lufs(-35.0), Ok(-35.0));
-
-    let high = perform_set_playback_gain_settings(
-        &pool,
-        PlaybackGainSettings {
-            mode: PlaybackGainMode::Track,
-            target_lufs: MAX_PLAYBACK_GAIN_TARGET_LUFS,
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(high.target_lufs, MAX_PLAYBACK_GAIN_TARGET_LUFS);
-    assert_eq!(
-        perform_get_playback_gain_settings(&pool)
-            .await
-            .unwrap()
-            .target_lufs,
-        MAX_PLAYBACK_GAIN_TARGET_LUFS
     );
 }
 

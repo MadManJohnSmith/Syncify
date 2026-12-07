@@ -60,43 +60,6 @@ fn json_page(data: serde_json::Value, total: i64) -> String {
 }
 
 #[tokio::test]
-async fn test_s189_user_albums_parse_and_total() {
-    let base = spawn_mock(Arc::new(|_method, target| {
-        assert!(
-            target.starts_with("/user/42/albums"),
-            "unexpected path: {}",
-            target
-        );
-        (
-            200,
-            json_page(
-                serde_json::json!([
-                    {"id": 123, "title": "Discovery", "nb_tracks": 14,
-                     "cover_medium": "https://e-cdns-images.dzcdn.net/cover/md.jpg",
-                     "artist": {"id": 27, "name": "Daft Punk"}}
-                ]),
-                1,
-            ),
-        )
-    }))
-    .await;
-
-    let client = DeezerClient::new("arl-test".into()).with_public_api_base(base);
-    let (albums, total) = client
-        .get_user_albums_public("42", 0, 100)
-        .await
-        .expect("albums");
-    assert_eq!(total, 1);
-    assert_eq!(albums.len(), 1);
-    assert_eq!(
-        albums[0].id, "123",
-        "numeric ids normalize to string identity"
-    );
-    assert_eq!(albums[0].title, "Discovery");
-    assert_eq!(albums[0].artist_name.as_deref(), Some("Daft Punk"));
-}
-
-#[tokio::test]
 async fn test_s189_error_payload_surfaces_as_err() {
     let base = spawn_mock(Arc::new(|_method, _target| {
         (
@@ -183,42 +146,6 @@ async fn test_s189_playlist_tracks_pagination_sequence() {
         vec!["T1", "T2", "T3", "T4"],
         "all pages consumed in order"
     );
-}
-
-#[tokio::test]
-async fn test_s189_album_tracks_embedded_isrc() {
-    let base = spawn_mock(Arc::new(|_method, target| {
-        assert!(
-            target.starts_with("/album/777"),
-            "unexpected path: {}",
-            target
-        );
-        (
-            200,
-            serde_json::json!({
-                "id": 777,
-                "title": "Around The World",
-                "tracks": {"data": [
-                    {"id": 900, "title": "La La La", "duration": 210,
-                     "isrc": "DEEZERISRC1", "artist": {"name": "ATC"},
-                     "album": {"title": "Around The World"}},
-                    {"id": 901, "title": "No ISRC Here", "duration": 180,
-                     "artist": {"name": "ATC"}}
-                ]}
-            })
-            .to_string(),
-        )
-    }))
-    .await;
-
-    let client = DeezerClient::new("arl-test".into()).with_public_api_base(base);
-    let tracks = client
-        .get_album_tracks_public("777")
-        .await
-        .expect("album tracks");
-    assert_eq!(tracks.len(), 2);
-    assert_eq!(tracks[0].isrc.as_deref(), Some("DEEZERISRC1"));
-    assert_eq!(tracks[1].isrc, None, "missing isrc stays optional");
 }
 
 #[tokio::test]

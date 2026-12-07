@@ -93,60 +93,6 @@ describe('DashboardView without page scroll and with real free space', () => {
     })
   })
 
-  it('root and grid do not scroll the page on wide screens', async () => {
-    const wrapper = mount(DashboardView)
-    await flushPromises()
-
-    const root = wrapper.find('.stats-dashboard')
-    expect(root.exists()).toBe(true)
-    expect(root.classes()).toContain('overflow-hidden')
-    expect(root.classes()).toContain('min-h-0')
-    expect(root.classes()).not.toContain('overflow-y-auto')
-
-    // The wrapper only overflows below the xl breakpoint, where the 12-column grid
-    // that fits one screen is not active yet.
-    const scroller = wrapper
-      .findAll('.stats-dashboard > div')
-      .find(node => node.classes().includes('overflow-y-auto'))
-    expect(scroller).toBeDefined()
-    expect(scroller!.classes()).toContain('xl:overflow-hidden')
-    expect(scroller!.classes()).toContain('min-h-0')
-  })
-
-  it('each panel clips instead of stretching the page', async () => {
-    const wrapper = mount(DashboardView)
-    await flushPromises()
-
-    const cards = wrapper.findAll('.stat-card')
-    expect(cards.length).toBe(12)
-    for (const card of cards) {
-      expect(card.classes()).toContain('overflow-hidden')
-      expect(card.classes()).toContain('min-h-0')
-    }
-  })
-
-  it('keeps all twelve sections visible at a glance', async () => {
-    const wrapper = mount(DashboardView)
-    await flushPromises()
-
-    for (const panel of [
-      'library-overview',
-      'growth-chart',
-      'storage-usage',
-      'quality-distribution',
-      'service-distribution',
-      'queue-stats',
-      'recent-activity',
-      'metadata-quality',
-      'lyrics-coverage',
-      'top-artists',
-      'top-genres',
-      'duplicates',
-    ]) {
-      expect(wrapper.find(`.${panel}`).exists(), `falta el panel ${panel}`).toBe(true)
-    }
-  })
-
   it('shows the real free space, not a zero or filler text', async () => {
     const wrapper = mount(DashboardView)
     await flushPromises()

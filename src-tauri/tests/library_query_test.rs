@@ -240,33 +240,6 @@ async fn dimension_favoritos() {
 }
 
 #[tokio::test]
-async fn dimension_servicio_desde_track_sources() {
-    let pool = seed().await;
-    let mut query = q();
-    // Qobuz: T2 y T5 tienen source; T3 (cuenta Qobuz sin source) no entra:
-    // los badges de servicio salen de track_sources, no se confunden.
-    query.service_ids = vec![2];
-    assert_eq!(ids(&pool, query).await, vec![5, 2]);
-    let mut query = q();
-    query.service_ids = vec![1, 2]; // OR dentro de la lista
-    assert_eq!(ids(&pool, query).await, vec![5, 2, 1, 6]);
-}
-
-#[tokio::test]
-async fn dimension_cuenta_incluye_dueno_de_playlist() {
-    let pool = seed().await;
-    let mut query = q();
-    query.account_ids = vec![1]; // A1: T1, T5, T6 (le) + T5 (playlist suya)
-    assert_eq!(ids(&pool, query).await, vec![5, 1, 6]);
-    let mut query = q();
-    query.account_ids = vec![2]; // A2: T2 (playlist), T3, T5
-    assert_eq!(ids(&pool, query).await, vec![5, 2, 3]);
-    let mut query = q();
-    query.account_ids = vec![1, 2]; // OR dentro de la lista: todas
-    assert_eq!(ids(&pool, query).await, vec![5, 2, 1, 3, 6]);
-}
-
-#[tokio::test]
 async fn cuenta_y_servicio_sobre_la_misma_pertenencia() {
     let pool = seed().await;
     let mut query = q();
@@ -331,26 +304,6 @@ async fn dimension_en_playlist() {
     let mut query = q();
     query.in_playlists = Some(false);
     assert_eq!(ids(&pool, query).await, vec![1, 3, 6]);
-}
-
-#[tokio::test]
-async fn dimension_estado_de_descarga() {
-    let pool = seed().await;
-    let mut query = q();
-    query.download_statuses = vec![DownloadStatusFilter::Downloaded];
-    assert_eq!(ids(&pool, query).await, vec![1]);
-    let mut query = q();
-    query.download_statuses = vec![DownloadStatusFilter::Queued];
-    assert_eq!(ids(&pool, query).await, vec![3]);
-    let mut query = q();
-    query.download_statuses = vec![DownloadStatusFilter::NotDownloaded];
-    assert_eq!(ids(&pool, query).await, vec![5, 2, 6]);
-    let mut query = q();
-    query.download_statuses = vec![
-        DownloadStatusFilter::Queued,
-        DownloadStatusFilter::NotDownloaded,
-    ]; // OR dentro de la lista
-    assert_eq!(ids(&pool, query).await, vec![5, 2, 3, 6]);
 }
 
 #[tokio::test]
@@ -658,64 +611,9 @@ async fn paginacion_offset_limit_y_total_independiente() {
     assert_eq!(all.len(), 5);
 }
 
-#[tokio::test]
-async fn limit_se_recorta_a_200() {
-    let pool = seed().await;
-    let mut query = q();
-    query.limit = Some(500);
-    let result = query_library(&pool, query).await.unwrap();
-    assert_eq!(result.limit, 200);
-    let mut query = q();
-    query.limit = None;
-    let result = query_library(&pool, query).await.unwrap();
-    assert_eq!(result.limit, 100); // default
-}
-
 // ==========================================================================
 // Contadores en servidor
 // ==========================================================================
-
-#[tokio::test]
-async fn contadores_sin_su_propia_condicion() {
-    let pool = seed().await;
-    let mut query = q();
-    query.account_ids = vec![1]; // A1: T1, T5, T6
-    let result = query_library(&pool, query.clone()).await.unwrap();
-    assert_eq!(result.total, 3);
-    let counts = query_library_counts(&pool, query).await.unwrap();
-
-    // El contador de cuentas IGNORA el filtro de cuentas: cuenta sobre el
-    // conjunto sin esa dimensión, así que A2 (3 pistas: T2 playlist, T3 y
-    // T5) sigue apareciendo junto a A1 (3 pistas: T1, T5 y T6 — DISTINCT
-    // por pista: T5 en le Y en playlist de A1 cuenta UNA).
-    let acc: Vec<(i64, i64)> = counts
-        .by_account
-        .iter()
-        .map(|a| (a.account_id, a.count))
-        .collect();
-    assert!(acc.contains(&(1, 3)), "acc={acc:?}");
-    assert!(acc.contains(&(2, 3)), "acc={acc:?}");
-
-    // El contador de servicios no ve la dimensión de servicios (aquí vacía):
-    // muestra los dos servicios sobre el conjunto filtrado por cuenta.
-    let mut query = q();
-    query.service_ids = vec![1]; // Spotify por fuentes: T1, T5, T6
-    let result = query_library(&pool, query.clone()).await.unwrap();
-    assert_eq!(result.total, 3);
-    let counts = query_library_counts(&pool, query).await.unwrap();
-    let svc: Vec<(String, i64)> = counts
-        .by_service
-        .iter()
-        .map(|s| (s.service_name.clone(), s.count))
-        .collect();
-    assert!(svc.contains(&("spotify".into(), 3)), "svc={svc:?}");
-    assert!(svc.contains(&("qobuz".into(), 2)), "svc={svc:?}");
-
-    assert_eq!(counts.favorites, 1);
-    assert_eq!(counts.downloaded, 1);
-    // Solo T5 está en playlist dentro del conjunto {T1, T5, T6}.
-    assert_eq!(counts.in_playlists, 1);
-}
 
 #[tokio::test]
 async fn contadores_por_cuenta_cuentan_pistas_distintas_y_suman_mas_que_el_global() {

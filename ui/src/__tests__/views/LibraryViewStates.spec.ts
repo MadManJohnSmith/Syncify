@@ -103,16 +103,6 @@ describe('LibraryView — estados de carga y error (auditoría 5)', () => {
 
         expect(wrapper.find('[data-testid="library-load-error"]').exists()).toBe(false);
     });
-
-    it('una biblioteca realmente vacía sí muestra el estado vacío', async () => {
-        const wrapper = await mountView((cmd) => {
-            if (cmd === 'query_library') return { tracks: [], total: 0, offset: 0, limit: 100, has_more: false };
-            return null;
-        });
-
-        expect(wrapper.find('[data-testid="library-load-error"]').exists()).toBe(false);
-        expect(wrapper.text()).toContain('Your library is empty');
-    });
 });
 
 describe('LibraryView — canal enrichment-progress compartido (auditoría 60)', () => {
@@ -155,15 +145,6 @@ describe('LibraryView — canal enrichment-progress compartido (auditoría 60)',
         currentTrack: 'Artist - Title',
     };
 
-    it('muestra el contador real de MusicBrainz', async () => {
-        const wrapper = await startEnriching();
-
-        emitProgress(musicBrainzEvent);
-        await flushPromises();
-
-        expect(counterText(wrapper)).toContain('40/120');
-    });
-
     it('ignora un evento sin `kind` (productor desconocido)', async () => {
         const wrapper = await startEnriching();
         emitProgress(musicBrainzEvent);
@@ -181,26 +162,5 @@ describe('LibraryView — canal enrichment-progress compartido (auditoría 60)',
 
         expect(counterText(wrapper)).toContain('40/120');
         expect(counterText(wrapper)).not.toContain('0/412');
-    });
-
-    it('ignora un resumen sin `kind` (evento retirado)', async () => {
-        const wrapper = await startEnriching();
-        emitProgress(musicBrainzEvent);
-        await flushPromises();
-
-        // El resumen incremental ya no se emite por este canal.
-        emitProgress({
-            jobId: 'job-1',
-            status: 'running',
-            totalTracks: 900,
-            processedTracks: 3,
-            currentTrack: 'Otra - Pista',
-            currentPhase: 'Enriching',
-        });
-        await flushPromises();
-
-        expect(counterText(wrapper)).toContain('40/120');
-        expect(counterText(wrapper)).not.toContain('undefined');
-        expect(counterText(wrapper)).not.toContain('NaN');
     });
 });

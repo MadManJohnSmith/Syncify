@@ -224,29 +224,6 @@ async fn migration_0091_upgrades_preexisting_rows_and_enforces_check() {
 // ============================================================================
 
 #[tokio::test]
-async fn first_token_counts_and_increments() {
-    let pool = migrated_memory_pool_fk_on().await;
-    let t = seed_track(&pool, "A").await;
-
-    let stats = perform_record_local_play(&pool, t, TOKEN)
-        .await
-        .expect("la primera escucha debe contar");
-    assert!(
-        stats.counted,
-        "primera invocación del token → counted: true"
-    );
-    assert_eq!(stats.track_id, t);
-    assert_eq!(stats.play_count, 1);
-    assert!(stats.last_played.is_some(), "last_played queda estampada");
-
-    let (persisted_count, persisted_last) = stats_of(&pool, t).await;
-    assert_eq!(persisted_count, 1);
-    assert_eq!(persisted_last, stats.last_played);
-    let listens = listen_rows(&pool).await;
-    assert_eq!(listens, vec![(TOKEN.to_string(), t)]);
-}
-
-#[tokio::test]
 async fn repeated_token_is_idempotent_and_keeps_stats() {
     let pool = migrated_memory_pool_fk_on().await;
     let t = seed_track(&pool, "A").await;

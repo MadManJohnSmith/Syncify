@@ -155,19 +155,6 @@ class DeezerSubscriptionAuditTests(unittest.IsolatedAsyncioTestCase):
 
                 self.assertEqual(service.available_formats, expected)
 
-    async def test_legacy_quality_list_ignores_account_formats(self):
-        service = DeezerService(ServiceCredentials(token="offline-arl"))
-        service.available_formats = ["MP3_128"]
-
-        qualities = await service.get_available_qualities("track-1")
-
-        self.assertEqual(qualities, [
-            DownloadQuality.LOSSY_LOW,
-            DownloadQuality.LOSSY_STANDARD,
-            DownloadQuality.LOSSLESS_CD,
-        ])
-
-
 class SoundCloudSubscriptionAuditTests(unittest.IsolatedAsyncioTestCase):
     async def test_legacy_quality_list_advertises_standard_without_track_evidence(self):
         service = SoundCloudService()

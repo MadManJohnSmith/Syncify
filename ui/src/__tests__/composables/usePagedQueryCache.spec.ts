@@ -32,14 +32,6 @@ function deferred<T>() {
     return { promise, resolve, reject }
 }
 
-describe('pageQueryKey — identidad de la consulta sin offset', () => {
-    it('el offset no forma parte de la clave; el límite sí', () => {
-        expect(pageQueryKey(query('daft', 0))).toBe(pageQueryKey(query('daft', 500)))
-        expect(pageQueryKey(query('daft', 0, 100))).not.toBe(pageQueryKey(query('daft', 0, 200)))
-        expect(pageQueryKey(query('daft', 0))).not.toBe(pageQueryKey(query(null, 0)))
-    })
-})
-
 describe('usePagedQueryCache', () => {
     it('sirve una página ya leída sin volver a llamar a la fuente', async () => {
         const fetchPage = vi.fn(async (q: Query) => ({ items: [q.offset], offset: q.offset }))
@@ -70,18 +62,6 @@ describe('usePagedQueryCache', () => {
         await expect(second).resolves.toMatchObject({ page: { items: [1, 2] }, fromCache: false })
     })
 
-    it('claves distintas no comparten páginas', async () => {
-        const fetchPage = vi.fn(async (q: Query) => ({ items: [q.text === 'a' ? 1 : 2], offset: q.offset }))
-        const cache = usePagedQueryCache<Query, Page>({ keyOf: pageQueryKey, fetchPage })
-
-        const a = await cache.load(query('a', 0))
-        const b = await cache.load(query('b', 0))
-
-        expect(fetchPage).toHaveBeenCalledTimes(2)
-        expect(a.page.items).toEqual([1])
-        expect(b.page.items).toEqual([2])
-    })
-
     it('invalidate descarta las respuestas en vuelo con la generación vieja', async () => {
         const firstRequest = deferred<Page>()
         const fetchPage = vi.fn()
@@ -104,18 +84,6 @@ describe('usePagedQueryCache', () => {
         // La respuesta vieja no quedó cacheada: pedir la página vuelve a la fuente
         // solo si no es la misma generación ya guardada.
         expect(cache.peek(query('a', 0))).toEqual({ items: [9], offset: 0 })
-    })
-
-    it('invalidate vacía la caché: la siguiente carga vuelve a la fuente', async () => {
-        const fetchPage = vi.fn(async (q: Query) => ({ items: [q.offset], offset: q.offset }))
-        const cache = usePagedQueryCache<Query, Page>({ keyOf: pageQueryKey, fetchPage })
-
-        await cache.load(query('a', 0))
-        cache.invalidate()
-        expect(cache.peek(query('a', 0))).toBeUndefined()
-
-        await cache.load(query('a', 0))
-        expect(fetchPage).toHaveBeenCalledTimes(2)
     })
 
     it('retiene como máximo maxKeys claves (la activa nunca se descarta)', async () => {

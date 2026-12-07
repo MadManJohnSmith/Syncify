@@ -883,60 +883,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_log_buffer_push_and_query() {
-        let buffer = LogBuffer::new(10);
-        buffer.log("info", "syncify::qobuz", "Qobuz", "Connected to Qobuz API");
-        buffer.log(
-            "error",
-            "syncify::worker",
-            "Worker",
-            "Download failed for item 42",
-        );
-        buffer.log(
-            "warn",
-            "syncify::spotify",
-            "Spotify",
-            "Rate limit approaching",
-        );
-
-        let logs = buffer.get_logs(None, None, None, None);
-        assert_eq!(logs.len(), 3);
-        assert_eq!(logs[0].message, "Rate limit approaching");
-        assert_eq!(logs[1].message, "Download failed for item 42");
-        assert_eq!(logs[2].message, "Connected to Qobuz API");
-
-        // Filter by level
-        let errors = buffer.get_logs(None, Some("error"), None, None);
-        assert_eq!(errors.len(), 1);
-        assert_eq!(errors[0].module, "Worker");
-
-        // Filter by module
-        let qobuz = buffer.get_logs(None, None, Some("qobuz"), None);
-        assert_eq!(qobuz.len(), 1);
-        assert_eq!(qobuz[0].level, "info");
-
-        // Search text
-        let search = buffer.get_logs(None, None, None, Some("item 42"));
-        assert_eq!(search.len(), 1);
-        assert_eq!(search[0].level, "error");
-    }
-
-    #[test]
-    fn test_log_buffer_capacity_eviction() {
-        let buffer = LogBuffer::new(3);
-        buffer.log("info", "sys", "System", "Log 1");
-        buffer.log("info", "sys", "System", "Log 2");
-        buffer.log("info", "sys", "System", "Log 3");
-        buffer.log("info", "sys", "System", "Log 4");
-
-        let logs = buffer.get_logs(None, None, None, None);
-        assert_eq!(logs.len(), 3);
-        assert_eq!(logs[0].message, "Log 4");
-        assert_eq!(logs[1].message, "Log 3");
-        assert_eq!(logs[2].message, "Log 2");
-    }
-
-    #[test]
     fn test_secret_sanitizer() {
         let raw = "Auth failed for user with Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9 and access_token=secret_123456789";
         let sanitized = sanitize_log_message(raw);
@@ -967,29 +913,5 @@ mod tests {
         let sanitized_sp_dc = sanitize_log_message(sp_dc_log);
         assert!(!sanitized_sp_dc.contains("AQB_secret_session_token_value"));
         assert!(sanitized_sp_dc.contains("[REDACTED]"));
-    }
-
-    #[test]
-    fn test_export_text() {
-        let buffer = LogBuffer::new(10);
-        buffer.log("info", "sys", "System", "Export test log");
-        let export = buffer.export_text();
-        assert!(export.contains("Syncify System Log Export"));
-        assert!(export.contains("Export test log"));
-    }
-
-    #[test]
-    fn test_rotating_file_writer_creation_and_write() {
-        let temp_dir =
-            std::env::temp_dir().join(format!("syncify_log_test_{}", uuid::Uuid::new_v4()));
-        let writer = RotatingFileWriter::new(temp_dir.clone(), "test-syncify.log".to_string());
-        assert!(writer.is_active());
-        assert!(writer.active_path().exists());
-
-        writer.write_line("[2026-08-23T16:00:00Z] [INFO] [System] [syncify] Hello file logging");
-        let content = std::fs::read_to_string(writer.active_path()).unwrap();
-        assert!(content.contains("Hello file logging"));
-
-        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

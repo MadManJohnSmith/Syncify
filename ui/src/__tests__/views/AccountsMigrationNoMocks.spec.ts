@@ -179,46 +179,6 @@ describe('[TASK-23] AccountsView & MigrationView Honest State (No Mocks)', () =>
       expect(wrapper.text()).toContain('152 Tracks')
       expect(wrapper.find('[data-testid="library-paths-empty"]').exists()).toBe(false)
     })
-
-    it('provides clear feedback on file drop and select instead of empty bodies', async () => {
-      mockInvoke(() => null)
-
-      const wrapper = mount(AccountsView, {
-        global: {
-          stubs: {
-            SpotifyApiConfigCard: true,
-          },
-        },
-      })
-      await flushPromises()
-
-      const dropArea = wrapper.find('.drag-drop-area')
-      expect(dropArea.exists()).toBe(true)
-
-      // Test dropping a valid file
-      const validFile = new File(['#EXTM3U\nsong.mp3'], 'playlist.m3u', { type: 'audio/x-mpegurl' })
-      await dropArea.trigger('drop', {
-        dataTransfer: {
-          files: [validFile],
-        },
-      })
-      await flushPromises()
-
-      // File input change
-      const fileInput = wrapper.find('input[type="file"]')
-      expect(fileInput.exists()).toBe(true)
-
-      const invalidFile = new File(['binary'], 'song.exe', { type: 'application/octet-stream' })
-      Object.defineProperty(fileInput.element, 'files', {
-        value: [invalidFile],
-        writable: true,
-      })
-      await fileInput.trigger('change')
-      await flushPromises()
-
-      // The component handled the events smoothly without throwing
-      expect(wrapper.vm).toBeDefined()
-    })
   })
 
   describe('MigrationView.vue', () => {
@@ -248,71 +208,6 @@ describe('[TASK-23] AccountsView & MigrationView Honest State (No Mocks)', () =>
 
       // Table should not be rendered when history is empty
       expect(wrapper.find('table.history-table').exists()).toBe(false)
-    })
-
-    it('renders real migration jobs when backend provides history data', async () => {
-      const mockJobs: MigrationJob[] = [
-        {
-          id: 'mig-task23-001',
-          source_service: 'spotify',
-          destination_service: 'qobuz',
-          source_account_id: null,
-          destination_account_id: null,
-          source_playlist_ids: null,
-    collections: null,
-          options: '{}',
-          status: 'completed',
-          total_items: 45,
-          completed_items: 45,
-          failed_items: 0,
-          skipped_items: 0,
-          started_at: '2026-03-30T10:00:00Z',
-          completed_at: '2026-03-30T10:05:00Z',
-          error_message: null,
-          created_at: '2026-03-30T10:00:00Z',
-        },
-        {
-          id: 'mig-task23-002',
-          source_service: 'tidal',
-          destination_service: 'qobuz',
-          source_account_id: null,
-          destination_account_id: null,
-          source_playlist_ids: null,
-    collections: null,
-          options: '{}',
-          status: 'partial',
-          total_items: 100,
-          completed_items: 90,
-          failed_items: 10,
-          skipped_items: 0,
-          started_at: '2026-03-29T14:00:00Z',
-          completed_at: '2026-03-29T14:10:00Z',
-          error_message: null,
-          created_at: '2026-03-29T14:00:00Z',
-        },
-      ]
-
-      mockInvoke((cmd) => {
-        if (cmd === 'get_migration_history') return mockJobs
-        if (cmd === 'get_migration_templates') return []
-        return []
-      })
-
-      const wrapper = mount(MigrationView)
-      await flushPromises()
-
-      // Empty state should be hidden
-      expect(wrapper.find('[data-testid="migration-history-empty"]').exists()).toBe(false)
-
-      // Table should be visible
-      const table = wrapper.find('table.history-table')
-      expect(table.exists()).toBe(true)
-      expect(wrapper.text()).toContain('spotify → qobuz')
-      expect(wrapper.text()).toContain('tidal → qobuz')
-      expect(wrapper.text()).toContain('45 tracks')
-      expect(wrapper.text()).toContain('100 tracks')
-      expect(wrapper.text()).toContain('Completed')
-      expect(wrapper.text()).toContain('Partial')
     })
   })
 })

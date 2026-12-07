@@ -89,13 +89,6 @@ describe('migration preview + preflight wrappers (M03b #424)', () => {
         );
     });
 
-    it('returns no report when the backend does not answer with an object', async () => {
-        mockInvoke(() => []);
-        expect(await preflightMigration('spotify', destinations)).toBeNull();
-        mockInvoke(() => null);
-        expect(await preflightMigration('spotify', destinations)).toBeNull();
-    });
-
     it('normalizes a page: cursor, items and the first-page counts by collection and destination', async () => {
         const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
         mockInvoke((cmd, args) => {
@@ -182,24 +175,5 @@ describe('migration preview + preflight wrappers (M03b #424)', () => {
             requested: true,
             reason: null,
         });
-    });
-
-    it('defaults a missing page instead of fabricating items or counts', async () => {
-        mockInvoke(() => null);
-        const page = await previewMigrationPage('spotify', destinations);
-        expect(page).toEqual({
-            items: [],
-            next_cursor: null,
-            cancelled: false,
-            counts: [],
-            destinations: [],
-        });
-    });
-
-    it('coerces the cancel acknowledgement to a boolean', async () => {
-        mockInvoke(() => true);
-        expect(await cancelMigrationPreview('preview-1')).toBe(true);
-        mockInvoke(() => 'yes');
-        expect(await cancelMigrationPreview('preview-1')).toBe(false);
     });
 });

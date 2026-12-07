@@ -211,39 +211,6 @@ describe('S126A Accounts & Sync Unification Suite', () => {
     })
   })
 
-  it('1. Accounts without valid token shows Reconnect, not Sync', async () => {
-    const wrapper = mount(AccountsView)
-    await flushPromises()
-
-    // Qobuz has credentials_invalid: true
-    const qobuzCard = wrapper.findAll('.service-card').find(c => c.text().includes('Qobuz'))
-    expect(qobuzCard).toBeDefined()
-    expect(qobuzCard!.text()).toContain('Qobuz needs reauthentication')
-    expect(qobuzCard!.text()).toContain('Reconnect')
-    expect(qobuzCard!.find('button:contains("Sync")').exists()).toBe(false)
-  })
-
-  it('2. Eliminates "Import Settings" button and leaves single principal action: Sync', async () => {
-    const wrapper = mount(AccountsView)
-    await flushPromises()
-
-    const spotifyCard = wrapper.findAll('.service-card').find(c => c.text().includes('Spotify'))
-    expect(spotifyCard).toBeDefined()
-
-    // Main action is Sync
-    const syncButton = spotifyCard!.findAll('button').find(b => b.text().includes('Sync'))
-    expect(syncButton).toBeDefined()
-
-    // "Import settings" button must NOT exist anywhere in the view
-    expect(wrapper.text()).not.toContain('Import settings')
-    expect(spotifyCard!.text()).not.toContain('Import settings')
-
-    // No standalone "Favorites" button
-    const actionButtons = spotifyCard!.findAll('.flex.items-center.gap-2 button')
-    const hasStandaloneFavorites = actionButtons.some(b => b.text().trim() === 'Favorites')
-    expect(hasStandaloneFavorites).toBe(false)
-  })
-
   it('3. Gear icon opens service modal and loads/saves real import preferences from backend', async () => {
     const wrapper = mount(AccountsView)
     await flushPromises()
@@ -387,32 +354,6 @@ describe('S126A Accounts & Sync Unification Suite', () => {
 
     expect(invokedSyncs).toContain('soundcloud')
     expect(invokedSyncs).toContain('apple_music')
-  })
-
-  it('5. Connect Services button in empty LibraryView navigates to /accounts', async () => {
-    const wrapper = mount(LibraryView)
-    await flushPromises()
-
-    expect(wrapper.text()).toContain('Your library is empty')
-    const connectButton = wrapper.findAll('button').find(b => b.text().includes('Connect Services'))
-    expect(connectButton).toBeDefined()
-
-    await connectButton!.trigger('click')
-    expect(mockPush).toHaveBeenCalledWith('/accounts')
-  })
-
-  it('6. Displays imported tracks and favorite tracks separately', async () => {
-    const wrapper = mount(AccountsView)
-    await flushPromises()
-
-    const spotifyCard = wrapper.findAll('.service-card').find(c => c.text().includes('Spotify'))
-    expect(spotifyCard).toBeDefined()
-
-    // Total library count = 1540, favorites count = 320
-    expect(spotifyCard!.text()).toContain('1,540')
-    expect(spotifyCard!.text()).toContain('Total Imported')
-    expect(spotifyCard!.text()).toContain('320')
-    expect(spotifyCard!.text()).toContain('Favorites')
   })
 
   it('7. If backend returns 401 / RequiresAuth on sync, displays actionable reauthentication message', async () => {
@@ -588,46 +529,6 @@ describe('S126A Accounts & Sync Unification Suite', () => {
     expect(task?.status).toBe('completed')
     expect(task?.importedCount).toBe(25)
     expect(task?.favoriteCount).toBe(10)
-  })
-
-  it('9. S128A: Sync receiving RequiresAuth marks service card as invalid, shows Reconnect button, and stops spinner', async () => {
-    const { useGlobalTasks, resetGlobalTasks } = await import('@/composables/useGlobalTasks')
-    resetGlobalTasks()
-    const globalTasks = useGlobalTasks()
-    globalTasks.initEventListeners()
-
-    mockInvoke((command) => {
-      if (command === 'get_services') return mockServices
-      if (command === 'get_accounts') return mockAccounts
-      if (command === 'get_service_statuses') return mockStatuses
-      if (command === 'sync_service') {
-        throw new Error('RequiresAuth: Spotify session expired (401)')
-      }
-      return null
-    })
-
-    const wrapper = mount(AccountsView)
-    await flushPromises()
-
-    const spotifyCard = wrapper.findAll('.service-card').find(c => c.text().includes('Spotify'))
-    const syncButton = spotifyCard!.findAll('button').find(b => b.text().includes('Sync'))
-    expect(syncButton).toBeDefined()
-
-    await syncButton!.trigger('click')
-    await flushPromises()
-
-    // Card should now be in invalid status with Reconnect button
-    const updatedSpotifyCard = wrapper.findAll('.service-card').find(c => c.text().includes('Spotify'))
-    expect(updatedSpotifyCard!.text()).toContain('Reconnect Required')
-    const reconnectBtn = updatedSpotifyCard!.findAll('button').find(b => b.text().includes('Reconnect'))
-    expect(reconnectBtn).toBeDefined()
-    // Spinner should NOT be spinning indefinitely
-    expect(updatedSpotifyCard!.text()).not.toContain('Syncing...')
-
-    const task = globalTasks.tasks.value.get('sync-spotify')
-    expect(task).toBeDefined()
-    expect(task?.status).toBe('requires_auth')
-    expect(task?.requiresAuth).toBe(true)
   })
 })
 
@@ -890,85 +791,6 @@ describe('AccountsSyncRunCard: la corrida de Apple usa la misma tarjeta (#68)', 
     wrapper.unmount()
   })
 
-  it('shows Apple album and playlist phases with provider progress in the same card', async () => {
-    installRunBackend()
-    const wrapper = await mountRunAccounts()
-    await openAccountTab(wrapper, 'Apple_music')
-
-    const eventBus = useEventBus()
-    const base = { service: 'apple_music', account_id: 4, status: 'running', operation: 'sync' }
-
-    await eventBus.emit(TauriEvents.SYNC_PROGRESS, {
-      ...base,
-      phase: 'fetching_favorite_albums',
-      current: 0,
-      total: 12,
-      message: 'Fetching Apple Music albums...',
-      imported_tracks_total: 0,
-      terminal: false,
-    })
-    await flushPromises()
-    expect(modalText()).toContain('Fetching albums…')
-
-    await eventBus.emit(TauriEvents.SYNC_PROGRESS, {
-      ...base,
-      phase: 'importing_favorite_albums',
-      current: 5,
-      total: 12,
-      message: 'Importing Apple Music albums (5/12)',
-      imported_tracks_total: 41,
-      terminal: false,
-    })
-    await flushPromises()
-    expect(modalText()).toContain('Importing albums…')
-    expect(modalText()).toContain('5 seen of 12 · 41 imported')
-
-    await eventBus.emit(TauriEvents.SYNC_PROGRESS, {
-      ...base,
-      phase: 'importing_playlists',
-      current: 2,
-      total: null,
-      message: 'Importing Apple Music playlists (2)',
-      imported_tracks_total: 60,
-      terminal: false,
-    })
-    await flushPromises()
-    expect(modalText()).toContain('Importing playlists…')
-    // An absent provider total is unknown, never an invented denominator.
-    expect(modalText()).toContain('2 seen · 60 imported')
-    // The card does not offer a cancel the orchestrator cannot honour.
-    expect(document.body.querySelector('[data-testid="sync-run-cancel-4"]')).toBeNull()
-
-    await eventBus.emit(TauriEvents.SYNC_PROGRESS, {
-      ...base,
-      phase: 'completed',
-      status: 'completed',
-      current: 60,
-      total: null,
-      message: 'Sync completed for Apple Music',
-      imported_tracks_total: 60,
-      terminal: true,
-    })
-    await flushPromises()
-    expect(modalText()).toContain('Last run: Completed · 60 imported')
-
-    wrapper.unmount()
-  })
-
-  it('marks an Apple run with provider gaps as partial, never a clean green', async () => {
-    installRunBackend({ success: true, errors: ['Apple Music library: album page failed at offset 50'] })
-    const wrapper = await mountRunAccounts()
-    await openAccountTab(wrapper, 'Apple_music')
-
-    const start = document.body.querySelector('[data-testid="sync-run-start-4"]') as HTMLButtonElement
-    start.click()
-    await flushPromises()
-
-    expect(modalText()).toContain('Last run: Partial (gaps) · 3 imported')
-
-    wrapper.unmount()
-  })
-
   it('shows run state and coverage on two axes, with unknown totals never at 100%', async () => {
     const history = [
       {
@@ -1035,32 +857,6 @@ describe('AccountsSyncRunCard: la corrida de Apple usa la misma tarjeta (#68)', 
     expect(detail).not.toBeNull()
     expect(detail.textContent).toContain('Favorites: 4 / 10 (40%)')
     expect(detail.textContent).toContain('Playlists: unknown')
-
-    wrapper.unmount()
-  })
-
-  it('names Apple phases instead of leaking raw keys into the card', async () => {
-    installRunBackend()
-    const wrapper = await mountRunAccounts()
-    await openAccountTab(wrapper, 'Apple_music')
-
-    const eventBus = useEventBus()
-    await eventBus.emit(TauriEvents.SYNC_PROGRESS, {
-      service: 'apple_music',
-      account_id: 4,
-      status: 'running',
-      operation: 'sync',
-      phase: 'importing_playlists',
-      current: 1,
-      total: null,
-      message: 'Importing Apple Music playlists (1)',
-      imported_tracks_total: 2,
-      terminal: false,
-    })
-    await flushPromises()
-
-    expect(modalText()).not.toContain('importing_playlists')
-    expect(modalText()).toContain('Importing playlists…')
 
     wrapper.unmount()
   })

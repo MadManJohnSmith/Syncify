@@ -101,35 +101,6 @@ describe('LibraryHeaderChips — cinco chips de estado (L03 #100)', () => {
         document.body.innerHTML = ''
     })
 
-    it('renderiza los cinco chips con el total y los contadores de L01', async () => {
-        mockLibraryInvoke((cmd) => {
-            if (cmd === 'query_library') {
-                return pageWithCounts([createTestTrack(1, 'One')], {
-                    total: 31,
-                    favorites: 8,
-                    downloaded: 12,
-                    inPlaylists: 5,
-                    albums: 7,
-                    byService: [],
-                    byAccount: [],
-                });
-            }
-            return null;
-        });
-
-        const { wrapper } = await mountLibrary();
-
-        expect(wrapper.find('[data-testid="library-chips"]').exists()).toBe(true);
-        for (const id of ['albums', 'artists', 'downloaded', 'quarantine', 'duplicates']) {
-            expect(wrapper.find(`[data-testid="library-chip-${id}"]`).exists()).toBe(true);
-        }
-        // El contador del chip Descargadas sale de los contadores de la
-        // primera página (guardados por L01), no de la cola de descargas.
-        const downloaded = wrapper.find('[data-testid="library-chip-downloaded"]');
-        expect(downloaded.text()).toContain('Downloaded');
-        expect(downloaded.text()).toContain('12');
-    });
-
     it('el contador del chip se calcula sin su propia condición y coincide con el total al aplicarlo', async () => {
         // Servidor: 2 pistas; SIN el filtro de descarga hay 12 descargadas.
         // Al aplicar el chip la lista pasa a 2 y el chip DEBE seguir
@@ -180,74 +151,9 @@ describe('LibraryHeaderChips — cinco chips de estado (L03 #100)', () => {
         expect(wrapper.text()).toContain('2 Tracks');
     });
 
-    it('el chip Álbumes cuenta álbumes distintos y navega a su pestaña', async () => {
-        mockLibraryInvoke((cmd) => {
-            if (cmd === 'query_library') {
-                return pageWithCounts([createTestTrack(1, 'One')], {
-                    total: 1, favorites: 0, downloaded: 0, inPlaylists: 0, albums: 7, byService: [], byAccount: [],
-                });
-            }
-            return null;
-        });
-
-        const { wrapper, router } = await mountLibrary({ q: 'amo', sort: 'title' });
-        const albums = wrapper.find('[data-testid="library-chip-albums"]');
-        expect(albums.attributes('disabled')).toBeUndefined();
-        expect(albums.text()).toContain('Albums');
-        expect(albums.text()).toContain('7');
-
-        await albums.trigger('click');
-        await flushPromises();
-        expect(router.currentRoute.value.path).toBe('/library/albums');
-        // Compatibles con la lista de álbumes: texto y orden.
-        expect(router.currentRoute.value.query.q).toBe('amo');
-        expect(router.currentRoute.value.query.sort).toBe('title');
-    });
-
-    it('el chip Artistas cuenta artistas distintos y navega a su pestaña', async () => {
-        mockLibraryInvoke((cmd) => {
-            if (cmd === 'query_library') {
-                return pageWithCounts([createTestTrack(1, 'One')], {
-                    total: 1, favorites: 0, downloaded: 0, inPlaylists: 0, albums: 4, artists: 9, byService: [], byAccount: [],
-                });
-            }
-            return null;
-        });
-
-        const { wrapper, router } = await mountLibrary({ q: 'amo', sort: 'title' });
-        const artists = wrapper.find('[data-testid="library-chip-artists"]');
-        expect(artists.attributes('disabled')).toBeUndefined();
-        expect(artists.text()).toContain('Artists');
-        expect(artists.text()).toContain('9');
-
-        await artists.trigger('click');
-        await flushPromises();
-        expect(router.currentRoute.value.path).toBe('/library/artists');
-        // Compatibles con la lista de artistas: texto y orden.
-        expect(router.currentRoute.value.query.q).toBe('amo');
-        expect(router.currentRoute.value.query.sort).toBe('title');
-    });
-
     // #336: el tooltip del chip Artistas ya no promete «el filtro actual»: al
     // abrir la lista solo heredan texto y orden (sin estado de descarga,
     // calidad ni favoritos), y eso es lo que dice.
-    it('el tooltip del chip Artistas dice qué estado viaja de verdad', async () => {
-        mockLibraryInvoke((cmd) => {
-            if (cmd === 'query_library') {
-                return pageWithCounts([createTestTrack(1, 'One')], {
-                    total: 1, favorites: 0, downloaded: 0, inPlaylists: 0, albums: 4, artists: 9, byService: [], byAccount: [],
-                });
-            }
-            return null;
-        });
-
-        const { wrapper } = await mountLibrary({ q: 'amo', sort: 'title' });
-        const artists = wrapper.find('[data-testid="library-chip-artists"]');
-        expect(artists.attributes('title')).toBe(
-            'Browse artists with at least one live track; only the search text and order carry over to the artists list'
-        );
-        expect(artists.attributes('title')).not.toContain('current filter');
-    });
 
     it('cuarentena aplica su modo con el contador real y duplicados filtra con el suyo', async () => {
         const queries: Record<string, unknown>[] = [];

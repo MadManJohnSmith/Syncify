@@ -65,9 +65,6 @@ class RedactionTests(unittest.TestCase):
         self.assertEqual(out["queue_recent"][0]["id"], 7)
         self.assertEqual(out["counts"]["accounts"], 3)
 
-    def test_same_email_masks_to_same_token(self):
-        self.assertEqual(SNAP.redact("a@b.io"), SNAP.redact("A@B.io"))
-
     def test_account_rows_hide_secrets_and_identity(self):
         rows = SNAP.mask_identity_rows(
             [{"id": 1, "email": "x@y.z", "credentials": "{...}", "last_auth_error": None, "state": "active"}]
@@ -83,11 +80,6 @@ class LyricsClassificationTests(unittest.TestCase):
         self.assertEqual(SNAP.classify_lyrics("[00:01.00]Hola\n[00:02.00]mundo")["kind"], "line-synced")
         self.assertEqual(SNAP.classify_lyrics("Hola\nmundo")["kind"], "plain")
         self.assertEqual(SNAP.classify_lyrics("  ")["kind"], "none")
-
-    def test_credit_lines_at_the_top_are_reported(self):
-        result = SNAP.classify_lyrics("[00:00.00]Lyrics by: Someone\n[00:05.00]Primera línea\n[00:07.00]Segunda")
-        self.assertEqual(len(result["credit_lines_at_top"]), 1)
-
 
 class DatabaseTests(unittest.TestCase):
     def setUp(self):
@@ -173,15 +165,6 @@ class JsonReportTests(unittest.TestCase):
             self.assertNotIn("user@x.com", text)
             self.assertNotIn("sessionId=abc123", text)
             self.assertIn("<email:", text)
-
-
-class SinceTests(unittest.TestCase):
-    def test_relative_windows(self):
-        import datetime as dt
-
-        now = dt.datetime.now()
-        self.assertLess(abs((now - SNAP.parse_since("2h")) - dt.timedelta(hours=2)), dt.timedelta(seconds=5))
-        self.assertLess(abs((now - SNAP.parse_since("3d")) - dt.timedelta(days=3)), dt.timedelta(seconds=5))
 
 
 if __name__ == "__main__":

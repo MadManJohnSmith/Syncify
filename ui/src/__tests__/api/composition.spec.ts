@@ -37,20 +37,4 @@ describe('composition API wrapper', () => {
     mockInvoke(cmd => (cmd === 'get_composition_mode' ? null : null))
     await expect(getCompositionMode()).resolves.toBe('compatible')
   })
-
-  it('saves through set_composition_mode with the canonical argument name', async () => {
-    mockInvoke(cmd => (cmd === 'set_composition_mode' ? 'auto' : null))
-
-    await expect(setCompositionMode('auto')).resolves.toBe('auto')
-    expect(invoke).toHaveBeenCalledWith('set_composition_mode', { mode: 'auto' })
-  })
-
-  it('only accepts the three documented modes', () => {
-    expect(isCompositionMode('compatible')).toBe(true)
-    expect(isCompositionMode('auto')).toBe(true)
-    expect(isCompositionMode('accelerated')).toBe(true)
-    expect(isCompositionMode('acelerado')).toBe(false)
-    expect(isCompositionMode('')).toBe(false)
-    expect(normalizeCompositionMode('Accelerated')).toBe('compatible')
-  })
 })

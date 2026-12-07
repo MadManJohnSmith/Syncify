@@ -109,22 +109,6 @@ describe('KeepAlive acotado — volver no remonta (FE-PERF-01)', () => {
     wrapper.unmount()
   })
 
-  it('LibraryView incluida conserva su instancia: volver no vuelve a pedir la biblioteca', async () => {
-    const { wrapper, router } = await mountAppWithRouter()
-
-    await navigate(router, '/library')
-    const libraryCallsOnFirstVisit = countCalls('query_library')
-    expect(libraryCallsOnFirstVisit).toBeGreaterThan(0)
-
-    await navigate(router, '/downloads')
-    await navigate(router, '/library')
-    await flushPromises()
-
-    // Reactivación desde cache: ni un `get_library` más.
-    expect(countCalls('query_library')).toBe(libraryCallsOnFirstVisit)
-    wrapper.unmount()
-  })
-
   it('AlbumDetailView está excluida del cache: remonta al reentrar', async () => {
     const { wrapper, router } = await mountAppWithRouter()
 

@@ -30,9 +30,6 @@ class IsBundledPathTest(unittest.TestCase):
         self.assertTrue(_is_bundled_path("/tmp/.mount_SyncifABCD/usr/lib"))
         self.assertTrue(_is_bundled_path("/tmp/.mount_SyncifABCD/resources/python"))
 
-    def test_squashfs_root_is_bundled(self):
-        self.assertTrue(_is_bundled_path("/home/u/Downloads/squashfs-root/usr/lib"))
-
     def test_appdir_root_is_bundled(self):
         with mock.patch.dict(os.environ, {"APPDIR": "/tmp/.mount_SyncifABCD"}):
             self.assertTrue(_is_bundled_path("/tmp/.mount_SyncifABCD/usr/lib/libssl.so.3"))

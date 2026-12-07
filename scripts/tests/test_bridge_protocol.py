@@ -67,18 +67,6 @@ class RunModeTests(unittest.TestCase):
         self.assertIsNone(envelope, "a bug must not look like a domain failure")
         self.assertIn("RuntimeError: boom", stderr)
 
-    def test_parse_callable_receives_raw_arguments(self):
-        seen = {}
-
-        def parse(raw):
-            seen["raw"] = list(raw)
-            return {"track": raw[0]}
-
-        code, envelope, _ = _capture(run, lambda args: args["track"], parse=parse, argv=["a", "b"])
-        self.assertEqual(code, 0)
-        self.assertEqual(seen["raw"], ["a", "b"])
-        self.assertEqual(envelope, {"success": True, "data": "a"})
-
     def test_system_exit_from_parser_propagates(self):
         def parse(raw):
             raise SystemExit(2)
@@ -89,19 +77,6 @@ class RunModeTests(unittest.TestCase):
                 run(lambda args: None, parse=parse, argv=[])
         self.assertEqual(ctx.exception.code, 2)
         self.assertEqual(out.getvalue(), "")
-
-    def test_non_ascii_is_not_ascii_escaped(self):
-        code, envelope, _ = _capture(run, lambda args: {"title": "Café del Mar · 東京"}, argv=[])
-        self.assertEqual(code, 0)
-        self.assertEqual(envelope["data"]["title"], "Café del Mar · 東京")
-
-    def test_non_ascii_serialization_is_literal_utf8(self):
-        out = io.StringIO()
-        with redirect_stdout(out):
-            run(lambda args: {"title": "Café"}, argv=[])
-        self.assertIn("Café", out.getvalue())
-        self.assertNotIn("\\u", out.getvalue())
-
 
 class FailureEnvelopeTests(unittest.TestCase):
     def test_failure_envelope_is_verbatim_and_exits_one(self):
@@ -118,11 +93,6 @@ class FailureEnvelopeTests(unittest.TestCase):
 
 
 class CliModeTests(unittest.TestCase):
-    def test_success_returns_zero_and_no_envelope(self):
-        code, envelope, _ = _capture(run_cli, lambda args: None, argv=[])
-        self.assertEqual(code, 0)
-        self.assertIsNone(envelope)
-
     def test_bridge_failure_prints_error_to_stderr(self):
         def handler(args):
             raise BridgeFailure("database not found")

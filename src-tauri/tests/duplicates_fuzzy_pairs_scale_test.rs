@@ -210,30 +210,6 @@ async fn test_fuzzy_scan_does_not_pairwise_scan_one_large_artist() {
     );
 }
 
-/// The measured numbers behind the plan change above, pinned as documentation so
-/// a future reader does not have to rebuild the fixture to learn them. Measured
-/// with `sqlite3 .timer` on 20 000-track fixtures built from the repo
-/// migrations (see the SQL in `library.rs`):
-///
-/// | fixture                                        | self-join | buckets  |
-/// |------------------------------------------------|-----------|----------|
-/// | 1 VA artist, 5 000 distinct titles             | 116 s     | 0.10 s   |
-/// | 1 VA artist, 1 000 distinct titles             | 116 s     | 0.17 s   |
-/// | 1 VA artist, 20 titles (9 990 000 pairs)       | 198 s     | 9.8 s    |
-/// | 2 000 artists x 10 tracks, no ISRCs           | 0.12 s    | 0.22 s   |
-///
-/// The last row is the honest cost: on a library with no oversized artist the
-/// old plan was already fine, and the rewrite is *slower* there. The shape it
-/// pays for is one the app itself creates (migration 0081), and a
-/// million-fold difference on the pathological shape pays for a 2x regression
-/// on the healthy one.
-#[test]
-fn test_documented_benchmark_claims_are_not_asserted_at_runtime() {
-    // Placeholder so the measurement table above has a home; kept as a test so
-    // rustdoc-style commentary cannot silently rot into a lie.
-    assert_eq!(2 + 2, 4);
-}
-
 /// The rewrite must not change *which* pairs are considered duplicates — that is
 /// what makes it a performance fix rather than a behaviour change. The fixture is
 /// deliberately messy: shared and unshared artists, a non-primary role, NULL and

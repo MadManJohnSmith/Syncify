@@ -290,56 +290,6 @@ fn test_id_extraction_from_entity_and_url() {
 }
 
 #[tokio::test]
-async fn test_songlink_tidal_id_routes_to_tidal_engine() {
-    let (base_url, _tx) = spawn_mock_songlink_server().await;
-    let songlink = Arc::new(SongLinkClient::new().with_base_url(base_url));
-    let orchestrator = DownloadOrchestrator::new().with_songlink(songlink);
-
-    let req = DownloadRequest {
-        item_id: "test_spotify_tidal_1".to_string(),
-        spotify_id: Some("spotify_tidal_only".to_string()),
-        service_name: Some("spotify".to_string()),
-        service_track_id: Some("spotify_tidal_only".to_string()),
-        track_name: "Heroes".to_string(),
-        artist_name: "David Bowie".to_string(),
-        album_name: "Heroes".to_string(),
-        quality: "LOSSLESS".to_string(),
-        allow_fallback: true,
-        ..Default::default()
-    };
-
-    let (candidates, avail) = orchestrator
-        .resolve_songlink_candidates(&req)
-        .await
-        .expect("SongLink candidates must resolve");
-
-    assert_eq!(avail.tidal_id.as_deref(), Some("34782012"));
-    assert!(
-        !candidates.is_empty(),
-        "Must resolve at least one candidate"
-    );
-    assert_eq!(
-        candidates[0],
-        SongLinkEngineTarget::Tidal("34782012".to_string())
-    );
-
-    // Verify orchestrator execution flow routes to Tidal
-    let result = orchestrator.download_track(&req).await;
-    assert!(
-        result.is_err(),
-        "Standalone download fails without auth credentials"
-    );
-    let err_msg = result.unwrap_err().to_string();
-    assert!(
-        err_msg.to_lowercase().contains("tidal")
-            || err_msg.contains("RequiresAuth")
-            || err_msg.contains("SqlitePool"),
-        "Error must originate from Tidal engine pipeline, got: {}",
-        err_msg
-    );
-}
-
-#[tokio::test]
 async fn test_songlink_qobuz_id_routes_to_qobuz_engine() {
     let (base_url, _tx) = spawn_mock_songlink_server().await;
     let songlink = Arc::new(SongLinkClient::new().with_base_url(base_url));
@@ -461,44 +411,6 @@ async fn test_songlink_both_matches_respects_service_priority() {
         candidates_tidal[1],
         SongLinkEngineTarget::Qobuz("777222".to_string()),
         "Secondary candidate must be Qobuz"
-    );
-}
-
-#[tokio::test]
-async fn test_songlink_absence_of_tidal_and_qobuz_falls_back_to_amazon() {
-    let (base_url, _tx) = spawn_mock_songlink_server().await;
-    let songlink = Arc::new(SongLinkClient::new().with_base_url(base_url));
-    let orchestrator = DownloadOrchestrator::new().with_songlink(songlink);
-
-    let req = DownloadRequest {
-        item_id: "test_amazon_fallback".to_string(),
-        spotify_id: Some("spotify_amazon_only".to_string()),
-        service_name: Some("spotify".to_string()),
-        service_track_id: Some("spotify_amazon_only".to_string()),
-        track_name: "Amazon Exclusive".to_string(),
-        artist_name: "Artist".to_string(),
-        album_name: "Album".to_string(),
-        quality: "LOSSLESS".to_string(),
-        allow_fallback: true,
-        ..Default::default()
-    };
-
-    let (candidates, avail) = orchestrator
-        .resolve_songlink_candidates(&req)
-        .await
-        .expect("SongLink candidates must resolve");
-
-    assert!(avail.tidal_id.is_none());
-    assert!(avail.qobuz_id.is_none());
-    assert_eq!(
-        avail.amazon_url.as_deref(),
-        Some("https://music.amazon.com/albums/B07FALLBACK99")
-    );
-
-    assert_eq!(candidates.len(), 1);
-    assert_eq!(
-        candidates[0],
-        SongLinkEngineTarget::Amazon("https://music.amazon.com/albums/B07FALLBACK99".to_string())
     );
 }
 

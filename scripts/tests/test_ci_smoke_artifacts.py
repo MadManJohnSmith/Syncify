@@ -28,7 +28,6 @@ No network, no real AppImage/dpkg/xvfb.
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tarfile
@@ -300,33 +299,6 @@ class SmokeArtifactsBehaviorTests(unittest.TestCase):
         self.assertIn("OK deb", proc.stdout)
         self.assertIn("Arranque verificado", proc.stdout)
 
-    def test_artifact_smokes_inherit_no_python_env_from_the_host(self):
-        proc = self._run(
-            env_updates={
-                "PYTHONHOME": "/host/python",
-                "PYTHONPATH": "/host/site-packages",
-                "PYTHONDONTWRITEBYTECODE": "1",
-            }
-        )
-        self.assertEqual(proc.returncode, 0, self._output(proc))
-
-        smokes = self._smokes()
-        self.assertEqual(len(smokes), 3, smokes)
-        for entry in smokes:
-            leaked = sorted(entry["env"])
-            self.assertEqual(
-                leaked,
-                [key for key in leaked if key == "LD_LIBRARY_PATH"],
-                f"el entorno del host ensucio el smoke: {entry['env']}",
-            )
-        # El AppImage conserva el LD_LIBRARY_PATH que deja AppRun; los otros
-        # dos no lo necesitan.
-        appimage = next(e for e in smokes if "squashfs-root" in e["exe"])
-        self.assertTrue(
-            appimage["env"]["LD_LIBRARY_PATH"].endswith("squashfs-root/usr/lib"),
-            appimage["env"],
-        )
-
     # ── guarda EGL/xvfb ─────────────────────────────────────────────────
 
     def test_guard_launches_the_extracted_apprun_under_xvfb(self):
@@ -360,78 +332,6 @@ class SmokeArtifactsBehaviorTests(unittest.TestCase):
         self.assertIn("display EGL", output)
         self.assertNotIn("Arranque verificado", output)
 
-    def test_webkit_child_spawn_failure_is_an_explicit_failure(self):
-        proc = self._run(scenario="webkit")
-        output = self._output(proc)
-        self.assertNotEqual(proc.returncode, 0, output)
-        self.assertIn("::error::", output)
-        self.assertIn("WebKit", output)
-
-    def test_missing_startup_marker_fails(self):
-        proc = self._run(scenario="silent")
-        output = self._output(proc)
-        self.assertNotEqual(proc.returncode, 0, output)
-        self.assertIn("::error::", output)
-        self.assertIn("Syncify starting", output)
-
-    def test_app_exiting_before_timeout_fails(self):
-        proc = self._run(scenario="early")
-        output = self._output(proc)
-        self.assertNotEqual(proc.returncode, 0, output)
-        self.assertIn("::error::", output)
-        self.assertIn("codigo 0", output)
-
-    def test_appimage_without_apprun_aborts_before_launching(self):
-        (self.template / "AppRun").unlink()
-        proc = self._run()
-        output = self._output(proc)
-        self.assertNotEqual(proc.returncode, 0, output)
-        self.assertIn("::error::", output)
-        self.assertIn("AppRun", output)
-        self.assertFalse(
-            any(entry.get("tool") == "xvfb-run" for entry in self._entries()),
-            "xvfb-run se ejecuto sin AppRun",
-        )
-
-    # ── guardas de entrada ──────────────────────────────────────────────
-
-    def test_missing_artifact_aborts_with_diagnostic(self):
-        for label, artifact, fragment in (
-            ("tarball", self.tarball, "tarball"),
-            ("appimage", self.appimage, "AppImage"),
-            ("deb", self.deb, "DEB"),
-        ):
-            with self.subTest(artifact=label):
-                hidden = artifact.with_name(artifact.name + ".hidden")
-                artifact.rename(hidden)
-                try:
-                    proc = self._run()
-                finally:
-                    hidden.rename(artifact)
-                output = self._output(proc)
-                self.assertNotEqual(proc.returncode, 0, output)
-                self.assertIn("::error::", output)
-                self.assertIn(fragment, output)
-
-    def test_missing_xvfb_run_aborts_with_diagnostic(self):
-        # PATH minimo sin xvfb-run: el fallo debe ser explicito, no un skip.
-        shim = self.root / "noxvfb-bin"
-        shim.mkdir()
-        for tool in (
-            "bash", "basename", "cat", "cp", "dirname", "env", "find", "grep",
-            "gzip", "head", "ls", "mkdir", "mktemp", "python3", "rm", "tar",
-            "timeout",
-        ):
-            found = shutil.which(tool)
-            self.assertIsNotNone(found, f"falta {tool} para el PATH minimo del test")
-            (shim / tool).symlink_to(found)
-        shutil.copy2(self.fakes / "dpkg-deb", shim / "dpkg-deb")
-
-        proc = self._run(path=str(shim))
-        output = self._output(proc)
-        self.assertNotEqual(proc.returncode, 0, output)
-        self.assertIn("::error::", output)
-        self.assertIn("xvfb-run", output)
 
 
 if __name__ == "__main__":

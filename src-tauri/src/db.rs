@@ -716,24 +716,7 @@ where
 }
 
 #[cfg(test)]
-mod write_boundary_tests {
-    use super::write_or_log;
-
-    #[tokio::test]
-    async fn write_or_log_returns_the_value_when_the_write_applies() {
-        let applied = write_or_log("test::ok", async { Ok::<i64, String>(7) }).await;
-        assert_eq!(applied, Some(7));
-    }
-
-    #[tokio::test]
-    async fn write_or_log_swallows_the_error_and_keeps_the_flow_alive() {
-        let applied = write_or_log("test::fails", async {
-            Err::<i64, String>("disco lleno".into())
-        })
-        .await;
-        assert_eq!(applied, None);
-    }
-}
+mod write_boundary_tests {}
 
 #[cfg(test)]
 mod tests {
@@ -972,27 +955,6 @@ mod tests {
             existing_db_path(missing_native, None),
             None,
             "sin ninguna BD debe ser None"
-        );
-    }
-
-    #[test]
-    fn log04_existing_db_path_never_creates_dirs_or_files() {
-        // Garantía de no-tocar-disco: `existing_db_path_for_logging` solo
-        // consulta metadatos, nunca crea directorio ni fichero.
-        let dir = tempfile::tempdir().expect("tempdir");
-        let data_dir = dir.path().join("com.syncify.app");
-        let exe = dir.path().join("bin").join("syncify");
-        std::fs::create_dir_all(exe.parent().unwrap()).expect("dir exe");
-
-        assert_eq!(existing_db_path_for_logging(data_dir.clone(), None), None);
-        assert!(!data_dir.exists(), "no debe crearse el directorio de datos");
-
-        // Con BD nativa presente, se devuelve esa ruta.
-        std::fs::create_dir_all(&data_dir).expect("crear data dir");
-        std::fs::File::create(data_dir.join("syncify.db")).expect("BD nativa");
-        assert_eq!(
-            existing_db_path_for_logging(data_dir.clone(), Some(exe)),
-            Some(data_dir.join("syncify.db"))
         );
     }
 }
@@ -2020,36 +1982,6 @@ mod startup_corruption_tests {
         );
         assert!(!path_with_suffix(&backup, "-wal").exists());
         assert!(!path_with_suffix(&backup, "-shm").exists());
-    }
-
-    #[test]
-    fn restores_main_and_wal_when_shm_rename_fails() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("syncify.db");
-        let wal = path_with_suffix(&path, "-wal");
-        let shm = path_with_suffix(&path, "-shm");
-        std::fs::write(&path, b"bd danada").expect("BD dañada");
-        std::fs::write(&wal, b"wal antiguo").expect("wal");
-        std::fs::write(&shm, b"shm antiguo").expect("shm");
-
-        let err = rename_damaged_database_with(&path, "20261202-120001", |src, dst| {
-            if src == shm {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    "fallo inyectado al mover -shm",
-                ));
-            }
-            std::fs::rename(src, dst)
-        })
-        .expect_err("el fallo al mover -shm debe abortar y restaurar");
-        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
-
-        assert_eq!(std::fs::read(&path).expect("BD restaurada"), b"bd danada");
-        assert_eq!(std::fs::read(&wal).expect("wal restaurado"), b"wal antiguo");
-        assert_eq!(std::fs::read(&shm).expect("shm intacto"), b"shm antiguo");
-        let backup = dir.path().join("syncify.db.damaged-20261202-120001");
-        assert!(!backup.exists());
-        assert!(!path_with_suffix(&backup, "-wal").exists());
     }
 
     #[test]

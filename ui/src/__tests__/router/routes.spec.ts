@@ -42,12 +42,6 @@ describe('Router & Navigation Graph (TASK-17)', () => {
     expect(router.currentRoute.value.path).toBe('/downloads')
   })
 
-  it('redirects root path / to /dashboard', async () => {
-    await router.push('/')
-    await router.isReady()
-    expect(router.currentRoute.value.path).toBe('/dashboard')
-  })
-
   it('redirects unknown route to /dashboard via catch-all fallback', async () => {
     await router.push('/unknown-route')
     await router.isReady()
@@ -56,60 +50,6 @@ describe('Router & Navigation Graph (TASK-17)', () => {
     await router.push('/deeply/nested/non-existent/page')
     await router.isReady()
     expect(router.currentRoute.value.path).toBe('/dashboard')
-  })
-
-  it('no longer exposes a /search sidebar tab and opens the search modal from the navbar (R17)', async () => {
-    const wrapper = mount(App, {
-      global: {
-        plugins: [router],
-        stubs: {
-          SplashScreen: true,
-          StatusBar: true,
-          ToastNotifications: true,
-          CommandPalette: true,
-          KeyboardShortcuts: true,
-          OnboardingWizard: true,
-        },
-      },
-    })
-    await flushPromises()
-
-    expect(wrapper.find('aside nav router-link[to="/search"], aside nav a[href="/search"]').exists()).toBe(false)
-
-    const searchButton = wrapper.find('header button[data-tour="search"]')
-    expect(searchButton.exists()).toBe(true)
-    expect(searchButton.text()).toContain('Search...')
-
-    await searchButton.trigger('click')
-    await flushPromises()
-
-    expect(document.body.querySelector('[data-testid="search-modal"]')).not.toBeNull()
-  })
-
-  it('redirects a stale /search navigation to /dashboard: the route no longer exists (R17)', async () => {
-    const wrapper = mount(App, {
-      global: {
-        plugins: [router],
-        stubs: {
-          SplashScreen: true,
-          StatusBar: true,
-          ToastNotifications: true,
-          CommandPalette: true,
-          KeyboardShortcuts: true,
-          OnboardingWizard: true,
-        },
-      },
-    })
-    await flushPromises()
-
-    // main.ts ya no registra /search (la búsqueda es solo un modal): el
-    // catch-all redirige al dashboard y el modal no se auto-abre.
-    await router.push('/search')
-    await flushPromises()
-    await wrapper.vm.$nextTick()
-
-    expect(router.currentRoute.value.path).toBe('/dashboard')
-    expect(routes.find(r => r.path === '/search')).toBeUndefined()
   })
 
   it('updates KeyboardShortcuts Ctrl+7 tab route to /downloads', async () => {

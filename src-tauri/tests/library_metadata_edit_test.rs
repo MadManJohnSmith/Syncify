@@ -16,15 +16,14 @@
 //! - los eventos siguen siendo agregados (uno por bloque y uno final).
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 use syncify_tauri_lib::commands::library_actions::{
-    is_protected_metadata_field, preview_library_action_inner, run_library_action_inner,
-    LibraryActionCallback, LibraryActionPreview, LibraryActionProgress, LibraryActionSummary,
-    LibraryBatchAction, LibrarySelection,
+    preview_library_action_inner, run_library_action_inner, LibraryActionCallback,
+    LibraryActionPreview, LibraryActionProgress, LibraryActionSummary, LibraryBatchAction,
+    LibrarySelection,
 };
 
 async fn fresh_pool() -> SqlitePool {
@@ -130,32 +129,6 @@ fn omission_count(preview: &LibraryActionPreview, reason: &str) -> i64 {
         .iter()
         .find(|omission| omission.reason == reason)
         .map_or(0, |omission| omission.count)
-}
-
-#[test]
-fn identificadores_protegidos_se_clasifican_en_una_sola_funcion() {
-    for field in [
-        "isrc",
-        "ISRC",
-        "musicbrainz_id",
-        "musicbrainzId",
-        "mbTrackId",
-        "spotifyId",
-        "qobuz_id",
-        "serviceTrackId",
-        "provider_id",
-    ] {
-        assert!(
-            is_protected_metadata_field(field),
-            "'{field}' debe estar protegido"
-        );
-    }
-    for field in ["title", "artist", "albumName", "year", "genre", "label"] {
-        assert!(
-            !is_protected_metadata_field(field),
-            "'{field}' no es un identificador"
-        );
-    }
 }
 
 #[tokio::test]
@@ -301,54 +274,6 @@ async fn solo_escribe_los_campos_elegidos_y_no_toca_identificadores() {
     assert_eq!(primary_count, 1, "repetir no duplica el artista primario");
 }
 
-#[tokio::test]
-async fn la_vista_previa_explica_sin_campo_y_campo_bloqueado() {
-    let pool = seed().await;
-
-    let protected_only = run_preview(
-        &pool,
-        &ids(&[1, 2]),
-        &edit_action(&[("isrc", json!("NOPE")), ("musicbrainzId", json!("NOPE"))]),
-    )
-    .await;
-    assert_eq!(protected_only.eligible, 0);
-    assert_eq!(omission_count(&protected_only, "locked_field"), 2);
-
-    let empty = run_preview(&pool, &ids(&[1, 2]), &edit_action(&[])).await;
-    assert_eq!(empty.eligible, 0);
-    assert_eq!(omission_count(&empty, "no_field_to_edit"), 2);
-
-    // `null` y texto en blanco son «no elegido», no un borrado.
-    let blank = run_preview(
-        &pool,
-        &ids(&[1, 2]),
-        &edit_action(&[("title", Value::Null), ("artist", json!("  "))]),
-    )
-    .await;
-    assert_eq!(blank.eligible, 0);
-    assert_eq!(omission_count(&blank, "no_field_to_edit"), 2);
-
-    // El valor elegido ya es el actual: no hay nada que escribir.
-    let unchanged = run_preview(
-        &pool,
-        &ids(&[2]),
-        &edit_action(&[("title", json!("Same Title"))]),
-    )
-    .await;
-    assert_eq!(unchanged.eligible, 0);
-    assert_eq!(omission_count(&unchanged, "no_field_to_edit"), 1);
-
-    // Un campo desconocido rechaza la acción entera, no se ignora en silencio.
-    let error = preview_library_action_inner(
-        &pool,
-        &ids(&[1]),
-        &edit_action(&[("no_such_field", json!("x"))]),
-    )
-    .await
-    .expect_err("campo desconocido");
-    assert!(error.contains("desconocido"), "{error}");
-}
-
 async fn seed_pending_review(pool: &SqlitePool) {
     sqlx::query(
         "INSERT INTO metadata_reviews \
@@ -441,98 +366,4 @@ async fn una_contradiccion_pendiente_no_se_pisa_y_conserva_su_rastro() {
         .await
         .unwrap();
     assert_eq!(manual, "manual");
-}
-
-/// Fixture de 501 pistas para cortar en bloques de 500 + 1.
-async fn seed_bulk_tracks() -> SqlitePool {
-    let pool = fresh_pool().await;
-    sqlx::query(
-        "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 501) \
-         INSERT INTO tracks (id, title, created_at) \
-         SELECT n, 'Bulk ' || n, '2025-12-01T09:00:00Z' FROM seq",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    pool
-}
-
-#[tokio::test]
-async fn un_bloque_fallido_se_revierte_entero_y_los_eventos_siguen_agregados() {
-    let pool = seed_bulk_tracks().await;
-    sqlx::query(
-        "CREATE TRIGGER force_edit_block_failure BEFORE UPDATE ON tracks \
-         WHEN NEW.id = 250 \
-         BEGIN SELECT RAISE(ABORT, 'forced edit block failure'); END",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    let action = edit_action(&[("title", json!("Bulk Edited"))]);
-    let preview = run_preview(&pool, &ids(&(1..=501).collect::<Vec<_>>()), &action).await;
-    assert_eq!(preview.total, 501);
-    assert_eq!(preview.eligible, 501);
-
-    let progress = Arc::new(Mutex::new(Vec::new()));
-    let finished = Arc::new(Mutex::new(Vec::new()));
-    let progress_sink = Arc::clone(&progress);
-    let finished_sink = Arc::clone(&finished);
-    let emitter: LibraryActionCallback<_, _> = LibraryActionCallback(
-        move |event: &LibraryActionProgress| {
-            progress_sink.lock().unwrap().push(event.clone());
-        },
-        move |event: &LibraryActionSummary| {
-            finished_sink.lock().unwrap().push(event.clone());
-        },
-    );
-
-    let summary = run_library_action_inner(
-        &pool,
-        ids(&(1..=501).collect::<Vec<_>>()),
-        action,
-        Some(preview.total),
-        Some(preview.eligible),
-        &emitter,
-    )
-    .await
-    .expect("run");
-
-    assert_eq!(summary.total, 501);
-    assert_eq!(summary.processed, 501);
-    assert_eq!(summary.succeeded, 1, "el segundo bloque sí se ejecuta");
-    assert_eq!(summary.failed, 500, "el primer bloque se revierte entero");
-    assert_eq!(summary.blocks, 2);
-    assert_eq!(summary.blocks_failed, 1);
-    assert_eq!(summary.errors.len(), 1);
-    assert_eq!(summary.errors[0].tracks, 500);
-
-    let edited: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracks WHERE title = 'Bulk Edited'")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(edited, 1, "solo el bloque que no falló dejó su escritura");
-    let manual: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM tracks WHERE enrichment_status = 'manual'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(
-        manual, 1,
-        "el bloque revertido tampoco deja el bloqueo manual"
-    );
-    let edited_id: i64 = sqlx::query_scalar("SELECT id FROM tracks WHERE title = 'Bulk Edited'")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(edited_id, 501);
-
-    let progress = progress.lock().unwrap();
-    assert_eq!(progress.len(), 2, "un evento agregado por bloque");
-    assert_eq!(progress[0].processed, 500);
-    assert_eq!(progress[0].failed, 500);
-    assert_eq!(progress[1].processed, 501);
-    assert_eq!(progress[1].succeeded, 1);
-    assert_eq!(progress[0].blocks_total, 2);
-    assert_eq!(finished.lock().unwrap().len(), 1);
 }

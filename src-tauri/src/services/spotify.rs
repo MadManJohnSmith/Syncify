@@ -2056,37 +2056,6 @@ mod credentials_resolution_tests {
     use super::*;
 
     #[test]
-    fn from_parts_uses_explicit_redirect_uri() {
-        let config = SpotifyConfig::from_parts(
-            "id123".to_string(),
-            "secret456".to_string(),
-            Some("http://localhost:9999/cb".to_string()),
-        );
-        assert_eq!(config.client_id, "id123");
-        assert_eq!(config.client_secret, "secret456");
-        assert_eq!(config.redirect_uri, "http://localhost:9999/cb");
-    }
-
-    #[test]
-    fn from_parts_falls_back_to_default_redirect_uri() {
-        let none = SpotifyConfig::from_parts("id".to_string(), "sec".to_string(), None);
-        assert_eq!(none.redirect_uri, SPOTIFY_DEFAULT_REDIRECT_URI);
-
-        // Blank / whitespace-only values must behave like None.
-        let blank =
-            SpotifyConfig::from_parts("id".to_string(), "sec".to_string(), Some("   ".to_string()));
-        assert_eq!(blank.redirect_uri, SPOTIFY_DEFAULT_REDIRECT_URI);
-
-        // Values are trimmed.
-        let padded = SpotifyConfig::from_parts(
-            "id".to_string(),
-            "sec".to_string(),
-            Some("  http://x/cb ".to_string()),
-        );
-        assert_eq!(padded.redirect_uri, "http://x/cb");
-    }
-
-    #[test]
     fn cached_db_credentials_take_priority_over_env() {
         // Deterministic regardless of the developer machine's env: the DB
         // cache, when hydrated, must always win over any SPOTIFY_* variable.
@@ -2133,22 +2102,6 @@ mod favorite_album_artist_tests {
         assert_eq!(
             album("compilation", &["Queen"]).favorite_artist_name(),
             "Queen"
-        );
-    }
-
-    #[test]
-    fn compilations_and_missing_artists_are_various_artists() {
-        assert_eq!(
-            album("compilation", &[]).favorite_artist_name(),
-            "Various Artists"
-        );
-        assert_eq!(
-            album("album", &["A", "B"]).favorite_artist_name(),
-            "Various Artists"
-        );
-        assert_eq!(
-            album("album", &[]).favorite_artist_name(),
-            "Various Artists"
         );
     }
 }

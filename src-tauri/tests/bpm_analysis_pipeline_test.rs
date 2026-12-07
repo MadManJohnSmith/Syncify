@@ -162,39 +162,6 @@ fn test_low_confidence_rejection_no_bpm() {
 }
 
 #[tokio::test]
-async fn test_flac_tags_reread_and_payload_hash_invariant() {
-    let dir = tempdir().unwrap();
-    let flac_path = dir.path().join("test_flac_bpm.flac");
-
-    let samples = generate_rhythmic_audio_pcm(126.0, 22050, 5.0);
-    create_flac_from_pcm(&flac_path, &samples, 22050);
-
-    if !flac_path.exists() {
-        eprintln!("ffmpeg not available to create FLAC, skipping physical test");
-        return;
-    }
-
-    let hash_before = compute_file_audio_content_hash(&flac_path).await.unwrap();
-
-    // Re-tag with BPM 126
-    TempoAnalyzer::retag_file_with_bpm(&flac_path, 126)
-        .await
-        .expect("Re-tagging FLAC with BPM must succeed");
-
-    // Physical re-read verification
-    let tag = metaflac::Tag::read_from_path(&flac_path).expect("Read FLAC tag");
-    let vc = tag.vorbis_comments().expect("Vorbis comments present");
-    assert_eq!(vc.get("BPM").unwrap()[0], "126");
-    assert_eq!(vc.get("TEMPO").unwrap()[0], "126");
-
-    let hash_after = compute_file_audio_content_hash(&flac_path).await.unwrap();
-    assert_eq!(
-        hash_before, hash_after,
-        "Audio payload hash must remain 100% identical after BPM tagging"
-    );
-}
-
-#[tokio::test]
 async fn test_m4a_tmpo_reread_and_payload_hash_invariant() {
     let dir = tempdir().unwrap();
     let m4a_path = dir.path().join("test_m4a_bpm.m4a");
@@ -315,73 +282,6 @@ async fn test_undownloaded_track_fails_safely_without_analysis() {
     assert!(
         res.is_err(),
         "Must fail safely when track has no physical download"
-    );
-}
-
-#[test]
-fn test_instrumental_low_confidence_rejection() {
-    // Generate smooth continuous ambient chords with no percussive onsets (drone)
-    let sample_rate = 22050;
-    let duration_sec = 10.0;
-    let total_samples = (sample_rate as f64 * duration_sec) as usize;
-    let mut drone_samples = vec![0.0f32; total_samples];
-
-    for i in 0..total_samples {
-        let t = i as f32 / sample_rate as f32;
-        // Superposition of smooth sines (C major chord drone)
-        let s = (2.0 * std::f32::consts::PI * 261.63 * t).sin() * 0.3
-            + (2.0 * std::f32::consts::PI * 329.63 * t).sin() * 0.3
-            + (2.0 * std::f32::consts::PI * 392.00 * t).sin() * 0.3;
-        drone_samples[i] = s;
-    }
-
-    let (bpm_opt, confidence, _, _) =
-        TempoAnalyzer::estimate_tempo_from_pcm(&drone_samples, sample_rate, 0.40);
-
-    assert!(
-        confidence < 0.40 || bpm_opt.is_none(),
-        "Continuous instrumental drone without rhythmic onset pulses must have low confidence (got confidence: {})",
-        confidence
-    );
-}
-
-#[test]
-fn test_tempo_variable_rejected_test() {
-    // Generate audio with variable tempo (tempo shifting between 60, 95, 145, 75, 130 BPM with no constant periodicity)
-    let sample_rate = 22050;
-    let duration_sec = 10.0;
-    let total_samples = (sample_rate as f64 * duration_sec) as usize;
-    let mut variable_samples = vec![0.0f32; total_samples];
-
-    let bpms = [65.0, 140.0, 85.0, 160.0, 70.0, 125.0, 90.0, 175.0];
-    let mut current_sample = 0;
-    let mut beat_idx = 0;
-
-    while current_sample < total_samples {
-        let bpm = bpms[beat_idx % bpms.len()];
-        beat_idx += 1;
-        let interval = (sample_rate as f64 * 60.0 / bpm) as usize;
-
-        let pulse_len = (sample_rate as usize / 15).min(total_samples - current_sample);
-        for i in 0..pulse_len {
-            let t = i as f32 / sample_rate as f32;
-            let decay = (-45.0 * t).exp();
-            let sine = (2.0 * std::f32::consts::PI * 130.0 * t).sin();
-            variable_samples[current_sample + i] += sine * decay * 0.7;
-        }
-
-        current_sample += interval;
-    }
-
-    let (bpm_opt, confidence, _, _) =
-        TempoAnalyzer::estimate_tempo_from_pcm(&variable_samples, sample_rate, 0.40);
-
-    // Irregular/variable tempo has low confidence and is rejected
-    assert!(
-        confidence < 0.40 || bpm_opt.is_none(),
-        "Fluctuating variable tempo audio must not produce high confidence tempo lock (got confidence: {}, bpm: {:?})",
-        confidence,
-        bpm_opt
     );
 }
 

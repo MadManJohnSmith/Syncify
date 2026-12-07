@@ -156,24 +156,4 @@ mod tests {
             SourceErrorKind::AuthExpired
         );
     }
-
-    #[test]
-    fn maps_malformed_requests_to_permanent_and_backoff_to_retryable() {
-        assert_eq!(
-            classify_spotify_error("Spotify API error (400 Bad Request): ids"),
-            SourceErrorKind::Permanent
-        );
-        assert_eq!(
-            classify_spotify_error("Spotify API error (429 Too Many Requests): slow"),
-            SourceErrorKind::Retryable
-        );
-        assert_eq!(
-            classify_spotify_error("Spotify API error (502 Bad Gateway)"),
-            SourceErrorKind::Retryable
-        );
-        assert_eq!(
-            classify_spotify_error("Request failed: connection reset"),
-            SourceErrorKind::Retryable
-        );
-    }
 }

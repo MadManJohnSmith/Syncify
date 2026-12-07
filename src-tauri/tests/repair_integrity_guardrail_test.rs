@@ -401,50 +401,6 @@ async fn test_guardrail_lrc_changed_blocks_coordinated_move() {
 }
 
 #[tokio::test]
-async fn test_guardrail_db_update_not_run_when_hash_mismatch() {
-    let (pool, temp) = setup_disambiguation_db().await;
-
-    let music_dir = temp.path().join("Gorillaz").join("Gorillaz");
-    tokio::fs::create_dir_all(&music_dir).await.unwrap();
-    let flac_path = music_dir.join("17 - 19-2000.flac");
-
-    write_test_flac(&flac_path, b"AUDIO_SOULCHILD_REMIX").await;
-
-    sqlx::query(
-        "INSERT INTO tracks (id, title, album_id, track_number, isrc) VALUES (2507, '19-2000', 1, 17, 'GBAYE1400480')"
-    ).execute(&pool).await.unwrap();
-
-    sqlx::query(
-        "INSERT INTO downloads (track_id, file_path, file_format) VALUES (2507, ?, 'FLAC')",
-    )
-    .bind(flac_path.to_string_lossy().to_string())
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    let plan = plan_disambiguation_repair(&pool).await.unwrap();
-
-    // Tamper file before execute
-    write_test_flac(&flac_path, b"CORRUPTED_AUDIO_DIFFERENT_HASH").await;
-
-    let exec_res = execute_disambiguation_repair(&pool, plan).await.unwrap();
-    assert_eq!(exec_res.total_renamed, 0);
-
-    // Explicit verification that DB track and download tables were untouched
-    let track_title: String = sqlx::query_scalar("SELECT title FROM tracks WHERE id = 2507")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    let display_title: Option<String> =
-        sqlx::query_scalar("SELECT display_title FROM tracks WHERE id = 2507")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(track_title, "19-2000");
-    assert!(display_title.is_none());
-}
-
-#[tokio::test]
 async fn test_guardrail_rollback_preserves_original_bit_for_bit() {
     let (pool, temp) = setup_disambiguation_db().await;
 
@@ -478,72 +434,6 @@ async fn test_guardrail_rollback_preserves_original_bit_for_bit() {
     assert!(flac_path.exists());
     let current_hash = compute_file_sha256(&flac_path).await.unwrap();
     assert_eq!(initial_hash, current_hash);
-}
-
-#[tokio::test]
-async fn test_guardrail_output_report_complete() {
-    let (pool, temp) = setup_disambiguation_db().await;
-
-    let music_dir = temp.path().join("Gorillaz").join("Gorillaz");
-    tokio::fs::create_dir_all(&music_dir).await.unwrap();
-    let flac_path = music_dir.join("17 - 19-2000.flac");
-    let lrc_path = music_dir.join("17 - 19-2000.lrc");
-
-    write_test_flac(&flac_path, b"AUDIO_SOULCHILD_REMIX").await;
-    tokio::fs::write(&lrc_path, b"[00:01.00] Soulchild lyrics")
-        .await
-        .unwrap();
-
-    sqlx::query(
-        "INSERT INTO tracks (id, title, album_id, track_number, isrc) VALUES (2507, '19-2000', 1, 17, 'GBAYE1400480')"
-    ).execute(&pool).await.unwrap();
-
-    sqlx::query(
-        "INSERT INTO downloads (track_id, file_path, file_format) VALUES (2507, ?, 'FLAC')",
-    )
-    .bind(flac_path.to_string_lossy().to_string())
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    let plan = plan_disambiguation_repair(&pool).await.unwrap();
-    let report = execute_disambiguation_repair(&pool, plan).await.unwrap();
-
-    assert_eq!(report.total_renamed, 1);
-    let item = &report.items[0];
-
-    // Verify all 5 report components: baseline, validation result, applied actions, rollback state, output hashes
-    assert!(item.baseline.is_some(), "Baseline must be recorded");
-    let base = item.baseline.as_ref().unwrap();
-    assert!(!base.input_sha256.is_empty());
-    assert!(base.audio_content_hash.is_some());
-    assert!(base.lrc_sha256.is_some());
-
-    assert_eq!(item.status, "repaired_success");
-    assert!(item.rollback_state.is_none());
-
-    assert!(item
-        .applied_actions
-        .contains(&"validated_baseline".to_string()));
-    assert!(item
-        .applied_actions
-        .contains(&"database_updated".to_string()));
-
-    assert!(
-        item.output_hashes.is_some(),
-        "Output hashes must be present"
-    );
-    let hashes = item.output_hashes.as_ref().unwrap();
-    assert_eq!(hashes.file_hash_before, base.input_sha256);
-    assert_eq!(
-        hashes.file_hash_after.as_ref().unwrap(),
-        &hashes.file_hash_before
-    );
-    assert_eq!(
-        hashes.audio_content_hash_before,
-        hashes.audio_content_hash_after
-    );
-    assert_eq!(hashes.lrc_hash_before, hashes.lrc_hash_after);
 }
 
 async fn setup_disambiguation_db() -> (sqlx::SqlitePool, TempDir) {

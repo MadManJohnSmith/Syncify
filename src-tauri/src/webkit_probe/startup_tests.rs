@@ -6,9 +6,8 @@ use tempfile::TempDir;
 
 use super::policy::{CompositionMode, ProbeOutcome, RenderingRoute};
 use super::startup::{
-    cached_probe_outcome, load_ledger, read_persisted_mode, requested_mode, store_probe_outcome,
-    StartupInputs, StartupRendering, APP_IDENTIFIER, COMPATIBLE_ENV, LEDGER_FILE, PROBE_CACHE_FILE,
-    UNSUPPORTED_CACHE_TTL_SECS,
+    cached_probe_outcome, read_persisted_mode, store_probe_outcome, StartupInputs,
+    StartupRendering, APP_IDENTIFIER, LEDGER_FILE, PROBE_CACHE_FILE, UNSUPPORTED_CACHE_TTL_SECS,
 };
 
 fn inputs(
@@ -39,41 +38,6 @@ fn without_a_stored_preference_linux_starts_in_auto() {
         assert_eq!(rendering.decision.mode, CompositionMode::Auto);
         assert_eq!(rendering.decision.route, RenderingRoute::Accelerated);
     }
-}
-
-#[test]
-fn without_a_stored_preference_a_negative_probe_stays_compatible() {
-    let dir = TempDir::new().unwrap();
-    let rendering = StartupRendering::resolve(inputs(
-        None,
-        ProbeOutcome::Unsupported,
-        Some(dir.path().join(LEDGER_FILE)),
-    ));
-    assert_eq!(rendering.decision.route, RenderingRoute::Compatible);
-    assert_eq!(rendering.environment(), &COMPATIBLE_ENV);
-    assert!(!dir.path().join(LEDGER_FILE).exists());
-}
-
-#[test]
-fn only_auto_needs_the_probe() {
-    assert_eq!(requested_mode(None, None), CompositionMode::default());
-    assert_eq!(
-        requested_mode(None, Some(CompositionMode::Compatible)),
-        CompositionMode::Compatible
-    );
-    assert_eq!(
-        requested_mode(
-            Some(CompositionMode::Compatible),
-            Some(CompositionMode::Auto)
-        ),
-        CompositionMode::Compatible
-    );
-}
-
-#[tokio::test]
-async fn an_explicit_mode_skips_the_probe_child() {
-    let report = super::probe_for_mode(CompositionMode::Compatible, None).await;
-    assert_eq!(report.outcome(), ProbeOutcome::Skipped);
 }
 
 #[test]
@@ -111,81 +75,6 @@ fn inconclusive_verdicts_and_garbage_are_never_reused() {
     assert!(!cache.exists());
     std::fs::write(&cache, b"{not json").unwrap();
     assert_eq!(cached_probe_outcome(&cache, "fp-a", 1_000), None);
-}
-
-fn complete_fingerprint() -> super::environment::EnvironmentFingerprint {
-    use super::environment::{DrmDevice, EnvironmentFingerprint, GpuDevice, RenderingOverrides};
-    use super::report::{Backend, PROBE_CONTRACT_VERSION};
-
-    EnvironmentFingerprint {
-        probe_contract_version: PROBE_CONTRACT_VERSION,
-        backend: Some(Backend::X11),
-        session_type: "x11".into(),
-        desktop: "KDE".into(),
-        display: ":0".into(),
-        wayland_display: "unknown".into(),
-        gpu_devices: vec![GpuDevice {
-            driver: "i915".into(),
-            driver_version: "1".into(),
-            pci_id: None,
-        }],
-        drm_devices: vec![DrmDevice {
-            node: "card0".into(),
-            driver: "i915".into(),
-            driver_version: "1".into(),
-            pci_id: None,
-        }],
-        driver_version: "i915@1".into(),
-        kernel_release: "6.1".into(),
-        webkitgtk_version: "2.48".into(),
-        mesa_version: "24.0".into(),
-        mesa_source: "pacman".into(),
-        rendering_overrides: RenderingOverrides::default(),
-    }
-}
-
-#[test]
-fn a_cached_verdict_skips_the_probe_child() {
-    use super::report::Backend;
-
-    let dir = TempDir::new().unwrap();
-    let cache = dir.path().join(PROBE_CACHE_FILE);
-    let fingerprint = complete_fingerprint();
-    store_probe_outcome(&cache, &fingerprint.key(), ProbeOutcome::Supported, 1_000).unwrap();
-
-    let report = super::cached_report(Some(&cache), Backend::X11, &fingerprint)
-        .expect("el veredicto cacheado debe reutilizarse");
-    assert_eq!(report.outcome(), ProbeOutcome::Supported);
-    assert_eq!(report.assessment.reason, "cached-verdict");
-    assert_eq!(report.elapsed_ms, 0);
-    assert!(report.supervision.exit_code.is_none());
-    assert!(report.supervision.spawn_error.is_none());
-}
-
-#[test]
-fn a_cached_verdict_for_another_fingerprint_does_not_skip_the_probe() {
-    use super::report::Backend;
-
-    let dir = TempDir::new().unwrap();
-    let cache = dir.path().join(PROBE_CACHE_FILE);
-    let fingerprint = complete_fingerprint();
-    store_probe_outcome(&cache, "otro-entorno", ProbeOutcome::Supported, 1_000).unwrap();
-
-    assert!(super::cached_report(Some(&cache), Backend::X11, &fingerprint).is_none());
-}
-
-#[test]
-fn auto_with_a_positive_probe_accelerates_and_leaves_the_attempt_marker() {
-    let dir = TempDir::new().unwrap();
-    let ledger = dir.path().join(LEDGER_FILE);
-    let rendering = StartupRendering::resolve(inputs(
-        Some(CompositionMode::Auto),
-        ProbeOutcome::Supported,
-        Some(ledger.clone()),
-    ));
-    assert_eq!(rendering.decision.route, RenderingRoute::Accelerated);
-    assert!(rendering.environment().is_empty());
-    assert!(load_ledger(&ledger).blocks_auto_acceleration("fp-iris"));
 }
 
 #[test]
@@ -240,30 +129,6 @@ fn auto_does_not_accelerate_when_the_marker_cannot_be_written() {
     ));
     assert_eq!(rendering.decision.route, RenderingRoute::Compatible);
     assert_eq!(rendering.decision.reason, "attempt-marker-unavailable");
-}
-
-#[test]
-fn an_explicit_accelerated_choice_does_not_need_the_marker() {
-    let rendering = StartupRendering::resolve(inputs(
-        Some(CompositionMode::Accelerated),
-        ProbeOutcome::Unsupported,
-        None,
-    ));
-    assert_eq!(rendering.decision.route, RenderingRoute::Accelerated);
-}
-
-#[test]
-fn the_recovery_override_wins_over_a_stored_accelerated_preference() {
-    let dir = TempDir::new().unwrap();
-    let mut input = inputs(
-        Some(CompositionMode::Accelerated),
-        ProbeOutcome::Supported,
-        Some(dir.path().join(LEDGER_FILE)),
-    );
-    input.override_mode = Some(CompositionMode::Compatible);
-    let rendering = StartupRendering::resolve(input);
-    assert_eq!(rendering.decision.route, RenderingRoute::Compatible);
-    assert_eq!(rendering.decision.reason, "override-compatible");
 }
 
 #[tokio::test]

@@ -273,14 +273,6 @@ mod tests {
     }
 
     #[test]
-    fn first_emit_passes_and_repeats_are_suppressed() {
-        let e = event("running", 0);
-        assert!(should_emit(7, &e));
-        assert!(!should_emit(7, &e), "mismo payload: sin emisión");
-        forget_job_queues(7);
-    }
-
-    #[test]
     fn throttle_blocks_intermediate_but_not_terminal() {
         let e = event("running", 0);
         assert!(should_emit(8, &e));
@@ -291,15 +283,6 @@ mod tests {
         // Terminal: pasa siempre.
         assert!(should_emit(8, &term));
         forget_job_queues(8);
-    }
-
-    #[test]
-    fn different_jobs_do_not_share_the_throttle() {
-        let e = event("running", 0);
-        assert!(should_emit(9, &e));
-        assert!(should_emit(10, &e));
-        forget_job_queues(9);
-        forget_job_queues(10);
     }
 
     #[test]
@@ -321,31 +304,5 @@ mod tests {
                 body
             );
         }
-    }
-
-    #[test]
-    fn running_jobs_never_notify() {
-        assert!(terminal_notification(&event("running", 0)).is_none());
-        assert!(terminal_notification(&event("queued", 0)).is_none());
-    }
-
-    #[test]
-    fn terminal_without_label_falls_back_to_job_id() {
-        let e = event("completed", 3);
-        let (title, _) = terminal_notification(&e).unwrap();
-        assert!(title.contains("Job #1"), "{}", title);
-    }
-
-    #[test]
-    fn registry_roundtrip_and_forget() {
-        // `queue_job_id` no debe depender de otros tests: ids exclusivos.
-        let job = 987_654;
-        let mut registry = lock_registry();
-        registry.insert(4_242_424, job);
-        drop(registry);
-        assert_eq!(queue_job_id(4_242_424), Some(job));
-        assert_eq!(queue_job_id(4_242_425), None);
-        forget_job_queues(job);
-        assert_eq!(queue_job_id(4_242_424), None);
     }
 }

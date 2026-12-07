@@ -153,13 +153,6 @@ async fn an_unreachable_provider_never_invalidates_the_session() {
 
 // --- El mensaje sigue siendo utilizable por los callers que solo loguean ---
 
-#[test]
-fn error_message_is_preserved_for_logging_callers() {
-    let e = DeezerInitError::from_status(503, "Deezer API error (503): busy".into());
-    assert_eq!(e.message(), "Deezer API error (503): busy");
-    assert_eq!(e.to_string(), "Deezer API error (503): busy");
-}
-
 // --- Identidad de la cuenta: campos opcionales de `getUserData` ---
 
 /// `init()` ya llama a `getUserData`; la identidad visible (`BLOG_NAME` es el

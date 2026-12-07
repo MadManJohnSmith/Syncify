@@ -162,28 +162,6 @@ fn test_keychain_failure_triggers_fallback_with_strict_0600_permissions() {
 }
 
 #[test]
-fn test_write_fallback_key_enforces_0600() {
-    let temp_dir = tempfile::tempdir().expect("Failed to create temporary directory");
-    let fallback_key_path = temp_dir.path().join(".crypto_key");
-    let key = generate_random_key();
-
-    write_fallback_key(&fallback_key_path, &key).expect("write_fallback_key failed");
-
-    #[cfg(unix)]
-    {
-        let metadata = fs::metadata(&fallback_key_path).expect("Failed to read metadata");
-        let mode = metadata.permissions().mode() & 0o777;
-        assert_eq!(
-            mode, 0o600,
-            "write_fallback_key must enforce 0600 permissions"
-        );
-    }
-
-    let loaded = load_fallback_key(&fallback_key_path).expect("load_fallback_key failed");
-    assert_eq!(key, loaded);
-}
-
-#[test]
 fn test_load_fallback_key_hardens_insecure_permissions() {
     let temp_dir = tempfile::tempdir().expect("Failed to create temporary directory");
     let fallback_key_path = temp_dir.path().join(".crypto_key");

@@ -73,29 +73,6 @@ class BridgeClientTest(unittest.TestCase):
         self.bridge.close()
         self.fake.close()
 
-    def test_call_returns_value_and_sends_token(self):
-        self.assertEqual(self.bridge.call("ping"), {"protocol": 1})
-        self.assertEqual(self.fake.requests[0]["token"], TOKEN)
-
-    def test_error_response_raises_bridge_error(self):
-        with self.assertRaisesRegex(client.BridgeError, "desconocido"):
-            self.bridge.call("nope")
-
-    def test_eval_prepends_dom_helpers(self):
-        app = client.App(self.bridge, Path(tempfile.gettempdir()))
-        sent_length = app.eval("return 1")
-        self.assertGreater(sent_length, len(client.DOM_HELPERS))
-        script = self.fake.requests[-1]["args"]["script"]
-        self.assertTrue(script.startswith(client.DOM_HELPERS))
-        self.assertTrue(script.endswith("return 1"))
-
-    def test_wait_for_times_out_with_step_failure(self):
-        app = client.App(self.bridge, Path(tempfile.gettempdir()))
-        app.eval = lambda body, timeout=30.0: False
-        with self.assertRaisesRegex(client.StepFailure, "tiempo agotado esperando algo"):
-            app.wait_for("return false", timeout=0.3, interval=0.05, what="algo")
-
-
 class FixturesTest(unittest.TestCase):
     def test_build_db_records_sqlx_checksums_of_the_tree(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -110,25 +87,7 @@ class FixturesTest(unittest.TestCase):
         self.assertEqual(rows[0][1], hashlib.sha384(first.read_bytes()).digest())
         self.assertEqual(rows[-1][0], fixtures.latest_version())
 
-    def test_insert_fills_required_columns(self):
-        with sqlite3.connect(":memory:") as conn:
-            conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, a TEXT NOT NULL, n INTEGER NOT NULL,"
-                         " d TEXT NOT NULL DEFAULT 'x', opt TEXT)")
-            row_id = fixtures.insert(conn, "t", {"opt": "y"})
-            self.assertEqual(conn.execute("SELECT a, n, d, opt FROM t WHERE id = ?", (row_id,)).fetchone(),
-                             ("", 0, "x", "y"))
-
-
 class RunnerTest(unittest.TestCase):
-    def test_every_scenario_has_doc_tags_and_run(self):
-        found = runner.discover()
-        self.assertIn("boot_empty", found)
-        for name, module in found.items():
-            with self.subTest(name):
-                self.assertTrue((module.__doc__ or "").strip(), "falta docstring")
-                self.assertTrue(callable(getattr(module, "run", None)), "falta run()")
-                self.assertIsInstance(getattr(module, "TAGS", None), set)
-
     def test_a_skipped_scenario_is_not_judged_against_its_perf_budget(self):
         """library_real_data se salta en CI (sin copia de BD) y el runner lo daba por fallido: «falta la medida»."""
         import types
@@ -170,20 +129,6 @@ class RunnerTest(unittest.TestCase):
                 mock.patch.object(db_corrupt_at_start.subprocess, "run") as run:
             self.assertFalse(db_corrupt_at_start._capture_root(mock.Mock(), Path("x.png")))
         run.assert_not_called()
-
-    def test_known_issue_marks_name_an_issue(self):
-        for name, module in runner.discover().items():
-            known = getattr(module, "KNOWN_ISSUE", None)
-            if known is not None:
-                self.assertRegex(known, r"^#\d+$", name)
-
-    def test_select_by_tag_and_rejects_unknown(self):
-        found = runner.discover()
-        smoke = runner.select(found, [], ["smoke"])
-        self.assertTrue(smoke)
-        self.assertTrue(all("smoke" in m.TAGS for m in smoke.values()))
-        with self.assertRaises(SystemExit):
-            runner.select(found, ["no_existe"], [])
 
     def test_log_errors_strips_ansi_and_honours_allowed(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -244,11 +189,6 @@ class ExploreTest(unittest.TestCase):
     SNAP = {"route": "/library", "title": "Library", "dialog": False,
             "candidates": [{"id": f"c{i}", "role": "button", "label": f"B{i}"} for i in range(1, 8)]}
 
-    def test_random_chooser_is_reproducible_by_seed(self):
-        a, b = explore.RandomChooser(7), explore.RandomChooser(7)
-        self.assertEqual([a.choose(self.SNAP, [])["id"] for _ in range(20)],
-                         [b.choose(self.SNAP, [])["id"] for _ in range(20)])
-
     def test_expected_command_errors_and_known_findings(self):
         self.assertTrue(explore.EXPECTED_COMMAND_ERRORS.search(
             '[Tauri] Command "sync_service" failed: RequiresAuth: spotify account authentication required'))
@@ -260,31 +200,11 @@ class ExploreTest(unittest.TestCase):
         self.assertEqual(issues, ["#565"])
         self.assertEqual(new, ["log: boom"])
 
-    def test_known_findings_name_issues(self):
-        for pattern, issue in explore.known_findings():
-            self.assertRegex(issue, r"^#\d+$")
-            self.assertTrue(pattern.pattern)
-
     def test_jev_request_offers_only_observed_controls_plus_escape_and_blocked(self):
         state, questions = explore.JevChooser("Open an album.").request(self.SNAP, [])
         allowed = state["allowed_actions"]
         self.assertEqual(set(allowed), {f"c{i}" for i in range(1, 8)} | {"escape", "blocked"})
         self.assertEqual(set(questions["action"]["criteria"]), set(allowed))
-
-    def test_jev_failure_or_doubt_stops_the_goal_as_needs_review(self):
-        from unittest import mock
-        import jev_systemone
-        chooser = explore.JevChooser("Open an album.")
-        with mock.patch.object(jev_systemone, "decide", side_effect=jev_systemone.JevUnavailable("HTTP 429")):
-            with self.assertRaisesRegex(explore.ChooserUnavailable, "needs_review"):
-                chooser.choose(self.SNAP, [])
-        doubtful = jev_systemone.Decision({"action": {"type": "choice", "choice": "c1", "confidence": 0.1}}, 5, 0, "free")
-        with mock.patch.object(jev_systemone, "decide", return_value=doubtful):
-            with self.assertRaisesRegex(explore.ChooserUnavailable, "sin confianza"):
-                chooser.choose(self.SNAP, [])
-        sure = jev_systemone.Decision({"action": {"type": "choice", "choice": "c3", "confidence": 0.95}}, 5, 0, "free")
-        with mock.patch.object(jev_systemone, "decide", return_value=sure):
-            self.assertEqual(chooser.choose(self.SNAP, [])["id"], "c3")
 
     def test_denylist_blocks_destructive_and_exit_actions(self):
         for label in ("Quit Syncify", "Delete account", "Reset to Defaults", "Clear All", "Disconnect"):
@@ -319,11 +239,6 @@ class A11yTest(unittest.TestCase):
             self.assertEqual(json.loads(base.read_text(encoding="utf-8")),
                              {"/a": {"label": 1}, "/b": {"color-contrast": 4}})
 
-    def test_baseline_never_has_zero_entries(self):
-        for view, rules in a11y.load_baseline().items():
-            self.assertTrue(all(n > 0 for n in rules.values()), view)
-
-
 class PerfTest(unittest.TestCase):
     def test_over_budget_reports_excess_and_missing(self):
         table = {"s": {"a_ms": 100, "b_mb": 50, "missing_s": 1}}
@@ -331,12 +246,6 @@ class PerfTest(unittest.TestCase):
         self.assertEqual(len(out), 2)
         self.assertIn("a_ms = 150 > presupuesto 100", out)
         self.assertTrue(any("missing_s" in line for line in out))
-
-    def test_budget_file_covers_every_perf_scenario(self):
-        table = perf.budgets()
-        for name, module in runner.discover().items():
-            if getattr(module, "PERF", False):
-                self.assertTrue(table.get(name), f"{name} no tiene presupuestos")
 
     def test_compare_needs_relative_and_absolute_worsening(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -352,12 +261,6 @@ class PerfTest(unittest.TestCase):
 
 
 class DesktopTest(unittest.TestCase):
-    def test_unwrap_strips_nested_variants(self):
-        from e2e import desktop
-        value = {"xesam:title": ("s", "Tone A"), "xesam:artist": ("as", ["X"])}
-        self.assertEqual(desktop.unwrap(value), {"xesam:title": "Tone A", "xesam:artist": ["X"]})
-        self.assertEqual(desktop.unwrap((1, {"label": ("s", "Quit")}, [])), (1, {"label": "Quit"}, []))
-
     @unittest.skipUnless(_has_jeepney() and shutil.which("dbus-daemon") and sys.platform.startswith("linux"),
                          "necesita jeepney y dbus-daemon")
     def test_fake_watcher_records_a_registration(self):

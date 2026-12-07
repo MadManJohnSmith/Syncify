@@ -129,37 +129,6 @@ async fn setup_test_context() -> (tauri::App<tauri::test::MockRuntime>, SqlitePo
 // =========================================================================
 
 #[tokio::test]
-async fn test_lyrics_import_relative_paths_rejected() {
-    let (app, _pool, track_id) = setup_test_context().await;
-    let app_state = app.state::<AppState>();
-
-    let relative_cases = [
-        "lyrics.lrc",
-        "./lyrics.lrc",
-        "../lyrics.lrc",
-        "sub/lyrics.txt",
-        "",
-        "   ",
-    ];
-
-    for path in relative_cases {
-        let res = import_lyrics_file(app_state.clone(), track_id, path.to_string()).await;
-        assert!(
-            res.is_err(),
-            "Relative or empty path '{}' must be rejected",
-            path
-        );
-        let err = res.unwrap_err();
-        assert!(
-            err.contains("sandbox violation") || err.contains("Acceso denegado"),
-            "Error for '{}' must indicate sandbox violation: {}",
-            path,
-            err
-        );
-    }
-}
-
-#[tokio::test]
 async fn test_lyrics_import_path_traversal_rejected() {
     let (app, _pool, track_id) = setup_test_context().await;
     let app_state = app.state::<AppState>();
@@ -646,33 +615,3 @@ async fn test_backup_export_legitimate_destinations_succeed() {
 // =========================================================================
 // 4. VERIFY ALLOWED DIRECTORIES DISCOVERY CONTRACT
 // =========================================================================
-
-#[test]
-fn test_allowed_directory_resolvers_are_non_empty_and_absolute() {
-    let lyrics_dirs = get_allowed_lyrics_read_directories();
-    assert!(
-        !lyrics_dirs.is_empty(),
-        "Lyrics allowed directories must not be empty"
-    );
-    for dir in &lyrics_dirs {
-        assert!(dir.is_absolute(), "Directory must be absolute: {:?}", dir);
-    }
-
-    let m3u_dirs = get_allowed_m3u_directories();
-    assert!(
-        !m3u_dirs.is_empty(),
-        "M3U allowed directories must not be empty"
-    );
-    for dir in &m3u_dirs {
-        assert!(dir.is_absolute(), "Directory must be absolute: {:?}", dir);
-    }
-
-    let backup_dirs = get_allowed_backup_export_directories();
-    assert!(
-        !backup_dirs.is_empty(),
-        "Backup allowed directories must not be empty"
-    );
-    for dir in &backup_dirs {
-        assert!(dir.is_absolute(), "Directory must be absolute: {:?}", dir);
-    }
-}

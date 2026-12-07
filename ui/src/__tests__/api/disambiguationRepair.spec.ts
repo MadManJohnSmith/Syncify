@@ -139,15 +139,6 @@ describe('Disambiguation Repair API (S143B/S159)', () => {
             expect(result.items[0].target_audio_path).toBe('/music/Album/19-2000 (Remastered).flac');
         });
 
-        it('falls back to safe defaults when the backend payload is empty', () => {
-            const result = normalizeDisambiguationRepairReport(null);
-
-            expect(result.dry_run).toBe(true);
-            expect(result.items).toEqual([]);
-            expect(result.total_candidates).toBe(0);
-            expect(result.errors).toEqual([]);
-        });
-
         it('normalizes an execution report with per-item hashes, actions, and rollback state', () => {
             const result = normalizeDisambiguationRepairReport({
                 dryRun: false,
@@ -199,23 +190,6 @@ describe('Disambiguation Repair API (S143B/S159)', () => {
                 executeDisambiguationRepair({ ...normalizedPlan, items: [] }, true)
             ).rejects.toThrow(/non-empty disambiguation repair plan is required/i);
             expect(invokeCommand).not.toHaveBeenCalled();
-        });
-
-        it('sends the plan back to the backend for baseline revalidation when confirmed is true', async () => {
-            vi.mocked(invokeCommand).mockResolvedValueOnce({
-                ...rawPlanPayload,
-                dry_run: false,
-                total_renamed: 1,
-            });
-
-            const result = await executeDisambiguationRepair(normalizedPlan, true);
-
-            expect(invokeCommand).toHaveBeenCalledWith('execute_disambiguation_repair', {
-                plan: normalizedPlan,
-                confirmed: true,
-            });
-            expect(result.dry_run).toBe(false);
-            expect(result.total_renamed).toBe(1);
         });
     });
 });

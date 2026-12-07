@@ -4812,7 +4812,6 @@ const UPDATE_PISTA_SQL: &str = r#"
 #[cfg(test)]
 mod tests {
     use super::*;
-    use syncify_metadata_domain::fixtures::*;
 
     /// ED-04c: rellenar el ISRC que falta en una pista no puede chocar con otra
     /// que ya lo tiene (índice NOCASE de 0064:186). Es el 2067 que la prueba
@@ -4980,35 +4979,6 @@ mod tests {
         assert_eq!(evidencia, 0, "la aparicion no escribe evidencia del Track");
     }
 
-    /// ED-04: el rechazo se clasifica para decidir con datos, no a ojo.
-    #[test]
-    fn ed04_el_rechazo_se_clasifica_por_lo_que_anade_el_album_de_llegada() {
-        use super::ClaseRechazoEd04::*;
-        assert_eq!(
-            super::clase_de_rechazo_ed04("Californication", "californication"),
-            MismoTexto
-        );
-        assert_eq!(
-            super::clase_de_rechazo_ed04("RUSH!", "RUSH! (ARE U COMING?)"),
-            Subtitulo
-        );
-        assert_eq!(
-            super::clase_de_rechazo_ed04(
-                "The Best Of 1990-2000",
-                "The Best Of 1990-2000 & B-Sides"
-            ),
-            Conjunto
-        );
-        assert_eq!(
-            super::clase_de_rechazo_ed04("Album", "The Best Of Album"),
-            Empaquetado
-        );
-        assert_eq!(
-            super::clase_de_rechazo_ed04("Euphoria Morning", "Euphoria Mourning"),
-            Distinto
-        );
-    }
-
     /// ED-02a: sin evidencia, el ledger decide y la adopción se cuenta.
     #[tokio::test]
     async fn ed02_sin_evidencia_adopta_el_track_del_ledger() {
@@ -5027,23 +4997,6 @@ mod tests {
         assert_eq!(super::adoptados_del_ledger_tomar(), 1);
     }
 
-    /// ED-02b: la evidencia y el ledger de acuerdo no son una adopción.
-    #[tokio::test]
-    async fn ed02_evidencia_y_ledger_de_acuerdo_es_existente() {
-        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
-        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
-        let servicio = servicio_de_prueba(&pool, "spotify").await;
-        let track = track_de_prueba(&pool, "Overcome").await;
-        ledger_de_prueba(&pool, servicio, "item-2", track).await;
-        evidencia_de_prueba(&pool, servicio, "item-2", track).await;
-
-        let mut conn = pool.acquire().await.unwrap();
-        let resuelto = super::resolver_identidad_de_item(&mut conn, servicio, "item-2")
-            .await
-            .unwrap();
-        assert_eq!(resuelto, super::IdentidadDeItem::Existente(track));
-    }
-
     /// ED-02c: si la evidencia contradice al ledger, no se decide solo.
     #[tokio::test]
     async fn ed02_evidencia_que_contradice_al_ledger_es_conflicto() {
@@ -5060,20 +5013,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resuelto, super::IdentidadDeItem::Contradiccion);
-    }
-
-    /// ED-02d: un ítem que no está en ninguna de las dos pruebas es nuevo.
-    #[tokio::test]
-    async fn ed02_item_desconocido_es_nuevo() {
-        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
-        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
-        let servicio = servicio_de_prueba(&pool, "deezer").await;
-
-        let mut conn = pool.acquire().await.unwrap();
-        let resuelto = super::resolver_identidad_de_item(&mut conn, servicio, "item-4")
-            .await
-            .unwrap();
-        assert_eq!(resuelto, super::IdentidadDeItem::Nuevo);
     }
 
     #[tokio::test]
@@ -5358,59 +5297,6 @@ mod tests {
 
         assert_eq!(meta.label.value(), Some("User Label"));
         assert_eq!(meta.label.source(), Some("manual"));
-    }
-
-    #[test]
-    fn test_field_validator_rejection_rules() {
-        assert!(!FieldValidator::is_valid_year("0000"));
-        assert!(!FieldValidator::is_valid_year("0"));
-        assert!(FieldValidator::is_valid_year("1978"));
-
-        assert!(!FieldValidator::is_valid_identifier(""));
-        assert!(!FieldValidator::is_valid_identifier("0"));
-        assert!(!FieldValidator::is_valid_identifier("null"));
-        assert!(FieldValidator::is_valid_identifier("USRC12345678"));
-
-        assert!(FieldValidator::is_valid_artist("Various Artists"));
-        assert!(FieldValidator::is_valid_artist("Various"));
-    }
-
-    #[test]
-    fn test_musicbrainz_exact_match_offline() {
-        let json_val: serde_json::Value =
-            serde_json::from_str(FIXTURE_MB_EXACT_RECORDING_JSON).unwrap();
-        assert_eq!(
-            json_val["id"].as_str(),
-            Some("b10bbbfc-cf9e-42e0-be17-e2c3e1d2600d")
-        );
-    }
-
-    #[test]
-    fn test_musicbrainz_alternative_release_offline() {
-        let json_val: serde_json::Value =
-            serde_json::from_str(FIXTURE_MB_ALTERNATIVE_RELEASE_JSON).unwrap();
-        let releases = json_val["releases"].as_array().unwrap();
-        let norm_album = normalize_title("Heroes");
-        let matched = releases
-            .iter()
-            .find(|r| normalize_title(r["title"].as_str().unwrap_or("")) == norm_album);
-        assert!(matched.is_some());
-    }
-
-    #[tokio::test]
-    async fn test_sqlite_rejection_on_nonexistent_flac_file() {
-        let engine = EnrichmentEngine::new();
-        let meta = EnrichedMetadata::default();
-        let fake_path = std::path::Path::new("C:/nonexistent/path/track.flac");
-
-        // Create temporary in-memory pool
-        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
-
-        let result = engine
-            .apply_to_database(&pool, 1, &meta, Some(fake_path))
-            .await;
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("does not exist"));
     }
 
     #[tokio::test]

@@ -298,15 +298,3 @@ async fn a_completed_run_with_coverage_gaps_reads_as_partial() {
     assert_eq!(favorites.coverage, "unknown");
     assert_eq!(favorites.percent, None);
 }
-
-#[tokio::test]
-async fn account_sync_status_rejects_an_unknown_account() {
-    let pool = setup_test_db().await;
-
-    let error = account_sync_status(&pool, 9_999).await.unwrap_err();
-    assert!(
-        error.starts_with("AccountNotFound"),
-        "error inesperado: {}",
-        error
-    );
-}

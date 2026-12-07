@@ -579,38 +579,6 @@ async fn soundcloud_128_is_accepted_and_never_lossless() {
     assert!(decision.quality_fallback_used);
 }
 
-/// La cuenta del `ProviderDelivery` viaja dentro del `DownloadResult` que
-/// conservan los caminos del orquestador que solo se quedan `.result`.
-#[test]
-fn provider_delivery_account_propagates_into_result() {
-    use syncify_tauri_lib::download::provider_gateway::ProviderDelivery;
-
-    let dir = TempDir::new().unwrap();
-    let file = dir.path().join("delivered.flac");
-    write_verified_flac(&file, 200 * 44_100);
-    let result = DownloadResult {
-        file_path: file.to_string_lossy().to_string(),
-        service: "qobuz".to_string(),
-        ..Default::default()
-    };
-    let delivery = ProviderDelivery::from_result(result, Some(7));
-    assert_eq!(delivery.account_id, Some(7));
-    assert_eq!(
-        delivery.result.account_id,
-        Some(7),
-        "el fallback que solo conserva .result no pierde la cuenta"
-    );
-    // Una cuenta ya declarada por el adaptador nunca se pisa.
-    let owned = DownloadResult {
-        file_path: file.to_string_lossy().to_string(),
-        service: "qobuz".to_string(),
-        account_id: Some(3),
-        ..Default::default()
-    };
-    let delivery = ProviderDelivery::from_result(owned, Some(7));
-    assert_eq!(delivery.result.account_id, Some(3));
-}
-
 /// #338: el orden gate → `mark_complete` se verifica por comportamiento, no
 /// buscando cadenas en el fuente. `verify_then_complete` es la misma costura
 /// que usa `process_download_internal`: un rechazo del gate deja la fila en

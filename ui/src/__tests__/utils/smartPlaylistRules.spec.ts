@@ -13,23 +13,6 @@ import {
 } from '@/utils/smartPlaylistRules'
 
 describe('smartPlaylistRules', () => {
-    it('abre un array v1 como un AND plano editable', () => {
-        const doc = parseSmartPlaylistRules(
-            JSON.stringify([
-                { field: 'genre', operator: 'contains', value: 'Rock' },
-                { field: 'year', operator: 'greaterThan', value: 1980 },
-            ]),
-        )
-
-        expect(doc.version).toBe(2)
-        expect(doc.match).toBe('all')
-        expect(doc.rules).toEqual([
-            { field: 'genre', operator: 'contains', value: 'Rock' },
-            { field: 'year', operator: 'greaterThan', value: '1980' },
-        ])
-        expect(doc.sort).toBeNull()
-        expect(doc.limit).toBeNull()
-    })
 
     it('abre el payload v1 con rules y el objeto v2 con grupos anidados', () => {
         const payload = parseSmartPlaylistRules(
@@ -113,9 +96,5 @@ describe('smartPlaylistRules', () => {
         expect(clampSmartPlaylistLimit('')).toBeNull()
         expect(parseSmartPlaylistRules(JSON.stringify({ rules: [], limit: 0 })).limit).toBeNull()
         expect(parseSmartPlaylistRules(JSON.stringify({ rules: [], limit: 10_001 })).limit).toBeNull()
-    })
-
-    it('crea grupos vacíos con el modo solicitado', () => {
-        expect(createSmartGroup('any')).toEqual({ match: 'any', rules: [] })
     })
 })

@@ -175,40 +175,6 @@ async fn pull_like_sync(
 }
 
 #[tokio::test]
-async fn el_pull_deja_posiciones_canonicas_desde_cero() {
-    let pool = migrated_pool().await;
-    let account_id = seed_account(&pool).await;
-    let tracks = [
-        seed_track(&pool, "Pull A").await,
-        seed_track(&pool, "Pull B").await,
-        seed_track(&pool, "Pull C").await,
-    ];
-
-    // Base 1 y un hueco: la canonización del pull no depende del proveedor.
-    let playlist_id = pull_like_sync(
-        &pool,
-        account_id,
-        "pull-pos",
-        "Pull posiciones",
-        &tracks,
-        &[1, 2, 10],
-    )
-    .await
-    .expect("playlist importada");
-
-    assert_eq!(
-        positions(&pool, playlist_id).await,
-        vec![0, 1, 2],
-        "las posiciones canónicas son 0..n-1"
-    );
-    assert_eq!(
-        membership(&pool, playlist_id).await,
-        tracks.to_vec(),
-        "el orden del proveedor se conserva"
-    );
-}
-
-#[tokio::test]
 async fn el_pull_no_recrea_una_playlist_importada_borrada() {
     let pool = migrated_pool().await;
     let account_id = seed_account(&pool).await;

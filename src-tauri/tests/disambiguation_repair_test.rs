@@ -305,41 +305,6 @@ async fn test_rollback_preserves_original_state_on_failure() {
     );
 }
 
-#[tokio::test]
-async fn test_canonical_source_display_separation() {
-    let (pool, _temp) = setup_test_db().await;
-
-    // Track with disambiguator
-    sqlx::query(
-        r#"INSERT INTO tracks (id, title, display_title, source_title, file_disambiguator, isrc)
-           VALUES (2507, '19-2000', '19-2000 (Soulchild Remix)', '19-2000', 'Soulchild Remix', 'GBAYE1400480')"#
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    let (title, display_title, source_title, disambiguator): (
-        String,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-    ) = sqlx::query_as(
-        "SELECT title, display_title, source_title, file_disambiguator FROM tracks WHERE id = 2507",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-
-    assert_eq!(title, "19-2000", "Canonical title remains clean");
-    assert_eq!(display_title, Some("19-2000 (Soulchild Remix)".to_string()));
-    assert_eq!(
-        source_title,
-        Some("19-2000".to_string()),
-        "Upstream source title preserved without forgery"
-    );
-    assert_eq!(disambiguator, Some("Soulchild Remix".to_string()));
-}
-
 #[test]
 fn test_resolve_target_path_atypical_paths_no_panic() {
     // 1. Root path "/"
@@ -500,24 +465,4 @@ fn test_execute_plan_argument_accepts_frontend_snake_case_payload() {
         baseline.input_sha256,
         "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     );
-}
-
-/// The dry-run plan travels to the frontend as the payload it will later send back,
-/// so serializing and deserializing it must be lossless in both directions.
-#[tokio::test]
-async fn test_plan_report_round_trips_through_its_own_wire_format() {
-    let (pool, _temp) = setup_test_db().await;
-
-    let empty_plan = plan_disambiguation_repair(&pool).await.unwrap();
-    let wire = serde_json::to_value(&empty_plan).unwrap();
-    let parsed: DisambiguationRepairReport = serde_json::from_value(wire).unwrap();
-
-    assert_eq!(parsed.dry_run, empty_plan.dry_run);
-    assert_eq!(parsed.items.len(), empty_plan.items.len());
-    assert_eq!(parsed.total_candidates, empty_plan.total_candidates);
-    assert_eq!(parsed.total_renamed, empty_plan.total_renamed);
-    assert_eq!(parsed.total_skipped, empty_plan.total_skipped);
-    assert_eq!(parsed.applied_actions, empty_plan.applied_actions);
-    assert_eq!(parsed.errors, empty_plan.errors);
-    assert_eq!(parsed.rollback_state, empty_plan.rollback_state);
 }

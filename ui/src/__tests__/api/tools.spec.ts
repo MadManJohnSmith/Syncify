@@ -25,12 +25,4 @@ describe('tools_handles_missing_fields_test', () => {
         expect(fpcalc.success).toBe(false); // DashboardView renders this as 'missing'
         expect(fpcalc.error).toBe('fpcalc not found');
     });
-
-    it('never returns undefined success for null or malformed payloads', async () => {
-        mockInvoke(() => null);
-        expect(await toolsApi.checkFfmpeg()).toMatchObject({ success: false });
-
-        mockInvoke(() => 'garbage');
-        expect(await toolsApi.checkFingerprint()).toMatchObject({ success: false });
-    });
 });

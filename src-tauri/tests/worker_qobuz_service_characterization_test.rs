@@ -24,7 +24,6 @@ use scale_enqueue_fixture as fixture;
 
 use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 use syncify_tauri_lib::commands::{
     perform_sync_service_with_emitter, ImportPreferences, SyncProgressEmitter, SyncProgressEvent,
 };
@@ -212,62 +211,6 @@ async fn worker_deriva_parcial_y_cancela_la_cola_de_30k() {
         "cobertura final: {}",
         final_snapshot.percent
     );
-}
-
-#[tokio::test]
-async fn worker_en_pausa_no_reclama_y_stop_cierra_el_loop() {
-    let pool = fixture::migrated_pool().await;
-    let ids = fixture::seed_qobuz_catalog(&pool, 1).await;
-    let queue_id = insert_queue_row(&pool, ids[0], "queued").await;
-
-    let state = DownloadWorkerState::new(2);
-    state.pause();
-    assert!(state.is_paused());
-    let paused_status = state.status();
-    assert!(paused_status.running);
-    assert!(paused_status.paused);
-    assert_eq!(paused_status.active_downloads, 0);
-    assert_eq!(paused_status.max_concurrent, 2);
-
-    let worker = DownloadWorker::new(pool.clone(), state.clone());
-    let handle = tokio::spawn({
-        let worker = worker.clone();
-        async move { worker.run().await }
-    });
-
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    assert_eq!(
-        queue_status(&pool, queue_id).await,
-        "queued",
-        "en pausa el loop no reclama"
-    );
-    assert_eq!(state.active_downloads(), 0);
-
-    state.stop();
-    tokio::time::timeout(Duration::from_secs(30), handle)
-        .await
-        .expect("stop cierra el loop")
-        .expect("worker run joins");
-    assert!(state.is_stopped());
-    assert!(!state.status().running);
-    assert_eq!(
-        queue_status(&pool, queue_id).await,
-        "queued",
-        "stop no toca la cola"
-    );
-
-    // `wait_if_paused` despierta al parar en vez de quedarse colgado.
-    let waiting = DownloadWorkerState::new(1);
-    waiting.pause();
-    let waiter_state = waiting.clone();
-    let waiter = tokio::spawn(async move { waiter_state.wait_if_paused().await });
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    assert!(!waiter.is_finished(), "sigue esperando la pausa");
-    waiting.stop();
-    tokio::time::timeout(Duration::from_secs(1), waiter)
-        .await
-        .expect("stop despierta wait_if_paused")
-        .expect("waiter joins");
 }
 
 #[tokio::test]

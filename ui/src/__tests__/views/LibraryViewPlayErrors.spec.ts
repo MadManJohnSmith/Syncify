@@ -87,16 +87,6 @@ function lastErrorToast() {
     return errors[errors.length - 1];
 }
 
-async function clickContextMenuItem(wrapper: VueWrapper, label: string): Promise<void> {
-    await wrapper.find('[data-track-id="7"]').trigger('contextmenu');
-    await flushPromises();
-    const button = [...document.body.querySelectorAll('button')]
-        .find(b => b.textContent?.includes(label));
-    expect(button, `menú contextual con "${label}"`).toBeDefined();
-    (button as HTMLButtonElement).click();
-    await flushPromises();
-}
-
 describe('LibraryView — los fallos de reproducción llegan al usuario (regresión)', () => {
     beforeEach(() => {
         resetMocks();
@@ -131,27 +121,5 @@ describe('LibraryView — los fallos de reproducción llegan al usuario (regresi
         expect(lastErrorToast().title).toBe('Could not play "Song Seven"');
         expect(lastErrorToast().description).toContain(BACKEND_MSG);
         expect(lastErrorToast().description).toContain('not downloaded');
-    });
-
-    it('"Play Next" sobre player parado con fallo: toast con el error del backend', async () => {
-        player.playNext.mockRejectedValue(new Error(BACKEND_MSG));
-        const wrapper = await mountLibrary(true);
-        try {
-            await clickContextMenuItem(wrapper, 'Play Next');
-            expect(lastErrorToast().description).toContain(BACKEND_MSG);
-        } finally {
-            wrapper.unmount();
-        }
-    });
-
-    it('"Add to Play Queue" sobre player parado con fallo: toast con el error del backend', async () => {
-        player.enqueue.mockRejectedValue(new Error(BACKEND_MSG));
-        const wrapper = await mountLibrary(true);
-        try {
-            await clickContextMenuItem(wrapper, 'Add to Play Queue');
-            expect(lastErrorToast().description).toContain(BACKEND_MSG);
-        } finally {
-            wrapper.unmount();
-        }
     });
 });

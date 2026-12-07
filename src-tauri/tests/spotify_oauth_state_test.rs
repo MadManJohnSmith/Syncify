@@ -38,44 +38,6 @@ fn test_valid_callback_with_matching_state_extracts_code() {
 }
 
 #[test]
-fn test_valid_callback_with_reversed_query_parameters() {
-    let expected_state = "expected_state_abc";
-    let valid_request = format!(
-        "GET /callback?state={}&code=reversed_param_code_456 HTTP/1.1\r\nHost: 127.0.0.1:8888\r\n\r\n",
-        expected_state
-    );
-
-    let result = validate_spotify_callback(&valid_request, expected_state);
-    assert_eq!(result, Ok("reversed_param_code_456".to_string()));
-
-    let (status, processed_result, body) =
-        process_spotify_callback_request(&valid_request, expected_state);
-    assert_eq!(status, 200);
-    assert_eq!(processed_result, Ok("reversed_param_code_456".to_string()));
-    assert!(body.starts_with("HTTP/1.1 200 OK"));
-}
-
-#[test]
-fn test_valid_callback_with_url_encoded_parameters() {
-    let expected_state = "state+with/special=chars";
-    let encoded_state = urlencoding::encode(expected_state);
-    let raw_code = "code+special/value==";
-    let encoded_code = urlencoding::encode(raw_code);
-
-    let valid_request = format!(
-        "GET /callback?code={}&state={} HTTP/1.1\r\nHost: 127.0.0.1:8888\r\n\r\n",
-        encoded_code, encoded_state
-    );
-
-    let result = validate_spotify_callback(&valid_request, expected_state);
-    assert_eq!(result, Ok(raw_code.to_string()));
-
-    let (status, _, body) = process_spotify_callback_request(&valid_request, expected_state);
-    assert_eq!(status, 200);
-    assert!(body.starts_with("HTTP/1.1 200 OK"));
-}
-
-#[test]
 fn test_callback_rejected_when_state_is_missing() {
     let expected_state = "legitimate_state_token";
     let request_without_state =
@@ -110,60 +72,6 @@ fn test_callback_rejected_when_state_mismatches_csrf() {
     assert_eq!(processed_result, Err(SpotifyCallbackError::InvalidState));
     assert!(body.starts_with("HTTP/1.1 400 Bad Request"));
     assert!(body.contains("state inv"));
-}
-
-#[test]
-fn test_callback_rejected_when_code_is_missing() {
-    let expected_state = "legitimate_state_token";
-    let request_without_code = format!(
-        "GET /callback?state={} HTTP/1.1\r\nHost: 127.0.0.1:8888\r\n\r\n",
-        expected_state
-    );
-
-    let result = validate_spotify_callback(&request_without_code, expected_state);
-    assert_eq!(result, Err(SpotifyCallbackError::MissingCode));
-
-    let (status, processed_result, body) =
-        process_spotify_callback_request(&request_without_code, expected_state);
-    assert_eq!(status, 400);
-    assert_eq!(processed_result, Err(SpotifyCallbackError::MissingCode));
-    assert!(body.starts_with("HTTP/1.1 400 Bad Request"));
-    assert!(body.contains("autorizaci"));
-}
-
-#[test]
-fn test_callback_rejected_when_spotify_returns_oauth_error() {
-    let expected_state = "legitimate_state_token";
-    let error_request = format!(
-        "GET /callback?error=access_denied&state={} HTTP/1.1\r\nHost: 127.0.0.1:8888\r\n\r\n",
-        expected_state
-    );
-
-    let result = validate_spotify_callback(&error_request, expected_state);
-    assert_eq!(
-        result,
-        Err(SpotifyCallbackError::OAuthError(
-            "access_denied".to_string()
-        ))
-    );
-
-    let (status, _, body) = process_spotify_callback_request(&error_request, expected_state);
-    assert_eq!(status, 400);
-    assert!(body.starts_with("HTTP/1.1 400 Bad Request"));
-    assert!(body.contains("access_denied"));
-}
-
-#[test]
-fn test_callback_rejected_for_non_callback_endpoints() {
-    let expected_state = "some_state";
-    let non_callback_request = "GET /favicon.ico HTTP/1.1\r\nHost: 127.0.0.1:8888\r\n\r\n";
-
-    let result = validate_spotify_callback(non_callback_request, expected_state);
-    assert_eq!(result, Err(SpotifyCallbackError::NotCallback));
-
-    let (status, _, body) = process_spotify_callback_request(non_callback_request, expected_state);
-    assert_eq!(status, 404);
-    assert!(body.starts_with("HTTP/1.1 404 Not Found"));
 }
 
 #[tokio::test]

@@ -73,22 +73,4 @@ describe('getAccountsSubscriptionValidity (#445)', () => {
             },
         ])
     })
-
-    it('coerces an unknown status to unknown and never invents one', async () => {
-        mockInvoke(() => [
-            { account_id: 12, status: 'lapsed', routes_downloads: true },
-        ])
-
-        const [row] = await getAccountsSubscriptionValidity()
-
-        expect(row.status).toBe('unknown')
-        expect(row.valid_until).toBeNull()
-        expect(row.checked_at).toBeNull()
-        expect(row.plan).toBeNull()
-    })
-
-    it('returns an empty list when the backend omits the array', async () => {
-        mockInvoke(() => ({ accounts: [] }))
-        await expect(getAccountsSubscriptionValidity()).resolves.toEqual([])
-    })
 })

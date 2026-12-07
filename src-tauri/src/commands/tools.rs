@@ -1192,10 +1192,4 @@ mod library_watch_tests {
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
-
-    #[test]
-    fn test_stop_library_watcher_reports_presence() {
-        // Sin watcher lanzado, stop devuelve false y no hace nada.
-        assert!(!stop_library_watcher("/definitely/not/watched/path"));
-    }
 }

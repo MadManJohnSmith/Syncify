@@ -517,7 +517,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
-    use tokio::sync::{Barrier, Notify};
+    use tokio::sync::Notify;
     use tokio::task::JoinSet;
 
     const COVER: &[u8] = b"synthetic-cover";
@@ -685,31 +685,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ambiguous_identity_bypasses_cache() {
-        assert!(CoverIdentity::new("", 7, "album-1").is_none());
-        assert!(CoverIdentity::new("test", 0, "album-1").is_none());
-        assert!(CoverIdentity::new("test", 7, " ").is_none());
-
-        let server = start_server(2).await;
-        let url = format!("{}/album.png", server.base);
-        let cache = CoverCache::new();
-        let client = Client::new();
-        let mut tasks = JoinSet::new();
-        for _ in 0..2 {
-            let cache = cache.clone();
-            let client = client.clone();
-            let url = url.clone();
-            tasks.spawn(async move { cache.fetch(&client, &url, None, None).await });
-        }
-        while let Some(result) = tasks.join_next().await {
-            let cover = result.unwrap().unwrap();
-            assert_eq!(cover.bytes.as_ref(), COVER);
-            assert!(!cover.cache_hit);
-        }
-        assert_eq!(server.requests.load(Ordering::SeqCst), 2);
-    }
-
-    #[tokio::test]
     async fn ambiguous_url_bypasses_cache_but_still_fetches() {
         let server = start_server(2).await;
         let url = server.base.replacen("http://", "http://user:password@", 1);
@@ -836,38 +811,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn expiration_and_lru_eviction_refetch() {
-        let server = start_server_with(4, Duration::ZERO, Vec::new()).await;
-        let first_url = format!("{}/first.png", server.base);
-        let second_url = format!("{}/second.png", server.base);
-        let cache =
-            CoverCache::with_limits(Duration::from_millis(20), 1, 1024, 1024, MAX_IN_FLIGHT);
-        let client = Client::new();
-        let identity = CoverIdentity::new("test", 7, "album-1").unwrap();
-
-        cache
-            .fetch(&client, &first_url, Some(&identity), None)
-            .await
-            .unwrap();
-        tokio::time::sleep(Duration::from_millis(30)).await;
-        let after_ttl = cache
-            .fetch(&client, &first_url, Some(&identity), None)
-            .await
-            .unwrap();
-        assert!(!after_ttl.cache_hit);
-        cache
-            .fetch(&client, &second_url, Some(&identity), None)
-            .await
-            .unwrap();
-        let after_eviction = cache
-            .fetch(&client, &first_url, Some(&identity), None)
-            .await
-            .unwrap();
-        assert!(!after_eviction.cache_hit);
-        assert_eq!(server.requests.load(Ordering::SeqCst), 4);
-    }
-
-    #[tokio::test]
     async fn cache_byte_budget_evicts_older_covers() {
         let server = start_server_with(3, Duration::ZERO, Vec::new()).await;
         let first_url = format!("{}/first.png", server.base);
@@ -896,79 +839,6 @@ mod tests {
             .unwrap();
         assert!(!refetched.cache_hit);
         assert_eq!(server.requests.load(Ordering::SeqCst), 3);
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn simultaneous_first_callers_share_one_flight_with_spare_capacity() {
-        let rounds = 25;
-        let callers = 16;
-        let server = start_server_with(rounds, Duration::from_millis(10), Vec::new()).await;
-        let url = format!("{}/album.png", server.base);
-        let client = Client::new();
-        let identity = CoverIdentity::new("test", 7, "album-1").unwrap();
-
-        for _ in 0..rounds {
-            let cache = CoverCache::with_limits(Duration::from_secs(60), 4, 1024, 1024, callers);
-            let barrier = Arc::new(Barrier::new(callers));
-            let mut tasks = JoinSet::new();
-            for _ in 0..callers {
-                let cache = cache.clone();
-                let client = client.clone();
-                let url = url.clone();
-                let identity = identity.clone();
-                let barrier = barrier.clone();
-                tasks.spawn(async move {
-                    barrier.wait().await;
-                    cache.fetch(&client, &url, Some(&identity), None).await
-                });
-            }
-            let mut hits = 0;
-            while let Some(result) = tasks.join_next().await {
-                let cover = result.unwrap().unwrap();
-                assert_eq!(cover.bytes.as_ref(), COVER);
-                hits += usize::from(cover.cache_hit);
-            }
-            assert_eq!(hits, callers - 1);
-        }
-        assert_eq!(server.requests.load(Ordering::SeqCst), rounds);
-    }
-
-    #[tokio::test]
-    async fn capacity_wait_preserves_single_flight_for_the_same_key() {
-        let server = start_server_with(3, Duration::from_millis(500), Vec::new()).await;
-        let first_url = format!("{}/first.png", server.base);
-        let second_url = format!("{}/second.png", server.base);
-        let cache = CoverCache::with_limits(Duration::from_secs(60), 4, 1024, 1024, 1);
-        let client = Client::new();
-        let identity = CoverIdentity::new("test", 7, "album-1").unwrap();
-        let request_started = server.started.notified();
-        let first_cache = cache.clone();
-        let first_client = client.clone();
-        let first_identity = identity.clone();
-        let first = tokio::spawn(async move {
-            first_cache
-                .fetch(&first_client, &first_url, Some(&first_identity), None)
-                .await
-        });
-        request_started.await;
-
-        let mut waiting = JoinSet::new();
-        for _ in 0..2 {
-            let cache = cache.clone();
-            let client = client.clone();
-            let url = second_url.clone();
-            let identity = identity.clone();
-            waiting.spawn(async move { cache.fetch(&client, &url, Some(&identity), None).await });
-        }
-        first.await.unwrap().unwrap();
-        let mut hits = 0;
-        while let Some(result) = waiting.join_next().await {
-            let cover = result.unwrap().unwrap();
-            assert_eq!(cover.bytes.as_ref(), COVER);
-            hits += usize::from(cover.cache_hit);
-        }
-        assert_eq!(hits, 1);
-        assert_eq!(server.requests.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]

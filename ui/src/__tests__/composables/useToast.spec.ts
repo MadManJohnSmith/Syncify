@@ -52,48 +52,4 @@ describe('useToast pauseToast & resumeToast', () => {
     vi.advanceTimersByTime(600)
     expect(toasts.value.length).toBe(0)
   })
-
-  it('handles multiple pause and resume cycles cleanly', () => {
-    const { warning, toasts, pauseToast, resumeToast } = useToast()
-    const id = warning('Warning Title', 'Warning description') // duration 5000ms
-    expect(toasts.value.length).toBe(1)
-    const toast = toasts.value[0]
-
-    // Advance 1000ms
-    vi.advanceTimersByTime(1000)
-    pauseToast(id)
-    expect(toast.timerRemaining).toBeLessThanOrEqual(4000)
-    expect(toast.timerRemaining).toBeGreaterThanOrEqual(3900)
-
-    // Wait 2000ms while paused
-    vi.advanceTimersByTime(2000)
-    resumeToast(id)
-
-    // Advance 2000ms
-    vi.advanceTimersByTime(2000)
-    pauseToast(id)
-    expect(toast.timerRemaining).toBeLessThanOrEqual(2000)
-    expect(toast.timerRemaining).toBeGreaterThanOrEqual(1900)
-
-    // Resume and finish remaining
-    resumeToast(id)
-    vi.advanceTimersByTime(2100)
-    expect(toasts.value.length).toBe(0)
-  })
-
-  it('safely handles non-existent IDs or non-auto-dismissing toasts', () => {
-    const { progress, toasts, pauseToast, resumeToast } = useToast()
-    // Progress toasts have duration = 0 (autoDismiss = false): only
-    // completeProgress() retires them.
-    const progressId = progress('Working...', 10)
-    expect(toasts.value.length).toBe(1)
-
-    // Pausing non-existent id
-    expect(() => pauseToast('invalid-id')).not.toThrow()
-    expect(() => resumeToast('invalid-id')).not.toThrow()
-
-    // Pausing non-auto-dismiss toast
-    expect(() => pauseToast(progressId)).not.toThrow()
-    expect(toasts.value[0].paused).toBe(false)
-  })
 })

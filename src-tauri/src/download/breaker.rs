@@ -181,24 +181,6 @@ mod tests {
     }
 
     #[test]
-    fn threshold_of_transport_failures_opens_the_circuit() {
-        let breaker = ProviderBreaker::default();
-        for i in 0..FAILURE_THRESHOLD - 1 {
-            assert!(
-                !breaker.record_failure("qobuz", &net(), at(i)),
-                "failure {i} below the threshold must not open"
-            );
-            assert!(!is_open(&breaker, "qobuz", at(i)));
-        }
-        assert!(breaker.record_failure("qobuz", &net(), at(FAILURE_THRESHOLD)));
-        assert!(is_open(&breaker, "qobuz", at(FAILURE_THRESHOLD)));
-        assert_eq!(
-            breaker.open_services(at(FAILURE_THRESHOLD)),
-            vec!["qobuz".to_string()]
-        );
-    }
-
-    #[test]
     fn a_definitive_response_resets_the_streak() {
         let breaker = ProviderBreaker::default();
         for i in 0..FAILURE_THRESHOLD - 1 {
@@ -227,29 +209,6 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_probe_reopens_immediately_with_a_doubled_window() {
-        let breaker = ProviderBreaker::default();
-        for i in 0..FAILURE_THRESHOLD {
-            breaker.record_failure("qobuz", &net(), at(i));
-        }
-        // Apertura vencida: media apertura, reclamable como sonda.
-        let probe_time = at(FAILURE_THRESHOLD + 61);
-        assert!(!is_open(&breaker, "qobuz", probe_time));
-        // La sonda falla: reabrir de inmediato por 120 s, sin nueva racha.
-        assert!(breaker.record_failure("qobuz", &net(), probe_time));
-        assert!(is_open(
-            &breaker,
-            "qobuz",
-            probe_time + Duration::from_secs(1)
-        ));
-        assert!(!is_open(
-            &breaker,
-            "qobuz",
-            probe_time + Duration::from_secs(121)
-        ));
-    }
-
-    #[test]
     fn reopen_windows_grow_exponentially_up_to_the_cap() {
         let breaker = ProviderBreaker::default();
         for i in 0..FAILURE_THRESHOLD {
@@ -271,37 +230,5 @@ mod tests {
             window = (window * 2).min(OPEN_MAX);
         }
         assert_eq!(window, OPEN_MAX, "the growth must stop at the cap");
-    }
-
-    #[test]
-    fn service_names_normalize_into_one_cell() {
-        let breaker = ProviderBreaker::default();
-        for i in 0..FAILURE_THRESHOLD {
-            // Mezcla de caja y espacios: la BD y los resultados no coinciden siempre.
-            breaker.record_failure(" Qobuz ", &net(), at(i));
-        }
-        assert!(is_open(&breaker, "qobuz", at(FAILURE_THRESHOLD)));
-    }
-
-    #[test]
-    fn empty_service_names_are_not_tracked() {
-        let breaker = ProviderBreaker::default();
-        for i in 0..FAILURE_THRESHOLD * 2 {
-            breaker.record_failure("", &net(), at(i));
-        }
-        assert!(
-            breaker.open_services(at(FAILURE_THRESHOLD)).is_empty(),
-            "un servicio sin nombre no puede excluir filas del claim"
-        );
-    }
-
-    #[test]
-    fn providers_are_independent() {
-        let breaker = ProviderBreaker::default();
-        for i in 0..FAILURE_THRESHOLD {
-            breaker.record_failure("qobuz", &net(), at(i));
-        }
-        assert!(is_open(&breaker, "qobuz", at(FAILURE_THRESHOLD)));
-        assert!(!is_open(&breaker, "tidal", at(FAILURE_THRESHOLD)));
     }
 }

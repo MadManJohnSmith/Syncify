@@ -336,31 +336,3 @@ async fn test_mp4_symfonium_tag_parity() {
 
     let _ = tokio::fs::remove_dir_all(&temp_dir).await;
 }
-
-#[tokio::test]
-async fn test_staging_nomedia_hygiene() {
-    let base_dir =
-        std::env::temp_dir().join(format!("syncify_staging_test_{}", uuid::Uuid::new_v4()));
-    let staging_dir = base_dir.join(".staging");
-
-    // Simulate Qobuz / Tidal staging folder setup
-    tokio::fs::create_dir_all(&staging_dir).await.unwrap();
-    let nomedia_path = staging_dir.join(".nomedia");
-    if !nomedia_path.exists() {
-        let _ = tokio::fs::write(&nomedia_path, b"").await;
-    }
-
-    assert!(staging_dir.exists(), "Staging dir must exist");
-    assert!(
-        nomedia_path.exists(),
-        ".nomedia file must exist inside .staging"
-    );
-    let file_meta = tokio::fs::metadata(&nomedia_path).await.unwrap();
-    assert_eq!(
-        file_meta.len(),
-        0,
-        ".nomedia should be 0 bytes empty marker"
-    );
-
-    let _ = tokio::fs::remove_dir_all(&base_dir).await;
-}

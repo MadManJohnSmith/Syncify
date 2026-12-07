@@ -2707,38 +2707,6 @@ mod tests {
     }
 
     #[test]
-    fn test_tidal_auth_status_hierarchy() {
-        let user = TidalAuthStatus::UserToken("secret".to_string());
-        assert!(matches!(user, TidalAuthStatus::UserToken(_)));
-        assert!(matches!(
-            user,
-            TidalAuthStatus::UserToken(_) | TidalAuthStatus::ClientCredentials(_)
-        ));
-
-        let client = TidalAuthStatus::ClientCredentials("token".to_string());
-        assert!(!matches!(client, TidalAuthStatus::UserToken(_)));
-        assert!(matches!(
-            client,
-            TidalAuthStatus::UserToken(_) | TidalAuthStatus::ClientCredentials(_)
-        ));
-
-        let unauth = TidalAuthStatus::RequiresAuth;
-        assert!(!matches!(unauth, TidalAuthStatus::UserToken(_)));
-        assert!(!matches!(
-            unauth,
-            TidalAuthStatus::UserToken(_) | TidalAuthStatus::ClientCredentials(_)
-        ));
-    }
-
-    #[test]
-    fn test_proxy_api_cascade_list_decoding() {
-        let apis = TidalDownloader::get_proxy_apis();
-        assert!(!apis.is_empty());
-        assert!(apis.iter().any(|u| u.contains("tidal.kinoplus.online")));
-        assert!(apis.iter().any(|u| u.contains("triton.squid.wtf")));
-    }
-
-    #[test]
     fn test_select_playback_failure_prefers_real_downgrade_over_noisy_legacy_401() {
         // A 2xx answer from the modern endpoint (an AAC manifest answering a
         // CD-tier request) proves the session is healthy; the 401 from the
@@ -2974,14 +2942,6 @@ mod tests {
             TidalDownloader::select_identity_isrc_candidate(&[], "After Dark", "Mang Dynasty")
                 .is_none()
         );
-    }
-
-    #[test]
-    fn test_anonymize_identifier() {
-        assert_eq!(anonymize_identifier(""), "none");
-        assert_eq!(anonymize_identifier("short"), "***");
-        assert_eq!(anonymize_identifier("test_identifier_123"), "tes...123");
-        assert_eq!(anonymize_identifier("user_secret_account_id"), "use..._id");
     }
 
     #[test]

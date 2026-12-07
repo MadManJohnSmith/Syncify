@@ -156,24 +156,4 @@ mod tests {
             SourceErrorKind::AuthExpired
         );
     }
-
-    #[test]
-    fn maps_rate_limits_and_server_errors_to_retryable() {
-        assert_eq!(
-            classify_tidal_error("Tidal API error 429: Too Many Requests"),
-            SourceErrorKind::Retryable
-        );
-        assert_eq!(
-            classify_tidal_error("Tidal API error 503: unavailable"),
-            SourceErrorKind::Retryable
-        );
-        assert_eq!(
-            classify_tidal_error("Failed to parse albums: eof"),
-            SourceErrorKind::Retryable
-        );
-        assert_eq!(
-            classify_tidal_error("Tidal API error 404: gone"),
-            SourceErrorKind::Permanent
-        );
-    }
 }

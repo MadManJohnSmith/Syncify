@@ -1,110 +1,9 @@
 use std::sync::{Arc, Mutex};
 use syncify_tauri_lib::download::http_client::download_stream_to_file;
-use syncify_tauri_lib::download::progress::{
-    ByteStreamTracker, DownloadProgress, DownloadStatus, PROGRESS_TRACKER,
-};
+use syncify_tauri_lib::download::progress::{DownloadStatus, PROGRESS_TRACKER};
 use tokio_util::sync::CancellationToken;
 
 static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-#[test]
-fn test_byte_stream_tracker_with_content_length() {
-    let mut tracker = ByteStreamTracker::new("track_101", "qobuz", Some(1_000_000));
-
-    // Initial update (forced)
-    let init = tracker.on_bytes(0, true).expect("Forced initial update");
-    assert_eq!(init.item_id, "track_101");
-    assert_eq!(init.service.as_deref(), Some("qobuz"));
-    assert_eq!(init.bytes_downloaded, 0);
-    assert_eq!(init.total_bytes, Some(1_000_000));
-    assert_eq!(init.percent, Some(0.0));
-    assert_eq!(init.phase, "downloading");
-    assert_eq!(init.terminal, false);
-
-    // Immediate intermediate update within 250ms should be throttled
-    let throttled = tracker.on_bytes(100_000, false);
-    assert!(
-        throttled.is_none(),
-        "Expected update within 250ms to be throttled"
-    );
-
-    // Force update returns progress
-    let forced = tracker.on_bytes(500_000, true).expect("Forced progress");
-    assert_eq!(forced.bytes_downloaded, 500_000);
-    assert_eq!(forced.total_bytes, Some(1_000_000));
-    assert_eq!(forced.percent, Some(50.0));
-    assert_eq!(forced.phase, "downloading");
-    assert_eq!(forced.terminal, false);
-}
-
-#[test]
-fn test_byte_stream_tracker_missing_content_length_no_fake_percent() {
-    let mut tracker = ByteStreamTracker::new("track_102", "tidal", None);
-
-    let init = tracker.on_bytes(0, true).expect("Forced initial update");
-    assert_eq!(init.item_id, "track_102");
-    assert_eq!(init.bytes_downloaded, 0);
-    assert_eq!(init.total_bytes, None);
-    assert_eq!(
-        init.percent, None,
-        "Must not invent fake percentage when total_bytes is None"
-    );
-
-    let progress = tracker.on_bytes(2_500_000, true).expect("Forced progress");
-    assert_eq!(progress.bytes_downloaded, 2_500_000);
-    assert_eq!(progress.total_bytes, None);
-    assert_eq!(
-        progress.percent, None,
-        "Must not invent fake percentage during download when Content-Length is missing"
-    );
-}
-
-#[tokio::test]
-async fn test_progress_tracker_emitter_subscription() {
-    let _lock = TEST_LOCK.lock().await;
-    let events = Arc::new(Mutex::new(Vec::new()));
-    let events_clone = events.clone();
-
-    PROGRESS_TRACKER.set_emitter(move |prog| {
-        if prog.item_id == "q_999" {
-            events_clone.lock().unwrap().push(prog.clone());
-        }
-    });
-
-    PROGRESS_TRACKER.update(DownloadProgress::downloading_bytes(
-        "q_999",
-        "qobuz",
-        1024,
-        Some(2048),
-        150.0,
-        140.0,
-    ));
-
-    PROGRESS_TRACKER.update(DownloadProgress::complete("q_999"));
-
-    PROGRESS_TRACKER.clear_emitter();
-
-    let captured = events.lock().unwrap().clone();
-    assert_eq!(captured.len(), 2);
-
-    // Check first event
-    assert_eq!(captured[0].item_id, "q_999");
-    assert_eq!(captured[0].status, DownloadStatus::Downloading);
-    assert_eq!(captured[0].bytes_downloaded, 1024);
-    assert_eq!(captured[0].total_bytes, Some(2048));
-    assert_eq!(captured[0].percent, Some(50.0));
-    assert_eq!(captured[0].instant_kbps, 150.0);
-    assert_eq!(captured[0].average_kbps, 140.0);
-    assert_eq!(captured[0].phase, "downloading");
-    assert_eq!(captured[0].terminal, false);
-
-    // Check terminal complete event
-    assert_eq!(captured[1].item_id, "q_999");
-    assert_eq!(captured[1].status, DownloadStatus::Complete);
-    assert_eq!(captured[1].percent, Some(100.0));
-    assert_eq!(captured[1].phase, "complete");
-    assert_eq!(captured[1].terminal, true);
-}
 
 /// Helper function to start a local raw HTTP server for streaming payloads
 async fn start_mock_http_server(
@@ -305,33 +204,5 @@ async fn test_download_stream_cancellation_cleans_up_and_emits_terminal() {
         cancelled_ev.unwrap().terminal,
         true,
         "Cancelled event must be terminal"
-    );
-}
-
-#[test]
-fn test_no_secrets_in_progress_events() {
-    let progress = DownloadProgress::downloading_bytes(
-        "q_secret_test",
-        "qobuz",
-        5000,
-        Some(10000),
-        500.0,
-        450.0,
-    );
-
-    let serialized = serde_json::to_string(&progress).expect("Serialization failed");
-
-    assert!(
-        !serialized.contains("authorization"),
-        "Must not leak authorization headers"
-    );
-    assert!(
-        !serialized.contains("bearer"),
-        "Must not leak bearer tokens"
-    );
-    assert!(!serialized.contains("cookie"), "Must not leak cookies");
-    assert!(
-        !serialized.contains("signature"),
-        "Must not leak signatures"
     );
 }

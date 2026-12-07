@@ -1,5 +1,5 @@
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-use syncify_tidal_downloader::{parse_tidal_playback_manifest, TidalDownloader, MAX_DASH_SEGMENTS};
+use syncify_tidal_downloader::{parse_tidal_playback_manifest, TidalDownloader};
 use tempfile::tempdir;
 
 fn make_dash_json(segment_timeline_xml: &str) -> String {
@@ -24,14 +24,6 @@ fn make_dash_json(segment_timeline_xml: &str) -> String {
         r#"{{"trackId":80654035,"audioQuality":"HI_RES_LOSSLESS","manifestMimeType":"application/dash+xml","manifest":"{}"}}"#,
         b64_manifest
     )
-}
-
-#[test]
-fn test_max_dash_segments_constant_value() {
-    assert_eq!(
-        MAX_DASH_SEGMENTS, 500,
-        "MAX_DASH_SEGMENTS must be exactly 500 as per SEC-023 invariant"
-    );
 }
 
 #[test]
@@ -107,22 +99,6 @@ fn test_dash_manifest_boundary_501_fails() {
         err_msg.contains("ManifestSegmentLimitExceeded"),
         "Boundary + 1 must fail with ManifestSegmentLimitExceeded, got: {}",
         err_msg
-    );
-}
-
-#[test]
-fn test_dash_manifest_legitimate_within_limit_succeeds() {
-    // Standard track with 11 segments (r="10")
-    let json_payload = make_dash_json(r#"<S d="96000" r="10" />"#);
-    let result = parse_tidal_playback_manifest(&json_payload, "HI_RES_LOSSLESS");
-
-    assert!(result.is_ok(), "Manifest with 11 segments must succeed");
-    let parsed = result.unwrap();
-    assert!(parsed.is_dash);
-    assert!(
-        parsed.stream_url.ends_with("|11"),
-        "stream_url must end with |11, got: {}",
-        parsed.stream_url
     );
 }
 

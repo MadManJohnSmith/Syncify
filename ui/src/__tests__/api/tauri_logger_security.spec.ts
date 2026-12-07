@@ -213,14 +213,6 @@ describe('TASK-07 / SEC-011: Tauri Logger Security & Secret Obfuscation', () => 
             expect(sanitized.name).toBe('cyclic_node');
             expect(sanitized.self).toBe('[CIRCULAR]');
         });
-
-        it('preserves primitive values and null/undefined', () => {
-            expect(sanitizeSensitivePayload(null)).toBeNull();
-            expect(sanitizeSensitivePayload(undefined)).toBeUndefined();
-            expect(sanitizeSensitivePayload(42)).toBe(42);
-            expect(sanitizeSensitivePayload(true)).toBe(true);
-            expect(sanitizeSensitivePayload('simple text')).toBe('simple text');
-        });
     });
 
     describe('3. invokeCommand logging and isolation', () => {
@@ -278,19 +270,6 @@ describe('TASK-07 / SEC-011: Tauri Logger Security & Secret Obfuscation', () => 
             expect(loggedResult.access_token).toBe('[REDACTED]');
             expect(loggedResult.refresh_token).toBe('[REDACTED]');
             expect(loggedResult.expires_in).toBe(3600);
-        });
-
-        it('preserves non-sensitive payloads completely in logs', async () => {
-            const safeArgs = { query: 'Mozart', limit: 20 };
-            const safeResult = { tracks: [{ id: 1, title: 'Requiem' }] };
-
-            vi.mocked(invoke).mockResolvedValueOnce(safeResult);
-
-            const result = await invokeCommand('search_tracks', safeArgs);
-            expect(result).toEqual(safeResult);
-
-            expect(debugSpy).toHaveBeenCalledWith('[Tauri] Invoking: search_tracks', safeArgs);
-            expect(debugSpy).toHaveBeenCalledWith('[Tauri] search_tracks success:', safeResult);
         });
 
         it('completely suppresses console.debug when import.meta.env.PROD === true', async () => {

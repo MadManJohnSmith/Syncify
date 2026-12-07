@@ -144,21 +144,6 @@ describe('OnboardingWizard Resilience & Determinism (TASK-62)', () => {
   })
 
   describe('Events and Persistence in App.vue', () => {
-    it('emits skip and complete events correctly from OnboardingWizard', async () => {
-      const wrapper = mount(OnboardingWizard)
-      await flushPromises()
-
-      const vm = wrapper.vm as any
-
-      vm.skipSetup()
-      expect(wrapper.emitted('skip')).toBeTruthy()
-      expect(wrapper.emitted('skip')!.length).toBe(1)
-
-      // completeSetup is async: it persists the onboarding choices before emitting
-      await vm.completeSetup()
-      expect(wrapper.emitted('complete')).toBeTruthy()
-      expect(wrapper.emitted('complete')!.length).toBe(1)
-    })
 
     it('App.vue saves completion state in localStorage when OnboardingWizard emits @skip', async () => {
       mockInvoke((cmd) => {

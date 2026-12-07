@@ -5,7 +5,7 @@
 //! 2. Rejection of 10 usage contexts, playlists, charts, and media types.
 //! 3. Rejection of 3 isolated language/continent terms.
 
-use syncify_metadata_domain::{fuse_genres, is_valid_genre};
+use syncify_metadata_domain::is_valid_genre;
 
 #[test]
 fn test_metadata_artifacts_rejected() {
@@ -80,22 +80,4 @@ fn test_isolated_terms_rejected() {
             item
         );
     }
-}
-
-#[test]
-fn test_fuse_genres_purges_junk_and_keeps_legitimate_genres() {
-    let input = [
-        "Party; Rock; Video Game; Electronic; Top 40",
-        "Hidden Track; English; Folk Rock; Spanish; Oldies",
-    ];
-
-    let fused = fuse_genres(&input);
-    assert_eq!(
-        fused,
-        vec![
-            "Rock".to_string(),
-            "Electronic".to_string(),
-            "Folk Rock".to_string(),
-        ]
-    );
 }

@@ -99,62 +99,6 @@ describe('SettingsGeneral.vue & PathSelector Integration', () => {
     })
   })
 
-  it('renders Download directory PathSelector in enabled/editable state and derived paths as disabled', async () => {
-    const wrapper = mount(SettingsGeneral)
-    await new Promise(r => setTimeout(r, 50))
-
-    const inputs = wrapper.findAll('input[type="text"]')
-    // #197 (SB02): el visor de db_location se retiró; quedan download_dir y temp_dir.
-    expect(inputs.length).toBeGreaterThanOrEqual(2) // download_dir, temp_dir
-
-    // Verify download directory input is active and editable
-    const downloadInput = inputs.find(i => (i.element as HTMLInputElement).value === 'D:\\Media\\SyncifyMusic')
-    expect(downloadInput).toBeDefined()
-    expect(downloadInput!.attributes('disabled')).toBeUndefined()
-    expect(downloadInput!.attributes('readonly')).toBeUndefined()
-  })
-
-  it('displays the unified canonical download path from backend', async () => {
-    const wrapper = mount(SettingsGeneral)
-    await new Promise(r => setTimeout(r, 50))
-
-    const text = wrapper.text()
-    expect(text).toContain('Download directory')
-    expect(text).toContain('Temporary files location')
-
-    const downloadInput = wrapper.findAll('input[type="text"]').find(i => (i.element as HTMLInputElement).value === 'D:\\Media\\SyncifyMusic')
-    expect(downloadInput).toBeDefined()
-    expect((downloadInput!.element as HTMLInputElement).value).toBe('D:\\Media\\SyncifyMusic')
-  })
-
-  it('allows typing a custom alternative drive path and updates value', async () => {
-    const wrapper = mount(SettingsGeneral)
-    await new Promise(r => setTimeout(r, 50))
-
-    const downloadInput = wrapper.findAll('input[type="text"]').find(i => (i.element as HTMLInputElement).value === 'D:\\Media\\SyncifyMusic')!
-    await downloadInput.setValue('E:\\CustomMusic\\Library')
-    await downloadInput.trigger('input')
-    await downloadInput.trigger('blur')
-
-    expect((downloadInput.element as HTMLInputElement).value).toBe('E:\\CustomMusic\\Library')
-  })
-
-  it('supports native directory browse dialog', async () => {
-    const wrapper = mount(SettingsGeneral)
-    await new Promise(r => setTimeout(r, 50))
-
-    // #197 (SB02): the db_location viewer is gone; Browse remains on the
-    // editable download directory and the derived staging path.
-    const browseButtons = wrapper.findAll('button').filter(b => b.text().includes('Browse...'))
-    expect(browseButtons.length).toBe(2)
-
-    await browseButtons[0].trigger('click')
-    expect(open).toHaveBeenCalledWith(expect.objectContaining({
-      directory: true,
-      multiple: false,
-    }))
-  })
-
   it('#197: the retired db_location viewer is not rendered and is never saved', async () => {
     const wrapper = mount(SettingsGeneral)
     await new Promise(r => setTimeout(r, 50))

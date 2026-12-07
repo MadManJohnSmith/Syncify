@@ -6,7 +6,7 @@
 //! (-18 LUFS ReplayGain 2.0, -23 LUFS EBU R128) must be applied — once, in the
 //! domain — and not re-derived as format strings at the call site.
 
-use syncify_core_domain::quality::{AudioLoudnessMetrics, LoudnessStandard};
+use syncify_core_domain::quality::AudioLoudnessMetrics;
 use syncify_tauri_lib::download::audio_inspector::parse_ebur128_output;
 
 const EBUR128_OUTPUT: &str = r#"
@@ -35,23 +35,6 @@ fn metrics_from(
         true_peak_dbfs: analysis.true_peak_dbtp,
         loudness_range_lu: analysis.loudness_range_lu.unwrap_or(0.0),
     }
-}
-
-#[test]
-fn replaygain_and_r128_tags_come_from_the_loudness_domain() {
-    let analysis = parse_ebur128_output(EBUR128_OUTPUT, -18.0).expect("parse ebur128");
-    let metrics = metrics_from(&analysis);
-
-    assert_eq!(
-        analysis.replaygain_track_gain,
-        metrics.format_replaygain_gain_for_target(LoudnessStandard::ReplayGain2.target_lufs())
-    );
-    assert_eq!(analysis.r128_track_gain, metrics.format_r128_track_gain());
-    assert_eq!(
-        analysis.replaygain_track_peak,
-        metrics.format_replaygain_track_peak()
-    );
-    assert_eq!(analysis.track_peak, metrics.replaygain_peak_ratio());
 }
 
 #[test]

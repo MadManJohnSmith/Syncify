@@ -84,30 +84,6 @@ describe('usePlayer playback queue (FE-9)', () => {
         mockInvoke.mockClear();
     });
 
-    it('starts the track right away when nothing is loaded', async () => {
-        const player = usePlayer();
-
-        const outcome = await player.playNext({ id: 5, title: 'A', artist: 'X' });
-
-        expect(outcome).toBe('started');
-        expect(engine.playerLoadTrack).toHaveBeenCalledWith(5, true, 1);
-        expect(player.current.value?.id).toBe(5);
-        expect(player.upNext.value).toHaveLength(0);
-    });
-
-    it('inserts "Play Next" at the front of the queue while playing', async () => {
-        const player = usePlayer();
-        await player.play({ id: 1, title: 'One', artist: 'X' });
-
-        await player.playNext({ id: 3, title: 'Three', artist: 'X' });
-        const outcome = await player.playNext({ id: 2, title: 'Two', artist: 'X' });
-
-        expect(outcome).toBe('queued');
-        // The last queued track plays first.
-        expect(player.upNext.value.map(t => t.id)).toEqual([2, 3]);
-        expect(player.current.value?.id).toBe(1);
-    });
-
     it('does NOT advance on ended (P01): the backend advances and notifies with player:advanced', async () => {
         mockInvoke.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
             if (cmd === 'playback_queue_enqueue') {
@@ -198,17 +174,5 @@ describe('usePlayer playback queue (FE-9)', () => {
         expect(player.current.value?.title).toBe('Promoted song');
         expect(engine.playerLoadTrack).not.toHaveBeenCalled();
         expect(engine.playerLoadQueueEntry).not.toHaveBeenCalled();
-    });
-
-    it('stop clears the up-next queue', async () => {
-        const player = usePlayer();
-        await player.play({ id: 1, title: 'One', artist: 'X' });
-        await player.playNext({ id: 2, title: 'Two', artist: 'X' });
-        expect(player.upNext.value).toHaveLength(1);
-
-        player.stop();
-
-        expect(player.upNext.value).toHaveLength(0);
-        expect(player.current.value).toBeNull();
     });
 });

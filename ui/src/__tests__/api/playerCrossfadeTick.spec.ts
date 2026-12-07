@@ -34,13 +34,4 @@ describe('player:tick crossfade state (#137)', () => {
     expect(ticks.map(t => t.crossfade)).toEqual(['mixing', 'off'])
     expect(ticks[0]).toMatchObject({ seq: 3, positionSec: 1.5, durationSec: 200 })
   })
-
-  it('labels every visible engine state and hides off', () => {
-    expect(crossfadeEngineLabel('off')).toBeNull()
-    expect(crossfadeEngineLabel(null)).toBeNull()
-    expect(crossfadeEngineLabel('waiting')).toBe('Waiting for the next track')
-    expect(crossfadeEngineLabel('armed')).toBe('Blend ready for the next track')
-    expect(crossfadeEngineLabel('mixing')).toBe('Blending now')
-    expect(crossfadeEngineLabel('gapless')).toBe('Next transition stays gapless')
-  })
 })

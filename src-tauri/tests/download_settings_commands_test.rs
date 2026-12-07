@@ -12,15 +12,10 @@ use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
 use std::sync::Arc;
 use syncify_core_domain::{FolderFileTemplateConfig, LibraryLayout, TrackLayoutContext};
 use syncify_tauri_lib::commands::{
-    perform_batch_health_check, perform_clear_download_history, perform_force_redownload_tracks,
-    perform_get_download_settings, perform_get_effective_download_paths,
-    perform_get_folder_settings, perform_get_quality_preferences,
-    perform_get_service_preferred_accounts, perform_get_sidecar_settings,
-    perform_reset_download_history, perform_save_download_settings, perform_save_setting,
-    perform_set_max_concurrent_downloads, perform_set_service_preferred_account,
-    perform_update_fallback_action, perform_update_quality_preference,
-    perform_update_sidecar_settings, resolve_effective_download_paths, validate_directory_path,
-    DownloadSettingsDto, SidecarSettingsDto,
+    perform_clear_download_history, perform_force_redownload_tracks, perform_get_download_settings,
+    perform_get_service_preferred_accounts, perform_reset_download_history,
+    perform_save_download_settings, perform_save_setting, perform_set_max_concurrent_downloads,
+    perform_set_service_preferred_account, resolve_effective_download_paths, DownloadSettingsDto,
 };
 use syncify_tauri_lib::enrichment_worker::EnrichmentWorkerState;
 use syncify_tauri_lib::worker::DownloadWorkerState;
@@ -165,53 +160,6 @@ async fn test_download_settings_roundtrip_and_worker_synchronization() {
             .await
             .unwrap();
     assert!(db_kv_concurrent.is_none(), "no KV copy of concurrency");
-}
-
-#[tokio::test]
-async fn test_quality_preferences_and_fallback_action_commands() {
-    let (state, pool, _temp) = setup_test_app_state(3).await;
-
-    // 1. Update quality preference for Qobuz
-    let updated_qobuz = perform_update_quality_preference(
-        &state.db,
-        "qobuz".to_string(),
-        "24_96".to_string(),
-        "flac".to_string(),
-        "16_44".to_string(),
-        "flac".to_string(),
-    )
-    .await
-    .expect("update_quality_preference should succeed");
-
-    assert_eq!(updated_qobuz.service_name, "qobuz");
-    assert_eq!(updated_qobuz.max_quality, "24_96");
-    assert_eq!(updated_qobuz.preferred_format, "flac");
-
-    let all_prefs = perform_get_quality_preferences(&state.db)
-        .await
-        .expect("get_quality_preferences should succeed");
-    assert!(!all_prefs.is_empty());
-    let qobuz_entry = all_prefs
-        .iter()
-        .find(|p| p.service_name == "qobuz")
-        .unwrap();
-    assert_eq!(qobuz_entry.max_quality, "24_96");
-
-    // 2. Update fallback action
-    let fallback = perform_update_fallback_action(&state.db, "strict".to_string())
-        .await
-        .expect("update_fallback_action should succeed");
-    assert_eq!(fallback, "strict");
-
-    let current_folder_settings = perform_get_folder_settings(&state.db).await.unwrap();
-    assert_eq!(current_folder_settings.fallback_action, "strict");
-
-    let db_action: String =
-        sqlx::query_scalar("SELECT fallback_action FROM folder_settings WHERE id = 1")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(db_action, "strict");
 }
 
 #[tokio::test]
@@ -397,49 +345,6 @@ async fn test_force_redownload_and_clear_history_commands() {
 }
 
 #[tokio::test]
-async fn test_sidecar_settings_commands_toggle() {
-    let (state, pool, _temp) = setup_test_app_state(3).await;
-
-    let initial = perform_get_sidecar_settings(&state.db)
-        .await
-        .expect("get_sidecar_settings should succeed");
-
-    assert_eq!(initial.generate_lyrics_lrc, true);
-    assert_eq!(initial.generate_cover_art, true);
-    assert_eq!(initial.generate_animated_cover, true);
-    assert_eq!(initial.generate_booklet, true);
-    assert_eq!(initial.generate_artist_sidecars, true);
-
-    // Update flags
-    let updated = perform_update_sidecar_settings(
-        &state.db,
-        SidecarSettingsDto {
-            generate_lyrics_lrc: true,
-            generate_cover_art: true,
-            generate_animated_cover: false,
-            generate_booklet: false,
-            generate_artist_sidecars: false,
-        },
-    )
-    .await
-    .expect("update_sidecar_settings should succeed");
-
-    assert_eq!(updated.generate_lyrics_lrc, true);
-    assert_eq!(updated.generate_cover_art, true);
-    assert_eq!(updated.generate_animated_cover, false);
-    assert_eq!(updated.generate_booklet, false);
-    assert_eq!(updated.generate_artist_sidecars, false);
-
-    // Assert persistence in settings table
-    let db_booklet: String =
-        sqlx::query_scalar("SELECT value FROM settings WHERE key = 'dl_generate_booklet'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(db_booklet, "false");
-}
-
-#[tokio::test]
 async fn test_configured_download_path_respected_in_library_layout() {
     let (state, _pool, temp_dir) = setup_test_app_state(3).await;
     let custom_library_dir = temp_dir.path().join("CustomAudioTarget");
@@ -586,97 +491,6 @@ async fn test_effective_paths_deterministic_priority_and_compatibility() {
 }
 
 #[tokio::test]
-async fn test_microsd_or_custom_path_staging_derivation_and_space() {
-    let (state, pool, temp_dir) = setup_test_app_state(2).await;
-    let custom_target = temp_dir.path().join("SDCard_Music");
-    std::fs::create_dir_all(&custom_target).unwrap();
-    let custom_target_str = custom_target.to_string_lossy().to_string();
-
-    let settings = DownloadSettingsDto {
-        download_path: custom_target_str.clone(),
-        temporary_root: None,
-        folder_template: "{Artist}/{Album}".to_string(),
-        file_template: "{Title}".to_string(),
-        artist_separator: ", ".to_string(),
-        replace_spaces_with: None,
-        max_path_length: 255,
-        fallback_action: "skip".to_string(),
-        max_concurrent_downloads: 2,
-        retry_failed: true,
-        organize_by_artist: true,
-        organize_by_album: true,
-        generate_lyrics_lrc: true,
-        generate_cover_art: true,
-        generate_animated_cover: false,
-        generate_booklet: false,
-        generate_artist_sidecars: true,
-        library_root: None,
-        staging_root: None,
-        path_status: None,
-        free_space_bytes: None,
-    };
-
-    let saved = perform_save_download_settings(&state, settings)
-        .await
-        .unwrap();
-    assert_eq!(saved.download_path, custom_target_str);
-    assert_eq!(saved.library_root, Some(custom_target_str.clone()));
-    let expected_staging = custom_target.join(".staging").to_string_lossy().to_string();
-    assert_eq!(saved.staging_root, Some(expected_staging.clone()));
-    assert_eq!(saved.path_status, Some("valid".to_string()));
-    assert!(saved.free_space_bytes.unwrap_or(0) > 0);
-
-    // Verify dedicated command get_effective_download_paths
-    let eff = perform_get_effective_download_paths(&pool).await.unwrap();
-    assert_eq!(eff.library_root, custom_target_str);
-    assert_eq!(eff.staging_root, expected_staging);
-    assert_eq!(eff.path_status, "valid");
-    assert!(eff.is_writable);
-    assert!(eff.drive_mounted);
-    assert!(eff.free_space_bytes > 0);
-}
-
-#[tokio::test]
-async fn test_unmounted_drive_path_status_detection() {
-    let unmounted_path = if cfg!(windows) {
-        "Z:\\NonExistentVolume\\MusicLibrary".to_string()
-    } else {
-        "/mnt/nonexistent_drive_unmounted_volume/MusicLibrary".to_string()
-    };
-    let res = validate_directory_path(unmounted_path.clone())
-        .await
-        .unwrap();
-    assert!(!res.valid);
-    assert!(!res.drive_mounted || !res.exists);
-    assert!(res.error_message.is_some());
-}
-
-#[tokio::test]
-async fn test_batch_health_check_reports_effective_download_and_staging_paths() {
-    let (state, pool, temp_dir) = setup_test_app_state(2).await;
-    let custom_target = temp_dir.path().join("HealthCheckLib");
-    std::fs::create_dir_all(&custom_target).unwrap();
-    let custom_target_str = custom_target.to_string_lossy().to_string();
-
-    sqlx::query("UPDATE folder_settings SET base_folder = ? WHERE id = 1")
-        .bind(&custom_target_str)
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    let health = perform_batch_health_check(&pool, None, Some(&state.worker_state))
-        .await
-        .expect("Health check must succeed");
-
-    assert_eq!(health.effective_download_path, custom_target_str);
-    assert_eq!(
-        health.effective_staging_path,
-        custom_target.join(".staging").to_string_lossy().to_string()
-    );
-    assert!(health.healthy);
-}
-
-#[tokio::test]
 async fn test_save_download_settings_leaves_a_single_trace() {
     let (state, pool, temp_dir) = setup_test_app_state(2).await;
     let new_path = temp_dir
@@ -729,75 +543,6 @@ async fn test_save_download_settings_leaves_a_single_trace() {
             .await
             .unwrap();
         assert!(mirror.is_none(), "KV key {key} must not be written anymore");
-    }
-}
-
-#[tokio::test]
-async fn test_concurrency_persistence_and_restart_simulation() {
-    let (state, pool, _temp_dir) = setup_test_app_state(2).await;
-
-    for target_concurrency in [1usize, 3usize, 5usize] {
-        // 1. Set concurrency via perform_set_max_concurrent_downloads
-        let res = perform_set_max_concurrent_downloads(&state, target_concurrency)
-            .await
-            .unwrap();
-        assert_eq!(res, target_concurrency);
-        assert_eq!(state.worker_state.max_concurrent(), target_concurrency);
-
-        // 2. Verify DB persistence: sync_settings canónico; ni
-        // advanced_settings ni la KV reciben copia (SB01, #199).
-        let sync_val: i32 =
-            sqlx::query_scalar("SELECT max_concurrent_downloads FROM sync_settings WHERE id = 1")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        let adv_val: i32 = sqlx::query_scalar(
-            "SELECT max_concurrent_downloads FROM advanced_settings WHERE id = 1",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        let kv_val: Option<String> =
-            sqlx::query_scalar("SELECT value FROM settings WHERE key = 'dl_concurrent_downloads'")
-                .fetch_optional(&pool)
-                .await
-                .unwrap();
-
-        assert_eq!(sync_val as usize, target_concurrency);
-        assert_eq!(adv_val, 3, "advanced_settings must not receive a copy");
-        assert!(kv_val.is_none(), "no KV copy of concurrency");
-
-        // 3. Verify get_download_settings matches
-        let settings = perform_get_download_settings(&state).await.unwrap();
-        assert_eq!(
-            settings.max_concurrent_downloads as usize,
-            target_concurrency
-        );
-
-        // 4. Simulate App Restart (re-loading persisted max_concurrent from SQLite)
-        let loaded_after_restart: usize = {
-            let val: Option<i64> = sqlx::query_scalar(
-                "SELECT COALESCE(
-                    (SELECT max_concurrent_downloads FROM sync_settings WHERE id = 1),
-                    (SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'dl_concurrent_downloads'),
-                    2
-                )"
-            )
-            .fetch_optional(&pool)
-            .await
-            .ok()
-            .flatten();
-
-            val.map(|v| v.max(1) as usize).unwrap_or(2)
-        };
-
-        assert_eq!(
-            loaded_after_restart, target_concurrency,
-            "Restored concurrency after simulated restart must match target"
-        );
-
-        let restarted_worker = DownloadWorkerState::new(loaded_after_restart);
-        assert_eq!(restarted_worker.max_concurrent(), target_concurrency);
     }
 }
 

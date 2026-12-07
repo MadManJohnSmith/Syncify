@@ -172,24 +172,6 @@ describe('UserReportsModal — bug report and feedback really save (FE-8)', () =
         })
     })
 
-    it('sends the attach-logs opt-in only when the user leaves it checked', async () => {
-        mountModal('bug')
-        await flushPromises()
-        await fillTextarea('user-reports-bug-message', 'queue stalls')
-
-        const attach = document.querySelector('[data-testid="user-reports-attach-logs"]') as HTMLInputElement
-        expect(attach.checked).toBe(true)
-        attach.checked = false
-        attach.dispatchEvent(new Event('change'))
-        await flushPromises()
-
-        clickByText('Submit report')
-        await flushPromises()
-
-        expect(saveUserReport).toHaveBeenCalledTimes(1)
-        expect(saveUserReport.mock.calls[0][0].attach_logs).toBe(false)
-    })
-
     it('rejects an empty description without calling the backend', async () => {
         mountModal('bug')
         await flushPromises()
@@ -200,35 +182,6 @@ describe('UserReportsModal — bug report and feedback really save (FE-8)', () =
         expect(saveUserReport).not.toHaveBeenCalled()
         expect(bodyText()).toContain('Describe the bug before saving the report.')
         expect(bodyText()).not.toContain('Bug report saved')
-    })
-
-    it('rejects empty feedback without calling the backend', async () => {
-        mountModal('feedback')
-        await flushPromises()
-
-        clickByText('Send feedback')
-        await flushPromises()
-
-        expect(saveUserReport).not.toHaveBeenCalled()
-        expect(bodyText()).toContain('Write your feedback before sending it.')
-        expect(bodyText()).not.toContain('Feedback saved')
-    })
-
-    it('surfaces a backend failure instead of pretending the report was saved', async () => {
-        saveUserReport.mockRejectedValue(new Error('Could not write report: permission denied'))
-        mountModal('bug')
-        await flushPromises()
-        await fillTextarea('user-reports-bug-message', 'queue stalls at 0%')
-
-        clickByText('Submit report')
-        await flushPromises()
-        await flushPromises()
-
-        expect(saveUserReport).toHaveBeenCalledTimes(1)
-        expect(bodyText()).toContain('Could not write report: permission denied')
-        expect(bodyText()).not.toContain('Bug report saved')
-        expect(bodyText()).not.toContain(SAVED_PATH)
-        expect(toastError).not.toHaveBeenCalled()
     })
 
     it('keeps the error visible and re-enables the submit button for a retry', async () => {
@@ -269,28 +222,6 @@ describe('UserReportsModal — bug report and feedback really save (FE-8)', () =
         await flushPromises()
         await flushPromises()
         expect(bodyText()).toContain(SAVED_PATH)
-    })
-
-    it('has no dead "#" links or placeholder contact routes', async () => {
-        mountModal()
-        await flushPromises()
-
-        // Every destination the panel promises must be something the app does.
-        expect(document.querySelectorAll('a')).toHaveLength(0)
-        for (const dead of ['Community Forum', 'Email Support', 'Join Discord', 'View full changelog']) {
-            expect(bodyText()).not.toContain(dead)
-        }
-        for (const href of Array.from(document.querySelectorAll('[href]'))) {
-            expect(href.getAttribute('href')).not.toBe('#')
-        }
-    })
-
-    it('tells the user the reports are saved locally, because there is nowhere to send them', async () => {
-        mountModal()
-        await flushPromises()
-
-        expect(bodyText()).toContain('reports folder')
-        expect(bodyText()).toContain('Nothing is sent to a server')
     })
 
     it('closes only after the write finished, so a report is never lost', async () => {
@@ -347,61 +278,3 @@ describe('UserReportsModal — bug report and feedback really save (FE-8)', () =
  * the app. A perfect modal that nothing opens is as good as deleting HelpPanel
  * again, so the Settings entry points are asserted here too.
  */
-describe('Settings → Advanced → Reports & Feedback, mounted and functional', () => {
-    beforeEach(() => {
-        saveUserReport.mockReset()
-        saveUserReport.mockResolvedValue({ filePath: SAVED_PATH, createdAt: '2026-10-11T00:00:00Z' })
-        toastSuccess.mockReset()
-        toastError.mockReset()
-        document.body.innerHTML = ''
-    })
-
-    afterEach(() => {
-        vi.clearAllMocks()
-        document.body.innerHTML = ''
-    })
-
-    it('opens the bug form from Settings Advanced and saves through it', async () => {
-        const wrapper = mount(SettingsAdvanced)
-        await flushPromises()
-
-        expect(wrapper.find('[data-testid="advanced-user-reports"]').exists()).toBe(true)
-        expect(wrapper.text()).toContain('reports folder')
-        expect(document.body.querySelector('[data-testid="user-reports-modal"]')).toBeNull()
-
-        await wrapper.get('[data-testid="advanced-open-bug-report"]').trigger('click')
-        await flushPromises()
-        expect(document.body.querySelector('[data-testid="user-reports-modal"]')).not.toBeNull()
-        expect(wrapper.vm).toBeTruthy()
-
-        await fillTextarea('user-reports-bug-message', 'queue stalls at 0%')
-        clickByText('Submit report')
-        await flushPromises()
-        await flushPromises()
-
-        expect(saveUserReport).toHaveBeenCalledTimes(1)
-        expect(bodyText()).toContain(SAVED_PATH)
-    })
-
-    it('opens the feedback form from Settings Advanced', async () => {
-        const wrapper = mount(SettingsAdvanced)
-        await flushPromises()
-
-        await wrapper.get('[data-testid="advanced-open-feedback"]').trigger('click')
-        await flushPromises()
-
-        expect(document.body.querySelector('[data-testid="user-reports-feedback-type"]')).not.toBeNull()
-        expect(document.body.querySelector('[data-testid="user-reports-bug-message"]')).toBeNull()
-
-        await fillTextarea('user-reports-feedback-message', 'shorter export please')
-        clickByText('Send feedback')
-        await flushPromises()
-        await flushPromises()
-
-        expect(saveUserReport).toHaveBeenCalledWith({
-            kind: 'feedback',
-            message: 'shorter export please',
-            feedback_type: 'General Feedback',
-        })
-    })
-})

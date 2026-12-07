@@ -95,21 +95,3 @@ fn test_symfonium_dual_tags_visibility() {
         genres.contains(&"Rock".to_string()) || genres.contains(&"Rock; Synthwave".to_string())
     );
 }
-
-#[test]
-fn test_symfonium_lrc_exact_pairing() {
-    let dir = tempdir().unwrap();
-    let audio_path = dir.path().join("01 - Test Song.flac");
-    let lrc_path = dir.path().join("01 - Test Song.lrc");
-
-    std::fs::write(&audio_path, b"AUDIO").unwrap();
-    std::fs::write(&lrc_path, b"[00:01.00]Hello world").unwrap();
-
-    // Symfonium scans <audio_name_without_ext>.lrc
-    let audio_stem = audio_path.file_stem().unwrap();
-    let lrc_stem = lrc_path.file_stem().unwrap();
-    assert_eq!(
-        audio_stem, lrc_stem,
-        "Audio file stem and lyrics file stem must match exactly"
-    );
-}

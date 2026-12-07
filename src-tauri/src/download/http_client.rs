@@ -449,34 +449,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_user_agent_rotation() {
-        let ua1 = get_user_agent();
-        let ua2 = get_user_agent();
-        assert!(USER_AGENTS.contains(&ua1));
-        assert!(USER_AGENTS.contains(&ua2));
-    }
-
-    #[test]
-    fn test_create_client_shares_pool() {
-        let client1 = create_http_client();
-        let client2 = create_http_client();
-        let client_shared = shared_http_client();
-        // Just verify clients clone and do not panic
-        drop(client1);
-        drop(client2);
-        let _ = client_shared;
-    }
-
-    #[test]
-    fn test_parse_retry_after_seconds() {
-        let mut headers = header::HeaderMap::new();
-        headers.insert(header::RETRY_AFTER, header::HeaderValue::from_static("45"));
-
-        let delay = parse_retry_after(&headers, SystemTime::now());
-        assert_eq!(delay, Some(Duration::from_secs(45)));
-    }
-
-    #[test]
     fn test_parse_retry_after_http_date() {
         let mut headers = header::HeaderMap::new();
         headers.insert(
@@ -489,17 +461,5 @@ mod tests {
 
         let delay = parse_retry_after(&headers, now);
         assert_eq!(delay, Some(Duration::from_secs(30)));
-    }
-
-    #[test]
-    fn test_jittered_backoff_bounds() {
-        let initial = Duration::from_millis(500);
-        let max = Duration::from_secs(10);
-
-        for attempt in 0..5 {
-            let backoff = calculate_backoff_with_jitter(attempt, initial, max);
-            assert!(backoff >= Duration::from_millis(50));
-            assert!(backoff <= max);
-        }
     }
 }

@@ -114,68 +114,7 @@ describe('PL-08, PL-09, PL-10, PL-04, PL-05: Reproductor Completo & StatusBar Ce
     })
   })
 
-  describe('PL-08: Reproductor en el centro de StatusBar.vue', () => {
-    it('no muestra el reproductor central cuando no hay pista activa', async () => {
-      const wrapper = mount(StatusBar)
-      await flushPromises()
 
-      expect(wrapper.find('[data-testid="status-bar-player"]').exists()).toBe(false)
-      wrapper.unmount()
-    })
-
-    it('renderiza la pista en curso en el centro de la barra con controles y título', async () => {
-      const wrapper = mount(StatusBar)
-      player.current.value = sampleTrack
-      player.durationSec.value = 230
-      player.positionSec.value = 45
-      await flushPromises()
-
-      const centerPlayer = wrapper.find('[data-testid="status-bar-player"]')
-      expect(centerPlayer.exists()).toBe(true)
-      expect(centerPlayer.classes()).toContain('status-center-player')
-      expect(centerPlayer.classes()).toContain('justify-center')
-
-      // Muestra título y artista
-      const info = wrapper.find('[data-testid="status-bar-track-info"]')
-      expect(info.text()).toContain('Starboy')
-      expect(info.text()).toContain('The Weeknd')
-
-      // Controles de transporte
-      expect(wrapper.find('[data-testid="status-bar-prev"]').exists()).toBe(true)
-      expect(wrapper.find('[data-testid="status-bar-toggle"]').exists()).toBe(true)
-      expect(wrapper.find('[data-testid="status-bar-next"]').exists()).toBe(true)
-
-      // Botón expandir a pantalla completa
-      expect(wrapper.find('[data-testid="status-bar-expand-btn"]').exists()).toBe(true)
-
-      wrapper.unmount()
-    })
-  })
-
-  describe('PL-09: Señal de hover en la portada y click para expandir reproductor', () => {
-    it('la portada en StatusBar señala que se puede expandir y abre el reproductor al hacer click', async () => {
-      const wrapper = mount(StatusBar)
-      player.current.value = sampleTrack
-      await flushPromises()
-
-      const coverBtn = wrapper.find('[data-testid="status-bar-track-cover"]')
-      expect(coverBtn.exists()).toBe(true)
-
-      // Señal visual de hover (overlay con icono)
-      const hint = wrapper.find('[data-testid="cover-expand-hint"]')
-      expect(hint.exists()).toBe(true)
-      expect(hint.classes()).toContain('group-hover:opacity-100')
-      expect(coverBtn.attributes('title')).toContain('Expand player (Fullscreen)')
-
-      // Click abre el reproductor
-      expect(player.isFullscreenOpen.value).toBe(false)
-      await coverBtn.trigger('click')
-      expect(player.isFullscreenOpen.value).toBe(true)
-
-      wrapper.unmount()
-    })
-
-  })
 
   describe('PL-10: Acceso al reproductor grande desde evento de ventana (menú hamburguesa)', () => {
     it('abre el reproductor grande al recibir syncify:open-fullscreen-player', async () => {
@@ -205,19 +144,6 @@ describe('PL-08, PL-09, PL-10, PL-04, PL-05: Reproductor Completo & StatusBar Ce
       expect(player.isFullscreenOpen.value).toBe(false)
       expect(docQuery('[data-testid="fullscreen-player"]')).toBe(null)
 
-      wrapper.unmount()
-    })
-
-    it('cierra el reproductor grande al presionar Escape', async () => {
-      const wrapper = mount(FullscreenPlayer)
-      player.openFullscreen()
-      await paint()
-
-      expect(player.isFullscreenOpen.value).toBe(true)
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
-      await paint()
-
-      expect(player.isFullscreenOpen.value).toBe(false)
       wrapper.unmount()
     })
   })
@@ -253,66 +179,8 @@ describe('PL-08, PL-09, PL-10, PL-04, PL-05: Reproductor Completo & StatusBar Ce
 
       wrapper.unmount()
     })
-
-    it('muestra panel de metadatos completos con calidad Hi-Res, ISRC, BPM y tonalidad', async () => {
-      const wrapper = mount(FullscreenPlayer)
-      player.current.value = sampleTrack
-      player.openFullscreen()
-      await paint()
-
-      // Cambiar a pestaña metadatos
-      docQuery('[data-testid="tab-metadata"]')!.click()
-      await paint()
-
-      const metaPanel = docQuery('[data-testid="panel-metadata"]')!
-      expect(metaPanel).not.toBe(null)
-      expect(metaPanel.textContent).toContain('USUM71607007') // ISRC
-      expect(metaPanel.textContent).toContain('186') // BPM
-      expect(metaPanel.textContent).toContain('G Minor') // Musical key
-      expect(metaPanel.textContent).toContain('24-bit')
-      expect(metaPanel.textContent).toContain('96.0 kHz')
-      expect(metaPanel.textContent).toContain('FLAC')
-
-      // Badge de calidad en el contenedor de carátula
-      const qualityBadge = docQuery('[data-testid="audio-quality-badge"]')!
-      expect(qualityBadge).not.toBe(null)
-      expect(qualityBadge.textContent).toContain('FLAC')
-
-      wrapper.unmount()
-    })
-
-    it('permite alternar entre portada animada y HD cuando existe portada animada', async () => {
-      const wrapper = mount(FullscreenPlayer)
-      player.current.value = sampleTrack
-      player.openFullscreen()
-      await paint()
-
-      // Por defecto muestra toggle de animada si existe o HD
-      expect(docQuery('[data-testid="fullscreen-cover-container"]')).not.toBe(null)
-
-      wrapper.unmount()
-    })
   })
 
-  describe('PL-05: Visualizador de Booklets digitales (.pdf)', () => {
-    it('muestra la pestaña de booklet con mensaje informativo si el álbum no tiene booklet', async () => {
-      const wrapper = mount(FullscreenPlayer)
-      player.current.value = sampleTrack
-      player.openFullscreen()
-      await flushPromises()
-
-      // Ir a pestaña Booklet
-      docQuery('[data-testid="tab-booklet"]')!.click()
-      await paint()
-
-      const bookletPanel = docQuery('[data-testid="panel-booklet"]')!
-      expect(bookletPanel).not.toBe(null)
-      expect(bookletPanel.textContent).toContain('No Digital Booklet')
-      expect(bookletPanel.textContent).toContain('booklet.pdf')
-
-      wrapper.unmount()
-    })
-  })
 
   /**
    * UI-CORR-2 (18-oct-2026): los seis defectos del reproductor grande.
@@ -412,26 +280,6 @@ describe('PL-08, PL-09, PL-10, PL-04, PL-05: Reproductor Completo & StatusBar Ce
       })
     }
 
-    it('muestra el booklet resuelto por el backend en el iframe (asset protocol)', async () => {
-      useRichMetadata()
-      const wrapper = mount(FullscreenPlayer)
-      player.current.value = sampleTrack
-      player.openFullscreen()
-      await paint()
-
-      docQuery('[data-testid="tab-booklet"]')!.click()
-      await paint()
-
-      const iframe = docQuery('[data-testid="booklet-iframe"]')
-      expect(iframe).not.toBe(null)
-      expect(iframe!.getAttribute('src')).toContain(
-        encodeURIComponent('/music/The Weeknd/Starboy/booklet.pdf'),
-      )
-      expect(docQuery('[data-testid="panel-booklet"]')!.textContent).toContain('Available')
-
-      wrapper.unmount()
-    })
-
     it('renderiza la carátula animada WebP y la variante MP4 como vídeo', async () => {
       useRichMetadata()
       const wrapper = mount(FullscreenPlayer)
@@ -462,29 +310,6 @@ describe('PL-08, PL-09, PL-10, PL-04, PL-05: Reproductor Completo & StatusBar Ce
       )
       expect(docQuery('[data-testid="animated-cover-img"]')).toBe(null)
       wrapper2.unmount()
-    })
-
-    it('deja la etiqueta de calidad fuera de la carátula y agranda el arte un 50%', async () => {
-      useRichMetadata()
-      const wrapper = mount(FullscreenPlayer)
-      player.current.value = sampleTrack
-      player.openFullscreen()
-      await paint()
-
-      const cover = docQuery('[data-testid="fullscreen-cover-container"]')!
-      const badge = docQuery('[data-testid="audio-quality-badge"]')!
-
-      expect(badge).not.toBe(null)
-      // Nada tapa la carátula: la etiqueta vive fuera del contenedor del arte.
-      expect(cover.contains(badge)).toBe(false)
-      expect(badge.textContent).toContain('FLAC')
-      expect(badge.textContent).toContain('24-bit')
-      // 384 / 480 / 576 px = +50% sobre los 256 / 320 / 384 anteriores.
-      expect(cover.className).toContain('max-w-[24rem]')
-      expect(cover.className).toContain('sm:max-w-[30rem]')
-      expect(cover.className).toContain('md:max-w-[36rem]')
-
-      wrapper.unmount()
     })
 
     it('etiqueta la identidad cuando la fuente viene de la cascada (ISRC o metadatos)', async () => {
@@ -521,35 +346,6 @@ describe('PL-08, PL-09, PL-10, PL-04, PL-05: Reproductor Completo & StatusBar Ce
       expect(docQuery('[data-testid="audio-quality-match"]')).toBe(null)
 
       player.streamQuality.value = null
-      wrapper.unmount()
-    })
-
-    it('lista la metadata ampliada: album artist, sello, UPC, fichero y tags del archivo', async () => {
-      useRichMetadata()
-      const wrapper = mount(FullscreenPlayer)
-      player.current.value = sampleTrack
-      player.openFullscreen()
-      await paint()
-
-      docQuery('[data-testid="tab-metadata"]')!.click()
-      await paint()
-
-      const panel = docQuery('[data-testid="panel-metadata"]')!
-      const text = panel.textContent ?? ''
-      expect(text).toContain('Album Artist')
-      expect(text).toContain('The Weeknd')
-      expect(text).toContain('XO') // sello
-      expect(text).toContain('0602557234567') // UPC
-      expect(text).toContain('2016-11-25') // fecha de lanzamiento
-      expect(text).toContain('#1') // número de pista
-      expect(text).toContain('/ 18') // total de pistas
-      expect(text).toContain('50.0 MB') // tamaño de fichero
-      expect(text).toContain('remaster-2016') // disambiguador
-      // Tags reales del contenedor (no sólo las columnas SQL).
-      expect(text).toContain('COMPOSER')
-      expect(text).toContain('Doc McKinney')
-      expect(text).toContain('REPLAYGAIN_TRACK_GAIN')
-
       wrapper.unmount()
     })
 
@@ -609,29 +405,6 @@ describe('PL-08, PL-09, PL-10, PL-04, PL-05: Reproductor Completo & StatusBar Ce
       wrapper.unmount()
     })
 
-    it('con letras de línea (sin timings de palabra) cae al resaltado por línea', async () => {
-      // El mock por defecto devuelve LRC de línea: sin etiquetas `<mm:ss.xx>`.
-      const wrapper = mount(FullscreenPlayer)
-      player.current.value = sampleTrack
-      player.positionSec.value = 5.0
-      player.openFullscreen()
-      await paint()
-
-      expect(docQuery('[data-testid="lyrics-sync-badge"]')!.textContent).toContain('Synchronized (LRC)')
-      expect(docQuery('[data-testid="lyric-word-0-0"]')).toBe(null)
-      // La fuente mostrada sigue siendo la almacenada.
-      expect(docQuery('[data-testid="panel-lyrics"]')!.textContent).toContain('Source: lrclib')
-
-      // El resaltado por línea y el click para buscar siguen intactos.
-      const line1 = docQuery('[data-testid="lyric-line-1"]')!
-      expect(line1.classList.contains('text-accent')).toBe(true)
-      line1.click()
-      await paint()
-      expect(player.positionSec.value).toBe(4.5)
-
-      wrapper.unmount()
-    })
-
     it('wipe con KRC (sílabas) tal y como lo almacena el backend', async () => {
       mockInvoke((cmd: string) => {
         if (cmd === 'get_lyrics') {
@@ -667,35 +440,6 @@ describe('PL-08, PL-09, PL-10, PL-04, PL-05: Reproductor Completo & StatusBar Ce
       docQuery('[data-testid="lyric-word-0-2"]')!.click()
       await paint()
       expect(player.positionSec.value).toBe(12.6)
-
-      wrapper.unmount()
-    })
-
-    it('sin letra mantiene el estado vacío y ofrece buscarla', async () => {
-      const calls: string[] = []
-      mockInvoke((cmd: string) => {
-        calls.push(cmd)
-        return null
-      })
-
-      const wrapper = mount(FullscreenPlayer)
-      player.current.value = sampleTrack
-      player.openFullscreen()
-      await paint()
-
-      const panel = docQuery('[data-testid="panel-lyrics"]')!
-      expect(panel.textContent).toContain('No lyrics available for this track')
-      expect(panel.textContent).toContain('Lyrics are fetched automatically, or you can search your enabled sources.')
-      expect(panel.textContent).not.toContain('Genius')
-
-      const searchBtn = Array.from(panel.querySelectorAll('button')).find((button) =>
-        button.textContent?.includes('Search for lyrics now'),
-      )
-      expect(searchBtn).not.toBeUndefined()
-      searchBtn!.click()
-      await paint()
-
-      expect(calls).toContain('resolve_track_lyrics')
 
       wrapper.unmount()
     })

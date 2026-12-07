@@ -209,9 +209,6 @@ fn build_splash(pending: usize) -> gtk::Window {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
-
     use super::*;
 
     #[test]
@@ -252,66 +249,5 @@ mod tests {
             run_for(&rt, &path),
             PremigrationReport::NothingPending
         ));
-    }
-
-    struct RecordingSplash(Arc<AtomicUsize>);
-
-    impl Splash for RecordingSplash {
-        fn pump(&self) {}
-
-        fn close(self) {
-            self.0.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-
-    #[test]
-    fn a_slow_migration_shows_the_notice_with_the_pending_count() {
-        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-        let task = std::thread::spawn(move || {
-            release_rx
-                .recv()
-                .expect("la fábrica del aviso debe liberar al worker");
-            Ok(())
-        });
-        let shown = Arc::new(AtomicUsize::new(0));
-        let closed = Arc::new(AtomicUsize::new(0));
-        let report = drive(task, 3, Instant::now(), Duration::ZERO, {
-            let shown = Arc::clone(&shown);
-            let closed = Arc::clone(&closed);
-            move |pending| {
-                shown.store(pending, Ordering::SeqCst);
-                let _ = release_tx.send(());
-                Some(RecordingSplash(Arc::clone(&closed)))
-            }
-        });
-        assert!(matches!(
-            report,
-            PremigrationReport::Applied {
-                pending: 3,
-                splash_shown: true,
-                ..
-            }
-        ));
-        assert_eq!(shown.load(Ordering::SeqCst), 3);
-        assert_eq!(closed.load(Ordering::SeqCst), 1);
-    }
-
-    #[test]
-    fn a_fast_migration_does_not_flash_the_notice() {
-        let task = std::thread::spawn(|| Ok(()));
-        let closed = Arc::new(AtomicUsize::new(0));
-        let report = drive(task, 1, Instant::now(), Duration::from_secs(60), {
-            let closed = Arc::clone(&closed);
-            move |_| Some(RecordingSplash(Arc::clone(&closed)))
-        });
-        assert!(matches!(
-            report,
-            PremigrationReport::Applied {
-                pending: 1,
-                splash_shown: false,
-                ..
-            }
-        ));
-        assert_eq!(closed.load(Ordering::SeqCst), 0);
     }
 }

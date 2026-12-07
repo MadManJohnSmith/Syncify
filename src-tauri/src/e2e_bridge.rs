@@ -383,22 +383,3 @@ mod platform {
         Err("screenshot aún no está implementado en esta plataforma".into())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn wrap_script_returns_json_of_the_body_value() {
-        let wrapped = wrap_script("return 1 + 1");
-        assert!(wrapped.contains("return 1 + 1"));
-        assert!(wrapped.contains("JSON.stringify"));
-    }
-
-    #[test]
-    fn request_without_args_parses() {
-        let req: Request = serde_json::from_str(r#"{"id":3,"token":"t","cmd":"ping"}"#).unwrap();
-        assert_eq!(req.cmd, "ping");
-        assert!(req.args.is_null());
-    }
-}

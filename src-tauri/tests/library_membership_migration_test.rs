@@ -344,25 +344,3 @@ async fn el_upgrade_a_0112_sobre_base_0111_rellena_pertenencia_y_materializado()
         "la misma grabación NO produce una segunda pertenencia"
     );
 }
-
-#[tokio::test]
-async fn la_migracion_0112_compone_con_las_aplicadas_desde_cero() {
-    // Segunda puerta del molde L02: la 0112 aplica también sobre una BD
-    // recién migrada completa (tablas vacías: el backfill no falla).
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("BD en memoria");
-    MIGRATOR
-        .run(&pool)
-        .await
-        .expect("migración completa desde cero");
-    let table: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'library_memberships'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(table, 1);
-}

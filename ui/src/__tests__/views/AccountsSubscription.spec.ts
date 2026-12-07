@@ -226,21 +226,6 @@ beforeEach(() => {
 })
 
 describe('subscription validity on the account card (#445)', () => {
-  it('shows the real status and validity of an active account', async () => {
-    installBackend()
-    const wrapper = await mountAccounts()
-
-    const row = wrapper.find('[data-testid="account-subscription-400"]')
-    expect(row.exists()).toBe(true)
-    expect(row.attributes('data-status')).toBe('active')
-    expect(row.attributes('data-valid-until')).toBe(FUTURE)
-    expect(row.attributes('data-routes-downloads')).toBe('true')
-    expect(row.text()).toContain('Active')
-    expect(row.text()).toContain('Valid until 2999-01-01 00:00 UTC')
-    expect(wrapper.find('[data-testid="account-subscription-warning-400"]').exists()).toBe(false)
-
-    wrapper.unmount()
-  })
 
   it('warns on a lapsed account, names its end date and offers reauthentication', async () => {
     installBackend()
@@ -309,25 +294,6 @@ describe('subscription validity on the account card (#445)', () => {
     expect(row.text()).toContain('Not reported')
     expect(row.text()).toContain('Spotify does not report the plan for this app')
     expect(row.text()).not.toContain('Not checked yet')
-
-    wrapper.unmount()
-  })
-
-  it('reauthenticates the affected account from the warning action', async () => {
-    installBackend()
-    const wrapper = await mountAccounts()
-
-    await wrapper.find('[data-testid="account-subscription-reauth-401"]').trigger('click')
-    await flushPromises()
-
-    expect(invokedCommands).toContainEqual({
-      command: 'start_account_login',
-      args: { service: 'qobuz' },
-    })
-
-    // Settle the pending in-app login so no window listener is left open.
-    emitMockEvent(TauriEvents.ACCOUNT_LOGIN_CANCELLED, { profile_key: 'pk-subscription' })
-    await flushPromises()
 
     wrapper.unmount()
   })

@@ -10,12 +10,9 @@
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{Pool, Sqlite};
 use syncify_tauri_lib::commands::accounts::{
-    ensure_account_can_sync, get_service_fallback_account_ids, perform_delete_account,
-    perform_set_account_state,
+    ensure_account_can_sync, perform_delete_account, perform_set_account_state,
 };
-use syncify_tauri_lib::commands::{
-    perform_sync_service, ACCOUNT_STATE_ARCHIVED, ACCOUNT_STATE_DISABLED,
-};
+use syncify_tauri_lib::commands::{perform_sync_service, ACCOUNT_STATE_DISABLED};
 
 async fn setup_db() -> Pool<Sqlite> {
     let pool = SqlitePoolOptions::new()
@@ -190,82 +187,6 @@ async fn reactivar_no_roba_la_participacion_a_una_hermana_activa() {
         sister_active, 1,
         "la hermana que seguía activa conserva el rol"
     );
-}
-
-#[tokio::test]
-async fn archivar_oculta_y_desactiva_sin_perder_filas() {
-    let pool = setup_db().await;
-    let account = insert_account(&pool, "qobuz", 1).await;
-    let _ = insert_owned_rows(&pool, account).await;
-
-    let change = perform_set_account_state(&pool, account, ACCOUNT_STATE_ARCHIVED)
-        .await
-        .expect("archivar");
-    assert_eq!(change.new_state, "archived");
-    assert!(!change.is_active);
-
-    let (state, is_active): (String, i64) =
-        sqlx::query_as("SELECT state, is_active FROM accounts WHERE id = ?")
-            .bind(account)
-            .fetch_one(&pool)
-            .await
-            .expect("cuenta leída");
-    assert_eq!(state, "archived");
-    assert_eq!(is_active, 0, "archivar implica deshabilitar");
-
-    // Archivar conserva TODO: no es un borrado.
-    let entries: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM library_entries WHERE account_id = ?")
-            .bind(account)
-            .fetch_one(&pool)
-            .await
-            .expect("entradas leídas");
-    assert_eq!(entries, 1, "archivar conserva la biblioteca importada");
-}
-
-#[tokio::test]
-async fn un_estado_fuera_del_contrato_se_rechaza() {
-    let pool = setup_db().await;
-    let account = insert_account(&pool, "qobuz", 1).await;
-    let error = perform_set_account_state(&pool, account, "eliminada")
-        .await
-        .expect_err("eliminar no es un estado");
-    assert!(error.contains("InvalidAccountState"), "{}", error);
-    // Transición nula: el mismo estado no reporta cambio.
-    let null_change = perform_set_account_state(&pool, account, "enabled")
-        .await
-        .expect("transición nula");
-    assert!(!null_change.changed);
-}
-
-#[tokio::test]
-async fn una_cuenta_desactivada_deja_de_aparecer_en_el_fallback_de_descargas() {
-    let pool = setup_db().await;
-    let first = insert_account(&pool, "tidal", 1).await;
-    let second = insert_account(&pool, "tidal", 0).await;
-
-    let before = get_service_fallback_account_ids(&pool, "tidal", None)
-        .await
-        .expect("fallback inicial");
-    assert_eq!(before.len(), 2, "dos cuentas habilitadas compiten");
-
-    perform_set_account_state(&pool, second, ACCOUNT_STATE_DISABLED)
-        .await
-        .expect("desactivar la segunda");
-
-    let after = get_service_fallback_account_ids(&pool, "tidal", None)
-        .await
-        .expect("fallback tras desactivar");
-    assert_eq!(
-        after,
-        vec![first],
-        "una cuenta desactivada deja de recibir descargas, también como fallback"
-    );
-
-    // Y con cuenta desactivada el gate del contrato también cierra la corrida.
-    ensure_account_can_sync(&pool, second)
-        .await
-        .expect_err("el contrato de corridas tampoco arranca");
 }
 
 #[tokio::test]

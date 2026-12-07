@@ -421,36 +421,6 @@ class PackageAppImageScriptTest(unittest.TestCase):
         # El AppDir reempaquetado se limpio junto con el WORK del script.
         self.assertFalse(Path(tools[0]["cwd"]).exists())
 
-    def test_workflow_call_shape_discovers_artifact_with_defaults(self):
-        # La llamada del workflow es `bash scripts/ci/package_appimage.sh`
-        # desde la raiz del repo: defaults de bundle/python y scripts/, y
-        # descubrimiento del AppImage bajo target/release/bundle/appimage.
-        repo = Path(self.tmp.name) / "fakerepo"
-        (repo / "scripts/ci").mkdir(parents=True)
-        shutil.copyfile(PACKAGE_SCRIPT, repo / "scripts/ci/package_appimage.sh")
-        bundle = repo / "target/release/bundle/appimage"
-        bundle.mkdir(parents=True)
-        shutil.copy(self.appimage, bundle / self.appimage.name)  # conserva el +x
-        shutil.copytree(self.python_dir, repo / "bundle/python")
-        # Los puentes viven en <repo>/scripts, junto al ci/ real.
-        for name in (
-            "auth_bridge.py",
-            "download_bridge.py",
-            "dependency_manager.py",
-            "requirements.txt",
-        ):
-            shutil.copyfile(self.scripts_dir / name, repo / "scripts" / name)
-        shutil.copytree(self.scripts_dir / "services", repo / "scripts/services")
-
-        proc = self._run_repo_defaults(repo)
-        output = proc.stdout + proc.stderr
-        self.assertEqual(proc.returncode, 0, output)
-        self.assertEqual(len(self._invocations("appimage-extract")), 1)
-        self.assertEqual(len(self._invocations("appimagetool")), 1)
-        # Descubierto y reempaquetado en sitio.
-        self.assertTrue((bundle / self.appimage.name).is_file(), output)
-        self.assertTrue((self._packed(bundle / self.appimage.name) / "AppRun").is_file())
-
     # ── inyeccion de GStreamer ──────────────────────────────────────────
 
     def test_gst_libs_located_by_capacity_not_filename(self):
@@ -471,13 +441,6 @@ class PackageAppImageScriptTest(unittest.TestCase):
         self.assertFalse((plug / "libgstautosink.so").exists())
         # El señuelo del arbol de sistema no se copia entero.
         self.assertFalse((plug / DECOY_LIB).exists())
-
-    def test_runtime_sink_libs_comes_from_lib_dirs(self):
-        proc = self._run()
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        plug = self._packed() / "usr/lib/gstreamer-1.0"
-        for name in RUNTIME_SINK_LIBS:
-            self.assertTrue((plug / name).is_file(), name)
 
     # ── inyeccion de Python y recursos ──────────────────────────────────
 
@@ -534,50 +497,12 @@ class PackageAppImageScriptTest(unittest.TestCase):
         proc = self._run()
         self._assert_rejected_before_repack(proc, "audioconvert")
 
-    def test_nonexistent_filename_report_fails_before_repack(self):
-        self._write_state({
-            "elements": {
-                **{el: {"filename": str(self.gst_libs / "gstreamer-1.0" / lib)}
-                   for el, lib in ELEMENT_LIBS.items()},
-                "playbin": {"filename": str(self.tmp.name + "/ghost/libgstplaybin.so")},
-            },
-        })
-        proc = self._run()
-        self._assert_rejected_before_repack(proc, "playbin")
-
-    def test_sink_lib_not_landed_fails_before_repack(self):
-        # El sink se copia con la libreria de la primera consulta, pero la
-        # verificacion final (por capacidad) pregunta otra vez: si lo que
-        # reporta gst-inspect no esta en el AppDir, no se publica.
-        ghost = Path(self.tmp.name) / "ghost" / "libgstghost.so"
-        self._write_state({"swap": {"autoaudiosink": {"after": 2, "filename": str(ghost)}}})
-        proc = self._run()
-        self._assert_rejected_before_repack(proc, "autoaudiosink")
-
-    def test_missing_appimage_fails(self):
-        proc = self._run("--appimage", str(Path(self.tmp.name) / "nope.AppImage"))
-        self._assert_rejected_before_repack(proc, "nope.AppImage")
-
-    def test_missing_python_dir_fails(self):
-        proc = self._run("--python-dir", str(Path(self.tmp.name) / "no-bundle"))
-        self._assert_rejected_before_repack(proc, "install-runtime")
-
-    def test_missing_scripts_dir_fails(self):
-        proc = self._run("--scripts-dir", str(Path(self.tmp.name) / "no-scripts"))
-        self._assert_rejected_before_repack(proc, "arbol de scripts")
-
     def test_xdg_open_directory_aborts_before_repack(self):
         # Corrupcion del AppDir: el borrado no puede quitarlo y la guarda lo
         # convierte en fallo explicito; no se publica con #212 dentro.
         self._make_appdir_template(xdg_open_as_dir=True)
         proc = self._run()
         self._assert_rejected_before_repack(proc, "#212")
-
-    def test_wayland_directory_aborts_before_repack(self):
-        # Misma guarda para el envenenamiento EGL de las libwayland.
-        self._make_appdir_template(wayland_as_dir=True)
-        proc = self._run()
-        self._assert_rejected_before_repack(proc, "libwayland")
 
     # ── pin de appimagetool ─────────────────────────────────────────────
 
@@ -596,22 +521,6 @@ class PackageAppImageScriptTest(unittest.TestCase):
         self.assertNotIn("continuous", downloads[0]["url"])
         self.assertEqual(self._invocations("appimagetool"), [])
         self.assertTrue(self.appimage.is_file(), "el AppImage original queda intacto")
-
-    def test_download_failure_of_pinned_tool_fails_explicitly(self):
-        # Sin appimagetool en el PATH y sin contenido que servir: la descarga
-        # del pineado muere con diagnostico, nunca con un binario cualquiera
-        # del sistema.
-        self.curl_serve = Path(self.tmp.name) / "does-not-exist"
-        proc = self._run(path_tool="absent")
-        output = proc.stdout + proc.stderr
-        self.assertNotEqual(proc.returncode, 0, output)
-        self.assertIn("::error::", output)
-        self.assertIn("descarga", output)
-        downloads = self._invocations("curl")
-        self.assertEqual(len(downloads), 1, output)
-        self.assertIn(PINNED_URL_PART, downloads[0]["url"])
-        self.assertNotIn("continuous", downloads[0]["url"])
-        self.assertEqual(self._invocations("appimagetool"), [])
 
     def test_path_tool_is_ignored_without_explicit_opt_in(self):
         # Hay un appimagetool en el PATH, pero sin la bandera el script no

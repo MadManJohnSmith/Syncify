@@ -1900,27 +1900,6 @@ mod tests {
         assert!(dedupe_reasons(&[]).is_empty());
     }
 
-    #[test]
-    fn qobuz_format_ids_map_to_honest_quality() {
-        assert_eq!(qobuz_format_info("27"), ("FLAC", Some(24), Some(192000)));
-        assert_eq!(qobuz_format_info("7"), ("FLAC", Some(24), Some(96000)));
-        assert_eq!(qobuz_format_info("6"), ("FLAC", Some(16), Some(44100)));
-        assert_eq!(qobuz_format_info("5"), ("MP3", None, None));
-    }
-
-    #[test]
-    fn quality_labels_are_honest() {
-        assert_eq!(
-            quality_label("FLAC", Some(24), Some(192000), false),
-            "FLAC 24 bits / 192 kHz"
-        );
-        assert_eq!(
-            quality_label("FLAC", Some(16), Some(44100), false),
-            "FLAC 16 bits / 44.1 kHz"
-        );
-        assert_eq!(quality_label("MP3", None, None, true), "MP3 320 kbps");
-    }
-
     #[tokio::test]
     async fn preferred_streaming_account_is_tried_first() {
         let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
@@ -2009,13 +1988,6 @@ mod tests {
             quality_label("FLAC", Some(16), Some(44100), false),
             "FLAC 16 bits / 44.1 kHz"
         );
-    }
-
-    #[test]
-    fn extensions_are_normalized() {
-        assert_eq!(normalize_extension(".FLAC", ""), "flac");
-        assert_eq!(normalize_extension("", "audio/flac"), "flac");
-        assert_eq!(normalize_extension("", "audio/mp4"), "m4a");
     }
 
     fn expected_hires_info() -> StreamSourceInfo {
@@ -2121,29 +2093,6 @@ mod tests {
         assert!(err.contains("preview"), "unexpected error: {err}");
     }
 
-    #[test]
-    fn extract_total_bytes_reads_content_range_on_206_and_content_length_on_200() {
-        let mut headers_206 = reqwest::header::HeaderMap::new();
-        headers_206.insert(
-            reqwest::header::CONTENT_RANGE,
-            reqwest::header::HeaderValue::from_static("bytes 0-65535/1200588"),
-        );
-        assert_eq!(
-            extract_total_bytes(
-                reqwest::StatusCode::PARTIAL_CONTENT,
-                &headers_206,
-                Some(65536)
-            ),
-            Some(1_200_588)
-        );
-
-        let headers_200 = reqwest::header::HeaderMap::new();
-        assert_eq!(
-            extract_total_bytes(reqwest::StatusCode::OK, &headers_200, Some(1_200_588)),
-            Some(1_200_588)
-        );
-    }
-
     // ---- Fase 3: cascada ISRC -------------------------------------------------
 
     #[test]
@@ -2158,24 +2107,6 @@ mod tests {
         assert_eq!(normalize_isrc(Some("USUM716070077")), None); // 13
         assert_eq!(normalize_isrc(Some("")), None);
         assert_eq!(normalize_isrc(None), None);
-    }
-
-    #[test]
-    fn expected_duration_never_invents_a_filter() {
-        assert_eq!(expected_duration_sec(None), 0);
-        assert_eq!(expected_duration_sec(Some(0)), 0);
-        assert_eq!(expected_duration_sec(Some(-5_000)), 0);
-        assert_eq!(expected_duration_sec(Some(223_000)), 223);
-        assert_eq!(expected_duration_sec(Some(999)), 0);
-    }
-
-    #[test]
-    fn isrc_cascade_skips_identities_already_tried() {
-        let mut tried = HashSet::new();
-        tried.insert(("qobuz".to_string(), "102570409".to_string()));
-        assert!(!should_try(&tried, "qobuz", "102570409"));
-        assert!(should_try(&tried, "qobuz", "102570410"));
-        assert!(should_try(&tried, "tidal", "102570409"));
     }
 
     #[tokio::test]

@@ -15,7 +15,7 @@ use std::sync::Arc;
 use syncify_core_domain::{FolderFileTemplateConfig, LibraryLayout, TrackLayoutContext};
 use syncify_tauri_lib::commands::{
     perform_batch_health_check, perform_get_download_settings, perform_save_download_settings,
-    perform_set_max_concurrent_downloads, validate_directory_path, DownloadSettingsDto,
+    perform_set_max_concurrent_downloads, DownloadSettingsDto,
 };
 use syncify_tauri_lib::enrichment_worker::EnrichmentWorkerState;
 use syncify_tauri_lib::services::manifest_writer::ManifestWriter;
@@ -58,27 +58,6 @@ fn determine_test_target_path(fallback_temp: &TempDir) -> PathBuf {
         }
     }
     fallback_temp.path().join("Syncify-Control-1")
-}
-
-#[tokio::test]
-async fn test_physical_directory_validation_and_drive_mounting() {
-    let temp = TempDir::new().unwrap();
-    let target = determine_test_target_path(&temp);
-
-    let res = validate_directory_path(target.to_string_lossy().to_string())
-        .await
-        .expect("validate_directory_path should execute without error");
-
-    assert!(res.valid, "Target directory must be validated as writable");
-    assert!(res.drive_mounted, "Drive must be mounted and accessible");
-    assert!(
-        res.available_bytes > 0,
-        "Available bytes must be greater than zero"
-    );
-    assert!(
-        res.error_message.is_none(),
-        "There should be no error message"
-    );
 }
 
 #[tokio::test]

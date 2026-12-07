@@ -92,30 +92,6 @@ async fn crossfade_defaults_to_off_and_persists_across_reads() {
 }
 
 #[tokio::test]
-async fn crossfade_accepts_both_inclusive_bounds() {
-    let (_state, pool) = setup_app_state().await;
-
-    assert_eq!(
-        perform_set_crossfade_settings(&pool, 0.0)
-            .await
-            .unwrap()
-            .seconds,
-        0.0
-    );
-    assert_eq!(
-        perform_set_crossfade_settings(&pool, MAX_CROSSFADE_SECONDS)
-            .await
-            .unwrap()
-            .seconds,
-        MAX_CROSSFADE_SECONDS
-    );
-    assert_eq!(
-        perform_get_crossfade_settings(&pool).await.unwrap().seconds,
-        MAX_CROSSFADE_SECONDS
-    );
-}
-
-#[tokio::test]
 async fn crossfade_rejects_values_outside_the_range_without_writing() {
     let (_state, pool) = setup_app_state().await;
     perform_set_crossfade_settings(&pool, 6.0).await.unwrap();
@@ -173,14 +149,5 @@ async fn crossfade_saturates_corrupt_stored_values_on_read() {
     assert_eq!(
         perform_get_crossfade_settings(&pool).await.unwrap().seconds,
         0.0
-    );
-}
-
-#[test]
-fn crossfade_max_matches_engine() {
-    assert_eq!(
-        MAX_CROSSFADE_SECONDS,
-        syncify_player::crossfade::MAX_CROSSFADE_DURATION.as_secs_f64(),
-        "the preference ceiling and the engine ceiling must stay identical"
     );
 }

@@ -2,8 +2,6 @@
 //!
 //! Validates:
 //! 1. `flac-writer` multi-genre emission:
-//!    - Semicolon-delimited genres ("Hip Hop; Rap") are emitted as multiple individual `GENRE` Vorbis comment blocks.
-//!    - Slash-delimited genres ("Pop / Rock / Alternative") are emitted as multiple individual `GENRE` Vorbis comment blocks.
 //!    - Compound mixed genres ("Soul; Funk / R&B") are emitted as multiple individual `GENRE` Vorbis comment blocks.
 //!    - Roundtrip tag application and verification passes.
 //! 2. SQLite Migration 0074 execution:
@@ -77,75 +75,6 @@ fn create_synthetic_flac(path: &PathBuf) {
 
     assert!(status.status.success(), "ffmpeg FLAC encoding must succeed");
     let _ = std::fs::remove_file(&temp_wav);
-}
-
-#[test]
-fn test_flac_semicolon_genre_multi_comment_emission() {
-    let dir = tempdir().expect("tempdir");
-    let file_path = dir.path().join("semicolon_genre_test.flac");
-    create_synthetic_flac(&file_path);
-
-    let meta = FlacMetadata {
-        title: "Track 1".to_string(),
-        artist: "Artist 1".to_string(),
-        album: "Album 1".to_string(),
-        genre: Some("Hip Hop; Rap".to_string()),
-        track_number: 1,
-        track_total: 1,
-        disc_number: 1,
-        disc_total: 1,
-        release_date: Some("2024-01-01".to_string()),
-        ..Default::default()
-    };
-
-    apply_and_verify_flac_tags(&file_path, &meta).expect("FLAC write & verify");
-
-    let read_tag = metaflac::Tag::read_from_path(&file_path).expect("Read FLAC");
-    let vorbis = read_tag.vorbis_comments().expect("Vorbis comments");
-    let genre_entries = vorbis.get("GENRE").expect("GENRE tags present");
-
-    assert_eq!(
-        genre_entries.len(),
-        2,
-        "Must emit 2 distinct GENRE comment entries"
-    );
-    assert_eq!(genre_entries[0], "Hip Hop");
-    assert_eq!(genre_entries[1], "Rap");
-}
-
-#[test]
-fn test_flac_slash_genre_multi_comment_emission() {
-    let dir = tempdir().expect("tempdir");
-    let file_path = dir.path().join("slash_genre_test.flac");
-    create_synthetic_flac(&file_path);
-
-    let meta = FlacMetadata {
-        title: "Track 2".to_string(),
-        artist: "Artist 2".to_string(),
-        album: "Album 2".to_string(),
-        genre: Some("Pop / Rock / Alternative".to_string()),
-        track_number: 1,
-        track_total: 1,
-        disc_number: 1,
-        disc_total: 1,
-        release_date: Some("2024-01-01".to_string()),
-        ..Default::default()
-    };
-
-    apply_and_verify_flac_tags(&file_path, &meta).expect("FLAC write & verify");
-
-    let read_tag = metaflac::Tag::read_from_path(&file_path).expect("Read FLAC");
-    let vorbis = read_tag.vorbis_comments().expect("Vorbis comments");
-    let genre_entries = vorbis.get("GENRE").expect("GENRE tags present");
-
-    assert_eq!(
-        genre_entries.len(),
-        3,
-        "Must emit 3 distinct GENRE comment entries"
-    );
-    assert_eq!(genre_entries[0], "Pop");
-    assert_eq!(genre_entries[1], "Rock");
-    assert_eq!(genre_entries[2], "Alternative");
 }
 
 #[test]

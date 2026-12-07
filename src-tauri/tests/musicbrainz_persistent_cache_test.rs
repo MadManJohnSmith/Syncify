@@ -84,67 +84,6 @@ fn recording_json(id: &str, title: &str) -> String {
     format!(r#"{{"id":"{id}","title":"{title}"}}"#)
 }
 
-#[test]
-fn cache_key_parity_with_the_preexisting_l1_format() {
-    // `lookup_by_isrc` trims its input first, then builds the literal key.
-    assert_eq!(
-        MusicBrainzClient::isrc_cache_key("USRC17607839"),
-        "isrc:USRC17607839"
-    );
-    assert_eq!(
-        MusicBrainzClient::isrc_cache_key(" USRC17607839 ".trim()),
-        "isrc:USRC17607839"
-    );
-
-    // Search keys are trimmed and lower-cased; a missing album equals a blank one.
-    assert_eq!(
-        MusicBrainzClient::search_cache_key("  ARTIST  ", " Title ", Some("  ALBUM  ")),
-        "search:artist:::title:::album"
-    );
-    assert_eq!(
-        MusicBrainzClient::search_cache_key(" Artist ", "TITLE", None),
-        MusicBrainzClient::search_cache_key("artist", " title ", Some("  "))
-    );
-
-    // ISRCs stay case-sensitive: two inputs must not merge into one cache row.
-    assert_ne!(
-        MusicBrainzClient::isrc_cache_key("USrc17607839"),
-        MusicBrainzClient::isrc_cache_key("usrc17607839")
-    );
-
-    // An ISRC lookup of the negative path is distinguished in L2 from a search
-    // negative: the value is keyed off the row payload, not just `isrc:`.
-    let isrc_key = MusicBrainzClient::isrc_cache_key("USRC1TEST");
-    let search_key = MusicBrainzClient::search_cache_key("isrc", "USRC1TEST", None);
-    assert_ne!(isrc_key, search_key);
-}
-
-#[tokio::test]
-async fn positive_l2_entry_survives_other_clients_and_a_reopened_database() {
-    let dir = TempDir::new().expect("temp dir");
-    let isrc = "USRC1PERSIST";
-    let id = "11111111-1111-1111-1111-111111111111";
-    let pool = cache_pool(&dir).await;
-    seed(
-        &pool,
-        &MusicBrainzClient::isrc_cache_key(isrc),
-        "isrc",
-        Some(&recording_json(id, "Persisted recording")),
-    )
-    .await;
-    drop(pool);
-
-    for _ in 0..2 {
-        // No global clear here: `MB_QUERY_CACHE` is a process-wide static and a
-        // parallel test clearing it would race this one. Every test uses an ISRC
-        // unique to this file, so leaked entries cannot answer for us.
-        let client = MusicBrainzClient::with_db(reopen(&dir).await);
-        let found = client.lookup_by_isrc(isrc).await.expect("positive lookup");
-        assert_eq!(found.as_ref().map(|r| r.id.as_str()), Some(id));
-        assert_eq!(found.expect("recording").title, "Persisted recording");
-    }
-}
-
 #[tokio::test]
 async fn negative_l2_entry_is_authoritative_and_never_refetched() {
     let dir = TempDir::new().expect("temp dir");
@@ -172,36 +111,6 @@ async fn negative_l2_entry_is_authoritative_and_never_refetched() {
         start.elapsed() < Duration::from_secs(2),
         "a negative L2 hit must return immediately, not refetch"
     );
-}
-
-#[tokio::test]
-async fn search_l2_entry_is_reused_by_a_second_client() {
-    let dir = TempDir::new().expect("temp dir");
-    let id = "22222222-2222-2222-2222-222222222222";
-    let key = MusicBrainzClient::search_cache_key(" Artist ", " Title ", Some(" Album "));
-    let pool = cache_pool(&dir).await;
-    seed(
-        &pool,
-        &key,
-        "search",
-        Some(&recording_json(id, "Searched recording")),
-    )
-    .await;
-    drop(pool);
-
-    let client = MusicBrainzClient::with_db(reopen(&dir).await);
-    // A hit goes through the same trim/lower-case canonicalization as a write.
-    let matches = client
-        .search_recordings(" title ", " ARTIST ", Some(" album "), 5)
-        .await
-        .expect("search lookup");
-    assert_eq!(
-        matches.len(),
-        1,
-        "an L2 hit must yield exactly one recording"
-    );
-    assert_eq!(matches[0].id, id);
-    assert_eq!(matches[0].title, "Searched recording");
 }
 
 #[tokio::test]

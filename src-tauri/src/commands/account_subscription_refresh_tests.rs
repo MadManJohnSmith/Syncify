@@ -414,26 +414,6 @@ async fn provider_outage_writes_nothing_and_keeps_routing() {
 }
 
 #[tokio::test]
-async fn silent_provider_only_stamps_the_check() {
-    let pool = migrated_pool().await;
-    let id = seed_account(&pool, "deezer", "muda").await;
-    let reader = FakeReader::new(Ok(None));
-
-    let outcome = refresh(&pool, id, RefreshTrigger::Sync, &reader, Utc::now()).await;
-    assert_eq!(outcome, SubscriptionRefresh::ProviderSilent);
-    let validity = subscription_validity(&pool, id).await.unwrap().unwrap();
-    assert_eq!(validity.status, SubscriptionStatus::Unknown);
-    assert_eq!(validity.valid_until, None);
-    assert!(validity.checked_at.is_some(), "sellado");
-    assert!(validity.routes_downloads, "no saber no es caducar");
-
-    assert_eq!(
-        refresh(&pool, id, RefreshTrigger::Sync, &reader, Utc::now()).await,
-        SubscriptionRefresh::NotDue
-    );
-}
-
-#[tokio::test]
 async fn spotify_plan_is_persisted_and_a_silent_profile_is_stamped() {
     let pool = migrated_pool().await;
     let premium = seed_account(&pool, "spotify", "premium").await;

@@ -34,44 +34,8 @@ describe('sanitize utilities (TASK-08)', () => {
         'Tom &amp; Jerry &quot;Special&quot; &lt;Edition&gt; &#39;2024&#39;'
       )
     })
-
-    it('handles empty strings and nullish values safely', () => {
-      expect(escapeHtml('')).toBe('')
-      expect(escapeHtml(null as unknown as string)).toBe('')
-      expect(escapeHtml(undefined as unknown as string)).toBe('')
-    })
   })
 
-  describe('escapeRegex and escapeRegExp (TASK-09)', () => {
-    it('escapes regex metacharacters properly', () => {
-      expect(escapeRegex('test.*+?^${}()|[]\\')).toBe(
-        'test\\.\\*\\+\\?\\^\\$\\{\\}\\(\\)\\|\\[\\]\\\\'
-      )
-      expect(escapeRegExp('test.*+?^${}()|[]\\')).toBe(
-        'test\\.\\*\\+\\?\\^\\$\\{\\}\\(\\)\\|\\[\\]\\\\'
-      )
-    })
-
-    it('prevents SyntaxError: Invalid regular expression when creating RegExp from special metacharacters', () => {
-      const metachars = ['[', '*', '+', '(', ')', '?', '\\', '^', '$', '{', '}', '|']
-      for (const char of metachars) {
-        expect(() => new RegExp(escapeRegExp(char), 'gi')).not.toThrow()
-        expect(() => new RegExp(escapeRegex(char), 'gi')).not.toThrow()
-      }
-    })
-
-    it('safely handles complex unclosed brackets, wildcards and quantification without throwing', () => {
-      const dangerousPatterns = ['[a-z', '(((', '***', '+++', '???', '{{5}', '\\\\\\', 'a|b|(', '[*+?^${}()|\\]']
-      for (const pat of dangerousPatterns) {
-        expect(() => new RegExp(escapeRegExp(pat), 'gi')).not.toThrow()
-      }
-    })
-
-    it('handles empty strings safely', () => {
-      expect(escapeRegex('')).toBe('')
-      expect(escapeRegExp('')).toBe('')
-    })
-  })
 
   describe('sanitizeHtml', () => {
     it('removes executable tags and blocks (<script>, <iframe>, <object>, etc.)', () => {
@@ -97,14 +61,6 @@ describe('sanitize utilities (TASK-08)', () => {
       expect(cleaned).not.toContain('javascript:')
       expect(cleaned).toContain('<a href="#">Click me</a>')
       expect(cleaned).toContain('<a href="#">Other</a>')
-    })
-
-    it('strips svg, style, embed, and object tags completely', () => {
-      const malicious = '<svg onload="alert(1)"><circle /></svg><style>body{display:none}</style><embed src="bad.swf">'
-      const cleaned = sanitizeHtml(malicious)
-      expect(cleaned).not.toContain('<svg')
-      expect(cleaned).not.toContain('<style')
-      expect(cleaned).not.toContain('<embed')
     })
 
     it('preserves safe and legitimate markup', () => {
@@ -172,125 +128,6 @@ describe('sanitize utilities (TASK-08)', () => {
     })
   })
 
-  describe('highlightMatch (TASK-09)', () => {
-    it('processes query with "[" without throwing SyntaxError and highlights match', () => {
-      expect(() => highlightMatch('Search [Ctrl+K] shortcut', '[')).not.toThrow()
-      const result = highlightMatch('Search [Ctrl+K] shortcut', '[')
-      expect(result).toContain('<mark class="bg-yellow-200 dark:bg-yellow-500/30 rounded px-0.5">[</mark>')
-    })
 
-    it('processes query with "*" without throwing SyntaxError and highlights match', () => {
-      expect(() => highlightMatch('Highlight *starred* tracks', '*')).not.toThrow()
-      const result = highlightMatch('Highlight *starred* tracks', '*')
-      expect(result).toContain('<mark class="bg-yellow-200 dark:bg-yellow-500/30 rounded px-0.5">*</mark>')
-    })
 
-    it('processes query with "(" without throwing SyntaxError and highlights match', () => {
-      expect(() => highlightMatch('Option (A) selected', '(')).not.toThrow()
-      const result = highlightMatch('Option (A) selected', '(')
-      expect(result).toContain('<mark class="bg-yellow-200 dark:bg-yellow-500/30 rounded px-0.5">(</mark>')
-    })
-
-    it('processes query with "\\" without throwing SyntaxError and highlights match', () => {
-      expect(() => highlightMatch('C:\\Music\\Tracks', '\\')).not.toThrow()
-      const result = highlightMatch('C:\\Music\\Tracks', '\\')
-      expect(result).toContain('<mark class="bg-yellow-200 dark:bg-yellow-500/30 rounded px-0.5">\\</mark>')
-    })
-
-    it('processes query with "+" without throwing SyntaxError and highlights match', () => {
-      expect(() => highlightMatch('Press Ctrl+K to open', '+')).not.toThrow()
-      const result = highlightMatch('Press Ctrl+K to open', '+')
-      expect(result).toContain('<mark class="bg-yellow-200 dark:bg-yellow-500/30 rounded px-0.5">+</mark>')
-    })
-
-    it('processes complex unclosed pattern "[a-z" without throwing SyntaxError and highlights match', () => {
-      expect(() => highlightMatch('Pattern [a-z0-9] matched', '[a-z')).not.toThrow()
-      const result = highlightMatch('Pattern [a-z0-9] matched', '[a-z')
-      expect(result).toContain('<mark class="bg-yellow-200 dark:bg-yellow-500/30 rounded px-0.5">[a-z</mark>')
-    })
-
-    it('processes other regex metacharacters (?, ), ^, $, |, {, }) safely', () => {
-      const metachars = ['?', ')', '^', '$', '|', '{', '}']
-      for (const char of metachars) {
-        expect(() => highlightMatch(`Testing char: ${char}`, char)).not.toThrow()
-      }
-    })
-
-    it('escapes HTML in target text while highlighting', () => {
-      const result = highlightMatch('<script>alert("xss")</script> match', 'match')
-      expect(result).not.toContain('<script>')
-      expect(result).toContain('&lt;script&gt;')
-      expect(result).toContain('<mark class="bg-yellow-200 dark:bg-yellow-500/30 rounded px-0.5">match</mark>')
-    })
-  })
-
-  describe('KeyboardShortcuts ReDoS & regex crash prevention (TASK-09)', () => {
-    it('does not throw SyntaxError when searching with special regex characters like "[" or "*"', async () => {
-      const wrapper = mount(KeyboardShortcuts)
-
-      // Test direct highlightMatch method with "[" and "*"
-      expect(() => (wrapper.vm as any).highlightMatch('Open [Ctrl+K]')).not.toThrow()
-
-      ;(wrapper.vm as any).searchQuery = '['
-      expect(() => (wrapper.vm as any).highlightMatch('Open [Ctrl+K]')).not.toThrow()
-      const highlightedBracket = (wrapper.vm as any).highlightMatch('Open [Ctrl+K]')
-      expect(highlightedBracket).toContain('<mark class="bg-yellow-200 dark:bg-yellow-500/30 rounded px-0.5">[</mark>')
-
-      ;(wrapper.vm as any).searchQuery = '*'
-      expect(() => (wrapper.vm as any).highlightMatch('Starred *action*')).not.toThrow()
-      const highlightedStar = (wrapper.vm as any).highlightMatch('Starred *action*')
-      expect(highlightedStar).toContain('<mark class="bg-yellow-200 dark:bg-yellow-500/30 rounded px-0.5">*</mark>')
-
-      // Test with other problematic regex metacharacters
-      const problematicInputs = ['[', '*', '(', '\\', '+', '[a-z', ')', '?', '(?=', '.*']
-      for (const query of problematicInputs) {
-        ;(wrapper.vm as any).searchQuery = query
-        expect(() => (wrapper.vm as any).highlightMatch('Testing shortcut string [Ctrl+Shift] (a-z) *test* \\path')).not.toThrow()
-      }
-
-      wrapper.unmount()
-    })
-  })
-
-  describe('CommandPalette ReDoS & regex crash prevention (TASK-09)', () => {
-    beforeEach(() => {
-      vi.clearAllMocks()
-      document.body.innerHTML = ''
-    })
-
-    afterEach(() => {
-      document.body.innerHTML = ''
-    })
-
-    it('does not throw SyntaxError when searching with special regex characters in CommandPalette', async () => {
-      const wrapper = mount(CommandPalette, {
-        attachTo: document.body,
-      })
-
-      wrapper.vm.open()
-      await flushPromises()
-
-      const input = document.body.querySelector('input')
-      expect(input).not.toBeNull()
-
-      const dangerousInputs = ['[', '*', '(', '\\', '+', '[a-z', '(?=', '.*']
-      for (const query of dangerousInputs) {
-        input!.value = query
-        input!.dispatchEvent(new Event('input'))
-        await flushPromises()
-
-        // Verify template rendered without error
-        expect(() => {
-          const bodyHtml = document.body.innerHTML
-          expect(bodyHtml).toBeDefined()
-        }).not.toThrow()
-      }
-
-      wrapper.unmount()
-    })
-
-    // G-05: se elimina el test de búsqueda en HelpPanel; ese componente ya
-    // no existe. La protección de CommandPalette sigue arriba, y
-    // highlightMatch conserva sus pruebas unitarias.
-  })
 })

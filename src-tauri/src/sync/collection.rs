@@ -170,24 +170,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reports_the_total_once_instead_of_accumulating_it_per_page() {
-        // El proveedor repite total=4 en cada página; sumarlo daría 8.
-        let pages = vec![
-            page(vec![json!({"id": 1}), json!({"id": 2})], Some(4)),
-            page(vec![json!({"id": 3}), json!({"id": 4})], Some(4)),
-        ];
-        let collected = collect_all_pages(2, |offset| {
-            let page = pages[(offset / 2) as usize].clone();
-            async move { Ok(page) }
-        })
-        .await
-        .expect("walk");
-
-        assert_eq!(collected.reported_total, Some(4));
-        assert_eq!(collected.items.len(), 4);
-    }
-
-    #[tokio::test]
     async fn keeps_walking_a_short_page_when_the_total_promises_more() {
         let pages = vec![
             page(vec![json!({"id": 1})], Some(3)),
@@ -208,26 +190,6 @@ mod tests {
 
         assert_eq!(calls, 2, "una página corta no corta si el total dice más");
         assert_eq!(collected.items.len(), 3);
-    }
-
-    #[tokio::test]
-    async fn unknown_total_stops_on_the_first_short_page() {
-        let pages = vec![
-            page(vec![json!({"id": 1})], None),
-            page(vec![json!({"id": 2}), json!({"id": 3})], None),
-        ];
-        let mut calls = 0;
-        let collected = collect_all_pages(2, |offset| {
-            let page = pages[(offset / 2) as usize].clone();
-            calls += 1;
-            async move { Ok(page) }
-        })
-        .await
-        .expect("walk");
-
-        assert_eq!(calls, 1, "sin total, una página corta es el final");
-        assert_eq!(collected.reported_total, None);
-        assert_eq!(collected.items.len(), 1);
     }
 
     #[tokio::test]

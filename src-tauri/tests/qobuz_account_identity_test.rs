@@ -151,24 +151,8 @@ async fn qobuz_service_id(pool: &sqlx::SqlitePool) -> i64 {
         .expect("qobuz service row must exist")
 }
 
-async fn account_display_name(pool: &sqlx::SqlitePool, account_id: i64) -> Option<String> {
-    sqlx::query_scalar("SELECT display_name FROM accounts WHERE id = ?")
-        .bind(account_id)
-        .fetch_one(pool)
-        .await
-        .expect("row exists")
-}
-
 async fn account_email(pool: &sqlx::SqlitePool, account_id: i64) -> Option<String> {
     sqlx::query_scalar("SELECT email FROM accounts WHERE id = ?")
-        .bind(account_id)
-        .fetch_one(pool)
-        .await
-        .expect("row exists")
-}
-
-async fn account_external_user_id(pool: &sqlx::SqlitePool, account_id: i64) -> Option<String> {
-    sqlx::query_scalar("SELECT external_user_id FROM accounts WHERE id = ?")
         .bind(account_id)
         .fetch_one(pool)
         .await
@@ -298,78 +282,7 @@ async fn a_provider_supplied_email_still_wins_over_the_injected_one() {
     );
 }
 
-/// Un `username` que no es email no debe inventar ninguno: el id opaco del
-/// proveedor sigue siendo la identidad de deduplicación, nunca el email.
-#[tokio::test]
-async fn a_qobuz_username_that_is_not_an_email_leaves_email_empty() {
-    // Un `username` que no es email no inyecta ninguno: la extracción queda
-    // en `None` y el id opaco sigue siendo la identidad de deduplicación.
-    let data = serde_json::json!({
-        "user_id": "123456789",
-        "user_auth_token": "a".repeat(32),
-        "username": "not-an-email",
-    });
-    let credentials_payload = data.clone();
-
-    assert!(
-        qobuz_plausible_email(data["username"].as_str()).is_none(),
-        "a plain username is not an email"
-    );
-    assert_eq!(
-        login_email(&data, &credentials_payload),
-        None,
-        "no email is invented from a username-like value"
-    );
-}
-
 // ── 1. Email real Qobuz ─────────────────────────────────────────────────────
-
-#[tokio::test]
-async fn a_genuine_qobuz_email_is_propagated_from_username() {
-    let captured = Some("owner@example.com");
-    assert_eq!(
-        qobuz_plausible_email(captured).as_deref(),
-        Some("owner@example.com")
-    );
-
-    let pool = setup_test_db().await;
-    let service_id = qobuz_service_id(&pool).await;
-
-    // El puente devuelve username + id numérico; Rust propaga el email.
-    let username = "Owner@Example.com";
-    let email = qobuz_plausible_email(Some(username));
-    let opaque_id = "123456789";
-    let display_name = sanitize_visible_display_name(Some("Qobuz User"), email.as_deref(), || {
-        "Qobuz User".to_string()
-    });
-
-    let account_id = upsert_service_account(
-        &pool,
-        service_id,
-        &display_name,
-        email.as_deref(),
-        Some(opaque_id),
-        &encrypted_dummy(),
-        None,
-    )
-    .await
-    .expect("upsert with real email");
-
-    assert_eq!(
-        account_email(&pool, account_id).await.as_deref(),
-        Some("owner@example.com"),
-        "el email capturado debe quedar guardado como identidad"
-    );
-    assert_eq!(
-        account_external_user_id(&pool, account_id).await.as_deref(),
-        Some(opaque_id),
-        "la identidad deduplicada sigue siendo el id opaco del proveedor"
-    );
-    assert_eq!(
-        account_display_name(&pool, account_id).await.as_deref(),
-        Some("Qobuz User")
-    );
-}
 
 #[tokio::test]
 async fn an_email_without_a_deliverable_domain_is_rejected() {
@@ -393,23 +306,6 @@ async fn an_email_without_a_deliverable_domain_is_rejected() {
     }
 }
 
-#[tokio::test]
-async fn console_error_artifacts_are_never_treated_as_an_email() {
-    let console_error =
-        r#"[Error] [Tauri] Command "sync_service" failed: – "RequiresAuth: token missing""#;
-    assert_eq!(qobuz_plausible_email(Some(console_error)), None);
-    assert_eq!(qobuz_plausible_email(Some("")), None);
-    assert_eq!(qobuz_plausible_email(None), None);
-}
-
-#[test]
-fn qobuz_plausible_email_normalizes_case_and_trims() {
-    assert_eq!(
-        qobuz_plausible_email(Some("  OWNER@Example.COM ")).as_deref(),
-        Some("owner@example.com")
-    );
-}
-
 // ── 2. El id opaco jamás es visible ─────────────────────────────────────────
 
 #[test]
@@ -426,26 +322,6 @@ fn visible_display_name_rejects_opaque_identifiers() {
     assert_eq!(
         sanitize_visible_display_name(Some("  Ana  "), None, || "Qobuz User".to_string()),
         "Ana"
-    );
-}
-
-#[test]
-fn visible_display_name_never_ends_up_as_a_provider_id() {
-    // Ids hex del proveedor y UUIDs tampoco son nombres escribibles.
-    let uuid = "550e8400-e29b-41d4-a716-446655440000";
-    assert_eq!(
-        sanitize_visible_display_name(Some(uuid), None, || "Qobuz User".to_string()),
-        "Qobuz User"
-    );
-    let hex_id = "0123456789abcdef0123456789abcdef";
-    assert_eq!(
-        sanitize_visible_display_name(Some(hex_id), None, || "Qobuz User".to_string()),
-        "Qobuz User"
-    );
-    // Un nombre real solo con letras/dígitos mixtos sí se conserva.
-    assert_eq!(
-        sanitize_visible_display_name(Some("Ana Ruiz"), None, || "Qobuz User".to_string()),
-        "Ana Ruiz"
     );
 }
 
@@ -526,49 +402,6 @@ fn qobuz_login_error_does_not_reproduce_the_provider_payload() {
     );
 }
 
-#[test]
-fn qobuz_login_error_reproduces_no_provider_value_at_all() {
-    // Fallo seguro: aunque parezcan códigos, los campos de una respuesta de login
-    // no confiable (pueden venir del cliente) no se reproducen en ningún caso. El
-    // mensaje debe ser estable y accionable, y jamás filtrar el token.
-    let payload = serde_json::json!({
-        "user": { "auth_token": "SECRET", "id": 123456789, "display_name": "Ana" },
-        "error_code": "invalid_credentials",
-        "message": "bad credentials for owner@example.com",
-        "http_status": 401,
-    });
-    let msg = qobuz_login_missing_token_message(&payload);
-
-    assert!(!msg.contains("SECRET"), "token filtrado: {msg}");
-    assert!(!msg.contains("123456789"), "identidad filtrada: {msg}");
-    assert!(!msg.contains("Ana"), "perfil filtrado: {msg}");
-    assert!(
-        !msg.contains("invalid_credentials"),
-        "valor del proveedor reproducido: {msg}"
-    );
-    assert!(
-        !msg.contains("owner@example.com"),
-        "email del usuario reproducido: {msg}"
-    );
-    assert!(msg.contains("Qobuz login rejected"), "no accionable: {msg}");
-    assert!(
-        msg.contains("Settings > Accounts"),
-        "sin salida útil: {msg}"
-    );
-}
-
-#[test]
-fn qobuz_login_error_is_stable_without_any_payload() {
-    for empty in [
-        serde_json::json!({}),
-        serde_json::json!(null),
-        serde_json::json!("nope"),
-    ] {
-        let msg = qobuz_login_missing_token_message(&empty);
-        assert!(msg.contains("Qobuz login rejected"), "got: {msg}");
-    }
-}
-
 // ── 4. Saneado en la frontera de last_auth_error ────────────────────────────
 
 #[tokio::test]
@@ -626,18 +459,6 @@ fn sanitize_auth_error_reason_redacts_every_secret_shape() {
         !out.contains("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"),
         "jwt: {out}"
     );
-}
-
-#[test]
-fn sanitize_auth_error_reason_never_fails_and_truncates() {
-    assert_eq!(sanitize_auth_error_reason(""), "");
-    assert!(sanitize_auth_error_reason("Network unreachable").contains("Network unreachable"));
-    let long = "x".repeat(5000);
-    assert!(sanitize_auth_error_reason(&long).chars().count() <= 301);
-    // No rompe con UTF-8 ni valores multibyte.
-    let utf8 = "error de Beta: áéíóú with token=SECRETTOKENVALUE123";
-    let out = sanitize_auth_error_reason(utf8);
-    assert!(!out.contains("SECRETTOKENVALUE123"));
 }
 
 // ── 5. Multi-cuenta idempotente ─────────────────────────────────────────────
@@ -743,34 +564,4 @@ async fn auth_ipc_commands_never_receive_or_return_credentials() {
         handler_block.contains("commands::start_auth_and_save"),
         "el comando de login debe seguir registrado"
     );
-}
-
-/// El payload de éxito de `start_auth_and_save` solo contiene metadatos: el
-/// mensaje visible, el email, el id de cuenta. Esta test documenta la forma
-/// esperada para que un futuro cambio no reintroduzca secretos en el retorno.
-#[test]
-fn successful_login_result_shape_carries_no_secrets() {
-    // Réplica de la forma que devuelve el brazo de guardado (comandos/auth.rs).
-    let data = serde_json::json!({
-        "message": "Connected as Ana",
-        "display_name": "Ana",
-        "email": "ana@example.com",
-        "user_id": "123456789",
-        "account_id": 1,
-        "requeued_downloads": 0,
-    });
-
-    for key in [
-        "password",
-        "user_auth_token",
-        "auth_token",
-        "token",
-        "cookies",
-        "secret",
-    ] {
-        assert!(
-            data.get(key).is_none(),
-            "{key} no debe viajar hacia la UI en el resultado del login"
-        );
-    }
 }

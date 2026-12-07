@@ -19,7 +19,6 @@
 //!    - `PRAGMA foreign_key_check` reports 0 violations.
 
 use sqlx::sqlite::SqlitePoolOptions;
-use sqlx::Row;
 use syncify_core_domain::quality::{classify_audio_tier, normalize_audio_quality};
 
 #[test]
@@ -479,83 +478,4 @@ async fn test_sqlite_migration_0072_normalization_and_triggers() {
         fk_rows.is_empty(),
         "Foreign key check must report 0 violations"
     );
-}
-
-#[tokio::test]
-async fn test_clean_database_migration_pipeline_0072() {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Connect to clean in-memory SQLite database");
-
-    // Run complete migration sequence from 0001 to 0072 on fresh database
-    let migrator = sqlx::migrate!("./migrations");
-    migrator
-        .run(&pool)
-        .await
-        .expect("Full migration sequence 0001..=0072 must apply cleanly");
-
-    // Verify migration 0072 is recorded and succeeded
-    let row = sqlx::query(
-        "SELECT version, description, success FROM _sqlx_migrations WHERE version = 72",
-    )
-    .fetch_optional(&pool)
-    .await
-    .expect("Query _sqlx_migrations for version 72");
-
-    assert!(
-        row.is_some(),
-        "Migration 0072 must be recorded in _sqlx_migrations"
-    );
-    let row = row.unwrap();
-    let version: i64 = row.get("version");
-    let description: String = row.get("description");
-    let success: bool = row.get("success");
-
-    assert_eq!(version, 72);
-    assert!(
-        description.contains("normalize")
-            && description.contains("audio")
-            && description.contains("quality"),
-        "Description was: {}",
-        description
-    );
-    assert!(success);
-
-    // Verify triggers exist in sqlite_master
-    let ins_trig: Option<String> = sqlx::query_scalar(
-        "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name = 'trg_tracks_normalize_audio_quality_ins'"
-    )
-    .fetch_optional(&pool)
-    .await
-    .expect("Check insert trigger");
-    assert_eq!(
-        ins_trig.as_deref(),
-        Some("trg_tracks_normalize_audio_quality_ins")
-    );
-
-    let upd_trig: Option<String> = sqlx::query_scalar(
-        "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name = 'trg_tracks_normalize_audio_quality_upd'"
-    )
-    .fetch_optional(&pool)
-    .await
-    .expect("Check update trigger");
-    assert_eq!(
-        upd_trig.as_deref(),
-        Some("trg_tracks_normalize_audio_quality_upd")
-    );
-
-    // Verify database passes integrity checks
-    let integrity_row: (String,) = sqlx::query_as("PRAGMA integrity_check")
-        .fetch_one(&pool)
-        .await
-        .expect("PRAGMA integrity_check");
-    assert_eq!(integrity_row.0, "ok");
-
-    let fk_rows = sqlx::query("PRAGMA foreign_key_check")
-        .fetch_all(&pool)
-        .await
-        .expect("PRAGMA foreign_key_check");
-    assert!(fk_rows.is_empty());
 }

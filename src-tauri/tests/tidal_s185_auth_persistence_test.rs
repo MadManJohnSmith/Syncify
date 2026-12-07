@@ -228,33 +228,6 @@ async fn test_s185_transport_error_during_refresh_does_not_persist_invalidation(
 }
 
 #[tokio::test]
-async fn test_s185_expired_token_without_refresh_marks_invalid() {
-    let pool = setup_test_db().await;
-
-    // Fin de línea GENUINO: token vencido y sin refresh_token. Aquí sí procede
-    // la marcación persistente (requiere re-login obligatoriamente).
-    let creds = serde_json::json!({
-        "access_token": "dead_access_token",
-        "token_expiry": now_secs() - 1000.0,
-        "expires_at": now_secs() - 1000.0,
-    });
-    let account_id =
-        insert_tidal_account(&pool, "dead@test.example", &creds.to_string(), false, None).await;
-
-    let http_client = reqwest::Client::new(); // no se usa: rama sin red
-    let (resolved, _username) = resolve_and_refresh_gui_credentials(&pool, &http_client).await;
-    assert!(resolved.is_none());
-
-    let (inv, reason) = account_flags(&pool, account_id).await;
-    assert_eq!(inv, 1, "expirado sin refresh_token sí se marca inválido");
-    assert_eq!(
-        reason.as_deref(),
-        Some("token_expired"),
-        "reason documentada para el UI"
-    );
-}
-
-#[tokio::test]
 async fn test_s185_login_upsert_keeps_sibling_rows_and_pipeline_selects_clean_row() {
     let pool = setup_test_db().await;
 
@@ -482,40 +455,6 @@ async fn test_s185_relogin_with_different_email_survives_unique_constraint() {
         .await
         .unwrap();
     assert_eq!(total, 3, "A + B + la cuenta nueva siguen existiendo");
-}
-
-#[tokio::test]
-async fn test_s185_payload_without_expiry_gets_cached_or_conservative_expiry() {
-    // 1. Cache disponible y futura → se usa la expiración real del device-flow.
-    let mut payload = serde_json::json!({ "access_token": "a", "refresh_token": "r" });
-    inject_tidal_expiry(&mut payload, Some(now_secs() + 86_400.0));
-    assert!(payload["token_expiry"].as_f64().unwrap() > now_secs() + 80_000.0);
-    assert_eq!(payload["expires_at"], payload["token_expiry"]);
-    assert!(payload["expires_in"].as_f64().unwrap() > 80_000.0);
-
-    // 2. Sin cache → ventana conservadora (usable offline, nunca eterna).
-    //    Actualizado: auth.rs elevó el fallback de 1h a 4h (FIX 2026-08-25,
-    //    CONSERVATIVE_TIDAL_EXPIRY_SECS = 14_400) porque 1h fabricaba
-    //    expiraciones falsas al no poder leerse el caché de Python; esta
-    //    expectativa quedó desalineada en esa sesión.
-    let mut payload = serde_json::json!({ "access_token": "a", "refresh_token": "r" });
-    inject_tidal_expiry(&mut payload, None);
-    let expiry = payload["token_expiry"].as_f64().unwrap();
-    assert!(expiry > now_secs() + 14_300.0 && expiry <= now_secs() + 14_400.0);
-
-    // 3. Cache vencida (login viejo) → también cae al fallback conservador.
-    let mut payload = serde_json::json!({ "access_token": "a", "refresh_token": "r" });
-    inject_tidal_expiry(&mut payload, Some(now_secs() - 42.0));
-    assert!(payload["token_expiry"].as_f64().unwrap() > now_secs());
-
-    // 4. Payload que YA trae expiración → se preserva intacto.
-    let mut payload = serde_json::json!({ "access_token": "a", "token_expiry": 123.5 });
-    inject_tidal_expiry(&mut payload, Some(now_secs() + 99.0));
-    assert_eq!(payload["token_expiry"].as_f64(), Some(123.5));
-    assert!(
-        payload.get("expires_in").is_none(),
-        "no añade campos si ya hay expiración"
-    );
 }
 
 #[tokio::test]

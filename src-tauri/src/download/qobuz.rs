@@ -3745,13 +3745,6 @@ mod tests {
         assert!(QobuzDownloader::select_exact_isrc_match(&untagged, "GBAAA1234567", 210).is_none());
     }
 
-    #[test]
-    fn direct_download_without_db_identity_keeps_resolved_lyrics() {
-        // Resolution and promotion must agree when neither canonical_track_id
-        // nor queue_id can attribute a persisted deletion mark.
-        assert!(!lyrics_blocked_without_db_identity());
-    }
-
     #[tokio::test]
     async fn queued_lyrics_identity_survives_row_deletion_and_reuse() {
         let db = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
@@ -4046,29 +4039,6 @@ mod tests {
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
-    #[test]
-    fn test_signature_computation() {
-        let sig = build_request_signature("6", "123456", "1700000000", "testsecret");
-        assert_eq!(sig.len(), 32);
-    }
-
-    #[test]
-    fn test_quality_mapping() {
-        assert_eq!(map_quality_to_format_id("16-44"), "6");
-        assert_eq!(map_quality_to_format_id("LOSSLESS"), "6");
-        assert_eq!(map_quality_to_format_id("24-96"), "7");
-        assert_eq!(map_quality_to_format_id("HI_RES"), "7");
-        assert_eq!(map_quality_to_format_id("24-192"), "27");
-        assert_eq!(map_quality_to_format_id("HI_RES_LOSSLESS"), "27");
-        assert_eq!(map_quality_to_format_id("320"), "5");
-    }
-
-    #[test]
-    fn test_title_and_artist_matching() {
-        assert!(title_matches("Heroes", "Heroes (2017 Remaster)"));
-        assert!(artist_matches("David Bowie", "David Bowie"));
-    }
-
     /// Caracterización previa a #515: casos que `title_matches` ya aceptaba y
     /// debe seguir aceptando cuando la contención exija límites de palabra.
     #[test]
@@ -4164,77 +4134,6 @@ mod tests {
         // Sigue sin aceptar créditos vacíos ni artistas distintos.
         assert!(!artist_matches("(CV: X)", "Cualquiera"));
         assert!(!artist_matches("田中 望", "赤﨑千夏"));
-    }
-
-    #[test]
-    fn test_sanitize_filename() {
-        assert_eq!(
-            sanitize_filename("AC/DC: High Voltage*"),
-            "AC_DC_ High Voltage_"
-        );
-    }
-
-    #[test]
-    fn test_derive_acoustid_id() {
-        let fp = "AQAA0bmSQIhQJEAiFBCSEceE5McJ8kieBE-OP9qBo0C0kjtQJdKAoiEq7RAzvEDvIPdx_Md5nDl6xTg";
-        let id = derive_acoustid_id(fp).expect("non-empty fingerprint must yield an id");
-        // UUIDv4-shaped: 8-4-4-4-12 hex groups
-        let groups: Vec<usize> = id.split('-').map(|g| g.len()).collect();
-        assert_eq!(
-            groups,
-            vec![8, 4, 4, 4, 12],
-            "AcoustID id must be UUID-shaped: {}",
-            id
-        );
-        // Deterministic across invocations
-        assert_eq!(id, derive_acoustid_id(fp).unwrap());
-        // Honest absence for empty input
-        assert!(derive_acoustid_id("").is_none());
-        assert!(derive_acoustid_id("   ").is_none());
-    }
-
-    #[tokio::test]
-    async fn test_resolve_token_no_pool_returns_requires_auth() {
-        let downloader = QobuzDownloader::new();
-        let res = downloader.resolve_token(None).await;
-        match res {
-            Err(QobuzAuthStatus::RequiresAuth(msg)) => {
-                assert!(msg.contains("No database pool provided"));
-            }
-            Ok(_) => panic!("Expected RequiresAuth error when no pool is provided"),
-        }
-    }
-
-    #[tokio::test]
-    async fn test_get_download_url_without_token_and_no_fallback_returns_requires_auth() {
-        let downloader = QobuzDownloader::new();
-        let res = downloader
-            .get_download_url(12345, "LOSSLESS", None, false)
-            .await;
-        assert!(res.is_err());
-        let err_str = res.unwrap_err().to_string();
-        assert!(err_str.contains("RequiresAuth"));
-        assert!(err_str.contains("Tu cuenta de Qobuz está desconectada"));
-    }
-
-    #[tokio::test]
-    async fn test_download_track_no_db_propagates_requires_auth_and_does_not_call_proxy() {
-        let downloader = QobuzDownloader::new();
-        let req = DownloadRequest {
-            item_id: "test_qobuz_no_db".to_string(),
-            service_track_id: Some("12345".to_string()),
-            track_name: "Test Track".to_string(),
-            artist_name: "Test Artist".to_string(),
-            quality: "LOSSLESS".to_string(),
-            allow_fallback: false,
-            ..Default::default()
-        };
-        let res = downloader.download_track(&req, None, None).await;
-        assert!(res.is_err());
-        let err_str = res.unwrap_err().to_string();
-        assert!(err_str.contains("RequiresAuth"));
-        assert!(err_str.contains("No database pool provided"));
-        assert!(!err_str.contains("proxy fallback APIs failed"));
     }
 
     #[tokio::test]

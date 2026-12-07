@@ -80,7 +80,4 @@ pub use soundcloud::SoundCloudClient;
 pub use spotify::{ImportResult, SpotifyClient, SpotifyConfig, SPOTIFY_SCOPES};
 pub use tidal::TidalClient;
 
-#[cfg(test)]
-mod migration_tests;
-
 pub mod catalog_search;

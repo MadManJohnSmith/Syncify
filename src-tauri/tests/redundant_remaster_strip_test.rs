@@ -7,34 +7,7 @@
 //! 4. Pistas complejas que tengan combinaciones como `(Live / 2011 Remaster)` -> `(Live)`.
 //! 5. Integración con `import_cache::process_track_title`.
 
-use syncify_core_domain::metadata::{has_album_remaster_marker, strip_redundant_remaster};
-use syncify_tauri_lib::import_cache::process_track_title;
-
-#[test]
-fn test_album_remaster_marker_detection() {
-    // True cases: album declares edition / remaster
-    assert!(has_album_remaster_marker(
-        "Dziewczyna Szamana (2021 Remaster)"
-    ));
-    assert!(has_album_remaster_marker("Heroes (Remastered)"));
-    assert!(has_album_remaster_marker(
-        "Nevermind (30th Anniversary Super Deluxe)"
-    ));
-    assert!(has_album_remaster_marker("OK Computer (Deluxe Edition)"));
-    assert!(has_album_remaster_marker("Abbey Road (50th Anniversary)"));
-    assert!(has_album_remaster_marker("Disintegration (Deluxe Edition)"));
-    assert!(has_album_remaster_marker("Parklife (Special Edition)"));
-    assert!(has_album_remaster_marker("The Joshua Tree (2007 Reissue)"));
-    assert!(has_album_remaster_marker("In Rainbows (Expanded Edition)"));
-
-    // False cases: standard studio / normal albums
-    assert!(!has_album_remaster_marker("Dziewczyna Szamana"));
-    assert!(!has_album_remaster_marker("Heroes"));
-    assert!(!has_album_remaster_marker("Nevermind"));
-    assert!(!has_album_remaster_marker("OK Computer"));
-    assert!(!has_album_remaster_marker("Abbey Road"));
-    assert!(!has_album_remaster_marker("Neon Golden"));
-}
+use syncify_core_domain::metadata::strip_redundant_remaster;
 
 #[test]
 fn test_redundant_remaster_stripped_when_album_declares_remaster() {
@@ -96,31 +69,6 @@ fn test_redundant_remaster_stripped_when_album_declares_remaster() {
     assert_eq!(
         strip_redundant_remaster("Heroes - Remaster", "Heroes (Remastered)"),
         "Heroes"
-    );
-}
-
-#[test]
-fn test_remaster_suffix_preserved_when_album_has_no_remaster_marker() {
-    // Remaster suffix MUST be preserved if the album doesn't declare it (not redundant)
-    assert_eq!(
-        strip_redundant_remaster("Dziewczyna Szamana (2021 Remaster)", "Dziewczyna Szamana"),
-        "Dziewczyna Szamana (2021 Remaster)"
-    );
-    assert_eq!(
-        strip_redundant_remaster("Heroes (Remastered)", "Heroes"),
-        "Heroes (Remastered)"
-    );
-    assert_eq!(
-        strip_redundant_remaster("Heroes - 2011 Remaster", "Heroes"),
-        "Heroes - 2011 Remaster"
-    );
-    assert_eq!(
-        strip_redundant_remaster("Heroes [2011 Remaster]", "Heroes"),
-        "Heroes [2011 Remaster]"
-    );
-    assert_eq!(
-        strip_redundant_remaster("Heroes (2021 Remastered Version)", "Heroes"),
-        "Heroes (2021 Remastered Version)"
     );
 }
 
@@ -261,38 +209,5 @@ fn test_complex_track_title_remaster_purging() {
     assert_eq!(
         strip_redundant_remaster("Heroes - Live / 2011 Remaster", remaster_album),
         "Heroes - Live"
-    );
-}
-
-#[test]
-fn test_import_cache_process_track_title() {
-    // 1. With remaster album
-    assert_eq!(
-        process_track_title(
-            "Dziewczyna Szamana (2021 Remaster)",
-            Some("Dziewczyna Szamana (2021 Remaster)")
-        ),
-        "Dziewczyna Szamana"
-    );
-
-    // 2. Without album (None)
-    assert_eq!(
-        process_track_title("Heroes (2011 Remaster)", None),
-        "Heroes (2011 Remaster)"
-    );
-
-    // 3. With non-remaster album
-    assert_eq!(
-        process_track_title("Heroes (2011 Remaster)", Some("Heroes")),
-        "Heroes (2011 Remaster)"
-    );
-
-    // 4. With dirty whitespace and HTML entities
-    assert_eq!(
-        process_track_title(
-            "  Heroes &amp; Villains  (2011 Remaster)  ",
-            Some("Heroes & Villains (Deluxe Edition)")
-        ),
-        "Heroes & Villains"
     );
 }

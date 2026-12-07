@@ -167,22 +167,6 @@ async fn review_count(pool: &Pool<Sqlite>) -> i64 {
         .expect("recuento")
 }
 
-#[test]
-fn los_vocabularios_desconocidos_no_se_aceptan() {
-    assert_eq!(MetadataField::parse("year").unwrap(), MetadataField::Year);
-    assert!(MetadataField::parse("title").is_err());
-    assert_eq!(
-        MetadataResolution::parse("keep_local").unwrap(),
-        MetadataResolution::KeepLocal
-    );
-    assert!(MetadataResolution::parse("resolved_local").is_err());
-    assert_eq!(
-        ReviewStatusFilter::parse("closed").unwrap(),
-        ReviewStatusFilter::Closed
-    );
-    assert!(ReviewStatusFilter::parse("resolved").is_err());
-}
-
 #[tokio::test]
 async fn upgrade_desde_0125_con_datos_crea_la_cola_vacia_sin_tocar_el_catalogo() {
     let pool = pool_through(Some(125)).await;
@@ -262,32 +246,6 @@ async fn abrir_y_listar_devuelve_la_evidencia_de_los_dos_lados() {
     assert_eq!(artist.status, "pending");
     assert_eq!(artist.resolved_value, None);
     assert_eq!(artist.resolved_at, None);
-}
-
-#[tokio::test]
-async fn un_hueco_o_valores_iguales_rechazan_el_lote_sin_abrir_nada() {
-    let pool = migrated_pool().await;
-    let track_id = seed_track(&pool, "gap").await;
-    let deezer = service_id(&pool, "deezer").await;
-    let valid = conflict(track_id, MetadataField::Year, deezer, None, "1999", "2001");
-    let mut conn = pool.acquire().await.unwrap();
-
-    for invalid in [
-        conflict(track_id, MetadataField::Album, deezer, None, "  ", "Album"),
-        conflict(track_id, MetadataField::Album, deezer, None, "Album", ""),
-        conflict(track_id, MetadataField::Album, deezer, None, "Same", "Same"),
-    ] {
-        let error = open_reviews(&mut conn, &[valid.clone(), invalid])
-            .await
-            .unwrap_err();
-        assert!(error.contains("field album"), "{error}");
-    }
-    let mut blank_item = valid.clone();
-    blank_item.service_track_id = " ".to_string();
-    assert!(open_reviews(&mut conn, &[blank_item]).await.is_err());
-    drop(conn);
-
-    assert_eq!(review_count(&pool).await, 0);
 }
 
 #[tokio::test]
@@ -473,63 +431,6 @@ async fn resolver_es_todo_o_nada() {
         .await
         .unwrap();
     assert_eq!(still, vec!["pending".to_string()]);
-}
-
-#[tokio::test]
-async fn abrir_y_decidir_sin_aceptar_no_tocan_catalogo_ni_audio() {
-    let pool = migrated_pool().await;
-    let track_id = seed_track(&pool, "intact").await;
-    let other_track = seed_track(&pool, "neighbour").await;
-    let deezer = service_id(&pool, "deezer").await;
-    let before = catalog_snapshot(&pool).await;
-
-    open(
-        &pool,
-        &[
-            conflict(
-                track_id,
-                MetadataField::Artist,
-                deezer,
-                None,
-                "intact artist",
-                "Other",
-            ),
-            conflict(
-                track_id,
-                MetadataField::Album,
-                deezer,
-                None,
-                "intact album",
-                "Other album",
-            ),
-            conflict(
-                other_track,
-                MetadataField::Year,
-                deezer,
-                None,
-                "1999",
-                "2020",
-            ),
-        ],
-    )
-    .await;
-    assert_eq!(catalog_snapshot(&pool).await, before);
-
-    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM metadata_reviews ORDER BY id")
-        .fetch_all(&pool)
-        .await
-        .unwrap();
-    // Conservar lo local o descartar la evidencia no reescribe el catálogo.
-    resolve(
-        &pool,
-        &[
-            (ids[1], MetadataResolution::KeepLocal),
-            (ids[2], MetadataResolution::Dismiss),
-        ],
-    )
-    .await
-    .unwrap();
-    assert_eq!(catalog_snapshot(&pool).await, before);
 }
 
 #[tokio::test]

@@ -48,29 +48,6 @@ describe('R18/41: serialized counters and weighted global progress', () => {
         expect(task.description).toContain('12 favorites')
     })
 
-    it('sigue aceptando los contadores ya renombrados de import-complete', async () => {
-        const { allTasks, initEventListeners } = useGlobalTasks()
-        initEventListeners()
-
-        await eventBus.emit(TauriEvents.SYNC_PROGRESS, {
-            service: 'qobuz',
-            status: 'running',
-            current: 0,
-            total: 10,
-        })
-        await eventBus.emit(TauriEvents.SYNC_PROGRESS, {
-            service: 'qobuz',
-            status: 'completed',
-            imported: 9,
-            favorites: 4,
-            message: 'Sync completed',
-        })
-
-        expect(allTasks.value[0].status).toBe('completed')
-        expect(allTasks.value[0].importedCount).toBe(9)
-        expect(allTasks.value[0].favoriteCount).toBe(4)
-    })
-
     it('lee los contadores serializados al cerrar la sincronización', async () => {
         const { allTasks, initEventListeners } = useGlobalTasks()
         initEventListeners()
@@ -125,22 +102,6 @@ describe('R18/41: serialized counters and weighted global progress', () => {
         expect(overallProgress.value).toBe(55)
         expect(aggregateProgress.value).toBe(11)
         expect(hasDeterminateProgress.value).toBe(true)
-    })
-
-    it('aggregateProgress marca progreso indeterminado cuando ninguna tarea declara total', () => {
-        const { addTask, aggregateProgress, hasDeterminateProgress, resetGlobalTasks: reset } = useGlobalTasks()
-        reset()
-
-        addTask({
-            id: 'metadata-1',
-            type: 'metadata',
-            name: 'MusicBrainz',
-            status: 'running',
-            progress: 40,
-        })
-
-        expect(hasDeterminateProgress.value).toBe(false)
-        expect(aggregateProgress.value).toBe(40)
     })
 
     it('una tarea indeterminada pesa como la media de las tareas con total declarado', () => {

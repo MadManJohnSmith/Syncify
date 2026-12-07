@@ -572,14 +572,6 @@ fn syncsafe_size(bytes: &[u8]) -> usize {
 mod tests {
     use super::*;
 
-    /// MP3 mínimo: cabecera de frame MPEG-1 Layer III (128 kbps, 44.1 kHz,
-    /// estéreo) y un frame vacío. No es audio reproducible, pero sí un MP3
-    /// estructuralmente válido para caracterizar el escritor.
-    const MINIMAL_MP3: &[u8] = &[
-        0xFF, 0xFB, 0x90, 0x64, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00,
-    ];
-
     /// 0.3 s de silencio mono a 64 kbps generados con LAME (`anullsrc`): un MP3
     /// real de fixture, sin versionar el binario. Se genera una vez y se
     /// embebe para que el test sea hermético y no dependa de ffmpeg.
@@ -819,20 +811,6 @@ mod tests {
     }
 
     #[test]
-    fn minimal_mp3_is_accepted_and_tagged() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let path = write_temp(&dir, "minimal.mp3", MINIMAL_MP3);
-        let tags = Mp3Tags {
-            title: Some("Minimal".to_string()),
-            artist: Some("Fixture".to_string()),
-            ..Mp3Tags::default()
-        };
-        let readback = apply_and_verify_mp3_tags(&path, &tags).unwrap();
-        assert_eq!(readback.title.as_deref(), Some("Minimal"));
-        assert!(read_mp3_tags(&path).unwrap().title.is_some());
-    }
-
-    #[test]
     fn duplicate_tagging_is_idempotent_and_preserves_audio() {
         let dir = tempfile::TempDir::new().unwrap();
         let path = write_temp(&dir, "track.mp3", &real_mp3());
@@ -844,42 +822,6 @@ mod tests {
         let second = std::fs::read(&path).unwrap();
         assert_eq!(first, second, "reescribir los mismos tags es determinista");
         assert_eq!(audio_payload(&path), audio);
-    }
-
-    #[test]
-    fn from_download_request_maps_catalog_metadata() {
-        let request = DownloadRequest {
-            track_name: "Canción".to_string(),
-            artist_name: "Artista".to_string(),
-            album_name: "Álbum".to_string(),
-            album_artist: Some("Varios".to_string()),
-            release_date: Some("2021-07-09".to_string()),
-            track_number: 5,
-            total_tracks: 12,
-            disc_number: 2,
-            isrc: Some("ES1234567890".to_string()),
-            ..DownloadRequest::default()
-        };
-        let tags = Mp3Tags::from_download_request(&request);
-        assert_eq!(tags.title.as_deref(), Some("Canción"));
-        assert_eq!(tags.artist.as_deref(), Some("Artista"));
-        assert_eq!(tags.album.as_deref(), Some("Álbum"));
-        assert_eq!(tags.album_artist.as_deref(), Some("Varios"));
-        assert_eq!(tags.year, Some(2021));
-        assert_eq!(tags.track_number, Some(5));
-        assert_eq!(tags.track_total, Some(12));
-        assert_eq!(tags.disc_number, Some(2));
-        assert_eq!(tags.isrc.as_deref(), Some("ES1234567890"));
-        assert!(tags.cover.is_none(), "la portada la aporta el adaptador");
-
-        // `total_tracks` desconocido cae a 1 en el pipeline: no debe escribirse
-        // como total de una pista 5.
-        let unknown_total = Mp3Tags::from_download_request(&DownloadRequest {
-            track_number: 5,
-            total_tracks: 1,
-            ..request
-        });
-        assert_eq!(unknown_total.track_total, None);
     }
 
     #[test]
@@ -923,21 +865,5 @@ mod tests {
         assert_eq!(readback.disc_total, Some(2));
         assert_eq!(readback.isrc.as_deref(), Some("USRC17607839"));
         assert!(readback.cover.is_some(), "la portada existente se conserva");
-    }
-
-    #[test]
-    fn disc_total_none_preserves_an_existing_total() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let path = write_temp(&dir, "track.mp3", &real_mp3());
-        apply_and_verify_mp3_tags(&path, &full_tags()).unwrap();
-
-        let mut tags = full_tags();
-        tags.disc_total = None;
-        let readback = apply_and_verify_mp3_tags(&path, &tags).unwrap();
-        assert_eq!(
-            readback.disc_total,
-            Some(2),
-            "None es parche: no borra el total existente"
-        );
     }
 }

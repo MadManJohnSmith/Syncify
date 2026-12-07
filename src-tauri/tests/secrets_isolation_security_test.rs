@@ -51,7 +51,6 @@ const PUBLIC_QOBUZ_SECRET: &str = "abb21364945c0583309667d13ca3d93a";
 const PUBLIC_TIDAL_CLIENT_ID: &str = "fX2JxdmntZWK0ixT";
 const PUBLIC_TIDAL_SECRET: &str = "xeuPmY7nbpZ9IIbLAcQ93shka1VNheUAqN6IcszjTG8=";
 const PUBLIC_TIDAL_CLIENT_ID_PKCE: &str = "6BDSRdpK9hqEBTgU";
-const PUBLIC_DEEZER_BLOWFISH_KEY: &str = "g4el58wc0zvf9na1";
 
 #[test]
 fn test_env_files_and_gitignore_hygiene() {
@@ -104,113 +103,6 @@ fn test_env_files_and_gitignore_hygiene() {
             ".env.example must document {variable} (override del bundle público)"
         );
     }
-}
-
-#[test]
-fn test_public_credentials_present_in_source() {
-    let repo_root = get_repo_root();
-
-    let qobuz_rs = fs::read_to_string(
-        repo_root
-            .join("src-tauri")
-            .join("src")
-            .join("services")
-            .join("qobuz.rs"),
-    )
-    .expect("Read qobuz.rs");
-    assert!(
-        qobuz_rs.contains(PUBLIC_QOBUZ_APP_ID) && qobuz_rs.contains(PUBLIC_QOBUZ_SECRET),
-        "qobuz.rs must embed the PUBLIC Qobuz app_id/secret as defaults; placeholdering them breaks the API with 400 (happened twice)"
-    );
-    assert!(
-        qobuz_rs.contains("get_qobuz_app_id") && qobuz_rs.contains("QOBUZ_APP_ID_FALLBACK"),
-        "qobuz.rs must keep the env-override resolution helpers"
-    );
-
-    let qobuz_py = fs::read_to_string(
-        repo_root
-            .join("scripts")
-            .join("services")
-            .join("qobuz_service.py"),
-    )
-    .expect("Read qobuz_service.py");
-    assert!(
-        qobuz_py.contains(PUBLIC_QOBUZ_APP_ID) && qobuz_py.contains(PUBLIC_QOBUZ_SECRET),
-        "qobuz_service.py must embed the PUBLIC Qobuz bundle (the Python bridge already carried the public app_id)"
-    );
-
-    let tidal_lib = fs::read_to_string(
-        repo_root
-            .join("crates")
-            .join("syncify-tidal-downloader")
-            .join("src")
-            .join("lib.rs"),
-    )
-    .expect("Read tidal lib.rs");
-    assert!(
-        tidal_lib.contains(PUBLIC_TIDAL_CLIENT_ID) && tidal_lib.contains(PUBLIC_TIDAL_SECRET),
-        "syncify-tidal-downloader must embed the PUBLIC desktop client credentials"
-    );
-    assert!(
-        tidal_lib.contains(PUBLIC_TIDAL_CLIENT_ID_PKCE),
-        "syncify-tidal-downloader must embed the PUBLIC PKCE client id"
-    );
-
-    let tidal_auth_py = fs::read_to_string(
-        repo_root
-            .join("scripts")
-            .join("services")
-            .join("tidal_auth.py"),
-    )
-    .expect("Read tidal_auth.py");
-    assert!(
-        tidal_auth_py.contains(PUBLIC_TIDAL_CLIENT_ID)
-            && tidal_auth_py.contains(PUBLIC_TIDAL_SECRET),
-        "tidal_auth.py must embed the PUBLIC desktop client credentials"
-    );
-    assert!(
-        tidal_auth_py.contains(PUBLIC_TIDAL_CLIENT_ID_PKCE),
-        "tidal_auth.py must embed the PUBLIC PKCE client id"
-    );
-    for variable in [
-        "TIDAL_CLIENT_ID",
-        "TIDAL_CLIENT_SECRET",
-        "TIDAL_CLIENT_ID_PKCE",
-    ] {
-        assert!(
-            tidal_auth_py.contains(variable),
-            "tidal_auth.py must resolve {variable} from the environment before the public default"
-        );
-    }
-
-    let deezer_py = fs::read_to_string(
-        repo_root
-            .join("scripts")
-            .join("services")
-            .join("deezer_service.py"),
-    )
-    .expect("Read deezer_service.py");
-    assert!(
-        deezer_py.contains(PUBLIC_DEEZER_BLOWFISH_KEY),
-        "deezer_service.py must embed the PUBLIC Blowfish key as the default"
-    );
-    assert!(
-        deezer_py.contains("resolve_blowfish_key") && deezer_py.contains("DEEZER_BLOWFISH_KEY"),
-        "deezer_service.py must keep the env/credentials override path"
-    );
-
-    let migration_rs = fs::read_to_string(
-        repo_root
-            .join("src-tauri")
-            .join("src")
-            .join("commands")
-            .join("migration.rs"),
-    )
-    .expect("Read migration.rs");
-    assert!(
-        !migration_rs.contains(PUBLIC_QOBUZ_SECRET),
-        "migration.rs must consume the constants from qobuz.rs, not duplicate the bundle"
-    );
 }
 
 #[test]

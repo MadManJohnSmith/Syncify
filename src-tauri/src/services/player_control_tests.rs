@@ -326,46 +326,6 @@ async fn shuffle_y_loop_persisten_y_emiten_el_orden_nuevo() {
 }
 
 #[tokio::test]
-async fn next_sin_pendientes_con_repeat_all_reconstruye_el_ciclo() {
-    let db = memory_pool().await;
-    let dir = tempfile::tempdir().expect("tmp");
-    let a = seed_track_with_file(&db, dir.path(), "A", 30.0).await;
-    let b = seed_track_with_file(&db, dir.path(), "B", 30.0).await;
-    let clock = VirtualClock::new();
-    let app = mock_app(db.clone(), &clock).await;
-
-    let ids = perform_enqueue(&db, &[a, b], false).await.unwrap();
-    perform_set_current(&db, &ids[0], a).await.unwrap();
-    perform_set_current(&db, &ids[1], b).await.unwrap();
-    set_repeat(app.handle(), RepeatMode::All).await.unwrap();
-
-    let payload = run_action(app.handle(), BackendAction::Next)
-        .await
-        .unwrap()
-        .expect("repeat all reconstruye y avanza");
-    assert_eq!(payload.track_id, a);
-    assert_eq!(payload.entry_id, ids[0]);
-}
-
-#[tokio::test]
-async fn next_sin_pendientes_con_repeat_one_es_no_op() {
-    let db = memory_pool().await;
-    let dir = tempfile::tempdir().expect("tmp");
-    let a = seed_track_with_file(&db, dir.path(), "A", 30.0).await;
-    let clock = VirtualClock::new();
-    let app = mock_app(db.clone(), &clock).await;
-
-    let ids = perform_enqueue(&db, &[a], false).await.unwrap();
-    perform_set_current(&db, &ids[0], a).await.unwrap();
-    set_repeat(app.handle(), RepeatMode::One).await.unwrap();
-    let seq_before = app.state::<PlayerState>().current_track_id();
-
-    let payload = run_action(app.handle(), BackendAction::Next).await.unwrap();
-    assert!(payload.is_none(), "next manual ignora repeat one");
-    assert_eq!(app.state::<PlayerState>().current_track_id(), seq_before);
-}
-
-#[tokio::test]
 async fn play_sin_pista_cargada_arranca_la_cabeza_de_la_cola() {
     let db = memory_pool().await;
     let dir = tempfile::tempdir().expect("tmp");

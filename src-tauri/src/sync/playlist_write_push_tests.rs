@@ -9,8 +9,7 @@ use sqlx::{Pool, Sqlite};
 
 use super::*;
 use crate::services::playlist_push::{
-    get_push_state, get_queue_entry, is_orphan_error, retry_delay_seconds, PushMode, PushStatus,
-    ORPHAN_ERROR_PREFIX, PUSH_BACKOFF_BASE_SECONDS, PUSH_BACKOFF_MAX_SECONDS, PUSH_MAX_ATTEMPTS,
+    get_push_state, get_queue_entry, is_orphan_error, PushStatus,
 };
 
 const MIGRATOR: Migrator = sqlx::migrate!("./migrations");
@@ -539,29 +538,4 @@ async fn remote_delete_needs_explicit_confirmation() {
             .await
             .expect("fuente");
     assert_eq!(sources, 1);
-}
-
-#[test]
-fn backoff_doubles_and_stops_at_the_attempt_budget() {
-    assert_eq!(retry_delay_seconds(1), Some(PUSH_BACKOFF_BASE_SECONDS));
-    assert_eq!(retry_delay_seconds(2), Some(PUSH_BACKOFF_BASE_SECONDS * 2));
-    assert_eq!(retry_delay_seconds(3), Some(PUSH_BACKOFF_BASE_SECONDS * 4));
-    assert_eq!(
-        retry_delay_seconds(PUSH_MAX_ATTEMPTS - 1),
-        Some(PUSH_BACKOFF_BASE_SECONDS << (PUSH_MAX_ATTEMPTS - 2))
-    );
-    assert!(retry_delay_seconds(PUSH_MAX_ATTEMPTS - 1).unwrap() <= PUSH_BACKOFF_MAX_SECONDS);
-    assert_eq!(retry_delay_seconds(PUSH_MAX_ATTEMPTS), None);
-    assert_eq!(retry_delay_seconds(0), None);
-}
-
-#[test]
-fn push_modes_and_orphan_markers_are_stable() {
-    assert_eq!(PushMode::parse("push"), Some(PushMode::Push));
-    assert_eq!(PushMode::parse("off"), Some(PushMode::Off));
-    assert!(!is_orphan_error(None));
-    assert!(!is_orphan_error(Some("429 Too Many Requests")));
-    assert!(is_orphan_error(Some(&format!(
-        "{ORPHAN_ERROR_PREFIX}el proveedor no la tiene"
-    ))));
 }

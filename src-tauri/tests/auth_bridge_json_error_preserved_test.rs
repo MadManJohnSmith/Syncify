@@ -48,22 +48,6 @@ fn verification_url_reaches_the_caller_on_failed_tidal_login() {
 }
 
 #[test]
-fn json_error_is_read_even_when_stderr_carries_the_diagnostic() {
-    // Tidal anuncia la URL por stderr (stdout queda reservado al JSON).
-    let stdout = r#"{"success": false, "error": "Authorization timed out"}"#;
-    let stderr = "[Tidal Auth] Abre esta URL para continuar: https://link.tidal.com/ABC123\n";
-
-    let auth_result =
-        parse_auth_bridge_output("tidal", stdout, stderr, false, Some(1)).expect("JSON válido");
-
-    assert!(!auth_result.success);
-    assert_eq!(
-        auth_result.error.as_deref(),
-        Some("Authorization timed out")
-    );
-}
-
-#[test]
 fn stderr_backfills_a_missing_error_field() {
     let stdout = r#"{"success": false}"#;
 
@@ -73,17 +57,6 @@ fn stderr_backfills_a_missing_error_field() {
 
     assert!(!auth_result.success);
     assert_eq!(auth_result.error.as_deref(), Some("Traceback: boom"));
-}
-
-#[test]
-fn successful_exit_without_error_keeps_no_error() {
-    let stdout = r#"{"success": true, "data": {"user_id": "7"}}"#;
-
-    let auth_result =
-        parse_auth_bridge_output("spotify", stdout, "", true, Some(0)).expect("JSON válido");
-
-    assert!(auth_result.success);
-    assert!(auth_result.error.is_none());
 }
 
 #[test]

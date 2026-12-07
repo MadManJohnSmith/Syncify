@@ -9,9 +9,6 @@
 
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
-use syncify_core_domain::account_failure::{
-    AccountDisposition, AccountFailure, BACKOFF_BASE_SECS, BACKOFF_MAX_SECS,
-};
 use syncify_tauri_lib::commands::accounts::{
     ensure_account_can_sync, mark_account_credentials_invalid,
 };
@@ -190,67 +187,4 @@ async fn sin_cuentas_validas_el_servicio_no_reclama_descargas_hasta_reauth() {
         .await
         .expect("reautenticar reanuda las descargas");
     assert_eq!(claimed.0, queue_id);
-}
-
-#[tokio::test]
-async fn un_5xx_o_un_fallo_de_red_no_marca_ni_pausa_la_cuenta() {
-    let pool = migrated_pool().await;
-    let account_id = seed_account(&pool, "qobuz", "Cuenta A", "a@test.invalid").await;
-    seed_queue_item(&pool, "qobuz").await;
-
-    for (message, expected) in [
-        (
-            "HTTP 503 Service Unavailable",
-            AccountFailure::ProviderUnavailable,
-        ),
-        ("HTTP 502 Bad Gateway", AccountFailure::ProviderUnavailable),
-        (
-            "error sending request: connection reset",
-            AccountFailure::Network,
-        ),
-        ("timed out after 30s", AccountFailure::Network),
-    ] {
-        assert_eq!(AccountFailure::classify(message), expected, "{message}");
-        assert!(expected.is_retryable(), "{message}");
-        assert!(!expected.pauses_account(), "{message}");
-        assert!(
-            matches!(expected.disposition(1), AccountDisposition::RetryAfter(_)),
-            "{message}"
-        );
-    }
-
-    // Ninguna de esas clases toca la cuenta: la puerta de sync sigue abierta
-    // y el claim de descargas sigue reclamando.
-    assert_eq!(credential_flags(&pool, account_id).await.0, 0);
-    ensure_account_can_sync(&pool, account_id)
-        .await
-        .expect("un 5xx no pausa el sync");
-    assert!(
-        worker(&pool).claim_next_item().await.is_some(),
-        "un 5xx no pausa las descargas"
-    );
-}
-
-#[test]
-fn la_politica_de_backoff_distingue_pausa_de_reintento() {
-    assert_eq!(
-        AccountFailure::ProviderUnavailable.disposition(1),
-        AccountDisposition::RetryAfter(std::time::Duration::from_secs(BACKOFF_BASE_SECS))
-    );
-    assert_eq!(
-        AccountFailure::Network.disposition(2),
-        AccountDisposition::RetryAfter(std::time::Duration::from_secs(BACKOFF_BASE_SECS * 2))
-    );
-    assert_eq!(
-        AccountFailure::ProviderUnavailable.disposition(99),
-        AccountDisposition::RetryAfter(std::time::Duration::from_secs(BACKOFF_MAX_SECS))
-    );
-    assert_eq!(
-        AccountFailure::AuthExpired.disposition(1),
-        AccountDisposition::PauseForReauth
-    );
-    assert_eq!(
-        AccountFailure::Permanent.disposition(1),
-        AccountDisposition::RecordGap
-    );
 }

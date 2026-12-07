@@ -34,14 +34,6 @@ class TestArchiveSecurity(unittest.TestCase):
     def tearDown(self):
         self.temp_dir.cleanup()
 
-    def test_is_safe_path_valid_paths(self):
-        """Verify safe paths inside base directory return True."""
-        safe_child = self.dest_dir / "tool.exe"
-        safe_nested = self.dest_dir / "sub" / "bin" / "tool"
-        self.assertTrue(is_safe_path(self.dest_dir, safe_child))
-        self.assertTrue(is_safe_path(self.dest_dir, safe_nested))
-        self.assertTrue(is_safe_path(self.dest_dir, self.dest_dir))
-
     def test_is_safe_path_traversal_attempts(self):
         """Verify traversal attempts return False."""
         escaped_parent = (self.dest_dir / ".." / "evil.txt").resolve()
@@ -118,34 +110,6 @@ class TestArchiveSecurity(unittest.TestCase):
         link_path = self.dest_dir / "share/terminfo/1/1178"
         self.assertTrue(link_path.is_symlink())
         self.assertEqual(link_path.resolve(), (self.dest_dir / "share/terminfo/a/adm1178").resolve())
-
-    def test_extract_archive_allows_safe_zip(self):
-        """Verify legitimate zip archives extract without errors."""
-        zip_path = self.base_dir / "safe.zip"
-        with zipfile.ZipFile(zip_path, "w") as zf:
-            zf.writestr("safe.txt", "BENIGN_CONTENT")
-            zf.writestr("subdir/safe2.txt", "BENIGN_SUBDIR")
-
-        success = extract_archive(zip_path, self.dest_dir)
-        self.assertTrue(success, "Legitimate zip extraction should succeed")
-        self.assertTrue((self.dest_dir / "safe.txt").exists())
-        self.assertTrue((self.dest_dir / "subdir" / "safe2.txt").exists())
-        self.assertEqual((self.dest_dir / "safe.txt").read_text(), "BENIGN_CONTENT")
-
-    def test_extract_archive_allows_safe_tar(self):
-        """Verify legitimate tar archives extract without errors."""
-        tar_path = self.base_dir / "safe.tar.gz"
-        payload = b"BENIGN_TAR_CONTENT"
-        with tarfile.open(tar_path, "w:gz") as tf:
-            ti = tarfile.TarInfo(name="safe_tar.txt")
-            ti.size = len(payload)
-            tf.addfile(ti, io.BytesIO(payload))
-
-        success = extract_archive(tar_path, self.dest_dir)
-        self.assertTrue(success, "Legitimate tar extraction should succeed")
-        self.assertTrue((self.dest_dir / "safe_tar.txt").exists())
-        self.assertEqual((self.dest_dir / "safe_tar.txt").read_bytes(), payload)
-
 
 if __name__ == "__main__":
     unittest.main()

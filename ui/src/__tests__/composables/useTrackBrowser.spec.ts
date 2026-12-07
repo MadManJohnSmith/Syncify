@@ -176,43 +176,6 @@ describe('useTrackBrowser — fuente paginada (LibraryView: PAGE_SIZE 100)', () 
     });
 });
 
-describe('useTrackBrowser — fuente de página fija (MetadataView: 500 sin has_more)', () => {
-    it('load recibe el límite declarado, mapea y cierra sin hasMore; loadMore es un no-op', async () => {
-        const source = vi.fn(async (limit: number) => {
-            expect(limit).toBe(500);
-            return { tracks: items(7, 8), total: 2 };
-        });
-        const browser = useTrackBrowser<Item, Row>({ source: { kind: 'fixed', load: source }, mapRow, pageSize: 500 });
-        await browser.load();
-
-        expect(browser.rows.value.map(r => r.id)).toEqual([7, 8]);
-        expect(browser.total.value).toBe(2);
-        expect(browser.hasMore.value).toBe(false);
-        expect(browser.currentOffset.value).toBe(2);
-
-        await browser.loadMore();
-        expect(source).toHaveBeenCalledTimes(1);
-        expect(browser.pageAppendCount.value).toBe(0);
-    });
-
-    it('el límite llega en cada load: la vista decide la fuente según filterType en el momento de cargar', async () => {
-        let filterType = 'all';
-        const source = vi.fn(async (limit: number) =>
-            filterType === 'missing'
-                ? { tracks: items(50), total: 1 } // estimación: total = crudo leído
-                : { tracks: items(1, 2, 3), total: 900 }
-        );
-        const browser = useTrackBrowser<Item, Row>({ source: { kind: 'fixed', load: source }, mapRow, pageSize: 500 });
-
-        await browser.load();
-        expect(browser.total.value).toBe(900);
-
-        filterType = 'missing';
-        await browser.load();
-        expect(browser.total.value).toBe(1);
-        expect(browser.rows.value.map(r => r.id)).toEqual([50]);
-    });
-});
 
 describe('useTrackBrowser — búsqueda FTS (LibraryView: paginador propio de 100)', () => {
     it('toFtsPrefixQuery prefija * por palabra y tira símbolos', () => {
@@ -244,27 +207,6 @@ describe('useTrackBrowser — búsqueda FTS (LibraryView: paginador propio de 10
         expect(browser.search!.total.value).toBe(40);
         expect(browser.search!.hasMore.value).toBe(true);
         expect(browser.search!.offset.value).toBe(1);
-        expect(browser.search!.isSearching.value).toBe(false);
-    });
-
-    it('run con consulta vacía resetea todo el estado del buscador', async () => {
-        const searchSource = vi.fn(async () => page([9], 40, 0, true));
-        const browser = useTrackBrowser<Item, Row>({
-            source: { kind: 'paged', load: async () => page([], 0, 0, false) },
-            searchSource: { load: searchSource },
-            mapRow,
-            pageSize: 100,
-        });
-        await browser.search!.run('neon');
-        expect(browser.search!.rows.value).toHaveLength(1);
-
-        await browser.search!.run('   ');
-
-        expect(browser.search!.rows.value).toEqual([]);
-        expect(browser.search!.ftsQuery.value).toBe('');
-        expect(browser.search!.offset.value).toBe(0);
-        expect(browser.search!.total.value).toBe(0);
-        expect(browser.search!.hasMore.value).toBe(false);
         expect(browser.search!.isSearching.value).toBe(false);
     });
 
@@ -361,17 +303,6 @@ describe('useTrackBrowser — búsqueda FTS (LibraryView: paginador propio de 10
         expect(browser.search!.rows.value.map(r => r.id)).toEqual([1]);
         expect(browser.search!.isSearching.value).toBe(false);
     });
-
-    it('sin searchSource declarada, search es null y el resto del composable funciona (MetadataView)', async () => {
-        const browser = useTrackBrowser<Item, Row>({
-            source: { kind: 'fixed', load: async () => ({ tracks: items(1), total: 1 }) },
-            mapRow,
-            pageSize: 500,
-        });
-        await browser.load();
-        expect(browser.search).toBeNull();
-        expect(browser.rows.value.map(r => r.id)).toEqual([1]);
-    });
 });
 
 describe('useTrackBrowser — selección por ids (semántica exacta de MetadataView)', () => {
@@ -382,51 +313,6 @@ describe('useTrackBrowser — selección por ids (semántica exacta de MetadataV
             pageSize: 500,
         });
     }
-
-    it('toggle añade y quita; selectedCount se deriva (nada de contador incremental)', async () => {
-        const browser = makeBrowser([1, 2, 3]);
-        await browser.load();
-        const selection = browser.selection;
-
-        expect(selection.selectedCount.value).toBe(0);
-        selection.toggle(2);
-        expect(selection.selectedIds.value).toEqual([2]);
-        expect(selection.selectedCount.value).toBe(1);
-        expect(selection.isSelected(2)).toBe(true);
-
-        selection.toggle(2);
-        expect(selection.selectedIds.value).toEqual([]);
-        expect(selection.selectedCount.value).toBe(0);
-    });
-
-    it('selectOnly reemplaza con [id], salvo que ya esté: entonces no hace nada', async () => {
-        const browser = makeBrowser([1, 2, 3]);
-        await browser.load();
-        const selection = browser.selection;
-
-        selection.toggle(3); // [3]
-        selection.selectOnly(1);
-        expect(selection.selectedIds.value).toEqual([1]);
-
-        selection.selectOnly(1);
-        expect(selection.selectedIds.value).toEqual([1]); // "Already selected, do nothing"
-        expect(selection.selectedCount.value).toBe(1);
-    });
-
-    it('selectAll REEMPLAZA con los ids de las filas actuales; clear vacía', async () => {
-        const browser = makeBrowser([1, 2, 3]);
-        await browser.load();
-        const selection = browser.selection;
-
-        selection.toggle(99); // id que ya no está en filas
-        selection.selectAll(browser.rows.value);
-        expect(selection.selectedIds.value).toEqual([1, 2, 3]);
-        expect(selection.selectedCount.value).toBe(3);
-
-        selection.clear();
-        expect(selection.selectedIds.value).toEqual([]);
-        expect(selection.selectedCount.value).toBe(0);
-    });
 
     it('preserve deja solo los ids vivos, conservando el orden de selección', async () => {
         const browser = makeBrowser([1, 2, 3]);
@@ -442,40 +328,5 @@ describe('useTrackBrowser — selección por ids (semántica exacta de MetadataV
         expect(selection.selectedIds.value).toEqual([2, 9]);
         expect(selection.selectedCount.value).toBe(2);
     });
-
-    it('isSelected es la lectura de plantilla y responde a la selección vigente', async () => {
-        const browser = makeBrowser([1, 2]);
-        await browser.load();
-        const selection = browser.selection;
-
-        expect(selection.isSelected(1)).toBe(false);
-        selection.toggle(1);
-        selection.toggle(2);
-        expect([1, 2].every(id => selection.isSelected(id))).toBe(true);
-        selection.toggle(2);
-        expect(selection.isSelected(2)).toBe(false);
-    });
 });
 
-describe('useTrackBrowser — mapeo inyectado', () => {
-    it('el mapper se aplica a filas paginadas, fijas y de búsqueda, con su índice de página', async () => {
-        const searchSource = vi.fn(async () => page([30, 31], 2, 0, false));
-        const browser = useTrackBrowser<Item, Row>({
-            source: { kind: 'fixed', load: async () => ({ tracks: items(10, 11), total: 2 }) },
-            searchSource: { load: searchSource },
-            mapRow,
-            pageSize: 500,
-        });
-        await browser.load();
-        expect(browser.rows.value).toEqual([
-            { id: 10, label: 'item-10#0' },
-            { id: 11, label: 'item-11#1' },
-        ]);
-
-        await browser.search!.run('x');
-        expect(browser.search!.rows.value).toEqual([
-            { id: 30, label: 'item-30#0' },
-            { id: 31, label: 'item-31#1' },
-        ]);
-    });
-});

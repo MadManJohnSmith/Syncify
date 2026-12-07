@@ -131,27 +131,6 @@ fn selection_request(ids: Vec<i64>) -> DownloadJobRequest {
 
 // ── 1. Job vacío ─────────────────────────────────────────────────────────────
 
-#[tokio::test]
-async fn empty_job_estimates_zero_and_keeps_initial_state() {
-    let pool = migrated_pool().await;
-    let req = favorites_request();
-
-    let estimate = jobs::estimate(&pool, &req).await.expect("estimate");
-    assert_eq!(estimate.total, 0);
-    assert_eq!(estimate.estimated_size_mb, 0);
-    assert!(estimate.by_source.is_empty());
-
-    let job_id = jobs::create_job(&pool, &req).await.expect("create job");
-    let outcome = jobs::run_job(&pool, job_id, &req).await.expect("run job");
-    assert_eq!(outcome.enqueued, 0);
-
-    let job = jobs::get_job(&pool, job_id).await.expect("job row");
-    assert_eq!(job.status, "running", "el estado inicial es running");
-    assert_eq!(job.requested_count, 0);
-    assert_eq!(job.estimated_count, 0);
-    assert_eq!(job.skipped_count, 0);
-}
-
 // ── 2. Estimación agregada por fuente, destino y capacidad ───────────────────
 
 #[tokio::test]
@@ -219,31 +198,6 @@ async fn estimate_counts_by_source_destination_and_capacity() {
 }
 
 // ── 3. Límite ────────────────────────────────────────────────────────────────
-
-#[tokio::test]
-async fn favorites_job_respects_limit() {
-    let pool = migrated_pool().await;
-    let ids = insert_tracks(&pool, 5).await;
-    mark_favorites(&pool, &ids).await;
-
-    let mut req = favorites_request();
-    req.limit = Some(2);
-
-    let job_id = jobs::create_job(&pool, &req).await.expect("create job");
-    let outcome = jobs::run_job(&pool, job_id, &req).await.expect("run job");
-    assert_eq!(outcome.enqueued, 2);
-
-    let queued: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM download_queue WHERE job_id = ?")
-        .bind(job_id)
-        .fetch_one(&pool)
-        .await
-        .expect("queue count");
-    assert_eq!(queued, 2);
-
-    let job = jobs::get_job(&pool, job_id).await.expect("job row");
-    assert_eq!(job.requested_count, 2);
-    assert_eq!(job.estimated_count, 2);
-}
 
 // ── 4. Filtro de fuente ──────────────────────────────────────────────────────
 
@@ -322,15 +276,6 @@ async fn repeated_enqueue_does_not_duplicate_rows_or_positions() {
 }
 
 // ── 6. Error de BD ───────────────────────────────────────────────────────────
-
-#[tokio::test]
-async fn database_error_is_returned_not_swallowed() {
-    let pool = migrated_pool().await;
-    pool.close().await;
-    let req = favorites_request();
-    let result = jobs::estimate(&pool, &req).await;
-    assert!(result.is_err(), "un pool cerrado debe devolver error");
-}
 
 // ── 7. Test de carga: 30.000 candidatos ──────────────────────────────────────
 

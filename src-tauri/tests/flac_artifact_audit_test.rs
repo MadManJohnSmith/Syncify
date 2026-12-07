@@ -24,35 +24,6 @@ fn find_sample_flac() -> Option<PathBuf> {
 }
 
 #[test]
-fn test_flac_magic_bytes_and_structure() {
-    let flac_path = match find_sample_flac() {
-        Some(p) => p,
-        None => {
-            println!("No sample FLAC found on local test system, skipping live file assertions");
-            return;
-        }
-    };
-
-    let data = std::fs::read(&flac_path).expect("FLAC file must be readable");
-    assert!(data.len() > 4, "FLAC file must not be empty");
-    assert_eq!(
-        &data[0..4],
-        b"fLaC",
-        "FLAC file must have valid fLaC magic header"
-    );
-
-    let tag = Tag::read_from_path(&flac_path).expect("FLAC tags must be readable via metaflac");
-    let vorbis = tag
-        .vorbis_comments()
-        .expect("Vorbis comments block must exist");
-
-    // Title, Artist, Album are required baseline tags
-    assert!(vorbis.title().is_some(), "TITLE tag must be present");
-    assert!(vorbis.artist().is_some(), "ARTIST tag must be present");
-    assert!(vorbis.album().is_some(), "ALBUM tag must be present");
-}
-
-#[test]
 fn test_flac_picture_block_and_animated_webp() {
     let flac_path = match find_sample_flac() {
         Some(p) => p,

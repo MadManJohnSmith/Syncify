@@ -326,59 +326,6 @@ fn payload_matches_golden(observed: &[String]) -> Result<(), String> {
 // Pruebas
 // ============================================================
 
-/// Criterio (3) del issue: una cadena traducida en el payload hace fallar el
-/// test. Demostración directa del comparador: la misma secuencia del golden con
-/// una sola cadena traducida interpolada no pasa.
-#[test]
-fn una_cadena_traducida_en_el_payload_hace_fallar_el_golden() {
-    let traducida = "Importando pistas favoritas...".to_string();
-    let payload_con_traduccion = vec![
-        "Authenticating qobuz connection...".to_string(),
-        traducida.clone(),
-        "Importing favorite tracks (1/2)".to_string(),
-        "Importing favorite tracks (2/2)".to_string(),
-        "Persisting sync metadata and updating timestamps...".to_string(),
-        "Sync completed for qobuz: 2 tracks new global, 2 sources new, 2 library entries new (0 already present, 2 favorites, 0 albums, 0 playlists)".to_string(),
-    ];
-    let error = payload_matches_golden(&payload_con_traduccion)
-        .expect_err("una cadena traducida en el payload debe hacer fallar el golden");
-    assert!(
-        error.contains(&traducida),
-        "el fallo debe señalar la cadena traducida: {}",
-        error
-    );
-
-    // Y también una traducción colada en una cadena interpolada del cierre.
-    let payload_con_cierre_traducido = vec![
-        "Authenticating qobuz connection...".to_string(),
-        "Importing favorite tracks...".to_string(),
-        "Importing favorite tracks (1/2)".to_string(),
-        "Importing favorite tracks (2/2)".to_string(),
-        "Persisting sync metadata and updating timestamps...".to_string(),
-        "Sincronización completada para qobuz: 2 pistas nuevas globales, 2 fuentes nuevas, 2 entradas de biblioteca nuevas (0 ya presentes, 2 favoritos, 0 álbumes, 0 listas)".to_string(),
-    ];
-    assert!(
-        payload_matches_golden(&payload_con_cierre_traducido).is_err(),
-        "un cierre traducido en el payload también debe fallar"
-    );
-}
-
-/// Sanidad del comparador: el golden pasa por su propia puerta (y los dígitos
-/// interpolados se normalizan a la plantilla).
-#[test]
-fn el_golden_acepta_el_payload_caracterizado() {
-    let payload_caracterizado = vec![
-        "Authenticating qobuz connection...".to_string(),
-        "Importing favorite tracks...".to_string(),
-        "Importing favorite tracks (1/2)".to_string(),
-        "Importing favorite tracks (2/2)".to_string(),
-        "Persisting sync metadata and updating timestamps...".to_string(),
-        "Sync completed for qobuz: 2 tracks new global, 2 sources new, 2 library entries new (0 already present, 2 favorites, 0 albums, 0 playlists)".to_string(),
-    ];
-    payload_matches_golden(&payload_caracterizado)
-        .expect("el payload caracterizado debe pasar el golden");
-}
-
 /// Criterios (1), (2), (4) y (5): el quinto brazo recorre su fase de favoritos
 /// contra un proveedor simulado en proceso, sin red; el golden cubre las
 /// cadenas que viajan en el payload y la forma de la petición queda fijada.

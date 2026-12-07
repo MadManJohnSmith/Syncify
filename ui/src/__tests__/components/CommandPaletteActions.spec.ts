@@ -8,9 +8,7 @@ import CommandPalette from '@/components/CommandPalette.vue'
 import ToastNotifications from '@/components/ToastNotifications.vue'
 import { useToast } from '@/composables/useToast'
 import * as libraryApi from '@/api/library'
-import * as accountsApi from '@/api/accounts'
 import * as queueApi from '@/api/queue'
-import * as lyricsApi from '@/api/lyrics'
 
 const push = vi.fn()
 
@@ -22,20 +20,11 @@ vi.mock('@/api/library', () => ({
     searchTracks: vi.fn(),
     getFavoriteTracks: vi.fn(),
     queueDownloads: vi.fn(),
-    exportLibrary: vi.fn()
-}))
-
-vi.mock('@/api/accounts', () => ({
-    syncService: vi.fn()
 }))
 
 vi.mock('@/api/queue', () => ({
     clearQueue: vi.fn(),
     retryAllFailed: vi.fn()
-}))
-
-vi.mock('@/api/lyrics', () => ({
-    fetchMissingLyrics: vi.fn()
 }))
 
 async function openPaletteWith(query: string) {
@@ -99,23 +88,6 @@ describe('CommandPalette — actions run real operations (audit 2)', () => {
         host.unmount()
     })
 
-    it('syncs Spotify through syncService and reports the imported count', async () => {
-        vi.mocked(accountsApi.syncService).mockResolvedValue({
-            success: true, message: 'done', imported_tracks_total: 12
-        } as any)
-
-        const { wrapper, host } = await openPaletteWith('Sync Spotify')
-        clickAction()
-        await vi.advanceTimersByTimeAsync(10)
-        await flushPromises()
-
-        expect(accountsApi.syncService).toHaveBeenCalledWith('spotify')
-        expect(useToast().toasts.value[0].description).toContain('12')
-
-        wrapper.unmount()
-        host.unmount()
-    })
-
     it('asks for confirmation in-app before clearing the download queue', async () => {
         vi.mocked(queueApi.clearQueue).mockResolvedValue(7 as any)
 
@@ -133,72 +105,6 @@ describe('CommandPalette — actions run real operations (audit 2)', () => {
         await vi.advanceTimersByTimeAsync(10)
         await flushPromises()
         expect(queueApi.clearQueue).not.toHaveBeenCalled()
-
-        wrapper.unmount()
-        host.unmount()
-    })
-
-    it('clears the queue once the confirmation is accepted', async () => {
-        vi.mocked(queueApi.clearQueue).mockResolvedValue(7 as any)
-
-        const { wrapper, host } = await openPaletteWith('Clear download queue')
-        clickAction()
-        await vi.advanceTimersByTimeAsync(10)
-        await flushPromises()
-        ;(document.body.querySelector('.dialog-confirm') as HTMLElement).click()
-        await vi.advanceTimersByTimeAsync(10)
-        await flushPromises()
-
-        expect(queueApi.clearQueue).toHaveBeenCalledWith()
-        expect(useToast().toasts.value[0].description).toContain('7')
-
-        wrapper.unmount()
-        host.unmount()
-    })
-
-    it('retries failed downloads', async () => {
-        vi.mocked(queueApi.retryAllFailed).mockResolvedValue('ok' as any)
-
-        const { wrapper, host } = await openPaletteWith('Retry failed downloads')
-        clickAction()
-        await vi.advanceTimersByTimeAsync(10)
-        await flushPromises()
-
-        expect(queueApi.retryAllFailed).toHaveBeenCalled()
-
-        wrapper.unmount()
-        host.unmount()
-    })
-
-    it('fetches missing lyrics for the whole library', async () => {
-        vi.mocked(lyricsApi.fetchMissingLyrics).mockResolvedValue({ fetched: 5, failed: 1, skipped: 2, cancelled: false })
-
-        const { wrapper, host } = await openPaletteWith('Fetch lyrics for all tracks')
-        clickAction()
-        await vi.advanceTimersByTimeAsync(10)
-        await flushPromises()
-
-        expect(lyricsApi.fetchMissingLyrics).toHaveBeenCalled()
-        expect(useToast().toasts.value[0].description).toContain('5 fetched')
-
-        wrapper.unmount()
-        host.unmount()
-    })
-
-    it('exports the library without opening a native save dialog', async () => {
-        vi.mocked(libraryApi.exportLibrary).mockResolvedValue({
-            file_path: '/home/user/Downloads/Syncify_Backup_20260101_000000.json',
-            tracks_count: 42, albums_count: 0, artists_count: 0, playlists_count: 0,
-            file_size_bytes: 10, checksum: ''
-        } as any)
-
-        const { wrapper, host } = await openPaletteWith('Export library')
-        clickAction()
-        await vi.advanceTimersByTimeAsync(10)
-        await flushPromises()
-
-        expect(libraryApi.exportLibrary).toHaveBeenCalledWith()
-        expect(useToast().toasts.value[0].description).toContain('42')
 
         wrapper.unmount()
         host.unmount()

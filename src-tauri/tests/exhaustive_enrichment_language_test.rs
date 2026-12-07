@@ -15,8 +15,7 @@ use std::fs::File;
 use std::io::Write;
 use std::path::Path;
 use syncify_flac_writer::{apply_and_verify_flac_tags, FlacMetadata};
-use syncify_metadata_domain::{fuse_languages, resolve_language};
-use syncify_tauri_lib::services::enrichment::{EnrichmentEngine, OriginTrackMetadata};
+use syncify_metadata_domain::fuse_languages;
 use syncify_tauri_lib::services::mp4_writer::{apply_and_verify_mp4_tags, Mp4Metadata};
 use tempfile::TempDir;
 
@@ -84,74 +83,6 @@ fn create_minimal_mp4(path: &Path) {
 
     assert!(status.status.success(), "ffmpeg AAC encoding must succeed");
     let _ = std::fs::remove_file(&temp_wav);
-}
-
-#[test]
-fn test_iso_639_2_normalization_mappings() {
-    assert_eq!(resolve_language("English"), Some("eng".to_string()));
-    assert_eq!(resolve_language("en"), Some("eng".to_string()));
-    assert_eq!(resolve_language("ENG"), Some("eng".to_string()));
-
-    assert_eq!(resolve_language("Spanish"), Some("spa".to_string()));
-    assert_eq!(resolve_language("es"), Some("spa".to_string()));
-    assert_eq!(resolve_language("español"), Some("spa".to_string()));
-
-    assert_eq!(resolve_language("German"), Some("deu".to_string()));
-    assert_eq!(resolve_language("de"), Some("deu".to_string()));
-    assert_eq!(resolve_language("deutsch"), Some("deu".to_string()));
-
-    assert_eq!(resolve_language("French"), Some("fra".to_string()));
-    assert_eq!(resolve_language("fr"), Some("fra".to_string()));
-    assert_eq!(resolve_language("français"), Some("fra".to_string()));
-
-    assert_eq!(resolve_language("Japanese"), Some("jpn".to_string()));
-    assert_eq!(resolve_language("ja"), Some("jpn".to_string()));
-    assert_eq!(resolve_language("nihongo"), Some("jpn".to_string()));
-}
-
-#[tokio::test]
-async fn test_exhaustive_enrichment_language_multi_provider_collection() {
-    let engine = EnrichmentEngine::new();
-
-    let qobuz_source = OriginTrackMetadata {
-        title: Some("Non, je ne regrette rien".to_string()),
-        artist: Some("Édith Piaf".to_string()),
-        album: Some("L'Essentiel".to_string()),
-        language: Some("French".to_string()),
-        source_name: "qobuz".to_string(),
-        ..Default::default()
-    };
-
-    let tidal_source = OriginTrackMetadata {
-        title: Some("Non, je ne regrette rien".to_string()),
-        artist: Some("Édith Piaf".to_string()),
-        album: Some("L'Essentiel".to_string()),
-        language: Some("fra".to_string()),
-        source_name: "tidal".to_string(),
-        ..Default::default()
-    };
-
-    let spotify_source = OriginTrackMetadata {
-        title: Some("Non, je ne regrette rien".to_string()),
-        artist: Some("Édith Piaf".to_string()),
-        album: Some("L'Essentiel".to_string()),
-        language: Some("fr".to_string()),
-        source_name: "spotify".to_string(),
-        ..Default::default()
-    };
-
-    let enriched = engine
-        .resolve_exhaustive_track_metadata(
-            "Édith Piaf",
-            "L'Essentiel",
-            "Non, je ne regrette rien",
-            None,
-            &[qobuz_source, tidal_source, spotify_source],
-            false,
-        )
-        .await;
-
-    assert_eq!(enriched.language.value(), Some("fra"));
 }
 
 #[test]

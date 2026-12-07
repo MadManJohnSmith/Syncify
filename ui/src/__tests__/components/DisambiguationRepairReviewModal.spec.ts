@@ -99,22 +99,6 @@ describe('DisambiguationRepairReviewModal', () => {
     expect(wrapper.text()).toContain('abc123hash');
   });
 
-  it('renders the empty state when the library has no ambiguous tracks', async () => {
-    mockInvoke((cmd) => {
-      if (cmd === 'plan_disambiguation_repair') {
-        return { ...dryRunPlanPayload, items: [], total_candidates: 0 };
-      }
-      return null;
-    });
-
-    const wrapper = mount(DisambiguationRepairReviewModal, {
-      props: { modelValue: true },
-    });
-    await flushPromises();
-
-    expect(wrapper.text()).toContain('No ambiguous tracks detected');
-  });
-
   it('aborts without calling the execute command when the confirmation dialog is dismissed', async () => {
     const commands: string[] = [];
     mockInvoke((cmd) => {

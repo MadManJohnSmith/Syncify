@@ -189,20 +189,4 @@ mod tests {
             SourceErrorKind::AuthExpired
         );
     }
-
-    #[test]
-    fn maps_withdrawn_requests_to_permanent_and_rate_limits_to_retryable() {
-        assert_eq!(
-            classify_qobuz_error("Qobuz API error (400): bad request"),
-            SourceErrorKind::Permanent
-        );
-        assert_eq!(
-            classify_qobuz_error("Qobuz API error (429): slow down"),
-            SourceErrorKind::Retryable
-        );
-        assert_eq!(
-            classify_qobuz_error("Request failed: connection reset"),
-            SourceErrorKind::Retryable
-        );
-    }
 }

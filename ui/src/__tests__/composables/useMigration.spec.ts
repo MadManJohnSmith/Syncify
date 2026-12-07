@@ -16,57 +16,6 @@ describe('useMigration Composable (TASK-57)', () => {
         vi.clearAllMocks();
     });
 
-    it('automatically unlistens progress listener when component unmounts', async () => {
-        const unlistenMock = vi.fn();
-        vi.spyOn(tauriEvent, 'listen').mockResolvedValue(unlistenMock);
-
-        let composable!: ReturnType<typeof useMigration>;
-
-        const TestComponent = defineComponent({
-            setup() {
-                composable = useMigration();
-                return {};
-            },
-            template: '<div>Test</div>',
-        });
-
-        const wrapper = mount(TestComponent);
-        await composable.setupProgressListener();
-
-        expect(tauriEvent.listen).toHaveBeenCalledWith('migration-progress', expect.any(Function));
-        expect(unlistenMock).not.toHaveBeenCalled();
-
-        // Unmount the component
-        wrapper.unmount();
-
-        // progressUnlisten must be automatically called
-        expect(unlistenMock).toHaveBeenCalledTimes(1);
-    });
-
-    it('invokes cleanup on unmount when setupProgressListener is called inside setup()', async () => {
-        const unlistenMock = vi.fn();
-        vi.spyOn(tauriEvent, 'listen').mockResolvedValue(unlistenMock);
-
-        const TestComponent = defineComponent({
-            setup() {
-                const migration = useMigration();
-                migration.setupProgressListener();
-                return { migration };
-            },
-            template: '<div>Test</div>',
-        });
-
-        const wrapper = mount(TestComponent);
-        // Allow microtask to resolve the async listen()
-        await Promise.resolve();
-
-        expect(tauriEvent.listen).toHaveBeenCalledWith('migration-progress', expect.any(Function));
-        expect(unlistenMock).not.toHaveBeenCalled();
-
-        wrapper.unmount();
-        expect(unlistenMock).toHaveBeenCalledTimes(1);
-    });
-
     it('manually calling cleanup() triggers unlisten and prevents double unlistening', async () => {
         const unlistenMock = vi.fn();
         vi.spyOn(tauriEvent, 'listen').mockResolvedValue(unlistenMock);

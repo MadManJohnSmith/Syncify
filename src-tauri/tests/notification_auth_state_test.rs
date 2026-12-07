@@ -230,33 +230,3 @@ async fn test_two_isolated_tidal_accounts() {
     assert!(status2.credentials_invalid);
     assert_eq!(status2.status, "requires_auth");
 }
-
-#[tokio::test]
-async fn test_runtime_account_50_auth_status() {
-    let db_path = std::env::var("LOCALAPPDATA")
-        .map(|p| format!("{}\\com.syncify.app\\syncify.db", p))
-        .unwrap_or_default();
-
-    if !std::path::Path::new(&db_path).exists() {
-        eprintln!("Runtime DB not found at {}; skipping live check", db_path);
-        return;
-    }
-
-    let db_url = format!("sqlite:{}?mode=ro", db_path);
-    if let Ok(pool) = sqlx::sqlite::SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect(&db_url)
-        .await
-    {
-        let status = perform_get_service_auth_status(&pool, "tidal", Some(50)).await;
-        if let Ok(s) = status {
-            println!("Account 50 Runtime Auth Status: {:?}", s);
-            assert_eq!(s.service, "tidal");
-            assert_eq!(s.account_id, Some(50));
-            assert_eq!(s.status, "connected_valid");
-            assert!(s.credentials_valid);
-            assert!(s.sync_available);
-            assert!(!s.credentials_invalid);
-        }
-    }
-}

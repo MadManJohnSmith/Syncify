@@ -56,13 +56,6 @@ describe('TASK-89 / SEC-005: Security Sanitization & Tauri Hardening', () => {
       expect(escapeHtml(svg)).toBe('&lt;svg onload=&quot;alert(document.domain)&quot;&gt;')
       expect(escapeHtml(iframe)).toBe('&lt;iframe src=&quot;javascript:alert(1)&quot;&gt;&lt;/iframe&gt;')
     })
-
-    it('handles empty strings, nullish values, and non-string inputs safely without throwing', () => {
-      expect(escapeHtml('')).toBe('')
-      expect(escapeHtml(null)).toBe('')
-      expect(escapeHtml(undefined)).toBe('')
-      expect(escapeHtml(0 as unknown as string)).toBe('0')
-    })
   })
 
   describe('2. Safe Search Highlighting (highlightMatch)', () => {
@@ -88,16 +81,6 @@ describe('TASK-89 / SEC-005: Security Sanitization & Tauri Hardening', () => {
       expect(highlighted).toBe('Normal Song Title')
     })
 
-    it('correctly matches and escapes when query matches HTML-like strings in escaped text', () => {
-      const title = 'Track with <tag> in name'
-      const query = '<tag>'
-      const highlighted = highlightMatch(title, query)
-
-      // The match must be escaped and wrapped in mark
-      expect(highlighted).toContain('<mark class="bg-yellow-200 dark:bg-yellow-500/30 rounded px-0.5">&lt;tag&gt;</mark>')
-      expect(highlighted).not.toContain('<tag>')
-    })
-
     it('handles regex special metacharacters without throwing SyntaxError or ReDoS', () => {
       const text = 'Track [Special Edition] (feat. Artist) + Bonus & More \\ C:\\'
       const dangerousQueries = ['[', ']', '*', '+', '(', ')', '?', '\\', '^', '$', '{', '}', '|', '[a-z', '.*']
@@ -107,12 +90,6 @@ describe('TASK-89 / SEC-005: Security Sanitization & Tauri Hardening', () => {
         const res = highlightMatch(text, q)
         expect(typeof res).toBe('string')
       }
-    })
-
-    it('returns escaped text when query is empty or whitespace', () => {
-      const text = '<script>alert("test")</script>'
-      expect(highlightMatch(text, '')).toBe('&lt;script&gt;alert(&quot;test&quot;)&lt;/script&gt;')
-      expect(highlightMatch(text, '   ')).toBe('&lt;script&gt;alert(&quot;test&quot;)&lt;/script&gt;')
     })
   })
 

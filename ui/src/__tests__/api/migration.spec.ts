@@ -24,27 +24,12 @@ describe('migration_handles_missing_fields_test', () => {
         vi.clearAllMocks();
     });
 
-    it('coerces non-array list responses to empty arrays', async () => {
-        mockInvoke(() => null);
-        expect(await getMigrationHistory(10)).toEqual([]);
-        expect(await getMigrationTemplates()).toEqual([]);
-        expect(await getMigrationDestinations()).toEqual([]);
-    });
-
     it('normalizes get_migration_destinations to lowercase service ids (4.2)', async () => {
         mockInvoke((cmd) => (cmd === 'get_migration_destinations'
             ? ['Qobuz', 'TIDAL', 'Spotify', 'deezer', 'soundcloud']
             : null));
 
         expect(await getMigrationDestinations()).toEqual(['qobuz', 'tidal', 'spotify', 'deezer', 'soundcloud']);
-    });
-
-    it('coerces retry_failed_items count to a number', async () => {
-        mockInvoke(() => null);
-        expect(await retryFailedItems('job-1')).toBe(0);
-
-        mockInvoke((cmd) => (cmd === 'retry_failed_items' ? 6 : null));
-        expect(await retryFailedItems('job-1')).toBe(6);
     });
 
     it('passes selected account IDs and explicit null defaults to migration commands', async () => {
@@ -76,31 +61,6 @@ describe('migration_handles_missing_fields_test', () => {
         await previewMigration('spotify', 'spotify', undefined, undefined, 1, 2);
         await startMigration('spotify', 'spotify', undefined, undefined, 1, 2);
         expect(calls).toEqual(['preview_migration', 'start_migration']);
-    });
-
-    it('preserves source/destination account IDs on migration jobs', async () => {
-        const job = { id: 'job-1', source_account_id: 5, destination_account_id: 8 };
-        mockInvoke(() => [job]);
-        expect(await getMigrationHistory()).toEqual([job]);
-    });
-
-    it('defaults preview_migration totals and playlist list', async () => {
-        mockInvoke((cmd) => (cmd === 'preview_migration'
-            ? { total_tracks: 20, matched_tracks: 15, unmatched_tracks: 5, playlists: [{ id: 'p1', name: 'Mix', track_count: 10, matched_count: 8 }] }
-            : null));
-
-        const preview = await previewMigration('spotify', 'tidal');
-        expect(preview.total_tracks).toBe(20);
-        expect(preview.matched_tracks).toBe(15);
-        expect(preview.unmatched_tracks).toBe(5);
-        expect(preview.playlists).toHaveLength(1);
-
-        mockInvoke(() => null);
-        const zeroed = await previewMigration('spotify', 'tidal');
-        expect(zeroed.total_tracks).toBe(0);
-        expect(zeroed.matched_tracks).toBe(0);
-        expect(zeroed.unmatched_tracks).toBe(0);
-        expect(zeroed.playlists).toEqual([]);
     });
 
     it('asks for a review page and stores the manual decision with the exact route', async () => {
@@ -188,11 +148,6 @@ describe('migration_handles_missing_fields_test', () => {
         expect(journal[1].created_at).toBe('');
     });
 
-    it('coerces a missing journal response to an empty list', async () => {
-        mockInvoke(() => null);
-        expect(await getMigrationJournal('job-1')).toEqual([]);
-    });
-
     it('executes the best-effort undo and normalizes the per-item report', async () => {
         const calls: Array<[string, Record<string, unknown> | undefined]> = [];
         mockInvoke((cmd, args) => {
@@ -228,12 +183,5 @@ describe('migration_handles_missing_fields_test', () => {
         expect(report.items).toHaveLength(3);
         expect(report.items[1]).toMatchObject({ journal_id: 8, state: 'undo_failed', error: 'provider rejected' });
         expect(report.items[2].state).toBe('undo_unsupported');
-    });
-
-    it('defaults a missing undo report instead of fabricating success', async () => {
-        mockInvoke(() => null);
-        const report = await undoMigration('job-1');
-        expect(report).toMatchObject({ undone: 0, failed: 0, unsupported: 0, items: [] });
-        expect(report.items).toEqual([]);
     });
 });

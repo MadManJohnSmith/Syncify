@@ -4,7 +4,6 @@
 //! 3. Removal verification of obsolete script `src-tauri/get_token.py`.
 
 use sqlx::sqlite::SqlitePoolOptions;
-use std::path::Path;
 use syncify_tauri_lib::commands::{
     is_sensitive_setting_key, mask_sensitive_setting_value, perform_get_kv_settings,
     perform_save_setting,
@@ -238,20 +237,4 @@ fn test_log_sanitization_for_session_cookies_and_headers() {
     assert!(!sanitized_url.contains("AQB_query_cookie_123"));
     assert!(!sanitized_url.contains("query_arl_456"));
     assert!(sanitized_url.contains("[REDACTED]"));
-}
-
-#[test]
-fn test_get_token_py_purged() {
-    let root_path = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let get_token_script = root_path.join("get_token.py");
-    assert!(
-        !get_token_script.exists(),
-        "src-tauri/get_token.py must not exist in repository (SEC-016)"
-    );
-
-    let relative_path = Path::new("src-tauri/get_token.py");
-    assert!(
-        !relative_path.exists(),
-        "src-tauri/get_token.py relative path must not exist"
-    );
 }

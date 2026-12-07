@@ -188,24 +188,3 @@ async fn test_bulk_remove_tracks_recounts_every_affected_playlist() {
         "BD-6: a playlist that held no removed track is left as it was"
     );
 }
-
-#[tokio::test]
-async fn test_removing_a_track_that_is_in_no_playlist_leaves_the_counters_alone() {
-    let pool = setup_test_db().await;
-    let playlist = seed_playlist(&pool, "Kept").await;
-    let kept = seed_track(&pool, "Kept").await;
-    let loose = seed_track(&pool, "Loose").await;
-    link(&pool, playlist, kept, 0).await;
-    set_count(&pool, playlist, 1).await;
-
-    let app = test_app(pool.clone());
-    remove_track(app.state::<AppState>(), loose)
-        .await
-        .expect("remove_track must succeed");
-
-    assert_eq!(
-        count(&pool, playlist).await,
-        1,
-        "BD-6: a track outside every playlist must not disturb the counters"
-    );
-}

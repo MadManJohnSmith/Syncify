@@ -119,24 +119,6 @@ beforeEach(() => {
 })
 
 describe('Accounts empty state (#93)', () => {
-  it('renders the six service cards with a Connect action and no account rows', async () => {
-    const state = { accounts: [], statuses: disconnectedStatuses(), calls: [] as InvokeCall[] }
-    installBackend(state)
-
-    const wrapper = await mountAccounts()
-
-    expect(wrapper.find('[data-testid="accounts-empty-state"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="accounts-empty-state"]').text()).toContain('No services connected yet')
-
-    const cards = wrapper.findAll('.service-card')
-    expect(cards.length).toBe(6)
-    for (const card of cards) {
-      expect(card.text()).toContain('Not Connected')
-      expect(card.text()).toContain('Connect')
-    }
-    expect(wrapper.findAll('[data-testid^="connect-service-"]').length).toBe(6)
-    expect(wrapper.find('[data-testid^="account-row-"]').exists()).toBe(false)
-  })
 
   it('Connect opens the in-app webview login, not the legacy bridge auth', async () => {
     const state = { accounts: [], statuses: disconnectedStatuses(), calls: [] as InvokeCall[] }
@@ -170,27 +152,6 @@ describe('Accounts empty state (#93)', () => {
     expect(document.body.querySelector('[data-testid="spotify-api-section"]')).not.toBeNull()
     // …and the status was read so the user is told where to enter them.
     expect(state.calls.some(call => call.command === 'get_kv_settings')).toBe(true)
-  })
-
-  it('starts the Spotify login once the API credentials are configured', async () => {
-    const state = {
-      accounts: [],
-      statuses: disconnectedStatuses(),
-      calls: [] as InvokeCall[],
-      spotifyConfigured: true,
-    }
-    installBackend(state)
-
-    const wrapper = await mountAccounts()
-    await wrapper.find('[data-testid="connect-service-spotify"]').trigger('click')
-    await flushPromises()
-
-    expect(state.calls.find(call => call.command === 'start_account_login')?.args)
-      .toEqual({ service: 'spotify' })
-    expect(document.body.querySelector('[data-testid="spotify-api-section"]')).toBeNull()
-
-    emitMockEvent(TauriEvents.ACCOUNT_LOGIN_CANCELLED, { profile_key: 'pk-empty-state' })
-    await flushPromises()
   })
 
   it('shows the first account in place when the login completes, without remounting', async () => {

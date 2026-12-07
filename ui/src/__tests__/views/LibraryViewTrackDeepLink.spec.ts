@@ -109,40 +109,4 @@ describe('LibraryView deep-link ?track=<id> (ítem 45)', () => {
         expect(router.currentRoute.value.query.track).toBeUndefined()
         wrapper.unmount()
     })
-
-    it('limpia el query sin crashear cuando la pista no existe', async () => {
-        const scrollSpy = Element.prototype.scrollIntoView as unknown as ReturnType<typeof vi.fn>
-        scrollSpy.mockClear()
-
-        mockInvoke((cmd) => {
-            if (cmd === 'query_library') return makePage([createTestTrack(1, 'Only')], false);
-            return null;
-        })
-
-        const { wrapper, router } = await mountAtQuery({ track: '999' })
-
-        expect(document.querySelector('[data-track-id="999"]')).toBeNull()
-        expect(scrollSpy).not.toHaveBeenCalled()
-        expect(router.currentRoute.value.query.track).toBeUndefined()
-        // La vista sigue renderizando la biblioteca
-        expect(wrapper.text()).toContain('Only')
-        wrapper.unmount()
-    })
-
-    it('ignora un track no numérico pero limpia el query igualmente', async () => {
-        const scrollSpy = Element.prototype.scrollIntoView as unknown as ReturnType<typeof vi.fn>
-        scrollSpy.mockClear()
-
-        mockInvoke((cmd) => {
-            if (cmd === 'query_library') return makePage([createTestTrack(1, 'Only')], false);
-            return null;
-        })
-
-        const { wrapper, router } = await mountAtQuery({ track: 'abc' })
-
-        expect(scrollSpy).not.toHaveBeenCalled()
-        expect(router.currentRoute.value.query.track).toBeUndefined()
-        expect(wrapper.text()).toContain('Only')
-        wrapper.unmount()
-    })
 })

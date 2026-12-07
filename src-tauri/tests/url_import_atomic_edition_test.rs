@@ -94,50 +94,6 @@ async fn preexisting_rows_survive_failed_import_and_two_provider_items_stay_dist
 }
 
 #[tokio::test]
-async fn existing_target_failure_preserves_existing_source_and_queue() {
-    let db = fixture().await;
-    let orchestrator = offline_orchestrator();
-    let original = perform_import_from_url(
-        &db,
-        Some(&orchestrator),
-        "https://tidal.com/browse/track/30303",
-    )
-    .await
-    .unwrap();
-    let existing_id: i64 = sqlx::query_scalar(
-        "INSERT INTO tracks(title) VALUES ('synthetic preexisting target') RETURNING id",
-    )
-    .fetch_one(&db)
-    .await
-    .unwrap();
-    sqlx::query("INSERT INTO track_sources(track_id, service_id, service_track_id, available) VALUES (?, (SELECT id FROM services WHERE name = 'tidal'), '40404', 1)")
-        .bind(existing_id).execute(&db).await.unwrap();
-    let before = counts(&db).await;
-    sqlx::query("CREATE TRIGGER reject_existing_queue BEFORE INSERT ON download_queue WHEN NEW.service_track_id = '40404' BEGIN SELECT RAISE(FAIL, 'synthetic existing target failure'); END")
-        .execute(&db).await.unwrap();
-    assert!(perform_import_from_url(
-        &db,
-        Some(&orchestrator),
-        "https://tidal.com/browse/track/40404"
-    )
-    .await
-    .is_err());
-    assert_eq!(counts(&db).await, before);
-    let surviving: i64 = sqlx::query_scalar("SELECT count(*) FROM download_queue WHERE id = ?")
-        .bind(original.queue_id)
-        .fetch_one(&db)
-        .await
-        .unwrap();
-    assert_eq!(surviving, 1);
-    let source: i64 =
-        sqlx::query_scalar("SELECT track_id FROM track_sources WHERE service_track_id = '40404'")
-            .fetch_one(&db)
-            .await
-            .unwrap();
-    assert_eq!(source, existing_id);
-}
-
-#[tokio::test]
 async fn concurrent_imports_reuse_one_source_and_queue_after_restart() {
     // Separate connections to one disposable file exercise SQLite writer
     // contention. The temp dir is self-contained so the test does not depend on

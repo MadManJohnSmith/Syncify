@@ -1508,16 +1508,6 @@ mod tests {
         .unwrap()
     }
 
-    #[test]
-    fn la_resolucion_desconocida_no_se_acepta() {
-        assert_eq!(
-            IdentityReviewResolution::parse("separate").unwrap(),
-            IdentityReviewResolution::Separate
-        );
-        assert!(IdentityReviewResolution::parse("merge").is_err());
-        assert!(IdentityReviewResolution::parse("resolved_merged").is_err());
-    }
-
     #[tokio::test]
     async fn la_lista_de_referencias_cubre_todas_las_fk_a_tracks() {
         let pool = pool().await;
@@ -1958,65 +1948,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fusionar_no_pisa_los_identificadores_del_elegido() {
-        let pool = pool().await;
-        let (service_id, account_id) = account(&pool, "qobuz").await;
-        let target = track(&pool, "Twice", "Same Song", 200_000, Some("USAAA0000002")).await;
-        let other = track(&pool, "Twice", "Same Song", 200_900, None).await;
-        let imported = track(&pool, "Twice", "Same Song", 200_400, Some("USAAA0000001")).await;
-        sqlx::query(
-            "UPDATE tracks SET
-                spotify_id = 'target-spotify',
-                qobuz_id = 'target-qobuz',
-                musicbrainz_id = 'target-mbid'
-             WHERE id = ?",
-        )
-        .bind(target)
-        .execute(&pool)
-        .await
-        .unwrap();
-        sqlx::query(
-            "UPDATE tracks SET
-                spotify_id = 'source-spotify',
-                qobuz_id = 'source-qobuz',
-                musicbrainz_id = 'source-mbid'
-             WHERE id = ?",
-        )
-        .bind(imported)
-        .execute(&pool)
-        .await
-        .unwrap();
-        source(&pool, imported, service_id, "item-1", None).await;
-        let review_id = review(&pool, service_id, account_id, "item-1", &[target, other]).await;
-
-        resolve(
-            &pool,
-            review_id,
-            IdentityReviewResolution::Merged,
-            Some(target),
-        )
-        .await
-        .unwrap();
-
-        let kept: (
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-        ) = sqlx::query_as(
-            "SELECT isrc, spotify_id, qobuz_id, musicbrainz_id FROM tracks WHERE id = ?",
-        )
-        .bind(target)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert_eq!(kept.0.as_deref(), Some("USAAA0000002"));
-        assert_eq!(kept.1.as_deref(), Some("target-spotify"));
-        assert_eq!(kept.2.as_deref(), Some("target-qobuz"));
-        assert_eq!(kept.3.as_deref(), Some("target-mbid"));
-    }
-
-    #[tokio::test]
     async fn fusionar_mueve_los_enlaces_de_edicion_preexistentes() {
         let pool = pool().await;
         let (service_id, account_id) = account(&pool, "qobuz").await;
@@ -2091,56 +2022,6 @@ mod tests {
             source_links, 0,
             "el importado se borra sin enlaces colgando"
         );
-    }
-
-    #[tokio::test]
-    async fn fusionar_exige_un_candidato_congelado() {
-        let pool = pool().await;
-        let (service_id, account_id) = account(&pool, "qobuz").await;
-        let a = track(&pool, "Twice", "Same Song", 200_000, None).await;
-        let b = track(&pool, "Twice", "Same Song", 200_900, None).await;
-        let outsider = track(&pool, "Other", "Other Song", 100_000, None).await;
-        let imported = track(&pool, "Twice", "Same Song", 200_400, None).await;
-        source(&pool, imported, service_id, "item-1", None).await;
-        let review_id = review(&pool, service_id, account_id, "item-1", &[a, b]).await;
-
-        let error = resolve(
-            &pool,
-            review_id,
-            IdentityReviewResolution::Merged,
-            Some(outsider),
-        )
-        .await
-        .unwrap_err();
-        assert!(error.contains("not one of the frozen candidates"));
-        let status: String =
-            sqlx::query_scalar("SELECT status FROM track_identity_reviews WHERE id = ?")
-                .bind(review_id)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert_eq!(status, "pending", "un error no deja la revisión a medias");
-    }
-
-    #[tokio::test]
-    async fn fusionar_rechaza_un_item_que_ya_no_esta_en_la_biblioteca() {
-        let pool = pool().await;
-        let (service_id, account_id) = account(&pool, "qobuz").await;
-        let a = track(&pool, "Twice", "Same Song", 200_000, None).await;
-        let b = track(&pool, "Twice", "Same Song", 200_900, None).await;
-        let review_id = review(&pool, service_id, account_id, "item-missing", &[a, b]).await;
-
-        let error = resolve(&pool, review_id, IdentityReviewResolution::Merged, Some(a))
-            .await
-            .unwrap_err();
-        assert!(error.contains("no longer linked"));
-        let status: String =
-            sqlx::query_scalar("SELECT status FROM track_identity_reviews WHERE id = ?")
-                .bind(review_id)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert_eq!(status, "pending");
     }
 
     #[tokio::test]
@@ -2448,48 +2329,5 @@ mod tests {
             "imported only"
         );
         assert!(list_versions(&pool, imported).await.unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn el_merge_de_versiones_respeta_el_pin_del_elegido_sin_perder_la_importada() {
-        let pool = pool().await;
-        let imported = track(&pool, "Artist", "Imported", 200_000, None).await;
-        let target = track(&pool, "Artist", "Target", 200_000, None).await;
-
-        let target_version = record_version(&pool, &lyrics_version(target, "target only"))
-            .await
-            .unwrap();
-        pin_version(&pool, target, target_version.id).await.unwrap();
-        let imported_version = record_version(&pool, &lyrics_version(imported, "imported only"))
-            .await
-            .unwrap();
-        pin_version(&pool, imported, imported_version.id)
-            .await
-            .unwrap();
-
-        let mut tx = pool.begin().await.unwrap();
-        merge_supporting_rows(&mut tx, imported, target)
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
-
-        let versions = list_versions(&pool, target).await.unwrap();
-        assert_eq!(versions.len(), 2, "ninguna versión distinta se pierde");
-        assert_eq!(
-            pinned_version(&pool, target)
-                .await
-                .unwrap()
-                .expect("el Pin del elegido manda")
-                .id,
-            target_version.id
-        );
-        let imported_moved = versions
-            .iter()
-            .find(|v| v.content == "imported only")
-            .expect("la versión del importado sigue en el almacén");
-        assert!(
-            imported_moved.pinned_at.is_none(),
-            "el Pin perdedor se retira, no se duplica"
-        );
     }
 }

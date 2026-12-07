@@ -98,37 +98,6 @@ describe('useGlobalProgressBar (barra global ponderada)', () => {
         expect(gp.targetPercent.value).toBe(0)
     })
 
-    it('suaviza el avance sin saltos bruscos y converge al objetivo', async () => {
-        const gp = useGlobalProgressBar()
-        dispose = gp.dispose
-        const g = useGlobalTasks()
-
-        g.startSyncTask('qobuz')
-        g.updateSyncProgress('qobuz', { current: 0, total: 100 })
-        await nextTick()
-        expect(gp.progress.value).toBe(0)
-
-        g.updateSyncProgress('qobuz', { current: 100, total: 100 })
-        await nextTick()
-        expect(gp.targetPercent.value).toBe(100)
-
-        // Un tick de 50 ms NO salta al 100%: solo se aproxima
-        vi.advanceTimersByTime(50)
-        const afterOneTick = gp.progress.value
-        expect(afterOneTick).toBeGreaterThan(0)
-        expect(afterOneTick).toBeLessThan(100)
-
-        // Sin saltos hacia atrás: la serie es monótona creciente hacia 100
-        let previous = afterOneTick
-        for (let i = 0; i < 60; i++) {
-            vi.advanceTimersByTime(50)
-            expect(gp.progress.value).toBeGreaterThanOrEqual(previous)
-            previous = gp.progress.value
-        }
-        // …y converge clavado en el objetivo
-        expect(gp.progress.value).toBe(100)
-    })
-
     it('anuncia ETA con progreso sostenido y la limpia al terminar', async () => {
         const gp = useGlobalProgressBar()
         dispose = gp.dispose

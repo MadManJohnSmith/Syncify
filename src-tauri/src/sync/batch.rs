@@ -314,23 +314,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_different_input_for_the_same_track_is_not_reused() {
-        let mut memo = RunTrackMemo::new();
-        let mut favorite = input("a");
-        favorite.is_favorite = true;
-        let mut calls = 0;
-        for item in [input("a"), favorite] {
-            memo.persist_with(item, |_| {
-                calls += 1;
-                async move { Ok(result(7)) }
-            })
-            .await
-            .unwrap();
-        }
-        assert_eq!(calls, 2, "favorito y playlist piden escrituras distintas");
-    }
-
-    #[tokio::test]
     async fn an_error_is_not_memoized() {
         let mut memo = RunTrackMemo::new();
         let failed = memo

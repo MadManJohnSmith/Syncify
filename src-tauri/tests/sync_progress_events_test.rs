@@ -1,7 +1,7 @@
 use sqlx::sqlite::SqlitePoolOptions;
 use std::sync::{Arc, Mutex};
 use syncify_tauri_lib::commands::{
-    mark_account_credentials_invalid, perform_get_service_auth_status, perform_sync_service,
+    mark_account_credentials_invalid, perform_get_service_auth_status,
     perform_sync_service_with_emitter, ImportPreferences, SyncProgressEmitter, SyncProgressEvent,
 };
 use syncify_tauri_lib::crypto;
@@ -340,17 +340,6 @@ async fn test_etapas_activadas_por_preferencias_and_completion() {
     assert_eq!(last.phase, "completed");
     assert_eq!(last.status, "completed");
     assert_eq!(last.terminal, true);
-}
-
-#[tokio::test]
-async fn test_sync_service_backward_compatibility_delegates_to_perform_sync_service() {
-    let pool = setup_test_db().await;
-
-    // Direct call to perform_sync_service (no emitter) works seamlessly
-    let err = perform_sync_service(&pool, "qobuz", None, None)
-        .await
-        .unwrap_err();
-    assert!(err.starts_with("RequiresAuth:"));
 }
 
 #[tokio::test]

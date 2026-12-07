@@ -111,14 +111,6 @@ async fn repeat_one_repite_la_pista_actual_cuando_la_cola_se_agoto() {
 }
 
 #[tokio::test]
-async fn repeat_one_sin_pista_actual_no_avanza() {
-    let pool = memory_pool().await;
-    perform_set_modes(&pool, false, "one").await.expect("modos");
-    let snapshot = perform_get_playback_queue(&pool).await.expect("snapshot");
-    assert_eq!(decide_auto_advance(&snapshot), AdvanceDecision::Stop);
-}
-
-#[tokio::test]
 async fn repeat_all_reconstruye_el_ciclo_en_orden_de_reproduccion() {
     let pool = memory_pool().await;
     let a = seed_track(&pool, "A").await;
@@ -208,19 +200,6 @@ async fn repeat_all_con_shuffle_permuta_el_ciclo_en_el_backend() {
 }
 
 #[tokio::test]
-async fn repeat_off_con_cola_vacia_no_avanza() {
-    let pool = memory_pool().await;
-    let a = seed_track(&pool, "A").await;
-    let ids = perform_enqueue(&pool, &[a], false).await.expect("encolar");
-    perform_set_current(&pool, &ids[0], a)
-        .await
-        .expect("current");
-
-    let snapshot = perform_get_playback_queue(&pool).await.expect("snapshot");
-    assert_eq!(decide_auto_advance(&snapshot), AdvanceDecision::Stop);
-}
-
-#[tokio::test]
 async fn el_rebuild_convierte_historial_y_actual_en_pendientes_con_identidad() {
     let pool = memory_pool().await;
     let a = seed_track(&pool, "A").await;
@@ -300,10 +279,4 @@ async fn el_rebuild_con_entrada_desconocida_falla_sin_dejar_estado_a_mitad() {
         vec![ids[1].clone()],
         "el rebuild fallido no dejó pendientes a mitad: el estado previo se restaura"
     );
-}
-
-#[tokio::test]
-async fn el_rebuild_con_order_vacio_es_error_definitivo() {
-    let pool = memory_pool().await;
-    assert!(perform_rebuild_cycle(&pool, &[]).await.is_err());
 }

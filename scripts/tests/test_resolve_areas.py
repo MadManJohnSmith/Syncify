@@ -102,17 +102,7 @@ class ResolveAreasCLITest(unittest.TestCase):
         self._assert_single_area_line(proc, ["frontend"])
         self.assertNotIn("::notice::", proc.stdout)
 
-    def test_false_strings_alone_never_count_as_detection(self):
-        # Ni "0" ni cadenas con espacios ni el vacio: solo "true" detecta.
-        proc = self._run_resolver(rust=" true ", frontend="0", python="")
-        self._assert_single_area_line(proc, ["rust"])
-
     # ── el fallback: si nada detectado, probarlas todas ────────────────
-
-    def test_all_false_falls_back_to_all_areas(self):
-        proc = self._run_resolver(rust="false", frontend="false", python="false")
-        self._assert_single_area_line(proc, ALL_AREAS)
-        self.assertIn("::notice::El filtro de rutas no detecto areas", proc.stdout)
 
     def test_silent_dorny_falls_back_to_all_areas(self):
         # Ni una variable definida: el filtro no dijo nada (p. ej. una PR

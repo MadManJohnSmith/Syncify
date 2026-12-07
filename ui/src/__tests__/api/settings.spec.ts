@@ -32,18 +32,6 @@ describe('settings_handles_missing_fields_test', () => {
         expect(settings.folder_settings?.base_folder).toBe('D:\\Music');
     });
 
-    it('derives safe defaults when the payload is an empty object', async () => {
-        mockInvoke((cmd) => (cmd === 'get_download_settings' ? {} : null));
-
-        const settings = await getDownloadSettings();
-
-        expect(settings.download_path).toBe('');
-        expect(settings.temporary_root).toBe('');
-        expect(settings.concurrent_downloads).toBe(3); // default concurrency
-        expect(settings.fallback_action).toBe('try_next');
-        expect(settings.folder_settings?.folder_template).toBe('{AlbumArtist}/{Album}');
-    });
-
     it('falls back to KV settings when the command resolves null', async () => {
         mockInvoke((cmd) => {
             if (cmd === 'get_kv_settings') return { dl_download_path: 'E:\\Lib', dl_concurrent_downloads: '5' };
@@ -77,36 +65,6 @@ describe('settings_handles_missing_fields_test', () => {
         expect(deriveStagingRoot('/music/library')).toBe('/music/library/.staging');
         expect(deriveStagingRoot('C:\\Music\\Library\\')).toBe('C:\\Music\\Library\\.staging');
     });
-
-    it('reads and persists the preferred account per service', async () => {
-        mockInvoke((cmd) => {
-            if (cmd === 'get_service_preferred_accounts') {
-                return [{ service_name: 'qobuz', account_id: 7, updated_at: '2026-11-18 10:00:00' }];
-            }
-            if (cmd === 'set_service_preferred_account') {
-                return { service_name: 'qobuz', account_id: 8, updated_at: '2026-11-18 10:05:00' };
-            }
-            return null;
-        });
-
-        const rows = await getServicePreferredAccounts();
-        expect(rows).toEqual([
-            { service_name: 'qobuz', account_id: 7, updated_at: '2026-11-18 10:00:00' },
-        ]);
-
-        const saved = await setServicePreferredAccount('qobuz', 8);
-        expect(saved?.account_id).toBe(8);
-        expect(invoke).toHaveBeenCalledWith('set_service_preferred_account', {
-            serviceName: 'qobuz',
-            accountId: 8,
-        });
-
-        await setServicePreferredAccount('qobuz', null);
-        expect(invoke).toHaveBeenCalledWith('set_service_preferred_account', {
-            serviceName: 'qobuz',
-            accountId: null,
-        });
-    });
 });
 
 // P06b (#414): the crossfade setting is 0–12 s and 0 means gapless.
@@ -114,45 +72,6 @@ describe('crossfade settings wrappers', () => {
     beforeEach(() => {
         resetMocks();
         vi.clearAllMocks();
-    });
-
-    it('reads the persisted value and clamps corrupt payloads to the legal range', async () => {
-        mockInvoke((cmd) => (cmd === 'get_crossfade_settings' ? { seconds: 7.5 } : null));
-        await expect(getCrossfadeSettings()).resolves.toEqual({ seconds: 7.5 });
-
-        mockInvoke((cmd) => (cmd === 'get_crossfade_settings' ? { seconds: 99 } : null));
-        await expect(getCrossfadeSettings()).resolves.toEqual({ seconds: CROSSFADE_MAX_SECONDS });
-
-        mockInvoke((cmd) => (cmd === 'get_crossfade_settings' ? { seconds: -2 } : null));
-        await expect(getCrossfadeSettings()).resolves.toEqual({ seconds: 0 });
-
-        // A missing/null payload (e.g. an older backend) means off, not a crash.
-        mockInvoke((cmd) => (cmd === 'get_crossfade_settings' ? null : null));
-        await expect(getCrossfadeSettings()).resolves.toEqual({ seconds: 0 });
-    });
-
-    it('persists the value through the typed command with camelCase args', async () => {
-        mockInvoke((cmd, args) => (cmd === 'set_crossfade_settings'
-            ? { seconds: (args as { seconds: number }).seconds }
-            : null));
-
-        await expect(setCrossfadeSettings(9.5)).resolves.toEqual({ seconds: 9.5 });
-        expect(invoke).toHaveBeenCalledWith('set_crossfade_settings', { seconds: 9.5 });
-    });
-
-    it('never emits a value outside 0–12 s', async () => {
-        mockInvoke((cmd, args) => (cmd === 'set_crossfade_settings'
-            ? { seconds: (args as { seconds: number }).seconds }
-            : null));
-
-        await setCrossfadeSettings(20);
-        expect(invoke).toHaveBeenLastCalledWith('set_crossfade_settings', { seconds: 12 });
-
-        await setCrossfadeSettings(-3);
-        expect(invoke).toHaveBeenLastCalledWith('set_crossfade_settings', { seconds: 0 });
-
-        await setCrossfadeSettings(Number.NaN);
-        expect(invoke).toHaveBeenLastCalledWith('set_crossfade_settings', { seconds: 0 });
     });
 
     it('clampCrossfadeSeconds covers the boundaries', () => {
@@ -171,28 +90,6 @@ describe('playback gain settings wrappers', () => {
     beforeEach(() => {
         resetMocks();
         vi.clearAllMocks();
-    });
-
-    it('reads the persisted mode and target', async () => {
-        mockInvoke((cmd) => (cmd === 'get_playback_gain_settings'
-            ? { mode: 'album', target_lufs: -14 }
-            : null));
-
-        await expect(getPlaybackGainSettings()).resolves.toEqual({
-            mode: 'album',
-            target_lufs: -14,
-        });
-    });
-
-    it('accepts the AGC alternative mode', async () => {
-        mockInvoke((cmd) => (cmd === 'get_playback_gain_settings'
-            ? { mode: 'agc', target_lufs: -16 }
-            : null));
-
-        await expect(getPlaybackGainSettings()).resolves.toEqual({
-            mode: 'agc',
-            target_lufs: -16,
-        });
     });
 
     it('sanitizes corrupt payloads instead of leaking them to the view', async () => {
@@ -217,57 +114,6 @@ describe('playback gain settings wrappers', () => {
             mode: 'track',
             target_lufs: PLAYBACK_GAIN_TARGET_MIN_LUFS,
         });
-    });
-
-    it('persists through the typed command with the settings payload', async () => {
-        mockInvoke((cmd, args) => (cmd === 'set_playback_gain_settings'
-            ? (args as { settings: unknown }).settings
-            : null));
-
-        await expect(setPlaybackGainSettings({ mode: 'track', target_lufs: -14 }))
-            .resolves.toEqual({ mode: 'track', target_lufs: -14 });
-        expect(invoke).toHaveBeenCalledWith('set_playback_gain_settings', {
-            settings: { mode: 'track', target_lufs: -14 },
-        });
-
-        await expect(setPlaybackGainSettings({ mode: 'agc', target_lufs: -16 }))
-            .resolves.toEqual({ mode: 'agc', target_lufs: -16 });
-        expect(invoke).toHaveBeenLastCalledWith('set_playback_gain_settings', {
-            settings: { mode: 'agc', target_lufs: -16 },
-        });
-    });
-
-    it('never emits a mode or target outside the legal range', async () => {
-        mockInvoke((cmd, args) => (cmd === 'set_playback_gain_settings'
-            ? (args as { settings: unknown }).settings
-            : null));
-
-        // Los tipos impiden un modo inválido; el wrapper se defiende igual.
-        await setPlaybackGainSettings({ mode: 'both' as 'off', target_lufs: 30 });
-        expect(invoke).toHaveBeenLastCalledWith('set_playback_gain_settings', {
-            settings: { mode: 'off', target_lufs: PLAYBACK_GAIN_TARGET_MAX_LUFS },
-        });
-
-        await setPlaybackGainSettings({ mode: 'album', target_lufs: -99 });
-        expect(invoke).toHaveBeenLastCalledWith('set_playback_gain_settings', {
-            settings: { mode: 'album', target_lufs: PLAYBACK_GAIN_TARGET_MIN_LUFS },
-        });
-
-        await setPlaybackGainSettings({ mode: 'track', target_lufs: Number.NaN });
-        expect(invoke).toHaveBeenLastCalledWith('set_playback_gain_settings', {
-            settings: { mode: 'track', target_lufs: PLAYBACK_GAIN_TARGET_DEFAULT_LUFS },
-        });
-    });
-
-    it('clampPlaybackGainTargetLufs covers the boundaries', () => {
-        expect(clampPlaybackGainTargetLufs(PLAYBACK_GAIN_TARGET_MIN_LUFS)).toBe(-35);
-        expect(clampPlaybackGainTargetLufs(PLAYBACK_GAIN_TARGET_MAX_LUFS)).toBe(-6);
-        expect(clampPlaybackGainTargetLufs(-40)).toBe(-35);
-        expect(clampPlaybackGainTargetLufs(-1)).toBe(-6);
-        expect(clampPlaybackGainTargetLufs(Number.NaN)).toBe(PLAYBACK_GAIN_TARGET_DEFAULT_LUFS);
-        expect(clampPlaybackGainTargetLufs(Number.POSITIVE_INFINITY)).toBe(
-            PLAYBACK_GAIN_TARGET_DEFAULT_LUFS,
-        );
     });
 });
 

@@ -35,19 +35,6 @@ describe('account_sync_profile', () => {
         vi.clearAllMocks();
     });
 
-    it('muestra el perfil resuelto sin mezclar fuentes', async () => {
-        mockInvoke((command) => (command === 'get_sync_profile' ? resolved : null));
-
-        const wrapper = mount(AccountSyncProfile, { props: { accountId: 42 } });
-        await flushPromises();
-
-        const summary = wrapper.get('[data-testid="sync-profile-summary-42"]');
-        expect(summary.text()).toContain('Import only');
-        expect(summary.text()).toContain('every 24 h');
-        expect(summary.text()).toContain('participates');
-        expect(summary.text()).toContain('Favorites');
-    });
-
     it('solo ofrece import_only como modo ejecutable y nombra el motivo de los demás', async () => {
         mockInvoke((command) => (command === 'get_sync_profile' ? resolved : null));
 

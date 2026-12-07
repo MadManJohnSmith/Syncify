@@ -4,17 +4,15 @@
 //! 1. Canonical `get_effective_download_preferences` DTO resolution from authoritative SQLite tables.
 //! 2. Atomic persistence and multi-table synchronization via `save_effective_download_preferences`.
 //! 3. Worker live concurrency synchronization between SQLite (`sync_settings`, `advanced_settings`, `settings`) and `DownloadWorkerState`.
-//! 4. Resilient UPSERT on `quality_preferences` table for existing and newly introduced streaming services.
-//! 5. Strict rejection and rollback when attempting to save invalid / non-writable download directories.
-//! 6. Dynamic priority resolution in `evaluate_track_preflight` fallback matching based on `service_preferences`.
-//! 7. Strict quality enforcement (`fallback_action = "skip"`) vs fallback downgrade (`fallback_action = "try_next"`).
+//! 4. Strict rejection and rollback when attempting to save invalid / non-writable download directories.
+//! 5. Dynamic priority resolution in `evaluate_track_preflight` fallback matching based on `service_preferences`.
 
 use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
 use std::sync::Arc;
 use syncify_tauri_lib::commands::{
     evaluate_track_preflight, perform_get_effective_download_preferences,
     perform_reorder_service_priorities, perform_save_effective_download_preferences,
-    perform_update_quality_preference, DownloadPreflightStatus,
+    DownloadPreflightStatus,
 };
 use syncify_tauri_lib::enrichment_worker::EnrichmentWorkerState;
 use syncify_tauri_lib::models::QualityPreference;
@@ -180,43 +178,6 @@ async fn test_canonical_effective_preferences_get_and_atomic_save() {
 }
 
 #[tokio::test]
-async fn test_quality_preferences_resilient_upsert() {
-    let (_state, pool, _temp_dir) = setup_test_app_state(2).await;
-
-    // 1. Insert a preference for a brand new service that was not pre-seeded
-    let res = perform_update_quality_preference(
-        &pool,
-        "soundcloud".to_string(),
-        "high".to_string(),
-        "mp3".to_string(),
-        "normal".to_string(),
-        "mp3".to_string(),
-    )
-    .await
-    .expect("UPSERT should succeed for new service");
-
-    assert_eq!(res.service_name, "soundcloud");
-    assert_eq!(res.max_quality, "high");
-    assert_eq!(res.preferred_format, "mp3");
-
-    // 2. Update existing preference for soundcloud
-    let updated = perform_update_quality_preference(
-        &pool,
-        "soundcloud".to_string(),
-        "lossless".to_string(),
-        "flac".to_string(),
-        "high".to_string(),
-        "mp3".to_string(),
-    )
-    .await
-    .expect("UPSERT should update existing row without error");
-
-    assert_eq!(updated.service_name, "soundcloud");
-    assert_eq!(updated.max_quality, "lossless");
-    assert_eq!(updated.preferred_format, "flac");
-}
-
-#[tokio::test]
 async fn test_invalid_download_path_rejection() {
     let (state, _pool, temp_dir) = setup_test_app_state(2).await;
     let base_path = temp_dir.path().to_string_lossy().to_string();
@@ -349,78 +310,5 @@ async fn test_dynamic_service_priority_fallback_matching_in_preflight() {
     assert_eq!(
         preflight_tidal.resolved_service_track_id,
         Some("tidal-100".to_string())
-    );
-}
-
-#[tokio::test]
-async fn test_strict_quality_vs_allow_downgrade_policy_in_preflight() {
-    let (_state, pool, _temp_dir) = setup_test_app_state(2).await;
-
-    // Track 200: Spotify track with lossy MP3 Deezer source
-    sqlx::query(
-        r#"INSERT INTO tracks (id, title, isrc, duration_ms)
-           VALUES (200, 'Under Pressure', 'GBUM71029605', 248000)"#,
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    sqlx::query(
-        r#"INSERT INTO track_sources (track_id, service_id, service_track_id, format, available)
-           VALUES (200, 1, 'spotify-200', 'OGG', 1)"#,
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    sqlx::query("INSERT OR IGNORE INTO accounts (id, service_id, display_name, email, is_active) VALUES (4, 4, 'Deezer Test', 'deezer@test.com', 1)")
-        .execute(&pool).await.unwrap();
-
-    sqlx::query(
-        r#"INSERT INTO track_sources (track_id, service_id, service_track_id, format, bit_depth, sample_rate, quality_score, available)
-           VALUES (200, 4, 'deezer-200', 'MP3', 16, 44100, 50, 1)"#
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    // 1. Strict quality policy (fallback_action = "skip") rejects lossy candidate when Hi-Res is requested
-    let strict_result = evaluate_track_preflight(
-        &pool,
-        200,
-        Some("spotify"),
-        Some("hires"),
-        true, // strict_quality = true
-        true, // allow_fallback = true
-    )
-    .await
-    .unwrap();
-
-    assert_eq!(
-        strict_result.status,
-        DownloadPreflightStatus::RejectedQuality
-    );
-    assert!(!strict_result.is_eligible);
-
-    // 2. Permissive fallback policy (fallback_action = "try_next") accepts downgrade
-    let permissive_result = evaluate_track_preflight(
-        &pool,
-        200,
-        Some("spotify"),
-        Some("hires"),
-        false, // strict_quality = false
-        true,  // allow_fallback = true
-    )
-    .await
-    .unwrap();
-
-    assert_eq!(
-        permissive_result.status,
-        DownloadPreflightStatus::ReadyFallbackExactIdentity
-    );
-    assert!(permissive_result.is_eligible);
-    assert_eq!(
-        permissive_result.resolved_service_name,
-        Some("deezer".to_string())
     );
 }

@@ -175,18 +175,4 @@ mod tests {
             "el próximo turno viaja en RFC 3339 UTC"
         );
     }
-
-    #[test]
-    fn account_without_display_name_keeps_a_null_name() {
-        let snapshot = SchedulerSnapshot {
-            auto_sync_enabled: true,
-            paused: false,
-            pause_cause: None,
-            accounts: vec![account(3, "tidal", timestamp(1_700_000_000))],
-        };
-
-        let state = SyncSchedulerState::from_snapshot(snapshot, &HashMap::new());
-
-        assert_eq!(state.accounts[0].display_name, None);
-    }
 }

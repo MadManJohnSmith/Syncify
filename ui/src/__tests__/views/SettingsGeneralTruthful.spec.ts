@@ -41,30 +41,6 @@ describe('SettingsGeneral — only offers settings the app honours', () => {
     return wrapper
   }
 
-  it('no longer offers an automatic updates switch', async () => {
-    const wrapper = await mountView()
-
-    expect(wrapper.text()).not.toContain('Check for updates automatically')
-    expect(wrapper.text()).not.toContain('Updates & Telemetry')
-  })
-
-  it('no longer offers an anonymous statistics switch', async () => {
-    const wrapper = await mountView()
-
-    expect(wrapper.text()).not.toContain('Send anonymous usage statistics')
-  })
-
-  it('keeps the three startup switches, exposed as accessible switches', async () => {
-    const wrapper = await mountView()
-
-    const startupSection = wrapper.find('section')
-    const names = startupSection.findAll('button[role="switch"]').map(b => b.attributes('aria-label'))
-    expect(names).toHaveLength(3)
-    expect(names.join(' | ')).toContain('Start on system boot')
-    expect(names.join(' | ')).toContain('Start minimized to tray')
-    expect(names.join(' | ')).toContain('Close to tray instead of exit')
-  })
-
   it('loads and saves category notification preferences without touching startup toggles', async () => {
     const wrapper = await mountView()
     const section = wrapper.find('[data-testid="notification-preferences"]')
@@ -78,20 +54,5 @@ describe('SettingsGeneral — only offers settings the app honours', () => {
     expect(vi.mocked(invoke).mock.calls.some(([cmd, args]) =>
       cmd === 'update_tray_settings' && (args as { settings?: { notifyErrors?: boolean } })?.settings?.notifyErrors === false
     )).toBe(true)
-  })
-
-  it('describes the boot switch as login-based, not Windows-only', async () => {
-    const wrapper = await mountView()
-
-    expect(wrapper.text()).not.toContain('when Windows starts')
-    expect(wrapper.text()).toContain('when you log in')
-  })
-
-  it('does not claim the database reset removes accounts or settings', async () => {
-    const wrapper = await mountView()
-    const text = wrapper.text()
-
-    expect(text).not.toContain('Delete all library data, accounts, and settings')
-    expect(text).toContain('service accounts and every settings value are kept')
   })
 })

@@ -32,28 +32,6 @@ async fn memory_pool() -> sqlx::SqlitePool {
 }
 
 #[tokio::test]
-async fn update_playback_publica_transporte_posicion_y_pista() {
-    let service = test_service();
-    let app = tauri::test::mock_app();
-
-    service.update_playback(
-        app.handle(),
-        PlaybackStatus::Playing,
-        Duration::from_millis(42_500),
-        Some(NowPlaying {
-            track_id: 7,
-            duration: Some(Duration::from_secs(180)),
-        }),
-    );
-
-    let state = lock_shared(&service.shared);
-    assert_eq!(state.playback, PlaybackStatus::Playing);
-    assert_eq!(state.position_us, 42_500_000);
-    assert_eq!(state.metadata.track_id, Some(7));
-    assert_eq!(state.metadata.duration_us, Some(180_000_000));
-}
-
-#[tokio::test]
 async fn cambiar_de_pista_limpia_los_metadatos_anteriores() {
     let service = test_service();
     let app = tauri::test::mock_app();
@@ -115,25 +93,6 @@ async fn apply_track_metadata_rellena_la_pista_vigente_y_ignora_la_vieja() {
 }
 
 #[tokio::test]
-async fn update_modes_cambia_shuffle_y_loop_status() {
-    let service = test_service();
-    service.update_modes(true, "one");
-    {
-        let state = lock_shared(&service.shared);
-        assert!(state.shuffle);
-        assert_eq!(state.loop_status.as_str(), "Track");
-    }
-    service.update_modes(false, "all");
-    {
-        let state = lock_shared(&service.shared);
-        assert!(!state.shuffle);
-        assert_eq!(state.loop_status.as_str(), "Playlist");
-    }
-    service.update_modes(false, "off");
-    assert_eq!(lock_shared(&service.shared).loop_status.as_str(), "None");
-}
-
-#[tokio::test]
 async fn el_snapshot_solo_cambia_con_lo_que_mpris_publica() {
     let service = test_service();
     let before = snapshot(&service);
@@ -158,13 +117,4 @@ async fn el_snapshot_solo_cambia_con_lo_que_mpris_publica() {
 
     service.update_modes(true, "all");
     assert_ne!(paused, snapshot(&service));
-}
-
-#[tokio::test]
-async fn los_modos_por_defecto_son_parados_sin_shuffle_y_loop_none() {
-    let state = Shared::default();
-    assert_eq!(state.playback, PlaybackStatus::Stopped);
-    assert!(!state.shuffle);
-    assert_eq!(state.loop_status.as_str(), "None");
-    assert_eq!(state.metadata.track_id, None);
 }

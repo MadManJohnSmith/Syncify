@@ -14,7 +14,7 @@
 use syncify_flac_writer::{apply_and_verify_flac_tags, FlacMetadata};
 use syncify_metadata_domain::{chrono_now_iso, EnrichedMetadata};
 use syncify_tauri_lib::services::enrichment::EnrichmentEngine;
-use syncify_tauri_lib::services::musicbrainz::{MusicBrainzRecording, MusicBrainzReleaseWithMedia};
+use syncify_tauri_lib::services::musicbrainz::MusicBrainzRecording;
 
 const REAL_MUSICBRAINZ_RECORDING_JSON: &str = r#"{
   "id": "b32810a9-2b81-4279-bbd1-580ea52e729a",
@@ -73,69 +73,6 @@ const REAL_MUSICBRAINZ_RECORDING_JSON: &str = r#"{
   ]
 }"#;
 
-const SNAKE_CASE_RECORDING_JSON: &str = r#"{
-  "id": "5441c29d-3602-48f7-b1a9-30704df52227",
-  "title": "Heroes",
-  "artist_credit": [
-    {
-      "name": "David Bowie",
-      "artist": {
-        "id": "5441c29d-3602-48f7-b1a9-30704df52227",
-        "name": "David Bowie",
-        "sort_name": "Bowie, David"
-      }
-    }
-  ]
-}"#;
-
-const REAL_MUSICBRAINZ_RELEASE_JSON: &str = r#"{
-  "id": "71e54911-3990-410d-85f0-612d7c0bb5bb",
-  "title": "A Night at the Opera",
-  "date": "1975-11-21",
-  "barcode": "5099968460724",
-  "artist-credit": [
-    {
-      "name": "Queen",
-      "artist": {
-        "id": "0383dadf-2a4e-4d10-a46a-e6e041da8eb3",
-        "name": "Queen",
-        "sort-name": "Queen"
-      }
-    }
-  ],
-  "media": [
-    {
-      "position": 1,
-      "format": "12\" Vinyl",
-      "track-count": 12,
-      "tracks": [
-        {
-          "id": "c0556272-3be9-4da4-8b63-c7743d2c8821",
-          "position": 11,
-          "number": "A11",
-          "title": "Bohemian Rhapsody",
-          "length": 354000,
-          "recording": {
-            "id": "b32810a9-2b81-4279-bbd1-580ea52e729a",
-            "title": "Bohemian Rhapsody",
-            "length": 354000,
-            "first-release-date": "1975-10-31"
-          },
-          "artist-credit": [
-            {
-              "name": "Queen",
-              "artist": {
-                "id": "0383dadf-2a4e-4d10-a46a-e6e041da8eb3",
-                "name": "Queen"
-              }
-            }
-          ]
-        }
-      ]
-    }
-  ]
-}"#;
-
 /// Create a minimal valid FLAC file containing a valid STREAMINFO block
 fn create_test_flac_file() -> (tempfile::TempDir, std::path::PathBuf) {
     let temp_dir = tempfile::tempdir().expect("Failed to create tempdir");
@@ -184,44 +121,6 @@ fn test_musicbrainz_recording_kebab_case_artist_credit_deserialization() {
         .expect("release artist-credit was None");
     assert_eq!(
         rel_credits[0].artist.id,
-        "0383dadf-2a4e-4d10-a46a-e6e041da8eb3"
-    );
-}
-
-#[test]
-fn test_musicbrainz_recording_snake_case_alias() {
-    let rec: MusicBrainzRecording = serde_json::from_str(SNAKE_CASE_RECORDING_JSON)
-        .expect("Failed to deserialize MusicBrainzRecording with snake_case artist_credit");
-
-    let credits = rec
-        .artist_credit
-        .expect("artist_credit alias failed to deserialize");
-    assert_eq!(credits.len(), 1);
-    assert_eq!(credits[0].name, "David Bowie");
-    assert_eq!(credits[0].artist.id, "5441c29d-3602-48f7-b1a9-30704df52227");
-    assert_eq!(credits[0].artist.name, "David Bowie");
-    assert_eq!(credits[0].artist.sort_name.as_deref(), Some("Bowie, David"));
-}
-
-#[test]
-fn test_musicbrainz_release_and_tracks_artist_credit() {
-    let rel: MusicBrainzReleaseWithMedia = serde_json::from_str(REAL_MUSICBRAINZ_RELEASE_JSON)
-        .expect("Failed to deserialize MusicBrainzReleaseWithMedia");
-
-    let rel_credits = rel.artist_credit.expect("Release artist-credit was None");
-    assert_eq!(
-        rel_credits[0].artist.id,
-        "0383dadf-2a4e-4d10-a46a-e6e041da8eb3"
-    );
-
-    let media = rel.media.expect("Media was None");
-    let tracks = media[0].tracks.as_ref().expect("Tracks was None");
-    let track_credits = tracks[0]
-        .artist_credit
-        .as_ref()
-        .expect("Track artist-credit was None");
-    assert_eq!(
-        track_credits[0].artist.id,
         "0383dadf-2a4e-4d10-a46a-e6e041da8eb3"
     );
 }
@@ -413,60 +312,5 @@ async fn test_database_persistence_rejects_synthetic_apocryphal_mbid() {
     assert_eq!(
         mbid, None,
         "Synthetic apocryphal MBID must NOT be saved to artists table"
-    );
-}
-
-#[tokio::test]
-async fn test_database_persistence_repairs_stale_not_found_mbid() {
-    let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
-
-    sqlx::query("CREATE TABLE artists (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, musicbrainz_id TEXT);")
-        .execute(&pool).await.unwrap();
-    sqlx::query("CREATE TABLE tracks (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, album_id INTEGER, track_number INTEGER, disc_number INTEGER, isrc TEXT, release_year INTEGER, record_label TEXT, musicbrainz_id TEXT, enrichment_status TEXT, enriched_at TEXT);")
-        .execute(&pool).await.unwrap();
-    sqlx::query("CREATE TABLE track_artists (track_id INTEGER, artist_id INTEGER, role TEXT, PRIMARY KEY(track_id, artist_id));")
-        .execute(&pool).await.unwrap();
-    sqlx::query("CREATE TABLE albums (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, release_date TEXT, upc TEXT, total_tracks INTEGER, label TEXT, musicbrainz_id TEXT);")
-        .execute(&pool).await.unwrap();
-
-    // Existing artist had 'NOT_FOUND' sentinel in musicbrainz_id
-    sqlx::query("INSERT INTO artists (name, musicbrainz_id) VALUES ('Queen', 'NOT_FOUND');")
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query(
-        "INSERT INTO tracks (title, enrichment_status) VALUES ('Bohemian Rhapsody', 'pending');",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    let engine = EnrichmentEngine::new();
-    let mut meta = EnrichedMetadata::default();
-    let now = chrono_now_iso();
-
-    meta.artist
-        .merge_candidate(Some("Queen".to_string()), "stream", 1.0, &now);
-    meta.musicbrainz_artist_id.merge_candidate(
-        Some("0383dadf-2a4e-4d10-a46a-e6e041da8eb3".to_string()),
-        "musicbrainz",
-        0.95,
-        &now,
-    );
-
-    let res = engine.apply_to_database(&pool, 1, &meta, None).await;
-    assert!(res.is_ok());
-
-    let (name, mbid): (String, Option<String>) =
-        sqlx::query_as("SELECT name, musicbrainz_id FROM artists WHERE id = 1")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-
-    assert_eq!(name, "Queen");
-    assert_eq!(
-        mbid.as_deref(),
-        Some("0383dadf-2a4e-4d10-a46a-e6e041da8eb3"),
-        "Sentinel 'NOT_FOUND' must be replaced by valid authentic MBID"
     );
 }

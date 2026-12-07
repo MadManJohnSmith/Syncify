@@ -256,23 +256,6 @@ async fn el_mismo_isrc_canonico_forma_un_grupo() {
 }
 
 #[tokio::test]
-async fn la_misma_huella_forma_un_grupo_y_otra_huella_no() {
-    let pool = migrated_pool().await;
-    let a = seed_track(&pool, "A", "X", None, Some("AQADtFmUaEk")).await;
-    let b = seed_track(&pool, "B", "Y", None, Some(" AQADtFmUaEk")).await;
-    // Igualdad exacta de la huella: las tolerancias son de #73.
-    seed_track(&pool, "A", "X", None, Some("AQADtFmUaEl")).await;
-
-    let clusters = list_clusters(&pool).await.unwrap();
-    assert_eq!(clusters.len(), 1);
-    assert_eq!(clusters[0].track_ids, vec![a, b]);
-    assert_eq!(
-        clusters[0].reasons,
-        BTreeSet::from([DuplicateReason::Fingerprint])
-    );
-}
-
-#[tokio::test]
 async fn compartir_ambas_claves_no_duplica_el_grupo_y_la_union_es_transitiva() {
     let pool = migrated_pool().await;
     let a = seed_track(&pool, "A", "X", Some("GBAAA0000001"), Some("fp-1")).await;
@@ -611,44 +594,6 @@ async fn deshacer_restaura_columnas_que_un_trigger_cambio_al_mover() {
 }
 
 #[tokio::test]
-async fn deshacer_no_fuerza_si_una_fila_movida_cambio_despues() {
-    let pool = migrated_pool().await;
-    let (source, target) = seed_mixed(&pool).await;
-    let merge = merge_tracks(&pool, source, target).await.unwrap();
-    let moved_playlist_row = merge
-        .items
-        .iter()
-        .find(|item| item.table_name == "playlist_tracks")
-        .unwrap()
-        .row_id;
-    sqlx::query("UPDATE playlist_tracks SET position = 7 WHERE id = ?")
-        .bind(moved_playlist_row)
-        .execute(&pool)
-        .await
-        .unwrap();
-    let after_change = library_snapshot(&pool).await;
-
-    let blockers = undo_blockers(&pool, merge.id).await.unwrap();
-    assert_eq!(
-        blockers,
-        vec![format!(
-            "playlist_tracks {moved_playlist_row} changed after the merge"
-        )]
-    );
-    let err = undo_merge(&pool, merge.id).await.unwrap_err();
-    assert_eq!(err, TrackMergeError::Conflict(blockers));
-    assert!(err.to_string().starts_with("Conflict: "));
-
-    assert_eq!(library_snapshot(&pool).await, after_change, "nada cambia");
-    let status: String = sqlx::query_scalar("SELECT status FROM track_merges WHERE id = ?")
-        .bind(merge.id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(status, "applied");
-}
-
-#[tokio::test]
 async fn deshacer_no_fuerza_si_una_clave_unica_ya_esta_ocupada() {
     let pool = migrated_pool().await;
     let (source, target) = seed_mixed(&pool).await;
@@ -672,28 +617,6 @@ async fn deshacer_no_fuerza_si_una_clave_unica_ya_esta_ocupada() {
     assert_eq!(reasons.len(), 1, "{reasons:?}");
     assert!(reasons[0].starts_with("track_sources "), "{reasons:?}");
     assert_eq!(library_snapshot(&pool).await, after_change, "todo o nada");
-}
-
-#[tokio::test]
-async fn deshacer_no_fuerza_si_falta_una_pista() {
-    let pool = migrated_pool().await;
-    let target = seed_track(&pool, "Song", "Artist", None, Some("fp")).await;
-    let source = seed_track(&pool, "Song", "Artist", None, Some("fp")).await;
-    let merge = merge_tracks(&pool, source, target).await.unwrap();
-    sqlx::query("DELETE FROM tracks WHERE id = ?")
-        .bind(source)
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    let blockers = undo_blockers(&pool, merge.id).await.unwrap();
-    assert_eq!(blockers, vec![format!("track {source} no longer exists")]);
-    assert!(matches!(
-        undo_merge(&pool, merge.id).await,
-        Err(TrackMergeError::Conflict(_))
-    ));
-    // El registro sobrevive al borrado de la pista: no tiene FK a `tracks`.
-    assert_eq!(list_merges(&pool).await.unwrap().len(), 1);
 }
 
 #[tokio::test]

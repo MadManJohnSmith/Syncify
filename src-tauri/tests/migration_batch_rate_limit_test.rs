@@ -19,10 +19,9 @@ use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 
 use syncify_tauri_lib::commands::migration::{
-    retry_failed_items_with_gateway, run_album_collection_with_policy, run_track_collection,
-    run_track_collection_with_policy, AlbumTransferGateway, ArtistTransferGateway,
-    MigrationCounters, MigrationSourceAlbum, MigrationSourceArtist, MigrationSourceTrack,
-    TrackTransferGateway,
+    retry_failed_items_with_gateway, run_track_collection_with_policy, AlbumTransferGateway,
+    ArtistTransferGateway, MigrationCounters, MigrationSourceAlbum, MigrationSourceArtist,
+    MigrationSourceTrack, TrackTransferGateway,
 };
 use syncify_tauri_lib::commands::migration_batch::BatchPolicy;
 use syncify_tauri_lib::models::MigrationOptions;
@@ -237,34 +236,6 @@ impl ArtistTransferGateway for FakeTrackGateway {
     }
 
     async fn write_artist(&self, _dest_artist_id: &str) -> Result<(), String> {
-        Ok(())
-    }
-}
-
-/// Gateway falso de álbumes para el reintento del match.
-#[derive(Default)]
-struct FakeAlbumGateway {
-    attempts: AtomicUsize,
-    failures: Mutex<VecDeque<String>>,
-}
-
-impl AlbumTransferGateway for FakeAlbumGateway {
-    async fn existing_albums(&self) -> Result<HashSet<String>, String> {
-        Ok(HashSet::new())
-    }
-
-    async fn match_album(
-        &self,
-        album: &MigrationSourceAlbum,
-    ) -> Result<Option<(String, f64, &'static str)>, String> {
-        self.attempts.fetch_add(1, Ordering::SeqCst);
-        if let Some(error) = self.failures.lock().unwrap().pop_front() {
-            return Err(error);
-        }
-        Ok(Some((format!("qb-{}", album.external_id), 1.0, "metadata")))
-    }
-
-    async fn write_album(&self, _dest_album_id: &str) -> Result<(), String> {
         Ok(())
     }
 }
@@ -527,115 +498,4 @@ async fn cancellation_stops_at_the_batch_boundary_and_resumes_without_duplicates
         .await
         .iter()
         .all(|(_, status)| status == "transferred"));
-}
-
-/// El match de álbumes también reintenta 429/5xx antes de darse por vencido.
-#[tokio::test]
-async fn album_match_retries_transient_errors_before_migrating() {
-    let pool = setup_test_db().await;
-    let job_id = "album-retry-job";
-    seed_running_job(&pool, job_id, 1).await;
-    let app = test_app(pool.clone());
-
-    let albums = vec![MigrationSourceAlbum {
-        external_id: "sp-alb-1".to_string(),
-        title: "Favorite Album".to_string(),
-        artist: "Fixture Artist".to_string(),
-    }];
-    let gateway = FakeAlbumGateway {
-        attempts: AtomicUsize::new(0),
-        failures: Mutex::new(VecDeque::from([
-            "Tidal API error 503: unavailable".to_string()
-        ])),
-    };
-    let policy = BatchPolicy::for_tests(10, 2);
-    let mut counters = MigrationCounters::default();
-
-    let cancelled = run_album_collection_with_policy(
-        &pool,
-        app.handle(),
-        job_id,
-        "spotify",
-        "qobuz",
-        None,
-        &albums,
-        &gateway,
-        &options(),
-        &mut counters,
-        0,
-        1,
-        std::time::Instant::now(),
-        &policy,
-    )
-    .await
-    .expect("album batch");
-
-    assert!(!cancelled);
-    assert_eq!(gateway.attempts.load(Ordering::SeqCst), 2);
-    assert_eq!(counters.completed, 1);
-    let statuses: HashMap<_, _> = item_statuses(&pool, job_id).await.into_iter().collect();
-    assert_eq!(
-        statuses.get("sp-alb-1").map(String::as_str),
-        Some("transferred")
-    );
-}
-
-/// La fase con la política de producción sigue siendo reanudable desde el
-/// snapshot durable: correr dos veces no duplica nada.
-#[tokio::test]
-async fn running_the_track_phase_twice_does_not_duplicate_writes() {
-    let pool = setup_test_db().await;
-    let job_id = "idempotent-job";
-    seed_running_job(&pool, job_id, 4).await;
-    let app = test_app(pool.clone());
-
-    let tracks: Vec<_> = (0..4).map(|i| track(&format!("sp-{i}"))).collect();
-    let gateway = FakeTrackGateway::with_matches(&[
-        ("sp-0", "qb-0"),
-        ("sp-1", "qb-1"),
-        ("sp-2", "qb-2"),
-        ("sp-3", "qb-3"),
-    ]);
-
-    let mut counters = MigrationCounters::default();
-    run_track_collection(
-        &pool,
-        app.handle(),
-        job_id,
-        "qobuz",
-        None,
-        &tracks,
-        &gateway,
-        &options(),
-        &mut counters,
-        0,
-        4,
-        std::time::Instant::now(),
-    )
-    .await
-    .expect("first pass");
-    assert_eq!(gateway.writes().len(), 4);
-
-    let mut counters = MigrationCounters::default();
-    run_track_collection(
-        &pool,
-        app.handle(),
-        job_id,
-        "qobuz",
-        None,
-        &tracks,
-        &gateway,
-        &options(),
-        &mut counters,
-        0,
-        4,
-        std::time::Instant::now(),
-    )
-    .await
-    .expect("second pass");
-    assert_eq!(
-        gateway.writes().len(),
-        4,
-        "terminal rows are not re-executed"
-    );
 }

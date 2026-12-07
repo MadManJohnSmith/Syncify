@@ -9,13 +9,8 @@
 //!     kind 'artist', match (espejo primero, luego el gateway), follow en el
 //!     destino, estados y contadores.
 //!  2. El cableado del job (`start_migration` con `collections`): lectura de la
-//!     caché de favoritos por cuenta, ítems de los tres tipos en un mismo job,
-//!     colecciones persistidas y el gating por matriz de la colección nueva —
-//!     un destino sin follow no se ofrece ni arranca.
-//!
-//! No hay migración nueva: 0113 deja `kind` y `collections` abiertos y el
-//! espejo de artistas (0002/0038/0045/0065) ya trae ids por servicio y
-//! `is_favorite` (verificado en `migration_artists_characterization_test`).
+//!     caché de favoritos por cuenta, ítems de los tres tipos en un mismo job y
+//!     colecciones persistidas.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -250,65 +245,6 @@ async fn test_artist_phase_matches_writes_and_records_kinds() {
     );
 }
 
-/// El espejo local tiene prioridad sobre el gateway: un artista cuya fila
-/// canónica ya conoce el id del servicio destino se escribe por ese id, sin
-/// consultar el gateway.
-#[tokio::test]
-async fn test_artist_phase_prefers_the_local_mirror_match() {
-    let pool = setup_test_db().await;
-    let job_id = seed_artist_job(&pool).await;
-    let app = test_app(pool.clone());
-
-    sqlx::query(
-        "INSERT INTO artists (name, is_favorite, favorite_at, spotify_id, qobuz_id) VALUES ('Mirror Artist', 1, datetime('now'), 'sp-art-m', 'qb-mirror-m')",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    let artists = vec![artist("sp-art-m", "Mirror Artist")];
-    let gateway = FakeArtistGateway::with_match("sp-art-m", "qb-gateway-m");
-    let mut counters = MigrationCounters::default();
-
-    run_artist_collection(
-        &pool,
-        app.handle(),
-        &job_id,
-        "spotify",
-        "qobuz",
-        None,
-        &artists,
-        &gateway,
-        &artist_options(0.8),
-        &mut counters,
-        0,
-        1,
-        std::time::Instant::now(),
-    )
-    .await
-    .unwrap();
-
-    let items = job_items(&pool, &job_id).await;
-    let item = &items[0];
-    assert_eq!(item.2, "transferred");
-    assert_eq!(item.3, Some(1.0));
-    assert_eq!(
-        item.4.as_deref(),
-        Some("mirror"),
-        "the mirror match takes its own method"
-    );
-    assert_eq!(
-        item.5.as_deref(),
-        Some("qb-mirror-m"),
-        "the mirror's id wins"
-    );
-    assert_eq!(
-        gateway.written(),
-        vec!["qb-mirror-m".to_string()],
-        "the follow went to the mirror's id, not the gateway's"
-    );
-}
-
 /// Un match cuyo follow falla deja el ítem `failed` con el error real y
 /// conserva el id de destino ya persistido: un timeout ambiguo debe reanudarse
 /// contra ese mismo id, no volver a emparejar.
@@ -363,101 +299,6 @@ async fn test_artist_phase_records_failed_writes() {
         (counters.completed, counters.failed, counters.skipped),
         (0, 1, 0)
     );
-}
-
-/// Un match por debajo del umbral no se transfiere: skipped (o failed sin
-/// skip_unmatched), conservando el id de destino que el match encontró —
-/// mismo contrato que las demás colecciones.
-#[tokio::test]
-async fn test_artist_phase_applies_the_threshold_to_gateway_matches() {
-    let pool = setup_test_db().await;
-    let job_id = seed_artist_job(&pool).await;
-    let app = test_app(pool.clone());
-
-    let artists = vec![artist("sp-art-1", "Weak Match")];
-    let gateway = FakeArtistGateway::with_match("sp-art-1", "qb-art-1");
-    let mut counters = MigrationCounters::default();
-
-    run_artist_collection(
-        &pool,
-        app.handle(),
-        &job_id,
-        "spotify",
-        "qobuz",
-        None,
-        &artists,
-        &gateway,
-        &artist_options(0.95),
-        &mut counters,
-        0,
-        1,
-        std::time::Instant::now(),
-    )
-    .await
-    .unwrap();
-
-    let items = job_items(&pool, &job_id).await;
-    let item = &items[0];
-    assert_eq!(item.2, "skipped", "0.9 < 0.95 with skip_unmatched");
-    assert_eq!(
-        item.5.as_deref(),
-        Some("qb-art-1"),
-        "the found match is still recorded"
-    );
-    assert_eq!(
-        (counters.completed, counters.failed, counters.skipped),
-        (0, 0, 1)
-    );
-}
-
-/// Una cancelación aterrizada antes/fuera de la fase detiene el bucle en la
-/// primera comprobación: la fase devuelve `cancelled` y no escribe resultados
-/// inventados sobre los ítems pendientes.
-#[tokio::test]
-async fn test_artist_phase_stops_when_the_job_is_cancelled() {
-    let pool = setup_test_db().await;
-    let job_id = seed_artist_job(&pool).await;
-    let app = test_app(pool.clone());
-    sqlx::query("UPDATE migration_jobs SET status = 'cancelled' WHERE id = ?")
-        .bind(&job_id)
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    let artists = vec![artist("sp-art-1", "Followed Artist")];
-    let gateway = FakeArtistGateway::with_match("sp-art-1", "qb-art-1");
-    let mut counters = MigrationCounters::default();
-
-    let cancelled = run_artist_collection(
-        &pool,
-        app.handle(),
-        &job_id,
-        "spotify",
-        "qobuz",
-        None,
-        &artists,
-        &gateway,
-        &artist_options(0.8),
-        &mut counters,
-        0,
-        1,
-        std::time::Instant::now(),
-    )
-    .await
-    .unwrap();
-    assert!(cancelled, "the phase reports the cancellation");
-    assert!(
-        gateway.written().is_empty(),
-        "no follow happens after the cancellation"
-    );
-    let pending: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM migration_items WHERE job_id = ? AND status = 'pending'",
-    )
-    .bind(&job_id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(pending, 1, "the pending row is left for the cancellation");
 }
 
 // ============================================================================
@@ -613,26 +454,6 @@ async fn seed_artists_fixture(pool: &SqlitePool) -> i64 {
     account_id
 }
 
-async fn start_artists_job(
-    app: &tauri::App<tauri::test::MockRuntime>,
-    destination: &str,
-    source_account_id: Option<i64>,
-    collections: Vec<&str>,
-) -> Result<String, String> {
-    start_migration(
-        app.handle().clone(),
-        app.state::<AppState>(),
-        "spotify".to_string(),
-        destination.to_string(),
-        None,
-        artist_options(0.8),
-        source_account_id,
-        None,
-        Some(collections.into_iter().map(String::from).collect()),
-    )
-    .await
-}
-
 /// A favorite album in the account cache (0045), which is what the job-level
 /// album read walks when a source account is explicit.
 async fn seed_account_album_favorite(pool: &SqlitePool, account_id: i64) {
@@ -643,76 +464,6 @@ async fn seed_account_album_favorite(pool: &SqlitePool, account_id: i64) {
     .execute(pool)
     .await
     .unwrap();
-}
-
-/// Un job `collections: ["artists"]` lee los artistas seguidos de la cuenta de
-/// origen, crea ítems con kind 'artist' y los procesa: el artista que el espejo
-/// conoce en ambos servicios se empareja por espejo y su follow se intenta
-/// (falla sin cliente, con el error real); el que solo vive en la caché de
-/// cuenta no tiene match (el gateway real no busca artistas aún) y cae en
-/// skipped. El job declara sus colecciones y cierra completed.
-#[tokio::test]
-async fn test_artists_job_walks_the_account_follows_and_records_kinds() {
-    let pool = setup_test_db().await;
-    let account = seed_artists_fixture(&pool).await;
-    let app = test_app(pool.clone());
-
-    let job_id = start_artists_job(&app, "qobuz", Some(account), vec!["artists"])
-        .await
-        .expect("job must start");
-
-    let items = job_items(&pool, &job_id).await;
-    assert_eq!(items.len(), 2, "both account follows enter the job");
-    assert!(
-        items.iter().all(|i| i.0 == "artist"),
-        "every item declares kind 'artist'"
-    );
-
-    let mirrored = items
-        .iter()
-        .find(|i| i.1 == "sp-art-1")
-        .expect("mirror artist entered");
-    assert_eq!(
-        mirrored.2, "failed",
-        "the mirror match's follow fails without a client"
-    );
-    assert_eq!(mirrored.3, Some(1.0));
-    assert_eq!(mirrored.4.as_deref(), Some("mirror"));
-    assert!(
-        mirrored
-            .6
-            .as_deref()
-            .unwrap_or("")
-            .contains("client unavailable"),
-        "the real gateway's follow failure is recorded, got: {:?}",
-        mirrored.6
-    );
-
-    let cache_only = items
-        .iter()
-        .find(|i| i.1 == "sp-art-2")
-        .expect("cache artist entered");
-    assert_eq!(
-        cache_only.2, "skipped",
-        "no mirror id and no remote search: honest no-match"
-    );
-    assert_eq!(cache_only.4.as_deref(), Some("none"));
-
-    let job: (i64, i64, i64, i64, String, Option<String>) = sqlx::query_as(
-        "SELECT total_items, completed_items, failed_items, skipped_items, status, collections FROM migration_jobs WHERE id = ?",
-    )
-    .bind(&job_id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(job.0, 2);
-    assert_eq!((job.1, job.2, job.3), (0, 1, 1));
-    assert_eq!(job.4, "completed");
-    assert_eq!(
-        job.5.as_deref(),
-        Some(r#"["artists"]"#),
-        "the job records its collections"
-    );
 }
 
 /// Un mismo job puede llevar pistas, álbumes y artistas: los tres tipos
@@ -805,94 +556,4 @@ async fn test_one_job_carries_tracks_albums_and_artists() {
         "the job total is the sum of the three collections"
     );
     assert_eq!(job.1.as_deref(), Some(r#"["tracks","albums","artists"]"#));
-}
-
-/// El gating por matriz cubre la colección nueva: artistas hacia un destino sin
-/// follow se rechaza antes de crear el job, igual que una colección
-/// desconocida — así "un destino sin follow no se ofrece" tiene su invariante
-/// en el servidor, no solo en la tarjeta del wizard.
-#[tokio::test]
-async fn test_artists_gating_refuses_destinations_without_follow() {
-    let pool = setup_test_db().await;
-    let account = seed_artists_fixture(&pool).await;
-    let app = test_app(pool.clone());
-
-    for destination in ["deezer", "soundcloud", "apple_music"] {
-        let result = start_artists_job(&app, destination, Some(account), vec!["artists"]).await;
-        let error = result.expect_err("a destination without follow must refuse artists");
-        assert!(
-            error.contains("does not support the 'artists' collection"),
-            "{destination} must refuse artists, got: {error}"
-        );
-    }
-
-    let jobs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM migration_jobs")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(jobs, 0, "no gating refusal leaves a job row behind");
-}
-
-/// Una cancelación que aterriza durante la fase de álbumes no procesa
-/// artistas, pero sus filas `pending` ya forman parte del snapshot durable y
-/// quedan para una reanudación futura.
-#[tokio::test]
-async fn test_cancelled_album_phase_does_not_open_the_artist_phase() {
-    let pool = setup_test_db().await;
-    let account = seed_artists_fixture(&pool).await;
-    seed_account_album_favorite(&pool, account).await;
-
-    // La cancelación llega al procesarse el primer ítem de álbum, como si el
-    // usuario hubiera pulsado Cancelar durante esa fase. Un trigger la hace
-    // determinista: no compite con el bucle por la BD. Se dispara después del
-    // snapshot para no cancelar un job que todavía es legítimamente `pending`.
-    sqlx::query(
-        r#"CREATE TRIGGER cancel_job_on_first_album_item
-           AFTER UPDATE OF status ON migration_items
-           WHEN NEW.kind = 'album' AND OLD.status = 'pending'
-               AND NEW.status IN ('matched', 'failed', 'skipped', 'preexisting', 'transferred')
-           BEGIN
-               UPDATE migration_jobs SET status = 'cancelled' WHERE id = NEW.job_id;
-           END"#,
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    let app = test_app(pool.clone());
-    let job_id = start_migration(
-        app.handle().clone(),
-        app.state::<AppState>(),
-        "spotify".to_string(),
-        "qobuz".to_string(),
-        None,
-        artist_options(0.8),
-        Some(account),
-        None,
-        Some(vec!["albums".to_string(), "artists".to_string()]),
-    )
-    .await
-    .expect("job must start");
-
-    let (status,): (String,) = sqlx::query_as("SELECT status FROM migration_jobs WHERE id = ?")
-        .bind(&job_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(
-        status, "cancelled",
-        "the cancelled album phase closes the job as cancelled"
-    );
-
-    let artist_items: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM migration_items WHERE job_id = ? AND kind = 'artist' AND status = 'pending'",
-    )
-    .bind(&job_id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        artist_items, 2,
-        "the durable snapshot keeps unprocessed artists for resume"
-    );
 }

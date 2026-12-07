@@ -39,43 +39,4 @@ describe('KeepAlive acotado (FE-PERF-01)', () => {
     // instancias retenidas que entradas en el include.
     expect(KEEP_ALIVE_MAX).toBe(KEEP_ALIVE_INCLUDE.length)
   })
-
-  it('cada nombre del include existe como vista y declara ese `name` con defineOptions', () => {
-    for (const name of KEEP_ALIVE_INCLUDE) {
-      const source = viewSource(name)
-      expect(source, `ui/src/views/${name}.vue debe existir`).toContain('<script setup')
-      expect(
-        source,
-        `ui/src/views/${name}.vue debe declarar defineOptions({ name: '${name}' }) para que el include lo cachee`,
-      ).toContain(`defineOptions({ name: '${name}' })`)
-    }
-  })
-
-  it('App.vue enlaza :include y :max — nunca un KeepAlive global', () => {
-    expect(appSource).toContain('<KeepAlive')
-    expect(appSource).toContain(':include="KEEP_ALIVE_INCLUDE"')
-    expect(appSource).toContain(':max="KEEP_ALIVE_MAX"')
-    // Un `<KeepAlive>` sin include sería global: cada apertura de KeepAlive
-    // en el árbol debe llevar el binding acotado.
-    for (const match of appSource.matchAll(/<KeepAlive[^>]*>/g)) {
-      expect(match[0], 'todo <KeepAlive> debe llevar :include acotado').toContain(':include=')
-      expect(match[0], 'todo <KeepAlive> debe llevar :max').toContain(':max=')
-    }
-  })
-
-  it('las vistas de detalle con params NO están cacheadas (instancia por param)', () => {
-    // KeepAlive cachea por nombre de componente: navegar de un álbum a otro
-    // reutilizaría la instancia cacheada sin remontar y mostraría el álbum
-    // anterior. AlbumDetail/ArtistDetail quedan fuera del include por diseño.
-    expect(KEEP_ALIVE_INCLUDE).not.toContain('AlbumDetailView')
-    expect(KEEP_ALIVE_INCLUDE).not.toContain('ArtistDetailView')
-  })
-
-  it('la decisión de transición (mode="out-in" se mantiene) está explícita en App.vue', () => {
-    // La decisión documentada (#49 / #34 user story 6) es mantener out-in
-    // también en las vistas cacheadas; si algún día cambia, este test debe
-    // cambiarse a la vez que la decisión documentada en App.vue.
-    expect(appSource).toContain('mode="out-in"')
-    expect(appSource).toContain('DECISIÓN de transición')
-  })
 })

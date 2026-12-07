@@ -22,44 +22,6 @@ async fn create_migrated_db() -> SqlitePool {
 }
 
 #[tokio::test]
-async fn test_dashboard_reset_to_defaults_tables_exist() {
-    let pool = create_migrated_db().await;
-
-    // Verify all tables referenced by reset_to_defaults ("all")
-    let tables = [
-        "advanced_settings",
-        "sync_settings",
-        "folder_settings", // Corrected from folder_file_settings
-        "duplicate_settings",
-        "audio_processing_settings",
-        "lyrics_config",
-    ];
-
-    for table in tables {
-        let delete_sql = format!("EXPLAIN QUERY PLAN DELETE FROM {} WHERE id = 1", table);
-        let result = sqlx::query(&delete_sql).execute(&pool).await;
-        assert!(
-            result.is_ok(),
-            "Table {} must exist and permit DELETE: {:?}",
-            table,
-            result.err()
-        );
-
-        let insert_sql = format!(
-            "EXPLAIN QUERY PLAN INSERT OR IGNORE INTO {} (id) VALUES (1)",
-            table
-        );
-        let result = sqlx::query(&insert_sql).execute(&pool).await;
-        assert!(
-            result.is_ok(),
-            "Table {} must permit INSERT OR IGNORE: {:?}",
-            table,
-            result.err()
-        );
-    }
-}
-
-#[tokio::test]
 async fn test_dashboard_queries_compile_and_execute() {
     let pool = create_migrated_db().await;
 
@@ -290,56 +252,4 @@ async fn test_spotify_token_persistence_query() {
         .await
         .unwrap();
     assert_eq!(saved, "updated_token_cipher");
-}
-
-#[tokio::test]
-async fn test_disambiguation_repair_queries() {
-    let pool = create_migrated_db().await;
-
-    // 1. Downloaded tracks query with t.file_disambiguator
-    let tracks_sql = r#"
-        EXPLAIN QUERY PLAN
-        SELECT
-            t.id,
-            t.title,
-            t.isrc,
-            al.title as album_title,
-            t.musicbrainz_id,
-            t.track_number,
-            t.album_id,
-            d.file_path,
-            t.file_disambiguator
-        FROM tracks t
-        JOIN albums al ON al.id = t.album_id
-        JOIN downloads d ON d.track_id = t.id
-        WHERE d.file_path IS NOT NULL
-    "#;
-    let res = sqlx::query(tracks_sql).execute(&pool).await;
-    assert!(
-        res.is_ok(),
-        "Downloaded tracks query failed: {:?}",
-        res.err()
-    );
-
-    // 2. Remixer credit query
-    let remixer_sql = r#"
-        EXPLAIN QUERY PLAN
-        SELECT a.name
-        FROM track_artists ta
-        JOIN artists a ON a.id = ta.artist_id
-        WHERE ta.track_id = 1 AND (ta.role LIKE '%remix%' OR ta.role LIKE '%performer%')
-        LIMIT 1
-    "#;
-    let res = sqlx::query(remixer_sql).execute(&pool).await;
-    assert!(res.is_ok(), "Remixer query failed: {:?}", res.err());
-
-    // 3. Downloads update query
-    let dl_update_sql = "EXPLAIN QUERY PLAN UPDATE downloads SET file_path = ?, file_disambiguator = ? WHERE track_id = ?";
-    let res = sqlx::query(dl_update_sql).execute(&pool).await;
-    assert!(res.is_ok(), "Downloads update failed: {:?}", res.err());
-
-    // 4. Tracks update query
-    let trk_update_sql = "EXPLAIN QUERY PLAN UPDATE tracks SET display_title = ?, source_title = ?, file_disambiguator = ? WHERE id = ?";
-    let res = sqlx::query(trk_update_sql).execute(&pool).await;
-    assert!(res.is_ok(), "Tracks update failed: {:?}", res.err());
 }

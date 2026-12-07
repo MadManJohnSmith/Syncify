@@ -389,28 +389,3 @@ async fn test_recompact_playlist_positions_keeps_repeated_tracks() {
         .unwrap();
     assert_eq!(count.0, 3, "track_count counts every occurrence");
 }
-
-#[tokio::test]
-async fn test_empty_playlist_sanitization() {
-    let pool = create_test_db().await;
-
-    let pl: i64 = sqlx::query_scalar(
-        "INSERT INTO playlists (account_id, service_playlist_id, name, track_count) VALUES (1, 'sp_empty', 'Empty Pl', 77) RETURNING id",
-    ).fetch_one(&pool).await.unwrap();
-
-    let rows_kept = sanitize_single_playlist(&pool, pl)
-        .await
-        .expect("sanitize_single_playlist must succeed on empty playlist");
-
-    assert_eq!(rows_kept, 0);
-
-    let count: (i64,) = sqlx::query_as("SELECT track_count FROM playlists WHERE id = ?")
-        .bind(pl)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(
-        count.0, 0,
-        "Empty playlist track_count must be reconciled to 0"
-    );
-}

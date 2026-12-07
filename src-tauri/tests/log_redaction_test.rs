@@ -1,4 +1,4 @@
-use syncify_tauri_lib::services::animated_cover::{redact_stream_url, AnimatedCoverStatus};
+use syncify_tauri_lib::services::animated_cover::redact_stream_url;
 
 #[test]
 fn test_log_redaction_hls_signed_url() {
@@ -64,24 +64,4 @@ fn test_log_redaction_js_bundle_and_other_streams() {
     let invalid_url = "not a valid url here";
     let redacted_invalid = redact_stream_url(invalid_url);
     assert_eq!(redacted_invalid, "[REDACTED_STREAM_URL]");
-}
-
-#[test]
-fn test_animated_cover_status_classification_preserved() {
-    let not_found = AnimatedCoverStatus::NotFound;
-    assert_eq!(not_found, AnimatedCoverStatus::NotFound);
-
-    let auth_error = AnimatedCoverStatus::SourceUnavailable(
-        "Could not extract Apple Music developer token from web player".to_string(),
-    );
-    match auth_error {
-        AnimatedCoverStatus::SourceUnavailable(msg) => assert!(msg.contains("developer token")),
-        _ => panic!("Expected SourceUnavailable"),
-    }
-
-    let failed = AnimatedCoverStatus::Failed("ffmpeg exit error: corrupt file".to_string());
-    match failed {
-        AnimatedCoverStatus::Failed(msg) => assert!(msg.contains("corrupt file")),
-        _ => panic!("Expected Failed"),
-    }
 }

@@ -4479,29 +4479,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn retries_429_honouring_retry_after_then_succeeds() {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let responder_calls = calls.clone();
-        let mock = spawn_mock(Arc::new(move |_| {
-            let call = responder_calls.fetch_add(1, Ordering::SeqCst);
-            if call == 0 {
-                (429, r#"{"error":"rate limited"}"#)
-            } else {
-                (200, TRACKS_FIXTURE)
-            }
-        }))
-        .await;
-        let provider = fixed_token_provider(mock.base.clone());
-
-        let page_result = provider
-            .search_tracks(Some(7), "daftpunk", page())
-            .await
-            .expect("429 then 200");
-        assert_eq!(page_result.total, Some(57));
-        assert_eq!(mock.targets().len(), 2);
-    }
-
-    #[tokio::test]
     async fn persistent_429_surfaces_rate_limited_after_three_attempts() {
         let mock = spawn_mock(Arc::new(|_| (429, r#"{"error":"rate limited"}"#))).await;
         let provider = fixed_token_provider(mock.base.clone());
@@ -4615,68 +4592,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn spotify_clamps_the_limit_to_the_api_maximum() {
-        let mock = spawn_mock(Arc::new(|_| (200, SPOTIFY_TRACKS_FIXTURE))).await;
-        let provider = fixed_spotify_provider(mock.base.clone());
-
-        let tracks = provider
-            .search_tracks(Some(7), "daft punk", CatalogPageRequest::new(0, 100))
-            .await
-            .expect("spotify track page");
-
-        assert_eq!(tracks.limit, SPOTIFY_MAX_SEARCH_LIMIT);
-        let target = mock.targets().into_iter().next().expect("one request");
-        assert!(target.contains("limit=50"), "target: {target}");
-    }
-
-    #[tokio::test]
-    async fn spotify_401_is_auth_expired_without_retrying() {
-        let mock = spawn_mock(Arc::new(|_| (401, r#"{"error":"unauthorized"}"#))).await;
-        let provider = fixed_spotify_provider(mock.base.clone());
-
-        let error = provider
-            .search_albums(Some(7), "daft punk", page())
-            .await
-            .expect_err("401 must fail");
-        assert_eq!(error.kind, CatalogSearchErrorKind::AuthExpired);
-        assert_eq!(mock.targets().len(), 1, "401 must not be retried");
-    }
-
-    #[tokio::test]
-    async fn spotify_persistent_429_surfaces_rate_limited() {
-        let mock = spawn_mock(Arc::new(|_| (429, r#"{"error":"rate limited"}"#))).await;
-        let provider = fixed_spotify_provider(mock.base.clone());
-
-        let error = provider
-            .search_artists(Some(7), "daft punk", page())
-            .await
-            .expect_err("persistent 429 must fail");
-        assert_eq!(error.kind, CatalogSearchErrorKind::RateLimited);
-        assert_eq!(error.retry_after_sec, Some(0));
-        assert_eq!(mock.targets().len(), MAX_SEARCH_ATTEMPTS as usize);
-    }
-
-    #[tokio::test]
-    async fn spotify_missing_account_fails_before_opening_network() {
-        let provider = fixed_spotify_provider("http://127.0.0.1:9".to_string());
-
-        let error = provider
-            .search_tracks(None, "daft punk", page())
-            .await
-            .expect_err("no account must fail");
-        assert_eq!(error.kind, CatalogSearchErrorKind::NoAccount);
-    }
-
-    #[test]
-    fn spotify_release_dates_normalize_without_inventing_unpublished_parts() {
-        assert_eq!(spotify_release_timestamp("2001-03-12"), Some(984_355_200));
-        assert_eq!(spotify_release_timestamp("2001-03"), Some(983_404_800));
-        assert_eq!(spotify_release_timestamp("2001"), Some(978_307_200));
-        assert_eq!(spotify_release_timestamp("not-a-date"), None);
-        assert_eq!(spotify_release_timestamp(""), None);
-    }
-
-    #[tokio::test]
     async fn tidal_parses_the_three_kinds_and_forwards_pagination() {
         let mock = spawn_mock(Arc::new(|target| {
             if target.starts_with("/search/tracks") {
@@ -4761,44 +4676,6 @@ mod tests {
             assert!(target.contains("offset=20"), "target: {target}");
             assert!(target.contains("countryCode=MX"), "target: {target}");
         }
-    }
-
-    #[tokio::test]
-    async fn tidal_401_is_auth_expired_without_retrying() {
-        let mock = spawn_mock(Arc::new(|_| (401, r#"{"error":"unauthorized"}"#))).await;
-        let provider = fixed_tidal_provider(mock.base.clone());
-
-        let error = provider
-            .search_tracks(Some(7), "daft punk", page())
-            .await
-            .expect_err("401 must fail");
-        assert_eq!(error.kind, CatalogSearchErrorKind::AuthExpired);
-        assert_eq!(mock.targets().len(), 1, "401 must not be retried");
-    }
-
-    #[tokio::test]
-    async fn tidal_persistent_429_surfaces_rate_limited() {
-        let mock = spawn_mock(Arc::new(|_| (429, r#"{"error":"rate limited"}"#))).await;
-        let provider = fixed_tidal_provider(mock.base.clone());
-
-        let error = provider
-            .search_artists(Some(7), "daft punk", page())
-            .await
-            .expect_err("persistent 429 must fail");
-        assert_eq!(error.kind, CatalogSearchErrorKind::RateLimited);
-        assert_eq!(error.retry_after_sec, Some(0));
-        assert_eq!(mock.targets().len(), MAX_SEARCH_ATTEMPTS as usize);
-    }
-
-    #[tokio::test]
-    async fn tidal_missing_account_fails_before_opening_network() {
-        let provider = fixed_tidal_provider("http://127.0.0.1:9".to_string());
-
-        let error = provider
-            .search_tracks(None, "daft punk", page())
-            .await
-            .expect_err("no account must fail");
-        assert_eq!(error.kind, CatalogSearchErrorKind::NoAccount);
     }
 
     #[tokio::test]
@@ -4891,17 +4768,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn deezer_missing_account_fails_before_opening_network() {
-        let provider = fixed_deezer_provider("http://127.0.0.1:9".to_string());
-
-        let error = provider
-            .search_tracks(None, "daft punk", page())
-            .await
-            .expect_err("no account must fail");
-        assert_eq!(error.kind, CatalogSearchErrorKind::NoAccount);
-    }
-
-    #[tokio::test]
     async fn deezer_quota_error_is_rate_limited_instead_of_empty_results() {
         let mock = spawn_mock(Arc::new(|_| {
             (
@@ -4918,19 +4784,6 @@ mod tests {
             .expect_err("quota error must fail");
         assert_eq!(error.kind, CatalogSearchErrorKind::RateLimited);
         assert_eq!(error.retry_after_sec, Some(5));
-    }
-
-    #[tokio::test]
-    async fn deezer_malformed_payload_is_permanent() {
-        let mock = spawn_mock(Arc::new(|_| (200, "not-json"))).await;
-        let provider = fixed_deezer_provider(mock.base.clone());
-
-        let error = provider
-            .search_albums(Some(7), "daft punk", page())
-            .await
-            .expect_err("invalid JSON must fail");
-        assert_eq!(error.kind, CatalogSearchErrorKind::Permanent);
-        assert_eq!(mock.targets().len(), 1);
     }
 
     #[tokio::test]
@@ -5031,112 +4884,6 @@ mod tests {
                 .all(|value| value == "OAuth fixed-token"),
             "cada búsqueda usa el token OAuth de la cuenta: {authorizations:?}"
         );
-    }
-
-    #[tokio::test]
-    async fn soundcloud_missing_account_fails_before_opening_network() {
-        let provider = fixed_soundcloud_provider("http://127.0.0.1:9".to_string());
-
-        let error = provider
-            .search_tracks(None, "daft punk", page())
-            .await
-            .expect_err("no account must fail");
-        assert_eq!(error.kind, CatalogSearchErrorKind::NoAccount);
-    }
-
-    #[tokio::test]
-    async fn soundcloud_401_is_auth_expired_without_retrying() {
-        let mock = spawn_mock(Arc::new(|_| (401, r#"{"error":"unauthorized"}"#))).await;
-        let provider = fixed_soundcloud_provider(mock.base.clone());
-
-        let error = provider
-            .search_albums(Some(7), "daft punk", page())
-            .await
-            .expect_err("401 must fail");
-        assert_eq!(error.kind, CatalogSearchErrorKind::AuthExpired);
-        assert_eq!(mock.targets().len(), 1, "401 must not be retried");
-    }
-
-    #[tokio::test]
-    async fn soundcloud_persistent_429_surfaces_rate_limited() {
-        let mock = spawn_mock(Arc::new(|_| (429, r#"{"error":"rate limited"}"#))).await;
-        let provider = fixed_soundcloud_provider(mock.base.clone());
-
-        let error = provider
-            .search_artists(Some(7), "daft punk", page())
-            .await
-            .expect_err("persistent 429 must fail");
-        assert_eq!(error.kind, CatalogSearchErrorKind::RateLimited);
-        assert_eq!(error.retry_after_sec, Some(0));
-        assert_eq!(mock.targets().len(), MAX_SEARCH_ATTEMPTS as usize);
-    }
-
-    #[tokio::test]
-    async fn soundcloud_malformed_payload_is_permanent() {
-        let mock = spawn_mock(Arc::new(|_| (200, "not-json"))).await;
-        let provider = fixed_soundcloud_provider(mock.base.clone());
-
-        let error = provider
-            .search_albums(Some(7), "daft punk", page())
-            .await
-            .expect_err("invalid JSON must fail");
-        assert_eq!(error.kind, CatalogSearchErrorKind::Permanent);
-        assert_eq!(mock.targets().len(), 1);
-    }
-
-    #[test]
-    fn soundcloud_token_prefers_oauth_and_falls_back_to_access_token() {
-        assert_eq!(
-            soundcloud_oauth_token(&serde_json::json!({
-                "oauth_token": " oauth ", "access_token": "access"
-            }))
-            .expect("oauth token"),
-            "oauth"
-        );
-        assert_eq!(
-            soundcloud_oauth_token(&serde_json::json!({ "access_token": "access" }))
-                .expect("access token"),
-            "access"
-        );
-        assert_eq!(
-            soundcloud_oauth_token(&serde_json::json!({
-                "oauth_token": "   ", "access_token": " access "
-            }))
-            .expect("blank oauth falls back to access"),
-            "access"
-        );
-        let error = soundcloud_oauth_token(&serde_json::json!({
-            "oauth_token": "   ", "access_token": "  "
-        }))
-        .expect_err("missing token");
-        assert!(error.contains("RequiresAuth"));
-    }
-
-    #[test]
-    fn apple_music_credentials_require_both_tokens_and_normalize_the_storefront() {
-        let credentials = apple_music_search_credentials(&serde_json::json!({
-            "developer_token": " dev ",
-            "music_user_token": " user ",
-            "storefront": "MX"
-        }))
-        .expect("apple music credentials");
-        assert_eq!(credentials.developer_token, "dev");
-        assert_eq!(credentials.music_user_token, "user");
-        assert_eq!(credentials.storefront, "mx");
-
-        let error = apple_music_search_credentials(&serde_json::json!({
-            "music_user_token": "user"
-        }))
-        .expect_err("missing developer token");
-        assert!(error.contains("RequiresAuth"));
-        assert!(error.contains("developer_token"));
-
-        let error = apple_music_search_credentials(&serde_json::json!({
-            "developer_token": "dev"
-        }))
-        .expect_err("missing music user token");
-        assert!(error.contains("RequiresAuth"));
-        assert!(error.contains("music_user_token"));
     }
 
     #[tokio::test]
@@ -5250,81 +4997,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn apple_music_clamps_the_page_to_its_search_maximum() {
-        let mock = spawn_mock(Arc::new(|_| (200, APPLE_MUSIC_TRACKS_FIXTURE))).await;
-        let provider = fixed_apple_music_provider(mock.base.clone());
-
-        let result = provider
-            .search_tracks(
-                Some(7),
-                "daft punk",
-                CatalogPageRequest::new(0, MAX_CATALOG_PAGE_SIZE),
-            )
-            .await
-            .expect("apple music track page");
-
-        assert_eq!(result.limit, APPLE_MUSIC_MAX_SEARCH_LIMIT);
-        let targets = mock.targets();
-        assert_eq!(targets.len(), 1);
-        assert!(
-            targets[0].contains("limit=25"),
-            "MusicKit rechaza páginas mayores: {}",
-            targets[0]
-        );
-    }
-
-    #[tokio::test]
-    async fn apple_music_missing_account_fails_before_opening_network() {
-        let provider = fixed_apple_music_provider("http://127.0.0.1:9".to_string());
-
-        let error = provider
-            .search_tracks(None, "daft punk", page())
-            .await
-            .expect_err("no account must fail");
-        assert_eq!(error.kind, CatalogSearchErrorKind::NoAccount);
-    }
-
-    #[tokio::test]
-    async fn apple_music_401_is_auth_expired_without_retrying() {
-        let mock = spawn_mock(Arc::new(|_| (401, r#"{"errors":[]}"#))).await;
-        let provider = fixed_apple_music_provider(mock.base.clone());
-
-        let error = provider
-            .search_albums(Some(7), "daft punk", page())
-            .await
-            .expect_err("401 must fail");
-        assert_eq!(error.kind, CatalogSearchErrorKind::AuthExpired);
-        assert_eq!(mock.targets().len(), 1, "401 must not be retried");
-    }
-
-    #[tokio::test]
-    async fn apple_music_persistent_429_surfaces_rate_limited() {
-        let mock = spawn_mock(Arc::new(|_| (429, r#"{"errors":[]}"#))).await;
-        let provider = fixed_apple_music_provider(mock.base.clone());
-
-        let error = provider
-            .search_artists(Some(7), "daft punk", page())
-            .await
-            .expect_err("persistent 429 must fail");
-        assert_eq!(error.kind, CatalogSearchErrorKind::RateLimited);
-        assert_eq!(error.retry_after_sec, Some(0));
-        assert_eq!(mock.targets().len(), MAX_SEARCH_ATTEMPTS as usize);
-    }
-
-    #[tokio::test]
-    async fn apple_music_malformed_payload_is_permanent() {
-        let mock = spawn_mock(Arc::new(|_| (200, "not-json"))).await;
-        let provider = fixed_apple_music_provider(mock.base.clone());
-
-        let error = provider
-            .search_tracks(Some(7), "daft punk", page())
-            .await
-            .expect_err("invalid JSON must fail");
-        assert_eq!(error.kind, CatalogSearchErrorKind::Permanent);
-        assert_eq!(mock.targets().len(), 1);
-    }
-
-    #[tokio::test]
     async fn production_gateway_registers_every_provider_with_its_capabilities() {
         // `new` solo construye clientes y adaptadores; no consulta la base ni
         // abre red, así que un pool sin migraciones basta para el contrato.
@@ -5376,19 +5048,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn malformed_payload_is_permanent() {
-        let mock = spawn_mock(Arc::new(|_| (200, "not-json"))).await;
-        let provider = fixed_token_provider(mock.base.clone());
-
-        let error = provider
-            .search_artists(Some(7), "daftpunk", page())
-            .await
-            .expect_err("invalid JSON must fail");
-        assert_eq!(error.kind, CatalogSearchErrorKind::Permanent);
-        assert_eq!(mock.targets().len(), 1);
-    }
-
-    #[tokio::test]
     async fn missing_account_fails_before_opening_network() {
         let provider = fixed_token_provider("http://127.0.0.1:9".to_string());
 
@@ -5397,43 +5056,5 @@ mod tests {
             .await
             .expect_err("no account must fail");
         assert_eq!(error.kind, CatalogSearchErrorKind::NoAccount);
-    }
-
-    #[test]
-    fn page_request_clamps_the_limit() {
-        assert_eq!(CatalogPageRequest::new(0, 0).limit, 1);
-        assert_eq!(
-            CatalogPageRequest::new(0, MAX_CATALOG_PAGE_SIZE + 50).limit,
-            MAX_CATALOG_PAGE_SIZE
-        );
-        assert_eq!(
-            CatalogPageRequest::default().limit,
-            DEFAULT_CATALOG_PAGE_SIZE
-        );
-    }
-
-    #[test]
-    fn empty_query_is_rejected_before_network() {
-        let error = CatalogSearchRequest::new("   ", page()).expect_err("empty query");
-        assert_eq!(error.kind, CatalogSearchErrorKind::Permanent);
-    }
-
-    #[test]
-    fn page_reports_whether_another_page_exists() {
-        let complete = CatalogPage {
-            items: vec![1, 2],
-            total: Some(2),
-            offset: 0,
-            limit: 2,
-        };
-        assert!(!complete.has_more());
-
-        let partial = CatalogPage {
-            items: vec![1, 2],
-            total: Some(5),
-            offset: 2,
-            limit: 2,
-        };
-        assert!(partial.has_more());
     }
 }

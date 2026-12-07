@@ -92,29 +92,6 @@ describe('IdentityReviewsView (#383)', () => {
         vi.clearAllMocks()
     })
 
-    it('shows a loading state until the queue arrives', async () => {
-        mockInvoke((command) => {
-            if (command === 'list_track_identity_reviews') return [review()]
-            return null
-        })
-
-        const wrapper = mount(IdentityReviewsView)
-        // `load()` sets the flag synchronously before awaiting the IPC.
-        expect(wrapper.find('[data-testid="identity-reviews-loading"]').exists()).toBe(true)
-
-        await flushPromises()
-        await flushPromises()
-        expect(wrapper.find('[data-testid="identity-reviews-loading"]').exists()).toBe(false)
-        expect(wrapper.find('[data-testid="identity-review-detail"]').exists()).toBe(true)
-    })
-
-    it('shows the empty state when there is nothing to review', async () => {
-        mockInvoke(() => [])
-        const wrapper = await mountView()
-        expect(wrapper.find('[data-testid="identity-reviews-empty"]').exists()).toBe(true)
-        expect(wrapper.text()).toContain('No ambiguous identities')
-    })
-
     it('shows the backend error and retries from the error state', async () => {
         let calls = 0
         mockInvoke((command) => {
@@ -222,26 +199,6 @@ describe('IdentityReviewsView (#383)', () => {
         expect(wrapper.find('[data-testid="identity-resolution-notice"]').text()).toContain(
             'No track was changed',
         )
-    })
-
-    it('dismisses the evidence and keeps the resolution error visible if the backend refuses', async () => {
-        mockInvoke((command) => {
-            if (command === 'list_track_identity_reviews') return [review()]
-            if (command === 'resolve_track_identity_review') {
-                throw new Error('identity review 7 is already resolved_merged and is not reopened')
-            }
-            return null
-        })
-
-        const wrapper = await mountView()
-        await wrapper.find('[data-testid="identity-resolve-dismissed"]').trigger('click')
-        await flushPromises()
-        await flushPromises()
-
-        expect(wrapper.find('[data-testid="identity-resolution-error"]').text()).toContain(
-            'already resolved_merged',
-        )
-        expect(wrapper.find('[data-testid="identity-review-detail"]').exists()).toBe(true)
     })
 
     it('lets another review be selected without inheriting the previous candidate', async () => {

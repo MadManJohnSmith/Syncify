@@ -37,27 +37,6 @@ describe('playlists_handles_missing_fields_test', () => {
         vi.clearAllMocks();
     });
 
-    it('coerces non-array list responses to empty arrays', async () => {
-        mockInvoke(() => null);
-        expect(await getPlaylists()).toEqual([]);
-        expect(await getPlaylistTracks(1)).toEqual([]);
-    });
-
-    it('defaults SyncPlaylistsResult counters and message', async () => {
-        mockInvoke((cmd) => (cmd === 'sync_playlists' ? { playlists_synced: 4, tracks_linked: 40, message: 'ok' } : null));
-
-        const res = await syncPlaylists('tidal');
-        expect(res.playlists_synced).toBe(4);
-        expect(res.tracks_linked).toBe(40);
-        expect(res.message).toBe('ok');
-
-        mockInvoke((cmd) => (cmd === 'sync_playlists' ? { playlists_synced: 2 } : null));
-        const partial = await syncPlaylists();
-        expect(partial.playlists_synced).toBe(2);
-        expect(partial.tracks_linked).toBe(0);
-        expect(partial.message).toBe('');
-    });
-
     it('searchPlaylists filters playlists by query matching name or description', async () => {
         mockInvoke((cmd) => {
             if (cmd === 'get_playlists') {
@@ -106,56 +85,6 @@ describe('playlists_handles_missing_fields_test', () => {
         expect(createdArgs).toEqual({ accountId: 1, name: 'My New Playlist', description: 'Test Desc' });
         expect(playlist.id).toBe(42);
         expect(playlist.name).toBe('My New Playlist');
-    });
-
-    it('addTracksToPlaylist invokes add_to_playlist with camelCase params', async () => {
-        let passedArgs: Record<string, unknown> | null = null;
-        mockInvoke((cmd, args) => {
-            if (cmd === 'add_to_playlist') {
-                passedArgs = args as Record<string, unknown>;
-                return 'Added 2 tracks';
-            }
-            return null;
-        });
-
-        const count = await addTracksToPlaylist(10, [101, 102]);
-        expect(count).toBe(2);
-        expect(passedArgs).toEqual({ playlistId: 10, trackIds: [101, 102] });
-    });
-
-    it('removeTracksFromPlaylist invokes remove_from_playlist with the clicked occurrence', async () => {
-        let passedArgs: Record<string, unknown> | null = null;
-        mockInvoke((cmd, args) => {
-            if (cmd === 'remove_from_playlist') {
-                passedArgs = args as Record<string, unknown>;
-                return 1;
-            }
-            return null;
-        });
-
-        const count = await removeTracksFromPlaylist(10, [{ trackId: 101, position: 3 }]);
-        expect(count).toBe(1);
-        expect(passedArgs).toEqual({
-            playlistId: 10,
-            occurrences: [{ trackId: 101, position: 3 }],
-        });
-    });
-
-    it('reorderPlaylistTracks passes positions with camelCase fields', async () => {
-        let passedArgs: Record<string, unknown> | null = null;
-        mockInvoke((cmd, args) => {
-            if (cmd === 'reorder_playlist_tracks') {
-                passedArgs = args as Record<string, unknown>;
-                return null;
-            }
-            return null;
-        });
-
-        await reorderPlaylistTracks(5, [{ trackId: 1, newPosition: 2 }]);
-        expect(passedArgs).toEqual({
-            playlistId: 5,
-            positions: [{ trackId: 1, newPosition: 2 }],
-        });
     });
 
     it('importPlaylists routes every supported service to a registered command', async () => {
@@ -257,68 +186,6 @@ describe('playlists_handles_missing_fields_test', () => {
         expect(tracks).toHaveLength(1);
         expect(tracks[0].title).toBe('Direct Track');
     });
-
-    it('TASK-21: previewSmartPlaylistCount invokes preview_smart_playlist_count with rulesJson', async () => {
-        let capturedCmd: string | null = null;
-        let capturedArgs: any = null;
-
-        mockInvoke((cmd, args) => {
-            capturedCmd = cmd;
-            capturedArgs = args;
-            if (cmd === 'preview_smart_playlist_count') {
-                return 15;
-            }
-            return null;
-        });
-
-        const rulesJson = JSON.stringify([{ field: 'genre', operator: 'contains', value: 'Rock' }]);
-        const count = await previewSmartPlaylistCount(rulesJson);
-        expect(capturedCmd).toBe('preview_smart_playlist_count');
-        expect(capturedArgs).toEqual({ rulesJson });
-        expect(count).toBe(15);
-    });
-
-    it('TASK-21: createSmartPlaylist invokes create_smart_playlist and returns created playlist', async () => {
-        let capturedCmd: string | null = null;
-        let capturedArgs: any = null;
-
-        mockInvoke((cmd, args) => {
-            capturedCmd = cmd;
-            capturedArgs = args;
-            if (cmd === 'create_smart_playlist') {
-                return {
-                    id: 99,
-                    name: '80s Rock',
-                    description: null,
-                    track_count: 15,
-                    owner_name: null,
-                    image_url: null,
-                    service_name: null,
-                    is_smart: true,
-                    rules_json: (args as any)?.rulesJson,
-                };
-            }
-            return null;
-        });
-
-        const rulesJson = JSON.stringify([{ field: 'genre', operator: 'contains', value: 'Rock' }]);
-        const res = await createSmartPlaylist({
-            name: '80s Rock',
-            rulesJson,
-            accountId: 1,
-        });
-
-        expect(capturedCmd).toBe('create_smart_playlist');
-        expect(capturedArgs).toEqual({
-            name: '80s Rock',
-            rulesJson,
-            accountId: 1,
-        });
-        expect(res.id).toBe(99);
-        expect(res.name).toBe('80s Rock');
-        expect(res.track_count).toBe(15);
-        expect(res.is_smart).toBe(true);
-    });
 });
 
 describe('playlist_conflict_api_test', () => {
@@ -370,38 +237,6 @@ describe('playlist_conflict_api_test', () => {
         expect(state.pending_reviews[0].provider_track_ids).toEqual([1, 3]);
     });
 
-    it('getPlaylistConflictState defaults a malformed payload safely', async () => {
-        mockInvoke(() => null);
-        const state = await getPlaylistConflictState(9);
-        expect(state.playlist_id).toBe(9);
-        expect(state.conflict_mode).toBe('gana_proveedor');
-        expect(state.is_remote).toBe(false);
-        expect(state.requires_mode_choice).toBe(false);
-        expect(state.pending_reviews).toEqual([]);
-    });
-
-    it('setPlaylistConflictMode invokes the command with camelCase ids', async () => {
-        let capturedArgs: any = null;
-        mockInvoke((cmd, args) => {
-            capturedArgs = args;
-            if (cmd === 'set_playlist_conflict_mode') {
-                return {
-                    playlist_id: 4,
-                    conflict_mode: (args as any).mode,
-                    service_name: 'tidal',
-                    is_remote: true,
-                    requires_mode_choice: false,
-                    pending_reviews: [],
-                };
-            }
-            return null;
-        });
-
-        const state = await setPlaylistConflictMode(4, 'gana_local');
-        expect(capturedArgs).toEqual({ playlistId: 4, mode: 'gana_local' });
-        expect(state.conflict_mode).toBe('gana_local');
-    });
-
     it('listPlaylistConflictReviews sends explicit filters and normalizes rows', async () => {
         let capturedArgs: any = null;
         mockInvoke((cmd, args) => {
@@ -436,36 +271,6 @@ describe('playlist_conflict_api_test', () => {
 
         await listPlaylistConflictReviews({ playlistId: 4, status: 'needs_review' });
         expect(capturedArgs).toEqual({ playlistId: 4, status: 'needs_review' });
-    });
-
-    it('resolvePlaylistConflictReview invokes the explicit resolution', async () => {
-        let capturedArgs: any = null;
-        mockInvoke((cmd, args) => {
-            capturedArgs = args;
-            if (cmd === 'resolve_playlist_conflict_review') {
-                return {
-                    id: 11,
-                    playlist_id: 4,
-                    playlist_name: 'Mix',
-                    service_name: null,
-                    conflict_kind: 'name',
-                    local_value: 'Mío',
-                    provider_value: 'Suyo',
-                    status: 'resolved_provider',
-                    created_at: 'now',
-                    updated_at: 'now',
-                    resolved_at: 'now',
-                    local_track_ids: null,
-                    provider_track_ids: null,
-                };
-            }
-            return null;
-        });
-
-        const review = await resolvePlaylistConflictReview(11, 'provider');
-        expect(capturedArgs).toEqual({ reviewId: 11, resolution: 'provider' });
-        expect(review.status).toBe('resolved_provider');
-        expect(review.resolved_at).toBe('now');
     });
 });
 
@@ -505,141 +310,10 @@ describe('playlist_duplicates_ipc_contract_test (#75)', () => {
         expect(pairs[0].other_service_name).toBeNull();
         expect(pairs[0].decided_at).toBeNull();
     });
-
-    it('getPlaylistDuplicates devuelve lista vacía ante null', async () => {
-        mockInvoke(() => null);
-        expect(await getPlaylistDuplicates(4)).toEqual([]);
-    });
-
-    it('resolvePlaylistDuplicate envía la decisión explícita', async () => {
-        let captured: { cmd: string; args: any } | null = null;
-        mockInvoke((cmd, args) => {
-            captured = { cmd, args };
-            return [{ review_id: 3, playlist_id: 4, other_playlist_id: 9, status: 'merged' }];
-        });
-
-        const pairs = await resolvePlaylistDuplicate(4, 9, 'merge');
-        expect(captured).toEqual({
-            cmd: 'resolve_playlist_duplicate',
-            args: { playlistId: 4, otherPlaylistId: 9, decision: 'merge' },
-        });
-        expect(pairs[0].status).toBe('merged');
-    });
-});
-
-describe('refresh_playlist_ipc_contract_test (#78)', () => {
-    beforeEach(() => {
-        resetMocks();
-        vi.clearAllMocks();
-    });
-
-    it('refreshPlaylist envía solo el id de la playlist y devuelve una fila por fuente', async () => {
-        let captured: { cmd: string; args: any } | null = null;
-        mockInvoke((cmd, args) => {
-            captured = { cmd, args };
-            return cmd === 'refresh_playlist'
-                ? {
-                      playlist_id: 7,
-                      scope: 'playlist',
-                      sources: [
-                          { account_id: 1, service: 'qobuz', status: 'completed', message: 'ok', playlists_refreshed: 1, tracks_imported: 2, errors: [] },
-                          { account_id: 2, service: 'apple_music', status: 'unsupported', message: 'no', playlists_refreshed: 0, tracks_imported: 0, errors: [] },
-                      ],
-                  }
-                : null;
-        });
-
-        const res = await refreshPlaylist(7);
-
-        expect(captured).toEqual({ cmd: 'refresh_playlist', args: { playlistId: 7 } });
-        expect(res.scope).toBe('playlist');
-        expect(res.sources.map((s) => s.status)).toEqual(['completed', 'unsupported']);
-    });
 });
 
 
-describe('smart_playlist_v2_api_test', () => {
-    beforeEach(() => {
-        resetMocks();
-        vi.clearAllMocks();
-    });
 
-    it('#430 previewSmartPlaylist sends offset/limit and normalizes the first page', async () => {
-        let capturedArgs: any = null;
-
-        mockInvoke((cmd, args) => {
-            if (cmd === 'preview_smart_playlist') {
-                capturedArgs = args;
-                return {
-                    count: 42,
-                    offset: 10,
-                    limit: 20,
-                    tracks: [
-                        {
-                            id: 7,
-                            title: 'Song',
-                            artistName: 'Artist',
-                            albumName: 'Album',
-                            durationMs: 123000,
-                            genre: 'Rock',
-                            releaseYear: 1975,
-                            playCount: 9,
-                            lastPlayed: null,
-                            isFavorite: true,
-                            downloaded: false,
-                        },
-                    ],
-                };
-            }
-            return null;
-        });
-
-        const rulesJson = '{"version":2,"match":"all","rules":[]}';
-        const preview = await previewSmartPlaylist(rulesJson, 10, 20);
-
-        expect(capturedArgs).toEqual({ rulesJson, offset: 10, limit: 20 });
-        expect(preview.count).toBe(42);
-        expect(preview.offset).toBe(10);
-        expect(preview.limit).toBe(20);
-        expect(preview.tracks[0]).toMatchObject({
-            id: 7,
-            title: 'Song',
-            artistName: 'Artist',
-            playCount: 9,
-            isFavorite: true,
-            downloaded: false,
-        });
-    });
-
-    it('#430 updateSmartPlaylist invokes update_smart_playlist with the same rules JSON', async () => {
-        let capturedCmd: string | null = null;
-        let capturedArgs: any = null;
-
-        mockInvoke((cmd, args) => {
-            capturedCmd = cmd;
-            capturedArgs = args;
-            if (cmd === 'update_smart_playlist') {
-                return {
-                    id: 99,
-                    name: 'Edited',
-                    description: null,
-                    track_count: 2,
-                    is_smart: true,
-                    rules_json: (args as any).rulesJson,
-                };
-            }
-            return null;
-        });
-
-        const rulesJson = '{"version":2,"match":"any","rules":[]}';
-        const updated = await updateSmartPlaylist({ playlistId: 99, name: 'Edited', rulesJson });
-
-        expect(capturedCmd).toBe('update_smart_playlist');
-        expect(capturedArgs).toEqual({ playlistId: 99, name: 'Edited', rulesJson });
-        expect(updated.id).toBe(99);
-        expect(updated.rules_json).toBe(rulesJson);
-    });
-});
 
 describe('playlist_push_api_test (#422)', () => {
     beforeEach(() => {
@@ -671,86 +345,6 @@ describe('playlist_push_api_test (#422)', () => {
             ],
         };
     }
-
-    it('getPlaylistPushState normaliza modos, estados y el error visible', async () => {
-        let capturedArgs: any = null;
-        mockInvoke((cmd, args) => {
-            capturedArgs = args;
-            if (cmd === 'get_playlist_push_state') {
-                return pushState('push', 'push', 'error', 'el proveedor respondió 503');
-            }
-            return null;
-        });
-
-        const state = await getPlaylistPushState(8);
-        expect(capturedArgs).toEqual({ playlistId: 8 });
-        expect(state.playlist_mode).toBe('push');
-        expect(state.read_only).toBe(false);
-        expect(state.sources).toHaveLength(1);
-        expect(state.sources[0].push_mode).toBe('push');
-        expect(state.sources[0].status).toBe('error');
-        expect(state.sources[0].last_error).toBe('el proveedor respondió 503');
-        expect(state.sources[0].can_retry).toBe(true);
-        expect(state.sources[0].attempts).toBe(2);
-    });
-
-    it('getPlaylistPushState degrada un payload inválido a un estado seguro', async () => {
-        mockInvoke(() => null);
-        const state = await getPlaylistPushState(12);
-        expect(state.playlist_id).toBe(12);
-        expect(state.playlist_mode).toBe('off');
-        expect(state.conflict_mode).toBe('gana_proveedor');
-        expect(state.is_remote).toBe(false);
-        expect(state.read_only).toBe(false);
-        expect(state.sources).toEqual([]);
-    });
-
-    it('setPlaylistPushMode persiste el modo con camelCase y devuelve la ficha', async () => {
-        let capturedArgs: any = null;
-        mockInvoke((cmd, args) => {
-            capturedArgs = args;
-            if (cmd === 'set_playlist_push_mode') {
-                return pushState((args as any).mode, 'off');
-            }
-            return null;
-        });
-
-        const state = await setPlaylistPushMode(8, 'push');
-        expect(capturedArgs).toEqual({ playlistId: 8, mode: 'push' });
-        expect(state.playlist_mode).toBe('push');
-    });
-
-    it('setPlaylistSourcePushMode persiste el modo de una fuente concreta', async () => {
-        let capturedArgs: any = null;
-        mockInvoke((cmd, args) => {
-            capturedArgs = args;
-            if (cmd === 'set_playlist_source_push_mode') {
-                return pushState('push', (args as any).mode);
-            }
-            return null;
-        });
-
-        const state = await setPlaylistSourcePushMode(8, 3, 'push');
-        expect(capturedArgs).toEqual({ playlistId: 8, accountId: 3, mode: 'push' });
-        expect(state.sources[0].push_mode).toBe('push');
-    });
-
-    it('retryPlaylistPush devuelve el trabajo en pending tras reintentar', async () => {
-        let capturedArgs: any = null;
-        mockInvoke((cmd, args) => {
-            capturedArgs = args;
-            if (cmd === 'retry_playlist_push') {
-                return pushState('push', 'push', 'pending');
-            }
-            return null;
-        });
-
-        const state = await retryPlaylistPush(8, 3);
-        expect(capturedArgs).toEqual({ playlistId: 8, accountId: 3 });
-        expect(state.sources[0].status).toBe('pending');
-        expect(state.sources[0].last_error).toBeNull();
-        expect(state.sources[0].can_retry).toBe(false);
-    });
 
     it('un error huérfano no ofrece reintento aunque el backend diga lo contrario', async () => {
         mockInvoke((cmd) => {

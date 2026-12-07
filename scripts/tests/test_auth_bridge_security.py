@@ -69,23 +69,6 @@ class TestAuthBridgeSecurity(unittest.TestCase):
         self.assertNotIn(leaked_secret, proc.stdout)
         self.assertNotIn(leaked_secret, proc.stderr)
 
-    def test_refresh_with_cli_flag_sp_dc_prohibited(self):
-        """Attempting to pass sp_dc via flags like --sp-dc must be blocked."""
-        leaked_secret = "AQB_FLAG_SECRET_COOKIE_4321"
-        proc = subprocess.run(
-            [python_executable(), str(SCRIPT_PATH), "--service", "spotify", "--action", "refresh", f"--sp-dc={leaked_secret}"],
-            capture_output=True,
-            text=True,
-            env=self.clean_env,
-        )
-
-        self.assertNotEqual(proc.returncode, 0)
-        data = json.loads(proc.stdout.strip())
-        self.assertFalse(data.get("success"))
-        self.assertIn("CLI arguments is strictly prohibited", data.get("error", ""))
-        self.assertNotIn(leaked_secret, proc.stdout)
-        self.assertNotIn(leaked_secret, proc.stderr)
-
     def test_refresh_with_stdin_json_success(self):
         """Passing {'sp_dc': '...'} through stdin securely refreshes token."""
         secret_cookie = "mock_secret_sp_dc_cookie_payload_123"

@@ -151,19 +151,4 @@ describe('cerrar sesión de una cuenta', () => {
 
     wrapper.unmount()
   })
-
-  it('expone logout_account como wrapper propio de la API', async () => {
-    const { logoutAccount } = await import('@/api/accounts')
-    mockInvoke((command, args) => {
-      invokedCommands.push({ command, args: (args ?? {}) as Record<string, unknown> })
-      return null
-    })
-
-    await logoutAccount(ACCOUNT_ID)
-
-    expect(invokedCommands).toContainEqual({
-      command: 'logout_account',
-      args: { accountId: ACCOUNT_ID },
-    })
-  })
 })

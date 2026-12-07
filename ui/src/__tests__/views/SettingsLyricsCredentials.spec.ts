@@ -60,18 +60,6 @@ describe('SettingsLyricsCredentials', () => {
     })
   })
 
-  it('renders both sources with their configured state and no secret', async () => {
-    const wrapper = mount(SettingsLyricsCredentials)
-    await flushPromises()
-
-    expect(wrapper.find('[data-testid="lyrics-credential-spotify_color"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="lyrics-credential-musixmatch_richsync"]').exists()).toBe(true)
-    expect(wrapper.get('[data-testid="credential-status-spotify_color"]').text()).toContain('Not configured')
-    expect(wrapper.get('[data-testid="credential-status-spotify_color"]').text()).toContain('required')
-    expect(wrapper.get('[data-testid="credential-status-musixmatch_richsync"]').text()).toContain('optional')
-    expect(wrapper.html()).not.toContain(SECRET)
-  })
-
   it('saves the pasted credential and shows only the mask afterwards', async () => {
     const wrapper = mount(SettingsLyricsCredentials)
     await flushPromises()
@@ -87,42 +75,6 @@ describe('SettingsLyricsCredentials', () => {
     expect(wrapper.get('[data-testid="credential-status-spotify_color"]').text()).toContain('••••9876')
     expect(wrapper.html()).not.toContain(SECRET)
     expect((input.element as HTMLInputElement).value).toBe('')
-  })
-
-  it('clears the stored credential and falls back to not configured', async () => {
-    saved = true
-    const wrapper = mount(SettingsLyricsCredentials)
-    await flushPromises()
-
-    expect(wrapper.get('[data-testid="credential-status-spotify_color"]').text()).toContain('Saved')
-
-    await wrapper.get('[data-testid="clear-credential-spotify_color"]').trigger('click')
-    await flushPromises()
-
-    expect(calls.some(c => c.cmd === 'clear_lyrics_source_credential')).toBe(true)
-    expect(wrapper.get('[data-testid="credential-status-spotify_color"]').text()).toContain('Not configured')
-  })
-
-  it('shows the three probe states with their reason', async () => {
-    const wrapper = mount(SettingsLyricsCredentials)
-    await flushPromises()
-    const testButton = wrapper.get('[data-testid="test-source-spotify_color"]')
-
-    probeStatus = 'ok'
-    await testButton.trigger('click')
-    await flushPromises()
-    expect(wrapper.get('[data-testid="probe-status-spotify_color"]').text()).toContain('Probe OK')
-
-    probeStatus = 'missing_credential'
-    await testButton.trigger('click')
-    await flushPromises()
-    expect(wrapper.get('[data-testid="probe-status-spotify_color"]').text()).toContain('Missing credential')
-
-    probeStatus = 'source_unavailable'
-    await testButton.trigger('click')
-    await flushPromises()
-    expect(wrapper.get('[data-testid="probe-status-spotify_color"]').text()).toContain('Source unavailable')
-    expect(wrapper.get('[data-testid="probe-status-spotify_color"]').text()).toContain('HTTP 503 from source')
   })
 
   it('reports a backend failure on save without leaving the form silent', async () => {

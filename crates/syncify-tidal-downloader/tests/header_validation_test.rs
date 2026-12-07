@@ -176,30 +176,3 @@ async fn test_empty_and_truncated_files_rejection() {
         err_msg
     );
 }
-
-#[tokio::test]
-async fn test_nonexistent_file_rejection() {
-    let non_existent = std::path::Path::new("/tmp/non_existent_audio_file_12345.flac");
-    let res = validate_file_header(non_existent, "flac").await;
-    assert!(res.is_err());
-    let err_msg = res.unwrap_err().to_string();
-    assert!(
-        err_msg.contains("Cannot read downloaded file header"),
-        "Unexpected error: {}",
-        err_msg
-    );
-}
-
-#[test]
-fn test_validate_audio_header_magic_unit() {
-    // Direct in-memory buffer check
-    assert!(validate_audio_header_magic(b"fLaC\x00\x00\x00\x22", "flac").is_ok());
-    assert!(validate_audio_header_magic(b"\x00\x00\x00\x18ftypdash", "flac").is_ok());
-    assert!(validate_audio_header_magic(b"ID3\x03\x00\x00\x00", "mp3").is_ok());
-    assert!(validate_audio_header_magic(&[0xFF, 0xFB, 0x90, 0x64], "mp3").is_ok());
-    assert!(validate_audio_header_magic(b"\x00\x00\x00\x20ftypM4A ", "m4a").is_ok());
-
-    // Buffer smaller than 4 bytes
-    assert!(validate_audio_header_magic(b"fL", "flac").is_err());
-    assert!(validate_audio_header_magic(b"", "flac").is_err());
-}

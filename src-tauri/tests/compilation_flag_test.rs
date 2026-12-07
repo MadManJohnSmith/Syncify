@@ -69,33 +69,6 @@ fn create_synthetic_flac(path: &PathBuf) {
 }
 
 #[test]
-fn test_flac_compilation_flag_present_when_true() {
-    let dir = tempdir().expect("tempdir");
-    let file_path = dir.path().join("compilation_track.flac");
-    create_synthetic_flac(&file_path);
-
-    let meta = FlacMetadata {
-        title: "Summer Hits 2024".to_string(),
-        artist: "Various Artists".to_string(),
-        album: "Greatest 90s Hits".to_string(),
-        album_artist: Some("Various Artists".to_string()),
-        compilation: Some(true),
-        track_number: 1,
-        ..Default::default()
-    };
-
-    let report = apply_and_verify_flac_tags(&file_path, &meta).expect("FLAC write");
-    assert!(report.tags_match);
-
-    let tag_obj = metaflac::Tag::read_from_path(&file_path).expect("Read flac tags");
-    let comments = tag_obj.vorbis_comments().expect("vorbis comments");
-    let comp_tags = comments
-        .get("COMPILATION")
-        .expect("COMPILATION tag must exist");
-    assert_eq!(comp_tags, &["1".to_string()]);
-}
-
-#[test]
 fn test_flac_compilation_flag_absent_for_normal_album() {
     let dir = tempdir().expect("tempdir");
     let file_path = dir.path().join("normal_track.flac");

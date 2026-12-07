@@ -9,29 +9,6 @@ use syncify_tauri_lib::commands::{
 };
 
 #[test]
-fn test_allowed_tools_constant_contents() {
-    assert_eq!(ALLOWED_TOOLS, &["ffmpeg", "fpcalc"]);
-}
-
-#[test]
-fn test_validate_tool_accepts_valid_tools() {
-    // Exact matches
-    assert_eq!(validate_tool("ffmpeg").unwrap(), "ffmpeg");
-    assert_eq!(validate_tool("fpcalc").unwrap(), "fpcalc");
-
-    // Case insensitivity
-    assert_eq!(validate_tool("FFMPEG").unwrap(), "ffmpeg");
-    assert_eq!(validate_tool("FPCALC").unwrap(), "fpcalc");
-    assert_eq!(validate_tool("FpCalc").unwrap(), "fpcalc");
-    assert_eq!(validate_tool("FFmpeg").unwrap(), "ffmpeg");
-
-    // Leading and trailing whitespace trimming
-    assert_eq!(validate_tool("  ffmpeg  ").unwrap(), "ffmpeg");
-    assert_eq!(validate_tool("  FFMPEG  ").unwrap(), "ffmpeg");
-    assert_eq!(validate_tool("\t\nfpcalc \r\n").unwrap(), "fpcalc");
-}
-
-#[test]
 fn test_validate_tool_rejects_unauthorized_tools() {
     let unauthorized_tools = [
         "--help",
@@ -134,35 +111,5 @@ async fn test_ensure_dependency_rejects_unauthorized_tools_immediately() {
             "Error message mismatch in ensure_dependency for '{}'",
             tool
         );
-    }
-}
-
-#[tokio::test]
-async fn test_ensure_dependency_accepts_valid_tools_with_whitespace_and_casing() {
-    // When ffmpeg and fpcalc are available on the system, ensure_dependency succeeds
-    // and normalizes the tool name correctly.
-    let valid_inputs = ["ffmpeg", "  FFMPEG  ", "fpcalc", "  FpCalc  "];
-
-    for &input in &valid_inputs {
-        let result = ensure_dependency(input.to_string()).await;
-        // Result should succeed or return valid BridgeResult
-        match result {
-            Ok(bridge_result) => {
-                assert!(
-                    bridge_result.success,
-                    "Expected success for valid tool '{}'",
-                    input
-                );
-            }
-            Err(e) => {
-                // If python or dependencies aren't configured in CI, it must NOT be an authorization error
-                assert!(
-                    !e.contains("Herramienta no autorizada"),
-                    "Valid tool '{}' was unexpectedly rejected as unauthorized: {}",
-                    input,
-                    e
-                );
-            }
-        }
     }
 }

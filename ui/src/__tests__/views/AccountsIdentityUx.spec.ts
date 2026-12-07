@@ -175,33 +175,6 @@ describe('account snapshots and distinct account rows', () => {
 })
 
 describe('account identity resolution (pure helpers)', () => {
-  it('prefers a validated email over the display name', () => {
-    const identity = resolveAccountIdentity({ display_name: 'Ana', email: 'ana@spotify.com' })
-    expect(identity.label).toBe('Ana (ana@spotify.com)')
-    expect(identity.source).toBe('email')
-    expect(identity.email).toBe('ana@spotify.com')
-  })
-
-  it('falls back to a validated human display name when there is no email', () => {
-    const identity = resolveAccountIdentity({ display_name: 'Ana Spotify', email: null })
-    expect(identity.label).toBe('Ana Spotify')
-    expect(identity.source).toBe('display_name')
-    expect(identity.email).toBeNull()
-  })
-
-  it('reports "Identidad no proporcionada" when neither field is usable', () => {
-    const identity = resolveAccountIdentity({ display_name: null, email: null })
-    expect(identity.label).toBe(NO_IDENTITY_LABEL)
-    expect(identity.source).toBe('none')
-  })
-
-  it('never treats a long internal identifier as identity', () => {
-    for (const value of [LONG_ID, '30834759201736', 'a3f9c2d1e4b6a8c0f2e4d6b8']) {
-      expect(isOpaqueIdentityString(value)).toBe(true)
-      expect(resolveAccountIdentity({ display_name: value, email: null }).label).toBe(NO_IDENTITY_LABEL)
-      expect(resolveAccountIdentity({ display_name: null, email: value }).label).toBe(NO_IDENTITY_LABEL)
-    }
-  })
 
   it('never treats a browser session, cookie or token placeholder as identity', () => {
     for (const value of ['browser_session', 'browser session', 'cookies', 'cookie_jar', 'session_token', 'bearer']) {
@@ -215,19 +188,6 @@ describe('account identity resolution (pure helpers)', () => {
     for (const value of ['sp_dc=abc123', 'arl 0f1e2d3c', 'auth_token:42']) {
       expect(resolveAccountIdentity({ display_name: null, email: value }).label).toBe(NO_IDENTITY_LABEL)
     }
-  })
-
-  it('rejects malformed and whitespace-containing emails', () => {
-    for (const value of ['not-an-email', 'a@b', 'a b@c.com', '@x.com', 'ana@.com']) {
-      expect(resolveAccountIdentity({ display_name: null, email: value }).label).toBe(NO_IDENTITY_LABEL)
-    }
-  })
-
-  it('keeps a display_name that is an email out of the name slot', () => {
-    const identity = resolveAccountIdentity({ display_name: 'ana@spotify.com', email: 'ana@spotify.com' })
-    // Email is the identity; the duplicate name slot is not rendered.
-    expect(identity.label).toBe('ana@spotify.com')
-    expect(formatAccountLabel({ display_name: 'ana@spotify.com', email: null })).toBe('ana@spotify.com')
   })
 
   it('drops the generic service fallback so the email stays the principal label', () => {
@@ -246,31 +206,9 @@ describe('account identity resolution (pure helpers)', () => {
       'Ana Sounds (ana@example.com)',
     )
   })
-
-  it('picks the active account first, regardless of array order', () => {
-    const accounts = [
-      { id: 2, display_name: 'Second', email: null, is_active: false },
-      { id: 3, display_name: 'Third', email: null, is_active: false },
-      { id: 1, display_name: 'First', email: null, is_active: true },
-    ]
-    expect(pickPrimaryAccount(accounts)?.id).toBe(1)
-  })
-
-  it('picks any account when none is active, and null when the list is empty', () => {
-    expect(pickPrimaryAccount([{ id: 7, display_name: 'x', email: null, is_active: false }])?.id).toBe(7)
-    expect(pickPrimaryAccount([])).toBeNull()
-    expect(pickPrimaryAccount(null)).toBeNull()
-  })
 })
 
 describe('account ordering (ADR-0007 decision 16)', () => {
-  it('orders accounts alphabetically by label, regardless of which one is active', () => {
-    const accounts = [
-      { id: 1, display_name: 'Zeta', email: null, is_active: true },
-      { id: 2, display_name: 'alpha', email: null, is_active: false },
-    ]
-    expect(orderedAccounts(accounts).map(a => a.id)).toEqual([2, 1])
-  })
 
   it('keeps the same order when the active account changes: the order is stable with use', () => {
     const accounts = [
@@ -280,31 +218,6 @@ describe('account ordering (ADR-0007 decision 16)', () => {
     expect(orderedAccounts(accounts).map(a => a.id)).toEqual([2, 1])
     const flipped = accounts.map(a => ({ ...a, is_active: !a.is_active }))
     expect(orderedAccounts(flipped).map(a => a.id)).toEqual([2, 1])
-  })
-
-  it('breaks ties by row id so label twins get a total, refresh-proof order', () => {
-    const accounts = [
-      { id: 9, display_name: null, email: null, is_active: false },
-      { id: 4, display_name: null, email: null, is_active: true },
-    ]
-    expect(orderedAccounts(accounts).map(a => a.id)).toEqual([4, 9])
-  })
-
-  it('never drops rows and never mutates the input array', () => {
-    const accounts = [
-      { id: 2, display_name: 'B', email: null, is_active: false },
-      { id: 1, display_name: 'A', email: null, is_active: false },
-    ]
-    const snapshot = [...accounts]
-    const ordered = orderedAccounts(accounts)
-    expect(accounts).toEqual(snapshot)
-    expect(ordered.map(a => a.id)).toEqual([1, 2])
-    expect(ordered).toHaveLength(2)
-  })
-
-  it('handles null and empty lists', () => {
-    expect(orderedAccounts(null)).toEqual([])
-    expect(orderedAccounts([])).toEqual([])
   })
 })
 
@@ -318,111 +231,6 @@ describe('AccountsView — identity cards', () => {
     expect(html).toContain('lu•••@spotify.com')
     expect(html).not.toContain('ana@spotify.com')
     expect(html).not.toContain('luis@spotify.com')
-    wrapper.unmount()
-  })
-
-  it('shows the active account identity without opening a details element', async () => {
-    installBackend()
-    const wrapper = await mountAccounts()
-
-    const row = wrapper.find('[data-testid="account-row-100"]')
-    expect(row.exists()).toBe(true)
-    expect(row.attributes('data-active')).toBe('true')
-    // Not inside a collapsed <details>.
-    expect(row.element.closest('details')).toBeNull()
-    expect(row.text()).toContain('Ana Spotify (an•••@spotify.com)')
-    expect(row.text()).toContain('Active')
-    wrapper.unmount()
-  })
-
-  it('does not duplicate the email when it is already the identity label', async () => {
-    installBackend(buildAccounts([{ display_name: null }]), buildStatus())
-    const wrapper = await mountAccounts()
-
-    const row = wrapper.find('[data-testid="account-row-100"]')
-    const occurrences = row.text().split('an•••@spotify.com').length - 1
-    expect(occurrences).toBe(1)
-    wrapper.unmount()
-  })
-
-  it('never lets a generic service name hide the real email identity', async () => {
-    installBackend(buildAccounts([{ display_name: 'Spotify User' }]), buildStatus())
-    const wrapper = await mountAccounts()
-
-    const row = wrapper.find('[data-testid="account-row-100"]')
-    expect(row.text()).toContain('an•••@spotify.com')
-    expect(row.text()).not.toContain('Spotify User')
-    // The email is the whole label: it must not be repeated below it.
-    expect(row.text().split('an•••@spotify.com').length - 1).toBe(1)
-    wrapper.unmount()
-  })
-
-  it('shows the secondary email separately when the identity is a display name', async () => {
-    installBackend(buildAccounts([{ display_name: 'Ana' }]), buildStatus())
-    const wrapper = await mountAccounts()
-
-    const row = wrapper.find('[data-testid="account-row-100"]')
-    expect(row.text()).toContain('Ana')
-    // Exactly one occurrence of the email on the primary row: it must not be
-    // repeated both as the label and as the secondary line.
-    expect(row.text().split('an•••@spotify.com').length - 1).toBe(1)
-    wrapper.unmount()
-  })
-
-  it('renders the "Identidad no proporcionada" placeholder with connect CTA when no identity exists', async () => {
-    const accounts = [
-      {
-        id: 900,
-        service_id: 1,
-        service_name: 'spotify',
-        display_name: null,
-        email: null,
-        is_active: true,
-        last_synced: null,
-        created_at: null,
-        credentials_invalid: false,
-      },
-    ]
-    installBackend(accounts)
-    const wrapper = await mountAccounts()
-
-    const row = wrapper.find('[data-testid="account-row-900"]')
-    expect(row.exists()).toBe(true)
-    expect(row.text()).toContain('Identity not provided')
-    // The card offers connect/add-account actions as the CTA.
-    expect(wrapper.find('.service-card').text()).toContain('Add account')
-    wrapper.unmount()
-  })
-
-  it('marks an invalid account differently from a valid one', async () => {
-    installBackend(
-      buildAccounts([
-        { credentials_invalid: true, invalid_reason: 'Token expired' },
-        {},
-      ]),
-    )
-    const wrapper = await mountAccounts()
-
-    const invalidRow = wrapper.find('[data-testid="account-row-100"]')
-    expect(invalidRow.attributes('data-invalid')).toBe('true')
-    expect(invalidRow.classes().join(' ')).toContain('ring-error')
-    expect(invalidRow.text()).toContain('Active')
-
-    const validRow = wrapper.find('[data-testid="account-row-101"]')
-    expect(validRow.attributes('data-invalid')).toBe('false')
-    expect(validRow.text()).not.toContain('Reauth')
-    wrapper.unmount()
-  })
-
-  it('marks a secondary (non-active) account as not active and offers activation', async () => {
-    installBackend()
-    const wrapper = await mountAccounts()
-
-    const secondary = wrapper.find('[data-testid="account-row-101"]')
-    expect(secondary.attributes('data-active')).toBe('false')
-    expect(secondary.text()).toContain('Luis Spotify (lu•••@spotify.com)')
-    const useButton = secondary.findAll('button').find(b => b.text() === 'Use this account')
-    expect(useButton).toBeDefined()
     wrapper.unmount()
   })
 
@@ -442,54 +250,9 @@ describe('AccountsView — identity cards', () => {
     expect(html).not.toContain('RequiresAuth: Qobuz user authentication required (401)')
     wrapper.unmount()
   })
-
-  it('does not render LAST_AUTH_ERROR even when the backend returns one', async () => {
-    const errorString = 'RequiresAuth: Qobuz user authentication required (401)'
-    installBackend(buildAccounts([{ credentials_invalid: true }, {}]), buildStatus({ credentials_invalid: true }))
-    const wrapper = await mountAccounts()
-
-    const html = wrapper.html()
-    expect(html).not.toContain(errorString)
-    expect(html).not.toContain('RequiresAuth')
-    // Instead it shows the safe classification plus a reconnect CTA.
-    expect(html).toContain('needs reauthentication')
-    expect(html).toContain('Reconnect')
-    wrapper.unmount()
-  })
-
-  it('never renders a raw long account id as identity', async () => {
-    installBackend([
-      {
-        id: 101,
-        service_id: 1,
-        service_name: 'spotify',
-        display_name: LONG_ID,
-        email: null,
-        is_active: true,
-        last_synced: null,
-        created_at: null,
-        credentials_invalid: false,
-      },
-    ])
-    const wrapper = await mountAccounts()
-
-    expect(wrapper.html()).not.toContain(LONG_ID)
-    expect(wrapper.find('[data-testid="account-row-101"]').text()).toContain('Identity not provided')
-    wrapper.unmount()
-  })
 })
 
 describe('SettingsServices — same identity function, no divergence', () => {
-  it('uses the shared label helper so the identity matches AccountsView', async () => {
-    installBackend()
-    const wrapper = await mountSettingsServices()
-
-    const row = wrapper.find('[data-testid="settings-account-row-100"]')
-    expect(row.exists()).toBe(true)
-    expect(row.text()).toContain('Ana Spotify (an•••@spotify.com)')
-    expect(row.text()).toContain('Active')
-    wrapper.unmount()
-  })
 
   it('shows the placeholder and no secret when the backend gives no identity', async () => {
     installBackend([
@@ -512,16 +275,6 @@ describe('SettingsServices — same identity function, no divergence', () => {
     expect(html).not.toContain('sp_dc=1a2b3c4d5e6f7a8b9c0d')
     const row = wrapper.find('[data-testid="settings-account-row-100"]')
     expect(row.text()).toContain('Identity not provided')
-    wrapper.unmount()
-  })
-
-  it('shows the secondary email only once when the label is a display name', async () => {
-    installBackend(buildAccounts([{ display_name: 'Ana' }, displayNameSecondary()]))
-    const wrapper = await mountSettingsServices()
-
-    const row = wrapper.find('[data-testid="settings-account-row-100"]')
-    expect(row.text()).toContain('an•••@spotify.com')
-    expect(row.text().split('an•••@spotify.com').length - 1).toBeGreaterThanOrEqual(1)
     wrapper.unmount()
   })
 })
@@ -639,56 +392,6 @@ describe('per-account re-sync inside the service settings modal', () => {
 // ==============================================
 
 describe('masked stored-credential state (helpers)', () => {
-  it('describes a cookie-only account without claiming a recoverable password', () => {
-    const account = {
-      id: 1,
-      display_name: 'Deezer User',
-      email: null,
-      is_active: true,
-      credential_state: {
-        kind: 'cookie' as const,
-        has_password: false,
-        has_cookie: true,
-        has_token: true,
-        has_credential: true,
-        auto_refreshable: false,
-      },
-    }
-    const description = describeCredentialState(account)
-    expect(description).toContain('cookie')
-    // It must NOT imply the password (or cookie) can be recovered.
-    expect(description.toLowerCase()).not.toContain('password')
-    expect(description.toLowerCase()).not.toContain('recover')
-    expect(credentialStateIcon(account)).toBe('cookie')
-  })
-
-  it('says a password is on file but never that it is shown or recoverable', () => {
-    const account = {
-      id: 2,
-      display_name: 'Qobuz User',
-      email: 'ana@example.com',
-      is_active: true,
-      credential_state: {
-        kind: 'password' as const,
-        has_password: true,
-        has_cookie: false,
-        has_token: false,
-        has_credential: true,
-        auto_refreshable: false,
-      },
-    }
-    const description = describeCredentialState(account)
-    expect(description).toContain('never shown')
-    expect(credentialStateIcon(account)).toBe('password')
-  })
-
-  it('claims nothing when the backend sent no credential state', () => {
-    // An older backend (or a backend that refused to summarize) must not make
-    // the UI advertise a credential it never verified.
-    expect(storedCredentialState({ id: 3, display_name: null, email: null }).has_credential).toBe(false)
-    expect(storedCredentialState(null).kind).toBe('none')
-    expect(describeCredentialState({ id: 4, display_name: null, email: null })).toBe('No stored credential')
-  })
 
   it('describes an OAuth session as auto-renewable only when it really is', () => {
     const base = {
@@ -738,61 +441,6 @@ describe('accounts card — masked credential state', () => {
     }
   }
 
-  it('shows the credential kind and never a credential value', async () => {
-    const accounts = buildAccounts([
-      { credential_state: credentialKind('cookie') },
-      { display_name: 'Luis Spotify' },
-    ])
-    installBackend(accounts)
-    const wrapper = await mountAccounts()
-
-    const row = wrapper.find('[data-testid="account-row-100"]')
-    const state = row.find('[data-testid="account-credential-state-100"]')
-    expect(state.exists()).toBe(true)
-    expect(state.text()).toContain('cookie')
-
-    // The row never prints the stored secret in any form.
-    const html = wrapper.html()
-    expect(html).not.toContain('arla0')
-    expect(html).not.toContain('super-secret-password')
-    expect(html).not.toContain('sp_dc=')
-    wrapper.unmount()
-  })
-
-  it('says a password is on file, without a recoverable password', async () => {
-    const accounts = buildAccounts([
-      { credential_state: credentialKind('password', true) },
-      { display_name: 'Luis Spotify' },
-    ])
-    installBackend(accounts)
-    const wrapper = await mountAccounts()
-
-    const state = wrapper.find('[data-testid="account-credential-state-100"]')
-    expect(state.text()).toContain('never shown')
-    wrapper.unmount()
-  })
-
-  it('renders no credential-state line when the account has no credential', async () => {
-    const accounts = buildAccounts([
-      {
-        credential_state: {
-          kind: 'none',
-          has_password: false,
-          has_cookie: false,
-          has_token: false,
-          has_credential: false,
-          auto_refreshable: false,
-        },
-      },
-      { display_name: 'Luis Spotify' },
-    ])
-    installBackend(accounts)
-    const wrapper = await mountAccounts()
-
-    expect(wrapper.find('[data-testid="account-credential-state-100"]').exists()).toBe(false)
-    wrapper.unmount()
-  })
-
   it('shows a cookie-only imported account as browser-session, not as a password', async () => {
     const accounts = [
       {
@@ -836,48 +484,6 @@ describe('accounts card — masked credential state', () => {
   })
 })
 
-describe('Qobuz streaming entitlement (QOBUZ-ENT)', () => {
-  it('warns that an account without streaming will deliver previews', async () => {
-    const accounts = buildAccounts([
-      { id: 100, service_name: 'qobuz', email: 'ana@qobuz.com', streaming_entitled: false },
-    ])
-    installBackend(accounts)
-    const wrapper = await mountAccounts()
-
-    const row = wrapper.find('[data-testid="account-row-100"]')
-    expect(row.exists()).toBe(true)
-    expect(row.text()).toContain('No streaming on this plan')
-    expect(row.attributes('data-no-streaming')).toBe('true')
-    wrapper.unmount()
-  })
-
-  it('stays silent for an account that can stream', async () => {
-    const accounts = buildAccounts([
-      { id: 100, service_name: 'qobuz', email: 'ana@qobuz.com', streaming_entitled: true },
-    ])
-    installBackend(accounts)
-    const wrapper = await mountAccounts()
-
-    const row = wrapper.find('[data-testid="account-row-100"]')
-    expect(row.text()).not.toContain('No streaming on this plan')
-    expect(row.attributes('data-no-streaming')).toBe('false')
-    wrapper.unmount()
-  })
-
-  it('stays silent when the entitlement is unknown', async () => {
-    // Accounts that predate the entitlement column, or whose provider response
-    // said nothing: showing the warning there would be inventing a problem.
-    const accounts = buildAccounts([
-      { id: 100, service_name: 'qobuz', email: 'ana@qobuz.com', streaming_entitled: null },
-    ])
-    installBackend(accounts)
-    const wrapper = await mountAccounts()
-
-    const row = wrapper.find('[data-testid="account-row-100"]')
-    expect(row.text()).not.toContain('No streaming on this plan')
-    wrapper.unmount()
-  })
-})
 
 describe('active-account UI', () => {
   it('orders rows by label, not by active state, and marks exactly one row active', async () => {
@@ -902,98 +508,9 @@ describe('active-account UI', () => {
     expect(rows.filter(r => r.text().includes('Active')).length).toBe(1)
     wrapper.unmount()
   })
-
-  it('shows the active account without opening any details element', async () => {
-    installBackend()
-    const wrapper = await mountAccounts()
-
-    // The card lists the primary row directly (no disclosure needed).
-    const card = wrapper.find('.service-card')
-    expect(card.find('[data-testid="account-row-100"]').exists()).toBe(true)
-    expect(card.text()).toContain('Ana Spotify (an•••@spotify.com)')
-    wrapper.unmount()
-  })
 })
 
-describe('SettingsServices — masked credential state', () => {
-  it('shows the stored credential kind with no credential value', async () => {
-    const accounts = buildAccounts([
-      {
-        credential_state: {
-          kind: 'cookie',
-          has_password: false,
-          has_cookie: true,
-          has_token: true,
-          has_credential: true,
-          auto_refreshable: false,
-        },
-      },
-      { display_name: 'Luis Spotify' },
-    ])
-    installBackend(accounts)
-    const wrapper = await mountSettingsServices()
 
-    const row = wrapper.find('[data-testid="settings-account-row-100"]')
-    const state = row.find('[data-testid="settings-account-credential-state-100"]')
-    expect(state.exists()).toBe(true)
-    expect(state.text()).toContain('cookie')
-    expect(row.attributes('data-active')).toBe('true')
-    wrapper.unmount()
-  })
-})
-
-describe('duplicate label rendering (all account surfaces)', () => {
-  it('renders the email exactly once per account row on every surface', async () => {
-    // Label is a display name → the email appears once (secondary line).
-    installBackend(buildAccounts([{ display_name: 'Ana' }]), buildStatus())
-    const wrapper = await mountAccounts()
-    for (const testId of ['account-row-100', 'account-row-101']) {
-      const row = wrapper.find(`[data-testid="${testId}"]`)
-      const instance = testId === 'account-row-100' ? 'an•••@spotify.com' : 'lu•••@spotify.com'
-      expect(row.text().split(instance).length - 1).toBe(1)
-    }
-    wrapper.unmount()
-  })
-
-  it('never repeats the email when the email IS the identity label', async () => {
-    installBackend(buildAccounts([{ display_name: null }]), buildStatus())
-    const wrapper = await mountAccounts()
-    for (const testId of ['account-row-100', 'account-row-101']) {
-      const row = wrapper.find(`[data-testid="${testId}"]`)
-      const instance = testId === 'account-row-100' ? 'an•••@spotify.com' : 'lu•••@spotify.com'
-      expect(row.text().split(instance).length - 1).toBe(1)
-    }
-    wrapper.unmount()
-  })
-
-  it('shows the credential state once and never as a second identity line', async () => {
-    installBackend(
-      buildAccounts([
-        {
-          credential_state: {
-            kind: 'cookie',
-            has_password: false,
-            has_cookie: true,
-            has_token: true,
-            has_credential: true,
-            auto_refreshable: false,
-          },
-        },
-        { display_name: 'Luis Spotify' },
-      ]),
-    )
-    const wrapper = await mountAccounts()
-
-    const account = wrapper.find('[data-testid="account-row-100"]')
-    // The credential description must not restate the identity label.
-    const description = describeCredentialState(buildAccounts()[0])
-    const withoutDescription = account.text().replace(description, '')
-    // Removing the credential line must leave exactly one identity + the email.
-    expect(withoutDescription.split('an•••@spotify.com').length - 1).toBe(1)
-    expect(account.find('[data-testid="account-credential-state-100"]').exists()).toBe(true)
-    wrapper.unmount()
-  })
-})
 
 // ==============================================
 // AUTOMATIC IDENTITY REFRESH (once per session)

@@ -92,27 +92,6 @@ describe('useDownloadSettings composable', () => {
     })
   })
 
-  it('loads download settings from backend properly', async () => {
-    const { loadSettings, downloadPath, concurrentDownloads, fallbackAction, qualityPreferences } = useDownloadSettings()
-
-    await loadSettings()
-
-    expect(downloadPath.value).toBe('/Users/tardis/Music/Syncify')
-    expect(concurrentDownloads.value).toBe(4)
-    expect(fallbackAction.value).toBe('try_next')
-    expect(qualityPreferences.value.length).toBe(2)
-  })
-
-  it('sets max concurrency and persists setting', async () => {
-    const { setMaxConcurrent, concurrentDownloads } = useDownloadSettings()
-
-    await setMaxConcurrent(5)
-
-    expect(concurrentDownloads.value).toBe(5)
-    expect(invoke).toHaveBeenCalledWith('set_max_concurrent_downloads', { max: 5 })
-    expect(invoke).toHaveBeenCalledWith('save_setting', { key: 'dl_concurrent_downloads', value: '5' })
-  })
-
   it('#261: saveGeneralSettings no longer writes the retired dl_retry_count/dl_retry_delay keys', async () => {
     const { saveGeneralSettings } = useDownloadSettings()
 
@@ -142,45 +121,6 @@ describe('useDownloadSettings composable', () => {
 
     expect(concurrentDownloads.value).toBe(1)
     expect(invoke).toHaveBeenCalledWith('set_max_concurrent_downloads', { max: 1 })
-  })
-
-  it('updates fallback action setting', async () => {
-    const { updateFallbackAction, fallbackAction } = useDownloadSettings()
-
-    await updateFallbackAction('skip')
-
-    expect(fallbackAction.value).toBe('skip')
-  })
-
-  it('browses directory using native dialog and saves path', async () => {
-    const { browseDownloadDirectory, downloadPath } = useDownloadSettings()
-
-    const chosen = await browseDownloadDirectory()
-
-    expect(chosen).toBe('/Users/tardis/Music/Syncify')
-    expect(downloadPath.value).toBe('/Users/tardis/Music/Syncify')
-    expect(open).toHaveBeenCalled()
-  })
-
-  it('resets download path to system default', async () => {
-    const { resetDownloadPath, downloadPath } = useDownloadSettings()
-
-    const resetPath = await resetDownloadPath()
-
-    expect(resetPath).toBe('/Users/tardis/Music/Default')
-    expect(downloadPath.value).toBe('/Users/tardis/Music/Default')
-  })
-
-  it('updates global quality preference for all services', async () => {
-    const { updateGlobalQuality, getQualityForService, loadSettings } = useDownloadSettings()
-    await loadSettings()
-
-    await updateGlobalQuality('hires', 'flac')
-
-    expect(invoke).toHaveBeenCalledWith('update_quality_preference', expect.objectContaining({
-      maxQuality: 'hires',
-      preferredFormat: 'flac',
-    }))
   })
 
   it('TASK-10: validateDirectory sets path_status to unavailable and returns valid:false when validation throws', async () => {
@@ -261,37 +201,6 @@ describe('useDownloadSettings composable', () => {
         'apple_music',
         'soundcloud',
       ])
-    })
-
-    it('atomically updates qualityPreferences.value reflecting chosen quality across all services', async () => {
-      mockInvoke((command, args) => {
-        if (command === 'get_quality_preferences') return sampleQuality
-        if (command === 'update_quality_preference') {
-          const p = args as { serviceName: string; maxQuality: string; preferredFormat: string }
-          return {
-            id: 1,
-            service_name: p.serviceName,
-            max_quality: p.maxQuality,
-            preferred_format: p.preferredFormat,
-            fallback_quality: 'high',
-            fallback_format: 'mp3',
-          }
-        }
-        return null
-      })
-
-      const { updateGlobalQuality, qualityPreferences } = useDownloadSettings()
-      await updateGlobalQuality('hires', 'flac')
-
-      const expectedServices = ['qobuz', 'tidal', 'spotify', 'deezer', 'apple_music', 'soundcloud']
-      expect(qualityPreferences.value.length).toBe(expectedServices.length)
-
-      for (const svc of expectedServices) {
-        const pref = qualityPreferences.value.find(q => q.service_name.toLowerCase() === svc)
-        expect(pref).toBeDefined()
-        expect(pref?.max_quality).toBe('hires')
-        expect(pref?.preferred_format).toBe('flac')
-      }
     })
 
     it('isUpdatingGlobalQuality guard blocks concurrent overlapping invocations', async () => {

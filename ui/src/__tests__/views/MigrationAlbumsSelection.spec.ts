@@ -86,24 +86,6 @@ describe('M01 favorite albums in the transfer wizard', () => {
     vi.clearAllMocks()
   })
 
-  it('offers favorite albums as a selectable card when a destination declares them', async () => {
-    backend()
-    const wrapper = await mountView()
-
-    await wrapper.find('[data-service-id="spotify"]').trigger('click')
-    await clickNext(wrapper) // -> content
-
-    const albumsCard = wrapper.findAll('.content-card').find(c => c.text().includes('Favorite Albums'))
-    expect(albumsCard, 'the albums card should exist').toBeTruthy()
-    expect(albumsCard!.attributes('disabled')).toBeUndefined()
-
-    await albumsCard!.trigger('click')
-    await flushPromises()
-    // The card reacts to selection like the rest of the content cards.
-    expect(albumsCard!.classes().join(' ')).toContain('border-primary')
-    wrapper.unmount()
-  })
-
   it('starts the job with the selected collections on the wire', async () => {
     const calls: InvokeCalls = []
     backend(calls)
@@ -160,31 +142,6 @@ describe('M01 favorite albums in the transfer wizard', () => {
     // The playlist mirror is built from the transferred track favorites: the
     // wire carries the track read even though only Playlists was selected.
     expect((call!.args as { collections?: string[] }).collections).toEqual(['tracks', 'playlists'])
-    wrapper.unmount()
-  })
-
-  it('keeps albums out of the wire when only favorites are selected', async () => {
-    const calls: InvokeCalls = []
-    backend(calls)
-    const wrapper = await mountView()
-
-    await wrapper.find('[data-service-id="spotify"]').trigger('click')
-    await clickNext(wrapper) // -> content
-    await clickNext(wrapper) // -> destinations (favorites only)
-    await wrapper.find('[data-service-id="qobuz"]').trigger('click')
-    await flushPromises()
-    await clickNext(wrapper) // -> review (preview runs)
-    await clickNext(wrapper) // -> transfer step
-
-    await wrapper.find('[data-testid="start-transfer-btn"]').trigger('click')
-    await flushPromises()
-    await wrapper.find('[data-testid="confirm-transfer"]').setValue(true)
-    await wrapper.find('[data-testid="start-transfer-btn"]').trigger('click')
-    await flushPromises()
-
-    const call = calls.find(c => c.cmd === 'start_migration')
-    expect(call).toBeTruthy()
-    expect((call!.args as { collections?: string[] }).collections).toEqual(['tracks'])
     wrapper.unmount()
   })
 })

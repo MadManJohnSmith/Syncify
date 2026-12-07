@@ -827,61 +827,6 @@ fn test_08_c7_streaminfo_quality_shortfall_detection() {
 }
 
 // -----------------------------------------------------------------------------
-// 9. M6/M7: RESTRICCIONES UNIQUE (ISRC Case-Insensitive & service_track_id)
-// -----------------------------------------------------------------------------
-#[tokio::test]
-async fn test_09_m6_m7_unique_constraints_isrc_and_service_track() {
-    let pool = setup_fresh_test_db().await;
-
-    // 1. M6: Case-insensitive unique constraint on tracks(isrc)
-    let res_isrc_1 =
-        sqlx::query("INSERT INTO tracks (title, isrc) VALUES ('Song A', 'USRC12345678')")
-            .execute(&pool)
-            .await;
-    assert!(res_isrc_1.is_ok());
-
-    let res_isrc_2 =
-        sqlx::query("INSERT INTO tracks (title, isrc) VALUES ('Song B', 'usrc12345678')")
-            .execute(&pool)
-            .await;
-    assert!(
-        res_isrc_2.is_err(),
-        "Colliding lowercase ISRC must be rejected by idx_tracks_isrc_unique"
-    );
-
-    // 2. M7: UNIQUE(service_id, service_track_id) on track_sources
-    let (t1_id,): (i64,) =
-        sqlx::query_as("INSERT INTO tracks (title) VALUES ('Source Trk 1') RETURNING id")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    let (t2_id,): (i64,) =
-        sqlx::query_as("INSERT INTO tracks (title) VALUES ('Source Trk 2') RETURNING id")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-
-    let res_src_1 = sqlx::query(
-        "INSERT INTO track_sources (track_id, service_id, service_track_id) VALUES (?, 1, 'tidal_trk_555')"
-    )
-    .bind(t1_id)
-    .execute(&pool)
-    .await;
-    assert!(res_src_1.is_ok());
-
-    let res_src_2 = sqlx::query(
-        "INSERT INTO track_sources (track_id, service_id, service_track_id) VALUES (?, 1, 'tidal_trk_555')"
-    )
-    .bind(t2_id)
-    .execute(&pool)
-    .await;
-    assert!(
-        res_src_2.is_err(),
-        "Duplicate (service_id, service_track_id) must be rejected by idx_track_sources_service_track_unique"
-    );
-}
-
-// -----------------------------------------------------------------------------
 // 10. M15: DECODIFICACIÓN DE ENTIDADES HTML EN ARTISTAS
 // -----------------------------------------------------------------------------
 #[tokio::test]

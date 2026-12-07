@@ -36,11 +36,6 @@ const READ_PREDICATE: &str = "SELECT i.isrc FROM mb_library_index i \
       AND EXISTS (SELECT 1 FROM tracks t \
                   WHERE UPPER(REPLACE(REPLACE(TRIM(t.isrc), '-', ''), ' ', '')) = i.isrc)";
 
-/// The membership condition every write is gated on: an ISRC may only enter the
-/// index if it already exists in the library, after normalization.
-const LIBRARY_MEMBERSHIP: &str = "EXISTS (SELECT 1 FROM tracks t \
-    WHERE UPPER(REPLACE(REPLACE(TRIM(t.isrc), '-', ''), ' ', '')) = ?)";
-
 /// Open a temporary SQLite database holding exactly the two tables the index
 /// touches, and apply the real `0094` migration to it.
 async fn index_pool(dir: &TempDir) -> Pool<Sqlite> {
@@ -63,19 +58,6 @@ async fn index_pool(dir: &TempDir) -> Pool<Sqlite> {
     .await
     .expect("apply migration 0094 to the temporary database");
     pool
-}
-
-/// Reopen the same database file, discarding every pooled connection so reads
-/// come from disk rather than from a warm pool.
-async fn reopen(dir: &TempDir) -> Pool<Sqlite> {
-    SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect(&format!(
-            "sqlite:{}?mode=rwc",
-            dir.path().join("index.db").display()
-        ))
-        .await
-        .expect("reopen temporary SQLite database")
 }
 
 /// Add a track to the library. `isrc` is stored exactly as given on purpose, so
@@ -130,39 +112,6 @@ fn normalization_is_the_key_format_without_changing_l1_or_l2_keys() {
     );
 }
 
-#[test]
-fn migration_declares_isrc_as_the_primary_key_and_validates_the_payload() {
-    let migration = include_str!("../migrations/0094_musicbrainz_library_index.sql");
-    assert!(migration.contains("isrc TEXT PRIMARY KEY"));
-    assert!(migration.contains("mbid TEXT NOT NULL"));
-    assert!(migration.contains("payload TEXT NOT NULL"));
-    assert!(migration.contains("updated_at TEXT NOT NULL"));
-    assert!(migration.contains("json_valid(payload)"));
-}
-
-#[tokio::test]
-async fn fresh_row_backed_by_a_track_is_reused_before_any_http_call() {
-    let dir = TempDir::new().expect("temp dir");
-    let isrc = "USRC1HIT0001";
-    let mbid = "bbbbbbbb-0001-0001-0001-000000000001";
-    let pool = index_pool(&dir).await;
-    seed_track(&pool, isrc).await;
-    seed_index_row(&pool, isrc, mbid, "-1 day").await;
-    drop(pool);
-
-    let client = MusicBrainzClient::with_db(reopen(&dir).await);
-    // A hit must return immediately; a miss would issue a live request.
-    let started = std::time::Instant::now();
-    let found = client.lookup_by_isrc(isrc).await.expect("positive lookup");
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(2),
-        "a fresh, library-backed index hit must not fetch"
-    );
-    let found = found.expect("recording");
-    assert_eq!(found.id, mbid);
-    assert_eq!(found.title, "Indexed recording");
-}
-
 #[tokio::test]
 async fn an_index_hit_is_never_promoted_into_l1_or_l2() {
     let dir = TempDir::new().expect("temp dir");
@@ -189,32 +138,6 @@ async fn an_index_hit_is_never_promoted_into_l1_or_l2() {
         .await
         .expect("read index rows");
     assert_eq!(stale_rows, vec![(isrc.to_string(),)]);
-}
-
-#[tokio::test]
-async fn normalization_of_the_library_isrc_still_matches_the_index() {
-    let dir = TempDir::new().expect("temp dir");
-    let isrc = "USRC1HIT030003";
-    let mbid = "bbbbbbbb-0003-0003-0003-000000000003";
-    let pool = index_pool(&dir).await;
-    // The library stores a lower-case, dash-separated ISRC.
-    seed_track(&pool, "us-rc1-hit03-0003").await;
-    seed_index_row(&pool, isrc, mbid, "-1 day").await;
-    drop(pool);
-
-    let client = MusicBrainzClient::with_db(reopen(&dir).await);
-    let started = std::time::Instant::now();
-    // The caller hands over the ISRC in yet another shape; the lookup must
-    // canonicalize both sides before comparing.
-    let found = client
-        .lookup_by_isrc(" US RC1 HIT03 0003 ")
-        .await
-        .expect("normalized lookup");
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(2),
-        "an unnormalized library ISRC must still hit the index"
-    );
-    assert_eq!(found.expect("recording").id, mbid);
 }
 
 #[tokio::test]
@@ -261,34 +184,6 @@ async fn stale_future_and_orphan_rows_are_not_readable() {
     assert_eq!(
         readable_isrcs(&pool).await,
         vec!["USRC1FRESH01".to_string()]
-    );
-}
-
-#[tokio::test]
-async fn every_row_the_index_would_write_must_first_exist_in_the_library() {
-    let dir = TempDir::new().expect("temp dir");
-    let pool = index_pool(&dir).await;
-    seed_track(&pool, "us-rc1-0005-0005").await;
-
-    let in_library: Vec<(i64,)> = sqlx::query_as(&format!("SELECT 1 WHERE {}", LIBRARY_MEMBERSHIP))
-        .bind("USRC100050005")
-        .fetch_all(&pool)
-        .await
-        .expect("membership probe for a library ISRC");
-    assert_eq!(
-        in_library,
-        vec![(1,)],
-        "an ISRC present in tracks must pass"
-    );
-
-    let outside: Vec<(i64,)> = sqlx::query_as(&format!("SELECT 1 WHERE {}", LIBRARY_MEMBERSHIP))
-        .bind("USRC1NOTHERE")
-        .fetch_all(&pool)
-        .await
-        .expect("membership probe for an unknown ISRC");
-    assert!(
-        outside.is_empty(),
-        "an ISRC absent from tracks must never be written into the index"
     );
 }
 

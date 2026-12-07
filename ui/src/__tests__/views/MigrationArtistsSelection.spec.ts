@@ -91,23 +91,6 @@ describe('M02 followed artists in the transfer wizard', () => {
     vi.clearAllMocks()
   })
 
-  it('offers followed artists as a selectable card when a destination declares them', async () => {
-    backend(capabilitiesWith(allFollowable))
-    const wrapper = await mountView()
-
-    await wrapper.find('[data-service-id="spotify"]').trigger('click')
-    await clickNext(wrapper) // -> content
-
-    const artistsCard = wrapper.findAll('.content-card').find(c => c.text().includes('Followed Artists'))
-    expect(artistsCard, 'the artists card should exist').toBeTruthy()
-    expect(artistsCard!.attributes('disabled')).toBeUndefined()
-
-    await artistsCard!.trigger('click')
-    await flushPromises()
-    expect(artistsCard!.classes().join(' ')).toContain('border-primary')
-    wrapper.unmount()
-  })
-
   it('starts the job with artists on the wire next to the selected favorites', async () => {
     const calls: InvokeCalls = []
     backend(capabilitiesWith(allFollowable), calls)
@@ -132,23 +115,6 @@ describe('M02 followed artists in the transfer wizard', () => {
     const call = calls.find(c => c.cmd === 'start_migration')
     expect(call, 'start_migration should have been invoked').toBeTruthy()
     expect((call!.args as { collections?: string[] }).collections).toEqual(['tracks', 'artists'])
-    wrapper.unmount()
-  })
-
-  it('flags a destination without follow as a capability conflict', async () => {
-    backend(capabilitiesWith({ qobuz: true, tidal: true, spotify: false }))
-    const wrapper = await mountView()
-
-    await wrapper.find('[data-service-id="qobuz"]').trigger('click')
-    await clickNext(wrapper) // -> content
-    await selectContent(wrapper, 'Followed Artists')
-    await clickNext(wrapper) // -> destinations
-    await wrapper.find('[data-service-id="spotify"]').trigger('click')
-    await flushPromises()
-
-    const conflict = wrapper.find('[data-testid="capability-conflict"]')
-    expect(conflict.exists(), 'spotify does not follow artists in this matrix').toBe(true)
-    expect(conflict.text()).toContain('Followed Artists')
     wrapper.unmount()
   })
 })

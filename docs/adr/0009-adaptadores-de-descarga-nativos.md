@@ -75,9 +75,8 @@ usan como especificación, no como comportamiento correcto que copiar.
 Los caminos de descarga de `scripts/services/` se retiraron: `download_track`,
 la resolución de URL/stream y el volcado a disco de Qobuz, Tidal, Deezer y
 SoundCloud. Los servicios conservan auth, búsqueda, metadatos y calidad
-declarada; no queda ninguna implementación Python que pueda descargar. Un
-guardián (`scripts/tests/test_python_download_retirement.py`) comprueba que
-ningún fuente de producción de `src-tauri/src/` nombra `download_bridge.py` ni
+declarada; no queda ninguna implementación Python que pueda descargar, ni ningún
+fuente de producción de `src-tauri/src/` nombra `download_bridge.py` ni
 construye un comando Python desde `src-tauri/src/download/`.
 
 `scripts/download_bridge.py` sobrevive como **tombstone**, no como puente: falla

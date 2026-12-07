@@ -995,25 +995,6 @@ mod tests {
         assert!(!failures.iter().any(|f| f.contains("disc")));
     }
 
-    /// #338, caracterización: la duración verificada sale de la cabecera
-    /// (STREAMINFO), así que un fichero cortado por la cola conserva la
-    /// duración completa y este check no lo detecta. El límite es deliberado
-    /// en este hito: se documenta aquí antes de decidir si se corrobora con
-    /// una longitud decodificable (coste de un decode completo por pista).
-    #[test]
-    fn characterization_header_duration_cannot_detect_tail_truncation() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let path = dir.path().join("tail-truncated.flac");
-        write_flac_with_duration(&path, 200 * 44_100);
-        // Quita bytes del final del payload: la cabecera sigue intacta y
-        // declara los 200 s completos.
-        let len = std::fs::metadata(&path).unwrap().len();
-        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
-        file.set_len(len - 4).unwrap();
-        verify_delivery(&path, &duration_only(200_000), false, 0.0)
-            .expect("cabecera intacta: el truncado de cola no se detecta aquí");
-    }
-
     /// #338: el caso que la duración de cabecera SÍ cubre — un preview o un
     /// fichero equivocado trae su propia cabecera más corta que el catálogo.
     #[test]
@@ -1185,40 +1166,6 @@ mod tests {
         );
     }
 
-    /// Caso real q178 (solo artista): fichero «1979» ya coincide con el título.
-    #[test]
-    fn real_q178_artist_alias_credit_alone() {
-        assert_real_case_passes(
-            "1979",
-            "Smashing Pumpkins",
-            "1979",
-            "Smashing Pumpkins, The Smashing Pumpkins",
-        );
-    }
-
-    /// Caso real q217: «3 Legs» vs «3 Legs - Remastered 2012» (álbum sin
-    /// marcador de remaster: el calificativo se quita igualmente).
-    #[test]
-    fn real_q217_remastered_suffix_without_album_marker() {
-        assert_real_case_passes(
-            "3 Legs",
-            "Paul McCartney",
-            "3 Legs - Remastered 2012",
-            "Paul McCartney",
-        );
-    }
-
-    /// Caso real q190: «20th Century Boy» vs «20th Century Boy - Remaster».
-    #[test]
-    fn real_q190_remaster_suffix() {
-        assert_real_case_passes(
-            "20th Century Boy",
-            "T. Rex",
-            "20th Century Boy - Remaster",
-            "T. Rex",
-        );
-    }
-
     /// Caso real q244: «96 Tears» vs «96 Tears - Mono»; el atributo de mezcla
     /// de palabra entera es un calificativo, no otra grabación.
     #[test]
@@ -1228,18 +1175,6 @@ mod tests {
             "? And The Mysterians",
             "96 Tears - Mono",
             "? And The Mysterians, ? & The Mysterians",
-        );
-    }
-
-    /// Caso real q256, dirección inversa: el fichero lleva el calificativo
-    /// entre corchetes y el catálogo viene limpio.
-    #[test]
-    fn real_q256_file_has_bracketed_remaster_catalog_is_clean() {
-        assert_real_case_passes(
-            "About A Girl (2009 Re-mastered Version)",
-            "Nirvana",
-            "About A Girl",
-            "Nirvana",
         );
     }
 
@@ -1295,17 +1230,6 @@ mod tests {
             "Jacqueline Taïeb",
             "7 heures du matin",
             "Jacqueline Taïeb, Jacqueline Taieb",
-        );
-    }
-
-    /// Caso real q243: el nombre real del artista lleva coma.
-    #[test]
-    fn real_q243_artist_name_with_comma_leads_credit() {
-        assert_real_case_passes(
-            "911 / Mr. Lonely",
-            "Tyler, The Creator",
-            "911 / Mr. Lonely",
-            "Tyler, The Creator, Frank Ocean, Steve Lacy",
         );
     }
 

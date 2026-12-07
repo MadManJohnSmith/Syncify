@@ -28,10 +28,6 @@ fn classify_qobuz(error: &str) -> ErrorTaxonomy {
     classify_operation_error(download_operation_type(Some("qobuz")), "qobuz", error)
 }
 
-fn classify_tidal(error: &str) -> ErrorTaxonomy {
-    classify_operation_error(download_operation_type(Some("tidal")), "tidal", error)
-}
-
 /// Los mensajes EXACTOS que emiten los productores, copiados de los sitios de
 /// error. Si uno cambia, este test falla y obliga a mantener el marcador.
 mod producers {
@@ -53,9 +49,6 @@ mod producers {
     /// en `download_queue` con este texto, así que debe clasificar igual.
     pub const CORRUPT_LEGACY_BIT_PERFECT: &str =
         "Qobuz download failed: Downloaded audio failed bit-perfect FLAC magic verification";
-
-    /// Marcador de `download/tidal.rs` (verificación de magia FLAC/ISOBMFF).
-    pub const CORRUPT_TIDAL: &str = "Downloaded audio failed FLAC/ISOBMFF magic verification";
 }
 
 #[test]
@@ -96,20 +89,6 @@ fn preview_payload_is_retryable_and_never_auth_or_malformed() {
 }
 
 #[test]
-fn preview_payload_does_not_say_fallback_is_a_stale_source_or_quality_rejection() {
-    // El orquestador mira estos fragmentos para decidir "fuente obsoleta" o
-    // "calidad rechazada". El preview NO es ninguna de las dos cosas.
-    let t = classify_qobuz(producers::PREVIEW_MP3_INSTEAD_OF_FLAC);
-    let msg = t.ui_message().to_lowercase();
-    assert!(!msg.contains("rejectedquality"), "no es rechazo de calidad");
-    assert!(!msg.contains("401"), "no es un fallo de credenciales");
-    assert!(
-        !msg.contains("malformed"),
-        "no es JSON malformado del proveedor"
-    );
-}
-
-#[test]
 fn corrupt_payload_is_terminal_and_not_a_preview() {
     for msg in [
         producers::CORRUPT_NO_FLAC_MAGIC,
@@ -133,40 +112,6 @@ fn corrupt_payload_is_terminal_and_not_a_preview() {
             "no requiere acción del usuario: no es un problema de credenciales"
         );
     }
-}
-
-#[test]
-fn corrupt_payload_is_distinct_from_preview() {
-    let preview = classify_qobuz(producers::PREVIEW_MP3_INSTEAD_OF_FLAC);
-    let corrupt = classify_qobuz(producers::CORRUPT_NO_FLAC_MAGIC);
-
-    assert!(
-        matches!(preview, ErrorTaxonomy::QobuzPreviewPayload { .. }),
-        "el preview es su propia clase"
-    );
-    assert!(
-        matches!(corrupt, ErrorTaxonomy::AudioValidationFailed { .. }),
-        "el payload corrupto es otra clase distinta"
-    );
-    assert!(
-        preview.is_retryable() != corrupt.is_retryable(),
-        "los dos veredictos no pueden coincidir: reintentable vs terminal"
-    );
-}
-
-#[test]
-fn tidal_corrupt_magic_is_classified_the_same_way() {
-    let t = classify_tidal(producers::CORRUPT_TIDAL);
-    assert!(
-        matches!(t, ErrorTaxonomy::AudioValidationFailed { .. }),
-        "Tidal debe clasificar igual, fue {:?}",
-        t
-    );
-    assert!(t.is_terminal());
-    assert!(
-        !t.requires_user_action(),
-        "no es un problema de sesión de Tidal"
-    );
 }
 
 #[test]

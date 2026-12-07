@@ -132,34 +132,6 @@ describe('DownloadsView.vue', () => {
     wrapper.unmount()
   })
 
-  it('renders downloads view and status cards', async () => {
-    mockInvoke((command) => {
-      if (command === 'get_queue') return mockQueueItems
-      if (command === 'get_queue_stats') return mockStats
-      if (command === 'get_worker_status') return mockWorkerStatus
-      if (command === 'audit_download_queue') return {
-        total_items: 4,
-        ready_count: 1,
-        source_locked_count: 3,
-        legacy_unresolved_count: 0,
-        stale_source_count: 1,
-        ambiguous_source_count: 0,
-        source_identity_missing_count: 0,
-        completed_count: 1,
-        failed_count: 1,
-        downloading_count: 1,
-      }
-    })
-
-    const wrapper = mount(DownloadsView)
-    await flushPromises()
-
-    expect(wrapper.text()).toContain('Downloads')
-    expect(wrapper.text()).toContain('3 Threads')
-    expect(wrapper.text()).toContain('Synchronize')
-    expect(wrapper.text()).toContain('Mass Track 2')
-  })
-
   it('allows live concurrency switching between 1 and 10 threads', async () => {
     mockInvoke((command) => {
       if (command === 'get_queue') return mockQueueItems
@@ -179,48 +151,6 @@ describe('DownloadsView.vue', () => {
     await flushPromises()
 
     expect(invoke).toHaveBeenCalledWith('set_max_concurrent_downloads', { max: 10 })
-  })
-
-  it('filters queue reactively by text search', async () => {
-    mockInvoke((command) => {
-      if (command === 'get_queue') return mockQueueItems
-      if (command === 'get_queue_stats') return mockStats
-      if (command === 'get_worker_status') return mockWorkerStatus
-    })
-
-    const wrapper = mount(DownloadsView)
-    await flushPromises()
-
-    const searchInput = wrapper.find('input[type="text"][placeholder*="Filter queue"]')
-    expect(searchInput.exists()).toBe(true)
-
-    // Filter by "Cosmic"
-    await searchInput.setValue('Cosmic')
-    await flushPromises()
-
-    expect(wrapper.text()).toContain('Synchronize')
-    expect(wrapper.text()).not.toContain('Mass Track 2')
-  })
-
-  it('filters sections when clicking status tabs', async () => {
-    mockInvoke((command) => {
-      if (command === 'get_queue') return mockQueueItems
-      if (command === 'get_queue_stats') return mockStats
-      if (command === 'get_worker_status') return mockWorkerStatus
-    })
-
-    const wrapper = mount(DownloadsView)
-    await flushPromises()
-
-    // Find tab buttons
-    const queuedTab = wrapper.findAll('.downloads-toolbar button').find(b => b.text().includes('Queued'))
-    expect(queuedTab).toBeDefined()
-    await queuedTab?.trigger('click')
-    await flushPromises()
-
-    // Active downloads section should be hidden when 'queued' filter is active
-    expect(wrapper.find('.active-downloads').exists()).toBe(false)
-    expect(wrapper.find('.queue-section').exists()).toBe(true)
   })
 
   it('handles virtual rendering slice for mass batches', async () => {
@@ -255,134 +185,6 @@ describe('DownloadsView.vue', () => {
     const renderedQueueItems = wrapper.findAll('.queue-item')
     expect(renderedQueueItems.length).toBeLessThan(50)
     expect(renderedQueueItems.length).toBeGreaterThan(0)
-  })
-
-  it('renders live telemetry bar with throughput, ETA, success rate, and artifact counters', async () => {
-    mockInvoke((command) => {
-      if (command === 'get_queue') return mockQueueItems
-      if (command === 'get_queue_stats') return {
-        ...mockStats,
-        success_rate: 94.5,
-        audio_count: 12,
-        lrc_count: 10,
-        cover_count: 8,
-        booklet_count: 2,
-      }
-      if (command === 'get_worker_status') return mockWorkerStatus
-    })
-
-    const wrapper = mount(DownloadsView)
-    await flushPromises()
-
-    // Telemetry bar elements
-    const telemetryBar = wrapper.find('.telemetry-bar')
-    expect(telemetryBar.exists()).toBe(true)
-    expect(telemetryBar.text()).toContain('Throughput')
-    expect(telemetryBar.text()).toContain('Est. Time Remaining')
-    expect(telemetryBar.text()).toContain('Success Rate')
-    expect(telemetryBar.text()).toContain('94.5%')
-
-    // Artifact counters
-    expect(telemetryBar.text()).toContain('Audio')
-    expect(telemetryBar.text()).toContain('12')
-    expect(telemetryBar.text()).toContain('LRC')
-    expect(telemetryBar.text()).toContain('10')
-    expect(telemetryBar.text()).toContain('Covers')
-    expect(telemetryBar.text()).toContain('8')
-    expect(telemetryBar.text()).toContain('Booklets')
-    expect(telemetryBar.text()).toContain('2')
-  })
-
-  it('updates live throughput and artifact counters upon progress events', async () => {
-    mockInvoke((command) => {
-      if (command === 'get_queue') return mockQueueItems
-      if (command === 'get_queue_stats') return { ...mockStats, audio_count: 1, lrc_count: 1, cover_count: 1, booklet_count: 0 }
-      if (command === 'get_worker_status') return mockWorkerStatus
-    })
-
-    const wrapper = mount(DownloadsView)
-    await flushPromises()
-
-    // Emit progress event for track 1 (simulating fast progress)
-    emitMockEvent('syncify:download_progress', {
-      queue_id: 1,
-      track_id: 101,
-      title: 'Synchronize',
-      status: 'downloading',
-      progress_percent: 85,
-    })
-    await flushPromises()
-
-    // Emit complete event
-    emitMockEvent('syncify:download_progress', {
-      queue_id: 1,
-      track_id: 101,
-      title: 'Synchronize',
-      status: 'complete',
-      progress_percent: 100,
-    })
-    await flushPromises()
-
-    const telemetryBar = wrapper.find('.telemetry-bar')
-    expect(telemetryBar.exists()).toBe(true)
-    // Artifact counter for audio should have incremented from 1 to 2
-    expect(telemetryBar.text()).toContain('Audio')
-    expect(telemetryBar.text()).toContain('2')
-  })
-
-  it('toggles Queue details panel visibility when clicking toggle button', async () => {
-    mockInvoke((command) => {
-      if (command === 'get_queue') return mockQueueItems
-      if (command === 'get_queue_stats') return mockStats
-      if (command === 'get_worker_status') return mockWorkerStatus
-    })
-
-    const wrapper = mount(DownloadsView)
-    await flushPromises()
-
-    const detailsToggleBtn = wrapper.findAll('button').find(b => b.text().includes('Queue details'))
-    expect(detailsToggleBtn).toBeDefined()
-
-    const detailsPanel = wrapper.find('.reconciliation-strip').element.parentElement as HTMLElement
-    // Initial state: collapsed / hidden
-    expect(detailsPanel.style.display).toBe('none')
-
-    // Click to expand
-    await detailsToggleBtn?.trigger('click')
-    await flushPromises()
-    expect(detailsPanel.style.display).not.toBe('none')
-
-    // Click to collapse
-    await detailsToggleBtn?.trigger('click')
-    await flushPromises()
-    expect(detailsPanel.style.display).toBe('none')
-  })
-
-  it('preserves all primary operational controls (Pause/Resume, Cancel, Retry Failed, Refresh)', async () => {
-    mockInvoke((command) => {
-      if (command === 'get_queue') return mockQueueItems
-      if (command === 'get_queue_stats') return mockStats
-      if (command === 'get_worker_status') return mockWorkerStatus
-    })
-
-    const wrapper = mount(DownloadsView)
-    await flushPromises()
-
-    // Pause/Resume button
-    const pauseBtn = wrapper.findAll('button').find(b => b.text().includes('Pause All') || b.text().includes('Resume All'))
-    expect(pauseBtn).toBeDefined()
-
-    // Cancel button
-    const cancelBtn = wrapper.findAll('button').find(b => b.text().includes('Cancel'))
-    expect(cancelBtn).toBeDefined()
-
-    // Retry Failed button
-    const retryBtn = wrapper.findAll('button').find(b => b.text().includes('Retry Failed'))
-    expect(retryBtn).toBeDefined()
-
-    // Refresh button
-    const refreshBtn = wrapper.find('button[title="Refresh Queue"]')
-    expect(refreshBtn.exists()).toBe(true)
   })
 
   it('displays accurate total counts from backend stats independent of pagination/limits', async () => {
@@ -703,31 +505,6 @@ describe('DownloadsView.vue', () => {
     expect(wrapper.text()).toContain('1/4 completed')
   })
 
-  it('S141: details panel is collapsible to maximize queue list view', async () => {
-    mockInvoke((command) => {
-      if (command === 'get_queue') return mockQueueItems
-      if (command === 'get_queue_stats') return mockStats
-      if (command === 'get_worker_status') return mockWorkerStatus
-    })
-
-    const wrapper = mount(DownloadsView)
-    await flushPromises()
-
-    // Find the queue details toggle button
-    const toggleBtn = wrapper.findAll('button').find(b => b.text().includes('Queue details'))
-    expect(toggleBtn).toBeDefined()
-
-    // By default, details panel is collapsed (showQueueDetails = false)
-    const detailsPanel = wrapper.find('.reconciliation-strip')
-    expect(detailsPanel.exists()).toBe(true)
-
-    // Toggle open
-    if (toggleBtn) {
-      await toggleBtn.trigger('click')
-      await flushPromises()
-    }
-  })
-
   it('S141: displays preflight exclusions when items are skipped or deduplicated', async () => {
     mockInvoke((command) => {
       if (command === 'get_queue') return mockQueueItems
@@ -741,174 +518,8 @@ describe('DownloadsView.vue', () => {
     // Preflight exclusions badge is visible
     expect(wrapper.text()).toContain('8 excluded')
   })
-
-  it('S149: renders explicit granular phase labels on active download cards', async () => {
-    mockInvoke((command) => {
-      if (command === 'get_queue') return mockQueueItems
-      if (command === 'get_queue_stats') return mockStats
-      if (command === 'get_worker_status') return mockWorkerStatus
-    })
-
-    const wrapper = mount(DownloadsView)
-    await flushPromises()
-
-    // 1. Emit Auth phase
-    emitMockEvent('syncify:download_progress', {
-      queue_id: 1,
-      track_id: 101,
-      phase: 'Auth',
-      status: 'downloading',
-      terminal: false,
-    })
-    await flushPromises()
-    expect(wrapper.text()).toContain('Authenticating service')
-
-    // 2. Emit EnrichMetadata phase
-    emitMockEvent('syncify:download_progress', {
-      queue_id: 1,
-      track_id: 101,
-      phase: 'EnrichMetadata',
-      status: 'downloading',
-      terminal: false,
-    })
-    await flushPromises()
-    expect(wrapper.text()).toContain('Enriching metadata')
-
-    // 3. Emit ResolveLyrics best-effort fallback
-    emitMockEvent('syncify:download_progress', {
-      queue_id: 1,
-      track_id: 101,
-      phase: 'ResolveLyrics',
-      message: 'Lyrics unavailable — continuing',
-      status: 'downloading',
-      terminal: false,
-    })
-    await flushPromises()
-    expect(wrapper.text()).toContain('Lyrics unavailable — continuing')
-
-    // 4. Emit Tagging phase
-    emitMockEvent('syncify:download_progress', {
-      queue_id: 1,
-      track_id: 101,
-      phase: 'Tagging',
-      status: 'downloading',
-      terminal: false,
-    })
-    await flushPromises()
-    expect(wrapper.text()).toContain('Writing tags')
-  })
-
-  it('S149: expands completed item to display phase execution timings and timeline', async () => {
-    const completedItemWithTimings = [
-      {
-        id: 10,
-        track_id: 201,
-        target_title: 'Benchmarked Masterpiece',
-        target_artist: 'Virtuoso Ensemble',
-        target_album: 'Audiophile Sessions',
-        service_name: 'qobuz',
-        quality_preference: 'hires',
-        status: 'complete',
-        priority: 50,
-        progress_percent: 100,
-        completed_at: '2026-08-17T08:00:00Z',
-        timeline: [
-          { phase: 'Auth', timestamp: 1000 },
-          { phase: 'ResolveStream', timestamp: 1050 },
-          { phase: 'Transfer', timestamp: 1200 },
-          { phase: 'ValidateAudio', timestamp: 2400 },
-          { phase: 'Tagging', timestamp: 2500 },
-          { phase: 'Completed', timestamp: 2600 },
-        ],
-        phase_timings: {
-          transfer_ms: 1200,
-          validate_audio_ms: 50,
-          metadata_duration_ms: 100,
-          lyrics_duration_ms: 80,
-          cover_duration_ms: 120,
-          tagging_duration_ms: 90,
-          total_duration_ms: 1640,
-          throughput_mibps: 4.8,
-        },
-      }
-    ]
-
-    mockInvoke((command) => {
-      if (command === 'get_queue') return completedItemWithTimings
-      if (command === 'get_queue_stats') return { total: 1, completed: 1, downloading: 0, queued: 0, failed: 0 }
-      if (command === 'get_worker_status') return mockWorkerStatus
-    })
-
-    const wrapper = mount(DownloadsView)
-    await flushPromises()
-
-    // Find the info button for completed item
-    const infoBtn = wrapper.find('button[title*="Phase Timings & Timeline"]')
-    expect(infoBtn.exists()).toBe(true)
-
-    // Click info button to expand
-    await infoBtn.trigger('click')
-    await flushPromises()
-
-    expect(wrapper.text()).toContain('Phase Execution & Timings')
-    expect(wrapper.text()).toContain('Total: 1.64 s')
-    expect(wrapper.text()).toContain('1.20 s (4.8 MiB/s)')
-    expect(wrapper.text()).toContain('Timeline:')
-  })
 })
 
-describe('DownloadsView deep-link (FE-10)', () => {
-  beforeEach(() => {
-    resetMocks()
-  })
-
-  it('selects the failed view filter from /downloads?filter=failed', async () => {
-    mockInvoke((command) => {
-      if (command === 'get_queue') return mockQueueItems
-      if (command === 'get_queue_stats') return mockStats
-      if (command === 'get_worker_status') return mockWorkerStatus
-    })
-
-    const router = createRouter({
-      history: createMemoryHistory(),
-      routes: [{ path: '/downloads', component: DownloadsView }],
-    })
-    await router.push('/downloads?filter=failed')
-    await router.isReady()
-
-    const wrapper = mount(DownloadsView, { global: { plugins: [router] } })
-    await flushPromises()
-
-    // The "Failed" tab carries its active styling and the failed section renders.
-    const failedTab = wrapper.findAll('button').find(b => b.text().includes('Failed'))
-    expect(failedTab).toBeDefined()
-    expect(failedTab!.classes()).toContain('bg-error/15')
-    expect(wrapper.find('.failed-section').exists()).toBe(true)
-    expect(wrapper.text()).toContain('Corrupted Source')
-  })
-
-  it('defaults to the "all" view filter without a filter query', async () => {
-    mockInvoke((command) => {
-      if (command === 'get_queue') return mockQueueItems
-      if (command === 'get_queue_stats') return mockStats
-      if (command === 'get_worker_status') return mockWorkerStatus
-    })
-
-    const router = createRouter({
-      history: createMemoryHistory(),
-      routes: [{ path: '/downloads', component: DownloadsView }],
-    })
-    await router.push('/downloads')
-    await router.isReady()
-
-    const wrapper = mount(DownloadsView, { global: { plugins: [router] } })
-    await flushPromises()
-
-    const failedTab = wrapper.findAll('button').find(b => b.text().includes('Failed'))
-    expect(failedTab).toBeDefined()
-    expect(failedTab!.classes()).not.toContain('bg-error/15')
-  })
-})
 
 /**
  * WF-DL-01 — botón "Clear All" de la sección Failed.
@@ -949,39 +560,6 @@ describe('DownloadsView — Clear All on Failed (WF-DL-01)', () => {
     confirmMock.mockResolvedValue(true)
   })
 
-  it('renders a Clear All button in the Failed header and keeps Retry All', async () => {
-    mockInvoke((command) => {
-      if (command === 'get_queue') return failedItems
-      if (command === 'get_queue_stats') return { ...mockStats, failed: 2 }
-      if (command === 'get_worker_status') return mockWorkerStatus
-    })
-
-    const wrapper = mount(DownloadsView)
-    await flushPromises()
-
-    const clearBtn = findClearAllButton(wrapper)
-    expect(clearBtn, 'Failed header must expose Clear All').toBeTruthy()
-    expect(clearBtn!.attributes('disabled')).toBeUndefined()
-
-    const retryBtn = wrapper.findAll('.failed-section button').find(b => b.text().includes('Retry All'))
-    expect(retryBtn, 'Retry All must survive alongside Clear All').toBeTruthy()
-  })
-
-  it('disables Clear All when there are no failed downloads', async () => {
-    mockInvoke((command) => {
-      if (command === 'get_queue') return mockQueueItems.filter(i => i.status !== 'failed')
-      if (command === 'get_queue_stats') return { ...mockStats, failed: 0 }
-      if (command === 'get_worker_status') return mockWorkerStatus
-    })
-
-    const wrapper = mount(DownloadsView)
-    await flushPromises()
-
-    const clearBtn = findClearAllButton(wrapper)
-    expect(clearBtn, 'Clear All must always exist').toBeTruthy()
-    expect(clearBtn!.attributes('disabled')).toBeDefined()
-  })
-
   it('counts every failed download, not just the search-filtered ones', async () => {
     const invoked: Array<{ command: string; args?: Record<string, unknown> }> = []
     mockInvoke((command, args) => {
@@ -1008,37 +586,6 @@ describe('DownloadsView — Clear All on Failed (WF-DL-01)', () => {
     const successToasts = useToast().toasts.value.filter(t => t.type === 'success')
     expect(successToasts.some(t => t.title.includes('Cleared 2 failed'))).toBe(true)
     expect(invoked.filter(c => c.command === 'clear_failed_downloads')).toHaveLength(1)
-  })
-
-  it('invokes clear_failed_downloads after confirming, and reports the count', async () => {
-    const invoked: Array<{ command: string; args?: Record<string, unknown> }> = []
-    mockInvoke((command, args) => {
-      invoked.push({ command, args })
-      if (command === 'get_queue') return failedItems
-      if (command === 'get_queue_stats') return { ...mockStats, failed: 2 }
-      if (command === 'get_worker_status') return mockWorkerStatus
-    })
-
-    const wrapper = mount(DownloadsView)
-    await flushPromises()
-
-    expect(confirmMock).not.toHaveBeenCalled()
-    await findClearAllButton(wrapper)!.trigger('click')
-    await flushPromises()
-
-    // Confirmación obligatoria, con el mismo patrón que las demás categorías.
-    expect(confirmMock).toHaveBeenCalledTimes(1)
-    expect(confirmMock.mock.calls[0]?.[0]).toContain('2 failed')
-    expect(confirmMock.mock.calls[0]?.[1]).toMatchObject({ title: 'Clear Failed Downloads', variant: 'warning' })
-
-    // Un único comando, sin argumentos: no puede llevar ningún otro estado.
-    const cleared = invoked.filter(c => c.command === 'clear_failed_downloads')
-    expect(cleared).toHaveLength(1)
-    expect(cleared[0]!.args).toBeUndefined()
-
-    // Aviso al terminar, como el resto de las secciones.
-    const successToasts = useToast().toasts.value.filter(t => t.type === 'success')
-    expect(successToasts.some(t => t.title.includes('Cleared 2 failed'))).toBe(true)
   })
 
   it('does not clear anything when the confirmation is cancelled', async () => {

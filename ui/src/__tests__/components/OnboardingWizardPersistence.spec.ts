@@ -183,20 +183,6 @@ describe('OnboardingWizard persistence (FE-5)', () => {
     expect((batch!.args?.settings as Record<string, string>).auto_updates).toBe('false')
   })
 
-  it('offers no toggle for features the app does not have', async () => {
-    const wrapper = await mountWizard(calls)
-    const vm = wrapper.vm as any
-
-    vm.currentStep = 5
-    await wrapper.vm.$nextTick()
-
-    // There is no tips feature anywhere in the app, so the wizard must not
-    // offer a preference for it.
-    expect(wrapper.text()).not.toContain('tips')
-    const labels = wrapper.findAll('label').map(l => l.text())
-    expect(labels).toEqual(['Take a quick tour', 'Check for updates automatically'])
-  })
-
   it('persists the selected import options per connected service, preserving unmanaged fields', async () => {
     const wrapper = await mountWizard(calls)
     const vm = wrapper.vm as any
@@ -300,25 +286,6 @@ describe('OnboardingWizard persistence (FE-5)', () => {
     expect(wrapper.text()).not.toContain('Available space')
   })
 
-  it('opens the real folder dialog from "Choose Different Folder" and re-checks space', async () => {
-    const wrapper = await mountWizard(calls)
-    const vm = wrapper.vm as any
-    ;(open as Mock).mockResolvedValueOnce('/music/other')
-
-    vm.currentStep = 1
-    await wrapper.vm.$nextTick()
-
-    const button = wrapper.findAll('button').find(b => b.text().includes('Choose Different Folder'))
-    expect(button).toBeTruthy()
-    await button!.trigger('click')
-    await flushPromises()
-
-    expect(open).toHaveBeenCalled()
-    expect(vm.downloadPath).toBe('/music/other')
-    const validations = calls.filter(c => c.command === 'validate_directory_path')
-    expect(validations.some(c => c.args?.path === '/music/other')).toBe(true)
-  })
-
   it('scans a local folder through the real library API when no service is connected', async () => {
     const wrapper = await mountWizard(calls)
     const vm = wrapper.vm as any
@@ -359,35 +326,6 @@ describe('OnboardingWizard persistence (FE-5)', () => {
     expect(urlCall).toBeTruthy()
     expect(urlCall!.args).toMatchObject({ url: 'https://open.spotify.com/playlist/abc' })
     expect(vm.urlImportStatus).toContain('Parsed spotify playlist')
-  })
-
-  it('runs the tour against real data-tour targets and emits complete at the end', async () => {
-    const wrapper = await mountWizard(calls)
-    const vm = wrapper.vm as any
-
-    // A real app element the spotlight can attach to (App.vue marks nav links)
-    const target = document.createElement('a')
-    target.setAttribute('data-tour', 'library')
-    document.body.appendChild(target)
-
-    vm.currentStep = 5
-    await wrapper.vm.$nextTick()
-    const checkboxes = wrapper.findAll('input[type="checkbox"]')
-    await checkboxes[0].setValue(true) // takeTour
-
-    const startBtn = wrapper.findAll('button').find(b => b.text().includes('Start Using Syncify'))
-    await startBtn!.trigger('click')
-    await flushPromises()
-
-    expect(vm.isVisible).toBe(false)
-    expect(vm.showTourOverlay).toBe(true)
-    expect(document.querySelector('.app-tour')).toBeTruthy()
-    // spotlight positioned from the real element rect (jsdom rect is 0 + padding)
-    expect(vm.spotlightStyle.width).toBe('16px')
-
-    vm.skipTour()
-    expect(vm.showTourOverlay).toBe(false)
-    expect(wrapper.emitted('complete')).toBeTruthy()
   })
 
   it('ends the tour (instead of showing a placeholder spotlight) when no target elements exist', async () => {

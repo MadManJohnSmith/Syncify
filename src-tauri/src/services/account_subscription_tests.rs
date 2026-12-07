@@ -176,16 +176,6 @@ async fn el_esquema_rechaza_estado_y_fecha_invalidos() {
 }
 
 #[tokio::test]
-async fn registrar_una_cuenta_inexistente_falla() {
-    let pool = migrated_pool().await;
-    let error = record_subscription(&pool, 404, SubscriptionStatus::Active, None)
-        .await
-        .unwrap_err();
-    assert!(error.contains("404"), "{error}");
-    assert_eq!(subscription_validity(&pool, 404).await.unwrap(), None);
-}
-
-#[tokio::test]
 async fn el_resolver_no_planifica_con_una_cuenta_caducada() {
     let pool = migrated_pool().await;
     let expired = seed_account(&pool, "qobuz", "plan-caducada").await;

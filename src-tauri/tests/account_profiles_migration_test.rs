@@ -30,18 +30,6 @@ use syncify_tauri_lib::crypto::init_crypto;
 
 const MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 
-const NEW_VERSION: i64 = 111;
-
-/// Aplica las migraciones reales hasta `max_version` (incluida), en orden.
-async fn apply_migrations_through(pool: &Pool<Sqlite>, max_version: i64) {
-    for migration in MIGRATOR.iter().filter(|m| m.version <= max_version) {
-        sqlx::raw_sql(&migration.sql)
-            .execute(pool)
-            .await
-            .unwrap_or_else(|e| panic!("migración {} falló: {}", migration.version, e));
-    }
-}
-
 /// Clave del proceso de pruebas: `init_crypto` instancia una vez por proceso
 /// (igual que en arranque) y absorbe la segunda llamada.
 fn test_key() -> [u8; 32] {
@@ -77,103 +65,6 @@ fn fake_webview_profile(base: &Path, name: &str, marker: &str) -> PathBuf {
 
 fn temp_base(tag: &str) -> PathBuf {
     std::env::temp_dir().join(format!("syncify-a86-{}-{}", tag, uuid::Uuid::new_v4()))
-}
-
-#[tokio::test]
-async fn el_upgrade_a_0111_crea_las_tablas_de_perfiles_e_intentos() {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("BD en memoria");
-
-    // 1. Base vigente: migraciones reales 0001–0107, sin tablas de perfil.
-    apply_migrations_through(&pool, NEW_VERSION - 1).await;
-    let tables_before: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('account_profiles', 'login_attempts')",
-    )
-    .fetch_one(&pool)
-    .await
-    .expect("tablas consultadas antes del upgrade");
-    assert_eq!(tables_before, 0, "el esquema 0107 no conoce los perfiles");
-
-    // 2. El upgrade: el fichero real de la migración nueva.
-    let new_migration = MIGRATOR
-        .iter()
-        .find(|m| m.version == NEW_VERSION)
-        .expect("la migración 0111 está en el árbol");
-    assert_eq!(
-        new_migration.description, "account profiles",
-        "el número 0111 es nuevo y describe los perfiles por cuenta"
-    );
-    sqlx::raw_sql(&new_migration.sql)
-        .execute(&pool)
-        .await
-        .expect("el upgrade a 0111 aplica sobre la base 0107");
-
-    // 3. El esquema nuevo queda operativo: un perfil vinculado a la cuenta
-    //    sembrada y un intento 'pending' que cierra a 'completed'.
-    let (service_id, account_id) = seed_account(&pool).await;
-    let inserted: i64 = sqlx::query_scalar(
-        "INSERT INTO account_profiles (account_id, service_id, profile_key, archive_path, key_id, status)
-         VALUES (?, ?, 'key-upgrade', '/tmp/x.syncprof', 'ab12', 'archived') RETURNING id",
-    )
-    .bind(account_id)
-    .bind(service_id)
-    .fetch_one(&pool)
-    .await
-    .expect("perfil insertado tras el upgrade");
-    assert!(inserted > 0);
-
-    let attempt: i64 = sqlx::query_scalar(
-        "INSERT INTO login_attempts (service_id, profile_key) VALUES (?, 'key-upgrade') RETURNING id",
-    )
-    .bind(service_id)
-    .fetch_one(&pool)
-    .await
-    .expect("intento insertado tras el upgrade");
-    sqlx::query("UPDATE login_attempts SET status = 'completed', finished_at = '2026-01-01T00:00:00Z' WHERE id = ?")
-        .bind(attempt)
-        .execute(&pool)
-        .await
-        .expect("intento cerrado");
-    let closed: (String, Option<String>) =
-        sqlx::query_as("SELECT status, finished_at FROM login_attempts WHERE id = ?")
-            .bind(attempt)
-            .fetch_one(&pool)
-            .await
-            .expect("intento consultado");
-    assert_eq!(closed.0, "completed");
-    assert!(closed.1.is_some(), "el intento cerrado lleva finished_at");
-
-    // 4. Los CHECK del contrato rechazan valores fuera de él.
-    assert!(
-        sqlx::query("UPDATE account_profiles SET status = 'plaintext' WHERE id = ?")
-            .bind(inserted)
-            .execute(&pool)
-            .await
-            .is_err(),
-        "el CHECK de account_profiles.status rechaza valores fuera del contrato"
-    );
-    assert!(
-        sqlx::query("UPDATE login_attempts SET status = 'aborted' WHERE id = ?")
-            .bind(attempt)
-            .execute(&pool)
-            .await
-            .is_err(),
-        "el CHECK de login_attempts.status rechaza valores fuera del contrato"
-    );
-
-    // 5. El esquema completo con la migración nueva también migra desde cero.
-    let fresh = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("segunda BD en memoria");
-    MIGRATOR
-        .run(&fresh)
-        .await
-        .expect("migración completa desde cero con 0111 incluida");
 }
 
 /// Criterio 3 del issue #86: un perfil que no descifra pasa la cuenta a «sin

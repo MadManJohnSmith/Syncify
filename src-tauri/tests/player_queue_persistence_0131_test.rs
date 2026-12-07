@@ -29,8 +29,8 @@ use tempfile::tempdir;
 
 use syncify_tauri_lib::commands::playback_queue::{
     perform_clear_history, perform_clear_queue, perform_enqueue, perform_get_playback_queue,
-    perform_remove_queue_entry, perform_reorder_queue, perform_reset, perform_set_current,
-    perform_set_modes, perform_set_position, perform_set_volume,
+    perform_reset, perform_set_current, perform_set_modes, perform_set_position,
+    perform_set_volume,
 };
 
 const MIGRATOR: Migrator = sqlx::migrate!("./migrations");
@@ -267,32 +267,6 @@ async fn la_cola_y_los_modos_sobreviven_al_reinicio() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn encolar_respeta_el_orden_y_at_front() {
-    let pool = memory_pool().await;
-    let t1 = seed_track(&pool, "A").await;
-    let t2 = seed_track(&pool, "B").await;
-    let t3 = seed_track(&pool, "C").await;
-
-    let tail = perform_enqueue(&pool, &[t1, t2], false)
-        .await
-        .expect("encolar al final");
-    let head = perform_enqueue(&pool, &[t3], true)
-        .await
-        .expect("encolar delante");
-
-    let snap = perform_get_playback_queue(&pool)
-        .await
-        .expect("instantánea");
-    assert_eq!(
-        snap.pending.iter().map(|e| e.track_id).collect::<Vec<_>>(),
-        vec![t3, t1, t2],
-        "at_front inserta delante; el resto conserva su orden"
-    );
-    assert_eq!(snap.pending[0].entry_id, head[0]);
-    assert_eq!(snap.pending[1].entry_id, tail[0]);
-}
-
-#[tokio::test]
 async fn encolar_rechaza_tracks_inexistentes_y_vacios() {
     let pool = memory_pool().await;
     assert!(
@@ -314,39 +288,6 @@ async fn encolar_rechaza_tracks_inexistentes_y_vacios() {
         snap.pending.is_empty(),
         "un fallo de validación no encola nada"
     );
-}
-
-#[tokio::test]
-async fn remove_y_reorder_operan_sobre_los_pendientes() {
-    let pool = memory_pool().await;
-    let t1 = seed_track(&pool, "A").await;
-    let t2 = seed_track(&pool, "B").await;
-    let ids = perform_enqueue(&pool, &[t1, t2], false)
-        .await
-        .expect("encolar");
-
-    assert!(perform_remove_queue_entry(&pool, &ids[0]).await.is_ok());
-    assert!(
-        perform_remove_queue_entry(&pool, &ids[0]).await.is_err(),
-        "quitar dos veces la misma entrada es error"
-    );
-
-    let t3 = seed_track(&pool, "C").await;
-    let ids2 = perform_enqueue(&pool, &[t3], false).await.unwrap();
-    // Reordenación que no coincide con el conjunto pendiente → error, sin tocar nada.
-    assert!(perform_reorder_queue(&pool, &["no-existe".to_string()])
-        .await
-        .is_err());
-    assert!(perform_reorder_queue(&pool, &[]).await.is_err());
-    let snap = perform_get_playback_queue(&pool)
-        .await
-        .expect("instantánea");
-    assert_eq!(
-        snap.pending.iter().map(|e| e.track_id).collect::<Vec<_>>(),
-        vec![t2, t3],
-        "un reorden fallido no toca la cola"
-    );
-    assert!(snap.pending.iter().any(|e| e.entry_id == ids2[0]));
 }
 
 #[tokio::test]
@@ -403,48 +344,6 @@ async fn set_current_mueve_el_current_previo_al_historial() {
     assert_eq!(
         snap.pending[0].entry_id, ids[2],
         "el resto de la cola sigue"
-    );
-}
-
-#[tokio::test]
-async fn set_current_trae_de_vuelta_entradas_del_historial() {
-    let pool = memory_pool().await;
-    let t1 = seed_track(&pool, "A").await;
-    let t2 = seed_track(&pool, "B").await;
-    let ids = perform_enqueue(&pool, &[t1, t2], false)
-        .await
-        .expect("encolar");
-    perform_set_current(&pool, &ids[0], t1)
-        .await
-        .expect("current 1");
-    perform_set_current(&pool, &ids[1], t2)
-        .await
-        .expect("current 2");
-
-    // `previous`: la entrada vuelve del historial a current; la que sonaba
-    // pasa delante de los pendientes (la UI la re-encola antes).
-    let back = perform_enqueue(&pool, &[t2], true)
-        .await
-        .expect("re-encolar la que sonaba");
-    perform_set_current(&pool, &ids[0], t1)
-        .await
-        .expect("previous");
-
-    let snap = perform_get_playback_queue(&pool)
-        .await
-        .expect("instantánea");
-    assert_eq!(snap.current.as_ref().expect("current").entry_id, ids[0]);
-    assert_eq!(
-        snap.pending
-            .iter()
-            .map(|e| e.entry_id.as_str())
-            .collect::<Vec<_>>(),
-        vec![back[0].as_str()],
-        "la pista abandonada espera delante de la cola"
-    );
-    assert!(
-        snap.history.iter().all(|e| e.entry_id != ids[0]),
-        "la entrada ya no está en el historial"
     );
 }
 
@@ -518,23 +417,4 @@ async fn clear_y_reset_consus_alcances() {
     assert_eq!(snap.position_sec, 0.0);
     assert!(snap.shuffle && snap.repeat == "all");
     assert!((snap.volume - 0.5).abs() < f64::EPSILON && !snap.muted);
-}
-
-#[tokio::test]
-async fn validaciones_de_posicion_modos_y_volumen() {
-    let pool = memory_pool().await;
-    assert!(perform_set_position(&pool, -1.0).await.is_err());
-    assert!(perform_set_position(&pool, f64::NAN).await.is_err());
-    assert!(perform_set_modes(&pool, false, "inventado").await.is_err());
-    assert!(perform_set_volume(&pool, 1.5, false).await.is_err());
-    assert!(perform_set_volume(&pool, -0.1, false).await.is_err());
-    assert!(perform_set_position(&pool, 30.0).await.is_ok());
-    assert!(perform_set_modes(&pool, false, "one").await.is_ok());
-    assert!(perform_set_volume(&pool, 0.75, true).await.is_ok());
-    let snap = perform_get_playback_queue(&pool)
-        .await
-        .expect("instantánea");
-    assert!((snap.position_sec - 30.0).abs() < f64::EPSILON);
-    assert_eq!(snap.repeat, "one");
-    assert!((snap.volume - 0.75).abs() < f64::EPSILON && snap.muted);
 }

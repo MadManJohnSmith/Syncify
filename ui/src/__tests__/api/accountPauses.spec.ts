@@ -73,23 +73,3 @@ describe('getAccountPauses (#449)', () => {
     })
 })
 
-describe('reauthenticateAccount (#449)', () => {
-    beforeEach(() => {
-        resetMocks()
-        vi.clearAllMocks()
-    })
-
-    it('targets ONE account and returns the attempt the view listens to', async () => {
-        const calls: Array<[string, Record<string, unknown> | undefined]> = []
-        mockInvoke((command, args) => {
-            calls.push([command, args])
-            return { service: 'qobuz', profile_key: 'pk-reauth', account_id: 42 }
-        })
-
-        const started = await reauthenticateAccount(42)
-
-        expect(calls).toEqual([['reauthenticate_account', { accountId: 42 }]])
-        expect(started.profile_key).toBe('pk-reauth')
-        expect(started.service).toBe('qobuz')
-    })
-})

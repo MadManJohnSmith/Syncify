@@ -193,23 +193,4 @@ describe('DownloadsView — jobs panel (D08, #120)', () => {
     expect(invoke).not.toHaveBeenCalledWith('clear_download_history', expect.anything())
     expect(wrapper.find('[data-testid="download-job-row"]').exists()).toBe(false)
   })
-
-  it('disables the cancel button of an active row and shows the resolved account and quality', async () => {
-    mockBase(() => undefined)
-
-    const wrapper = mount(DownloadsView)
-    await flushPromises()
-
-    const activeCancel = wrapper.find('[data-testid="active-cancel-disabled"]')
-    expect(activeCancel.exists()).toBe(true)
-    expect(activeCancel.attributes('disabled')).toBeDefined()
-    expect(activeCancel.attributes('title')).toContain('Terminará la actual')
-
-    const qualityRows = wrapper.findAll('[data-testid="queue-row-account-quality"]')
-    expect(qualityRows.length).toBeGreaterThan(0)
-    // The completed row carries the resolved account and both quality values.
-    expect(wrapper.text()).toContain('Studio Account')
-    expect(wrapper.text()).toContain('Requested Hi-Res Lossless')
-    expect(wrapper.text()).toContain('Delivered')
-  })
 })

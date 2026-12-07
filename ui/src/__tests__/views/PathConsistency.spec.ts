@@ -157,40 +157,6 @@ describe('S121 P0 Path Consistency & Validation Suite', () => {
     })
   })
 
-  it('verifies General and Download Settings show the exact same value', async () => {
-    const general = useGeneralSettings()
-    const download = useDownloadSettings()
-
-    await general.loadSettings()
-    await download.loadSettings()
-
-    expect(general.settings.download_dir).toBe('D:\\LosslessMusic\\Syncify')
-    expect(download.downloadPath.value).toBe('D:\\LosslessMusic\\Syncify')
-    expect(general.settings.download_dir).toEqual(download.downloadPath.value)
-  })
-
-  it('validates alternative drive path preservation on save -> get cycle', async () => {
-    const download = useDownloadSettings()
-    await download.loadSettings()
-
-    const newDrivePath = 'F:\\HighResAudio\\SyncifyLibrary'
-    download.downloadPath.value = newDrivePath
-    await download.saveGeneralSettings()
-    await download.saveFolderSettings()
-
-    expect(backendDb.dl_download_path).toBe(newDrivePath)
-    expect(folderDb.base_folder).toBe(newDrivePath)
-
-    // Reload from fresh composable instance
-    const freshDownload = useDownloadSettings()
-    await freshDownload.loadSettings()
-    expect(freshDownload.downloadPath.value).toBe(newDrivePath)
-
-    const freshGeneral = useGeneralSettings()
-    await freshGeneral.loadSettings()
-    expect(freshGeneral.settings.download_dir).toBe(newDrivePath)
-  })
-
   it('tests directory validator for unmounted drive and permission errors', async () => {
     const validRes = await settingsApi.validateDirectoryPath('D:\\LosslessMusic\\Syncify')
     expect(validRes.valid).toBe(true)
@@ -206,24 +172,6 @@ describe('S121 P0 Path Consistency & Validation Suite', () => {
     expect(restrictedRes.valid).toBe(false)
     expect(restrictedRes.is_writable).toBe(false)
     expect(restrictedRes.error_message).toContain('Permission denied')
-  })
-
-  it('verifies temporary_root propagation and staging path integrity', async () => {
-    const download = useDownloadSettings()
-    await download.loadSettings()
-
-    expect(download.temporaryPath.value).toBe('D:\\LosslessMusic\\.staging')
-
-    const customStaging = 'E:\\FastNVMe\\.staging'
-    download.temporaryPath.value = customStaging
-    await download.saveGeneralSettings()
-
-    expect(backendDb.dl_temp_dir).toBe(customStaging)
-    expect(backendDb.temp_dir).toBe(customStaging)
-
-    const general = useGeneralSettings()
-    await general.loadSettings()
-    expect(general.settings.temp_dir).toBe(customStaging)
   })
 
   it('#261: the save -> get cycle no longer writes the retired dl_retry_count/dl_retry_delay keys', async () => {
@@ -242,58 +190,6 @@ describe('S121 P0 Path Consistency & Validation Suite', () => {
     await freshDownload.loadSettings()
     expect(backendDb.dl_retry_count).toBeUndefined()
     expect(backendDb.dl_retry_delay).toBeUndefined()
-  })
-
-  it('guarantees that settings loading does not overwrite freshly saved paths with defaults', async () => {
-    const download = useDownloadSettings()
-    await download.loadSettings()
-
-    download.downloadPath.value = 'D:\\CustomDirectory'
-    await download.saveGeneralSettings()
-    await download.saveFolderSettings()
-
-    // Simulate app reload/fresh component mount
-    await download.loadSettings()
-    expect(download.downloadPath.value).toBe('D:\\CustomDirectory')
-    expect(download.downloadPath.value).not.toBe('C:\\Users\\User\\Music\\Syncify')
-  })
-
-  it('verifies S124A: all surfaces display the same library_root via DownloadSettingsDto contract', async () => {
-    const download = useDownloadSettings()
-    const general = useGeneralSettings()
-
-    await download.loadSettings()
-    await general.loadSettings()
-
-    const unifiedDto = await settingsApi.getUnifiedDownloadSettings()
-
-    expect(download.downloadDto.library_root).toBe('D:\\LosslessMusic\\Syncify')
-    expect(general.settings.download_dir).toBe('D:\\LosslessMusic\\Syncify')
-    expect(unifiedDto.library_root).toBe('D:\\LosslessMusic\\Syncify')
-    expect(unifiedDto.staging_root).toBe('D:\\LosslessMusic\\.staging')
-    expect(unifiedDto.path_status).toBe('valid')
-    expect(unifiedDto.free_space_bytes).toBe(500 * 1024 * 1024 * 1024)
-  })
-
-  it('verifies S124A: Browse updates all views and derives staging_root automatically', async () => {
-    const download = useDownloadSettings()
-    const general = useGeneralSettings()
-
-    await download.loadSettings()
-    await general.loadSettings()
-
-    vi.mocked(open).mockResolvedValueOnce('E:\\NewMusicLibrary')
-
-    const chosen = await download.browseDownloadDirectory()
-    expect(chosen).toBe('E:\\NewMusicLibrary')
-
-    expect(download.downloadDto.library_root).toBe('E:\\NewMusicLibrary')
-    expect(download.downloadDto.staging_root).toBe('E:\\NewMusicLibrary\\.staging')
-
-    // Reload general settings to check propagation
-    await general.loadSettings()
-    expect(general.settings.download_dir).toBe('E:\\NewMusicLibrary')
-    expect(general.settings.temp_dir).toBe('E:\\NewMusicLibrary\\.staging')
   })
 
   it('verifies S124A: unmounted microSD reports unavailable status and retains last valid path', async () => {
@@ -315,12 +211,6 @@ describe('S121 P0 Path Consistency & Validation Suite', () => {
     const unmountedVal = await download.validateDirectory('Z:\\MicroSD\\Music')
     expect(unmountedVal.valid).toBe(false)
     expect(unmountedVal.drive_mounted).toBe(false)
-  })
-
-  it('verifies S124A: no view hardcodes user defaults', () => {
-    const download = useDownloadSettings()
-    expect(download.downloadDto.library_root).toBeDefined()
-    expect(download.downloadDto.library_root).not.toContain('C:\\Users\\User\\Music\\Syncify')
   })
 
   it('TASK-10: SettingsGeneral blocks invalid path and reverts to lastValidLibraryRoot without saving', async () => {

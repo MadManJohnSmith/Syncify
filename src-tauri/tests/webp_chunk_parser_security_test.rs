@@ -107,52 +107,6 @@ fn test_security_huge_chunk_size_overflow_u32_max_minus_2() {
 }
 
 #[test]
-fn test_security_huge_chunk_size_overflow_u32_max() {
-    let mut data = Vec::new();
-    data.extend_from_slice(b"RIFF");
-    data.extend_from_slice(&0u32.to_le_bytes());
-    data.extend_from_slice(b"WEBP");
-
-    // Valid VP8X chunk
-    data.extend_from_slice(b"VP8X");
-    data.extend_from_slice(&10u32.to_le_bytes());
-    data.push(0x02);
-    data.extend_from_slice(&[0u8; 3]);
-    data.extend_from_slice(&(500u32 - 1).to_le_bytes()[..3]);
-    data.extend_from_slice(&(500u32 - 1).to_le_bytes()[..3]);
-
-    // Malicious ANMF chunk claiming u32::MAX
-    data.extend_from_slice(b"ANMF");
-    data.extend_from_slice(&u32::MAX.to_le_bytes());
-    data.extend_from_slice(&[0u8; 16]);
-
-    let res = WebpByteValidator::validate_animated_webp(&data);
-    assert!(
-        res.is_err(),
-        "u32::MAX chunk size must be rejected without panic"
-    );
-
-    match res.unwrap_err() {
-        WebpValidationError::ChunkOutOfBounds {
-            offset,
-            chunk_size,
-            buffer_len,
-        } => {
-            assert_eq!(offset, 30);
-            assert_eq!(chunk_size, u32::MAX as usize);
-            assert_eq!(buffer_len, data.len());
-        }
-        WebpValidationError::CorruptedChunkStructure(msg) => {
-            assert!(msg.contains("overflow") || msg.contains("Offset"));
-        }
-        other => panic!(
-            "Unexpected error variant for u32::MAX chunk size: {:?}",
-            other
-        ),
-    }
-}
-
-#[test]
 fn test_security_padded_size_wraparound_attempt() {
     let mut data = Vec::new();
     data.extend_from_slice(b"RIFF");

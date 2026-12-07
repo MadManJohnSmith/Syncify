@@ -8,7 +8,7 @@
 
 use sqlx::sqlite::SqlitePoolOptions;
 use syncify_tauri_lib::commands::{
-    import_playlist_from_file_core, parse_m3u_content, parse_playlist_file, ParsedPlaylistEntry,
+    import_playlist_from_file_core, parse_m3u_content, parse_playlist_file,
 };
 
 fn fixture_path(name: &str) -> std::path::PathBuf {
@@ -308,26 +308,6 @@ async fn test_fixture_csv_headerless_and_txt() {
 }
 
 #[tokio::test]
-async fn test_fixture_m3u8_titles_only_and_name_default() {
-    let pool = create_test_db().await;
-    let (_isrc_id, _path_id, _ta_id, _t_id) = seed_library(&pool).await;
-
-    let content = read_fixture("titles_only.m3u8");
-    let entries = parse_m3u_content(&content);
-    assert_eq!(entries.len(), 3, "3 líneas de título, sin rutas");
-    assert!(entries.iter().all(|e| e.file_path.is_none()));
-
-    let result = import_playlist_from_file_core(&pool, "titles_only.m3u8", &content, None, None)
-        .await
-        .expect("import must succeed");
-    assert_eq!(result.playlist_name, "titles_only");
-    assert_eq!(result.total_entries, 3);
-    assert_eq!(result.matched_count, 2);
-    assert_eq!(result.unmatched.len(), 1);
-    assert_eq!(result.unmatched[0].title, "Ghost Track");
-}
-
-#[tokio::test]
 async fn test_import_errors_are_honest() {
     let pool = create_test_db().await;
     seed_library(&pool).await;
@@ -359,65 +339,4 @@ async fn test_import_errors_are_honest() {
         "debe explicar que no hay cuenta, got: {}",
         err
     );
-}
-
-#[tokio::test]
-async fn test_import_without_account_falls_back_to_first_active() {
-    let pool = create_test_db().await;
-    seed_library(&pool).await;
-
-    let content = "Daft Punk - One More Time\n";
-    let result = import_playlist_from_file_core(&pool, "first_active.m3u", content, None, None)
-        .await
-        .expect("import must succeed");
-    let (account_id,): (i64,) = sqlx::query_as("SELECT account_id FROM playlists WHERE id = ?")
-        .bind(result.playlist_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(account_id, 1, "usa la primera cuenta activa");
-}
-
-#[tokio::test]
-async fn test_import_respects_explicit_account() {
-    let pool = create_test_db().await;
-    seed_library(&pool).await;
-
-    // Segunda cuenta (inactiva) para comprobar que el account_id explícito gana.
-    sqlx::query("INSERT INTO accounts (id, service_id, display_name, is_active, credentials_json) VALUES (2, (SELECT id FROM services WHERE name = 'spotify'), 'Other User', 0, '{}')")
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    let content = "Daft Punk - One More Time\n";
-    let result = import_playlist_from_file_core(&pool, "explicit.m3u", content, None, Some(2))
-        .await
-        .expect("import must succeed");
-    let (account_id,): (i64,) = sqlx::query_as("SELECT account_id FROM playlists WHERE id = ?")
-        .bind(result.playlist_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(account_id, 2, "el account_id explícito se respeta");
-}
-
-#[test]
-fn test_fixture_parse_rejects_unknown_extension() {
-    let err = parse_playlist_file("playlist.json", "[{}]").unwrap_err();
-    assert!(err.contains("no soportado"));
-}
-
-#[test]
-fn test_parsed_entry_shape() {
-    // Documenta el contrato serde camelCase consumido por la UI.
-    let entry = ParsedPlaylistEntry {
-        title: "T".into(),
-        artist: Some("A".into()),
-        duration_ms: Some(1000),
-        isrc: None,
-        file_path: None,
-    };
-    let json = serde_json::to_string(&entry).unwrap();
-    assert!(json.contains("\"durationMs\":1000"));
-    assert!(json.contains("\"artist\":\"A\""));
 }

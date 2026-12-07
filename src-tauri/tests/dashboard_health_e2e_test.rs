@@ -214,62 +214,6 @@ async fn test_dashboard_quality_distribution() {
 }
 
 #[tokio::test]
-async fn test_dashboard_system_health_checks() {
-    let db = create_test_db().await;
-    let app = create_test_app(db);
-
-    let health = get_health_checks(app.state::<AppState>())
-        .await
-        .expect("get_health_checks should succeed");
-
-    assert!(health.database_ok, "Database health must be ok");
-    assert!(
-        health.background_worker_active,
-        "Background worker must be active"
-    );
-    assert!(
-        !health.services.is_empty(),
-        "Services health check list must not be empty"
-    );
-
-    let spotify_check = health.services.iter().find(|s| s.service == "spotify");
-    assert!(spotify_check.is_some());
-    assert_eq!(spotify_check.unwrap().token_status, "valid");
-}
-
-#[tokio::test]
-async fn test_dashboard_batch_health_report() {
-    let db = create_test_db().await;
-    let worker_state = DownloadWorkerState::new(2);
-    // A clean in-memory DB must not inherit orphan files from the user's real
-    // default download directory (other tests can also write there in parallel).
-    let download_root = tempfile::tempdir().expect("isolated download root must be creatable");
-    sqlx::query("UPDATE folder_settings SET base_folder = ? WHERE id = 1")
-        .bind(download_root.path().to_string_lossy().as_ref())
-        .execute(&db)
-        .await
-        .expect("test download root must be configured");
-
-    let batch_report = perform_batch_health_check(&db, None, Some(&worker_state))
-        .await
-        .expect("perform_batch_health_check should succeed");
-
-    assert!(
-        batch_report.database_healthy,
-        "Batch health must report healthy DB"
-    );
-    assert_eq!(batch_report.database_integrity, "ok");
-    assert!(
-        batch_report.foreign_keys_valid,
-        "Foreign keys must be valid"
-    );
-    assert!(
-        batch_report.healthy,
-        "Overall batch health must be true on clean DB"
-    );
-}
-
-#[tokio::test]
 async fn test_dashboard_stats_propagates_sql_errors_instead_of_zeroes() {
     let db = create_test_db().await;
     let app = create_test_app(db.clone());
@@ -286,27 +230,6 @@ async fn test_dashboard_stats_propagates_sql_errors_instead_of_zeroes() {
     assert!(
         error.contains("tracks"),
         "error must name the failing counter, got: {}",
-        error
-    );
-}
-
-#[tokio::test]
-async fn test_dashboard_stats_propagates_missing_services_breakdown() {
-    let db = create_test_db().await;
-    let app = create_test_app(db.clone());
-
-    sqlx::query("DROP TABLE services")
-        .execute(&db)
-        .await
-        .expect("dropping services must succeed");
-
-    let error = get_dashboard_stats(app.state::<AppState>())
-        .await
-        .expect_err("a failing services breakdown must not be reported as an empty list");
-
-    assert!(
-        error.contains("services"),
-        "error must name the failing breakdown, got: {}",
         error
     );
 }

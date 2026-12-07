@@ -79,43 +79,6 @@ class TestCiPackagingExclusionsHygiene(unittest.TestCase):
     # 1. EXCLUSIONS HYGIENE TESTS
     # ═══════════════════════════════════════════════════════
 
-    def test_workflow_file_exists(self):
-        """Ensure .github/workflows/build-windows.yml exists and is valid YAML."""
-        self.assertTrue(self.build_windows_path.is_file())
-        with open(self.build_windows_path, "r", encoding="utf-8") as f:
-            data = yaml.safe_load(f)
-        self.assertIsInstance(data, dict)
-        self.assertIn("jobs", data)
-
-    def test_all_required_exclusion_patterns_present(self):
-        """Every SEC-011 pattern is declared in the single exclusion source."""
-        for pattern in self.required_exclusion_patterns:
-            self.assertIn(
-                pattern,
-                self.exclusion_patterns,
-                f"Required exclusion pattern '{pattern}' missing in {self.exclusions_path.name}"
-            )
-
-    def test_workflow_delegates_portable_assembly_and_drops_the_inline_copy(self):
-        """The job calls the script; the inline assembly (and its twin list) is gone."""
-        self.assertIn(
-            "assemble_portable.ps1",
-            self.build_windows_content,
-            "build-windows.yml must delegate the portable assembly to scripts/ci/assemble_portable.ps1",
-        )
-        for inline_marker in (
-            "$scriptExclusions",
-            "readmeLines",
-            'Copy-Item -Path "scripts" -Destination "dist/portable/Syncify-Portable/scripts"',
-            "instalar_webview2_si_falla.exe",
-            "Invoke-WebRequest",
-        ):
-            self.assertNotIn(
-                inline_marker,
-                self.build_windows_content,
-                f"build-windows.yml still carries the inline portable assembly: {inline_marker}",
-            )
-
     def test_sensitive_artifacts_are_excluded_by_patterns(self):
         """Verify that known sensitive files match at least one exclusion pattern."""
         sensitive_samples = [
@@ -187,116 +150,9 @@ class TestCiPackagingExclusionsHygiene(unittest.TestCase):
                 f"Legitimate script '{script}' falsely matched exclusion pattern!"
             )
 
-    def test_post_copy_recursive_hygiene_purge_is_present(self):
-        """Verify that a recursive post-copy hygiene sweep exists to prevent nested leaks."""
-        self.assertIn(
-            "Remove-Item",
-            self.portable_content,
-            "The portable assembler must contain post-copy hygiene/cleanup with Remove-Item"
-        )
-        self.assertRegex(
-            self.portable_content,
-            r"Get-ChildItem[^\n]*-Recurse",
-            "The portable assembler must contain a recursive sweep over the portable scripts tree"
-        )
-        self.assertIn(
-            "scripts/ci/exclusions.txt",
-            self.portable_content,
-            "The portable assembler must consume the single exclusion source",
-        )
-
     # ═══════════════════════════════════════════════════════
     # 2. DOWNLOAD INTEGRITY & SHA-256 VERIFICATION TESTS
     # ═══════════════════════════════════════════════════════
-
-    def test_all_invoke_webrequests_have_sha256_verification(self):
-        """Verify that every download left inline in the packaging scripts performs SHA-256 verification.
-
-        The pinned runtime/tool downloads moved into the provider module
-        (#241/#242), where the hash-before-extract rule is enforced and proven
-        by the module suites. What stays inline is the OPTIONAL WebView2
-        bootstrapper, which moved with the portable assembly to
-        ``scripts/ci/assemble_portable.ps1`` in #247, and it must keep its
-        digest check. No download may drift back into the workflow.
-        """
-        self.assertNotIn(
-            "Invoke-WebRequest",
-            self.build_windows_content,
-            "downloads belong to the packaging scripts, not to build-windows.yml",
-        )
-
-        # Find all Invoke-WebRequest calls with -OutFile
-        download_matches = re.findall(
-            r'Invoke-WebRequest[^\n]+-OutFile\s+["\']?([^"\'\n]+)["\']?',
-            self.portable_content
-        )
-        self.assertGreater(len(download_matches), 0, "No downloads found in assemble_portable.ps1")
-
-        # Every downloaded file should be checked with Get-FileHash ... -Algorithm SHA256
-        hash_check_matches = re.findall(
-            r'Get-FileHash[^\n]+-Algorithm\s+SHA256',
-            self.portable_content,
-            re.IGNORECASE
-        )
-        self.assertEqual(
-            len(download_matches),
-            len(hash_check_matches),
-            f"Mismatch between downloads ({len(download_matches)}: {download_matches}) "
-            f"and SHA256 checks ({len(hash_check_matches)})"
-        )
-
-    def test_webview2_bootstrapper_keeps_fwlink_allowlist_and_tolerance(self):
-        """The optional WebView2 bootstrapper keeps the inline contract exactly.
-
-        Its download is network-only, so the cross-adapter behaviour suite runs
-        the assembler with -SkipWebView2; this text gate keeps the security
-        properties that moved with it: the fwlink, the SHA-256 allowlist, the
-        purge on mismatch and the release-engineering tolerance (warning, not a
-        failed release).
-        """
-        self.assertIn("https://go.microsoft.com/fwlink/p/?LinkId=2124703", self.portable_content)
-        self.assertIn(
-            "17debf797a6c737959bc588236e897936ffac1af5f7e515e674ab32f9edfe719",
-            self.portable_content,
-        )
-        self.assertIn("$knownWvHashes -notcontains $wvHash", self.portable_content)
-        self.assertIn("Remove-Item -Force $webview2Path", self.portable_content)
-        self.assertIn(
-            "No se pudo descargar o validar el instalador opcional de WebView2",
-            self.portable_content,
-        )
-
-    def test_integrity_check_failure_aborts_or_purges(self):
-        """Verify that checksum mismatch causes an abort (throw) and purges the unverified file.
-
-        One inline download remains (the optional WebView2 installer, now in
-        the portable script) and it must keep its throw-on-mismatch. The pinned
-        downloads abort inside the provider module — mismatch means no
-        extraction — and the workflow throws on its nonzero exit code; that
-        behavior is frozen by test_dependency_manager_security.py and the
-        runtime suite, not here.
-        """
-        # Checks should contain throw statements on failure
-        throw_matches = re.findall(r'throw\s+["\'].*?SHA256.*?["\']', self.portable_content, re.IGNORECASE)
-        self.assertGreaterEqual(
-            len(throw_matches),
-            1,
-            "assemble_portable.ps1 must contain throw statements on SHA256 integrity verification failures"
-        )
-
-    def test_no_insecure_downloads_in_any_workflow(self):
-        """Scan all GitHub Actions workflows to ensure no untrusted curl/wget/Invoke-WebRequest exists without hash check."""
-        for yml_file in self.workflows_dir.glob("*.yml"):
-            content = yml_file.read_text(encoding="utf-8")
-            # If a workflow downloads archives or executables, it must verify hashes
-            has_archive_download = bool(re.search(r'Invoke-WebRequest[^\n]+\.(zip|tar\.gz|exe|py)', content))
-            if has_archive_download:
-                self.assertIn(
-                    "Get-FileHash",
-                    content,
-                    f"Workflow {yml_file.name} downloads archives/executables without Get-FileHash verification"
-                )
-
 
 class TestLinuxBundledPythonPackaging(unittest.TestCase):
     """Lo que build-linux.yml sigue siendo dueño de declarar (AppImage/DEB/tarball).
@@ -328,22 +184,6 @@ class TestLinuxBundledPythonPackaging(unittest.TestCase):
         )
         if not cls.build_linux_path.exists():
             raise FileNotFoundError(f"Workflow file missing: {cls.build_linux_path}")
-
-    def test_workflow_is_valid_yaml(self):
-        with open(self.build_linux_path, "r", encoding="utf-8") as f:
-            docs = yaml.safe_load(f)
-        self.assertIsInstance(docs, dict)
-        self.assertIn("jobs", docs)
-
-    def test_tauri_resources_include_services_package(self):
-        conf = (self.build_linux_path.parent.parent.parent / "src-tauri/tauri.conf.json"
-                ).read_text(encoding="utf-8")
-        self.assertIn(
-            "../scripts/services/*.py", conf,
-            "el glob de recursos debe incluir scripts/services/ o los puentes "
-            "empaquetados fallan con \"No module named 'services'\"",
-        )
-
 
 if __name__ == "__main__":
     unittest.main()

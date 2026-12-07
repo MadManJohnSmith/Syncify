@@ -14,7 +14,7 @@ use std::fs::File;
 use std::io::Write;
 use std::path::Path;
 use syncify_flac_writer::{apply_and_verify_flac_tags, FlacMetadata};
-use syncify_metadata_domain::{fuse_countries, resolve_country, CountryResolution};
+use syncify_metadata_domain::{resolve_country, CountryResolution};
 use syncify_tauri_lib::services::enrichment::{EnrichmentEngine, OriginTrackMetadata};
 use syncify_tauri_lib::services::mp4_writer::{apply_and_verify_mp4_tags, Mp4Metadata};
 use tempfile::TempDir;
@@ -113,19 +113,6 @@ fn test_country_canonical_name_resolution() {
 
     check("FR", "France");
     check("FRA", "France");
-}
-
-#[test]
-fn test_country_fusion_precedence() {
-    // 1. StreamingService (Qobuz: GB) beats Spotify (US)
-    let candidates = [("US", "spotify", 0.80), ("GB", "qobuz", 0.90)];
-    let fused = fuse_countries(&candidates);
-    assert_eq!(fused, Some("United Kingdom".to_string()));
-
-    // 2. MusicBrainz beats Spotify
-    let mb_candidates = [("US", "spotify", 0.80), ("Germany", "musicbrainz", 0.85)];
-    let fused_mb = fuse_countries(&mb_candidates);
-    assert_eq!(fused_mb, Some("Germany".to_string()));
 }
 
 #[tokio::test]

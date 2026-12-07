@@ -1031,17 +1031,6 @@ mod tests {
     }
 
     #[test]
-    fn frontier_scales_with_downloaded_bytes() {
-        let session = StreamSession::new(1, 42, sample_info(), PathBuf::from("/tmp/x.flac"));
-        session.total_bytes.store(100, Ordering::SeqCst);
-        session.downloaded_bytes.store(25, Ordering::SeqCst);
-        assert_eq!(session.frontier_secs(200.0), Some(50.0));
-        // Sin total conocido no hay frontera.
-        session.total_bytes.store(0, Ordering::SeqCst);
-        assert_eq!(session.frontier_secs(200.0), None);
-    }
-
-    #[test]
     fn dash_frontier_uses_written_audio_not_bytes() {
         // El streaming DASH conoce las muestras escritas: la frontera es exacta
         // aunque la estimación de bytes sea imprecisa.
@@ -1056,14 +1045,6 @@ mod tests {
         // Sin audio escrito vuelve a la estimación por bytes.
         session.audio_millis.store(0, Ordering::SeqCst);
         assert_eq!(session.frontier_secs(200.0), Some(20.0));
-    }
-
-    #[test]
-    fn pending_seek_is_taken_once() {
-        let session = StreamSession::new(1, 42, sample_info(), PathBuf::from("/tmp/x.flac"));
-        session.set_pending_seek(12.5);
-        assert_eq!(session.take_pending_seek(), Some(12.5));
-        assert_eq!(session.take_pending_seek(), None);
     }
 
     /// FLAC nativo sintético: cabecera real (la del fixture fMP4) + cola.

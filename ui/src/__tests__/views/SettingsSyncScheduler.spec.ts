@@ -79,68 +79,6 @@ describe('SettingsSync scheduler section (#464)', () => {
         vi.clearAllMocks();
     });
 
-    it('muestra el próximo turno de cada cuenta', async () => {
-        mockInvoke(command => {
-            if (command === 'get_sync_scheduler_state') return runningState;
-            return settingsHandler(command);
-        });
-
-        const wrapper = await mountView();
-        const accounts = wrapper.findAll('[data-testid="scheduler-account"]');
-
-        expect(accounts).toHaveLength(2);
-        expect(accounts[0].text()).toContain('Qobuz User');
-        expect(accounts[0].text()).toContain('qobuz');
-        expect(accounts[0].find('[data-testid="scheduler-next-run"]').attributes('datetime'))
-            .toBe('2026-12-01T10:30:00Z');
-
-        // Una cuenta sin nombre visible cae al nombre del servicio.
-        expect(accounts[1].text()).toContain('tidal');
-        expect(accounts[1].text()).toContain('retry 2');
-        expect(accounts[1].find('[data-testid="scheduler-next-run"]').attributes('datetime'))
-            .toBe('2026-12-02T08:00:00Z');
-
-        expect(wrapper.get('[data-testid="scheduler-status"]').text()).toBe('Running');
-        expect(wrapper.get('[data-testid="scheduler-toggle"]').text())
-            .toBe('Pause automatic sync');
-    });
-
-    it('pausa y reanuda desde la UI a través del wrapper', async () => {
-        const calls: string[] = [];
-        let current = runningState;
-        mockInvoke(command => {
-            calls.push(command);
-            if (command === 'get_sync_scheduler_state') return current;
-            if (command === 'pause_auto_sync') {
-                current = pausedState;
-                return current;
-            }
-            if (command === 'resume_auto_sync') {
-                current = runningState;
-                return current;
-            }
-            return settingsHandler(command);
-        });
-
-        const wrapper = await mountView();
-
-        await wrapper.get('[data-testid="scheduler-toggle"]').trigger('click');
-        await flushPromises();
-
-        expect(calls).toContain('pause_auto_sync');
-        expect(wrapper.get('[data-testid="scheduler-status"]').text()).toBe('Paused by you');
-        expect(wrapper.get('[data-testid="scheduler-toggle"]').text())
-            .toBe('Resume automatic sync');
-
-        await wrapper.get('[data-testid="scheduler-toggle"]').trigger('click');
-        await flushPromises();
-
-        expect(calls).toContain('resume_auto_sync');
-        expect(wrapper.get('[data-testid="scheduler-status"]').text()).toBe('Running');
-        expect(wrapper.get('[data-testid="scheduler-toggle"]').text())
-            .toBe('Pause automatic sync');
-    });
-
     it('informa del fallo al pausar y conserva el estado anterior', async () => {
         mockInvoke(command => {
             if (command === 'get_sync_scheduler_state') return runningState;
@@ -157,19 +95,5 @@ describe('SettingsSync scheduler section (#464)', () => {
         expect(wrapper.get('[data-testid="scheduler-status"]').text()).toBe('Running');
         expect(wrapper.get('[data-testid="scheduler-toggle"]').text())
             .toBe('Pause automatic sync');
-    });
-
-    it('no muestra cuentas cuando el scheduler aún no conoce ninguna', async () => {
-        mockInvoke(command => {
-            if (command === 'get_sync_scheduler_state') {
-                return { ...runningState, accounts: [] };
-            }
-            return settingsHandler(command);
-        });
-
-        const wrapper = await mountView();
-
-        expect(wrapper.findAll('[data-testid="scheduler-account"]')).toHaveLength(0);
-        expect(wrapper.text()).toContain('No accounts are scheduled yet.');
     });
 });

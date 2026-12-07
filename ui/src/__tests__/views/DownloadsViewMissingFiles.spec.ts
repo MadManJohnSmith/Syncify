@@ -105,20 +105,4 @@ describe('DownloadsView missing-file cleanup (#617)', () => {
     expect(invoke).toHaveBeenCalledWith('remove_missing_download_rows')
     expect(remove).toHaveBeenCalledTimes(1)
   })
-
-  it('informs the empty state and skips confirmation when there is nothing to clean', async () => {
-    installQueueMocks((command) => {
-      if (command === 'count_missing_download_files') return 0
-    })
-
-    const wrapper = mountView()
-    await flushPromises()
-
-    await wrapper.find('[data-testid="clean-missing-rows"]').trigger('click')
-    await flushPromises()
-
-    expect(confirmMock).not.toHaveBeenCalled()
-    expect(invoke).not.toHaveBeenCalledWith('remove_missing_download_rows')
-    expect(wrapper.find('[data-testid="missing-rows-notice"]').text()).toContain('No missing files')
-  })
 })

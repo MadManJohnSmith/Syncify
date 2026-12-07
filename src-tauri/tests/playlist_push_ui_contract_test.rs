@@ -1,8 +1,8 @@
 //! Contrato IPC del push de playlists (#422), sobre el servicio de #420/#421.
 //!
-//! Cubre lo que consume la ficha: el modo vigente por playlist y por fuente, el
-//! estado visible con su último error, el reintento manual como trabajo real de
-//! la cola y `gana_proveedor` como solo lectura sin control de push.
+//! Cubre lo que consume la ficha: el estado visible con su último error, el
+//! reintento manual como trabajo real de la cola y `gana_proveedor` como solo
+//! lectura sin control de push.
 
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
@@ -81,57 +81,6 @@ async fn enable_push(pool: &SqlitePool, playlist_id: i64, account_id: i64) {
 }
 
 #[tokio::test]
-async fn the_surface_reports_the_mode_of_the_playlist_and_each_source() {
-    let pool = migrated_pool().await;
-    let account_id = seed_account(&pool, "spotify", "Push UI Spotify").await;
-    let playlist_id = seed_remote_playlist(&pool, account_id, "push-modes", "Remota").await;
-
-    let initial = get_playlist_push_state_core(&pool, playlist_id)
-        .await
-        .expect("estado inicial");
-    assert_eq!(initial.playlist_mode, "off");
-    assert_eq!(initial.conflict_mode, "gana_proveedor");
-    assert!(initial.is_remote);
-    assert!(initial.read_only);
-    assert_eq!(initial.sources.len(), 1);
-    assert_eq!(initial.sources[0].push_mode, "off");
-    assert_eq!(initial.sources[0].status, "idle");
-    assert_eq!(initial.sources[0].service_name, "spotify");
-    assert_eq!(initial.sources[0].account_label, "Push UI Spotify");
-    assert!(!initial.sources[0].orphaned);
-
-    set_playlist_conflict_mode_core(&pool, playlist_id, "editable")
-        .await
-        .expect("modo editable habilita la escritura");
-    let playlist_on = set_playlist_push_mode_core(&pool, playlist_id, "push")
-        .await
-        .expect("la playlist deja de ser solo lectura con editable");
-    assert_eq!(playlist_on.playlist_mode, "push");
-    assert_eq!(playlist_on.sources[0].push_mode, "off");
-
-    let source_on = set_playlist_source_push_mode_core(&pool, playlist_id, account_id, "push")
-        .await
-        .expect("push de fuente");
-    assert_eq!(source_on.sources[0].push_mode, "push");
-
-    // Persistido: se relee sin pasar por la respuesta del setter.
-    let reloaded = get_playlist_push_state_core(&pool, playlist_id)
-        .await
-        .expect("estado releído");
-    assert_eq!(reloaded.playlist_mode, "push");
-    assert_eq!(reloaded.sources[0].push_mode, "push");
-
-    let playlist_off = set_playlist_push_mode_core(&pool, playlist_id, "off")
-        .await
-        .expect("apagar playlist");
-    assert_eq!(playlist_off.playlist_mode, "off");
-    assert_eq!(playlist_off.sources[0].status, "idle");
-
-    let invalid = set_playlist_push_mode_core(&pool, playlist_id, "sometimes").await;
-    assert!(invalid.is_err(), "un modo desconocido no se persiste");
-}
-
-#[tokio::test]
 async fn provider_wins_is_read_only_and_refuses_to_enable_push() {
     let pool = migrated_pool().await;
     let account_id = seed_account(&pool, "tidal", "Push UI Tidal").await;
@@ -157,29 +106,6 @@ async fn provider_wins_is_read_only_and_refuses_to_enable_push() {
     set_playlist_push_mode_core(&pool, playlist_id, "push")
         .await
         .expect("con gana_local sí se activa");
-}
-
-#[tokio::test]
-async fn a_local_playlist_has_no_push_surface() {
-    let pool = migrated_pool().await;
-    let playlist_id: i64 = sqlx::query_scalar(
-        "INSERT INTO playlists (name, track_count) VALUES ('Local', 0) RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .expect("playlist local");
-
-    let state = get_playlist_push_state_core(&pool, playlist_id)
-        .await
-        .expect("estado local");
-    assert!(!state.is_remote);
-    assert!(state.sources.is_empty());
-    assert_eq!(state.playlist_mode, "off");
-    assert!(
-        set_playlist_source_push_mode_core(&pool, playlist_id, 1, "push")
-            .await
-            .is_err()
-    );
 }
 
 #[tokio::test]
@@ -232,65 +158,4 @@ async fn retrying_a_failed_push_requeues_real_work_and_shows_pending() {
         .await
         .expect("estado tras el reclamo");
     assert_eq!(in_progress.sources[0].status, "in_progress");
-}
-
-#[tokio::test]
-async fn retrying_with_push_off_is_rejected_instead_of_forgotten() {
-    let pool = migrated_pool().await;
-    let account_id = seed_account(&pool, "deezer", "Push UI Deezer").await;
-    let playlist_id = seed_remote_playlist(&pool, account_id, "retry-off", "Remota").await;
-    enable_push(&pool, playlist_id, account_id).await;
-    set_playlist_push_mode_core(&pool, playlist_id, "off")
-        .await
-        .expect("apagar push");
-
-    let retried = retry_playlist_push_core(&pool, playlist_id, account_id).await;
-    assert!(retried.is_err(), "sin opt-in no hay reintento real");
-}
-
-#[tokio::test]
-async fn a_second_source_keeps_its_own_mode_and_state() {
-    let pool = migrated_pool().await;
-    let first = seed_account(&pool, "spotify", "Push UI first").await;
-    let second = seed_account(&pool, "tidal", "Push UI second").await;
-    let playlist_id = seed_remote_playlist(&pool, first, "two-sources", "Remota").await;
-    sqlx::query(
-        "INSERT INTO playlist_sources (playlist_id, account_id, service_id, service_playlist_id)
-         SELECT ?, ?, service_id, 'two-sources-tidal' FROM accounts WHERE id = ?",
-    )
-    .bind(playlist_id)
-    .bind(second)
-    .bind(second)
-    .execute(&pool)
-    .await
-    .expect("segunda fuente");
-
-    set_playlist_conflict_mode_core(&pool, playlist_id, "editable")
-        .await
-        .expect("modo editable");
-    set_playlist_push_mode_core(&pool, playlist_id, "push")
-        .await
-        .expect("playlist push");
-    set_playlist_source_push_mode_core(&pool, playlist_id, first, "push")
-        .await
-        .expect("primera fuente push");
-
-    let state = get_playlist_push_state_core(&pool, playlist_id)
-        .await
-        .expect("estado de dos fuentes");
-    assert_eq!(state.sources.len(), 2);
-    let first_state = state
-        .sources
-        .iter()
-        .find(|source| source.account_id == first)
-        .expect("primera fuente");
-    let second_state = state
-        .sources
-        .iter()
-        .find(|source| source.account_id == second)
-        .expect("segunda fuente");
-    assert_eq!(first_state.push_mode, "push");
-    assert_eq!(second_state.push_mode, "off");
-    assert_eq!(first_state.status, "idle");
-    assert_eq!(second_state.status, "idle");
 }

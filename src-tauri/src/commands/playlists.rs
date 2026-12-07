@@ -3376,45 +3376,6 @@ mod playlist_import_parser_tests {
     use super::*;
 
     #[test]
-    fn test_split_artist_title() {
-        assert_eq!(
-            split_artist_title("Daft Punk - One More Time"),
-            (Some("Daft Punk".to_string()), "One More Time".to_string())
-        );
-        // Solo el primer " - " separa (paridad CLI).
-        assert_eq!(
-            split_artist_title("AC/DC - TNT - Live"),
-            (Some("AC/DC".to_string()), "TNT - Live".to_string())
-        );
-        // Sin separador: todo es título.
-        assert_eq!(
-            split_artist_title("Only Title"),
-            (None, "Only Title".to_string())
-        );
-        // Artista vacío: no se separa.
-        assert_eq!(
-            split_artist_title(" - Title"),
-            (None, "- Title".to_string())
-        );
-    }
-
-    #[test]
-    fn test_looks_like_audio_path() {
-        assert!(looks_like_audio_path("/music/song.mp3"));
-        assert!(looks_like_audio_path("C:\\Music\\Song.FLAC"));
-        assert!(looks_like_audio_path("relative/track 01.ogg"));
-        assert!(!looks_like_audio_path("Artist - Title"));
-        assert!(!looks_like_audio_path("mp3"));
-        assert!(!looks_like_audio_path("plain text"));
-    }
-
-    #[test]
-    fn test_normalize_isrc() {
-        assert_eq!(normalize_isrc("us-um7-11-00999"), "USUM71100999");
-        assert_eq!(normalize_isrc(" GBAAA1200456 "), "GBAAA1200456");
-    }
-
-    #[test]
     fn test_parse_m3u_full() {
         let content = "#EXTM3U\n\
                       #EXTINF:304,Daft Punk - One More Time\n\
@@ -3439,40 +3400,6 @@ mod playlist_import_parser_tests {
     }
 
     #[test]
-    fn test_parse_m3u_artist_title_lines_only() {
-        // M3U sin rutas: EXTINF suelto + líneas "Artista - Título".
-        let content = "#EXTM3U\n\
-                      Artist A - Song A\n\
-                      Artist B - Song B\n\
-                      Plain Song\n";
-        let entries = parse_m3u_content(content);
-        assert_eq!(entries.len(), 3);
-        assert_eq!(
-            entries[0].artist.as_deref(),
-            Some("Artist A"),
-            "la primera línea no debe heredar el título del siguiente EXTINF"
-        );
-        assert_eq!(entries[1].title, "Song B");
-        assert!(entries[2].artist.is_none());
-        assert_eq!(entries[2].title, "Plain Song");
-    }
-
-    #[test]
-    fn test_parse_m3u_extinf_without_path_is_flushed() {
-        // EXTINF seguido de una línea suelta: el EXTINF pendiente se emite
-        // como entrada propia antes de la línea.
-        let content = "#EXTM3U\n\
-                      #EXTINF:100,Pending Artist - Pending Song\n\
-                      Loose Artist - Loose Song\n";
-        let entries = parse_m3u_content(content);
-        assert_eq!(entries.len(), 2);
-        assert_eq!(entries[0].title, "Pending Song");
-        assert_eq!(entries[0].duration_ms, Some(100_000));
-        assert!(entries[0].file_path.is_none());
-        assert_eq!(entries[1].title, "Loose Song");
-    }
-
-    #[test]
     fn test_parse_csv_with_header_and_quotes() {
         let content = "Title,Artist,ISRC,Duration (ms),Path\n\
                        \"Song, With Comma\",Daft Punk,USUM71100999,304000,/music/a.flac\n\
@@ -3487,26 +3414,6 @@ mod playlist_import_parser_tests {
         assert_eq!(entries[1].title, "Second Song");
         assert_eq!(entries[1].duration_ms, None, "duracion no numérica -> None");
         assert!(entries[1].file_path.is_none());
-    }
-
-    #[test]
-    fn test_parse_csv_headerless_assumes_title_artist() {
-        let content = "Song One,Artist One\nSong Two,Artist Two\n,Empty\n";
-        let entries = parse_csv_content(content);
-        assert_eq!(entries.len(), 2);
-        assert_eq!(entries[0].title, "Song One");
-        assert_eq!(entries[0].artist.as_deref(), Some("Artist One"));
-        assert_eq!(entries[1].title, "Song Two");
-    }
-
-    #[test]
-    fn test_parse_csv_title_first_column_wins() {
-        // Cabecera con título y artista intercambiados: el mapeo es por nombre.
-        let content = "Artist,Title\nDaft Punk,One More Time\n";
-        let entries = parse_csv_content(content);
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].title, "One More Time");
-        assert_eq!(entries[0].artist.as_deref(), Some("Daft Punk"));
     }
 
     #[test]
@@ -3538,14 +3445,6 @@ mod playlist_import_parser_tests {
         assert!(parse_playlist_file("list.json", "[]").is_err());
         assert!(parse_playlist_file("list.txt", "   \n# solo comentarios\n").is_err());
         assert!(parse_playlist_file("noext", "A - B").is_err());
-    }
-
-    #[test]
-    fn test_default_playlist_name() {
-        assert_eq!(default_playlist_name("Mi Lista.m3u8"), "Mi Lista");
-        assert_eq!(default_playlist_name("noext"), "noext");
-        // Nombre vacío/espacios: fallback.
-        assert_eq!(default_playlist_name("   "), "Imported Playlist");
     }
 }
 

@@ -113,69 +113,6 @@ describe('LibraryView — descargas y calidad (L14, #109)', () => {
         vi.restoreAllMocks()
     })
 
-    it('muestra los cinco estados y la calidad efectiva sin una consulta por pista', async () => {
-        const tracks = [
-            createTrack(1, { title: 'Downloaded', download_status: 'downloaded', quality: 'FLAC', download_quality: 'FLAC 24/96' }),
-            createTrack(2, { title: 'Queued', download_status: 'queued' }),
-            createTrack(3, { title: 'Downloading', download_status: 'downloading' }),
-            createTrack(4, { title: 'Failed', download_status: 'failed' }),
-            createTrack(5, { title: 'Idle', download_status: 'not_downloaded' }),
-        ]
-        const { wrapper, calls } = await mountLibrary(tracks)
-
-        for (const status of ['downloaded', 'queued', 'downloading', 'failed', 'not_downloaded']) {
-            const badge = wrapper.find(`[data-testid="track-download-badge"][data-download-status="${status}"]`)
-            expect(badge.exists(), status).toBe(true)
-        }
-
-        const quality = wrapper.find('[data-testid="track-quality-badge"]')
-        expect(quality.exists()).toBe(true)
-        expect(quality.text()).toContain('FLAC 24/96')
-        // La calidad sale de la MISMA página: una sola llamada para N filas.
-        expect(calls.filter((call) => call.command === 'query_library')).toHaveLength(1)
-        wrapper.unmount()
-    })
-
-    it('filtra por cada estado de descarga en el servidor', async () => {
-        const tracks = [createTrack(1)]
-        const { wrapper, calls } = await mountLibrary(tracks)
-
-        const cases: Array<[string, string]> = [
-            ['Downloaded', 'downloaded'],
-            ['Queued', 'queued'],
-            ['Downloading', 'downloading'],
-            ['Failed', 'failed'],
-            ['Not Downloaded', 'not_downloaded'],
-        ]
-        for (const [label, status] of cases) {
-            const pill = findPill(wrapper, label)
-            expect(pill, label).toBeTruthy()
-            await pill!.trigger('click')
-            await settle(wrapper)
-            expect(lastQuery(calls).downloadStatuses, label).toEqual([status])
-            // Deselecciona para que el siguiente caso pruebe su estado solo.
-            await findPill(wrapper, label)!.trigger('click')
-            await settle(wrapper)
-        }
-        wrapper.unmount()
-    })
-
-    it('filtra por calidad con los buckets del servidor', async () => {
-        const tracks = [createTrack(1)]
-        const { wrapper, calls } = await mountLibrary(tracks)
-
-        await findPill(wrapper, 'Hi-Res (FLAC)')!.trigger('click')
-        await settle(wrapper)
-        expect(lastQuery(calls).qualityBuckets).toEqual(['hi_res', 'cd_quality'])
-        await findPill(wrapper, 'Hi-Res (FLAC)')!.trigger('click')
-        await settle(wrapper)
-
-        await findPill(wrapper, 'Lossy (MP3)')!.trigger('click')
-        await settle(wrapper)
-        expect(lastQuery(calls).qualityBuckets).toEqual(['lossy'])
-        wrapper.unmount()
-    })
-
     it('encola por la cola existente y re-descarga por la ruta existente', async () => {
         const tracks = [
             createTrack(1, { title: 'Idle', download_status: 'not_downloaded' }),

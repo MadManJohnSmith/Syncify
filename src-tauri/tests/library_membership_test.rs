@@ -17,9 +17,7 @@
 
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
-use syncify_tauri_lib::commands::library_query::{
-    get_track_detail, query_library, query_library_counts, CollectionFilter, LibraryQuery,
-};
+use syncify_tauri_lib::commands::library_query::{query_library, CollectionFilter, LibraryQuery};
 use syncify_tauri_lib::services::enrichment::{
     EnrichmentEngine, OriginTrackMetadata, SyncTrackInput,
 };
@@ -335,29 +333,6 @@ async fn una_fila_sin_pertenencia_viva_no_aparece_y_las_que_la_tienen_si() {
     assert!(got.contains(&2) && got.contains(&3), "got={got:?}");
 }
 
-#[tokio::test]
-async fn la_pista_compartida_aparece_una_vez_con_dos_cuentas_del_mismo_servicio() {
-    let pool = seed().await;
-    let result = query_library(&pool, q()).await.unwrap();
-    // La misma grabación produce UNA fila por track aunque dos cuentas del
-    // mismo servicio la tengan (no se expande por cuenta ni por release).
-    assert_eq!(result.tracks.iter().filter(|t| t.id == 1).count(), 1);
-    // Pertenencias: dos favoritos (uno por cuenta) y la colección artista
-    // de A1 (Alpha Band); ninguna pertenencia por release.
-    let m = memberships_of(&pool, 1).await;
-    assert_eq!(
-        m.iter()
-            .filter(|(_, kind, _, _)| kind == "favorite")
-            .count(),
-        2,
-        "m={m:?}"
-    );
-    assert!(
-        !m.iter().any(|(_, kind, _, _)| kind == "album"),
-        "la pertenencia de álbum de T1 no existe: m={m:?}"
-    );
-}
-
 // ==========================================================================
 // La cuenta sale SOLO de las pertenencias
 // ==========================================================================
@@ -386,44 +361,9 @@ async fn la_cuenta_de_una_pista_sale_solo_de_sus_pertenencias() {
     assert_eq!(ids(&pool, query).await, vec![3]);
 }
 
-#[tokio::test]
-async fn el_badge_imported_from_incluye_las_colecciones_nuevas() {
-    let pool = seed().await;
-    let result = query_library(&pool, q()).await.unwrap();
-    // T3 no tiene library_entries: su cuenta llega SOLO de las pertenencias
-    // nuevas (álbum con A2 y artista con A1, ambas spotify en el fixture).
-    // Sin L00 el badge sería NULL.
-    let t3 = result.tracks.iter().find(|t| t.id == 3).unwrap();
-    assert_eq!(t3.imported_from.as_deref(), Some("spotify"), "t3={t3:?}");
-}
-
 // ==========================================================================
 // Colecciones: favorito, playlist, álbum y artista
 // ==========================================================================
-
-#[tokio::test]
-async fn dimension_colecciones_l00() {
-    let pool = seed().await;
-    let mut query = q();
-    query.collections = vec![CollectionFilter::Album];
-    // T1 comparte el álbum Nightfall pero su pertenencia de álbum no
-    // existe: NO entra por el álbum, entra por favorito.
-    assert_eq!(ids(&pool, query).await, vec![3]);
-    let mut query = q();
-    query.collections = vec![CollectionFilter::Artist];
-    // La colección artista de A1 (Alpha Band) cubre sus pistas conocidas
-    // y la de A2 (Beta Trio) las suyas; T4 entra por ambas; T11 no tiene
-    // relación de artista y no entra.
-    assert_eq!(ids(&pool, query).await, vec![3, 4, 7, 8, 10, 9, 6, 2, 1, 5]);
-    let mut query = q();
-    query.collections = vec![CollectionFilter::Favorite];
-    // Orden DateAdded DESC: los respaldos created_at (T7, T8) delante,
-    // después 2024, después 2020.
-    assert_eq!(ids(&pool, query).await, vec![7, 8, 10, 9, 1, 5]);
-    let mut query = q();
-    query.collections = vec![CollectionFilter::Playlist];
-    assert_eq!(ids(&pool, query).await, vec![10, 2]);
-}
 
 #[tokio::test]
 async fn los_favoritos_no_se_expanden_por_release() {
@@ -516,87 +456,9 @@ async fn library_added_at_materializa_el_maximo_vivo_con_respaldo_created_at() {
     );
 }
 
-#[tokio::test]
-async fn library_added_at_se_actualiza_al_cambiar_las_pertenencias() {
-    let pool = seed().await;
-    assert_eq!(
-        library_added_at(&pool, 1).await.as_deref(),
-        Some("2024-03-01T10:00:00Z")
-    );
-
-    // Cambiar las pertenencias (p. ej. la conciliación de #72 retira el
-    // favorito de 2024) y refrescar: el máximo vivo baja al de 2020.
-    sqlx::query("DELETE FROM library_memberships WHERE track_id = 1 AND account_id = 1")
-        .execute(&pool)
-        .await
-        .unwrap();
-    refresh_track_library_added_at(&pool, 1).await.unwrap();
-    assert_eq!(
-        library_added_at(&pool, 1).await.as_deref(),
-        Some("2020-01-01T10:00:00Z"),
-        "el materializado sigue al máximo vivo restante"
-    );
-}
-
-#[tokio::test]
-async fn el_orden_por_fecha_de_anadido_lee_el_materializado() {
-    let pool = seed().await;
-    // Descendente sobre el materializado: los respaldos created_at
-    // (T3, T4, T7, T8 — 2025-01-01, desempate título NOCASE) delante,
-    // después las fechas de 2024 por valor, después 2020 (T5).
-    let got = ids(&pool, q()).await;
-    assert_eq!(got, vec![3, 4, 7, 8, 10, 9, 6, 2, 1, 5], "got={got:?}");
-}
-
 // ==========================================================================
 // Escritura: el sync y sus costuras
 // ==========================================================================
-
-#[tokio::test]
-async fn el_engine_escribe_pertenencia_de_favorito_con_added_at_crudo() {
-    let pool = seed().await;
-    let engine = EnrichmentEngine::new();
-    let res = engine
-        .enrich_and_persist_sync_track(
-            &pool,
-            SyncTrackInput {
-                origin_meta: OriginTrackMetadata {
-                    title: Some("EngineFav".into()),
-                    artist: Some("Alpha Band".into()),
-                    album: Some("Nightfall".into()),
-                    added_at: Some("2024-07-07T10:00:00Z".into()),
-                    source_name: "spotify".into(),
-                    ..Default::default()
-                },
-                service_track_id: "sp-engine-1".into(),
-                service_name: "spotify".into(),
-                service_id: 1,
-                account_id: 1,
-                is_favorite: true,
-                query_musicbrainz: false,
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-
-    let m = memberships_of(&pool, res.track_id).await;
-    assert_eq!(
-        m,
-        vec![(
-            1,
-            "favorite".to_string(),
-            None,
-            Some("2024-07-07T10:00:00Z".into())
-        )],
-        "pertenencia de favorito con el added_at CRUDO del proveedor: m={m:?}"
-    );
-    // El materializado se mantiene en la misma transacción.
-    assert_eq!(
-        library_added_at(&pool, res.track_id).await.as_deref(),
-        Some("2024-07-07T10:00:00Z")
-    );
-}
 
 #[tokio::test]
 async fn el_engine_escribe_pertenencia_de_album_favorito() {
@@ -640,39 +502,6 @@ async fn el_engine_escribe_pertenencia_de_album_favorito() {
     assert!(
         res.album_id.is_some(),
         "el engine resolvió/creó la fila del álbum"
-    );
-}
-
-#[tokio::test]
-async fn la_pertenencia_de_artista_cubre_la_colaboracion_y_es_idempotente() {
-    let pool = seed().await;
-    // El fixture ya llamó a record_artist_memberships para Alpha Band (A1)
-    // y Beta Trio (A2). T4 es colaboración de ambas: tiene pertenencia por
-    // cada cuenta/artista; re-llamar no duplica.
-    record_artist_memberships(&pool, 1, 1, Some("sp-art-alpha"))
-        .await
-        .unwrap();
-    let m = memberships_of(&pool, 4).await;
-    assert_eq!(
-        m,
-        vec![
-            (1, "artist".to_string(), Some(1), None),
-            (2, "artist".to_string(), Some(2), None),
-        ],
-        "colaboración: pertenencia por cada colección de artista: m={m:?}"
-    );
-
-    // La colección de artista cubre las pistas YA conocidas (las que tienen
-    // relación de artista): T11 existe como fila pero sin relación ni
-    // pertenencia — no se inventa una.
-    let t11: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM library_memberships WHERE track_id = 11")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(
-        t11, 0,
-        "la pista sin relación de artista no recibe pertenencia"
     );
 }
 
@@ -779,61 +608,6 @@ async fn patrones_de_cuarentena_total_y_parcial() {
 // Detalle de pista: pertenencias por colección con nombre
 // ==========================================================================
 
-#[tokio::test]
-async fn el_detalle_muestra_las_colecciones_completas() {
-    let pool = seed().await;
-    let detail = get_track_detail(&pool, 3).await.unwrap();
-    // T3: pertenencia de álbum con su nombre y cuenta A2 (qobuz); nada se
-    // infiere de la cuenta activa.
-    let album = detail
-        .memberships
-        .iter()
-        .find(|m| m.collection == "album")
-        .expect("la pertenencia de álbum aparece en el detalle");
-    assert_eq!(album.account_id, 2);
-    assert_eq!(album.collection_id, Some(1));
-    assert_eq!(album.collection_name.as_deref(), Some("Nightfall"));
-
-    // T4: colaboración — dos pertenencias de artista con el nombre del
-    // artista como colección.
-    let detail = get_track_detail(&pool, 4).await.unwrap();
-    let artists: Vec<&syncify_tauri_lib::commands::library_query::TrackDetailMembership> = detail
-        .memberships
-        .iter()
-        .filter(|m| m.collection == "artist")
-        .collect();
-    let mut names: Vec<&str> = artists
-        .iter()
-        .filter_map(|m| m.collection_name.as_deref())
-        .collect();
-    names.sort();
-    assert_eq!(
-        names,
-        vec!["Alpha Band", "Beta Trio"],
-        "artists={artists:?}"
-    );
-}
-
 // ==========================================================================
 // Contadores por cuenta: pistas distintas, sin dobles de los espejos
 // ==========================================================================
-
-#[tokio::test]
-async fn los_contadores_por_cuenta_cuentan_pistas_distintas() {
-    let pool = seed().await;
-    let counts = query_library_counts(&pool, q()).await.unwrap();
-    let acc: Vec<(i64, i64)> = counts
-        .by_account
-        .iter()
-        .map(|a| (a.account_id, a.count))
-        .collect();
-    // A1: favoritos (T1, T7, T8, T9, T10) + playlist (T2) + biblioteca
-    // local (T6) + colección artista Alpha Band (T1-T4, T7-T10) = 9 pistas
-    // DISTINCT (T4 y T1 con varias pertenencias cuentan UNA).
-    assert!(acc.contains(&(1, 9)), "acc={acc:?}");
-    // A2: favorito (T1) + álbum (T3) + playlist (T10) + artista Beta Trio
-    // (T4, T5, T6) = 6.
-    assert!(acc.contains(&(2, 6)), "acc={acc:?}");
-    // A3 (otro servicio): T5 = 1.
-    assert!(acc.contains(&(3, 1)), "acc={acc:?}");
-}

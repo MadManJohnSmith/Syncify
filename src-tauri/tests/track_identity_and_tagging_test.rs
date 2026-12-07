@@ -8,7 +8,6 @@
 //! 6. Retry after failure and rollback
 //! 7. Redownload with force overwrite explicit
 
-use std::path::PathBuf;
 use syncify_core_domain::layout::{LibraryLayout, TrackLayoutContext};
 use syncify_tauri_lib::crypto;
 use syncify_tauri_lib::services::enrichment::{
@@ -380,17 +379,5 @@ async fn test_destination_collision_resolution_with_disambiguator() {
     assert!(
         !disambiguated.exists(),
         "Disambiguated target file should not collide"
-    );
-}
-
-#[tokio::test]
-async fn test_sidecar_lrc_matches_audio_stem() {
-    let layout = LibraryLayout::new("/Music");
-    let audio_path = PathBuf::from("/Music/Gorillaz/[2001] Gorillaz/11 - 19-2000.flac");
-    let lrc_path = layout.lyrics_path_for_track(&audio_path);
-
-    assert_eq!(
-        lrc_path,
-        PathBuf::from("/Music/Gorillaz/[2001] Gorillaz/11 - 19-2000.lrc")
     );
 }

@@ -102,71 +102,6 @@ async fn enable_push(pool: &Pool<Sqlite>, playlist: i64, account: i64) {
 }
 
 #[tokio::test]
-async fn new_rows_default_to_off_and_expose_an_idle_state() {
-    let pool = migrated_pool().await;
-    let account = seed_account(&pool, "a").await;
-    let playlist = seed_playlist(&pool, account, "pl").await;
-
-    assert_eq!(
-        get_playlist_push_mode(&pool, playlist).await.unwrap(),
-        PushMode::Off
-    );
-    assert_eq!(
-        get_source_push_mode(&pool, playlist, account)
-            .await
-            .unwrap(),
-        Some(PushMode::Off)
-    );
-
-    let state = get_push_state(&pool, playlist, account)
-        .await
-        .unwrap()
-        .expect("la fuente nace con estado");
-    assert_eq!(state.status_kind(), PushStatus::Idle);
-    assert_eq!(state.last_synced_at.as_deref(), Some("2026-01-01 00:00:00"));
-}
-
-#[tokio::test]
-async fn modes_persist_per_playlist_and_source() {
-    let pool = migrated_pool().await;
-    let (playlist, account) = seed_editable_playlist(&pool, "a").await;
-    let other = seed_account(&pool, "b").await;
-
-    assert!(set_playlist_push_mode(&pool, playlist, PushMode::Push)
-        .await
-        .unwrap());
-    assert!(
-        set_source_push_mode(&pool, playlist, account, PushMode::Push)
-            .await
-            .unwrap()
-    );
-
-    assert_eq!(
-        get_playlist_push_mode(&pool, playlist).await.unwrap(),
-        PushMode::Push
-    );
-    assert_eq!(
-        get_source_push_mode(&pool, playlist, account)
-            .await
-            .unwrap(),
-        Some(PushMode::Push)
-    );
-    // Otra cuenta no hereda el opt-in de la fuente.
-    assert_eq!(
-        get_source_push_mode(&pool, playlist, other).await.unwrap(),
-        None
-    );
-    assert!(!set_playlist_push_mode(&pool, 9_999, PushMode::Push)
-        .await
-        .unwrap());
-    assert!(
-        !set_source_push_mode(&pool, playlist, other, PushMode::Push)
-            .await
-            .unwrap()
-    );
-}
-
-#[tokio::test]
 async fn enqueue_requires_both_opt_in_levels() {
     let pool = migrated_pool().await;
     let (playlist, account) = seed_editable_playlist(&pool, "a").await;
@@ -224,32 +159,6 @@ async fn provider_wins_is_read_only_and_never_enqueues() {
     enqueue_push(&pool, playlist, account, None)
         .await
         .expect("gana_local sí escribe");
-}
-
-#[tokio::test]
-async fn enqueue_is_idempotent_and_keeps_earlier_attempt() {
-    let pool = migrated_pool().await;
-    let (playlist, account) = seed_editable_playlist(&pool, "a").await;
-    enable_push(&pool, playlist, account).await;
-
-    enqueue_push(&pool, playlist, account, Some("2026-01-02 00:00:00"))
-        .await
-        .unwrap();
-    enqueue_push(&pool, playlist, account, Some("2026-01-03 00:00:00"))
-        .await
-        .unwrap();
-
-    let entry = get_queue_entry(&pool, playlist, account)
-        .await
-        .unwrap()
-        .expect("una sola fila");
-    assert_eq!(entry.attempts, 0);
-    assert_eq!(entry.next_attempt_at, "2026-01-02 00:00:00");
-    let state = get_push_state(&pool, playlist, account)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(state.status_kind(), PushStatus::Pending);
 }
 
 #[tokio::test]

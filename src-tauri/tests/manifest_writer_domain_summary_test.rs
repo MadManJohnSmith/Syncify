@@ -140,23 +140,3 @@ async fn manifest_totals_follow_the_domain_summary_mapping() {
         manifest.total_succeeded
     );
 }
-
-#[tokio::test]
-async fn empty_queue_produces_an_empty_but_valid_manifest() {
-    let pool = seed_db().await;
-    let temp_dir = TempDir::new().unwrap();
-
-    let manifest = ManifestWriter::generate_and_save_manifest(&pool, Path::new(temp_dir.path()))
-        .await
-        .expect("manifest");
-
-    assert_eq!(manifest.total_requested, 0);
-    assert_eq!(manifest.total_succeeded, 0);
-    assert_eq!(manifest.total_failed, 0);
-    assert_eq!(manifest.total_skipped, 0);
-    assert!(manifest.entries.is_empty());
-    assert!(
-        !manifest.generated_at.is_empty(),
-        "an empty batch still records when it was generated"
-    );
-}

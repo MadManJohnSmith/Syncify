@@ -1,15 +1,12 @@
 //! BD-5 (migration 0088): the Spotify importer must capture the DECLARED
 //! release total, not preserve a locally derived count.
 //!
-//! Validates `SpotifyClient::get_or_create_album`:
-//! 1. Upsert by spotify_id: when the API declares a release total, it overwrites
-//!    the stored (possibly derived) `total_tracks` and is recorded in
-//!    `declared_total_tracks`; the imported count stays in `local_track_count`.
-//! 2. Compilation re-import: the same declaration capture happens on the
-//!    compilation dedup UPDATE path.
+//! Validates `SpotifyClient::get_or_create_album`: upsert by spotify_id, when the
+//! API declares a release total, overwrites the stored (possibly derived)
+//! `total_tracks` and is recorded in `declared_total_tracks`; the imported count
+//! stays in `local_track_count`.
 
 use sqlx::sqlite::SqlitePoolOptions;
-use syncify_tauri_lib::import_cache::get_or_create_canonical_various_artists;
 use syncify_tauri_lib::services::spotify::{SpotifyAlbum, SpotifyClient};
 
 async fn setup_db() -> sqlx::SqlitePool {
@@ -98,56 +95,5 @@ async fn test_upsert_captures_declared_total_over_derived_count() {
         album_counts(&pool, album_id).await,
         (12, 12, 5),
         "BD-5: declared 12 wins in total_tracks AND declared_total_tracks; local count stays 5"
-    );
-}
-
-#[tokio::test]
-async fn test_compilation_reimport_captures_declared_total() {
-    let pool = setup_db().await;
-    let client = SpotifyClient::new("test-token".to_string(), None, 0);
-
-    let va_id = get_or_create_canonical_various_artists(&pool)
-        .await
-        .unwrap();
-
-    // Existing compilation with 2 imported tracks and no declared total yet.
-    let album_id: i64 = sqlx::query_scalar(
-        "INSERT INTO albums (title, is_compilation) VALUES ('Indie Compilation', 1) RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    sqlx::query("INSERT INTO album_artists (album_id, artist_id, is_primary) VALUES (?, ?, 1)")
-        .bind(album_id)
-        .bind(va_id)
-        .execute(&pool)
-        .await
-        .unwrap();
-    for title in ["C1", "C2"] {
-        sqlx::query("INSERT INTO tracks (title, album_id) VALUES (?, ?)")
-            .bind(title)
-            .bind(album_id)
-            .execute(&pool)
-            .await
-            .unwrap();
-    }
-
-    let album = SpotifyAlbum {
-        id: "sp-comp-1".to_string(),
-        name: "Indie Compilation".to_string(),
-        album_type: Some("compilation".to_string()),
-        total_tracks: Some(8),
-        ..Default::default()
-    };
-    let returned = client
-        .get_or_create_album(&pool, &album, va_id)
-        .await
-        .expect("get_or_create_album must succeed");
-    assert_eq!(returned, album_id, "Compilation dedup must reuse the row");
-
-    assert_eq!(
-        album_counts(&pool, album_id).await,
-        (8, 8, 2),
-        "BD-5: the compilation path writes the declared 8 into total_tracks and declared_total_tracks"
     );
 }

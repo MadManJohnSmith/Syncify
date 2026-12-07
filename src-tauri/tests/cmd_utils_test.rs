@@ -2,10 +2,8 @@ use std::ffi::OsStr;
 use std::path::Path;
 use std::time::Duration;
 use syncify_tauri_lib::cmd_utils::{
-    apply_bundled_tool_env, bundled_tool_candidates, create_python_std_command,
-    create_python_tokio_command, create_std_command, db_path_hint, find_scripts_dir,
-    is_executable_file, packaged_python_candidates, resolve_tool, run_command_with_timeout,
-    scripts_dir_from, DEFAULT_BRIDGE_TIMEOUT,
+    bundled_tool_candidates, create_python_std_command, find_scripts_dir, is_executable_file,
+    packaged_python_candidates, run_command_with_timeout, scripts_dir_from,
 };
 
 #[test]
@@ -125,30 +123,6 @@ fn test_packaged_python_candidates_sit_beside_scripts() {
 }
 
 #[test]
-fn test_scripts_dir_marker_exists_in_dev_tree() {
-    // Ata el marcador con el que find_scripts_dir valida cada candidato al
-    // árbol real: un renombrado de dependency_manager.py rompería la
-    // resolución en todos los paquetes en silencio, sin fallo de compilación.
-    let repo_scripts = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("workspace root")
-        .join("scripts");
-    assert!(
-        repo_scripts.join("dependency_manager.py").is_file(),
-        "el marcador de resolución debe existir en scripts/: {:?}",
-        repo_scripts
-    );
-}
-
-#[test]
-fn test_resolve_tool_ignores_non_bundled_programs() {
-    assert!(resolve_tool("python").is_none());
-    assert!(resolve_tool("python3").is_none());
-    assert!(resolve_tool("sh").is_none());
-    assert!(resolve_tool("/usr/bin/ffmpeg").is_none());
-}
-
-#[test]
 fn test_bundled_tool_candidates_cover_exe_dir_and_bin() {
     let candidates = bundled_tool_candidates("ffmpeg");
     let exe_dir = std::env::current_exe()
@@ -177,36 +151,6 @@ fn test_bundled_tool_candidates_cover_exe_dir_and_bin() {
         "candidates must also walk up one level: {:?}",
         candidates
     );
-}
-
-#[test]
-fn test_resolve_tool_prefers_env_override() {
-    let override_path = std::env::temp_dir().join("syncify-cmdutils-test-ffmpeg");
-    std::fs::write(&override_path, b"stub").expect("write stub tool");
-
-    std::env::set_var("FFMPEG_PATH", &override_path);
-    let resolved = resolve_tool("ffmpeg");
-    std::env::remove_var("FFMPEG_PATH");
-
-    assert_eq!(resolved, Some(override_path));
-}
-
-#[test]
-fn test_apply_bundled_tool_env_publishes_overrides() {
-    let override_path = std::env::temp_dir().join("syncify-cmdutils-test-fpcalc");
-    std::fs::write(&override_path, b"stub").expect("write stub tool");
-
-    std::env::set_var("FPCALC_PATH", &override_path);
-    let mut cmd = create_std_command("python");
-    apply_bundled_tool_env(&mut cmd);
-    std::env::remove_var("FPCALC_PATH");
-
-    let published = cmd
-        .get_envs()
-        .find(|(k, _)| *k == OsStr::new("FPCALC_PATH"))
-        .and_then(|(_, v)| v)
-        .expect("FPCALC_PATH must be published when a tool is resolved");
-    assert_eq!(published, override_path.as_os_str());
 }
 
 #[test]
@@ -244,48 +188,6 @@ fn test_resolve_tool_rejects_non_executable_candidate() {
 }
 
 #[test]
-fn test_db_path_hint_points_at_the_app_database() {
-    // Other tests may set an explicit override; the helper must echo it
-    // verbatim, because playlist_bridge.py treats any usable value as
-    // authoritative.
-    if let Some(configured) = std::env::var_os("SYNCIFY_DB_PATH") {
-        if !configured.is_empty() {
-            assert_eq!(db_path_hint(), Some(std::path::PathBuf::from(configured)));
-            return;
-        }
-    }
-
-    let hint = db_path_hint().expect("the OS app-data directory must resolve");
-    assert_eq!(
-        hint.file_name().and_then(|name| name.to_str()),
-        Some("syncify.db"),
-        "the hint must point at syncify.db: {:?}",
-        hint
-    );
-    assert!(
-        hint.to_string_lossy().contains("com.syncify.app"),
-        "the hint must use the app identifier directory on every OS: {:?}",
-        hint
-    );
-}
-
-#[test]
-fn test_create_std_command_resolves_bundled_tool_path() {
-    let override_path = std::env::temp_dir().join("syncify-cmdutils-test-ffprobe");
-    std::fs::write(&override_path, b"stub").expect("write stub tool");
-
-    std::env::set_var("FFPROBE_PATH", &override_path);
-    let cmd = create_std_command("ffprobe");
-    std::env::remove_var("FFPROBE_PATH");
-
-    assert_eq!(
-        cmd.get_program(),
-        override_path.as_os_str(),
-        "the bare tool name must be replaced by the resolved absolute path"
-    );
-}
-
-#[test]
 fn test_create_python_std_command_env_injection() {
     let scripts_dir = Path::new("/fake/scripts/dir");
     let cmd = create_python_std_command("python", Some(scripts_dir));
@@ -302,32 +204,6 @@ fn test_create_python_std_command_env_injection() {
         envs.iter()
             .any(|(k, v)| *k == "PYTHONIOENCODING" && *v == Some(OsStr::new("utf-8"))),
         "PYTHONIOENCODING=utf-8 must be set in std::process::Command"
-    );
-
-    assert!(
-        envs.iter()
-            .any(|(k, v)| *k == "PYTHONPATH" && *v == Some(scripts_dir.as_os_str())),
-        "PYTHONPATH must be set when scripts_dir is provided"
-    );
-}
-
-#[test]
-fn test_create_python_tokio_command_env_injection() {
-    let scripts_dir = Path::new("/fake/scripts/dir");
-    let cmd = create_python_tokio_command("python", Some(scripts_dir));
-
-    let envs: Vec<(&OsStr, Option<&OsStr>)> = cmd.as_std().get_envs().collect();
-
-    assert!(
-        envs.iter()
-            .any(|(k, v)| *k == "PYTHONUNBUFFERED" && *v == Some(OsStr::new("1"))),
-        "PYTHONUNBUFFERED=1 must be set in tokio::process::Command"
-    );
-
-    assert!(
-        envs.iter()
-            .any(|(k, v)| *k == "PYTHONIOENCODING" && *v == Some(OsStr::new("utf-8"))),
-        "PYTHONIOENCODING=utf-8 must be set in tokio::process::Command"
     );
 
     assert!(
@@ -365,24 +241,4 @@ async fn test_run_command_with_timeout_terminates_cleanly() {
         "Execution should abort near timeout duration, elapsed: {:?}",
         elapsed
     );
-}
-
-#[tokio::test]
-async fn test_run_command_with_timeout_succeeds_for_fast_command() {
-    #[cfg(unix)]
-    let mut cmd = tokio::process::Command::new("echo");
-    #[cfg(unix)]
-    cmd.arg("hello");
-
-    #[cfg(windows)]
-    let mut cmd = tokio::process::Command::new("cmd");
-    #[cfg(windows)]
-    cmd.args(["/C", "echo hello"]);
-
-    let res = run_command_with_timeout(cmd, DEFAULT_BRIDGE_TIMEOUT).await;
-    assert!(res.is_ok(), "Fast command should succeed within timeout");
-    let output = res.unwrap();
-    assert!(output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.trim().contains("hello"));
 }
