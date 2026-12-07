@@ -2226,71 +2226,73 @@ mod batch_queue_tests {
         assert!(!events.lock().unwrap().iter().any(|e| e.0 == "completed"));
     }
 
-    /// A cancel requested while a track is in flight lets that track finish,
-    /// then stops the loop: the remaining tracks never reach the fetcher and
-    /// the run reports `cancelled`, not `completed`.
+    /// Tabla de cancelación: pedida antes de arrancar vacía la corrida; pedida
+    /// con una pista en vuelo deja terminar esa pista, corta el bucle y cierra
+    /// como `cancelled`, no como `completed`.
     #[tokio::test]
-    async fn batch_queue_stops_after_the_track_in_progress_when_cancelled() {
-        let visited = std::sync::Mutex::new(Vec::new());
-        let events = collector();
-        let request = AtomicU64::new(0);
+    async fn cancellation_is_honoured_before_and_during_the_run() {
+        // (nombre, cola, pista que pide cancelar (None = antes de arrancar),
+        //  visitadas, fetched, evento final comprobado)
+        let cases: [(
+            &str,
+            &[i64],
+            Option<i64>,
+            Vec<i64>,
+            i64,
+            Option<(&str, u64, u64)>,
+        ); 2] = [
+            ("pedida antes de arrancar", &[1, 2], None, vec![], 0, None),
+            (
+                "pedida a mitad de la corrida",
+                &[1, 2, 3, 4],
+                Some(2),
+                vec![1, 2],
+                2,
+                Some(("cancelled", 2, 4)),
+            ),
+        ];
 
-        let result = run_batch_fetch_queue(
-            &[1, 2, 3, 4],
-            std::time::Duration::ZERO,
-            &BatchCancel {
-                request: &request,
-                run_id: 7,
-            },
-            |track_id| {
-                visited.lock().unwrap().push(track_id);
-                if track_id == 2 {
-                    request.store(7, Ordering::SeqCst);
-                }
-                async move { saved_step(track_id) }
-            },
-            record(&events),
-        )
-        .await
-        .expect("a cancelled run still returns its counters");
+        for (name, queue, cancel_at, expected_visited, expected_fetched, expected_event) in cases {
+            let state = BatchRunState::new();
+            if cancel_at.is_none() {
+                state.request_cancel(7);
+            }
 
-        assert_eq!(*visited.lock().unwrap(), vec![1, 2]);
-        assert_eq!(result.fetched, 2);
-        assert!(result.cancelled);
-        let events = events.lock().unwrap();
-        let last = events.last().unwrap();
-        assert_eq!(last.0, "cancelled");
-        assert_eq!((last.1, last.2), (2, 4));
-        assert!(!events.iter().any(|e| e.0 == "completed"));
-    }
+            let run = state.try_start(7).expect("the run starts");
+            let visited = std::sync::Mutex::new(Vec::new());
+            let events = collector();
 
-    /// A request clicked before the command reached the backend (the dialog is
-    /// up, `try_start` has not run yet) is honoured by the run it names.
-    #[tokio::test]
-    async fn a_cancel_requested_before_start_is_honoured_by_that_run() {
-        let state = BatchRunState::new();
-        state.request_cancel(7);
+            let result = run_batch_fetch_queue(
+                queue,
+                std::time::Duration::ZERO,
+                &BatchCancel {
+                    request: &state.cancel_request,
+                    run_id: run.run_id(),
+                },
+                |track_id| {
+                    visited.lock().unwrap().push(track_id);
+                    if cancel_at == Some(track_id) {
+                        state.request_cancel(run.run_id());
+                    }
+                    async move { saved_step(track_id) }
+                },
+                record(&events),
+            )
+            .await
+            .expect("a cancelled run still returns its counters");
 
-        let run = state.try_start(7).expect("the run starts");
-        let visited = std::sync::Mutex::new(Vec::new());
-        let result = run_batch_fetch_queue(
-            &[1, 2],
-            std::time::Duration::ZERO,
-            &BatchCancel {
-                request: &state.cancel_request,
-                run_id: run.run_id(),
-            },
-            |track_id| {
-                visited.lock().unwrap().push(track_id);
-                async move { saved_step(track_id) }
-            },
-            |_, _, _, _| {},
-        )
-        .await
-        .expect("the pre-cancelled run returns empty counters");
+            assert_eq!(*visited.lock().unwrap(), expected_visited, "{name}");
+            assert_eq!(result.fetched, expected_fetched, "{name}");
+            assert!(result.cancelled, "{name}");
 
-        assert!(visited.lock().unwrap().is_empty());
-        assert!(result.cancelled);
+            if let Some((event, processed, total)) = expected_event {
+                let events = events.lock().unwrap();
+                let last = events.last().unwrap();
+                assert_eq!(last.0, event, "{name}");
+                assert_eq!((last.1, last.2), (processed, total), "{name}");
+                assert!(!events.iter().any(|e| e.0 == "completed"), "{name}");
+            }
+        }
     }
 
     /// The single-run guard is released when a run ends, and a request from the
@@ -2700,68 +2702,89 @@ mod lyrics_commands_tests {
         assert_eq!(row.5, 1); // embedded_in_file is 1
     }
 
+    /// Tabla de persistencia: solo un resultado resuelto sobre un FLAC válido
+    /// escribe fila. Un fichero no FLAC falla la verificación y los estados
+    /// NotFound/SourceUnavailable se saltan la escritura.
     #[tokio::test]
-    async fn test_persistence_rejected_on_non_flac_file() {
+    async fn test_persistence_writes_only_resolved_results_to_a_valid_flac() {
+        enum Expected {
+            Error(&'static str),
+            Status(ResolutionStatus),
+        }
+
         let db = setup_test_lyrics_db().await;
+        let flac = create_valid_test_flac();
         let bad_file = std::env::temp_dir().join("corrupt_not_flac_8888.flac");
         std::fs::write(&bad_file, b"NOT_FLAC_CORRUPT_HEADER_BYTES_12345").unwrap();
 
-        let resolution = LyricsResolution::new_resolved(
-            "LRCLIB",
-            "lrclib.net",
-            LyricsSyncType::LineSynced,
-            Some("[00:10.00]Line 1".to_string()),
-            Some("Line 1".to_string()),
-            vec![],
-            false,
-            "lrclib.net",
-        );
+        let cases: [(&str, LyricsResolution, &std::path::Path, u64, Expected); 3] = [
+            (
+                "fichero no FLAC",
+                LyricsResolution::new_resolved(
+                    "LRCLIB",
+                    "lrclib.net",
+                    LyricsSyncType::LineSynced,
+                    Some("[00:10.00]Line 1".to_string()),
+                    Some("Line 1".to_string()),
+                    vec![],
+                    false,
+                    "lrclib.net",
+                ),
+                bad_file.as_path(),
+                50,
+                Expected::Error("File verification failed"),
+            ),
+            (
+                "NotFound",
+                LyricsResolution::new_not_found("NetEase", "netease_search"),
+                flac.path.as_path(),
+                30,
+                Expected::Status(ResolutionStatus::NotFound),
+            ),
+            (
+                "SourceUnavailable",
+                LyricsResolution::new_source_unavailable(
+                    "LyricsPlus",
+                    "lyricsplus_search",
+                    "HTTP 404",
+                ),
+                flac.path.as_path(),
+                40,
+                Expected::Status(ResolutionStatus::SourceUnavailable),
+            ),
+        ];
 
-        let res =
-            process_and_persist_resolution(&db, resolution, 50, Some(&bad_file), Some(1)).await;
+        for (name, resolution, file, priority, expected) in cases {
+            let res =
+                process_and_persist_resolution(&db, resolution, priority, Some(file), Some(1))
+                    .await;
+
+            match expected {
+                Expected::Error(fragment) => {
+                    assert!(res.is_err(), "{name}");
+                    let err = res.unwrap_err();
+                    assert!(err.contains(fragment), "{name}: {err}");
+                }
+                Expected::Status(status) => {
+                    assert_eq!(
+                        res.expect("un resultado no resuelto no falla").status,
+                        status,
+                        "{name}"
+                    );
+                }
+            }
+
+            let count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM lyrics WHERE track_id = 1")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+            assert_eq!(
+                count.0, 0,
+                "{name}: los resultados no resueltos NUNCA se escriben en SQLite"
+            );
+        }
+
         let _ = std::fs::remove_file(&bad_file);
-
-        assert!(res.is_err(), "Must reject non-FLAC corrupt file");
-        let err = res.unwrap_err();
-        assert!(err.contains("File verification failed"));
-
-        let count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM lyrics WHERE track_id = 1")
-            .fetch_one(&db)
-            .await
-            .unwrap();
-        assert_eq!(count.0, 0, "No records must be persisted on non-FLAC file");
-    }
-
-    #[tokio::test]
-    async fn test_persistence_skipped_when_status_not_resolved() {
-        let db = setup_test_lyrics_db().await;
-        let flac = create_valid_test_flac();
-
-        // 1. NotFound
-        let not_found_res = LyricsResolution::new_not_found("NetEase", "netease_search");
-        let res_nf =
-            process_and_persist_resolution(&db, not_found_res, 30, Some(&flac.path), Some(1)).await;
-        assert!(res_nf.is_ok());
-        assert_eq!(res_nf.unwrap().status, ResolutionStatus::NotFound);
-
-        // 2. SourceUnavailable
-        let src_unavail_res =
-            LyricsResolution::new_source_unavailable("LyricsPlus", "lyricsplus_search", "HTTP 404");
-        let res_su =
-            process_and_persist_resolution(&db, src_unavail_res, 40, Some(&flac.path), Some(1))
-                .await;
-        assert!(res_su.is_ok());
-        assert_eq!(res_su.unwrap().status, ResolutionStatus::SourceUnavailable);
-
-        // Verify SQLite remains empty
-        let count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM lyrics WHERE track_id = 1")
-            .fetch_one(&db)
-            .await
-            .unwrap();
-        assert_eq!(
-            count.0, 0,
-            "Non-resolved results must NEVER be written to SQLite"
-        );
     }
 }
 
@@ -3052,50 +3075,110 @@ mod durable_deletion_tests {
             language: None,
         }
     }
+    /// Tabla de borrado: `None` borra ambas caras (sidecar y tags) y deja el
+    /// borrado marcado; `lrc`/`plain` borran solo su formato y conservan la
+    /// otra cara, y el segundo borrado limpia lo que queda.
     #[tokio::test]
-    async fn deletion_removes_existing_sidecar_and_flac_tags() {
-        let db = fixture().await;
-        sqlx::query("CREATE TABLE downloads (track_id INTEGER, file_path TEXT NOT NULL)")
-            .execute(&db)
-            .await
-            .unwrap();
-        let flac = super::lyrics_commands_tests::create_valid_test_flac();
-        let sidecar = flac.path.with_extension("lrc");
-        let resolution = syncify_lyrics_domain::LyricsResolution::new_resolved(
-            "synthetic",
-            "synthetic",
-            LyricsSyncType::LineSynced,
-            Some("[00:01.00]synthetic".into()),
-            Some("synthetic".into()),
-            vec![],
-            false,
-            "synthetic",
-        );
-        process_and_persist_resolution(&db, resolution.clone(), 0, Some(&flac.path), Some(1))
-            .await
-            .unwrap();
-        assert!(sidecar.exists());
-        sqlx::query("INSERT INTO downloads (track_id, file_path) VALUES (1, ?)")
-            .bind(flac.path.to_string_lossy().as_ref())
-            .execute(&db)
-            .await
-            .unwrap();
-        delete_lyrics_with_files(&db, 1, None).await.unwrap();
-        assert!(!sidecar.exists());
-        let tag = metaflac::Tag::read_from_path(&flac.path).unwrap();
-        let comments = tag.vorbis_comments().unwrap();
-        assert!(comments.get("LYRICS").is_none());
-        assert!(comments.get("UNSYNCEDLYRICS").is_none());
-        assert!(comments.get("SYNCIFY_LYRICS_SOURCE").is_none());
-        process_and_persist_resolution(&db, resolution, 0, Some(&flac.path), Some(1))
-            .await
-            .unwrap();
-        assert!(!sidecar.exists());
-        let count: (i64,) = sqlx::query_as("SELECT count(*) FROM lyrics WHERE track_id = 1")
-            .fetch_one(&db)
-            .await
-            .unwrap();
-        assert_eq!(count.0, 0);
+    async fn deletion_removes_or_preserves_each_face_by_format() {
+        for (name, deleted) in [
+            ("todo", None),
+            ("lrc", Some("lrc")),
+            ("plain", Some("plain")),
+        ] {
+            let db = fixture().await;
+            sqlx::query("CREATE TABLE downloads (track_id INTEGER, file_path TEXT NOT NULL)")
+                .execute(&db)
+                .await
+                .unwrap();
+            let flac = super::lyrics_commands_tests::create_valid_test_flac();
+            sqlx::query("INSERT INTO downloads (track_id, file_path) VALUES (1, ?)")
+                .bind(flac.path.to_string_lossy().as_ref())
+                .execute(&db)
+                .await
+                .unwrap();
+            let lrc = flac.path.with_extension("lrc");
+            let txt = flac.path.with_extension("txt");
+            tokio::fs::write(&lrc, "synthetic synced").await.unwrap();
+            tokio::fs::write(&txt, "synthetic plain").await.unwrap();
+            let mut tag = metaflac::Tag::read_from_path(&flac.path).unwrap();
+            tag.set_vorbis("LYRICS", vec!["synthetic synced"]);
+            tag.set_vorbis("UNSYNCEDLYRICS", vec!["synthetic plain"]);
+            tag.set_vorbis("SYNCIFY_LYRICS_SOURCE", vec!["synthetic"]);
+            tag.write_to_path(&flac.path).unwrap();
+            assert!(lrc.exists() && txt.exists(), "{name}");
+
+            delete_lyrics_with_files(&db, 1, deleted).await.unwrap();
+
+            match deleted {
+                None => {
+                    assert!(!lrc.exists(), "{name}");
+                    let tag = metaflac::Tag::read_from_path(&flac.path).unwrap();
+                    let comments = tag.vorbis_comments().unwrap();
+                    assert!(comments.get("LYRICS").is_none(), "{name}");
+                    assert!(comments.get("UNSYNCEDLYRICS").is_none(), "{name}");
+                    assert!(comments.get("SYNCIFY_LYRICS_SOURCE").is_none(), "{name}");
+
+                    let resolution = syncify_lyrics_domain::LyricsResolution::new_resolved(
+                        "synthetic",
+                        "synthetic",
+                        LyricsSyncType::LineSynced,
+                        Some("[00:01.00]synthetic".into()),
+                        Some("synthetic".into()),
+                        vec![],
+                        false,
+                        "synthetic",
+                    );
+                    process_and_persist_resolution(&db, resolution, 0, Some(&flac.path), Some(1))
+                        .await
+                        .unwrap();
+                    assert!(!lrc.exists(), "{name}");
+                    let count: (i64,) =
+                        sqlx::query_as("SELECT count(*) FROM lyrics WHERE track_id = 1")
+                            .fetch_one(&db)
+                            .await
+                            .unwrap();
+                    assert_eq!(count.0, 0, "{name}");
+                }
+                Some(deleted) => {
+                    let tag = metaflac::Tag::read_from_path(&flac.path).unwrap();
+                    let comments = tag.vorbis_comments().unwrap();
+                    assert_eq!(lrc.exists(), deleted != "lrc", "{name}");
+                    assert_eq!(txt.exists(), deleted != "plain", "{name}");
+                    assert_eq!(comments.get("LYRICS").is_some(), deleted != "lrc", "{name}");
+                    assert_eq!(
+                        comments.get("UNSYNCEDLYRICS").is_some(),
+                        deleted != "plain",
+                        "{name}"
+                    );
+                    assert!(
+                        lyrics_auto_blocked(&db, 1, deleted).await.unwrap(),
+                        "{name}"
+                    );
+                    let surviving = if deleted == "lrc" { "plain" } else { "lrc" };
+                    assert!(
+                        !lyrics_auto_blocked(&db, 1, surviving).await.unwrap(),
+                        "{name}"
+                    );
+                    assert!(auto_upsert_lyrics(&db, &params(deleted))
+                        .await
+                        .unwrap()
+                        .is_none());
+                    assert!(auto_upsert_lyrics(&db, &params(surviving))
+                        .await
+                        .unwrap()
+                        .is_some());
+                    delete_lyrics_with_files(&db, 1, Some(surviving))
+                        .await
+                        .unwrap();
+                    assert!(!lrc.exists() && !txt.exists(), "{name}");
+                    assert!(lyrics_auto_blocked(&db, 1, "lrc").await.unwrap(), "{name}");
+                    assert!(
+                        lyrics_auto_blocked(&db, 1, "plain").await.unwrap(),
+                        "{name}"
+                    );
+                }
+            }
+        }
     }
 
     #[tokio::test]
@@ -3145,57 +3228,6 @@ mod durable_deletion_tests {
                 .unwrap(),
             0
         );
-    }
-
-    #[tokio::test]
-    async fn each_format_deletion_preserves_the_other_sidecar_and_tag() {
-        for deleted in ["lrc", "plain"] {
-            let db = fixture().await;
-            sqlx::query("CREATE TABLE downloads (track_id INTEGER, file_path TEXT NOT NULL)")
-                .execute(&db)
-                .await
-                .unwrap();
-            let flac = super::lyrics_commands_tests::create_valid_test_flac();
-            sqlx::query("INSERT INTO downloads (track_id, file_path) VALUES (1, ?)")
-                .bind(flac.path.to_string_lossy().as_ref())
-                .execute(&db)
-                .await
-                .unwrap();
-            let lrc = flac.path.with_extension("lrc");
-            let txt = flac.path.with_extension("txt");
-            tokio::fs::write(&lrc, "synthetic synced").await.unwrap();
-            tokio::fs::write(&txt, "synthetic plain").await.unwrap();
-            let mut tag = metaflac::Tag::read_from_path(&flac.path).unwrap();
-            tag.set_vorbis("LYRICS", vec!["synthetic synced"]);
-            tag.set_vorbis("UNSYNCEDLYRICS", vec!["synthetic plain"]);
-            tag.write_to_path(&flac.path).unwrap();
-            delete_lyrics_with_files(&db, 1, Some(deleted))
-                .await
-                .unwrap();
-            let tag = metaflac::Tag::read_from_path(&flac.path).unwrap();
-            let comments = tag.vorbis_comments().unwrap();
-            assert_eq!(lrc.exists(), deleted != "lrc");
-            assert_eq!(txt.exists(), deleted != "plain");
-            assert_eq!(comments.get("LYRICS").is_some(), deleted != "lrc");
-            assert_eq!(comments.get("UNSYNCEDLYRICS").is_some(), deleted != "plain");
-            assert!(lyrics_auto_blocked(&db, 1, deleted).await.unwrap());
-            let surviving = if deleted == "lrc" { "plain" } else { "lrc" };
-            assert!(!lyrics_auto_blocked(&db, 1, surviving).await.unwrap());
-            assert!(auto_upsert_lyrics(&db, &params(deleted))
-                .await
-                .unwrap()
-                .is_none());
-            assert!(auto_upsert_lyrics(&db, &params(surviving))
-                .await
-                .unwrap()
-                .is_some());
-            delete_lyrics_with_files(&db, 1, Some(surviving))
-                .await
-                .unwrap();
-            assert!(!lrc.exists() && !txt.exists());
-            assert!(lyrics_auto_blocked(&db, 1, "lrc").await.unwrap());
-            assert!(lyrics_auto_blocked(&db, 1, "plain").await.unwrap());
-        }
     }
 
     #[tokio::test]
@@ -3346,39 +3378,65 @@ mod ly07_deletion_mark_routes_tests {
 
     // ---- Ruta 1: descarga masiva -------------------------------------------
 
+    /// Tabla de marcas: la marca total bloquea el batch y la marca por
+    /// formato bloquea el auto-save de ese formato; ninguna se borra al
+    /// bloquear y el formato sin marcar sigue siendo adquirible.
     #[tokio::test]
-    async fn batch_skips_total_marked_track_before_any_provider_call() {
-        let db = fixture().await;
-        mark(&db, 2, "*").await;
-        // The gate must return BlockedByMark: reaching NotFound or an error
-        // would mean the provider path was spent on a marked track.
-        assert!(matches!(
-            batch_fetch_track(&db, 2).await.unwrap(),
-            BatchTrackOutcome::BlockedByMark
-        ));
-        assert_eq!(row_count(&db, 2).await, 0);
-        assert_eq!(mark_count(&db, 2, "*").await, 1);
-    }
+    async fn marks_block_batch_total_and_auto_save_by_format_without_being_deleted() {
+        enum Gate {
+            Batch(i64),
+            AutoSave(i64, &'static str),
+        }
 
-    #[tokio::test]
-    async fn auto_save_respects_format_mark_and_never_deletes_it() {
-        let db = fixture().await;
-        mark(&db, 1, "lrc").await;
-        assert!(matches!(
-            save_auto_fetched(&db, params_for(1, "lrc")).await.unwrap(),
-            AutoFetchOutcome::Blocked
-        ));
-        // Nothing saved, nothing deleted: the mark stands intact.
-        assert_eq!(row_count(&db, 1).await, 0);
-        assert_eq!(mark_count(&db, 1, "lrc").await, 1);
-        // The unmarked format is still acquirable for the same track.
-        assert!(matches!(
-            save_auto_fetched(&db, params_for(1, "plain"))
-                .await
-                .unwrap(),
-            AutoFetchOutcome::Saved(_)
-        ));
-        assert_eq!(mark_count(&db, 1, "lrc").await, 1);
+        for (name, gate) in [
+            ("marca total en batch", Gate::Batch(2)),
+            ("marca por formato en auto-save", Gate::AutoSave(1, "lrc")),
+        ] {
+            let db = fixture().await;
+            match gate {
+                Gate::Batch(track_id) => {
+                    mark(&db, track_id, "*").await;
+                    // The gate must return BlockedByMark: reaching NotFound or
+                    // an error would mean the provider path was spent on a
+                    // marked track.
+                    assert!(
+                        matches!(
+                            batch_fetch_track(&db, track_id).await.unwrap(),
+                            BatchTrackOutcome::BlockedByMark
+                        ),
+                        "{name}"
+                    );
+                    assert_eq!(row_count(&db, track_id).await, 0, "{name}");
+                    assert_eq!(mark_count(&db, track_id, "*").await, 1, "{name}");
+                }
+                Gate::AutoSave(track_id, format) => {
+                    mark(&db, track_id, format).await;
+                    assert!(
+                        matches!(
+                            save_auto_fetched(&db, params_for(track_id, format))
+                                .await
+                                .unwrap(),
+                            AutoFetchOutcome::Blocked
+                        ),
+                        "{name}"
+                    );
+                    // Nothing saved, nothing deleted: the mark stands intact.
+                    assert_eq!(row_count(&db, track_id).await, 0, "{name}");
+                    assert_eq!(mark_count(&db, track_id, format).await, 1, "{name}");
+                    // The unmarked format is still acquirable for the same track.
+                    assert!(
+                        matches!(
+                            save_auto_fetched(&db, params_for(track_id, "plain"))
+                                .await
+                                .unwrap(),
+                            AutoFetchOutcome::Saved(_)
+                        ),
+                        "{name}"
+                    );
+                    assert_eq!(mark_count(&db, track_id, format).await, 1, "{name}");
+                }
+            }
+        }
     }
 
     // ---- Ruta 2: búsqueda de faltantes -------------------------------------
@@ -4733,76 +4791,65 @@ mod lyrics_source_credentials_tests {
         let _ = crate::crypto::init_crypto(crate::crypto::generate_random_key());
     }
 
+    /// Tabla de credenciales: se guardan cifradas en reposo, el estado nunca
+    /// devuelve el secreto y guardar de nuevo la máscara no reescribe el
+    /// cifrado.
     #[tokio::test]
-    async fn save_encrypts_at_rest_and_status_never_returns_the_secret() {
+    async fn saving_a_credential_encrypts_at_rest_and_saving_the_mask_back_is_a_no_op() {
         init_test_crypto();
         let pool = memory_pool().await;
-        let secret = "AQB_super_secret_sp_dc_value_9876";
 
-        let status = perform_save_lyrics_source_credential(&pool, "spotify_color", secret)
+        for (secret, expected_mask) in [
+            ("AQB_super_secret_sp_dc_value_9876", "••••9876"),
+            ("keep_me_1234", "••••1234"),
+        ] {
+            let status = perform_save_lyrics_source_credential(&pool, "spotify_color", secret)
+                .await
+                .expect("save credential");
+
+            assert!(status.configured);
+            assert_eq!(status.source, "settings");
+            assert_eq!(status.setting_key, "lyrics_source_spotify_sp_dc");
+            assert!(status.credential_required);
+            let masked = status.masked.clone().expect("mask");
+            assert_eq!(masked, expected_mask);
+            assert!(!masked.contains(secret));
+            let serialized = serde_json::to_string(&status).unwrap();
+            assert!(!serialized.contains(secret));
+
+            let stored: String = sqlx::query_scalar(
+                "SELECT value FROM settings WHERE key = 'lyrics_source_spotify_sp_dc'",
+            )
+            .fetch_one(&pool)
             .await
-            .expect("save credential");
+            .expect("stored row");
+            assert_ne!(stored, secret);
+            assert_eq!(crate::crypto::decrypt(&stored).unwrap(), secret);
 
-        assert!(status.configured);
-        assert_eq!(status.source, "settings");
-        assert_eq!(status.setting_key, "lyrics_source_spotify_sp_dc");
-        assert!(status.credential_required);
-        let masked = status.masked.clone().expect("mask");
-        assert_eq!(masked, "••••9876");
-        assert!(!masked.contains(secret));
-        let serialized = serde_json::to_string(&status).unwrap();
-        assert!(!serialized.contains(secret));
+            let read_back = perform_get_lyrics_source_credential_status(&pool, "spotify_color")
+                .await
+                .expect("status");
+            assert!(read_back.configured);
+            assert_eq!(read_back.masked.as_deref(), Some(expected_mask));
 
-        let stored: String = sqlx::query_scalar(
-            "SELECT value FROM settings WHERE key = 'lyrics_source_spotify_sp_dc'",
-        )
-        .fetch_one(&pool)
-        .await
-        .expect("stored row");
-        assert_ne!(stored, secret);
-        assert_eq!(crate::crypto::decrypt(&stored).unwrap(), secret);
+            let round_trip =
+                perform_save_lyrics_source_credential(&pool, "spotify_color", masked.as_str())
+                    .await
+                    .expect("masked save is accepted as unchanged");
 
-        let status = perform_get_lyrics_source_credential_status(&pool, "spotify_color")
+            assert!(round_trip.configured);
+            assert_eq!(round_trip.masked, status.masked);
+            let after: String = sqlx::query_scalar(
+                "SELECT value FROM settings WHERE key = 'lyrics_source_spotify_sp_dc'",
+            )
+            .fetch_one(&pool)
             .await
-            .expect("status");
-        assert!(status.configured);
-        assert_eq!(status.masked.as_deref(), Some("••••9876"));
-    }
-
-    #[tokio::test]
-    async fn saving_the_mask_back_is_a_no_op() {
-        init_test_crypto();
-        let pool = memory_pool().await;
-        let saved = perform_save_lyrics_source_credential(&pool, "spotify_color", "keep_me_1234")
-            .await
-            .expect("save");
-        let before: String = sqlx::query_scalar(
-            "SELECT value FROM settings WHERE key = 'lyrics_source_spotify_sp_dc'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-
-        let round_trip = perform_save_lyrics_source_credential(
-            &pool,
-            "spotify_color",
-            saved.masked.as_deref().unwrap(),
-        )
-        .await
-        .expect("masked save is accepted as unchanged");
-
-        assert!(round_trip.configured);
-        assert_eq!(round_trip.masked, saved.masked);
-        let after: String = sqlx::query_scalar(
-            "SELECT value FROM settings WHERE key = 'lyrics_source_spotify_sp_dc'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert_eq!(
-            before, after,
-            "stored ciphertext must survive the round-trip"
-        );
+            .unwrap();
+            assert_eq!(
+                stored, after,
+                "stored ciphertext must survive the round-trip"
+            );
+        }
     }
 
     #[tokio::test]

@@ -96,70 +96,101 @@ fn service_defaults(
     }
 }
 
-/// Sin override: modo solo importar, 24 h y colecciones del servicio.
+/// Tabla de resolución: sin override hereda del servicio; con override la
+/// cuenta gana en modo, intervalo y colecciones. Cada campo se comprueba con
+/// su valor y su `ProfileSource`.
 #[test]
-fn resolve_without_override_inherits_the_service_defaults() {
-    let service = service_defaults(
-        SyncMode::ImportOnly,
-        DEFAULT_INTERVAL_HOURS,
-        SyncCollections {
-            favorites: true,
-            playlists: false,
-            albums: true,
-            artists: false,
+fn resolve_inherits_or_overrides_with_explicit_sources() {
+    struct Case {
+        name: &'static str,
+        service: ServiceSyncDefaults,
+        account: Option<AccountSyncOverride>,
+        mode: (SyncMode, ProfileSource),
+        interval: (i64, ProfileSource),
+        collections: (SyncCollections, ProfileSource),
+    }
+
+    let cases = [
+        Case {
+            name: "sin override hereda del servicio",
+            service: service_defaults(
+                SyncMode::ImportOnly,
+                DEFAULT_INTERVAL_HOURS,
+                SyncCollections {
+                    favorites: true,
+                    playlists: false,
+                    albums: true,
+                    artists: false,
+                },
+            ),
+            account: None,
+            mode: (SyncMode::ImportOnly, ProfileSource::Service),
+            interval: (24, ProfileSource::Service),
+            collections: (
+                SyncCollections {
+                    favorites: true,
+                    playlists: false,
+                    albums: true,
+                    artists: false,
+                },
+                ProfileSource::Service,
+            ),
         },
-    );
+        Case {
+            name: "el override de cuenta gana en modo, intervalo y colecciones",
+            service: service_defaults(
+                SyncMode::ImportOnly,
+                DEFAULT_INTERVAL_HOURS,
+                SyncCollections::all(),
+            ),
+            account: Some(AccountSyncOverride {
+                enabled: true,
+                mode: Some(SyncMode::MirrorQuarantine),
+                interval_hours: Some(6),
+                collections: Some(SyncCollections {
+                    favorites: true,
+                    playlists: true,
+                    albums: false,
+                    artists: false,
+                }),
+            }),
+            mode: (SyncMode::MirrorQuarantine, ProfileSource::Account),
+            interval: (6, ProfileSource::Account),
+            collections: (
+                SyncCollections {
+                    favorites: true,
+                    playlists: true,
+                    albums: false,
+                    artists: false,
+                },
+                ProfileSource::Account,
+            ),
+        },
+    ];
 
-    let profile = profile::resolve(7, &service, None);
-
-    assert_eq!(profile.account_id, 7);
-    assert!(profile.enabled, "una cuenta participa salvo que se apague");
-    assert_eq!(profile.mode, SyncMode::ImportOnly);
-    assert_eq!(profile.mode_source, ProfileSource::Service);
-    assert_eq!(profile.interval_hours, 24);
-    assert_eq!(profile.interval_source, ProfileSource::Service);
-    assert_eq!(
-        profile.collections,
-        SyncCollections {
-            favorites: true,
-            playlists: false,
-            albums: true,
-            artists: false,
-        }
-    );
-    assert_eq!(profile.collections_source, ProfileSource::Service);
-}
-
-/// Criterio 1: el override de cuenta gana al default del servicio en modo,
-/// colecciones e intervalo, y la ficha puede decir de dónde viene cada valor.
-#[test]
-fn resolve_account_override_wins_on_mode_collections_and_interval() {
-    let service = service_defaults(
-        SyncMode::ImportOnly,
-        DEFAULT_INTERVAL_HOURS,
-        SyncCollections::all(),
-    );
-    let account = AccountSyncOverride {
-        enabled: true,
-        mode: Some(SyncMode::MirrorQuarantine),
-        interval_hours: Some(6),
-        collections: Some(SyncCollections {
-            favorites: true,
-            playlists: true,
-            albums: false,
-            artists: false,
-        }),
-    };
-
-    let profile = profile::resolve(7, &service, Some(&account));
-
-    assert_eq!(profile.mode, SyncMode::MirrorQuarantine);
-    assert_eq!(profile.mode_source, ProfileSource::Account);
-    assert_eq!(profile.interval_hours, 6);
-    assert_eq!(profile.interval_source, ProfileSource::Account);
-    assert!(!profile.collections.albums);
-    assert!(!profile.collections.artists);
-    assert_eq!(profile.collections_source, ProfileSource::Account);
+    for case in cases {
+        let profile = profile::resolve(7, &case.service, case.account.as_ref());
+        assert_eq!(profile.account_id, 7, "{}", case.name);
+        assert!(profile.enabled, "{}", case.name);
+        assert_eq!(
+            (profile.mode, profile.mode_source),
+            case.mode,
+            "{}",
+            case.name
+        );
+        assert_eq!(
+            (profile.interval_hours, profile.interval_source),
+            case.interval,
+            "{}",
+            case.name
+        );
+        assert_eq!(
+            (profile.collections, profile.collections_source),
+            case.collections,
+            "{}",
+            case.name
+        );
+    }
 }
 
 /// Persistencia: lo guardado por la ficha se lee de vuelta y gana al servicio.

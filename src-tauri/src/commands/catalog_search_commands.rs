@@ -279,31 +279,62 @@ mod tests {
     use super::*;
     use crate::services::catalog_search::{CatalogSearchErrorKind, CatalogSearchFailure};
 
+    /// Tabla de filtros: cada ficha conserva solo los ítems del campo
+    /// declarado y no hereda el total de la búsqueda textual.
     #[test]
-    fn album_filter_keeps_only_the_declared_album() {
-        let section = CatalogSection::ok(CatalogPage {
-            items: vec![
-                track("One More Time", Some("Discovery")),
-                track("Aerodynamic", Some("Discovery")),
-                track("Around the World", Some("Homework")),
-                track("Untitled", None),
-            ],
-            total: Some(40),
-            offset: 0,
-            limit: 100,
-        });
+    fn filters_keep_only_the_declared_album_or_artist_and_drop_the_total() {
+        // (nombre, ejecuta el filtro y devuelve (ítems, total vacío, todos coinciden))
+        let cases: [(&str, fn() -> (usize, bool, Option<bool>)); 2] = [
+            ("álbum", || {
+                let section = CatalogSection::ok(CatalogPage {
+                    items: vec![
+                        track("One More Time", Some("Discovery")),
+                        track("Aerodynamic", Some("Discovery")),
+                        track("Around the World", Some("Homework")),
+                        track("Untitled", None),
+                    ],
+                    total: Some(40),
+                    offset: 0,
+                    limit: 100,
+                });
+                let page = filter_album_tracks(section, "DISCOVERY")
+                    .page
+                    .expect("filtered page");
+                let all_match = page
+                    .items
+                    .iter()
+                    .all(|item| item.album.as_deref() == Some("Discovery"));
+                (page.items.len(), page.total.is_none(), Some(all_match))
+            }),
+            ("artista", || {
+                let section = CatalogSection::ok(CatalogPage {
+                    items: vec![
+                        album("Discovery", Some("Daft Punk")),
+                        album("Homework", Some("Daft Punk")),
+                        album("Random Access Memories", Some("Daft Punk feat. Panda Bear")),
+                    ],
+                    total: Some(30),
+                    offset: 0,
+                    limit: 100,
+                });
+                let page = filter_artist_albums(section, "daft punk")
+                    .page
+                    .expect("filtered page");
+                (page.items.len(), page.total.is_none(), None)
+            }),
+        ];
 
-        let filtered = filter_album_tracks(section, "DISCOVERY");
-        let page = filtered.page.expect("filtered page");
-        assert_eq!(page.items.len(), 2);
-        assert_eq!(
-            page.total, None,
-            "no hereda el total de la búsqueda textual"
-        );
-        assert!(page
-            .items
-            .iter()
-            .all(|item| item.album.as_deref() == Some("Discovery")));
+        for (name, run) in cases {
+            let (items, total_is_none, all_match) = run();
+            assert_eq!(items, 2, "{name}");
+            assert!(
+                total_is_none,
+                "{name}: no hereda el total de la búsqueda textual"
+            );
+            if let Some(all_match) = all_match {
+                assert!(all_match, "{name}");
+            }
+        }
     }
 
     #[test]
@@ -317,25 +348,6 @@ mod tests {
         let filtered = filter_album_tracks(CatalogSection::failed(failure.clone()), "Discovery");
         assert_eq!(filtered.error, Some(failure));
         assert!(filtered.page.is_none());
-    }
-
-    #[test]
-    fn artist_filter_keeps_only_the_declared_artist() {
-        let section = CatalogSection::ok(CatalogPage {
-            items: vec![
-                album("Discovery", Some("Daft Punk")),
-                album("Homework", Some("Daft Punk")),
-                album("Random Access Memories", Some("Daft Punk feat. Panda Bear")),
-            ],
-            total: Some(30),
-            offset: 0,
-            limit: 100,
-        });
-
-        let filtered = filter_artist_albums(section, "daft punk");
-        let page = filtered.page.expect("filtered page");
-        assert_eq!(page.items.len(), 2);
-        assert_eq!(page.total, None);
     }
 
     fn track(title: &str, album: Option<&str>) -> CatalogTrack {

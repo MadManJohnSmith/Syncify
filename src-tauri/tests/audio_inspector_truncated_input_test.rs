@@ -36,9 +36,9 @@ fn inspecting_a_truncated_flac_returns_instead_of_panicking() {
     let path = temp.path().join("cut-short.flac");
     std::fs::write(&path, TRUNCATED_FLAC).unwrap();
 
-    // No assertion on the value: the contract under test is "does not panic and
-    // does not invent metrics for a file that carries none".
-    let _ = inspect_physical_audio_file(Path::new(&path));
+    // El bloque STREAMINFO declarado nunca llegó al fichero: no hay métricas
+    // que inventar (ni duración, ni bitrate, ni campos por defecto).
+    assert_eq!(inspect_physical_audio_file(Path::new(&path)), None);
 }
 
 #[test]
