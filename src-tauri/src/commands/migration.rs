@@ -6336,53 +6336,47 @@ mod migration_tests {
     }
 
     #[tokio::test]
-    async fn undo_migration_ipc_refuses_a_running_job_before_any_write() {
+    async fn undo_migration_ipc_reports_errors_without_writing_the_journal() {
         use tauri::Manager;
 
-        let db = setup_journal_ipc_db().await;
-        let account = seed_journal_job(
-            &db,
-            "running",
-            true,
-            Some(r#"{"user_auth_token":"test-token"}"#),
-        )
-        .await
-        .expect("destination account");
-        record_ipc_entries(&db, Some(account)).await;
-        let app = mock_journal_app(db.clone());
+        // (caso, estado del job, credenciales, fragmento del error)
+        let cases: [(&str, &str, Option<&str>, &str); 2] = [
+            (
+                "job en curso",
+                "running",
+                Some(r#"{"user_auth_token":"test-token"}"#),
+                "still running",
+            ),
+            ("cliente no disponible", "completed", None, "unavailable"),
+        ];
 
-        let error = undo_migration(app.state::<crate::AppState>(), "ipc-job".to_string())
-            .await
-            .expect_err("an unfinished job cannot be undone");
-        assert!(error.contains("still running"), "unexpected error: {error}");
-        let states: Vec<JournalState> = list_journal(&db, "ipc-job")
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|entry| entry.state)
-            .collect();
-        assert_eq!(states, vec![JournalState::Active, JournalState::Active]);
-    }
+        for (label, status, credentials, expected) in cases {
+            let db = setup_journal_ipc_db().await;
+            let account = seed_journal_job(&db, status, true, credentials)
+                .await
+                .expect("destination account");
+            record_ipc_entries(&db, Some(account)).await;
+            let app = mock_journal_app(db.clone());
 
-    #[tokio::test]
-    async fn undo_migration_ipc_reports_an_unavailable_destination_client() {
-        use tauri::Manager;
+            let error = undo_migration(app.state::<crate::AppState>(), "ipc-job".to_string())
+                .await
+                .expect_err("un undo imposible no puede fingir una retirada");
+            assert!(
+                error.contains(expected),
+                "caso {label}: unexpected error: {error}"
+            );
 
-        let db = setup_journal_ipc_db().await;
-        let account = seed_journal_job(&db, "completed", true, None)
-            .await
-            .expect("destination account");
-        record_ipc_entries(&db, Some(account)).await;
-        let app = mock_journal_app(db.clone());
-
-        let error = undo_migration(app.state::<crate::AppState>(), "ipc-job".to_string())
-            .await
-            .expect_err("a missing client must not fake a removal");
-        assert!(error.contains("unavailable"), "unexpected error: {error}");
-        assert!(list_journal(&db, "ipc-job")
-            .await
-            .unwrap()
-            .iter()
-            .all(|entry| entry.state == JournalState::Active));
+            let states: Vec<JournalState> = list_journal(&db, "ipc-job")
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|entry| entry.state)
+                .collect();
+            assert_eq!(
+                states,
+                vec![JournalState::Active, JournalState::Active],
+                "caso {label}: el undo fallido no escribe el journal"
+            );
+        }
     }
 }

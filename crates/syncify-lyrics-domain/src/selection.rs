@@ -222,109 +222,94 @@ mod tests {
     }
 
     #[test]
-    fn target_met_stops_without_probing_more_sources() {
-        let probes = [
-            candidate(
-                SyncLevel::Word,
-                fixture_word_synced_resolution("Apple Music"),
-            ),
-            candidate(SyncLevel::Line, fixture_line_synced_resolution("LRCLIB")),
-        ];
-        let mut selection = SequentialSelection::new("word");
-        let mut probed = 0;
+    fn sequential_selection_follows_offer_sequences() {
+        struct Case {
+            label: &'static str,
+            offers: Vec<SourceOutcome<crate::LyricsResolution>>,
+            expected_outcomes: Vec<SelectionOutcome>,
+            expected_best_level: Option<Option<SyncLevel>>,
+            expected_finish: Option<(&'static str, Option<LyricsSyncType>)>,
+        }
 
-        for probe in probes {
-            probed += 1;
-            if selection.offer(probe) == SelectionOutcome::Stop {
-                break;
+        let cases = vec![
+            Case {
+                label: "para al alcanzar el objetivo",
+                offers: vec![
+                    candidate(
+                        SyncLevel::Word,
+                        fixture_word_synced_resolution("Apple Music"),
+                    ),
+                    candidate(SyncLevel::Line, fixture_line_synced_resolution("LRCLIB")),
+                ],
+                expected_outcomes: vec![SelectionOutcome::Stop],
+                expected_best_level: None,
+                expected_finish: Some(("Apple Music", None)),
+            },
+            Case {
+                label: "agotamiento conserva el mejor nivel",
+                offers: vec![
+                    candidate(SyncLevel::Plain, fixture_plain_resolution("Tekstowo")),
+                    candidate(SyncLevel::Line, fixture_line_synced_resolution("LRCLIB")),
+                    candidate(SyncLevel::Plain, fixture_plain_resolution("Musixmatch")),
+                ],
+                expected_outcomes: vec![SelectionOutcome::Continue; 3],
+                expected_best_level: Some(Some(SyncLevel::Line)),
+                expected_finish: Some(("LRCLIB", Some(LyricsSyncType::LineSynced))),
+            },
+            Case {
+                label: "un fallo no aborta la cascada",
+                offers: vec![
+                    SourceOutcome::NoCandidate,
+                    SourceOutcome::NoCandidate,
+                    SourceOutcome::NoCandidate,
+                    candidate(SyncLevel::Line, fixture_line_synced_resolution("LRCLIB")),
+                    candidate(SyncLevel::Word, fixture_word_synced_resolution("Spotify")),
+                ],
+                expected_outcomes: vec![
+                    SelectionOutcome::Continue,
+                    SelectionOutcome::Continue,
+                    SelectionOutcome::Continue,
+                    SelectionOutcome::Continue,
+                    SelectionOutcome::Stop,
+                ],
+                expected_best_level: None,
+                expected_finish: Some(("Spotify", None)),
+            },
+            Case {
+                label: "todo falla no da candidato",
+                offers: vec![SourceOutcome::NoCandidate; 4],
+                expected_outcomes: vec![SelectionOutcome::Continue; 4],
+                expected_best_level: Some(None),
+                expected_finish: None,
+            },
+        ];
+
+        for case in cases {
+            let mut selection = SequentialSelection::new("word");
+            let mut outcomes = Vec::new();
+            for offer in case.offers {
+                let outcome = selection.offer(offer);
+                outcomes.push(outcome);
+                if outcome == SelectionOutcome::Stop {
+                    break;
+                }
+            }
+
+            assert_eq!(outcomes, case.expected_outcomes, "caso {}", case.label);
+            if let Some(level) = case.expected_best_level {
+                assert_eq!(selection.best_level(), level, "caso {}", case.label);
+            }
+            match case.expected_finish {
+                Some((provider, sync_type)) => {
+                    let winner = selection.finish().expect("hay ganador");
+                    assert_eq!(winner.provider, provider, "caso {}", case.label);
+                    if let Some(sync_type) = sync_type {
+                        assert_eq!(winner.sync_type, sync_type, "caso {}", case.label);
+                    }
+                }
+                None => assert!(selection.finish().is_none(), "caso {}", case.label),
             }
         }
-
-        assert_eq!(probed, 1, "a target-reaching result must not probe further");
-        let winner = selection.finish().expect("target-reaching result kept");
-        assert_eq!(winner.provider, "Apple Music");
-    }
-
-    #[test]
-    fn exhaustion_keeps_the_highest_level_seen() {
-        let mut selection = SequentialSelection::new("word");
-
-        assert_eq!(
-            selection.offer(candidate(
-                SyncLevel::Plain,
-                fixture_plain_resolution("Tekstowo")
-            )),
-            SelectionOutcome::Continue
-        );
-        assert_eq!(
-            selection.offer(candidate(
-                SyncLevel::Line,
-                fixture_line_synced_resolution("LRCLIB")
-            )),
-            SelectionOutcome::Continue
-        );
-        assert_eq!(
-            selection.offer(candidate(
-                SyncLevel::Plain,
-                fixture_plain_resolution("Musixmatch")
-            )),
-            SelectionOutcome::Continue,
-            "a lower result never replaces the best one"
-        );
-
-        assert_eq!(selection.best_level(), Some(SyncLevel::Line));
-        let winner = selection.finish().expect("best below target is kept");
-        assert_eq!(winner.provider, "LRCLIB");
-        assert_eq!(winner.sync_type, LyricsSyncType::LineSynced);
-    }
-
-    #[test]
-    fn failed_probes_do_not_abort_the_cascade() {
-        let mut selection = SequentialSelection::new("word");
-
-        for _ in 0..3 {
-            assert_eq!(
-                selection.offer(SourceOutcome::NoCandidate),
-                SelectionOutcome::Continue
-            );
-        }
-
-        assert_eq!(
-            selection.offer(candidate(
-                SyncLevel::Line,
-                fixture_line_synced_resolution("LRCLIB")
-            )),
-            SelectionOutcome::Continue
-        );
-        assert_eq!(
-            selection.offer(candidate(
-                SyncLevel::Word,
-                fixture_word_synced_resolution("Spotify")
-            )),
-            SelectionOutcome::Stop
-        );
-
-        assert_eq!(
-            selection
-                .finish()
-                .expect("word after failures wins")
-                .provider,
-            "Spotify"
-        );
-    }
-
-    #[test]
-    fn all_probes_failing_yields_no_candidate() {
-        let mut selection: SequentialSelection<crate::LyricsResolution> =
-            SequentialSelection::new("word");
-        for _ in 0..4 {
-            assert_eq!(
-                selection.offer(SourceOutcome::NoCandidate),
-                SelectionOutcome::Continue
-            );
-        }
-        assert_eq!(selection.best_level(), None);
-        assert!(selection.finish().is_none());
     }
 
     #[test]

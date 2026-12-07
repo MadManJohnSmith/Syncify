@@ -178,29 +178,28 @@ fn test_extract_dimensions_png() {
 
 #[test]
 fn test_extract_dimensions_jpeg() {
-    let jpeg_sof0 = create_synthetic_jpeg_sof0(640, 480);
-    assert_eq!(extract_image_dimensions(&jpeg_sof0), (640, 480));
-
-    let jpeg_sof2 = create_synthetic_jpeg_sof2(1024, 768);
-    assert_eq!(extract_image_dimensions(&jpeg_sof2), (1024, 768));
+    // (payload, dimensiones esperadas): SOF0 y SOF2 son ambos JPEG válidos.
+    let cases = [
+        (create_synthetic_jpeg_sof0(640, 480), (640, 480)),
+        (create_synthetic_jpeg_sof2(1024, 768), (1024, 768)),
+    ];
+    for (bytes, expected) in cases {
+        assert_eq!(extract_image_dimensions(&bytes), expected);
+    }
 }
 
 #[test]
 fn test_extract_dimensions_webp() {
-    // 1. Animated WebP via VP8X chunk
-    let anim_webp = create_synthetic_animated_webp(500, 500, 3);
-    assert_eq!(extract_image_dimensions(&anim_webp), (500, 500));
-
-    let anim_rect = create_synthetic_animated_webp(640, 360, 2);
-    assert_eq!(extract_image_dimensions(&anim_rect), (640, 360));
-
-    // 2. Lossy VP8 keyframe
-    let vp8_lossy = create_synthetic_vp8_lossy(320, 240);
-    assert_eq!(extract_image_dimensions(&vp8_lossy), (320, 240));
-
-    // 3. Lossless VP8L
-    let vp8l_lossless = create_synthetic_vp8l_lossless(400, 300);
-    assert_eq!(extract_image_dimensions(&vp8l_lossless), (400, 300));
+    // (payload, dimensiones esperadas): VP8X animado, VP8 lossy y VP8L lossless.
+    let cases = [
+        (create_synthetic_animated_webp(500, 500, 3), (500, 500)),
+        (create_synthetic_animated_webp(640, 360, 2), (640, 360)),
+        (create_synthetic_vp8_lossy(320, 240), (320, 240)),
+        (create_synthetic_vp8l_lossless(400, 300), (400, 300)),
+    ];
+    for (bytes, expected) in cases {
+        assert_eq!(extract_image_dimensions(&bytes), expected);
+    }
 }
 
 #[test]

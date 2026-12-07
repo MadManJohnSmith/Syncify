@@ -47,59 +47,43 @@ fn test_dash_manifest_large_repeat_count_fails_immediately() {
 }
 
 #[test]
-fn test_dash_manifest_overflow_u32_saturating_fails_safely() {
-    // Arithmetic overflow attempt with r="4294967295" (u32::MAX)
-    let json_payload = make_dash_json(r#"<S d="96000" r="4294967295" />"#);
-    let result = parse_tidal_playback_manifest(&json_payload, "HI_RES_LOSSLESS");
-
-    assert!(result.is_err(), "Manifest with r=u32::MAX must fail");
-    let err_msg = result.err().unwrap().to_string();
-    assert!(
-        err_msg.contains("ManifestSegmentLimitExceeded"),
-        "Error must contain ManifestSegmentLimitExceeded without arithmetic panic, got: {}",
-        err_msg
-    );
-}
-
-#[test]
-fn test_dash_manifest_multi_element_cumulative_overflow_fails() {
-    // Cumulative overflow across multiple <S> tags: 251 + 251 = 502 segments (> 500)
-    let json_payload = make_dash_json(
-        r#"
+fn test_dash_manifest_segment_limit_cases() {
+    // (caso, timeline, mensaje de rechazo, mensaje del límite)
+    let cases = [
+        (
+            "u32::MAX saturado",
+            r#"<S d="96000" r="4294967295" />"#,
+            "Manifest with r=u32::MAX must fail",
+            "Error must contain ManifestSegmentLimitExceeded without arithmetic panic",
+        ),
+        (
+            "acumulado en varios <S>",
+            r#"
         <S d="96000" r="250" />
         <S d="96000" r="250" />
     "#,
-    );
-    let result = parse_tidal_playback_manifest(&json_payload, "HI_RES_LOSSLESS");
+            "Manifest with 502 total segments must fail",
+            "Cumulative segments exceeding limit must fail with ManifestSegmentLimitExceeded",
+        ),
+        (
+            "frontera 501",
+            r#"<S d="96000" r="500" />"#,
+            "Manifest with 501 segments must be rejected",
+            "Boundary + 1 must fail with ManifestSegmentLimitExceeded",
+        ),
+    ];
 
-    assert!(
-        result.is_err(),
-        "Manifest with 502 total segments must fail"
-    );
-    let err_msg = result.err().unwrap().to_string();
-    assert!(
-        err_msg.contains("ManifestSegmentLimitExceeded"),
-        "Cumulative segments exceeding limit must fail with ManifestSegmentLimitExceeded, got: {}",
-        err_msg
-    );
-}
+    for (label, timeline, reject_message, limit_message) in cases {
+        let json_payload = make_dash_json(timeline);
+        let result = parse_tidal_playback_manifest(&json_payload, "HI_RES_LOSSLESS");
 
-#[test]
-fn test_dash_manifest_boundary_501_fails() {
-    // r="500" produces 501 segments -> exceeds 500
-    let json_payload = make_dash_json(r#"<S d="96000" r="500" />"#);
-    let result = parse_tidal_playback_manifest(&json_payload, "HI_RES_LOSSLESS");
-
-    assert!(
-        result.is_err(),
-        "Manifest with 501 segments must be rejected"
-    );
-    let err_msg = result.err().unwrap().to_string();
-    assert!(
-        err_msg.contains("ManifestSegmentLimitExceeded"),
-        "Boundary + 1 must fail with ManifestSegmentLimitExceeded, got: {}",
-        err_msg
-    );
+        assert!(result.is_err(), "{reject_message} ({label})");
+        let err_msg = result.err().unwrap().to_string();
+        assert!(
+            err_msg.contains("ManifestSegmentLimitExceeded"),
+            "{limit_message}, got: {err_msg} ({label})"
+        );
+    }
 }
 
 #[test]

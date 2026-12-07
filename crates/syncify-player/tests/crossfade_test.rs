@@ -41,7 +41,12 @@ fn cosine(frames: usize) -> Vec<f32> {
 }
 
 #[test]
-fn curve_is_equal_power_with_unity_endpoints() {
+fn curve_is_equal_power_and_clamps_progress_outside_the_unit_interval() {
+    // Casos de borde: fuera de [0, 1] la curva se recorta a los extremos.
+    for (progress, clamped) in [(-1.0_f32, 0.0_f32), (2.0, 1.0)] {
+        assert_eq!(mix_gains(progress), mix_gains(clamped), "p={progress}");
+    }
+
     assert_eq!(mix_gains(0.0), (1.0, 0.0));
     let (out, inc) = mix_gains(1.0);
     assert!(out.abs() < 1e-7);
@@ -63,12 +68,6 @@ fn curve_is_equal_power_with_unity_endpoints() {
         assert!(inc >= previous, "la entrante debe crecer en p={progress}");
         previous = inc;
     }
-}
-
-#[test]
-fn curve_clamps_progress_outside_the_unit_interval() {
-    assert_eq!(mix_gains(-1.0), mix_gains(0.0));
-    assert_eq!(mix_gains(2.0), mix_gains(1.0));
 }
 
 #[test]
@@ -151,38 +150,99 @@ fn blend_peak_never_exceeds_the_limiter_ceiling() {
 }
 
 #[test]
-fn limiter_couples_channels_and_releases_toward_unity() {
-    let mut limiter = PeakLimiter::new(RATE);
-    let mut frame = [2.0, 0.5];
-    limiter.process_frame(&mut frame);
-
-    // La misma ganancia reduce ambos canales: la proporción (imagen estéreo)
-    // se conserva y el pico queda exactamente en el techo.
-    assert!((frame[0] - LIMITER_CEILING).abs() < 1e-6);
-    assert!((frame[1] - 0.5 * LIMITER_CEILING / 2.0).abs() < 1e-6);
-    assert!((limiter.gain() - LIMITER_CEILING / 2.0).abs() < 1e-6);
-
-    // Un segundo de frames suaves a 1000 Hz lleva el release a ~1.0.
-    for _ in 0..RATE {
-        let mut quiet = [0.1, 0.1];
-        limiter.process_frame(&mut quiet);
+fn limiter_holds_the_ceiling_and_releases_toward_unity() {
+    struct Case {
+        label: &'static str,
+        frames: Vec<[f32; 2]>,
+        check_each_frame_under_ceiling: bool,
+        first_frame: Option<([f32; 2], f32)>,
+        release_frames: Option<usize>,
+        final_gain: (f32, f32),
     }
-    assert!(limiter.gain() > 0.999, "ganancia {}", limiter.gain());
-    assert!((limiter.gain() - 1.0).abs() < 1e-3);
-}
 
-#[test]
-fn limiter_holds_the_ceiling_on_sustained_peaks() {
-    let mut limiter = PeakLimiter::new(RATE);
-    // Un tono sostenido por encima del techo no puede colarse por el release:
-    // cada frame se limita con la ganancia que exige su propio pico.
-    for _ in 0..RATE {
-        let mut frame = [1.5, 0.75];
-        limiter.process_frame(&mut frame);
-        assert!(frame[0].abs() <= LIMITER_CEILING + 1e-6);
-        assert!(frame[1].abs() <= LIMITER_CEILING + 1e-6);
+    let cases = vec![
+        Case {
+            label: "acopla canales y libera hacia la unidad",
+            frames: vec![[2.0, 0.5]],
+            check_each_frame_under_ceiling: false,
+            first_frame: Some((
+                [LIMITER_CEILING, 0.5 * LIMITER_CEILING / 2.0],
+                LIMITER_CEILING / 2.0,
+            )),
+            release_frames: Some(RATE as usize),
+            final_gain: (1.0, 1e-3),
+        },
+        Case {
+            label: "mantiene el techo en picos sostenidos",
+            frames: vec![[1.5, 0.75]; RATE as usize],
+            check_each_frame_under_ceiling: true,
+            first_frame: None,
+            release_frames: None,
+            final_gain: (LIMITER_CEILING / 1.5, 1e-6),
+        },
+    ];
+
+    for case in cases {
+        let mut limiter = PeakLimiter::new(RATE);
+        let mut last = [0.0; 2];
+        for frame in &case.frames {
+            let mut frame = *frame;
+            limiter.process_frame(&mut frame);
+            if case.check_each_frame_under_ceiling {
+                assert!(
+                    frame[0].abs() <= LIMITER_CEILING + 1e-6,
+                    "caso {}: canal 0",
+                    case.label
+                );
+                assert!(
+                    frame[1].abs() <= LIMITER_CEILING + 1e-6,
+                    "caso {}: canal 1",
+                    case.label
+                );
+            }
+            last = frame;
+        }
+
+        if let Some((expected_frame, expected_gain)) = case.first_frame {
+            assert!(
+                (last[0] - expected_frame[0]).abs() < 1e-6,
+                "caso {}: canal 0",
+                case.label
+            );
+            assert!(
+                (last[1] - expected_frame[1]).abs() < 1e-6,
+                "caso {}: canal 1",
+                case.label
+            );
+            assert!(
+                (limiter.gain() - expected_gain).abs() < 1e-6,
+                "caso {}: ganancia {}",
+                case.label,
+                limiter.gain()
+            );
+        }
+
+        if let Some(quiet_frames) = case.release_frames {
+            for _ in 0..quiet_frames {
+                let mut quiet = [0.1, 0.1];
+                limiter.process_frame(&mut quiet);
+            }
+            assert!(
+                limiter.gain() > 0.999,
+                "caso {}: ganancia {}",
+                case.label,
+                limiter.gain()
+            );
+        }
+
+        let (expected_gain, tolerance) = case.final_gain;
+        assert!(
+            (limiter.gain() - expected_gain).abs() < tolerance,
+            "caso {}: ganancia {}",
+            case.label,
+            limiter.gain()
+        );
     }
-    assert!((limiter.gain() - LIMITER_CEILING / 1.5).abs() < 1e-6);
 }
 
 #[test]
@@ -278,35 +338,110 @@ fn cancelled_blend_plays_only_the_incoming_track() {
 }
 
 #[test]
-fn cut_source_is_transparent_until_a_cut_is_armed() {
-    let samples: Vec<f32> = (0..10).map(|i| i as f32).collect();
-    let source = CutSource::new(mono(samples.clone()));
-    let handle = source.handle();
-    assert_eq!(handle.cut_frame(), None);
-    assert_eq!(source.total_duration(), Some(Duration::from_millis(10)));
-    assert_eq!(collect(source), samples);
-    assert_eq!(handle.emitted_frames(), 10);
-}
+fn cut_source_follows_the_armed_interactions() {
+    enum Op {
+        Next(f32),
+        CutAt(Duration),
+        CutAtFrames(u64),
+        Clear,
+        Seek(Duration),
+    }
 
-#[test]
-fn cut_source_ends_at_the_armed_frame_and_reports_the_new_duration() {
-    let samples: Vec<f32> = (0..10).map(|i| i as f32).collect();
-    let mut source = CutSource::new(mono(samples.clone()));
-    let handle = source.handle();
-    assert_eq!(source.next(), Some(0.0));
-    handle.cut_at(handle.frames_for(Duration::from_millis(6)));
-    assert_eq!(source.total_duration(), Some(Duration::from_millis(6)));
-    assert_eq!(collect(source), samples[1..6].to_vec());
+    struct Case {
+        label: &'static str,
+        ops: Vec<Op>,
+        initial_cut_frame: Option<Option<u64>>,
+        expected_duration: Duration,
+        expected_emitted: Option<(u64, bool)>,
+        expected_remaining: Vec<f32>,
+    }
 
-    // Retirar el corte devuelve la duración real.
-    let mut source = CutSource::new(mono(samples.clone()));
-    let handle = source.handle();
-    handle.cut_at(3);
-    handle.clear();
-    assert_eq!(source.total_duration(), Some(Duration::from_millis(10)));
-    source.try_seek(Duration::from_millis(4)).expect("seek");
-    assert_eq!(handle.emitted_frames(), 4);
-    assert_eq!(collect(source), samples[4..].to_vec());
+    let samples: Vec<f32> = (0..10).map(|i| i as f32).collect();
+    let cases = vec![
+        Case {
+            label: "sin corte es transparente",
+            ops: vec![],
+            initial_cut_frame: Some(None),
+            expected_duration: Duration::from_millis(10),
+            expected_emitted: Some((10, true)),
+            expected_remaining: samples.clone(),
+        },
+        Case {
+            label: "corta en el frame armado",
+            ops: vec![Op::Next(0.0), Op::CutAt(Duration::from_millis(6))],
+            initial_cut_frame: None,
+            expected_duration: Duration::from_millis(6),
+            expected_emitted: None,
+            expected_remaining: samples[1..6].to_vec(),
+        },
+        Case {
+            label: "retirar el corte y buscar",
+            ops: vec![
+                Op::CutAtFrames(3),
+                Op::Clear,
+                Op::Seek(Duration::from_millis(4)),
+            ],
+            initial_cut_frame: None,
+            expected_duration: Duration::from_millis(10),
+            expected_emitted: Some((4, false)),
+            expected_remaining: samples[4..].to_vec(),
+        },
+    ];
+
+    for case in cases {
+        let mut source = CutSource::new(mono(samples.clone()));
+        let handle = source.handle();
+
+        if let Some(cut_frame) = case.initial_cut_frame {
+            assert_eq!(handle.cut_frame(), cut_frame, "caso {}", case.label);
+            assert_eq!(
+                source.total_duration(),
+                Some(case.expected_duration),
+                "caso {}",
+                case.label
+            );
+        }
+
+        for op in case.ops {
+            match op {
+                Op::Next(expected) => {
+                    assert_eq!(source.next(), Some(expected), "caso {}", case.label);
+                }
+                Op::CutAt(position) => handle.cut_at(handle.frames_for(position)),
+                Op::CutAtFrames(frame) => handle.cut_at(frame),
+                Op::Clear => handle.clear(),
+                Op::Seek(position) => source.try_seek(position).expect("seek"),
+            }
+        }
+
+        if case.initial_cut_frame.is_none() {
+            assert_eq!(
+                source.total_duration(),
+                Some(case.expected_duration),
+                "caso {}",
+                case.label
+            );
+        }
+
+        if let Some((emitted, after_collect)) = case.expected_emitted {
+            if !after_collect {
+                assert_eq!(handle.emitted_frames(), emitted, "caso {}", case.label);
+            }
+        }
+
+        assert_eq!(
+            collect(source),
+            case.expected_remaining,
+            "caso {}",
+            case.label
+        );
+
+        if let Some((emitted, after_collect)) = case.expected_emitted {
+            if after_collect {
+                assert_eq!(handle.emitted_frames(), emitted, "caso {}", case.label);
+            }
+        }
+    }
 }
 
 #[test]

@@ -322,57 +322,42 @@ fn test_unrelated_flac_tags_preserved_during_lyrics_embed() {
 }
 
 #[test]
-fn test_flac_non_flac_arbitrary_binary_rejected() {
-    let path = std::env::temp_dir().join(format!(
-        "syncify_backend_non_flac_{}.flac",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::write(&path, b"RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00").unwrap();
+fn test_flac_invalid_payloads_rejected() {
+    let cases: &[(&str, &[u8], &str)] = &[
+        (
+            "non_flac",
+            b"RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00",
+            "Non-FLAC binary must be rejected",
+        ),
+        ("truncated", b"fLaC", "Truncated FLAC must be rejected"),
+    ];
 
-    let resolution = LyricsResolution::new_resolved(
-        "LRCLIB",
-        "lrclib.net",
-        LyricsSyncType::LineSynced,
-        Some("[00:10.00]Hello".to_string()),
-        Some("Hello".to_string()),
-        vec![],
-        false,
-        "lrclib.net",
-    );
+    for (label, payload, message) in cases {
+        let path = std::env::temp_dir().join(format!(
+            "syncify_backend_invalid_{}_{}.flac",
+            label,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::write(&path, payload).unwrap();
 
-    let res = validate_and_embed_flac_lyrics(&path, &resolution);
-    let _ = std::fs::remove_file(&path);
-    assert!(res.is_err(), "Non-FLAC binary must be rejected");
-}
+        let resolution = LyricsResolution::new_resolved(
+            "LRCLIB",
+            "lrclib.net",
+            LyricsSyncType::LineSynced,
+            Some("[00:10.00]Hello".to_string()),
+            Some("Hello".to_string()),
+            vec![],
+            false,
+            "lrclib.net",
+        );
 
-#[test]
-fn test_flac_truncated_flac_header_rejected() {
-    let path = std::env::temp_dir().join(format!(
-        "syncify_backend_truncated_{}.flac",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::write(&path, b"fLaC").unwrap();
-
-    let resolution = LyricsResolution::new_resolved(
-        "LRCLIB",
-        "lrclib.net",
-        LyricsSyncType::LineSynced,
-        Some("[00:10.00]Hello".to_string()),
-        Some("Hello".to_string()),
-        vec![],
-        false,
-        "lrclib.net",
-    );
-
-    let res = validate_and_embed_flac_lyrics(&path, &resolution);
-    let _ = std::fs::remove_file(&path);
-    assert!(res.is_err(), "Truncated FLAC must be rejected");
+        let res = validate_and_embed_flac_lyrics(&path, &resolution);
+        let _ = std::fs::remove_file(&path);
+        assert!(res.is_err(), "{message} ({label})");
+    }
 }
 
 #[test]
@@ -889,56 +874,100 @@ fn fake_native_json(subtitles: &str, lyrics: &str) -> serde_json::Value {
 }
 
 #[test]
-fn tidal_native_payload_parses_line_synced_subtitles() {
-    let payload = fake_native_json(
-        "[00:10.00]I wish you could swim\n[00:12.50]Like dolphins can swim",
-        "I wish you could swim\nLike dolphins can swim",
-    );
-    let candidate = crate::native::parse_tidal_native_payload(&payload)
-        .expect("las subtitles sincronizadas producen un candidato");
+fn tidal_native_payload_parsing_by_shape() {
+    struct Case {
+        label: &'static str,
+        subtitles: &'static str,
+        lyrics: &'static str,
+        sync_type: &'static str,
+        lines: usize,
+        first_start_ms: Option<i64>,
+        elrc_contains: Option<&'static str>,
+        elrc_is_none: bool,
+        plain_lyrics: Option<&'static str>,
+        check_provider: bool,
+    }
 
-    assert_eq!(candidate.provider, "Tidal");
-    assert_eq!(candidate.source, "tidal_native");
-    assert_eq!(candidate.sync_type, "LINE_SYNCED");
-    assert_eq!(candidate.lines.len(), 2);
-    assert_eq!(candidate.lines[0].start_time_ms, 10_000);
-    assert_eq!(
-        candidate.plain_lyrics.as_deref(),
-        Some("I wish you could swim\nLike dolphins can swim"),
-        "la copia plana conserva el texto de la versión sincronizada"
-    );
-    assert!(candidate.elrc_content.is_none());
-}
+    let cases = [
+        Case {
+            label: "line",
+            subtitles: "[00:10.00]I wish you could swim\n[00:12.50]Like dolphins can swim",
+            lyrics: "I wish you could swim\nLike dolphins can swim",
+            sync_type: "LINE_SYNCED",
+            lines: 2,
+            first_start_ms: Some(10_000),
+            elrc_contains: None,
+            elrc_is_none: true,
+            plain_lyrics: Some("I wish you could swim\nLike dolphins can swim"),
+            check_provider: true,
+        },
+        Case {
+            label: "word",
+            subtitles:
+                "[00:10.00] <00:10.00>I <00:10.50>wish <00:11.00>you <00:11.50>could <00:12.00>swim",
+            lyrics: "",
+            sync_type: "WORD_SYNCED",
+            lines: 1,
+            first_start_ms: None,
+            elrc_contains: Some("<00:10.50>"),
+            elrc_is_none: false,
+            plain_lyrics: None,
+            check_provider: false,
+        },
+        Case {
+            label: "plain",
+            subtitles: "",
+            lyrics: "I wish you could swim\nLike dolphins can swim",
+            sync_type: "PLAIN",
+            lines: 0,
+            first_start_ms: None,
+            elrc_contains: None,
+            elrc_is_none: false,
+            plain_lyrics: Some("I wish you could swim\nLike dolphins can swim"),
+            check_provider: false,
+        },
+    ];
 
-#[test]
-fn tidal_native_payload_keeps_word_level_elrc() {
-    let payload = fake_native_json(
-        "[00:10.00] <00:10.00>I <00:10.50>wish <00:11.00>you <00:11.50>could <00:12.00>swim",
-        "",
-    );
-    let candidate = crate::native::parse_tidal_native_payload(&payload)
-        .expect("una línea con tiempos de palabra produce candidato");
+    for case in cases {
+        let payload = fake_native_json(case.subtitles, case.lyrics);
+        let candidate = crate::native::parse_tidal_native_payload(&payload)
+            .unwrap_or_else(|| panic!("el payload {} produce candidato", case.label));
 
-    assert_eq!(candidate.sync_type, "WORD_SYNCED");
-    assert!(candidate
-        .elrc_content
-        .as_deref()
-        .is_some_and(|elrc| elrc.contains("<00:10.50>")));
-    assert_eq!(candidate.lines.len(), 1);
-}
-
-#[test]
-fn tidal_native_payload_without_timestamps_stays_plain() {
-    let payload = fake_native_json("", "I wish you could swim\nLike dolphins can swim");
-    let candidate = crate::native::parse_tidal_native_payload(&payload)
-        .expect("un payload de solo texto sigue siendo una versión válida");
-
-    assert_eq!(candidate.sync_type, "PLAIN");
-    assert!(candidate.lines.is_empty());
-    assert_eq!(
-        candidate.plain_lyrics.as_deref(),
-        Some("I wish you could swim\nLike dolphins can swim")
-    );
+        if case.check_provider {
+            assert_eq!(candidate.provider, "Tidal", "caso {}", case.label);
+            assert_eq!(candidate.source, "tidal_native", "caso {}", case.label);
+        }
+        assert_eq!(candidate.sync_type, case.sync_type, "caso {}", case.label);
+        assert_eq!(candidate.lines.len(), case.lines, "caso {}", case.label);
+        if let Some(start) = case.first_start_ms {
+            assert_eq!(
+                candidate.lines[0].start_time_ms, start,
+                "caso {}",
+                case.label
+            );
+        }
+        if case.elrc_is_none {
+            assert!(candidate.elrc_content.is_none(), "caso {}", case.label);
+        }
+        if let Some(fragment) = case.elrc_contains {
+            assert!(
+                candidate
+                    .elrc_content
+                    .as_deref()
+                    .is_some_and(|elrc| elrc.contains(fragment)),
+                "caso {}: el ELRC conserva los tiempos de palabra",
+                case.label
+            );
+        }
+        if let Some(plain) = case.plain_lyrics {
+            assert_eq!(
+                candidate.plain_lyrics.as_deref(),
+                Some(plain),
+                "caso {}: la copia plana esperada",
+                case.label
+            );
+        }
+    }
 }
 
 #[test]
@@ -968,123 +997,115 @@ fn competing_service(
 }
 
 #[test]
-fn native_word_synced_beats_generic_line_synced_and_generates_sidecar() {
+fn native_candidate_competes_with_generic_source_by_case() {
+    struct Case {
+        label: &'static str,
+        min_sync_level: &'static str,
+        preferred_language: &'static str,
+        subtitles: &'static str,
+        lyrics: &'static str,
+        seed_sidecar: bool,
+        expected_provider: &'static str,
+        expected_sync: LyricsSyncType,
+        expected_sidecar_contains: Option<&'static str>,
+    }
+
+    let cases = [
+        Case {
+            label: "word gana",
+            min_sync_level: "line",
+            preferred_language: "original",
+            subtitles:
+                "[00:10.00] <00:10.00>I <00:10.50>wish <00:11.00>you <00:11.50>could <00:12.00>swim",
+            lyrics: "",
+            seed_sidecar: true,
+            expected_provider: "Tidal",
+            expected_sync: LyricsSyncType::KaraokeWordSynced,
+            expected_sidecar_contains: Some("<00:10.50>"),
+        },
+        Case {
+            label: "empate conserva genérico",
+            min_sync_level: "line",
+            preferred_language: "original",
+            subtitles: "[00:10.00]I wish you could swim\n[00:12.50]Like dolphins can swim",
+            lyrics: "",
+            seed_sidecar: true,
+            expected_provider: "LRCLIB",
+            expected_sync: LyricsSyncType::LineSynced,
+            expected_sidecar_contains: None,
+        },
+        Case {
+            label: "plain no degrada",
+            min_sync_level: "line",
+            preferred_language: "original",
+            subtitles: "",
+            lyrics: "I wish you could swim\nLike dolphins can swim",
+            seed_sidecar: true,
+            expected_provider: "LRCLIB",
+            expected_sync: LyricsSyncType::LineSynced,
+            expected_sidecar_contains: None,
+        },
+        Case {
+            label: "idioma rechaza",
+            min_sync_level: "line",
+            preferred_language: "es",
+            subtitles:
+                "[00:10.00] <00:10.00>I <00:10.50>wish <00:11.00>you <00:11.50>could <00:12.00>swim",
+            lyrics: "",
+            seed_sidecar: false,
+            expected_provider: "LRCLIB",
+            expected_sync: LyricsSyncType::LineSynced,
+            expected_sidecar_contains: None,
+        },
+    ];
+
     let _guard = IDENTITY_CACHE_TEST_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     futures::executor::block_on(async {
-        crate::cache::clear_lyrics_cache();
-        let service = competing_service("line", "original");
-        crate::cache::set_cached_lyrics(
-            "Artist X",
-            "Song Y",
-            Some("Album Z"),
-            fixture_generic_line_resolution(),
-            fixture_generic_line_resolution().generate_sidecar_lrc(),
-        );
+        for case in cases {
+            crate::cache::clear_lyrics_cache();
+            let service = competing_service(case.min_sync_level, case.preferred_language);
+            crate::cache::set_cached_lyrics(
+                "Artist X",
+                "Song Y",
+                Some("Album Z"),
+                fixture_generic_line_resolution(),
+                if case.seed_sidecar {
+                    fixture_generic_line_resolution().generate_sidecar_lrc()
+                } else {
+                    None
+                },
+            );
 
-        let native = fake_tidal_native_gateway(&fake_native_json(
-            "[00:10.00] <00:10.00>I <00:10.50>wish <00:11.00>you <00:11.50>could <00:12.00>swim",
-            "",
-        ))
-        .await;
+            let native =
+                fake_tidal_native_gateway(&fake_native_json(case.subtitles, case.lyrics)).await;
 
-        let (winner, sidecar) = service
-            .resolve_lyrics_and_sidecar_competing(
-                "artist x",
-                "song y",
-                Some("album z"),
-                180.0,
-                native,
-            )
-            .await
-            .expect("competición resuelta");
+            let (winner, sidecar) = service
+                .resolve_lyrics_and_sidecar_competing(
+                    "artist x",
+                    "song y",
+                    Some("album z"),
+                    180.0,
+                    native,
+                )
+                .await
+                .expect("competición resuelta");
 
-        assert_eq!(winner.provider, "Tidal");
-        assert_eq!(winner.sync_type, LyricsSyncType::KaraokeWordSynced);
-        assert!(
-            sidecar.is_some_and(|lrc| lrc.contains("<00:10.50>")),
-            "el sidecar se genera del ganador nativo, no del genérico"
-        );
-    });
-}
-
-#[test]
-fn native_tie_keeps_the_generic_source() {
-    let _guard = IDENTITY_CACHE_TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    futures::executor::block_on(async {
-        crate::cache::clear_lyrics_cache();
-        let service = competing_service("line", "original");
-        crate::cache::set_cached_lyrics(
-            "Artist X",
-            "Song Y",
-            Some("Album Z"),
-            fixture_generic_line_resolution(),
-            fixture_generic_line_resolution().generate_sidecar_lrc(),
-        );
-
-        let native = fake_tidal_native_gateway(&fake_native_json(
-            "[00:10.00]I wish you could swim\n[00:12.50]Like dolphins can swim",
-            "",
-        ))
-        .await;
-
-        let (winner, _) = service
-            .resolve_lyrics_and_sidecar_competing(
-                "artist x",
-                "song y",
-                Some("album z"),
-                180.0,
-                native,
-            )
-            .await
-            .expect("competición resuelta");
-
-        assert_eq!(
-            winner.provider, "LRCLIB",
-            "un empate no desbanca a la fuente genérica (prioridad de fuente)"
-        );
-        assert_eq!(winner.sync_type, LyricsSyncType::LineSynced);
-    });
-}
-
-#[test]
-fn native_plain_never_degrades_the_generic_level() {
-    let _guard = IDENTITY_CACHE_TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    futures::executor::block_on(async {
-        crate::cache::clear_lyrics_cache();
-        let service = competing_service("line", "original");
-        crate::cache::set_cached_lyrics(
-            "Artist X",
-            "Song Y",
-            Some("Album Z"),
-            fixture_generic_line_resolution(),
-            fixture_generic_line_resolution().generate_sidecar_lrc(),
-        );
-
-        let native = fake_tidal_native_gateway(&fake_native_json(
-            "",
-            "I wish you could swim\nLike dolphins can swim",
-        ))
-        .await;
-
-        let (winner, _) = service
-            .resolve_lyrics_and_sidecar_competing(
-                "artist x",
-                "song y",
-                Some("album z"),
-                180.0,
-                native,
-            )
-            .await
-            .expect("competición resuelta");
-
-        assert_eq!(winner.provider, "LRCLIB");
-        assert_eq!(winner.sync_type, LyricsSyncType::LineSynced);
+            assert_eq!(
+                winner.provider, case.expected_provider,
+                "caso {}",
+                case.label
+            );
+            assert_eq!(winner.sync_type, case.expected_sync, "caso {}", case.label);
+            if let Some(fragment) = case.expected_sidecar_contains {
+                assert!(
+                    sidecar.is_some_and(|lrc| lrc.contains(fragment)),
+                    "caso {}: el sidecar se genera del ganador nativo, no del genérico",
+                    case.label
+                );
+            }
+        }
     });
 }
 
@@ -1123,46 +1144,6 @@ fn without_a_native_candidate_the_generic_result_is_unchanged() {
         assert_eq!(plain_call, generic);
         assert_eq!(competing_call, plain_call);
         assert_eq!(competing_sidecar, plain_sidecar);
-    });
-}
-
-#[test]
-fn native_rejected_by_the_language_policy_falls_back_to_generic() {
-    let _guard = IDENTITY_CACHE_TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    futures::executor::block_on(async {
-        crate::cache::clear_lyrics_cache();
-        let service = competing_service("line", "es");
-        crate::cache::set_cached_lyrics(
-            "Artist X",
-            "Song Y",
-            Some("Album Z"),
-            fixture_generic_line_resolution(),
-            None,
-        );
-
-        // Inglés con objetivo español: el candidato nativo cae por idioma,
-        // igual que caería una Fuente en la cascada.
-        let native = fake_tidal_native_gateway(&fake_native_json(
-            "[00:10.00] <00:10.00>I <00:10.50>wish <00:11.00>you <00:11.50>could <00:12.00>swim",
-            "",
-        ))
-        .await;
-
-        let (winner, _) = service
-            .resolve_lyrics_and_sidecar_competing(
-                "artist x",
-                "song y",
-                Some("album z"),
-                180.0,
-                native,
-            )
-            .await
-            .expect("competición resuelta");
-
-        assert_eq!(winner.provider, "LRCLIB");
-        assert_eq!(winner.sync_type, LyricsSyncType::LineSynced);
     });
 }
 

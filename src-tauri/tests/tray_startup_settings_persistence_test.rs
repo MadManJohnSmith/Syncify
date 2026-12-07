@@ -36,29 +36,40 @@ async fn save(pool: &sqlx::SqlitePool, key: &str, value: &str) {
 }
 
 #[tokio::test]
-async fn a_saved_false_is_not_confused_with_a_missing_key() {
-    let pool = setup_test_db().await;
-    save(&pool, "close_to_tray", "false").await;
-    save(&pool, "start_on_boot", "false").await;
+async fn tray_settings_persist_explicit_values_and_fall_back_on_garbage() {
+    // (caso, close_to_tray guardado, start_on_boot guardado, close esperado, start esperado)
+    let cases: [(&str, Option<&str>, Option<&str>, bool, Option<bool>); 3] = [
+        ("clave ausente", None, None, true, None),
+        (
+            "false explícito",
+            Some("false"),
+            Some("false"),
+            false,
+            Some(false),
+        ),
+        ("valor basura", Some("maybe"), None, true, None),
+    ];
 
-    let settings = load_tray_settings(&pool).await;
+    for (label, close_to_tray, start_on_boot, expected_close, expected_start) in cases {
+        let pool = setup_test_db().await;
+        if let Some(value) = close_to_tray {
+            save(&pool, "close_to_tray", value).await;
+        }
+        if let Some(value) = start_on_boot {
+            save(&pool, "start_on_boot", value).await;
+        }
 
-    assert!(
-        !settings.close_to_tray,
-        "an explicit false must win over the default true"
-    );
-    assert!(!settings.start_on_boot);
-}
+        let settings = load_tray_settings(&pool).await;
 
-#[tokio::test]
-async fn unrecognised_values_fall_back_instead_of_silently_disabling() {
-    let pool = setup_test_db().await;
-    save(&pool, "close_to_tray", "maybe").await;
-
-    let settings = load_tray_settings(&pool).await;
-
-    assert!(
-        settings.close_to_tray,
-        "an unparsable value must not silently hide the window behind the tray"
-    );
+        assert_eq!(
+            settings.close_to_tray, expected_close,
+            "caso {label}: close_to_tray"
+        );
+        if let Some(expected) = expected_start {
+            assert_eq!(
+                settings.start_on_boot, expected,
+                "caso {label}: start_on_boot"
+            );
+        }
+    }
 }
