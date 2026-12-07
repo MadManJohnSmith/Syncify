@@ -110,8 +110,10 @@ async fn test_mp4_multidisc_boxset_disk_atom_and_trkn_atom() {
     let m4a_path = temp_dir.join("test_multidisc.m4a");
 
     if !create_test_mp4_file(&m4a_path).await {
-        eprintln!("ffmpeg not available or failed to create test M4A; skipping MP4 test");
-        return;
+        panic!(
+            "ffmpeg no disponible o no pudo crear el M4A de prueba: el test MP4 no puede \
+             pasar sin su fixture"
+        );
     }
 
     let meta = Mp4Metadata {
@@ -157,8 +159,10 @@ async fn test_mp4_acoustid_and_musicbrainz_artistid_freeform_atoms() {
     let m4a_path = temp_dir.join("test_acoustid_identity.m4a");
 
     if !create_test_mp4_file(&m4a_path).await {
-        eprintln!("ffmpeg not available or failed to create test M4A; skipping MP4 test");
-        return;
+        panic!(
+            "ffmpeg no disponible o no pudo crear el M4A de prueba: el test MP4 no puede \
+             pasar sin su fixture"
+        );
     }
 
     let meta = Mp4Metadata {

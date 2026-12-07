@@ -862,16 +862,23 @@ mod tests {
             eprintln!("ffmpeg not available; skipping idempotency test");
             return;
         }
-        let fixture = generate_audio_with_silence_tails("idem", "flac", 3.5, 5.0, 3.5);
+        // Fixture corto y umbrales cortos: la idempotencia no necesita 12 s de
+        // audio ni el mínimo de 2 s de silencio por defecto.
+        let config = SilenceTrimConfig {
+            min_silence_duration_sec: 0.2,
+            min_audio_duration_sec: 0.1,
+            ..SilenceTrimConfig::default()
+        };
+        let fixture = generate_audio_with_silence_tails("idem", "flac", 0.3, 0.3, 0.3);
         let path = fixture.path.clone();
 
-        let first = SilenceTrimmer::process_file(&path)
+        let first = SilenceTrimmer::process_file_with_config(&path, &config, false)
             .await
             .expect("first pass");
         assert!(first.trimmed);
         let sha_after_first = sha256_hex(&path);
 
-        let second = SilenceTrimmer::process_file(&path)
+        let second = SilenceTrimmer::process_file_with_config(&path, &config, false)
             .await
             .expect("second pass");
         assert!(!second.trimmed, "second pass must be a no-op");

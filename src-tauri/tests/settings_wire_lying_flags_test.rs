@@ -84,8 +84,26 @@ fn prefs_with_flags(off: &[&str]) -> MetadataPreferences {
             "write_download_source" => p.write_download_source = false,
             "write_download_date" => p.write_download_date = false,
             "write_quality_score" => p.write_quality_score = false,
+            "preserve_custom_tags" => p.preserve_custom_tags = false,
             other => panic!("unknown flag in test: {other}"),
         }
+    }
+    p
+}
+
+fn prefs_with_flag_on(name: &str) -> MetadataPreferences {
+    let mut p = MetadataPreferences::default();
+    match name {
+        "write_releasetype" => p.write_releasetype = true,
+        "write_label" => p.write_label = true,
+        "write_work_composer" => p.write_work_composer = true,
+        "write_musicbrainz_ids" => p.write_musicbrainz_ids = true,
+        "write_lyrics_tags" => p.write_lyrics_tags = true,
+        "write_download_source" => p.write_download_source = true,
+        "write_download_date" => p.write_download_date = true,
+        "write_quality_score" => p.write_quality_score = true,
+        "preserve_custom_tags" => p.preserve_custom_tags = true,
+        other => panic!("unknown flag in test: {other}"),
     }
     p
 }
@@ -155,106 +173,96 @@ async fn migration_0105_aligns_seed_to_current_behavior() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn tag_policy_disabled_flags_drop_their_keys() {
+async fn tag_policy_flags_govern_their_keys_in_table() {
+    // (flag, clave gobernada, valor exacto con el flag activo, comentario ajeno
+    // plantado antes de escribir)
+    let cases: &[(&str, &str, &str, Option<&str>)] = &[
+        ("write_releasetype", "RELEASETYPE", "album", None),
+        ("write_label", "LABEL", "Label", None),
+        ("write_work_composer", "WORK", "Work", None),
+        ("write_work_composer", "COMPOSER", "Comp", None),
+        (
+            "write_musicbrainz_ids",
+            "MUSICBRAINZ_TRACKID",
+            "mb-track",
+            None,
+        ),
+        ("write_lyrics_tags", "LYRICS", "[00:01.00] line", None),
+        ("write_lyrics_tags", "UNSYNCEDLYRICS", "line", None),
+        (
+            "write_download_source",
+            "SYNCIFY_AUDIO_SOURCE",
+            "Qobuz",
+            None,
+        ),
+        (
+            "write_download_source",
+            "SYNCIFY_LYRICS_SOURCE",
+            "lrclib",
+            None,
+        ),
+        (
+            "write_download_date",
+            "SYNCIFY_DOWNLOAD_DATE",
+            "2026-11-14T00:00:00Z",
+            None,
+        ),
+        (
+            "write_quality_score",
+            "SYNCIFY_QUALITY_SCORE",
+            "hires",
+            None,
+        ),
+        (
+            "preserve_custom_tags",
+            "MY_CUSTOM_TAG",
+            "keep-me",
+            Some("keep-me"),
+        ),
+    ];
+
     let tmp = tempfile::TempDir::new().unwrap();
-    let path = tmp.path().join("b.flac");
-    create_test_flac(&path, None);
+    for (flag, key, on_value, planted) in cases {
+        // Flag off: la clave no se escribe.
+        let path = tmp.path().join(format!("off-{key}.flac"));
+        create_test_flac(&path, None);
+        if let Some(value) = planted {
+            let mut tag = metaflac::Tag::read_from_path(&path).unwrap();
+            tag.vorbis_comments_mut().set(*key, vec![value.to_string()]);
+            tag.write_to_path(&path).unwrap();
+        }
+        let mut meta = full_meta();
+        let prefs = prefs_with_flags(&[*flag]);
+        syncify_tauri_lib::services::tag_writer::apply_tag_policy(&mut meta, &prefs);
+        let opts = syncify_tauri_lib::services::tag_writer::tag_write_options(&prefs);
+        syncify_flac_writer::apply_flac_tags_with_options(&path, &meta, &opts).unwrap();
+        assert!(
+            vorbis_values(&path, key).is_empty(),
+            "{flag} off no debe escribir {key}"
+        );
+        // TITLE no lo gobierna ningún flag: sigue presente.
+        assert_eq!(vorbis_values(&path, "TITLE"), vec!["T"]);
 
-    let mut meta = full_meta();
-    let prefs = prefs_with_flags(&[
-        "write_releasetype",
-        "write_label",
-        "write_work_composer",
-        "write_musicbrainz_ids",
-        "write_lyrics_tags",
-        "write_download_source",
-    ]);
-    syncify_tauri_lib::services::tag_writer::apply_tag_policy(&mut meta, &prefs);
-    let opts = syncify_tauri_lib::services::tag_writer::tag_write_options(&prefs);
-    syncify_flac_writer::apply_flac_tags_with_options(&path, &meta, &opts).unwrap();
-
-    assert!(vorbis_values(&path, "WORK").is_empty());
-    assert!(vorbis_values(&path, "COMPOSER").is_empty());
-    assert!(vorbis_values(&path, "RELEASETYPE").is_empty());
-    assert!(vorbis_values(&path, "LABEL").is_empty());
-    assert!(vorbis_values(&path, "LYRICS").is_empty());
-    assert!(vorbis_values(&path, "UNSYNCEDLYRICS").is_empty());
-    assert!(vorbis_values(&path, "SYNCIFY_AUDIO_SOURCE").is_empty());
-    assert!(vorbis_values(&path, "SYNCIFY_LYRICS_SOURCE").is_empty());
-    assert!(vorbis_values(&path, "MUSICBRAINZ_TRACKID").is_empty());
-    // TITLE no lo gobierna ningún flag: sigue presente.
-    assert_eq!(vorbis_values(&path, "TITLE"), vec!["T"]);
-}
-
-// ---------------------------------------------------------------------------
-// Provenancia nueva (SYNCIFY_DOWNLOAD_DATE / SYNCIFY_QUALITY_SCORE): escrita
-// solo con el flag activo.
-// ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn provenance_keys_write_only_with_flag_on() {
-    let tmp = tempfile::TempDir::new().unwrap();
-
-    // Fábrica (flags off): el flujo puede poblar los campos y aun así nada.
-    let path = tmp.path().join("off.flac");
-    create_test_flac(&path, None);
-    let mut meta = full_meta();
-    let prefs = MetadataPreferences::default();
-    syncify_tauri_lib::services::tag_writer::apply_tag_policy(&mut meta, &prefs);
-    let opts = syncify_tauri_lib::services::tag_writer::tag_write_options(&prefs);
-    syncify_flac_writer::apply_flac_tags_with_options(&path, &meta, &opts).unwrap();
-    assert!(vorbis_values(&path, "SYNCIFY_DOWNLOAD_DATE").is_empty());
-    assert!(vorbis_values(&path, "SYNCIFY_QUALITY_SCORE").is_empty());
-
-    // Flags on: aparecen.
-    let path = tmp.path().join("on.flac");
-    create_test_flac(&path, None);
-    let mut meta = full_meta();
-    let mut prefs = MetadataPreferences::default();
-    prefs.write_download_date = true;
-    prefs.write_quality_score = true;
-    syncify_tauri_lib::services::tag_writer::apply_tag_policy(&mut meta, &prefs);
-    let opts = syncify_tauri_lib::services::tag_writer::tag_write_options(&prefs);
-    syncify_flac_writer::apply_flac_tags_with_options(&path, &meta, &opts).unwrap();
-    assert_eq!(
-        vorbis_values(&path, "SYNCIFY_DOWNLOAD_DATE"),
-        vec!["2026-11-14T00:00:00Z"]
-    );
-    assert_eq!(vorbis_values(&path, "SYNCIFY_QUALITY_SCORE"), vec!["hires"]);
-}
-
-// ---------------------------------------------------------------------------
-// preserve_custom_tags: fábrica true conserva comentarios ajenos; false los
-// retira.
-// ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn preserve_custom_tags_governs_unmanaged_comments() {
-    let tmp = tempfile::TempDir::new().unwrap();
-    let path = tmp.path().join("c.flac");
-    create_test_flac(&path, None);
-
-    // Un comentario "custom" ajeno al escritor queda plantado en el fichero.
-    let mut tag = metaflac::Tag::read_from_path(&path).unwrap();
-    tag.vorbis_comments_mut()
-        .set("MY_CUSTOM_TAG", vec!["keep-me".to_string()]);
-    tag.write_to_path(&path).unwrap();
-
-    let prefs = MetadataPreferences::default();
-    let meta = full_meta();
-
-    // Fábrica (preserve=true): sobrevive.
-    let opts = syncify_tauri_lib::services::tag_writer::tag_write_options(&prefs);
-    syncify_flac_writer::apply_flac_tags_with_options(&path, &meta, &opts).unwrap();
-    assert_eq!(vorbis_values(&path, "MY_CUSTOM_TAG"), vec!["keep-me"]);
-
-    // Flag off: se retira; las claves gestionadas siguen.
-    let mut prefs = prefs.clone();
-    prefs.preserve_custom_tags = false;
-    let opts = syncify_tauri_lib::services::tag_writer::tag_write_options(&prefs);
-    syncify_flac_writer::apply_flac_tags_with_options(&path, &meta, &opts).unwrap();
-    assert!(vorbis_values(&path, "MY_CUSTOM_TAG").is_empty());
-    assert_eq!(vorbis_values(&path, "TITLE"), vec!["T"]);
+        // Flag on: la clave lleva el valor exacto.
+        let path = tmp.path().join(format!("on-{key}.flac"));
+        create_test_flac(&path, None);
+        if let Some(value) = planted {
+            let mut tag = metaflac::Tag::read_from_path(&path).unwrap();
+            tag.vorbis_comments_mut().set(*key, vec![value.to_string()]);
+            tag.write_to_path(&path).unwrap();
+        }
+        let mut meta = full_meta();
+        let prefs = prefs_with_flag_on(flag);
+        syncify_tauri_lib::services::tag_writer::apply_tag_policy(&mut meta, &prefs);
+        let opts = syncify_tauri_lib::services::tag_writer::tag_write_options(&prefs);
+        syncify_flac_writer::apply_flac_tags_with_options(&path, &meta, &opts).unwrap();
+        assert_eq!(
+            vorbis_values(&path, key),
+            vec![on_value.to_string()],
+            "{flag} on debe escribir {key} con el valor exacto"
+        );
+        assert_eq!(vorbis_values(&path, "TITLE"), vec!["T"]);
+    }
 }
 
 // ---------------------------------------------------------------------------

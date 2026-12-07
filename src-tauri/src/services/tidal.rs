@@ -3026,15 +3026,24 @@ pub mod s187_tests {
     // ---------- pure pagination-decision tests ----------
 
     #[test]
-    fn test_s187_pagination_decision_short_mid_page_continues() {
-        // 50 + 41 processed of a provider total of 3490: MUST continue.
-        assert!(should_continue_tidal_pagination(41, 91, 3490));
-    }
-
-    #[test]
-    fn test_s187_pagination_decision_total_reached_stops() {
-        assert!(!should_continue_tidal_pagination(40, 3490, 3490));
-        assert!(!should_continue_tidal_pagination(50, 3495, 3490));
+    fn test_s187_pagination_decision_continues_only_with_total_pending() {
+        // (procesadas en la página, procesadas totales, total del proveedor)
+        // -> seguir solo si queda total pendiente.
+        let cases = [
+            // página corta a mitad de la lista con total pendiente: sigue.
+            (41, 91, 3490, true),
+            // alcanzado el total: para.
+            (40, 3490, 3490, false),
+            // superado el total: para.
+            (50, 3495, 3490, false),
+        ];
+        for (page_processed, processed, provider_total, expected) in cases {
+            assert_eq!(
+                should_continue_tidal_pagination(page_processed, processed, provider_total),
+                expected,
+                "page={page_processed} processed={processed} total={provider_total}"
+            );
+        }
     }
 
     // ---------- mock Tidal HTTP server ----------

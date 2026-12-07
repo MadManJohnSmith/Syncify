@@ -105,52 +105,90 @@ fn test_mono_artist_release_is_not_flagged_as_compilation() {
     }
 }
 
-/// The album-level evidence still wins when the album is explicitly a compilation
-/// but every individual track is credited to the same artist.
+/// Una tabla de casos del veredicto a nivel de álbum: la compilación explícita
+/// gana, la pista huérfana cuenta como evidencia y el listado de una pista
+/// degrada a la evidencia de esa pista.
 #[test]
-fn test_explicit_compilation_release_wins_over_single_track_artist() {
-    let alb = album(Some("Various Artists"), Some("COMPILATION"), true);
-    let listing = vec![
-        track(1, "Bohemian Rhapsody", "Queen", &alb),
-        track(2, "We Will Rock You", "Queen", &alb),
-    ];
+fn test_album_level_verdict_cases_in_table() {
+    use syncify_tauri_lib::services::tidal_pipeline::AlbumCompilationContext;
 
-    for t in &listing {
-        let v = decide_album_compilation(&alb, &listing, t);
-        assert!(v.is_compilation);
-        assert_eq!(v.album_artist.as_deref(), Some("Various Artists"));
+    enum Query {
+        EachTrack,
+        Orphan(&'static str),
+        Only,
     }
-}
 
-/// A track missing from the (partial) listing must still be covered by the verdict
-/// that will be written to its file.
-#[test]
-fn test_track_absent_from_listing_still_gets_the_album_verdict() {
-    let alb = album(Some("Various Artists"), None, true);
-    let listing = vec![
-        track(1, "Midnight City", "M83", &alb),
-        track(2, "Nightcall", "Kavinsky", &alb),
+    fn assert_verdict(
+        v: &AlbumCompilationContext,
+        name: &str,
+        expected: (bool, Option<&str>, Option<usize>),
+    ) {
+        let (is_compilation, album_artist, evidence) = expected;
+        assert_eq!(v.is_compilation, is_compilation, "{name}");
+        assert_eq!(v.album_artist.as_deref(), album_artist, "{name}");
+        if let Some(evidence) = evidence {
+            assert_eq!(v.evidence_tracks, evidence, "{name}");
+        }
+    }
+
+    // (nombre, album_artist, album_type, artistas del listado, consulta, esperado)
+    let cases = [
+        (
+            "compilacion explicita gana al artista unico de las pistas",
+            Some("Various Artists"),
+            Some("COMPILATION"),
+            vec!["Queen", "Queen"],
+            Query::EachTrack,
+            (true, Some("Various Artists"), None),
+        ),
+        (
+            "pista huerfana cuenta como evidencia",
+            Some("Various Artists"),
+            None,
+            vec!["M83", "Kavinsky"],
+            Query::Orphan("Daft Punk"),
+            (true, Some("Various Artists"), Some(3)),
+        ),
+        (
+            "listado de una pista degrada a la evidencia de la pista",
+            None,
+            None,
+            vec!["Boards of Canada"],
+            Query::Only,
+            (false, Some("Boards of Canada"), Some(1)),
+        ),
     ];
-    let orphan = track(99, "Unlisted B-Side", "Daft Punk", &alb);
 
-    let v = decide_album_compilation(&alb, &listing, &orphan);
-    assert!(v.is_compilation);
-    assert_eq!(v.album_artist.as_deref(), Some("Various Artists"));
-    assert_eq!(
-        v.evidence_tracks, 3,
-        "the orphan track is added to the evidence"
-    );
-}
+    for (name, album_artist, album_type, track_artists, query, expected) in cases {
+        let alb = album(album_artist, album_type, true);
+        let listing: Vec<TidalTrack> = track_artists
+            .iter()
+            .enumerate()
+            .map(|(i, a)| track(i as i64 + 1, &format!("Track {}", i + 1), a, &alb))
+            .collect();
 
-/// With no sibling information at all the decision degrades to the track itself
-/// instead of inventing a compilation.
-#[test]
-fn test_single_track_listing_degrades_to_track_evidence() {
-    let alb = album(None, None, true);
-    let only = track(7, "Sole Track", "Boards of Canada", &alb);
-
-    let v = decide_album_compilation(&alb, std::slice::from_ref(&only), &only);
-    assert!(!v.is_compilation);
-    assert_eq!(v.album_artist.as_deref(), Some("Boards of Canada"));
-    assert_eq!(v.evidence_tracks, 1);
+        match query {
+            Query::EachTrack => {
+                for t in &listing {
+                    assert_verdict(&decide_album_compilation(&alb, &listing, t), name, expected);
+                }
+            }
+            Query::Orphan(artist) => {
+                let orphan = track(99, "Unlisted B-Side", artist, &alb);
+                assert_verdict(
+                    &decide_album_compilation(&alb, &listing, &orphan),
+                    name,
+                    expected,
+                );
+            }
+            Query::Only => {
+                let only = &listing[0];
+                assert_verdict(
+                    &decide_album_compilation(&alb, std::slice::from_ref(only), only),
+                    name,
+                    expected,
+                );
+            }
+        }
+    }
 }

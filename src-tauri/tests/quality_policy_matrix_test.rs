@@ -33,6 +33,13 @@ fn test_case_10_preflight_no_provider_outcome() {
         preflight_decision.decision,
         QualityDecisionKind::RejectedQuality
     );
+    assert_eq!(preflight_decision.effective_format, "flac");
+    assert!(!preflight_decision.retryable);
+    let reason = preflight_decision.reason.as_deref().unwrap();
+    assert!(
+        reason.contains("lossy"),
+        "el motivo debe nombrar la calidad desconocida: {reason}"
+    );
 }
 
 #[test]
