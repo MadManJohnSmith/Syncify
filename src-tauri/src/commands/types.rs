@@ -690,6 +690,7 @@ pub struct EffectiveDownloadPreferences {
     pub generate_cover_art: bool,
     pub generate_animated_cover: bool,
     /// #623: opt-in embed of the animated WebP as the FLAC CoverFront block.
+    #[serde(default)]
     pub embed_animated_cover: bool,
     pub generate_booklet: bool,
     pub generate_artist_sidecars: bool,

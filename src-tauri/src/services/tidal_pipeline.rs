@@ -2057,19 +2057,27 @@ where
         }
 
         // #623: one shared decision for the FLAC CoverFront payload.
-        let embed_animated_cover = sqlx::query_scalar::<_, String>(
-            "SELECT value FROM settings WHERE key = 'dl_embed_animated_cover'",
+        // Embedding the animated WebP depends on `dl_generate_animated_cover` being enabled.
+        let cover_kv: Vec<(String, String)> = sqlx::query_as(
+            "SELECT key, value FROM settings WHERE key IN ('dl_generate_animated_cover', 'dl_embed_animated_cover')",
         )
-        .fetch_optional(db)
+        .fetch_all(db)
         .await
-        .ok()
-        .flatten()
-        .map(|value| value == "true" || value == "1")
-        .unwrap_or(false);
+        .unwrap_or_default();
+        let mut generate_animated_cover = true;
+        let mut embed_animated_cover = false;
+        for (key, value) in cover_kv {
+            let enabled = value == "true" || value == "1";
+            match key.as_str() {
+                "dl_generate_animated_cover" => generate_animated_cover = enabled,
+                "dl_embed_animated_cover" => embed_animated_cover = enabled,
+                _ => {}
+            }
+        }
         let selected_cover = crate::download::cover_embed::select_flac_cover(
             raw_jpeg_bytes.as_deref(),
             animated_cover_bytes.as_deref(),
-            embed_animated_cover,
+            generate_animated_cover && embed_animated_cover,
             "Tidal Cover Art",
             "Apple Music Animated Cover",
         );

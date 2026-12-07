@@ -265,7 +265,7 @@
     <!-- Output flags are persisted as dl_generate_* settings used by the download worker. -->
     <section class="space-y-4" data-testid="sidecar-settings">
       <h3 class="text-lg font-semibold text-gray-900 dark:text-white">Download sidecars</h3>
-      <p class="text-xs text-text-secondary">Controls new output only; disabling a sidecar does not delete existing files. Animated artwork is a separate sidecar, not an animated FLAC cover embed. Embedding the animated cover in FLAC is opt-in and limited to 8 MB.</p>
+      <p class="text-xs text-text-secondary">Controls new output only; disabling a sidecar does not delete existing files. Animated artwork is saved as a sidecar by default; embedding it as the FLAC front cover is opt-in and limited to 8 MB.</p>
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <label v-for="flag in sidecarFlags" :key="flag.key" class="flex items-center gap-3 p-3 rounded-lg bg-surface border border-line text-sm text-ink">
           <input type="checkbox" :data-testid="`sidecar-${flag.key}`" :checked="sidecars[flag.key]" @change="toggleSidecar(flag.key, $event)" />

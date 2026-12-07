@@ -3425,6 +3425,18 @@ mod tests {
         let pic = prepare_flac_picture_with_options(&tiny_jpeg(), false).unwrap();
         assert_eq!(pic.mime_type, "image/jpeg");
         assert!(pic.data.len() <= MAX_EMBEDDED_PICTURE_BYTES);
+
+        let animated = animated_webp_with_payload(3_500_000);
+        match prepare_flac_picture_with_options(&animated, false) {
+            Ok(converted) => {
+                assert_ne!(converted.mime_type, "image/webp");
+                assert!(converted.data.len() <= MAX_EMBEDDED_PICTURE_BYTES);
+            }
+            Err(err) => assert!(
+                err.to_lowercase().contains("ffmpeg"),
+                "animated cover with opt-in off must only fail if ffmpeg is missing: {err}"
+            ),
+        }
     }
 
     /// #623: a 3.5 MB animated WebP is embedded verbatim as the single CoverFront
@@ -3456,11 +3468,11 @@ mod tests {
     }
 
     /// #623: re-tagging with a static cover and the setting OFF preserves an
-    /// already embedded animated CoverFront.
+    /// already embedded 3.5 MB animated CoverFront (exceeding the legacy 1 MB ceiling).
     #[test]
     fn retag_with_static_cover_preserves_the_animated_embed() {
         let temp_file = create_test_flac_file();
-        let animated = animated_webp_with_payload(1024);
+        let animated = animated_webp_with_payload(3_500_000);
         apply_flac_tags(
             &temp_file.path,
             &FlacMetadata {
@@ -3488,11 +3500,11 @@ mod tests {
         assert_eq!(pics[0].data, animated);
     }
 
-    /// #623: the sanitizer leaves a valid animated WebP CoverFront untouched.
+    /// #623: the sanitizer leaves a valid 3.5 MB animated WebP CoverFront untouched.
     #[test]
     fn sanitizer_preserves_a_valid_animated_cover() {
         let temp_file = create_test_flac_file();
-        let animated = animated_webp_with_payload(2048);
+        let animated = animated_webp_with_payload(3_500_000);
         apply_flac_tags(
             &temp_file.path,
             &FlacMetadata {

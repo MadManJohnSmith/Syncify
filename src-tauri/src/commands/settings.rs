@@ -2941,6 +2941,7 @@ pub struct SidecarSettingsDto {
     pub generate_cover_art: bool,
     pub generate_animated_cover: bool,
     /// #623: opt-in embed of the animated WebP as the FLAC CoverFront block.
+    #[serde(default)]
     pub embed_animated_cover: bool,
     pub generate_booklet: bool,
     pub generate_artist_sidecars: bool,
@@ -2952,11 +2953,12 @@ pub async fn perform_get_sidecar_settings(
     db: &crate::DbPool,
 ) -> Result<SidecarSettingsDto, String> {
     tracing::info!("get_sidecar_settings called");
-    let rows: Vec<(String, String)> =
-        sqlx::query_as("SELECT key, value FROM settings WHERE key LIKE 'dl_generate_%'")
-            .fetch_all(db)
-            .await
-            .unwrap_or_default();
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT key, value FROM settings WHERE key LIKE 'dl_generate_%' OR key = 'dl_embed_animated_cover'",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
 
     let mut dto = SidecarSettingsDto {
         generate_lyrics_lrc: true,

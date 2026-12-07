@@ -181,6 +181,9 @@ describe('SettingsDownloads.vue', () => {
     await flushPromises()
 
     expect(invoke).not.toHaveBeenCalledWith('save_setting', { key: 'dl_embed_animated_cover', value: 'true' })
+    expect(invoke).toHaveBeenCalledWith('save_settings_batch', {
+      settings: expect.not.objectContaining({ dl_embed_animated_cover: expect.anything() }),
+    })
     const embed = wrapper.find('[data-testid="sidecar-dl_embed_animated_cover"]')
     expect((embed.element as HTMLInputElement).checked).toBe(false)
     wrapper.unmount()

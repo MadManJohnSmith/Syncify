@@ -13,9 +13,11 @@ use std::sync::Arc;
 use syncify_core_domain::{FolderFileTemplateConfig, LibraryLayout, TrackLayoutContext};
 use syncify_tauri_lib::commands::{
     perform_clear_download_history, perform_force_redownload_tracks, perform_get_download_settings,
-    perform_get_service_preferred_accounts, perform_reset_download_history,
-    perform_save_download_settings, perform_save_setting, perform_set_max_concurrent_downloads,
-    perform_set_service_preferred_account, resolve_effective_download_paths, DownloadSettingsDto,
+    perform_get_service_preferred_accounts, perform_get_sidecar_settings,
+    perform_reset_download_history, perform_save_download_settings, perform_save_setting,
+    perform_set_max_concurrent_downloads, perform_set_service_preferred_account,
+    perform_update_sidecar_settings, resolve_effective_download_paths, DownloadSettingsDto,
+    SidecarSettingsDto,
 };
 use syncify_tauri_lib::enrichment_worker::EnrichmentWorkerState;
 use syncify_tauri_lib::worker::DownloadWorkerState;
@@ -687,5 +689,37 @@ async fn test_resolve_effective_download_paths_respects_temp_dir_configuration()
     assert_eq!(
         eff_canonical_fallback.staging_root,
         expected_default_staging
+    );
+}
+
+#[tokio::test]
+async fn test_sidecar_settings_embed_animated_cover_defaults_false_and_roundtrips() {
+    let (_state, pool, _temp_dir) = setup_test_app_state(2).await;
+
+    let initial = perform_get_sidecar_settings(&pool).await.unwrap();
+    assert!(initial.generate_animated_cover);
+    assert!(
+        !initial.embed_animated_cover,
+        "#623: SidecarSettingsDto embed_animated_cover must default to false"
+    );
+
+    let updated = perform_update_sidecar_settings(
+        &pool,
+        SidecarSettingsDto {
+            embed_animated_cover: true,
+            ..initial
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        updated.embed_animated_cover,
+        "#623: perform_update_sidecar_settings must persist and return dl_embed_animated_cover=true"
+    );
+
+    let reloaded = perform_get_sidecar_settings(&pool).await.unwrap();
+    assert!(
+        reloaded.embed_animated_cover,
+        "#623: perform_get_sidecar_settings must read dl_embed_animated_cover from SQLite"
     );
 }

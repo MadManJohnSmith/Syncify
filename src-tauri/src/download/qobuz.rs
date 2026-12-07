@@ -2572,10 +2572,12 @@ impl QobuzDownloader {
                 }
 
                 // #623: one shared decision for the FLAC CoverFront payload.
+                // Embedding the animated WebP depends on the animated sidecar being enabled.
                 let selected_cover = crate::download::cover_embed::select_flac_cover(
                     raw_jpeg_bytes.as_deref(),
                     animated_cover_bytes.as_deref(),
-                    request.artifact_policy.embed_animated_cover,
+                    request.artifact_policy.animated_cover
+                        && request.artifact_policy.embed_animated_cover,
                     "Qobuz Cover Art",
                     "Apple Music Animated Cover",
                 );

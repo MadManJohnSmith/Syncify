@@ -4337,6 +4337,16 @@ mod embed_preferences_tests {
         ] {
             assert!(!disabled.permits_sidecar(name), "{name}");
         }
+
+        sqlx::query("INSERT INTO settings (key, value) VALUES ('dl_embed_animated_cover', 'true')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let opted_in = worker.resolve_artifact_policy().await.unwrap();
+        assert!(
+            opted_in.embed_animated_cover,
+            "#623: dl_embed_animated_cover=true must reach ArtifactPolicy"
+        );
     }
 
     /// La lectura de ajustes alimenta los flags de incrustación de ambos caminos

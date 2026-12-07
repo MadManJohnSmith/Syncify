@@ -980,8 +980,8 @@ mod tests {
         verify_delivery(&path, &expected(200_000), true, 0.0).expect("portada PNG válida");
     }
 
-    /// Minimal valid animated WebP container (16x16 canvas).
-    fn animated_webp() -> Vec<u8> {
+    /// Minimal valid animated WebP container (16x16 canvas) with chosen payload length.
+    fn animated_webp_with_payload(payload_len: usize) -> Vec<u8> {
         let mut data = Vec::new();
         data.extend_from_slice(b"RIFF");
         data.extend_from_slice(&0u32.to_le_bytes());
@@ -993,35 +993,64 @@ mod tests {
         data.extend_from_slice(&[0x0F, 0x00, 0x00]);
         data.extend_from_slice(&[0x0F, 0x00, 0x00]);
         data.extend_from_slice(b"ANMF");
-        data.extend_from_slice(&0u32.to_le_bytes());
+        data.extend_from_slice(&(payload_len as u32).to_le_bytes());
+        data.resize(data.len() + payload_len, 0u8);
         data
     }
 
-    /// #623: FLAC accepts a valid animated WebP CoverFront (real dims, <= 8 MB)
-    /// when `require_cover` is set; the static-only formats are not relaxed.
-    #[test]
-    fn flac_accepts_a_valid_animated_webp_cover() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let path = dir.path().join("animated.flac");
-        write_flac_with_duration(&path, 200 * 44_100);
-
-        let mut tag = metaflac::Tag::read_from_path(&path).unwrap();
+    fn write_flac_with_cover(path: &Path, mime: &str, cover_bytes: Vec<u8>) {
+        write_flac_with_duration(path, 200 * 44_100);
+        let mut tag = metaflac::Tag::read_from_path(path).unwrap();
         let vc = tag.vorbis_comments_mut();
         vc.set("TITLE", vec!["Verified Track"]);
         vc.set("ARTIST", vec!["Verified Artist"]);
         vc.set("ALBUM", vec!["Verified Album"]);
         vc.set("TRACKNUMBER", vec!["3"]);
         vc.set("DISCNUMBER", vec!["1"]);
-        tag.add_picture(
-            "image/webp",
-            metaflac::block::PictureType::CoverFront,
-            animated_webp(),
-        );
-        tag.write_to_path(&path).unwrap();
+        tag.add_picture(mime, metaflac::block::PictureType::CoverFront, cover_bytes);
+        tag.write_to_path(path).unwrap();
+    }
+
+    /// #623: FLAC accepts a valid animated WebP CoverFront (3.5 MB, real dims, <= 8 MB)
+    /// when `require_cover` is set; oversized (> 8 MB), static WebP, and M4A/MP3 WebP are rejected.
+    #[test]
+    fn flac_accepts_a_valid_animated_webp_cover() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("animated.flac");
+        let animated = animated_webp_with_payload(3_500_000);
+        write_flac_with_cover(&path, "image/webp", animated.clone());
 
         let verified = verify_delivery_snapshot(&path, &expected(200_000), true, 0.0, None)
             .expect("animated WebP CoverFront satisfies require_cover");
         assert!(verified.delivered.has_valid_cover);
+
+        // Oversized (> 8 MB) animated WebP must still fail require_cover.
+        let oversized_path = dir.path().join("oversized-animated.flac");
+        write_flac_with_cover(
+            &oversized_path,
+            "image/webp",
+            animated_webp_with_payload(MAX_EMBEDDED_ANIMATED_WEBP_BYTES),
+        );
+        assert!(
+            verify_delivery_snapshot(&oversized_path, &expected(200_000), true, 0.0, None).is_err(),
+            "animated WebP above 8 MB must be rejected"
+        );
+
+        // Static WebP (no ANMF / animation bit) is not accepted by FLAC verification.
+        let mut static_webp = animated_webp_with_payload(0);
+        static_webp[20] = 0x00;
+        let static_path = dir.path().join("static-webp.flac");
+        write_flac_with_cover(&static_path, "image/webp", static_webp);
+        assert!(
+            verify_delivery_snapshot(&static_path, &expected(200_000), true, 0.0, None).is_err(),
+            "static WebP must not pass require_cover"
+        );
+
+        // Static-only containers (M4A/MP3) use `is_valid_image_payload` directly.
+        assert!(
+            !is_valid_image_payload(&animated),
+            "M4A/MP3 JPEG/PNG-only validator must keep rejecting WebP"
+        );
     }
 
     #[test]
