@@ -2823,31 +2823,24 @@ mod library_tests {
         assert_eq!(bucket("Stream Only").as_deref(), None);
     }
 
-    // ADR-0025 (decisión 5): search_tracks must expose the same quality-bucket
-    // classification as get_audio_quality_distribution so the
-    // /library?filter=quality&quality=<label> deep-link matches the
-    // dashboard's quality card counts instead of degrading on FTS results.
+    // ADR-0025 (decisión 5): search_tracks and get_favorite_tracks must expose
+    // the same quality-bucket classification as get_audio_quality_distribution
+    // so the /library?filter=quality&quality=<label> deep-link matches the
+    // dashboard's quality card counts in both paths.
     #[tokio::test]
-    async fn test_search_tracks_quality_bucket_matches_dashboard() {
+    async fn test_search_and_favorite_tracks_quality_bucket_match_dashboard() {
         let pool = setup_test_db().await;
 
-        // The FTS trigger auto-indexes each title.
-        sqlx::query("INSERT INTO tracks (title) VALUES ('HiRes Song')")
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("INSERT INTO tracks (title) VALUES ('CD Song')")
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("INSERT INTO tracks (title) VALUES ('Lossy Song')")
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("INSERT INTO tracks (title) VALUES ('Stream Only Song')")
-            .execute(&pool)
-            .await
-            .unwrap();
+        // Un único fixture para las dos rutas: el trigger de FTS indexa cada
+        // título y las cuatro pistas son favoritas para que la ruta de
+        // favoritos use la rama de respaldo del CTE.
+        for title in ["HiRes Song", "CD Song", "Lossy Song", "Stream Only Song"] {
+            sqlx::query("INSERT INTO tracks (title, is_favorite) VALUES (?, 1)")
+                .bind(title)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
 
         // 24/96 FLAC -> Hi-Res (24-bit+); 16/44.1 FLAC -> CD Quality;
         // MP3 -> Lossy; no downloads row -> NULL bucket.
@@ -2861,328 +2854,250 @@ mod library_tests {
             "INSERT INTO downloads (track_id, file_path, file_format) VALUES (3, '/tmp/lossy.mp3', 'MP3')",
         ).execute(&pool).await.unwrap();
 
-        let result = search_tracks_inner(&pool, "Song", Some(0), Some(50))
+        let search = search_tracks_inner(&pool, "Song", Some(0), Some(50))
             .await
             .unwrap();
-        assert_eq!(result.tracks.len(), 4);
+        let favorites = query_favorite_tracks(&pool, Some(0), Some(50))
+            .await
+            .unwrap();
+        assert_eq!(search.tracks.len(), 4);
+        assert_eq!(favorites.tracks.len(), 4);
 
-        let bucket = |title: &str| {
-            result
+        let cases = [
+            ("HiRes Song", Some("Hi-Res (24-bit+)")),
+            ("CD Song", Some("CD Quality")),
+            ("Lossy Song", Some("Lossy")),
+            ("Stream Only Song", None),
+        ];
+        for (title, expected) in cases {
+            let search_bucket = search
                 .tracks
                 .iter()
                 .find(|t| t.title == title)
                 .unwrap()
                 .quality_bucket
-                .clone()
-        };
-        assert_eq!(bucket("HiRes Song").as_deref(), Some("Hi-Res (24-bit+)"));
-        assert_eq!(bucket("CD Song").as_deref(), Some("CD Quality"));
-        assert_eq!(bucket("Lossy Song").as_deref(), Some("Lossy"));
-        assert_eq!(bucket("Stream Only Song").as_deref(), None);
-    }
-
-    // ADR-0025 (decisión 5): get_favorite_tracks must expose the same
-    // quality-bucket classification as get_audio_quality_distribution so the
-    // /library?filter=quality&quality=<label> deep-link matches the
-    // dashboard's quality card counts instead of degrading on favorites.
-    #[tokio::test]
-    async fn test_favorite_tracks_quality_bucket_matches_dashboard() {
-        let pool = setup_test_db().await;
-
-        // Favorited tracks with no mapped favorites rows come from the CTE's
-        // fallback branch.
-        sqlx::query("INSERT INTO tracks (title, is_favorite) VALUES ('HiRes Song', 1)")
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("INSERT INTO tracks (title, is_favorite) VALUES ('CD Song', 1)")
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("INSERT INTO tracks (title, is_favorite) VALUES ('Lossy Song', 1)")
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("INSERT INTO tracks (title, is_favorite) VALUES ('Stream Only', 1)")
-            .execute(&pool)
-            .await
-            .unwrap();
-
-        // 24/96 FLAC -> Hi-Res (24-bit+); 16/44.1 FLAC -> CD Quality;
-        // MP3 -> Lossy; no downloads row -> NULL bucket.
-        sqlx::query(
-            "INSERT INTO downloads (track_id, file_path, file_format, bit_depth, sample_rate) VALUES (1, '/tmp/hires.flac', 'FLAC', 24, 96000)",
-        ).execute(&pool).await.unwrap();
-        sqlx::query(
-            "INSERT INTO downloads (track_id, file_path, file_format, bit_depth, sample_rate) VALUES (2, '/tmp/cd.flac', 'FLAC', 16, 44100)",
-        ).execute(&pool).await.unwrap();
-        sqlx::query(
-            "INSERT INTO downloads (track_id, file_path, file_format) VALUES (3, '/tmp/lossy.mp3', 'MP3')",
-        ).execute(&pool).await.unwrap();
-
-        let page = query_favorite_tracks(&pool, Some(0), Some(50))
-            .await
-            .unwrap();
-        assert_eq!(page.tracks.len(), 4);
-
-        let bucket = |title: &str| {
-            page.tracks
+                .clone();
+            assert_eq!(search_bucket.as_deref(), expected, "search: {title}");
+            let favorite_bucket = favorites
+                .tracks
                 .iter()
                 .find(|t| t.title == title)
                 .unwrap()
                 .quality_bucket
-                .clone()
-        };
-        assert_eq!(bucket("HiRes Song").as_deref(), Some("Hi-Res (24-bit+)"));
-        assert_eq!(bucket("CD Song").as_deref(), Some("CD Quality"));
-        assert_eq!(bucket("Lossy Song").as_deref(), Some("Lossy"));
-        assert_eq!(bucket("Stream Only").as_deref(), None);
+                .clone();
+            assert_eq!(favorite_bucket.as_deref(), expected, "favorites: {title}");
+        }
     }
 
     #[sqlx::test]
-    async fn test_auto_resolve_duplicates_merges_sources_and_relations() {
-        let pool = setup_test_db().await;
+    async fn test_auto_resolve_duplicates_merges_relations_and_breaks_ties_by_sample_rate() {
+        // (quality_score, bit_depth, sample_rate) del perdedor y del ganador.
+        let cases = [
+            (100, 16, 44100, 120, 24, 96000, "quality_score decide"),
+            (
+                100,
+                24,
+                48000,
+                100,
+                24,
+                192000,
+                "empate de quality_score: sample_rate 192k > 48k",
+            ),
+        ];
 
-        // Create an artist
-        sqlx::query("INSERT INTO artists (id, name) VALUES (1, 'Merge Artist')")
+        for (loser_score, loser_depth, loser_rate, winner_score, winner_depth, winner_rate, name) in
+            cases
+        {
+            let pool = setup_test_db().await;
+
+            // Create an artist
+            sqlx::query("INSERT INTO artists (id, name) VALUES (1, 'Merge Artist')")
+                .execute(&pool)
+                .await
+                .unwrap();
+
+            // Insert 2 duplicate tracks with same title and duration
+            let id1: i64 = sqlx::query_scalar(
+                "INSERT INTO tracks (title, isrc, duration_ms, genre) VALUES ('Dupe Song', NULL, 180000, 'Electronic') RETURNING id"
+            )
+            .fetch_one(&pool).await.unwrap();
+
+            let id2: i64 = sqlx::query_scalar(
+                "INSERT INTO tracks (title, isrc, duration_ms, bpm) VALUES ('Dupe Song', NULL, 180000, 128.0) RETURNING id"
+            )
+            .fetch_one(&pool).await.unwrap();
+
+            // Track 1 has artist link
+            sqlx::query(
+                "INSERT INTO track_artists (track_id, artist_id, role) VALUES (?, 1, 'primary')",
+            )
+            .bind(id1)
+            .execute(&pool)
+            .await
+            .unwrap();
+            // Track 2 has artist link
+            sqlx::query(
+                "INSERT INTO track_artists (track_id, artist_id, role) VALUES (?, 1, 'primary')",
+            )
+            .bind(id2)
             .execute(&pool)
             .await
             .unwrap();
 
-        // Insert 2 duplicate tracks with same title and duration
-        let id1: i64 = sqlx::query_scalar(
-            "INSERT INTO tracks (title, isrc, duration_ms, genre) VALUES ('Dupe Song', NULL, 180000, 'Electronic') RETURNING id"
-        )
-        .fetch_one(&pool).await.unwrap();
+            let services: Vec<(i64,)> =
+                sqlx::query_as("SELECT id FROM services ORDER BY id LIMIT 2")
+                    .fetch_all(&pool)
+                    .await
+                    .unwrap();
+            let s1 = services[0].0;
+            let s2 = services[1].0;
 
-        let id2: i64 = sqlx::query_scalar(
-            "INSERT INTO tracks (title, isrc, duration_ms, bpm) VALUES ('Dupe Song', NULL, 180000, 128.0) RETURNING id"
-        )
-        .fetch_one(&pool).await.unwrap();
-
-        // Track 1 has artist link
-        sqlx::query(
-            "INSERT INTO track_artists (track_id, artist_id, role) VALUES (?, 1, 'primary')",
-        )
-        .bind(id1)
-        .execute(&pool)
-        .await
-        .unwrap();
-        // Track 2 has artist link
-        sqlx::query(
-            "INSERT INTO track_artists (track_id, artist_id, role) VALUES (?, 1, 'primary')",
-        )
-        .bind(id2)
-        .execute(&pool)
-        .await
-        .unwrap();
-
-        let services: Vec<(i64,)> = sqlx::query_as("SELECT id FROM services ORDER BY id LIMIT 2")
-            .fetch_all(&pool)
+            // Track 1 (loser): service s1
+            sqlx::query(
+                "INSERT INTO track_sources (track_id, service_id, service_track_id, quality_score, bit_depth, sample_rate) VALUES (?, ?, 'src_loser', ?, ?, ?)"
+            )
+            .bind(id1)
+            .bind(s1)
+            .bind(loser_score)
+            .bind(loser_depth)
+            .bind(loser_rate)
+            .execute(&pool)
             .await
             .unwrap();
-        let s1 = services[0].0;
-        let s2 = services[1].0;
 
-        // Track 1 (loser): service s1, 16-bit 44.1kHz, quality_score 100
-        sqlx::query(
-            "INSERT INTO track_sources (track_id, service_id, service_track_id, quality_score, bit_depth, sample_rate) VALUES (?, ?, 'src_loser', 100, 16, 44100)"
-        )
-        .bind(id1).bind(s1).execute(&pool).await.unwrap();
+            // Track 2 (winner): service s2
+            sqlx::query(
+                "INSERT INTO track_sources (track_id, service_id, service_track_id, quality_score, bit_depth, sample_rate) VALUES (?, ?, 'src_winner', ?, ?, ?)"
+            )
+            .bind(id2)
+            .bind(s2)
+            .bind(winner_score)
+            .bind(winner_depth)
+            .bind(winner_rate)
+            .execute(&pool)
+            .await
+            .unwrap();
 
-        // Track 2 (winner): service s2, 24-bit 96kHz, quality_score 120
-        sqlx::query(
-            "INSERT INTO track_sources (track_id, service_id, service_track_id, quality_score, bit_depth, sample_rate) VALUES (?, ?, 'src_winner', 120, 24, 96000)"
-        )
-        .bind(id2).bind(s2).execute(&pool).await.unwrap();
+            // Create an account
+            let account_id: i64 = sqlx::query_scalar(
+                "INSERT INTO accounts (service_id, email, display_name) VALUES (?, 'user@test.com', 'Test User') RETURNING id"
+            )
+            .bind(s1).fetch_one(&pool).await.unwrap();
 
-        // Create an account
-        let account_id: i64 = sqlx::query_scalar(
-            "INSERT INTO accounts (service_id, email, display_name) VALUES (?, 'user@test.com', 'Test User') RETURNING id"
-        )
-        .bind(s1).fetch_one(&pool).await.unwrap();
+            // Create 2 playlists
+            let p1: i64 = sqlx::query_scalar(
+                "INSERT INTO playlists (account_id, service_playlist_id, name) VALUES (?, 'pl1', 'Playlist 1') RETURNING id"
+            )
+            .bind(account_id).fetch_one(&pool).await.unwrap();
+            let p2: i64 = sqlx::query_scalar(
+                "INSERT INTO playlists (account_id, service_playlist_id, name) VALUES (?, 'pl2', 'Playlist 2') RETURNING id"
+            )
+            .bind(account_id).fetch_one(&pool).await.unwrap();
 
-        // Create 2 playlists
-        let p1: i64 = sqlx::query_scalar(
-            "INSERT INTO playlists (account_id, service_playlist_id, name) VALUES (?, 'pl1', 'Playlist 1') RETURNING id"
-        )
-        .bind(account_id).fetch_one(&pool).await.unwrap();
-        let p2: i64 = sqlx::query_scalar(
-            "INSERT INTO playlists (account_id, service_playlist_id, name) VALUES (?, 'pl2', 'Playlist 2') RETURNING id"
-        )
-        .bind(account_id).fetch_one(&pool).await.unwrap();
+            // Track 1 is in playlist 1, Track 2 is in playlist 2
+            sqlx::query(
+                "INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES (?, ?, 0)",
+            )
+            .bind(p1)
+            .bind(id1)
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES (?, ?, 0)",
+            )
+            .bind(p2)
+            .bind(id2)
+            .execute(&pool)
+            .await
+            .unwrap();
 
-        // Track 1 is in playlist 1, Track 2 is in playlist 2
-        sqlx::query(
-            "INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES (?, ?, 0)",
-        )
-        .bind(p1)
-        .bind(id1)
-        .execute(&pool)
-        .await
-        .unwrap();
-        sqlx::query(
-            "INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES (?, ?, 0)",
-        )
-        .bind(p2)
-        .bind(id2)
-        .execute(&pool)
-        .await
-        .unwrap();
-
-        // Track 1 has lyrics, in both the historical table and the version store.
-        let legacy_content = "[00:01.00]Hello";
-        sqlx::query("INSERT INTO lyrics (track_id, format, sync_level, content) VALUES (?, 'lrc', 'line', ?)")
+            // Track 1 has lyrics, in both the historical table and the version store.
+            let legacy_content = "[00:01.00]Hello";
+            sqlx::query("INSERT INTO lyrics (track_id, format, sync_level, content) VALUES (?, 'lrc', 'line', ?)")
+                .bind(id1)
+                .bind(legacy_content)
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO lyrics_versions (track_id, provider_id, language, format, sync_level, content, content_hash)
+                 VALUES (?, 'lrclib_synced', 'en', 'lrc', 'line', ?, ?)",
+            )
             .bind(id1)
             .bind(legacy_content)
+            .bind(crate::services::lyrics_versions::content_hash(legacy_content))
             .execute(&pool)
             .await
             .unwrap();
-        sqlx::query(
-            "INSERT INTO lyrics_versions (track_id, provider_id, language, format, sync_level, content, content_hash)
-             VALUES (?, 'lrclib_synced', 'en', 'lrc', 'line', ?, ?)",
-        )
-        .bind(id1)
-        .bind(legacy_content)
-        .bind(crate::services::lyrics_versions::content_hash(legacy_content))
-        .execute(&pool)
-        .await
-        .unwrap();
 
-        // Resolve duplicates
-        let res = auto_resolve_duplicates_inner(&pool).await.unwrap();
-        assert_eq!(res.groups_resolved, 1);
-        assert_eq!(res.tracks_removed, 1);
+            // Resolve duplicates
+            let res = auto_resolve_duplicates_inner(&pool).await.unwrap();
+            assert_eq!(res.groups_resolved, 1, "caso: {name}");
+            assert_eq!(res.tracks_removed, 1, "caso: {name}");
 
-        // Winner must be id2 (higher quality score 120 vs 100)
-        let remaining_tracks: Vec<(i64, Option<String>, Option<f64>)> =
-            sqlx::query_as("SELECT id, genre, bpm FROM tracks WHERE title = 'Dupe Song'")
-                .fetch_all(&pool)
-                .await
-                .unwrap();
-        assert_eq!(remaining_tracks.len(), 1);
-        assert_eq!(remaining_tracks[0].0, id2);
-        // Metadata merged: genre backfilled from id1, bpm kept from id2
-        assert_eq!(remaining_tracks[0].1.as_deref(), Some("Electronic"));
-        assert_eq!(remaining_tracks[0].2, Some(128.0));
+            // Winner must be id2
+            let remaining_tracks: Vec<(i64, Option<String>, Option<f64>)> =
+                sqlx::query_as("SELECT id, genre, bpm FROM tracks WHERE title = 'Dupe Song'")
+                    .fetch_all(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(remaining_tracks.len(), 1, "caso: {name}");
+            assert_eq!(remaining_tracks[0].0, id2, "caso: {name}");
+            // Metadata merged: genre backfilled from id1, bpm kept from id2
+            assert_eq!(remaining_tracks[0].1.as_deref(), Some("Electronic"));
+            assert_eq!(remaining_tracks[0].2, Some(128.0));
 
-        // Sources merged: id2 must now have BOTH sources (s1 and s2)
-        let sources: Vec<(i64, String)> = sqlx::query_as(
-            "SELECT service_id, service_track_id FROM track_sources WHERE track_id = ? ORDER BY service_id ASC"
-        )
-        .bind(id2).fetch_all(&pool).await.unwrap();
-        assert_eq!(sources.len(), 2);
-        assert_eq!(sources[0].1, "src_loser");
-        assert_eq!(sources[1].1, "src_winner");
+            // Sources merged: id2 must now have BOTH sources (s1 and s2)
+            let sources: Vec<(i64, String)> = sqlx::query_as(
+                "SELECT service_id, service_track_id FROM track_sources WHERE track_id = ? ORDER BY service_id ASC"
+            )
+            .bind(id2).fetch_all(&pool).await.unwrap();
+            assert_eq!(sources.len(), 2);
+            assert_eq!(sources[0].1, "src_loser");
+            assert_eq!(sources[1].1, "src_winner");
 
-        // Playlists merged: both playlists now point to id2
-        let pl1_track: (i64,) =
-            sqlx::query_as("SELECT track_id FROM playlist_tracks WHERE playlist_id = ?")
-                .bind(p1)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert_eq!(pl1_track.0, id2);
-        let pl2_track: (i64,) =
-            sqlx::query_as("SELECT track_id FROM playlist_tracks WHERE playlist_id = ?")
-                .bind(p2)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert_eq!(pl2_track.0, id2);
+            // Playlists merged: both playlists now point to id2
+            let pl1_track: (i64,) =
+                sqlx::query_as("SELECT track_id FROM playlist_tracks WHERE playlist_id = ?")
+                    .bind(p1)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(pl1_track.0, id2);
+            let pl2_track: (i64,) =
+                sqlx::query_as("SELECT track_id FROM playlist_tracks WHERE playlist_id = ?")
+                    .bind(p2)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(pl2_track.0, id2);
 
-        // Lyrics transferred to id2
-        let lyr_track: (i64,) = sqlx::query_as("SELECT track_id FROM lyrics WHERE format = 'lrc'")
+            // Lyrics transferred to id2
+            let lyr_track: (i64,) =
+                sqlx::query_as("SELECT track_id FROM lyrics WHERE format = 'lrc'")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(lyr_track.0, id2);
+
+            // LY08b: the version store follows the same remap, with no row left
+            // behind on the loser (which the FK would otherwise cascade-delete).
+            let version_track: (i64,) = sqlx::query_as(
+                "SELECT track_id FROM lyrics_versions WHERE provider_id = 'lrclib_synced'",
+            )
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(lyr_track.0, id2);
-
-        // LY08b: the version store follows the same remap, with no row left
-        // behind on the loser (which the FK would otherwise cascade-delete).
-        let version_track: (i64,) = sqlx::query_as(
-            "SELECT track_id FROM lyrics_versions WHERE provider_id = 'lrclib_synced'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert_eq!(version_track.0, id2);
-        let loser_versions: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM lyrics_versions WHERE track_id = ?")
-                .bind(id1)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert_eq!(loser_versions, 0);
-    }
-
-    #[sqlx::test]
-    async fn test_auto_resolve_duplicates_sample_rate_tiebreaker() {
-        let pool = setup_test_db().await;
-
-        sqlx::query("INSERT INTO artists (id, name) VALUES (1, 'Rate Artist')")
-            .execute(&pool)
-            .await
-            .unwrap();
-
-        // 2 tracks with identical title and duration, both with quality_score = 100, bit_depth = 24
-        // but different sample rates: 48000 vs 192000
-        let id1: i64 = sqlx::query_scalar(
-            "INSERT INTO tracks (title, isrc, duration_ms) VALUES ('Sample Rate Song', NULL, 200000) RETURNING id"
-        )
-        .fetch_one(&pool).await.unwrap();
-
-        let id2: i64 = sqlx::query_scalar(
-            "INSERT INTO tracks (title, isrc, duration_ms) VALUES ('Sample Rate Song', NULL, 200000) RETURNING id"
-        )
-        .fetch_one(&pool).await.unwrap();
-
-        sqlx::query(
-            "INSERT INTO track_artists (track_id, artist_id, role) VALUES (?, 1, 'primary')",
-        )
-        .bind(id1)
-        .execute(&pool)
-        .await
-        .unwrap();
-        sqlx::query(
-            "INSERT INTO track_artists (track_id, artist_id, role) VALUES (?, 1, 'primary')",
-        )
-        .bind(id2)
-        .execute(&pool)
-        .await
-        .unwrap();
-
-        let services: Vec<(i64,)> = sqlx::query_as("SELECT id FROM services ORDER BY id LIMIT 2")
-            .fetch_all(&pool)
-            .await
-            .unwrap();
-        let s1 = services[0].0;
-        let s2 = services[1].0;
-
-        // id1: 24-bit, 48000 Hz
-        sqlx::query(
-            "INSERT INTO track_sources (track_id, service_id, service_track_id, quality_score, bit_depth, sample_rate) VALUES (?, ?, 'sr_48k', 100, 24, 48000)"
-        )
-        .bind(id1).bind(s1).execute(&pool).await.unwrap();
-
-        // id2: 24-bit, 192000 Hz
-        sqlx::query(
-            "INSERT INTO track_sources (track_id, service_id, service_track_id, quality_score, bit_depth, sample_rate) VALUES (?, ?, 'sr_192k', 100, 24, 192000)"
-        )
-        .bind(id2).bind(s2).execute(&pool).await.unwrap();
-
-        let res = auto_resolve_duplicates_inner(&pool).await.unwrap();
-        assert_eq!(res.groups_resolved, 1);
-        assert_eq!(res.tracks_removed, 1);
-
-        // id2 must win because 192000 > 48000
-        let remaining: Vec<(i64,)> =
-            sqlx::query_as("SELECT id FROM tracks WHERE title = 'Sample Rate Song'")
-                .fetch_all(&pool)
-                .await
-                .unwrap();
-        assert_eq!(remaining.len(), 1);
-        assert_eq!(remaining[0].0, id2);
+            assert_eq!(version_track.0, id2);
+            let loser_versions: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM lyrics_versions WHERE track_id = ?")
+                    .bind(id1)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(loser_versions, 0);
+        }
     }
 
     // ---- UI-CORR-2: resolución de sidecars (booklet / portada animada / HD) ----
@@ -3226,36 +3141,51 @@ mod library_tests {
     }
 
     #[test]
-    fn sidecars_resolve_from_the_album_directory() {
-        let temp = tempfile::tempdir().unwrap();
-        let album_dir = temp.path().join("The Weeknd").join("Starboy");
-        std::fs::create_dir_all(&album_dir).unwrap();
-        let track_path = album_dir.join("01 - Starboy.flac");
-        std::fs::write(&track_path, b"fLaC").unwrap();
-        std::fs::write(album_dir.join("booklet.pdf"), b"%PDF-1.4").unwrap();
-        std::fs::write(album_dir.join("cover.animated.webp"), animated_webp_bytes()).unwrap();
-        std::fs::write(album_dir.join("cover.jpg"), b"\xff\xd8\xff").unwrap();
+    fn sidecars_resolve_from_the_album_directory_or_its_parent_for_disc_folders() {
+        // (nombre, subcarpeta de la pista respecto al álbum, booklet, animado, HD)
+        let cases = [
+            ("album plano", None, true, true, true),
+            ("Disc 2 mira al padre", Some("Disc 2"), true, false, false),
+        ];
 
-        let (booklet, animated, hd) =
-            resolve_track_sidecars(Some(&track_path.to_string_lossy()), None);
+        for (name, track_subdir, has_booklet, has_animated, has_hd) in cases {
+            let temp = tempfile::tempdir().unwrap();
+            let album_dir = temp.path().join("Artist").join("Album");
+            let track_dir = match track_subdir {
+                Some(subdir) => album_dir.join(subdir),
+                None => album_dir.clone(),
+            };
+            std::fs::create_dir_all(&track_dir).unwrap();
+            let track_path = track_dir.join("01 - Track.flac");
+            std::fs::write(&track_path, b"fLaC").unwrap();
+            if has_booklet {
+                std::fs::write(album_dir.join("booklet.pdf"), b"%PDF-1.4").unwrap();
+            }
+            if has_animated {
+                std::fs::write(album_dir.join("cover.animated.webp"), animated_webp_bytes())
+                    .unwrap();
+            }
+            if has_hd {
+                std::fs::write(album_dir.join("cover.jpg"), b"\xff\xd8\xff").unwrap();
+            }
 
-        assert_eq!(
-            booklet.as_deref(),
-            Some(album_dir.join("booklet.pdf").to_string_lossy().as_ref())
-        );
-        assert_eq!(
-            animated.as_deref(),
-            Some(
+            let (booklet, animated, hd) =
+                resolve_track_sidecars(Some(&track_path.to_string_lossy()), None);
+
+            let expected_booklet =
+                has_booklet.then(|| album_dir.join("booklet.pdf").to_string_lossy().to_string());
+            assert_eq!(booklet, expected_booklet, "booklet: {name}");
+            let expected_animated = has_animated.then(|| {
                 album_dir
                     .join("cover.animated.webp")
                     .to_string_lossy()
-                    .as_ref()
-            )
-        );
-        assert_eq!(
-            hd.as_deref(),
-            Some(album_dir.join("cover.jpg").to_string_lossy().as_ref())
-        );
+                    .to_string()
+            });
+            assert_eq!(animated, expected_animated, "animated: {name}");
+            let expected_hd =
+                has_hd.then(|| album_dir.join("cover.jpg").to_string_lossy().to_string());
+            assert_eq!(hd, expected_hd, "hd: {name}");
+        }
     }
 
     #[test]
@@ -3298,23 +3228,6 @@ mod library_tests {
         let (_, animated_only_static, _) =
             resolve_track_sidecars(Some(&track_path.to_string_lossy()), None);
         assert_eq!(animated_only_static, None);
-    }
-
-    #[test]
-    fn sidecars_look_in_the_parent_for_disc_folders() {
-        let temp = tempfile::tempdir().unwrap();
-        let album_dir = temp.path().join("Rush").join("Chronicles");
-        let disc_dir = album_dir.join("Disc 2");
-        std::fs::create_dir_all(&disc_dir).unwrap();
-        let track_path = disc_dir.join("01 - Track.flac");
-        std::fs::write(&track_path, b"fLaC").unwrap();
-        std::fs::write(album_dir.join("booklet.pdf"), b"%PDF-1.4").unwrap();
-
-        let (booklet, _, _) = resolve_track_sidecars(Some(&track_path.to_string_lossy()), None);
-        assert_eq!(
-            booklet.as_deref(),
-            Some(album_dir.join("booklet.pdf").to_string_lossy().as_ref())
-        );
     }
 
     #[test]

@@ -251,47 +251,57 @@ async fn deezer_sin_total_reporta_desconocido_no_cero() {
 // ============================================================
 
 #[tokio::test]
-async fn deezer_401_se_mapea_a_credencial_caducada() {
-    let server = spawn_mock(Arc::new(|method, target| {
-        if method == "POST" && target.contains("method=deezer.getUserData") {
-            return MockResponse::ok(DEEZER_USER_DATA.to_string());
-        }
-        MockResponse::status(
+async fn deezer_errores_http_se_mapean_a_su_kind() {
+    enum Request {
+        Albums,
+        PlaylistTracks,
+    }
+
+    // (status, cuerpo, kind esperado, fragmento del mensaje, petición)
+    let cases = [
+        (
             401,
             r#"{"error":{"type":"Exception","message":"Invalid arl"}}"#,
-        )
-    }))
-    .await;
-    let client = deezer_client(&server).await;
-    let source = DeezerLibrarySource::new(&client);
+            SourceErrorKind::AuthExpired,
+            Some("401"),
+            Request::Albums,
+        ),
+        (
+            404,
+            r#"{"error":{"message":"no such playlist"}}"#,
+            SourceErrorKind::Permanent,
+            None,
+            Request::PlaylistTracks,
+        ),
+    ];
 
-    let error = source
-        .fetch_albums_page(0)
-        .await
-        .expect_err("401 no puede pasar como página vacía");
+    for (status, body, expected_kind, message_fragment, request) in cases {
+        let server = spawn_mock(Arc::new(move |method, target| {
+            if method == "POST" && target.contains("method=deezer.getUserData") {
+                return MockResponse::ok(DEEZER_USER_DATA.to_string());
+            }
+            MockResponse::status(status, body)
+        }))
+        .await;
+        let client = deezer_client(&server).await;
+        let source = DeezerLibrarySource::new(&client);
 
-    assert_eq!(error.kind, SourceErrorKind::AuthExpired);
-    assert!(error.message.contains("401"), "{}", error.message);
-}
+        let error = match request {
+            Request::Albums => source
+                .fetch_albums_page(0)
+                .await
+                .expect_err("401 no puede pasar como página vacía"),
+            Request::PlaylistTracks => source
+                .fetch_playlist_tracks_page("999", 0)
+                .await
+                .expect_err("404 no puede pasar como página vacía"),
+        };
 
-#[tokio::test]
-async fn deezer_404_se_mapea_a_error_permanente() {
-    let server = spawn_mock(Arc::new(|method, target| {
-        if method == "POST" && target.contains("method=deezer.getUserData") {
-            return MockResponse::ok(DEEZER_USER_DATA.to_string());
+        assert_eq!(error.kind, expected_kind, "status {status}");
+        if let Some(fragment) = message_fragment {
+            assert!(error.message.contains(fragment), "{}", error.message);
         }
-        MockResponse::status(404, r#"{"error":{"message":"no such playlist"}}"#)
-    }))
-    .await;
-    let client = deezer_client(&server).await;
-    let source = DeezerLibrarySource::new(&client);
-
-    let error = source
-        .fetch_playlist_tracks_page("999", 0)
-        .await
-        .expect_err("404 no puede pasar como página vacía");
-
-    assert_eq!(error.kind, SourceErrorKind::Permanent);
+    }
 }
 
 #[tokio::test]

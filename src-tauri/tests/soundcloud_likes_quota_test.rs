@@ -227,37 +227,105 @@ async fn likes_count_fija_la_cobertura_y_el_recorrido_no_llama_por_pista() {
 }
 
 #[tokio::test]
-async fn un_recorrido_que_no_cabe_en_la_cuota_no_empieza() {
-    let mock = spawn_mock(fixture_responder()).await;
-    let quota = daily_quota(1);
-    let client = client(&mock, quota.clone());
-    let (pool, account_id, service_id) = setup_test_db().await;
+async fn cuota_reintentos_y_sesion_rechazada_en_tabla() {
+    enum Case {
+        /// El recorrido no cabe en la cuota: no empieza.
+        NoQuota,
+        /// 429 una vez, luego ok: se reintenta y gasta cuota.
+        Retry429,
+        /// 401/403 en likes o en /me: sesión caducada.
+        Auth(u16),
+    }
 
-    // 150 pistas = 2 páginas; la cuota solo deja una.
-    let plan = SoundCloudLikesPlan {
-        reported_track_likes: Some(150),
-        planned_pages: Some(2),
-    };
-    let err = sync_soundcloud_likes_with_engine(
-        &pool,
-        account_id,
-        service_id,
-        &client,
-        plan,
-        false,
-        |_res, _processed, _page_finished| {},
-    )
-    .await
-    .expect_err("no hay cuota para el recorrido completo");
+    for case in [
+        Case::NoQuota,
+        Case::Retry429,
+        Case::Auth(401),
+        Case::Auth(403),
+    ] {
+        match case {
+            Case::NoQuota => {
+                let mock = spawn_mock(fixture_responder()).await;
+                let quota = daily_quota(1);
+                let client = client(&mock, quota.clone());
+                let (pool, account_id, service_id) = setup_test_db().await;
 
-    assert!(err.contains("SoundCloud likes quota exhausted"), "{err}");
-    assert_eq!(
-        classify_soundcloud_error(&err),
-        SourceErrorKind::Retryable,
-        "cuota agotada es un hueco reintentable, no una sesión rechazada"
-    );
-    assert!(mock.requests().is_empty(), "no se gasta ni una petición");
-    assert_eq!(quota.remaining(), 1);
+                // 150 pistas = 2 páginas; la cuota solo deja una.
+                let plan = SoundCloudLikesPlan {
+                    reported_track_likes: Some(150),
+                    planned_pages: Some(2),
+                };
+                let err = sync_soundcloud_likes_with_engine(
+                    &pool,
+                    account_id,
+                    service_id,
+                    &client,
+                    plan,
+                    false,
+                    |_res, _processed, _page_finished| {},
+                )
+                .await
+                .expect_err("no hay cuota para el recorrido completo");
+
+                assert!(err.contains("SoundCloud likes quota exhausted"), "{err}");
+                assert_eq!(
+                    classify_soundcloud_error(&err),
+                    SourceErrorKind::Retryable,
+                    "cuota agotada es un hueco reintentable, no una sesión rechazada"
+                );
+                assert!(mock.requests().is_empty(), "no se gasta ni una petición");
+                assert_eq!(quota.remaining(), 1);
+            }
+            Case::Retry429 => {
+                let fixture = fixture();
+                let attempts = Arc::new(Mutex::new(0u32));
+                let mock = spawn_mock(Arc::new(move |_target| {
+                    let mut n = attempts.lock().unwrap();
+                    *n += 1;
+                    if *n == 1 {
+                        MockResponse {
+                            retry_after: Some("0"),
+                            ..MockResponse::error(429)
+                        }
+                    } else {
+                        let mut page = fixture["likes_pages"][1].clone();
+                        page["next_href"] = serde_json::Value::Null;
+                        MockResponse::ok(page)
+                    }
+                }))
+                .await;
+                let quota = daily_quota(SOUNDCLOUD_LIKES_DAILY_QUOTA);
+                let client = client(&mock, quota.clone());
+
+                let page = client.get_likes(None).await.expect("el reintento entra");
+                assert_eq!(page.collection.len(), 1);
+                assert_eq!(mock.likes_requests(), 2, "429 y reintento");
+                assert_eq!(
+                    quota.remaining(),
+                    SOUNDCLOUD_LIKES_DAILY_QUOTA - 2,
+                    "el reintento también cuenta contra la cuota"
+                );
+            }
+            Case::Auth(status) => {
+                let mock = spawn_mock(Arc::new(move |_target| MockResponse::error(status))).await;
+                let client = client(&mock, daily_quota(SOUNDCLOUD_LIKES_DAILY_QUOTA));
+
+                let likes_err = client.get_likes(None).await.expect_err("likes rechazados");
+                assert_eq!(
+                    classify_soundcloud_error(&likes_err),
+                    SourceErrorKind::AuthExpired,
+                    "{status}: {likes_err}"
+                );
+                let me_err = client.get_current_user().await.expect_err("/me rechazado");
+                assert_eq!(
+                    classify_soundcloud_error(&me_err),
+                    SourceErrorKind::AuthExpired,
+                    "{status}: {me_err}"
+                );
+                assert_eq!(mock.likes_requests(), 1, "{status} no se reintenta");
+            }
+        }
+    }
 }
 
 #[tokio::test]
@@ -295,58 +363,4 @@ async fn un_cursor_que_repite_pagina_se_corta() {
         "{:?}",
         totals.errors
     );
-}
-
-#[tokio::test]
-async fn un_429_se_reintenta_tras_retry_after_y_gasta_cuota() {
-    let fixture = fixture();
-    let attempts = Arc::new(Mutex::new(0u32));
-    let mock = spawn_mock(Arc::new(move |_target| {
-        let mut n = attempts.lock().unwrap();
-        *n += 1;
-        if *n == 1 {
-            MockResponse {
-                retry_after: Some("0"),
-                ..MockResponse::error(429)
-            }
-        } else {
-            let mut page = fixture["likes_pages"][1].clone();
-            page["next_href"] = serde_json::Value::Null;
-            MockResponse::ok(page)
-        }
-    }))
-    .await;
-    let quota = daily_quota(SOUNDCLOUD_LIKES_DAILY_QUOTA);
-    let client = client(&mock, quota.clone());
-
-    let page = client.get_likes(None).await.expect("el reintento entra");
-    assert_eq!(page.collection.len(), 1);
-    assert_eq!(mock.likes_requests(), 2, "429 y reintento");
-    assert_eq!(
-        quota.remaining(),
-        SOUNDCLOUD_LIKES_DAILY_QUOTA - 2,
-        "el reintento también cuenta contra la cuota"
-    );
-}
-
-#[tokio::test]
-async fn un_401_o_403_en_likes_o_en_me_es_sesion_caducada() {
-    for status in [401u16, 403] {
-        let mock = spawn_mock(Arc::new(move |_target| MockResponse::error(status))).await;
-        let client = client(&mock, daily_quota(SOUNDCLOUD_LIKES_DAILY_QUOTA));
-
-        let likes_err = client.get_likes(None).await.expect_err("likes rechazados");
-        assert_eq!(
-            classify_soundcloud_error(&likes_err),
-            SourceErrorKind::AuthExpired,
-            "{status}: {likes_err}"
-        );
-        let me_err = client.get_current_user().await.expect_err("/me rechazado");
-        assert_eq!(
-            classify_soundcloud_error(&me_err),
-            SourceErrorKind::AuthExpired,
-            "{status}: {me_err}"
-        );
-        assert_eq!(mock.likes_requests(), 1, "{status} no se reintenta");
-    }
 }

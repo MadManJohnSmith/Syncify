@@ -121,8 +121,13 @@ async fn test_corrupt_audio_test() {
     .unwrap();
 
     let res = TempoAnalyzer::analyze_file(&corrupt_flac, 0.40).await;
+    let err = res.expect_err("Corrupted audio file must return Err safely without panicking");
     assert!(
-        res.is_err(),
-        "Corrupted audio file must return Err safely without panicking"
+        err.contains("corrupted.flac"),
+        "el error debe nombrar el fichero: {err}"
+    );
+    assert!(
+        err.to_lowercase().contains("decode"),
+        "el error debe nombrar el decode: {err}"
     );
 }

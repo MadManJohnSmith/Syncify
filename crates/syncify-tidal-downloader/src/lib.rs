@@ -3006,36 +3006,143 @@ mod tests {
     }
 
     #[test]
-    fn test_fixture_bts_flac_16_44() {
-        let bts_payload = r#"{"mimeType":"audio/flac","codecs":"flac","encryptionType":"NONE","urls":["https://sp-pr-cf.audio.tidal.com/data/12345.flac"]}"#;
-        let b64_manifest = BASE64.encode(bts_payload);
-        let resp_json = format!(
-            r#"{{"trackId":80654035,"audioQuality":"LOSSLESS","manifestMimeType":"application/vnd.tidal.bts","manifest":"{}"}}"#,
-            b64_manifest
-        );
+    fn test_fixture_manifests_table() {
+        enum UrlExpect {
+            Exact(&'static str),
+            Prefix(&'static str),
+        }
 
-        let parsed = parse_tidal_playback_manifest(&resp_json, "LOSSLESS").expect("Parse BTS FLAC");
-        assert_eq!(parsed.codec, "FLAC");
-        assert_eq!(parsed.container, "FLAC");
-        assert_eq!(parsed.extension, "flac");
-        assert_eq!(parsed.quality_class, QualityClass::Lossless);
-        assert_eq!(parsed.format_id_obtained, "LOSSLESS");
-        assert_eq!(parsed.bit_depth, 16);
-        assert_eq!(parsed.sample_rate, 44100.0);
-        assert!(!parsed.is_dash);
-        assert_eq!(
-            parsed.stream_url,
-            "https://sp-pr-cf.audio.tidal.com/data/12345.flac"
-        );
+        struct Case {
+            name: &'static str,
+            resp_json: String,
+            requested_format: &'static str,
+            requested_quality: QualityClass,
+            codec: &'static str,
+            container: &'static str,
+            extension: &'static str,
+            quality_class: QualityClass,
+            bit_depth: i32,
+            sample_rate: f64,
+            is_dash: bool,
+            url: Option<UrlExpect>,
+        }
 
-        // Evaluates without downgrade error
-        assert!(QualityPolicy::evaluate_downgrade(
-            QualityClass::Lossless,
-            parsed.quality_class,
-            &parsed.codec,
-            false
-        )
-        .is_ok());
+        let bts_flac = r#"{"mimeType":"audio/flac","codecs":"flac","encryptionType":"NONE","urls":["https://sp-pr-cf.audio.tidal.com/data/12345.flac"]}"#;
+        let dash_flac = r#"<?xml version="1.0" encoding="UTF-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" minBufferTime="PT2.0S" type="static">
+  <Period>
+    <AdaptationSet mimeType="audio/mp4" codecs="flac" lang="en">
+      <SegmentTemplate timescale="96000" initialization="https://sp-pr-cf.audio.tidal.com/init.mp4" media="https://sp-pr-cf.audio.tidal.com/seg_$Number$.mp4">
+        <SegmentTimeline>
+          <S d="96000" r="10" />
+        </SegmentTimeline>
+      </SegmentTemplate>
+      <Representation id="1" bandwidth="2800000" audioSamplingRate="96000" />
+    </AdaptationSet>
+  </Period>
+</MPD>"#;
+        let bts_mp4 = r#"{"mimeType":"audio/mp4","codecs":"mp4a.40.2","encryptionType":"NONE","urls":["https://sp-pr-cf.audio.tidal.com/data/12345.m4a"]}"#;
+
+        let cases = [
+            Case {
+                name: "BTS FLAC 16/44",
+                resp_json: format!(
+                    r#"{{"trackId":80654035,"audioQuality":"LOSSLESS","manifestMimeType":"application/vnd.tidal.bts","manifest":"{}"}}"#,
+                    BASE64.encode(bts_flac)
+                ),
+                requested_format: "LOSSLESS",
+                requested_quality: QualityClass::Lossless,
+                codec: "FLAC",
+                container: "FLAC",
+                extension: "flac",
+                quality_class: QualityClass::Lossless,
+                bit_depth: 16,
+                sample_rate: 44100.0,
+                is_dash: false,
+                url: Some(UrlExpect::Exact(
+                    "https://sp-pr-cf.audio.tidal.com/data/12345.flac",
+                )),
+            },
+            Case {
+                name: "DASH FLAC 24/96",
+                resp_json: format!(
+                    r#"{{"trackId":80654035,"audioQuality":"HI_RES_LOSSLESS","manifestMimeType":"application/dash+xml","manifest":"{}"}}"#,
+                    BASE64.encode(dash_flac)
+                ),
+                requested_format: "HI_RES_LOSSLESS",
+                requested_quality: QualityClass::Lossless,
+                codec: "FLAC",
+                container: "FLAC",
+                extension: "flac",
+                quality_class: QualityClass::Lossless,
+                bit_depth: 24,
+                sample_rate: 96000.0,
+                is_dash: true,
+                url: Some(UrlExpect::Prefix(
+                    "DASH_MANIFEST|https://sp-pr-cf.audio.tidal.com/init.mp4|https://sp-pr-cf.audio.tidal.com/seg_$Number$.mp4|11",
+                )),
+            },
+            Case {
+                name: "MP4 AAC 320",
+                resp_json: format!(
+                    r#"{{"trackId":80654035,"audioQuality":"HIGH","manifestMimeType":"application/vnd.tidal.bts","manifest":"{}"}}"#,
+                    BASE64.encode(bts_mp4)
+                ),
+                requested_format: "HIGH",
+                requested_quality: QualityClass::Lossy,
+                codec: "AAC",
+                container: "M4A",
+                extension: "m4a",
+                quality_class: QualityClass::Lossy,
+                bit_depth: 16,
+                sample_rate: 44100.0,
+                is_dash: false,
+                url: None,
+            },
+        ];
+
+        for case in cases {
+            let parsed = parse_tidal_playback_manifest(&case.resp_json, case.requested_format)
+                .unwrap_or_else(|e| panic!("{}: {e}", case.name));
+            assert_eq!(parsed.codec, case.codec, "{}", case.name);
+            assert_eq!(parsed.container, case.container, "{}", case.name);
+            assert_eq!(parsed.extension, case.extension, "{}", case.name);
+            assert_eq!(parsed.quality_class, case.quality_class, "{}", case.name);
+            assert_eq!(
+                parsed.format_id_obtained, case.requested_format,
+                "{}",
+                case.name
+            );
+            assert_eq!(parsed.bit_depth, case.bit_depth, "{}", case.name);
+            assert_eq!(parsed.sample_rate, case.sample_rate, "{}", case.name);
+            assert_eq!(parsed.is_dash, case.is_dash, "{}", case.name);
+
+            match case.url {
+                Some(UrlExpect::Exact(expected)) => {
+                    assert_eq!(parsed.stream_url, expected, "{}", case.name)
+                }
+                Some(UrlExpect::Prefix(prefix)) => assert!(
+                    parsed.stream_url.starts_with(prefix),
+                    "{}: {}",
+                    case.name,
+                    parsed.stream_url
+                ),
+                None => {}
+            }
+
+            // Evaluates without downgrade error.
+            assert!(
+                QualityPolicy::evaluate_downgrade(
+                    case.requested_quality,
+                    parsed.quality_class,
+                    &parsed.codec,
+                    false
+                )
+                .is_ok(),
+                "{}",
+                case.name
+            );
+        }
     }
 
     /// Los manifiestos reales de Tidal (cliente PKCE) firman las URLs de los
@@ -3085,77 +3192,6 @@ mod tests {
             xml_unescape_attr("&desconocida; &amp"),
             "&desconocida; &amp"
         );
-    }
-
-    #[test]
-    fn test_fixture_dash_flac_24_96() {
-        let dash_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
-<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" minBufferTime="PT2.0S" type="static">
-  <Period>
-    <AdaptationSet mimeType="audio/mp4" codecs="flac" lang="en">
-      <SegmentTemplate timescale="96000" initialization="https://sp-pr-cf.audio.tidal.com/init.mp4" media="https://sp-pr-cf.audio.tidal.com/seg_$Number$.mp4">
-        <SegmentTimeline>
-          <S d="96000" r="10" />
-        </SegmentTimeline>
-      </SegmentTemplate>
-      <Representation id="1" bandwidth="2800000" audioSamplingRate="96000" />
-    </AdaptationSet>
-  </Period>
-</MPD>"#;
-        let b64_manifest = BASE64.encode(dash_xml);
-        let resp_json = format!(
-            r#"{{"trackId":80654035,"audioQuality":"HI_RES_LOSSLESS","manifestMimeType":"application/dash+xml","manifest":"{}"}}"#,
-            b64_manifest
-        );
-
-        let parsed =
-            parse_tidal_playback_manifest(&resp_json, "HI_RES_LOSSLESS").expect("Parse DASH FLAC");
-        assert_eq!(parsed.codec, "FLAC");
-        assert_eq!(parsed.container, "FLAC");
-        assert_eq!(parsed.extension, "flac");
-        assert_eq!(parsed.quality_class, QualityClass::Lossless);
-        assert_eq!(parsed.format_id_obtained, "HI_RES_LOSSLESS");
-        assert_eq!(parsed.bit_depth, 24);
-        assert_eq!(parsed.sample_rate, 96000.0);
-        assert!(parsed.is_dash);
-        assert!(parsed.stream_url.starts_with("DASH_MANIFEST|https://sp-pr-cf.audio.tidal.com/init.mp4|https://sp-pr-cf.audio.tidal.com/seg_$Number$.mp4|11"));
-
-        assert!(QualityPolicy::evaluate_downgrade(
-            QualityClass::Lossless,
-            parsed.quality_class,
-            &parsed.codec,
-            false
-        )
-        .is_ok());
-    }
-
-    #[test]
-    fn test_fixture_mp4_aac_320() {
-        let bts_payload = r#"{"mimeType":"audio/mp4","codecs":"mp4a.40.2","encryptionType":"NONE","urls":["https://sp-pr-cf.audio.tidal.com/data/12345.m4a"]}"#;
-        let b64_manifest = BASE64.encode(bts_payload);
-        let resp_json = format!(
-            r#"{{"trackId":80654035,"audioQuality":"HIGH","manifestMimeType":"application/vnd.tidal.bts","manifest":"{}"}}"#,
-            b64_manifest
-        );
-
-        let parsed = parse_tidal_playback_manifest(&resp_json, "HIGH").expect("Parse MP4 AAC");
-        assert_eq!(parsed.codec, "AAC");
-        assert_eq!(parsed.container, "M4A");
-        assert_eq!(parsed.extension, "m4a");
-        assert_eq!(parsed.quality_class, QualityClass::Lossy);
-        assert_eq!(parsed.format_id_obtained, "HIGH");
-        assert_eq!(parsed.bit_depth, 16);
-        assert_eq!(parsed.sample_rate, 44100.0);
-        assert!(!parsed.is_dash);
-
-        // When HIGH is requested (Lossy), it is accepted
-        assert!(QualityPolicy::evaluate_downgrade(
-            QualityClass::Lossy,
-            parsed.quality_class,
-            &parsed.codec,
-            false
-        )
-        .is_ok());
     }
 
     #[test]

@@ -4882,13 +4882,6 @@ mod tests {
         .unwrap();
     }
 
-    /// ED-04: un título sin texto útil no puede rechazarse contra sí mismo.
-    #[test]
-    fn ed04_un_titulo_sin_texto_util_no_es_otra_familia() {
-        assert!(super::misma_familia_de_album("...", "..."));
-        assert!(super::misma_familia_de_album("(Untitled)", "(untitled)"));
-    }
-
     /// El nombre que el esquema rechaza se detecta antes de tocar la base.
     #[test]
     fn el_artista_no_utilizable_se_reconoce_igual_que_el_esquema() {
@@ -5218,6 +5211,9 @@ mod tests {
                 "The Velvet Underground (45th Anniversary / Deluxe Edition)",
                 "The Velvet Underground",
             ),
+            // Un título sin texto útil no puede rechazarse contra sí mismo.
+            ("...", "..."),
+            ("(Untitled)", "(untitled)"),
         ];
         for (a, b) in pares {
             assert!(
@@ -5390,12 +5386,13 @@ mod tests {
 
         let engine = EnrichmentEngine::new();
         let meta = engine
-            .resolve_track_metadata(
+            .resolve_track_metadata_internal(
                 "David Bowie",
                 "Heroes",
                 "Heroes",
                 Some("GBAYE7700021"),
                 Some(&origin),
+                false,
             )
             .await;
 

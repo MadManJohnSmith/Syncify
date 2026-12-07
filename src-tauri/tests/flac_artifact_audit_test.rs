@@ -2,33 +2,58 @@ use metaflac::Tag;
 use std::path::PathBuf;
 use syncify_tauri_lib::services::animated_cover::validate_animated_webp_bytes;
 
-fn find_sample_flac() -> Option<PathBuf> {
-    let candidates = [
-        PathBuf::from(
-            r"C:\Users\tardis\Music\Syncify\New Order\Brotherhood\06 - Bizarre Love Triangle.flac",
-        ),
-        PathBuf::from(
-            r"C:\Users\tardis\Documents\Syncify\downloads_test\Linkin Park\[2024] From Zero\02 - The Emptiness Machine.flac",
-        ),
-        PathBuf::from(
-            r"C:\Users\tardis\Documents\Syncify\downloads_test\Mid-Air Thief\[2018] Crumbling\02 - These Chains.flac",
-        ),
-    ];
+fn create_minimal_flac(path: &std::path::Path) {
+    // STREAMINFO real (48 kHz, estéreo, 24 bits) + bloque PADDING final.
+    let packed: u128 = (48000u128 << 44) | (1u128 << 41) | (23u128 << 36) | 48000u128;
+    let mut data = Vec::new();
+    data.extend_from_slice(b"fLaC");
+    data.extend_from_slice(&[0x00, 0x00, 0x00, 0x22]); // STREAMINFO, no último
+    data.extend_from_slice(&4096u16.to_be_bytes());
+    data.extend_from_slice(&4096u16.to_be_bytes());
+    data.extend_from_slice(&[0u8; 6]);
+    data.extend_from_slice(&packed.to_be_bytes()[8..16]);
+    data.extend_from_slice(&[0u8; 16]); // md5
+    data.extend_from_slice(&[0x81, 0x00, 0x00, 0x00]); // PADDING, último
+    data.extend(vec![0xCC; 512]);
+    std::fs::write(path, &data).expect("write flac skeleton");
+}
 
-    for c in &candidates {
-        if c.exists() {
-            return Some(c.clone());
-        }
-    }
-    None
+/// WebP animado mínimo y válido: RIFF/WEBP + VP8X con el bit de animación +
+/// ANIM + un frame ANMF. Misma forma que acepta el validador de dominio.
+fn animated_webp_bytes() -> Vec<u8> {
+    let mut data = Vec::new();
+    data.extend_from_slice(b"RIFF");
+    data.extend_from_slice(&0u32.to_le_bytes());
+    data.extend_from_slice(b"WEBP");
+    data.extend_from_slice(b"VP8X");
+    data.extend_from_slice(&10u32.to_le_bytes());
+    data.push(0x02); // animation bit
+    data.extend_from_slice(&[0u8; 3]);
+    data.extend_from_slice(&(400u32 - 1).to_le_bytes()[..3]);
+    data.extend_from_slice(&(300u32 - 1).to_le_bytes()[..3]);
+    data.extend_from_slice(b"ANIM");
+    data.extend_from_slice(&6u32.to_le_bytes());
+    data.extend_from_slice(&[0u8; 6]);
+    data.extend_from_slice(b"ANMF");
+    data.extend_from_slice(&16u32.to_le_bytes());
+    data.extend_from_slice(&[0u8; 16]);
+    data
 }
 
 #[test]
 fn test_flac_picture_block_and_animated_webp() {
-    let flac_path = match find_sample_flac() {
-        Some(p) => p,
-        None => return,
-    };
+    let dir = tempfile::tempdir().expect("tmpdir");
+    let flac_path = dir.path().join("animated-cover.flac");
+    create_minimal_flac(&flac_path);
+
+    let mut tag = Tag::read_from_path(&flac_path).expect("FLAC tags must be readable");
+    tag.add_picture(
+        "image/webp",
+        metaflac::block::PictureType::CoverFront,
+        animated_webp_bytes(),
+    );
+    tag.write_to_path(&flac_path)
+        .expect("write PICTURE metadata block");
 
     let tag = Tag::read_from_path(&flac_path).expect("FLAC tags must be readable");
     let pictures: Vec<_> = tag.pictures().collect();
@@ -39,15 +64,14 @@ fn test_flac_picture_block_and_animated_webp() {
 
     let pic = &pictures[0];
     assert_eq!(pic.picture_type, metaflac::block::PictureType::CoverFront);
+    assert_eq!(pic.mime_type, "image/webp");
 
-    if pic.mime_type == "image/webp" {
-        let frame_count = validate_animated_webp_bytes(&pic.data)
-            .expect("Embedded WebP cover must pass animated WebP container validation");
-        assert!(
-            frame_count > 0,
-            "Embedded animated WebP must have >0 animation frames"
-        );
-    }
+    let frame_count = validate_animated_webp_bytes(&pic.data)
+        .expect("Embedded WebP cover must pass animated WebP container validation");
+    assert!(
+        frame_count > 0,
+        "Embedded animated WebP must have >0 animation frames"
+    );
 }
 
 #[test]
