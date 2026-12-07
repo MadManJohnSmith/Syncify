@@ -35,6 +35,81 @@ describe('account_sync_profile', () => {
         vi.clearAllMocks();
     });
 
+    it('solo ofrece import_only como modo ejecutable y nombra el motivo de los demás', async () => {
+        mockInvoke((command) => (command === 'get_sync_profile' ? resolved : null));
+
+        const wrapper = mount(AccountSyncProfile, { props: { accountId: 42 } });
+        await flushPromises();
+        await wrapper.get('[data-testid="sync-profile-open-42"]').trigger('click');
+        await flushPromises();
+
+        const mode = wrapper.get('[data-testid="sync-profile-mode-42"]');
+        for (const value of ['mirror_quarantine', 'strict_mirror', 'bidirectional']) {
+            const option = mode
+                .findAll('option')
+                .find((candidate) => candidate.attributes('value') === value);
+            expect(option, `${value} must be modelled`).toBeDefined();
+            expect(option!.attributes('disabled'), `${value} must not be selectable`).toBeDefined();
+        }
+
+        expect(
+            wrapper.get('[data-testid="sync-profile-unavailable-42-bidirectional"]').text()
+        ).toContain('write_back_not_available');
+        for (const value of ['mirror_quarantine', 'strict_mirror']) {
+            expect(
+                wrapper.get(`[data-testid="sync-profile-unavailable-42-${value}"]`).text()
+            ).toContain('mirror_engine_not_available');
+        }
+    });
+
+    it('guarda el override (toggle, intervalo y colecciones) y muestra el perfil nuevo', async () => {
+        let updateArgs: unknown = null;
+        mockInvoke((command, args) => {
+            if (command === 'get_sync_profile') return resolved;
+            if (command === 'update_sync_profile') {
+                updateArgs = args;
+                return {
+                    ...resolved,
+                    enabled: false,
+                    interval_hours: 6,
+                    interval_source: 'account',
+                    collections: { favorites: true, playlists: false, albums: true, artists: true },
+                    collections_source: 'account',
+                };
+            }
+            return null;
+        });
+
+        const wrapper = mount(AccountSyncProfile, { props: { accountId: 42 } });
+        await flushPromises();
+        await wrapper.get('[data-testid="sync-profile-open-42"]').trigger('click');
+        await flushPromises();
+
+        await wrapper.get('[data-testid="sync-profile-enabled-42"]').setValue(false);
+        await wrapper.get('[data-testid="sync-profile-interval-42"]').setValue(6);
+        await wrapper
+            .get('[data-testid="sync-profile-collection-42-playlists"]')
+            .setValue(false);
+        await wrapper.get('[data-testid="sync-profile-save-42"]').trigger('click');
+        await flushPromises();
+
+        expect(updateArgs).toEqual({
+            accountId: 42,
+            profile: {
+                enabled: false,
+                mode: 'import_only',
+                interval_hours: 6,
+                collections: { favorites: true, playlists: false, albums: true, artists: true },
+            },
+        });
+
+        const effective = wrapper.get('[data-testid="sync-profile-effective-42"]');
+        expect(effective.text()).toContain('Import only');
+        expect(effective.text()).toContain('every 6 h');
+        expect(effective.text()).toContain('paused');
+        expect(effective.text()).not.toContain('Playlists');
+    });
+
     it('rechaza un intervalo fuera de rango sin cerrar el formulario', async () => {
         const calls: string[] = [];
         mockInvoke((command) => {

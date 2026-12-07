@@ -301,6 +301,115 @@ async fn test_guardrail_quality_upgrade_dedupe_per_track_id() {
     ));
 }
 
+/// #459: filas antiguas sin formato. La extensión decide el nivel; una
+/// extensión ambigua no se trata como mejorable.
+#[tokio::test]
+async fn test_guardrail_quality_upgrade_uses_extension_for_legacy_rows() {
+    use syncify_tauri_lib::commands::{check_queue_guardrail_for_quality, QueueGuardrailMatch};
+
+    let db = create_test_db().await;
+    let music_dir = tempfile::tempdir().unwrap();
+
+    let lossy: i64 =
+        sqlx::query_scalar("INSERT INTO tracks (title) VALUES ('Legacy MP3') RETURNING id")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    let mp3 = music_dir.path().join("Legacy.mp3");
+    std::fs::write(&mp3, b"ID3").unwrap();
+    sqlx::query("INSERT INTO downloads (track_id, file_path) VALUES (?, ?)")
+        .bind(lossy)
+        .bind(mp3.to_str().unwrap())
+        .execute(&db)
+        .await
+        .unwrap();
+    assert_eq!(
+        check_queue_guardrail_for_quality(&db, lossy, None, None, None, Some("lossless"))
+            .await
+            .unwrap(),
+        None,
+        "a lossless request improves a legacy MP3"
+    );
+    assert!(matches!(
+        check_queue_guardrail_for_quality(&db, lossy, None, None, None, Some("high"))
+            .await
+            .unwrap(),
+        Some(QueueGuardrailMatch::AlreadyDownloaded { .. })
+    ));
+
+    let ambiguous: i64 =
+        sqlx::query_scalar("INSERT INTO tracks (title) VALUES ('Legacy M4A') RETURNING id")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    let m4a = music_dir.path().join("Legacy.m4a");
+    std::fs::write(&m4a, b"ftyp").unwrap();
+    sqlx::query("INSERT INTO downloads (track_id, file_path) VALUES (?, ?)")
+        .bind(ambiguous)
+        .bind(m4a.to_str().unwrap())
+        .execute(&db)
+        .await
+        .unwrap();
+    assert!(matches!(
+        check_queue_guardrail_for_quality(&db, ambiguous, None, None, None, Some("hires"))
+            .await
+            .unwrap(),
+        Some(QueueGuardrailMatch::AlreadyDownloaded { .. })
+    ));
+}
+
+/// Prueba manual 2026-11-30: Downloads releía la cola entera (hasta 50 000
+/// filas) para encontrar las pocas que añadió un job lanzado desde otra vista.
+/// Los ids de la cola son crecientes: `after_id` trae solo lo posterior.
+#[tokio::test]
+async fn get_queue_after_id_returns_only_newer_rows() {
+    use syncify_tauri_lib::commands::queue::perform_get_queue;
+    let db = create_test_db().await;
+    let mut ids = Vec::new();
+    for n in 0..5 {
+        let track_id: i64 =
+            sqlx::query_scalar("INSERT INTO tracks (title) VALUES (?) RETURNING id")
+                .bind(format!("Track {n}"))
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        let id: i64 = sqlx::query_scalar(
+            r#"INSERT INTO download_queue (
+                   track_id, priority, position, status, quality_preference, resumable,
+                   service_id, service_name, target_title, target_artist, allow_fallback
+               ) VALUES (?, 50, ?, 'queued', 'lossless', 1, 3, 'tidal', ?, 'Artist', 0)
+               RETURNING id"#,
+        )
+        .bind(track_id)
+        .bind(n)
+        .bind(format!("Track {n}"))
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        ids.push(id);
+    }
+
+    let all = perform_get_queue(&db, None, None, None, None)
+        .await
+        .unwrap();
+    assert_eq!(all.len(), 5);
+
+    let newer = perform_get_queue(&db, None, None, Some(ids[2]), None)
+        .await
+        .unwrap();
+    let mut newer_ids: Vec<i64> = newer.iter().map(|item| item.id).collect();
+    newer_ids.sort_unstable();
+    assert_eq!(newer_ids, vec![ids[3], ids[4]]);
+
+    let filtered = perform_get_queue(&db, Some("queued".into()), None, Some(ids[3]), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        filtered.iter().map(|item| item.id).collect::<Vec<_>>(),
+        vec![ids[4]]
+    );
+}
+
 /// #609 (A1): «Show More» pagina el historial con un cursor `id > ?`; si el
 /// orden de página es otro (priority/position/created_at), una página puede
 /// contener un id alto y dejar atrás ids menores sin cargar nunca. Con
@@ -377,4 +486,45 @@ async fn get_queue_order_by_id_partitions_history_exactly() {
     let mut union = [page1_ids, page2_ids].concat();
     union.sort_unstable();
     assert_eq!(union, sorted);
+}
+
+/// #609 (A1): sin `order_by_id` se conserva el orden de cola (priority DESC,
+/// position ASC) que pintan activos y en cola.
+#[tokio::test]
+async fn get_queue_without_order_by_id_keeps_queue_order() {
+    use syncify_tauri_lib::commands::queue::perform_get_queue;
+    let db = create_test_db().await;
+    let mut ids = Vec::new();
+    for (n, (priority, position)) in [(10, 0), (50, 1)].iter().enumerate() {
+        let track_id: i64 =
+            sqlx::query_scalar("INSERT INTO tracks (title) VALUES (?) RETURNING id")
+                .bind(format!("Track {n}"))
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        let id: i64 = sqlx::query_scalar(
+            r#"INSERT INTO download_queue (
+                   track_id, priority, position, status, quality_preference, resumable,
+                   service_id, service_name, target_title, target_artist, allow_fallback
+               ) VALUES (?, ?, ?, 'queued', 'lossless', 1, 3, 'tidal', ?, 'Artist', 0)
+               RETURNING id"#,
+        )
+        .bind(track_id)
+        .bind(*priority)
+        .bind(*position)
+        .bind(format!("Queued {n}"))
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        ids.push(id);
+    }
+
+    let rows = perform_get_queue(&db, Some("queued".into()), None, None, None)
+        .await
+        .unwrap();
+    // priority 50 primero aunque su id sea el segundo.
+    assert_eq!(
+        rows.iter().map(|item| item.id).collect::<Vec<_>>(),
+        vec![ids[1], ids[0]]
+    );
 }

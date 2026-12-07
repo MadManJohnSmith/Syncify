@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { useEventBus, resetLocalListeners } from '@/composables/useEventBus';
-import { resetMocks } from '../setup';
+import { useEventBus, resetLocalListeners, TauriEvents } from '@/composables/useEventBus';
+import { resetMocks, emitMockEvent } from '../setup';
 import * as tauriEventModule from '@tauri-apps/api/event';
 
 describe('useEventBus Composable (TASK-14)', () => {
@@ -21,6 +21,7 @@ describe('useEventBus Composable (TASK-14)', () => {
     });
 
     describe('Single Invocation & Duplication Prevention', () => {
+
         it('falls back to local dispatch if tauriEmit throws in Tauri environment', async () => {
             (window as any).__TAURI__ = {};
             const handler = vi.fn();
@@ -35,6 +36,24 @@ describe('useEventBus Composable (TASK-14)', () => {
             expect(handler).toHaveBeenCalledWith({ retry: true });
 
             tauriEmitSpy.mockRestore();
+        });
+    });
+
+    describe('Unregistration (unlisten / off / offAll)', () => {
+        it('unregisters listener via unlisten without leaving active handlers', async () => {
+            const handler = vi.fn();
+            const unlisten = await eventBus.on('test:unlisten', handler);
+
+            expect(eventBus.listenerCount()).toBeGreaterThan(0);
+            expect(eventBus.isListening.value).toBe(true);
+
+            unlisten();
+
+            expect(eventBus.listenerCount()).toBe(0);
+            expect(eventBus.isListening.value).toBe(false);
+
+            await eventBus.emit('test:unlisten', { afterUnlisten: true });
+            expect(handler).not.toHaveBeenCalled();
         });
     });
 
@@ -65,5 +84,22 @@ describe('useEventBus Composable (TASK-14)', () => {
             expect(handler).toHaveBeenNthCalledWith(2, { step: 2 });
         });
 
+        it('does not serialize payloads that arrive outside the window', async () => {
+            const handler = vi.fn();
+            await eventBus.on('test:spaced', handler);
+            const now = vi.spyOn(Date, 'now');
+            const stringify = vi.spyOn(JSON, 'stringify');
+            try {
+                for (let i = 0; i < 5; i++) {
+                    now.mockReturnValue(10_000 + i * 250);
+                    await eventBus.emit('test:spaced', { queue_id: 1, percent: i * 10 });
+                }
+                expect(handler).toHaveBeenCalledTimes(5);
+                expect(stringify).not.toHaveBeenCalled();
+            } finally {
+                stringify.mockRestore();
+                now.mockRestore();
+            }
+        });
     });
 });

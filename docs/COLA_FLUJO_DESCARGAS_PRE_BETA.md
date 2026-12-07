@@ -119,7 +119,8 @@ existían en los pipelines (`DownloadPhaseTracker`); lo añadido es la capa que 
 cronología comparable: `src-tauri/src/download/timeline.rs` emite el artefacto JSON (opt-in por
 `SYNCIFY_DLX_TIMELINE_DIR` desde un único hook perimetral en `download_track_cancellable`; sin la
 variable, la descarga es idéntica) con unión de intervalos, huecos sin atribuir, fracciones
-audio/complementos/pipeline y whitelist de claves. Dos límites conocidos: el tracker solo
+audio/complementos/pipeline y whitelist de claves fijada en test. La medición offline reproducible
+está en `src-tauri/tests/dlx01_local_baseline_test.rs`. Dos límites conocidos: el tracker solo
 sostiene una fase abierta (DLX-02 necesitará spans de fases paralelas) y la cronología de fallos no
 se registra todavía (el hook solo graba `Ok`).
 

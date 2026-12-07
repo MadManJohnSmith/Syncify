@@ -11,7 +11,7 @@
 //! job con un gateway falso.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -102,6 +102,8 @@ struct FakeTrackGateway {
     failures: Mutex<HashMap<String, VecDeque<String>>>,
     writes: Mutex<Vec<String>>,
     attempts: Mutex<HashMap<String, usize>>,
+    in_flight: AtomicUsize,
+    peak_in_flight: AtomicUsize,
     write_delay: Duration,
     /// Gancho síncrono tras una escritura (p. ej. disparar la cancelación del
     /// job desde fuera mientras el lote sigue en vuelo).
@@ -150,6 +152,10 @@ impl FakeTrackGateway {
             .get(destination_id)
             .unwrap_or(&0)
     }
+
+    fn peak(&self) -> usize {
+        self.peak_in_flight.load(Ordering::SeqCst)
+    }
 }
 
 impl TrackTransferGateway for FakeTrackGateway {
@@ -170,6 +176,8 @@ impl TrackTransferGateway for FakeTrackGateway {
     }
 
     async fn write_track(&self, dest_track_id: &str) -> Result<(), String> {
+        let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+        self.peak_in_flight.fetch_max(now, Ordering::SeqCst);
         {
             let mut attempts = self.attempts.lock().unwrap();
             *attempts.entry(dest_track_id.to_string()).or_insert(0) += 1;
@@ -178,6 +186,7 @@ impl TrackTransferGateway for FakeTrackGateway {
             hook(dest_track_id);
         }
         tokio::time::sleep(self.write_delay).await;
+        self.in_flight.fetch_sub(1, Ordering::SeqCst);
 
         let programmed = {
             let mut failures = self.failures.lock().unwrap();
@@ -239,6 +248,64 @@ async fn item_statuses(pool: &SqlitePool, job_id: &str) -> Vec<(String, String)>
     .fetch_all(pool)
     .await
     .expect("read item rows")
+}
+
+/// Concurrencia: nunca más escrituras en vuelo que el techo del proveedor, y
+/// el techo se aprovecha (no es un bucle secuencial disfrazado).
+#[tokio::test]
+async fn track_batch_never_exceeds_the_provider_concurrency_ceiling() {
+    let pool = setup_test_db().await;
+    let job_id = "concurrency-job";
+    seed_running_job(&pool, job_id, 12).await;
+    let app = test_app(pool.clone());
+
+    let tracks: Vec<_> = (0..12).map(|i| track(&format!("sp-{i}"))).collect();
+    let pairs: Vec<(String, String)> = (0..12)
+        .map(|i| (format!("sp-{i}"), format!("qb-{i}")))
+        .collect();
+    let pairs: Vec<(&str, &str)> = pairs
+        .iter()
+        .map(|(source, destination)| (source.as_str(), destination.as_str()))
+        .collect();
+    let gateway = FakeTrackGateway::with_matches(&pairs).slow(Duration::from_millis(20));
+    let policy = BatchPolicy::for_tests(12, 3);
+    let mut counters = MigrationCounters::default();
+
+    let cancelled = run_track_collection_with_policy(
+        &pool,
+        app.handle(),
+        job_id,
+        "qobuz",
+        None,
+        &tracks,
+        &gateway,
+        &options(),
+        &mut counters,
+        0,
+        12,
+        std::time::Instant::now(),
+        &policy,
+    )
+    .await
+    .expect("track batch");
+
+    assert!(!cancelled);
+    assert_eq!(
+        gateway.peak(),
+        3,
+        "the provider ceiling bounds the writes in flight"
+    );
+    assert_eq!(counters.completed, 12);
+    assert_eq!(counters.failed, 0);
+    assert_eq!(gateway.writes().len(), 12);
+    assert_eq!(
+        item_statuses(&pool, job_id)
+            .await
+            .iter()
+            .filter(|(_, status)| status == "transferred")
+            .count(),
+        12
+    );
 }
 
 /// 429 y 5xx se reintentan con backoff; un 404 no se reintenta. El segundo

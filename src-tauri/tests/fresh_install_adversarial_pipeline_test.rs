@@ -1,15 +1,21 @@
 //! Adversarial Fresh Install Integration Test Suite (Epic 5)
 //!
 //! Validates from a completely clean SQLite database (migrations 0001 to 0064):
-//! - C2: `upsert_playlist_and_source` registers source provenance and prevents duplicate playlist clones on re-import.
-//! - C3: Preventive queue guardrail detects duplicates by ISRC and canonical signature.
-//! - C4: Inmutability of `downloads` ledger when performing download history purges/resets.
-//! - C6: Native audio tier computation derives hires/lossless/lossy and never degrades a superior tier.
-//! - C7: STREAMINFO quality shortfall evaluation emits `CompletedWithQualityShortfall` when Hi-Res is requested but CD quality delivered.
-//! - M17/M18: Animated cover processing preserves FLAC front cover PICTURE blocks without injecting WebP frames.
+//! 1. Fresh install and migrations run cleanly from 0001 to 0064 with zero FK violations.
+//! 2. C1: Playlists allow identical tracks at different positions, but strictly reject duplicate positions.
+//! 3. C2: `upsert_playlist_and_source` registers source provenance and prevents duplicate playlist clones on re-import.
+//! 4. C3: Preventive queue guardrail detects duplicates by ISRC (case/hyphen insensitive) and canonical signature (|Δdur| <= 2000ms).
+//! 5. C4: Inmutability of `downloads` ledger when performing download history purges/resets.
+//! 6. C5: Clean artist names and role separation in `track_credits` (no '\r' or role prefixes in `artists`).
+//! 7. C6: Native audio tier computation derives hires/lossless/lossy and never degrades a superior tier.
+//! 8. C7: STREAMINFO quality shortfall evaluation emits `CompletedWithQualityShortfall` when Hi-Res is requested but CD quality delivered.
+//! 9. M6/M7: SQLite schema enforces UNIQUE constraints on case-insensitive ISRCs and (service_id, service_track_id).
+//! 10. M15: HTML entity decoding cleans strings like "SNEAKER KIDS &amp; Eli Noir".
+//! 11. M17/M18: Animated cover processing preserves FLAC front cover PICTURE blocks without injecting WebP frames.
 
 use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
 use std::path::Path;
+use syncify_core_domain::metadata::{parse_credits_string, sanitize_artist_name};
 use syncify_core_domain::quality::{
     classify_audio_tier, AudioTier, QualityDecisionKind, QualityPolicy,
 };
@@ -123,8 +129,130 @@ fn create_synthetic_animated_webp_bytes(width: u16, height: u16, frame_count: u1
 }
 
 // -----------------------------------------------------------------------------
+// 1. FRESH INSTALL & MIGRATIONS 0001 -> 0064
+// -----------------------------------------------------------------------------
+#[tokio::test]
+async fn test_01_fresh_install_and_migrations_0001_to_0064() {
+    let pool = setup_fresh_test_db().await;
+
+    let max_v: (i64,) = sqlx::query_as("SELECT MAX(version) FROM _sqlx_migrations")
+        .fetch_one(&pool)
+        .await
+        .expect("Query _sqlx_migrations version");
+    assert!(
+        max_v.0 >= 64,
+        "Database migration version must be at least 64, found {}",
+        max_v.0
+    );
+
+    // Verify critical tables exist
+    let tables: Vec<(String,)> = sqlx::query_as(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('tracks', 'artists', 'albums', 'playlists', 'playlist_tracks', 'playlist_sources', 'downloads', 'download_queue', 'track_credits')"
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let table_names: Vec<String> = tables.into_iter().map(|t| t.0).collect();
+    assert!(table_names.contains(&"tracks".to_string()));
+    assert!(table_names.contains(&"artists".to_string()));
+    assert!(table_names.contains(&"playlists".to_string()));
+    assert!(table_names.contains(&"playlist_tracks".to_string()));
+    assert!(table_names.contains(&"playlist_sources".to_string()));
+    assert!(table_names.contains(&"downloads".to_string()));
+    assert!(table_names.contains(&"download_queue".to_string()));
+    assert!(table_names.contains(&"track_credits".to_string()));
+}
+
+// -----------------------------------------------------------------------------
 // 2. C1: PLAYLISTS UNIQUE(playlist_id, position)
 // -----------------------------------------------------------------------------
+#[tokio::test]
+async fn test_02_c1_playlist_gapless_multi_position_and_unique_constraint() {
+    let pool = setup_fresh_test_db().await;
+
+    // Create account
+    let (acc_id,): (i64,) = sqlx::query_as(
+        r#"
+        INSERT INTO accounts (service_id, display_name, email, is_active)
+        VALUES (1, 'Playlist User', 'playlist@syncify.test', 1)
+        RETURNING id
+        "#,
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    // Create a playlist
+    let (pl_id,): (i64,) = sqlx::query_as(
+        "INSERT INTO playlists (account_id, name, track_count) VALUES (?, 'My Playlist', 2) RETURNING id",
+    )
+    .bind(acc_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    // Create 2 tracks
+    let (t1_id,): (i64,) =
+        sqlx::query_as("INSERT INTO tracks (title) VALUES ('Track One') RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let (t2_id,): (i64,) =
+        sqlx::query_as("INSERT INTO tracks (title) VALUES ('Track Two') RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+    // 1. Insert track 1 at position 0
+    let res1 = sqlx::query(
+        "INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES (?, ?, ?)",
+    )
+    .bind(pl_id)
+    .bind(t1_id)
+    .bind(0)
+    .execute(&pool)
+    .await;
+    assert!(
+        res1.is_ok(),
+        "Initial track insertion at position 0 must succeed"
+    );
+
+    // 2. Insert the SAME track 1 at position 1 (valid for repeats / multi-appearance in playlist)
+    let res2 = sqlx::query(
+        "INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES (?, ?, ?)",
+    )
+    .bind(pl_id)
+    .bind(t1_id)
+    .bind(1)
+    .execute(&pool)
+    .await;
+    assert!(
+        res2.is_ok(),
+        "Inserting the same track at a different position must succeed (allows repeats)"
+    );
+
+    // 3. Attempt to insert track 2 at colliding position 0 -> MUST FAIL UNIQUE(playlist_id, position)
+    let res3 = sqlx::query(
+        "INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES (?, ?, ?)",
+    )
+    .bind(pl_id)
+    .bind(t2_id)
+    .bind(0)
+    .execute(&pool)
+    .await;
+    assert!(
+        res3.is_err(),
+        "Colliding position 0 insertion must be rejected by UNIQUE(playlist_id, position)"
+    );
+
+    let err_str = res3.unwrap_err().to_string();
+    assert!(
+        err_str.contains("UNIQUE constraint failed") || err_str.contains("constraint"),
+        "Error must be a UNIQUE constraint violation: {}",
+        err_str
+    );
+}
+
 // -----------------------------------------------------------------------------
 // 3. C2: TRAZABILIDAD playlist_sources Y DEDUP EN RE-IMPORTACIÓN (mitiga A3)
 // -----------------------------------------------------------------------------
@@ -490,6 +618,113 @@ async fn test_05_c4_immutability_of_downloads_ledger_on_queue_purge() {
 }
 
 // -----------------------------------------------------------------------------
+// 6. C5: ARTISTAS LIMPIOS Y ROLES EN track_credits (Piano\r - Glenn Gould)
+// -----------------------------------------------------------------------------
+#[tokio::test]
+async fn test_06_c5_clean_artists_and_roles_in_track_credits() {
+    let pool = setup_fresh_test_db().await;
+
+    let (t_id,): (i64,) =
+        sqlx::query_as("INSERT INTO tracks (title) VALUES ('Goldberg Variations') RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+    // Raw corrupt credit strings typical of Qobuz metadata
+    let raw_credits = "Piano\r - Glenn Gould, Violin\r - Yehudi Menuhin";
+
+    let parsed = parse_credits_string(raw_credits, "performer");
+    assert_eq!(
+        parsed,
+        vec![
+            ("Glenn Gould".to_string(), "Piano".to_string()),
+            ("Yehudi Menuhin".to_string(), "Violin".to_string()),
+        ]
+    );
+
+    // Persist cleanly into DB as done by EnrichmentEngine
+    let mut tx = pool.begin().await.unwrap();
+    for (p_name, p_role) in parsed {
+        let p_art_id: i64 = match sqlx::query_scalar(
+            "SELECT id FROM artists WHERE name = ? COLLATE NOCASE LIMIT 1",
+        )
+        .bind(&p_name)
+        .fetch_optional(&mut *tx)
+        .await
+        .unwrap()
+        {
+            Some(id) => id,
+            None => {
+                let r: (i64,) = sqlx::query_as(
+                    "INSERT INTO artists (name) VALUES (?) ON CONFLICT(name) DO UPDATE SET id=id RETURNING id"
+                )
+                .bind(&p_name)
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+                r.0
+            }
+        };
+
+        sqlx::query(
+            "INSERT OR IGNORE INTO track_credits (track_id, artist_id, role) VALUES (?, ?, ?)",
+        )
+        .bind(t_id)
+        .bind(p_art_id)
+        .bind(&p_role)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    }
+    tx.commit().await.unwrap();
+
+    // 1. Assert NO artists contain '\r' or role prefix in the artists table
+    let corrupt_count: (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM artists WHERE name LIKE '%\r%' OR name LIKE 'Piano - %'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        corrupt_count.0, 0,
+        "No artist name may contain carriage returns or role prefixes"
+    );
+
+    // 2. Assert clean artists exist
+    let gould_exists: (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM artists WHERE name = 'Glenn Gould'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        gould_exists.0, 1,
+        "Artist 'Glenn Gould' must be present cleanly"
+    );
+
+    // 3. Assert roles are properly separated in track_credits
+    let roles: Vec<(String, String)> = sqlx::query_as(
+        r#"
+        SELECT a.name, tc.role
+        FROM track_credits tc
+        JOIN artists a ON a.id = tc.artist_id
+        WHERE tc.track_id = ?
+        ORDER BY a.name ASC
+        "#,
+    )
+    .bind(t_id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+
+    assert_eq!(roles.len(), 2);
+    assert_eq!(roles[0], ("Glenn Gould".to_string(), "Piano".to_string()));
+    assert_eq!(
+        roles[1],
+        ("Yehudi Menuhin".to_string(), "Violin".to_string())
+    );
+}
+
+// -----------------------------------------------------------------------------
 // 7. C6: CÁLCULO NATIVO DE AUDIO TIER Y PRESERVACIÓN DE TIER SUPERIOR
 // -----------------------------------------------------------------------------
 #[test]
@@ -588,6 +823,49 @@ fn test_08_c7_streaminfo_quality_shortfall_detection() {
         reason.contains("Quality shortfall"),
         "Reason must explain quality shortfall: {}",
         reason
+    );
+}
+
+// -----------------------------------------------------------------------------
+// 10. M15: DECODIFICACIÓN DE ENTIDADES HTML EN ARTISTAS
+// -----------------------------------------------------------------------------
+#[tokio::test]
+async fn test_10_m15_html_entity_decoding_in_artist_sanitization() {
+    let pool = setup_fresh_test_db().await;
+
+    // Test raw string sanitization
+    let clean_artist1 = sanitize_artist_name("SNEAKER KIDS &amp; Eli Noir");
+    assert_eq!(clean_artist1, "SNEAKER KIDS & Eli Noir");
+
+    let clean_artist2 = sanitize_artist_name("Simon &amp; Garfunkel");
+    assert_eq!(clean_artist2, "Simon & Garfunkel");
+
+    let clean_artist3 = sanitize_artist_name("&quot;Weird Al&quot; Yankovic");
+    assert_eq!(clean_artist3, "\"Weird Al\" Yankovic");
+
+    // Persist into database artists table
+    sqlx::query("INSERT INTO artists (name) VALUES (?)")
+        .bind(&clean_artist1)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // Verify stored row in database
+    let stored_name: (String,) =
+        sqlx::query_as("SELECT name FROM artists WHERE name LIKE '%SNEAKER%'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(stored_name.0, "SNEAKER KIDS & Eli Noir");
+
+    let raw_entity_count: (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM artists WHERE name LIKE '%&amp;%'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        raw_entity_count.0, 0,
+        "No raw '&amp;' entities permitted in artists table"
     );
 }
 

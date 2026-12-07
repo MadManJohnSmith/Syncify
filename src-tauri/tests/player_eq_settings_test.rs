@@ -1,17 +1,18 @@
 //! P09b (#428): persistencia y validación del EQ de reproducción.
 //!
 //! El motor de #427 (`syncify_player::eq`) no persiste nada: la capa Tauri
-//! guarda una lista acotada de bandas en la KV `settings`. Este archivo fija
-//! dos garantías: el rechazo de valores fuera de rango sin tocar lo guardado y
-//! la degradación segura de filas corruptas.
+//! guarda una lista acotada de bandas en la KV `settings` y la convierte al
+//! contrato del motor. Este test fija el contrato: plano por defecto (sin
+//! escribir fila), roundtrip entre lecturas, rechazo de valores fuera de rango
+//! por IPC y degradación segura de filas corruptas.
 
 use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
 use std::sync::Arc;
 use syncify_tauri_lib::commands::settings::{
-    perform_get_player_eq_settings, perform_set_player_eq_settings, validate_player_eq_settings,
-    PlayerEqBand, PlayerEqBandKind, PlayerEqSettings, MAX_PLAYER_EQ_BANDS,
-    MAX_PLAYER_EQ_FREQUENCY_HZ, MAX_PLAYER_EQ_GAIN_DB, MAX_PLAYER_EQ_Q, MIN_PLAYER_EQ_FREQUENCY_HZ,
-    MIN_PLAYER_EQ_Q, PLAYER_EQ_BANDS_KEY,
+    normalize_player_eq_settings, perform_get_player_eq_settings, perform_set_player_eq_settings,
+    validate_player_eq_settings, PlayerEqBand, PlayerEqBandKind, PlayerEqSettings,
+    MAX_PLAYER_EQ_BANDS, MAX_PLAYER_EQ_FREQUENCY_HZ, MAX_PLAYER_EQ_GAIN_DB, MAX_PLAYER_EQ_Q,
+    MIN_PLAYER_EQ_FREQUENCY_HZ, MIN_PLAYER_EQ_Q, PLAYER_EQ_BANDS_KEY,
 };
 use syncify_tauri_lib::enrichment_worker::EnrichmentWorkerState;
 use syncify_tauri_lib::worker::DownloadWorkerState;
@@ -151,4 +152,19 @@ async fn eq_read_saturates_corrupt_bands() {
 
     // La normalización no reescribe la fila: solo la lectura es tolerante.
     assert!(stored_json(&pool).await.unwrap().contains("99999"));
+}
+
+#[tokio::test]
+async fn eq_flat_has_no_effect_and_truncates_to_the_limit() {
+    let raw = PlayerEqSettings {
+        bands: (0..=MAX_PLAYER_EQ_BANDS)
+            .map(|index| band(PlayerEqBandKind::Peak, 100.0 + index as f32, 1.0, 0.0))
+            .collect(),
+    };
+    let normalized = normalize_player_eq_settings(&raw);
+    assert_eq!(normalized.bands.len(), MAX_PLAYER_EQ_BANDS);
+
+    let flat = PlayerEqSettings::default();
+    assert!(flat.to_engine().is_flat());
+    assert_eq!(flat.to_engine().response_db(1_000.0, 48_000), 0.0);
 }

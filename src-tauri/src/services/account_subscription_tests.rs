@@ -113,6 +113,69 @@ async fn una_cuenta_sin_vigencia_deja_de_enrutar_y_sigue_visible() {
 }
 
 #[tokio::test]
+async fn renovar_devuelve_la_cuenta_al_enrutado() {
+    let pool = migrated_pool().await;
+    let account = seed_account(&pool, "tidal", "renueva").await;
+    record_subscription(&pool, account, SubscriptionStatus::Expired, Some(PAST))
+        .await
+        .unwrap();
+    assert!(fallback(&pool, "tidal").await.is_empty());
+
+    let renewed = record_subscription(&pool, account, SubscriptionStatus::Active, Some(FUTURE))
+        .await
+        .unwrap();
+
+    assert!(renewed.routes_downloads);
+    assert_eq!(renewed.valid_until.as_deref(), Some(FUTURE));
+    assert!(renewed.checked_at.is_some(), "la lectura queda sellada");
+    assert_eq!(fallback(&pool, "tidal").await, vec![account]);
+}
+
+#[tokio::test]
+async fn la_fecha_se_normaliza_a_utc_y_una_ilegible_no_escribe() {
+    let pool = migrated_pool().await;
+    let account = seed_account(&pool, "qobuz", "fechas").await;
+
+    let stored = record_subscription(
+        &pool,
+        account,
+        SubscriptionStatus::Active,
+        Some("2999-01-01T03:00:00+02:00"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(stored.valid_until.as_deref(), Some("2999-01-01T01:00:00Z"));
+
+    let error = record_subscription(&pool, account, SubscriptionStatus::Active, Some("pronto"))
+        .await
+        .unwrap_err();
+    assert!(error.contains("ilegible"), "{error}");
+    let after = subscription_validity(&pool, account)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(after, stored, "un rechazo no toca la fila");
+}
+
+#[tokio::test]
+async fn el_esquema_rechaza_estado_y_fecha_invalidos() {
+    let pool = migrated_pool().await;
+    let account = seed_account(&pool, "qobuz", "esquema").await;
+
+    for (column, value) in [
+        ("subscription_status", "lapsed"),
+        ("subscription_valid_until", "mañana"),
+    ] {
+        let result = sqlx::query(&format!("UPDATE accounts SET {column} = ? WHERE id = ?"))
+            .bind(value)
+            .bind(account)
+            .execute(&pool)
+            .await;
+        assert!(result.is_err(), "{column} = {value:?} debe fallar el CHECK");
+    }
+}
+
+#[tokio::test]
 async fn el_resolver_no_planifica_con_una_cuenta_caducada() {
     let pool = migrated_pool().await;
     let expired = seed_account(&pool, "qobuz", "plan-caducada").await;

@@ -92,6 +92,41 @@ describe('useTrackBrowser — fuente paginada (LibraryView: PAGE_SIZE 100)', () 
         expect(browser.total.value).toBe(4); // loadMore no toca el total (paridad con loadLibrary/loadMore)
     });
 
+    it('load reemplaza el array (identidad nueva): la vista debe reordenar completo tras una recarga', async () => {
+        let generation = 0;
+        const source = vi.fn(async () => {
+            const id = ++generation;
+            return page([id], 1, 0, false);
+        });
+        const browser = useTrackBrowser<Item, Row>({ source: { kind: 'paged', load: source }, mapRow, pageSize: 100 });
+        await browser.load();
+        const first = browser.rows.value;
+        await browser.load();
+
+        expect(browser.rows.value).not.toBe(first);
+        expect(browser.rows.value.map(r => r.id)).toEqual([2]);
+    });
+
+    it('la fuente se invoca de nuevo en cada loadMore con el offset vigente: el cambio en caliente lo decide su closure', async () => {
+        // La triple fuente de LibraryView lee los filtros en cada llamada. Aquí
+        // se congela el contrato: el composable no cachea la fuente ni el
+        // offset, así un closure que cambia de criterio cambia la fuente al
+        // vuelo (quirk preservado: una página en curso puede venir del otro
+        // criterio, como hoy).
+        let useFavorites = false;
+        const source = vi.fn(async (offset: number) =>
+            useFavorites ? page([100 + offset], 300, offset, offset < 200) : page([offset + 1], 3, offset, offset < 2)
+        );
+        const browser = useTrackBrowser<Item, Row>({ source: { kind: 'paged', load: source }, mapRow, pageSize: 100 });
+        await browser.load();
+
+        useFavorites = true;
+        await browser.loadMore();
+
+        expect(browser.rows.value.map(r => r.id)).toEqual([1, 101]);
+        expect(browser.hasMore.value).toBe(true);
+    });
+
     it('fallo de load: loadError = String(error), NO limpia las filas y avisa a la vista vía onLoadError', async () => {
         const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
         const onLoadError = vi.fn();
@@ -118,7 +153,29 @@ describe('useTrackBrowser — fuente paginada (LibraryView: PAGE_SIZE 100)', () 
         expect(onLoadError).toHaveBeenCalledTimes(1);
         expect(consoleSpy).toHaveBeenCalled();
     });
+
+    it('fallo de loadMore: solo consola; ni loadError ni el estado de paginación cambian', async () => {
+        const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+        let fail = false;
+        const source = vi.fn(async (offset: number) => {
+            if (fail) throw new Error('boom');
+            return offset === 0 ? page([1], 3, 0, true) : page([2], 3, 1, true);
+        });
+        const browser = useTrackBrowser<Item, Row>({ source: { kind: 'paged', load: source }, mapRow, pageSize: 100 });
+        await browser.load();
+
+        fail = true;
+        await browser.loadMore();
+
+        expect(browser.loadError.value).toBeNull();
+        expect(browser.rows.value.map(r => r.id)).toEqual([1]);
+        expect(browser.currentOffset.value).toBe(1);
+        expect(browser.hasMore.value).toBe(true);
+        expect(browser.isLoadingMore.value).toBe(false);
+        expect(consoleSpy).toHaveBeenCalled();
+    });
 });
+
 
 describe('useTrackBrowser — búsqueda FTS (LibraryView: paginador propio de 100)', () => {
     it('toFtsPrefixQuery prefija * por palabra y tira símbolos', () => {
@@ -174,6 +231,31 @@ describe('useTrackBrowser — búsqueda FTS (LibraryView: paginador propio de 10
         expect(browser.search!.isSearching.value).toBe(false);
     });
 
+    it('fallo de la búsqueda: mueren los resultados, el resto del estado queda como estaba (paridad)', async () => {
+        const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const searchSource = vi.fn(async (q: string) => {
+            if (q === 'neon*') return page([9], 40, 0, true);
+            throw new Error('fts exploded');
+        });
+        const browser = useTrackBrowser<Item, Row>({
+            source: { kind: 'paged', load: async () => page([], 0, 0, false) },
+            searchSource: { load: searchSource },
+            mapRow,
+            pageSize: 100,
+        });
+        await browser.search!.run('neon');
+
+        await browser.search!.run('badger');
+
+        expect(browser.search!.rows.value).toEqual([]);
+        expect(browser.search!.ftsQuery.value).toBe('badger*'); // se fijó antes del fetch
+        expect(browser.search!.offset.value).toBe(0);
+        expect(browser.search!.total.value).toBe(40); // del intento anterior
+        expect(browser.search!.hasMore.value).toBe(true);
+        expect(browser.search!.isSearching.value).toBe(false);
+        expect(consoleSpy).toHaveBeenCalled();
+    });
+
     it('loadMore del buscador: guarda por consulta/hasMore/isSearching, añade y avanza el offset', async () => {
         const searchSource = vi.fn(async (q: string, offset: number) =>
             offset === 0 ? page([1, 2], 3, 0, true) : page([3], 3, 2, false)
@@ -201,6 +283,26 @@ describe('useTrackBrowser — búsqueda FTS (LibraryView: paginador propio de 10
         await browser.search!.loadMore();
         expect(searchSource).toHaveBeenCalledTimes(2); // sin hasMore, no vuelve a pedir
     });
+
+    it('fallo del loadMore del buscador conserva los resultados ya listados', async () => {
+        const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const searchSource = vi.fn(async (_q: string, offset: number) => {
+            if (offset === 0) return page([1], 2, 0, true);
+            throw new Error('page 2 failed');
+        });
+        const browser = useTrackBrowser<Item, Row>({
+            source: { kind: 'paged', load: async () => page([], 0, 0, false) },
+            searchSource: { load: searchSource },
+            mapRow,
+            pageSize: 100,
+        });
+        await browser.search!.run('neon');
+
+        await browser.search!.loadMore();
+
+        expect(browser.search!.rows.value.map(r => r.id)).toEqual([1]);
+        expect(browser.search!.isSearching.value).toBe(false);
+    });
 });
 
 describe('useTrackBrowser — selección por ids (semántica exacta de MetadataView)', () => {
@@ -227,3 +329,4 @@ describe('useTrackBrowser — selección por ids (semántica exacta de MetadataV
         expect(selection.selectedCount.value).toBe(2);
     });
 });
+

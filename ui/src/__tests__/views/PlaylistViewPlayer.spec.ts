@@ -29,10 +29,72 @@ describe('PlaylistView Player Integration', () => {
         { id: 1, name: 'Chill Vibes', track_count: 2, is_favorite: false, account_id: 1 }
     ];
 
+    function makePage(tracks: any[]) {
+        return { tracks, total: tracks.length, offset: 0, limit: 500, has_more: false };
+    }
+
     const mockTracks = [
         { id: 301, title: 'Chill Track 1', artist_name: 'Artist 1', album_name: 'Album 1', duration_ms: 180000, cover_art_url: 'http://img1.jpg' },
         { id: 302, title: 'Chill Track 2', artist_name: 'Artist 2', album_name: 'Album 2', duration_ms: 200000, cover_art_url: 'http://img2.jpg' },
     ];
+
+    async function setupPlaylistViewWithTracks() {
+        mockInvoke((cmd) => {
+            if (cmd === 'get_playlists') return mockPlaylists;
+            if (cmd === 'get_local_playlist_tracks') return makePage(mockTracks);
+            return null;
+        });
+
+        const wrapper = mount(PlaylistView);
+        await flushPromises();
+
+        // Select the playlist
+        const playlistItem = wrapper.findAll('.playlist-item').find(el => el.text().includes('Chill Vibes'));
+        expect(playlistItem).toBeDefined();
+        await playlistItem!.trigger('click');
+        await flushPromises();
+
+        return wrapper;
+    }
+
+    it('playAll() plays the first track and queues the rest via replaceQueueAndPlay', async () => {
+        const wrapper = await setupPlaylistViewWithTracks();
+
+        // Find Play All button
+        const playAllBtn = wrapper.findAll('button').find(b => b.text().includes('Play All'));
+        expect(playAllBtn).toBeDefined();
+        await playAllBtn!.trigger('click');
+        await flushPromises();
+
+        expect(mockPlayerReplaceQueue).toHaveBeenCalledTimes(1);
+        expect(mockPlayerReplaceQueue).toHaveBeenCalledWith([
+            {
+                id: 301,
+                title: 'Chill Track 1',
+                artist: 'Artist 1',
+                album: 'Album 1',
+                coverUrl: 'http://img1.jpg',
+            },
+            {
+                id: 302,
+                title: 'Chill Track 2',
+                artist: 'Artist 2',
+                album: 'Album 2',
+                coverUrl: 'http://img2.jpg',
+            },
+        ]);
+    });
+
+    it('playAll() preserves playlist order in the queue (fase 1 corrige la inversión de playNext)', async () => {
+        const wrapper = await setupPlaylistViewWithTracks();
+
+        const playAllBtn = wrapper.findAll('button').find(b => b.text().includes('Play All'));
+        await playAllBtn!.trigger('click');
+        await flushPromises();
+
+        const queuedIds = mockPlayerReplaceQueue.mock.calls[0][0].map((t: { id: number }) => t.id);
+        expect(queuedIds).toEqual([301, 302]);
+    });
 
     it('playAll() loads every page before queueing a large playlist', async () => {
         const tracks = Array.from({ length: 250 }, (_, index) => ({

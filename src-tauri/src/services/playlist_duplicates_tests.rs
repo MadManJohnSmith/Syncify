@@ -232,6 +232,63 @@ async fn near_duplicates_are_marked_with_diff_but_never_merged_automatically() {
 }
 
 #[tokio::test]
+async fn sixty_nine_measured_pairs_are_detected_with_their_diff() {
+    // Reproduce la forma de la medida de ADR-0006 (69 pares con >= 90 % dentro
+    // del mismo nombre) con controles por debajo del umbral alrededor.
+    let pool = migrated_pool().await;
+    let spotify = seed_account(&pool, "spotify", "Spotify").await;
+    let tidal = seed_account(&pool, "tidal", "Tidal").await;
+    let tracks = seed_tracks(&pool, 30).await;
+
+    let mut expected_pairs = Vec::new();
+    for index in 0..69 {
+        let name = format!("Mix {index}");
+        // Varía el tamaño del diff: 1 o 2 pistas extra sobre 20 compartidas,
+        // siempre >= 90 % (20/22 ≈ 90,9 %).
+        let extra = 1 + index % 2;
+        let account = if index % 3 == 0 { tidal } else { spotify };
+        let base = &tracks[0..20];
+        let variant = [&tracks[0..20], &tracks[20..20 + extra]].concat();
+        let low = seed_remote_playlist(&pool, spotify, &format!("a-{index}"), &name, base).await;
+        let high = seed_remote_playlist(
+            &pool,
+            account,
+            &format!("b-{index}"),
+            &name.to_uppercase(),
+            &variant,
+        )
+        .await;
+        expected_pairs.push((low, high, extra));
+    }
+    // Controles: 20 compartidas y 3 extra (≈ 87 %) no cuentan.
+    for index in 0..10 {
+        let name = format!("Control {index}");
+        seed_remote_playlist(&pool, spotify, &format!("c-{index}"), &name, &tracks[0..20]).await;
+        seed_remote_playlist(&pool, spotify, &format!("d-{index}"), &name, &tracks[0..23]).await;
+    }
+
+    let summary = canonicalize_playlists(&pool)
+        .await
+        .expect("canonicalización");
+    assert_eq!(summary.merged_canonicals, 0);
+
+    let reviews = review_statuses(&pool).await;
+    assert_eq!(reviews.len(), 69);
+    assert!(reviews
+        .iter()
+        .all(|(_, _, status)| status == DUPLICATE_STATUS_POSSIBLE));
+
+    for (low, high, extra) in expected_pairs {
+        let pairs = list_playlist_duplicates(&pool, low).await.expect("pares");
+        assert_eq!(pairs.len(), 1);
+        assert_eq!(pairs[0].other_playlist_id, high);
+        assert!(pairs[0].only_in_playlist.is_empty());
+        assert_eq!(pairs[0].only_in_other.len(), extra);
+        assert!(pairs[0].similarity_permille >= 900);
+    }
+}
+
+#[tokio::test]
 async fn manual_merge_groups_sources_without_deleting_rows_and_dismiss_separates() {
     let pool = migrated_pool().await;
     let spotify = seed_account(&pool, "spotify", "Spotify").await;
@@ -362,4 +419,53 @@ async fn a_merged_pair_that_diverges_below_threshold_is_separated() {
         .expect("membresía")
         .expect("canónica propia");
     assert_eq!(membership.sources.len(), 1);
+}
+
+#[tokio::test]
+async fn migration_0129_upgrades_a_populated_catalog_and_detects_existing_pairs() {
+    // Una BD :memory: recién migrada no demuestra el upgrade: se siembra el
+    // catálogo bajo 0128 y se aplica 0129 encima.
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .expect("pool :memory:");
+    let migrator = sqlx::migrate!("./migrations");
+    let through_0128 = sqlx::migrate::Migrator {
+        migrations: std::borrow::Cow::Owned(
+            migrator
+                .iter()
+                .filter(|migration| migration.version <= 128)
+                .map(|migration| (*migration).clone())
+                .collect(),
+        ),
+        ignore_missing: false,
+        locking: true,
+        no_tx: false,
+    };
+    through_0128.run(&pool).await.expect("migración hasta 0128");
+
+    let spotify = seed_account(&pool, "spotify", "Upgrade").await;
+    let tracks = seed_tracks(&pool, 11).await;
+    let first = seed_remote_playlist(&pool, spotify, "up-1", "Upgrade", &tracks[0..10]).await;
+    let second = seed_remote_playlist(&pool, spotify, "up-2", "Upgrade", &tracks[0..11]).await;
+    let before = row_counts(&pool).await;
+
+    migrator
+        .run(&pool)
+        .await
+        .expect("0129 aplica sobre datos reales");
+    assert!(
+        review_statuses(&pool).await.is_empty(),
+        "la migración no inventa pares"
+    );
+
+    canonicalize_playlists(&pool)
+        .await
+        .expect("canonicalización");
+    assert_eq!(
+        review_statuses(&pool).await,
+        vec![(first, second, DUPLICATE_STATUS_POSSIBLE.to_string())]
+    );
+    assert_eq!(row_counts(&pool).await, before);
 }

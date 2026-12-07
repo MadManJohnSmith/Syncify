@@ -1,14 +1,25 @@
-//! Integration test for Sprint S139A/B: Tidal Auth Failure & Download Blocking
+//! Integration test suite for Sprint S139A/B: Tidal Unified Auth & Concurrency Persistence
 //!
-//! Validates that invalid/expired Tidal credentials return `RequiresAuth`
-//! and block single-track downloads without network retry.
+//! Validates:
+//! 1. Sync & Download resolve the same active Tidal account (`is_active = 1`).
+//! 2. Token refresh & expiry handling across services.
+//! 3. 401 rejection marks account invalid (`credentials_invalid = 1`) and returns `RequiresAuth`.
+//! 4. Diagnostics safety: safe logging without credential leakage.
+//! 5. Concurrency persistence and startup restoration across 1, 3, and 5 workers.
 
 use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
-use syncify_tauri_lib::commands::perform_get_service_auth_status;
+use std::sync::Arc;
+use syncify_tauri_lib::commands::{
+    perform_get_download_settings, perform_get_service_auth_status,
+    perform_set_max_concurrent_downloads,
+};
+use syncify_tauri_lib::enrichment_worker::EnrichmentWorkerState;
 use syncify_tauri_lib::services::tidal_pipeline::{
     execute_tidal_single_track_download, resolve_and_refresh_gui_credentials,
     TidalSingleTrackRequest,
 };
+use syncify_tauri_lib::worker::DownloadWorkerState;
+use syncify_tauri_lib::AppState;
 use tempfile::TempDir;
 
 async fn setup_test_db() -> (SqlitePool, TempDir) {
@@ -43,6 +54,59 @@ async fn setup_test_db() -> (SqlitePool, TempDir) {
         .unwrap();
 
     (pool, temp_dir)
+}
+
+fn create_test_app_state(pool: SqlitePool, concurrency: usize) -> AppState {
+    AppState {
+        db: pool,
+        worker_state: DownloadWorkerState::new(concurrency),
+        enrichment_state: EnrichmentWorkerState::new(),
+        concurrency_manager: Arc::new(syncify_tauri_lib::services::ConcurrencyManager::new()),
+    }
+}
+
+#[tokio::test]
+async fn test_tidal_unified_active_account_resolution() {
+    let (pool, _temp) = setup_test_db().await;
+
+    // Create test active Tidal account with encrypted credentials
+    let creds_json = serde_json::json!({
+        "access_token": "mock_tidal_access_token_12345",
+        "refresh_token": "mock_refresh_token_67890",
+        "expires_at": 9999999999i64,
+        "user_id": 987654,
+        "country_code": "US"
+    });
+    let encrypted = syncify_tauri_lib::crypto::encrypt(&creds_json.to_string()).unwrap();
+
+    sqlx::query(
+        "INSERT INTO accounts (id, service_id, display_name, email, is_active, credentials_json, credentials_invalid)
+         VALUES (3, 3, 'Tidal HiFi User', 'user@tidal.com', 1, ?, 0)"
+    )
+    .bind(&encrypted)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let http_client = reqwest::Client::new();
+    let (resolved_creds, account_name) =
+        resolve_and_refresh_gui_credentials(&pool, &http_client).await;
+
+    assert!(
+        resolved_creds.is_some(),
+        "Active Tidal account must resolve"
+    );
+    let creds = resolved_creds.unwrap();
+    assert_eq!(creds.access_token, "mock_tidal_access_token_12345");
+    assert_eq!(creds.country_code.as_deref(), Some("US"));
+    assert_eq!(account_name.as_deref(), Some("Tidal HiFi User"));
+
+    // Verify auth status command reports connected_valid
+    let auth_status = perform_get_service_auth_status(&pool, "tidal", None)
+        .await
+        .unwrap();
+    assert_eq!(auth_status.status, "connected_valid");
+    assert!(auth_status.is_authenticated);
 }
 
 #[tokio::test]
@@ -100,4 +164,67 @@ async fn test_tidal_credentials_invalid_returns_requires_auth_and_blocks_downloa
         "Error must clearly indicate RequiresAuth: {}",
         err
     );
+}
+
+#[tokio::test]
+async fn test_concurrency_persistence_roundtrip_values() {
+    let (pool, _temp) = setup_test_db().await;
+    let state = create_test_app_state(pool.clone(), 2);
+
+    for &concurrency in &[1usize, 3usize, 5usize] {
+        // Set concurrency
+        let updated = perform_set_max_concurrent_downloads(&state, concurrency)
+            .await
+            .unwrap();
+        assert_eq!(updated, concurrency);
+        assert_eq!(state.worker_state.max_concurrent(), concurrency);
+
+        // Verify SQLite sync_settings
+        let sync_val: i32 =
+            sqlx::query_scalar("SELECT max_concurrent_downloads FROM sync_settings WHERE id = 1")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(sync_val as usize, concurrency);
+
+        // Verify SQLite advanced_settings — SB01 (#199): sin copia; queda la
+        // semilla de defaults (3) intacta.
+        let adv_val: i32 = sqlx::query_scalar(
+            "SELECT max_concurrent_downloads FROM advanced_settings WHERE id = 1",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(adv_val, 3);
+
+        // Verify SQLite settings table key — SB01: sin copia en la KV.
+        let kv_val: Option<String> =
+            sqlx::query_scalar("SELECT value FROM settings WHERE key = 'dl_concurrent_downloads'")
+                .fetch_optional(&pool)
+                .await
+                .unwrap();
+        assert!(kv_val.is_none(), "no KV copy of concurrency");
+
+        // Verify settings DTO reflects updated concurrency
+        let settings_dto = perform_get_download_settings(&state).await.unwrap();
+        assert_eq!(settings_dto.max_concurrent_downloads as usize, concurrency);
+
+        // Verify startup loader retrieves exactly this value
+        let restored_concurrency: usize = {
+            let val: Option<i64> = sqlx::query_scalar(
+                "SELECT COALESCE(
+                    (SELECT max_concurrent_downloads FROM sync_settings WHERE id = 1),
+                    (SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'dl_concurrent_downloads'),
+                    2
+                )"
+            )
+            .fetch_optional(&pool)
+            .await
+            .ok()
+            .flatten();
+
+            val.map(|v| v.max(1) as usize).unwrap_or(2)
+        };
+        assert_eq!(restored_concurrency, concurrency);
+    }
 }

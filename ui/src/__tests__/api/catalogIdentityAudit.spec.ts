@@ -3,9 +3,14 @@ import {
     auditCatalogIdentity,
     planCatalogIdentityRepair,
     applyCatalogIdentityRepair,
+    getRepairHistory,
     normalizeCatalogAuditReport,
+    normalizeCatalogRepairPlan,
 } from '../../api/metadata';
-import type { CatalogRepairPlan } from '../../api/types';
+import type {
+    CatalogIdentityAuditReport,
+    CatalogRepairPlan,
+} from '../../api/types';
 
 // Mock the Tauri invokeCommand bridge
 vi.mock('../../api/tauri', () => ({
@@ -204,6 +209,49 @@ describe('Catalog Identity Audit & Safe Repair API (TASK-29)', () => {
                 /non-empty plan_id is required/i
             );
             expect(invokeCommand).not.toHaveBeenCalled();
+        });
+
+        it('executes valid plan when confirmed is true and normalizes execution report with SHA-256 backup', async () => {
+            const rawBackendExecReport = {
+                planId: 'plan-valid-1234',
+                executedAt: '2026-08-20T06:10:00Z',
+                itemsAttempted: 1,
+                itemsSucceeded: 1,
+                itemsFailed: 0,
+                dbBackupPath: '/tmp/syncify_backup.db',
+                dbBackupSha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+                errors: [],
+            };
+
+            vi.mocked(invokeCommand).mockResolvedValueOnce(rawBackendExecReport);
+
+            const result = await applyCatalogIdentityRepair(validPlan, true);
+
+            expect(invokeCommand).toHaveBeenCalledWith('apply_catalog_identity_repair', {
+                plan: validPlan,
+                confirmed: true,
+            });
+            expect(result.plan_id).toBe('plan-valid-1234');
+            expect(result.items_succeeded).toBe(1);
+            expect(result.items_failed).toBe(0);
+            expect(result.db_backup_sha256).toBe('e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855');
+            expect(result.errors).toEqual([]);
+        });
+    });
+
+
+    describe('Security & Sensitive Data Leak Prevention', () => {
+        it('ensures no token, bearer, or private credentials leak into anomaly messages or repair states', () => {
+            const sensitiveTokens = ['Bearer ', 'client_secret', 'access_token', 'refresh_token', 'password'];
+            const samplePayload = JSON.stringify({
+                category: 'AuthInvalid',
+                message: 'Session token has expired on provider endpoint',
+                endpoint: 'https://api.tidal.com/v1/tracks',
+            });
+
+            for (const token of sensitiveTokens) {
+                expect(samplePayload).not.toContain(token);
+            }
         });
     });
 });

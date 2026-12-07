@@ -3,6 +3,7 @@
 //! Validates:
 //! 1. Multi-genre strings in OriginTrackMetadata correctly populate GENRE, STYLE, TAGS, ARTISTS_TAGS.
 //! 2. Release country without explicit language automatically resolves canonical LANGUAGE (e.g. UK/US -> eng, ES/MX -> spa).
+//! 3. TextRepresentation in MusicBrainz takes precedence.
 //! 4. Full propagation into FlacMetadata and Mp4Metadata.
 
 use std::fs;
@@ -185,5 +186,41 @@ async fn test_multi_genre_and_country_language_enrichment() {
     assert_eq!(
         comments.get("RELEASECOUNTRY"),
         Some(&vec!["United Kingdom".to_string()])
+    );
+}
+
+#[tokio::test]
+async fn test_spanish_country_language_enrichment() {
+    let engine = EnrichmentEngine::new();
+
+    let origin = OriginTrackMetadata {
+        source_name: "Qobuz".to_string(),
+        title: Some("A un minuto de ti".to_string()),
+        artist: Some("Mikel Erentxun".to_string()),
+        album: Some("Naufragios".to_string()),
+        genre: Some("Pop Rock; Rock en Español".to_string()),
+        release_country: Some("ES".to_string()),
+        ..Default::default()
+    };
+
+    let enriched = engine
+        .resolve_exhaustive_track_metadata_with_force(
+            "Mikel Erentxun",
+            "Naufragios",
+            "A un minuto de ti",
+            None,
+            &[origin],
+            false,
+            false,
+        )
+        .await;
+
+    assert_eq!(enriched.language.value(), Some("spa"));
+    assert_eq!(enriched.release_country.value(), Some("Spain"));
+    assert_eq!(enriched.style.value(), Some("Rock en Español"));
+    assert_eq!(enriched.tags.value(), Some("Rock en Español"));
+    assert_eq!(
+        enriched.artist_tags.value(),
+        Some("Pop Rock; Rock en Español")
     );
 }

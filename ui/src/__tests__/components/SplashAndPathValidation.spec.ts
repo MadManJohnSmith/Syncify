@@ -4,9 +4,12 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
+import { nextTick } from 'vue'
+import SplashScreen from '@/components/SplashScreen.vue'
 import PathSelector from '@/components/settings/PathSelector.vue'
 import App from '@/App.vue'
 import { resetMocks, mockInvoke } from '../setup'
+import { open } from '@tauri-apps/plugin-dialog'
 
 describe('SplashScreen.vue & App.vue Startup Lifecycle (TASK-64)', () => {
   beforeEach(() => {
@@ -20,7 +23,9 @@ describe('SplashScreen.vue & App.vue Startup Lifecycle (TASK-64)', () => {
     vi.restoreAllMocks()
   })
 
+
   describe('App.vue splash screen reactive lifecycle', () => {
+
     it('allows retryInitialization to recover and dismiss splash after fixing backend error', async () => {
       let isDbBroken = true
 
@@ -89,6 +94,45 @@ describe('PathSelector.vue Robust Filesystem & IPC Validation (TASK-64)', () => 
     vi.restoreAllMocks()
   })
 
+  it('rejects empty paths with validation message', async () => {
+    const wrapper = mount(PathSelector, {
+      props: {
+        label: 'Music Library',
+        modelValue: '',
+      },
+    })
+
+    const vm = wrapper.vm as any
+    const isValid = await vm.validatePath('')
+
+    expect(isValid).toBe(false)
+    expect(vm.validationStatus).toEqual({
+      valid: false,
+      message: 'Path is required',
+    })
+    await nextTick()
+    expect(wrapper.text()).toContain('Path is required')
+  })
+
+  it('rejects paths exceeding 255 characters', async () => {
+    const wrapper = mount(PathSelector, {
+      props: {
+        label: 'Music Library',
+        modelValue: '/var/music',
+      },
+    })
+
+    const vm = wrapper.vm as any
+    const longPath = '/music/' + 'a'.repeat(260)
+    const isValid = await vm.validatePath(longPath)
+
+    expect(isValid).toBe(false)
+    expect(vm.validationStatus).toEqual({
+      valid: false,
+      message: 'Path exceeds 255 characters',
+    })
+  })
+
   it('rejects relative path sequences without calling backend IPC', async () => {
     const invokeSpy = vi.fn()
     mockInvoke(invokeSpy)
@@ -128,6 +172,43 @@ describe('PathSelector.vue Robust Filesystem & IPC Validation (TASK-64)', () => 
 
     // No validate_directory_path IPC invocation for relative paths
     expect(invokeSpy).not.toHaveBeenCalledWith('validate_directory_path', expect.anything())
+  })
+
+  it('invokes Tauri IPC validate_directory_path for valid absolute paths and accepts valid directories', async () => {
+    mockInvoke((cmd, args) => {
+      if (cmd === 'validate_directory_path') {
+        const path = (args as { path: string })?.path
+        return {
+          valid: true,
+          exists: true,
+          is_dir: true,
+          is_writable: true,
+          available_bytes: 50000000000,
+          drive_mounted: true,
+          canonical_path: path,
+          error_message: null,
+        }
+      }
+      return null
+    })
+
+    const wrapper = mount(PathSelector, {
+      props: {
+        label: 'Download Folder',
+        modelValue: '/home/user/Music',
+      },
+    })
+
+    const vm = wrapper.vm as any
+    const isValid = await vm.validatePath('/home/user/Music')
+
+    expect(isValid).toBe(true)
+    expect(vm.validationStatus).toEqual({
+      valid: true,
+      message: 'Valid directory',
+    })
+    await nextTick()
+    expect(wrapper.find('[data-testid="path-status"]').classes()).toContain('text-emerald-500')
   })
 
   it('does not emit change event when handleBlur encounters an invalid path', async () => {

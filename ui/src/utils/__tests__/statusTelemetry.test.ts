@@ -10,7 +10,10 @@ import {
   deriveSyncState,
   deriveSyncErrorMessage,
   estimateRemainingMs,
+  formatDownloadSpeed,
   formatRelativeTime,
+  formatRemainingDuration,
+  isTerminalDownloadStatus,
   parseSqliteUtc,
   type SyncTaskLike,
 } from '../statusTelemetry'
@@ -22,6 +25,7 @@ function task(overrides: Partial<SyncTaskLike>): SyncTaskLike {
 }
 
 describe('deriveSyncState', () => {
+
   it('reports error for requires_auth sync failures', () => {
     expect(deriveSyncState([task({ status: 'requires_auth' })])).toBe('error')
   })
@@ -32,12 +36,26 @@ describe('deriveSyncState', () => {
 })
 
 describe('deriveSyncErrorMessage', () => {
+
   it('returns the real error message of the latest failed sync', () => {
     const tasks: SyncTaskLike[] = [
       task({ status: 'failed', error: 'Old failure', startedAt: 1 }),
       task({ status: 'failed', error: 'Qobuz session expired', startedAt: 2 }),
     ]
     expect(deriveSyncErrorMessage(tasks)).toBe('Qobuz session expired')
+  })
+
+  it('falls back to a generic message when the task carries no error text', () => {
+    expect(deriveSyncErrorMessage([task({ status: 'failed' })])).toBe('Sync failed')
+  })
+})
+
+describe('formatDownloadSpeed', () => {
+
+  it('never returns the old hardcoded fake value', () => {
+    for (const v of [null, -5, 1, 999, 5000]) {
+      expect(formatDownloadSpeed(v)).not.toBe('12.3 MB/s')
+    }
   })
 })
 
@@ -57,6 +75,12 @@ describe('parseSqliteUtc + formatRelativeTime', () => {
 })
 
 describe('estimateRemainingMs (sync ETA)', () => {
+  it('extrapolates from elapsed time and progress', () => {
+    const startedAt = NOW - 100_000
+    // 50% done after 100s → ~100s remaining
+    expect(estimateRemainingMs(startedAt, 50, NOW)).toBeCloseTo(100_000, 0)
+  })
+
   it('returns null when progress gives no basis for an estimate', () => {
     const startedAt = NOW - 100_000
     expect(estimateRemainingMs(startedAt, 0, NOW)).toBeNull()
@@ -64,3 +88,5 @@ describe('estimateRemainingMs (sync ETA)', () => {
     expect(estimateRemainingMs(NOW, 50, NOW)).toBeNull()
   })
 })
+
+

@@ -4,11 +4,16 @@
  */
 import { describe, expect, it } from 'vitest'
 import {
+    SMART_PLAYLIST_MAX_LIMIT,
+    SMART_PLAYLIST_MIN_LIMIT,
+    clampSmartPlaylistLimit,
+    createSmartGroup,
     parseSmartPlaylistRules,
     serializeSmartPlaylistRules,
 } from '@/utils/smartPlaylistRules'
 
 describe('smartPlaylistRules', () => {
+
     it('abre el payload v1 con rules y el objeto v2 con grupos anidados', () => {
         const payload = parseSmartPlaylistRules(
             JSON.stringify({ rules: [{ field: 'album', operator: 'is', value: 'Discovery' }] }),
@@ -80,5 +85,16 @@ describe('smartPlaylistRules', () => {
                 JSON.stringify([{ field: 'genre; DROP TABLE tracks', operator: 'is', value: 'x' }]),
             ).rules,
         ).toEqual([])
+    })
+
+    it('mantiene el límite entre 1 y 10.000 y descarta el resto', () => {
+        expect(SMART_PLAYLIST_MIN_LIMIT).toBe(1)
+        expect(SMART_PLAYLIST_MAX_LIMIT).toBe(10_000)
+        expect(clampSmartPlaylistLimit('0')).toBe(1)
+        expect(clampSmartPlaylistLimit('10000')).toBe(10_000)
+        expect(clampSmartPlaylistLimit('10001')).toBe(10_000)
+        expect(clampSmartPlaylistLimit('')).toBeNull()
+        expect(parseSmartPlaylistRules(JSON.stringify({ rules: [], limit: 0 })).limit).toBeNull()
+        expect(parseSmartPlaylistRules(JSON.stringify({ rules: [], limit: 10_001 })).limit).toBeNull()
     })
 })

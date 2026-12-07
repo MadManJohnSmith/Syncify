@@ -13,6 +13,8 @@ MBID. These tests pin both halves of the contract:
    from the AcoustID web service (and percent-encode the base64 fingerprint).
 3. The UI reads exactly those keys.
 """
+import contextlib
+import io
 import json
 import sys
 import unittest
@@ -22,6 +24,7 @@ from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 SCRIPTS_DIR = REPO_ROOT / "scripts"
+UI_DIR = REPO_ROOT / "ui"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 for sp in REPO_ROOT.glob(".venv/lib/python*/site-packages"):
@@ -127,6 +130,22 @@ class TestAcoustIDMatcherIdentify(unittest.TestCase):
         self.assertEqual(params["duration"], ["180"])
         self.assertEqual(params["meta"], ["recordings"])
 
+    def test_identify_fingerprints_then_uses_the_same_lookup(self):
+        """identify() must not build empty `acoustid` results any more."""
+        audio = Path(__file__).resolve()  # any existing path: fpcalc is stubbed out
+        matcher = AcoustIDMatcher(api_key="test-key")
+
+        with patch.object(
+            AcoustIDMatcher, "get_fingerprint",
+            return_value=(180, BASE64_FINGERPRINT),
+        ) as mock_get_fingerprint:
+            results = matcher.identify(audio)
+
+        mock_get_fingerprint.assert_called_once()
+        self.assertEqual(len(results), 2)
+        self.assertTrue(all(r.acoustid for r in results))
+        self.assertTrue(all(r.artist_mbid for r in results))
+        self.assertEqual(results[0].recording_id, "recording-mbid-1")
 
 class _FakeMatcher:
     """AcoustIDMatcher stand-in that records how the bridge drove it."""
@@ -205,6 +224,12 @@ class TestFingerprintBridgeIdentifyContract(unittest.TestCase):
         self.assertEqual(top["duration"], 180)
         self.assertEqual(data["file"], str(self.audio.absolute()))
 
+class TestUiConsumesAcoustIDContract(unittest.TestCase):
+    """The UI must read the keys the bridge emits."""
+
+    def setUp(self):
+        self.view = (UI_DIR / "src" / "views" / "MetadataView.vue").read_text(encoding="utf-8")
+        self.api = (UI_DIR / "src" / "api" / "metadata.ts").read_text(encoding="utf-8")
 
 if __name__ == "__main__":
     unittest.main()

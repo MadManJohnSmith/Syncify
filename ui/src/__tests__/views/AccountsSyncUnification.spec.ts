@@ -5,6 +5,11 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import AccountsView from '@/views/AccountsView.vue'
+import LibraryView from '@/views/LibraryView.vue'
+import SettingsSync from '@/views/settings/SettingsSync.vue'
+import SettingsServices from '@/views/settings/SettingsServices.vue'
+import { useAccountsStatus } from '@/composables/useAccountsStatus'
+import { useSyncSettings } from '@/composables/useSyncSettings'
 import { mockInvoke, resetMocks, defaultInvokeHandler } from '../setup'
 import { useEventBus, TauriEvents } from '@/composables/useEventBus'
 import type { ServiceStatus, Service, Account, SyncSettings, ServiceSyncSettings, ServicePreference } from '@/api/types'
@@ -206,6 +211,151 @@ describe('S126A Accounts & Sync Unification Suite', () => {
     })
   })
 
+  it('3. Gear icon opens service modal and loads/saves real import preferences from backend', async () => {
+    const wrapper = mount(AccountsView)
+    await flushPromises()
+
+    const spotifyCard = wrapper.findAll('.service-card').find(c => c.text().includes('Spotify'))
+    expect(spotifyCard).toBeDefined()
+
+    // Gear button exists on card
+    const gearBtn = spotifyCard!.find('button.absolute.top-4.right-4')
+    expect(gearBtn.exists()).toBe(true)
+
+    await gearBtn.trigger('click')
+    await flushPromises()
+
+    // Modal is teleported to body and displays all required checkboxes
+    const modalEl = document.body.querySelector('.service-settings-modal')
+    expect(modalEl).not.toBeNull()
+    expect(modalEl!.textContent).toContain('What will be imported:')
+    expect(modalEl!.textContent).toContain('Favorite tracks')
+    expect(modalEl!.textContent).toContain('Favorite albums')
+    expect(modalEl!.textContent).toContain('Favorite artists')
+    expect(modalEl!.textContent).toContain('Playlists')
+    expect(modalEl!.textContent).toContain('Purchases')
+    expect(modalEl!.textContent).toContain('History / Library tracks')
+    expect(modalEl!.textContent).toContain('Appearances')
+
+    // Save changes
+    const saveBtn = Array.from(modalEl!.querySelectorAll('button')).find(b => b.textContent?.includes('Save Changes')) as HTMLButtonElement
+    expect(saveBtn).toBeDefined()
+    saveBtn.click()
+    await flushPromises()
+  })
+
+  it('4. Sync invokes sync_service and never calls legacy import_qobuz_library from AccountsView', async () => {
+    let invokedCommands: string[] = []
+    mockInvoke((command, args: any) => {
+      invokedCommands.push(command)
+      if (command === 'get_services') return mockServices
+      if (command === 'get_accounts') return mockAccounts
+      if (command === 'get_service_statuses') return mockStatuses
+      if (command === 'sync_service') {
+        return {
+          service: args.service,
+          account_id: 1,
+          success: true,
+          message: 'Sync completed',
+          imported_tracks_total: 5,
+          favorite_tracks_total: 5,
+          favorite_albums_total: 0,
+          favorite_artists_total: 0,
+          playlists_total: 0,
+          purchases_total: 0,
+          skipped_tracks_total: 0,
+          errors: [],
+        }
+      }
+      return null
+    })
+
+    const wrapper = mount(AccountsView)
+    await flushPromises()
+
+    const spotifyCard = wrapper.findAll('.service-card').find(c => c.text().includes('Spotify'))
+    const syncButton = spotifyCard!.findAll('button').find(b => b.text().includes('Sync'))
+    await syncButton!.trigger('click')
+    await flushPromises()
+
+    expect(invokedCommands).toContain('sync_service')
+    expect(invokedCommands).not.toContain('import_qobuz_library')
+    expect(invokedCommands).not.toContain('import_spotify_library')
+  })
+
+  it('4b. R3: Apple Music and SoundCloud launch the same full sync as the rest (no partial-catalog veto)', async () => {
+    mockServices.push(
+      { id: 4, name: 'apple_music', supports_download: 0, max_quality: null },
+      { id: 5, name: 'soundcloud', supports_download: 0, max_quality: null },
+    )
+    mockAccounts.push(
+      { id: 4, service_id: 4, service_name: 'apple_music', display_name: 'Apple User', email: null, is_active: true, last_synced: null, created_at: '2026-08-01T00:00:00Z', credentials_invalid: false },
+      { id: 5, service_id: 5, service_name: 'soundcloud', display_name: 'SoundCloud User', email: null, is_active: true, last_synced: null, created_at: '2026-08-01T00:00:00Z', credentials_invalid: false },
+    )
+    mockStatuses.push(
+      { name: 'apple_music', connected: true, account_email: null, library_count: 0, favorites_count: 0, playlists_count: 0, last_synced: null, credentials_invalid: false },
+      { name: 'soundcloud', connected: true, account_email: null, library_count: 0, favorites_count: 0, playlists_count: 0, last_synced: null, credentials_invalid: false },
+    )
+
+    const invokedSyncs: string[] = []
+    mockInvoke((command, args: any) => {
+      if (command === 'sync_service') {
+        invokedSyncs.push(args.service)
+      }
+      if (command === 'get_services') return mockServices
+      if (command === 'get_accounts') return mockAccounts
+      if (command === 'get_service_statuses') return mockStatuses
+      if (command === 'sync_service') {
+        return {
+          service: args.service,
+          account_id: 1,
+          success: true,
+          message: 'Sync completed',
+          imported_tracks_total: 3,
+          favorite_tracks_total: 3,
+          favorite_albums_total: 0,
+          favorite_artists_total: 0,
+          playlists_total: 1,
+          purchases_total: 0,
+          skipped_tracks_total: 0,
+          errors: [],
+        }
+      }
+      return null
+    })
+
+    const wrapper = mount(AccountsView)
+    await flushPromises()
+
+    // The partial-catalog copy is gone from every card, in any language variant
+    expect(wrapper.text()).not.toContain('Full catalog sync is not available yet')
+    expect(wrapper.text()).not.toContain('Unavailable')
+
+    // Apple Music and SoundCloud show exactly the same enabled Sync button as Spotify
+    const cardNames = ['Spotify', 'Apple_music', 'Soundcloud']
+    for (const name of cardNames) {
+      const card = wrapper.findAll('.service-card').find(c => c.text().includes(name))
+      expect(card, `card for ${name}`).toBeDefined()
+      const syncButton = card!.findAll('button').find(b => b.text().includes('Sync'))
+      expect(syncButton, `sync button for ${name}`).toBeDefined()
+      expect(syncButton!.attributes('disabled')).toBeUndefined()
+    }
+
+    // And clicking them launches the same unified sync_service flow as the rest
+    const soundcloudCard = wrapper.findAll('.service-card').find(c => c.text().includes('Soundcloud'))
+    const soundcloudSync = soundcloudCard!.findAll('button').find(b => b.text().includes('Sync'))
+    await soundcloudSync!.trigger('click')
+    await flushPromises()
+
+    const appleCard = wrapper.findAll('.service-card').find(c => c.text().includes('Apple_music'))
+    const appleSync = appleCard!.findAll('button').find(b => b.text().includes('Sync'))
+    await appleSync!.trigger('click')
+    await flushPromises()
+
+    expect(invokedSyncs).toContain('soundcloud')
+    expect(invokedSyncs).toContain('apple_music')
+  })
+
   it('7. If backend returns 401 / RequiresAuth on sync, displays actionable reauthentication message', async () => {
     mockInvoke((command) => {
       if (command === 'get_services') return mockServices
@@ -335,6 +485,50 @@ describe('S126A Accounts & Sync Unification Suite', () => {
     const updatedSpotifyCard = wrapper.findAll('.service-card').find(c => c.text().includes('Spotify'))
     expect(updatedSpotifyCard!.text()).not.toContain('needs reauthentication')
     expect(updatedSpotifyCard!.text()).not.toContain('Reconnect Required')
+  })
+
+  it('8. S128A: Sync button registers an active task in useGlobalTasks and updates on success', async () => {
+    const { useGlobalTasks, resetGlobalTasks } = await import('@/composables/useGlobalTasks')
+    resetGlobalTasks()
+    const globalTasks = useGlobalTasks()
+    globalTasks.initEventListeners()
+
+    mockInvoke((command, args: any) => {
+      if (command === 'get_services') return mockServices
+      if (command === 'get_accounts') return mockAccounts
+      if (command === 'get_service_statuses') return mockStatuses
+      if (command === 'sync_service') {
+        return {
+          service: args.service,
+          account_id: 1,
+          success: true,
+          message: 'Sync completed for Spotify: 25 tracks imported (10 favorites)',
+          imported_tracks_total: 25,
+          favorite_tracks_total: 10,
+          favorite_albums_total: 2,
+          favorite_artists_total: 3,
+          playlists_total: 1,
+          purchases_total: 0,
+          skipped_tracks_total: 0,
+          errors: [],
+        }
+      }
+      return null
+    })
+
+    const wrapper = mount(AccountsView)
+    await flushPromises()
+
+    const spotifyCard = wrapper.findAll('.service-card').find(c => c.text().includes('Spotify'))
+    const syncButton = spotifyCard!.findAll('button').find(b => b.text().includes('Sync'))
+    await syncButton!.trigger('click')
+    await flushPromises()
+
+    const task = globalTasks.tasks.value.get('sync-spotify')
+    expect(task).toBeDefined()
+    expect(task?.status).toBe('completed')
+    expect(task?.importedCount).toBe(25)
+    expect(task?.favoriteCount).toBe(10)
   })
 })
 
@@ -526,10 +720,75 @@ describe('AccountsSyncRunCard: la corrida de Apple usa la misma tarjeta (#68)', 
     await flushPromises()
   }
 
+  function modalText(): string {
+    return document.body.querySelector('.service-settings-modal')?.textContent ?? ''
+  }
+
   beforeEach(() => {
     resetMocks()
     vi.clearAllMocks()
     document.body.innerHTML = ''
+  })
+
+  it('characterizes the persisted Qobuz run: provider total, counters and cancel', async () => {
+    installRunBackend()
+    const wrapper = await mountRunAccounts()
+    await openAccountTab(wrapper, 'Qobuz')
+
+    const start = document.body.querySelector('[data-testid="sync-run-start-2"]') as HTMLButtonElement
+    expect(start).not.toBeNull()
+    start.click()
+    await flushPromises()
+
+    expect(runInvoked.some(call => call.command === 'start_sync_run')).toBe(true)
+    expect(runInvoked.some(call => call.command === 'sync_service')).toBe(false)
+
+    const eventBus = useEventBus()
+    await eventBus.emit(TauriEvents.SYNC_RUN_STARTED, {
+      run_id: 70,
+      account_id: 2,
+      phase: 'started',
+      status: 'running',
+      seen: 0,
+      imported: 0,
+    })
+    await eventBus.emit(TauriEvents.SYNC_RUN_PROGRESS, {
+      run_id: 70,
+      account_id: 2,
+      phase: 'importing_favorite_tracks',
+      status: 'running',
+      seen: 12,
+      reported_total: 40,
+      imported: 5,
+      elapsed_ms: 2000,
+    })
+    await flushPromises()
+
+    expect(modalText()).toContain('Importing favorites…')
+    expect(modalText()).toContain('12 seen of 40 · 5 imported')
+    expect(document.body.querySelector('[data-testid="sync-run-cancel-2"]')).not.toBeNull()
+
+    wrapper.unmount()
+  })
+
+  it('starts the unified Apple run for the chosen account, never a fake SyncRun', async () => {
+    installRunBackend()
+    const wrapper = await mountRunAccounts()
+    await openAccountTab(wrapper, 'Apple_music')
+
+    const start = document.body.querySelector('[data-testid="sync-run-start-4"]') as HTMLButtonElement
+    expect(start).not.toBeNull()
+    start.click()
+    await flushPromises()
+
+    const syncCall = runInvoked.find(call => call.command === 'sync_service')
+    expect(syncCall).toBeDefined()
+    expect(syncCall!.args.service).toBe('apple_music')
+    expect(syncCall!.args.accountId).toBe(4)
+    expect(runInvoked.some(call => call.command === 'start_sync_run')).toBe(false)
+    expect(modalText()).toContain('Last run: Completed · 3 imported')
+
+    wrapper.unmount()
   })
 
   it('shows run state and coverage on two axes, with unknown totals never at 100%', async () => {
@@ -641,6 +900,20 @@ describe('AccountsSyncRunCard: la corrida de Apple usa la misma tarjeta (#68)', 
     await flushPromises()
     expect(document.body.querySelector('[data-testid="sync-scope-status-2"]')).toBeNull()
     expect(document.body.querySelector('[data-testid="sync-scope-select-2"]')).not.toBeNull()
+
+    wrapper.unmount()
+  })
+
+  it('#78: does not offer collections the provider does not expose', async () => {
+    installRunBackend()
+    const wrapper = await mountRunAccounts()
+    await openAccountTab(wrapper, 'Apple_music')
+
+    const select = document.body.querySelector('[data-testid="sync-scope-select-4"]') as HTMLSelectElement
+    expect(select).not.toBeNull()
+    const offered = Array.from(select.options).map(option => option.value).filter(Boolean)
+    expect(offered).not.toContain('artists')
+    expect(offered).toContain('albums')
 
     wrapper.unmount()
   })

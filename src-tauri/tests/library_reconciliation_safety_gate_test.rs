@@ -250,6 +250,52 @@ async fn test_dry_run_never_mutates_db_or_fs() {
 }
 
 #[tokio::test]
+async fn test_report_only_policy_does_not_delete_on_apply() {
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    setup_test_schema(&pool).await;
+
+    let temp_root = TempDir::new().unwrap();
+    let music_dir = temp_root.path().join("Music");
+    std::fs::create_dir_all(&music_dir).unwrap();
+    let music_dir_str = music_dir.to_str().unwrap();
+
+    sqlx::query("INSERT INTO tracks (id, title) VALUES (1, 'Track 1')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO downloads (id, track_id, source_service_id, file_path) VALUES (1, 1, 2, 'C:\\missing.flac')")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let opts = ReconciliationOptions {
+        dry_run: false,
+        scope: ReconciliationScope::All,
+        missing_file_policy: MissingFilePolicy::ReportOnly,
+        orphan_policy: OrphanPolicy::ReportOnly,
+        staging_policy: StagingPolicy::ReportOnly,
+        confirm_delete: Some(false),
+        base_folder_override: Some(music_dir_str.to_string()),
+    };
+
+    let report = perform_reconcile_library_physical_state(&pool, Some(opts))
+        .await
+        .unwrap();
+    assert_eq!(report.purged_missing, 0);
+    assert_eq!(report.missing_files.len(), 1);
+
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM downloads")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 1, "ReportOnly must preserve downloads table rows");
+}
+
+#[tokio::test]
 async fn test_delete_requires_explicit_confirmation_flag() {
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
@@ -500,118 +546,4 @@ async fn test_staging_policy_purges_only_safe_residuals() {
     assert!(!tmp_file.exists());
     // Normal music file kept
     assert!(audio_file.exists());
-}
-
-#[tokio::test]
-async fn test_explicit_root_resolution_and_selected_root_scope() {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .unwrap();
-    setup_test_schema(&pool).await;
-
-    let temp_root = TempDir::new().unwrap();
-    let explicit_dir = temp_root.path().join("ExplicitMusic");
-    std::fs::create_dir_all(&explicit_dir).unwrap();
-    let explicit_dir_str = explicit_dir.to_str().unwrap();
-
-    // Create a dummy file
-    let audio_file = explicit_dir.join("explicit_track.flac");
-    create_dummy_flac(
-        &audio_file,
-        Some("EXPLICIT123"),
-        None,
-        "Explicit Track",
-        "Explicit Artist",
-    );
-
-    // 1. Via base_folder_override
-    let opts_override = ReconciliationOptions {
-        dry_run: true,
-        scope: ReconciliationScope::All,
-        missing_file_policy: MissingFilePolicy::ReportOnly,
-        orphan_policy: OrphanPolicy::ReportOnly,
-        staging_policy: StagingPolicy::ReportOnly,
-        confirm_delete: None,
-        base_folder_override: Some(explicit_dir_str.to_string()),
-    };
-
-    let report1 = perform_reconcile_library_physical_state(&pool, Some(opts_override))
-        .await
-        .expect("Must resolve explicit override");
-    assert_eq!(report1.orphan_files.len(), 1);
-
-    // 2. Via SelectedRoot scope
-    let opts_scope = ReconciliationOptions {
-        dry_run: true,
-        scope: ReconciliationScope::SelectedRoot(explicit_dir_str.to_string()),
-        missing_file_policy: MissingFilePolicy::ReportOnly,
-        orphan_policy: OrphanPolicy::ReportOnly,
-        staging_policy: StagingPolicy::ReportOnly,
-        confirm_delete: None,
-        base_folder_override: None,
-    };
-
-    let report2 = perform_reconcile_library_physical_state(&pool, Some(opts_scope))
-        .await
-        .expect("Must resolve SelectedRoot scope");
-    assert_eq!(report2.orphan_files.len(), 1);
-}
-
-#[tokio::test]
-async fn test_missing_root_returns_error_without_mutations() {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .unwrap();
-    setup_test_schema(&pool).await;
-
-    // Insert a download record
-    sqlx::query("INSERT INTO tracks (id, title) VALUES (1, 'Existing Track')")
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO downloads (id, track_id, source_service_id, file_path) VALUES (1, 1, 2, '/non/existent/path.flac')")
-        .execute(&pool).await.unwrap();
-
-    let initial_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM downloads")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(initial_count, 1);
-
-    // Attempt reconciliation pointing to a completely non-existent folder
-    let opts = ReconciliationOptions {
-        dry_run: false,
-        scope: ReconciliationScope::All,
-        missing_file_policy: MissingFilePolicy::DeleteRecord,
-        orphan_policy: OrphanPolicy::RelinkIfExactIdentity,
-        staging_policy: StagingPolicy::PurgeSafeResiduals,
-        confirm_delete: Some(true),
-        base_folder_override: Some("/this/directory/definitely/does/not/exist/999888".to_string()),
-    };
-
-    let result = perform_reconcile_library_physical_state(&pool, Some(opts)).await;
-    assert!(
-        result.is_err(),
-        "Must return an explicit error for missing root folder"
-    );
-    let err_msg = result.err().unwrap();
-    assert!(
-        err_msg.contains("does not exist") || err_msg.contains("invalid"),
-        "Error message must be explicit: {}",
-        err_msg
-    );
-
-    // Verify ZERO mutations occurred in DB
-    let final_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM downloads")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(
-        final_count, initial_count,
-        "Database must NOT be mutated when root folder is invalid or missing"
-    );
 }

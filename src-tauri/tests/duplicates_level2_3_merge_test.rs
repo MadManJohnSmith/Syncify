@@ -307,6 +307,75 @@ async fn test_track_sources_preservation_and_quality_upgrade() {
     assert_eq!(sources[2].2, Some(150));
 }
 
+#[tokio::test]
+async fn test_intra_album_isrc_divergence_reconciliation() {
+    let pool = setup_test_db().await;
+
+    let artist_id: i64 =
+        sqlx::query_scalar("INSERT INTO artists (name) VALUES ('Daft Punk') RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+    let album_id: i64 = sqlx::query_scalar(
+        "INSERT INTO albums (title) VALUES ('Random Access Memories') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO album_artists (album_id, artist_id) VALUES (?, ?)")
+        .bind(album_id)
+        .bind(artist_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // Track 1 with US ISRC, 16-bit
+    let t1: i64 = sqlx::query_scalar(
+        "INSERT INTO tracks (title, album_id, duration_ms, isrc, track_number, audio_quality) VALUES ('Get Lucky', ?, 248000, 'USQX91300105', 8, 'LOSSLESS') RETURNING id"
+    ).bind(album_id).fetch_one(&pool).await.unwrap();
+
+    // Track 2 with divergent GB ISRC, 24-bit 96kHz (higher quality)
+    let t2: i64 = sqlx::query_scalar(
+        "INSERT INTO tracks (title, album_id, duration_ms, isrc, track_number, audio_quality) VALUES ('Get Lucky', ?, 248200, 'GBAYE1300042', 8, 'HI_RES') RETURNING id"
+    ).bind(album_id).fetch_one(&pool).await.unwrap();
+
+    for tid in [t1, t2] {
+        sqlx::query(
+            "INSERT INTO track_artists (track_id, artist_id, role) VALUES (?, ?, 'primary')",
+        )
+        .bind(tid)
+        .bind(artist_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    let s1: (i64,) = sqlx::query_as("SELECT id FROM services ORDER BY id LIMIT 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO track_sources (track_id, service_id, service_track_id, quality_score, bit_depth, sample_rate) VALUES (?, ?, 's1', 50, 16, 44100)")
+        .bind(t1).bind(s1.0).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO track_sources (track_id, service_id, service_track_id, quality_score, bit_depth, sample_rate) VALUES (?, ?, 's2', 120, 24, 96000)")
+        .bind(t2).bind(s1.0).execute(&pool).await.unwrap();
+
+    let res = auto_resolve_duplicates_inner(&pool).await.unwrap();
+    assert_eq!(res.groups_resolved, 1);
+    assert_eq!(res.tracks_removed, 1);
+
+    // Remaining track must be t2 (higher quality score 120 vs 50, 24-bit vs 16-bit)
+    let remaining: Vec<(i64, Option<String>)> =
+        sqlx::query_as("SELECT id, isrc FROM tracks WHERE album_id = ?")
+            .bind(album_id)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].0, t2);
+    assert!(remaining[0].1.is_some(), "ISRC must be retained");
+}
+
 #[test]
 fn test_track_matcher_explicit_and_fuzzy_rules() {
     // Explicit discrimination compatibility

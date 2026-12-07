@@ -28,10 +28,12 @@ function statusFor(providerId: string, configured: boolean, source: 'settings' |
 describe('SettingsLyricsCredentials', () => {
   let saved: boolean
   let calls: Array<{ cmd: string; args?: Record<string, unknown> }>
+  let probeStatus: string
 
   beforeEach(() => {
     resetMocks()
     saved = false
+    probeStatus = 'ok'
     calls = []
     mockInvoke((cmd, args) => {
       calls.push({ cmd, args })
@@ -46,6 +48,13 @@ describe('SettingsLyricsCredentials', () => {
       if (cmd === 'clear_lyrics_source_credential') {
         saved = false
         return statusFor(providerId, false, 'none')
+      }
+      if (cmd === 'test_lyrics_source') {
+        return {
+          provider_id: 'spotify_color',
+          status: probeStatus,
+          detail: probeStatus === 'source_unavailable' ? 'HTTP 503 from source' : null,
+        }
       }
       return null
     })
@@ -66,5 +75,23 @@ describe('SettingsLyricsCredentials', () => {
     expect(wrapper.get('[data-testid="credential-status-spotify_color"]').text()).toContain('••••9876')
     expect(wrapper.html()).not.toContain(SECRET)
     expect((input.element as HTMLInputElement).value).toBe('')
+  })
+
+  it('reports a backend failure on save without leaving the form silent', async () => {
+    mockInvoke((cmd, args) => {
+      if (cmd === 'get_lyrics_source_credential_status') {
+        return statusFor((args?.providerId as string) ?? 'spotify_color', false, 'none')
+      }
+      if (cmd === 'save_lyrics_source_credential') throw new Error('Could not encrypt the credential')
+      return null
+    })
+    const wrapper = mount(SettingsLyricsCredentials)
+    await flushPromises()
+
+    await wrapper.get('[data-testid="credential-input-spotify_color"]').setValue('x')
+    await wrapper.get('[data-testid="save-credential-spotify_color"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="credential-error-spotify_color"]').text()).toContain('Could not encrypt')
   })
 })

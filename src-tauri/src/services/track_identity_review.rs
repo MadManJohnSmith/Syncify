@@ -1535,6 +1535,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn listar_devuelve_la_evidencia_de_los_dos_lados() {
+        let pool = pool().await;
+        let (service_id, account_id) = account(&pool, "qobuz").await;
+        let a = track(&pool, "Twice", "Same Song", 200_000, None).await;
+        let b = track(&pool, "Twice", "Same Song", 200_900, None).await;
+        let review_id = review(&pool, service_id, account_id, "item-1", &[a, b]).await;
+
+        let pending = list_pending(&pool).await.unwrap();
+        assert_eq!(pending.len(), 1);
+        let item = &pending[0];
+        assert_eq!(item.id, review_id);
+        assert_eq!(item.service_name, "qobuz");
+        assert_eq!(item.account_id, Some(account_id));
+        assert_eq!(item.account_name.as_deref(), Some("qobuz account"));
+        assert_eq!(item.incoming_title.as_deref(), Some("Same Song"));
+        assert_eq!(item.incoming_artist.as_deref(), Some("Twice"));
+        assert_eq!(item.incoming_duration_ms, Some(200_400));
+        assert_eq!(
+            item.candidates
+                .iter()
+                .map(|c| c.track_id)
+                .collect::<Vec<_>>(),
+            vec![a, b]
+        );
+        assert_eq!(item.candidates[0].duration_delta_ms, Some(400));
+    }
+
+    #[tokio::test]
     async fn separar_y_descartar_cierran_sin_tocar_pistas() {
         let pool = pool().await;
         let (service_id, account_id) = account(&pool, "qobuz").await;
@@ -1621,6 +1649,30 @@ mod tests {
             list_pending(&pool).await.unwrap().is_empty(),
             "la cola solo devuelve pending"
         );
+    }
+
+    #[tokio::test]
+    async fn cerrar_permite_abrir_otra_revision_pending_para_el_mismo_item() {
+        let pool = pool().await;
+        let (service_id, account_id) = account(&pool, "qobuz").await;
+        let a = track(&pool, "Twice", "Same Song", 200_000, None).await;
+        let b = track(&pool, "Twice", "Same Song", 200_900, None).await;
+        let source_track = track(&pool, "Twice", "Different", 210_000, None).await;
+        source(&pool, source_track, service_id, "item-1", None).await;
+        let first = review(&pool, service_id, account_id, "item-1", &[a, b]).await;
+        resolve(&pool, first, IdentityReviewResolution::Dismissed, None)
+            .await
+            .unwrap();
+
+        let second = review(&pool, service_id, account_id, "item-1", &[a, b]).await;
+        assert_ne!(first, second);
+        let open: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM track_identity_reviews WHERE status = 'pending'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(open, 1);
     }
 
     #[tokio::test]
@@ -1896,6 +1948,83 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn fusionar_mueve_los_enlaces_de_edicion_preexistentes() {
+        let pool = pool().await;
+        let (service_id, account_id) = account(&pool, "qobuz").await;
+        let target = track(&pool, "Twice", "Same Song", 200_000, None).await;
+        let other = track(&pool, "Twice", "Same Song", 200_900, None).await;
+        let imported = track(&pool, "Twice", "Same Song", 200_400, None).await;
+        source(&pool, imported, service_id, "item-1", None).await;
+        let source_item: i64 = sqlx::query_scalar(
+            "INSERT INTO edition_provider_items(service_id, service_track_id, evidence_status, provenance)
+             VALUES (?, 'edition-source', 'observed', 'sync') RETURNING id",
+        )
+        .bind(service_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let target_item: i64 = sqlx::query_scalar(
+            "INSERT INTO edition_provider_items(service_id, service_track_id, evidence_status, provenance)
+             VALUES (?, 'edition-target', 'observed', 'sync') RETURNING id",
+        )
+        .bind(service_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO edition_item_tracks(item_id, track_id, validation_status, provenance)
+             VALUES (?, ?, 'observed', 'sync'), (?, ?, 'verified', 'sync')",
+        )
+        .bind(source_item)
+        .bind(imported)
+        .bind(target_item)
+        .bind(target)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let review_id = review(&pool, service_id, account_id, "item-1", &[target, other]).await;
+
+        let result = resolve(
+            &pool,
+            review_id,
+            IdentityReviewResolution::Merged,
+            Some(target),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(result.merge.unwrap().edition_links_moved, 1);
+        let moved: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT item_id, validation_status FROM edition_item_tracks
+             WHERE track_id = ? AND item_id IN (?, ?) ORDER BY item_id",
+        )
+        .bind(target)
+        .bind(source_item)
+        .bind(target_item)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            moved,
+            vec![
+                (source_item, "observed".to_string()),
+                (target_item, "verified".to_string()),
+            ],
+            "los dos enlaces preexistentes acaban en el elegido con su estado"
+        );
+        let source_links: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM edition_item_tracks WHERE track_id = ?")
+                .bind(imported)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            source_links, 0,
+            "el importado se borra sin enlaces colgando"
+        );
+    }
+
+    #[tokio::test]
     async fn fusionar_aborta_si_el_track_importado_tiene_descarga_y_el_elegido_tambien() {
         let pool = pool().await;
         let (service_id, account_id) = account(&pool, "qobuz").await;
@@ -2101,6 +2230,45 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn el_merge_traslada_las_revisiones_de_metadatos_a_la_pista_elegida() {
+        use crate::services::metadata_review::{open_reviews, MetadataConflict, MetadataField};
+
+        let pool = pool().await;
+        let (service_id, account_id) = account(&pool, "deezer").await;
+        let target = track(&pool, "Twice", "Same Song", 200_000, None).await;
+        let imported = track(&pool, "Twice", "Same Song", 200_400, None).await;
+        let mut conn = pool.acquire().await.unwrap();
+        open_reviews(
+            &mut conn,
+            &[MetadataConflict {
+                track_id: imported,
+                field: MetadataField::Year,
+                service_id,
+                account_id: Some(account_id),
+                service_track_id: "item-1".to_string(),
+                local_value: "1999".to_string(),
+                provider_value: "2001".to_string(),
+            }],
+        )
+        .await
+        .unwrap();
+        drop(conn);
+
+        let mut tx = pool.begin().await.unwrap();
+        merge_supporting_rows(&mut tx, imported, target)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+
+        let rows: Vec<(i64, String)> =
+            sqlx::query_as("SELECT track_id, status FROM metadata_reviews")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(rows, vec![(target, "dismissed".to_string())]);
     }
 
     fn lyrics_version(track_id: i64, content: &str) -> NewLyricsVersion {

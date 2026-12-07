@@ -17,7 +17,10 @@ use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
 use std::sync::Arc;
 use syncify_tauri_lib::download::orchestrator::{DownloadOrchestrator, SongLinkEngineTarget};
 use syncify_tauri_lib::download::progress::DownloadRequest;
-use syncify_tauri_lib::download::songlink::SongLinkClient;
+use syncify_tauri_lib::download::songlink::{
+    extract_id_from_entity, extract_id_from_url, SongLinkAvailability, SongLinkClient,
+    TrackAvailability,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
@@ -176,6 +179,114 @@ async fn spawn_mock_songlink_server() -> (String, oneshot::Sender<()>) {
     });
 
     (format!("http://{}", addr), tx)
+}
+
+#[tokio::test]
+async fn test_songlink_availability_serialization_and_parsing() {
+    let raw_json = r#"{
+        "entityUniqueId": "SPOTIFY_SONG::4cOdK2wGLETKBW3PvgPWqT",
+        "linksByPlatform": {
+            "tidal": {
+                "country": "US",
+                "url": "https://tidal.com/browse/track/34782012",
+                "entityUniqueId": "TIDAL_SONG::34782012"
+            },
+            "qobuz": {
+                "country": "US",
+                "url": "https://open.qobuz.com/track/19827364",
+                "entityUniqueId": "QOBUZ_SONG::19827364"
+            },
+            "amazonMusic": {
+                "url": "https://music.amazon.com/albums/B07TESTASIN"
+            },
+            "deezer": {
+                "url": "https://www.deezer.com/track/987654",
+                "entityUniqueId": "DEEZER_SONG::987654"
+            }
+        },
+        "entitiesByUniqueId": {
+            "TIDAL_SONG::34782012": {
+                "id": "34782012",
+                "type": "song",
+                "apiProvider": "tidal"
+            },
+            "QOBUZ_SONG::19827364": {
+                "id": "19827364",
+                "type": "song",
+                "apiProvider": "qobuz"
+            },
+            "DEEZER_SONG::987654": {
+                "id": "987654",
+                "type": "song",
+                "apiProvider": "deezer"
+            }
+        }
+    }"#;
+
+    let avail = TrackAvailability::parse_from_json(raw_json).expect("Must parse Odesli response");
+
+    assert!(avail.tidal, "Tidal must be flagged as available");
+    assert_eq!(avail.tidal_id.as_deref(), Some("34782012"));
+
+    assert!(avail.qobuz, "Qobuz must be flagged as available");
+    assert_eq!(avail.qobuz_id.as_deref(), Some("19827364"));
+
+    assert!(avail.amazon, "Amazon must be flagged as available");
+    assert_eq!(
+        avail.amazon_url.as_deref(),
+        Some("https://music.amazon.com/albums/B07TESTASIN")
+    );
+
+    assert!(avail.deezer, "Deezer must be flagged as available");
+    assert_eq!(avail.deezer_id.as_deref(), Some("987654"));
+
+    // Roundtrip serialization
+    let serialized = serde_json::to_string(&avail).expect("Must serialize TrackAvailability");
+    let deserialized: SongLinkAvailability =
+        serde_json::from_str(&serialized).expect("Must deserialize TrackAvailability");
+    assert_eq!(avail, deserialized);
+}
+
+#[test]
+fn test_id_extraction_from_entity_and_url() {
+    assert_eq!(
+        extract_id_from_entity("TIDAL_SONG::12345678"),
+        Some("12345678".to_string())
+    );
+    assert_eq!(
+        extract_id_from_entity("QOBUZ_SONG::998877"),
+        Some("998877".to_string())
+    );
+    assert_eq!(
+        extract_id_from_entity("plain_id_without_prefix"),
+        Some("plain_id_without_prefix".to_string())
+    );
+    assert_eq!(extract_id_from_entity("   "), None);
+
+    // Fallback extraction from URLs
+    assert_eq!(
+        extract_id_from_url("https://tidal.com/browse/track/55443322", "tidal"),
+        Some("55443322".to_string())
+    );
+    assert_eq!(
+        extract_id_from_url("https://listen.tidal.com/track/11223344", "tidal"),
+        Some("11223344".to_string())
+    );
+    assert_eq!(
+        extract_id_from_url("https://open.qobuz.com/track/88776655", "qobuz"),
+        Some("88776655".to_string())
+    );
+    assert_eq!(
+        extract_id_from_url("https://www.deezer.com/track/334455", "deezer"),
+        Some("334455".to_string())
+    );
+    assert_eq!(
+        extract_id_from_url(
+            "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT",
+            "spotify"
+        ),
+        Some("4cOdK2wGLETKBW3PvgPWqT".to_string())
+    );
 }
 
 #[tokio::test]

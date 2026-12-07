@@ -11,7 +11,7 @@ use crate::{
     validate_and_embed_flac_lyrics, LyricsClient, LyricsEngineConfig, LyricsLine, LyricsResponse,
     LyricsSourceSetting, NoopHooks,
 };
-use syncify_lyrics_domain::SyncLevel;
+use syncify_lyrics_domain::{parse_lrc_line, SyncLevel};
 
 /// Sonda ffmpeg best-effort con el flag de consola oculta del núcleo; si el
 /// binario no está disponible, la verificación de decodificación se omite.
@@ -114,7 +114,9 @@ fn cascade_keeps_below_target_candidates_but_search_filters_them() {
     );
 }
 
-use syncify_lyrics_domain::{LyricsLineDomain, LyricsResolution, LyricsSyncType};
+use syncify_lyrics_domain::{
+    fixtures::*, LyricsLineDomain, LyricsResolution, LyricsSyncType, ResolutionStatus,
+};
 
 struct TempFlac {
     pub path: std::path::PathBuf,
@@ -219,6 +221,32 @@ fn test_flac_validation_and_reread_lifecycle() {
             .map(|s| s.as_str()),
         Some(plain_raw)
     );
+}
+
+#[test]
+fn test_flac_nonexistent_and_empty_file_rejected() {
+    let non_existent = std::env::temp_dir().join("non_existent_file_12345.flac");
+    let resolution = LyricsResolution::new_resolved(
+        "LRCLIB",
+        "lrclib.net",
+        LyricsSyncType::LineSynced,
+        Some("[00:10.00]Hello".to_string()),
+        Some("Hello".to_string()),
+        vec![],
+        false,
+        "lrclib.net",
+    );
+
+    let res_nonexistent = validate_and_embed_flac_lyrics(&non_existent, &resolution);
+    assert!(res_nonexistent.is_err());
+    assert!(res_nonexistent.unwrap_err().contains("does not exist"));
+
+    let empty_file = std::env::temp_dir().join("empty_file_12345.flac");
+    std::fs::write(&empty_file, b"").unwrap();
+    let res_empty = validate_and_embed_flac_lyrics(&empty_file, &resolution);
+    let _ = std::fs::remove_file(&empty_file);
+    assert!(res_empty.is_err());
+    assert!(res_empty.unwrap_err().contains("empty"));
 }
 
 #[test]
@@ -590,6 +618,100 @@ fn test_flac_real_downloaded_track_roundtrip() {
     let _ = std::fs::remove_file(&temp_dest);
 }
 
+#[test]
+fn test_backend_netease_karaoke_http_fixture() {
+    let json: serde_json::Value = serde_json::from_str(FIXTURE_NETEASE_KARAOKE_JSON).unwrap();
+    let klyric = json["klyric"]["lyric"].as_str().unwrap();
+
+    let mut lines = Vec::new();
+    for raw in klyric.lines() {
+        if let Some(parsed) = parse_lrc_line(raw) {
+            lines.push(parsed);
+        }
+    }
+
+    let res = LyricsResolution::new_resolved(
+        "NetEase Cloud Music",
+        "music.163.com",
+        LyricsSyncType::KaraokeWordSynced,
+        Some(klyric.to_string()),
+        Some("I wish you could swim\nLike dolphins can swim".to_string()),
+        lines,
+        false,
+        "music.163.com",
+    );
+
+    assert_eq!(res.status, ResolutionStatus::Resolved);
+    assert_eq!(res.provider, "NetEase Cloud Music");
+    assert_eq!(res.sync_type, LyricsSyncType::KaraokeWordSynced);
+    assert_eq!(res.format, "KaraokeWordSynced");
+    assert_eq!(res.lines.len(), 2);
+    assert!(res.synced_content.as_ref().unwrap().contains('<'));
+    assert_eq!(
+        res.plain_text.as_deref(),
+        Some("I wish you could swim\nLike dolphins can swim")
+    );
+}
+
+#[test]
+fn test_backend_lrclib_synced_http_fixture() {
+    let json: serde_json::Value = serde_json::from_str(FIXTURE_LRCLIB_SYNCED_JSON).unwrap();
+    let synced = json["syncedLyrics"].as_str().unwrap();
+    let plain = json["plainLyrics"].as_str().unwrap();
+
+    let mut lines = Vec::new();
+    for line in synced.lines() {
+        if let Some(parsed) = parse_lrc_line(line) {
+            lines.push(parsed);
+        }
+    }
+
+    let res = LyricsResolution::new_resolved(
+        "LRCLIB",
+        "lrclib.net",
+        LyricsSyncType::LineSynced,
+        Some(synced.to_string()),
+        Some(plain.to_string()),
+        lines,
+        false,
+        "lrclib.net",
+    );
+
+    assert_eq!(res.status, ResolutionStatus::Resolved);
+    assert_eq!(res.provider, "LRCLIB");
+    assert_eq!(res.sync_type, LyricsSyncType::LineSynced);
+    assert_eq!(res.lines.len(), 2);
+}
+
+#[test]
+fn test_backend_lyricsplus_word_http_fixture() {
+    let json: serde_json::Value = serde_json::from_str(FIXTURE_LYRICSPLUS_WORD_JSON).unwrap();
+    let synced = json["syncedLyrics"].as_str().unwrap();
+    let mut lines = Vec::new();
+
+    for raw in synced.lines() {
+        if let Some(parsed) = parse_lrc_line(raw) {
+            lines.push(parsed);
+        }
+    }
+
+    let res = LyricsResolution::new_resolved(
+        "LyricsPlus",
+        "lyricsplus-backend",
+        LyricsSyncType::KaraokeWordSynced,
+        Some(synced.to_string()),
+        Some("Is this the real life\nIs this just fantasy".to_string()),
+        lines,
+        false,
+        "lyricsplus-backend",
+    );
+
+    assert_eq!(res.status, ResolutionStatus::Resolved);
+    assert_eq!(res.provider, "LyricsPlus");
+    assert_eq!(res.sync_type, LyricsSyncType::KaraokeWordSynced);
+    assert_eq!(res.lines.len(), 4);
+}
+
 // LY03 (#184) — caracterización de la caché de identidad ANTES de la caché
 // negativa persistente. `LYRICS_CACHE` es un mapa en memoria por identidad
 // (artista, título, álbum normalizados) que guarda también las resoluciones
@@ -624,6 +746,47 @@ fn identity_cache_key_normalizes_case_and_whitespace() {
         vec!["artist x:::song y:::album z".to_string()],
         "la clave es artista:::título:::álbum en minúsculas y sin espacios de borde"
     );
+}
+
+#[test]
+fn identity_cache_reuses_negative_resolution_without_expiry() {
+    let _guard = IDENTITY_CACHE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    futures::executor::block_on(async {
+        crate::cache::clear_lyrics_cache();
+
+        // Sin fuentes configuradas, una sonda real no podría devolver nada: si
+        // el resultado no viniera de la caché, el test lo delataría como
+        // no-resuelto recién orquestado en vez de la resolución sembrada.
+        let mut config = LyricsEngineConfig::default();
+        config.sources.clear();
+        let client = LyricsClient::with_parts_and_config(
+            reqwest::Client::new(),
+            Arc::new(NoopHooks),
+            config,
+        );
+        let service = crate::pipeline::LyricsPipelineService::with_client(client);
+
+        let mut negative =
+            LyricsResolution::new_not_found("Orchestrator", "multi_provider_cascade");
+        negative.error = Some("fallo sembrado por el test".to_string());
+        crate::cache::set_cached_lyrics(
+            "Artist X",
+            "Song Y",
+            Some("Album Z"),
+            negative.clone(),
+            None,
+        );
+
+        let (resolution, sidecar) = service
+            .resolve_lyrics_and_sidecar("artist x", "song y", Some("album z"), 180.0)
+            .await
+            .expect("la caché negativa se sirve como resultado");
+
+        assert_eq!(resolution, negative);
+        assert_eq!(sidecar, None);
+    });
 }
 
 // LY03 (#184) — el clasificador es el vocabulario que persiste la caché

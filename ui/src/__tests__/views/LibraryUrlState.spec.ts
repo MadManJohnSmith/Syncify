@@ -11,7 +11,7 @@
  *
  * Atrás restaura el filtro: el estado se re-aplica desde la URL al volver.
  */
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createRouter, createMemoryHistory } from 'vue-router'
 import LibraryView from '@/views/LibraryView.vue'
@@ -19,6 +19,7 @@ import { mockInvoke, resetMocks } from '../setup'
 import type { LibraryTrack } from '@/api/types'
 
 import {
+    LIBRARY_URL_DEFAULTS,
     buildLibraryUrlQuery,
     libraryTabQuery,
     parseLibraryUrlQuery,
@@ -66,6 +67,7 @@ async function mountLibrary(query: Record<string, string> = {}) {
 }
 
 describe('libraryUrlState — parse y build (módulo puro)', () => {
+
     it('parsea las claves gestionadas y descarta valores inválidos', () => {
         const { state } = parseLibraryUrlQuery({
             q: 'daft punk',
@@ -102,6 +104,16 @@ describe('libraryUrlState — parse y build (módulo puro)', () => {
         expect(state.downloadStatuses).toEqual(['downloaded']);
     });
 
+    it('L14: el legacy filter=notDownloaded cubre los cuatro estados sin fichero', () => {
+        const { state } = parseLibraryUrlQuery({ filter: 'notDownloaded' });
+        expect(state.downloadStatuses).toEqual([
+            'queued',
+            'downloading',
+            'failed',
+            'not_downloaded',
+        ]);
+    });
+
     it('acepta el deep-link legacy FE-10 del dashboard (etiqueta de calidad)', () => {
         const { state, legacyQualityLabel } = parseLibraryUrlQuery({
             filter: 'quality',
@@ -109,6 +121,35 @@ describe('libraryUrlState — parse y build (módulo puro)', () => {
         });
         expect(state.qualityBuckets).toEqual(['hi_res']);
         expect(legacyQualityLabel).toBe('Hi-Res (24-bit+)');
+    });
+
+    it('#108: «en playlist» vive en la URL y hace round-trip', () => {
+        const { state, unsupported } = parseLibraryUrlQuery({ inPlaylist: '1' });
+        expect(state.inPlaylists).toBe(true);
+        expect(unsupported).toEqual([]);
+        expect(buildLibraryUrlQuery(state)).toEqual({ pl: '1' });
+
+        // Los alias largos también se aceptan; cualquier valor desconocido
+        // cae a sin filtro en vez de inventar semántica.
+        expect(parseLibraryUrlQuery({ pl: '0' }).state.inPlaylists).toBe(false);
+        expect(parseLibraryUrlQuery({ in_playlist: '1' }).state.inPlaylists).toBe(true);
+        expect(parseLibraryUrlQuery({ pl: 'quizá' }).state.inPlaylists).toBeNull();
+    });
+
+    it('duplicados ya se parsea y se escribe en la URL (107b #447)', () => {
+        const only = parseLibraryUrlQuery({ duplicates: 'only' });
+        expect(only.state.duplicates).toBe('only');
+        expect(only.unsupported).toEqual([]);
+        expect(buildLibraryUrlQuery(only.state).duplicates).toBe('only');
+
+        const legacy = parseLibraryUrlQuery({ filter: 'duplicates' });
+        expect(legacy.state.duplicates).toBe('only');
+        expect(legacy.unsupported).not.toContain('filter');
+
+        // La vista solo dirige «solo duplicados»; un exclude a mano no se
+        // inventa como píldora que no existe.
+        const excluded = parseLibraryUrlQuery({ duplicates: 'exclude' });
+        expect(excluded.state.duplicates).toBeNull();
     });
 
     it('el deep-link legacy filter=<pill> se mapea a la dimensión equivalente', () => {
@@ -149,6 +190,42 @@ describe('LibraryView — estado en la URL (integración)', () => {
         document.body.innerHTML = '';
     });
 
+    it('un enlace directo restaura texto, orden, dirección y filtros en la consulta', async () => {
+        const queries: Record<string, unknown>[] = [];
+        mockInvoke((cmd, args) => {
+            if (cmd === 'query_library') {
+                queries.push((args?.query ?? {}) as Record<string, unknown>);
+                return { tracks: [createTestTrack(1, 'One')], total: 1, offset: 0, limit: 100, has_more: false };
+            }
+            return null;
+        });
+
+        await mountLibrary({ q: 'daft', sort: 'title', dir: 'asc', dl: 'downloaded', quality: 'lossy', fav: '1' });
+
+        const first = queries[0] as Record<string, unknown>;
+        expect(first.text).toBe('daft');
+        expect(first.sort).toBe('title');
+        expect(first.direction).toBe('asc');
+        expect(first.downloadStatuses).toEqual(['downloaded']);
+        expect(first.qualityBuckets).toEqual(['lossy']);
+        expect(first.favoritesOnly).toBe(true);
+    });
+
+    it('el filtro de duplicados llega a la consulta del servidor', async () => {
+        const queries: Record<string, unknown>[] = [];
+        mockInvoke((cmd, args) => {
+            if (cmd === 'query_library') {
+                queries.push((args?.query ?? {}) as Record<string, unknown>);
+                return { tracks: [], total: 0, offset: 0, limit: 100, has_more: false };
+            }
+            return null;
+        });
+
+        await mountLibrary({ duplicates: 'only' });
+
+        expect((queries[0] as Record<string, unknown>).duplicates).toBe('only');
+    });
+
     it('aplicar un filtro escribe la URL y atrás restaura el estado anterior', async () => {
         const queries: Record<string, unknown>[] = [];
         mockInvoke((cmd, args) => {
@@ -181,5 +258,4 @@ describe('LibraryView — estado en la URL (integración)', () => {
         expect(emptyStatusQueries.length).toBeGreaterThanOrEqual(1);
         expect(wrapper.text()).toContain('One');
     });
-
 });

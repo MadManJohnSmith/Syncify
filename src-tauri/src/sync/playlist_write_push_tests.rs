@@ -15,6 +15,9 @@ use crate::services::playlist_push::{
 const MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 const NOW: &str = "2026-01-01 00:00:00";
 const LATER: &str = "2026-01-02 00:00:00";
+/// El guardado encola con `CURRENT_TIMESTAMP` real; este instante siempre
+/// queda por delante para que el reclamo sea determinista.
+const FUTURE: &str = "2100-01-01 00:00:00";
 
 async fn migrated_pool() -> Pool<Sqlite> {
     let pool = SqlitePoolOptions::new()
@@ -288,6 +291,46 @@ async fn saving_after_publish_enqueues_and_pushes_only_the_delta() {
 }
 
 #[tokio::test]
+async fn saving_a_renamed_playlist_enqueues_and_pushes_the_change() {
+    use crate::commands::playlists::update_playlist_core;
+
+    let pool = migrated_pool().await;
+    let (account, service_id) = seed_fake_account(&pool).await;
+    let track = seed_track(&pool, service_id, "fake-track-1").await;
+    let playlist = seed_local_playlist(&pool, "Mix", &[track]).await;
+    let provider = FakePlaylistWriteProvider::new();
+    publish_local_playlist(&pool, &provider, playlist, account, NOW)
+        .await
+        .expect("publicar");
+
+    update_playlist_core(&pool, playlist, Some("Renamed".into()), None, None)
+        .await
+        .expect("guardar el nombre");
+
+    assert!(
+        get_queue_entry(&pool, playlist, account)
+            .await
+            .unwrap()
+            .is_some(),
+        "el guardado encola con el modo push"
+    );
+    let reports = drain_push_queue(&pool, &provider, account, FUTURE, 10)
+        .await
+        .expect("drenar");
+    assert_eq!(
+        reports[0].status,
+        PushReportStatus::Pushed {
+            added: 0,
+            renamed: true
+        }
+    );
+    assert_eq!(
+        provider.playlist("fake-playlist-1").expect("remota").name,
+        "Renamed"
+    );
+}
+
+#[tokio::test]
 async fn provider_wins_neither_enqueues_nor_pushes() {
     let pool = migrated_pool().await;
     let (account, service_id) = seed_fake_account(&pool).await;
@@ -461,4 +504,38 @@ async fn a_missing_remote_playlist_is_orphaned_and_preserved() {
         PushReportStatus::Skipped(PushSkip::Orphaned)
     );
     assert_eq!(provider.calls().len(), 1);
+}
+
+#[tokio::test]
+async fn remote_delete_needs_explicit_confirmation() {
+    let pool = migrated_pool().await;
+    let (account, service_id) = seed_fake_account(&pool).await;
+    let track = seed_track(&pool, service_id, "fake-track-1").await;
+    let playlist = seed_local_playlist(&pool, "Mix", &[track]).await;
+    let provider = FakePlaylistWriteProvider::new();
+    publish_local_playlist(&pool, &provider, playlist, account, NOW)
+        .await
+        .expect("publicar");
+    let calls_before = provider.calls().len();
+
+    let error = delete_remote_playlist(&pool, playlist, account, false)
+        .await
+        .expect_err("sin confirmación no se borra");
+    assert!(error.contains("confirmación"), "{error}");
+    assert_eq!(provider.calls().len(), calls_before);
+
+    let error = delete_remote_playlist(&pool, playlist, account, true)
+        .await
+        .expect_err("el adaptador no expone borrado");
+    assert!(error.contains("no expone borrado"), "{error}");
+    assert_eq!(provider.calls().len(), calls_before);
+    assert_eq!(provider.playlist_count(), 1, "la remota sigue intacta");
+
+    let sources: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM playlist_sources WHERE playlist_id = ?")
+            .bind(playlist)
+            .fetch_one(&pool)
+            .await
+            .expect("fuente");
+    assert_eq!(sources, 1);
 }

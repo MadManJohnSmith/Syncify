@@ -10,11 +10,12 @@
 
 use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
 use std::sync::Arc;
+use syncify_core_domain::{FolderFileTemplateConfig, LibraryLayout, TrackLayoutContext};
 use syncify_tauri_lib::commands::{
     perform_clear_download_history, perform_force_redownload_tracks, perform_get_download_settings,
     perform_get_service_preferred_accounts, perform_reset_download_history,
-    perform_save_download_settings, perform_save_setting, perform_set_service_preferred_account,
-    resolve_effective_download_paths, DownloadSettingsDto,
+    perform_save_download_settings, perform_save_setting, perform_set_max_concurrent_downloads,
+    perform_set_service_preferred_account, resolve_effective_download_paths, DownloadSettingsDto,
 };
 use syncify_tauri_lib::enrichment_worker::EnrichmentWorkerState;
 use syncify_tauri_lib::worker::DownloadWorkerState;
@@ -159,6 +160,36 @@ async fn test_download_settings_roundtrip_and_worker_synchronization() {
             .await
             .unwrap();
     assert!(db_kv_concurrent.is_none(), "no KV copy of concurrency");
+}
+
+#[tokio::test]
+async fn test_set_max_concurrent_downloads_command_persists() {
+    let (state, pool, _temp) = setup_test_app_state(3).await;
+
+    let res = perform_set_max_concurrent_downloads(&state, 4)
+        .await
+        .expect("set_max_concurrent_downloads should succeed");
+    assert_eq!(res, 4);
+
+    // Verify worker in memory
+    assert_eq!(state.worker_state.max_concurrent(), 4);
+
+    // Verify sync_settings in DB
+    let sync_max: i32 =
+        sqlx::query_scalar("SELECT max_concurrent_downloads FROM sync_settings WHERE id = 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(sync_max, 4);
+
+    // Verify settings KV in DB — SB01: sin copia; sync_settings es la única
+    // superficie del límite concurrente.
+    let kv_val: Option<String> =
+        sqlx::query_scalar("SELECT value FROM settings WHERE key = 'dl_concurrent_downloads'")
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+    assert!(kv_val.is_none(), "no KV copy of concurrency");
 }
 
 #[tokio::test]
@@ -314,6 +345,93 @@ async fn test_force_redownload_and_clear_history_commands() {
 }
 
 #[tokio::test]
+async fn test_configured_download_path_respected_in_library_layout() {
+    let (state, _pool, temp_dir) = setup_test_app_state(3).await;
+    let custom_library_dir = temp_dir.path().join("CustomAudioTarget");
+    std::fs::create_dir_all(&custom_library_dir).unwrap();
+
+    let custom_path_str = custom_library_dir.to_string_lossy().to_string();
+
+    let settings_to_save = DownloadSettingsDto {
+        download_path: custom_path_str.clone(),
+        temporary_root: Some(
+            temp_dir
+                .path()
+                .join(".staging")
+                .to_string_lossy()
+                .to_string(),
+        ),
+        folder_template: "{Artist}/{Album}".to_string(),
+        file_template: "{TrackNumber:pad2} - {Title}".to_string(),
+        artist_separator: ", ".to_string(),
+        replace_spaces_with: None,
+        max_path_length: 255,
+        fallback_action: "try_next".to_string(),
+        max_concurrent_downloads: 3,
+        retry_failed: true,
+        organize_by_artist: true,
+        organize_by_album: true,
+        generate_lyrics_lrc: true,
+        generate_cover_art: true,
+        generate_animated_cover: true,
+        generate_booklet: true,
+        generate_artist_sidecars: true,
+        library_root: None,
+        staging_root: None,
+        path_status: None,
+        free_space_bytes: None,
+    };
+
+    let active_settings = perform_save_download_settings(&state, settings_to_save)
+        .await
+        .unwrap();
+
+    assert_eq!(active_settings.download_path, custom_path_str);
+
+    // Verify LibraryLayout uses configured base folder
+    let layout_config = FolderFileTemplateConfig {
+        folder_template: active_settings.folder_template,
+        file_template: active_settings.file_template,
+        artist_separator: active_settings.artist_separator,
+        replace_spaces_with: active_settings.replace_spaces_with,
+        max_path_length: active_settings.max_path_length as usize,
+    };
+
+    let layout = LibraryLayout::with_config(
+        std::path::Path::new(&active_settings.download_path),
+        layout_config,
+    );
+
+    let ctx = TrackLayoutContext {
+        artist: "Pink Floyd",
+        album_artist: Some("Pink Floyd"),
+        album: "The Dark Side of the Moon",
+        title: "Money",
+        year: Some(1973),
+        original_date: Some("1973-03-01"),
+        track_number: 6,
+        track_total: Some(10),
+        disc_number: 1,
+        total_discs: 1,
+        format: "flac",
+        bit_depth: Some(24),
+        sample_rate: Some(96000.0),
+        ..Default::default()
+    };
+
+    let resolved_path = layout.resolve_track_path(&ctx);
+    assert!(
+        resolved_path.starts_with(&custom_library_dir),
+        "Track path must be inside configured custom directory"
+    );
+    assert!(resolved_path.to_string_lossy().contains("Pink Floyd"));
+    assert!(resolved_path
+        .to_string_lossy()
+        .contains("The Dark Side of the Moon"));
+    assert!(resolved_path.to_string_lossy().contains("06 - Money.flac"));
+}
+
+#[tokio::test]
 async fn test_effective_paths_deterministic_priority_and_compatibility() {
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
@@ -370,6 +488,62 @@ async fn test_effective_paths_deterministic_priority_and_compatibility() {
         .unwrap();
     let eff_preserved = resolve_effective_download_paths(&pool).await.unwrap();
     assert_eq!(eff_preserved.library_root, "D:/CanonicalLibrary");
+}
+
+#[tokio::test]
+async fn test_save_download_settings_leaves_a_single_trace() {
+    let (state, pool, temp_dir) = setup_test_app_state(2).await;
+    let new_path = temp_dir
+        .path()
+        .join("SyncedTarget")
+        .to_string_lossy()
+        .to_string();
+
+    let settings = DownloadSettingsDto {
+        download_path: new_path.clone(),
+        temporary_root: None,
+        folder_template: "{Artist}/{Album}".to_string(),
+        file_template: "{Title}".to_string(),
+        artist_separator: ", ".to_string(),
+        replace_spaces_with: None,
+        max_path_length: 255,
+        fallback_action: "skip".to_string(),
+        max_concurrent_downloads: 3,
+        retry_failed: true,
+        organize_by_artist: true,
+        organize_by_album: true,
+        generate_lyrics_lrc: true,
+        generate_cover_art: true,
+        generate_animated_cover: false,
+        generate_booklet: false,
+        generate_artist_sidecars: true,
+        library_root: None,
+        staging_root: None,
+        path_status: None,
+        free_space_bytes: None,
+    };
+
+    let _ = perform_save_download_settings(&state, settings)
+        .await
+        .unwrap();
+
+    // SB01 (#199): rastro único — folder_settings es la única superficie de
+    // la ruta; las claves legacy de la KV no reciben copia.
+    let base_folder: String =
+        sqlx::query_scalar("SELECT base_folder FROM folder_settings WHERE id = 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(base_folder, new_path);
+
+    for key in ["dl_download_path", "download_dir", "download_path"] {
+        let mirror: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
+            .bind(key)
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+        assert!(mirror.is_none(), "KV key {key} must not be written anymore");
+    }
 }
 
 #[tokio::test]

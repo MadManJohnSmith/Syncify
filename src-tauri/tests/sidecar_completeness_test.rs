@@ -14,6 +14,7 @@ use std::path::Path;
 use syncify_tauri_lib::commands::lyrics::{
     materialize_missing_covers_pool, materialize_missing_lrc_sidecars_pool,
 };
+use syncify_tauri_lib::services::mp4_writer::ensure_m4a_sidecars_intact;
 use tempfile::TempDir;
 
 /// Helper: creates a synthetic minimal JPEG with SOF0 header encoding exact dimensions.
@@ -416,4 +417,29 @@ async fn test_multidisc_cover_propagation() {
 
     assert_eq!(std::fs::read(&disc_cover).unwrap(), synthetic_jpeg);
     assert_eq!(std::fs::read(&root_cover).unwrap(), synthetic_jpeg);
+}
+
+#[test]
+fn test_ensure_m4a_sidecars_intact_standalone() {
+    let temp_dir = TempDir::new().expect("temp dir");
+    let m4a_path = temp_dir.path().join("song.m4a");
+    let synthetic_jpeg = create_synthetic_jpeg(400, 400);
+    create_test_m4a_with_cover(&m4a_path, Some(&synthetic_jpeg));
+
+    let cover_jpg = temp_dir.path().join("cover.jpg");
+    assert!(!cover_jpg.exists());
+
+    // First call: extracts artwork and creates cover.jpg
+    let created = ensure_m4a_sidecars_intact(&m4a_path, temp_dir.path())
+        .expect("ensure_m4a_sidecars_intact failed");
+
+    assert_eq!(created.len(), 1);
+    assert_eq!(created[0], cover_jpg);
+    assert!(cover_jpg.exists());
+    assert_eq!(std::fs::read(&cover_jpg).unwrap(), synthetic_jpeg);
+
+    // Second call: already intact, returns empty list
+    let second_call =
+        ensure_m4a_sidecars_intact(&m4a_path, temp_dir.path()).expect("second call failed");
+    assert!(second_call.is_empty());
 }

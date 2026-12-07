@@ -1628,6 +1628,21 @@ mod push_tests;
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn existing_clients_treat_an_empty_add_as_a_noop() {
+        let qobuz = QobuzClient::new("app".into(), "secret".into());
+        qobuz
+            .add_playlist_tracks(7, &[])
+            .await
+            .expect("an empty Qobuz add must not issue HTTP");
+
+        let tidal = TidalClient::new("token".into()).with_user("user".into(), "MX".into());
+        tidal
+            .add_playlist_tracks("playlist", &[])
+            .await
+            .expect("an empty Tidal add must not issue HTTP");
+    }
+
     #[test]
     fn classifies_provider_failures_from_structured_status_prefixes() {
         let cases = [
@@ -1853,5 +1868,28 @@ mod tests {
                 PlaylistWriteOperation::ReorderItems,
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn gateway_timeout_can_mask_an_already_committed_fake_write() {
+        let provider = FakePlaylistWriteProvider::new().with_delay(Duration::from_millis(50));
+        let gateway = PlaylistWriteGateway::new(&provider).with_timeout(Duration::from_millis(1));
+
+        let error = gateway
+            .execute(PlaylistWriteRequest::Create {
+                name: "Slow".into(),
+                description: String::new(),
+            })
+            .await
+            .expect_err("gateway timeout");
+        assert_eq!(error.kind, PlaylistWriteErrorKind::Timeout);
+        assert_eq!(error.operation, PlaylistWriteOperation::Create);
+        assert_eq!(error.service, "fake");
+        assert_eq!(provider.calls().len(), 1);
+        assert_eq!(provider.playlist_count(), 1);
+        let committed = provider
+            .playlist("fake-playlist-1")
+            .expect("the fake committed before losing the response");
+        assert_eq!(committed.name, "Slow");
     }
 }

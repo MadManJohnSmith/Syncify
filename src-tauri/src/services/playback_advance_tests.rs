@@ -26,13 +26,16 @@ use tauri::{Listener, Manager};
 use super::run_auto_advance;
 use crate::commands::playback::perform_record_local_play;
 use crate::commands::playback_queue::{
-    perform_enqueue, perform_get_playback_queue, perform_set_current, perform_set_modes,
+    perform_enqueue, perform_enqueue_provider_item, perform_get_playback_queue,
+    perform_set_current, perform_set_modes,
 };
-use crate::commands::player::{player_load_track, player_seek};
+use crate::commands::player::{player_load_track, player_seek, player_set_rate};
 use crate::services::playback_session::PrefetchOutcome;
-use crate::services::playback_session::{lock_core, ListenCredit, PlayerState};
+use crate::services::playback_session::{
+    begin_listen_session, lock_core, ListenCredit, PlayerState,
+};
 use crate::services::stream_cache::StreamCacheState;
-use crate::services::streaming::StreamTarget;
+use crate::services::streaming::{ProviderStreamItem, StreamTarget};
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -256,7 +259,7 @@ async fn al_terminar_una_pista_suena_la_siguiente_sin_intervencion_de_la_ui() {
 }
 
 // ---------------------------------------------------------------------------
-// 2. repeat one / repeat all / guard de generación resueltos en el backend
+// 2. repeat one / repeat all / repeat off resueltos en el backend
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -337,6 +340,35 @@ async fn repeat_all_reconstruye_el_ciclo_completo_y_lo_vuelve_a_recorrer() {
     );
     let pending: Vec<i64> = snapshot.pending.iter().map(|e| e.track_id).collect();
     assert_eq!(pending, vec![b], "B vuelve a la cola para cerrar el ciclo");
+}
+
+#[tokio::test]
+async fn repeat_off_con_cola_vacia_deja_la_reproduccion_parada() {
+    let db = memory_pool().await;
+    let dir = tempfile::tempdir().expect("tmp");
+    let a = seed_track_with_file(&db, dir.path(), "A", 5.0).await;
+    let clock = VirtualClock::new();
+    let app = mock_advance_app(db.clone(), &clock).await;
+    let state = app.state::<PlayerState>();
+
+    let ids = perform_enqueue(&db, &[a], false).await.unwrap();
+    perform_set_current(&db, &ids[0], a).await.unwrap();
+    load_playing(&app, a).await;
+
+    let ended = (0..80)
+        .find_map(|_| tick_step(&state, &clock, 0.25).ended)
+        .expect("fin natural");
+    let result = run_auto_advance(app.handle(), ended.seq).await.unwrap();
+    assert!(
+        result.is_none(),
+        "repeat off sin pendientes: nada que hacer"
+    );
+    // El motor sigue en la pista terminada; nadie cargó nada nuevo.
+    let out = tick_step(&state, &clock, 0.25);
+    assert!(
+        out.ended.is_none(),
+        "el fin ya se reportó; no hay carga nueva"
+    );
 }
 
 #[tokio::test]
@@ -438,6 +470,78 @@ async fn el_seek_no_acredita_el_tramo_saltado() {
     assert!(
         out.listen_credit.is_some(),
         "sólo los segundos realmente reproducidos acreditan"
+    );
+}
+
+#[tokio::test]
+async fn la_velocidad_acredita_segundos_de_reloj_no_de_medio() {
+    let db = memory_pool().await;
+    let dir = tempfile::tempdir().expect("tmp");
+    let a = seed_track_with_file(&db, dir.path(), "A", 200.0).await;
+    let clock = VirtualClock::new();
+    let app = mock_advance_app(db.clone(), &clock).await;
+    let state = app.state::<PlayerState>();
+
+    load_playing(&app, a).await;
+    player_set_rate(app.state::<PlayerState>(), 2.0).expect("rate 2x");
+
+    // A 2×, el medio avanza 0,5 s por tick; el crédito acumula 0,25 s reales
+    // por tick: 30 s de reloj (120 ticks), NO 15 s (60 ticks) ni 60 de medio.
+    assert!(
+        !play_seconds(&state, &clock, 29.75),
+        "29,75 s de reloj: nada"
+    );
+    let out = tick_step(&state, &clock, 0.25);
+    assert!(out.listen_credit.is_some(), "30 s de reloj acreditan");
+}
+
+#[tokio::test]
+async fn una_efimera_cruza_el_umbral_con_su_identidad_de_entrada() {
+    let db = memory_pool().await;
+    let dir = tempfile::tempdir().expect("tmp");
+    let track_id = seed_track_with_file(&db, dir.path(), "Motor sintético", 40.0).await;
+    let clock = VirtualClock::new();
+    let app = mock_advance_app(db.clone(), &clock).await;
+    load_playing(&app, track_id).await;
+    let service_id: i64 = sqlx::query_scalar("SELECT id FROM services WHERE name = 'qobuz'")
+        .fetch_one(&db)
+        .await
+        .expect("Qobuz");
+    let entry_id = perform_enqueue_provider_item(&db, service_id, "qobuz-preview-2", false)
+        .await
+        .expect("encolar efímera");
+    {
+        let state = app.state::<PlayerState>();
+        let mut core = lock_core(&state).expect("core");
+        begin_listen_session(
+            &mut core,
+            StreamTarget::Provider(ProviderStreamItem {
+                entry_id: entry_id.clone(),
+                service_id,
+                service_track_id: "qobuz-preview-2".into(),
+            }),
+        );
+    }
+
+    clock.advance(Duration::from_secs_f64(29.75));
+    assert!(app
+        .state::<PlayerState>()
+        .tick(None)
+        .listen_credit
+        .is_none());
+    clock.advance(Duration::from_secs_f64(0.25));
+    let credit = app
+        .state::<PlayerState>()
+        .tick(None)
+        .listen_credit
+        .expect("30 s reales");
+    assert_eq!(
+        credit.target,
+        StreamTarget::Provider(ProviderStreamItem {
+            entry_id,
+            service_id,
+            service_track_id: "qobuz-preview-2".into(),
+        })
     );
 }
 

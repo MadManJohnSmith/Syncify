@@ -208,3 +208,57 @@ describe('LibraryView — conserva el scroll al volver (KeepAlive)', () => {
     expect(wrapper.findAll('.track-row').length).toBeGreaterThan(0)
   })
 })
+
+describe('LibraryView — el scroll propio de grid y grupos también se restaura (#609-C)', () => {
+  /** Contenedor de grid con métricas de scroll, como hace listScroller. */
+  function gridScroller(wrapper: ReturnType<typeof mount>): HTMLElement {
+    const scroller = wrapper.find('[data-testid="library-grid"]')
+    expect(scroller.exists()).toBe(true)
+    const el = scroller.element as HTMLElement
+    Object.defineProperty(el, 'scrollHeight', { value: 40 * 286, configurable: true })
+    Object.defineProperty(el, 'clientHeight', { value: 600, configurable: true })
+    Object.defineProperty(el, 'scrollTop', { value: 0, writable: true, configurable: true })
+    return el
+  }
+
+  function groupScroller(wrapper: ReturnType<typeof mount>): HTMLElement {
+    const scroller = wrapper.find('[data-testid="library-groups"]')
+    expect(scroller.exists()).toBe(true)
+    const el = scroller.element as HTMLElement
+    Object.defineProperty(el, 'scrollHeight', { value: TOTAL * 64, configurable: true })
+    Object.defineProperty(el, 'clientHeight', { value: 600, configurable: true })
+    Object.defineProperty(el, 'scrollTop', { value: 0, writable: true, configurable: true })
+    return el
+  }
+
+  async function scrollTo(el: HTMLElement, top: number): Promise<void> {
+    el.scrollTop = top
+    el.dispatchEvent(new Event('scroll'))
+    await nextTick()
+  }
+
+  it('grid: volver de un álbum restaura el scrollTop del grid', async () => {
+    const { wrapper, router } = await mountWithKeepAlive()
+    await wrapper.findAll('.view-toggle button')[1].trigger('click')
+    await flushPromises()
+
+    const el = gridScroller(wrapper)
+    await scrollTo(el, 1144)
+    const firstTileBefore = wrapper.find('.grid-tile').attributes('title') ?? wrapper.find('.grid-tile h4').text()
+
+    await router.push('/album/1')
+    await flushPromises()
+    forgetBrowserScroll(el)
+
+    await router.push('/library')
+    await flushPromises()
+    await nextTick()
+
+    const fresh = wrapper.find('[data-testid="library-grid"]')
+    expect(fresh.exists()).toBe(true)
+    expect((fresh.element as HTMLElement).scrollTop).toBe(1144)
+    const firstTileAfter = wrapper.find('.grid-tile').attributes('title') ?? wrapper.find('.grid-tile h4').text()
+    expect(firstTileAfter).toBe(firstTileBefore)
+    wrapper.unmount()
+  })
+})

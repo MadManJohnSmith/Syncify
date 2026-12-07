@@ -100,6 +100,116 @@ async fn link(db: &DbPool, track_id: i64, artist_id: i64, role: &str) {
         .expect("link track/artist");
 }
 
+async fn track_count(db: &DbPool) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM tracks")
+        .fetch_one(db)
+        .await
+        .expect("count tracks")
+}
+
+/// The shape the self-join punished: one artist holding every track.
+///
+/// A wall-clock bound would be flaky on shared CI — and, worse, would only
+/// catch the regression once it grew past the threshold — so this asserts the
+/// thing that actually determines the cost: the query plan. The self-join
+/// drove its work from `SCAN ta1` and then re-entered `track_artists` per row
+/// via `SEARCH ta2 ... (artist_id=?)`, which is C(k,2) in one artist's tracks.
+/// The rewrite must instead seek the second side by bucket key. The plan is
+/// deterministic given the schema, so this fails the moment the self-join
+/// shape comes back.
+///
+/// The deterministic half of the test is that the merge still finds exactly the
+/// right number of groups.
+///
+/// ISRCs are left NULL: `auto_resolve_duplicates_inner` refuses to union two
+/// components that each carry a *different* ISRC, so uniquely-ISRC'd rows would
+/// never merge regardless of the scan.
+#[tokio::test]
+async fn test_fuzzy_scan_does_not_pairwise_scan_one_large_artist() {
+    let pool = setup_test_db().await;
+    // #73 añadió `idx_tracks_duration_identity` (0115). El self-join legacy
+    // medía la forma artista↔track_artists, no la duración: se retira en este
+    // fixture para que el control siga ejerciendo la forma cuadrática original.
+    sqlx::query("DROP INDEX IF EXISTS idx_tracks_duration_identity")
+        .execute(&pool)
+        .await
+        .expect("drop 0115 duration index for the control");
+    const TRACKS: i64 = 400;
+    const VOCAB: i64 = 50;
+
+    let artist_id = insert_artist(&pool, "Various Artists").await;
+    for i in 0..TRACKS {
+        let tid = insert_track(
+            &pool,
+            &format!("Track Title {:05}", i % VOCAB),
+            Some(60_000 + ((i % 7) * 1_500)),
+            Some(0),
+            None,
+        )
+        .await;
+        link(&pool, tid, artist_id, "primary").await;
+    }
+
+    // The self-join's signature: one side is a full scan of the link table.
+    let legacy_plan: Vec<(i64, i64, i64, String)> =
+        sqlx::query_as(&format!("EXPLAIN QUERY PLAN {LEGACY_FUZZY_PAIR_PREDICATE}"))
+            .fetch_all(&pool)
+            .await
+            .expect("legacy plan");
+    assert!(
+        legacy_plan
+            .iter()
+            .any(|(_, _, _, step)| step.contains("SCAN ta1") || step.contains("SCAN ta2")),
+        "fixture no longer exercises the quadratic shape; the legacy plan was \
+         {legacy_plan:?}"
+    );
+
+    let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(&format!(
+        "EXPLAIN QUERY PLAN {CURRENT_FUZZY_PAIR_PREDICATE}"
+    ))
+    .fetch_all(&pool)
+    .await
+    .expect("current plan");
+
+    assert!(
+        !plan
+            .iter()
+            .any(|(_, _, _, step)| step.contains("SCAN ta1") || step.contains("SCAN ta2")),
+        "the Level 3 fuzzy scan is back to a full pairwise scan of \
+         `track_artists`; plan was {plan:?}"
+    );
+    assert!(
+        plan.iter().any(|(_, _, _, step)| {
+            step.contains("SEARCH o2")
+                && step.contains("title_key=?")
+                && step.contains("explicit_key=?")
+        }),
+        "the bucketed scan must seek the second side by its bucket key \
+         (artist, title, explicit) instead of re-entering `track_artists` per \
+         row; plan was {plan:?}"
+    );
+
+    // And the merge it feeds still resolves every duplicate.
+    let res = syncify_tauri_lib::commands::auto_resolve_duplicates_inner(&pool)
+        .await
+        .expect("auto resolve");
+
+    assert_eq!(
+        track_count(&pool).await,
+        VOCAB,
+        "exactly one canonical track must survive per distinct title"
+    );
+    assert_eq!(
+        res.tracks_removed as i64,
+        TRACKS - VOCAB,
+        "every duplicate outside the canonical one must be merged away"
+    );
+    assert_eq!(
+        res.groups_resolved as i64, VOCAB,
+        "one resolved group per title"
+    );
+}
+
 /// The rewrite must not change *which* pairs are considered duplicates — that is
 /// what makes it a performance fix rather than a behaviour change. The fixture is
 /// deliberately messy: shared and unshared artists, a non-primary role, NULL and

@@ -6,8 +6,64 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import ServiceCard from '@/components/settings/ServiceCard.vue'
 import SettingsServices from '@/views/settings/SettingsServices.vue'
-import { mockInvoke, resetMocks } from '../setup'
+import { mockInvoke, resetMocks, emitMockEvent } from '../setup'
+import { TauriEvents } from '@/api/tauri'
 import type { Service, Account, ServiceStatus, ServicePreference } from '@/api/types'
+
+describe('ServiceCard.vue - Component Unit Tests', () => {
+
+  it('keeps the downloads toggle available for a retained inactive account', async () => {
+    const wrapper = mount(ServiceCard, {
+      props: { name: 'Tidal', icon: 'T', color: '#fff', isConnected: false, hasAccount: true, enabled: false },
+    })
+    const checkbox = wrapper.find<HTMLInputElement>('[data-testid="service-card-enabled"]')
+    expect(checkbox.exists()).toBe(true)
+    expect(checkbox.element.checked).toBe(false)
+    await checkbox.setValue(true)
+    expect(wrapper.emitted('update:enabled')?.[0]).toEqual([true])
+  })
+
+  it('resolves ID hierarchy: serviceId > id > lowercase name', async () => {
+    // 1. With serviceId
+    const w1 = mount(ServiceCard, {
+      props: {
+        serviceId: 'custom-svc',
+        id: 42,
+        name: 'Custom Service',
+        icon: 'cloud',
+        color: '#ff0000',
+        isConnected: false,
+      },
+    })
+    await w1.find('[data-testid="service-card-connect"]').trigger('click')
+    expect(w1.emitted('connect')![0]).toEqual(['custom-svc'])
+
+    // 2. With numeric id, no serviceId
+    const w2 = mount(ServiceCard, {
+      props: {
+        id: 42,
+        name: 'Custom Service',
+        icon: 'cloud',
+        color: '#ff0000',
+        isConnected: false,
+      },
+    })
+    await w2.find('[data-testid="service-card-connect"]').trigger('click')
+    expect(w2.emitted('connect')![0]).toEqual(['42'])
+
+    // 3. Fallback to name
+    const w3 = mount(ServiceCard, {
+      props: {
+        name: 'SoundCloud',
+        icon: 'cloud',
+        color: '#ff5500',
+        isConnected: false,
+      },
+    })
+    await w3.find('[data-testid="service-card-connect"]').trigger('click')
+    expect(w3.emitted('connect')![0]).toEqual(['soundcloud'])
+  })
+})
 
 describe('SettingsServices.vue - Integration with ServiceCard Events', () => {
   let mockServices: Service[]
@@ -123,6 +179,32 @@ describe('SettingsServices.vue - Integration with ServiceCard Events', () => {
     })
   })
 
+  it('handles connect event from ServiceCard and invokes start_account_login (in-app webview, issue #84)', async () => {
+    const wrapper = mount(SettingsServices)
+    await flushPromises()
+
+    const cards = wrapper.findAllComponents(ServiceCard)
+    expect(cards.length).toBe(3)
+
+    // Qobuz is not connected (index 1)
+    const qobuzCard = cards[1]
+    expect(qobuzCard.props('name')).toBe('Qobuz')
+    expect(qobuzCard.props('isConnected')).toBe(false)
+
+    // Click connect on Qobuz card
+    await qobuzCard.find('[data-testid="service-card-connect"]').trigger('click')
+    await flushPromises()
+
+    const authCall = invokedCommands.find(c => c.command === 'start_account_login')
+    expect(authCall).toBeDefined()
+    expect(authCall?.args).toEqual({ service: 'qobuz' })
+
+    // El desenlace llega por los eventos account-login-*: el intento completa
+    // y la vista refresca.
+    emitMockEvent(TauriEvents.ACCOUNT_LOGIN_COMPLETED, { profile_key: 'pk-spec-123' })
+    await flushPromises()
+  })
+
   it('handles disconnect without deleting account data', async () => {
     const wrapper = mount(SettingsServices)
     await flushPromises()
@@ -145,6 +227,41 @@ describe('SettingsServices.vue - Integration with ServiceCard Events', () => {
     expect(removeCall).toBeUndefined()
   })
 
+  it('handles reauth event from ServiceCard and triggers start_account_login (in-app webview, issue #84)', async () => {
+    const wrapper = mount(SettingsServices)
+    await flushPromises()
+
+    const cards = wrapper.findAllComponents(ServiceCard)
+    const spotifyCard = cards[0]
+
+    // Click reauth
+    await spotifyCard.find('[data-testid="service-card-reauth"]').trigger('click')
+    await flushPromises()
+
+    const reauthCall = invokedCommands.find(c => c.command === 'start_account_login')
+    expect(reauthCall).toBeDefined()
+    expect(reauthCall?.args).toEqual({ service: 'spotify' })
+
+    emitMockEvent(TauriEvents.ACCOUNT_LOGIN_COMPLETED, { profile_key: 'pk-spec-123' })
+    await flushPromises()
+  })
+
+  it('handles toggleEnabled event from ServiceCard and invokes toggle_account_active', async () => {
+    const wrapper = mount(SettingsServices)
+    await flushPromises()
+
+    const cards = wrapper.findAllComponents(ServiceCard)
+    const spotifyCard = cards[0]
+
+    const enabledCheckbox = spotifyCard.find<HTMLInputElement>('[data-testid="service-card-enabled"]')
+    await enabledCheckbox.setValue(false)
+    await flushPromises()
+
+    const toggleActiveCall = invokedCommands.find(c => c.command === 'toggle_account_active')
+    expect(toggleActiveCall).toBeDefined()
+    expect(toggleActiveCall?.args).toEqual({ accountId: 101, isActive: false })
+  })
+
   it('activates one account via set_active_account, never bulk toggle', async () => {
     mockAccounts[0].is_active = false
     mockAccounts.push({ ...mockAccounts[0], id: 102, display_name: 'Other', is_active: false })
@@ -158,5 +275,24 @@ describe('SettingsServices.vue - Integration with ServiceCard Events', () => {
       { command: 'set_active_account', args: { accountId: 101 } },
     ])
     expect(invokedCommands.some(c => c.command === 'toggle_account_active' && c.args?.isActive === true)).toBe(false)
+  })
+
+  it('handles toggleAutoImport event from ServiceCard and invokes update_service_preference', async () => {
+    const wrapper = mount(SettingsServices)
+    await flushPromises()
+
+    const cards = wrapper.findAllComponents(ServiceCard)
+    const spotifyCard = cards[0]
+
+    const autoImportCheckbox = spotifyCard.find<HTMLInputElement>('[data-testid="service-card-auto-import"]')
+    await autoImportCheckbox.setValue(false)
+    await flushPromises()
+
+    const updatePrefCall = invokedCommands.find(c => c.command === 'update_service_preference')
+    expect(updatePrefCall).toBeDefined()
+    expect(updatePrefCall?.args).toEqual({
+      serviceName: 'spotify',
+      autoImportEnabled: false,
+    })
   })
 })

@@ -178,6 +178,48 @@ describe('LibraryView panel lateral de detalle (L04, #101)', () => {
         vi.restoreAllMocks()
     })
 
+    it('abre con UNA llamada y muestra todas las facetas', async () => {
+        installDefaultDetailMocks()
+        const { wrapper } = await mountLibrary()
+
+        await openPanelForTrack1()
+
+        const panel = document.querySelector('[data-testid="track-detail-panel"]');
+        expect(panel).not.toBeNull();
+        // Una sola llamada IPC para todo el panel.
+        const detailCommands = detailCalls.filter((c) => c.command === 'get_library_track_detail');
+        expect(detailCommands.length).toBe(1);
+        expect(detailCommands[0].args).toEqual({ trackId: 1 });
+
+        const text = panel!.textContent ?? '';
+        // Fuentes por servicio: formato, profundidad/frecuencia, bitrate y disponibilidad.
+        expect(text).toContain('spotify');
+        expect(text).toContain('FLAC · 24/96000 · 4000kbps');
+        expect(text).toContain('available');
+        expect(text).toContain('qobuz');
+        expect(text).toContain('stale_404');
+        // Cuentas y pertenencias por colección.
+        expect(text).toContain('A1');
+        expect(text).toContain('favorite');
+        expect(text).toContain('A2');
+        expect(text).toContain('playlist: A2 list');
+        // Descarga: estado, servicio efectivo, calidad efectiva y ruta (L14).
+        expect(text).toContain('downloaded');
+        expect(text).toContain('qobuz');
+        const quality = document.querySelector('[data-testid="track-detail-download-quality"]');
+        expect(quality?.textContent).toContain('FLAC · 24/96');
+        const path = document.querySelector('[data-testid="track-detail-download-path"]');
+        expect(path?.textContent).toContain('/music/qobuz/Target Track.flac');
+        // Cuarentena (L09, #457/#466): sin evidencia, no se inventa un motivo;
+        // duplicados sigue deshabilitado hasta #73.
+        expect(document.querySelector('[data-testid="track-detail-quarantine"]')).not.toBeNull();
+        expect(document.querySelector('[data-testid="track-detail-quarantine-none"]')).not.toBeNull();
+        expect(document.querySelector('[data-testid="track-detail-duplicates-disabled"]')).not.toBeNull();
+        expect(text).toContain('No quarantine evidence');
+        expect(text).toContain('arrives with #73/L10');
+        wrapper.unmount();
+    })
+
     it('sin N+1: tras una acción refresca el panel una vez, no por campo', async () => {
         installDefaultDetailMocks()
         const { wrapper } = await mountLibrary()
@@ -239,6 +281,69 @@ describe('LibraryView panel lateral de detalle (L04, #101)', () => {
         const detailCommands = detailCalls.filter((c) => c.command === 'get_library_track_detail');
         expect(detailCommands.length).toBe(1);
         expect(detailCommands[0].args).toEqual({ trackId: 1 });
+        wrapper.unmount();
+    })
+
+    it('borrar audio con confirmación: una llamada, refresca el panel', async () => {
+        installDefaultDetailMocks()
+        const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+        const { wrapper } = await mountLibrary()
+        await openPanelForTrack1()
+
+        detailCalls.length = 0;
+        const deleteButton = document.querySelector('[data-testid="track-detail-delete-audio"]') as HTMLButtonElement;
+        expect(deleteButton).not.toBeNull();
+        deleteButton.click();
+        await flushPromises();
+        await flushPromises();
+
+        expect(confirmSpy).toHaveBeenCalledWith(expect.stringContaining('Target Track'));
+        const deleteCalls = detailCalls.filter((c) => c.command === 'delete_track_audio');
+        expect(deleteCalls.length).toBe(1);
+        expect(deleteCalls[0].args).toEqual({ trackId: 1 });
+        // El panel se refresca (una llamada) y la lista se recarga.
+        const detailCommands = detailCalls.filter((c) => c.command === 'get_library_track_detail');
+        expect(detailCommands.length).toBe(1);
+        const listReloads = detailCalls.filter((c) => c.command === 'query_library');
+        expect(listReloads.length).toBeGreaterThan(0);
+        wrapper.unmount();
+    })
+
+    it('borrar audio sin confirmación no llama al backend', async () => {
+        installDefaultDetailMocks()
+        vi.spyOn(window, 'confirm').mockReturnValue(false);
+        const { wrapper } = await mountLibrary()
+        await openPanelForTrack1()
+
+        detailCalls.length = 0;
+        const deleteButton = document.querySelector('[data-testid="track-detail-delete-audio"]') as HTMLButtonElement;
+        deleteButton.click();
+        await flushPromises();
+
+        expect(detailCalls.filter((c) => c.command === 'delete_track_audio')).toEqual([]);
+        wrapper.unmount();
+    })
+
+    it('L06 (#465): el panel sigue en solo lectura y enlaza la edición a /metadata', async () => {
+        installDefaultDetailMocks()
+        const { wrapper, router } = await mountLibrary()
+        await openPanelForTrack1()
+
+        const panel = document.querySelector('[data-testid="track-detail-panel"]');
+        expect(panel).not.toBeNull();
+        // Ningún campo editable de metadatos en el panel: la edición vive en /metadata.
+        expect(panel!.querySelectorAll('input, textarea').length).toBe(0);
+        expect(panel!.textContent).not.toContain('Edit metadata');
+
+        const metadataButton = document.querySelector('[data-testid="track-detail-open-metadata"]') as HTMLButtonElement | null;
+        expect(metadataButton).not.toBeNull();
+        expect(metadataButton!.textContent).toContain('Abrir ficha');
+        metadataButton!.click();
+        await flushPromises();
+        await flushPromises();
+
+        expect(router.currentRoute.value.path).toBe('/metadata');
+        expect(router.currentRoute.value.query.trackId).toBe('1');
         wrapper.unmount();
     })
 })

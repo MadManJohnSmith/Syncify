@@ -154,6 +154,25 @@ describe('DownloadsView — jobs panel (D08, #120)', () => {
     expect(updated.find('[data-testid="job-percent"]').text()).toBe('40%')
   })
 
+  it('cancels pending rows and retries failed rows through the job wrappers', async () => {
+    mockBase((cmd) => {
+      if (cmd === 'cancel_download_job') return { ...runningJob, status: 'cancelled' }
+      if (cmd === 'retry_download_job_failed') return { ...runningJob, status: 'running' }
+      return undefined
+    })
+
+    const wrapper = mount(DownloadsView)
+    await flushPromises()
+
+    await wrapper.find('[data-testid="job-cancel"]').trigger('click')
+    await flushPromises()
+    expect(invoke).toHaveBeenCalledWith('cancel_download_job', { jobId: 42 })
+
+    await wrapper.find('[data-testid="job-retry"]').trigger('click')
+    await flushPromises()
+    expect(invoke).toHaveBeenCalledWith('retry_download_job_failed', { jobId: 42 })
+  })
+
   it('clears finished jobs without touching the downloads ledger', async () => {
     mockBase(
       (cmd) => {

@@ -1,6 +1,13 @@
-//! Sprint S130B: child-track persistence for playlists, album/playlist track
-//! deduplication, incremental sync idempotency, zero audio downloads during sync
-//! and the string-or-numeric Qobuz album id contract.
+//! Sprint S130B: Child Track Persistence for Albums and Playlists Integration Test Suite
+//! Validates:
+//! 1. Clean DB + album sync -> child tracks appear in library
+//! 2. Clean DB + playlist sync -> child tracks appear in library & playlist_tracks
+//! 3. Album + playlist sharing a track -> deduplicated, unique count accurate
+//! 4. Strict counter separation (favorite_tracks_total vs favorite_albums_total vs imported_tracks_total)
+//! 5. Incremental sync idempotency
+//! 6. Partial metadata handling & availability status
+//! 7. Phase timings telemetry data contract
+//! 8. Zero audio downloads performed during sync
 
 use sqlx::sqlite::SqlitePoolOptions;
 use syncify_tauri_lib::crypto;
@@ -55,6 +62,140 @@ async fn create_test_account(
     .unwrap();
 
     (service_id, account_id)
+}
+
+#[tokio::test]
+async fn test_clean_db_sync_album_persists_child_tracks_in_library() {
+    let pool = setup_test_db().await;
+    let (service_id, account_id) =
+        create_test_account(&pool, "qobuz", "album_sync@test.local").await;
+    let engine = EnrichmentEngine::new();
+
+    let album_title = "The Dark Side of the Moon (50th Anniversary)";
+    let artist_name = "Pink Floyd";
+
+    let tracks = vec![
+        ("Speak to Me", 1, 1, 67000, "GBAYE7300001"),
+        ("Breathe (In the Air)", 2, 1, 163000, "GBAYE7300002"),
+        ("Time", 3, 1, 421000, "GBAYE7300003"),
+    ];
+
+    let mut imported_tracks = 0;
+    for (title, track_num, disc_num, dur_ms, isrc) in &tracks {
+        let input = SyncTrackInput {
+            origin_meta: OriginTrackMetadata {
+                title: Some(title.to_string()),
+                artist: Some(artist_name.to_string()),
+                album: Some(album_title.to_string()),
+                album_artist: Some(artist_name.to_string()),
+                track_number: Some(*track_num),
+                track_total: Some(3),
+                disc_number: Some(*disc_num),
+                isrc: Some(isrc.to_string()),
+                barcode: Some("5099902894523".to_string()),
+                label: Some("Harvest Records".to_string()),
+                release_date: Some("1973-03-01".to_string()),
+                release_year: Some("1973".to_string()),
+                source_name: "qobuz".to_string(),
+                ..Default::default()
+            },
+            service_track_id: format!("qobuz_album_tr_{}", track_num),
+            service_name: "qobuz".to_string(),
+            service_id,
+            account_id,
+            include_appearances: false,
+            is_favorite: false,
+            is_purchased: false,
+            format: Some("FLAC".to_string()),
+            bit_depth: Some(24),
+            sample_rate: Some(96000),
+            quality_score: Some(95),
+            audio_quality: Some("hires".to_string()),
+            cover_art_url: Some("https://static.qobuz.com/covers/dsotm.jpg".to_string()),
+            duration_ms: Some(*dur_ms),
+            query_musicbrainz: false,
+            album_is_favorite: false,
+            album_provider_track_id: None,
+        };
+
+        let res = engine
+            .enrich_and_persist_sync_track(&pool, input)
+            .await
+            .unwrap();
+        if res.is_new_import {
+            imported_tracks += 1;
+        }
+    }
+
+    // Mark album as favorite
+    sqlx::query(
+        "UPDATE albums SET is_favorite = 1, favorite_at = CURRENT_TIMESTAMP WHERE title = ?",
+    )
+    .bind(album_title)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    assert_eq!(imported_tracks, 3);
+
+    // Verify tracks in database
+    let db_tracks: Vec<(String, Option<i32>, Option<i64>, Option<i32>)> = sqlx::query_as(
+        "SELECT t.title, t.track_number, t.duration_ms, t.is_favorite FROM tracks t ORDER BY t.track_number"
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+
+    assert_eq!(db_tracks.len(), 3);
+    assert_eq!(db_tracks[0].0, "Speak to Me");
+    assert_eq!(db_tracks[0].1, Some(1));
+    assert_eq!(db_tracks[0].2, Some(67000));
+    assert_eq!(db_tracks[0].3, Some(0)); // Track itself is not favorite
+
+    assert_eq!(db_tracks[1].0, "Breathe (In the Air)");
+    assert_eq!(db_tracks[2].0, "Time");
+
+    // Verify album is marked favorite
+    let is_fav_album: i32 = sqlx::query_scalar("SELECT is_favorite FROM albums WHERE title = ?")
+        .bind(album_title)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(is_fav_album, 1);
+
+    // Verify library entries
+    let entries_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM library_entries WHERE account_id = ?")
+            .bind(account_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(entries_count, 3);
+
+    // Verify library query returns album tracks with artist and album joined
+    let library_tracks: Vec<(i64, String, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+        r#"
+        SELECT t.id, t.title, ar.name as artist_name, al.title as album_name, s.name as imported_from
+        FROM tracks t
+        JOIN albums al ON al.id = t.album_id
+        LEFT JOIN track_artists ta ON ta.track_id = t.id AND ta.role = 'primary'
+        LEFT JOIN artists ar ON ar.id = ta.artist_id
+        JOIN library_entries le ON le.track_id = t.id AND le.account_id = ?
+        JOIN accounts acc ON acc.id = le.account_id
+        JOIN services s ON s.id = acc.service_id
+        ORDER BY t.track_number ASC
+        "#
+    )
+    .bind(account_id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+
+    assert_eq!(library_tracks.len(), 3);
+    assert_eq!(library_tracks[0].1, "Speak to Me");
+    assert_eq!(library_tracks[0].2.as_deref(), Some("Pink Floyd"));
+    assert_eq!(library_tracks[0].3.as_deref(), Some(album_title));
+    assert_eq!(library_tracks[0].4.as_deref(), Some("qobuz"));
 }
 
 #[tokio::test]

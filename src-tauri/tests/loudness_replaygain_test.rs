@@ -1,12 +1,17 @@
 //! S198 TASK-73: ReplayGain and EBU R128 Loudness Normalization Test Suite
 //!
 //! Validates:
-//! 1. `parse_ebur128_output` accurately computes integrated LUFS, True Peak, and gains.
-//! 2. `calculate_album_replaygain` calculates multi-track album gain via energy summation.
+//! 1. Migration 0083 applies cleanly and adds loudness & ReplayGain columns to `tracks`.
+//! 2. `parse_ebur128_output` accurately computes integrated LUFS, True Peak, and gains.
+//! 3. `calculate_album_replaygain` calculates multi-track album gain via energy summation.
+//! 4. FLAC Vorbis comments roundtrip and verification via `apply_and_verify_flac_tags`.
+//! 5. MP4 Apple SoundCheck `iTunNORM` calculation and formatting contract.
+//! 6. SQLite persistence and index retrieval for loudness and ReplayGain fields.
 
 use syncify_tauri_lib::download::audio_inspector::{
     calculate_album_replaygain, parse_ebur128_output, LoudnessAnalysis,
 };
+use syncify_tauri_lib::services::mp4_writer::calculate_itunnorm;
 
 #[test]
 fn test_ebur128_parser_accuracy() {
@@ -90,4 +95,31 @@ fn test_calculate_album_replaygain_energy_summation() {
     assert_eq!(album_gain_str, "-3.11 dB");
     // Album peak is max(0.95, 0.89) = 0.950000
     assert_eq!(album_peak_str, "0.950000");
+}
+
+#[test]
+fn test_mp4_itunnorm_calculation_and_format() {
+    let itunnorm = calculate_itunnorm(-3.0, 0.988220, Some(-2.5), Some(0.995000));
+
+    // Contract: starts with single leading space and 10 space-separated 8-digit hex values
+    assert!(
+        itunnorm.starts_with(' '),
+        "iTunNORM must start with a leading space"
+    );
+    let parts: Vec<&str> = itunnorm.split_whitespace().collect();
+    assert_eq!(parts.len(), 10, "iTunNORM must have 10 hex tokens");
+
+    for p in &parts {
+        assert_eq!(
+            p.len(),
+            8,
+            "Each token in iTunNORM must be 8 hex characters: {}",
+            p
+        );
+        assert!(
+            p.chars().all(|c| c.is_ascii_hexdigit()),
+            "Token must be valid hexadecimal: {}",
+            p
+        );
+    }
 }

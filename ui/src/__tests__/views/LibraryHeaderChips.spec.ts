@@ -151,6 +151,10 @@ describe('LibraryHeaderChips — cinco chips de estado (L03 #100)', () => {
         expect(wrapper.text()).toContain('2 Tracks');
     });
 
+    // #336: el tooltip del chip Artistas ya no promete «el filtro actual»: al
+    // abrir la lista solo heredan texto y orden (sin estado de descarga,
+    // calidad ni favoritos), y eso es lo que dice.
+
     it('cuarentena aplica su modo con el contador real y duplicados filtra con el suyo', async () => {
         const queries: Record<string, unknown>[] = [];
         mockLibraryInvoke((cmd, args) => {
@@ -208,5 +212,61 @@ describe('LibraryHeaderChips — cinco chips de estado (L03 #100)', () => {
         await flushPromises();
         expect((queries[queries.length - 1] as Record<string, unknown>).duplicates).toBe('only');
         expect(router.currentRoute.value.query.duplicates).toBe('only');
+    });
+
+    it('el contador del chip aparece como — hasta que resuelven los contadores aparte (#619)', async () => {
+        // La página no trae contadores (#619) y la llamada aparte sigue
+        // pendiente: el chip no muestra un cero inventado.
+        mockLibraryInvoke((cmd) => {
+            if (cmd === 'query_library_counts') return new Promise(() => {});
+            if (cmd === 'query_library') {
+                return { tracks: [createTestTrack(1, 'One')], total: 1, offset: 0, limit: 100, has_more: false };
+            }
+            return null;
+        });
+        const { wrapper } = await mountLibrary();
+        const counts = wrapper.findAll('[data-testid="library-chip-count"]');
+        expect(counts.length).toBe(5);
+        for (const el of counts) {
+            expect(el.text()).toBe('—');
+        }
+    });
+
+    it('el chip Descargadas escribe la dimensión en la consulta y en la URL', async () => {
+        const queries: Record<string, unknown>[] = [];
+        mockLibraryInvoke((cmd, args) => {
+            if (cmd === 'query_library') {
+                queries.push((args?.query ?? {}) as Record<string, unknown>);
+                return pageWithCounts([createTestTrack(1, 'One', 'downloaded')], {
+                    total: 1, favorites: 0, downloaded: 1, inPlaylists: 0, albums: 0, byService: [], byAccount: [],
+                });
+            }
+            return null;
+        });
+
+        const { wrapper, router } = await mountLibrary();
+
+        await wrapper.find('[data-testid="library-chip-downloaded"]').trigger('click');
+        await flushPromises();
+        await flushPromises();
+
+        const last = queries[queries.length - 1] as { downloadStatuses?: string[] };
+        expect(last.downloadStatuses).toEqual(['downloaded']);
+        expect(router.currentRoute.value.query.dl).toBe('downloaded');
+
+        await wrapper.find('[data-testid="library-chip-downloaded"]').trigger('click');
+        await flushPromises();
+        await flushPromises();
+        // L13 (#110): volver al filtro anterior se sirve de la caché de
+        // páginas — no hay una consulta nueva. Lo que debe volver es el
+        // estado: la URL queda sin la dimensión y las filas son las del
+        // filtro vacío (la primera página ya pedida).
+        const emptyStatusQueries = queries.filter((query) => {
+            const statuses = (query as { downloadStatuses?: string[] }).downloadStatuses;
+            return Array.isArray(statuses) && statuses.length === 0;
+        });
+        expect(emptyStatusQueries.length).toBeGreaterThanOrEqual(1);
+        expect(router.currentRoute.value.query.dl).toBeUndefined();
+        expect(wrapper.text()).toContain('One');
     });
 });

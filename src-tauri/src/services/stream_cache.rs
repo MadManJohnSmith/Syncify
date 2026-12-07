@@ -1080,6 +1080,16 @@ mod tests {
     }
 
     #[test]
+    fn progressive_partials_without_reliable_validation_are_not_resumed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("track-1-deezer-0bit-320000hz.mp3");
+        std::fs::write(&path, b"ID3 audio bytes").unwrap();
+        let mut info = sample_info();
+        info.extension = "mp3".to_string();
+        assert!(read_resumable_partial(&path, &info, false).is_none());
+    }
+
+    #[test]
     fn dash_partials_require_a_coherent_segment_marker() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("track-1-tidal-16bit-44100hz.flac");
@@ -1114,5 +1124,17 @@ mod tests {
         )
         .unwrap();
         assert!(read_resumable_partial(&path, &sample_info(), true).is_none());
+    }
+
+    #[test]
+    fn cancel_marks_session() {
+        let state = StreamCacheState::default();
+        let session = StreamSession::new(3, 7, sample_info(), PathBuf::from("/tmp/y.flac"));
+        assert!(state.for_seq(3).is_none());
+        state.install(session.clone());
+        assert!(state.for_seq(3).is_some());
+        assert!(state.cancel_current().is_some());
+        assert!(session.is_canceled());
+        assert!(state.current().is_none());
     }
 }

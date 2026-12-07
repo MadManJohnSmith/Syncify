@@ -435,6 +435,24 @@ mod persistence_tests {
     }
 
     #[tokio::test]
+    async fn missing_track_or_progress_cannot_complete() {
+        let db = db().await;
+        assert!(finish_enrichment(&db, 42, Some("mb-test")).await.is_err());
+        sqlx::query("DELETE FROM enrichment_progress WHERE service='all'")
+            .execute(&db)
+            .await
+            .unwrap();
+        assert!(finish_enrichment(&db, 1, Some("mb-test")).await.is_err());
+        let row: (Option<String>, String) =
+            sqlx::query_as("SELECT musicbrainz_id, enrichment_status FROM tracks WHERE id=1")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(row, (None, "pending".into()));
+        assert!(skip_enrichment(&db, 1).await.is_err());
+    }
+
+    #[tokio::test]
     async fn status_counts_only_all_and_retryable_jobs() {
         let db = db().await;
         sqlx::query("INSERT INTO tracks(id, enrichment_status) VALUES (2, 'pending'), (3, 'pending'), (4, 'pending')")

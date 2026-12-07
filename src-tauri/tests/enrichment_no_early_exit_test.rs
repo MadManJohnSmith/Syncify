@@ -5,7 +5,8 @@
 //! 2. Missing fields in Provider A are fulfilled by Provider B, C, or MusicBrainz.
 //! 3. Adherence to strict precedence hierarchy: Manual > StreamingMetadata (Qobuz/Tidal) > MusicBrainz > SpotifyMetadata > LocalAudioAnalysis.
 //! 4. Lower priority candidates cannot overwrite higher priority candidates without force == true.
-//! 5. Label and Genre variants are merged across providers.
+//! 5. BPM is only populated when delivered by a genuine source/analysis; never fabricated.
+//! 6. Label and Genre variants are merged across providers.
 
 use syncify_tauri_lib::services::enrichment::{EnrichmentEngine, OriginTrackMetadata};
 
@@ -82,6 +83,42 @@ async fn test_enrichment_no_early_exit_aggregates_all_providers() {
     let label_val = enriched.label.value().unwrap();
     assert!(label_val.contains("Parlophone"));
     assert!(label_val.contains("Jones/Tintoretto Entertainment Co., LLC"));
+}
+
+#[tokio::test]
+async fn test_bpm_never_invented_when_no_source_provides_it() {
+    let engine = EnrichmentEngine::new();
+
+    let qobuz_source = OriginTrackMetadata {
+        title: Some("Sound and Vision".to_string()),
+        artist: Some("David Bowie".to_string()),
+        album: Some("Low".to_string()),
+        bpm: None,
+        source_name: "qobuz".to_string(),
+        ..Default::default()
+    };
+
+    let spotify_source = OriginTrackMetadata {
+        title: Some("Sound and Vision".to_string()),
+        artist: Some("David Bowie".to_string()),
+        album: Some("Low".to_string()),
+        bpm: None,
+        source_name: "spotify".to_string(),
+        ..Default::default()
+    };
+
+    let enriched = engine
+        .resolve_exhaustive_track_metadata(
+            "David Bowie",
+            "Low",
+            "Sound and Vision",
+            None,
+            &[qobuz_source, spotify_source],
+            false,
+        )
+        .await;
+
+    assert_eq!(enriched.bpm.value(), None);
 }
 
 #[tokio::test]

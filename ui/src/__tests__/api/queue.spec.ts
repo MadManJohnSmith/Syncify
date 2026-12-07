@@ -4,15 +4,79 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
+    addToQueue,
+    addBatchToQueue,
+    enqueueDownload,
+    forceRedownloadTracks,
+    retryItem,
+    retryAllFailed,
+    clearAllFailed,
+    getQueue,
     getQueueStats,
+    getWorkerStatus,
+    clearQueue,
+    restoreInterrupted,
+    preflightDownloadBatch,
+    enqueueEligibleBatch,
+    cancelItem,
+    queueApi,
     classifyFailureReason,
 } from '@/api/queue';
 import { mockInvoke, resetMocks } from '../setup';
+
+describe('Queue API IPC audit', () => {
+    beforeEach(() => {
+        resetMocks();
+        vi.clearAllMocks();
+    });
+
+    it('addToQueue correctly serializes payload and defaults allowFallback to true', async () => {
+        const invokeCalls: { cmd: string; args: any }[] = [];
+        mockInvoke((cmd, args) => {
+            invokeCalls.push({ cmd, args });
+            if (cmd === 'add_to_queue') return 123;
+            return null;
+        });
+
+        const id = await addToQueue({
+            trackId: 42,
+            qualityPreference: 'HI_RES_LOSSLESS',
+            targetTitle: 'Audited Track',
+        });
+
+        expect(id).toBe(123);
+        expect(invokeCalls.length).toBe(1);
+        expect(invokeCalls[0].cmd).toBe('add_to_queue');
+        expect(invokeCalls[0].args).toEqual({
+            trackId: 42,
+            priority: undefined,
+            qualityPreference: 'hires',
+            serviceId: undefined,
+            serviceName: undefined,
+            serviceTrackId: undefined,
+            serviceAlbumId: undefined,
+            targetTitle: 'Audited Track',
+            targetArtist: undefined,
+            targetAlbum: undefined,
+            targetIsrc: undefined,
+            smartStudioOrigin: undefined,
+            allowFallback: true,
+        });
+    });
+});
 
 describe('queue_handles_missing_fields_test', () => {
     beforeEach(() => {
         resetMocks();
         vi.clearAllMocks();
+    });
+
+    it('passes through full queue payloads untouched (identity preserved)', async () => {
+        const items = [{ id: 1, track_id: 11, status: 'queued', priority: 5, progress_percent: 0 }];
+        mockInvoke((cmd) => (cmd === 'get_queue' ? items : null));
+
+        const res = await getQueue();
+        expect(res).toBe(items); // same reference: consumers mutate items across polls
     });
 
     it('accepts the legacy complete key as an alias for completed', async () => {

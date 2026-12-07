@@ -200,3 +200,177 @@ async fn test_sqli_payloads_in_all_fields_stored_literally() {
     assert_eq!(label, "Label' OR 1=1; DELETE FROM tracks; --");
     assert_eq!(bpm, 125.0);
 }
+
+#[tokio::test]
+async fn test_individual_fields_sqli_isolation() {
+    let (app, pool, track_1, track_2) = setup_test_context().await;
+    let app_state = app.state::<AppState>();
+
+    // Vector A: isrc alone with DROP TABLE
+    let payload_isrc = UpdateTrackMetadata {
+        title: None,
+        album_name: None,
+        artist_name: None,
+        track_number: None,
+        disc_number: None,
+        isrc: Some("ISRC'; DROP TABLE tracks; --".to_string()),
+        explicit: None,
+        genre: None,
+        year: None,
+        bpm: None,
+        musical_key: None,
+        mb_track_id: None,
+        _mb_release_id: None,
+        _upc: None,
+        _copyright: None,
+        _composer: None,
+        cover_art_url: None,
+        label: None,
+    };
+    let res = update_track_metadata(app_state.clone(), track_1, payload_isrc).await;
+    assert!(res.is_ok());
+    let isrc: String = sqlx::query_scalar("SELECT isrc FROM tracks WHERE id = ?")
+        .bind(track_1)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(isrc, "ISRC'; DROP TABLE tracks; --");
+
+    // Vector B: musical_key alone with tautology
+    let payload_key = UpdateTrackMetadata {
+        title: None,
+        album_name: None,
+        artist_name: None,
+        track_number: None,
+        disc_number: None,
+        isrc: None,
+        explicit: None,
+        genre: None,
+        year: None,
+        bpm: None,
+        musical_key: Some("C#m' OR '1'='1".to_string()),
+        mb_track_id: None,
+        _mb_release_id: None,
+        _upc: None,
+        _copyright: None,
+        _composer: None,
+        cover_art_url: None,
+        label: None,
+    };
+    let res = update_track_metadata(app_state.clone(), track_1, payload_key).await;
+    assert!(res.is_ok());
+    let key: String = sqlx::query_scalar("SELECT musical_key FROM tracks WHERE id = ?")
+        .bind(track_1)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(key, "C#m' OR '1'='1");
+
+    // Vector C: mb_track_id alone with DELETE
+    let payload_mbid = UpdateTrackMetadata {
+        title: None,
+        album_name: None,
+        artist_name: None,
+        track_number: None,
+        disc_number: None,
+        isrc: None,
+        explicit: None,
+        genre: None,
+        year: None,
+        bpm: None,
+        musical_key: None,
+        mb_track_id: Some("mbid-xyz'; DELETE FROM tracks; --".to_string()),
+        _mb_release_id: None,
+        _upc: None,
+        _copyright: None,
+        _composer: None,
+        cover_art_url: None,
+        label: None,
+    };
+    let res = update_track_metadata(app_state.clone(), track_1, payload_mbid).await;
+    assert!(res.is_ok());
+    let mbid: String = sqlx::query_scalar("SELECT musicbrainz_id FROM tracks WHERE id = ?")
+        .bind(track_1)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(mbid, "mbid-xyz'; DELETE FROM tracks; --");
+
+    // Vector D: label alone with UNION SELECT
+    let payload_label = UpdateTrackMetadata {
+        title: None,
+        album_name: None,
+        artist_name: None,
+        track_number: None,
+        disc_number: None,
+        isrc: None,
+        explicit: None,
+        genre: None,
+        year: None,
+        bpm: None,
+        musical_key: None,
+        mb_track_id: None,
+        _mb_release_id: None,
+        _upc: None,
+        _copyright: None,
+        _composer: None,
+        cover_art_url: None,
+        label: Some("Label' UNION SELECT null, null, null --".to_string()),
+    };
+    let res = update_track_metadata(app_state.clone(), track_1, payload_label).await;
+    assert!(res.is_ok());
+    let label: String = sqlx::query_scalar("SELECT record_label FROM tracks WHERE id = ?")
+        .bind(track_1)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(label, "Label' UNION SELECT null, null, null --");
+
+    // Vector E: genre with tautology and quotes
+    let payload_genre = UpdateTrackMetadata {
+        title: None,
+        album_name: None,
+        artist_name: None,
+        track_number: None,
+        disc_number: None,
+        isrc: None,
+        explicit: None,
+        genre: Some("Electronic' OR 'x'='x".to_string()),
+        year: None,
+        bpm: None,
+        musical_key: None,
+        mb_track_id: None,
+        _mb_release_id: None,
+        _upc: None,
+        _copyright: None,
+        _composer: None,
+        cover_art_url: None,
+        label: None,
+    };
+    let res = update_track_metadata(app_state.clone(), track_1, payload_genre).await;
+    assert!(res.is_ok());
+    let genre: String = sqlx::query_scalar("SELECT genre FROM tracks WHERE id = ?")
+        .bind(track_1)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(genre, "Electronic' OR 'x'='x");
+
+    // Ensure total track count is still 2
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracks")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        count, 2,
+        "Tracks count must remain 2 throughout single-field injections"
+    );
+
+    // Ensure track 2 was never altered
+    let t2_bpm: f64 = sqlx::query_scalar("SELECT bpm FROM tracks WHERE id = ?")
+        .bind(track_2)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(t2_bpm, 130.0);
+}

@@ -2,8 +2,9 @@
 //!
 //! Cubre los tres modos con las migraciones reales en SQLite `:memory:`:
 //! `gana_proveedor` restaura nombre y pertenencia; `gana_local` no se pisa;
-//! `editable` deja los conflictos en `needs_review` sin sobrescribir. Incluye
-//! la migración 0120 sobre una base poblada.
+//! `editable` aplica cambios del proveedor cuando no hubo edición local y deja
+//! los conflictos en `needs_review` sin sobrescribir. También fija el default
+//! por servicio para las playlists nuevas y la persistencia de la elección.
 
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::SqlitePoolOptions;
@@ -11,8 +12,9 @@ use sqlx::SqlitePool;
 use syncify_tauri_lib::commands::upsert_playlist_and_source;
 use syncify_tauri_lib::services::playlist_canonical::{
     apply_provider_playlist_membership, apply_provider_playlist_membership_from_local_snapshot,
-    list_playlist_conflict_reviews, set_playlist_conflict_mode, PlaylistConflictMode,
-    PlaylistConflictOutcome,
+    get_playlist_conflict_mode, get_service_playlist_conflict_default,
+    list_playlist_conflict_reviews, set_playlist_conflict_mode,
+    set_service_playlist_conflict_default, PlaylistConflictMode, PlaylistConflictOutcome,
 };
 
 const MIGRATOR: Migrator = sqlx::migrate!("./migrations");
@@ -132,6 +134,49 @@ async fn set_local_name(pool: &SqlitePool, playlist_id: i64, name: &str) {
         .execute(pool)
         .await
         .expect("renombrar local");
+}
+
+#[tokio::test]
+async fn service_default_governs_new_playlists_and_does_not_rewrite_existing_ones() {
+    let pool = migrated_pool().await;
+    let account_id = seed_account(&pool, "spotify", "Default Spotify").await;
+
+    set_service_playlist_conflict_default(&pool, "spotify", PlaylistConflictMode::Editable)
+        .await
+        .expect("default editable");
+    assert_eq!(
+        get_service_playlist_conflict_default(&pool, "spotify")
+            .await
+            .expect("default leído"),
+        PlaylistConflictMode::Editable
+    );
+
+    let editable = seed_playlist(&pool, account_id, "default-editable", "Editable", &[]).await;
+    assert_eq!(
+        get_playlist_conflict_mode(&pool, editable)
+            .await
+            .expect("modo de la nueva"),
+        PlaylistConflictMode::Editable,
+        "la playlist nueva hereda el default del servicio"
+    );
+
+    set_service_playlist_conflict_default(&pool, "spotify", PlaylistConflictMode::ProviderWins)
+        .await
+        .expect("default proveedor");
+    let provider = seed_playlist(&pool, account_id, "default-provider", "Provider", &[]).await;
+    assert_eq!(
+        get_playlist_conflict_mode(&pool, provider)
+            .await
+            .expect("modo de la nueva"),
+        PlaylistConflictMode::ProviderWins
+    );
+    assert_eq!(
+        get_playlist_conflict_mode(&pool, editable)
+            .await
+            .expect("modo existente"),
+        PlaylistConflictMode::Editable,
+        "cambiar el default no reescribe playlists existentes"
+    );
 }
 
 #[tokio::test]
@@ -387,6 +432,63 @@ async fn editable_membership_conflict_goes_to_needs_review_without_overwriting()
 }
 
 #[tokio::test]
+async fn editable_applies_provider_changes_when_local_was_not_edited() {
+    let pool = migrated_pool().await;
+    let account_id = seed_account(&pool, "soundcloud", "Editable clean SoundCloud").await;
+    let tracks = seed_tracks(&pool, 3).await;
+    let playlist_id = seed_playlist(
+        &pool,
+        account_id,
+        "editable-clean",
+        "Original",
+        &[tracks[0], tracks[1]],
+    )
+    .await;
+    set_playlist_conflict_mode(&pool, playlist_id, PlaylistConflictMode::Editable)
+        .await
+        .expect("modo editable");
+
+    upsert_playlist_and_source(
+        &pool,
+        account_id,
+        "editable-clean",
+        "Renamed by provider",
+        None,
+        None,
+        1,
+        0,
+        None,
+        3,
+    )
+    .await
+    .expect("reimportación")
+    .expect("playlist existente");
+    let outcome = apply_provider_playlist_membership(
+        &pool,
+        playlist_id,
+        account_id,
+        "editable-clean",
+        &[tracks[0], tracks[1], tracks[2]],
+    )
+    .await
+    .expect("cambio del proveedor");
+
+    assert_eq!(outcome, PlaylistConflictOutcome::Applied);
+    assert_eq!(
+        playlist_name(&pool, playlist_id).await,
+        "Renamed by provider"
+    );
+    assert_eq!(
+        membership(&pool, playlist_id).await,
+        vec![tracks[0], tracks[1], tracks[2]]
+    );
+    assert!(list_playlist_conflict_reviews(&pool, playlist_id)
+        .await
+        .expect("revisiones")
+        .is_empty());
+}
+
+#[tokio::test]
 async fn migration_0120_upgrades_populated_databases_without_touching_rows() {
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
@@ -447,4 +549,48 @@ async fn migration_0120_upgrades_populated_databases_without_touching_rows() {
         .await
         .expect("tabla de revisión creada");
     assert_eq!(reviews, 0);
+}
+
+#[tokio::test]
+async fn repeated_membership_conflicts_refresh_the_same_review_row() {
+    let pool = migrated_pool().await;
+    let account_id = seed_account(&pool, "qobuz", "Repeat Qobuz").await;
+    let tracks = seed_tracks(&pool, 4).await;
+    let playlist_id = seed_playlist(
+        &pool,
+        account_id,
+        "repeat-conflict",
+        "Original",
+        &[tracks[0], tracks[1]],
+    )
+    .await;
+    set_playlist_conflict_mode(&pool, playlist_id, PlaylistConflictMode::Editable)
+        .await
+        .expect("modo editable");
+    set_local_membership(&pool, playlist_id, &[tracks[0], tracks[2]]).await;
+
+    apply_provider_playlist_membership(
+        &pool,
+        playlist_id,
+        account_id,
+        "repeat-conflict",
+        &[tracks[0], tracks[1], tracks[3]],
+    )
+    .await
+    .expect("primer conflicto");
+    apply_provider_playlist_membership(
+        &pool,
+        playlist_id,
+        account_id,
+        "repeat-conflict",
+        &[tracks[0], tracks[1]],
+    )
+    .await
+    .expect("segundo conflicto");
+
+    let reviews = list_playlist_conflict_reviews(&pool, playlist_id)
+        .await
+        .expect("revisiones");
+    assert_eq!(reviews.len(), 1, "una fila pendiente por playlist y tipo");
+    assert_eq!(reviews[0].conflict_kind, "membership");
 }

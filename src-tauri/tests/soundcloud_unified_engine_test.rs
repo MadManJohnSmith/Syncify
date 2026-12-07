@@ -7,11 +7,14 @@
 //! `sync_soundcloud_likes_with_engine` core, which runs every like through
 //! `EnrichmentEngine`.
 //!
-//! Catalog layer, following the S187/S189 pattern of a local mock HTTP server:
-//! real migrations on in-memory SQLite. Covers canonical identity (no
-//! title+duration collapse), publisher artist, album + cover rows,
-//! `library_entries`, playlists through the engine and the expansion closing
-//! that makes them canonicalizable.
+//! Two layers, following the S187/S189 pattern of a local mock HTTP server:
+//!
+//! 1. Client layer — `publisher_metadata` parsing, artist attribution, cover-art
+//!    normalization, `next_href` pagination and the 401 shape the engine arm
+//!    turns into `RequiresAuth`.
+//! 2. Catalog layer — real migrations on in-memory SQLite: canonical identity
+//!    (no title+duration collapse), publisher artist, album + cover rows,
+//!    `library_entries` and idempotency on a second run.
 
 use sqlx::sqlite::SqlitePoolOptions;
 use std::sync::Arc;
@@ -87,6 +90,108 @@ async fn setup_test_db() -> (sqlx::SqlitePool, i64, i64) {
 
     (pool, account_id, soundcloud_service_id)
 }
+
+// ============================================================
+// Client layer
+// ============================================================
+
+#[tokio::test]
+async fn test_publisher_metadata_artist_wins_over_uploader() {
+    let base = spawn_mock(Arc::new(|_method, target| {
+        assert!(
+            target.starts_with("/users/7/likes"),
+            "unexpected path: {}",
+            target
+        );
+        (
+            200,
+            serde_json::json!({
+                "collection": [{
+                    "created_at": "2019-04-01T10:00:00Z",
+                    "track": {
+                        "id": 1001,
+                        "title": "Midnight City",
+                        "duration": 240000,
+                        "user": {"id": 42, "username": "m83fanaccount"},
+                        "artwork_url": "https://i1.sndcdn.com/artworks-abc-t500x500.jpg",
+                        "genre": "Electronic",
+                        "publisher_metadata": {
+                            "artist": "M83",
+                            "album_title": "Hurry Up, We're Dreaming",
+                            "isrc": "GB-KPL-11-00001",
+                            "label_name": "Mute Records",
+                            "year": 2011
+                        }
+                    }
+                }],
+                "next_href": null
+            })
+            .to_string(),
+        )
+    }))
+    .await;
+
+    let client = SoundCloudClient::new("token".into())
+        .with_user_id(7)
+        .with_api_base(base);
+    let page = client.get_likes(None).await.expect("likes");
+
+    let like = &page.collection[0];
+    assert_eq!(
+        like.created_at.as_deref(),
+        Some("2019-04-01T10:00:00Z"),
+        "the like timestamp is the added_at the catalog stores"
+    );
+    let track = like.track.as_ref().expect("track in like");
+
+    assert_eq!(
+        track.attributed_artist(),
+        Some("M83"),
+        "the label's performing artist wins over the uploader account"
+    );
+    assert_eq!(track.uploader_name(), Some("m83fanaccount"));
+    assert_eq!(track.album_title(), Some("Hurry Up, We're Dreaming"));
+    assert_eq!(track.isrc(), Some("GB-KPL-11-00001"));
+    assert_eq!(track.label(), Some("Mute Records"));
+    assert_eq!(track.release_year(), Some(2011));
+}
+
+#[tokio::test]
+async fn test_cover_art_is_normalized_to_the_largest_rendition() {
+    let base = spawn_mock(Arc::new(|_method, _target| {
+        (
+            200,
+            serde_json::json!({
+                "collection": [{
+                    "track": {
+                        "id": 1, "title": "T", "duration": 1000,
+                        "user": {"id": 1, "username": "u"},
+                        "artwork_url": "https://i1.sndcdn.com/artworks-abc-t500x500.jpg"
+                    }
+                }],
+                "next_href": null
+            })
+            .to_string(),
+        )
+    }))
+    .await;
+
+    let client = SoundCloudClient::new("token".into())
+        .with_user_id(7)
+        .with_api_base(base);
+    let page = client.get_likes(None).await.expect("likes");
+    let track = page.collection[0].track.as_ref().expect("track in like");
+
+    assert_eq!(
+        track.cover_art_url().as_deref(),
+        Some("https://i1.sndcdn.com/artworks-abc-large.jpg"),
+        "the 500x500 rendition is upgraded to -large, like the other engine arms persist"
+    );
+}
+
+// ============================================================
+// Catalog layer
+// ============================================================
 
 /// Two likes of the same title and duration from different SoundCloud tracks:
 /// one delivered by a label, one a raw upload. The pre-F3 dedup

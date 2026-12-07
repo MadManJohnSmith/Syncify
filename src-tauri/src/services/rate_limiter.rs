@@ -418,6 +418,29 @@ pub async fn penalize_on_rate_limit(
 mod tests {
     use super::*;
 
+    /// Own service key per test: `GLOBAL_RATE_LIMITER` is process-wide and a
+    /// penalty applied here must not slow any other test down.
+    const NO_PENALTY_SERVICE: &str = "rate-limiter-unit-test";
+
+    #[tokio::test]
+    async fn test_penalize_on_rate_limit_only_fires_on_429() {
+        let headers = HeaderMap::new();
+
+        // 5xx is transient but carries no "slow down" instruction.
+        assert!(penalize_on_rate_limit(
+            NO_PENALTY_SERVICE,
+            StatusCode::SERVICE_UNAVAILABLE,
+            &headers
+        )
+        .await
+        .is_none());
+        assert!(
+            penalize_on_rate_limit(NO_PENALTY_SERVICE, StatusCode::UNAUTHORIZED, &headers)
+                .await
+                .is_none()
+        );
+    }
+
     /// `retry_after_delay` is what the Spotify batch loop sleeps on, so it must
     /// clamp exactly like `penalize_on_rate_limit` while honouring a
     /// caller-specific fallback.

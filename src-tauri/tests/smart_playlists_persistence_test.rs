@@ -9,6 +9,7 @@
 //! 6. Handling of empty rules and invalid rule inputs.
 
 use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
+use std::time::Instant;
 use syncify_tauri_lib::commands::{
     create_smart_playlist_core, preview_smart_playlist_core, preview_smart_playlist_count_core,
     update_smart_playlist_core,
@@ -479,6 +480,123 @@ async fn test_v2_rejects_injection_and_out_of_range_values() {
         .await
         .expect("la tabla tracks sigue existiendo");
     assert_eq!(alive.0, 4);
+}
+
+#[tokio::test]
+async fn test_v1_payload_rules_still_read_as_flat_and() {
+    let pool = create_test_db().await;
+    seed_test_catalog(&pool).await;
+
+    // Payload v1 con nombre y auto_update sigue siendo un AND plano.
+    let v1_payload = r#"{
+        "name": "Viejas reglas",
+        "auto_update": true,
+        "rules": [
+            {"field": "genre", "operator": "contains", "value": "Rock"},
+            {"field": "quality", "operator": "is", "value": "hires"}
+        ]
+    }"#;
+    let count = preview_smart_playlist_count_core(&pool, v1_payload)
+        .await
+        .expect("v1 payload");
+    assert_eq!(count, 1, "Love of My Life (Rock + hires)");
+
+    // Un array v1 se materializa como siempre, sin orden ni límite nuevos.
+    let created = create_smart_playlist_core(
+        &pool,
+        "V1 Rock",
+        r#"[{"field":"genre","operator":"contains","value":"Rock"}]"#,
+        Some(1),
+    )
+    .await
+    .expect("create v1");
+    assert_eq!(created.track_count, 2);
+}
+
+#[tokio::test]
+async fn test_v2_preview_30k_items_under_threshold() {
+    let pool = create_test_db().await;
+    seed_test_catalog(&pool).await;
+
+    // Los triggers de mantenimiento (FTS5, saneado, normalización) multiplican
+    // el coste de 30k inserts y no participan en la consulta de smart rules.
+    let triggers: Vec<(String,)> =
+        sqlx::query_as("SELECT name FROM sqlite_master WHERE type = 'trigger'")
+            .fetch_all(&pool)
+            .await
+            .expect("list triggers");
+    for (name,) in triggers {
+        sqlx::query(&format!("DROP TRIGGER IF EXISTS \"{}\"", name))
+            .execute(&pool)
+            .await
+            .expect("drop test trigger");
+    }
+
+    // 30k pistas sintéticas en una sola sentencia (sin 30k round-trips).
+    sqlx::query(
+        r#"
+        WITH RECURSIVE seq(n) AS (
+            SELECT 1000
+            UNION ALL
+            SELECT n + 1 FROM seq WHERE n < 31000
+        )
+        INSERT INTO tracks (
+            id, title, album_id, genre, audio_quality, created_at,
+            duration_ms, play_count, is_favorite, last_played
+        )
+        SELECT
+            n,
+            'Track ' || n,
+            1,
+            CASE WHEN n % 2 = 0 THEN 'Rock' ELSE 'Pop' END,
+            'lossless',
+            '2023-01-01 10:00:00',
+            120000 + (n % 180) * 1000,
+            n % 50,
+            CASE WHEN n % 7 = 0 THEN 1 ELSE 0 END,
+            '2026-01-01 10:00:00'
+        FROM seq
+        "#,
+    )
+    .execute(&pool)
+    .await
+    .expect("seed 30k tracks");
+
+    let rules = r#"{
+        "version": 2,
+        "rules": [
+            {"field": "genre", "operator": "is", "value": "Rock"},
+            {"match": "any", "rules": [
+                {"field": "playCount", "operator": "greaterThan", "value": 40},
+                {"field": "favorite", "operator": "is", "value": "true"}
+            ]}
+        ],
+        "sort": {"field": "playCount", "direction": "desc"},
+        "limit": 500
+    }"#;
+
+    let started = Instant::now();
+    let preview = preview_smart_playlist_core(&pool, rules, 0, Some(100))
+        .await
+        .expect("30k preview");
+    let elapsed = started.elapsed();
+
+    // Mitad Rock; de ellas playCount>40 o favoritas (n%7=0): 15000/50=300
+    // con playCount 41..49 más los múltiplos de 7 -> el límite 500 recorta.
+    assert_eq!(preview.count, 500, "el límite superior del documento manda");
+    assert_eq!(preview.tracks.len(), 100, "primera página de 100");
+    assert!(
+        preview
+            .tracks
+            .windows(2)
+            .all(|pair| pair[0].play_count >= pair[1].play_count),
+        "orden playCount desc"
+    );
+    assert!(
+        elapsed.as_secs_f64() < 5.0,
+        "30k por debajo del umbral de 5 s (fue {:.3} s)",
+        elapsed.as_secs_f64()
+    );
 }
 
 #[tokio::test]

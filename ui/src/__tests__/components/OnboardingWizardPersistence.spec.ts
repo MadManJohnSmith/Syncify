@@ -7,6 +7,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import type { Mock } from 'vitest'
 import OnboardingWizard from '@/components/OnboardingWizard.vue'
+import { open } from '@tauri-apps/plugin-dialog'
 import { resetMocks, mockInvoke } from '../setup'
 
 vi.mock('@/composables/useToast', () => {
@@ -123,6 +124,24 @@ describe('OnboardingWizard persistence (FE-5)', () => {
     expect(wrapper.emitted('complete')).toBeTruthy()
   })
 
+  it('saves the chosen download location with the download settings KV keys', async () => {
+    const wrapper = await mountWizard(calls)
+    const vm = wrapper.vm as any
+
+    vm.downloadPath = '/music/real'
+    await vm.completeSetup()
+
+    const batch = calls.find(c => c.command === 'save_settings_batch')
+    expect(batch).toBeTruthy()
+    expect(batch!.args?.settings).toMatchObject({
+      dl_download_path: '/music/real',
+      download_dir: '/music/real',
+    })
+    const folder = calls.find(c => c.command === 'update_folder_settings')
+    expect(folder).toBeTruthy()
+    expect((folder!.args?.settings as Record<string, unknown>).base_folder).toBe('/music/real')
+  })
+
   it('never persists or renders a made-up path when the default location cannot be resolved', async () => {
     const wrapper = await mountWizard(calls, { get_default_download_path: null })
     const vm = wrapper.vm as any
@@ -146,6 +165,22 @@ describe('OnboardingWizard persistence (FE-5)', () => {
     expect(calls.some(c => c.command === 'update_folder_settings')).toBe(false)
     // Without a location there is nothing to measure
     expect(calls.some(c => c.command === 'validate_directory_path')).toBe(false)
+  })
+
+  it('persists the auto-update toggle with the same auto_updates key as Settings > General', async () => {
+    const wrapper = await mountWizard(calls)
+    const vm = wrapper.vm as any
+
+    expect(vm.autoUpdate).toBe(true)
+    await vm.completeSetup()
+    let batch = calls.find(c => c.command === 'save_settings_batch')
+    expect((batch!.args?.settings as Record<string, string>).auto_updates).toBe('true')
+
+    vm.autoUpdate = false
+    calls.length = 0
+    await vm.completeSetup()
+    batch = calls.find(c => c.command === 'save_settings_batch')
+    expect((batch!.args?.settings as Record<string, string>).auto_updates).toBe('false')
   })
 
   it('persists the selected import options per connected service, preserving unmanaged fields', async () => {
@@ -177,6 +212,28 @@ describe('OnboardingWizard persistence (FE-5)', () => {
     })
   })
 
+  it('#197: no longer persists the retired auto-download favorites KV', async () => {
+    const wrapper = await mountWizard(calls)
+    const vm = wrapper.vm as any
+
+    // No service connected: nothing may be written
+    await vm.completeSetup()
+    expect(calls.filter(c => c.command === 'save_setting')).toHaveLength(0)
+    expect(calls.filter(c => c.command === 'update_service_import_preferences')).toHaveLength(0)
+
+    const apple = vm.services.find((s: any) => s.id === 'apple')
+    apple.connected = true
+    await vm.completeSetup()
+
+    // Retired in #197 (SB02): the auto-download trigger does not exist
+    // (PLAN A-04), so the wizard must never (re)create the KV key.
+    expect(calls.filter(c => c.command === 'save_setting' && (c.args as { key?: string })?.key === 'dl_auto_download_favorites')).toHaveLength(0)
+    // 'apple' must be translated to the backend name 'apple_music'
+    const prefs = calls.find(c => c.command === 'update_service_import_preferences')
+    expect(prefs).toBeDefined()
+    expect((prefs!.args?.preferences as Record<string, unknown>).service_name).toBe('apple_music')
+  })
+
   it('does NOT finish onboarding when persistence fails: no complete, wizard stays open, retry closes', async () => {
     const wrapper = await mountWizard(calls, {
       save_settings_batch: new Error('db locked'),
@@ -203,5 +260,90 @@ describe('OnboardingWizard persistence (FE-5)', () => {
     await vm.completeSetup()
     expect(wrapper.emitted('complete')).toBeTruthy()
     expect(vm.setupSaveErrors).toEqual([])
+  })
+
+  it('queries and renders the real available disk space instead of a hardcoded value', async () => {
+    const wrapper = await mountWizard(calls)
+    const vm = wrapper.vm as any
+
+    expect(calls.some(c => c.command === 'validate_directory_path')).toBe(true)
+    // 450,000,000,000 bytes ≈ 419 GiB
+    expect(vm.availableSpaceLabel).toBe('419 GB')
+  })
+
+  it('hides the space metric when the query fails instead of showing a fake value', async () => {
+    mockInvoke((command, args) => {
+      calls.push({ command, args })
+      if (command === 'get_default_download_path') return '/music/library'
+      if (command === 'validate_directory_path') throw new Error('no disk')
+      return null
+    })
+    const wrapper = mount(OnboardingWizard)
+    await flushPromises()
+    const vm = wrapper.vm as any
+
+    expect(vm.availableSpaceLabel).toBeNull()
+    expect(wrapper.text()).not.toContain('Available space')
+  })
+
+  it('scans a local folder through the real library API when no service is connected', async () => {
+    const wrapper = await mountWizard(calls)
+    const vm = wrapper.vm as any
+    ;(open as Mock).mockResolvedValueOnce('/music/local')
+
+    vm.currentStep = 4
+    await wrapper.vm.$nextTick()
+
+    const browse = wrapper.findAll('button').find(b => b.text() === 'Browse')
+    expect(browse).toBeTruthy()
+    await browse!.trigger('click')
+    await flushPromises()
+
+    expect(vm.localFolderPath ?? (vm as any).$refs).toBeTruthy()
+    const scan = calls.find(c => c.command === 'scan_local_library_with_progress')
+    expect(scan).toBeTruthy()
+    expect(scan!.args).toMatchObject({ directory: '/music/local', recursive: true })
+    expect(vm.localFolderPath).toBe('/music/local')
+    expect(vm.scanStatus).toContain('42')
+  })
+
+  it('imports from URL through the real import endpoint when no service is connected', async () => {
+    const wrapper = await mountWizard(calls)
+    const vm = wrapper.vm as any
+
+    vm.currentStep = 4
+    await wrapper.vm.$nextTick()
+
+    const inputs = wrapper.findAll('input[type="text"]')
+    await inputs[1].setValue('https://open.spotify.com/playlist/abc')
+
+    const importBtn = wrapper.findAll('button').find(b => b.text() === 'Import')
+    expect(importBtn).toBeTruthy()
+    await importBtn!.trigger('click')
+    await flushPromises()
+
+    const urlCall = calls.find(c => c.command === 'import_from_url')
+    expect(urlCall).toBeTruthy()
+    expect(urlCall!.args).toMatchObject({ url: 'https://open.spotify.com/playlist/abc' })
+    expect(vm.urlImportStatus).toContain('Parsed spotify playlist')
+  })
+
+  it('ends the tour (instead of showing a placeholder spotlight) when no target elements exist', async () => {
+    const wrapper = await mountWizard(calls)
+    const vm = wrapper.vm as any
+
+    vm.currentStep = 5
+    await wrapper.vm.$nextTick()
+    const checkboxes = wrapper.findAll('input[type="checkbox"]')
+    await checkboxes[0].setValue(true) // takeTour
+
+    const startBtn = wrapper.findAll('button').find(b => b.text().includes('Start Using Syncify'))
+    await startBtn!.trigger('click')
+    await flushPromises()
+
+    // No data-tour elements in the document: the tour cannot point at anything
+    // real, so it must end and emit complete rather than hang on a fake overlay.
+    expect(vm.showTourOverlay).toBe(false)
+    expect(wrapper.emitted('complete')).toBeTruthy()
   })
 })

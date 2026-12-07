@@ -3,8 +3,12 @@
 //! Validates:
 //! 1. Parsing URLs from Spotify, Tidal, Qobuz, Deezer and error handling for malformed URLs.
 //! 2. Malformed URLs return descriptive errors without creating ghost entries in `tracks` or `download_queue`.
-//! 3. Spotify track URL cross-service resolution via SongLink into native engine (Tidal/Qobuz) in `download_queue`.
-//! 4. Queue reuse and origin collisions never acknowledge or overwrite another URL's row.
+//! 3. Tidal track URL resolution and insertion into `download_queue` with status 'queued'.
+//! 4. Spotify track URL cross-service resolution via SongLink into native engine (Tidal/Qobuz) in `download_queue`.
+//! 5. Graceful fallback when SongLink is unreachable.
+//! 6. Idempotent enqueuing (re-importing the same URL reuses existing queue row).
+//! 7. Direct `DownloadOrchestrator::enqueue_from_url` integration.
+//! 8. Non-track URLs (albums/playlists) rejected safely without creating ghost entries.
 
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
@@ -337,6 +341,37 @@ async fn test_import_spotify_url_resolves_via_songlink_and_enqueues_matched_nati
 }
 
 #[tokio::test]
+async fn test_import_spotify_url_without_songlink_falls_back_gracefully() {
+    let pool = setup_test_db().await;
+
+    // Point SongLink to an unreachable port to test offline / failure resilience
+    let unreachable_client =
+        Arc::new(SongLinkClient::new().with_base_url("http://127.0.0.1:1".to_string()));
+    let orchestrator = DownloadOrchestrator::new().with_songlink(unreachable_client);
+
+    let res = perform_import_from_url(
+        &pool,
+        Some(&orchestrator),
+        "https://open.spotify.com/track/spotify_offline_123",
+    )
+    .await
+    .expect("Should fallback gracefully when SongLink is offline");
+
+    assert_eq!(res.service, "spotify");
+    assert_eq!(res.id, "spotify_offline_123");
+    assert!(res.queue_id.is_some());
+    assert_eq!(res.status.as_deref(), Some("queued"));
+
+    let qid = res.queue_id.unwrap();
+    let q_status: String = sqlx::query_scalar("SELECT status FROM download_queue WHERE id = ?")
+        .bind(qid)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(q_status, "queued");
+}
+
+#[tokio::test]
 async fn test_existing_queue_with_different_origin_is_not_reused() {
     let pool = setup_test_db().await;
     let first = perform_import_from_url(&pool, None, "https://tidal.com/track/34782012")
@@ -385,4 +420,27 @@ async fn test_terminal_queue_is_not_acknowledged_as_new_import() {
         .await
         .unwrap();
     assert_eq!(status, "complete");
+}
+
+#[tokio::test]
+async fn test_orchestrator_enqueue_from_url_integration() {
+    let pool = setup_test_db().await;
+    let orchestrator = DownloadOrchestrator::new();
+
+    let res = orchestrator
+        .enqueue_from_url(&pool, "https://tidal.com/browse/track/55443322")
+        .await
+        .expect("orchestrator.enqueue_from_url must succeed");
+
+    assert_eq!(res.service, "tidal");
+    assert_eq!(res.id, "55443322");
+    assert!(res.queue_id.is_some());
+    assert_eq!(res.status.as_deref(), Some("queued"));
+
+    let q_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM download_queue WHERE id = ?")
+        .bind(res.queue_id.unwrap())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(q_count, 1);
 }

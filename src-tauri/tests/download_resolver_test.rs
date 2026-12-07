@@ -457,6 +457,45 @@ async fn retries_are_bounded_and_never_repeat_a_combination() {
     let _ = &steps;
 }
 
+/// 14. Registro de la decisión sin credenciales.
+#[tokio::test]
+async fn decision_log_carries_no_credentials() {
+    let db = create_test_db().await;
+    add_account(&db, 141, 2, "a@qobuz.com", true, false, Some(1)).await;
+
+    let track_id: i64 = sqlx::query_scalar(
+        "INSERT INTO tracks (title, isrc) VALUES ('T', 'GBAAA0000014') RETURNING id",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    add_source(&db, track_id, 2, "q_1", "FLAC", 24, 96000).await;
+
+    let plan = resolve_download_plan(
+        &db,
+        &DownloadIntent {
+            canonical_track_id: track_id,
+            ..Default::default()
+        },
+        &ResolutionExclusions::default(),
+    )
+    .await
+    .unwrap();
+
+    let log = plan.log(0).expect("a log for the primary attempt");
+    assert_eq!(log.service_name, "qobuz");
+    assert_eq!(log.service_track_id, "q_1");
+    assert_eq!(log.account_id, Some(141));
+    let serialized = serde_json::to_string(&log).unwrap();
+    for forbidden in ["token", "credential", "password", "app_secret"] {
+        assert!(
+            !serialized.to_lowercase().contains(forbidden),
+            "the log leaked '{}'",
+            forbidden
+        );
+    }
+}
+
 /// 16. Las exclusiones se ACUMULAN entre rondas de re-resolución: una segunda
 /// ronda no puede reintentar una combinación que la primera ya descartó.
 #[tokio::test]
@@ -566,6 +605,85 @@ async fn preview_excludes_account_transport_failure_does_not() {
     );
 }
 
+/// 19. La prueba central del carril: lo que el preflight presenta como PROPUESTA
+/// es exactamente lo que el worker vuelve a calcular antes de la red. Se resuelve
+/// dos veces (una para el preflight y otra para la ejecución) con la misma
+/// intención y se comprueba que coinciden en edición, cuenta y calidad.
+#[tokio::test]
+async fn preflight_proposal_matches_execution_decision() {
+    let db = create_test_db().await;
+    add_account(&db, 191, 2, "no-stream@qobuz.com", true, false, Some(0)).await;
+    add_account(&db, 192, 2, "full@qobuz.com", true, false, Some(1)).await;
+    add_account(&db, 193, 3, "tidal@tidal.com", true, false, Some(-1)).await;
+
+    let track_id: i64 = sqlx::query_scalar(
+        "INSERT INTO tracks (title, isrc) VALUES ('T', 'GBAAA0000019') RETURNING id",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    add_source(&db, track_id, 2, "q_19", "FLAC", 24, 96000).await;
+    add_source(&db, track_id, 3, "t_19", "FLAC", 24, 96000).await;
+
+    // La intención es la que usa el preflight y la que reutiliza el worker.
+    let intent = DownloadIntent {
+        canonical_track_id: track_id,
+        requested_service: None,
+        destination_service: None,
+        source_service: None,
+        requested_quality: Some("hires".to_string()),
+        strict_quality: false,
+        allow_fallback: true,
+        locked_track_source_id: None,
+        preferred_account_id: None,
+    };
+
+    let proposal = resolve_download_plan(&db, &intent, &ResolutionExclusions::default())
+        .await
+        .expect("preflight proposal");
+    let execution = resolve_download_plan(&db, &intent, &ResolutionExclusions::default())
+        .await
+        .expect("worker recalculation before the network");
+
+    assert_eq!(
+        proposal.primary().unwrap().service_track_id,
+        execution.primary().unwrap().service_track_id,
+        "the same edition must be proposed and executed"
+    );
+    assert_eq!(
+        proposal
+            .primary()
+            .unwrap()
+            .account
+            .as_ref()
+            .unwrap()
+            .account_id,
+        execution
+            .primary()
+            .unwrap()
+            .account
+            .as_ref()
+            .unwrap()
+            .account_id,
+        "the same concrete account must be proposed and executed"
+    );
+    assert_eq!(
+        proposal.quality.effective, execution.quality.effective,
+        "the same allowed quality must be proposed and executed"
+    );
+    // Y el candidato propuesto es el que tiene streaming, no el primero por id.
+    assert_eq!(
+        proposal
+            .primary()
+            .unwrap()
+            .account
+            .as_ref()
+            .unwrap()
+            .account_id,
+        192
+    );
+}
+
 /// 20bis. D09 (#121): precedencia de cuenta — preferida del job, preferida del
 /// servicio, entitlement/evidencia, activa e id. La preferencia del job se
 /// aplica solo a esa resolución: `service_preferred_accounts` no cambia.
@@ -647,6 +765,83 @@ async fn account_precedence_job_then_service_then_entitlement_then_active_then_i
         .await
         .unwrap();
     assert_eq!(resolve(None).await, 604);
+}
+
+/// 20. Reinicio/cancelación: tras un fallo clasificado el plan excluye el intento
+/// y produce una decisión DISTINTA (no reintenta lo mismo); la cancelación, en
+/// cambio, nunca produce nueva decisión.
+#[tokio::test]
+async fn restart_and_cancellation_paths_diverge() {
+    // Fallo clasificado -> nueva decisión, combinación distinta.
+    let db = create_test_db().await;
+    add_account(&db, 201, 2, "a@qobuz.com", true, false, Some(1)).await;
+    add_account(&db, 202, 2, "b@qobuz.com", true, false, Some(1)).await;
+
+    let track_id: i64 = sqlx::query_scalar("INSERT INTO tracks (title) VALUES ('T') RETURNING id")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    add_source(&db, track_id, 2, "q_20", "FLAC", 16, 44100).await;
+
+    let intent = DownloadIntent {
+        canonical_track_id: track_id,
+        ..Default::default()
+    };
+    let first = resolve_download_plan(&db, &intent, &ResolutionExclusions::default())
+        .await
+        .unwrap();
+
+    let failed_account = first
+        .primary()
+        .unwrap()
+        .account
+        .as_ref()
+        .unwrap()
+        .account_id;
+    let retry_exclusions = exclusions_for_failure(
+        ReResolutionTrigger::QobuzPreview,
+        track_id,
+        2,
+        "q_20",
+        Some(failed_account),
+    );
+    let second = resolve_download_plan(&db, &intent, &retry_exclusions)
+        .await
+        .unwrap();
+
+    // El orden de cuentas termina en «más nueva primero» (`resolver.rs`), así que
+    // 202 corre antes que 201. Excluir 202 deja 201 como intento siguiente: no se
+    // repite la combinación que falló y se mantiene la MISMA edición.
+    assert_eq!(
+        first
+            .primary()
+            .unwrap()
+            .account
+            .as_ref()
+            .unwrap()
+            .account_id,
+        202,
+        "the newest account runs first (same policy as get_service_fallback_account_ids)"
+    );
+    assert_eq!(
+        second
+            .primary()
+            .unwrap()
+            .account
+            .as_ref()
+            .unwrap()
+            .account_id,
+        201,
+        "the retry must move to the sibling account, never repeat the same one"
+    );
+    assert_eq!(
+        first.primary().unwrap().service_track_id,
+        second.primary().unwrap().service_track_id,
+        "the sibling retry keeps the SAME service_track_id"
+    );
+
+    // Cancelación -> sin nueva decisión.
+    assert_eq!(classify_attempt_failure("Download cancelled by user"), None);
 }
 
 /// 21. El caso del plan, de principio a fin: la PRIMERA cuenta Qobuz entrega un
@@ -774,6 +969,51 @@ fn cdn_segment_403_is_not_an_account_auth_failure() {
     );
 }
 
+/// #545: hay fuente descargable, pero la única cuenta tiene la suscripción
+/// vencida. El motivo nombra el servicio y la causa; no dice «solo catálogo».
+#[tokio::test]
+async fn downloadable_source_with_expired_subscription_names_the_service() {
+    let db = create_test_db().await;
+    add_account(&db, 545, 2, "expired@qobuz.com", true, false, Some(1)).await;
+    sqlx::query(
+        "UPDATE accounts SET subscription_status = 'expired', \
+         subscription_valid_until = '2000-01-01T00:00:00Z' WHERE id = 545",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+
+    let track_id: i64 = sqlx::query_scalar("INSERT INTO tracks (title) VALUES ('T') RETURNING id")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    add_source(&db, track_id, 2, "q_545", "FLAC", 16, 44100).await;
+
+    let err = resolve_download_plan(
+        &db,
+        &DownloadIntent {
+            canonical_track_id: track_id,
+            ..Default::default()
+        },
+        &ResolutionExclusions::default(),
+    )
+    .await
+    .expect_err("la cuenta vencida no puede enrutar la fuente Qobuz");
+
+    match err {
+        ResolutionError::NoUsableAccount {
+            service_name,
+            reason,
+        } => {
+            assert_eq!(service_name, "qobuz");
+            assert!(reason.contains("Qobuz"), "{reason}");
+            assert!(reason.contains("subscription"), "{reason}");
+            assert!(!reason.contains("catalogue"), "{reason}");
+        }
+        other => panic!("se esperaba NoUsableAccount, llegó {other:?}"),
+    }
+}
+
 #[tokio::test]
 async fn one_current_subscription_is_not_reported_as_all_expired() {
     let db = create_test_db().await;
@@ -834,5 +1074,35 @@ async fn one_current_subscription_is_not_reported_as_all_expired() {
             );
         }
         other => panic!("se esperaba NoUsableAccount, llegó {other:?}"),
+    }
+}
+
+/// #545: una pista que solo existe en catálogo conserva el motivo actual.
+#[tokio::test]
+async fn catalogue_only_track_keeps_the_current_reason() {
+    let db = create_test_db().await;
+    let track_id: i64 = sqlx::query_scalar("INSERT INTO tracks (title) VALUES ('T') RETURNING id")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    add_source(&db, track_id, 1, "spotify_545", "FLAC", 16, 44100).await;
+
+    let err = resolve_download_plan(
+        &db,
+        &DownloadIntent {
+            canonical_track_id: track_id,
+            ..Default::default()
+        },
+        &ResolutionExclusions::default(),
+    )
+    .await
+    .expect_err("Spotify no tiene adaptador de descarga");
+
+    match err {
+        ResolutionError::NoProvider { reason } => assert_eq!(
+            reason,
+            "Track only has catalogue sources (Spotify/Apple Music); no adapter destination"
+        ),
+        other => panic!("se esperaba NoProvider, llegó {other:?}"),
     }
 }

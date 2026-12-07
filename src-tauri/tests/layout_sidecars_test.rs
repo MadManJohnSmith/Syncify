@@ -1,6 +1,8 @@
 use sqlx::sqlite::SqlitePoolOptions;
 use std::path::Path;
-use syncify_core_domain::{BatchDownloadManifest, LibraryLayout, TrackLayoutContext};
+use syncify_core_domain::{
+    BatchDownloadManifest, FolderFileTemplateConfig, LibraryLayout, TrackLayoutContext,
+};
 use syncify_tauri_lib::services::ManifestWriter;
 use tempfile::TempDir;
 
@@ -31,6 +33,41 @@ fn test_windows_forbidden_chars_and_reserved_names() {
     assert!(path_str.contains("AC_DC_ Band _Rock__"));
     assert!(path_str.contains("[1980] AUX_"));
     assert!(path_str.contains("01 - CON_NUL_ Track 1.flac"));
+}
+
+#[test]
+fn test_max_path_length_truncation() {
+    let base_dir = Path::new("C:/Music");
+    let config = FolderFileTemplateConfig {
+        folder_template: "{Artist}/{Album}".to_string(),
+        file_template: "{TrackNumber:pad2} - {Title}".to_string(),
+        artist_separator: ", ".to_string(),
+        replace_spaces_with: None,
+        max_path_length: 50,
+    };
+    let layout = LibraryLayout::with_config(base_dir, config);
+
+    let ctx = TrackLayoutContext {
+        artist: "An Extremely Long Artist Name For Testing Truncation In Systems",
+        album_artist: None,
+        album: "An Extremely Long Album Title That Exceeds Normal Lengths",
+        title: "A Very Long Track Title That Would Exceed Max Windows Path Length",
+        year: None,
+        original_date: None,
+        track_number: 1,
+        track_total: None,
+        disc_number: 1,
+        total_discs: 1,
+        format: "flac",
+        bit_depth: None,
+        sample_rate: None,
+        ..Default::default()
+    };
+
+    let path = layout.resolve_track_path(&ctx);
+    let path_str = path.to_string_lossy();
+    assert!(path_str.len() <= 50);
+    assert!(path_str.ends_with(".flac"));
 }
 
 #[test]

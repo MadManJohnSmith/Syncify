@@ -6,6 +6,7 @@
 //! 0085 para el ledger) y ejecuta los ficheros reales de migración encima.
 
 use sqlx::sqlite::SqlitePoolOptions;
+use sqlx::{Pool, Row, Sqlite};
 
 const MIGRATION_0102: &str =
     include_str!("../migrations/0102_download_jobs_entitlements_preferred_accounts.sql");
@@ -143,6 +144,197 @@ INSERT INTO download_queue (id, track_id, status, position, service_name) VALUES
 INSERT INTO downloads (id, track_id, file_path) VALUES (20, 1, '/tmp/fake/uno.flac');
 "#;
 
+async fn fresh_pool() -> Pool<Sqlite> {
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    sqlx::query("PRAGMA foreign_keys=ON")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+    pool
+}
+
+async fn column_names(pool: &Pool<Sqlite>, table: &str) -> Vec<String> {
+    let rows = sqlx::query(&format!("PRAGMA table_info({table})"))
+        .fetch_all(pool)
+        .await
+        .unwrap();
+    rows.iter().map(|r| r.get::<String, _>("name")).collect()
+}
+
+#[tokio::test]
+async fn fresh_db_creates_jobs_entitlements_and_preferred_accounts() {
+    let pool = fresh_pool().await;
+
+    let tables: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'table'
+         AND name IN ('download_jobs', 'download_entitlements', 'service_preferred_accounts')
+         ORDER BY name",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        tables,
+        vec![
+            "download_entitlements",
+            "download_jobs",
+            "service_preferred_accounts"
+        ]
+    );
+
+    let queue_columns = column_names(&pool, "download_queue").await;
+    for column in [
+        "job_id",
+        "next_attempt_at",
+        "failure_class",
+        "resolved_account_id",
+    ] {
+        assert!(
+            queue_columns.iter().any(|c| c == column),
+            "falta {column} en download_queue"
+        );
+    }
+    let downloads_columns = column_names(&pool, "downloads").await;
+    assert!(
+        downloads_columns.iter().any(|c| c == "account_id"),
+        "falta account_id en downloads"
+    );
+
+    let indexes: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'index'
+         AND name IN (
+             'idx_download_entitlements_track_service',
+             'idx_download_entitlements_account_expiry',
+             'idx_download_queue_job',
+             'idx_download_queue_next_attempt',
+             'idx_downloads_account'
+         )",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(indexes.len(), 5, "faltan índices de 0102/0103: {indexes:?}");
+
+    // Padres para los inserts: 'qobuz' ya viene sembrado por las migraciones.
+    let service_id: i64 = sqlx::query_scalar("SELECT id FROM services WHERE name = 'qobuz'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let account_id: i64 = sqlx::query_scalar(
+        "INSERT INTO accounts (service_id, display_name) VALUES (?, 'Principal') RETURNING id",
+    )
+    .bind(service_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO tracks (id, title) VALUES (1, 'Canción')")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // Un job válido se crea con defaults y contadores a cero.
+    let job_id: i64 = sqlx::query_scalar(
+        "INSERT INTO download_jobs (kind, label, requested_count, estimated_count)
+         VALUES ('playlist', 'Mi playlist', 10, 10) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let (status, completed, failed, skipped): (String, i64, i64, i64) = sqlx::query_as(
+        "SELECT status, completed_count, failed_count, skipped_count FROM download_jobs WHERE id = ?",
+    )
+    .bind(job_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (status.as_str(), completed, failed, skipped),
+        ("running", 0, 0, 0)
+    );
+
+    // CHECKs de job: kind y status cerrados.
+    assert!(
+        sqlx::query("INSERT INTO download_jobs (kind) VALUES ('nope')")
+            .execute(&pool)
+            .await
+            .is_err()
+    );
+    assert!(
+        sqlx::query("INSERT INTO download_jobs (kind, status) VALUES ('single', 'pending')")
+            .execute(&pool)
+            .await
+            .is_err()
+    );
+
+    // Entitlement: UNIQUE(track_id, service_name, account_id) y CHECKs de state/source.
+    let entitlement = format!(
+        "INSERT INTO download_entitlements (track_id, service_name, account_id, state, source, expires_at)
+         VALUES (1, 'qobuz', {account_id}, 'granted', 'delivered', '2027-01-01T00:00:00Z')"
+    );
+    sqlx::query(&entitlement).execute(&pool).await.unwrap();
+    assert!(
+        sqlx::query(&entitlement).execute(&pool).await.is_err(),
+        "UNIQUE no aplicado"
+    );
+    assert!(sqlx::query(
+        "INSERT INTO download_entitlements (track_id, service_name, account_id, state)
+         VALUES (1, 'qobuz', ?, 'maybe')"
+    )
+    .bind(account_id)
+    .execute(&pool)
+    .await
+    .is_err());
+    assert!(sqlx::query(
+        "INSERT INTO download_entitlements (track_id, service_name, account_id, state, source)
+         VALUES (1, 'tidal', ?, 'granted', 'delivered-ok')"
+    )
+    .bind(account_id)
+    .execute(&pool)
+    .await
+    .is_err());
+
+    // Cuenta preferida: service_name único y FK a cuentas.
+    sqlx::query(
+        "INSERT INTO service_preferred_accounts (service_name, account_id) VALUES ('qobuz', ?)",
+    )
+    .bind(account_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(sqlx::query(
+        "INSERT INTO service_preferred_accounts (service_name, account_id) VALUES ('qobuz', ?)"
+    )
+    .bind(account_id)
+    .execute(&pool)
+    .await
+    .is_err());
+    assert!(
+        sqlx::query("INSERT INTO service_preferred_accounts (service_name, account_id) VALUES ('tidal', 999)")
+            .execute(&pool)
+            .await
+            .is_err(),
+        "FK a accounts no aplicada"
+    );
+
+    // El job_id de la cola apunta de verdad al job.
+    sqlx::query("INSERT INTO download_queue (track_id, status, job_id) VALUES (1, 'queued', ?)")
+        .bind(job_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let linked: Option<i64> =
+        sqlx::query_scalar("SELECT job_id FROM download_queue WHERE job_id IS NOT NULL")
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+    assert_eq!(linked, Some(job_id));
+}
+
 #[tokio::test]
 async fn legacy_schema_migrates_without_losing_rows() {
     let pool = SqlitePoolOptions::new()
@@ -211,4 +403,28 @@ async fn legacy_schema_migrates_without_losing_rows() {
     .execute(&pool)
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn download_queue_status_check_is_unchanged() {
+    let pool = fresh_pool().await;
+
+    sqlx::query("INSERT INTO tracks (id, title) VALUES (1, 'Canción')")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // Los estados nuevos de job NO son estados de cola: el CHECK de 0004 sigue.
+    assert!(
+        sqlx::query("INSERT INTO download_queue (track_id, status) VALUES (1, 'running')")
+            .execute(&pool)
+            .await
+            .is_err(),
+        "download_queue aceptó 'running': el CHECK cambió"
+    );
+
+    sqlx::query("INSERT INTO download_queue (track_id, status) VALUES (1, 'complete')")
+        .execute(&pool)
+        .await
+        .unwrap();
 }

@@ -222,6 +222,22 @@ async fn manual_retry_clears_errors_only_from_failed() {
 }
 
 #[tokio::test]
+async fn recover_interrupted_jobs_only_touches_downloading() {
+    let pool = migrated_pool().await;
+    let tid = seed_track(&pool, "recover").await;
+    let downloading = insert_job(&pool, tid, "downloading", None, 0, None).await;
+    let failed = insert_job(&pool, tid, "failed", Some("boom"), 1, None).await;
+    let cancelled = insert_job(&pool, tid, "cancelled", None, 0, None).await;
+
+    let recovered = recover_interrupted_jobs(&pool).await;
+
+    assert_eq!(recovered, 1);
+    assert_eq!(status_of(&pool, downloading).await, "queued");
+    assert_eq!(status_of(&pool, failed).await, "failed");
+    assert_eq!(status_of(&pool, cancelled).await, "cancelled");
+}
+
+#[tokio::test]
 async fn recover_interrupted_jobs_staggers_the_initial_claim() {
     let pool = migrated_pool().await;
     let tid = seed_track(&pool, "stagger").await;

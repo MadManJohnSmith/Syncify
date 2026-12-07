@@ -3,9 +3,13 @@
 //!
 //! Verifies:
 //! 1. Kebab-case `artist-credit` deserialization in `MusicBrainzRecording` from real API payloads.
-//! 2. Physical Vorbis Comment emission of `MUSICBRAINZ_ARTISTID` on FLAC files.
-//! 3. Database persistence of `artists.musicbrainz_id` during metadata enrichment, including backfill.
-//! 4. Enforcement of TASK-127: rejection of synthetic apocryphal MBIDs during database persistence.
+//! 2. Snake-case `artist_credit` deserialization via serde aliases.
+//! 3. Deserialization of `artist-credit` in `Release`, `MusicBrainzReleaseWithMedia`, and `MusicBrainzReleaseTrack`.
+//! 4. Physical Vorbis Comment emission of `MUSICBRAINZ_ARTISTID` on FLAC files.
+//! 5. Trimming of whitespace on `MUSICBRAINZ_ARTISTID` during tagging.
+//! 6. Database persistence of `artists.musicbrainz_id` during metadata enrichment.
+//! 7. Enforcement of TASK-127: rejection of synthetic apocryphal MBIDs during database persistence.
+//! 8. Repair/backfill of stale or invalid (e.g. 'NOT_FOUND') `artists.musicbrainz_id`.
 
 use syncify_flac_writer::{apply_and_verify_flac_tags, FlacMetadata};
 use syncify_metadata_domain::{chrono_now_iso, EnrichedMetadata};
@@ -169,6 +173,38 @@ fn test_flac_vorbis_comment_musicbrainz_artistid_emission() {
     assert_eq!(
         track_mbids,
         &["b32810a9-2b81-4279-bbd1-580ea52e729a".to_string()]
+    );
+}
+
+#[test]
+fn test_flac_vorbis_comment_musicbrainz_artistid_trimmed() {
+    let (_temp_dir, flac_path) = create_test_flac_file();
+
+    let meta = FlacMetadata {
+        title: "Space Oddity".to_string(),
+        artist: "David Bowie".to_string(),
+        album: "David Bowie".to_string(),
+        musicbrainz_artist_id: Some("  5441c29d-3602-48f7-b1a9-30704df52227 \n\t".to_string()),
+        ..Default::default()
+    };
+
+    let res = apply_and_verify_flac_tags(&flac_path, &meta);
+    assert!(
+        res.is_ok(),
+        "apply_and_verify_flac_tags failed: {:?}",
+        res.err()
+    );
+
+    let tag = metaflac::Tag::read_from_path(&flac_path).expect("Failed to read tag with metaflac");
+    let vorbis = tag
+        .vorbis_comments()
+        .expect("No Vorbis comments found in FLAC");
+    let artist_mbids = vorbis
+        .get("MUSICBRAINZ_ARTISTID")
+        .expect("MUSICBRAINZ_ARTISTID not found");
+    assert_eq!(
+        artist_mbids,
+        &["5441c29d-3602-48f7-b1a9-30704df52227".to_string()]
     );
 }
 

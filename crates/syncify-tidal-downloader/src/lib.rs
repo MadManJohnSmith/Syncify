@@ -3211,6 +3211,47 @@ mod tests {
         );
     }
 
+    #[test]
+    fn test_tidal_qual_hires_request_answer_of_aac_is_rejected() {
+        // TIDAL-QUAL — the reported bug, end to end in the parser: the user asks
+        // for the top tier (what the library sends) and Tidal answers with an
+        // AAC manifest. The answer must come back as AAC (never as FLAC), and a
+        // strict download must REJECT it instead of quietly writing an .m4a.
+        let bts_payload = r#"{"mimeType":"audio/mp4","codecs":"mp4a.40.2","encryptionType":"NONE","urls":["https://sp-pr-cf.audio.tidal.com/data/unrequested.m4a"]}"#;
+        let b64_manifest = BASE64.encode(bts_payload);
+        let resp_json = format!(
+            r#"{{"trackId":80654035,"audioQuality":"HIGH","manifestMimeType":"application/vnd.tidal.bts","manifest":"{}"}}"#,
+            b64_manifest
+        );
+
+        let parsed = parse_tidal_playback_manifest(&resp_json, "HI_RES_LOSSLESS")
+            .expect("Parse AAC under hires");
+        assert_eq!(parsed.codec, "AAC");
+        assert_eq!(parsed.extension, "m4a");
+        assert_eq!(parsed.quality_class, QualityClass::Lossy);
+        assert_eq!(parsed.format_id_obtained, "HIGH");
+
+        let strict = QualityPolicy::evaluate_downgrade(
+            QualityClass::Lossless,
+            parsed.quality_class,
+            &parsed.codec,
+            false,
+        );
+        assert_eq!(
+            strict.unwrap_err(),
+            "Quality rejection: requested_lossless_but_received_aac"
+        );
+
+        // Opting into a downgrade is a user choice, not the default.
+        assert!(QualityPolicy::evaluate_downgrade(
+            QualityClass::Lossless,
+            parsed.quality_class,
+            &parsed.codec,
+            true,
+        )
+        .is_ok());
+    }
+
     // ---- S195(a): download-quality cascade regression tests ----
 
     #[test]
@@ -3348,6 +3389,32 @@ mod tests {
     }
 
     #[test]
+    fn test_s195_legacy_endpoints_receive_classic_enum_value() {
+        // The modern endpoint keeps the modern value...
+        assert_eq!(
+            tidal_quality_param_for_endpoint("playbackinfopostpaywall", "HI_RES_LOSSLESS"),
+            "HI_RES_LOSSLESS"
+        );
+        // ...but the LEGACY streamUrl/url endpoints only know LOW|HIGH|LOSSLESS|HI_RES.
+        // Sending HI_RES_LOSSLESS there risks a silent server-side fallback to the
+        // default lossy tier — the exact reported lossy-download symptom.
+        assert_eq!(
+            tidal_quality_param_for_endpoint("streamUrl", "HI_RES_LOSSLESS"),
+            "HI_RES"
+        );
+        assert_eq!(
+            tidal_quality_param_for_endpoint("url", "HI_RES_LOSSLESS"),
+            "HI_RES"
+        );
+        // Supported values pass through untouched on every endpoint.
+        assert_eq!(
+            tidal_quality_param_for_endpoint("streamUrl", "LOSSLESS"),
+            "LOSSLESS"
+        );
+        assert_eq!(tidal_quality_param_for_endpoint("url", "HIGH"), "HIGH");
+    }
+
+    #[test]
     fn test_s195_non_hires_account_gracefully_records_lossless_flac() {
         // Account WITHOUT hi-res entitlement requesting HI_RES_LOSSLESS: Tidal answers
         // audioQuality "LOSSLESS" with a CD-quality BTS FLAC manifest. The file must
@@ -3383,6 +3450,34 @@ mod tests {
             false
         )
         .is_ok());
+    }
+
+    #[test]
+    fn test_s195_hi_res_dash_manifest_produces_flac() {
+        // Requesting the maximum tier on a hi-res entitlement returns DASH FLAC and must
+        // produce a .flac artifact at 24-bit.
+        let dash_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" minBufferTime="PT2.0S" type="static">
+  <Period>
+    <AdaptationSet mimeType="audio/mp4" codecs="flac" lang="en">
+      <SegmentTemplate timescale="96000" initialization="https://sp-pr-cf.audio.tidal.com/i.mp4" media="https://sp-pr-cf.audio.tidal.com/m_$Number$.mp4">
+        <SegmentTimeline><S d="96000" r="3" /></SegmentTimeline>
+      </SegmentTemplate>
+      <Representation id="1" bandwidth="2800000" audioSamplingRate="96000" />
+    </AdaptationSet>
+  </Period>
+</MPD>"#;
+        let b64_manifest = BASE64.encode(dash_xml);
+        let resp_json = format!(
+            r#"{{"trackId":80654035,"audioQuality":"HI_RES_LOSSLESS","manifestMimeType":"application/dash+xml","manifest":"{}"}}"#,
+            b64_manifest
+        );
+        let parsed = parse_tidal_playback_manifest(&resp_json, "HI_RES_LOSSLESS")
+            .expect("Parse hi-res DASH");
+        assert_eq!(parsed.extension, "flac");
+        assert_eq!(parsed.format_id_obtained, "HI_RES_LOSSLESS");
+        assert_eq!(parsed.bit_depth, 24);
+        assert_eq!(parsed.sample_rate, 96000.0);
     }
 
     #[test]

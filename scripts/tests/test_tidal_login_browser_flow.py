@@ -15,9 +15,11 @@ genérico de Rust (R2, auditoría 37). Aquí se fija el contrato roto:
 
 import asyncio
 import io
+import json
+import subprocess
 import sys
 import unittest
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -83,6 +85,23 @@ class TidalLoginBrowserTests(unittest.TestCase):
                 )
         return success, message, device_info, stderr.getvalue()
 
+    def test_browser_opened_keeps_polling(self):
+        """Si el navegador se abre, el flujo sigue sondeando la autorización."""
+        auth = self._auth_with_device_code()
+
+        async def pending_status(device_code):
+            # 2 = pending: el usuario todavía no confirmó en el navegador.
+            await asyncio.sleep(0)
+            return 2, {}
+
+        auth._get_auth_status = pending_status
+
+        success, _message, device_info, stderr = self._run_login(auth, True)
+
+        self.assertFalse(success, "sin confirmación del usuario el flujo no puede tener éxito")
+        self.assertEqual(device_info["verification_url"], VERIFICATION_URL)
+        self.assertIn(VERIFICATION_URL, stderr, "la URL debe quedar en stderr aunque el flujo no termine aquí")
+
     def test_browser_not_opened_reports_url_instead_of_waiting_silently(self):
         """Si el escritorio no abre nada, se devuelve la URL y no se sigue esperando."""
         auth = self._auth_with_device_code()
@@ -101,6 +120,18 @@ class TidalLoginBrowserTests(unittest.TestCase):
         self.assertEqual(device_info["verification_url"], VERIFICATION_URL)
         self.assertEqual(polled, [], "sin pestaña abierta no hay nada que sondear")
 
+    def test_browser_exception_is_surfaced_not_swallowed(self):
+        """Una excepción al abrir el navegador tampoco puede volverse silencio."""
+        auth = self._auth_with_device_code()
+
+        success, message, device_info, _stderr = self._run_login(
+            auth, False, opener_side_effect=RuntimeError("no hay navegador")
+        )
+
+        self.assertFalse(success)
+        self.assertIn(VERIFICATION_URL, message)
+        self.assertEqual(device_info["verification_url"], VERIFICATION_URL)
+
 
 class OpenInSystemBrowserTests(unittest.TestCase):
     """El lanzador comprueba el resultado en vez de asumirlo."""
@@ -116,7 +147,6 @@ class OpenInSystemBrowserTests(unittest.TestCase):
             browser_launcher.shutil, "which", side_effect=lambda name: f"/usr/bin/{name}"
         ), patch.object(browser_launcher.subprocess, "run", fake_run):
             self.assertTrue(browser_launcher.open_in_system_browser("https://example.test"))
-
 
 class TidalBridgeReportsVerificationUrlTests(unittest.TestCase):
     """auth_bridge.py debe devolver la URL aunque el login no se complete."""
@@ -144,7 +174,6 @@ class TidalBridgeReportsVerificationUrlTests(unittest.TestCase):
         self.assertFalse(payload["success"])
         self.assertEqual(payload["data"]["verification_url"], VERIFICATION_URL)
         self.assertIn(VERIFICATION_URL, payload["error"])
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -6011,6 +6011,102 @@ mod migration_tests {
         assert_eq!(chosen_spotify.spotify.unwrap().expires_at, 123456);
     }
 
+    #[tokio::test]
+    async fn test_apple_music_is_a_migration_destination_and_keeps_its_storefront() {
+        assert!(
+            MIGRATION_DESTINATION_SERVICES.contains(&"apple_music"),
+            "the wizard only offers what MIGRATION_DESTINATION_SERVICES declares, got {:?}",
+            MIGRATION_DESTINATION_SERVICES
+        );
+
+        let pool = setup_destination_db().await;
+        sqlx::query("INSERT INTO services (id, name) VALUES (7, 'apple_music')")
+            .execute(&pool)
+            .await
+            .expect("insert service");
+        sqlx::query(
+            "INSERT INTO accounts (service_id, credentials_json, is_active)
+             VALUES (7, ?, 1)",
+        )
+        .bind(
+            serde_json::json!({
+                "developer_token": "dev-token",
+                "music_user_token": "user-token",
+                "storefront": "mx"
+            })
+            .to_string(),
+        )
+        .execute(&pool)
+        .await
+        .expect("insert account");
+
+        let clients = DestinationClients::for_destination(&pool, "apple_music", None).await;
+        assert!(clients.available(), "the Apple Music client must be usable");
+        let client = clients
+            .apple_music
+            .as_ref()
+            .expect("apple_music destination client");
+        assert_eq!(
+            client.storefront(),
+            "mx",
+            "the storefront saved with the credentials must drive the catalog"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_apple_music_destination_requires_both_tokens() {
+        let pool = setup_destination_db().await;
+        sqlx::query("INSERT INTO services (id, name) VALUES (7, 'apple_music')")
+            .execute(&pool)
+            .await
+            .expect("insert service");
+        // developer_token only: not enough to talk to the API.
+        sqlx::query(
+            "INSERT INTO accounts (service_id, credentials_json, is_active)
+             VALUES (7, ?, 1)",
+        )
+        .bind(serde_json::json!({ "developer_token": "dev-token" }).to_string())
+        .execute(&pool)
+        .await
+        .expect("insert account");
+
+        let clients = DestinationClients::for_destination(&pool, "apple_music", None).await;
+        assert!(
+            clients.apple_music.is_none(),
+            "an account without music_user_token must not produce a client"
+        );
+        assert!(!clients.available());
+    }
+
+    #[tokio::test]
+    async fn test_collect_migration_audit_reports_missing_tables() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("Failed to create test database");
+
+        sqlx::query("CREATE TABLE _sqlx_migrations (version BIGINT PRIMARY KEY)")
+            .execute(&pool)
+            .await
+            .expect("Failed to create _sqlx_migrations table");
+
+        sqlx::query("INSERT INTO _sqlx_migrations (version) VALUES (30)")
+            .execute(&pool)
+            .await
+            .expect("Failed to insert migration version");
+
+        let report = collect_migration_audit(&pool)
+            .await
+            .expect("Expected migration audit to succeed with missing tables");
+
+        assert_eq!(report.schema_version, 30);
+        assert!(!report.schema_ok);
+        assert!(report.missing_tables.contains(&"services".to_string()));
+        assert!(report.missing_tables.contains(&"accounts".to_string()));
+        assert!(report.summary.contains("incomplete"));
+    }
+
     #[test]
     fn test_build_migration_progress_derives_percent_speed_and_eta() {
         // 25 of 100 items processed in 60 s -> 25 %, 25 items/min, 75 items left
@@ -6035,6 +6131,80 @@ mod migration_tests {
         assert_eq!(progress.speed, 25.0);
         assert_eq!(progress.eta, "3 min 0 s");
         assert_eq!(progress.current_action, "Transferring Bohemian Rhapsody");
+    }
+
+    #[test]
+    fn test_migration_progress_serializes_derived_payload_fields() {
+        // Regression: the event payload must carry the derived fields the
+        // migration view consumes (percent, speed, eta, current_action).
+        let progress = build_migration_progress(
+            60.0,
+            "job-1",
+            25,
+            100,
+            "Queen - Bohemian Rhapsody".to_string(),
+            "Transferring Bohemian Rhapsody".to_string(),
+            "running",
+            20,
+            3,
+            2,
+        );
+
+        let json = serde_json::to_value(&progress).expect("payload must serialize");
+        assert_eq!(json["percent"], serde_json::json!(25.0));
+        assert_eq!(json["speed"], serde_json::json!(25.0));
+        assert_eq!(json["eta"], serde_json::json!("3 min 0 s"));
+        assert_eq!(
+            json["current_action"],
+            serde_json::json!("Transferring Bohemian Rhapsody")
+        );
+        assert!(
+            json.get("batch_index").is_none(),
+            "start/close events do not carry per-batch counters"
+        );
+    }
+
+    /// M06 (#171): the per-batch event carries this batch's creados,
+    /// existentes, fallidos y omitidos, alongside the job's running totals.
+    #[test]
+    fn test_batch_progress_carries_the_batch_outcomes() {
+        let counters = MigrationCounters {
+            completed: 10,
+            failed: 2,
+            skipped: 1,
+        };
+        let batch = BatchOutcomes {
+            created: 4,
+            preexisting: 1,
+            failed: 2,
+            skipped: 1,
+        };
+        let progress = batch_progress(
+            std::time::Instant::now(),
+            "job-1",
+            "track",
+            "Queen - Bohemian Rhapsody".to_string(),
+            50,
+            30_000,
+            2,
+            600,
+            &batch,
+            &counters,
+        );
+
+        assert_eq!(progress.batch_index, Some(2));
+        assert_eq!(progress.batch_total, Some(600));
+        assert_eq!(progress.batch_created, Some(4));
+        assert_eq!(progress.batch_preexisting, Some(1));
+        assert_eq!(progress.batch_failed, Some(2));
+        assert_eq!(progress.batch_skipped, Some(1));
+        assert_eq!(progress.completed_count, 10);
+        assert_eq!(progress.current_kind.as_deref(), Some("track"));
+        assert!(progress.current_action.contains("4 created"));
+
+        let json = serde_json::to_value(&progress).expect("payload must serialize");
+        assert_eq!(json["batch_created"], serde_json::json!(4));
+        assert_eq!(json["batch_skipped"], serde_json::json!(1));
     }
 
     /// M07a (#425): a playlist the job created is journaled alone (deleting it
@@ -6211,6 +6381,31 @@ mod migration_tests {
             .await
             .expect("journal entry");
         }
+    }
+
+    #[tokio::test]
+    async fn get_migration_journal_ipc_lists_destination_account_and_preexistence() {
+        use tauri::Manager;
+
+        let db = setup_journal_ipc_db().await;
+        let account = seed_journal_job(&db, "completed", true, Some("{}"))
+            .await
+            .expect("destination account");
+        record_ipc_entries(&db, Some(account)).await;
+        let app = mock_journal_app(db);
+
+        let entries = get_migration_journal(app.state::<crate::AppState>(), "ipc-job".to_string())
+            .await
+            .expect("journal IPC");
+        assert_eq!(entries.len(), 2);
+        assert!(entries
+            .iter()
+            .all(|entry| entry.destination_service == "qobuz"
+                && entry.destination_account_id == Some(account)));
+        assert_eq!(entries[0].destination_id, "qb-created");
+        assert_eq!(entries[0].preexistence, Preexistence::Created);
+        assert_eq!(entries[1].destination_id, "qb-owned");
+        assert_eq!(entries[1].preexistence, Preexistence::Preexisting);
     }
 
     #[tokio::test]

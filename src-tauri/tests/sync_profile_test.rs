@@ -1,11 +1,18 @@
-//! Issue #69 (T05, spec #64) — perfil de sincronización resuelto: herencia del
-//! servicio, override de cuenta, persistencia, validación de modos sin motor y
-//! limpieza del override al borrar la cuenta por cualquiera de sus dos vías.
+//! Issue #69 (T05, spec #64) — perfil de sincronización resuelto.
+//!
+//! **Hito 1 (caracterización, antes de tocar código).** Fija de dónde salen hoy
+//! los defaults que el perfil hereda —`service_sync_settings` recién migrada,
+//! leída por el camino existente de preferencias de importación— y deja
+//! constancia de que una cuenta nueva no tiene todavía una capa de override
+//! propia. El hito 2 extiende este mismo fichero con la resolución pura y la
+//! persistencia del override.
 //!
 //! BD `:memory:` y fixtures desechables: nunca la BD personal.
 
 use sqlx::sqlite::SqlitePoolOptions;
-use syncify_tauri_lib::commands::settings::perform_update_service_sync_settings;
+use syncify_tauri_lib::commands::settings::{
+    perform_get_service_import_preferences, perform_update_service_sync_settings,
+};
 use syncify_tauri_lib::sync::profile::{
     self, AccountSyncOverride, ProfileSource, ServiceSyncDefaults, SyncCollections, SyncMode,
     SyncProfileUpdate, BIDIRECTIONAL_UNAVAILABLE_REASON, DEFAULT_INTERVAL_HOURS,
@@ -45,6 +52,36 @@ async fn seed_account(pool: &sqlx::SqlitePool, service: &str) -> (i64, i64) {
 
     (account_id, service_id)
 }
+
+// ============================================================
+// Hito 1 — caracterización del default por servicio
+// ============================================================
+
+/// Cambiar las colecciones de un servicio no toca las demás banderas: la capa
+/// por servicio es la única fuente de los defaults de colecciones.
+#[tokio::test]
+async fn characterization_updating_collections_keeps_the_other_flags() {
+    let pool = setup_test_db().await;
+
+    perform_update_service_sync_settings(&pool, "qobuz", true, false, false)
+        .await
+        .expect("actualización de colecciones");
+
+    let prefs = perform_get_service_import_preferences(&pool, "qobuz")
+        .await
+        .expect("preferencias tras actualizar");
+
+    assert!(prefs.favorite_tracks);
+    assert!(!prefs.playlists);
+    assert!(!prefs.favorite_albums);
+    // No tocadas por la actualización de colecciones.
+    assert!(prefs.favorite_artists);
+    assert!(!prefs.purchases);
+}
+
+// ============================================================
+// Hito 2 — resolución pura y persistencia del override
+// ============================================================
 
 fn service_defaults(
     mode: SyncMode,
@@ -165,6 +202,35 @@ async fn persisted_override_roundtrips_and_wins_over_service_defaults() {
     assert_eq!(loaded, saved);
 }
 
+/// Guardar exactamente los defaults del servicio no crea override: la herencia
+/// limpia es la ausencia de fila y la fuente sigue siendo el servicio.
+#[tokio::test]
+async fn saving_service_default_values_keeps_inheritance_clean() {
+    let pool = setup_test_db().await;
+    let (account_id, _) = seed_account(&pool, "qobuz").await;
+
+    let update = SyncProfileUpdate {
+        enabled: true,
+        mode: Some("import_only".to_string()),
+        interval_hours: Some(24),
+        collections: Some(SyncCollections::all()),
+    };
+    let saved = profile::save_account_profile(&pool, account_id, &update)
+        .await
+        .expect("guardar valores heredados");
+
+    assert_eq!(saved.mode_source, ProfileSource::Service);
+    assert_eq!(saved.interval_source, ProfileSource::Service);
+    assert_eq!(saved.collections_source, ProfileSource::Service);
+
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM settings WHERE key = ?")
+        .bind(profile::account_profile_key(account_id))
+        .fetch_one(&pool)
+        .await
+        .expect("consulta de la KV");
+    assert_eq!(rows, 0, "sin override no hay fila persistida");
+}
+
 /// Validación: el espejo con cuarentena ya se guarda porque tiene motor; los
 /// modos sin motor se rechazan y cada uno nombra su motivo en el error.
 #[tokio::test]
@@ -228,6 +294,25 @@ async fn bulk_sync_names_the_participating_account_not_the_service() {
         vec![(participating_id, "qobuz".to_string())],
         "el servicio no basta: la cuenta pausada quedaría dentro"
     );
+}
+
+/// Un override corrupto se reporta; no se sustituye en silencio por defaults.
+#[tokio::test]
+async fn corrupt_override_is_reported_not_silently_defaulted() {
+    let pool = setup_test_db().await;
+    let (account_id, _) = seed_account(&pool, "qobuz").await;
+
+    sqlx::query("INSERT INTO settings (key, value) VALUES (?, ?)")
+        .bind(profile::account_profile_key(account_id))
+        .bind("{not json")
+        .execute(&pool)
+        .await
+        .expect("sembrar el override corrupto");
+
+    let error = profile::load_sync_profile(&pool, account_id)
+        .await
+        .expect_err("el JSON corrupto se propaga");
+    assert!(error.contains("SyncProfileInvalid"), "{error}");
 }
 
 /// Las DOS vías de borrado de cuenta limpian el override, no solo la del

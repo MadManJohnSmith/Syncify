@@ -57,6 +57,138 @@ function unifiedSnapshot(
   }
 }
 
+describe('DashboardView.vue (TASK-128 UI Completion)', () => {
+  beforeEach(() => {
+    resetMocks()
+    mockPush.mockReset()
+
+    mockInvoke((command) => {
+      if (command === 'get_dashboard_snapshot') return unifiedSnapshot()
+      if (command === 'get_queue_stats') {
+        return { total: 0, queued: 0, downloading: 0, completed: 0, failed: 0, paused: 0 }
+      }
+      if (command === 'get_service_statuses') return []
+      if (command === 'get_storage_stats') {
+        return { used_bytes: 0, available_bytes: 107374182400 }
+      }
+      if (command === 'get_top_artists') return []
+      if (command === 'get_top_genres') return []
+      if (command === 'get_audio_quality_distribution') return []
+      if (command === 'get_duplicate_stats') return 0
+      if (command === 'get_queue') return []
+      if (command === 'check_ffmpeg') return { success: true }
+      if (command === 'check_fingerprint') return { success: true }
+      return null
+    })
+  })
+
+  it('renders without fictitious mock data (no hardcoded Jan/Feb/Mar bars)', async () => {
+    const wrapper = mount(DashboardView)
+    await flushPromises()
+
+    const text = wrapper.text()
+    // Should NOT contain fabricated months from the former mock array
+    expect(text).not.toContain('Jan')
+    expect(text).not.toContain('Feb')
+    expect(text).not.toContain('Mar')
+    expect(text).not.toContain('Apr')
+    expect(text).not.toContain('Jun')
+    expect(text).not.toContain('Jul')
+  })
+
+  it('renders honest empty states with CTAs when library and queue are brand new', async () => {
+    const wrapper = mount(DashboardView)
+    await flushPromises()
+
+    // Library growth honest empty state
+    expect(wrapper.text()).toContain('No library growth data')
+    expect(wrapper.text()).toContain('Track trends and history will appear here once tracks are imported.')
+
+    // Recent activity honest empty state
+    expect(wrapper.text()).toContain('No recent activity')
+    expect(wrapper.text()).toContain('Activity from downloads and queue tasks will appear here.')
+
+    // Validate CTAs are present and clickable
+    const libraryCta = wrapper.findAll('button').find(b => b.text().includes('Go to Library'))
+    expect(libraryCta).toBeDefined()
+    await libraryCta!.trigger('click')
+    expect(mockPush).toHaveBeenCalledWith('/library')
+
+    const queueCta = wrapper.findAll('button').find(b => b.text().includes('Go to Queue'))
+    expect(queueCta).toBeDefined()
+    await queueCta!.trigger('click')
+    expect(mockPush).toHaveBeenCalledWith('/queue')
+  })
+
+  it('derives growth stats from real library stats when historical snapshots are empty', async () => {
+    mockInvoke((command) => {
+      if (command === 'get_dashboard_snapshot') {
+        return unifiedSnapshot({ stats: { total_tracks: 100, total_downloads: 60 } })
+      }
+      return null
+    })
+
+    const wrapper = mount(DashboardView)
+    await flushPromises()
+
+    expect(wrapper.text()).not.toContain('No library growth data')
+    expect(wrapper.text()).toContain('Current')
+    expect(wrapper.text()).toContain('Total tracks')
+    expect(wrapper.text()).toContain('Downloaded')
+  })
+
+  it('populates recent activity from real queue downloads', async () => {
+    mockInvoke((command) => {
+      if (command === 'get_queue') {
+        return [
+          {
+            id: 101,
+            track_id: 1,
+            title: 'Stairway to Heaven',
+            artist: 'Led Zeppelin',
+            status: 'complete',
+            priority: 1,
+            progress_percent: 100,
+            created_at: new Date(Date.now() - 3600000).toISOString(),
+            completed_at: new Date(Date.now() - 1800000).toISOString(),
+          },
+          {
+            id: 102,
+            track_id: 2,
+            title: 'Bohemian Rhapsody',
+            artist: 'Queen',
+            status: 'downloading',
+            priority: 1,
+            progress_percent: 50,
+            created_at: new Date(Date.now() - 60000).toISOString(),
+            started_at: new Date(Date.now() - 30000).toISOString(),
+          },
+          {
+            id: 103,
+            track_id: 3,
+            title: 'Hotel California',
+            artist: 'Eagles',
+            status: 'failed',
+            priority: 1,
+            progress_percent: 10,
+            created_at: new Date(Date.now() - 120000).toISOString(),
+            error_message: 'Stream unavailable',
+          },
+        ]
+      }
+      return null
+    })
+
+    const wrapper = mount(DashboardView)
+    await flushPromises()
+
+    expect(wrapper.text()).not.toContain('No recent activity')
+    expect(wrapper.text()).toContain('Downloaded: Stairway to Heaven • Led Zeppelin')
+    expect(wrapper.text()).toContain('Downloading: Bohemian Rhapsody • Queen')
+    expect(wrapper.text()).toContain('Failed: Hotel California • Eagles')
+  })
+})
+
 /**
  * WF-DASH-01 — tarjeta "Sources" del dashboard.
  *
@@ -153,4 +285,87 @@ describe('DashboardView.vue — Sources coverage card (WF-DASH-01)', () => {
     }
   })
 
+  it('assigns the color by normalized service name, not by array position', async () => {
+    renderSources(100)
+    const wrapper = mount(DashboardView)
+    await flushPromises()
+
+    const rows = sourceRows(wrapper)
+    const barOf = (row: typeof rows[number]) => row.find('.h-full').classes()
+
+    // Orden del backend: Qobuz, Spotify, Deezer.
+    expect(rows[0].text()).toContain('Qobuz')
+    expect(barOf(rows[0])).toContain('bg-blue-600')
+    expect(rows[1].text()).toContain('Spotify')
+    expect(barOf(rows[1])).toContain('bg-green-500')
+    expect(rows[2].text()).toContain('Deezer')
+    expect(barOf(rows[2])).toContain('bg-purple-500')
+
+    // Mismo fixture con el orden invertido: cada servicio conserva su color.
+    mockInvoke((command) => {
+      if (command === 'get_dashboard_snapshot') return unifiedSnapshot({ stats: { total_tracks: 100 } })
+      if (command === 'get_queue_stats') return { total: 0, queued: 0, downloading: 0, completed: 0, failed: 0, paused: 0 }
+      if (command === 'get_service_statuses') {
+        return serviceStatus([
+          { name: ' DEEZER ', library_count: 40 },
+          { name: 'spotify', library_count: 30 },
+          { name: 'QOBUZ', library_count: 30 },
+        ])
+      }
+      if (command === 'get_storage_stats') return { used_bytes: 0, available_bytes: 107374182400 }
+      if (command === 'get_top_artists') return []
+      if (command === 'get_top_genres') return []
+      if (command === 'get_audio_quality_distribution') return []
+      if (command === 'get_duplicate_stats') return 0
+      if (command === 'get_queue') return []
+      return null
+    })
+
+    const reordered = mount(DashboardView)
+    await flushPromises()
+
+    const reorderedRows = sourceRows(reordered)
+    expect(reorderedRows[0].text()).toContain('Deezer')
+    expect(barOf(reorderedRows[0])).toContain('bg-purple-500')
+    expect(reorderedRows[1].text()).toContain('Spotify')
+    expect(barOf(reorderedRows[1])).toContain('bg-green-500')
+    expect(reorderedRows[2].text()).toContain('Qobuz')
+    expect(barOf(reorderedRows[2])).toContain('bg-blue-600')
+  })
+
+  it('reports one row per service when a service has several accounts (active account only)', async () => {
+    // El backend ya acota a LA cuenta activa (service.rs:1232-1250, LEFT JOIN con
+    // is_active = 1 ORDER BY id DESC LIMIT 1), así que dos cuentas del mismo
+    // servicio llegan como UNA fila y no deben multiplicarse en la tarjeta.
+    mockInvoke((command) => {
+      if (command === 'get_dashboard_snapshot') return unifiedSnapshot({ stats: { total_tracks: 200 } })
+      if (command === 'get_queue_stats') return { total: 0, queued: 0, downloading: 0, completed: 0, failed: 0, paused: 0 }
+      if (command === 'get_service_statuses') {
+        // Qobuz: cuenta activa con 200 entradas (todas las pistas), cuenta
+        // antigua con 0 — solo debe contarse la activa y sin duplicar filas.
+        return serviceStatus([
+          { name: 'qobuz', library_count: 200 },
+          { name: 'spotify', library_count: 50 },
+        ])
+      }
+      if (command === 'get_storage_stats') return { used_bytes: 0, available_bytes: 107374182400 }
+      if (command === 'get_top_artists') return []
+      if (command === 'get_top_genres') return []
+      if (command === 'get_audio_quality_distribution') return []
+      if (command === 'get_duplicate_stats') return 0
+      if (command === 'get_queue') return []
+      return null
+    })
+
+    const wrapper = mount(DashboardView)
+    await flushPromises()
+
+    const rows = sourceRows(wrapper)
+    // Una fila por servicio, no una por cuenta.
+    expect(rows.length).toBe(2)
+    expect(rows[0].text()).toContain('Qobuz')
+    expect(rows[0].text()).toContain('100%') // 200/200: cobertura total
+    expect(rows[1].text()).toContain('Spotify')
+    expect(rows[1].text()).toContain('25%')  // 50/200
+  })
 })

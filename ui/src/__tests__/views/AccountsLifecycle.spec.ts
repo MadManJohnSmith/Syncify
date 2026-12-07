@@ -132,6 +132,21 @@ beforeEach(() => {
   document.body.innerHTML = ''
 })
 
+describe('lifecycle states on the account card', () => {
+
+  it('hides archived rows from the main list but keeps them under Manage accounts', async () => {
+    installBackend(buildAccounts())
+    const wrapper = await mountAccounts()
+
+    expect(wrapper.find('[data-testid="account-row-202"]').exists()).toBe(false)
+    const manageRow = wrapper.find('[data-testid="manage-account-row-202"]')
+    expect(manageRow.exists()).toBe(true)
+    expect(manageRow.text()).toContain('Archived')
+    expect(manageRow.text()).toContain('Enable')
+    wrapper.unmount()
+  })
+})
+
 describe('account actions while they run', () => {
   it('disconnect shows it is working and a second click sends nothing', async () => {
     let release: (() => void) | null = null
@@ -167,6 +182,34 @@ describe('account actions while they run', () => {
 })
 
 describe('the delete dialog', () => {
+  it('explains consequences, keeps audio unless the checkbox is set, and calls delete_account', async () => {
+    installBackend(buildAccounts().filter(a => a.id === 201))
+    const stopped = await mountAccounts()
+    const removeButton = stopped
+      .find('[data-testid="account-row-201"]')
+      .findAll('button')
+      .find(b => b.text() === 'Remove')
+    expect(removeButton).toBeDefined()
+    await removeButton!.trigger('click')
+    await flushPromises()
+
+    // El diálogo vive en un Teleport: se busca en el documento, no en el wrapper.
+    const dialogEl = document.body.querySelector('[data-testid="delete-account-dialog"]')
+    expect(dialogEl).not.toBeNull()
+    const dialogText = dialogEl!.textContent ?? ''
+    expect(dialogText).toContain('Kept')
+    expect(dialogText).toContain('Deleted')
+
+    // Sin casilla: el audio se conserva.
+    ;(dialogEl!.querySelector('[data-testid="confirm-delete-account"]') as HTMLButtonElement).click()
+    await flushPromises()
+    const deletion = invokedCommands.find(c => c.command === 'delete_account')
+    expect(deletion).toBeDefined()
+    expect(deletion?.args).toMatchObject({ accountId: 201, deleteAudio: false })
+    expect(document.body.querySelector('[data-testid="delete-account-dialog"]')).toBeNull()
+    stopped.unmount()
+  })
+
   it('sends one delete_account however many times the button is clicked while it runs', async () => {
     installBackend(buildAccounts().filter(a => a.id === 201))
     const stopped = await mountAccounts()

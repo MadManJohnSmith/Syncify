@@ -657,3 +657,25 @@ pub async fn retry_unresolved_queue_promotions(db: &DbPool) -> Result<usize, Str
     }
     Ok(retried)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tidal_conserva_el_flag_explicit_al_resolver_identidad() {
+        let track: crate::services::tidal::TidalTrack = serde_json::from_str(
+            r#"{
+                "id": 7,
+                "title": "Canción explícita",
+                "duration": 180,
+                "explicit": true,
+                "artist": { "id": 9, "name": "Artista" }
+            }"#,
+        )
+        .expect("DTO Tidal");
+        let resolved = tidal_identity(1, 2, "7", &track);
+        assert_eq!(resolved.identity.explicit, Some(true));
+        assert_eq!(resolved.identity.service_track_id, "7");
+    }
+}

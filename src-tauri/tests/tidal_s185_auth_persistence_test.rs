@@ -12,9 +12,11 @@
 //! Estos tests fijan el contrato corregido:
 //! 1. Credenciales activas y vigentes NUNCA se invalidan.
 //! 2. Error de TRANSPORTE durante refresco NO escribe invalidación persistente.
+//! 3. Expiración real sin refresh_token sí marca inválida (fin de línea genuino).
 //! 4. El upsert de login deja exactamente el estado limpio que el pipeline selecciona.
 //!    Multi-cuenta: la identidad nueva INSERTA su fila y las anteriores se conservan
 //!    intactas (solo se desactivan), en vez de ser sobrescritas por la fila más nueva.
+//! 5. El payload Tidal sin expiración recibe la del cache o un fallback conservador.
 //! 6. La clasificación del worker no amplifica mensajes genéricos RequiresAuth.
 
 use sqlx::sqlite::SqlitePoolOptions;
@@ -102,6 +104,35 @@ async fn account_flags(pool: &sqlx::SqlitePool, account_id: i64) -> (i64, Option
     .fetch_one(pool)
     .await
     .expect("account row exists")
+}
+
+#[tokio::test]
+async fn test_s185_valid_active_credentials_resolve_without_invalidation() {
+    let pool = setup_test_db().await;
+
+    let creds = serde_json::json!({
+        "access_token": "fresh_access_token",
+        "refresh_token": "fresh_refresh_token",
+        "token_expiry": now_secs() + 3600.0,
+        "expires_at": now_secs() + 3600.0,
+        "country_code": "US",
+    });
+    let account_id =
+        insert_tidal_account(&pool, "valid@test.example", &creds.to_string(), false, None).await;
+
+    let http_client = reqwest::Client::new();
+    let (resolved, username) = resolve_and_refresh_gui_credentials(&pool, &http_client).await;
+
+    assert!(
+        resolved.is_some(),
+        "un token vigente debe resolverse sin refresco ni red"
+    );
+    assert_eq!(resolved.unwrap().access_token, "fresh_access_token");
+    assert_eq!(username.as_deref(), Some("S185 Tester"));
+
+    let (inv, reason) = account_flags(&pool, account_id).await;
+    assert_eq!(inv, 0, "una resolución exitosa no debe tocar el flag");
+    assert!(reason.is_none());
 }
 
 #[tokio::test]

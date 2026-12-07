@@ -27,6 +27,26 @@ fn make_dash_json(segment_timeline_xml: &str) -> String {
 }
 
 #[test]
+fn test_dash_manifest_large_repeat_count_fails_immediately() {
+    // Malicious manifest with r="999999" (1,000,000 segments)
+    let json_payload = make_dash_json(r#"<S d="96000" r="999999" />"#);
+    let result = parse_tidal_playback_manifest(&json_payload, "HI_RES_LOSSLESS");
+
+    assert!(result.is_err(), "Manifest with r=999999 must fail");
+    let err_msg = result.err().unwrap().to_string();
+    assert!(
+        err_msg.contains("ManifestSegmentLimitExceeded"),
+        "Error message must contain 'ManifestSegmentLimitExceeded', got: {}",
+        err_msg
+    );
+    assert!(
+        err_msg.contains("safety limit of 500"),
+        "Error message must cite the safety limit of 500, got: {}",
+        err_msg
+    );
+}
+
+#[test]
 fn test_dash_manifest_overflow_u32_saturating_fails_safely() {
     // Arithmetic overflow attempt with r="4294967295" (u32::MAX)
     let json_payload = make_dash_json(r#"<S d="96000" r="4294967295" />"#);

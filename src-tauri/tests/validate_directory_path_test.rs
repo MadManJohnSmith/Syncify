@@ -70,6 +70,38 @@ async fn test_validate_nonexistent_directory_does_not_create_path_or_probe() {
     );
 }
 
+#[tokio::test]
+async fn test_validate_existing_directory_behavior() {
+    let temp_dir = TempDir::new().expect("Failed to create temp dir");
+    let existing_sub = temp_dir.path().join("existing_folder");
+    fs::create_dir_all(&existing_sub).expect("Failed to create test folder");
+
+    let res = validate_directory_path(existing_sub.to_string_lossy().to_string())
+        .await
+        .expect("validate_directory_path should succeed");
+
+    assert!(res.valid);
+    assert!(res.exists);
+    assert!(res.is_dir);
+    assert!(res.is_writable);
+    assert!(res.drive_mounted);
+    assert!(res.error_message.is_none());
+
+    let entries: Vec<_> = fs::read_dir(&existing_sub)
+        .expect("Failed to read existing folder")
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with(".syncify_probe_")
+        })
+        .collect();
+    assert!(
+        entries.is_empty(),
+        "Probe files must be cleaned up in existing directory"
+    );
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn test_validate_nonexistent_directory_under_unwritable_ancestor() {

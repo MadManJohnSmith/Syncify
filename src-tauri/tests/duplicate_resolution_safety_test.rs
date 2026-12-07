@@ -2,9 +2,11 @@
 //!
 //! Validates:
 //! 1. Homonymous songs ("Intro", "Home") by different artists without ISRC are NEVER merged.
-//! 2. Asymmetric pairs (one with ISRC, one without) resolve in favor of the track with ISRC,
+//! 2. Songs by the same artist with identical title and duration within ±2000ms merge correctly.
+//! 3. Asymmetric pairs (one with ISRC, one without) resolve in favor of the track with ISRC,
 //!    inheriting sources, downloads, and highest audio quality tier.
-//! 3. Distinct non-null ISRCs are never merged even with identical titles and artists.
+//! 4. Invalid tracks (duration <= 10s, empty/whitespace title, duration difference > 2000ms) are safely ignored.
+//! 5. Distinct non-null ISRCs are never merged even with identical titles and artists.
 
 use sqlx::sqlite::SqlitePoolOptions;
 use syncify_tauri_lib::commands::auto_resolve_duplicates_inner;
@@ -125,6 +127,76 @@ async fn test_homonymous_tracks_different_artists_never_merge() {
 }
 
 #[tokio::test]
+async fn test_same_artist_same_title_near_duration_merges_successfully() {
+    let pool = setup_test_db().await;
+
+    let artist_id: i64 =
+        sqlx::query_scalar("INSERT INTO artists (name) VALUES ('Adele') RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+    // Two tracks by Adele, same title, duration delta = 500ms <= 2000ms
+    let t1: i64 = sqlx::query_scalar(
+        "INSERT INTO tracks (title, isrc, duration_ms) VALUES ('Rolling in the Deep', NULL, 228000) RETURNING id"
+    ).fetch_one(&pool).await.unwrap();
+
+    let t2: i64 = sqlx::query_scalar(
+        "INSERT INTO tracks (title, isrc, duration_ms) VALUES ('Rolling in the Deep', NULL, 228500) RETURNING id"
+    ).fetch_one(&pool).await.unwrap();
+
+    sqlx::query("INSERT INTO track_artists (track_id, artist_id, role) VALUES (?, ?, 'primary')")
+        .bind(t1)
+        .bind(artist_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO track_artists (track_id, artist_id, role) VALUES (?, ?, 'primary')")
+        .bind(t2)
+        .bind(artist_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let services: Vec<(i64,)> = sqlx::query_as("SELECT id FROM services ORDER BY id LIMIT 2")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    let s1 = services[0].0;
+    let s2 = services[1].0;
+
+    // Track 1 has source on service 1 with quality 50, Track 2 has source on service 2 with quality 100
+    sqlx::query("INSERT INTO track_sources (track_id, service_id, service_track_id, quality_score) VALUES (?, ?, 'src_t1', 50)")
+        .bind(t1).bind(s1).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO track_sources (track_id, service_id, service_track_id, quality_score) VALUES (?, ?, 'src_t2', 100)")
+        .bind(t2).bind(s2).execute(&pool).await.unwrap();
+
+    let res = auto_resolve_duplicates_inner(&pool).await.unwrap();
+    assert_eq!(res.groups_resolved, 1);
+    assert_eq!(res.tracks_removed, 1);
+
+    // Winner should be t2 (quality 100 > 50)
+    let remaining: Vec<i64> =
+        sqlx::query_scalar("SELECT id FROM tracks WHERE title = 'Rolling in the Deep'")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(remaining, vec![t2]);
+
+    // Check that sources were merged into t2
+    let sources_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM track_sources WHERE track_id = ?")
+            .bind(t2)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        sources_count, 2,
+        "Sources from loser track should be merged into winner"
+    );
+}
+
+#[tokio::test]
 async fn test_asymmetric_pair_isrc_wins_and_inherits_enrichment() {
     let pool = setup_test_db().await;
 
@@ -229,6 +301,114 @@ async fn test_asymmetric_pair_isrc_wins_and_inherits_enrichment() {
     assert_eq!(
         sources_count, 2,
         "Both track sources must now be attached to the canonical winner"
+    );
+}
+
+#[tokio::test]
+async fn test_invalid_and_short_entries_ignored() {
+    let pool = setup_test_db().await;
+
+    let artist_id: i64 =
+        sqlx::query_scalar("INSERT INTO artists (name) VALUES ('Short Artist') RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+    // 1. Short tracks (duration <= 10000ms e.g. 5000ms)
+    let t1_short: i64 = sqlx::query_scalar(
+        "INSERT INTO tracks (title, isrc, duration_ms) VALUES ('Short Clip', NULL, 5000) RETURNING id"
+    ).fetch_one(&pool).await.unwrap();
+
+    let t2_short: i64 = sqlx::query_scalar(
+        "INSERT INTO tracks (title, isrc, duration_ms) VALUES ('Short Clip', NULL, 5100) RETURNING id"
+    ).fetch_one(&pool).await.unwrap();
+
+    sqlx::query("INSERT INTO track_artists (track_id, artist_id, role) VALUES (?, ?, 'primary')")
+        .bind(t1_short)
+        .bind(artist_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO track_artists (track_id, artist_id, role) VALUES (?, ?, 'primary')")
+        .bind(t2_short)
+        .bind(artist_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // 2. Empty/whitespace titles
+    let t3_blank: i64 = sqlx::query_scalar(
+        "INSERT INTO tracks (title, isrc, duration_ms) VALUES ('   ', NULL, 150000) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let t4_blank: i64 = sqlx::query_scalar(
+        "INSERT INTO tracks (title, isrc, duration_ms) VALUES ('', NULL, 150500) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    sqlx::query("INSERT INTO track_artists (track_id, artist_id, role) VALUES (?, ?, 'primary')")
+        .bind(t3_blank)
+        .bind(artist_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO track_artists (track_id, artist_id, role) VALUES (?, ?, 'primary')")
+        .bind(t4_blank)
+        .bind(artist_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // 3. Duration difference > 2000ms (e.g. 180000 vs 185000)
+    let t5_diff: i64 = sqlx::query_scalar(
+        "INSERT INTO tracks (title, isrc, duration_ms) VALUES ('Delta Song', NULL, 180000) RETURNING id"
+    ).fetch_one(&pool).await.unwrap();
+
+    let t6_diff: i64 = sqlx::query_scalar(
+        "INSERT INTO tracks (title, isrc, duration_ms) VALUES ('Delta Song', NULL, 185000) RETURNING id"
+    ).fetch_one(&pool).await.unwrap();
+
+    sqlx::query("INSERT INTO track_artists (track_id, artist_id, role) VALUES (?, ?, 'primary')")
+        .bind(t5_diff)
+        .bind(artist_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO track_artists (track_id, artist_id, role) VALUES (?, ?, 'primary')")
+        .bind(t6_diff)
+        .bind(artist_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // 4. Tracks without any artist
+    let _t7_no_art: i64 = sqlx::query_scalar(
+        "INSERT INTO tracks (title, isrc, duration_ms) VALUES ('No Artist Song', NULL, 180000) RETURNING id"
+    ).fetch_one(&pool).await.unwrap();
+
+    let _t8_no_art: i64 = sqlx::query_scalar(
+        "INSERT INTO tracks (title, isrc, duration_ms) VALUES ('No Artist Song', NULL, 180000) RETURNING id"
+    ).fetch_one(&pool).await.unwrap();
+
+    let res = auto_resolve_duplicates_inner(&pool).await.unwrap();
+    assert_eq!(
+        res.groups_resolved, 0,
+        "No invalid tracks should be resolved"
+    );
+    assert_eq!(res.tracks_removed, 0, "No invalid tracks should be removed");
+
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracks")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        count, 8,
+        "All 8 invalid candidate tracks must remain intact"
     );
 }
 

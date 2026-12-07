@@ -2,6 +2,9 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import {
     useGlobalTasks,
     resetGlobalTasks,
+    formatServiceName,
+    parseServiceAndPhase,
+    generateTaskId
 } from '@/composables/useGlobalTasks'
 import { useEventBus, TauriEvents } from '@/composables/useEventBus'
 
@@ -17,6 +20,63 @@ describe('S128A: Global Tasks & Sync Progress Suite', () => {
     afterEach(() => {
         resetGlobalTasks()
         eventBus.offAll()
+    })
+
+    it('2. Evento por fase actualiza barra global (overallProgress)', async () => {
+        const { activeTasks, overallProgress, initEventListeners } = useGlobalTasks()
+        initEventListeners()
+
+        // Phase 1: Favorites started
+        await eventBus.emit(TauriEvents.IMPORT_PROGRESS, {
+            service: 'tidal',
+            status: 'started',
+            current: 0,
+            total: 100,
+            message: 'Fetching favorites...',
+        })
+        expect(overallProgress.value).toBe(0)
+
+        // Phase 1: Progress halfway
+        await eventBus.emit(TauriEvents.IMPORT_PROGRESS, {
+            service: 'tidal',
+            status: 'progress',
+            current: 50,
+            total: 100,
+            message: 'Fetching favorites (50/100)',
+            imported: 45,
+            favorites: 45,
+        })
+
+        expect(overallProgress.value).toBe(50)
+        expect(activeTasks.value[0].importedCount).toBe(45)
+        expect(activeTasks.value[0].favoriteCount).toBe(45)
+
+        // Phase 2: Albums
+        await eventBus.emit(TauriEvents.IMPORT_PROGRESS, {
+            service: 'tidal_albums',
+            status: 'progress',
+            current: 10,
+            total: 20,
+            message: 'Importing albums (10/20)',
+            imported: 55,
+        })
+
+        expect(overallProgress.value).toBe(50)
+        expect(activeTasks.value[0].id).toBe('sync-tidal')
+        expect(activeTasks.value[0].phase).toBe('Albums')
+        expect(activeTasks.value[0].importedCount).toBe(55)
+
+        // Phase 3: Playlists 80%
+        await eventBus.emit(TauriEvents.IMPORT_PROGRESS, {
+            service: 'tidal_playlists',
+            status: 'progress',
+            current: 8,
+            total: 10,
+            message: 'Importing playlists (8/10)',
+        })
+
+        expect(overallProgress.value).toBe(80)
+        expect(activeTasks.value[0].phase).toBe('Playlists')
     })
 
     it('5b. requires_auth=false no se sobreescribe por "401" en el texto del error', async () => {

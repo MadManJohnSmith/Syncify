@@ -939,6 +939,22 @@ mod tests {
     }
 
     #[test]
+    fn test_keychain_write_that_does_not_persist_falls_back_to_file() {
+        // Mismo keyring mentiroso pero con ruta de fallback disponible: debe
+        // persistir ahí en vez de perder la clave.
+        let temp_dir = tempfile::tempdir().expect("tempdir");
+        let fallback = temp_dir.path().join(".crypto_key");
+        let key = resolve_or_create_key_with_persistence(
+            || Err("no key".to_string()),
+            |_| Ok(()),
+            Some(&fallback),
+            true,
+        )
+        .expect("fallback must succeed");
+        assert_eq!(load_fallback_key(&fallback).expect("read back"), key);
+    }
+
+    #[test]
     fn test_existing_key_wins_over_generated_when_store_is_racy() {
         // Si el store dice Ok pero ya hay OTRA clave en el keyring (otro
         // proceso ganó la carrera entre load y store), se conserva la
@@ -963,6 +979,33 @@ mod tests {
         )
         .expect("existing key must be recovered");
         assert_eq!(resolved, existing);
+    }
+
+    // Corre en CI a propósito: este round-trip es la única red que detecta un
+    // backend de keyring NO persistente (con linux-native el store pasaba y
+    // el load fallaba, lo que hacía perder las credenciales en cada arranque).
+    //
+    // Sin D-Bus de sesión (runner de CI, ssh sin sesion gráfica) no hay
+    // keyring: se salta, porque ese caso lo cubre el fallback a archivo
+    // (test_resolve_key_*). La clave es la asymetría: si el STORE tiene éxito y
+    // el LOAD falla, eso ES la regresión y el test debe fallar.
+    #[test]
+    fn test_keychain_roundtrip() {
+        let key = generate_random_key();
+        if let Err(e) = store_key_in_keychain_with_service(&key, "syncify-test", "test-key") {
+            assert!(
+                e.contains("DBus") || e.contains("No such file") || e.contains("Platform"),
+                "unexpected keyring store failure (a broken backend must fail loudly): {}",
+                e
+            );
+            eprintln!("SKIP: no usable keyring in this environment: {}", e);
+            return;
+        }
+        let loaded = load_key_from_keychain_with_service("syncify-test", "test-key")
+            .expect("keyring accepted the write but cannot read it back — non-persistent backend");
+        assert_eq!(key, loaded);
+        // Cleanup: remove test entry from OS keyring
+        let _ = keyring::Entry::new("syncify-test", "test-key").and_then(|e| e.delete_credential());
     }
 
     #[test]
@@ -1058,6 +1101,8 @@ mod tests {
         assert_eq!(key, loaded);
     }
 
+    // ── Persistencia declarada del store (regresión Windows mock store) ──────
+
     #[test]
     fn test_non_persistent_store_generates_and_reuses_fallback_file() {
         let temp_dir = tempfile::tempdir().expect("tempdir");
@@ -1080,6 +1125,18 @@ mod tests {
         )
         .expect("the same fallback key must be reused");
         assert_eq!(first, second, "the key must be stable across resolutions");
+    }
+
+    #[test]
+    fn test_non_persistent_store_without_fallback_path_refuses_to_start() {
+        let err = resolve_or_create_key_with_persistence(
+            || panic!("load must not be called for a non-persistent store"),
+            |_| panic!("store must not be called for a non-persistent store"),
+            None,
+            false,
+        )
+        .expect_err("an ephemeral key must never be used");
+        assert!(err.contains("does not persist"), "{}", err);
     }
 
     /// La migración a keychain solo borra el archivo de fallback cuando la

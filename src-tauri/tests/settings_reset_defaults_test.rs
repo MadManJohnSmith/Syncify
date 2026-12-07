@@ -3,7 +3,7 @@
 //! El reset debe dejar TODAS las superficies tipadas y la KV de ajustes en el
 //! estado exacto de una BD recién migrada, usando la única fuente de defaults
 //! (`settings_defaults`). Los errores se propagan (nada de escrituras
-//! silenciosas).
+//! silenciosas) y las filas fuera de catálogo sobreviven.
 
 use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
 use sqlx::Row;
@@ -390,6 +390,33 @@ async fn reset_restores_fresh_seed_state_in_every_surface() {
     assert_eq!(
         fresh, post_reset,
         "reset must restore the fresh-migrated state"
+    );
+}
+
+#[tokio::test]
+async fn reset_recreates_missing_singleton_rows() {
+    let pool = migrated_pool().await;
+    let fresh = snapshot(&pool).await;
+
+    sqlx::query("DELETE FROM sync_settings")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM metadata_preferences")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM folder_settings")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    reset_all_settings(&pool).await.expect("reset must succeed");
+
+    let post_reset = snapshot(&pool).await;
+    assert_eq!(
+        fresh, post_reset,
+        "reset must recreate and repopulate missing singleton rows"
     );
 }
 

@@ -252,3 +252,81 @@ async fn logout_y_eliminar_borran_el_archivo_y_desactivar_y_archivar_lo_conserva
 
     std::fs::remove_dir_all(&base).ok();
 }
+
+/// Regresión 2026-12-01: «Delete account» no hacía nada visible. El borrado
+/// abría `BEGIN IMMEDIATE` y pedía al pool OTRA conexión para quitar el
+/// perfil; esa conexión esperaba al cerrojo de la propia transacción y fallaba
+/// por busy timeout («database is locked», 30 s en la app), así que el botón
+/// tardaba medio minuto y el archivo del perfil quedaba en disco.
+///
+/// Necesita BD en fichero con WAL y varias conexiones: en `:memory:` con una
+/// sola conexión no hay segundo escritor que choque.
+#[tokio::test]
+async fn eliminar_cuenta_borra_su_perfil_sin_bloquearse_a_si_mismo() {
+    use sqlx::sqlite::SqliteConnectOptions;
+    use std::str::FromStr;
+    use std::time::{Duration, Instant};
+
+    let _ = test_key();
+    let base = temp_base("delete-lock");
+    std::fs::create_dir_all(&base).expect("base temporal");
+    let options =
+        SqliteConnectOptions::from_str(&format!("sqlite://{}", base.join("syncify.db").display()))
+            .expect("opciones")
+            .create_if_missing(true)
+            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
+            .foreign_keys(true)
+            .busy_timeout(Duration::from_secs(3));
+    let pool = SqlitePoolOptions::new()
+        .max_connections(4)
+        .acquire_timeout(Duration::from_secs(10))
+        .connect_with(options)
+        .await
+        .expect("BD en fichero");
+    MIGRATOR.run(&pool).await.expect("BD migrada desde cero");
+
+    let (service_id, account_id) = seed_account(&pool).await;
+    let profile_dir = fake_webview_profile(&base, "sess-del", "del");
+    let archive_path = profile_archive_path(&base.join("profile-archives"), "key-del");
+    archive_attempt_profile(
+        &pool,
+        account_id,
+        service_id,
+        "key-del",
+        &profile_dir,
+        &archive_path,
+    )
+    .await
+    .expect("perfil archivado");
+    assert!(archive_path.is_file());
+
+    let started = Instant::now();
+    syncify_tauri_lib::commands::perform_delete_account(&pool, account_id, false)
+        .await
+        .expect("cuenta eliminada");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "el borrado esperó a su propio cerrojo: {:?}",
+        started.elapsed()
+    );
+    assert!(
+        !archive_path.is_file(),
+        "eliminar borra el archivo del perfil"
+    );
+    let remaining: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM account_profiles WHERE account_id = ?")
+            .bind(account_id)
+            .fetch_one(&pool)
+            .await
+            .expect("filas contadas");
+    assert_eq!(remaining, 0);
+    let accounts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM accounts WHERE id = ?")
+        .bind(account_id)
+        .fetch_one(&pool)
+        .await
+        .expect("cuentas contadas");
+    assert_eq!(accounts, 0);
+
+    pool.close().await;
+    std::fs::remove_dir_all(&base).ok();
+}

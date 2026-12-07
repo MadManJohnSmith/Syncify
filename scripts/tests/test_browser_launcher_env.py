@@ -26,6 +26,14 @@ from services.browser_launcher import _is_bundled_path, scrub_loader_env  # noqa
 # limpiar y los prefijos POSIX nunca matchean.
 @unittest.skipIf(sys.platform.startswith("win"), "AppImage runtime env: Linux release only")
 class IsBundledPathTest(unittest.TestCase):
+    def test_mount_path_is_bundled(self):
+        self.assertTrue(_is_bundled_path("/tmp/.mount_SyncifABCD/usr/lib"))
+        self.assertTrue(_is_bundled_path("/tmp/.mount_SyncifABCD/resources/python"))
+
+    def test_appdir_root_is_bundled(self):
+        with mock.patch.dict(os.environ, {"APPDIR": "/tmp/.mount_SyncifABCD"}):
+            self.assertTrue(_is_bundled_path("/tmp/.mount_SyncifABCD/usr/lib/libssl.so.3"))
+
     def test_system_paths_are_not_bundled(self):
         self.assertFalse(_is_bundled_path("/usr/lib"))
         self.assertFalse(_is_bundled_path("/usr/lib/x86_64-linux-gnu/libssl.so.3"))
@@ -57,6 +65,16 @@ class ScrubLoaderEnvTest(unittest.TestCase):
             scrub_loader_env()
             self.assertEqual(os.environ["LD_LIBRARY_PATH"], "/usr/lib:/opt/otro")
 
+    def test_removes_variable_when_all_entries_are_bundled(self):
+        env = {
+            "APPDIR": "/tmp/.mount_SyncifABCD",
+            "LD_LIBRARY_PATH": "/tmp/.mount_SyncifABCD/usr/lib:/tmp/.mount_SyncifABCD/usr/lib/x86_64-linux-gnu",
+            "LD_PRELOAD": "",
+        }
+        with mock.patch.dict(os.environ, env, clear=False):
+            scrub_loader_env()
+            self.assertNotIn("LD_LIBRARY_PATH", os.environ)
+
     def test_ld_preload_is_space_separated(self):
         env = {
             "APPDIR": "/tmp/.mount_SyncifABCD",
@@ -65,6 +83,25 @@ class ScrubLoaderEnvTest(unittest.TestCase):
         }
         with mock.patch.dict(os.environ, env, clear=False):
             scrub_loader_env()
+            self.assertEqual(os.environ["LD_PRELOAD"], "/usr/lib/fine.so")
+
+    def test_squashfs_root_entries_removed_without_appdir(self):
+        env = {"LD_LIBRARY_PATH": "/home/u/app/squashfs-root/usr/lib:/usr/lib"}
+        with mock.patch.dict(os.environ, env, clear=False):
+            os.environ.pop("APPDIR", None)
+            os.environ.pop("LD_PRELOAD", None)
+            scrub_loader_env()
+            self.assertEqual(os.environ["LD_LIBRARY_PATH"], "/usr/lib")
+
+    def test_noop_when_environment_is_clean(self):
+        env = {
+            "APPDIR": "/tmp/.mount_SyncifABCD",
+            "LD_LIBRARY_PATH": "/usr/lib:/opt/otro",
+            "LD_PRELOAD": "/usr/lib/fine.so",
+        }
+        with mock.patch.dict(os.environ, env, clear=False):
+            scrub_loader_env()
+            self.assertEqual(os.environ["LD_LIBRARY_PATH"], "/usr/lib:/opt/otro")
             self.assertEqual(os.environ["LD_PRELOAD"], "/usr/lib/fine.so")
 
 

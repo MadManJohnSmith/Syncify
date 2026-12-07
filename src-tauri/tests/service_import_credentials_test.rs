@@ -3,9 +3,11 @@
 //! Validates:
 //! 1. `import_service("tidal")` loads credentials dynamically from SQLite `accounts` without SO env vars.
 //! 2. Encrypted credentials (`crypto::encrypt`) are properly decrypted.
-//! 3. User ID can be extracted from JWT payload.
-//! 4. Accounts marked `credentials_invalid = 1` return `RequiresAuth` error.
-//! 5. Fallback to `TIDAL_ACCESS_TOKEN` without `TIDAL_USER_ID` is rejected.
+//! 3. Plaintext credentials work with transparent fallback.
+//! 4. User ID can be extracted from JSON (string/number) or JWT payload.
+//! 5. When no account exists, returns friendly error instead of panicking.
+//! 6. Accounts marked `credentials_invalid = 1` return `RequiresAuth` error.
+//! 7. Fallback to `TIDAL_ACCESS_TOKEN` only works if user ID is configured/extractable (never hardcoded mock).
 
 use sqlx::sqlite::SqlitePoolOptions;
 use std::sync::{Arc, Mutex};
@@ -194,6 +196,73 @@ async fn test_import_service_loads_encrypted_credentials_from_sqlite_accounts() 
         "Authorization header must contain dynamic token: {:?}",
         req.auth_header
     );
+}
+
+#[tokio::test]
+async fn test_import_service_plaintext_credentials_fallback() {
+    let _guard = ENV_LOCK.lock().unwrap();
+
+    std::env::remove_var("TIDAL_ACCESS_TOKEN");
+    std::env::remove_var("TIDAL_USER_ID");
+    std::env::remove_var("TIDAL_COUNTRY_CODE");
+
+    let pool = setup_test_db().await;
+
+    let tidal_svc_id: i64 =
+        sqlx::query_scalar("SELECT id FROM services WHERE LOWER(name) = 'tidal'")
+            .fetch_one(&pool)
+            .await
+            .expect("tidal service must exist");
+
+    // Store plaintext JSON directly
+    let creds_json = serde_json::json!({
+        "access_token": "plaintext_tok_555",
+        "user_id": "plain_user_666",
+        "country_code": "CA"
+    })
+    .to_string();
+
+    sqlx::query(
+        "INSERT INTO accounts (service_id, display_name, credentials_json, credentials_invalid, is_active) \
+         VALUES (?, 'Plaintext User', ?, 0, 1)",
+    )
+    .bind(tidal_svc_id)
+    .bind(creds_json)
+    .execute(&pool)
+    .await
+    .expect("insert account must succeed");
+
+    let empty_favorites = serde_json::json!({
+        "totalNumberOfItems": 0,
+        "items": []
+    })
+    .to_string();
+    let (mock_url, req_log) = spawn_mock_tidal(empty_favorites).await;
+    std::env::set_var("TIDAL_API_BASE_URL", &mock_url);
+
+    let app = create_test_app(pool);
+    let state = app.state::<AppState>();
+
+    let res = import_service("tidal".to_string(), state).await;
+    std::env::remove_var("TIDAL_API_BASE_URL");
+
+    assert!(
+        res.is_ok(),
+        "import_service should succeed: {:?}",
+        res.err()
+    );
+
+    let requests = req_log.lock().unwrap();
+    assert!(!requests.is_empty());
+    assert!(requests[0]
+        .target
+        .contains("/users/plain_user_666/favorites/tracks"));
+    assert!(requests[0].target.contains("countryCode=CA"));
+    assert!(requests[0]
+        .auth_header
+        .as_deref()
+        .unwrap_or("")
+        .contains("Bearer plaintext_tok_555"));
 }
 
 #[tokio::test]

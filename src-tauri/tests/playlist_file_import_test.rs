@@ -267,6 +267,47 @@ async fn test_fixture_csv_with_header_and_quotes() {
 }
 
 #[tokio::test]
+async fn test_fixture_csv_headerless_and_txt() {
+    let pool = create_test_db().await;
+    let (_isrc_id, path_id, _title_artist_id, _title_id) = seed_library(&pool).await;
+
+    // CSV sin cabecera: title,artist.
+    let csv = read_fixture("headerless.csv");
+    let result = import_playlist_from_file_core(&pool, "headerless.csv", &csv, None, None)
+        .await
+        .expect("import must succeed");
+    assert_eq!(result.total_entries, 2);
+    assert_eq!(result.matched_count, 1);
+    assert_eq!(result.playlist_name, "headerless");
+
+    // TXT: una pista por línea, con comentario y ruta de archivo.
+    let txt = read_fixture("sample.txt");
+    let entries = parse_playlist_file("sample.txt", &txt).expect("parse ok");
+    assert_eq!(entries.len(), 4, "3 títulos + 1 ruta (comentario ignorado)");
+    assert_eq!(entries[0].title, "Title Artist Match");
+    assert_eq!(
+        entries[3].file_path.as_deref(),
+        Some("/music/library/real_path_song.mp3")
+    );
+
+    let result = import_playlist_from_file_core(&pool, "sample.txt", &txt, None, None)
+        .await
+        .expect("import must succeed");
+    assert_eq!(
+        result.matched_count, 3,
+        "2 por título(+artista) + 1 por ruta"
+    );
+    let last: (i64,) = sqlx::query_as(
+        "SELECT track_id FROM playlist_tracks WHERE playlist_id = ? ORDER BY position DESC LIMIT 1",
+    )
+    .bind(result.playlist_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(last.0, path_id, "la ruta del txt enlaza via downloads");
+}
+
+#[tokio::test]
 async fn test_import_errors_are_honest() {
     let pool = create_test_db().await;
     seed_library(&pool).await;

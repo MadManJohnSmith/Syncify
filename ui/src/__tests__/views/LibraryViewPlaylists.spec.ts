@@ -116,6 +116,30 @@ describe('LibraryView playlists (#108)', () => {
         document.body.innerHTML = ''
     })
 
+    it('el filtro «en playlist» viaja al servidor y a la URL', async () => {
+        const queries: Record<string, unknown>[] = []
+        mockInvoke((cmd, args) => {
+            if (cmd === 'query_library') {
+                queries.push((args?.query ?? {}) as Record<string, unknown>)
+                return pageWithTrack(createTestTrack({ playlist_count: 2 }))
+            }
+            if (cmd === 'get_playlists') return []
+            return null
+        })
+
+        const { wrapper, router } = await mountLibrary()
+        const pill = wrapper.findAll('button').find((button) => button.text() === 'In Playlist')
+        expect(pill).toBeDefined()
+
+        await pill!.trigger('click')
+        await flushPromises()
+        await flushPromises()
+
+        expect(queries[queries.length - 1].inPlaylists).toBe(true)
+        expect(router.currentRoute.value.query.pl).toBe('1')
+        expect(pill!.text()).toContain('×')
+    })
+
     it('añadir a playlist desde la biblioteca usa el runner idempotente de L05', async () => {
         const commands: string[] = []
         mockInvoke((cmd) => {

@@ -8,8 +8,8 @@
  * vista real se desvía de lo que aquí se exige, gana la vista: corregir el
  * test, no la vista.
  */
-import { describe, it, expect } from 'vitest';
-import { nextTick, ref } from 'vue';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { computed, effectScope, nextTick, ref } from 'vue';
 import { useVirtualWindow } from '@/composables/useVirtualWindow';
 
 interface Row {
@@ -50,7 +50,12 @@ const LIBRARY_BASE = { rowHeight: 56, overscan: 10, scrollThrottleMs: 120 } as c
 const METADATA_CONFIG = { rowHeight: 64, overscan: 5, emptyViewportHeight: 800 } as const;
 const DOWNLOADS_CONFIG = { rowHeight: 60, overscan: 10, initialViewportHeight: 520, emptyViewportHeight: 520 } as const;
 
+afterEach(() => {
+    vi.useRealTimers();
+});
+
 describe('useVirtualWindow — LibraryView (56 px / overscan 10 / footer 48 / throttle 120)', () => {
+
     it('ventana a media lista: scrollTop 1400 recorta 10 filas por lado', () => {
         const items = ref(rows(100));
         const w = useVirtualWindow(items, { ...LIBRARY_BASE });
@@ -75,9 +80,94 @@ describe('useVirtualWindow — LibraryView (56 px / overscan 10 / footer 48 / th
         expect(w.endIndex.value).toBe(30);
         expect(w.visibleItems.value.length).toBe(26);
     });
+
+    it('altura total: 48 px de footer solo mientras no haya más páginas', async () => {
+        const items = ref(rows(100));
+        const hasMore = ref(true);
+        const tracks = ref(rows(100));
+        const w = useVirtualWindow(items, {
+            ...LIBRARY_BASE,
+            footerHeight: () => (!hasMore.value && tracks.value.length > 0 ? 48 : 0),
+        });
+
+        expect(w.totalHeight.value).toBe(100 * 56); // hasMore: sin footer
+        hasMore.value = false;
+        await nextTick();
+        expect(w.totalHeight.value).toBe(100 * 56 + 48); // fin de lista: con footer
+    });
+
+    it('clientHeight 0 conserva la última medición del viewport (sin emptyViewportHeight)', () => {
+        const items = ref(rows(100));
+        const w = useVirtualWindow(items, { ...LIBRARY_BASE });
+        const el = bindScroller(w, { scrollHeight: 5000, clientHeight: 600 });
+
+        scroll(el);
+        expect(w.viewportHeight.value).toBe(600);
+
+        Object.defineProperty(el, 'clientHeight', { value: 0, configurable: true });
+        scroll(el);
+        expect(w.viewportHeight.value).toBe(600); // Library no repone el viewport
+    });
+
+    it('throttle 120 ms: primera medición inmediata y la siguiente por el corte, con scrollBottom medido dentro', () => {
+        vi.useFakeTimers({ now: 1_000_000 });
+        const items = ref(rows(100));
+        const measured: number[] = [];
+        const w = useVirtualWindow(items, { ...LIBRARY_BASE, onScrollMeasured: (sb) => measured.push(sb) });
+        const el = bindScroller(w, { scrollHeight: 2000, clientHeight: 600, scrollTop: 1350 });
+
+        // Primer evento: sin medición previa → leading call inmediata.
+        scroll(el);
+        expect(measured).toEqual([2000 - 1350 - 600]); // 50, bajo el umbral 300 de la vista
+
+        // Ráfaga dentro de la ventana: una sola medición trailing pendiente.
+        el.scrollTop = 1400;
+        scroll(el);
+        el.scrollTop = 1450;
+        scroll(el);
+        expect(measured.length).toBe(1);
+
+        vi.advanceTimersByTime(119);
+        expect(measured.length).toBe(1);
+        vi.advanceTimersByTime(1);
+        expect(measured.length).toBe(2);
+        expect(measured[1]).toBe(2000 - 1450 - 600);
+    });
+
+    it('la posición reactiva se actualiza en cada evento aunque la medición se throttle', () => {
+        vi.useFakeTimers({ now: 1_000_000 });
+        const items = ref(rows(100));
+        const w = useVirtualWindow(items, { ...LIBRARY_BASE, onScrollMeasured: () => {} });
+        const el = bindScroller(w, { scrollHeight: 5000, clientHeight: 800, scrollTop: 0 });
+
+        scroll(el); // leading
+        el.scrollTop = 1400;
+        scroll(el); // dentro del corte
+        expect(w.scrollTop.value).toBe(1400);
+        expect(w.startIndex.value).toBe(15);
+        expect(w.endIndex.value).toBe(50);
+    });
+
+    it('el timer de throttle pendiente muere con el scope (paridad del onUnmounted de LibraryView)', () => {
+        vi.useFakeTimers({ now: 1_000_000 });
+        const items = ref(rows(100));
+        const measured: number[] = [];
+        const scope = effectScope();
+        const w = scope.run(() =>
+            useVirtualWindow(items, { ...LIBRARY_BASE, onScrollMeasured: (sb) => measured.push(sb) })
+        )!;
+        const el = bindScroller(w, { scrollHeight: 2000, clientHeight: 600, scrollTop: 0 });
+
+        scroll(el); // leading
+        scroll(el); // trailing pendiente
+        scope.stop();
+        vi.advanceTimersByTime(500);
+        expect(measured.length).toBe(1); // el trailing se canceló
+    });
 });
 
 describe('useVirtualWindow — MetadataView (64 px / overscan 5 / sin throttle / reset explícito)', () => {
+
     it('clientHeight 0 repone el viewport a 800 (emptyViewportHeight)', () => {
         const items = ref(rows(500));
         const w = useVirtualWindow(items, { ...METADATA_CONFIG });
@@ -115,6 +205,25 @@ describe('useVirtualWindow — MetadataView (64 px / overscan 5 / sin throttle /
 });
 
 describe('useVirtualWindow — DownloadsView (60 px / overscan 10 / viewport 520 / sin reset)', () => {
+
+    it('visibleItems son los mismos objetos del array (R11: sin clonar) y absoluteIndex se adjunta en la vista', () => {
+        const items = ref(rows(1000));
+        const w = useVirtualWindow(items, { ...DOWNLOADS_CONFIG });
+        w.scrollTop.value = 3000;
+
+        // La cola guarda datos planos: el kernel solo recorta, nunca envuelve.
+        expect(w.visibleItems.value[0]).toBe(items.value[40]);
+
+        // Patrón de DownloadsView: mapear la ventana adjuntando absoluteIndex.
+        const visibleQueueItems = w.visibleItems.value.map((item, idx) => ({
+            ...item,
+            absoluteIndex: w.startIndex.value + idx,
+        }));
+        expect(visibleQueueItems.map(i => i.absoluteIndex)).toEqual(
+            Array.from({ length: w.visibleItems.value.length }, (_, i) => 40 + i)
+        );
+    });
+
     it('cambiar la fuente NO resetea el scroll (el reset no es del kernel)', async () => {
         const items = ref(rows(1000));
         const w = useVirtualWindow(items, { ...DOWNLOADS_CONFIG });
@@ -130,7 +239,22 @@ describe('useVirtualWindow — DownloadsView (60 px / overscan 10 / viewport 520
     });
 });
 
+
 describe('useVirtualWindow — L13 (#110): alturas reactivas y filas heterogéneas', () => {
+    it('rowHeight como getter: el grid recalcula altura total y ventana al cambiar de columnas', async () => {
+        const items = ref(rows(30));
+        const rowHeight = ref(286);
+        const w = useVirtualWindow(items, { rowHeight, overscan: 3, initialViewportHeight: 800 });
+
+        expect(w.totalHeight.value).toBe(30 * 286);
+        expect(w.endIndex.value).toBe(Math.ceil(800 / 286) + 3);
+
+        rowHeight.value = 180; // más columnas → filas más bajas
+        await nextTick();
+        expect(w.totalHeight.value).toBe(30 * 180);
+        expect(w.endIndex.value).toBe(Math.ceil(800 / 180) + 3);
+    });
+
     it('rowHeightFor: cabeceras de 64 px y pistas de 52 px con prefijos acumulados', () => {
         const items = ref([
             { kind: 'header' }, { kind: 'track' }, { kind: 'track' }, { kind: 'header' },
@@ -151,5 +275,36 @@ describe('useVirtualWindow — L13 (#110): alturas reactivas y filas heterogéne
         expect(w.endIndex.value).toBe(4);   // fila 3 cruza 200 → entra completa
         expect(w.offsetY.value).toBe(64);
         expect(w.visibleItems.value.map(item => item.kind)).toEqual(['track', 'track', 'header']);
+    });
+
+    it('rowHeightFor con overscan recorta por ambos lados y no baja de 0', () => {
+        const items = ref(rows(10));
+        const w = useVirtualWindow(items, {
+            rowHeight: 50,
+            rowHeightFor: () => 50,
+            overscan: 2,
+            initialViewportHeight: 100,
+        });
+
+        w.scrollTop.value = 250;
+        expect(w.startIndex.value).toBe(3); // floor(250/50)=5, -2
+        expect(w.endIndex.value).toBe(10);  // indexAt(350)=7 → +1 +2 (tope 10)
+        expect(w.offsetY.value).toBe(150);
+    });
+
+    it('rowHeightFor con footer reactivo mantiene la altura total de la vista agrupada', async () => {
+        const items = ref([{ kind: 'header' }, { kind: 'track' }]);
+        const hasMore = ref(true);
+        const w = useVirtualWindow(items, {
+            rowHeight: 52,
+            rowHeightFor: (index) => (index === 0 ? 64 : 52),
+            overscan: 0,
+            footerHeight: () => (hasMore.value ? 0 : 48),
+        });
+
+        expect(w.totalHeight.value).toBe(116);
+        hasMore.value = false;
+        await nextTick();
+        expect(w.totalHeight.value).toBe(164);
     });
 });

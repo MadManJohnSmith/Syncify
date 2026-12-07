@@ -2332,6 +2332,27 @@ mod batch_queue_tests {
         assert!(!result.cancelled);
         assert_eq!(events.lock().unwrap().last().unwrap().0, "completed");
     }
+
+    /// A second start while one run is active is rejected and leaves the active
+    /// run's cancel request untouched.
+    #[tokio::test]
+    async fn a_concurrent_second_run_is_rejected_without_touching_cancel() {
+        let state = BatchRunState::new();
+        let run = state.try_start(41).expect("first run starts");
+        state.request_cancel(run.run_id());
+
+        let err = match state.try_start(42) {
+            Ok(_) => panic!("a second concurrent run must be rejected"),
+            Err(err) => err,
+        };
+
+        assert!(err.contains("en curso"));
+        assert!(BatchCancel {
+            request: &state.cancel_request,
+            run_id: run.run_id(),
+        }
+        .is_requested());
+    }
 }
 
 // ==============================================
@@ -2492,6 +2513,35 @@ mod lyrics_commands_tests {
     use syncify_lyrics_domain::{
         LyricsLineDomain, LyricsResolution, LyricsSyncType, ResolutionStatus,
     };
+
+    #[tokio::test]
+    async fn source_preferences_survive_pool_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lyrics-policy.sqlite");
+        let url = format!("sqlite://{}?mode=rwc", path.display());
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect(&url)
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE lyrics_provider_settings (provider_id TEXT, enabled INTEGER, priority INTEGER)")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO lyrics_provider_settings VALUES ('lrclib_plain', 0, 2), ('spotify_color', 1, 1)")
+            .execute(&pool).await.unwrap();
+        let config = load_lyrics_engine_config(&pool).await;
+        assert_eq!(config.sources.len(), 2);
+        assert_eq!(config.sources[0].provider_id, "spotify_color");
+        drop(pool);
+        let reopened = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect(&url)
+            .await
+            .unwrap();
+        let config = load_lyrics_engine_config(&reopened).await;
+        assert_eq!(config.sources.len(), 2);
+        assert!(!config.sources[1].enabled);
+        assert_eq!(config.sources[0].priority, 1);
+    }
 
     async fn setup_test_lyrics_db() -> sqlx::SqlitePool {
         let pool = SqlitePoolOptions::new()
@@ -3353,6 +3403,8 @@ mod ly07_deletion_mark_routes_tests {
         candidates.sort_unstable();
         assert_eq!(candidates, vec![1, 3, 5, 6]);
     }
+
+    // ---- Ruta 4: re-fetch karaoke ------------------------------------------
 }
 
 // ==============================================
@@ -4751,5 +4803,37 @@ mod lyrics_source_credentials_tests {
             before, after,
             "stored ciphertext must survive the round-trip"
         );
+    }
+
+    #[tokio::test]
+    async fn clear_removes_the_stored_credential() {
+        init_test_crypto();
+        let pool = memory_pool().await;
+        perform_save_lyrics_source_credential(
+            &pool,
+            "musixmatch_richsync",
+            "mxm_user_token_abcdef",
+        )
+        .await
+        .expect("save");
+
+        let status = perform_clear_lyrics_source_credential(&pool, "musixmatch_richsync")
+            .await
+            .expect("clear");
+
+        assert_eq!(status.setting_key, "lyrics_source_musixmatch_usertoken");
+        assert!(!status.credential_required);
+        let row: Option<String> = sqlx::query_scalar(
+            "SELECT value FROM settings WHERE key = 'lyrics_source_musixmatch_usertoken'",
+        )
+        .fetch_optional(&pool)
+        .await
+        .unwrap();
+        assert!(row.is_none());
+        let env_present = std::env::var("MUSIXMATCH_USER_TOKEN")
+            .map(|value| !value.trim().is_empty())
+            .unwrap_or(false);
+        assert_eq!(status.source, if env_present { "env" } else { "none" });
+        assert_ne!(status.masked.as_deref(), Some("mxm_user_token_abcdef"));
     }
 }

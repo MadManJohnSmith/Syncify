@@ -548,6 +548,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn account_without_streaming_right_creates_nothing() {
+        let pool = db().await;
+        let account_id = account(&pool, 8, 0).await;
+
+        let error = perform_create_catalog_download_job(&pool, &request(Some(account_id)))
+            .await
+            .unwrap_err();
+
+        assert!(error.starts_with("NotEntitled:"), "typed error: {error}");
+        let tracks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracks")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let jobs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM download_jobs")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!((tracks, jobs), (0, 0));
+    }
+
+    #[tokio::test]
     async fn account_without_current_subscription_creates_nothing() {
         let pool = db().await;
         let account_id = account(&pool, 12, 1).await;
@@ -572,6 +593,33 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.starts_with("NoAccount:"), "typed error: {error}");
+        let jobs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM download_jobs")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(jobs, 0);
+    }
+
+    #[tokio::test]
+    async fn provider_without_download_capacity_creates_nothing() {
+        let pool = db().await;
+        let account_id = account(&pool, 11, 1).await;
+        // spotify is seeded with `supports_download = 0`.
+        let spotify: i64 = sqlx::query_scalar("SELECT id FROM services WHERE name = 'spotify'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+        let mut request = request(Some(account_id));
+        request.service_id = spotify;
+        let error = perform_create_catalog_download_job(&pool, &request)
+            .await
+            .unwrap_err();
+
+        assert!(
+            error.starts_with("ProviderDoesNotSupportDownload:"),
+            "typed error: {error}"
+        );
         let jobs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM download_jobs")
             .fetch_one(&pool)
             .await
@@ -605,5 +653,34 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(skipped, 1);
+    }
+
+    #[tokio::test]
+    async fn reconnecting_account_and_unknown_provider_are_typed_errors() {
+        let pool = db().await;
+        let account_id = account(&pool, 10, 1).await;
+        sqlx::query("UPDATE accounts SET credentials_invalid = 1 WHERE id = ?")
+            .bind(account_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let error = perform_create_catalog_download_job(&pool, &request(Some(account_id)))
+            .await
+            .unwrap_err();
+        assert!(
+            error.starts_with("AccountReconnectRequired:"),
+            "typed error: {error}"
+        );
+
+        let mut unknown = request(Some(account_id));
+        unknown.service_id = 99;
+        let error = perform_create_catalog_download_job(&pool, &unknown)
+            .await
+            .unwrap_err();
+        assert!(
+            error.starts_with("UnknownProvider:"),
+            "typed error: {error}"
+        );
     }
 }

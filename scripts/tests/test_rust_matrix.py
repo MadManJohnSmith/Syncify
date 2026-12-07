@@ -82,6 +82,16 @@ class RustMatrixCLITest(unittest.TestCase):
         )
         self._assert_legs(proc, [UBUNTU])
 
+    def test_push_to_any_other_branch_runs_ubuntu_only(self):
+        proc = self._run(event_name="push", ref="refs/heads/wave/ola-0-batch-4")
+        self._assert_legs(proc, [UBUNTU])
+
+    def test_workflow_dispatch_runs_ubuntu_only(self):
+        # Sin base_ref ni ref de main: el fallo seguro es la pata barata, que
+        # no produce un check requerido de mas ni de menos en main.
+        proc = self._run(event_name="workflow_dispatch", ref="refs/heads/main")
+        self._assert_legs(proc, [UBUNTU])
+
     # ── serializacion y $GITHUB_OUTPUT ─────────────────────────────────
 
     def test_github_output_file_receives_the_same_line(self):

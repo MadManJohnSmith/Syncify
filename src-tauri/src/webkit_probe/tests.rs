@@ -2,9 +2,12 @@
 
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
+use std::process::Stdio;
+use std::time::Duration;
 
 use tempfile::TempDir;
 
+use super::child_request_from_args;
 use super::environment::{
     fingerprint_display, fingerprint_wayland_display, select_backend, EnvironmentFingerprint,
 };
@@ -13,10 +16,10 @@ use super::policy::{
     RenderingRoute, COMPATIBLE_ARG, COMPOSITION_MODE_ARG,
 };
 use super::report::{assess, Backend, FrameAssessment, ProbeEvidence, Verdict};
-use super::supervisor::Supervision;
+use super::supervisor::{supervise, Supervision};
 use super::{
-    changed_pixels, child_working_dir, configure_child_environment, evidence_assessment,
-    pixel_stats, supervision_failure,
+    changed_pixels, child_working_dir, configure_child_environment, diagnostics_from_bytes,
+    evidence_assessment, parse_evidence_bytes, pixel_stats, supervision_failure,
 };
 use crate::cmd_utils::create_tokio_command;
 
@@ -249,6 +252,23 @@ fn x11_threshold_requires_marker_in_both_captures_and_meaningful_change() {
 }
 
 #[test]
+fn black_x11_capture_is_inconclusive_without_a_compatible_control() {
+    let mut value = evidence();
+    value.window.available = true;
+    value.window.capture_supported = true;
+    value.window.width = 480;
+    value.window.height = 360;
+    value.window.max_channel = 0;
+    value.window.changed_px = Some(0);
+    value.snapshot.available = true;
+    value.snapshot.red_px = 3600;
+
+    let assessment = assess(&value);
+    assert_eq!(assessment.verdict, Verdict::Inconclusive);
+    assert_eq!(assessment.frame, FrameAssessment::SuspectedBlack);
+}
+
+#[test]
 fn wayland_black_capture_is_paint_without_pixel_proof() {
     let mut value = evidence();
     value.requested_backend = Backend::Wayland;
@@ -311,6 +331,125 @@ fn changed_pixels_respects_stride_and_dimensions() {
     assert_eq!(changed_pixels(&first, &second, 2, 1, 4, 4, 8, 8), Some(1));
     assert_eq!(changed_pixels(&first, &second, 3, 1, 4, 4, 8, 8), None);
     assert_eq!(changed_pixels(&first, &second, 2, 1, 4, 3, 8, 8), None);
+}
+
+#[test]
+fn child_request_parser_rejects_missing_or_invalid_backend() {
+    let request = child_request_from_args([
+        "--syncify-webkit-probe-child".into(),
+        "/tmp/result.json".into(),
+        "x11".into(),
+    ]);
+    let request = request.expect("flag present").expect("valid request");
+    assert_eq!(request.result_path, PathBuf::from("/tmp/result.json"));
+    assert_eq!(request.backend, Backend::X11);
+    assert!(child_request_from_args(std::iter::empty::<OsString>()).is_none());
+    assert!(child_request_from_args(["--syncify-webkit-probe-child".into()]).is_some());
+}
+
+#[test]
+fn malformed_or_truncated_evidence_is_rejected() {
+    assert!(parse_evidence_bytes(b"{\"schema_version\":1").is_none());
+    assert!(parse_evidence_bytes(b"{}").is_none());
+    let valid = serde_json::to_vec(&x11_pixels()).unwrap();
+    assert!(parse_evidence_bytes(&valid).is_some());
+}
+
+#[tokio::test]
+async fn supervisor_waits_for_a_fast_child_and_reports_success() {
+    let mut command = create_tokio_command("/bin/sh");
+    command.args(["-c", "exit 0"]);
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let outcome = supervise(command, Duration::from_secs(2), Duration::from_millis(100)).await;
+    assert_eq!(outcome.exit_code, Some(0));
+    assert!(!outcome.timed_out);
+    assert!(!outcome.kill_escalated);
+    assert!(outcome.spawn_error.is_none());
+}
+
+#[tokio::test]
+async fn supervisor_terms_a_graceful_child_but_still_reports_timeout() {
+    let mut command = create_tokio_command("/bin/sh");
+    command.args(["-c", "trap 'exit 0' TERM; while :; do sleep 0.05; done"]);
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let outcome = supervise(command, Duration::from_millis(80), Duration::from_secs(1)).await;
+    assert!(outcome.timed_out);
+    assert!(!outcome.kill_escalated);
+}
+
+#[tokio::test]
+async fn supervisor_kills_a_term_resistant_process_group() {
+    let temp = TempDir::new().unwrap();
+    let pid_file = temp.path().join("pid");
+    let descendant_file = temp.path().join("descendant-pid");
+    let mut command = create_tokio_command("/bin/sh");
+    command.args([
+        "-c",
+        "trap '' TERM; echo $$ > \"$1\"; sleep 30 & echo $! > \"$2\"; wait",
+        "probe-test",
+    ]);
+    command.arg(&pid_file).arg(&descendant_file);
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    let outcome = supervise(
+        command,
+        Duration::from_millis(120),
+        Duration::from_millis(120),
+    )
+    .await;
+    assert!(outcome.timed_out);
+    assert!(outcome.kill_escalated);
+    assert_eq!(outcome.signal, Some(libc::SIGKILL));
+
+    let leader: i32 = std::fs::read_to_string(pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let descendant: i32 = std::fs::read_to_string(descendant_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    for pid in [leader, descendant] {
+        for _ in 0..100 {
+            let state = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .ok()
+                .and_then(|stat| stat.rsplit(") ").next().map(|tail| tail.chars().next()));
+            if !matches!(state, Some(Some('R' | 'S' | 'D'))) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let state = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok()
+            .and_then(|stat| stat.rsplit(") ").next().map(|tail| tail.chars().next()));
+        assert!(
+            !matches!(state, Some(Some('R' | 'S' | 'D'))),
+            "el proceso {pid} del grupo colgado debe estar muerto o zombi"
+        );
+    }
+    assert!(
+        unsafe { libc::kill(leader, 0) } == -1,
+        "Tokio debe haber reapado al líder"
+    );
+}
+
+#[tokio::test]
+async fn supervisor_reports_spawn_failure_without_panicking() {
+    let command = create_tokio_command("/definitely/missing/syncify-probe");
+    let outcome = supervise(command, Duration::from_secs(1), Duration::from_millis(10)).await;
+    assert!(outcome.spawn_error.is_some());
+    assert!(!outcome.timed_out);
 }
 
 fn policy_input<'a>(
@@ -551,6 +690,22 @@ fn probe_child_keeps_the_parent_working_directory() {
     assert_eq!(
         child_working_dir(Some(appdir_usr.clone()), &workspace),
         appdir_usr
+    );
+}
+
+#[test]
+fn probe_child_falls_back_to_the_workspace_without_a_parent_directory() {
+    let workspace = PathBuf::from("/run/user/1000/syncify-webkit-probe-1");
+    assert_eq!(child_working_dir(None, &workspace), workspace);
+}
+
+#[test]
+fn a_webkit_subprocess_that_cannot_spawn_is_named_in_the_diagnostics() {
+    let stderr = "** (syncify-tauri:34820): ERROR **: 18:27:55.167: Unable to spawn a new child process: \
+Failed to spawn child process \u{201c}././/lib/webkit2gtk-4.1/WebKitNetworkProcess\u{201d} (No such file or directory)";
+    assert_eq!(
+        diagnostics_from_bytes(stderr.as_bytes()),
+        vec!["webkit-subprocess-spawn-failed".to_string()]
     );
 }
 

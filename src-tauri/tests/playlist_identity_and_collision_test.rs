@@ -4,9 +4,10 @@
 //! 1. `upsert_playlist_and_source` prioritizes remote identity `(account_id, service_playlist_id)` over name.
 //! 2. Two playlists with the same name but different `service_playlist_id` create distinct playlists in DB.
 //! 3. Re-importing a playlist with the same `service_playlist_id` reuses and updates the existing playlist.
-//! 4. Migration 0075 cleanly decouples existing colliding playlists, updates `playlist_sources.playlist_id`,
+//! 4. Empty/null `service_playlist_id` falls back to name matching (for manual local playlists).
+//! 5. Migration 0075 cleanly decouples existing colliding playlists, updates `playlist_sources.playlist_id`,
 //!    and enforces recurrence prevention via SQLite triggers.
-//! 5. Database integrity: `PRAGMA foreign_key_check` and `PRAGMA integrity_check` pass with 0 errors.
+//! 6. Database integrity: `PRAGMA foreign_key_check` and `PRAGMA integrity_check` pass with 0 errors.
 
 use sqlx::sqlite::SqlitePoolOptions;
 use syncify_tauri_lib::commands::upsert_playlist_and_source;
@@ -201,6 +202,61 @@ async fn test_same_service_playlist_id_reuses_and_updates() {
         .await
         .unwrap();
     assert_eq!(count, 1);
+}
+
+#[tokio::test]
+async fn test_empty_service_playlist_id_falls_back_to_name_matching() {
+    let pool = setup_fresh_test_db().await;
+    let account_id = create_test_account(&pool, "spotify").await;
+
+    // 1. Local manual playlist (empty service_playlist_id)
+    let pid1 = upsert_playlist_and_source(
+        &pool,
+        account_id,
+        "",
+        "My Roadtrip Jams",
+        Some("Local custom playlist"),
+        None,
+        0,
+        0,
+        None,
+        10,
+    )
+    .await
+    .expect("First manual upsert must succeed")
+    .expect("Upsert returned None (tombstoned)");
+
+    // 2. Second upsert with same name (differing case/whitespace) and empty service_playlist_id
+    let pid2 = upsert_playlist_and_source(
+        &pool,
+        account_id,
+        "   ",
+        "  my roadtrip jams  ",
+        Some("Updated local description"),
+        None,
+        0,
+        0,
+        None,
+        12,
+    )
+    .await
+    .expect("Second manual upsert must succeed")
+    .expect("Upsert returned None (tombstoned)");
+
+    assert_eq!(
+        pid1, pid2,
+        "Empty service_playlist_id must fall back to name matching and reuse playlist ID"
+    );
+
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM playlists WHERE account_id = ?")
+        .bind(account_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        count, 1,
+        "Only one playlist row should exist for manual playlist"
+    );
 }
 
 #[tokio::test]

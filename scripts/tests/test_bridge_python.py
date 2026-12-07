@@ -65,6 +65,16 @@ class PythonExecutableTests(unittest.TestCase):
             with self.subTest(candidate=candidate):
                 self.assertFalse(bridge_python.is_interpreter(candidate))
 
+    def test_no_interpreter_anywhere_is_an_explicit_error(self):
+        """Failing loudly beats launching the wrong binary."""
+        with patch.object(bridge_python.sys, "executable", "/nonexistent/python3"), \
+             patch.object(bridge_python.shutil, "which", return_value=None), \
+             patch.object(bridge_python.Path, "is_file", return_value=False):
+            with self.assertRaises(RuntimeError) as ctx:
+                bridge_python.python_executable()
+
+        self.assertIn("no Python interpreter available", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

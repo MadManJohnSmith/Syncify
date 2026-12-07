@@ -781,4 +781,104 @@ mod tests {
             integrity
         );
     }
+
+    #[tokio::test]
+    async fn test_m4a_is_measured_but_never_trimmed() {
+        if !ffmpeg_available() {
+            eprintln!("ffmpeg not available; skipping M4A detection-only test");
+            return;
+        }
+        let fixture = generate_audio_with_silence_tails("m4a", "m4a", 3.5, 5.0, 3.5);
+        let path = fixture.path.clone();
+
+        let sha_before = sha256_hex(&path);
+        let report = SilenceTrimmer::process_file(&path)
+            .await
+            .expect("process_file");
+
+        assert!(!report.trimmed, "M4A must never be trimmed in this scope");
+        assert!(
+            report
+                .skipped_reason
+                .as_deref()
+                .unwrap_or_default()
+                .starts_with("trim_not_supported_for_container"),
+            "unexpected skip reason: {:?}",
+            report
+        );
+        // Detection still reports the metrics honestly.
+        assert!(
+            report.lead_in_ms_detected.unwrap_or(0) > 2000,
+            "lead-in metric missing: {:?}",
+            report
+        );
+        assert!(
+            report.lead_out_ms_detected.unwrap_or(0) > 2000,
+            "lead-out metric missing: {:?}",
+            report
+        );
+        assert_eq!(
+            sha_before,
+            sha256_hex(&path),
+            "M4A bytes must stay untouched"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_gapless_album_exemption_suppresses_trim() {
+        if !ffmpeg_available() {
+            eprintln!("ffmpeg not available; skipping gapless exemption test");
+            return;
+        }
+        let fixture = generate_audio_with_silence_tails("gapless", "flac", 3.5, 5.0, 3.5);
+        let path = fixture.path.clone();
+        set_test_tags(&path);
+
+        let sha_before = sha256_hex(&path);
+        let report = SilenceTrimmer::process_file_with_config(
+            &path,
+            &SilenceTrimConfig::default(),
+            true, // explicit gapless flag
+        )
+        .await
+        .expect("process_file_with_config");
+
+        assert!(!report.trimmed);
+        assert_eq!(
+            report.skipped_reason.as_deref(),
+            Some("gapless_album_exempt")
+        );
+        assert_eq!(report.lead_in_ms_detected, Some(3500));
+        assert_eq!(
+            sha_before,
+            sha256_hex(&path),
+            "gapless-exempt file must stay untouched"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_processing_is_idempotent_on_already_trimmed_file() {
+        if !ffmpeg_available() {
+            eprintln!("ffmpeg not available; skipping idempotency test");
+            return;
+        }
+        let fixture = generate_audio_with_silence_tails("idem", "flac", 3.5, 5.0, 3.5);
+        let path = fixture.path.clone();
+
+        let first = SilenceTrimmer::process_file(&path)
+            .await
+            .expect("first pass");
+        assert!(first.trimmed);
+        let sha_after_first = sha256_hex(&path);
+
+        let second = SilenceTrimmer::process_file(&path)
+            .await
+            .expect("second pass");
+        assert!(!second.trimmed, "second pass must be a no-op");
+        assert_eq!(
+            sha_after_first,
+            sha256_hex(&path),
+            "second pass modified the file"
+        );
+    }
 }

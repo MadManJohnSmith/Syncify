@@ -119,6 +119,101 @@ async fn test_get_dashboard_stats_empty_and_populated() {
 }
 
 #[tokio::test]
+async fn test_dashboard_services_breakdown() {
+    let db = create_test_db().await;
+
+    let t1: i64 = sqlx::query_scalar("INSERT INTO tracks (title) VALUES ('Song 1') RETURNING id")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    let t2: i64 = sqlx::query_scalar("INSERT INTO tracks (title) VALUES ('Song 2') RETURNING id")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+
+    sqlx::query(
+        "INSERT INTO track_sources (track_id, service_id, service_track_id) VALUES (?, 1, 'sp_1')",
+    )
+    .bind(t1)
+    .execute(&db)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO track_sources (track_id, service_id, service_track_id) VALUES (?, 3, 'td_2')",
+    )
+    .bind(t2)
+    .execute(&db)
+    .await
+    .unwrap();
+
+    let app = create_test_app(db);
+    let stats = get_dashboard_stats(app.state::<AppState>())
+        .await
+        .expect("get_dashboard_stats should succeed");
+
+    let sp_item = stats.services.iter().find(|s| s.service_name == "spotify");
+    assert!(
+        sp_item.is_some(),
+        "Spotify must be present in services breakdown"
+    );
+    assert_eq!(sp_item.unwrap().track_count, 1);
+
+    let td_item = stats.services.iter().find(|s| s.service_name == "tidal");
+    assert!(
+        td_item.is_some(),
+        "Tidal must be present in services breakdown"
+    );
+    assert_eq!(td_item.unwrap().track_count, 1);
+}
+
+#[tokio::test]
+async fn test_dashboard_quality_distribution() {
+    let db = create_test_db().await;
+
+    let t1: i64 =
+        sqlx::query_scalar("INSERT INTO tracks (title) VALUES ('FLAC Track') RETURNING id")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    let t2: i64 =
+        sqlx::query_scalar("INSERT INTO tracks (title) VALUES ('MP3 Track') RETURNING id")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+
+    sqlx::query("INSERT INTO downloads (track_id, source_service_id, file_path, file_format) VALUES (?, 3, '/path/1.flac', 'FLAC')")
+        .bind(t1).execute(&db).await.unwrap();
+    sqlx::query("INSERT INTO downloads (track_id, source_service_id, file_path, file_format) VALUES (?, 1, '/path/2.mp3', 'MP3')")
+        .bind(t2).execute(&db).await.unwrap();
+
+    let app = create_test_app(db);
+    let stats = get_dashboard_stats(app.state::<AppState>())
+        .await
+        .expect("get_dashboard_stats should succeed");
+
+    assert_eq!(stats.total_downloads, 2);
+    let flac_entry = stats
+        .quality_distribution
+        .iter()
+        .find(|q| q.quality.to_uppercase() == "FLAC");
+    assert!(
+        flac_entry.is_some(),
+        "FLAC quality must be present in distribution"
+    );
+    assert_eq!(flac_entry.unwrap().count, 1);
+
+    let mp3_entry = stats
+        .quality_distribution
+        .iter()
+        .find(|q| q.quality.to_uppercase() == "MP3");
+    assert!(
+        mp3_entry.is_some(),
+        "MP3 quality must be present in distribution"
+    );
+    assert_eq!(mp3_entry.unwrap().count, 1);
+}
+
+#[tokio::test]
 async fn test_dashboard_stats_propagates_sql_errors_instead_of_zeroes() {
     let db = create_test_db().await;
     let app = create_test_app(db.clone());
@@ -211,4 +306,67 @@ async fn test_batch_health_flags_invalid_download_path() {
     );
 
     let _ = std::fs::remove_file(&file_path);
+}
+
+#[tokio::test]
+async fn test_batch_health_names_configured_path_when_resolution_fails() {
+    let db = create_test_db().await;
+    let worker_state = DownloadWorkerState::new(2);
+
+    let configured = tempfile::tempdir().expect("temp dir must be creatable");
+    sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES ('dl_download_path', ?)")
+        .bind(configured.path().to_string_lossy().to_string())
+        .execute(&db)
+        .await
+        .expect("seeding settings must succeed");
+
+    // Without `folder_settings` the canonical resolution fails, and the report must
+    // name the configured path instead of vouching for the default one.
+    sqlx::query("DROP TABLE folder_settings")
+        .execute(&db)
+        .await
+        .expect("dropping folder_settings must succeed");
+
+    let report = perform_batch_health_check(&db, None, Some(&worker_state))
+        .await
+        .expect("perform_batch_health_check should succeed");
+
+    assert_eq!(
+        report.effective_download_path,
+        configured.path().to_string_lossy().to_string(),
+        "the report must name the configured path that failed to resolve"
+    );
+    assert!(
+        !report.healthy,
+        "an unresolved download path must not be reported as healthy"
+    );
+    assert!(
+        report
+            .issues
+            .iter()
+            .any(|issue| issue.contains("could not be resolved")),
+        "issues must record the resolution failure, got: {:?}",
+        report.issues
+    );
+}
+
+#[tokio::test]
+async fn test_batch_health_ignores_hidden_files_in_staging() {
+    let db = create_test_db().await;
+    let worker_state = DownloadWorkerState::new(2);
+
+    let staging = tempfile::tempdir().expect("temp dir must be creatable");
+    std::fs::write(staging.path().join(".nomedia"), b"").expect(".nomedia must be writable");
+    std::fs::write(staging.path().join("partial.flac"), &[0u8; 2048])
+        .expect("file must be writable");
+
+    let report = perform_batch_health_check(&db, Some(staging.path()), Some(&worker_state))
+        .await
+        .expect("perform_batch_health_check should succeed");
+
+    assert_eq!(
+        report.staging_orphans_count, 1,
+        "only the real leftover file counts as an orphan"
+    );
+    assert_eq!(report.staging_orphans_bytes, 2048);
 }

@@ -615,6 +615,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn characterization_two_and_twelve_tracks_fetch_once_per_track() {
+        let client = Client::new();
+        let staging = tempfile::tempdir().unwrap();
+        for tracks in [2usize, 12] {
+            let server = start_server(tracks).await;
+            let url = format!("{}/album/cover.jpg", server.base);
+            let started = std::time::Instant::now();
+            let mut tasks = JoinSet::new();
+            for _ in 0..tracks {
+                let client = client.clone();
+                let url = url.clone();
+                tasks.spawn(async move { fetch_cover(&client, &url, None, None).await.unwrap() });
+            }
+            let mut delivered = 0usize;
+            while let Some(result) = tasks.join_next().await {
+                let cover = result.unwrap();
+                assert_eq!(cover.bytes.as_ref(), COVER);
+                assert!(!cover.cache_hit);
+                let path = staging
+                    .path()
+                    .join(format!("{tracks}-{delivered}.cover.jpg"));
+                tokio::fs::write(&path, cover.bytes.as_ref()).await.unwrap();
+                assert_eq!(tokio::fs::read(&path).await.unwrap(), COVER);
+                delivered += 1;
+            }
+            assert_eq!(delivered, tracks);
+            assert_eq!(server.requests.load(Ordering::SeqCst), tracks);
+            println!(
+                "DLX-05 baseline tracks={tracks} requests={} network_bytes={} delivered_bytes={} elapsed_ms={}",
+                server.requests.load(Ordering::SeqCst),
+                tracks * COVER.len(),
+                delivered * COVER.len(),
+                started.elapsed().as_millis()
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn different_access_contexts_editions_and_urls_never_share() {
         let server = start_server(5).await;
         let cache = CoverCache::new();
@@ -661,6 +699,64 @@ mod tests {
             assert_eq!(cover.bytes.as_ref(), COVER);
             assert!(!cover.cache_hit);
         }
+        assert_eq!(server.requests.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn canonical_url_ignores_fragment_and_reuses_immutable_bytes() {
+        let server = start_server(1).await;
+        let url = format!("{}/album.png", server.base);
+        let cache = CoverCache::new();
+        let client = Client::new();
+        let identity = CoverIdentity::new("test", 7, "album-1").unwrap();
+        let first = cache
+            .fetch(&client, &format!("{url}#first"), Some(&identity), None)
+            .await
+            .unwrap();
+        let second = cache
+            .fetch(&client, &format!("{url}#second"), Some(&identity), None)
+            .await
+            .unwrap();
+        assert!(!first.cache_hit);
+        assert!(second.cache_hit);
+        assert!(Arc::ptr_eq(&first.bytes, &second.bytes));
+        assert_eq!(server.requests.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn http_failure_is_not_cached() {
+        let server = start_server_with(2, Duration::ZERO, vec![(503, b""), (200, COVER)]).await;
+        let url = format!("{}/album.png", server.base);
+        let cache = CoverCache::new();
+        let client = Client::new();
+        let identity = CoverIdentity::new("test", 7, "album-1").unwrap();
+        let first = cache.fetch(&client, &url, Some(&identity), None).await;
+        assert!(matches!(first, Err(CoverError::Http(status)) if status.as_u16() == 503));
+        let second = cache
+            .fetch(&client, &url, Some(&identity), None)
+            .await
+            .unwrap();
+        assert_eq!(second.bytes.as_ref(), COVER);
+        assert!(!second.cache_hit);
+        assert_eq!(server.requests.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn empty_payload_is_not_cached() {
+        let server = start_server_with(2, Duration::ZERO, vec![(200, b""), (200, COVER)]).await;
+        let url = format!("{}/album.png", server.base);
+        let cache = CoverCache::new();
+        let client = Client::new();
+        let identity = CoverIdentity::new("test", 7, "album-1").unwrap();
+        assert!(matches!(
+            cache.fetch(&client, &url, Some(&identity), None).await,
+            Err(CoverError::Empty)
+        ));
+        let second = cache
+            .fetch(&client, &url, Some(&identity), None)
+            .await
+            .unwrap();
+        assert_eq!(second.bytes.as_ref(), COVER);
         assert_eq!(server.requests.load(Ordering::SeqCst), 2);
     }
 
@@ -743,5 +839,27 @@ mod tests {
             .unwrap();
         assert!(!refetched.cache_hit);
         assert_eq!(server.requests.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn oversized_payload_is_rejected_and_not_cached() {
+        let server = start_server(2).await;
+        let url = format!("{}/album.png", server.base);
+        let cache = CoverCache::with_limits(
+            Duration::from_secs(60),
+            4,
+            1024,
+            COVER.len().saturating_sub(1),
+            MAX_IN_FLIGHT,
+        );
+        let client = Client::new();
+        let identity = CoverIdentity::new("test", 7, "album-1").unwrap();
+        for _ in 0..2 {
+            assert!(matches!(
+                cache.fetch(&client, &url, Some(&identity), None).await,
+                Err(CoverError::TooLarge { .. })
+            ));
+        }
+        assert_eq!(server.requests.load(Ordering::SeqCst), 2);
     }
 }

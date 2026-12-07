@@ -4,10 +4,13 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import SettingsGeneral from '../../views/settings/SettingsGeneral.vue'
+import SettingsDownloads from '../../views/settings/SettingsDownloads.vue'
 import PathSelector from '../../components/settings/PathSelector.vue'
 import { useDownloadSettings } from '../../composables/useDownloadSettings'
 import { useGeneralSettings } from '../../composables/useGeneralSettings'
+import { settingsApi } from '../../api/settings'
 import { mockInvoke, resetMocks } from '../setup'
+import { invoke } from '@tauri-apps/api/core'
 import { open } from '@tauri-apps/plugin-dialog'
 
 describe('S121 P0 Path Consistency & Validation Suite', () => {
@@ -154,6 +157,41 @@ describe('S121 P0 Path Consistency & Validation Suite', () => {
     })
   })
 
+  it('tests directory validator for unmounted drive and permission errors', async () => {
+    const validRes = await settingsApi.validateDirectoryPath('D:\\LosslessMusic\\Syncify')
+    expect(validRes.valid).toBe(true)
+    expect(validRes.drive_mounted).toBe(true)
+    expect(validRes.is_writable).toBe(true)
+
+    const unmountedRes = await settingsApi.validateDirectoryPath('Z:\\NonExistentDrive\\Music')
+    expect(unmountedRes.valid).toBe(false)
+    expect(unmountedRes.drive_mounted).toBe(false)
+    expect(unmountedRes.error_message).toContain('not mounted')
+
+    const restrictedRes = await settingsApi.validateDirectoryPath('C:\\Program Files\\restricted')
+    expect(restrictedRes.valid).toBe(false)
+    expect(restrictedRes.is_writable).toBe(false)
+    expect(restrictedRes.error_message).toContain('Permission denied')
+  })
+
+  it('#261: the save -> get cycle no longer writes the retired dl_retry_count/dl_retry_delay keys', async () => {
+    const download = useDownloadSettings()
+    await download.loadSettings()
+
+    download.downloadPath.value = 'K:\\RetiredKeys\\Syncify'
+    await download.saveGeneralSettings()
+    await download.saveFolderSettings()
+
+    // Retired in #261: neither load nor save may (re)create these KV keys.
+    expect(backendDb.dl_retry_count).toBeUndefined()
+    expect(backendDb.dl_retry_delay).toBeUndefined()
+
+    const freshDownload = useDownloadSettings()
+    await freshDownload.loadSettings()
+    expect(backendDb.dl_retry_count).toBeUndefined()
+    expect(backendDb.dl_retry_delay).toBeUndefined()
+  })
+
   it('verifies S124A: unmounted microSD reports unavailable status and retains last valid path', async () => {
     const download = useDownloadSettings()
     await download.loadSettings()
@@ -197,5 +235,27 @@ describe('S121 P0 Path Consistency & Validation Suite', () => {
     expect(general.settings.download_dir).toBe('D:\\LosslessMusic\\Syncify')
     // Backend DB should not have been updated with invalid path
     expect(backendDb.download_dir).toBe('D:\\LosslessMusic\\Syncify')
+  })
+
+  it('TASK-10: SettingsDownloads blocks invalid path and reverts to lastValidLibraryRoot without saving', async () => {
+    const download = useDownloadSettings()
+    await download.loadSettings()
+
+    expect(download.lastValidLibraryRoot.value).toBe('D:\\LosslessMusic\\Syncify')
+
+    const wrapper = mount(SettingsDownloads)
+    await wrapper.vm.$nextTick()
+
+    const input = wrapper.find('input[placeholder="Select library directory..."]')
+    expect(input.exists()).toBe(true)
+
+    // Simulate user typing unmounted path and pressing Enter / blur
+    await input.setValue('Z:\\InvalidDrive\\Music')
+    await input.trigger('change')
+    await wrapper.vm.$nextTick()
+
+    // It should revert downloadDto.library_root to last valid path
+    expect(download.downloadDto.library_root).toBe('D:\\LosslessMusic\\Syncify')
+    expect(backendDb.dl_download_path).toBe('D:\\LosslessMusic\\Syncify')
   })
 })

@@ -472,6 +472,33 @@ async fn test_preview_cursor_survives_an_insert_between_pages() {
     assert!(seen.iter().any(|id| id == "sp-late"));
 }
 
+#[tokio::test]
+async fn test_preview_30k_pages_without_materializing_the_universe() {
+    let pool = setup_test_db().await;
+    seed_services(&pool).await;
+    seed_tracks(&pool, 30_000).await;
+    let request = page_request(vec!["tracks"]);
+    let cancel = AtomicBool::new(false);
+
+    let mut cursor = None;
+    let mut total = 0usize;
+    let mut pages = 0usize;
+    loop {
+        let page = preview_page_core(&pool, &request, cursor.as_deref(), Some(500), &cancel)
+            .await
+            .expect("page");
+        assert!(page.items.len() <= 500);
+        total += page.items.len();
+        pages += 1;
+        match page.next_cursor {
+            Some(next) => cursor = Some(next),
+            None => break,
+        }
+    }
+    assert_eq!(total, 30_000);
+    assert_eq!(pages, 60, "30k in pages of 500");
+}
+
 // ============================================================================
 // IPC: el comando de preview usa el mismo cursor y el registro de cancelación
 // ============================================================================

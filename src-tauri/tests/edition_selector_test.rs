@@ -1,8 +1,8 @@
 use syncify_core_domain::quality::AudioTier;
 use syncify_tauri_lib::download::resolver::{
-    select_edition, CandidateAccount, DiscoveryCoverage, EditionCandidate, EditionDecision,
-    EditionFacts, EditionRejection, EditionScope, EditionSelectionIntent, ProviderItemLock,
-    ReleaseKind,
+    select_edition, CandidateAccount, DiscoveryBudget, DiscoveryCoverage, DiscoveryLedger,
+    EditionCandidate, EditionDecision, EditionFacts, EditionRejection, EditionScope,
+    EditionSelectionIntent, ProviderItemLock, ReleaseKind,
 };
 
 fn facts(version: Option<&str>) -> EditionFacts {
@@ -154,4 +154,21 @@ fn quality_and_account_order_follow_verified_item() {
         matches!(select_edition(&request, DiscoveryCoverage::Complete, &[offered]),
         EditionDecision::Selected { account, .. } if account.account_id == 13)
     );
+}
+#[test]
+fn paged_discovery_and_detail_calls_have_hard_limits() {
+    let mut ledger = DiscoveryLedger::new(DiscoveryBudget {
+        max_pages: 2,
+        max_detail_calls: 1,
+        max_candidates: 3,
+    });
+    assert!(ledger.observe_page(2, true));
+    assert!(!ledger.observe_page(1, true));
+    assert_eq!(ledger.coverage, DiscoveryCoverage::Partial);
+    assert!(!ledger.observe_page(1, false));
+    assert!(!ledger.reserve_detail(false));
+    assert!(ledger.reserve_detail(true));
+    assert!(!ledger.reserve_detail(true));
+    ledger.fail();
+    assert_eq!(ledger.coverage, DiscoveryCoverage::Failed);
 }

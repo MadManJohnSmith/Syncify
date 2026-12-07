@@ -1,5 +1,6 @@
 //! Sprint S113A: Metadata & Enrichment Pipeline Parity Test Suite
-//! Validates full ~41 VorbisComments, acoustic honest absence, and country normalization/precedence.
+//! Validates full ~41 VorbisComments, lyrics embedding, cover art (static/animated),
+//! commercial tags, MBIDs, staging rollback, and best-effort graceful degradation.
 
 use std::path::Path;
 use syncify_flac_writer::{apply_and_verify_flac_tags, FlacMetadata};
@@ -229,6 +230,29 @@ fn test_full_vorbis_comment_41_tags_parity() {
         comments.get("ACOUSTID_FINGERPRINT").unwrap()[0],
         "AQAA0bmSQIhQJEAiFBCSEceE5McJ8kieBE-OP9qBo0C0"
     );
+}
+
+#[test]
+fn test_staging_rollback_on_tagging_failure() {
+    let temp_dir = TempDir::new().unwrap();
+    let corrupted_staging_path = temp_dir.path().join("corrupted.part");
+    std::fs::write(&corrupted_staging_path, b"NOT_A_VALID_FLAC_HEADER").unwrap();
+
+    let meta = FlacMetadata {
+        title: "Rollback Test".to_string(),
+        artist: "Rollback Artist".to_string(),
+        album: "Rollback Album".to_string(),
+        ..Default::default()
+    };
+
+    let result = apply_and_verify_flac_tags(&corrupted_staging_path, &meta);
+    assert!(
+        result.is_err(),
+        "Tagging corrupted FLAC in staging must return Err to trigger clean rollback"
+    );
+
+    let err_msg = result.err().unwrap();
+    assert!(err_msg.contains("Failed") || err_msg.contains("FLAC"));
 }
 
 #[tokio::test]

@@ -411,6 +411,47 @@ mod tests {
     }
 
     #[test]
+    fn test_max_retries_exceeded() {
+        let policy = HttpRetryPolicy::new();
+        let headers = header::HeaderMap::new();
+        let now = SystemTime::now();
+
+        let decision = policy.evaluate_response(
+            &Method::GET,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &headers,
+            3, // attempt 3 >= max_retries 3
+            false,
+            false,
+            now,
+        );
+
+        assert_eq!(decision, RetryDecision::MaxRetriesExceeded);
+    }
+
+    #[test]
+    fn test_cancellation_returns_donotretry() {
+        let policy = HttpRetryPolicy::new();
+        let headers = header::HeaderMap::new();
+        let now = SystemTime::now();
+
+        let decision = policy.evaluate_response(
+            &Method::GET,
+            StatusCode::TOO_MANY_REQUESTS,
+            &headers,
+            0,
+            false,
+            true, // cancelled
+            now,
+        );
+
+        assert_eq!(
+            decision,
+            RetryDecision::DoNotRetry("Request cancelled".into())
+        );
+    }
+
+    #[test]
     fn test_exponential_backoff_growth_and_cap() {
         let config = RetryConfig {
             max_retries: 5,

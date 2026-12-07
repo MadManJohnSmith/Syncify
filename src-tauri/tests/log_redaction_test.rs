@@ -46,3 +46,22 @@ fn test_log_redaction_hls_signed_url() {
         "Query parameter separator '?' must not be present in output"
     );
 }
+
+#[test]
+fn test_log_redaction_js_bundle_and_other_streams() {
+    let js_url = "https://music.apple.com/assets/index-legacy-abc12345.js?v=9999&auth=private_key";
+    let redacted_js = redact_stream_url(js_url);
+    assert!(redacted_js.contains("music.apple.com"));
+    assert!(redacted_js.contains("JavaScript bundle (.js)"));
+    assert!(!redacted_js.contains("private_key"));
+
+    let dash_url = "https://streaming.service.com/manifest.mpd?session=xyz987654";
+    let redacted_dash = redact_stream_url(dash_url);
+    assert!(redacted_dash.contains("streaming.service.com"));
+    assert!(redacted_dash.contains("DASH manifest (.mpd)"));
+    assert!(!redacted_dash.contains("xyz987654"));
+
+    let invalid_url = "not a valid url here";
+    let redacted_invalid = redact_stream_url(invalid_url);
+    assert_eq!(redacted_invalid, "[REDACTED_STREAM_URL]");
+}

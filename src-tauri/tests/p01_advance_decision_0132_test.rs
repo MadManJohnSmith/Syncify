@@ -1,12 +1,23 @@
 //! #132 (P01, parte de #130) — avance automático de cola en el backend.
 //!
+//! Qué fija este archivo (la parte sin motor; los tests de fin natural,
+//! repeat/shuffle resueltos con el motor simulado y la acumulación de los
+//! 30 s reales viven en `services/playback_advance_tests.rs`, que necesita
+//! inyectar el backend simulado dentro del crate):
+//!
 //!   1. La decisión PURA `decide_auto_advance` sobre la instantánea REAL del
-//!      agregado: los pendientes mandan sobre cualquier modo de repeat, y
+//!      agregado (BD `:memory:` migrada, escrita con los `perform_*` del
+//!      comando): los pendientes mandan sobre cualquier modo de repeat,
+//!      `repeat one` repite la pista actual cuando la cola se agotó,
 //!      `repeat all` reconstruye el ciclo (historial + actual, en orden de
-//!      reproducción).
+//!      reproducción) y `repeat off` con la cola vacía no avanza.
 //!   2. La transición del agregado que ejecuta el avance: `perform_rebuild_cycle`
 //!      convierte historial + actual en pendientes conservando identidades, y
-//!      revierte limpiamente si una entrada no existe.
+//!      `perform_set_current` sobre su cabeza deja el agregado exactamente en
+//!      el estado post-avance (cabeza consumida, posición a 0).
+//!
+//! Sin migración nueva: P01 vive en las tablas de 0109 (`player_queue_entries`
+//! + `player_state`) y en `playback_listens` (0091).
 
 use std::str::FromStr;
 
@@ -80,6 +91,26 @@ async fn los_pendientes_mandan_sobre_cualquier_modo_de_repeat() {
 }
 
 #[tokio::test]
+async fn repeat_one_repite_la_pista_actual_cuando_la_cola_se_agoto() {
+    let pool = memory_pool().await;
+    let a = seed_track(&pool, "A").await;
+    let ids = perform_enqueue(&pool, &[a], false).await.expect("encolar");
+    perform_set_current(&pool, &ids[0], a)
+        .await
+        .expect("current");
+    perform_set_modes(&pool, false, "one").await.expect("modos");
+
+    let snapshot = perform_get_playback_queue(&pool).await.expect("snapshot");
+    assert_eq!(
+        decide_auto_advance(&snapshot),
+        AdvanceDecision::ReplayCurrent {
+            entry_id: ids[0].clone(),
+            track_id: a
+        }
+    );
+}
+
+#[tokio::test]
 async fn repeat_all_reconstruye_el_ciclo_en_orden_de_reproduccion() {
     let pool = memory_pool().await;
     let a = seed_track(&pool, "A").await;
@@ -111,6 +142,61 @@ async fn repeat_all_reconstruye_el_ciclo_en_orden_de_reproduccion() {
         },
         "el ciclo es historial + actual en orden de reproducción, cabeza A"
     );
+}
+
+#[tokio::test]
+async fn repeat_all_con_shuffle_permuta_el_ciclo_en_el_backend() {
+    let pool = memory_pool().await;
+    let a = seed_track(&pool, "A").await;
+    let b = seed_track(&pool, "B").await;
+    let c = seed_track(&pool, "C").await;
+
+    let ids = perform_enqueue(&pool, &[a, b, c], false)
+        .await
+        .expect("encolar");
+    perform_set_current(&pool, &ids[0], a)
+        .await
+        .expect("current A");
+    perform_set_current(&pool, &ids[1], b)
+        .await
+        .expect("current B");
+    perform_set_current(&pool, &ids[2], c)
+        .await
+        .expect("current C");
+    perform_set_modes(&pool, true, "all").await.expect("modos");
+
+    let snapshot = perform_get_playback_queue(&pool).await.expect("snapshot");
+    let decision = decide_auto_advance(&snapshot);
+    let AdvanceDecision::RebuildCycle {
+        order,
+        head_entry_id,
+        head_track_id,
+    } = decision
+    else {
+        panic!("se esperaba RebuildCycle con shuffle");
+    };
+    let mut sorted = order.clone();
+    sorted.sort();
+    let mut expected = ids.clone();
+    expected.sort();
+    assert_eq!(
+        sorted, expected,
+        "la permutación conserva TODAS las entradas"
+    );
+    assert!(order.contains(&head_entry_id));
+    assert_eq!(
+        order.first(),
+        Some(&head_entry_id),
+        "la cabeza es el primer elemento del orden permutado"
+    );
+    let expected_head_track = sqlx::query_scalar::<_, i64>(
+        "SELECT track_id FROM player_queue_entries WHERE entry_id = ?",
+    )
+    .bind(&head_entry_id)
+    .fetch_one(&pool)
+    .await
+    .expect("entrada del ciclo");
+    assert_eq!(head_track_id, expected_head_track);
 }
 
 #[tokio::test]

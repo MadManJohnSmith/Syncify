@@ -7,8 +7,9 @@
 //! 4. Atomic database persistence of `tracks.bpm`, `tracks.musical_key`, `tracks.energy`.
 //! 5. Audio payload SHA-256 invariance guard on rhythm/key retagging.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use syncify_flac_writer::{apply_and_verify_flac_tags, FlacMetadata};
+use syncify_tauri_lib::services::mp4_writer::{apply_and_verify_mp4_tags, Mp4Metadata};
 use syncify_tauri_lib::services::repair_guardrail::compute_file_audio_content_hash;
 use syncify_tauri_lib::services::tempo_analyzer::{
     normalize_to_camelot, root_and_mode_to_camelot, TempoAnalyzer,
@@ -94,6 +95,49 @@ fn create_flac_from_pcm(path: &Path, samples: &[f32], sample_rate: u32) {
     let _ = std::fs::remove_file(&temp_wav);
 }
 
+fn create_m4a_from_pcm(path: &PathBuf, samples: &[f32], sample_rate: u32) {
+    let temp_wav = path.with_extension("wav");
+    let mut wav_bytes = Vec::new();
+    let num_samples = samples.len() as u32;
+    let byte_rate = sample_rate * 2;
+    let block_align = 2u16;
+
+    wav_bytes.extend_from_slice(b"RIFF");
+    wav_bytes.extend_from_slice(&(36 + num_samples * 2).to_le_bytes());
+    wav_bytes.extend_from_slice(b"WAVEfmt ");
+    wav_bytes.extend_from_slice(&16u32.to_le_bytes());
+    wav_bytes.extend_from_slice(&1u16.to_le_bytes());
+    wav_bytes.extend_from_slice(&1u16.to_le_bytes());
+    wav_bytes.extend_from_slice(&sample_rate.to_le_bytes());
+    wav_bytes.extend_from_slice(&byte_rate.to_le_bytes());
+    wav_bytes.extend_from_slice(&block_align.to_le_bytes());
+    wav_bytes.extend_from_slice(&16u16.to_le_bytes());
+    wav_bytes.extend_from_slice(b"data");
+    wav_bytes.extend_from_slice(&(num_samples * 2).to_le_bytes());
+
+    for &s in samples {
+        let i16_sample = (s.clamp(-1.0, 1.0) * 32767.0) as i16;
+        wav_bytes.extend_from_slice(&i16_sample.to_le_bytes());
+    }
+
+    std::fs::write(&temp_wav, &wav_bytes).expect("Write temp WAV");
+
+    let _ = std::process::Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-i",
+            temp_wav.to_str().unwrap(),
+            "-c:a",
+            "aac",
+            "-b:a",
+            "256k",
+            path.to_str().unwrap(),
+        ])
+        .output();
+
+    let _ = std::fs::remove_file(&temp_wav);
+}
+
 #[tokio::test]
 async fn test_flac_rhythm_and_key_tag_emission_and_verification() {
     let dir = tempdir().unwrap();
@@ -144,6 +188,43 @@ async fn test_flac_rhythm_and_key_tag_emission_and_verification() {
         vc.get("KEY").and_then(|v| v.first()),
         Some(&"8A".to_string())
     );
+}
+
+#[tokio::test]
+async fn test_mp4_rhythm_and_key_tag_emission_and_verification() {
+    let dir = tempdir().unwrap();
+    let m4a_path = dir.path().join("m4a_rhythm_test.m4a");
+    let samples = generate_melodic_rhythmic_audio(128.0, 440.0, 22050, 2.0);
+    create_m4a_from_pcm(&m4a_path, &samples, 22050);
+
+    let meta = Mp4Metadata {
+        title: "Tidal Radio Stream".to_string(),
+        artist: "Harmonic DJ".to_string(),
+        album: "Club Essentials".to_string(),
+        bpm: Some(128),
+        initial_key: Some("11B".to_string()),
+        ..Default::default()
+    };
+
+    let report = apply_and_verify_mp4_tags(&m4a_path, &meta)
+        .expect("apply_and_verify_mp4_tags must succeed");
+
+    assert!(
+        report.tags_match,
+        "MP4 tags must match: {:?}",
+        report.mismatches
+    );
+
+    // Physical readback via mp4ameta
+    let tag = mp4ameta::Tag::read_from_path(&m4a_path).expect("Read M4A tag");
+    assert_eq!(tag.bpm(), Some(128), "tmpo atom must be 128");
+
+    let tmp_str = tag.strings_of(&mp4ameta::Fourcc(*b"\xa9tmp")).next();
+    assert_eq!(tmp_str, Some("128"), "©tmp atom must be '128'");
+
+    let key_ident = mp4ameta::FreeformIdent::new_static("com.apple.iTunes", "INITIALKEY");
+    let key_val = tag.strings_of(&key_ident).next();
+    assert_eq!(key_val, Some("11B"), "INITIALKEY atom must be '11B'");
 }
 
 #[tokio::test]

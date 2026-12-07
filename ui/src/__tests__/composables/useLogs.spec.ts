@@ -3,8 +3,9 @@
  * Tests singleton persistence, IPC buffer integration, background event listeners, and export/copy functions.
  */
 
-import { describe, it, expect, beforeEach } from 'vitest'
-import { useLogs, resetLogs } from '@/composables/useLogs'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { save as saveDialog } from '@tauri-apps/plugin-dialog'
+import { useLogs, resetLogs, formatLogTime, normalizeProviderName, mapSystemLogToLogEntry } from '@/composables/useLogs'
 import { mockInvoke, resetMocks, emitMockEvent } from '../setup'
 
 describe('useLogs Composable', () => {
@@ -63,6 +64,24 @@ describe('useLogs Composable', () => {
     }
 
     expect(logs.value.length).toBe(2000)
+  })
+
+  it('reactively captures live syncify:log_event from native Rust backend', async () => {
+    const { logs, initLogListeners } = useLogs()
+    await initLogListeners()
+
+    emitMockEvent('syncify:log_event', {
+      id: 'live-99',
+      timestamp: '2026-08-23T15:10:00Z',
+      level: 'error',
+      target: 'syncify_tauri::services::tidal_pipeline',
+      module: 'Tidal',
+      message: 'Failed to negotiate stream token: TokenExpired',
+      fields: { error_code: 401 }
+    })
+
+    expect(logs.value.some(l => l.message.includes('TokenExpired'))).toBe(true)
+    expect(logs.value.find(l => l.message.includes('TokenExpired'))?.level).toBe('error')
   })
 
   it('logs a download per phase and outcome, not per byte tick', async () => {
@@ -145,5 +164,25 @@ describe('useLogs Composable', () => {
     // Recargar la misma página no duplica la entrada (id estable).
     await loadLogHistory({ from: '2026-10-04' })
     expect(logs.value.filter(l => l.id === 'hist-abc').length).toBe(1)
+  })
+
+  it('R15: exports the history via the native dialog (path only) and export_log_range', async () => {
+    const exported: Array<{ command: string; args: Record<string, unknown> | undefined }> = []
+    vi.mocked(saveDialog).mockResolvedValueOnce('/tmp/syncify-history.txt')
+    mockInvoke((command, args) => {
+      if (command === 'export_log_range') {
+        exported.push({ command, args })
+        return { path: '/tmp/syncify-history.txt', exportedCount: 3 }
+      }
+      return null
+    })
+
+    const { exportLogHistory } = useLogs()
+    const ok = await exportLogHistory({ from: '2026-10-04', to: '2026-10-05', level: 'warn' })
+    expect(ok).toBe(true)
+    expect(exported).toHaveLength(1)
+    expect(exported[0].args?.destPath).toBe('/tmp/syncify-history.txt')
+    expect(exported[0].args?.level).toBe('warn')
+    expect(exported[0].args?.from).toBe('2026-10-04')
   })
 })

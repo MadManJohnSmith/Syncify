@@ -98,4 +98,33 @@ describe('useGlobalProgressBar (barra global ponderada)', () => {
         expect(gp.targetPercent.value).toBe(0)
     })
 
+    it('anuncia ETA con progreso sostenido y la limpia al terminar', async () => {
+        const gp = useGlobalProgressBar()
+        dispose = gp.dispose
+        const g = useGlobalTasks()
+        g.startSyncTask('spotify')
+        await nextTick()
+
+        // Sin muestra suficiente: sin ETA
+        vi.advanceTimersByTime(200)
+        expect(gp.etaSeconds.value).toBeNull()
+
+        // Progreso sostenido ~10%/s durante 5 segundos
+        for (let i = 1; i <= 5; i++) {
+            g.updateSyncProgress('spotify', { current: i * 10, total: 100 })
+            await nextTick()
+            vi.advanceTimersByTime(1000)
+        }
+        expect(gp.targetPercent.value).toBe(50)
+        expect(gp.etaSeconds.value).not.toBeNull()
+        expect(gp.etaLabel.value).not.toBe('')
+
+        // Al terminar: sin tareas activas, sin ETA
+        g.completeSyncTask('spotify', true)
+        vi.advanceTimersByTime(3500) // auto-remove a los 3s + easing
+        await nextTick()
+        expect(gp.hasActive.value).toBe(false)
+        expect(gp.etaSeconds.value).toBeNull()
+        expect(gp.etaLabel.value).toBe('')
+    })
 })

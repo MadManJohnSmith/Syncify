@@ -210,6 +210,145 @@ async fn test_recalculate_album_total_tracks_fixes_divergences() {
 }
 
 #[tokio::test]
+async fn test_stubs_preserve_declared_total_tracks() {
+    let pool = setup_test_db().await;
+
+    // Insert a stub favorite album with 0 local tracks but declared total_tracks = 12
+    let stub_id: i64 = sqlx::query_scalar(
+        "INSERT INTO albums (title, total_tracks, is_favorite, is_stub) VALUES ('Ghost Favorite Album', 12, 1, 1) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    // Run recalculation
+    let report = perform_recalculate_album_total_tracks(&pool, None)
+        .await
+        .expect("Recalculation should succeed");
+
+    assert_eq!(
+        report.divergent_before, 0,
+        "Stub should not be counted as divergent"
+    );
+    assert_eq!(report.divergent_after, 0);
+
+    // Verify stub's total_tracks is completely untouched
+    let (stub_tt, is_stub): (Option<i32>, i64) =
+        sqlx::query_as("SELECT total_tracks, is_stub FROM albums WHERE id = ?")
+            .bind(stub_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+    assert_eq!(
+        stub_tt,
+        Some(12),
+        "Stub album must preserve declared total_tracks"
+    );
+    assert_eq!(is_stub, 1, "Album must remain marked as stub");
+}
+
+#[tokio::test]
+async fn test_recurrence_triggers_maintain_total_tracks() {
+    let pool = setup_test_db().await;
+
+    // The recurrence triggers are installed by migration 0085 (BD-12); they no
+    // longer need a runtime installer.
+
+    // Create an album
+    let alb_id: i64 = sqlx::query_scalar(
+        "INSERT INTO albums (title, total_tracks, is_stub) VALUES ('Dynamic Album', 0, 0) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    // 1. Insert first track -> trigger should increment total_tracks to 1
+    let t1_id: i64 = sqlx::query_scalar(
+        "INSERT INTO tracks (title, album_id) VALUES ('Track 1', ?) RETURNING id",
+    )
+    .bind(alb_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let tt1: i32 = sqlx::query_scalar("SELECT total_tracks FROM albums WHERE id = ?")
+        .bind(alb_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        tt1, 1,
+        "Trigger must update total_tracks to 1 on first track insert"
+    );
+
+    // 2. Insert second track -> trigger should update total_tracks to 2
+    let t2_id: i64 = sqlx::query_scalar(
+        "INSERT INTO tracks (title, album_id) VALUES ('Track 2', ?) RETURNING id",
+    )
+    .bind(alb_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let tt2: i32 = sqlx::query_scalar("SELECT total_tracks FROM albums WHERE id = ?")
+        .bind(alb_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        tt2, 2,
+        "Trigger must update total_tracks to 2 on second track insert"
+    );
+
+    // 3. Move track 2 to a new album -> both albums must reflect their updated counts
+    let alb2_id: i64 = sqlx::query_scalar(
+        "INSERT INTO albums (title, total_tracks, is_stub) VALUES ('Target Album', 0, 0) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    sqlx::query("UPDATE tracks SET album_id = ? WHERE id = ?")
+        .bind(alb2_id)
+        .bind(t2_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let tt_orig: i32 = sqlx::query_scalar("SELECT total_tracks FROM albums WHERE id = ?")
+        .bind(alb_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(tt_orig, 1, "Original album must decrement to 1 track");
+
+    let tt_targ: i32 = sqlx::query_scalar("SELECT total_tracks FROM albums WHERE id = ?")
+        .bind(alb2_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(tt_targ, 1, "Target album must increment to 1 track");
+
+    // 4. Delete track 1 from original album -> should become 0
+    sqlx::query("DELETE FROM tracks WHERE id = ?")
+        .bind(t1_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let tt_final: i32 = sqlx::query_scalar("SELECT total_tracks FROM albums WHERE id = ?")
+        .bind(alb_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        tt_final, 0,
+        "Original album must decrement to 0 tracks upon deletion"
+    );
+}
+
+#[tokio::test]
 async fn test_merge_duplicates_synchronizes_total_tracks() {
     let pool = setup_test_db().await;
 

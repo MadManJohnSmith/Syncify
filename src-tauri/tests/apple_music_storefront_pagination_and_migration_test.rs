@@ -54,6 +54,7 @@ async fn setup_apple_account(pool: &sqlx::SqlitePool) -> (i64, i64) {
 
 #[derive(Clone, Debug)]
 struct RecordedRequest {
+    method: String,
     target: String,
 }
 
@@ -89,6 +90,7 @@ where
                 let (status, body) = handler(&method, &target);
 
                 reqs.lock().unwrap().push(RecordedRequest {
+                    method,
                     target: target.clone(),
                 });
                 let status_text = match status {
@@ -153,9 +155,146 @@ fn storefront_resolution_prefers_credentials_then_env_then_default() {
     assert_eq!(resolve_storefront(None), expected);
 }
 
+#[tokio::test]
+async fn catalog_requests_use_the_configured_storefront() {
+    let (mock_url, recorded) =
+        spawn_mock_server(
+            |_method, target| match target.split('?').next().unwrap_or("") {
+                "/catalog/es/songs" => (200, r#"{"data":[]}"#.to_string()),
+                "/catalog/es/search" => (
+                    200,
+                    r#"{"results":{"songs":{"data":[],"next":null}}}"#.to_string(),
+                ),
+                other => (404, format!(r#"{{"error":"unexpected path {}"}}"#, other)),
+            },
+        )
+        .await;
+
+    let creds = serde_json::json!({ "storefront": "es" });
+    let client = AppleMusicClient::from_credentials("dev".into(), "user".into(), &creds)
+        .with_base_url(mock_url);
+    assert_eq!(client.storefront(), "es");
+
+    client
+        .search_by_isrc("ESAAA1234567")
+        .await
+        .expect("ISRC lookup must reach the mock");
+    client
+        .search_track("album one", 5)
+        .await
+        .expect("search must reach the mock");
+
+    let targets: Vec<String> = recorded
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|r| r.target.clone())
+        .collect();
+
+    assert!(
+        targets
+            .iter()
+            .any(|t| t.starts_with("/catalog/es/songs?filter[isrc]=")),
+        "ISRC filter must hit the configured storefront, got {:?}",
+        targets
+    );
+    assert!(
+        targets
+            .iter()
+            .any(|t| t.starts_with("/catalog/es/search?term=")),
+        "search must hit the configured storefront, got {:?}",
+        targets
+    );
+    assert!(
+        !targets.iter().any(|t| t.contains("/catalog/us/")),
+        "no request may fall back to the hardcoded us storefront: {:?}",
+        targets
+    );
+}
+
+#[tokio::test]
+async fn isrc_filter_failure_falls_back_to_search_on_the_same_storefront() {
+    let (mock_url, recorded) = spawn_mock_server(|_method, target| {
+        if target.contains("/catalog/gb/songs?filter") {
+            (404, r#"{"error":"filter unsupported"}"#.to_string())
+        } else if target.contains("/catalog/gb/search") {
+            (
+                200,
+                serde_json::json!({
+                    "results": { "songs": { "data": [song("gb1", "Fallback Song", "Artist Beta", "GBGBB1234567")], "next": null } }
+                })
+                .to_string(),
+            )
+        } else {
+            (404, r#"{"error":"unexpected"}"#.to_string())
+        }
+    })
+    .await;
+
+    let client = AppleMusicClient::new("dev".into(), "user".into())
+        .with_storefront("gb")
+        .with_base_url(mock_url);
+
+    let found = client
+        .search_by_isrc("GBGBB1234567")
+        .await
+        .expect("fallback must not error")
+        .expect("fallback must find the ISRC");
+    assert_eq!(found.track_id, "gb1");
+
+    let targets: Vec<String> = recorded
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|r| r.target.clone())
+        .collect();
+    assert!(
+        targets.iter().any(|t| t.contains("/catalog/gb/search")),
+        "fallback search must stay on the configured storefront, got {:?}",
+        targets
+    );
+}
+
 // ============================================================
 // Pagination with `next`
 // ============================================================
+
+#[tokio::test]
+async fn search_track_stops_when_the_cursor_repeats() {
+    let (mock_url, recorded) = spawn_mock_server(|_method, _target| {
+        (
+            200,
+            serde_json::json!({
+                "results": {
+                    "songs": {
+                        "data": [song("t1", "First", "Artist Alpha", "ISRC0001")],
+                        // A catalog that keeps pointing at itself must not hang.
+                        "next": "/v1/catalog/us/search?term=x&offset=1"
+                    }
+                }
+            })
+            .to_string(),
+        )
+    })
+    .await;
+
+    let client = AppleMusicClient::new("dev".into(), "user".into()).with_base_url(mock_url);
+    let results = client
+        .search_track("query", 50)
+        .await
+        .expect("search must succeed");
+
+    assert_eq!(
+        results.len(),
+        2,
+        "only the first page plus the single follow-up may be fetched"
+    );
+    assert_eq!(
+        recorded.lock().unwrap().len(),
+        2,
+        "the repeated cursor must break the walk"
+    );
+}
 
 // ============================================================
 // Albums and playlists in the import
@@ -422,3 +561,47 @@ async fn import_albums_rejects_40005_instead_of_retrying_it() {
 // ============================================================
 // Migration destination (transfer step)
 // ============================================================
+
+#[tokio::test]
+async fn add_to_favorites_puts_the_track_in_the_library_and_skips_duplicates() {
+    let (mock_url, recorded) = spawn_mock_server(|method, target| {
+        if target.contains("me/library/songs?ids") {
+            if target.contains("ids[i]=already_there") {
+                (200, r#"{"data":[{"id":"already_there","attributes":{"name":"In Library","artistName":"Artist Alpha"}}]}"#.to_string())
+            } else {
+                (200, r#"{"data":[]}"#.to_string())
+            }
+        } else if target.contains("me/library?") {
+            assert_eq!(method, "POST", "the library insert must be a POST");
+            (200, "{}".to_string())
+        } else {
+            (404, r#"{"error":"unexpected"}"#.to_string())
+        }
+    })
+    .await;
+
+    let client = AppleMusicClient::new("dev".into(), "user".into()).with_base_url(mock_url);
+
+    client
+        .add_to_favorites("already_there")
+        .await
+        .expect("an existing library entry must not error");
+    client
+        .add_to_favorites("new_track")
+        .await
+        .expect("a new track must be added to the library");
+
+    let requests = recorded.lock().unwrap().clone();
+    let posts: Vec<&RecordedRequest> = requests.iter().filter(|r| r.method == "POST").collect();
+    assert_eq!(
+        posts.len(),
+        1,
+        "only the missing track may be inserted: {:?}",
+        requests
+    );
+    assert!(
+        posts[0].target.contains("ids[songs]=new_track"),
+        "unexpected insert target {}",
+        posts[0].target
+    );
+}

@@ -4,9 +4,11 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import {
+  useLogs,
   resetLogs,
   redactSecretString,
   redactSensitiveData,
+  redactLogEntry,
   persistToSessionStorage,
   SESSION_STORAGE_KEY,
   type LogEntry
@@ -25,6 +27,14 @@ describe('useLogs Secret Redaction & SessionStorage Hardening (SEC-017)', () => 
   })
 
   describe('redactSecretString', () => {
+
+    it('redacts basic authentication credentials', () => {
+      const input = 'Authorization: Basic dXNlcjpwYXNzd29yZDEyMw=='
+      const output = redactSecretString(input)
+      expect(output).not.toContain('dXNlcjpwYXNzd29yZDEyMw==')
+      expect(output).toContain('Basic [REDACTED]')
+    })
+
     it('redacts query and key-value secrets (api_key, token, password, secret, cookie)', () => {
       const input1 = 'GET /search?api_key=AIzaSySecretApiKey123&query=jazz'
       expect(redactSecretString(input1)).toBe('GET /search?api_key=[REDACTED]&query=jazz')
@@ -122,6 +132,40 @@ describe('useLogs Secret Redaction & SessionStorage Hardening (SEC-017)', () => 
       expect(parsed[0].details.apiKey).toBe('[REDACTED]')
       expect(parsed[0].details.token).toBe('[REDACTED]')
       expect(parsed[0].details.url).toContain('[REDACTED]')
+    })
+
+    it('redacts secrets when logs are added via useLogs().addLog and debounced to sessionStorage', () => {
+      const { addLog } = useLogs()
+
+      addLog({
+        level: 'warn',
+        provider: 'Tidal',
+        category: 'Download',
+        message: 'Download error with api_key=tidal_super_secret_key_888 and Bearer tidal_bearer_abc',
+        rawCategory: 'downloads',
+        details: {
+          cookie: 'session_cookie=sensitive_session_val',
+          userPassword: 'plaintext_password'
+        }
+      })
+
+      // Before timer advances, debounce is active
+      expect(sessionStorage.getItem(SESSION_STORAGE_KEY)).toBeNull()
+
+      // Advance debounce timer (50ms)
+      vi.advanceTimersByTime(60)
+
+      const storedRaw = sessionStorage.getItem(SESSION_STORAGE_KEY)
+      expect(storedRaw).not.toBeNull()
+      expect(storedRaw).not.toContain('tidal_super_secret_key_888')
+      expect(storedRaw).not.toContain('tidal_bearer_abc')
+      expect(storedRaw).not.toContain('sensitive_session_val')
+      expect(storedRaw).not.toContain('plaintext_password')
+
+      const parsed = JSON.parse(storedRaw!)
+      expect(parsed[0].message).toContain('api_key=[REDACTED]')
+      expect(parsed[0].message).toContain('Bearer [REDACTED]')
+      expect(parsed[0].details.cookie).toBe('[REDACTED]')
     })
   })
 })

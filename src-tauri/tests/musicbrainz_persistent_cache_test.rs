@@ -1,13 +1,32 @@
-//! Offline coverage for the persistent MusicBrainz query cache (`mb_query_cache`,
-//! L2, migration `0093`). A cache hit returns before any network request, so
-//! these tests perform zero network I/O.
+//! Offline integration coverage for the persistent MusicBrainz query cache
+//! (`mb_query_cache`, the L2 layer added in migration `0093`).
 //!
-//! `MB_QUERY_CACHE` (L1) is a process-wide static shared by every test in this
-//! binary; each test uses an ISRC unique to this file so leaked entries cannot
-//! answer on another test's behalf.
+//! Every test below performs zero network I/O: a cache *hit* is observed, which
+//! returns before the service ever reaches `self.client.get(..)`.
+//!
+//! Verified limitations of `src/services/musicbrainz.rs` that shape these tests:
+//!   * A cache MISS is not testable offline. The URL base is a compile-time
+//!     constant (`MUSICBRAINZ_API_BASE = "https://musicbrainz.org/ws/2"`) and the
+//!     `reqwest::Client` comes from `download::http_client`, so a miss always
+//!     hits the live API. Only hits are exercised here.
+//!   * The WRITE path (`write_persistent_cache`) and the L1/L2 interaction helpers
+//!     run only after a real response, and `DB write` paths cannot be forced from
+//!     the public API without that response. Rows are therefore seeded directly
+//!     with the column layout of `0093_musicbrainz_query_cache.sql` and the exact
+//!     JSON shape the service serializes.
+//!   * `kind` filtering happens in SQL (`WHERE kind = ?`), so a wrong-kind row
+//!     cannot be probed through the public API without provoking a live request.
+//!   * `fetched_at` is written but never read: no TTL/expiry is implemented yet
+//!     (deferred in the migration header).
+//!   * L1 is a process-wide static (`MB_QUERY_CACHE`), shared by every test in this
+//!     binary. No test clears it: a parallel clear would race the others. Instead each
+//!     test uses a cache key unique to this file, so a leaked L1 entry can never
+//!     answer on another test's behalf.
+//!   * `MusicBrainzRecording` has no `PartialEq`, so assertions are field-based.
 
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::Pool;
+use std::time::{Duration, Instant};
 use syncify_tauri_lib::services::musicbrainz::MusicBrainzClient;
 use tempfile::TempDir;
 
@@ -36,6 +55,19 @@ async fn cache_pool(dir: &TempDir) -> Pool<sqlx::Sqlite> {
     pool
 }
 
+/// Re-open the same database file, discarding every pooled connection so reads
+/// are served from disk rather than from a warm pool (L2 persistence proof).
+async fn reopen(dir: &TempDir) -> Pool<sqlx::Sqlite> {
+    SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect(&format!(
+            "sqlite:{}?mode=rwc",
+            dir.path().join("cache.db").display()
+        ))
+        .await
+        .expect("reopen temporary SQLite database")
+}
+
 /// Insert one L2 row exactly the way the service would.
 async fn seed(pool: &Pool<sqlx::Sqlite>, key: &str, kind: &str, payload: Option<&str>) {
     sqlx::query("INSERT INTO mb_query_cache (cache_key, kind, payload) VALUES (?, ?, ?)")
@@ -50,6 +82,80 @@ async fn seed(pool: &Pool<sqlx::Sqlite>, key: &str, kind: &str, payload: Option<
 /// JSON for a positive entry, shaped like what the service serializes.
 fn recording_json(id: &str, title: &str) -> String {
     format!(r#"{{"id":"{id}","title":"{title}"}}"#)
+}
+
+#[tokio::test]
+async fn negative_l2_entry_is_authoritative_and_never_refetched() {
+    let dir = TempDir::new().expect("temp dir");
+    let missing = "USRC1NEGATIV";
+    let pool = cache_pool(&dir).await;
+    // NULL payload = a genuine negative (404/empty); it must be honoured.
+    seed(
+        &pool,
+        &MusicBrainzClient::isrc_cache_key(missing),
+        "isrc",
+        None,
+    )
+    .await;
+    drop(pool);
+
+    let client = MusicBrainzClient::with_db(reopen(&dir).await);
+    // Ok(None) and instant: a genuine miss would attempt live HTTP instead.
+    let start = Instant::now();
+    let result = client
+        .lookup_by_isrc(missing)
+        .await
+        .expect("negative lookup");
+    assert!(result.is_none());
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "a negative L2 hit must return immediately, not refetch"
+    );
+}
+
+#[tokio::test]
+async fn l2_hit_promotes_the_entry_into_l1() {
+    let dir = TempDir::new().expect("temp dir");
+    let isrc = "USRC1PROMOTE";
+    let id = "33333333-3333-3333-3333-333333333333";
+    let pool = cache_pool(&dir).await;
+    seed(
+        &pool,
+        &MusicBrainzClient::isrc_cache_key(isrc),
+        "isrc",
+        Some(&recording_json(id, "Promoted recording")),
+    )
+    .await;
+
+    let client = MusicBrainzClient::with_db(pool.clone());
+    assert_eq!(
+        client
+            .lookup_by_isrc(isrc)
+            .await
+            .expect("first lookup reads L2")
+            .expect("recording")
+            .id,
+        id
+    );
+
+    // Remove the only L2 row: only a promoted L1 entry can still answer.
+    let removed = sqlx::query("DELETE FROM mb_query_cache WHERE cache_key = ?")
+        .bind(MusicBrainzClient::isrc_cache_key(isrc))
+        .execute(&pool)
+        .await
+        .expect("delete the only L2 row");
+    assert_eq!(removed.rows_affected(), 1);
+
+    assert_eq!(
+        client
+            .lookup_by_isrc(isrc)
+            .await
+            .expect("second lookup must hit L1")
+            .expect("recording")
+            .id,
+        id,
+        "the L2 read must have been promoted to L1, otherwise L2 was ignored"
+    );
 }
 
 #[tokio::test]

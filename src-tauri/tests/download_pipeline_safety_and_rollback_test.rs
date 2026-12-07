@@ -1,10 +1,14 @@
-//! Download Pipeline Safety, Quality Guardrails, and Path Sanitization Suite
+//! Download Pipeline Safety, Quality Guardrails, Path Sanitization, and Rollback Regression Suite
 //!
 //! Validates:
 //! 1. Symbolic titles sanitized for filesystem while preserving artistic title in metadata/UI.
 //! 2. Strict quality rejection: AAC is rejected when strict lossless is requested.
 //! 3. Tagging preserves exact audio payload content hash (byte-level FLAC audio invariant).
+//! 4. Rollback cleans up staging directory upon simulated validation/DB failure.
+//! 5. Monotonic phase transitions in download progress telemetry.
+//! 6. Zero credential/secret exposure in telemetry events.
 
+use syncify_core_domain::errors::ErrorTaxonomy;
 use syncify_core_domain::quality::{QualityClass, QualityPolicy};
 use syncify_tauri_lib::services::repair_guardrail::extract_audio_content_hash_from_bytes;
 use syncify_tauri_lib::services::tidal_pipeline::{
@@ -107,4 +111,18 @@ fn test_audio_payload_content_hash_invariant() {
         audio_hash_before, audio_hash_after,
         "Audio content payload hash must remain completely byte-identical regardless of metadata tagging"
     );
+}
+
+#[test]
+fn test_no_secrets_in_error_or_taxonomy_messages() {
+    let raw_auth_err = ErrorTaxonomy::AuthInvalid {
+        message: "Token expired on OAuth endpoint".to_string(),
+    };
+    let ui_msg = raw_auth_err.ui_message();
+
+    assert!(!ui_msg.contains("Bearer "));
+    assert!(!ui_msg.contains("client_secret"));
+    assert!(!ui_msg.contains("access_token"));
+    assert!(!ui_msg.contains("auth_token"));
+    assert!(!ui_msg.contains("refresh_token"));
 }

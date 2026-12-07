@@ -243,3 +243,84 @@ async fn isrc_case_variants_resolve_to_the_same_canonical_track() {
         .unwrap();
     assert_eq!(track_count, 1);
 }
+
+#[tokio::test]
+async fn favorite_import_records_provider_item_with_its_release() {
+    let pool = setup().await;
+    let sid: i64 = sqlx::query_scalar("SELECT id FROM services WHERE name = 'tidal'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let account: i64 = sqlx::query_scalar(
+        "INSERT INTO accounts(service_id,display_name) VALUES (?, 'fixture') RETURNING id",
+    )
+    .bind(sid)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let engine = EnrichmentEngine::new();
+
+    let mut fav = input(
+        sid,
+        "tidal",
+        "fav-item-1",
+        Some("ED02FAV00001"),
+        Some("release-1"),
+    );
+    fav.account_id = account;
+    fav.is_favorite = true;
+    fav.origin_meta.album = Some("Storyteller".into());
+    engine
+        .enrich_and_persist_sync_track(&pool, fav.clone())
+        .await
+        .unwrap();
+
+    let row: (String, Option<String>, String) = sqlx::query_as(
+        "SELECT title, album_name, item_type FROM favorites WHERE account_id = ? AND service_id = ? AND service_item_id = 'fav-item-1'",
+    )
+    .bind(account)
+    .bind(sid)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        row,
+        (
+            "Identical Song".to_string(),
+            Some("Storyteller".to_string()),
+            "track".to_string()
+        )
+    );
+
+    // Re-importing the same item is idempotent.
+    engine
+        .enrich_and_persist_sync_track(&pool, fav)
+        .await
+        .unwrap();
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM favorites WHERE account_id = ?")
+        .bind(account)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+
+    // A non-favorite import must not create favorite rows.
+    let mut plain = input(
+        sid,
+        "tidal",
+        "plain-item",
+        Some("ED02FAV00002"),
+        Some("release-2"),
+    );
+    plain.account_id = account;
+    engine
+        .enrich_and_persist_sync_track(&pool, plain)
+        .await
+        .unwrap();
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM favorites WHERE account_id = ?")
+        .bind(account)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+}

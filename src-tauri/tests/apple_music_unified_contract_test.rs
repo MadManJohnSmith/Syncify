@@ -291,6 +291,115 @@ async fn apple_run_uses_the_chosen_account_and_emits_phases() {
 }
 
 // ============================================================
+// Colecciones activadas
+// ============================================================
+
+/// Con favoritos desactivado no se pide la colección de canciones; solo la
+/// colección activada se recorre.
+#[tokio::test]
+async fn apple_run_respects_the_activated_collections() {
+    let _env = lock_env();
+    let pool = setup_test_db().await;
+    let account = seed_apple_account(&pool, "Collections Apple", "token").await;
+
+    let server = spawn_mock(Arc::new(|request: &MockRequest| {
+        if request.target.starts_with("/me/library/albums?offset=0") {
+            return (
+                200,
+                serde_json::json!({
+                    "data": [{
+                        "id": "l.album1",
+                        "attributes": {
+                            "name": "Contract Album",
+                            "artistName": "Contract Artist",
+                            "trackCount": 1,
+                            "dateAdded": "2024-01-02T10:00:00Z"
+                        }
+                    }],
+                    "next": null,
+                    "meta": { "total": 1 }
+                })
+                .to_string(),
+            );
+        }
+        if request
+            .target
+            .starts_with("/me/library/albums/l.album1/tracks?offset=0")
+        {
+            return (
+                200,
+                serde_json::json!({
+                    "data": [song("i.album", "1000000010", "Album Track", "APPLEALB001")],
+                    "next": null
+                })
+                .to_string(),
+            );
+        }
+        (404, r#"{"error":"unexpected request"}"#.to_string())
+    }))
+    .await;
+    std::env::set_var(APPLE_MUSIC_BASE_URL_ENV, &server.base);
+
+    let prefs = ImportPreferences {
+        service_name: "apple_music".to_string(),
+        favorite_tracks: false,
+        favorite_albums: true,
+        favorite_artists: false,
+        playlists: false,
+        purchases: false,
+        library_history: false,
+        include_appearances: false,
+        force_retry_unavailable: false,
+        only_playlist_ids: None,
+    };
+
+    let result = perform_sync_service_with_emitter(
+        &pool,
+        "apple_music",
+        Some(account),
+        Some(prefs),
+        Option::<&ProgressCollector>::None,
+    )
+    .await
+    .expect("the album-only run completes");
+
+    let targets: Vec<String> = server
+        .requests
+        .lock()
+        .expect("mock requests")
+        .iter()
+        .map(|r| r.target.clone())
+        .collect();
+    std::env::remove_var(APPLE_MUSIC_BASE_URL_ENV);
+
+    assert!(
+        targets.iter().all(|t| t.starts_with("/me/library/albums")),
+        "a disabled collection must not be requested: {:?}",
+        targets
+    );
+    assert!(
+        !targets.iter().any(|t| t.contains("me/library/songs")),
+        "favorites were disabled: {:?}",
+        targets
+    );
+    assert!(
+        !targets.iter().any(|t| t.contains("me/library/playlists")),
+        "playlists were disabled: {:?}",
+        targets
+    );
+    assert_eq!(result.favorite_albums_total, 1);
+    assert_eq!(result.favorite_tracks_total, 0);
+
+    let entries: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM library_entries WHERE account_id = ?")
+            .bind(account)
+            .fetch_one(&pool)
+            .await
+            .expect("album tracks imported");
+    assert_eq!(entries, 1);
+}
+
+// ============================================================
 // Cobertura y huecos
 // ============================================================
 
@@ -378,6 +487,10 @@ async fn apple_gaps_are_reported_as_partial() {
     assert_eq!(imported, 2);
     assert_eq!(completeness, "partial");
 }
+
+// ============================================================
+// Paridad con el importador legacy
+// ============================================================
 
 // ============================================================
 // Identidad de biblioteca vs identidad de catálogo

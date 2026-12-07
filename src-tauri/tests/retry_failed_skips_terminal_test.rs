@@ -42,6 +42,20 @@ fn transient_failures_stay_retryable() {
 }
 
 #[test]
+fn credential_failures_are_not_retryable() {
+    // Un token caducado o una credencial revocada no se arreglan reintentando:
+    // el mismo request fallara igual y el usuario tiene que intervenir.
+    assert!(
+        !retryable("spotify", "invalid_grant"),
+        "invalid_grant requiere re-autenticarse, no un reintento"
+    );
+    assert!(
+        !retryable("tidal", "The access token expired"),
+        "un token caducado requiere refresh, no reintentar a ciegas"
+    );
+}
+
+#[test]
 fn status_digits_inside_item_ids_are_not_auth_rejections() {
     for (service, error) in [
         ("qobuz", "Qobuz API error (500): track 4012345 failed"),

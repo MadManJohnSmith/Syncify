@@ -225,6 +225,15 @@ describe('usePlayer — cola, modos, next/previous y carreras (fase 1)', () => {
         expect(engine().playerSeek).toHaveBeenLastCalledWith(0);
     });
 
+    it('previous() sin nada cargado no pide un seek al motor (lo rechazaría)', async () => {
+        resolveByTrackId();
+        const player = usePlayer();
+        player.previous();
+        await flushPromises();
+        expect(engine().playerSeek).not.toHaveBeenCalled();
+        expect(player.current.value).toBeNull();
+    });
+
     it('fallo de avance conserva la cabeza, detiene la cadena y muestra el error', async () => {
         mockInvoke().mockImplementation((cmd: string, args?: Record<string, unknown>) => {
             if (cmd === 'get_track_metadata') {
@@ -266,6 +275,58 @@ describe('usePlayer — cola, modos, next/previous y carreras (fase 1)', () => {
         expect(player.error.value).toBeNull();
         expect(player.current.value).toBeNull();
         expect(player.isPlaying.value).toBe(false);
+    });
+
+    it('con MediaSession presente: metadatos, playbackState, posición con guard de valores finitos y handlers que delegan', async () => {
+        resolveByTrackId();
+        const setActionHandler = vi.fn((action: string, handler: (details?: unknown) => void) => { handlers[action] = handler; });
+        const setPositionState = vi.fn();
+        const handlers: Record<string, (details?: unknown) => void> = {};
+        Object.defineProperty(navigator, 'mediaSession', {
+            configurable: true,
+            value: { setActionHandler, playbackState: 'none' as string, setPositionState, metadata: null },
+        });
+        class MediaMetadataStub {
+            constructor(public init: unknown) {}
+        }
+        vi.stubGlobal('MediaMetadata', MediaMetadataStub);
+        const player = usePlayer();
+
+        try {
+            await player.play(A);
+            await flushPromises();
+            const ms = (navigator as unknown as { mediaSession: { metadata: MediaMetadataStub | null; playbackState: string; setPositionState: ReturnType<typeof vi.fn> } }).mediaSession;
+
+            // Metadatos al confirmar el inicio.
+            expect(ms.metadata).toBeInstanceOf(MediaMetadataStub);
+            expect((ms.metadata?.init as { title: string }).title).toBe('One');
+            expect(ms.playbackState).toBe('playing');
+
+            // setPositionState solo con valores finitos: sin tick con duración → no se llama.
+            expect(ms.setPositionState).not.toHaveBeenCalled();
+            tick(10); // el tick entrega duración 200
+            expect(ms.setPositionState).toHaveBeenCalledWith({ duration: 200, position: 10, playbackRate: 1 });
+
+            // Handlers registrados y delegación en las acciones del player.
+            for (const action of ['play', 'pause', 'previoustrack', 'nexttrack', 'seekto']) {
+                expect(handlers[action]).toBeDefined();
+            }
+            await player.playNext(B);
+            handlers['nexttrack']!();
+            await flushPromises();
+            expect(player.current.value?.id).toBe(2);
+            handlers['previoustrack']!();
+            await flushPromises();
+            expect(player.current.value?.id).toBe(1);
+
+            // stop limpia metadatos y estado.
+            player.stop();
+            expect(ms.metadata).toBeNull();
+            expect(ms.playbackState).toBe('none');
+        } finally {
+            delete (navigator as unknown as Record<string, unknown>).mediaSession;
+            vi.unstubAllGlobals();
+        }
     });
 
     it('tras stop() los handlers de MediaSession se re-registran al volver a reproducir', async () => {

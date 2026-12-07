@@ -1,6 +1,9 @@
 //! BPM Container Roundtrip & Physical Invariance Test (S173)
 //!
-//! Escribir el tag BPM en un FLAC Hi-Res no debe alterar el payload de audio.
+//! Validates:
+//! 1. M4A AAC container `tmpo` atom tagging, physical readback, and audio payload hash invariance.
+//! 2. Hi-Res FLAC (24-bit / 96kHz) Vorbis comment tagging (`BPM`, `TEMPO`), physical readback, and audio payload hash invariance.
+//! 3. Corrupt/truncated audio file safe rejection without panic or data corruption.
 
 use std::path::PathBuf;
 use syncify_tauri_lib::services::repair_guardrail::compute_file_audio_content_hash;
@@ -102,5 +105,24 @@ async fn test_hires_flac_bpm_tag_roundtrip_test() {
     assert_eq!(
         hash_before, hash_after,
         "Hi-Res 24-bit 96kHz audio payload hash must remain 100% invariant after FLAC tagging"
+    );
+}
+
+#[tokio::test]
+async fn test_corrupt_audio_test() {
+    let dir = tempdir().unwrap();
+    let corrupt_flac = dir.path().join("corrupted.flac");
+
+    // Write random garbage bytes
+    std::fs::write(
+        &corrupt_flac,
+        b"fLaC\x00\x00\x00\x22GARBAGE_DATA_TRUNCATED_HEADER",
+    )
+    .unwrap();
+
+    let res = TempoAnalyzer::analyze_file(&corrupt_flac, 0.40).await;
+    assert!(
+        res.is_err(),
+        "Corrupted audio file must return Err safely without panicking"
     );
 }

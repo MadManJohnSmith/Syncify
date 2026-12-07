@@ -3540,6 +3540,67 @@ mod playlist_canonical_command_tests {
     }
 
     #[tokio::test]
+    async fn detail_lists_every_canonical_source_and_local_has_none() {
+        let pool = migrated_pool().await;
+        let spotify = seed_account(&pool, "spotify", "Detail Spotify").await;
+        let qobuz = seed_account(&pool, "qobuz", "Detail Qobuz").await;
+        let tracks = seed_tracks(&pool).await;
+        let primary = seed_remote(
+            &pool,
+            spotify,
+            "detail-sp",
+            "Detail",
+            &[tracks[0], tracks[1]],
+        )
+        .await;
+        let copy = seed_remote(&pool, qobuz, "detail-qb", "detail", &tracks[..2]).await;
+        for playlist_id in [primary, copy] {
+            crate::services::playlist_canonical::record_playlist_source_expansion(
+                &pool,
+                playlist_id,
+            )
+            .await
+            .expect("expansión completa");
+        }
+        crate::services::playlist_canonical::canonicalize_playlists(&pool)
+            .await
+            .expect("canonicalización");
+
+        let detail = get_playlist_detail_core(&pool, copy)
+            .await
+            .expect("detalle")
+            .expect("playlist existe");
+        assert_eq!(detail.playlist.id, copy);
+        assert_eq!(detail.playlist.name, "detail");
+        assert!(!detail.is_primary);
+        assert_eq!(detail.sources.len(), 2);
+        assert_eq!(detail.sources[0].playlist_id, primary);
+        assert!(detail.sources[0].is_primary);
+        assert!(detail
+            .sources
+            .iter()
+            .any(|source| source.account_id == spotify && source.service_name == "spotify"));
+        assert!(detail
+            .sources
+            .iter()
+            .any(|source| source.account_id == qobuz && source.service_name == "qobuz"));
+
+        let local = create_playlist_core(&pool, "Local detail".into(), None)
+            .await
+            .expect("local");
+        let local_detail = get_playlist_detail_core(&pool, local)
+            .await
+            .expect("detalle local")
+            .expect("local existe");
+        assert!(local_detail.canonical_id.is_none());
+        assert!(local_detail.sources.is_empty());
+        assert!(get_playlist_detail_core(&pool, -1)
+            .await
+            .expect("inexistente")
+            .is_none());
+    }
+
+    #[tokio::test]
     async fn explicit_expansion_rename_and_remove_keep_membership_in_sync() {
         let pool = migrated_pool().await;
         let account = seed_account(&pool, "qobuz", "Mutation").await;
@@ -3620,6 +3681,39 @@ mod playlist_canonical_command_tests {
             .unwrap();
         assert_eq!(surviving.sources.len(), 1);
         assert!(surviving.is_primary);
+    }
+
+    #[tokio::test]
+    async fn generic_sanitization_never_certifies_provider_expansion() {
+        let pool = migrated_pool().await;
+        let account = seed_account(&pool, "tidal", "No certification").await;
+        let tracks = seed_tracks(&pool).await;
+        let first = seed_remote(&pool, account, "uncertified-a", "Pending", &tracks[..2]).await;
+        let second = seed_remote(&pool, account, "uncertified-b", "pending", &tracks[..2]).await;
+
+        sanitize_playlists_in_pool(&pool)
+            .await
+            .expect("sanitización sin certificar");
+
+        assert!(get_playlist_detail_core(&pool, first)
+            .await
+            .unwrap()
+            .unwrap()
+            .canonical_id
+            .is_none());
+        assert!(get_playlist_detail_core(&pool, second)
+            .await
+            .unwrap()
+            .unwrap()
+            .canonical_id
+            .is_none());
+        let pending: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM playlist_sources WHERE expansion_complete IS NULL",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(pending, 2);
     }
 
     #[tokio::test]

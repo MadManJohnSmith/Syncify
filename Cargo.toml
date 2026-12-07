@@ -30,6 +30,26 @@ opt-level = 0
 debug = 0
 incremental = false
 
+# SQLite (C, vía libsqlite3-sys) y el hash de las migraciones se compilan con
+# optimización también en dev/test: con opt-level 0 cada test que migra una BD
+# nueva (130 migraciones) pagaba ~0,75 s solo en eso.
+[profile.dev.package.libsqlite3-sys]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.sqlx-core]
+opt-level = 3
+[profile.dev.package.sqlx-sqlite]
+opt-level = 3
+[profile.test.package.libsqlite3-sys]
+opt-level = 3
+[profile.test.package.sha2]
+opt-level = 3
+[profile.test.package.sqlx-core]
+opt-level = 3
+[profile.test.package.sqlx-sqlite]
+opt-level = 3
+
 [profile.release]
 opt-level = 3
 lto = true

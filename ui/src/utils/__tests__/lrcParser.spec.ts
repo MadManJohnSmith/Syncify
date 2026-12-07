@@ -5,10 +5,25 @@ import {
   findActiveWordIndex,
   resolveWordEndSec,
   wordFillPercent,
+  formatClock,
   type LyricWord,
 } from '../lrcParser'
 
 describe('lrcParser', () => {
+
+  it('parses standard LRC lyrics with timestamps', () => {
+    const lrc = `
+[00:01.00] Line one
+[00:04.50] Line two
+[00:10.20] Line three
+`
+    const parsed = parseLrc(lrc)
+    expect(parsed).toHaveLength(3)
+    expect(parsed[0]).toEqual({ timeSec: 1, label: '00:01.00', text: 'Line one', words: [] })
+    expect(parsed[1]).toEqual({ timeSec: 4.5, label: '00:04.50', text: 'Line two', words: [] })
+    expect(parsed[2]).toEqual({ timeSec: 10.2, label: '00:10.20', text: 'Line three', words: [] })
+  })
+
   it('handles multiple timestamps per line and empty input', () => {
     expect(parseLrc('')).toEqual([])
     const multi = '[00:01.00][00:05.00] Chorus repeated'
@@ -74,6 +89,10 @@ describe('lrcParser', () => {
     // La concatenación de los segmentos reproduce el texto exacto de la línea.
     expect(parsed[0].words.map((word) => word.text).join('')).toBe(parsed[0].text)
   })
+
+  it('no inventa líneas a partir de etiquetas de metadatos LRC', () => {
+    expect(parseLrc('[ar:The Weeknd]\n[ti:Starboy]')).toEqual([])
+  })
 })
 
 /**
@@ -100,11 +119,39 @@ describe('lrcParser · karaoke palabra a palabra (LY10)', () => {
     expect(findActiveWordIndex([], 1)).toBe(-1)
   })
 
+  it('trata cada sílaba de KRC (convertido a Enhanced LRC) como un segmento', () => {
+    const krcAsElrc = [
+      '[00:12.00]<00:12.00>我<00:12.30>爱<00:12.60>你',
+      '[00:15.00]<00:15.00>这<00:15.25>是<00:15.50>爱',
+    ].join('\n')
+    const lines = parseLrc(krcAsElrc)
+
+    expect(lines).toHaveLength(2)
+    expect(lines[0].text).toBe('我爱你')
+    expect(lines[0].words).toEqual<LyricWord[]>([
+      { startSec: 12, text: '我' },
+      { startSec: 12.3, text: '爱' },
+      { startSec: 12.6, text: '你' },
+    ])
+    expect(findActiveWordIndex(lines[0].words, 12.45)).toBe(1)
+    expect(findActiveWordIndex(lines[0].words, 12.6)).toBe(2)
+  })
+
   it('rechaza timings de palabra desordenados en vez de adivinar', () => {
     const [line] = parseLrc('[00:01.00]<00:02.00>late <00:01.00>early')
 
     expect(line.text).toBe('late early')
     expect(line.words).toEqual([])
+  })
+
+  it('el texto previo a la primera palabra conserva su sitio y arranca con la línea', () => {
+    const [line] = parseLrc('[00:01.00]Oh <00:01.50>well')
+
+    expect(line.text).toBe('Oh well')
+    expect(line.words).toEqual<LyricWord[]>([
+      { startSec: 1, text: 'Oh ' },
+      { startSec: 1.5, text: 'well' },
+    ])
   })
 
   it('la última palabra termina en la siguiente línea, no en un tiempo inventado', () => {

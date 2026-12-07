@@ -99,6 +99,88 @@ async fn setup_test_db() -> SqlitePool {
 }
 
 #[tokio::test]
+async fn test_account_invalidation_on_auth_failure() {
+    let pool = setup_test_db().await;
+
+    // 1. Insert an active Qobuz account
+    let creds = serde_json::json!({
+        "user_auth_token": "expired_old_token_12345",
+        "username": "test_user@syncify.io"
+    });
+    let encrypted = crypto::encrypt(&creds.to_string()).expect("Failed to encrypt");
+
+    sqlx::query(
+        "INSERT INTO accounts (service_id, display_name, email, credentials_json, credentials_invalid) VALUES (2, 'Qobuz Test User', 'test@syncify.io', ?, 0)"
+    )
+    .bind(&encrypted)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // 2. Insert a queued track for Qobuz
+    sqlx::query(
+        r#"
+        INSERT INTO tracks (id, title, isrc) VALUES (101, 'Test Qobuz Song', 'USWB12403464');
+        INSERT INTO download_queue (id, track_id, service_name, service_track_id, status, allow_fallback)
+        VALUES (501, 101, 'qobuz', '12345678', 'queued', 0);
+        "#
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // 3. Simulate worker detecting RequiresAuth (HTTP 401)
+    let auth_error = "Qobuz track/get failed for ID 12345678: HTTP 401 Unauthorized";
+    let final_status = "requires_auth";
+
+    // Mark permanent failure in queue
+    sqlx::query(
+        "UPDATE download_queue SET status = ?, last_error = ?, error_message = ? WHERE id = 501",
+    )
+    .bind(final_status)
+    .bind(auth_error)
+    .bind(auth_error)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // Invalidate account in SQLite
+    sqlx::query(
+        r#"
+        UPDATE accounts
+        SET credentials_invalid = 1,
+            invalid_reason = 'token_expired',
+            last_auth_error = ?
+        WHERE service_id IN (SELECT id FROM services WHERE LOWER(name) = 'qobuz')
+        "#,
+    )
+    .bind(auth_error)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // 4. Verify account state in DB
+    let (invalid, reason, last_err): (i64, Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT credentials_invalid, invalid_reason, last_auth_error FROM accounts WHERE service_id = 2"
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    assert_eq!(invalid, 1);
+    assert_eq!(reason.as_deref(), Some("token_expired"));
+    assert!(last_err.unwrap().contains("HTTP 401 Unauthorized"));
+
+    // 5. Verify queue state
+    let q_status: String = sqlx::query_scalar("SELECT status FROM download_queue WHERE id = 501")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+    assert_eq!(q_status, "requires_auth");
+}
+
+#[tokio::test]
 async fn test_reauth_and_auto_queue_recovery() {
     let pool = setup_test_db().await;
 

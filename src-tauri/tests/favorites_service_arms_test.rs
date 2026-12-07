@@ -16,6 +16,7 @@
 //! wrappers keep only their Tauri-specific plumbing.
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use sqlx::sqlite::SqlitePoolOptions;
 use syncify_tauri_lib::commands::{
@@ -173,6 +174,111 @@ const DEEZER_USER_DATA: &str =
     r#"{"results":{"checkForm":"api-token-xyz","USER":{"USER_ID":"4242"}}}"#;
 
 #[tokio::test]
+async fn deezer_push_track_add_hits_favorite_song_add() {
+    let _env = lock_env();
+    let mock = spawn_mock(Arc::new(|method, target| {
+        if method == "POST" && target.contains("method=deezer.getUserData") {
+            (200, String::new(), DEEZER_USER_DATA.to_string())
+        } else if method == "POST" {
+            (
+                200,
+                String::new(),
+                r#"{"results":{"SNG_ID":"3135556"}}"#.to_string(),
+            )
+        } else {
+            (404, String::new(), "{}".to_string())
+        }
+    }))
+    .await;
+
+    std::env::set_var("SYNCIFY_DEEZER_API_BASE", &mock.base);
+    let pool = setup_db().await;
+    let account_id = seed_account(&pool, "deezer", serde_json::json!({ "arl": "arl-test" })).await;
+
+    let response = perform_push_favorite_to_service(&pool, "deezer", "track", "3135556", true)
+        .await
+        .expect("deezer track push must succeed");
+
+    assert_eq!(response.status, "success");
+    assert!(response.is_favorite);
+
+    let targets: Vec<String> = mock
+        .requests()
+        .into_iter()
+        .filter(|(m, _)| m == "POST")
+        .map(|(_, t)| t)
+        .collect();
+    assert!(
+        targets.iter().any(
+            |t| t.contains("method=favorite_song.add") && t.contains("api_token=api-token-xyz")
+        ),
+        "expected favorite_song.add with the negotiated token, saw {:?}",
+        targets
+    );
+
+    // Local mirror of the push.
+    assert_eq!(
+        favorite_rows(&pool, account_id, "track").await,
+        vec!["3135556"]
+    );
+}
+
+#[tokio::test]
+async fn deezer_sync_favorites_uses_explicit_inactive_account() {
+    let _env = lock_env();
+    let mock = spawn_mock(Arc::new(|method, target| {
+        if method == "POST" && target.contains("method=deezer.getUserData") {
+            (200, String::new(), DEEZER_USER_DATA.to_string())
+        } else if target.starts_with("/user/4242/tracks") {
+            (
+                200,
+                String::new(),
+                r#"{"total":1,"data":[{"id":777,"title":"Selected Account Track","duration":200,"artist":{"name":"Selected Artist"}}]}"#
+                    .to_string(),
+            )
+        } else {
+            (404, String::new(), "{}".to_string())
+        }
+    }))
+    .await;
+    std::env::set_var("SYNCIFY_DEEZER_API_BASE", &mock.base);
+    std::env::set_var("SYNCIFY_DEEZER_PUBLIC_API_BASE", &mock.base);
+
+    let pool = setup_db().await;
+    let selected = seed_account(
+        &pool,
+        "deezer",
+        serde_json::json!({ "arl": "selected-arl" }),
+    )
+    .await;
+    let active = seed_account(&pool, "deezer", serde_json::json!({ "arl": "active-arl" })).await;
+    sqlx::query("UPDATE accounts SET is_active = 0 WHERE id = ?")
+        .bind(selected)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let selected_sync = perform_sync_favorites(&pool, "deezer", Some("tracks"), Some(selected))
+        .await
+        .expect("chosen inactive account may sync favorites");
+    assert_eq!(selected_sync.imported, 1);
+    assert_eq!(favorite_rows(&pool, selected, "track").await, vec!["777"]);
+    // The provider receives ARL as a Cookie header, not a URL query parameter.
+    // The mock records request targets only; the imported favorite is written to
+    // the explicitly selected inactive account, never its active sibling.
+    assert!(mock
+        .requests()
+        .iter()
+        .any(|(_, target)| target.contains("method=deezer.getUserData")));
+    assert!(favorite_rows(&pool, active, "track").await.is_empty());
+    let active_flag: i64 = sqlx::query_scalar("SELECT is_active FROM accounts WHERE id = ?")
+        .bind(active)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(active_flag, 1);
+}
+
+#[tokio::test]
 async fn deezer_sync_favorites_imports_tracks_albums_and_artists() {
     let _env = lock_env();
     let mock = spawn_mock(Arc::new(|method, target| {
@@ -251,6 +357,46 @@ async fn deezer_sync_favorites_imports_tracks_albums_and_artists() {
 // ============================================================
 
 #[tokio::test]
+async fn soundcloud_auth_status_validates_the_token_against_the_api() {
+    let _env = lock_env();
+    let mock = spawn_mock(Arc::new(|_m, target| {
+        assert_eq!(target, "/me", "the probe must hit /me");
+        (
+            200,
+            String::new(),
+            r#"{"id":7,"username":"demo_user"}"#.to_string(),
+        )
+    }))
+    .await;
+    std::env::set_var("SYNCIFY_SOUNDCLOUD_API_BASE", &mock.base);
+
+    let pool = setup_db().await;
+    let account_id = seed_account(
+        &pool,
+        "soundcloud",
+        serde_json::json!({ "oauth_token": "oauth-1", "user_id": 7 }),
+    )
+    .await;
+    // No stored display name: the one the API reports has to be used.
+    sqlx::query("UPDATE accounts SET display_name = NULL WHERE id = ?")
+        .bind(account_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let status = perform_get_service_auth_status(&pool, "soundcloud", Some(account_id))
+        .await
+        .unwrap();
+
+    assert_eq!(status.status, "connected_valid");
+    assert!(status.is_authenticated);
+    assert!(status.sync_available);
+    // The API answered, so the display name is read back from it.
+    assert_eq!(status.display_name.as_deref(), Some("demo_user"));
+    assert_eq!(mock.requests().len(), 1, "the token must be presented");
+}
+
+#[tokio::test]
 async fn soundcloud_auth_status_reports_a_rejected_token_as_requires_auth() {
     let _env = lock_env();
     let mock = spawn_mock(Arc::new(|_m, _t| {
@@ -282,6 +428,181 @@ async fn soundcloud_auth_status_reports_a_rejected_token_as_requires_auth() {
     assert!(!status.is_authenticated);
     assert!(status.credentials_invalid);
     assert!(!status.sync_available);
+}
+
+#[tokio::test]
+async fn soundcloud_auth_status_without_a_token_never_calls_the_api() {
+    let _env = lock_env();
+    let mock = spawn_mock(Arc::new(|_m, _t| {
+        panic!("no token stored, the API must not be called")
+    }))
+    .await;
+    std::env::set_var("SYNCIFY_SOUNDCLOUD_API_BASE", &mock.base);
+
+    let pool = setup_db().await;
+    let account_id = seed_account(&pool, "soundcloud", serde_json::json!({ "user_id": 7 })).await;
+
+    let status = perform_get_service_auth_status(&pool, "soundcloud", Some(account_id))
+        .await
+        .unwrap();
+
+    assert_eq!(status.status, "requires_auth");
+    assert!(status.credentials_invalid);
+    assert!(mock.requests().is_empty());
+}
+
+#[tokio::test]
+async fn soundcloud_push_track_uses_put_then_delete() {
+    let _env = lock_env();
+    let mock = spawn_mock(Arc::new(|_m, _t| (201, String::new(), "{}".to_string()))).await;
+    std::env::set_var("SYNCIFY_SOUNDCLOUD_API_BASE", &mock.base);
+
+    let pool = setup_db().await;
+    let account_id = seed_account(
+        &pool,
+        "soundcloud",
+        serde_json::json!({ "oauth_token": "oauth-1", "user_id": 7 }),
+    )
+    .await;
+
+    perform_push_favorite_to_service(&pool, "soundcloud", "track", "555", true)
+        .await
+        .expect("like must propagate");
+    perform_push_favorite_to_service(&pool, "soundcloud", "track", "555", false)
+        .await
+        .expect("unlike must propagate");
+
+    let requests = mock.requests();
+    assert!(
+        requests
+            .iter()
+            .any(|(m, t)| m == "PUT" && t == "/users/7/track_likes/555"),
+        "expected PUT /users/7/track_likes/555, saw {:?}",
+        requests
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|(m, t)| m == "DELETE" && t == "/users/7/track_likes/555"),
+        "expected DELETE /users/7/track_likes/555, saw {:?}",
+        requests
+    );
+    assert!(favorite_rows(&pool, account_id, "track").await.is_empty());
+}
+
+#[tokio::test]
+async fn soundcloud_push_rejects_item_types_soundcloud_has_no_endpoint_for() {
+    let _env = lock_env();
+    let mock = spawn_mock(Arc::new(|_m, _t| (201, String::new(), "{}".to_string()))).await;
+    std::env::set_var("SYNCIFY_SOUNDCLOUD_API_BASE", &mock.base);
+
+    let pool = setup_db().await;
+    seed_account(
+        &pool,
+        "soundcloud",
+        serde_json::json!({ "oauth_token": "oauth-1", "user_id": 7 }),
+    )
+    .await;
+
+    let err = perform_push_favorite_to_service(&pool, "soundcloud", "album", "1", true)
+        .await
+        .expect_err("SoundCloud has no album likes");
+    assert!(err.contains("only exposes track likes"), "got: {}", err);
+}
+
+/// The 429 branch has to do two things: keep the attempt alive (it is
+/// transient) and feed the shared limiter so the retry waits out the penalty
+/// the server asked for instead of hammering straight back.
+#[tokio::test]
+async fn soundcloud_like_honours_the_retry_after_penalty_on_429() {
+    let _env = lock_env();
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let counter = attempts.clone();
+    let mock = spawn_mock(Arc::new(move |_m, _t| {
+        if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+            (429, "Retry-After: 1\r\n".to_string(), "{}".to_string())
+        } else {
+            (201, String::new(), "{}".to_string())
+        }
+    }))
+    .await;
+    std::env::set_var("SYNCIFY_SOUNDCLOUD_API_BASE", &mock.base);
+
+    let pool = setup_db().await;
+    seed_account(
+        &pool,
+        "soundcloud",
+        serde_json::json!({ "oauth_token": "oauth-1", "user_id": 7 }),
+    )
+    .await;
+
+    let started = Instant::now();
+    perform_push_favorite_to_service(&pool, "soundcloud", "track", "555", true)
+        .await
+        .expect("a 429 is transient: the like must still land");
+    let elapsed = started.elapsed();
+
+    assert_eq!(attempts.load(Ordering::SeqCst), 2, "429 then retry");
+    assert!(
+        elapsed >= Duration::from_secs(1),
+        "the shared limiter must suspend the retry for the Retry-After delay, waited {:?}",
+        elapsed
+    );
+}
+
+#[tokio::test]
+async fn soundcloud_sync_favorites_imports_liked_tracks() {
+    let _env = lock_env();
+    let mock = spawn_mock(Arc::new(|_m, target| {
+        assert!(
+            target.starts_with("/users/7/likes"),
+            "unexpected: {}",
+            target
+        );
+        (
+            200,
+            String::new(),
+            r#"{"collection":[{"track":{"id":555,"title":"Billie Jean","duration":294000,
+                 "user":{"id":9,"username":"uploader"},
+                 "publisher_metadata":{"artist":"Michael Jackson","album_title":"Thriller",
+                                       "isrc":"USARL5567361"},
+                 "artwork_url":"https://i1.sndcdn.com/artworks-xyz-t500x500.jpg"},
+                 "created_at":"2024-05-01T10:00:00Z"}],"next_href":null}"#
+                .to_string(),
+        )
+    }))
+    .await;
+    std::env::set_var("SYNCIFY_SOUNDCLOUD_API_BASE", &mock.base);
+
+    let pool = setup_db().await;
+    let account_id = seed_account(
+        &pool,
+        "soundcloud",
+        serde_json::json!({ "oauth_token": "oauth-1", "user_id": 7 }),
+    )
+    .await;
+
+    let result = perform_sync_favorites(&pool, "soundcloud", Some("all"), None)
+        .await
+        .expect("soundcloud favorites sync must succeed");
+
+    assert_eq!(result.total_found, 1);
+    assert_eq!(favorite_rows(&pool, account_id, "track").await, vec!["555"]);
+
+    // Publisher attribution, not the uploading account.
+    let (title, artist, album, isrc): (String, String, Option<String>, Option<String>) =
+        sqlx::query_as(
+            "SELECT title, artist_name, album_name, isrc FROM favorites
+             WHERE account_id = ? AND item_type = 'track' AND service_item_id = '555'",
+        )
+        .bind(account_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(title, "Billie Jean");
+    assert_eq!(artist, "Michael Jackson");
+    assert_eq!(album.as_deref(), Some("Thriller"));
+    assert_eq!(isrc.as_deref(), Some("USARL5567361"));
 }
 
 // ============================================================
@@ -344,6 +665,105 @@ async fn apple_music_push_track_add_and_remove_use_the_library_endpoint() {
     assert!(favorite_rows(&pool, account_id, "track").await.is_empty());
 }
 
+#[tokio::test]
+async fn apple_music_push_album_uses_the_albums_collection() {
+    let _env = lock_env();
+    let mock = spawn_mock(Arc::new(|_m, _t| (204, String::new(), String::new()))).await;
+    std::env::set_var("SYNCIFY_APPLE_MUSIC_BASE_URL", format!("{}/v1", mock.base));
+
+    let pool = setup_db().await;
+    seed_account(
+        &pool,
+        "apple_music",
+        serde_json::json!({ "developer_token": "dev", "music_user_token": "user" }),
+    )
+    .await;
+
+    perform_push_favorite_to_service(&pool, "apple_music", "album", "1440857780", true)
+        .await
+        .expect("add album to library must succeed");
+    perform_push_favorite_to_service(&pool, "apple_music", "album", "1440857780", false)
+        .await
+        .expect("remove album from library must succeed");
+
+    let requests = mock.requests();
+    assert!(
+        requests
+            .iter()
+            .any(|(m, t)| m == "POST" && t.contains("ids[albums]=1440857780")),
+        "expected POST me/library?ids[albums], saw {:?}",
+        requests
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|(m, t)| m == "DELETE" && t.contains("ids[albums]=1440857780")),
+        "expected DELETE me/library?ids[albums], saw {:?}",
+        requests
+    );
+}
+
+#[tokio::test]
+async fn apple_music_push_rejects_artists() {
+    let _env = lock_env();
+    let mock = spawn_mock(Arc::new(|_m, _t| (204, String::new(), String::new()))).await;
+    std::env::set_var("SYNCIFY_APPLE_MUSIC_BASE_URL", format!("{}/v1", mock.base));
+
+    let pool = setup_db().await;
+    seed_account(
+        &pool,
+        "apple_music",
+        serde_json::json!({ "developer_token": "dev", "music_user_token": "user" }),
+    )
+    .await;
+
+    let err = perform_push_favorite_to_service(&pool, "apple_music", "artist", "1", true)
+        .await
+        .expect_err("the Apple Music library holds no artist favorites");
+    assert!(err.contains("no artist favorites"), "got: {}", err);
+}
+
+/// Apple Music writes go through the same shared transient criterion as the
+/// other five clients: a `429` keeps the attempt alive and the shared limiter
+/// suspends the retry for the `Retry-After` the server asked for, instead of
+/// aborting the whole import or push on the first rejection.
+#[tokio::test]
+async fn apple_music_write_honours_the_retry_after_penalty_on_429() {
+    let _env = lock_env();
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let counter = attempts.clone();
+    let mock = spawn_mock(Arc::new(move |_m, _t| {
+        if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+            (429, "Retry-After: 1\r\n".to_string(), "{}".to_string())
+        } else {
+            (204, String::new(), String::new())
+        }
+    }))
+    .await;
+    std::env::set_var("SYNCIFY_APPLE_MUSIC_BASE_URL", format!("{}/v1", mock.base));
+
+    let pool = setup_db().await;
+    seed_account(
+        &pool,
+        "apple_music",
+        serde_json::json!({ "developer_token": "dev", "music_user_token": "user" }),
+    )
+    .await;
+
+    let started = Instant::now();
+    perform_push_favorite_to_service(&pool, "apple_music", "album", "1440857780", true)
+        .await
+        .expect("a 429 is transient: the write must still land");
+    let elapsed = started.elapsed();
+
+    assert_eq!(attempts.load(Ordering::SeqCst), 2, "429 then retry");
+    assert!(
+        elapsed >= Duration::from_secs(1),
+        "the shared limiter must suspend the retry for the Retry-After delay, waited {:?}",
+        elapsed
+    );
+}
+
 /// A terminal rejection (`404` here) is the opposite: the shared criterion
 /// classifies it as final, so the client surfaces it on the first attempt
 /// instead of burning retries the criterion forbids.
@@ -380,6 +800,73 @@ async fn apple_music_write_surfaces_a_terminal_status_without_retries() {
         1,
         "a terminal status must not be retried"
     );
+}
+
+#[tokio::test]
+async fn apple_music_sync_favorites_imports_library_songs_and_albums() {
+    let _env = lock_env();
+    let mock = spawn_mock(Arc::new(|_m, target| {
+        if target.starts_with("/v1/me/library/songs") {
+            (
+                200,
+                String::new(),
+                r#"{"data":[{"id":"1440857781","attributes":{"name":"Billie Jean",
+                     "artistName":"Michael Jackson","albumName":"Thriller",
+                     "durationInMillis":294000,"isrc":"USARL5567361",
+                     "dateAdded":"2024-05-01T10:00:00Z"}}],"meta":{"total":1}}"#
+                    .to_string(),
+            )
+        } else if target.starts_with("/v1/me/library/albums") {
+            (
+                200,
+                String::new(),
+                r#"{"data":[{"id":"1440857780","attributes":{"name":"Thriller",
+                     "artistName":"Michael Jackson","trackCount":13,
+                     "upc":"074646492620","dateAdded":"2024-05-01T10:00:00Z"}}],
+                     "meta":{"total":1}}"#
+                    .to_string(),
+            )
+        } else {
+            (404, String::new(), "{}".to_string())
+        }
+    }))
+    .await;
+    std::env::set_var("SYNCIFY_APPLE_MUSIC_BASE_URL", format!("{}/v1", mock.base));
+
+    let pool = setup_db().await;
+    let account_id = seed_account(
+        &pool,
+        "apple_music",
+        serde_json::json!({ "developer_token": "dev", "music_user_token": "user", "storefront": "es" }),
+    )
+    .await;
+
+    let result = perform_sync_favorites(&pool, "apple_music", Some("all"), None)
+        .await
+        .expect("apple music favorites sync must succeed");
+
+    assert_eq!(
+        result.total_found, 1,
+        "songs total drives the reported count"
+    );
+    assert_eq!(
+        favorite_rows(&pool, account_id, "track").await,
+        vec!["1440857781"]
+    );
+    assert_eq!(
+        favorite_rows(&pool, account_id, "album").await,
+        vec!["1440857780"]
+    );
+
+    let upc: Option<String> = sqlx::query_scalar(
+        "SELECT upc FROM favorites
+         WHERE account_id = ? AND item_type = 'album' AND service_item_id = '1440857780'",
+    )
+    .bind(account_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(upc.as_deref(), Some("074646492620"));
 }
 
 #[tokio::test]

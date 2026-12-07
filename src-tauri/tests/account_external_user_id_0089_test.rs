@@ -104,6 +104,69 @@ fn repair_clause() -> &'static str {
 }
 
 #[tokio::test]
+async fn test_0089_is_registered_right_after_0088_and_applies_cleanly() {
+    let migrator = sqlx::migrate!("./migrations");
+
+    let versions: Vec<i64> = migrator.iter().map(|m| m.version).collect();
+    assert!(
+        versions.windows(2).any(|pair| pair == [88, 89]),
+        "0089 debe estar registrada inmediatamente después de 0088;          versiones posteriores (p. ej. 0090 de migración por cuenta) también son válidas"
+    );
+
+    let pool = in_memory().await;
+    migrator
+        .run(&pool)
+        .await
+        .expect("the full pipeline must apply on a clean database");
+
+    let column: Option<String> = sqlx::query_scalar(
+        "SELECT name FROM pragma_table_info('accounts') WHERE name = 'external_user_id'",
+    )
+    .fetch_optional(&pool)
+    .await
+    .expect("pragma_table_info readable");
+    assert_eq!(
+        column.as_deref(),
+        Some("external_user_id"),
+        "0089 adds external_user_id as a NULLABLE column"
+    );
+
+    let index: Option<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type='index' AND name='idx_accounts_service_external_user'",
+    )
+    .fetch_optional(&pool)
+    .await
+    .expect("sqlite_master readable");
+    assert!(
+        index.is_some(),
+        "0089 creates the partial unique index on (service_id, external_user_id)"
+    );
+
+    // Nullable de verdad: las filas existentes (creadas antes de 0089) leen NULL.
+    let (qobuz_id,): (i64,) = sqlx::query_as("SELECT id FROM services WHERE name = 'qobuz'")
+        .fetch_one(&pool)
+        .await
+        .expect("qobuz seeded by migrations");
+    let account_id: i64 = sqlx::query_scalar(
+        "INSERT INTO accounts (service_id, display_name, email, is_active) VALUES (?, 'Legacy', 'legacy@test.example', 1) RETURNING id",
+    )
+    .bind(qobuz_id)
+    .fetch_one(&pool)
+    .await
+    .expect("legacy insert");
+    let external: Option<String> =
+        sqlx::query_scalar("SELECT external_user_id FROM accounts WHERE id = ?")
+            .bind(account_id)
+            .fetch_one(&pool)
+            .await
+            .expect("row readable");
+    assert!(
+        external.is_none(),
+        "las filas anteriores a 0089 quedan con external_user_id NULL (retrocompatible)"
+    );
+}
+
+#[tokio::test]
 async fn test_repair_leaves_exactly_one_active_per_service_keeping_max_id() {
     let pool = pool_pre_0089().await;
 
@@ -200,6 +263,92 @@ async fn test_repair_leaves_exactly_one_active_per_service_keeping_max_id() {
             .await
             .expect("actives readable");
     assert_eq!(solo_actives, 1, "una cuenta única y activa no se toca");
+}
+
+#[tokio::test]
+async fn test_repair_is_idempotent() {
+    let pool = pool_pre_0089().await;
+
+    let (qobuz,): (i64,) = sqlx::query_as("SELECT id FROM services WHERE name = 'qobuz'")
+        .fetch_one(&pool)
+        .await
+        .expect("service row");
+    for email in ["a@x.com", "b@x.com", "c@x.com"] {
+        sqlx::query("INSERT INTO accounts (service_id, email, is_active) VALUES (?, ?, 1)")
+            .bind(qobuz)
+            .bind(email)
+            .execute(&pool)
+            .await
+            .expect("seed active");
+    }
+
+    sqlx::raw_sql(M0089)
+        .execute(&pool)
+        .await
+        .expect("0089 applies");
+
+    // Segunda pasada de la MISMA cláusula (la de esquema no es re-ejecutable).
+    let second = sqlx::raw_sql(repair_clause())
+        .execute(&pool)
+        .await
+        .expect("repair re-run");
+    assert_eq!(
+        second.rows_affected(),
+        0,
+        "el repair es idempotente: la segunda ejecución no cambia nada"
+    );
+}
+
+#[tokio::test]
+async fn test_partial_index_admits_nulls_and_rejects_duplicate_user_ids() {
+    let pool = pool_pre_0089().await;
+    let (qobuz,): (i64,) = sqlx::query_as("SELECT id FROM services WHERE name = 'qobuz'")
+        .fetch_one(&pool)
+        .await
+        .expect("service row");
+    let (tidal,): (i64,) = sqlx::query_as("SELECT id FROM services WHERE name = 'tidal'")
+        .fetch_one(&pool)
+        .await
+        .expect("service row");
+
+    sqlx::raw_sql(M0089)
+        .execute(&pool)
+        .await
+        .expect("0089 applies");
+
+    // Varias filas sin user_id (deezer/soundcloud, o lo que aún no ha vuelto a
+    // logararse) conviven: el índice es PARCIAL y no las afecta.
+    for email in ["n1@x.com", "n2@x.com", "n3@x.com"] {
+        sqlx::query("INSERT INTO accounts (service_id, email) VALUES (?, ?)")
+            .bind(qobuz)
+            .bind(email)
+            .execute(&pool)
+            .await
+            .expect("rows without external_user_id are allowed");
+    }
+    // Mismo user_id en servicios DISTINTOS: permitido (el índice es por servicio).
+    sqlx::query("INSERT INTO accounts (service_id, email, external_user_id) VALUES (?, 'a@x.com', 'user-1')")
+        .bind(qobuz)
+        .execute(&pool)
+        .await
+        .expect("first user id insert");
+    sqlx::query("INSERT INTO accounts (service_id, email, external_user_id) VALUES (?, 't@x.com', 'user-1')")
+        .bind(tidal)
+        .execute(&pool)
+        .await
+        .expect("same user id on another service is fine");
+
+    // Mismo user_id dos veces en el MISMO servicio: rechazado.
+    let duplicate = sqlx::query(
+        "INSERT INTO accounts (service_id, email, external_user_id) VALUES (?, 'b@x.com', 'user-1')",
+    )
+    .bind(qobuz)
+    .execute(&pool)
+    .await;
+    assert!(
+        duplicate.is_err(),
+        "dos filas del mismo servicio no pueden compartir external_user_id"
+    );
 }
 
 #[tokio::test]

@@ -44,6 +44,36 @@ async fn stored_entitlement(pool: &sqlx::SqlitePool, account_id: i64) -> Option<
 }
 
 #[tokio::test]
+async fn browser_token_only_account_stays_unknown() {
+    let pool = setup_test_db().await;
+    let service_id = qobuz_service_id(&pool).await;
+    let encrypted = crypto::encrypt(
+        &serde_json::json!({"user_auth_token": "browser_token_1234567890"}).to_string(),
+    )
+    .expect("encrypt");
+
+    let id = upsert_service_account(
+        &pool,
+        service_id,
+        "Token Only",
+        None,
+        Some("tok_only_1"),
+        &encrypted,
+        // The bridge says nothing about `user.credential` here, so the caller
+        // hands None. That must persist as unknown, not as "no subscription".
+        None,
+    )
+    .await
+    .expect("upsert");
+
+    assert_eq!(
+        stored_entitlement(&pool, id).await,
+        Some(-1),
+        "a token-only login must persist unknown (-1)"
+    );
+}
+
+#[tokio::test]
 async fn silent_relogin_never_demotes_a_known_entitlement() {
     let pool = setup_test_db().await;
     let service_id = qobuz_service_id(&pool).await;
@@ -229,6 +259,30 @@ async fn the_injected_qobuz_email_reaches_the_account_row() {
         "a Qobuz login with a real email on the form is stored with that email"
     );
 }
+
+/// Los servicios cuyo puente SÍ devuelve un email conservan la precedencia: el
+/// fallback nunca debe pisar un email real del proveedor.
+#[tokio::test]
+async fn a_provider_supplied_email_still_wins_over_the_injected_one() {
+    // Si el puente SÍ devuelve un email, este tiene precedencia: el fallback
+    // no debe pisar el email real del proveedor.
+    let data = serde_json::json!({
+        "user_id": "42",
+        "email": "from-bridge@example.com",
+        "username": "owner@example.com",
+    });
+    let credentials_payload = serde_json::json!({
+        "email": "injected-from-username@example.com",
+    });
+
+    assert_eq!(
+        login_email(&data, &credentials_payload).as_deref(),
+        Some("from-bridge@example.com"),
+        "data.email must take precedence over the propagated credentials_payload email"
+    );
+}
+
+// ── 1. Email real Qobuz ─────────────────────────────────────────────────────
 
 #[tokio::test]
 async fn an_email_without_a_deliverable_domain_is_rejected() {
@@ -474,4 +528,40 @@ async fn two_qobuz_emails_are_two_accounts_not_one_overwritten() {
             .await
             .expect("active count");
     assert_eq!(active, 1);
+}
+
+// ── 6. Higiene IPC: nada de contraseñas ni tokens por el canal ──────────────
+
+#[tokio::test]
+async fn auth_ipc_commands_never_receive_or_return_credentials() {
+    // `start_auth_and_save` solo acepta el nombre del servicio; la contraseña
+    // viaja por el puente Python (stdin/entorno), nunca por un argumento IPC.
+    // `start_auth`/`refresh_spotify_session` devuelven `AuthResult`, cuyo `data`
+    // es el payload del puente. Esta test fija en el código de registro que no
+    // existe ningún comando que acepte credenciales en claro como parámetro.
+    let main_rs = include_str!("../src/main.rs");
+
+    let handler_start = main_rs
+        .find("tauri::generate_handler![")
+        .expect("generate_handler! must exist");
+    let handler_end = main_rs[handler_start..]
+        .find("])")
+        .expect("closing delimiter must exist");
+    let handler_block = &main_rs[handler_start..handler_start + handler_end];
+
+    for forbidden in [
+        "get_account_credentials",
+        "get_account_password",
+        "get_credentials",
+        "get_decrypted_credentials",
+    ] {
+        assert!(
+            !handler_block.contains(forbidden),
+            "{forbidden} must not be exposed over IPC"
+        );
+    }
+    assert!(
+        handler_block.contains("commands::start_auth_and_save"),
+        "el comando de login debe seguir registrado"
+    );
 }

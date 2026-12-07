@@ -10,6 +10,7 @@ bajo prueba.
 """
 
 import importlib.util
+import os
 import shutil
 import subprocess
 import sys
@@ -20,6 +21,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MODULE = REPO_ROOT / "scripts" / "agents_claims.py"
+HELPER = REPO_ROOT / "tools" / "update-agents-claims.sh"
 
 
 def _claims_module():
@@ -116,6 +118,18 @@ class RewriteTests(unittest.TestCase):
             CLAIMS.rewrite(without_cargo, MEASURED)
         self.assertIn("los objetivos de cargo", str(raised.exception))
 
+    def test_rewrite_refuses_a_duplicated_claim(self):
+        duplicated = AGENTS_TEXT + "Otra linea: 3 objetivos de test\n"
+        with self.assertRaises(CLAIMS.MeasurementError) as raised:
+            CLAIMS.rewrite(duplicated, MEASURED)
+        self.assertIn("2 veces", str(raised.exception))
+
+    def test_rewrite_refuses_a_missing_measurement(self):
+        incomplete = {key: value for key, value in MEASURED.items() if key != "ui_files"}
+        with self.assertRaises(CLAIMS.MeasurementError) as raised:
+            CLAIMS.rewrite(AGENTS_TEXT, incomplete)
+        self.assertIn("ui_files", str(raised.exception))
+
 
 class FixtureCase(unittest.TestCase):
     """Un temporizador con su AGENTS.md; el arbol se monta por caso."""
@@ -182,6 +196,33 @@ class FixtureCliTests(FixtureCase):
         self.assertEqual(self.run_cli().returncode, 0)
         self.assertEqual(self.run_cli("--check").returncode, 0)
 
+    def test_cli_writes_nothing_when_it_cannot_measure(self):
+        # Sin Cargo.toml no hay objetivos: ni una linea del AGENTS.md cambia.
+        _write(self.root / "scripts" / "tests" / "test_silent_write_ratchet.py", "BASELINE = 4\n")
+        proc = self.run_cli()
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertIn("update-agents-claims:", proc.stderr)
+        self.assertEqual(self.read_agents(), AGENTS_TEXT)
+
+    def test_cli_fails_when_the_agents_md_is_missing(self):
+        self.agents.unlink()
+        proc = self.run_cli()
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertIn("no existe", proc.stderr)
+
+
+@unittest.skipIf(os.name == "nt", "el wrapper es bash; se prueba en POSIX")
+class ShellWrapperTests(FixtureCase):
+    """El comando que corre un carril: bash -> python, sin logica propia."""
+
+    def run_helper(self, *args):
+        return subprocess.run(
+            ["bash", str(HELPER), "--repo-root", str(self.root), *args],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            env={**os.environ, "PYTHON": sys.executable},
+        )
 
 if __name__ == "__main__":
     unittest.main()

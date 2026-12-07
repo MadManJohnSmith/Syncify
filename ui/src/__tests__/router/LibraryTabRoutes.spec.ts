@@ -99,6 +99,24 @@ describe('LibraryTabRoutes — armazón de pestañas (L03 #100)', () => {
         document.body.innerHTML = ''
     })
 
+    it('/library/duplicates es la vista real de duplicados (107b #447), no el placeholder', async () => {
+        const { wrapper } = await mountAt('/library/duplicates');
+        expect(wrapper.find('[data-testid="library-tab-placeholder"]').exists()).toBe(false);
+        expect(wrapper.find('[data-testid="library-duplicates-view"]').exists()).toBe(true);
+        // Sin clústeres en el mock, la vista no inventa filas de pista.
+        expect(wrapper.find('[data-testid="duplicates-empty"]').exists()).toBe(true);
+        expect(wrapper.findAll('.track-row').length).toBe(0);
+    });
+
+    it('volver a pistas desde la pestaña de duplicados restaura la vista de biblioteca', async () => {
+        const { wrapper, router } = await mountAt('/library/duplicates');
+        await wrapper.find('[data-testid="library-tab-tracks"]').trigger('click');
+        await waitForNavigation(router, '/library');
+        expect(router.currentRoute.value.path).toBe('/library');
+        expect(wrapper.find('[data-testid="library-tabs"]').exists()).toBe(true);
+        expect(wrapper.find('[data-testid="library-chips"]').exists()).toBe(true);
+    });
+
     it('cambiar a una pestaña de armazón conserva el texto y descarta las dimensiones de pista', async () => {
         const { wrapper, router } = await mountAt('/library?q=amo&sort=title&dir=asc&dl=downloaded&fav=1');
         await wrapper.find('[data-testid="library-tab-albums"]').trigger('click');

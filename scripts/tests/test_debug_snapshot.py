@@ -40,6 +40,39 @@ class RedactionTests(unittest.TestCase):
         self.assertIn("<email:", out)
         self.assertIn("https://cdn.example.com/a.flac?[query-redactada]", out)
 
+    def test_short_opaque_bearer_and_basic_credentials_are_removed(self):
+        for header in ("Authorization: Bearer opaque123", "authorization: Basic dXNlcjpwYXNz"):
+            out = SNAP.redact(header)
+            self.assertNotIn("opaque123", out)
+            self.assertNotIn("dXNlcjpwYXNz", out)
+            self.assertIn("[redactado]", out)
+        self.assertEqual(SNAP.redact("sp_dc: xyz"), "sp_dc: [redactado]")
+
+    def test_json_reports_redact_free_text_and_keep_numbers(self):
+        report = {
+            "queue_recent": [
+                {
+                    "id": 7,
+                    "last_error": "GET https://api.example.com/t?sessionId=abc failed for user@x.com",
+                }
+            ],
+            "counts": {"accounts": 3},
+        }
+        out = SNAP.redact_deep(report)
+        text = str(out)
+        self.assertNotIn("user@x.com", text)
+        self.assertNotIn("sessionId=abc", text)
+        self.assertEqual(out["queue_recent"][0]["id"], 7)
+        self.assertEqual(out["counts"]["accounts"], 3)
+
+    def test_account_rows_hide_secrets_and_identity(self):
+        rows = SNAP.mask_identity_rows(
+            [{"id": 1, "email": "x@y.z", "credentials": "{...}", "last_auth_error": None, "state": "active"}]
+        )
+        self.assertEqual(rows[0]["credentials"], "[redactado]")
+        self.assertNotIn("x@y.z", rows[0]["email"])
+        self.assertEqual(rows[0]["state"], "active")
+
 
 class LyricsClassificationTests(unittest.TestCase):
     def test_word_line_plain_and_empty(self):
@@ -47,7 +80,6 @@ class LyricsClassificationTests(unittest.TestCase):
         self.assertEqual(SNAP.classify_lyrics("[00:01.00]Hola\n[00:02.00]mundo")["kind"], "line-synced")
         self.assertEqual(SNAP.classify_lyrics("Hola\nmundo")["kind"], "plain")
         self.assertEqual(SNAP.classify_lyrics("  ")["kind"], "none")
-
 
 class DatabaseTests(unittest.TestCase):
     def setUp(self):
@@ -75,6 +107,14 @@ class DatabaseTests(unittest.TestCase):
         with self.assertRaises(sqlite3.Error):
             conn.execute("DELETE FROM accounts")
         conn.close()
+
+    def test_collect_db_tolerates_a_different_schema(self):
+        report = SNAP.collect_db(self.db)
+        self.assertEqual(report["counts"]["accounts"], 1)
+        self.assertEqual(report["accounts"][0]["service_name"], "tidal")
+        self.assertNotIn("someone@example.com", str(report["accounts"]))
+        # Tablas que este esquema no tiene: error descrito, no excepción.
+        self.assertIn("error", report["download_jobs"][0] if report["download_jobs"] else {"error": ""})
 
     def test_redacted_copy_clears_secrets_even_when_not_null(self):
         target = Path(self.tmp.name) / "copy.db"

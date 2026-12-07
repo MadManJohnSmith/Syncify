@@ -6,6 +6,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import SettingsView from '../../views/SettingsView.vue';
 import { mockInvoke, resetMocks } from '../setup';
+import { useToast } from '@/composables/useToast';
 
 describe('SettingsView', () => {
     beforeEach(() => {
@@ -48,6 +49,32 @@ describe('SettingsView', () => {
             };
             return null;
         });
+    });
+
+    it('emits error notification when saving settings fails', async () => {
+        const toast = useToast();
+        toast.clearAllHistory();
+
+        mockInvoke((command) => {
+            if (command === 'save_settings_batch' || command === 'save_general_settings' || command === 'update_sync_settings') {
+                throw new Error('Database write error');
+            }
+            if (command === 'get_services') return [];
+            if (command === 'get_accounts') return [];
+            return null;
+        });
+
+        const wrapper = mount(SettingsView);
+        await flushPromises();
+
+        const saveButton = wrapper.findAll('button').find(b => b.text().includes('Save Changes'));
+        expect(saveButton).toBeDefined();
+
+        await saveButton!.trigger('click');
+        await flushPromises();
+
+        const hasErrorToast = toast.toasts.value.some(t => t.type === 'error' && t.title.includes('Failed to save settings'));
+        expect(hasErrorToast).toBe(true);
     });
 
     it('does not write a stale sync_settings concurrency value on Save Changes', async () => {

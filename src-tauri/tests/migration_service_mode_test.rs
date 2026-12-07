@@ -21,7 +21,7 @@ use sqlx::SqlitePool;
 use std::sync::Arc;
 
 use syncify_tauri_lib::commands::migration::{
-    find_manual_match, preview_migration, start_migration,
+    cancel_migration, find_manual_match, preview_migration, start_migration,
 };
 use syncify_tauri_lib::models::MigrationOptions;
 use syncify_tauri_lib::worker::DownloadWorkerState;
@@ -124,6 +124,44 @@ async fn seed_source_fixture(pool: &SqlitePool) {
 // ============================================================================
 // 1. preview_migration: real counts, honest refusal, no writes
 // ============================================================================
+
+#[tokio::test]
+async fn test_preview_migration_refuses_without_destination_account_instead_of_estimating() {
+    let pool = setup_test_db().await;
+    seed_source_fixture(&pool).await;
+    let app = test_app(pool.clone());
+
+    // No qobuz account exists: there is no real match count, so the preview
+    // must refuse — the old implementation returned `total * 0.85`.
+    let result = preview_migration(
+        app.state::<AppState>(),
+        "spotify".to_string(),
+        "qobuz".to_string(),
+        None,
+        options(),
+        None,
+        None,
+    )
+    .await;
+
+    let error = result.expect_err("preview without a destination account must fail");
+    assert!(
+        error.to_lowercase().contains("no connected qobuz account"),
+        "the error must explain the missing destination account, got: {error}"
+    );
+
+    // A preview never writes: no job, no items.
+    let jobs: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM migration_jobs")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let items: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM migration_items")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(jobs.0, 0, "preview must not create migration jobs");
+    assert_eq!(items.0, 0, "preview must not create migration items");
+}
 
 #[tokio::test]
 async fn test_preview_migration_reports_real_totals_from_the_source_library() {
@@ -273,6 +311,136 @@ async fn test_start_migration_applies_manual_match_without_fabricating_a_transfe
         other.3,
         Some(1.0),
         "non-manual items keep their real match outcome"
+    );
+}
+
+// ============================================================================
+// 3. Data-driven destination list
+// ============================================================================
+
+// ============================================================================
+// 4. Cancelling a running job: the progress channel never claims completion
+// ============================================================================
+
+/// Seeds `count` spotify tracks so the migration loop lasts long enough for a
+/// cancellation to land while it runs (the engine sleeps 100 ms per item).
+async fn seed_many_source_tracks(pool: &SqlitePool, count: usize) {
+    sqlx::query("INSERT OR IGNORE INTO services (id, name) VALUES (1, 'spotify'), (2, 'qobuz')")
+        .execute(pool)
+        .await
+        .unwrap();
+
+    let album_id: i64 =
+        sqlx::query_scalar("INSERT INTO albums (title) VALUES ('Cancel Album') RETURNING id")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    let artist_id: i64 =
+        sqlx::query_scalar("INSERT INTO artists (name) VALUES ('Cancel Artist') RETURNING id")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+
+    for index in 0..count {
+        let track_id: i64 = sqlx::query_scalar(
+            "INSERT INTO tracks (title, album_id, duration_ms) VALUES (?, ?, 200000) RETURNING id",
+        )
+        .bind(format!("Cancel Song {}", index))
+        .bind(album_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO track_artists (track_id, artist_id, role) VALUES (?, ?, 'primary')",
+        )
+        .bind(track_id)
+        .bind(artist_id)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO track_sources (track_id, service_id, service_track_id) VALUES (?, 1, ?)",
+        )
+        .bind(track_id)
+        .bind(format!("sp-cancel-{}", index))
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    sqlx::query(
+        "INSERT INTO accounts (service_id, email, credentials_json, is_active) VALUES (1, 'cancel@test.dev', '{}', 1)",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn test_start_migration_stays_cancelled_instead_of_reporting_completion() {
+    let pool = setup_test_db().await;
+    seed_many_source_tracks(&pool, 12).await;
+    let app = test_app(pool.clone());
+
+    // The real cancel command, issued as soon as the job is running: the loop
+    // polls the row before every item, so it stops early.
+    let cancel_when_running = async {
+        for _ in 0..2000 {
+            let row: Option<(String, String)> = sqlx::query_as(
+                "SELECT id, status FROM migration_jobs WHERE source_service = 'spotify'
+                 ORDER BY rowid DESC LIMIT 1",
+            )
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+            if let Some((id, status)) = row {
+                if status == "running" {
+                    cancel_migration(app.state::<AppState>(), id.clone())
+                        .await
+                        .expect("cancel_migration must succeed");
+                    return Some(id);
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        None
+    };
+
+    let (result, cancelled_id) = tokio::join!(
+        start_migration(
+            app.handle().clone(),
+            app.state::<AppState>(),
+            "spotify".to_string(),
+            "qobuz".to_string(),
+            None,
+            options(),
+            None,
+            None,
+            None,
+        ),
+        cancel_when_running,
+    );
+
+    let job_id = result.expect("start_migration must succeed");
+    let cancelled_id = cancelled_id.expect("the job must have been cancelled while running");
+    assert_eq!(cancelled_id, job_id);
+
+    let (status, total_items, completed_items): (String, i64, i64) = sqlx::query_as(
+        "SELECT status, total_items, completed_items FROM migration_jobs WHERE id = ?",
+    )
+    .bind(&job_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    assert_eq!(
+        status, "cancelled",
+        "a job the user cancelled must not be reported as completed"
+    );
+    assert_eq!(total_items, 12, "the whole source library was queued");
+    assert!(
+        completed_items < total_items,
+        "the loop stopped early, so not every queued item was processed"
     );
 }
 
@@ -476,5 +644,51 @@ async fn migration_rejects_identical_pair_and_accepts_distinct_inactive_account(
         stored,
         (Some(a), Some(b)),
         "inactive destination is explicitly allowed"
+    );
+}
+
+#[tokio::test]
+async fn historical_job_accounts_are_nullable_and_detach_on_account_removal() {
+    let pool = setup_test_db().await;
+    sqlx::query("INSERT OR IGNORE INTO services (id, name) VALUES (2, 'qobuz')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let account: i64 = sqlx::query_scalar(
+        "INSERT INTO accounts (service_id, email) VALUES (2, 'history@q.test') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO migration_jobs (id, source_service, destination_service, options) VALUES ('old-job', 'spotify', 'qobuz', '{}')")
+        .execute(&pool).await.unwrap();
+    let app = test_app(pool.clone());
+    let history = syncify_tauri_lib::commands::migration::get_migration_history(
+        app.state::<AppState>(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(history[0].source_account_id, None);
+    assert_eq!(history[0].destination_account_id, None);
+    sqlx::query("UPDATE migration_jobs SET destination_account_id = ? WHERE id = 'old-job'")
+        .bind(account)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM accounts WHERE id = ?")
+        .bind(account)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let job = syncify_tauri_lib::commands::migration::get_migration_details(
+        app.state::<AppState>(),
+        "old-job".into(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        job.destination_account_id, None,
+        "ON DELETE SET NULL preserves history"
     );
 }

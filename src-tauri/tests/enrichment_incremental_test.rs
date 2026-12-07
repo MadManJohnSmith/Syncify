@@ -5,7 +5,7 @@ use sqlx::SqlitePool;
 
 use syncify_core_domain::{derive_track_version, VersionConfidence, VersionDerivationInput};
 use syncify_tauri_lib::services::incremental_enrichment::{
-    EnrichmentMode, IncrementalEnrichmentService,
+    EnrichmentMode, IncrementalEnrichmentService, JobStatus,
 };
 
 async fn setup_test_db() -> (SqlitePool, TempDir) {
@@ -275,4 +275,39 @@ async fn test_no_audio_path_lrc_or_download_mutation() {
         .await
         .unwrap();
     assert_eq!(db_path, flac_file.to_string_lossy().to_string());
+}
+
+#[tokio::test]
+async fn test_cancellation_and_restart() {
+    let (pool, _temp) = setup_test_db().await;
+
+    for i in 1..=5 {
+        sqlx::query("INSERT INTO tracks (id, title, source_title) VALUES (?, ?, ?)")
+            .bind(700 + i)
+            .bind(format!("Track {}", i))
+            .bind(format!("Track {}", i))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    let service = IncrementalEnrichmentService::new();
+    service.cancel_job();
+
+    let summary = service
+        .run_enrichment(&pool, EnrichmentMode::RevalidateAll, None, |_| {})
+        .await
+        .unwrap();
+
+    assert_eq!(summary.status, JobStatus::Cancelled);
+
+    // Restart works cleanly
+    let fresh_service = IncrementalEnrichmentService::new();
+    let fresh_summary = fresh_service
+        .run_enrichment(&pool, EnrichmentMode::RevalidateAll, None, |_| {})
+        .await
+        .unwrap();
+
+    assert_eq!(fresh_summary.status, JobStatus::Completed);
+    assert_eq!(fresh_summary.processed_tracks, 5);
 }

@@ -193,6 +193,49 @@ describe('PlaylistView', () => {
         expect(wrapper.findAll('.track-row')).toHaveLength(1);
     });
 
+    it('PL03: loads only the first 100-track page and virtualizes rendered rows', async () => {
+        const tracks = Array.from({ length: 1200 }, (_, index) => ({
+            id: index + 1,
+            position: index + 1,
+            title: `Track ${index + 1}`,
+            artist_name: 'Artist',
+            album_name: 'Album',
+            duration_ms: 180_000,
+        }));
+        const calls: { cmd: string; args: any }[] = [];
+        mockInvoke((cmd, args) => {
+            calls.push({ cmd, args });
+            if (cmd === 'get_playlists') return mockPlaylists;
+            if (cmd === 'get_local_playlist_tracks') {
+                const offset = Number(args?.offset ?? 0);
+                const limit = Number(args?.limit ?? 0);
+                const pageTracks = tracks.slice(offset, offset + limit);
+                return {
+                    tracks: pageTracks,
+                    total: tracks.length,
+                    offset,
+                    limit,
+                    has_more: offset + pageTracks.length < tracks.length,
+                };
+            }
+            return null;
+        });
+
+        const wrapper = mount(PlaylistView);
+        await flushPromises();
+        await wrapper.findAll('.playlist-item').find((el: any) => el.text().includes('Chill Vibes'))!.trigger('click');
+        await flushPromises();
+
+        expect(calls.filter(c => c.cmd === 'get_local_playlist_tracks')).toEqual([
+            { cmd: 'get_local_playlist_tracks', args: { playlistId: 1, offset: 0, limit: 4 } },
+            { cmd: 'get_local_playlist_tracks', args: { playlistId: 1, offset: 0, limit: 100 } },
+        ]);
+        expect(wrapper.findAll('.track-row').length).toBeGreaterThan(0);
+        expect(wrapper.findAll('.track-row').length).toBeLessThan(100);
+        expect(wrapper.text()).toContain('Track 1');
+        expect(wrapper.find('[data-testid="playlist-tracks-truncated"]').exists()).toBe(false);
+    });
+
     it('PL03: appends pages on scroll and can reach the final track beyond 500', async () => {
         const tracks = Array.from({ length: 750 }, (_, index) => ({
             id: index === 99 ? 7 : index + 1,
@@ -242,6 +285,61 @@ describe('PlaylistView', () => {
         expect(wrapper.findAll('.track-row').length).toBeLessThan(750);
         expect(wrapper.text()).toContain('Track 750');
         expect(wrapper.text()).toContain('Showing all 750 tracks');
+    });
+
+    it('PL03: keeps loaded rows and offers retry when a later page fails', async () => {
+        let failSecondPage = true;
+        const offsets: number[] = [];
+        mockInvoke((cmd, args) => {
+            if (cmd === 'get_playlists') return mockPlaylists;
+            if (cmd === 'get_local_playlist_tracks') {
+                const offset = Number(args?.offset ?? 0);
+                if (Number(args?.limit) === 100) offsets.push(offset);
+                if (offset === 100 && failSecondPage) throw new Error('page two is unavailable');
+                const pageTracks = Array.from({ length: 100 }, (_, index) => ({
+                    id: offset + index + 1,
+                    position: offset + index + 1,
+                    title: `Track ${offset + index + 1}`,
+                    artist_name: 'Artist',
+                    album_name: 'Album',
+                    duration_ms: 180_000,
+                }));
+                return {
+                    tracks: pageTracks,
+                    total: 200,
+                    offset,
+                    limit: 100,
+                    has_more: offset === 0,
+                };
+            }
+            return null;
+        });
+
+        const wrapper = mount(PlaylistView);
+        await flushPromises();
+        await wrapper.findAll('.playlist-item').find((el: any) => el.text().includes('Chill Vibes'))!.trigger('click');
+        await flushPromises();
+
+        const scroller = wrapper.get('[data-testid="playlist-tracks-scroller"]');
+        const element = scroller.element as HTMLElement;
+        Object.defineProperty(element, 'clientHeight', { value: 600, configurable: true });
+        Object.defineProperty(element, 'scrollHeight', { value: 6200, configurable: true });
+        Object.defineProperty(element, 'scrollTop', { value: 5600, writable: true, configurable: true });
+        await scroller.trigger('scroll');
+        await flushPromises();
+
+        expect(wrapper.find('[data-testid="playlist-tracks-load-more-error"]').text()).toContain('page two is unavailable');
+        expect(wrapper.find('[data-testid="playlist-tracks-error"]').exists()).toBe(false);
+        expect((wrapper.vm as any).$.setupState.playlistTracks).toHaveLength(100);
+
+        failSecondPage = false;
+        await wrapper.find('[data-testid="playlist-tracks-load-more-error"] button').trigger('click');
+        await flushPromises();
+
+        expect(offsets).toEqual([0, 100, 100]);
+        expect((wrapper.vm as any).$.setupState.playlistTracks).toHaveLength(200);
+        expect(wrapper.find('[data-testid="playlist-tracks-load-more-error"]').exists()).toBe(false);
+        expect(wrapper.text()).toContain('Showing all 200 tracks');
     });
 
     it('PL03: discards a late page from the previous playlist and keeps the new one loadable', async () => {
@@ -348,6 +446,37 @@ describe('PlaylistView', () => {
         expect(state.selectedPlaylist).toBeNull();
         expect(state.playlistTracks).toHaveLength(0);
         expect(state.isLoading).toBe(false);
+    });
+
+    it('does not delete when the confirmation is cancelled', async () => {
+        const invokeCalls: { cmd: string; args: any }[] = [];
+        mockInvoke((cmd, args) => {
+            invokeCalls.push({ cmd, args });
+            if (cmd === 'get_playlists') return mockPlaylists;
+            if (cmd === 'get_local_playlist_tracks') return makePage([]);
+            return null;
+        });
+
+        const wrapper = mount(PlaylistView);
+        await flushPromises();
+
+        const playlistItem = wrapper.findAll('.playlist-item').find((el: any) => el.text().includes('Chill Vibes'));
+        expect(playlistItem).toBeDefined();
+        await playlistItem!.trigger('click');
+        await flushPromises();
+
+        const deleteButton = wrapper.find('button[aria-label="Delete playlist"]');
+        expect(deleteButton.exists()).toBe(true);
+        await deleteButton.trigger('click');
+        await flushPromises();
+
+        // Cancelar el diálogo R13: la playlist se queda y no hay IPC de borrado.
+        const { resolveDialog } = useDialog();
+        resolveDialog('cancel');
+        await flushPromises();
+
+        expect(invokeCalls.some(c => c.cmd === 'delete_playlist')).toBe(false);
+        expect(wrapper.text()).toContain('Chill Vibes');
     });
 
 });

@@ -1,10 +1,16 @@
 //! Sprint S142: Tidal Sync Persistence and Metric Invariants Integration Test Suite
 //! Validates:
-//! 1. Shared ISRC (Qobuz + Tidal): Creates separate Tidal track_source and library_entry without duplicating global track.
-//! 2. Re-Sync Idempotency: 0 new global/source/entry rows and tracks_already_present is exact.
-//! 3. Account Isolation: Separate library_entries per account.
+//! 1. Empty DB: Tidal favorites insert tracks, track_sources, and library_entries (all granular flags true).
+//! 2. Shared ISRC (Qobuz + Tidal): Creates separate Tidal track_source and library_entry without duplicating global track.
+//! 3. Re-Sync Idempotency: 0 new global/source/entry rows and tracks_already_present is exact.
+//! 4. Tidal Album Expansion: Child tracks are persisted in library and linked to album.
+//! 5. Tidal Playlist Expansion: Preserves track ordering in playlist_tracks (positions 1..N).
+//! 6. Strict Counter Separation: favorite_tracks_total reflects only liked tracks, distinct from global catalogue.
+//! 7. Account Isolation: Separate library_entries per account.
+//! 8. Zero Audio Downloads: Sync does not create downloads or download_queue rows.
 
 use sqlx::sqlite::SqlitePoolOptions;
+use syncify_tauri_lib::commands::types::ServiceSyncResult;
 use syncify_tauri_lib::crypto;
 use syncify_tauri_lib::services::enrichment::{
     EnrichmentEngine, OriginTrackMetadata, SyncTrackInput,
@@ -57,6 +63,147 @@ async fn create_test_account(
     .unwrap();
 
     (service_id, account_id)
+}
+
+#[tokio::test]
+async fn test_empty_db_tidal_favorites_persists_tracks_sources_and_library_entries() {
+    let pool = setup_test_db().await;
+    let (service_id, account_id) = create_test_account(&pool, "tidal", "Tidal User 1").await;
+    let engine = EnrichmentEngine::new();
+
+    let sample_tracks = vec![
+        (
+            "7112001",
+            "Blinding Lights",
+            "The Weeknd",
+            "After Hours",
+            "USUM71900764",
+            200000,
+        ),
+        (
+            "7112002",
+            "Save Your Tears",
+            "The Weeknd",
+            "After Hours",
+            "USUM72000215",
+            215000,
+        ),
+        (
+            "7112003",
+            "In Your Eyes",
+            "The Weeknd",
+            "After Hours",
+            "USUM72000216",
+            237000,
+        ),
+    ];
+
+    let mut tracks_new_global = 0;
+    let mut sources_new_for_service = 0;
+    let mut library_entries_new_for_account = 0;
+    let mut tracks_already_present = 0;
+
+    for (tidal_id, title, artist, album, isrc, dur) in &sample_tracks {
+        let input = SyncTrackInput {
+            origin_meta: OriginTrackMetadata {
+                title: Some(title.to_string()),
+                artist: Some(artist.to_string()),
+                album: Some(album.to_string()),
+                isrc: Some(isrc.to_string()),
+                source_name: "tidal".to_string(),
+                ..Default::default()
+            },
+            service_track_id: tidal_id.to_string(),
+            service_name: "tidal".to_string(),
+            service_id,
+            account_id,
+            include_appearances: false,
+            is_favorite: true,
+            is_purchased: false,
+            format: Some("FLAC".to_string()),
+            bit_depth: Some(16),
+            sample_rate: Some(44100),
+            quality_score: Some(80),
+            audio_quality: Some("lossless".to_string()),
+            cover_art_url: None,
+            duration_ms: Some(*dur),
+            query_musicbrainz: false,
+            album_is_favorite: false,
+            album_provider_track_id: None,
+        };
+
+        let res = engine
+            .enrich_and_persist_sync_track(&pool, input)
+            .await
+            .unwrap();
+
+        assert!(
+            res.is_new_global_track,
+            "Track {} should be new global track",
+            title
+        );
+        assert!(
+            res.is_new_source_for_service,
+            "Track {} should be new source for Tidal",
+            title
+        );
+        assert!(
+            res.is_new_library_entry_for_account,
+            "Track {} should be new library entry for account",
+            title
+        );
+        assert!(
+            !res.is_already_present,
+            "Track {} should not be marked already present",
+            title
+        );
+        assert!(
+            res.is_new_import,
+            "Track {} should be marked new import",
+            title
+        );
+
+        if res.is_new_global_track {
+            tracks_new_global += 1;
+        }
+        if res.is_new_source_for_service {
+            sources_new_for_service += 1;
+        }
+        if res.is_new_library_entry_for_account {
+            library_entries_new_for_account += 1;
+        }
+        if res.is_already_present {
+            tracks_already_present += 1;
+        }
+    }
+
+    assert_eq!(tracks_new_global, 3);
+    assert_eq!(sources_new_for_service, 3);
+    assert_eq!(library_entries_new_for_account, 3);
+    assert_eq!(tracks_already_present, 0);
+
+    // Verify database table counts
+    let global_tracks_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracks")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let sources_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM track_sources WHERE service_id = ?")
+            .bind(service_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let entries_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM library_entries WHERE account_id = ? AND is_liked = 1",
+    )
+    .bind(account_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    assert_eq!(global_tracks_count, 3);
+    assert_eq!(sources_count, 3);
+    assert_eq!(entries_count, 3);
 }
 
 #[tokio::test]
@@ -350,6 +497,92 @@ async fn test_account_isolation_between_different_tidal_accounts() {
     assert_eq!(acc_a_tracks, vec![res_a.track_id]);
     assert_eq!(acc_b_tracks, vec![res_b.track_id]);
     assert_ne!(acc_a_tracks, acc_b_tracks);
+}
+
+#[test]
+fn test_service_sync_result_camel_case_ipc_serialization() {
+    let result = ServiceSyncResult {
+        service: "tidal".to_string(),
+        account_id: Some(50),
+        success: true,
+        message: "Sync completed for tidal".to_string(),
+        imported_tracks_total: 0,
+        favorite_tracks_total: 91,
+        favorite_albums_total: 107,
+        favorite_artists_total: 0,
+        playlists_total: 57,
+        purchases_total: 0,
+        skipped_tracks_total: 3526,
+        albums_total: 107,
+        metadata_enriched: 3526,
+        metadata_partial: 0,
+        availability_unknown: 0,
+        availability_checked: 3526,
+        phase_timings: None,
+        album_expansion_metrics: None,
+        tracks_processed: 3526,
+        tracks_changed_unique: 0,
+        tracks_new_global: 0,
+        sources_new_for_service: 0,
+        library_entries_new_for_account: 0,
+        tracks_already_present: 3526,
+        favorites_seen: 91,
+        albums_seen: 107,
+        playlists_seen: 57,
+        tracks_expanded: 3435,
+        tracks_expansion_failed: 0,
+        albums_unavailable: 10,
+        tracks_unavailable: 47,
+        tracks_expansion_deferred: 47,
+        sync_outcome: Some("success_with_warnings".to_string()),
+        warnings: vec!["Album unavailable".to_string()],
+        errors: vec![],
+        ..Default::default()
+    };
+
+    let json_val = serde_json::to_value(&result).expect("Must serialize to JSON");
+    let json_str = serde_json::to_string_pretty(&result).expect("Must serialize string");
+
+    // Verify all camelCase keys exist and are not null
+    assert_eq!(json_val["service"], "tidal");
+    assert_eq!(json_val["accountId"], 50);
+    assert_eq!(json_val["tracksProcessed"], 3526);
+    assert_eq!(json_val["tracksChangedUnique"], 0);
+    assert_eq!(json_val["tracksAlreadyPresent"], 3526);
+    assert_eq!(json_val["tracksNewGlobal"], 0);
+    assert_eq!(json_val["sourcesNewForService"], 0);
+    assert_eq!(json_val["libraryEntriesNewForAccount"], 0);
+    assert_eq!(json_val["favoritesSeen"], 91);
+    assert_eq!(json_val["albumsSeen"], 107);
+    assert_eq!(json_val["playlistsSeen"], 57);
+    assert_eq!(json_val["tracksExpanded"], 3435);
+    assert_eq!(json_val["tracksExpansionFailed"], 0);
+    assert_eq!(json_val["albumsUnavailable"], 10);
+    assert_eq!(json_val["tracksUnavailable"], 47);
+    assert_eq!(json_val["tracksExpansionDeferred"], 47);
+    assert_eq!(json_val["syncOutcome"], "success_with_warnings");
+    assert_eq!(json_val["warnings"].as_array().unwrap().len(), 1);
+
+    // Verify no snake_case keys in direct serialization
+    assert!(json_val.get("tracks_processed").is_none());
+    assert!(json_val.get("tracks_changed_unique").is_none());
+    assert!(json_val.get("tracks_already_present").is_none());
+    assert!(json_val.get("tracks_new_global").is_none());
+    assert!(json_val.get("albums_unavailable").is_none());
+    assert!(json_val.get("tracks_unavailable").is_none());
+
+    // Verify deserialization accepts camelCase JSON
+    let roundtrip: ServiceSyncResult =
+        serde_json::from_str(&json_str).expect("Must deserialize camelCase JSON");
+    assert_eq!(roundtrip.tracks_processed, 3526);
+    assert_eq!(roundtrip.tracks_already_present, 3526);
+    assert_eq!(roundtrip.albums_unavailable, 10);
+    assert_eq!(roundtrip.tracks_unavailable, 47);
+    assert_eq!(
+        roundtrip.sync_outcome.as_deref(),
+        Some("success_with_warnings")
+    );
+    assert_eq!(roundtrip.account_id, Some(50));
 }
 
 #[tokio::test]

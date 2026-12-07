@@ -322,3 +322,27 @@ async fn album_tracks_only_dispatch_to_the_selected_provider() {
     let page = section.page.expect("tracks");
     assert_eq!(page.items.len(), 1);
 }
+
+#[tokio::test]
+async fn search_forwards_the_page_and_clamps_the_limit() {
+    let db = test_db().await;
+    let gateway = gateway_with_fake(
+        &db,
+        Ok(page_of(Vec::new())),
+        Ok(page_of(Vec::new())),
+        Ok(page_of(Vec::new())),
+    )
+    .await;
+
+    let response = perform_catalog_search(
+        &db,
+        &gateway,
+        "daft punk",
+        CatalogPageRequest::new(40, 1_000),
+    )
+    .await
+    .expect("search response");
+
+    assert_eq!(response.page.offset, 40);
+    assert_eq!(response.page.limit, 100, "el techo del gateway se respeta");
+}

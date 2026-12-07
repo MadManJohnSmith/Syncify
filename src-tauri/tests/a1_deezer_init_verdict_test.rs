@@ -53,6 +53,22 @@ fn invalidates(result: &Result<(), DeezerInitError>) -> bool {
     AuthVerdict::from_deezer_init(result).invalidates_session()
 }
 
+/// Cuerpo 2xx bien formado: Deezer devuelve aquí el token de sesión.
+/// Los nombres de campo son los del API real (`checkForm`, `USER_ID`), que es
+/// lo que `DeezerResults` declara con `serde(rename = ...)`.
+const OK_BODY: &str = r#"{"results":{"checkForm":"TOKEN-OK","USER":{"USER_ID":42}}}"#;
+
+#[tokio::test]
+async fn init_ok_yields_no_error_and_a_user_id() {
+    let base = spawn_mock(200, OK_BODY).await;
+    let mut client = client_for(base);
+    assert!(
+        client.init().await.is_ok(),
+        "un 2xx con token de sesión debe inicializar bien"
+    );
+    assert_eq!(client.user_id().as_deref(), Some("42"));
+}
+
 // --- Rechazos REALES: deben seguir invalidando (comportamiento preservado) ---
 
 #[tokio::test]
@@ -106,6 +122,60 @@ async fn transient_provider_failures_never_invalidate_the_session() {
     }
 }
 
+#[tokio::test]
+async fn an_unparseable_body_is_not_a_credential_rejection() {
+    // 2xx con HTML: una página de borde o un proxy. No dice nada de la ARL.
+    let base = spawn_mock(200, "<html>gateway</html>").await;
+    let mut client = client_for(base);
+    let result = client.init().await;
+    let err = result.as_ref().expect_err("body ilegible debe fallar");
+    assert!(
+        !invalidates(&result),
+        "un body no parseable NO es rechazo de credenciales (obtenido: {:?})",
+        err
+    );
+    assert!(matches!(err, DeezerInitError::Transient(_)));
+}
+
+#[tokio::test]
+async fn an_unreachable_provider_never_invalidates_the_session() {
+    // Puerto cerrado: sin red. El caso más claro de "no se pudo comprobar".
+    let mut client = client_for("http://127.0.0.1:1".into());
+    let result = client.init().await;
+    let err = result.as_ref().expect_err("puerto cerrado debe fallar");
+    assert!(
+        !invalidates(&result),
+        "sin red NO se puede rechazar la credencial (obtenido: {:?})",
+        err
+    );
+    assert!(matches!(err, DeezerInitError::Transient(_)));
+}
+
 // --- El mensaje sigue siendo utilizable por los callers que solo loguean ---
 
 // --- Identidad de la cuenta: campos opcionales de `getUserData` ---
+
+/// `init()` ya llama a `getUserData`; la identidad visible (`BLOG_NAME` es el
+/// username del API privado, `EMAIL` viaja cuando el proveedor lo incluye)
+/// viene en la misma respuesta y se captura sin petición extra. La fila de la
+/// cuenta la usa para distinguirse de sus gemelas.
+#[tokio::test]
+async fn init_captures_optional_identity_fields() {
+    let body = r#"{"results":{"checkForm":"TOKEN-OK","USER":{"USER_ID":42,"BLOG_NAME":"ana_dzr","EMAIL":"Ana@Example.com"}}}"#;
+    let base = spawn_mock(200, body).await;
+    let mut client = client_for(base);
+    client.init().await.expect("init must succeed");
+    assert_eq!(client.user_display_name(), Some("ana_dzr"));
+    assert_eq!(client.user_email(), Some("Ana@Example.com"));
+}
+
+/// Un USER sin identidad no rompe nada: la cuenta queda sin nombre visible y
+/// el refresco de identidad lo reintentará más tarde.
+#[tokio::test]
+async fn init_tolerates_a_user_without_identity_fields() {
+    let base = spawn_mock(200, OK_BODY).await;
+    let mut client = client_for(base);
+    client.init().await.expect("init must succeed");
+    assert_eq!(client.user_display_name(), None);
+    assert_eq!(client.user_email(), None);
+}

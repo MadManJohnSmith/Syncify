@@ -1,21 +1,30 @@
 //! Regression tests for migration 0085 (post-audit phase 1, item 1.2).
 //!
-//! Validates:
-//! (a) BD-4  — `library_items` backfill statement (from the migration file)
+//! Aligns the schema with real code usage:
+//! (a) BD-5  — `albums.animated_cover_path` exists, so the animated-cover flow
+//!             persists the association instead of skipping it forever.
+//! (b) BD-4  — `library_items` backfill statement (from the migration file)
 //!             maps track_sources -> tracks -> track_artists -> artists/albums,
 //!             omits rows without external_id/title/artist and pins
-//!             library_items.id = tracks.id.
-//! (b) BD-11 — `create_library_snapshot` writes every remaining column.
-//! (c) BD-12 — trg_tracks_sync_album_total_tracks_{ins,del,upd} recount
-//!             albums.total_tracks on deletes and reassignments.
+//!             library_items.id = tracks.id (the invariant the migration.rs
+//!             consumers rely on via `playlist_tracks.track_id = library_items.id`).
+//! (c) BD-10 — `sync_log` is dropped.
+//! (d) BD-11 — library_snapshots keeps only columns with real writers;
+//!             downloads loses only_available_on/not_streaming (rebuilt table)
+//!             and gains a durable musicbrainz_release_id writer; library_entries
+//!             loses play_count/auto_download; cache_stats is dropped.
+//! (e) BD-12 — trg_tracks_sync_album_total_tracks_{ins,del,upd} are installed by
+//!             the migration and recount albums.total_tracks on deletes.
 
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
+use std::path::Path;
 use std::sync::Arc;
 use syncify_tauri_lib::commands::dashboard::{
     read_unified_library_counts, upsert_library_snapshot,
 };
 use syncify_tauri_lib::models::LibrarySnapshot;
+use syncify_tauri_lib::services::animated_cover::associate_animated_cover_in_db;
 use syncify_tauri_lib::worker::DownloadWorkerState;
 use syncify_tauri_lib::{AppState, EnrichmentWorkerState};
 use tauri::Manager;
@@ -61,6 +70,187 @@ async fn create_library_snapshot(pool: &SqlitePool) -> LibrarySnapshot {
     upsert_library_snapshot(pool, &counts)
         .await
         .expect("snapshot upsert must succeed")
+}
+
+async fn column_names(pool: &SqlitePool, table: &str) -> Vec<String> {
+    let rows: Vec<(i64, String, String, i64, Option<String>, i64)> =
+        sqlx::query_as(&format!("PRAGMA table_info({})", table))
+            .fetch_all(pool)
+            .await
+            .expect("PRAGMA table_info must succeed");
+    rows.into_iter().map(|c| c.1).collect()
+}
+
+async fn table_exists(pool: &SqlitePool, table: &str) -> bool {
+    let (count,): (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?")
+            .bind(table)
+            .fetch_one(pool)
+            .await
+            .expect("sqlite_master query must succeed");
+    count > 0
+}
+
+// ============================================================================
+// Schema shape
+// ============================================================================
+
+#[tokio::test]
+async fn test_migration_0085_recorded_and_schema_aligned() {
+    let pool = setup_test_db().await;
+
+    let (version, success): (i64, i64) =
+        sqlx::query_as("SELECT version, success FROM _sqlx_migrations WHERE version = 85")
+            .fetch_one(&pool)
+            .await
+            .expect("0085 must be recorded in _sqlx_migrations");
+    assert_eq!(version, 85);
+    assert_eq!(success, 1, "0085 must be recorded as successfully applied");
+
+    // (a) BD-5: the animated-cover column exists.
+    let album_cols = column_names(&pool, "albums").await;
+    assert!(
+        album_cols.contains(&"animated_cover_path".to_string()),
+        "albums.animated_cover_path must exist after 0085, got: {:?}",
+        album_cols
+    );
+
+    // (c) BD-10: sync_log is gone.
+    assert!(
+        !table_exists(&pool, "sync_log").await,
+        "sync_log must be dropped by 0085"
+    );
+
+    // (d) BD-11: only snapshot columns with real writers remain.
+    let snapshot_cols = column_names(&pool, "library_snapshots").await;
+    for gone in &["metadata_excellent", "metadata_good", "metadata_needs_work"] {
+        assert!(
+            !snapshot_cols.contains(&gone.to_string()),
+            "library_snapshots.{} must be dropped (no data source, no reader)",
+            gone
+        );
+    }
+    for kept in &[
+        "snapshot_date",
+        "total_tracks",
+        "total_albums",
+        "total_artists",
+        "total_size_bytes",
+        "tracks_with_lyrics",
+        "tracks_lossless",
+        "tracks_hires",
+        "downloaded_tracks",
+    ] {
+        assert!(
+            snapshot_cols.contains(&kept.to_string()),
+            "library_snapshots.{} must remain (dashboard writes it)",
+            kept
+        );
+    }
+
+    // (d) BD-11: downloads — the two unwritable availability columns are gone,
+    // every real column (incl. the 0052/0056/0060/0062 additions) survives.
+    let download_cols = column_names(&pool, "downloads").await;
+    assert!(!download_cols.contains(&"only_available_on".to_string()));
+    assert!(!download_cols.contains(&"not_streaming".to_string()));
+    for kept in &[
+        "id",
+        "track_id",
+        "source_service_id",
+        "file_path",
+        "file_format",
+        "file_size_bytes",
+        "file_hash",
+        "bit_depth",
+        "sample_rate",
+        "metadata_completeness",
+        "downloaded_at",
+        "musicbrainz_release_id",
+        "updated_at",
+        "origin_service",
+        "origin_service_track_id",
+        "effective_service",
+        "effective_service_track_id",
+        "fallback_reason",
+        "match_method",
+        "match_confidence",
+        "file_disambiguator",
+        "requested_quality",
+        "effective_quality",
+        "requested_format",
+        "effective_format",
+        "quality_decision",
+        "provider_fallback_used",
+        "quality_fallback_used",
+        "decision_reason",
+        "skip_reason",
+        // 0103 (D00): cuenta que entregó el fichero; NULL en filas legacy.
+        "account_id",
+    ] {
+        assert!(
+            download_cols.contains(&kept.to_string()),
+            "downloads.{} must survive the 0085 rebuild",
+            kept
+        );
+    }
+    assert_eq!(
+        download_cols.len(),
+        31,
+        "downloads must have exactly 31 columns after 0103 added account_id to the 30 of 0085"
+    );
+
+    // Indexes of the rebuilt table are back in place.
+    let (path_index,): (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_downloads_unique_path'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        path_index, 1,
+        "idx_downloads_unique_path must be recreated after the rebuild"
+    );
+
+    // (d) BD-11: library_entries loses the two unwritable columns.
+    let entry_cols = column_names(&pool, "library_entries").await;
+    assert!(!entry_cols.contains(&"play_count".to_string()));
+    assert!(!entry_cols.contains(&"auto_download".to_string()));
+    for kept in &[
+        "id",
+        "account_id",
+        "track_id",
+        "added_at",
+        "is_liked",
+        "is_purchased",
+    ] {
+        assert!(
+            entry_cols.contains(&kept.to_string()),
+            "library_entries.{} must survive",
+            kept
+        );
+    }
+
+    // (d) BD-11: cache_stats is gone.
+    assert!(
+        !table_exists(&pool, "cache_stats").await,
+        "cache_stats must be dropped by 0085"
+    );
+
+    // (e) BD-12: the three total_tracks triggers are installed by the migration.
+    for trg in &[
+        "trg_tracks_sync_album_total_tracks_ins",
+        "trg_tracks_sync_album_total_tracks_del",
+        "trg_tracks_sync_album_total_tracks_upd",
+    ] {
+        let (count,): (i64,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name = ?",
+        )
+        .bind(trg)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(count, 1, "trigger {} must be installed by 0085", trg);
+    }
 }
 
 // ============================================================================
@@ -249,6 +439,39 @@ async fn test_library_items_backfill_maps_catalog_and_skips_incomplete_rows() {
     assert_eq!(joined.0, t1);
     assert_eq!(joined.1, "qb-1");
 }
+
+// ============================================================================
+// (a) BD-5: animated cover association works on the migrated schema
+// ============================================================================
+
+#[tokio::test]
+async fn test_animated_cover_association_persists_on_migrated_schema() {
+    let pool = setup_test_db().await;
+
+    let album_id: i64 =
+        sqlx::query_scalar("INSERT INTO albums (title) VALUES ('Animated Album') RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+    let mp4 = Path::new("/music/Animated Album/animated_cover.mp4");
+    let associated = associate_animated_cover_in_db(&pool, album_id, mp4)
+        .await
+        .expect("association must succeed now that the column exists");
+    assert!(associated, "association must no longer be skipped");
+
+    let saved: Option<String> =
+        sqlx::query_scalar("SELECT animated_cover_path FROM albums WHERE id = ?")
+            .bind(album_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(saved.as_deref(), Some(mp4.to_str().unwrap()));
+}
+
+// ============================================================================
+// (d) BD-11: downloads.musicbrainz_release_id stays populated
+// ============================================================================
 
 // ============================================================================
 // (e) BD-12: total_tracks recount, especially on delete

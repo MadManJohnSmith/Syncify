@@ -9,7 +9,8 @@
 
 use syncify_core_domain::cover_rules::{CoverPreservationPolicy, CoverType, CoverUpdateDecision};
 use syncify_tauri_lib::services::animated_cover::{
-    transcode_webp_to_animated_mp4, validate_animated_webp_bytes,
+    transcode_webp_to_animated_mp4, validate_animated_webp_bytes, validate_high_res_static_cover,
+    validate_static_cover_jpg,
 };
 use tempfile::TempDir;
 
@@ -75,6 +76,68 @@ fn test_symfonium_coverfront_webp_invariant_preserved() {
     );
     assert_eq!(pics[0].mime_type, "image/webp");
     assert_eq!(pics[0].data, webp_bytes);
+}
+
+#[test]
+fn test_static_cover_validation_high_res() {
+    let temp = TempDir::new().unwrap();
+
+    // 1. Valid high-res cover (1200x1200)
+    let valid_cover = temp.path().join("cover.jpg");
+    let valid_jpeg_bytes = create_synthetic_jpeg(1200, 1200);
+    std::fs::write(&valid_cover, &valid_jpeg_bytes).unwrap();
+
+    let res = validate_static_cover_jpg(&valid_cover);
+    assert!(
+        res.is_ok(),
+        "1200x1200 cover must pass validation: {:?}",
+        res
+    );
+    let (w, h) = res.unwrap();
+    assert_eq!(w, 1200);
+    assert_eq!(h, 1200);
+
+    // Also test directory-level validator
+    let dir_res = validate_high_res_static_cover(temp.path());
+    assert!(
+        dir_res.is_ok(),
+        "Directory-level validation must find cover.jpg"
+    );
+
+    // 2. Exactly 1000x1000 must pass (threshold boundary)
+    let exact_boundary_cover = temp.path().join("boundary_cover.jpg");
+    let boundary_bytes = create_synthetic_jpeg(1000, 1000);
+    std::fs::write(&exact_boundary_cover, &boundary_bytes).unwrap();
+    assert!(validate_static_cover_jpg(&exact_boundary_cover).is_ok());
+
+    // 3. Low-res cover (500x500) must fail
+    let low_res_cover = temp.path().join("low_res_cover.jpg");
+    let low_res_bytes = create_synthetic_jpeg(500, 500);
+    std::fs::write(&low_res_cover, &low_res_bytes).unwrap();
+
+    let low_res_result = validate_static_cover_jpg(&low_res_cover);
+    assert!(
+        low_res_result.is_err(),
+        "500x500 cover must be rejected as low resolution"
+    );
+    let err_msg = low_res_result.err().unwrap();
+    assert!(
+        err_msg.contains("below the minimum required 1000x1000"),
+        "Error must specify resolution requirement: {}",
+        err_msg
+    );
+
+    // 4. Missing cover file must fail
+    let missing_cover = temp.path().join("non_existent_cover.jpg");
+    let missing_res = validate_static_cover_jpg(&missing_cover);
+    assert!(missing_res.is_err());
+    assert!(missing_res.err().unwrap().contains("does not exist"));
+
+    // 5. Non-JPEG file must fail
+    let fake_cover = temp.path().join("fake_cover.jpg");
+    std::fs::write(&fake_cover, b"NOT_A_JPEG_FILE").unwrap();
+    let fake_res = validate_static_cover_jpg(&fake_cover);
+    assert!(fake_res.is_err());
 }
 
 #[tokio::test]

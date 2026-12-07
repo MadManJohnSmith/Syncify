@@ -10,7 +10,13 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import {
+    PLAYBACK_SEEK_STEP_SEC,
+    PLAYBACK_SHORTCUT_KEYS,
+    PLAYBACK_SHORTCUTS_BLOCK_SELECTOR,
+    PLAYBACK_VOLUME_STEP,
+    getRegisteredShortcuts,
     registerPlaybackShortcuts,
+    registerShortcut,
     type PlaybackShortcutActions,
 } from '@/composables/useKeyboardShortcuts'
 
@@ -98,6 +104,21 @@ describe('useKeyboardShortcuts — playback shortcuts (P04, #135)', () => {
         vi.clearAllMocks()
     })
 
+    it('does not fire when an extra modifier changes the combination', () => {
+        press('r', { ctrlKey: true })
+        expect(actions.cycleRepeat).not.toHaveBeenCalled()
+
+        press('ArrowLeft', { shiftKey: true })
+        expect(actions.seekBy).not.toHaveBeenCalled()
+
+        press('m', { altKey: true })
+        expect(actions.toggleMute).not.toHaveBeenCalled()
+
+        press('ArrowRight', { metaKey: true })
+        expect(actions.next).not.toHaveBeenCalled()
+        expect(actions.seekBy).not.toHaveBeenCalled()
+    })
+
     it('ignores every shortcut while typing in a text field', () => {
         const targets: Array<{ element: HTMLElement; label: string }> = []
 
@@ -139,5 +160,66 @@ describe('useKeyboardShortcuts — playback shortcuts (P04, #135)', () => {
         expect(actions.seekBy).not.toHaveBeenCalled()
         expect(actions.previous).not.toHaveBeenCalled()
         expect(actions.toggleMute).not.toHaveBeenCalled()
+    })
+
+    it('leaves the existing view shortcuts (D, ?) intact', () => {
+        const download = vi.fn()
+        const help = vi.fn()
+        const offDownload = registerShortcut('D', download)
+        const offHelp = registerShortcut('?', help)
+
+        press('d')
+        press('?', { shiftKey: true })
+
+        expect(download).toHaveBeenCalledTimes(1)
+        expect(help).toHaveBeenCalledTimes(1)
+        expect(actions.toggle).not.toHaveBeenCalled()
+        expect(actions.seekBy).not.toHaveBeenCalled()
+        expect(PLAYBACK_SHORTCUT_KEYS).not.toContain('D')
+        expect(PLAYBACK_SHORTCUT_KEYS).not.toContain('?')
+
+        offDownload()
+        offHelp()
+    })
+
+    it('steps aside while an editor that owns the keyboard is open', () => {
+        const blocker = document.createElement('div')
+        blocker.setAttribute('data-playback-shortcuts', 'off')
+        document.body.appendChild(blocker)
+
+        const blocked = press(' ')
+        expect(blocked.defaultPrevented).toBe(false)
+        expect(actions.toggle).not.toHaveBeenCalled()
+
+        blocker.remove()
+
+        const allowed = press(' ')
+        expect(allowed.defaultPrevented).toBe(true)
+        expect(actions.toggle).toHaveBeenCalledTimes(1)
+        expect(document.querySelector(PLAYBACK_SHORTCUTS_BLOCK_SELECTOR)).toBeNull()
+    })
+
+    it('unregistering removes every playback binding', () => {
+        unregister?.()
+        unregister = null
+
+        press(' ')
+        press('ArrowRight')
+        press('ArrowRight', { ctrlKey: true })
+        press('m')
+        press('s')
+        press('r')
+
+        expect(actions.toggle).not.toHaveBeenCalled()
+        expect(actions.seekBy).not.toHaveBeenCalled()
+        expect(actions.next).not.toHaveBeenCalled()
+        expect(actions.toggleMute).not.toHaveBeenCalled()
+        expect(actions.toggleShuffle).not.toHaveBeenCalled()
+        expect(actions.cycleRepeat).not.toHaveBeenCalled()
+
+        const registered = new Set(getRegisteredShortcuts().map(binding => binding.keys))
+        for (const keys of PLAYBACK_SHORTCUT_KEYS) {
+            expect(registered.has(keys), keys).toBe(false)
+        }
     })
 })

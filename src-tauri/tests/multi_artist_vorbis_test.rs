@@ -7,7 +7,9 @@
 //! 2. FLAC VorbisComments emit discrete, independent `ARTIST` comment blocks for each artist
 //!    (required for Symfonium multi-artist indexing) instead of a single concatenated string.
 //! 3. Automatic extraction and decoupling of collaborators trapped in track titles into discrete `ARTIST` blocks.
-//! 4. Case-insensitive artist deduplication.
+//! 4. Decoupling of artists formatted with `feat.` or semicolons in the artist tag string.
+//! 5. Case-insensitive artist deduplication.
+//! 6. Preservation of the Symfonium WebP / CoverFront invariant.
 
 use std::fs;
 use std::path::Path;
@@ -172,6 +174,53 @@ fn test_title_cleaning_and_feat_extraction_comprehensive() {
             raw, exp_artists, artists
         );
     }
+}
+
+#[test]
+fn test_flac_discrete_multi_artist_vorbis_comments() {
+    let dir = tempdir().expect("tempdir");
+    let file_path = dir.path().join("multi_artist_discrete.flac");
+    create_synthetic_flac(&file_path);
+
+    let meta = FlacMetadata {
+        title: "Get Lucky".to_string(),
+        artist: "Daft Punk".to_string(),
+        album: "Random Access Memories".to_string(),
+        artists: Some(vec![
+            "Daft Punk".to_string(),
+            "Pharrell Williams".to_string(),
+            "Nile Rodgers".to_string(),
+        ]),
+        ..Default::default()
+    };
+
+    let report = apply_and_verify_flac_tags(&file_path, &meta).expect("FLAC write and verify");
+    assert!(
+        report.tags_match,
+        "Tags verification failed: {:?}",
+        report.mismatches
+    );
+
+    let tag_obj = metaflac::Tag::read_from_path(&file_path).expect("Read FLAC tag");
+    let comments = tag_obj.vorbis_comments().expect("Vorbis comments present");
+
+    let artist_comments = comments.get("ARTIST").expect("ARTIST comments must exist");
+    // Crucial check: must NOT be a single merged string "Daft Punk, Pharrell Williams, Nile Rodgers"
+    assert_eq!(
+        artist_comments.len(),
+        3,
+        "Must have exactly 3 discrete ARTIST comment blocks, got {:?}",
+        artist_comments
+    );
+    assert_eq!(
+        artist_comments,
+        &[
+            "Daft Punk".to_string(),
+            "Pharrell Williams".to_string(),
+            "Nile Rodgers".to_string()
+        ],
+        "Discrete ARTIST blocks must match expected list in order"
+    );
 }
 
 #[test]

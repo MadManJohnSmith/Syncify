@@ -277,6 +277,7 @@ fn same_text(left: &str, right: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::catalog_search::{CatalogSearchErrorKind, CatalogSearchFailure};
 
     #[test]
     fn album_filter_keeps_only_the_declared_album() {
@@ -303,6 +304,19 @@ mod tests {
             .items
             .iter()
             .all(|item| item.album.as_deref() == Some("Discovery")));
+    }
+
+    #[test]
+    fn album_filter_preserves_provider_failure() {
+        let failure = CatalogSearchFailure {
+            provider: "qobuz".to_string(),
+            kind: CatalogSearchErrorKind::AuthExpired,
+            message: "expired".to_string(),
+            retry_after_sec: None,
+        };
+        let filtered = filter_album_tracks(CatalogSection::failed(failure.clone()), "Discovery");
+        assert_eq!(filtered.error, Some(failure));
+        assert!(filtered.page.is_none());
     }
 
     #[test]

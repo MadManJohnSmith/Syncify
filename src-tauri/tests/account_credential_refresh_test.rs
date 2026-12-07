@@ -153,6 +153,15 @@ async fn invalid_reason(pool: &Pool<Sqlite>, account_id: i64) -> Option<String> 
         .expect("fila de cuenta")
 }
 
+async fn account_count(pool: &Pool<Sqlite>, service: &str) -> i64 {
+    let sid = service_id(pool, service).await;
+    sqlx::query_scalar("SELECT COUNT(*) FROM accounts WHERE service_id = ?")
+        .bind(sid)
+        .fetch_one(pool)
+        .await
+        .expect("recuento de cuentas")
+}
+
 // ═══════════════════════════════════════════════════════
 // Criterio 1: con vencimiento conocido, se refresca antes de usar
 // ═══════════════════════════════════════════════════════
@@ -200,6 +209,39 @@ async fn con_vencimiento_vencido_se_refresca_antes_de_usar() {
 // ═══════════════════════════════════════════════════════
 // Criterio 2: sin vencimiento conocido, se refresca al primer 401/403
 // ═══════════════════════════════════════════════════════
+
+#[tokio::test]
+async fn sin_vencimiento_se_refresca_al_primer_401() {
+    let _ = crypto::init_crypto([95u8; 32]);
+    let pool = setup_db().await;
+    let account = insert_account(
+        &pool,
+        "soundcloud",
+        Some(&serde_json::json!({ "oauth_token": "sc-viejo" })),
+    )
+    .await;
+
+    let transport = FakeTransport::ok(serde_json::json!({ "oauth_token": "sc-nuevo" }));
+    let outcome = handle_credential_rejection(
+        &pool,
+        "soundcloud",
+        account,
+        401,
+        &transport,
+        "HTTP 401: token rejected",
+    )
+    .await
+    .expect("refresco reactivo");
+
+    assert_eq!(outcome, RejectionOutcome::Refreshed);
+    assert_eq!(transport.call_count(), 1, "un intento en el PRIMER rechazo");
+    assert!(!invalid_flag(&pool, account).await);
+
+    let creds = stored_credentials(&pool, account)
+        .await
+        .expect("credencial");
+    assert_eq!(creds["oauth_token"], "sc-nuevo");
+}
 
 // ═══════════════════════════════════════════════════════
 // Criterio 3: un refresco fallido marca reautenticación y no reintenta
@@ -292,6 +334,46 @@ async fn fallo_temporal_no_marca_la_cuenta() {
 // ═══════════════════════════════════════════════════════
 // Criterio 4: el refresco no duplica cuentas ni pierde el artefacto
 // ═══════════════════════════════════════════════════════
+
+#[tokio::test]
+async fn el_refresco_no_duplica_cuentas() {
+    let _ = crypto::init_crypto([95u8; 32]);
+    let pool = setup_db().await;
+    let account = insert_account(
+        &pool,
+        "spotify",
+        Some(&serde_json::json!({
+            "access_token": "viejo",
+            "refresh_token": "rt",
+            "expires_at": NOW - 10,
+        })),
+    )
+    .await;
+    let before = account_count(&pool, "spotify").await;
+
+    let transport = FakeTransport::ok(serde_json::json!({
+        "token_type": "Bearer",
+        "access_token": "nuevo",
+        "refresh_token": "rt",
+        "expires_at": NOW + 3600,
+    }));
+    refresh_account_credential(&pool, "spotify", account, &transport, NOW)
+        .await
+        .expect("refresco");
+
+    assert_eq!(
+        account_count(&pool, "spotify").await,
+        before,
+        "misma fila, sin duplicado"
+    );
+    let stored = stored_credentials(&pool, account)
+        .await
+        .expect("credencial");
+    assert_eq!(
+        stored["access_token"], "nuevo",
+        "la MISMA fila recibió el token nuevo"
+    );
+}
 
 /// La persistencia por fusión conserva campos que el transporte no conoce
 /// (el `session_id` de Tidal debe sobrevivir al refresco).

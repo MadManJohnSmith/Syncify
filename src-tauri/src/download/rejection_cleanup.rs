@@ -255,4 +255,39 @@ mod tests {
         assert!(report.removed_dirs.is_empty());
         assert!(album.join("cover.jpg").is_file());
     }
+
+    /// Un fichero que no conocemos detiene la limpieza: la carpeta no se toca.
+    #[test]
+    fn unknown_files_keep_the_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let album = root.path().join("Artist/[2000] Album");
+        let audio = album.join("01 - Song.m4a");
+        touch(&audio);
+        touch(&album.join("notes.txt"));
+
+        let quarantine = quarantine_dir_for(&audio, Some(root.path()));
+        fs::create_dir_all(&quarantine).unwrap();
+        fs::rename(&audio, quarantine.join("01 - Song.rejected-q1.m4a")).unwrap();
+
+        let report = tidy_rejected_delivery(&audio, &quarantine, 1, Some(root.path()));
+        assert!(report.removed_dirs.is_empty());
+        assert!(album.join("notes.txt").is_file());
+    }
+
+    /// Sin raíz de biblioteca se conserva la cuarentena hermana de #338 y no
+    /// se elimina ninguna carpeta.
+    #[test]
+    fn outside_the_library_quarantine_stays_beside_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let audio = dir.path().join("song.flac");
+        assert_eq!(
+            quarantine_dir_for(&audio, None),
+            dir.path().join(".syncify-quarantine")
+        );
+        let other_root = tempfile::tempdir().unwrap();
+        assert_eq!(
+            quarantine_dir_for(&audio, Some(other_root.path())),
+            dir.path().join(".syncify-quarantine")
+        );
+    }
 }

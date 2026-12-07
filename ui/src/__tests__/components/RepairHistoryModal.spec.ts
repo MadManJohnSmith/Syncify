@@ -63,6 +63,40 @@ describe('RepairHistoryModal', () => {
     details_json: null,
   };
 
+  it('renders error state on command failure and allows retry', async () => {
+    let callCount = 0;
+    mockInvoke((cmd) => {
+      if (cmd === 'get_repair_history') {
+        callCount++;
+        if (callCount === 1) {
+          throw new Error('Database locked');
+        }
+        return [sampleRecordSuccess];
+      }
+      return null;
+    });
+
+    const wrapper = mount(RepairHistoryModal, {
+      props: {
+        modelValue: true,
+      },
+    });
+
+    await flushPromises();
+
+    expect(wrapper.text()).toContain('Failed to load repair history');
+    expect(wrapper.text()).toContain('Database locked');
+
+    // Click retry
+    const retryBtn = wrapper.find('button.bg-red-600');
+    expect(retryBtn.exists()).toBe(true);
+    await retryBtn.trigger('click');
+    await flushPromises();
+
+    expect(wrapper.text()).toContain('rep_dl_918_1724123456000');
+    expect(wrapper.text().toLowerCase()).toContain('success');
+  });
+
   it('filters records by search query and result dropdown', async () => {
     mockInvoke((cmd) => {
       if (cmd === 'get_repair_history') {
@@ -98,5 +132,4 @@ describe('RepairHistoryModal', () => {
     expect(wrapper.text()).toContain('rep_dl_918_1724123456000');
     expect(wrapper.text()).not.toContain('rep_dl_919_1724123499000');
   });
-
 });

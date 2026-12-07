@@ -234,7 +234,9 @@ class PackageAppImageScriptTest(unittest.TestCase):
         path.write_text(body, encoding="utf-8")
         path.chmod(0o755)
 
-    def _make_appdir_template(self, xdg_open_as_dir: bool = False) -> None:
+    def _make_appdir_template(
+        self, xdg_open_as_dir: bool = False, wayland_as_dir: bool = False
+    ) -> None:
         t = self.template
         if t.exists():
             shutil.rmtree(t)
@@ -248,10 +250,18 @@ class PackageAppImageScriptTest(unittest.TestCase):
             xdg.mkdir()
         else:
             self._install_fake(xdg, "#!/bin/sh\nexit 0\n")
-        (t / "usr/lib/libwayland-client.so.0").write_text("wayland-1.20", encoding="utf-8")
+        wayland_client = t / "usr/lib/libwayland-client.so.0"
+        if wayland_as_dir:
+            wayland_client.mkdir()
+        else:
+            wayland_client.write_text("wayland-1.20", encoding="utf-8")
         (t / "usr/lib/libwayland-cursor.so.0").write_text("wayland-1.20", encoding="utf-8")
         # Una libreria inocente que linuxdeploy arrastro y debe sobrevivir.
         (t / "usr/lib/libwebkit2gtk-4.1.so.0").write_text("webkit", encoding="utf-8")
+        # Recurso con permisos restrictivos, como los que Tauri empaqueta.
+        (t / "usr/share/syncify/seed.dat").write_text("seed", encoding="utf-8")
+        (t / "usr/share/syncify/seed.dat").chmod(0o600)
+        (t / "usr/share/syncify").chmod(0o700)
         (t / ".DirIcon").write_text("icon", encoding="utf-8")
         (t / "syncify.desktop").write_text("[Desktop Entry]\n", encoding="utf-8")
 
@@ -334,6 +344,32 @@ class PackageAppImageScriptTest(unittest.TestCase):
             text=True,
             env=env,
             cwd=cwd or self.tmp.name,
+            timeout=120,
+        )
+
+    def _run_repo_defaults(self, repo: Path) -> subprocess.CompletedProcess:
+        """La forma exacta de la llamada del workflow: sin argumentos."""
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith("SYNCIFY_")
+        }
+        env["PATH"] = f"{self.tool_dir}{os.pathsep}{self.bin_dir}{os.pathsep}{env.get('PATH', '')}"
+        env["SYNCIFY_APPIMAGETOOL_FROM_PATH"] = "1"
+        for key, value in (
+            ("SYNCIFY_PKG_FAKE_STATE", str(self.state_path)),
+            ("SYNCIFY_PKG_FAKE_LOG", str(self.log_path)),
+            ("SYNCIFY_PKG_FAKE_COUNTS", str(self.counts_path)),
+            ("SYNCIFY_PKG_FAKE_TEMPLATE", str(self.template)),
+            ("SYNCIFY_PKG_FAKE_CURL_SERVE", str(self.curl_serve)),
+        ):
+            env[key] = value
+        return subprocess.run(
+            ["bash", "scripts/ci/package_appimage.sh"],
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=repo,
             timeout=120,
         )
 
@@ -443,6 +479,14 @@ class PackageAppImageScriptTest(unittest.TestCase):
         # Lo inocente sobrevive.
         self.assertTrue((packed / "usr/lib/libwebkit2gtk-4.1.so.0").is_file())
         self.assertTrue((packed / "usr/bin/syncify-tauri").is_file())
+
+    def test_restrictive_permissions_are_widened_before_repack(self):
+        proc = self._run()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        seed = self._packed() / "usr/share/syncify/seed.dat"
+        self.assertEqual(seed.stat().st_mode & 0o444, 0o444)
+        directory = self._packed() / "usr/share/syncify"
+        self.assertEqual(directory.stat().st_mode & 0o555, 0o555)
 
     # ── guardas de fallo explicito ──────────────────────────────────────
 

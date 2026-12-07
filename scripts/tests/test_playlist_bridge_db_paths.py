@@ -42,12 +42,44 @@ class FindSyncifyDbTest(unittest.TestCase):
         db.write_bytes(b"")
         return db
 
+    def test_explicit_env_path_wins(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "custom" / "syncify.db"
+            db.parent.mkdir()
+            db.write_bytes(b"")
+            os.environ["SYNCIFY_DB_PATH"] = str(db)
+            self.assertEqual(playlist_bridge.find_syncify_db(), db)
+
     def test_windows_localappdata_candidate_is_resolved(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = self._make_db(tmp)
             os.environ["LOCALAPPDATA"] = tmp
             os.environ["XDG_DATA_HOME"] = str(Path(tmp) / "xdg-empty")
             self.assertEqual(playlist_bridge.find_syncify_db(), db)
+
+    def test_xdg_data_home_candidate_is_resolved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = self._make_db(tmp)
+            os.environ["XDG_DATA_HOME"] = tmp
+            os.environ["LOCALAPPDATA"] = str(Path(tmp) / "localappdata-empty")
+            self.assertEqual(playlist_bridge.find_syncify_db(), db)
+
+    def test_missing_everywhere_returns_none(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            os.environ["XDG_DATA_HOME"] = str(Path(tmp) / "xdg-empty")
+            os.environ["LOCALAPPDATA"] = str(Path(tmp) / "localappdata-empty")
+            # The repo-local fallbacks only matter when they exist; in a clean
+            # checkout they do not affect this test's temporary roots.
+            found = playlist_bridge.find_syncify_db()
+            if found is not None:
+                # A developer checkout may carry src-tauri/data/syncify.db;
+                # that fallback is legitimate, just not an app-profile hit.
+                self.assertNotIn(
+                    str(Path(tmp)),
+                    str(found),
+                    "empty temporary roots must not yield a database",
+                )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

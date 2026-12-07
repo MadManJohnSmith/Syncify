@@ -15,7 +15,9 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
+import { nextTick } from 'vue'
 import UserReportsModal from '@/components/UserReportsModal.vue'
+import SettingsAdvanced from '@/views/settings/SettingsAdvanced.vue'
 
 const { saveUserReport, toastSuccess, toastError } = vi.hoisted(() => ({
     saveUserReport: vi.fn(),
@@ -87,6 +89,101 @@ describe('UserReportsModal — bug report and feedback really save (FE-8)', () =
         document.body.innerHTML = ''
     })
 
+    it('submits the bug report with the typed values and shows the returned path', async () => {
+        mountModal('bug')
+        await flushPromises()
+
+        await fillTextarea('user-reports-bug-message', 'The download queue stalls at 0%')
+        await fillTextarea('user-reports-bug-steps', '1. Add a track 2. Click sync')
+
+        clickByText('Submit report')
+        await flushPromises()
+        await flushPromises()
+
+        expect(saveUserReport).toHaveBeenCalledTimes(1)
+        expect(saveUserReport).toHaveBeenCalledWith({
+            kind: 'bug_report',
+            message: 'The download queue stalls at 0%',
+            steps_to_reproduce: '1. Add a track 2. Click sync',
+            attach_logs: true,
+        })
+        expect(bodyText()).toContain('Bug report saved')
+        expect(bodyText()).toContain(SAVED_PATH)
+    })
+
+    it('submits the feedback with the selected type and message', async () => {
+        mountModal('feedback')
+        await flushPromises()
+
+        const type = document.querySelector('[data-testid="user-reports-feedback-type"]') as HTMLSelectElement
+        expect(type).not.toBeNull()
+        type.value = 'Feature Request'
+        type.dispatchEvent(new Event('change'))
+        await flushPromises()
+
+        await fillTextarea('user-reports-feedback-message', 'Please add a dark mode for the tray')
+
+        clickByText('Send feedback')
+        await flushPromises()
+        await flushPromises()
+
+        expect(saveUserReport).toHaveBeenCalledTimes(1)
+        expect(saveUserReport).toHaveBeenCalledWith({
+            kind: 'feedback',
+            message: 'Please add a dark mode for the tray',
+            feedback_type: 'Feature Request',
+        })
+        expect(bodyText()).toContain('Feedback saved')
+        expect(bodyText()).toContain(SAVED_PATH)
+    })
+
+    it('keeps the two report kinds distinct in the payload', async () => {
+        mountModal('bug')
+        await flushPromises()
+        await fillTextarea('user-reports-bug-message', 'crash on start')
+        clickByText('Submit report')
+        await flushPromises()
+
+        clickByText('Write another')
+        await flushPromises()
+
+        await fillTextarea('user-reports-bug-message', 'second issue')
+        clickByText('Submit report')
+        await flushPromises()
+
+        const kinds = saveUserReport.mock.calls.map(([payload]) => payload.kind)
+        expect(kinds).toEqual(['bug_report', 'bug_report'])
+
+        // The feedback form sends `kind: 'feedback'`, never the bug kind.
+        saveUserReport.mockClear()
+        clickByText('Write another')
+        await flushPromises()
+        clickByText('Feedback')
+        await flushPromises()
+        await fillTextarea('user-reports-feedback-message', 'nice work')
+        clickByText('Send feedback')
+        await flushPromises()
+
+        expect(saveUserReport).toHaveBeenCalledTimes(1)
+        expect(saveUserReport).toHaveBeenCalledWith({
+            kind: 'feedback',
+            message: 'nice work',
+            feedback_type: 'General Feedback',
+        })
+    })
+
+    it('rejects an empty description without calling the backend', async () => {
+        mountModal('bug')
+        await flushPromises()
+
+        clickByText('Submit report')
+        await flushPromises()
+
+        expect(saveUserReport).not.toHaveBeenCalled()
+        expect(bodyText()).toContain('Describe the bug before saving the report.')
+        expect(bodyText()).not.toContain('Bug report saved')
+    })
+
     it('keeps the error visible and re-enables the submit button for a retry', async () => {
         saveUserReport.mockRejectedValueOnce(new Error('disk full'))
         mountModal('bug')
@@ -104,6 +201,26 @@ describe('UserReportsModal — bug report and feedback really save (FE-8)', () =
         await flushPromises()
 
         expect(saveUserReport).toHaveBeenCalledTimes(2)
+        expect(bodyText()).toContain(SAVED_PATH)
+    })
+
+    it('disables the controls while the report is being written', async () => {
+        const pending = deferSave()
+        mountModal('bug')
+        await flushPromises()
+        await fillTextarea('user-reports-bug-message', 'queue stalls')
+
+        clickByText('Submit report')
+        await flushPromises()
+
+        const submit = document.querySelector('[data-testid="user-reports-submit"]') as HTMLButtonElement
+        expect(submit.disabled).toBe(true)
+        expect(submit.getAttribute('aria-busy')).toBe('true')
+        expect(bodyText()).toContain('Saving...')
+
+        pending.settle()
+        await flushPromises()
+        await flushPromises()
         expect(bodyText()).toContain(SAVED_PATH)
     })
 
@@ -129,4 +246,35 @@ describe('UserReportsModal — bug report and feedback really save (FE-8)', () =
         expect(wrapper.emitted('update:modelValue')).toEqual([[false]])
     })
 
+    it('is keyboard reachable: focus trap, Escape and focus restore', async () => {
+        const wrapper = mountModal('bug')
+        await flushPromises()
+
+        const dialog = document.querySelector('[data-testid="user-reports-modal"]') as HTMLElement
+        expect(dialog).not.toBeNull()
+
+        // Focus starts inside the dialog.
+        expect(dialog.contains(document.activeElement)).toBe(true)
+
+        // Tab on the last focusable element wraps back to the first.
+        const focusables = Array.from(dialog.querySelectorAll(
+            'button:not(:disabled), textarea:not(:disabled), input:not(:disabled), select:not(:disabled)'
+        )) as HTMLElement[]
+        expect(focusables.length).toBeGreaterThan(1)
+        focusables[focusables.length - 1].focus()
+        dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+        await nextTick()
+        expect(document.activeElement).toBe(focusables[0])
+
+        // Escape closes, and it is bound on the teleported dialog itself.
+        dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+        await nextTick()
+        expect(wrapper.emitted('update:modelValue')).toEqual([[false]])
+    })
 })
+
+/**
+ * The regression the rest of this file exists for: the panel is reachable from
+ * the app. A perfect modal that nothing opens is as good as deleting HelpPanel
+ * again, so the Settings entry points are asserted here too.
+ */

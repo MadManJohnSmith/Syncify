@@ -162,6 +162,18 @@ class PackageDebBehaviorTests(unittest.TestCase):
         self.assertEqual(len(self._read_invocations()), 2, self._read_invocations())
         self.assertIn("--root-owner-group", self._read_invocations()[1])
 
+    def test_repacked_tree_keeps_original_payload_files(self):
+        proc = self._run()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        tree = self._extract_repacked()
+        for kept in (
+            tree / "DEBIAN" / "control",
+            tree / "usr" / "bin" / "syncify",
+            tree / "usr" / "lib" / "syncify" / "_up_" / "scripts" / "auth_bridge.py",
+            tree / "usr" / "lib" / "syncify" / "_up_" / "scripts" / "services" / "qobuz_service.py",
+        ):
+            self.assertTrue(kept.is_file(), f"missing after repack: {kept}")
+
     # ═══════════════════════════════════════════════════════
     # md5sums regenerado, verificado contra fixture
     # ═══════════════════════════════════════════════════════
@@ -220,6 +232,25 @@ class PackageDebBehaviorTests(unittest.TestCase):
             "repacked a DEB without _up_/scripts",
         )
 
+    def test_deb_already_injected_aborts(self):
+        # Payload que ya trae _up_/python: cp -a anidaria el arbol dentro
+        # (python/python) y el paquete saldria roto sin ruido.
+        twice = Path(self.tmp.name) / "payload-twice"
+        up = twice / "usr" / "lib" / "syncify" / "_up_"
+        _write(twice / "DEBIAN" / "control", b"Package: syncify\n")
+        _write(up / "scripts" / "dependency_manager.py", b"marker")
+        _write(up / "python" / "bin" / "python3", b"PY3-old")
+        deb = Path(self.tmp.name) / "already-injected.deb"
+        _write(deb, b"not-a-real-deb")
+
+        proc = self._run(deb=deb, payload=twice)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("::error::", proc.stdout)
+        self.assertIn("dos veces", proc.stdout)
+        self.assertFalse(
+            any(" -b " in line for line in self._read_invocations()),
+            "repacked an already-injected DEB",
+        )
 
 if __name__ == "__main__":
     unittest.main()

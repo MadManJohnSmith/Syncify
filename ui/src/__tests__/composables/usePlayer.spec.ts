@@ -98,6 +98,20 @@ describe('usePlayer', () => {
         expect(player.current.value).toBeNull();
     });
 
+    it('shows the engine failure sanitized by the backend (never a path)', async () => {
+        engine.playerLoadTrack.mockRejectedValueOnce(new Error('audio output unavailable: device busy'));
+        const player = usePlayer();
+
+        await expect(
+            player.play({ id: 8, title: 'Broken', artist: 'Artist' })
+        ).rejects.toThrow(/audio output unavailable/);
+
+        expect(player.error.value).toContain('audio output unavailable');
+        expect(player.error.value).not.toContain('/private');
+        expect(player.isPlaying.value).toBe(false);
+        expect(player.current.value).toBeNull();
+    });
+
     it('reports a failed automatic advance instead of staying in loading (#492)', async () => {
         const player = usePlayer();
         await player.play({ id: 11, title: 'First', artist: 'Artist' });

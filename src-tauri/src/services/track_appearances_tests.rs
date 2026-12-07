@@ -283,6 +283,52 @@ async fn desvincular_la_cuenta_pone_sus_apariciones_en_cuarentena_y_reautenticar
 }
 
 #[tokio::test]
+async fn no_hay_poda_por_antiguedad() {
+    let pool = migrated_pool().await;
+    let account = seed_account(&pool, "deezer", "dz1").await;
+    seed_remote_playlist(&pool, account, "pl-1").await;
+    seed_remote_playlist(&pool, account, "pl-2").await;
+    let old = seed_track(&pool, "vieja").await;
+    let fresh = seed_track(&pool, "nueva").await;
+    record(&pool, account, "pl-1", &[old], true).await;
+    sqlx::query(
+        "UPDATE track_appearances SET first_seen_at = '2001-01-01 00:00:00',
+                                      last_seen_at = '2001-01-01 00:00:00'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // Otras escrituras y una cuarentena con restauración no podan nada.
+    record(&pool, account, "pl-2", &[fresh], true).await;
+    reconcile_pl(&pool, account, &["pl-2"]).await;
+    reconcile_pl(&pool, account, &["pl-1", "pl-2"]).await;
+
+    let ancient = valid(&pool, old, "deezer").await;
+    assert_eq!(ancient.len(), 1, "la antigüedad no invalida la evidencia");
+    assert_eq!(ancient[0].last_seen_at, "2001-01-01 00:00:00");
+    assert_eq!(row_count(&pool).await, 2);
+}
+
+#[tokio::test]
+async fn el_enrutado_filtra_por_servicio_sin_distinguir_mayusculas() {
+    let pool = migrated_pool().await;
+    let deezer = seed_account(&pool, "deezer", "dz1").await;
+    let qobuz = seed_account(&pool, "qobuz", "qb1").await;
+    seed_remote_playlist(&pool, deezer, "dz-pl").await;
+    seed_remote_playlist(&pool, qobuz, "qb-pl").await;
+    let track = seed_track(&pool, "uno").await;
+    record(&pool, deezer, "dz-pl", &[track], true).await;
+    record(&pool, qobuz, "qb-pl", &[track], true).await;
+
+    let routed = valid(&pool, track, "Qobuz").await;
+    assert_eq!(routed.len(), 1);
+    assert_eq!(routed[0].account_id, qobuz);
+    assert_eq!(routed[0].service_name, "qobuz");
+    assert_eq!(all(&pool, track).await.len(), 2);
+}
+
+#[tokio::test]
 async fn el_cierre_de_importacion_registra_las_apariciones() {
     let pool = migrated_pool().await;
     let account = seed_account(&pool, "deezer", "dz1").await;

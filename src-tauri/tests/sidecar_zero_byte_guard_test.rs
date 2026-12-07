@@ -12,7 +12,10 @@ use metaflac::block::PictureType;
 use metaflac::Tag;
 use std::path::Path;
 use syncify_tauri_lib::services::animated_cover::validate_animated_webp_bytes;
-use syncify_tauri_lib::services::flac_picture::ensure_flac_sidecars_intact;
+use syncify_tauri_lib::services::flac_picture::{
+    ensure_flac_sidecars_intact, extract_cover_picture, is_valid_sidecar,
+    scan_and_repair_album_sidecars,
+};
 use tempfile::tempdir;
 
 /// Create a minimal synthetic animated WebP (RIFF WEBP VP8X + ANIM + ANMF frames).
@@ -75,6 +78,30 @@ fn attach_flac_cover_front(flac_path: &Path, webp_bytes: &[u8]) {
     let mut tag = Tag::read_from_path(flac_path).expect("Read FLAC tag");
     tag.add_picture("image/webp", PictureType::CoverFront, webp_bytes.to_vec());
     tag.save().expect("Save FLAC tag with CoverFront picture");
+}
+
+#[test]
+fn test_is_valid_sidecar_guard() {
+    let dir = tempdir().unwrap();
+    let zero_file = dir.path().join("zero.webp");
+    let valid_file = dir.path().join("valid.webp");
+    let missing_file = dir.path().join("missing.webp");
+
+    std::fs::write(&zero_file, b"").unwrap();
+    std::fs::write(&valid_file, b"VALID_BYTES").unwrap();
+
+    assert!(
+        !is_valid_sidecar(&missing_file),
+        "Missing file must not be valid"
+    );
+    assert!(
+        !is_valid_sidecar(&zero_file),
+        "0-byte file must NOT be considered valid sidecar"
+    );
+    assert!(
+        is_valid_sidecar(&valid_file),
+        "Positive-size file must be considered valid sidecar"
+    );
 }
 
 #[test]
@@ -170,6 +197,66 @@ fn test_sidecar_guard_does_not_overwrite_valid_files() {
 }
 
 #[test]
+fn test_three_albums_nine_zero_byte_files_remediation() {
+    // Simulates the exact diagnostic condition:
+    // 3 albums, each having 3 truncated 0-byte sidecars (cover.webp, folder.webp, animated.webp) = 9 files
+    let root_dir = tempdir().unwrap();
+    let albums = ["Album_Alpha", "Album_Beta", "Album_Gamma"];
+    let mut all_zero_byte_files = Vec::new();
+
+    for (i, album_name) in albums.iter().enumerate() {
+        let album_path = root_dir.path().join(album_name);
+        std::fs::create_dir_all(&album_path).unwrap();
+
+        // Create FLAC with distinct animated artwork per album
+        let flac_file = album_path.join("track.flac");
+        create_synthetic_flac(&flac_file);
+        let art = create_synthetic_animated_webp(
+            200 + (i as u16 * 50),
+            200 + (i as u16 * 50),
+            3 + i as u16,
+        );
+        attach_flac_cover_front(&flac_file, &art);
+
+        // Create 3 truncated 0-byte sidecars per album
+        let sidecar_names = ["cover.webp", "folder.webp", "animated.webp"];
+        for name in &sidecar_names {
+            let sc_path = album_path.join(name);
+            std::fs::write(&sc_path, b"").unwrap();
+            all_zero_byte_files.push(sc_path);
+        }
+    }
+
+    assert_eq!(
+        all_zero_byte_files.len(),
+        9,
+        "Must have exactly 9 zero-byte files initially"
+    );
+    for f in &all_zero_byte_files {
+        assert_eq!(std::fs::metadata(f).unwrap().len(), 0);
+    }
+
+    // Run scanner/repair over the root directory containing the 3 albums
+    let repaired = scan_and_repair_album_sidecars(root_dir.path()).unwrap();
+    assert_eq!(
+        repaired.len(),
+        9,
+        "All 9 zero-byte sidecars across the 3 albums must be repaired"
+    );
+
+    // Assert that NO 0-byte files remain
+    for f in &all_zero_byte_files {
+        assert!(f.exists());
+        let len = std::fs::metadata(f).unwrap().len();
+        assert!(len > 0, "File {:?} must have non-zero size after repair", f);
+        let contents = std::fs::read(f).unwrap();
+        let frames = validate_animated_webp_bytes(&contents)
+            .expect("Repaired file must be valid animated WebP");
+        assert!(frames > 0);
+    }
+}
+
+#[test]
 fn test_multidisc_sidecar_zero_byte_repair_and_root_propagation() {
     let dir = tempdir().unwrap();
     let album_root = dir.path().join("Double_Album");
@@ -204,4 +291,30 @@ fn test_multidisc_sidecar_zero_byte_repair_and_root_propagation() {
 
     assert!(std::fs::metadata(&disc1_cover).unwrap().len() > 0);
     assert!(std::fs::metadata(&root_cover).unwrap().len() > 0);
+}
+
+#[test]
+fn test_symfonium_invariant_coverfront_animated_webp_preserved() {
+    let dir = tempdir().unwrap();
+    let flac_path = dir.path().join("symfonium_track.flac");
+    create_synthetic_flac(&flac_path);
+
+    let anim_art = create_synthetic_animated_webp(500, 500, 8);
+    attach_flac_cover_front(&flac_path, &anim_art);
+
+    let extracted = extract_cover_picture(&flac_path).expect("Cover picture must be extracted");
+    assert_eq!(
+        extracted.picture_type,
+        PictureType::CoverFront,
+        "Must be CoverFront (0x03)"
+    );
+    assert_eq!(extracted.mime_type, "image/webp", "Must be image/webp");
+    assert!(
+        extracted.cover_type.is_animated(),
+        "Must be classified as animated WebP"
+    );
+    assert_eq!(
+        extracted.data, anim_art,
+        "Extracted payload must be bit-identical"
+    );
 }

@@ -2123,6 +2123,99 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn distinct_latin_letters_are_not_folded_as_accents() {
+        let pool = migrated_pool().await;
+        let account = seed_account(&pool, "spotify", "Distinct letters").await;
+        let tracks = seed_tracks(&pool, 2).await;
+        seed_remote_playlist(
+            &pool,
+            account,
+            "letter-i",
+            "I",
+            2,
+            &tracks,
+            "2024-01-01 00:00:00",
+        )
+        .await;
+        seed_remote_playlist(
+            &pool,
+            account,
+            "letter-dotless-i",
+            "ı",
+            2,
+            &tracks,
+            "2024-01-02 00:00:00",
+        )
+        .await;
+
+        let summary = canonicalize_playlists(&pool)
+            .await
+            .expect("letras distintas");
+
+        assert_eq!(summary.canonicals, 2);
+        assert_eq!(summary.merged_canonicals, 0);
+    }
+
+    #[tokio::test]
+    async fn renaming_primary_keeps_the_surviving_group_consistent() {
+        let pool = migrated_pool().await;
+        let account = seed_account(&pool, "qobuz", "Rename").await;
+        let tracks = seed_tracks(&pool, 2).await;
+        let primary = seed_remote_playlist(
+            &pool,
+            account,
+            "rename-primary",
+            "Original",
+            2,
+            &tracks,
+            "2024-01-01 00:00:00",
+        )
+        .await;
+        let copy = seed_remote_playlist(
+            &pool,
+            account,
+            "rename-copy",
+            "original",
+            2,
+            &tracks,
+            "2024-01-02 00:00:00",
+        )
+        .await;
+        canonicalize_playlists(&pool).await.expect("fusión inicial");
+        let original_id = get_playlist_canonical_membership(&pool, copy)
+            .await
+            .unwrap()
+            .unwrap()
+            .canonical_id;
+
+        sqlx::query("UPDATE playlists SET name = 'Renamed' WHERE id = ?")
+            .bind(primary)
+            .execute(&pool)
+            .await
+            .unwrap();
+        canonicalize_playlist(&pool, primary)
+            .await
+            .expect("rename recanonicalizado");
+
+        let surviving = get_playlist_canonical_membership(&pool, copy)
+            .await
+            .expect("copia superviviente")
+            .expect("la copia sigue participando");
+        assert_eq!(surviving.canonical_id, original_id);
+        assert!(surviving.is_primary);
+        assert_eq!(surviving.sources.len(), 1);
+        assert!(surviving.sources[0].is_primary);
+        assert_ne!(
+            get_playlist_canonical_membership(&pool, primary)
+                .await
+                .unwrap()
+                .unwrap()
+                .canonical_id,
+            original_id
+        );
+    }
+
+    #[tokio::test]
     async fn deleting_primary_keeps_copies_from_other_accounts() {
         let pool = migrated_pool().await;
         let spotify = seed_account(&pool, "spotify", "Delete Spotify").await;

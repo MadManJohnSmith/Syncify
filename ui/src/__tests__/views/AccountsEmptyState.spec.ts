@@ -119,6 +119,25 @@ beforeEach(() => {
 })
 
 describe('Accounts empty state (#93)', () => {
+
+  it('Connect opens the in-app webview login, not the legacy bridge auth', async () => {
+    const state = { accounts: [], statuses: disconnectedStatuses(), calls: [] as InvokeCall[] }
+    installBackend(state)
+
+    const wrapper = await mountAccounts()
+    await wrapper.find('[data-testid="connect-service-qobuz"]').trigger('click')
+    await flushPromises()
+
+    const loginCall = state.calls.find(call => call.command === 'start_account_login')
+    expect(loginCall?.args).toEqual({ service: 'qobuz' })
+    expect(state.calls.some(call => call.command === 'start_auth_and_save')).toBe(false)
+    expect(state.calls.some(call => call.command === 'spotify_auth_webview')).toBe(false)
+
+    // Close the attempt so the pending promise does not outlive the test.
+    emitMockEvent(TauriEvents.ACCOUNT_LOGIN_CANCELLED, { profile_key: 'pk-empty-state' })
+    await flushPromises()
+  })
+
   it('explains the missing Spotify API credentials instead of a mute Connect', async () => {
     const state = { accounts: [], statuses: disconnectedStatuses(), calls: [] as InvokeCall[] }
     installBackend(state)
@@ -127,9 +146,50 @@ describe('Accounts empty state (#93)', () => {
     await wrapper.find('[data-testid="connect-service-spotify"]').trigger('click')
     await flushPromises()
 
+    // #597: no login attempt is started without credentials…
     expect(state.calls.some(call => call.command === 'start_account_login')).toBe(false)
+    // …the credentials panel opens with the instructions…
     expect(document.body.querySelector('[data-testid="spotify-api-section"]')).not.toBeNull()
+    // …and the status was read so the user is told where to enter them.
     expect(state.calls.some(call => call.command === 'get_kv_settings')).toBe(true)
+  })
+
+  it('shows the first account in place when the login completes, without remounting', async () => {
+    const state = {
+      accounts: [] as Account[],
+      statuses: disconnectedStatuses(),
+      calls: [] as InvokeCall[],
+    }
+    installBackend(state)
+    const wrapper = await mountAccounts()
+    expect(wrapper.find('[data-testid="accounts-empty-state"]').exists()).toBe(true)
+
+    await wrapper.find('[data-testid="connect-service-qobuz"]').trigger('click')
+    await flushPromises()
+
+    // The backend saves the account before announcing the completed attempt.
+    state.accounts = [FIRST_ACCOUNT]
+    state.statuses = disconnectedStatuses().map(status =>
+      status.name === 'qobuz'
+        ? { ...status, connected: true, account_email: FIRST_ACCOUNT.email }
+        : status,
+    )
+    emitMockEvent(TauriEvents.ACCOUNT_LOGIN_COMPLETED, {
+      profile_key: 'pk-empty-state',
+      account_id: FIRST_ACCOUNT.id,
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="accounts-empty-state"]').exists()).toBe(false)
+    const row = wrapper.find(`[data-testid="account-row-${FIRST_ACCOUNT.id}"]`)
+    expect(row.exists()).toBe(true)
+    expect(row.text()).toContain('Ana Qobuz')
+
+    const qobuzCard = wrapper.findAll('.service-card').find(card => card.text().includes('Qobuz'))
+    expect(qobuzCard?.text()).toContain('Connected')
+    expect(qobuzCard?.text()).toContain('Add account')
+
+    wrapper.unmount()
   })
 })
 

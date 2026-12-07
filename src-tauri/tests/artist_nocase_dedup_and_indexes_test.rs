@@ -10,11 +10,85 @@
 //!    - Total absence of case duplicates post-migration (`HAVING COUNT(*) > 1` = 0).
 //! 4. EXPLAIN QUERY PLAN verification confirming index usage for reverse artist lookups.
 //! 5. Structural and relational integrity: PRAGMA foreign_key_check = 0 and PRAGMA integrity_check = ok.
+//! 6. Recurrence prevention: NOCASE uniqueness enforcement and automatic name trimming trigger.
 
 use sqlx::sqlite::SqlitePoolOptions;
 use std::fs;
 use std::path::Path;
 use tempfile::TempDir;
+
+#[tokio::test]
+async fn test_migration_0076_clean_run_schema_and_indexes() {
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .expect("Failed to connect to in-memory SQLite DB");
+
+    // 1. Run all migrations including 0076
+    let migrator = sqlx::migrate!("./migrations");
+    migrator
+        .run(&pool)
+        .await
+        .expect("Canonical migrations 0001..=0076 must apply cleanly");
+
+    // 2. Verify migration version in _sqlx_migrations >= 76
+    let max_v: (i64,) = sqlx::query_as("SELECT MAX(version) FROM _sqlx_migrations")
+        .fetch_one(&pool)
+        .await
+        .expect("Must fetch max migration version");
+    assert!(max_v.0 >= 76, "Migration version must be >= 76");
+
+    // 3. Verify required indexes exist
+    let required_indexes = [
+        "idx_artists_name_unique_nocase",
+        "idx_track_artists_artist",
+        "idx_album_artists_artist",
+        "idx_track_credits_artist",
+    ];
+
+    for idx_name in required_indexes {
+        let count: (i64,) =
+            sqlx::query_as("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?")
+                .bind(idx_name)
+                .fetch_one(&pool)
+                .await
+                .expect("Index lookup query failed");
+        assert_eq!(
+            count.0, 1,
+            "Index '{}' must exist in sqlite_master",
+            idx_name
+        );
+    }
+
+    // 4. Verify old binary unique index is dropped
+    let old_idx_count: (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_artists_name_unique'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("Old index check query failed");
+    assert_eq!(
+        old_idx_count.0, 0,
+        "Old index idx_artists_name_unique must be dropped"
+    );
+
+    // 5. Verify PRAGMA integrity_check and foreign_key_check
+    let integrity: (String,) = sqlx::query_as("PRAGMA integrity_check")
+        .fetch_one(&pool)
+        .await
+        .expect("PRAGMA integrity_check failed");
+    assert_eq!(integrity.0, "ok", "Database integrity check must be 'ok'");
+
+    let fk_violations: Vec<(String, i64, String, i64)> = sqlx::query_as("PRAGMA foreign_key_check")
+        .fetch_all(&pool)
+        .await
+        .expect("PRAGMA foreign_key_check failed");
+    assert!(
+        fk_violations.is_empty(),
+        "Database must have 0 foreign key violations"
+    );
+}
 
 #[tokio::test]
 async fn test_migration_0076_deduplicates_nocase_artist_groups_and_reassigns_links() {
@@ -299,4 +373,176 @@ async fn test_migration_0076_deduplicates_nocase_artist_groups_and_reassigns_lin
         .await
         .unwrap();
     assert!(fk_violations.is_empty(), "Zero FK violations");
+}
+
+#[tokio::test]
+async fn test_explain_query_plan_uses_new_indexes() {
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+
+    let migrator = sqlx::migrate!("./migrations");
+    migrator.run(&pool).await.unwrap();
+
+    // 1. track_credits query plan
+    let qp_credits: Vec<(i64, i64, i64, String)> =
+        sqlx::query_as("EXPLAIN QUERY PLAN SELECT * FROM track_credits WHERE artist_id = ?")
+            .bind(64)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    let detail_credits = qp_credits
+        .iter()
+        .map(|r| r.3.clone())
+        .collect::<Vec<_>>()
+        .join("; ");
+    assert!(
+        detail_credits.contains("USING INDEX idx_track_credits_artist")
+            || detail_credits.contains("USING COVERING INDEX idx_track_credits_artist"),
+        "track_credits lookup by artist_id must use idx_track_credits_artist. Detail: {}",
+        detail_credits
+    );
+
+    // 2. track_artists query plan
+    let qp_track_artists: Vec<(i64, i64, i64, String)> =
+        sqlx::query_as("EXPLAIN QUERY PLAN SELECT * FROM track_artists WHERE artist_id = ?")
+            .bind(64)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    let detail_ta = qp_track_artists
+        .iter()
+        .map(|r| r.3.clone())
+        .collect::<Vec<_>>()
+        .join("; ");
+    assert!(
+        detail_ta.contains("USING INDEX idx_track_artists_artist")
+            || detail_ta.contains("USING COVERING INDEX idx_track_artists_artist")
+            || detail_ta.contains("idx_track_artists_artist_id"),
+        "track_artists lookup by artist_id must use index. Detail: {}",
+        detail_ta
+    );
+
+    // 3. album_artists query plan
+    let qp_album_artists: Vec<(i64, i64, i64, String)> =
+        sqlx::query_as("EXPLAIN QUERY PLAN SELECT * FROM album_artists WHERE artist_id = ?")
+            .bind(64)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    let detail_aa = qp_album_artists
+        .iter()
+        .map(|r| r.3.clone())
+        .collect::<Vec<_>>()
+        .join("; ");
+    assert!(
+        detail_aa.contains("USING INDEX idx_album_artists_artist")
+            || detail_aa.contains("USING COVERING INDEX idx_album_artists_artist")
+            || detail_aa.contains("idx_album_artists_artist_id"),
+        "album_artists lookup by artist_id must use index. Detail: {}",
+        detail_aa
+    );
+
+    // 4. artists query plan with COLLATE NOCASE
+    let qp_artist_nocase: Vec<(i64, i64, i64, String)> =
+        sqlx::query_as("EXPLAIN QUERY PLAN SELECT id FROM artists WHERE name = ? COLLATE NOCASE")
+            .bind("Grandson")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    let detail_art = qp_artist_nocase
+        .iter()
+        .map(|r| r.3.clone())
+        .collect::<Vec<_>>()
+        .join("; ");
+    assert!(
+        detail_art.contains("USING INDEX idx_artists_name_unique_nocase")
+            || detail_art.contains("USING COVERING INDEX idx_artists_name_unique_nocase")
+            || detail_art.contains("idx_artists_name_search"),
+        "artists lookup by name COLLATE NOCASE must use NOCASE index. Detail: {}",
+        detail_art
+    );
+}
+
+#[tokio::test]
+async fn test_nocase_unique_constraint_and_recurrence_prevention() {
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+
+    let migrator = sqlx::migrate!("./migrations");
+    migrator.run(&pool).await.unwrap();
+
+    // 1. Insert initial artist
+    sqlx::query("INSERT INTO artists (name) VALUES ('Radiohead')")
+        .execute(&pool)
+        .await
+        .expect("Initial insert must succeed");
+
+    // 2. Direct duplicate insert with different case must be rejected by idx_artists_name_unique_nocase
+    let dup_res = sqlx::query("INSERT INTO artists (name) VALUES ('RADIOHEAD')")
+        .execute(&pool)
+        .await;
+    assert!(
+        dup_res.is_err(),
+        "Direct insert of 'RADIOHEAD' must violate UNIQUE constraint idx_artists_name_unique_nocase"
+    );
+
+    // 3. Upsert with ON CONFLICT (name COLLATE NOCASE) must resolve cleanly to existing artist
+    let resolved_id: (i64,) = sqlx::query_as(
+        "INSERT INTO artists (name) VALUES (?)
+         ON CONFLICT (name COLLATE NOCASE) DO UPDATE SET id = id
+         RETURNING id",
+    )
+    .bind("radiohead")
+    .fetch_one(&pool)
+    .await
+    .expect("ON CONFLICT(name COLLATE NOCASE) upsert must resolve without error");
+
+    let initial_id: (i64,) = sqlx::query_as("SELECT id FROM artists WHERE name = 'Radiohead'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        resolved_id.0, initial_id.0,
+        "Upsert must return existing artist ID"
+    );
+
+    // 4. Test recurrence prevention triggers: automatic whitespace trimming
+    let coldplay_id: (i64,) =
+        sqlx::query_as("INSERT INTO artists (name) VALUES ('   Coldplay   ') RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+    let clean_name: (String,) = sqlx::query_as("SELECT name FROM artists WHERE id = ?")
+        .bind(coldplay_id.0)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        clean_name.0, "Coldplay",
+        "Trigger must automatically trim artist name on insert"
+    );
+
+    // Trigger on update
+    sqlx::query("UPDATE artists SET name = '   The Strokes   ' WHERE id = ?")
+        .bind(coldplay_id.0)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let updated_name: (String,) = sqlx::query_as("SELECT name FROM artists WHERE id = ?")
+        .bind(coldplay_id.0)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        updated_name.0, "The Strokes",
+        "Trigger must automatically trim artist name on update"
+    );
 }

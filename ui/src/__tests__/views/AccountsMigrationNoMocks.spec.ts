@@ -1,10 +1,13 @@
 /**
  * AccountsMigrationNoMocks.spec.ts
- * [3.2] Wizard coverage: the transfer assistant must render only real backend
- * state (manual match, batch guard, start error, real progress + cancel).
+ * [TASK-23] Verification suite: Elimination of Mocks and Simulated Fallbacks
+ * in AccountsView.vue and MigrationView.vue.
+ * [3.2] Extended: covers the migration wizard (real progress, real preview,
+ * real manual match, real start) — must fail if a mock ever reappears.
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
+import AccountsView from '@/views/AccountsView.vue'
 import MigrationView from '@/views/MigrationView.vue'
 import { mockInvoke, resetMocks, emitMockEvent } from '../setup'
 import type { MigrationJob } from '@/api/types'
@@ -19,6 +22,195 @@ vi.mock('vue-router', () => ({
     params: {},
   }),
 }))
+
+describe('[TASK-23] AccountsView & MigrationView Honest State (No Mocks)', () => {
+  beforeEach(() => {
+    resetMocks()
+    vi.clearAllMocks()
+  })
+
+  describe('AccountsView.vue', () => {
+    it('initializes without hardcoded mock library paths (D:/Music/Flac_Library or E:/Downloads/Music)', async () => {
+      mockInvoke((cmd) => {
+        if (cmd === 'get_services') return []
+        if (cmd === 'get_accounts') return []
+        if (cmd === 'get_service_statuses') return []
+        if (cmd === 'get_effective_download_preferences') return null
+        if (cmd === 'get_download_settings') return null
+        if (cmd === 'get_library_stats') return { total_tracks: 0 }
+        return null
+      })
+
+      const wrapper = mount(AccountsView, {
+        global: {
+          stubs: {
+            SpotifyApiConfigCard: true,
+          },
+        },
+      })
+      await flushPromises()
+
+      const text = wrapper.text()
+      expect(text).not.toContain('D:/Music/Flac_Library')
+      expect(text).not.toContain('E:/Downloads/Music')
+      expect(text).not.toContain('2,405')
+
+      // Honest empty state is shown for local library folders
+      const emptyState = wrapper.find('[data-testid="library-paths-empty"]')
+      expect(emptyState.exists()).toBe(true)
+      expect(emptyState.text()).toContain('No library folders configured')
+    })
+
+    it('passes the active account ID to sync_service from the service card', async () => {
+      const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = []
+      mockInvoke((cmd, args) => {
+        calls.push({ cmd, args })
+        if (cmd === 'get_services') return [{ id: 1, name: 'spotify', supports_download: 1, max_quality: null }]
+        if (cmd === 'get_accounts') return [
+          { id: 10, service_id: 1, service_name: 'spotify', is_active: false, display_name: 'Old' },
+          { id: 11, service_id: 1, service_name: 'spotify', is_active: true, display_name: 'Active' },
+        ]
+        if (cmd === 'get_service_statuses') return [{ name: 'spotify', connected: true, credentials_invalid: false, library_count: 0, favorites_count: 0, playlists_count: 0, last_synced: null }]
+        if (cmd === 'sync_service') return { success: true, errors: [], imported: 0 }
+        return null
+      })
+      const wrapper = mount(AccountsView, { global: { stubs: { SpotifyApiConfigCard: true } } })
+      await flushPromises()
+      await wrapper.find('.service-card button[title="Sync full catalog"]').trigger('click')
+      await flushPromises()
+      expect(calls.find(c => c.cmd === 'sync_service')?.args).toMatchObject({ service: 'spotify', accountId: 11 })
+    })
+
+    it('disconnects only the chosen Spotify account without deleting either account', async () => {
+      const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = []
+      mockInvoke((cmd, args) => {
+        calls.push({ cmd, args })
+        if (cmd === 'get_services') return [{ id: 1, name: 'spotify', supports_download: 1, max_quality: null }]
+        if (cmd === 'get_accounts') return [
+          { id: 10, service_id: 1, service_name: 'spotify', is_active: false, display_name: 'Old' },
+          { id: 11, service_id: 1, service_name: 'spotify', is_active: true, display_name: 'Active' },
+        ]
+        if (cmd === 'get_service_statuses') return [{ name: 'spotify', connected: true, credentials_invalid: false, library_count: 0, favorites_count: 0, playlists_count: 0, last_synced: null }]
+        if (cmd === 'logout_account') return { account_id: 10, service_id: 1, service: 'spotify', state: 'enabled', is_active: false, new_active_account_id: 11, remaining_accounts: 1, profiles_deleted: 1 }
+        return null
+      })
+      const wrapper = mount(AccountsView, { global: { stubs: { SpotifyApiConfigCard: true } } })
+      await flushPromises()
+      const accountRow = wrapper.findAll('[data-testid^="account-row-"]').find(row => row.text().includes('Old') && row.find('button').exists())
+      expect(accountRow).toBeDefined()
+      await accountRow!.findAll('button').find(button => button.text() === 'Disconnect')!.trigger('click')
+      await flushPromises()
+      expect(calls.find(call => call.cmd === 'logout_account')?.args).toEqual({ accountId: 10 })
+      expect(calls.filter(call => call.cmd === 'remove_account')).toHaveLength(0)
+      wrapper.unmount()
+    })
+
+    it('initializes activity log empty without pre-populated fake sync entries', async () => {
+      mockInvoke((cmd) => {
+        if (cmd === 'get_services') return []
+        if (cmd === 'get_accounts') return []
+        if (cmd === 'get_service_statuses') return []
+        return null
+      })
+
+      const wrapper = mount(AccountsView, {
+        global: {
+          stubs: {
+            SpotifyApiConfigCard: true,
+          },
+        },
+      })
+      await flushPromises()
+
+      // Header indicates 0 recent items
+      expect(wrapper.text()).toContain('0 recent')
+      expect(wrapper.text()).not.toContain('Synced favorites')
+      expect(wrapper.text()).not.toContain('Added 15 tracks')
+      expect(wrapper.text()).not.toContain('24 tracks added')
+
+      // Click button to toggle recent activity table
+      const activityToggle = wrapper.find('.activity-log button')
+      expect(activityToggle.exists()).toBe(true)
+      await activityToggle.trigger('click')
+
+      // Should display honest empty state
+      const emptyActivity = wrapper.find('[data-testid="activity-log-empty"]')
+      expect(emptyActivity.exists()).toBe(true)
+      expect(emptyActivity.text()).toContain('No recent activity')
+    })
+
+    it('populates library paths honestly from configured download directory when available', async () => {
+      mockInvoke((cmd) => {
+        if (cmd === 'get_services') return []
+        if (cmd === 'get_accounts') return []
+        if (cmd === 'get_service_statuses') return []
+        if (cmd === 'get_effective_download_preferences') {
+          return {
+            downloadPath: '/real/user/music/library',
+            stagingPath: '/real/user/music/library/.staging',
+            pathStatus: 'valid',
+            freeSpaceBytes: null,
+            maxConcurrentDownloads: 4,
+            maxRetries: 3,
+            retryDelaySeconds: 5,
+            serviceQualities: [],
+          }
+        }
+        if (cmd === 'get_library_stats') {
+          return {
+            total_tracks: 152,
+            total_artists: 12,
+            total_albums: 8,
+          }
+        }
+        return null
+      })
+
+      const wrapper = mount(AccountsView, {
+        global: {
+          stubs: {
+            SpotifyApiConfigCard: true,
+          },
+        },
+      })
+      await flushPromises()
+
+      expect(wrapper.text()).toContain('/real/user/music/library')
+      expect(wrapper.text()).toContain('152 Tracks')
+      expect(wrapper.find('[data-testid="library-paths-empty"]').exists()).toBe(false)
+    })
+  })
+
+  describe('MigrationView.vue', () => {
+    it('renders honest empty state without fictitious December 2025 mock history', async () => {
+      mockInvoke((cmd) => {
+        if (cmd === 'get_migration_history') return []
+        if (cmd === 'get_migration_templates') return []
+        return []
+      })
+
+      const wrapper = mount(MigrationView)
+      await flushPromises()
+
+      const text = wrapper.text()
+      // Verify no hardcoded 2025 mock dates
+      expect(text).not.toContain('Dec 23, 2025')
+      expect(text).not.toContain('Dec 22, 2025')
+      expect(text).not.toContain('Dec 20, 2025')
+      expect(text).not.toContain('Dec 18, 2025')
+      expect(text).not.toContain('Favorites (1,234 tracks)')
+
+      // Verify honest empty state is rendered
+      const emptyHistory = wrapper.find('[data-testid="migration-history-empty"]')
+      expect(emptyHistory.exists()).toBe(true)
+      expect(emptyHistory.text()).toContain('No migration history')
+      expect(emptyHistory.text()).toContain('Completed and pending migrations will appear here')
+
+      // Table should not be rendered when history is empty
+      expect(wrapper.find('table.history-table').exists()).toBe(false)
+    })
+  })
+})
 
 /**
  * [3.2] Wizard coverage: the transfer assistant must render only real backend
@@ -137,6 +329,115 @@ describe('MigrationView wizard — real state only (post-audit 3.2)', () => {
     await clickNext(wrapper) // -> preview (loads preview_migration)
     await flushPromises()
   }
+
+  it('renders the wizard without any of the removed hardcoded mock data', async () => {
+    backend({})
+    const wrapper = mount(MigrationView, { global: { stubs } })
+    await flushPromises()
+
+    const text = wrapper.text()
+    // Mock match rows (FE-2)
+    expect(text).not.toContain('Bohemian Rhapsody')
+    expect(text).not.toContain('Blinding Lights')
+    expect(text).not.toContain('Kavinsky')
+    expect(text).not.toContain('Obscure Indie Track')
+    // Fixed summary/pill counts (FE-2)
+    expect(text).not.toContain('1,234')
+    expect(text).not.toContain('1,198')
+    // Fixed activity log entries (FE-1)
+    expect(text).not.toContain('12:34:52')
+    // Fake Active Syncs dashboard (FE-3)
+    expect(text).not.toContain('2h ago')
+    expect(text).not.toContain('in 4h')
+    expect(text).not.toContain('Active Syncs')
+    // Mock saved templates fallback (FE-3)
+    expect(text).not.toContain('Full Library Sync')
+    expect(text).not.toContain('Spotify → Qobuz (Favorites)')
+    // Hardcoded transfer/complete numbers (FE-1/FE-4)
+    expect(text).not.toContain('1,217')
+    // Buttons removed with the backend gaps they represented
+    expect(text).not.toContain('Schedule migration')
+    expect(text).not.toContain('Export Report')
+  })
+
+  it('marks services as connected only when the backend reports a valid account (FE-4)', async () => {
+    backend({})
+    const wrapper = mount(MigrationView, { global: { stubs } })
+    await flushPromises()
+
+    // The source grid is data-driven: one card per backend service status.
+    const cards = wrapper.findAll('.service-card')
+    expect(cards.length).toBe(connectedStatuses.length)
+    // spotify connected, deezer (card index 3) not connected
+    expect(cards[0].text()).toContain('Connected')
+    expect(cards[0].text()).not.toContain('Not Connected')
+    expect(cards[3].text()).toContain('Not Connected')
+    expect(cards[3].attributes('disabled')).toBeDefined()
+  })
+
+  it('shows real preview numbers from preview_migration in the Review matches step (FE-2)', async () => {
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = []
+    backend(
+      {
+        preview_migration: { total_tracks: 100, matched_tracks: 90, unmatched_tracks: 10, playlists: [] },
+      },
+      calls,
+    )
+    const wrapper = mount(MigrationView, { global: { stubs } })
+    await flushPromises()
+    await goToPreviewStep(wrapper)
+
+    const previewCall = calls.find(c => c.cmd === 'preview_migration')
+    expect(previewCall).toBeTruthy()
+    expect(previewCall!.args?.sourceService).toBe('spotify')
+    expect(previewCall!.args?.destinationService).toBe('qobuz')
+
+    expect(wrapper.find('[data-testid="preview-total"]').text()).toBe('100')
+    expect(wrapper.find('[data-testid="preview-matched"]').text()).toContain('90')
+    expect(wrapper.find('[data-testid="preview-matched"]').text()).toContain('(90%)')
+    expect(wrapper.find('[data-testid="preview-unmatched"]').text()).toContain('10')
+    expect(wrapper.find('[data-testid="preview-unmatched"]').text()).toContain('(10%)')
+    // Skip toggle shows the real unmatched count
+    expect(wrapper.text()).toContain('Skip all tracks with no match found (10 tracks)')
+    expect(wrapper.text()).not.toContain('1,234')
+  })
+
+  it('names the destination the preview really covers instead of the whole selection (FE-2/FE-4)', async () => {
+    // preview_migration takes one destination: with two selected the review
+    // step must not claim it previewed both.
+    const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = []
+    backend(
+      {
+        preview_migration: { total_tracks: 100, matched_tracks: 90, unmatched_tracks: 10, playlists: [] },
+      },
+      calls,
+    )
+    const wrapper = mount(MigrationView, { global: { stubs } })
+    await flushPromises()
+
+    // Source spotify (0) → destinations qobuz (1) and tidal (2)
+    await wrapper.findAll('.service-card')[0].trigger('click')
+    await flushPromises()
+    await clickNext(wrapper) // -> content
+    await clickNext(wrapper) // -> destination
+    const cards = wrapper.findAll('.service-card')
+    await cards[1].trigger('click')
+    await flushPromises()
+    await cards[2].trigger('click')
+    await flushPromises()
+    await clickNext(wrapper) // -> preview
+    await flushPromises()
+
+    // Only the first destination is previewed, once.
+    const previewCalls = calls.filter(c => c.cmd === 'preview_migration')
+    expect(previewCalls.length).toBe(1)
+    expect(previewCalls[0].args?.destinationService).toBe('qobuz')
+
+    const description = wrapper.find('[data-testid="preview-description"]').text()
+    expect(description).toContain('against Qobuz')
+    expect(description).not.toContain('against Qobuz, Tidal')
+    expect(description).toContain('other selected destinations have no verified preview and cannot be started as a batch')
+  })
 
   it('Search Manually opens a real modal wired to search_destination_track and manual_match_item (FE-2)', async () => {
     const calls: Array<{ cmd: string; args?: Record<string, unknown> }> = []

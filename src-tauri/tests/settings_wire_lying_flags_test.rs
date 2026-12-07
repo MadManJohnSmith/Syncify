@@ -113,7 +113,45 @@ fn full_meta() -> FlacMetadata {
 }
 
 // ---------------------------------------------------------------------------
-// write_*: el DTO se filtra antes de escribir.
+// Paridad de fábrica: la migración 0105 alinea la semilla con el historial.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn migration_0105_aligns_seed_to_current_behavior() {
+    let pool = setup_db().await;
+    let row: (bool, bool, bool, bool) = sqlx::query_as(
+        "SELECT write_work_composer, write_lyrics_tags, write_download_source, enable_lastfm
+         FROM metadata_preferences WHERE id = 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        row.0,
+        "write_work_composer: el escritor siempre emitió WORK/COMPOSER"
+    );
+    assert!(
+        row.1,
+        "write_lyrics_tags: el escritor siempre emitió LYRICS"
+    );
+    assert!(
+        row.2,
+        "write_download_source: el escritor siempre emitió SYNCIFY_*_SOURCE"
+    );
+    assert!(
+        row.3,
+        "enable_lastfm: el fallback de enrich_track ya lo intentaba"
+    );
+
+    let d = MetadataPreferences::default();
+    assert!(
+        d.write_work_composer && d.write_lyrics_tags && d.write_download_source && d.enable_lastfm,
+        "los defaults de settings_defaults.rs y la semilla migrada deben coincidir"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// write_*: el DTO se filtra antes de escribir; fábrica = historial.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]

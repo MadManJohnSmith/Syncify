@@ -3840,6 +3840,66 @@ mod tests {
       }
     }"#;
 
+    const SPOTIFY_TRACKS_FIXTURE: &str = r#"
+    {
+      "tracks": {
+        "total": 41,
+        "items": [
+          {
+            "id": "sp-track-1",
+            "name": "One More Time",
+            "duration_ms": 320000,
+            "external_ids": { "isrc": "GB-DUW-00-00059" },
+            "artists": [{ "id": "sp-art-1", "name": "Daft Punk" }],
+            "album": { "id": "sp-alb-1", "name": "Discovery" }
+          },
+          {
+            "id": "sp-track-2",
+            "name": "Aerodynamic",
+            "duration_ms": 212000,
+            "artists": [{ "id": "sp-art-1", "name": "Daft Punk" }]
+          }
+        ]
+      }
+    }"#;
+
+    const SPOTIFY_ALBUMS_FIXTURE: &str = r#"
+    {
+      "albums": {
+        "total": 7,
+        "items": [
+          {
+            "id": "sp-alb-1",
+            "name": "Discovery",
+            "release_date": "2001-03-12",
+            "total_tracks": 14,
+            "album_type": "album",
+            "artists": [{ "id": "sp-art-1", "name": "Daft Punk" }],
+            "images": [
+              { "url": "https://example.invalid/discovery-l.jpg", "width": 640, "height": 640 },
+              { "url": "https://example.invalid/discovery-s.jpg", "width": 64, "height": 64 }
+            ]
+          }
+        ]
+      }
+    }"#;
+
+    const SPOTIFY_ARTISTS_FIXTURE: &str = r#"
+    {
+      "artists": {
+        "total": 2,
+        "items": [
+          {
+            "id": "sp-art-1",
+            "name": "Daft Punk",
+            "images": [
+              { "url": "https://example.invalid/daft-l.jpg", "width": 640, "height": 640 }
+            ]
+          }
+        ]
+      }
+    }"#;
+
     const TIDAL_TRACKS_FIXTURE: &str = r#"
     {
       "tracks": {
@@ -3906,21 +3966,231 @@ mod tests {
       }
     }"#;
 
+    const DEEZER_TRACKS_FIXTURE: &str = r#"
+    {
+      "data": [
+        {
+          "id": 3135556,
+          "title": "One More Time",
+          "duration": 320,
+          "isrc": "GB-DUW-00-00059",
+          "artist": { "id": 27, "name": "Daft Punk" },
+          "album": { "id": 302127, "title": "Discovery" }
+        },
+        {
+          "id": 3135557,
+          "title": "Aerodynamic",
+          "duration": 212
+        }
+      ],
+      "total": 57
+    }"#;
+
+    const DEEZER_ALBUMS_FIXTURE: &str = r#"
+    {
+      "data": [
+        {
+          "id": 302127,
+          "title": "Discovery",
+          "nb_tracks": 14,
+          "release_date": "2001-03-12",
+          "cover_medium": "https://example.invalid/discovery-m.jpg",
+          "cover_xl": "https://example.invalid/discovery-xl.jpg",
+          "artist": { "id": 27, "name": "Daft Punk" }
+        }
+      ],
+      "total": 12
+    }"#;
+
+    const DEEZER_ARTISTS_FIXTURE: &str = r#"
+    {
+      "data": [
+        {
+          "id": 27,
+          "name": "Daft Punk",
+          "nb_album": 8,
+          "picture_medium": "https://example.invalid/daft-m.jpg",
+          "picture_xl": "https://example.invalid/daft-xl.jpg"
+        }
+      ],
+      "total": 3
+    }"#;
+
+    const SOUNDCLOUD_TRACKS_FIXTURE: &str = r#"
+    {
+      "collection": [
+        {
+          "id": 4001,
+          "title": "One More Time",
+          "duration": 320000,
+          "user": { "id": 501, "username": "daftpunk" },
+          "publisher_metadata": {
+            "artist": "Daft Punk",
+            "album_title": "Discovery",
+            "isrc": "GB-DUW-00-00059",
+            "label_name": "Virgin",
+            "year": 2001
+          },
+          "artwork_url": "https://i1.sndcdn.com/artworks-discovery-t500x500.jpg"
+        },
+        {
+          "id": 4002,
+          "title": "Aerodynamic (Remix)",
+          "duration": 212000,
+          "user": { "id": 502, "username": "remixer" }
+        }
+      ],
+      "total_results": 57
+    }"#;
+
+    const SOUNDCLOUD_ALBUMS_FIXTURE: &str = r#"
+    {
+      "collection": [
+        {
+          "id": 3001,
+          "title": "Discovery",
+          "track_count": 14,
+          "release_date": "2001-03-12T00:00:00Z",
+          "artwork_url": "https://i1.sndcdn.com/artworks-discovery-t500x500.jpg",
+          "user": { "id": 501, "username": "Daft Punk" }
+        }
+      ],
+      "total_results": 12
+    }"#;
+
+    const SOUNDCLOUD_USERS_FIXTURE: &str = r#"
+    {
+      "collection": [
+        {
+          "id": 501,
+          "username": "Daft Punk",
+          "avatar_url": "https://i1.sndcdn.com/avatars-daftpunk-t500x500.jpg"
+        }
+      ],
+      "total_results": 3
+    }"#;
+
+    const APPLE_MUSIC_TRACKS_FIXTURE: &str = r#"
+    {
+      "results": {
+        "songs": {
+          "href": "/v1/catalog/us/search?term=daft&types=songs",
+          "data": [
+            {
+              "id": "1440857781",
+              "type": "songs",
+              "attributes": {
+                "name": "One More Time",
+                "artistName": "Daft Punk",
+                "albumName": "Discovery",
+                "durationInMillis": 320000,
+                "isrc": "GBDUW0000059",
+                "playParams": { "id": "1440857781", "kind": "song" }
+              }
+            },
+            {
+              "id": "1440857782",
+              "type": "songs",
+              "attributes": {
+                "name": "Aerodynamic",
+                "artistName": "Daft Punk",
+                "albumName": "Discovery",
+                "durationInMillis": 212000
+              }
+            }
+          ]
+        }
+      }
+    }"#;
+
+    const APPLE_MUSIC_ALBUMS_FIXTURE: &str = r#"
+    {
+      "results": {
+        "albums": {
+          "href": "/v1/catalog/us/search?term=daft&types=albums",
+          "data": [
+            {
+              "id": "1440857780",
+              "type": "albums",
+              "attributes": {
+                "name": "Discovery",
+                "artistName": "Daft Punk",
+                "trackCount": 14,
+                "releaseDate": "2001-03-12",
+                "upc": "724384960625",
+                "artwork": {
+                  "width": 3000,
+                  "height": 3000,
+                  "url": "https://is1-ssl.mzstatic.com/image/thumb/Music124/v4/abc/def/{w}x{h}bb.jpg"
+                }
+              }
+            }
+          ]
+        }
+      }
+    }"#;
+
+    const APPLE_MUSIC_ARTISTS_FIXTURE: &str = r#"
+    {
+      "results": {
+        "artists": {
+          "href": "/v1/catalog/us/search?term=daft&types=artists",
+          "data": [
+            {
+              "id": "938278290",
+              "type": "artists",
+              "attributes": {
+                "name": "Daft Punk",
+                "genreNames": ["Electronic"],
+                "artwork": {
+                  "width": 1080,
+                  "height": 1080,
+                  "url": "https://is1-ssl.mzstatic.com/image/thumb/Music124/v4/xyz/{w}x{h}bb.jpg"
+                }
+              }
+            }
+          ]
+        }
+      }
+    }"#;
+
     type Seen = Arc<Mutex<Vec<String>>>;
     type Responder = Arc<dyn Fn(&str) -> (u16, &'static str) + Send + Sync>;
 
     struct MockServer {
         base: String,
         seen: Seen,
+        authorizations: Seen,
+        media_user_tokens: Seen,
     }
 
     impl MockServer {
         fn targets(&self) -> Vec<String> {
             self.seen.lock().expect("mock recorder").clone()
         }
+
+        fn authorizations(&self) -> Vec<String> {
+            self.authorizations
+                .lock()
+                .expect("mock authorization recorder")
+                .clone()
+        }
+
+        fn media_user_tokens(&self) -> Vec<String> {
+            self.media_user_tokens
+                .lock()
+                .expect("mock media-user-token recorder")
+                .clone()
+        }
     }
 
-    async fn serve_one(mut socket: tokio::net::TcpStream, responder: Responder, seen: Seen) {
+    async fn serve_one(
+        mut socket: tokio::net::TcpStream,
+        responder: Responder,
+        seen: Seen,
+        authorizations: Seen,
+        media_user_tokens: Seen,
+    ) {
         let mut buf = vec![0u8; 16384];
         let n = socket.read(&mut buf).await.unwrap_or(0);
         let raw = String::from_utf8_lossy(&buf[..n]).to_string();
@@ -3931,6 +4201,26 @@ mod tests {
             .unwrap_or("")
             .to_string();
         seen.lock().expect("mock recorder").push(target.clone());
+        let authorization = raw
+            .lines()
+            .find(|line| line.to_ascii_lowercase().starts_with("authorization:"))
+            .and_then(|line| line.split_once(':'))
+            .map(|(_, value)| value.trim().to_string())
+            .unwrap_or_default();
+        authorizations
+            .lock()
+            .expect("mock authorization recorder")
+            .push(authorization);
+        let media_user_token = raw
+            .lines()
+            .find(|line| line.to_ascii_lowercase().starts_with("media-user-token:"))
+            .and_then(|line| line.split_once(':'))
+            .map(|(_, value)| value.trim().to_string())
+            .unwrap_or_default();
+        media_user_tokens
+            .lock()
+            .expect("mock media-user-token recorder")
+            .push(media_user_token);
 
         let (status, body) = responder(&target);
         let retry_after = if status == 429 {
@@ -3954,17 +4244,31 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
         let addr = listener.local_addr().expect("mock address");
         let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let authorizations: Seen = Arc::new(Mutex::new(Vec::new()));
+        let media_user_tokens: Seen = Arc::new(Mutex::new(Vec::new()));
         let seen_for_accept = seen.clone();
+        let authorizations_for_accept = authorizations.clone();
+        let media_user_tokens_for_accept = media_user_tokens.clone();
         tokio::spawn(async move {
             while let Ok((socket, _)) = listener.accept().await {
                 let responder = responder.clone();
                 let seen = seen_for_accept.clone();
-                tokio::spawn(serve_one(socket, responder, seen));
+                let authorizations = authorizations_for_accept.clone();
+                let media_user_tokens = media_user_tokens_for_accept.clone();
+                tokio::spawn(serve_one(
+                    socket,
+                    responder,
+                    seen,
+                    authorizations,
+                    media_user_tokens,
+                ));
             }
         });
         MockServer {
             base: format!("http://{}", addr),
             seen,
+            authorizations,
+            media_user_tokens,
         }
     }
 
@@ -3984,6 +4288,27 @@ mod tests {
             client: QobuzCatalogProvider::build_client(),
             base_url: base,
             app_id: "test-app".to_string(),
+            tokens: Arc::new(FixedToken("fixed-token".to_string())),
+            cached_token: tokio::sync::Mutex::new(None),
+            retry_base_delay: Duration::from_millis(1),
+        }
+    }
+
+    fn fixed_spotify_provider(base: String) -> SpotifyCatalogProvider {
+        struct FixedToken(String);
+
+        impl SpotifyAccountTokenSource for FixedToken {
+            fn token_for_account<'a>(&'a self, account_id: i64) -> CatalogSearchFuture<'a, String> {
+                Box::pin(async move {
+                    assert_eq!(account_id, 7, "fixture account");
+                    Ok(self.0.clone())
+                })
+            }
+        }
+
+        SpotifyCatalogProvider {
+            client: SpotifyCatalogProvider::build_client(),
+            base_url: base,
             tokens: Arc::new(FixedToken("fixed-token".to_string())),
             cached_token: tokio::sync::Mutex::new(None),
             retry_base_delay: Duration::from_millis(1),
@@ -4021,6 +4346,57 @@ mod tests {
         DeezerCatalogProvider {
             client: DeezerCatalogProvider::build_client(),
             base_url: base,
+            retry_base_delay: Duration::from_millis(1),
+        }
+    }
+
+    fn fixed_soundcloud_provider(base: String) -> SoundCloudCatalogProvider {
+        struct FixedToken(String);
+
+        impl SoundCloudAccountTokenSource for FixedToken {
+            fn token_for_account<'a>(&'a self, account_id: i64) -> CatalogSearchFuture<'a, String> {
+                Box::pin(async move {
+                    assert_eq!(account_id, 7, "fixture account");
+                    Ok(self.0.clone())
+                })
+            }
+        }
+
+        SoundCloudCatalogProvider {
+            client: SoundCloudCatalogProvider::build_client(),
+            base_url: base,
+            tokens: Arc::new(FixedToken("fixed-token".to_string())),
+            cached_token: tokio::sync::Mutex::new(None),
+            retry_base_delay: Duration::from_millis(1),
+        }
+    }
+
+    fn fixed_apple_music_provider(base: String) -> AppleMusicCatalogProvider {
+        struct FixedCredentials(AppleMusicSearchCredentials);
+
+        impl AppleMusicAccountCredentialsSource for FixedCredentials {
+            fn credentials_for_account<'a>(
+                &'a self,
+                account_id: i64,
+            ) -> CatalogSearchFuture<'a, AppleMusicSearchCredentials> {
+                Box::pin(async move {
+                    assert_eq!(account_id, 7, "fixture account");
+                    Ok(self.0.clone())
+                })
+            }
+        }
+
+        AppleMusicCatalogProvider {
+            client: AppleMusicCatalogProvider::build_client(),
+            // Producción usa `https://amp-api.music.apple.com/v1`; el mock
+            // reproduce la misma forma para que el path sea el real.
+            base_url: format!("{}/v1", base.trim_end_matches('/')),
+            credentials: Arc::new(FixedCredentials(AppleMusicSearchCredentials {
+                developer_token: "fixed-dev-token".to_string(),
+                music_user_token: "fixed-user-token".to_string(),
+                storefront: "us".to_string(),
+            })),
+            cached_credentials: tokio::sync::Mutex::new(None),
             retry_base_delay: Duration::from_millis(1),
         }
     }
@@ -4140,6 +4516,82 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn spotify_parses_the_three_kinds_and_forwards_pagination() {
+        let mock = spawn_mock(Arc::new(|target| {
+            if target.contains("type=track") {
+                (200, SPOTIFY_TRACKS_FIXTURE)
+            } else if target.contains("type=album") {
+                (200, SPOTIFY_ALBUMS_FIXTURE)
+            } else if target.contains("type=artist") {
+                (200, SPOTIFY_ARTISTS_FIXTURE)
+            } else {
+                (404, "{}")
+            }
+        }))
+        .await;
+        let provider = fixed_spotify_provider(mock.base.clone());
+
+        assert!(
+            !provider.supports_stream(),
+            "Spotify es catálogo puro: no hay stream que reproducir"
+        );
+
+        let tracks = provider
+            .search_tracks(Some(7), "daft punk", page())
+            .await
+            .expect("spotify track page");
+        assert_eq!(tracks.total, Some(41));
+        assert_eq!(tracks.offset, 20);
+        assert_eq!(tracks.limit, 10);
+        assert_eq!(tracks.items.len(), 2);
+        assert_eq!(tracks.items[0].id, "sp-track-1");
+        assert_eq!(tracks.items[0].artist, "Daft Punk");
+        assert_eq!(tracks.items[0].album.as_deref(), Some("Discovery"));
+        assert_eq!(tracks.items[0].duration_ms, 320_000);
+        assert_eq!(tracks.items[0].isrc.as_deref(), Some("GBDUW0000059"));
+        // Spotify no publica calidad física; el adaptador no la inventa.
+        assert_eq!(tracks.items[0].bit_depth, None);
+        assert_eq!(tracks.items[0].sample_rate, None);
+        assert_eq!(tracks.items[1].album, None);
+
+        let albums = provider
+            .search_albums(Some(7), "daft punk", page())
+            .await
+            .expect("spotify album page");
+        assert_eq!(albums.total, Some(7));
+        assert_eq!(albums.items[0].id, "sp-alb-1");
+        assert_eq!(albums.items[0].artist.as_deref(), Some("Daft Punk"));
+        assert_eq!(albums.items[0].track_count, Some(14));
+        assert_eq!(
+            albums.items[0].cover_url.as_deref(),
+            Some("https://example.invalid/discovery-l.jpg")
+        );
+        assert_eq!(albums.items[0].released_at, Some(984_355_200));
+
+        let artists = provider
+            .search_artists(Some(7), "daft punk", page())
+            .await
+            .expect("spotify artist page");
+        assert_eq!(artists.total, Some(2));
+        assert_eq!(artists.items[0].name, "Daft Punk");
+        assert_eq!(
+            artists.items[0].image_url.as_deref(),
+            Some("https://example.invalid/daft-l.jpg")
+        );
+        // El buscador no publica el número de álbumes.
+        assert_eq!(artists.items[0].album_count, None);
+
+        let targets = mock.targets();
+        assert_eq!(targets.len(), 3);
+        for target in targets {
+            assert!(target.starts_with("/search?"), "target: {target}");
+            assert!(target.contains("q=daft"), "target: {target}");
+            assert!(target.contains("limit=10"), "target: {target}");
+            assert!(target.contains("offset=20"), "target: {target}");
+        }
+    }
+
+    #[tokio::test]
     async fn tidal_parses_the_three_kinds_and_forwards_pagination() {
         let mock = spawn_mock(Arc::new(|target| {
             if target.starts_with("/search/tracks") {
@@ -4227,6 +4679,95 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn deezer_parses_the_three_kinds_and_forwards_pagination() {
+        let mock = spawn_mock(Arc::new(|target| {
+            if target.starts_with("/search/track") {
+                (200, DEEZER_TRACKS_FIXTURE)
+            } else if target.starts_with("/search/album") {
+                (200, DEEZER_ALBUMS_FIXTURE)
+            } else if target.starts_with("/search/artist") {
+                (200, DEEZER_ARTISTS_FIXTURE)
+            } else {
+                (404, "{}")
+            }
+        }))
+        .await;
+        let provider = fixed_deezer_provider(mock.base.clone());
+
+        assert!(
+            !provider.supports_stream(),
+            "Deezer no entrega stream en esta beta"
+        );
+        assert!(
+            !provider.supports_download(),
+            "Deezer no tiene motor nativo de descarga todavía"
+        );
+
+        let tracks = provider
+            .search_tracks(Some(7), "daft punk", page())
+            .await
+            .expect("deezer track page");
+        assert_eq!(tracks.total, Some(57));
+        assert_eq!(tracks.offset, 20);
+        assert_eq!(tracks.limit, 10);
+        assert_eq!(tracks.items.len(), 2);
+        assert_eq!(tracks.items[0].id, "3135556");
+        assert_eq!(tracks.items[0].artist, "Daft Punk");
+        assert_eq!(tracks.items[0].album.as_deref(), Some("Discovery"));
+        assert_eq!(tracks.items[0].duration_ms, 320_000);
+        assert_eq!(
+            tracks.items[0].isrc.as_deref(),
+            Some("GBDUW0000059"),
+            "el ISRC se normaliza como en el resto del catálogo"
+        );
+        // La API pública no publica calidad física por pista: no se inventa.
+        assert_eq!(tracks.items[0].bit_depth, None);
+        assert_eq!(tracks.items[0].sample_rate, None);
+        // Sin artista/álbum, los campos quedan vacíos en vez de inventados.
+        assert_eq!(tracks.items[1].artist, "");
+        assert_eq!(tracks.items[1].album, None);
+
+        let albums = provider
+            .search_albums(Some(7), "daft punk", page())
+            .await
+            .expect("deezer album page");
+        assert_eq!(albums.total, Some(12));
+        assert_eq!(albums.items[0].id, "302127");
+        assert_eq!(albums.items[0].title, "Discovery");
+        assert_eq!(albums.items[0].artist.as_deref(), Some("Daft Punk"));
+        assert_eq!(albums.items[0].track_count, Some(14));
+        assert_eq!(albums.items[0].released_at, Some(984_355_200));
+        assert_eq!(
+            albums.items[0].cover_url.as_deref(),
+            Some("https://example.invalid/discovery-xl.jpg")
+        );
+
+        let artists = provider
+            .search_artists(Some(7), "daft punk", page())
+            .await
+            .expect("deezer artist page");
+        assert_eq!(artists.total, Some(3));
+        assert_eq!(artists.items[0].id, "27");
+        assert_eq!(artists.items[0].name, "Daft Punk");
+        assert_eq!(artists.items[0].album_count, Some(8));
+        assert_eq!(
+            artists.items[0].image_url.as_deref(),
+            Some("https://example.invalid/daft-xl.jpg")
+        );
+
+        let targets = mock.targets();
+        assert_eq!(targets.len(), 3);
+        assert!(targets.iter().any(|t| t.starts_with("/search/track")));
+        assert!(targets.iter().any(|t| t.starts_with("/search/album")));
+        assert!(targets.iter().any(|t| t.starts_with("/search/artist")));
+        for target in targets {
+            assert!(target.contains("q=daft"), "target: {target}");
+            assert!(target.contains("limit=10"), "target: {target}");
+            assert!(target.contains("offset=20"), "target: {target}");
+        }
+    }
+
+    #[tokio::test]
     async fn deezer_quota_error_is_rate_limited_instead_of_empty_results() {
         let mock = spawn_mock(Arc::new(|_| {
             (
@@ -4243,6 +4784,267 @@ mod tests {
             .expect_err("quota error must fail");
         assert_eq!(error.kind, CatalogSearchErrorKind::RateLimited);
         assert_eq!(error.retry_after_sec, Some(5));
+    }
+
+    #[tokio::test]
+    async fn soundcloud_parses_the_three_kinds_and_forwards_pagination() {
+        let mock = spawn_mock(Arc::new(|target| {
+            if target.starts_with("/search/tracks") {
+                (200, SOUNDCLOUD_TRACKS_FIXTURE)
+            } else if target.starts_with("/search/albums") {
+                (200, SOUNDCLOUD_ALBUMS_FIXTURE)
+            } else if target.starts_with("/search/users") {
+                (200, SOUNDCLOUD_USERS_FIXTURE)
+            } else {
+                (404, "{}")
+            }
+        }))
+        .await;
+        let provider = fixed_soundcloud_provider(mock.base.clone());
+
+        assert!(
+            !provider.supports_stream(),
+            "SoundCloud todavía no tiene motor nativo de stream (D12)"
+        );
+        assert!(
+            !provider.supports_download(),
+            "SoundCloud todavía no tiene adaptador nativo de descarga (D12)"
+        );
+
+        let tracks = provider
+            .search_tracks(Some(7), "daft punk", page())
+            .await
+            .expect("soundcloud track page");
+        assert_eq!(tracks.total, Some(57));
+        assert_eq!(tracks.offset, 20);
+        assert_eq!(tracks.limit, 10);
+        assert_eq!(tracks.items.len(), 2);
+        assert_eq!(tracks.items[0].id, "4001");
+        assert_eq!(tracks.items[0].artist, "Daft Punk");
+        assert_eq!(tracks.items[0].album.as_deref(), Some("Discovery"));
+        assert_eq!(tracks.items[0].duration_ms, 320_000);
+        assert_eq!(
+            tracks.items[0].isrc.as_deref(),
+            Some("GBDUW0000059"),
+            "el ISRC del sello se normaliza como en el resto del catálogo"
+        );
+        assert_eq!(tracks.items[0].bit_depth, None);
+        assert_eq!(tracks.items[0].sample_rate, None);
+        // Sin publisher_metadata, la atribución cae a la cuenta que subió el
+        // audio y no se inventa álbum ni ISRC.
+        assert_eq!(tracks.items[1].artist, "remixer");
+        assert_eq!(tracks.items[1].album, None);
+        assert_eq!(tracks.items[1].isrc, None);
+
+        let albums = provider
+            .search_albums(Some(7), "daft punk", page())
+            .await
+            .expect("soundcloud album page");
+        assert_eq!(albums.total, Some(12));
+        assert_eq!(albums.items[0].id, "3001");
+        assert_eq!(albums.items[0].title, "Discovery");
+        assert_eq!(albums.items[0].artist.as_deref(), Some("Daft Punk"));
+        assert_eq!(albums.items[0].track_count, Some(14));
+        assert_eq!(albums.items[0].released_at, Some(984_355_200));
+        assert_eq!(
+            albums.items[0].cover_url.as_deref(),
+            Some("https://i1.sndcdn.com/artworks-discovery-large.jpg")
+        );
+
+        let artists = provider
+            .search_artists(Some(7), "daft punk", page())
+            .await
+            .expect("soundcloud artist page");
+        assert_eq!(artists.total, Some(3));
+        assert_eq!(artists.items[0].id, "501");
+        assert_eq!(artists.items[0].name, "Daft Punk");
+        // SoundCloud publica playlists por cuenta, no un número de álbumes.
+        assert_eq!(artists.items[0].album_count, None);
+        assert_eq!(
+            artists.items[0].image_url.as_deref(),
+            Some("https://i1.sndcdn.com/avatars-daftpunk-large.jpg")
+        );
+
+        let targets = mock.targets();
+        assert_eq!(targets.len(), 3);
+        assert!(targets.iter().any(|t| t.starts_with("/search/tracks")));
+        assert!(targets.iter().any(|t| t.starts_with("/search/albums")));
+        assert!(targets.iter().any(|t| t.starts_with("/search/users")));
+        for target in targets {
+            assert!(target.contains("q=daft"), "target: {target}");
+            assert!(target.contains("limit=10"), "target: {target}");
+            assert!(target.contains("offset=20"), "target: {target}");
+        }
+
+        let authorizations = mock.authorizations();
+        assert_eq!(authorizations.len(), 3);
+        assert!(
+            authorizations
+                .iter()
+                .all(|value| value == "OAuth fixed-token"),
+            "cada búsqueda usa el token OAuth de la cuenta: {authorizations:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn apple_music_parses_the_three_kinds_and_forwards_pagination() {
+        let mock = spawn_mock(Arc::new(|target| {
+            if !target.starts_with("/v1/catalog/us/search?") {
+                return (404, "{}");
+            }
+            if target.contains("types=songs") {
+                (200, APPLE_MUSIC_TRACKS_FIXTURE)
+            } else if target.contains("types=albums") {
+                (200, APPLE_MUSIC_ALBUMS_FIXTURE)
+            } else if target.contains("types=artists") {
+                (200, APPLE_MUSIC_ARTISTS_FIXTURE)
+            } else {
+                (404, "{}")
+            }
+        }))
+        .await;
+        let provider = fixed_apple_music_provider(mock.base.clone());
+
+        assert!(
+            !provider.supports_stream(),
+            "Apple Music no entrega stream al motor nativo"
+        );
+        assert!(
+            !provider.supports_download(),
+            "Apple Music no es destino de descarga en esta beta (ADR-0009)"
+        );
+
+        let tracks = provider
+            .search_tracks(Some(7), "daft punk", page())
+            .await
+            .expect("apple music track page");
+        assert_eq!(
+            tracks.total, None,
+            "MusicKit no publica un total por tipo en la búsqueda"
+        );
+        assert_eq!(tracks.offset, 20);
+        assert_eq!(tracks.limit, 10);
+        assert_eq!(tracks.items.len(), 2);
+        assert_eq!(tracks.items[0].id, "1440857781");
+        assert_eq!(tracks.items[0].title, "One More Time");
+        assert_eq!(tracks.items[0].artist, "Daft Punk");
+        assert_eq!(tracks.items[0].album.as_deref(), Some("Discovery"));
+        assert_eq!(tracks.items[0].duration_ms, 320_000);
+        assert_eq!(tracks.items[0].isrc.as_deref(), Some("GBDUW0000059"));
+        assert_eq!(tracks.items[0].bit_depth, None);
+        assert_eq!(tracks.items[0].sample_rate, None);
+        assert_eq!(tracks.items[1].isrc, None);
+
+        let albums = provider
+            .search_albums(Some(7), "daft punk", page())
+            .await
+            .expect("apple music album page");
+        assert_eq!(albums.total, None);
+        assert_eq!(albums.items[0].id, "1440857780");
+        assert_eq!(albums.items[0].title, "Discovery");
+        assert_eq!(albums.items[0].artist.as_deref(), Some("Daft Punk"));
+        assert_eq!(albums.items[0].track_count, Some(14));
+        assert_eq!(albums.items[0].released_at, Some(984_355_200));
+        assert_eq!(
+            albums.items[0].cover_url.as_deref(),
+            Some("https://is1-ssl.mzstatic.com/image/thumb/Music124/v4/abc/def/300x300bb.jpg")
+        );
+
+        let artists = provider
+            .search_artists(Some(7), "daft punk", page())
+            .await
+            .expect("apple music artist page");
+        assert_eq!(artists.total, None);
+        assert_eq!(artists.items[0].id, "938278290");
+        assert_eq!(artists.items[0].name, "Daft Punk");
+        assert_eq!(artists.items[0].album_count, None);
+        assert_eq!(
+            artists.items[0].image_url.as_deref(),
+            Some("https://is1-ssl.mzstatic.com/image/thumb/Music124/v4/xyz/300x300bb.jpg")
+        );
+
+        let targets = mock.targets();
+        assert_eq!(targets.len(), 3);
+        assert!(targets.iter().any(|t| t.contains("types=songs")));
+        assert!(targets.iter().any(|t| t.contains("types=albums")));
+        assert!(targets.iter().any(|t| t.contains("types=artists")));
+        for target in targets {
+            assert!(
+                target.starts_with("/v1/catalog/us/search?"),
+                "target: {target}"
+            );
+            assert!(target.contains("term=daft"), "target: {target}");
+            assert!(target.contains("limit=10"), "target: {target}");
+            assert!(target.contains("offset=20"), "target: {target}");
+        }
+
+        let authorizations = mock.authorizations();
+        assert_eq!(authorizations.len(), 3);
+        assert!(
+            authorizations
+                .iter()
+                .all(|value| value == "Bearer fixed-dev-token"),
+            "cada búsqueda usa el developer token de la cuenta: {authorizations:?}"
+        );
+        let media_user_tokens = mock.media_user_tokens();
+        assert_eq!(media_user_tokens.len(), 3);
+        assert!(
+            media_user_tokens
+                .iter()
+                .all(|value| value == "fixed-user-token"),
+            "cada búsqueda usa el music-user-token de la cuenta: {media_user_tokens:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn production_gateway_registers_every_provider_with_its_capabilities() {
+        // `new` solo construye clientes y adaptadores; no consulta la base ni
+        // abre red, así que un pool sin migraciones basta para el contrato.
+        let db = SqlitePool::connect("sqlite::memory:")
+            .await
+            .expect("in-memory pool");
+        let gateway = CatalogSearchGateway::new(db);
+
+        let providers: Vec<&str> = gateway.providers.keys().map(String::as_str).collect();
+        assert_eq!(
+            providers,
+            vec![
+                "apple_music",
+                "deezer",
+                "qobuz",
+                "soundcloud",
+                "spotify",
+                "tidal"
+            ]
+        );
+        assert!(
+            gateway
+                .providers
+                .get("tidal")
+                .is_some_and(|provider| provider.supports_stream()),
+            "Tidal debe conservar la reproducción por entrada efímera"
+        );
+        assert!(
+            gateway.providers.get("deezer").is_some_and(
+                |provider| !provider.supports_stream() && !provider.supports_download()
+            ),
+            "Deezer solo cataloga: ni stream ni descarga"
+        );
+        assert!(
+            gateway.providers.get("soundcloud").is_some_and(
+                |provider| !provider.supports_stream() && !provider.supports_download()
+            ),
+            "SoundCloud solo cataloga hasta que aterrice su motor nativo (D12)"
+        );
+        assert!(
+            gateway
+                .providers
+                .get("apple_music")
+                .is_some_and(
+                    |provider| !provider.supports_stream() && !provider.supports_download()
+                ),
+            "Apple Music solo cataloga: sin stream ni adaptador de descarga (ADR-0009)"
+        );
     }
 
     #[tokio::test]

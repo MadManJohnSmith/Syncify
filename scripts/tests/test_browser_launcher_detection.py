@@ -28,6 +28,13 @@ def _make_executable(path: Path, content: str) -> None:
 
 
 class BrowserDetectionTest(unittest.TestCase):
+    def test_large_binary_is_trusted_by_size(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            big = Path(tmp) / "big-chrome"
+            big.write_bytes(b"\0" * 200_000)
+            big.chmod(0o755)
+            self.assertTrue(_is_valid_browser_exe(str(big)))
+
     @unittest.skipIf(IS_WINDOWS, "shell wrapper probe only runs on POSIX")
     def test_small_wrapper_announcing_chromium_is_accepted(self):
         # snap/flatpak exports and Debian's chromium launcher are small

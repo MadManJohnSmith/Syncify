@@ -465,6 +465,127 @@ async fn el_upgrade_a_0133_repara_los_tres_casos_sin_perder_pistas_ni_descargas(
     );
 }
 
+/// Hallazgos de revisión de #583: una colaboración no es una fusión, cada
+/// favorito atribuible llega a su álbum y un stub con UPC distinto no se funde.
+const SEED_REVIEW: &str = r#"
+INSERT INTO artists (id, name) VALUES
+    (300, 'Various Artists'), (301, 'Artist P'), (302, 'Artist Q'),
+    (303, 'Artist R'), (304, 'Artist S'), (305, 'Artist T');
+
+-- Compilación genuina: la pista 1 es una colaboración P+Q, el resto individuales.
+INSERT INTO albums (id, title, is_compilation) VALUES (3000, 'Duets', 1);
+INSERT INTO album_artists (album_id, artist_id, is_primary) VALUES (3000, 300, 1);
+INSERT INTO tracks (id, title, album_id, track_number, disc_number) VALUES
+    (4000, 'P & Q', 3000, 1, 1), (4001, 'R solo', 3000, 2, 1), (4002, 'S solo', 3000, 3, 1);
+INSERT INTO track_artists (track_id, artist_id, role) VALUES
+    (4000, 301, 'primary'), (4000, 302, 'primary'),
+    (4001, 303, 'primary'), (4002, 304, 'primary');
+
+-- Fusión real de dos «Hits» (R y S), y los DOS tenían su propio favorito.
+INSERT INTO albums (id, title, is_compilation, is_favorite, favorite_at)
+    VALUES (3010, 'Hits', 1, 1, '2026-01-04 00:00:00');
+INSERT INTO album_artists (album_id, artist_id, is_primary) VALUES (3010, 300, 1);
+INSERT INTO tracks (id, title, album_id, track_number, disc_number) VALUES
+    (4010, 'R hit', 3010, 1, 1), (4011, 'S hit', 3010, 1, 1);
+INSERT INTO track_artists (track_id, artist_id, role) VALUES
+    (4010, 303, 'primary'), (4011, 304, 'primary');
+INSERT INTO favorites (service_id, item_type, service_item_id, title, artist_name, album_name)
+    VALUES (1, 'album', 'fav-r', 'Hits', 'Artist R', 'Hits'),
+           (1, 'album', 'fav-s', 'Hits', 'Artist S', 'Hits');
+
+-- Stub vacío de T con UPC distinto del álbum importado de T: otra edición.
+INSERT INTO albums (id, title, is_compilation, upc) VALUES (3020, 'Live', 0, 'UPC-T-IMPORT');
+INSERT INTO album_artists (album_id, artist_id, is_primary) VALUES (3020, 305, 1);
+INSERT INTO tracks (id, title, album_id, track_number, disc_number) VALUES (4020, 'T live', 3020, 1, 1);
+INSERT INTO track_artists (track_id, artist_id, role) VALUES (4020, 305, 'primary');
+INSERT INTO albums (id, title, is_stub, upc) VALUES (3021, 'Live', 1, 'UPC-T-OTHER');
+INSERT INTO album_artists (album_id, artist_id, is_primary) VALUES (3021, 305, 1);
+"#;
+
+#[tokio::test]
+async fn el_upgrade_a_0133_respeta_colaboraciones_favoritos_multiples_y_upc_distintos() {
+    let pool = new_pool().await;
+    apply_migrations_through(&pool, NEW_VERSION - 1).await;
+    sqlx::raw_sql(SEED_REVIEW)
+        .execute(&pool)
+        .await
+        .expect("siembra");
+    let new_migration = MIGRATOR
+        .iter()
+        .find(|m| m.version == NEW_VERSION)
+        .expect("0133");
+    sqlx::raw_sql(&new_migration.sql)
+        .execute(&pool)
+        .await
+        .expect("upgrade");
+
+    let duets: Vec<i64> =
+        sqlx::query_scalar("SELECT id FROM tracks WHERE album_id = 3000 ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        duets,
+        vec![4000, 4001, 4002],
+        "una colaboración no parte la compilación"
+    );
+
+    let favorites: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT ar.name, a.is_favorite
+         FROM tracks t JOIN albums a ON a.id = t.album_id
+         JOIN track_artists ta ON ta.track_id = t.id
+         JOIN artists ar ON ar.id = ta.artist_id
+         WHERE t.id IN (4010, 4011) ORDER BY ar.name",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        favorites,
+        vec![("Artist R".to_string(), 1), ("Artist S".to_string(), 1)],
+        "los dos favoritos llegan cada uno a su álbum"
+    );
+
+    // Hallazgo de revisión: no basta con que cada pista herede un favorito;
+    // «Hits» no puede sobrevivir como destino compartido. Cada pista tiene que
+    // estar en un álbum distinto, ninguno la fila fundida, y ambos favoritos.
+    let split: Vec<(i64, i64, i64)> = sqlx::query_as(
+        "SELECT t.id, t.album_id, a.is_favorite
+         FROM tracks t
+         JOIN albums a ON a.id = t.album_id
+         WHERE t.id IN (4010, 4011)
+         ORDER BY t.id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(split.len(), 2, "las dos pistas siguen existiendo");
+    assert_ne!(
+        split[0].1, split[1].1,
+        "R y S acaban en álbumes distintos, no en la fila fundida"
+    );
+    assert!(
+        split.iter().all(|(_, album_id, _)| *album_id != 3010),
+        "ninguna pista se queda en la fila fundida 3010: {split:?}"
+    );
+    assert!(
+        split.iter().all(|(_, _, favorite)| *favorite == 1),
+        "los dos álbumes de destino son favoritos: {split:?}"
+    );
+
+    let stub: Option<String> = sqlx::query_scalar("SELECT upc FROM albums WHERE id = 3021")
+        .fetch_optional(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        stub.as_deref(),
+        Some("UPC-T-OTHER"),
+        "un stub con otro UPC no se funde"
+    );
+
+    assert_reapply_is_noop(&pool).await;
+}
+
 /// Hallazgo 1: una colaboración A+B junto a otra pista en la misma posición no
 /// son dos pistas testigo. Solo lo son dos pistas con UN artista primario cada
 /// una, distinto entre sí y atribuible (no Various Artists).

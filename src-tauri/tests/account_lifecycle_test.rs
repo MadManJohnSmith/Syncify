@@ -9,8 +9,10 @@
 
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{Pool, Sqlite};
-use syncify_tauri_lib::commands::accounts::{perform_delete_account, perform_set_account_state};
-use syncify_tauri_lib::commands::ACCOUNT_STATE_DISABLED;
+use syncify_tauri_lib::commands::accounts::{
+    ensure_account_can_sync, perform_delete_account, perform_set_account_state,
+};
+use syncify_tauri_lib::commands::{perform_sync_service, ACCOUNT_STATE_DISABLED};
 
 async fn setup_db() -> Pool<Sqlite> {
     let pool = SqlitePoolOptions::new()
@@ -115,6 +117,52 @@ async fn insert_owned_rows(pool: &Pool<Sqlite>, account_id: i64) -> (i64, i64, i
     .expect("sync_run sembrado");
 
     (track_id, service_id, playlist_id)
+}
+
+#[tokio::test]
+async fn desactivar_y_reactivar_mapean_el_ciclo_de_vida_a_participacion() {
+    let pool = setup_db().await;
+    let account = insert_account(&pool, "qobuz", 1).await;
+
+    // Desactivar: estado persistido y participación apagada (el toggle del
+    // ADR-0006 y `disabled` son el mismo estado).
+    let change = perform_set_account_state(&pool, account, ACCOUNT_STATE_DISABLED)
+        .await
+        .expect("desactivar");
+    assert_eq!(change.old_state, "enabled");
+    assert_eq!(change.new_state, "disabled");
+    assert!(change.changed);
+    let (state, is_active): (String, i64) =
+        sqlx::query_as("SELECT state, is_active FROM accounts WHERE id = ?")
+            .bind(account)
+            .fetch_one(&pool)
+            .await
+            .expect("cuenta leída");
+    assert_eq!(state, "disabled");
+    assert_eq!(is_active, 0, "desactivar detiene la participación legacy");
+
+    // Y un sync por cuenta concreta falla con motivo legible, no con
+    // RequiresAuth ambiguo.
+    let error = perform_sync_service(&pool, "qobuz", Some(account), None)
+        .await
+        .expect_err("una cuenta desactivada no sincroniza");
+    assert!(
+        error.starts_with("AccountDisabled:"),
+        "el error nombra el gate de ciclo de vida: {}",
+        error
+    );
+    let gate = ensure_account_can_sync(&pool, account)
+        .await
+        .expect_err("el gate también rechaza");
+    assert!(gate.starts_with("AccountDisabled:"));
+
+    // Reactivar: el servicio se quedó sin activa, así que recupera el rol sin
+    // transición extra.
+    let back = perform_set_account_state(&pool, account, "enabled")
+        .await
+        .expect("reactivar");
+    assert_eq!(back.old_state, "disabled");
+    assert!(back.is_active, "reactivar restaura la participación");
 }
 
 #[tokio::test]

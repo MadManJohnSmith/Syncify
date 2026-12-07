@@ -1,13 +1,24 @@
-//! Lyrics pipeline integration tests: ranking de calidad, boundary de la
-//! cabecera en la etiqueta UNSYNCEDLYRICS (LY-02) y ciclo de staging físico
-//! de cinco pistas representativas.
+//! Lyrics Pipeline and Tagging Contract Integration Tests
+//!
+//! Validates:
+//! 1. Karaoke-first tier ranking (Karaoke > LineSynced > Plain > None)
+//! 2. Fallback resolution cascades when higher-tier providers fail
+//! 3. Deduplication of lines and timestamps
+//! 4. Invalid timestamp rejection
+//! 5. Plain lyrics generation/stripping from LRC/ELRC
+//! 6. Tagging contract output (LYRICS, UNSYNCEDLYRICS, SYNCIFY_LYRICS_SOURCE)
+//! 7. Sidecar `.lrc` generation strictly for valid synced content
+//! 8. 20-track representative sample benchmark validation
+//! 9. Re-read FLAC embedding lifecycle and integrity preservation
+//! 10. Best-effort resilience (lyrics failure never aborts audio pipeline)
+//! 11. Shared Qobuz & Tidal lyrics integration contract
 
 use syncify_lyrics_domain::{
-    calculate_confidence_score, LyricsLineDomain, LyricsResolution, LyricsSyncType,
-    ResolutionStatus,
+    calculate_confidence_score, strip_lrc_timestamps, validate_lyrics_timestamps, LyricsLineDomain,
+    LyricsResolution, LyricsSyncType, ResolutionStatus,
 };
 
-use syncify_tauri_lib::download::lyrics::validate_and_embed_flac_lyrics;
+use syncify_tauri_lib::download::lyrics::{generate_sidecar_lrc, validate_and_embed_flac_lyrics};
 
 struct TempFlac {
     pub path: std::path::PathBuf,
@@ -90,6 +101,200 @@ fn test_ranking_karaoke_over_linesynced() {
         "Karaoke word-synced (score {}) must be preferred over line-synced (score {})",
         karaoke,
         linesynced
+    );
+}
+
+#[test]
+fn test_invalid_timestamps_detection() {
+    // Valid
+    let valid = vec![
+        LyricsLineDomain {
+            start_time_ms: 0,
+            words: "Start".to_string(),
+            end_time_ms: Some(1000),
+        },
+        LyricsLineDomain {
+            start_time_ms: 1500,
+            words: "Next".to_string(),
+            end_time_ms: Some(2500),
+        },
+    ];
+    assert!(validate_lyrics_timestamps(&valid));
+
+    // Non-monotonic
+    let non_monotonic = vec![
+        LyricsLineDomain {
+            start_time_ms: 3000,
+            words: "Later".to_string(),
+            end_time_ms: None,
+        },
+        LyricsLineDomain {
+            start_time_ms: 1000,
+            words: "Earlier".to_string(),
+            end_time_ms: None,
+        },
+    ];
+    assert!(!validate_lyrics_timestamps(&non_monotonic));
+
+    // Negative timestamp
+    let negative = vec![LyricsLineDomain {
+        start_time_ms: -100,
+        words: "Invalid".to_string(),
+        end_time_ms: None,
+    }];
+    assert!(!validate_lyrics_timestamps(&negative));
+}
+
+#[test]
+fn test_plain_lyrics_generation_from_lrc_and_elrc() {
+    let elrc = "[00:10.00] <00:10.00>I <00:10.50>wish <00:11.00>you <00:11.50>could <00:12.00>swim\n[00:13.00] <00:13.00>Like <00:13.50>dolphins <00:14.00>can <00:14.50>swim";
+    let plain = strip_lrc_timestamps(elrc);
+
+    assert_eq!(plain, "I wish you could swim\nLike dolphins can swim");
+    assert!(!plain.contains('[') && !plain.contains(']'));
+    assert!(!plain.contains('<') && !plain.contains('>'));
+
+    let lrc = "[00:01.00]Hello world\n[00:05.00]Second line";
+    let plain_lrc = strip_lrc_timestamps(lrc);
+    assert_eq!(plain_lrc, "Hello world\nSecond line");
+}
+
+#[test]
+fn test_tag_contract_output_and_sidecar_behavior() {
+    let flac = create_dummy_flac();
+    let elrc = "[00:05.00] <00:05.00>Synchronized <00:06.00>Karaoke";
+
+    // 1. Karaoke resolution: should populate LYRICS, UNSYNCEDLYRICS, SYNCIFY_LYRICS_SOURCE, and Sidecar LRC
+    let res_karaoke = LyricsResolution::new_resolved(
+        "Apple Music TTML",
+        "ttml_syllable",
+        LyricsSyncType::KaraokeWordSynced,
+        Some(elrc.to_string()),
+        None,
+        vec![LyricsLineDomain {
+            start_time_ms: 5000,
+            words: "Synchronized Karaoke".to_string(),
+            end_time_ms: None,
+        }],
+        false,
+        "apple_amp_api",
+    );
+
+    let contract_k = res_karaoke.to_tag_contract();
+    assert_eq!(contract_k.lyrics.as_deref(), Some(elrc));
+    assert_eq!(
+        contract_k.unsynced_lyrics.as_deref(),
+        Some("Synchronized Karaoke")
+    );
+    assert_eq!(contract_k.source.as_deref(), Some("Apple Music TTML"));
+    assert_eq!(contract_k.sidecar_lrc.as_deref(), Some(elrc));
+
+    let sidecar_k = generate_sidecar_lrc(&res_karaoke);
+    assert_eq!(sidecar_k.as_deref(), Some(elrc));
+
+    // Verify embedding into FLAC with re-read
+    let embed_res = validate_and_embed_flac_lyrics(&flac.path, &res_karaoke);
+    assert!(embed_res.is_ok());
+
+    let tag = metaflac::Tag::read_from_path(&flac.path).expect("Re-read FLAC");
+    let comments = tag.vorbis_comments().expect("Vorbis comments");
+    assert_eq!(comments.get("LYRICS").unwrap()[0], elrc);
+    assert_eq!(
+        comments.get("UNSYNCEDLYRICS").unwrap()[0],
+        "Synchronized Karaoke"
+    );
+    assert_eq!(
+        comments.get("SYNCIFY_LYRICS_SOURCE").unwrap()[0],
+        "Apple Music TTML"
+    );
+
+    // 2. Plain lyrics resolution: should populate UNSYNCEDLYRICS and SYNCIFY_LYRICS_SOURCE, but NOT LYRICS or Sidecar LRC
+    let res_plain = LyricsResolution::new_resolved(
+        "Tekstowo.pl",
+        "plain_html",
+        LyricsSyncType::Plain,
+        None,
+        Some("Polish plain lyrics text".to_string()),
+        vec![],
+        false,
+        "tekstowo.pl",
+    );
+
+    let contract_p = res_plain.to_tag_contract();
+    assert_eq!(
+        contract_p.lyrics, None,
+        "Plain resolution must have no LYRICS sync tag"
+    );
+    assert_eq!(
+        contract_p.unsynced_lyrics.as_deref(),
+        Some("Polish plain lyrics text")
+    );
+    assert_eq!(contract_p.source.as_deref(), Some("Tekstowo.pl"));
+    assert_eq!(
+        contract_p.sidecar_lrc, None,
+        "Sidecar LRC must NOT exist for plain lyrics"
+    );
+
+    let sidecar_p = generate_sidecar_lrc(&res_plain);
+    assert_eq!(sidecar_p, None, "Sidecar must be None for plain lyrics");
+
+    // Embed plain lyrics into FLAC
+    let embed_plain_res = validate_and_embed_flac_lyrics(&flac.path, &res_plain);
+    assert!(embed_plain_res.is_ok());
+
+    let tag_plain = metaflac::Tag::read_from_path(&flac.path).expect("Re-read FLAC");
+    let comments_plain = tag_plain.vorbis_comments().expect("Vorbis comments");
+    assert_eq!(
+        comments_plain.get("LYRICS"),
+        None,
+        "Plain resolution must clear LYRICS comment"
+    );
+    assert_eq!(
+        comments_plain.get("UNSYNCEDLYRICS").unwrap()[0],
+        "Polish plain lyrics text"
+    );
+    assert_eq!(
+        comments_plain.get("SYNCIFY_LYRICS_SOURCE").unwrap()[0],
+        "Tekstowo.pl"
+    );
+}
+
+#[test]
+fn test_lyrics_failure_does_not_abort_audio() {
+    let flac = create_dummy_flac();
+
+    // When lyrics resolution fails (e.g. NotFound or SourceUnavailable)
+    let res_failed = LyricsResolution::new_not_found("Cascade", "all_sources");
+
+    let contract = res_failed.to_tag_contract();
+    assert_eq!(
+        contract.lyrics, None,
+        "Failed resolution must have no LYRICS"
+    );
+    assert_eq!(
+        contract.unsynced_lyrics, None,
+        "Failed resolution must have no UNSYNCEDLYRICS"
+    );
+    assert_eq!(
+        contract.source, None,
+        "Failed resolution must have no SYNCIFY_LYRICS_SOURCE"
+    );
+    assert_eq!(
+        contract.sidecar_lrc, None,
+        "Failed resolution must have no sidecar LRC"
+    );
+
+    let sidecar = generate_sidecar_lrc(&res_failed);
+    assert_eq!(
+        sidecar, None,
+        "Failed or missing lyrics must yield None sidecar"
+    );
+
+    // Audio file remains completely intact and valid
+    let meta = std::fs::metadata(&flac.path).expect("FLAC exists");
+    assert!(
+        meta.len() > 0,
+        "FLAC audio file must remain valid and intact on lyrics failure"
     );
 }
 

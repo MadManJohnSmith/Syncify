@@ -12,6 +12,23 @@ import { mount, flushPromises } from '@vue/test-utils';
 import SpotifyApiConfigCard from '../../components/SpotifyApiConfigCard.vue';
 import { mockInvoke, resetMocks } from '../setup';
 
+function kvHandler(overrides: Record<string, string> = {}) {
+    return (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === 'get_kv_settings') {
+            return {
+                spotify_client_id: '',
+                spotify_client_secret: '',
+                spotify_redirect_uri: '',
+                ...overrides,
+            };
+        }
+        if (cmd === 'save_settings_batch') {
+            return null;
+        }
+        throw new Error(`Unexpected command in test: ${cmd}`);
+    };
+}
+
 describe('SpotifyApiConfigCard', () => {
     beforeEach(() => {
         resetMocks();
@@ -19,6 +36,21 @@ describe('SpotifyApiConfigCard', () => {
         Object.assign(navigator, {
             clipboard: { writeText: vi.fn().mockResolvedValue(undefined) },
         });
+    });
+
+    it('shows "Configurado" with masked secret and collapsed instructions when configured', async () => {
+        mockInvoke(kvHandler({
+            spotify_client_id: 'abc123myclientid',
+            spotify_client_secret: '****x9z4',
+        }));
+        const wrapper = mount(SpotifyApiConfigCard);
+        await flushPromises();
+
+        expect(wrapper.find('[data-testid="spotify-api-status"]').text()).toContain('Configured');
+        expect(wrapper.text()).toContain('****x9z4');
+        expect(wrapper.text()).not.toContain('abc123myclientid'.slice(0, 8));
+        // Instructions stay folded once configured.
+        expect(wrapper.find('[data-testid="spotify-instructions"]').exists()).toBe(false);
     });
 
     it('keeps the stored secret when the field is left empty (configured round-trip)', async () => {

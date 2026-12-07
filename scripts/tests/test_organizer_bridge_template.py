@@ -19,13 +19,27 @@ SCRIPTS_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SCRIPTS_DIR))
 
 from organizer_bridge import (
+    SafeTemplateFormatter,
     safe_format_template,
     format_path,
+    sanitize_filename,
 )
 
 
 class TestOrganizerBridgeTemplate(unittest.TestCase):
     """Test suite for safe template formatting in organizer_bridge.py."""
+
+    def setUp(self):
+        self.full_tags = {
+            "artist": "Pink Floyd",
+            "album_artist": "Pink Floyd",
+            "album": "The Wall",
+            "title": "Comfortably Numb",
+            "genre": "Progressive Rock",
+            "year": 1979,
+            "track": 6,
+            "disc": 2,
+        }
 
     def test_unbalanced_braces_no_valueerror(self):
         """Verify that syntax errors with unbalanced braces do not raise ValueError."""
@@ -74,6 +88,14 @@ class TestOrganizerBridgeTemplate(unittest.TestCase):
         self.assertNotIn(">", components[1])
         self.assertNotIn('"', components[1])
         self.assertNotIn("|", components[2])
+
+    def test_illegal_characters_in_template_literals(self):
+        """Verify that illegal characters in static parts of template are also sanitized."""
+        template = "Genre: Rock*/{artist}/{title}"
+        result = safe_format_template(template, {"artist": "Queen", "title": "Radio Ga Ga"})
+        self.assertNotIn(":", result)
+        self.assertNotIn("*", result)
+        self.assertTrue(result.startswith("Genre_ Rock_/Queen/Radio Ga Ga"))
 
     def test_format_path_integration(self):
         """Verify format_path integration with file_path and file extension."""

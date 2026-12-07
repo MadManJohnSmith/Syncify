@@ -1,15 +1,22 @@
 //! #131 (P00, parte de #130) — cola de reproducción persistente en SQLite.
 //!
 //! Qué fija este archivo:
-//!   1. Persistencia al reinicio sobre BD en FICHERO desechable: se escribe el
+//!   1. Upgrade REAL a 0109 sobre la base vigente sembrada (molde de
+//!      `sync_run_schema_migration_test`, PR #304): una BD `:memory:` recién
+//!      migrada NO demuestra que el upgrade funcione; se ejecutan los ficheros
+//!      reales de migraciones hasta la vigente, se siembran datos del esquema vigente y
+//!      después aplica 0109, comprobando que el esquema nuevo queda operativo
+//!      (defaults, CHECKs, índice único de `current`) y que nada previo se
+//!      pierde. La cola vieja de localStorage NO se migra — se descarta.
+//!   2. Persistencia al reinicio sobre BD en FICHERO desechable: se escribe el
 //!      agregado con los `perform_*` REALES del comando, se cierra el pool y
 //!      se reabre (un reinicio de la app es exactamente eso: procesos nuevos
-//!      sobre la misma BD); cola, pista actual, posición, modos y volumen
-//!      sobreviven.
-//!   2. `set_current`: la pista consumida sale de los pendientes y la anterior
-//!      pasa al historial.
-//!   3. `clear_queue`, `clear_history` y `reset` tocan solo su alcance; modos
-//!      y volumen se conservan.
+//!      sobre la misma BD); cola, historial, pista actual, posición, modos y
+//!      volumen sobreviven.
+//!   3. CRUD del agregado con los `perform_*` sobre BD `:memory:` migrada:
+//!      orden de encolado, reordenación con validación de conjunto, reglas de
+//!      `set_current` (pendiente→current, current→historial, previous desde el
+//!      historial), recorte del historial a 100, clear/reset y validaciones.
 //!
 //! Las migraciones aplicadas nunca se editan ni se reutilizan números.
 
@@ -27,6 +34,17 @@ use syncify_tauri_lib::commands::playback_queue::{
 };
 
 const MIGRATOR: Migrator = sqlx::migrate!("./migrations");
+const NEW_VERSION: i64 = 109;
+
+/// Aplica las migraciones reales hasta `max_version` (incluida), en orden.
+async fn apply_migrations_through(pool: &Pool<Sqlite>, max_version: i64) {
+    for migration in MIGRATOR.iter().filter(|m| m.version <= max_version) {
+        sqlx::raw_sql(&migration.sql)
+            .execute(pool)
+            .await
+            .unwrap_or_else(|e| panic!("migración {} falló: {}", migration.version, e));
+    }
+}
 
 /// Pool `:memory:` de UNA conexión con FK activa y migraciones completas,
 /// igual que la producción (db.rs activa `PRAGMA foreign_keys` por conexión).
@@ -66,6 +84,120 @@ async fn seed_track(pool: &Pool<Sqlite>, title: &str) -> i64 {
         .fetch_one(pool)
         .await
         .expect("insertar track de prueba")
+}
+
+// ---------------------------------------------------------------------------
+// 1. Upgrade real a 0109
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn el_upgrade_a_0109_sobre_base_vigente_deja_el_esquema_operativo() {
+    let pool = Pool::<Sqlite>::connect("sqlite::memory:")
+        .await
+        .expect("BD en memoria");
+
+    // 1. Base vigente: migraciones reales hasta la vigente (0107)
+    apply_migrations_through(&pool, NEW_VERSION - 1).await;
+    let track_id = seed_track(&pool, "Antes del upgrade").await;
+
+    // 2. El upgrade: el fichero real de la migración nueva, sin editar las
+    //    aplicadas ni reutilizar números.
+    let new_migration = MIGRATOR
+        .iter()
+        .find(|m| m.version == NEW_VERSION)
+        .expect("la migración 0109 está en el árbol");
+    assert_eq!(
+        new_migration.description, "player queue",
+        "el número 0109 es nuevo y describe la cola del reproductor"
+    );
+    sqlx::raw_sql(&new_migration.sql)
+        .execute(&pool)
+        .await
+        .expect("el upgrade a 0109 aplica sobre la base vigente");
+
+    // 3. Nada previo se pierde: el track sembrado sigue ahí.
+    let title: String = sqlx::query_scalar("SELECT title FROM tracks WHERE id = ?")
+        .bind(track_id)
+        .fetch_one(&pool)
+        .await
+        .expect("track tras el upgrade");
+    assert_eq!(title, "Antes del upgrade", "el upgrade conserva los datos");
+
+    // 4. El esquema nuevo queda operativo: player_state arranca con la fila
+    //    única y sus defaults del contrato.
+    let (position_sec, shuffle, repeat, volume, muted): (f64, bool, String, f64, bool) =
+        sqlx::query_as(
+            "SELECT position_sec, shuffle, repeat, volume, muted FROM player_state WHERE id = 1",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("fila única de player_state tras el upgrade");
+    assert_eq!(position_sec, 0.0);
+    assert!(!shuffle);
+    assert_eq!(repeat, "off");
+    assert_eq!(volume, 1.0);
+    assert!(!muted);
+
+    // 5. Contrato de entradas: un INSERT mínimo funciona y los CHECK del
+    //    contrato rechazan lo inválido.
+    let entry_id = "0b8df3ea-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
+    sqlx::query(
+        "INSERT INTO player_queue_entries (entry_id, track_id, kind, position) \
+         VALUES (?, ?, 'pending', 0)",
+    )
+    .bind(entry_id)
+    .bind(track_id)
+    .execute(&pool)
+    .await
+    .expect("entrada pendiente tras el upgrade");
+    let bad_track = sqlx::query(
+        "INSERT INTO player_queue_entries (entry_id, track_id, kind, position) \
+         VALUES ('x', 999999, 'pending', 1)",
+    )
+    .execute(&pool)
+    .await;
+    assert!(bad_track.is_err(), "la FK rechaza un track inexistente");
+    let bad_kind = sqlx::query(
+        "INSERT INTO player_queue_entries (entry_id, track_id, kind, position) \
+         VALUES ('y', ?, 'inventado', 1)",
+    )
+    .bind(track_id)
+    .execute(&pool)
+    .await;
+    assert!(bad_kind.is_err(), "el CHECK rechaza un kind inválido");
+
+    // 6. Invariante de una sola pista actual (índice único parcial).
+    sqlx::query(
+        "INSERT INTO player_queue_entries (entry_id, track_id, kind, position) \
+         VALUES ('a', ?, 'current', 0)",
+    )
+    .bind(track_id)
+    .execute(&pool)
+    .await
+    .expect("una pista actual");
+    let second_current = sqlx::query(
+        "INSERT INTO player_queue_entries (entry_id, track_id, kind, position) \
+         VALUES ('b', ?, 'current', 1)",
+    )
+    .bind(track_id)
+    .execute(&pool)
+    .await;
+    assert!(second_current.is_err(), "solo puede haber una 'current'");
+
+    // 7. El borrado de un track arrastra sus entradas (ON DELETE CASCADE).
+    sqlx::query("DELETE FROM tracks WHERE id = ?")
+        .bind(track_id)
+        .execute(&pool)
+        .await
+        .expect("borrar el track");
+    let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM player_queue_entries")
+        .fetch_one(&pool)
+        .await
+        .expect("contar entradas");
+    assert_eq!(
+        remaining, 0,
+        "las entradas de un track borrado se descartan"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -135,6 +267,30 @@ async fn la_cola_y_los_modos_sobreviven_al_reinicio() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
+async fn encolar_rechaza_tracks_inexistentes_y_vacios() {
+    let pool = memory_pool().await;
+    assert!(
+        perform_enqueue(&pool, &[], false).await.is_err(),
+        "lista vacía"
+    );
+    assert!(
+        perform_enqueue(&pool, &[999_999], false).await.is_err(),
+        "track fantasma"
+    );
+    assert!(
+        perform_enqueue(&pool, &[-1], false).await.is_err(),
+        "track_id inválido"
+    );
+    let snap = perform_get_playback_queue(&pool)
+        .await
+        .expect("instantánea");
+    assert!(
+        snap.pending.is_empty(),
+        "un fallo de validación no encola nada"
+    );
+}
+
+#[tokio::test]
 async fn set_current_mueve_el_current_previo_al_historial() {
     let pool = memory_pool().await;
     let t1 = seed_track(&pool, "A").await;
@@ -188,6 +344,33 @@ async fn set_current_mueve_el_current_previo_al_historial() {
     assert_eq!(
         snap.pending[0].entry_id, ids[2],
         "el resto de la cola sigue"
+    );
+}
+
+#[tokio::test]
+async fn el_historial_se_recorta_al_limite_de_100() {
+    let pool = memory_pool().await;
+    let mut ids = Vec::new();
+    for i in 0..110 {
+        let t = seed_track(&pool, &format!("T{i}")).await;
+        let id = perform_enqueue(&pool, &[t], false)
+            .await
+            .expect("encolar")
+            .remove(0);
+        ids.push((id, t));
+    }
+    for (id, t) in &ids {
+        perform_set_current(&pool, id, *t).await.expect("avanzar");
+    }
+    let snap = perform_get_playback_queue(&pool)
+        .await
+        .expect("instantánea");
+    assert_eq!(snap.history.len(), 100, "el historial se recorta al límite");
+    // Se eliminó por el extremo más antiguo: 109 promociones (la última pista
+    // es current y no entra al historial), sobreviven las 100 más recientes.
+    assert!(
+        snap.history.iter().all(|e| e.track_id >= ids[9].1),
+        "sobreviven las más recientes"
     );
 }
 

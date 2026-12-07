@@ -1,14 +1,16 @@
-//! TASK-84: MusicBrainz Retro-propagation and Stuck Downloads Sanitization
+//! TASK-84: MusicBrainz Retro-propagation, Corrupt WebP Sidecar Prevention, and Stuck Downloads Sanitization
 //!
 //! Test Suite verifies:
 //! 1. Retro-propagation of physical VorbisComment `MUSICBRAINZ_TRACKID` to `tracks.musicbrainz_id` in SQLite.
-//! 2. Deterministic timeout sanitization of downloads stuck in `downloading` state (> 1 hour) to `failed` and purging of `.part` staging files, leaving in-flight downloads untouched.
+//! 2. Rejection and prevention of 0-byte and sub-30-byte corrupt WebP cover sidecars.
+//! 3. Deterministic timeout sanitization of downloads stuck in `downloading` state (> 1 hour) to `failed` and purging of `.part` staging files.
 
 use sqlx::sqlite::SqlitePoolOptions;
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;
 use syncify_flac_writer::{apply_and_verify_flac_tags, FlacMetadata};
+use syncify_tauri_lib::download::qobuz::{is_valid_webp_sidecar, promote_webp_sidecars};
 use syncify_tauri_lib::services::musicbrainz::{
     extract_musicbrainz_track_id_from_flac, reconcile_musicbrainz_from_physical_flacs,
     sync_flac_musicbrainz_id_to_track,
@@ -158,6 +160,106 @@ async fn test_musicbrainz_retropropagation_from_physical_flac() {
             .await
             .unwrap();
     assert_eq!(final_mbid.as_deref(), Some(expected_mbid));
+}
+
+#[tokio::test]
+async fn test_webp_sidecar_corrupt_and_zero_byte_rejection() {
+    let temp = TempDir::new().unwrap();
+    let staging_dir = temp.path().join(".staging");
+    let target_dir = temp.path().join("album_dir");
+    std::fs::create_dir_all(&staging_dir).unwrap();
+    std::fs::create_dir_all(&target_dir).unwrap();
+
+    // 1. Test 0-byte WebP candidate
+    let zero_byte_file = staging_dir.join("zero.cover.webp");
+    File::create(&zero_byte_file).unwrap();
+    assert_eq!(std::fs::metadata(&zero_byte_file).unwrap().len(), 0);
+
+    assert!(!is_valid_webp_sidecar(&zero_byte_file));
+    let zero_res = promote_webp_sidecars(&zero_byte_file, &target_dir).await;
+    assert!(zero_res.is_ok());
+    assert_eq!(
+        zero_res.unwrap(),
+        false,
+        "0-byte WebP must be rejected and not promoted"
+    );
+    assert!(
+        !target_dir.join("cover.webp").exists(),
+        "0-byte cover.webp must not be created"
+    );
+    assert!(
+        !zero_byte_file.exists(),
+        "Rejected staging file must be removed"
+    );
+
+    // 2. Test truncated 15-byte WebP candidate (< 30 bytes)
+    let fifteen_byte_file = staging_dir.join("fifteen.cover.webp");
+    let mut f15 = File::create(&fifteen_byte_file).unwrap();
+    f15.write_all(b"RIFF\x00\x00\x00\x00WEBPVP8X").unwrap();
+    f15.flush().unwrap();
+    assert_eq!(std::fs::metadata(&fifteen_byte_file).unwrap().len(), 16);
+
+    assert!(!is_valid_webp_sidecar(&fifteen_byte_file));
+    let f15_res = promote_webp_sidecars(&fifteen_byte_file, &target_dir).await;
+    assert!(f15_res.is_ok());
+    assert_eq!(
+        f15_res.unwrap(),
+        false,
+        "16-byte WebP (< 30) must be rejected"
+    );
+    assert!(!target_dir.join("cover.webp").exists());
+
+    // 3. Test 29-byte WebP candidate (boundary condition)
+    let twenty_nine_byte_file = staging_dir.join("twentynine.cover.webp");
+    let mut f29 = File::create(&twenty_nine_byte_file).unwrap();
+    f29.write_all(&[0xAA; 29]).unwrap();
+    f29.flush().unwrap();
+    assert_eq!(std::fs::metadata(&twenty_nine_byte_file).unwrap().len(), 29);
+
+    assert!(!is_valid_webp_sidecar(&twenty_nine_byte_file));
+    let f29_res = promote_webp_sidecars(&twenty_nine_byte_file, &target_dir).await;
+    assert!(f29_res.is_ok());
+    assert_eq!(
+        f29_res.unwrap(),
+        false,
+        "29-byte WebP (< 30) must be rejected"
+    );
+    assert!(!target_dir.join("cover.webp").exists());
+
+    // 4. Test valid WebP candidate (>= 30 bytes)
+    let valid_file = staging_dir.join("valid.cover.webp");
+    let mut f_valid = File::create(&valid_file).unwrap();
+    // 34-byte buffer representing a valid-sized payload
+    f_valid.write_all(&[0xBB; 34]).unwrap();
+    f_valid.flush().unwrap();
+    assert_eq!(std::fs::metadata(&valid_file).unwrap().len(), 34);
+
+    assert!(is_valid_webp_sidecar(&valid_file));
+    let valid_res = promote_webp_sidecars(&valid_file, &target_dir).await;
+    assert!(valid_res.is_ok());
+    assert_eq!(
+        valid_res.unwrap(),
+        true,
+        "Valid WebP (>= 30 bytes) must be promoted"
+    );
+    assert!(
+        target_dir.join("cover.webp").exists(),
+        "cover.webp sidecar must exist"
+    );
+    assert!(
+        target_dir.join("folder.webp").exists(),
+        "folder.webp sidecar must exist"
+    );
+    assert!(
+        target_dir.join("animated.webp").exists(),
+        "animated.webp sidecar must exist"
+    );
+    assert_eq!(
+        std::fs::metadata(target_dir.join("cover.webp"))
+            .unwrap()
+            .len(),
+        34
+    );
 }
 
 #[tokio::test]
@@ -325,4 +427,83 @@ async fn test_stuck_downloads_timeout_sanitized_to_failed() {
             .await
             .unwrap();
     assert_eq!(s4, "queued", "Queued item must remain queued");
+}
+
+#[tokio::test]
+async fn test_worker_mark_complete_retropropagates_mbid() {
+    let temp = TempDir::new().unwrap();
+    let db_path = temp.path().join("test_worker_retroprop.db");
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect(&format!("sqlite:{}?mode=rwc", db_path.display()))
+        .await
+        .unwrap();
+
+    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+
+    // 1. Seed track with NULL musicbrainz_id
+    let tid: i64 = sqlx::query_scalar(
+        "INSERT INTO tracks (title, duration_ms, musicbrainz_id) VALUES ('Worker MBID Track', 220000, NULL) RETURNING id"
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    // 2. Seed download_queue item
+    let qid: i64 = sqlx::query_scalar(
+        r#"
+        INSERT INTO download_queue (track_id, status, priority, position)
+        VALUES (?, 'downloading', 50, 1)
+        RETURNING id
+        "#,
+    )
+    .bind(tid)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    // 3. Create physical FLAC file with embedded MUSICBRAINZ_TRACKID
+    let target_flac = temp.path().join("Worker MBID Track.flac");
+    create_minimal_flac(&target_flac);
+
+    let expected_mbid = "99887766-5544-3322-1100-aabbccddeeff";
+    let meta = FlacMetadata {
+        title: "Worker MBID Track".to_string(),
+        artist: "Worker Artist".to_string(),
+        album: "Worker Album".to_string(),
+        musicbrainz_track_id: Some(expected_mbid.to_string()),
+        ..Default::default()
+    };
+    apply_and_verify_flac_tags(&target_flac, &meta).expect("FLAC tagging must succeed");
+
+    // 4. Instantiate DownloadWorker and invoke mark_complete
+    let worker_state = syncify_tauri_lib::worker::DownloadWorkerState::new(2);
+    let worker = syncify_tauri_lib::worker::DownloadWorker::new(pool.clone(), worker_state);
+
+    let download_res = syncify_tauri_lib::download::DownloadResult {
+        file_path: target_flac.to_string_lossy().to_string(),
+        bit_depth: 16,
+        sample_rate: 44100,
+        title: "Worker MBID Track".to_string(),
+        artist: "Worker Artist".to_string(),
+        album: "Worker Album".to_string(),
+        service: "qobuz".to_string(),
+        ..Default::default()
+    };
+
+    worker.mark_complete(qid, &download_res).await;
+
+    // 5. Verify tracks.musicbrainz_id was retro-propagated
+    let updated_mbid: Option<String> =
+        sqlx::query_scalar("SELECT musicbrainz_id FROM tracks WHERE id = ?")
+            .bind(tid)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+    assert_eq!(
+        updated_mbid.as_deref(),
+        Some(expected_mbid),
+        "Worker mark_complete must retro-propagate physical MUSICBRAINZ_TRACKID to tracks table"
+    );
 }

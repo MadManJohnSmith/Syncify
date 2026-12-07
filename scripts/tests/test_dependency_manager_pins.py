@@ -15,6 +15,7 @@ security suite.
 """
 
 import io
+import json
 import os
 import re
 import sys
@@ -55,6 +56,17 @@ EXTERNAL_BIN_NAMES = {
 class PinTableIntegrityTest(unittest.TestCase):
     """Every URL has a hash, every hash has a URL, nothing rolling."""
 
+    def test_urls_and_hashes_cover_the_same_keys(self):
+        self.assertEqual(
+            set(dependency_manager.TOOL_URLS), set(dependency_manager.KNOWN_SHA256_HASHES)
+        )
+        for tool in dependency_manager.TOOL_URLS:
+            self.assertEqual(
+                set(dependency_manager.TOOL_URLS[tool]),
+                set(dependency_manager.KNOWN_SHA256_HASHES[tool]),
+                f"{tool}: URL and hash tables must cover the same platforms",
+            )
+
     def test_supported_platforms_have_pinned_hashes(self):
         # The two published platforms must carry a digest for every row that
         # declares them; get-pip only declares windows (the standalone tarball
@@ -70,8 +82,84 @@ class PinTableIntegrityTest(unittest.TestCase):
             self.assertIn(
                 platform,
                 dependency_manager.KNOWN_SHA256_HASHES["cpython"],
-                "the shipped runtime must be pinned on {platform}",
+                f"the shipped runtime must be pinned on {platform}",
             )
+
+    def test_ffmpeg_urls_are_dated_releases(self):
+        ffmpeg = dependency_manager.TOOL_URLS["ffmpeg"]
+        tags = {}
+
+        for platform in ("windows", "linux"):
+            url = ffmpeg[platform]
+            self.assertIn("autobuild-20", url, f"ffmpeg/{platform} must pin a dated BtbN release")
+            self.assertIn("ffmpeg-N-", url, f"ffmpeg/{platform} must pin an explicit build id")
+            self.assertNotIn("/latest/", url)
+            tag = url.split("/releases/download/", 1)[1].split("/", 1)[0]
+            match = re.fullmatch(r"autobuild-\d{4}-\d{2}-(\d{2})-\d{2}-\d{2}", tag)
+            self.assertIsNotNone(match, f"ffmpeg/{platform} has an unexpected BtbN tag: {tag}")
+            # Monthly snapshots (the last day of the month) are the ones BtbN
+            # keeps; daily autobuilds are pruned after a couple of weeks and
+            # turned Windows CI red on 2026-11-19 (404 on the 2026-11-05 pin).
+            self.assertGreaterEqual(
+                int(match.group(1)),
+                28,
+                f"ffmpeg/{platform} must pin the monthly snapshot, not a daily one: {tag}",
+            )
+            tags[platform] = tag
+        self.assertEqual(
+            tags["windows"],
+            tags["linux"],
+            "one repin must move both platforms to the same BtbN snapshot",
+        )
+        self.assertNotIn(
+            "release-amd64-static",
+            ffmpeg["linux"],
+            "johnvansickle's rolling tarball can never match a fixed hash",
+        )
+
+    def test_flac_is_the_pinned_official_xiph_build(self):
+        # Row added for the Windows verification family (#268): the `flac`
+        # CLI the integration tests drive, which apt provides on the Linux
+        # leg. Not a bundled tool: it never ships in a release.
+        self.assertNotIn("flac", dependency_manager.BUNDLED_TOOLS)
+        url = dependency_manager.TOOL_URLS["flac"]["windows"]
+        self.assertIn("github.com/xiph/flac/releases/download/", url)
+        self.assertIn("/1.5.0/", url, "flac must pin an explicit upstream version")
+        self.assertNotIn("/latest/", url)
+        self.assertRegex(dependency_manager.KNOWN_SHA256_HASHES["flac"]["windows"], SHA256_RE)
+
+class RuntimePinRowsTest(unittest.TestCase):
+    """The cpython/get-pip rows: same 3.11.x runtime on both platforms."""
+
+    def test_get_pip_is_pinned_with_a_digest(self):
+        url = dependency_manager.TOOL_URLS["get-pip"]["windows"]
+        self.assertIn("bootstrap.pypa.io/get-pip.py", url)
+        self.assertRegex(
+            dependency_manager.KNOWN_SHA256_HASHES["get-pip"]["windows"], SHA256_RE,
+            "the mutable bootstrap must carry its hash in the table",
+        )
+
+    def test_canonical_smoke_list_is_the_frozen_ten(self):
+        # Ten modules on BOTH platforms; Windows used to verify only six and
+        # could ship without aiohttp/yaml/musicbrainzngs/m3u8. The spec
+        # freezes this list, so the equality is exact.
+        self.assertEqual(
+            dependency_manager.CANONICAL_SMOKE_IMPORTS,
+            (
+                "spotipy",
+                "acoustid",
+                "dotenv",
+                "requests",
+                "mutagen",
+                "yarl",
+                "aiohttp",
+                "yaml",
+                "musicbrainzngs",
+                "m3u8",
+            ),
+        )
+        statement = dependency_manager.smoke_import_statement()
+        self.assertEqual(statement, "import " + ", ".join(dependency_manager.CANONICAL_SMOKE_IMPORTS))
 
 
 class ExternalBinPlacementTest(unittest.TestCase):
@@ -133,6 +221,28 @@ class ExternalBinPlacementTest(unittest.TestCase):
                     dest.stat().st_mode & 0o111,
                     f"{name} must be executable after placement",
                 )
+
+    def test_place_overwrites_stale_placeholders(self):
+        self._seed_bin_tree()
+        self.binaries_dir.mkdir(parents=True)
+        (self.binaries_dir / "fpcalc-x86_64-unknown-linux-gnu").write_text("# PLACEHOLDER")
+
+        patches = self._dir_patches()
+        for patcher in patches:
+            patcher.start()
+        try:
+            result = dependency_manager.place_bundled_binaries(
+                triple="x86_64-unknown-linux-gnu"
+            )
+        finally:
+            for patcher in patches:
+                patcher.stop()
+
+        self.assertTrue(result["success"], result)
+        self.assertEqual(
+            (self.binaries_dir / "fpcalc-x86_64-unknown-linux-gnu").read_bytes(),
+            b"#!/bin/sh\n# pinned fpcalc\n",
+        )
 
     def test_find_bundled_tool_never_falls_back_to_system_path(self):
         # Placement must ship the pinned builds: a system ffmpeg on the
@@ -200,6 +310,40 @@ class ExternalBinPlacementTest(unittest.TestCase):
         # step keeps finding it there.
         self.assertTrue((self.bin_dir / "fpcalc").is_file())
 
+class PlaceExternalCliEnvelopeTest(unittest.TestCase):
+    """The place-external subcommand speaks the same JSON envelope contract."""
+
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.base_dir = Path(self.temp_dir.name).resolve()
+        self.bin_dir = self.base_dir / "bin"
+        self.bin_dir.mkdir()
+        self.binaries_dir = self.base_dir / "src-tauri" / "binaries"
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def _run_cli(self, *argv, extra_patches=()):
+        stdout = io.StringIO()
+        patches = [
+            patch.object(dependency_manager, "BIN_DIR", self.bin_dir),
+            patch.object(dependency_manager, "BINARIES_DIR", self.binaries_dir),
+            # Deterministic linux flow: the seeded bin/ tree uses the POSIX
+            # names, so without this the Windows host would hit the network
+            # and download the real pinned tools inside a unit test.
+            patch.object(dependency_manager, "get_platform", return_value="linux"),
+            patch.object(sys, "argv", ["dependency_manager.py", *argv]),
+            patch("sys.stdout", stdout),
+            *extra_patches,
+        ]
+        for patcher in patches:
+            patcher.start()
+        try:
+            rc = dependency_manager.main()
+        finally:
+            for patcher in reversed(patches):
+                patcher.stop()
+        return rc, stdout.getvalue()
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

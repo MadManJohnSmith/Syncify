@@ -18,12 +18,17 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { mockInvoke, resetMocks, defaultInvokeHandler } from '../setup'
-import type { Service, Account, ServiceStatus } from '@/api/types'
+import type { Service, Account, ServiceStatus, StoredCredentialKind } from '@/api/types'
 import {
   resolveAccountIdentity,
+  formatAccountLabel,
   isOpaqueIdentityString,
+  pickPrimaryAccount,
   orderedAccounts,
   NO_IDENTITY_LABEL,
+  describeCredentialState,
+  credentialStateIcon,
+  storedCredentialState,
   resetIdentityRefreshRunFlag,
 } from '@/composables/useAccountsStatus'
 import { useGlobalTasks } from '@/composables/useGlobalTasks'
@@ -39,6 +44,8 @@ const SECRET_LIKE = [
   'Bearer eyJhbGciOiJIUzI1NiJ9.payload.signature',
   'arl_0f1e2d3c4b5a69788796',
 ]
+
+const LONG_ID = '30834759201736548291038475610293847'
 
 function buildService(): Service[] {
   return [
@@ -148,7 +155,27 @@ beforeEach(() => {
   document.body.innerHTML = ''
 })
 
+describe('account snapshots and distinct account rows', () => {
+  it('keeps overlapping provider totals per account and shows partial snapshot time', async () => {
+    installBackend(buildAccounts([{ display_name: null, email: null }, { display_name: null, email: null }]), [
+      { ...buildStatus()[0], account_import_counts: [
+        { account_id: 100, collection: 'favorites', reported_total: 12, imported_total: 7, scanned_at: '2026-10-13 10:00:00', completeness: 'complete' },
+        { account_id: 101, collection: 'favorites', reported_total: 12, imported_total: 3, scanned_at: '2026-10-13 11:00:00', completeness: 'partial' },
+      ] },
+    ] as unknown as ServiceStatus[])
+    const wrapper = await mountAccounts()
+    expect(wrapper.text()).toContain('Reported favorites: 24')
+    expect(wrapper.text()).toContain('2026-10-13 11:00:00')
+    expect(wrapper.text()).toContain('stale')
+    expect(wrapper.find('[data-testid="account-row-100"]').text()).toContain('account 100')
+    expect(wrapper.find('[data-testid="account-row-101"]').text()).toContain('account 101')
+    expect(wrapper.find('[data-testid="account-count-100"]').text()).toContain('Imported favorites: 7')
+    wrapper.unmount()
+  })
+})
+
 describe('account identity resolution (pure helpers)', () => {
+
   it('never treats a browser session, cookie or token placeholder as identity', () => {
     for (const value of ['browser_session', 'browser session', 'cookies', 'cookie_jar', 'session_token', 'bearer']) {
       expect(isOpaqueIdentityString(value)).toBe(true)
@@ -162,9 +189,27 @@ describe('account identity resolution (pure helpers)', () => {
       expect(resolveAccountIdentity({ display_name: null, email: value }).label).toBe(NO_IDENTITY_LABEL)
     }
   })
+
+  it('drops the generic service fallback so the email stays the principal label', () => {
+    for (const value of ['Qobuz User', 'qobuz user', 'apple_music User', 'Apple Music User', 'SoundCloud User']) {
+      const identity = resolveAccountIdentity({ display_name: value, email: 'ana@example.com' })
+      expect(identity.label).toBe('ana@example.com')
+      expect(identity.displayName).toBeNull()
+      expect(identity.source).toBe('email')
+    }
+    // With nothing else on file the row must not pretend the provider default
+    // is a person: the explicit placeholder is shown instead.
+    expect(resolveAccountIdentity({ display_name: 'Qobuz User', email: null }).label).toBe(NO_IDENTITY_LABEL)
+    expect(resolveAccountIdentity({ display_name: 'apple_music User', email: null }).label).toBe(NO_IDENTITY_LABEL)
+    // A real name is untouched by this rule.
+    expect(resolveAccountIdentity({ display_name: 'Ana Sounds', email: 'ana@example.com' }).label).toBe(
+      'Ana Sounds (ana@example.com)',
+    )
+  })
 })
 
 describe('account ordering (ADR-0007 decision 16)', () => {
+
   it('keeps the same order when the active account changes: the order is stable with use', () => {
     const accounts = [
       { id: 1, display_name: 'Beta', email: null, is_active: true },
@@ -208,6 +253,7 @@ describe('AccountsView — identity cards', () => {
 })
 
 describe('SettingsServices — same identity function, no divergence', () => {
+
   it('shows the placeholder and no secret when the backend gives no identity', async () => {
     installBackend([
       {
@@ -229,6 +275,49 @@ describe('SettingsServices — same identity function, no divergence', () => {
     expect(html).not.toContain('sp_dc=1a2b3c4d5e6f7a8b9c0d')
     const row = wrapper.find('[data-testid="settings-account-row-100"]')
     expect(row.text()).toContain('Identity not provided')
+    wrapper.unmount()
+  })
+})
+
+function displayNameSecondary(): Partial<Account> {
+  return { display_name: 'Luis' }
+}
+
+describe('advanced settings modal keeps multi-account management', () => {
+  it('keeps add-account and account management inside the service settings modal', async () => {
+    installBackend()
+    const wrapper = await mountAccounts()
+
+    const card = wrapper.find('.service-card')
+    const gear = card.findAll('button').find(b => b.attributes('title') === 'Service settings')
+    expect(gear).toBeDefined()
+    await gear!.trigger('click')
+    await flushPromises()
+
+    // The settings modal is teleported to <body>, so it is queried on document.
+    const overlay = document.querySelector('.service-settings-overlay')
+    expect(overlay).not.toBeNull()
+
+    // The Account tab lists every linked account with the active one flagged.
+    const accountTab = Array.from(overlay!.querySelectorAll('button')).find(
+      b => b.textContent === 'Account',
+    )
+    expect(accountTab).toBeDefined()
+    ;(accountTab as HTMLButtonElement).click()
+    await flushPromises()
+
+    expect(overlay!.querySelectorAll('[data-testid^="settings-account-row-"]').length).toBe(2)
+    const row100 = overlay!.querySelector('[data-testid="settings-account-row-100"]')
+    expect(row100?.textContent).toContain('Ana Spotify (an•••@spotify.com)')
+    expect(row100?.textContent).toContain('Active')
+    const row101 = overlay!.querySelector('[data-testid="settings-account-row-101"]')
+    expect(row101?.textContent).toContain('Use this')
+
+    // Add account stays available from the modal (multi-account management).
+    const addAccountBtn = Array.from(overlay!.querySelectorAll('button')).find(
+      b => b.textContent?.includes('Add another account'),
+    )
+    expect(addAccountBtn).toBeDefined()
     wrapper.unmount()
   })
 })
@@ -299,6 +388,131 @@ describe('per-account re-sync inside the service settings modal', () => {
 })
 
 // ==============================================
+// STORED CREDENTIAL STATE (masked, secret-free)
+// ==============================================
+
+describe('masked stored-credential state (helpers)', () => {
+
+  it('describes an OAuth session as auto-renewable only when it really is', () => {
+    const base = {
+      id: 5,
+      display_name: 'Spotify User',
+      email: 'ana@spotify.com',
+      is_active: true,
+    }
+    expect(
+      describeCredentialState({
+        ...base,
+        credential_state: {
+          kind: 'oauth',
+          has_password: false,
+          has_cookie: false,
+          has_token: true,
+          has_credential: true,
+          auto_refreshable: true,
+        },
+      }),
+    ).toContain('renews automatically')
+    expect(
+      describeCredentialState({
+        ...base,
+        credential_state: {
+          kind: 'oauth',
+          has_password: false,
+          has_cookie: false,
+          has_token: true,
+          has_credential: true,
+          auto_refreshable: false,
+        },
+      }),
+    ).not.toContain('renews automatically')
+  })
+})
+
+describe('accounts card — masked credential state', () => {
+  function credentialKind(kind: StoredCredentialKind, hasPassword = false) {
+    return {
+      kind,
+      has_password: hasPassword,
+      has_cookie: kind === 'cookie',
+      has_token: true,
+      has_credential: true,
+      auto_refreshable: kind === 'oauth' ? true : false,
+    }
+  }
+
+  it('shows a cookie-only imported account as browser-session, not as a password', async () => {
+    const accounts = [
+      {
+        id: 700,
+        service_id: 2,
+        service_name: 'qobuz',
+        display_name: 'Qobuz User',
+        email: null,
+        is_active: true,
+        last_synced: null,
+        created_at: null,
+        credentials_invalid: false,
+        credential_state: credentialKind('cookie'),
+      },
+    ]
+    installBackend(accounts, [
+      {
+        name: 'qobuz',
+        connected: true,
+        credentials_invalid: false,
+        library_count: 3,
+        favorites_count: 1,
+        playlists_count: 0,
+        last_synced: '2026-10-01T10:00:00Z',
+        account_email: null,
+        invalid_reason: null,
+        last_auth_error: null,
+      },
+    ], [
+      { id: 1, name: 'spotify', supports_download: 1, max_quality: '320kbps' },
+      { id: 2, name: 'qobuz', supports_download: 1, max_quality: 'hires' },
+    ])
+    const wrapper = await mountAccounts()
+
+    const row = wrapper.find('[data-testid="account-row-700"]')
+    const state = row.find('[data-testid="account-credential-state-700"]')
+    expect(state.exists()).toBe(true)
+    expect(state.text()).toContain('cookie')
+    expect(state.text().toLowerCase()).not.toContain('password')
+    wrapper.unmount()
+  })
+})
+
+
+describe('active-account UI', () => {
+  it('orders rows by label, not by active state, and marks exactly one row active', async () => {
+    // ADR-0007 decision 16: the order is alphabetical and does not change with
+    // use — the ACTIVE account here sorts LAST, after the secondary one.
+    installBackend(
+      buildAccounts([
+        { display_name: 'Zulu Zot', is_active: true },
+        { display_name: 'Ana Primera', is_active: false },
+      ]),
+    )
+    const wrapper = await mountAccounts()
+
+    const rows = wrapper.findAll('[data-testid^="account-row-"]')
+    expect(rows.map(r => r.attributes('data-testid'))).toEqual([
+      'account-row-101',
+      'account-row-100',
+    ])
+    expect(rows[0].attributes('data-active')).toBe('false')
+    expect(rows[1].attributes('data-active')).toBe('true')
+    // Only ONE row is marked active.
+    expect(rows.filter(r => r.text().includes('Active')).length).toBe(1)
+    wrapper.unmount()
+  })
+})
+
+
+
+// ==============================================
 // AUTOMATIC IDENTITY REFRESH (once per session)
 // ==============================================
 
@@ -326,14 +540,105 @@ describe('automatic account identity refresh', () => {
     await flushPromises()
 
     expect(calls.filter(c => c === 'refresh_account_identities')).toHaveLength(1)
+    // Automatic task: the header bar follows only user-started work (BP-05);
+    // the bottom panel may still show it.
     expect(globalTasks.tasks.value.get('identity-accounts')?.origin).toBe('auto')
+    // Something was filled in: the view refetched the accounts to repaint.
     expect(calls.filter(c => c === 'get_accounts').length).toBeGreaterThanOrEqual(2)
     wrapper.unmount()
 
+    // Navigating away and back must not repeat the provider round-trips.
     const wrapper2 = await mountAccounts()
     await flushPromises()
     await flushPromises()
     expect(calls.filter(c => c === 'refresh_account_identities')).toHaveLength(1)
     wrapper2.unmount()
+  })
+})
+
+// ==============================================
+// ACCOUNT RENAME (user-chosen name, protected)
+// ==============================================
+
+describe('account rename inside the service settings modal', () => {
+  /** Opens the service settings modal of the first card and switches to "Account". */
+  async function openSettingsAccountTab(wrapper: VueWrapper): Promise<Element> {
+    const card = wrapper.find('.service-card')
+    const gear = card.findAll('button').find(b => b.attributes('title') === 'Service settings')
+    await gear!.trigger('click')
+    await flushPromises()
+    const overlay = document.querySelector('.service-settings-overlay')
+    expect(overlay).not.toBeNull()
+    const accountTab = Array.from(overlay!.querySelectorAll('button')).find(
+      b => b.textContent === 'Account',
+    )
+    expect(accountTab).toBeDefined()
+    ;(accountTab as HTMLButtonElement).click()
+    await flushPromises()
+    return overlay as Element
+  }
+
+  function installRenameBackend(calls: Array<[string, Record<string, unknown> | undefined]>) {
+    mockInvoke((command, args) => {
+      calls.push([command, args])
+      if (command === 'get_services') return buildService()
+      if (command === 'get_accounts') return buildAccounts()
+      if (command === 'get_service_statuses') return buildStatus()
+      if (command === 'get_service_preferences') return []
+      if (command === 'get_service_sync_settings') return []
+      if (command === 'get_download_settings') return {}
+      if (command === 'set_account_display_name') return null
+      return defaultInvokeHandler(command)
+    })
+  }
+
+  it('sends the trimmed custom name and refreshes the accounts', async () => {
+    const calls: Array<[string, Record<string, unknown> | undefined]> = []
+    installRenameBackend(calls)
+    const wrapper = await mountAccounts()
+    const overlay = await openSettingsAccountTab(wrapper)
+
+    const renameBtn = overlay.querySelector('[data-testid="account-rename-101"]')
+    expect(renameBtn).not.toBeNull()
+    ;(renameBtn as HTMLButtonElement).click()
+    await flushPromises()
+
+    const input = overlay.querySelector('[data-testid="account-rename-input-101"]') as HTMLInputElement
+    expect(input).not.toBeNull()
+    expect(input.value).toBe('Luis Spotify')
+    input.value = '  Casa Luis  '
+    input.dispatchEvent(new Event('input'))
+    await flushPromises()
+    ;(overlay.querySelector('[data-testid="account-rename-save-101"]') as HTMLButtonElement).click()
+    await flushPromises()
+
+    expect(calls.find(([c]) => c === 'set_account_display_name')?.[1]).toMatchObject({
+      accountId: 101,
+      name: 'Casa Luis',
+    })
+    // The row left edit mode (the list was refetched to show the saved name).
+    expect(overlay.querySelector('[data-testid="account-rename-input-101"]')).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('rejects an empty name without calling the backend', async () => {
+    const calls: Array<[string, Record<string, unknown> | undefined]> = []
+    installRenameBackend(calls)
+    const wrapper = await mountAccounts()
+    const overlay = await openSettingsAccountTab(wrapper)
+
+    ;(overlay.querySelector('[data-testid="account-rename-101"]') as HTMLButtonElement).click()
+    await flushPromises()
+    const input = overlay.querySelector('[data-testid="account-rename-input-101"]') as HTMLInputElement
+    input.value = '   '
+    input.dispatchEvent(new Event('input'))
+    await flushPromises()
+    ;(overlay.querySelector('[data-testid="account-rename-save-101"]') as HTMLButtonElement).click()
+    await flushPromises()
+
+    expect(calls.filter(([c]) => c === 'set_account_display_name')).toHaveLength(0)
+    // The row stays in edit mode so the user can fix the name.
+    expect(overlay.querySelector('[data-testid="account-rename-input-101"]')).not.toBeNull()
+    wrapper.unmount()
   })
 })

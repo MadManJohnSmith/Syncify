@@ -7,6 +7,8 @@
 //!   que dos formas del mismo código no cuentan como cambio);
 //! - fusión manual y registro de lo movido;
 //! - deshacer todo o nada: con cambios posteriores no restaura nada;
+//! - el filtro `duplicates` de `query_library` y el contador del chip leen
+//!   los mismos clústeres que la vista.
 //!
 //! Todo corre sobre SQLite `:memory:` recién migrado, sin red y sin tocar
 //! datos personales.
@@ -15,6 +17,9 @@ use std::sync::Arc;
 
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
+use syncify_tauri_lib::commands::library_query::{
+    query_library, query_library_counts, DuplicatesFilter, LibraryQuery,
+};
 use syncify_tauri_lib::commands::track_duplicates::{
     get_duplicate_clusters, get_duplicate_diff, get_track_duplicate_clusters,
     get_track_duplicate_diff, get_track_merge_undo_blockers, get_track_merges,
@@ -435,4 +440,72 @@ async fn deshacer_no_fuerza_cambios_posteriores_y_no_restaura_nada() {
         .await
         .unwrap();
     assert_eq!(status, "applied", "el registro no se marca deshecho");
+}
+
+#[tokio::test]
+async fn filtro_y_contador_de_duplicados_leen_los_mismos_clusteres() {
+    let fixture = seed().await;
+
+    let groups = get_duplicate_clusters(&fixture.pool).await.unwrap();
+    let mut members: Vec<i64> = groups
+        .iter()
+        .flat_map(|group| group.tracks.iter().map(|track| track.id))
+        .collect();
+    members.sort_unstable();
+
+    let only = query_library(
+        &fixture.pool,
+        LibraryQuery {
+            duplicates: Some(DuplicatesFilter::Only),
+            limit: Some(200),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("filtro only activo");
+    let mut filtered: Vec<i64> = only.tracks.iter().map(|track| track.id).collect();
+    filtered.sort_unstable();
+    assert_eq!(filtered, members, "mismo conjunto que la vista");
+    assert_eq!(only.total, 3);
+    assert_eq!(
+        query_library_counts(
+            &fixture.pool,
+            LibraryQuery {
+                duplicates: Some(DuplicatesFilter::Only),
+                limit: Some(200),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .duplicates,
+        3
+    );
+
+    let exclude = query_library(
+        &fixture.pool,
+        LibraryQuery {
+            duplicates: Some(DuplicatesFilter::Exclude),
+            limit: Some(200),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("filtro exclude activo");
+    let excluded: Vec<i64> = exclude.tracks.iter().map(|track| track.id).collect();
+    assert_eq!(excluded, vec![fixture.d], "solo la pista sin clave fuerte");
+    assert_eq!(
+        query_library_counts(
+            &fixture.pool,
+            LibraryQuery {
+                duplicates: Some(DuplicatesFilter::Exclude),
+                limit: Some(200),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .duplicates,
+        3
+    );
 }

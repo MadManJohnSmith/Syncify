@@ -3,7 +3,10 @@
 //! Validates:
 //! 1. Abandoned staging files within legitimate staging root are successfully purged.
 //! 2. Path traversal attempts with parent components (`..`) are rejected and external files remain untouched.
-//! 3. Symlink traversal pointing outside staging directory is detected and rejected.
+//! 3. Arbitrary absolute paths outside staging root are rejected and external files remain untouched.
+//! 4. Empty or whitespace-only paths are rejected with structured error.
+//! 5. Directory paths (including staging root itself) cannot be removed.
+//! 6. Symlink traversal pointing outside staging directory is detected and rejected.
 
 use sqlx::sqlite::SqlitePoolOptions;
 use std::fs;
@@ -98,6 +101,68 @@ async fn test_staging_purge_rejects_parent_directory_traversal() {
     assert!(
         outside_file.exists(),
         "External file outside staging must remain intact on disk"
+    );
+}
+
+#[tokio::test]
+async fn test_staging_purge_rejects_arbitrary_outside_path() {
+    let temp_root = TempDir::new().expect("Failed to create temp root");
+    let base_dir = temp_root.path().join("music");
+    fs::create_dir_all(&base_dir).unwrap();
+
+    // Sensitive external file in a completely separate directory
+    let outside_dir = TempDir::new().expect("Failed to create outside dir");
+    let sensitive_file = outside_dir.path().join("id_rsa_secret.pem");
+    fs::write(&sensitive_file, b"SUPER_SECRET_KEY").unwrap();
+    assert!(sensitive_file.exists());
+
+    let pool = setup_test_db(&base_dir).await;
+
+    let err = perform_repair_integrity_issues(
+        &pool,
+        Some(vec![sensitive_file.to_string_lossy().to_string()]),
+    )
+    .await
+    .expect_err("Arbitrary path outside staging must be rejected");
+
+    assert!(
+        err.contains("Path traversal attempt detected"),
+        "Error message must indicate traversal detection: {}",
+        err
+    );
+    assert!(
+        sensitive_file.exists(),
+        "External sensitive file must remain completely untouched on disk"
+    );
+}
+
+#[tokio::test]
+async fn test_staging_purge_cannot_delete_staging_directory_itself() {
+    let temp_root = TempDir::new().expect("Failed to create temp root");
+    let base_dir = temp_root.path().join("music");
+    fs::create_dir_all(&base_dir).unwrap();
+
+    let staging_dir = base_dir.join(".staging");
+    fs::create_dir_all(&staging_dir).unwrap();
+    assert!(staging_dir.exists());
+
+    let pool = setup_test_db(&base_dir).await;
+
+    let err = perform_repair_integrity_issues(
+        &pool,
+        Some(vec![staging_dir.to_string_lossy().to_string()]),
+    )
+    .await
+    .expect_err("Attempt to purge staging directory itself must be rejected");
+
+    assert!(
+        err.contains("Path traversal attempt detected"),
+        "Error message must indicate rejection: {}",
+        err
+    );
+    assert!(
+        staging_dir.exists(),
+        "Staging directory itself must NOT be deleted"
     );
 }
 

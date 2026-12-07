@@ -86,6 +86,36 @@ describe('M01 favorite albums in the transfer wizard', () => {
     vi.clearAllMocks()
   })
 
+  it('starts the job with the selected collections on the wire', async () => {
+    const calls: InvokeCalls = []
+    backend(calls)
+    const wrapper = await mountView()
+
+    await wrapper.find('[data-service-id="spotify"]').trigger('click')
+    await clickNext(wrapper) // -> content
+    await selectContent(wrapper, 'Favorite Albums')
+    await clickNext(wrapper) // -> destinations
+    await wrapper.find('[data-service-id="qobuz"]').trigger('click')
+    await flushPromises()
+    // Qobuz declares albums: no capability conflict on the destination step.
+    expect(wrapper.find('[data-testid="capability-conflict"]').exists()).toBe(false)
+    await clickNext(wrapper) // -> review (preview runs)
+    expect(wrapper.find('[data-testid="preview-description"]').exists()).toBe(true)
+    await clickNext(wrapper) // -> transfer step
+    expect(wrapper.find('[data-testid="start-transfer-btn"]').exists()).toBe(true)
+
+    await wrapper.find('[data-testid="start-transfer-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="confirm-transfer"]').setValue(true)
+    await wrapper.find('[data-testid="start-transfer-btn"]').trigger('click')
+    await flushPromises()
+
+    const call = calls.find(c => c.cmd === 'start_migration')
+    expect(call, 'start_migration should have been invoked').toBeTruthy()
+    expect((call!.args as { collections?: string[] }).collections).toEqual(['tracks', 'albums'])
+    wrapper.unmount()
+  })
+
   it('never sends playlists without the track read that feeds them', async () => {
     const calls: InvokeCalls = []
     backend(calls)

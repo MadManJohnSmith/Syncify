@@ -25,8 +25,10 @@ the canonical 11-glob contract is asserted as data, never as YAML.
 
 import fnmatch
 import os
+import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -35,6 +37,22 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 SCRIPT = REPO_ROOT / "scripts" / "ci" / "assemble_raw.sh"
 EXCLUSIONS = REPO_ROOT / "scripts" / "ci" / "exclusions.txt"
 TRIPLE = "x86_64-unknown-linux-gnu"
+
+# El contrato congelado de SEC-011: las 11 globs, en el orden del fichero.
+# Los dos adaptadores (Linux y Windows) consumen este dato, no una copia.
+CANONICAL_EXCLUSIONS = [
+    ".*",
+    "*.json",
+    "*.cache",
+    "*.pyc",
+    "__pycache__",
+    "*.log",
+    "*.tmp",
+    "*.db",
+    "*.key",
+    "credentials*",
+    ".env*",
+]
 
 SENSITIVE_SAMPLES = [
     ".gui_credentials_cache.json",
@@ -156,6 +174,10 @@ class AssembleRawBehaviorTests(unittest.TestCase):
     def raw(self) -> Path:
         return self.root / "dist" / "linux" / "Syncify-Linux-Raw"
 
+    @property
+    def tarball(self) -> Path:
+        return self.root / "dist" / "linux" / "Syncify-Linux-x86_64.tar.gz"
+
     def _output_names(self):
         return {p.relative_to(self.raw).as_posix() for p in self.raw.rglob("*")}
 
@@ -189,6 +211,72 @@ class AssembleRawBehaviorTests(unittest.TestCase):
         for legit in LEGITIMATE_FILES:
             self.assertIn(f"scripts/{legit}", names, f"legit file lost: {legit}")
 
+    def test_layout_binary_bin_and_python(self):
+        proc = self._run()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        names = self._output_names()
+        self.assertIn("syncify", names)
+        for tool in ("ffmpeg", "ffprobe", "fpcalc"):
+            self.assertIn(f"bin/{tool}", names)
+        self.assertIn("python/bin/python3", names)
+        self.assertIn("python/lib/python3.11/site.py", names)
+
+    # ═══════════════════════════════════════════════════════
+    # Tarball
+    # ═══════════════════════════════════════════════════════
+
+    def test_tarball_contains_clean_tree_with_expected_layout(self):
+        proc = self._run()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(self.tarball.is_file())
+
+        with tarfile.open(self.tarball, "r:gz") as tf:
+            members = tf.getnames()
+        self.assertTrue(members)
+        for member in members:
+            self.assertTrue(
+                member == "Syncify-Linux-Raw" or member.startswith("Syncify-Linux-Raw/"),
+                f"member outside the raw root: {member}",
+            )
+        flat = {
+            m.removeprefix("Syncify-Linux-Raw").removeprefix("/").rstrip("/")
+            for m in members
+        }
+        for must in (
+            "syncify",
+            "bin/ffmpeg",
+            "python/bin/python3",
+            "scripts/auth_bridge.py",
+            "scripts/services/qobuz_service.py",
+        ):
+            self.assertIn(must, flat, f"missing from tarball: {must}")
+        for junk in ("scripts/bridge.pyc", "scripts/credentials.json", "scripts/.env"):
+            self.assertNotIn(junk, flat, f"garbage in tarball: {junk}")
+
+    # ═══════════════════════════════════════════════════════
+    # La fuente unica: dato congelado y comportamiento
+    # ═══════════════════════════════════════════════════════
+
+    # ═══════════════════════════════════════════════════════
+    # Caminos de fallo: validacion ANTES de crear el arbol
+    # ═══════════════════════════════════════════════════════
+
+    def test_missing_binary_aborts_without_creating_output(self):
+        (self.root / "target" / "release" / "syncify-tauri").unlink()
+        proc = self._run()
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("::error::", proc.stdout)
+        self.assertIn("syncify-tauri", proc.stdout)
+        self.assertFalse((self.root / "dist").exists(), "output tree created despite failed validation")
+
+    def test_rerun_over_stale_output_is_idempotent(self):
+        proc = self._run()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        # Basura del build anterior en el arbol de salida: el rerun la pisa.
+        _write(self.raw / "scripts" / "stale_junk.pyc", b"stale")
+        proc = self._run()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertNotIn("scripts/stale_junk.pyc", self._output_names())
 
 
 if __name__ == "__main__":

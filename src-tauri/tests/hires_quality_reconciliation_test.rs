@@ -12,6 +12,10 @@ use std::io::Write;
 use std::path::Path;
 use std::process::Command;
 use syncify_core_domain::quality::QualityDecisionKind;
+use syncify_tauri_lib::download::audio_inspector::{
+    classify_physical_audio_quality, enforce_post_download_quality_gate,
+    inspect_physical_audio_file,
+};
 use syncify_tauri_lib::download::orchestrator::DownloadOrchestrator;
 use syncify_tauri_lib::download::progress::DownloadResult;
 use syncify_tauri_lib::download::DownloadRequest;
@@ -59,6 +63,77 @@ fn create_synthetic_flac(path: &Path, sample_rate: u32, bit_depth: u8) {
 
     let mut file = File::create(path).expect("Failed to create synthetic flac file");
     file.write_all(&data).expect("Failed to write flac data");
+}
+
+#[test]
+fn test_classify_physical_audio_quality_matrix() {
+    // 16-bit / 44.1kHz FLAC -> strictly lossless, never hires
+    assert_eq!(
+        classify_physical_audio_quality(16, 44100, "FLAC"),
+        "lossless"
+    );
+    // 16-bit / 48kHz FLAC -> strictly lossless, never hires
+    assert_eq!(
+        classify_physical_audio_quality(16, 48000, "FLAC"),
+        "lossless"
+    );
+
+    // 24-bit / 44.1kHz FLAC -> hires (bit_depth > 16)
+    assert_eq!(classify_physical_audio_quality(24, 44100, "FLAC"), "hires");
+    // 24-bit / 48kHz FLAC -> hires (bit_depth > 16)
+    assert_eq!(classify_physical_audio_quality(24, 48000, "FLAC"), "hires");
+    // 24-bit / 96kHz FLAC -> hires (bit_depth > 16 && sample_rate > 48000)
+    assert_eq!(classify_physical_audio_quality(24, 96000, "FLAC"), "hires");
+    // 24-bit / 192kHz FLAC -> hires
+    assert_eq!(classify_physical_audio_quality(24, 192000, "FLAC"), "hires");
+    // 16-bit / 96kHz FLAC -> hires (sample_rate > 48000)
+    assert_eq!(classify_physical_audio_quality(16, 96000, "FLAC"), "hires");
+
+    // Lossy codecs always classify as lossy regardless of sample rate
+    assert_eq!(classify_physical_audio_quality(16, 44100, "AAC"), "lossy");
+    assert_eq!(classify_physical_audio_quality(16, 44100, "MP3"), "lossy");
+    assert_eq!(classify_physical_audio_quality(16, 48000, "OGG"), "lossy");
+}
+
+#[test]
+fn test_enforce_post_download_quality_gate_behavior() {
+    // Rejects 'hires' when physical reality is 16/44.1
+    let tier_16_44 = enforce_post_download_quality_gate(Some("hires"), 16, 44100, "FLAC");
+    assert_eq!(tier_16_44, "lossless");
+
+    // Rejects 'hires' when physical reality is 16/48
+    let tier_16_48 = enforce_post_download_quality_gate(Some("hires"), 16, 48000, "FLAC");
+    assert_eq!(tier_16_48, "lossless");
+
+    // Conserves 'hires' when physical reality is legitimately 24/96
+    let tier_24_96 = enforce_post_download_quality_gate(Some("hires"), 24, 96000, "FLAC");
+    assert_eq!(tier_24_96, "hires");
+
+    // Conserves 'hires' when physical reality is 24/44.1
+    let tier_24_44 = enforce_post_download_quality_gate(Some("hires"), 24, 44100, "FLAC");
+    assert_eq!(tier_24_44, "hires");
+}
+
+#[test]
+fn test_audio_inspector_synthetic_streaminfo_detection() {
+    let temp_dir = TempDir::new().unwrap();
+    let flac_16_path = temp_dir.path().join("track_16_44.flac");
+    let flac_24_path = temp_dir.path().join("track_24_96.flac");
+
+    create_synthetic_flac(&flac_16_path, 44100, 16);
+    create_synthetic_flac(&flac_24_path, 96000, 24);
+
+    let insp_16 = inspect_physical_audio_file(&flac_16_path).expect("Must inspect 16/44 FLAC");
+    assert_eq!(insp_16.bit_depth, 16);
+    assert_eq!(insp_16.sample_rate, 44100);
+    assert_eq!(insp_16.canonical_quality(), "lossless");
+    assert!(!insp_16.is_hires());
+
+    let insp_24 = inspect_physical_audio_file(&flac_24_path).expect("Must inspect 24/96 FLAC");
+    assert_eq!(insp_24.bit_depth, 24);
+    assert_eq!(insp_24.sample_rate, 96000);
+    assert_eq!(insp_24.canonical_quality(), "hires");
+    assert!(insp_24.is_hires());
 }
 
 #[test]

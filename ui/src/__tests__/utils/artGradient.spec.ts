@@ -7,6 +7,7 @@
  * selección y caché del mosaico de portadas de una playlist.
  */
 import { describe, it, expect } from 'vitest';
+import { getArtGradient } from '@/utils/artGradient';
 import {
     aggregatePlaylists,
     buildPlaylistMosaic,
@@ -14,6 +15,7 @@ import {
     type PlaylistMosaicCache,
 } from '@/utils/playlistCatalog';
 import type { Playlist } from '@/api/types';
+
 
 describe('buildPlaylistMosaic', () => {
     it('toma hasta cuatro portadas distintas en orden y omite huecos y duplicados', () => {
@@ -38,6 +40,7 @@ describe('buildPlaylistMosaic', () => {
 });
 
 describe('reconcilePlaylistMosaic', () => {
+
     it('invalida el mosaico al añadir o quitar una ocurrencia', () => {
         const cache: PlaylistMosaicCache = new Map();
         const original = [{ id: 1, position: 1, cover_art_url: 'https://cdn.test/a.jpg' }];
@@ -56,6 +59,21 @@ describe('reconcilePlaylistMosaic', () => {
         const removed = reconcilePlaylistMosaic(cache, 10, [original[0]]);
         expect(removed).toEqual([{ src: 'https://cdn.test/a.jpg', itemId: 1 }]);
         expect(removed).not.toBe(added);
+    });
+
+    it('invalida el mosaico al reordenar las ocurrencias', () => {
+        const cache: PlaylistMosaicCache = new Map();
+        const a = { id: 1, position: 1, cover_art_url: 'https://cdn.test/a.jpg' };
+        const b = { id: 2, position: 2, cover_art_url: 'https://cdn.test/b.jpg' };
+        reconcilePlaylistMosaic(cache, 10, [a, b]);
+
+        expect(reconcilePlaylistMosaic(cache, 10, [
+            { ...b, position: 1 },
+            { ...a, position: 2 },
+        ])).toEqual([
+            { src: 'https://cdn.test/b.jpg', itemId: 2 },
+            { src: 'https://cdn.test/a.jpg', itemId: 1 },
+        ]);
     });
 });
 

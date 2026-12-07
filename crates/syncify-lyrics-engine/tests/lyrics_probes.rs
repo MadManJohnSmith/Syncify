@@ -182,6 +182,34 @@ async fn musixmatch_without_credential_uses_automatic_token() {
     );
 }
 
+#[tokio::test]
+async fn musixmatch_http_error_is_source_down() {
+    let search = serve_once("500 Internal Server Error", "{}").await;
+    let probe = test_client()
+        .probe_source_with_credential(
+            "musixmatch_plain",
+            Some("configured-usertoken"),
+            &endpoints(
+                "http://127.0.0.1:1/get_access_token",
+                "http://127.0.0.1:1/token.get",
+                &search,
+            ),
+        )
+        .await
+        .expect("declared probe");
+    assert_eq!(probe.status, LyricsSourceProbeStatus::SourceUnavailable);
+    assert!(probe.detail.expect("detail").contains("500"));
+}
+
+#[tokio::test]
+async fn unknown_source_declares_no_probe() {
+    let error = test_client()
+        .probe_source_with_credential("lrclib_synced", None, &unreachable_endpoints())
+        .await
+        .expect_err("sources without credential declare no probe");
+    assert!(error.to_string().contains("lrclib_synced"), "{error}");
+}
+
 #[test]
 fn stored_credential_wins_and_environment_is_the_fallback() {
     const ENV_VAR: &str = "SYNCIFY_TEST_LYRICS_PROBE_FALLBACK";

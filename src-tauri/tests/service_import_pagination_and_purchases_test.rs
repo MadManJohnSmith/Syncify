@@ -368,3 +368,42 @@ async fn test_qobuz_purchases_import_persists_is_purchased() {
     .unwrap();
     assert_eq!(sources_count, 2);
 }
+
+// --- Identidad Qobuz: `user/get` con el token guardado ---
+
+/// El refresco de identidad lee `user/get` con el token del puente. El
+/// endpoint no documenta su forma para sesiones de solo token, así que el
+/// parseo es defensivo: cada campo por separado y opcional.
+#[tokio::test]
+async fn test_qobuz_user_profile_parses_identity_fields() {
+    let (mock_url, _requests) = spawn_mock_server(|_target: &str| {
+        (
+            200,
+            serde_json::json!({
+                "user": {
+                    "id": 123,
+                    "login": "ana@example.com",
+                    "email": "Ana@Example.com",
+                    "display_name": "Ana S."
+                }
+            })
+            .to_string(),
+        )
+    })
+    .await;
+
+    let client = QobuzClient::new_with_token(
+        "mock_app_id".into(),
+        "mock_app_secret".into(),
+        "mock_user_token".into(),
+    )
+    .with_base_url(mock_url);
+
+    let identity = client
+        .get_user_profile()
+        .await
+        .expect("user/get must parse");
+    assert_eq!(identity.login.as_deref(), Some("ana@example.com"));
+    assert_eq!(identity.email.as_deref(), Some("Ana@Example.com"));
+    assert_eq!(identity.display_name.as_deref(), Some("Ana S."));
+}

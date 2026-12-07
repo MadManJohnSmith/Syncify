@@ -154,6 +154,47 @@ async fn anadir_la_misma_pista_otra_vez_ya_crea_una_ocurrencia() {
     );
 }
 
+/// #367: un import 0-based (Apple Music escribe el índice de la relación) deja
+/// `0..n-1`; el alta debe conservar esa base y añadir al final.
+#[tokio::test]
+async fn el_alta_recompacta_una_playlist_importada_0_based() {
+    let pool = migrated_pool().await;
+    let account_id = seed_account(&pool).await;
+    let playlist_id = seed_playlist(&pool, account_id, "Apple Music").await;
+    let track_a = seed_track(&pool, "Imported A").await;
+    let track_b = seed_track(&pool, "Imported B").await;
+    let track_c = seed_track(&pool, "Imported C").await;
+    let track_d = seed_track(&pool, "Added D").await;
+
+    for (position, track_id) in [track_a, track_b, track_c].iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES (?, ?, ?)",
+        )
+        .bind(playlist_id)
+        .bind(track_id)
+        .bind(position as i64)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    let app = test_state(pool.clone());
+    let state: State<'_, AppState> = app.state::<AppState>();
+    add_to_playlist(state, playlist_id, vec![track_d])
+        .await
+        .expect("el alta debe funcionar sobre una playlist 0-based");
+
+    let rows = occurrences(&pool, playlist_id).await;
+    assert_eq!(
+        rows.iter()
+            .map(|(_, track, position)| (*track, *position))
+            .collect::<Vec<_>>(),
+        vec![(track_a, 0), (track_b, 1), (track_c, 2), (track_d, 3)],
+        "el alta conserva posiciones canónicas 0..n-1 y deja la nueva al final"
+    );
+    assert_eq!(track_count(&pool, playlist_id).await, 4);
+}
+
 /// #367: si una pista del lote no existe, la transacción entera se revierte:
 /// no quedan ocurrencias parciales ni un `track_count` adelantado.
 #[tokio::test]
@@ -311,5 +352,69 @@ async fn el_reorden_parcial_se_rechaza_sin_tocar_la_playlist() {
         occurrences(&pool, playlist_id).await,
         before,
         "el rechazo no puede dejar la playlist a medias"
+    );
+}
+
+/// PL08 (#161): `new_position` es el destino 0..n-1, no una clave libre: duplicarla o
+/// salirse del rango se rechaza antes de escribir.
+#[tokio::test]
+async fn el_reorden_rechaza_posiciones_duplicadas_o_fuera_de_rango() {
+    let pool = migrated_pool().await;
+    let account_id = seed_account(&pool).await;
+    let playlist_id = seed_playlist(&pool, account_id, "Posiciones").await;
+    let track_a = seed_track(&pool, "Track A").await;
+    let track_b = seed_track(&pool, "Track B").await;
+    seed_occurrences(&pool, playlist_id, &[track_a, track_b]).await;
+    let before = occurrences(&pool, playlist_id).await;
+
+    let app = test_state(pool.clone());
+    let state: State<'_, AppState> = app.state::<AppState>();
+
+    let duplicated = reorder_playlist_tracks(
+        state.clone(),
+        playlist_id,
+        vec![
+            PlaylistTrackPosition {
+                track_id: track_a,
+                new_position: 0,
+            },
+            PlaylistTrackPosition {
+                track_id: track_b,
+                new_position: 0,
+            },
+        ],
+    )
+    .await
+    .expect_err("new_position duplicada debe rechazarse");
+    assert!(
+        duplicated.contains("duplicated"),
+        "error inesperado: {duplicated}"
+    );
+
+    let out_of_range = reorder_playlist_tracks(
+        state,
+        playlist_id,
+        vec![
+            PlaylistTrackPosition {
+                track_id: track_a,
+                new_position: 0,
+            },
+            PlaylistTrackPosition {
+                track_id: track_b,
+                new_position: 2,
+            },
+        ],
+    )
+    .await
+    .expect_err("new_position fuera de rango debe rechazarse");
+    assert!(
+        out_of_range.contains("out of range"),
+        "error inesperado: {out_of_range}"
+    );
+
+    assert_eq!(
+        occurrences(&pool, playlist_id).await,
+        before,
+        "ningún rechazo puede escribir posiciones"
     );
 }

@@ -1,9 +1,18 @@
-//! Integration tests for S123A & FS-05: fallback de identidad entre servicios.
+//! Integration tests for S123A & FS-05: Multi-Service Fallback & Quality Floor Policy
 //!
 //! Tests:
-//! 1. Qobuz 404 + ISRC exacto en Tidal: descarga Tidal.
-//! 2. Qobuz 404 + solo titulo/artista: no descarga (AmbiguousSource).
-//! 3. FS-05: Suelo mínimo estricto de 320 kbps (nunca descender por debajo de 320).
+//! 1. Qobuz exacto disponible: no intenta Tidal.
+//! 2. Qobuz 404 + ISRC exacto en Tidal: descarga Tidal.
+//! 3. Qobuz 404 + MB Recording ID Tidal: descarga Tidal.
+//! 4. Qobuz 404 + solo titulo/artista: no descarga (AmbiguousSource).
+//! 5. Qobuz 401/403: RequiresAuth, no Tidal.
+//! 6. Qobuz 404 + Tidal de calidad inferior + strict: RejectedQuality.
+//! 7. Qobuz 404 + varios candidatos Tidal: AmbiguousSource.
+//! 8. Provenance original/effective preservado.
+//! 9. No hay busqueda ISRC mientras la fuente original siga disponible.
+//! 10. FS-05: Prioridad de calidad entre servicios antes de degradar a lossy 320 kbps.
+//! 11. FS-05: Suelo mínimo estricto de 320 kbps (nunca descender por debajo de 320).
+//! 12. FS-05: Fallback bidireccional Tidal -> Qobuz.
 
 use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
 use syncify_core_domain::quality::QualityPolicy;
@@ -98,6 +107,56 @@ async fn test_2_qobuz_404_exact_isrc_in_tidal_downloads_tidal() {
 }
 
 #[tokio::test]
+async fn test_3_qobuz_404_musicbrainz_recording_id_resolves_tidal() {
+    let db = create_test_db().await;
+    let orchestrator = DownloadOrchestrator::new().with_db(db.clone());
+
+    let mb_rid = "mb-rec-uuid-12345";
+
+    // Setup track with MusicBrainz ID and corresponding Tidal track source in DB
+    let _artist_id: i64 =
+        sqlx::query_scalar("INSERT INTO artists (name) VALUES ('MB Artist') RETURNING id")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    let album_id: i64 =
+        sqlx::query_scalar("INSERT INTO albums (title) VALUES ('MB Album') RETURNING id")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    let track_id: i64 = sqlx::query_scalar("INSERT INTO tracks (title, album_id, musicbrainz_id) VALUES ('MB Track', ?, ?) RETURNING id")
+        .bind(album_id).bind(mb_rid).fetch_one(&db).await.unwrap();
+
+    sqlx::query("INSERT INTO track_sources (track_id, service_id, service_track_id, format, bit_depth, sample_rate, available) VALUES (?, 3, '777888', 'FLAC', 24, 96000, 1)")
+        .bind(track_id).execute(&db).await.unwrap();
+
+    let req = DownloadRequest {
+        item_id: "test_mb_rec".to_string(),
+        isrc: None, // No ISRC
+        musicbrainz_recording_id: Some(mb_rid.to_string()),
+        service_name: Some("qobuz".to_string()),
+        service_track_id: Some("999404".to_string()),
+        track_name: "MB Track".to_string(),
+        artist_name: "MB Artist".to_string(),
+        album_name: "MB Album".to_string(),
+        duration_ms: 240000,
+        quality: "HI_RES_LOSSLESS".to_string(),
+        allow_fallback: true,
+        ..Default::default()
+    };
+
+    let matched = orchestrator
+        .resolve_edition_identity_fallback(&req)
+        .await
+        .expect("Must resolve via MusicBrainz Recording ID");
+
+    assert_eq!(matched.target_service, "tidal");
+    assert_eq!(matched.target_track_id, 777888);
+    assert_eq!(matched.match_method, "musicbrainz_recording_id");
+    assert_eq!(matched.match_confidence, 0.95);
+}
+
+#[tokio::test]
 async fn test_4_qobuz_404_only_title_artist_does_not_download() {
     let db = create_test_db().await;
     let orchestrator = DownloadOrchestrator::new().with_db(db.clone());
@@ -147,6 +206,62 @@ async fn test_4_qobuz_404_only_title_artist_does_not_download() {
     assert!(
         err.contains("AmbiguousSource"),
         "Error must indicate AmbiguousSource requiring user approval, got: {}",
+        err
+    );
+}
+
+#[tokio::test]
+async fn test_7_qobuz_404_multiple_tidal_candidates_returns_ambiguous_source() {
+    let db = create_test_db().await;
+    let orchestrator = DownloadOrchestrator::new().with_db(db.clone());
+
+    let mb_rid = "mb-rec-ambiguous-multiple";
+
+    let _artist_id: i64 =
+        sqlx::query_scalar("INSERT INTO artists (name) VALUES ('Ambiguous Artist') RETURNING id")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    let album_id: i64 =
+        sqlx::query_scalar("INSERT INTO albums (title) VALUES ('Ambiguous Album') RETURNING id")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    let track_id_1: i64 = sqlx::query_scalar("INSERT INTO tracks (title, album_id, musicbrainz_id) VALUES ('Ambiguous Track 1', ?, ?) RETURNING id")
+        .bind(album_id).bind(mb_rid).fetch_one(&db).await.unwrap();
+    let track_id_2: i64 = sqlx::query_scalar("INSERT INTO tracks (title, album_id, musicbrainz_id) VALUES ('Ambiguous Track 2', ?, ?) RETURNING id")
+        .bind(album_id).bind(mb_rid).fetch_one(&db).await.unwrap();
+
+    // Insert TWO competing Tidal sources for the same MBID
+    sqlx::query("INSERT INTO track_sources (track_id, service_id, service_track_id, format, bit_depth, sample_rate, available) VALUES (?, 3, '111111', 'FLAC', 24, 96000, 1)")
+        .bind(track_id_1).execute(&db).await.unwrap();
+    sqlx::query("INSERT INTO track_sources (track_id, service_id, service_track_id, format, bit_depth, sample_rate, available) VALUES (?, 3, '222222', 'FLAC', 16, 44100, 1)")
+        .bind(track_id_2).execute(&db).await.unwrap();
+
+    let req = DownloadRequest {
+        item_id: "test_ambiguous_tidal".to_string(),
+        isrc: None,
+        musicbrainz_recording_id: Some(mb_rid.to_string()),
+        service_name: Some("qobuz".to_string()),
+        service_track_id: Some("999404".to_string()),
+        track_name: "Ambiguous Track".to_string(),
+        artist_name: "Ambiguous Artist".to_string(),
+        album_name: "Ambiguous Album".to_string(),
+        duration_ms: 240000,
+        quality: "HI_RES_LOSSLESS".to_string(),
+        allow_fallback: true,
+        ..Default::default()
+    };
+
+    let res = orchestrator.resolve_edition_identity_fallback(&req).await;
+    assert!(
+        res.is_err(),
+        "Must fail when multiple competing Tidal candidates exist"
+    );
+    let err = res.unwrap_err();
+    assert!(
+        err.contains("AmbiguousSource"),
+        "Error message must contain AmbiguousSource, got: {}",
         err
     );
 }
@@ -222,4 +337,62 @@ async fn test_11_quality_floor_enforcement_never_below_320() {
         .as_deref()
         .unwrap()
         .contains("below the minimum allowed floor of 320 kbps"));
+}
+
+#[tokio::test]
+async fn test_12_bidirectional_tidal_to_qobuz_fallback() {
+    let db = create_test_db().await;
+    let orchestrator = DownloadOrchestrator::new().with_db(db.clone());
+
+    let isrc_val = "USRC12300012";
+
+    let _artist_id: i64 = sqlx::query_scalar(
+        "INSERT INTO artists (name) VALUES ('Tidal-to-Qobuz Artist') RETURNING id",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let album_id: i64 = sqlx::query_scalar(
+        "INSERT INTO albums (title) VALUES ('Tidal-to-Qobuz Album') RETURNING id",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let track_id: i64 = sqlx::query_scalar(
+        "INSERT INTO tracks (title, album_id, isrc) VALUES ('Tidal-to-Qobuz Track', ?, ?) RETURNING id",
+    )
+    .bind(album_id)
+    .bind(isrc_val)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+
+    // Insert Qobuz source in DB
+    sqlx::query("INSERT INTO track_sources (track_id, service_id, service_track_id, format, bit_depth, sample_rate, available) VALUES (?, 2, '12345678', 'FLAC', 24, 96000, 1)")
+        .bind(track_id).execute(&db).await.unwrap();
+
+    let req = DownloadRequest {
+        item_id: "test_tidal_to_qobuz".to_string(),
+        isrc: Some(isrc_val.to_string()),
+        service_name: Some("tidal".to_string()),
+        service_track_id: Some("999404".to_string()),
+        track_name: "Tidal-to-Qobuz Track".to_string(),
+        artist_name: "Tidal-to-Qobuz Artist".to_string(),
+        album_name: "Tidal-to-Qobuz Album".to_string(),
+        quality: "HI_RES_LOSSLESS".to_string(),
+        allow_fallback: true,
+        strict_quality: false,
+        ..Default::default()
+    };
+
+    // When primary service is Tidal, fallback must target Qobuz
+    let fallback_res = orchestrator.resolve_edition_identity_fallback(&req).await;
+    assert!(
+        fallback_res.is_ok(),
+        "Must resolve edition fallback to Qobuz"
+    );
+    let matched = fallback_res.unwrap();
+    assert_eq!(matched.target_service, "qobuz");
+    assert_eq!(matched.target_track_id, 12345678);
+    assert_eq!(matched.match_method, "exact_isrc");
 }

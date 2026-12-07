@@ -207,6 +207,89 @@ describe('MetadataView (fully wired tab)', () => {
     });
 });
 
+describe('S200: Last.fm API key + full tag visibility', () => {
+
+    // IN-5 regression: `plan_country_tag_repair` / `apply_country_tag_repair`
+    // were registered but nothing in the frontend could reach them.
+    it('plans and applies the country/region tag repair from the file-tag editor', async () => {
+        const calls: Array<{ cmd: string; args: unknown }> = [];
+        mockInvoke((cmd, args) => {
+            calls.push({ cmd, args });
+            if (cmd === 'get_library') return { tracks: [createTestTrack({ id: 3 })], total: 1, offset: 0, limit: 500, has_more: false };
+            if (cmd === 'get_metadata_stats') return STATS;
+            if (cmd === 'get_metadata_preferences') return PREFS;
+            if (cmd === 'read_track_tags') {
+                return {
+                    track_id: 3,
+                    file_path: '/music/test.flac',
+                    file_format: 'FLAC',
+                    all_tags: { TITLE: ['Hidden Song'], RELEASECOUNTRY: ['US'] },
+                    has_cover: true,
+                    cover_mime: 'image/jpeg',
+                };
+            }
+            if (cmd === 'plan_country_tag_repair') {
+                return {
+                    track_id: 3,
+                    file_path: '/music/test.flac',
+                    applied: false,
+                    needs_repair: true,
+                    plan: {
+                        original_country: 'US',
+                        original_region: null,
+                        target_country: 'United States',
+                        target_region: null,
+                        needs_repair: true,
+                        reason: 'alpha-2 RELEASECOUNTRY pre-2026-08-24 contract',
+                    },
+                    applied_tags: {},
+                    current_tags: { RELEASECOUNTRY: ['US'] },
+                };
+            }
+            if (cmd === 'apply_country_tag_repair') {
+                return {
+                    track_id: 3,
+                    file_path: '/music/test.flac',
+                    applied: true,
+                    needs_repair: true,
+                    plan: {
+                        original_country: 'US',
+                        original_region: null,
+                        target_country: 'United States',
+                        target_region: null,
+                        needs_repair: true,
+                        reason: 'alpha-2 RELEASECOUNTRY pre-2026-08-24 contract',
+                    },
+                    applied_tags: { RELEASECOUNTRY: ['United States'] },
+                    current_tags: { RELEASECOUNTRY: ['US'] },
+                };
+            }
+            return null;
+        });
+
+        const wrapper = mount(MetadataView);
+        await flushPromises();
+        await wrapper.find('.track-row').trigger('click');
+        await flushPromises();
+
+        // The dry run is reachable without reading tags first.
+        await wrapper.findAll('button').find(b => b.text().includes('Review country/region'))!.trigger('click');
+        await flushPromises();
+
+        expect(calls.some(c => c.cmd === 'plan_country_tag_repair' && (c.args as { trackId: number }).trackId === 3)).toBe(true);
+        expect(wrapper.text()).toContain('RELEASECOUNTRY: US → United States');
+
+        // "Reparar en archivo" only appears once the plan says a repair is needed.
+        const applyBtn = wrapper.findAll('button').find(b => b.text().includes('Repair in File'));
+        expect(applyBtn).toBeDefined();
+        await applyBtn!.trigger('click');
+        await flushPromises();
+
+        expect(calls.some(c => c.cmd === 'apply_country_tag_repair')).toBe(true);
+        expect(wrapper.text()).toContain('Writes verified on disk');
+    });
+});
+
 describe('MET-01 & MT-02: Lifecycle, Virtualization & Refresh behavior', () => {
     beforeEach(() => {
         resetMocks();
@@ -249,5 +332,31 @@ describe('MET-01 & MT-02: Lifecycle, Virtualization & Refresh behavior', () => {
         await flushPromises();
 
         expect(libraryCallsAfterUnmount).toBe(0);
+    });
+
+    it('MET-01 / PR-03: virtualizes track rows for large lists', async () => {
+        const largeTracks: LibraryTrack[] = [];
+        for (let i = 1; i <= 60; i++) {
+            largeTracks.push(createTestTrack({ id: i, title: `Virtual Track ${i}` }));
+        }
+
+        mockInvoke((cmd) => {
+            if (cmd === 'get_library') return {
+                tracks: largeTracks,
+                total: largeTracks.length, offset: 0, limit: 500, has_more: false,
+            };
+            if (cmd === 'get_metadata_stats') return { ...STATS, total_tracks: 60 };
+            if (cmd === 'get_metadata_preferences') return PREFS;
+            return null;
+        });
+
+        const wrapper = mount(MetadataView);
+        await flushPromises();
+
+        // 60 total tracks, but virtual window only renders a bounded subset
+        const rows = wrapper.findAll('.track-row');
+        expect(rows.length).toBeLessThan(60);
+        expect(rows.length).toBeGreaterThan(0);
+        expect(wrapper.text()).toContain('Virtual Track 1');
     });
 });

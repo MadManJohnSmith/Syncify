@@ -1,11 +1,196 @@
-//! S169: Symfonium tag parity for MP4/M4A containers.
+//! S169: Symfonium Tag Parity and Staging Hygiene Test Suite
 //!
-//! Writes a dummy AAC/M4A with ffmpeg and checks, through `apply_and_verify_mp4_tags`
-//! and a direct mp4ameta readback, the wire-format atoms Symfonium reads:
-//! `©gen`, `tmpo`, `©lng` and the `----:com.apple.iTunes:COUNTRY` freeform atom.
+//! Validates:
+//! 1. Normalization and writing of VorbisComments in FLAC:
+//!    - `LANGUAGE` (ISO 639-2 / ISO 639-1)
+//!    - `RELEASECOUNTRY` & `COUNTRY` (canonical English name; directiva del propietario
+//!      2026-08-24: nombres en el cable; anula contrato alpha-2 de S183)
+//!    - `GENRE` (single and multi-genre separated by `;`)
+//!    - `BPM` & `TEMPO` (integer string rounded)
+//! 2. Mapping in MP4/M4A containers:
+//!    - `©gen` (Genre)
+//!    - `tmpo` (BPM)
+//!    - `©lng` (Language)
+//!    - `----:com.apple.iTunes:COUNTRY`
+//! 3. Directory hygiene:
+//!    - Presence of `.nomedia` inside `.staging` folders.
+//! 4. Physical tool inspection:
+//!    - Direct verification via `metaflac` and `ffprobe`.
 
 use mp4ameta::{FreeformIdent, Tag};
+use syncify_flac_writer::{apply_and_verify_flac_tags, FlacMetadata};
 use syncify_tauri_lib::services::mp4_writer::{apply_and_verify_mp4_tags, Mp4Metadata};
+
+#[tokio::test]
+async fn test_flac_symfonium_tag_parity() {
+    let temp_dir =
+        std::env::temp_dir().join(format!("syncify_symfonium_flac_{}", uuid::Uuid::new_v4()));
+    tokio::fs::create_dir_all(&temp_dir).await.unwrap();
+    let flac_path = temp_dir.join("symfonium_test_track.flac");
+
+    // 1. Generate minimal valid FLAC file using ffmpeg
+    let ffmpeg_out = tokio::process::Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=44100:cl=stereo",
+            "-t",
+            "1",
+            "-c:a",
+            "flac",
+            flac_path.to_str().unwrap(),
+        ])
+        .output()
+        .await;
+
+    if let Ok(out) = ffmpeg_out {
+        if !out.status.success() {
+            eprintln!(
+                "ffmpeg dummy FLAC generation failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
+    } else {
+        eprintln!("ffmpeg not available on host, skipping physical FLAC test");
+        return;
+    }
+
+    let dummy_cover_jpeg = vec![
+        0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x01, 0x00,
+        0x60, 0x00, 0x60, 0x00, 0x00, 0xFF, 0xD9,
+    ];
+
+    let flac_meta = FlacMetadata {
+        title: "Starman".to_string(),
+        artist: "David Bowie".to_string(),
+        album: "The Rise and Fall of Ziggy Stardust".to_string(),
+        album_artist: Some("David Bowie".to_string()),
+        composer: Some("David Bowie".to_string()),
+        genre: Some("Glam Rock; Art Rock; Proto-Punk".to_string()),
+        release_country: Some("United States".to_string()), // directiva del propietario 2026-08-24: nombres en el cable; anula contrato alpha-2 de S183
+        language: Some("English".to_string()), // wire carries "English" (same directive)
+        bpm: Some(126),
+        track_number: 4,
+        track_total: 11,
+        disc_number: 1,
+        disc_total: 1,
+        isrc: Some("GBAYE7200045".to_string()),
+        release_year: Some("1972".to_string()),
+        release_date: Some("1972-06-16".to_string()),
+        label: Some("RCA Records".to_string()),
+        comment: Some("Engine: Syncify Production | Target: Symfonium".to_string()),
+        cover_data: Some(dummy_cover_jpeg),
+        cover_source: Some("Qobuz Cover Art".to_string()),
+        audio_source: Some("Qobuz Hi-Res FLAC".to_string()),
+        ..Default::default()
+    };
+
+    // 2. Apply and verify FLAC tags
+    let verification = apply_and_verify_flac_tags(&flac_path, &flac_meta)
+        .expect("FLAC tag writing and verification must succeed");
+    assert!(
+        verification.tags_match,
+        "Tags must match: {:?}",
+        verification.mismatches
+    );
+    assert!(
+        verification.bpm_present,
+        "BPM must be recognized as present"
+    );
+    assert!(verification.cover_present, "Cover must be present");
+
+    // 3. Physical inspection with metaflac
+    let metaflac_out = tokio::process::Command::new("metaflac")
+        .args([
+            "--list",
+            "--block-type=VORBIS_COMMENT",
+            flac_path.to_str().unwrap(),
+        ])
+        .output()
+        .await;
+
+    if let Ok(out) = metaflac_out {
+        if out.status.success() {
+            let metaflac_stdout = String::from_utf8_lossy(&out.stdout);
+            println!(
+                "\n=== METAFLAC OUTPUT FOR SYMFONIUM TAGS ===\n{}",
+                metaflac_stdout
+            );
+
+            // directiva del propietario 2026-08-24: nombres en el cable; anula contrato alpha-2 de S183
+            assert!(
+                metaflac_stdout.contains("LANGUAGE=English"),
+                "metaflac missing wire-format LANGUAGE=English"
+            );
+            assert!(
+                metaflac_stdout.contains("RELEASECOUNTRY=United States"),
+                "metaflac missing wire-format RELEASECOUNTRY=United States"
+            );
+            assert!(
+                metaflac_stdout.contains("COUNTRY=United States"),
+                "metaflac missing dual COUNTRY=United States"
+            );
+            assert!(
+                metaflac_stdout.contains("BPM=126"),
+                "metaflac missing BPM=126"
+            );
+            assert!(
+                metaflac_stdout.contains("TEMPO=126"),
+                "metaflac missing dual TEMPO=126"
+            );
+            assert!(
+                metaflac_stdout.contains("GENRE=Glam Rock"),
+                "metaflac missing multi-genre 1"
+            );
+            assert!(
+                metaflac_stdout.contains("GENRE=Art Rock"),
+                "metaflac missing multi-genre 2"
+            );
+            assert!(
+                metaflac_stdout.contains("GENRE=Proto-Punk"),
+                "metaflac missing multi-genre 3"
+            );
+            assert!(
+                metaflac_stdout.contains("TITLE=Starman"),
+                "metaflac missing TITLE"
+            );
+        }
+    }
+
+    // 4. Physical inspection with ffprobe
+    let ffprobe_out = tokio::process::Command::new("ffprobe")
+        .args([
+            "-v",
+            "quiet",
+            "-show_entries",
+            "format_tags",
+            "-of",
+            "json",
+            flac_path.to_str().unwrap(),
+        ])
+        .output()
+        .await;
+
+    if let Ok(out) = ffprobe_out {
+        if out.status.success() {
+            let json_str = String::from_utf8_lossy(&out.stdout);
+            println!("\n=== FFPROBE OUTPUT (FLAC) ===\n{}", json_str);
+            assert!(
+                json_str.to_lowercase().contains("starman"),
+                "ffprobe missing title"
+            );
+            assert!(
+                json_str.to_lowercase().contains("david bowie"),
+                "ffprobe missing artist"
+            );
+        }
+    }
+
+    let _ = tokio::fs::remove_dir_all(&temp_dir).await;
+}
 
 #[tokio::test]
 async fn test_mp4_symfonium_tag_parity() {

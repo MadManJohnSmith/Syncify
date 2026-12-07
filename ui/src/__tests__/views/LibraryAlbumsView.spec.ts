@@ -76,6 +76,75 @@ describe('LibraryAlbumsView — pestaña de álbumes (L07 #104)', () => {
         document.body.innerHTML = ''
     })
 
+    it('L14: expone los cinco estados de descarga del álbum en la misma fila', async () => {
+        mockInvoke((cmd) => {
+            if (cmd === 'query_library_albums') {
+                return albumsPage([
+                    albumRow(1, {
+                        trackCount: 6,
+                        downloadedCount: 2,
+                        queuedCount: 1,
+                        downloadingCount: 1,
+                        failedCount: 1,
+                        notDownloadedCount: 1,
+                        coverage: 2 / 6,
+                    }),
+                ], 1);
+            }
+            if (cmd === 'get_accounts' || cmd === 'get_services') return [];
+            return null;
+        });
+
+        const { wrapper } = await mountAlbums();
+        const states = wrapper.find('[data-testid="album-download-states"]');
+        expect(states.find('[data-testid="album-state-queued"]').text()).toContain('1 queued');
+        expect(states.find('[data-testid="album-state-downloading"]').text()).toContain('1 downloading');
+        expect(states.find('[data-testid="album-state-failed"]').text()).toContain('1 failed');
+        expect(states.find('[data-testid="album-state-not-downloaded"]').text()).toContain('1 not downloaded');
+        // La cobertura sigue siendo 2/6: cola y fallo no cuentan como descarga.
+        expect(wrapper.find('[data-testid="album-coverage"]').text()).toContain('33% downloaded');
+    });
+
+    it('envía texto, cuenta, servicio y cobertura al servidor', async () => {
+        const queries: any[] = [];
+        mockInvoke((cmd, args) => {
+            if (cmd === 'query_library_albums') {
+                queries.push(args?.query);
+                return albumsPage([albumRow(1)]);
+            }
+            if (cmd === 'get_accounts') {
+                return [{ id: 2, display_name: 'A2', service_name: 'qobuz', email: null, is_active: true }];
+            }
+            if (cmd === 'get_services') {
+                return [
+                    { id: 1, name: 'spotify', supports_download: 1, max_quality: null },
+                    { id: 2, name: 'qobuz', supports_download: 1, max_quality: null },
+                ];
+            }
+            return null;
+        });
+
+        const { wrapper } = await mountAlbums();
+        await wrapper.find('[data-testid="albums-filter-account"]').setValue('2');
+        await flushPromises();
+        await wrapper.find('[data-testid="albums-filter-service"]').setValue('1');
+        await flushPromises();
+        await wrapper.find('[data-testid="albums-filter-coverage"]').setValue('none');
+        await flushPromises();
+        await wrapper.find('[data-testid="albums-filter-text"]').setValue('nightfall');
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        await flushPromises();
+
+        const last = queries[queries.length - 1];
+        expect(last.text).toBe('nightfall');
+        expect(last.accountIds).toEqual([2]);
+        expect(last.serviceIds).toEqual([1]);
+        expect(last.coverage).toEqual(['none']);
+        // Primera página del servidor desde offset 0.
+        expect(last.offset).toBe(0);
+        expect(last.limit).toBe(100);
+    });
+
     it('pagina en servidor y no renderiza todos los álbumes cargados', async () => {
         const queries: any[] = [];
         const firstPage = Array.from({ length: 100 }, (_, index) => albumRow(index + 1));

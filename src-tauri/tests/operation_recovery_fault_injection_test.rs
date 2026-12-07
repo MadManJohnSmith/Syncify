@@ -34,9 +34,9 @@ use syncify_tauri_lib::commands::{
     perform_sync_service_with_emitter, SyncProgressEmitter, SyncProgressEvent,
 };
 use syncify_tauri_lib::services::operation_recovery::{
-    begin_tidal_download_operation, classify_operation_error, create_operation_journal,
-    download_staging_path, reconcile_startup_operations, DownloadJournal, DownloadJournalParams,
-    JournaledOperation,
+    begin_service_sync_operation, begin_tidal_download_operation, classify_operation_error,
+    create_operation_journal, download_staging_path, get_recovery_audit_summary,
+    reconcile_startup_operations, DownloadJournal, DownloadJournalParams, JournaledOperation,
 };
 use syncify_tauri_lib::services::tidal_pipeline::TidalSingleTrackRequest;
 use tempfile::TempDir;
@@ -100,6 +100,162 @@ fn create_corrupt_part_file(path: &Path) {
     file.write_all(b"INCOMPLETE_STREAM_PAYLOAD_CORRUPT")
         .expect("Write corrupt bytes");
     file.flush().expect("Flush corrupt part file");
+}
+
+#[tokio::test]
+async fn test_fault_injection_boundary_a_after_journal_creation() {
+    let temp = TempDir::new().unwrap();
+    let db_path = temp.path().join("fault_a.db");
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect(&format!("sqlite:{}?mode=rwc", db_path.display()))
+        .await
+        .unwrap();
+
+    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+
+    // Boundary A: Crash immediately after creating journal entry (status: started, phase: init)
+    let entry = OperationJournalEntry {
+        operation_id: "op-fault-a-01".to_string(),
+        operation_type: OperationType::DownloadQobuz,
+        entity_id: Some("1".to_string()),
+        account_id: Some(1),
+        track_id: Some(10),
+        download_id: None,
+        provider: Some("qobuz".to_string()),
+        phase: OperationPhase::Init,
+        attempt: 1,
+        started_at: "".to_string(),
+        checkpoint_at: "".to_string(),
+        status: OperationStatus::Started,
+        input_identity: Some(r#"{"isrc":"USRC12345678"}"#.to_string()),
+        expected_output_path: Some(temp.path().join("audio.flac").to_string_lossy().to_string()),
+        staging_path: None,
+        file_baseline: None,
+        db_transaction_state: None,
+        rollback_state: None,
+        error_taxonomy: None,
+        retry_policy: Some("immediate".to_string()),
+        result_summary: None,
+    };
+
+    create_operation_journal(&pool, &entry).await.unwrap();
+
+    // Startup Reconciliation
+    let summary = reconcile_startup_operations(&pool, Some(temp.path()))
+        .await
+        .unwrap();
+    assert_eq!(summary.active_operations_found, 1);
+    assert_eq!(summary.interrupted_retryable_count, 1);
+
+    // Verify journal status transitioned from Started -> Interrupted
+    let journal_status: String =
+        sqlx::query_scalar("SELECT status FROM operation_journal WHERE operation_id = ?")
+            .bind("op-fault-a-01")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(journal_status, "interrupted");
+
+    // Idempotent second restart
+    let summary_second = reconcile_startup_operations(&pool, Some(temp.path()))
+        .await
+        .unwrap();
+    assert_eq!(
+        summary_second.active_operations_found, 0,
+        "Second restart must find 0 active operations"
+    );
+}
+
+#[tokio::test]
+async fn test_fault_injection_boundary_b_and_c_during_transfer_and_staging() {
+    let temp = TempDir::new().unwrap();
+    let db_path = temp.path().join("fault_b_c.db");
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect(&format!("sqlite:{}?mode=rwc", db_path.display()))
+        .await
+        .unwrap();
+
+    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+
+    let staging_file = temp.path().join(".staging").join("op-fault-bc.part");
+    create_corrupt_part_file(&staging_file);
+    assert!(staging_file.exists());
+
+    // Insert track row first to satisfy FK
+    let tid: i64 = sqlx::query_scalar(
+        "INSERT INTO tracks (title, duration_ms) VALUES ('Test Track BC', 180000) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    // Insert queue row
+    let qid: i64 = sqlx::query_scalar(
+        "INSERT INTO download_queue (track_id, status, priority, position) VALUES (?, 'downloading', 0, 1) RETURNING id"
+    )
+    .bind(tid)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    // Boundary B/C: Crash during Transfer with incomplete .part staging file
+    let entry = OperationJournalEntry {
+        operation_id: "op-fault-bc-01".to_string(),
+        operation_type: OperationType::DownloadTidal,
+        entity_id: Some(qid.to_string()),
+        account_id: Some(1),
+        track_id: Some(20),
+        download_id: None,
+        provider: Some("tidal".to_string()),
+        phase: OperationPhase::Transfer,
+        attempt: 1,
+        started_at: "".to_string(),
+        checkpoint_at: "".to_string(),
+        status: OperationStatus::Checkpointed,
+        input_identity: Some(r#"{"serviceTrackId":"134683067"}"#.to_string()),
+        expected_output_path: Some(
+            temp.path()
+                .join("Tidal Track.flac")
+                .to_string_lossy()
+                .to_string(),
+        ),
+        staging_path: Some(staging_file.to_string_lossy().to_string()),
+        file_baseline: None,
+        db_transaction_state: None,
+        rollback_state: None,
+        error_taxonomy: None,
+        retry_policy: Some("backoff".to_string()),
+        result_summary: None,
+    };
+
+    create_operation_journal(&pool, &entry).await.unwrap();
+
+    // Startup Reconciliation
+    let summary = reconcile_startup_operations(&pool, Some(temp.path()))
+        .await
+        .unwrap();
+    assert_eq!(summary.cleaned_staging_files, 1);
+    assert!(
+        !staging_file.exists(),
+        "Corrupt staging file must be cleaned up on restart"
+    );
+
+    // Queue item reset to queued
+    let q_status: String = sqlx::query_scalar("SELECT status FROM download_queue WHERE id = ?")
+        .bind(qid)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        q_status, "queued",
+        "Queue item must be safely reset to queued state"
+    );
+
+    // Audit record present
+    let audit = get_recovery_audit_summary(&pool).await.unwrap();
+    assert_eq!(audit.interrupted_retryable_count, 1);
 }
 
 #[tokio::test]
@@ -282,6 +438,112 @@ async fn test_fault_injection_boundary_g_and_h_after_promotion_before_db_commit(
         .await
         .unwrap();
     assert_eq!(dl_count, 1, "Must never duplicate downloads row");
+}
+
+#[tokio::test]
+async fn test_fault_injection_boundary_i_and_j_repair_crash() {
+    let temp = TempDir::new().unwrap();
+    let db_path = temp.path().join("fault_i_j.db");
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect(&format!("sqlite:{}?mode=rwc", db_path.display()))
+        .await
+        .unwrap();
+
+    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+
+    // Boundary I/J: Catalog/Metadata repair crashed mid-operation
+    let entry = OperationJournalEntry {
+        operation_id: "op-fault-ij-01".to_string(),
+        operation_type: OperationType::CatalogIdentityRepair,
+        entity_id: Some("99".to_string()),
+        account_id: None,
+        track_id: Some(99),
+        download_id: Some(1),
+        provider: None,
+        phase: OperationPhase::Persist,
+        attempt: 1,
+        started_at: "".to_string(),
+        checkpoint_at: "".to_string(),
+        status: OperationStatus::Persisting,
+        input_identity: None,
+        expected_output_path: Some("/fake/path.flac".to_string()),
+        staging_path: None,
+        file_baseline: Some(r#"{"input_sha256":"abc123"}"#.to_string()),
+        db_transaction_state: Some("in_progress".to_string()),
+        rollback_state: None,
+        error_taxonomy: None,
+        retry_policy: None,
+        result_summary: None,
+    };
+
+    create_operation_journal(&pool, &entry).await.unwrap();
+
+    let summary = reconcile_startup_operations(&pool, Some(temp.path()))
+        .await
+        .unwrap();
+    assert_eq!(summary.active_operations_found, 1);
+
+    let journal_status: String =
+        sqlx::query_scalar("SELECT status FROM operation_journal WHERE operation_id = ?")
+            .bind("op-fault-ij-01")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(journal_status, "rolled_back");
+}
+
+#[tokio::test]
+async fn test_fault_injection_boundary_k_l_m_import_and_enrichment_crash() {
+    let temp = TempDir::new().unwrap();
+    let db_path = temp.path().join("fault_k_l_m.db");
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect(&format!("sqlite:{}?mode=rwc", db_path.display()))
+        .await
+        .unwrap();
+
+    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+
+    // Boundary K/L: Service Sync / Playlist Import crash
+    let entry = OperationJournalEntry {
+        operation_id: "op-fault-klm-01".to_string(),
+        operation_type: OperationType::ServiceSync,
+        entity_id: Some("spotify-playlist-10".to_string()),
+        account_id: Some(1),
+        track_id: None,
+        download_id: None,
+        provider: Some("spotify".to_string()),
+        phase: OperationPhase::Persist,
+        attempt: 1,
+        started_at: "".to_string(),
+        checkpoint_at: "".to_string(),
+        status: OperationStatus::Started,
+        input_identity: Some(r#"{"playlist_id":"spotify-playlist-10"}"#.to_string()),
+        expected_output_path: None,
+        staging_path: None,
+        file_baseline: None,
+        db_transaction_state: None,
+        rollback_state: None,
+        error_taxonomy: None,
+        retry_policy: Some("immediate".to_string()),
+        result_summary: None,
+    };
+
+    create_operation_journal(&pool, &entry).await.unwrap();
+
+    let summary = reconcile_startup_operations(&pool, Some(temp.path()))
+        .await
+        .unwrap();
+    assert_eq!(summary.interrupted_retryable_count, 1);
+
+    let journal_status: String =
+        sqlx::query_scalar("SELECT status FROM operation_journal WHERE operation_id = ?")
+            .bind("op-fault-klm-01")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(journal_status, "interrupted");
 }
 
 // ============================================================================
@@ -488,6 +750,85 @@ async fn production_worker_committed_download_is_not_reconciled_again() {
 }
 
 #[tokio::test]
+async fn production_worker_terminal_failure_marks_queue_failed_on_recovery() {
+    let (temp, pool) = migrated_pool("production_terminal.db").await;
+    let output_dir = temp.path().join("library").to_string_lossy().to_string();
+    let (tid, qid) = seed_downloading_queue_row(&pool).await;
+
+    let journal = DownloadJournal::start(
+        &pool,
+        &DownloadJournalParams {
+            operation_id: "op-production-download-03".to_string(),
+            queue_id: qid,
+            track_id: tid,
+            provider: Some("qobuz".to_string()),
+            input_identity: Some("service_track_id=42".to_string()),
+            output_dir,
+            allow_fallback: false,
+        },
+    )
+    .await
+    .expect("production journal entry must open");
+
+    journal.checkpoint_transfer(Some("transfer started")).await;
+
+    // A credential rejection is what the worker treats as permanent.
+    let permanent_error = "RequiresAuth: Qobuz user authentication required (token expired)";
+    assert!(
+        !classify_operation_error(OperationType::DownloadQobuz, "qobuz", permanent_error)
+            .is_retryable(),
+        "credential rejection must not be classified as retryable"
+    );
+    journal.fail(permanent_error, true).await;
+
+    // The worker also records the verdict on the queue row.
+    sqlx::query("UPDATE download_queue SET status = 'failed', error_message = ? WHERE id = ?")
+        .bind(permanent_error)
+        .bind(qid)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let journal_status: String =
+        sqlx::query_scalar("SELECT status FROM operation_journal WHERE operation_id = ?")
+            .bind("op-production-download-03")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(journal_status, "failed_terminal");
+
+    let tax: String =
+        sqlx::query_scalar("SELECT error_taxonomy FROM operation_journal WHERE operation_id = ?")
+            .bind("op-production-download-03")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(
+        tax.contains("AuthInvalid"),
+        "journal must record the taxonomy the reconciler classifies on, got {}",
+        tax
+    );
+
+    // `failed_terminal` is outside the scannable set, so recovery leaves the
+    // failed item alone: the orphan sweep only re-arms rows still 'downloading'.
+    let summary = reconcile_startup_operations(&pool, Some(temp.path()))
+        .await
+        .unwrap();
+    assert_eq!(summary.active_operations_found, 0);
+    assert_eq!(summary.failed_terminal_count, 0);
+
+    let queue_status: String = sqlx::query_scalar("SELECT status FROM download_queue WHERE id = ?")
+        .bind(qid)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        queue_status, "failed",
+        "a permanently failed download must not be re-queued by recovery"
+    );
+}
+
+#[tokio::test]
 async fn production_tidal_pipeline_reuses_the_worker_journal_entry() {
     let (temp, pool) = migrated_pool("production_tidal.db").await;
     let output_dir = temp.path().join("library").to_string_lossy().to_string();
@@ -586,6 +927,79 @@ async fn production_tidal_pipeline_reuses_the_worker_journal_entry() {
         .await
         .unwrap();
     assert_eq!(summary.active_operations_found, 2);
+}
+
+#[tokio::test]
+async fn production_service_sync_journal_is_scannable_and_closeable() {
+    let (temp, pool) = migrated_pool("production_sync.db").await;
+
+    let journal: JournaledOperation = begin_service_sync_operation(&pool, "Spotify", Some(7))
+        .await
+        .expect("service sync journal entry must open");
+
+    let (operation_type, status, entity_id, account_id): (
+        String,
+        String,
+        Option<String>,
+        Option<i64>,
+    ) = sqlx::query_as(
+        "SELECT operation_type, status, entity_id, account_id FROM operation_journal WHERE operation_id LIKE 'op-sync-spotify-%'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(operation_type, "service_sync");
+    assert_eq!(status, "started");
+    assert_eq!(entity_id.as_deref(), Some("spotify"));
+    assert_eq!(account_id, Some(7));
+
+    journal
+        .checkpoint(
+            OperationPhase::Transfer,
+            None,
+            Some("authenticated; fetching remote library"),
+        )
+        .await;
+
+    // A crash between milestones leaves the sync scannable and retryable: the
+    // catalog upserts it already performed are idempotent, so re-running is safe.
+    let interrupted = reconcile_startup_operations(&pool, Some(temp.path()))
+        .await
+        .unwrap();
+    assert_eq!(interrupted.active_operations_found, 1);
+    assert_eq!(interrupted.interrupted_retryable_count, 1);
+
+    let audit = get_recovery_audit_summary(&pool).await.unwrap();
+    assert_eq!(audit.failed_terminal_count, 0);
+    assert_eq!(audit.interrupted_retryable_count, 1);
+    assert!(audit
+        .details
+        .iter()
+        .any(|d| matches!(d.operation_type, OperationType::ServiceSync)));
+}
+
+#[tokio::test]
+async fn production_service_sync_commit_is_not_reconciled() {
+    let (_temp, pool) = migrated_pool("production_sync_commit.db").await;
+
+    let journal = begin_service_sync_operation(&pool, "tidal", Some(3))
+        .await
+        .expect("service sync journal entry must open");
+    journal
+        .checkpoint(OperationPhase::Transfer, None, Some("fetching"))
+        .await;
+    journal
+        .checkpoint_persisting(Some("imported_tracks=120"))
+        .await;
+    journal
+        .commit(Some("service=tidal success=true imported_tracks=120"))
+        .await;
+
+    let summary = reconcile_startup_operations(&pool, None).await.unwrap();
+    assert_eq!(
+        summary.active_operations_found, 0,
+        "a completed sync must not be reconciled again"
+    );
 }
 
 #[tokio::test]

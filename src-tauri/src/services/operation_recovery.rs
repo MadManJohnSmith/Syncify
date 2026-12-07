@@ -2017,7 +2017,31 @@ pub async fn reconcile_canonical_download_records(
 
 #[cfg(test)]
 mod staging_guard_tests {
-    use super::remove_staging_file;
+    use super::{is_staging_file, remove_staging_file};
+
+    #[test]
+    fn only_files_under_a_staging_dir_or_root_count_as_staging() {
+        let root = tempfile::tempdir().unwrap();
+        let album = root.path().join("Artist/Album");
+        std::fs::create_dir_all(album.join(".staging")).unwrap();
+        let temp = root.path().join("temp");
+        std::fs::create_dir_all(&temp).unwrap();
+        let part = album.join(".staging/7.part");
+        let library = album.join("01 - Song.flac");
+        let configured = temp.join("8.part");
+        for f in [&part, &library, &configured] {
+            std::fs::write(f, b"x").unwrap();
+        }
+
+        assert!(is_staging_file(&part, None));
+        assert!(!is_staging_file(&library, None));
+        assert!(!is_staging_file(
+            &library,
+            Some(root.path().join("temp").as_path())
+        ));
+        assert!(is_staging_file(&configured, Some(temp.as_path())));
+        assert!(!is_staging_file(&temp, Some(temp.as_path())));
+    }
 
     #[tokio::test]
     async fn a_library_file_named_by_a_corrupt_row_survives() {

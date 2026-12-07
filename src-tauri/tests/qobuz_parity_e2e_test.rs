@@ -1,6 +1,7 @@
 //! E2E & Parity Integration Tests for Qobuz Downloader and Orchestrator (Sprint S108)
 
 use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
+use syncify_core_domain::byte_validators::AudioByteValidator;
 use syncify_tauri_lib::download::orchestrator::DownloadOrchestrator;
 use syncify_tauri_lib::download::progress::DownloadRequest;
 use syncify_tauri_lib::download::qobuz::{
@@ -348,4 +349,26 @@ async fn test_edition_preservation_and_no_unauthorized_provider_fallback() {
         !err_str.contains("tidal"),
         "Must NOT cascade to Tidal when allow_fallback is false"
     );
+}
+
+#[tokio::test]
+async fn test_staging_and_flac_magic_validation() {
+    let temp_dir = std::env::temp_dir().join("syncify_staging_test");
+    tokio::fs::create_dir_all(&temp_dir).await.unwrap();
+
+    let staging_path = temp_dir.join("track_123.part");
+
+    // 1. Valid FLAC magic bytes (fLaC)
+    let valid_flac_header = b"fLaC\x00\x00\x00\x22\x10\x00\x10\x00";
+    tokio::fs::write(&staging_path, valid_flac_header)
+        .await
+        .unwrap();
+    assert!(AudioByteValidator::is_flac_magic(valid_flac_header));
+
+    // 2. Corrupt / HTML payload rejected
+    let html_payload = b"<html><head><title>404 Not Found</title></head></html>";
+    assert!(!AudioByteValidator::is_flac_magic(html_payload));
+
+    // Clean up
+    let _ = tokio::fs::remove_dir_all(&temp_dir).await;
 }

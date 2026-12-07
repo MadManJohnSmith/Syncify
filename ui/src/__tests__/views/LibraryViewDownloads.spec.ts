@@ -86,6 +86,16 @@ async function settle(wrapper: ReturnType<typeof mount>) {
     await flushPromises()
 }
 
+function findPill(wrapper: ReturnType<typeof mount>, label: string) {
+    return wrapper.findAll('.filter-pill').find((pill) => pill.text().includes(label))
+}
+
+function lastQuery(calls: InvokeCall[]): Record<string, unknown> {
+    const queries = calls.filter((call) => call.command === 'query_library')
+    expect(queries.length).toBeGreaterThan(0)
+    return (queries[queries.length - 1].args?.query ?? {}) as Record<string, unknown>
+}
+
 async function openContextMenu(wrapper: ReturnType<typeof mount>, trackId: number) {
     const row = wrapper.find(`[data-track-id="${trackId}"]`)
     expect(row.exists()).toBe(true)
@@ -101,6 +111,50 @@ describe('LibraryView — descargas y calidad (L14, #109)', () => {
 
     afterEach(() => {
         vi.restoreAllMocks()
+    })
+
+    it('encola por la cola existente y re-descarga por la ruta existente', async () => {
+        const tracks = [
+            createTrack(1, { title: 'Idle', download_status: 'not_downloaded' }),
+            createTrack(2, { title: 'Downloaded', download_status: 'downloaded', download_quality: 'FLAC 16/44.1' }),
+        ]
+        const { wrapper, calls } = await mountLibrary(tracks, (cmd) => {
+            if (cmd === 'add_to_queue') return 101
+            if (cmd === 'force_redownload_tracks') return 1
+            return undefined
+        })
+
+        const downloadButton = wrapper.find('[data-track-id="1"] button[title="Download"]')
+        expect(downloadButton.exists()).toBe(true)
+        await downloadButton.trigger('click')
+        await settle(wrapper)
+        const enqueue = calls.find((call) => call.command === 'add_to_queue')
+        expect(enqueue?.args).toMatchObject({ trackId: 1 })
+
+        // Repetir la acción sigue entrando por el MISMO comando: la
+        // deduplicación la resuelve el guardrail de la cola
+        // (`perform_add_to_queue`), no una ruta alternativa de la vista.
+        await downloadButton.trigger('click')
+        await settle(wrapper)
+        const enqueueCalls = calls.filter((call) => call.command === 'add_to_queue')
+        expect(enqueueCalls).toHaveLength(2)
+        expect(enqueueCalls.every((call) => call.args?.trackId === 1)).toBe(true)
+
+        await openContextMenu(wrapper, 2)
+        const reDownload = document.querySelector('[data-testid="context-re-download"]') as HTMLButtonElement | null
+        expect(reDownload).not.toBeNull()
+        reDownload!.click()
+        await settle(wrapper)
+
+        const forceCall = calls.find((call) => call.command === 'force_redownload_tracks')
+        expect(forceCall?.args).toMatchObject({ trackIds: [2] })
+        // No hay una segunda ruta de descarga: los mismos comandos de la cola
+        // existente, nunca un motor nuevo desde la biblioteca.
+        const newDownloadRoutes = calls
+            .map((call) => call.command)
+            .filter((cmd) => ['queue_downloads', 'enqueue_tracks', 'download_tidal_single_track'].includes(cmd))
+        expect(newDownloadRoutes).toEqual([])
+        wrapper.unmount()
     })
 
     it('borrar audio pide confirmación, elimina el Download y conserva la pista', async () => {

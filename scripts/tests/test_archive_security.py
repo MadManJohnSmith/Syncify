@@ -60,6 +60,24 @@ class TestArchiveSecurity(unittest.TestCase):
         self.assertFalse(success, "Malicious zip extraction should return False")
         self.assertFalse(canary_target.exists(), "Zip Slip canary file should not be created")
 
+    def test_extract_archive_blocks_tar_traversal(self):
+        """Verify that tar archives with path traversal members are blocked."""
+        tar_path = self.base_dir / "malicious.tar.gz"
+        canary_target = self.base_dir / "evil_tar.txt"
+
+        with tarfile.open(tar_path, "w:gz") as tf:
+            payload = b"MALICIOUS_PAYLOAD"
+            ti = tarfile.TarInfo(name="../evil_tar.txt")
+            ti.size = len(payload)
+            tf.addfile(ti, io.BytesIO(payload))
+
+        # Attempt extraction
+        success = extract_archive(tar_path, self.dest_dir)
+
+        # Must fail and not write the canary file
+        self.assertFalse(success, "Malicious tar extraction should return False")
+        self.assertFalse(canary_target.exists(), "TarBomb canary file should not be created")
+
     def test_extract_archive_blocks_symlink_traversal_in_tar(self):
         """Verify that tar archives with escaping symlinks are blocked."""
         tar_path = self.base_dir / "malicious_symlink.tar.gz"
@@ -92,7 +110,6 @@ class TestArchiveSecurity(unittest.TestCase):
         link_path = self.dest_dir / "share/terminfo/1/1178"
         self.assertTrue(link_path.is_symlink())
         self.assertEqual(link_path.resolve(), (self.dest_dir / "share/terminfo/a/adm1178").resolve())
-
 
 if __name__ == "__main__":
     unittest.main()

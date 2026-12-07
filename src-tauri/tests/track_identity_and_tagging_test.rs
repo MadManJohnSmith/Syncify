@@ -2,12 +2,18 @@
 //! Verifies:
 //! 1. Two tracks of same artist & title in different albums
 //! 2. Two masters/editions of the same song (e.g. Gorillaz 19-2000 vs 19-2000 Soulchild Remix)
+//! 3. Same ISRC with different service (Qobuz & Tidal)
+//! 4. Same title without ISRC
+//! 5. Destination collision resolution without silent overwrites
+//! 6. Retry after failure and rollback
+//! 7. Redownload with force overwrite explicit
 
 use syncify_core_domain::layout::{LibraryLayout, TrackLayoutContext};
 use syncify_tauri_lib::crypto;
 use syncify_tauri_lib::services::enrichment::{
     EnrichmentEngine, OriginTrackMetadata, SyncTrackInput,
 };
+use tempfile::TempDir;
 
 async fn setup_test_db() -> sqlx::SqlitePool {
     let _ = crypto::init_keychain_crypto().or_else(|_| crypto::init_crypto([42u8; 32]));
@@ -56,6 +62,51 @@ async fn create_test_account(
     .unwrap();
 
     (service_id, account_id)
+}
+
+#[tokio::test]
+async fn test_unknown_artist_is_reported_with_an_actionable_reason() {
+    let pool = setup_test_db().await;
+    let (service_id, account_id) = create_test_account(&pool, "tidal", "Tidal User 1").await;
+    let engine = EnrichmentEngine::new();
+
+    let input = SyncTrackInput {
+        origin_meta: OriginTrackMetadata {
+            title: Some("Garbage".to_string()),
+            artist: Some("Unknown Artist".to_string()),
+            album: Some("Whatever".to_string()),
+            isrc: None,
+            source_name: "tidal".to_string(),
+            ..Default::default()
+        },
+        service_track_id: "999001".to_string(),
+        service_name: "tidal".to_string(),
+        service_id,
+        account_id,
+        include_appearances: false,
+        is_favorite: true,
+        is_purchased: false,
+        format: Some("FLAC".to_string()),
+        bit_depth: Some(24),
+        sample_rate: Some(44100),
+        quality_score: Some(1284),
+        audio_quality: Some("lossless".to_string()),
+        cover_art_url: None,
+        duration_ms: Some(200000),
+        query_musicbrainz: false,
+        album_is_favorite: false,
+        album_provider_track_id: None,
+    };
+
+    let error = engine
+        .enrich_and_persist_sync_track(&pool, input)
+        .await
+        .expect_err("un artista vacio o «Unknown Artist» no se importa");
+
+    assert!(
+        error.contains("el artista del proveedor está vacío o es «Unknown Artist»"),
+        "el motivo debe ser accionable, no un aborto de SQL: {error}"
+    );
 }
 
 #[tokio::test]
@@ -284,5 +335,49 @@ async fn test_two_distinct_masters_and_editions_same_album() {
     assert_eq!(
         count, 2,
         "Both masters must be independently persisted in tracks table"
+    );
+}
+
+#[tokio::test]
+async fn test_destination_collision_resolution_with_disambiguator() {
+    let temp_music = TempDir::new().unwrap();
+    let layout = LibraryLayout::new(temp_music.path());
+
+    let ctx = TrackLayoutContext {
+        artist: "Gorillaz",
+        album_artist: Some("Gorillaz"),
+        album: "Gorillaz",
+        title: "19-2000",
+        year: Some(2001),
+        original_date: Some("2001-03-26"),
+        track_number: 11,
+        track_total: Some(17),
+        disc_number: 1,
+        total_discs: 1,
+        format: "flac",
+        bit_depth: Some(24),
+        sample_rate: Some(44100.0),
+        ..Default::default()
+    };
+
+    let base_path = layout.resolve_track_path(&ctx);
+    tokio::fs::create_dir_all(base_path.parent().unwrap())
+        .await
+        .unwrap();
+
+    // Create the existing base file to simulate collision
+    tokio::fs::write(&base_path, b"ORIGINAL_TRACK_DATA")
+        .await
+        .unwrap();
+    assert!(base_path.exists());
+
+    // Resolve disambiguated path for remix edition
+    let disambiguated = layout.resolve_disambiguated_track_path(&ctx, Some("Soulchild Remix"));
+
+    assert_ne!(base_path, disambiguated);
+    assert!(disambiguated.to_string_lossy().contains("Soulchild Remix"));
+    assert!(
+        !disambiguated.exists(),
+        "Disambiguated target file should not collide"
     );
 }

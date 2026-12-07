@@ -3311,6 +3311,55 @@ pub mod s187_tests {
         );
     }
 
+    /// Favorites totaling 141 where page at offset=20 returns a SHORT page
+    /// (3 items < requested limit): the loop must continue from the real page
+    /// length and still reach exactly 141 liked entries — this is the "91"
+    /// bug class (arbitrary stop on short mid-list pages).
+    #[sqlx::test(migrations = "./migrations")]
+    async fn test_s187_mock_favorites_short_mid_page_reaches_provider_total(
+        pool: sqlx::SqlitePool,
+    ) {
+        let catalog_total: i64 = 141;
+        let responder: Responder = Arc::new(move |target: &str| {
+            let (path, query) = split_target(target);
+            if path.ends_with("/favorites/tracks") {
+                let offset = query_param(query, "offset").unwrap_or(0);
+                let limit = query_param(query, "limit").unwrap_or(50);
+                // Simulate server-side filtering: only 3 items at offset=20.
+                let items = if offset == 20 {
+                    slice_catalog(catalog_total, offset, 3.min(limit), false)
+                } else {
+                    slice_catalog(catalog_total, offset, limit, false)
+                };
+                return (200, tidal_page_body(items, catalog_total, offset, limit));
+            }
+            (404, "{}".to_string())
+        });
+        let (base, _requests) = spawn_mock_tidal(responder).await;
+        let client = mock_client(base);
+        ensure_test_account(&pool, 7).await;
+
+        let result = client
+            .import_favorites(&pool, 7, None)
+            .await
+            .expect("favorites import must succeed");
+
+        assert_eq!(
+            result.imported, 141,
+            "every favorite must be imported despite short mid-list pages"
+        );
+        let liked: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM library_entries WHERE account_id = 7 AND is_liked = 1",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            liked, 141,
+            "library_entries.is_liked drives the UI favorites count"
+        );
+    }
+
     /// Route 2 regression: every page overlaps the previous one by 5 positions
     /// (provider offset drift). The old walk counted the re-read items as
     /// progress and stopped 5 favorites short of the catalogue; the de-duplicated
@@ -3351,6 +3400,66 @@ pub mod s187_tests {
         .await
         .unwrap();
         assert_eq!(liked, 100);
+    }
+
+    /// Transient failures that exhaust retries must NOT abort silently: the
+    /// flow finishes with what it has and logs the gap (X of Y).
+    #[sqlx::test(migrations = "./migrations")]
+    async fn test_s187_mock_favorites_persistent_503_keeps_partial_result(pool: sqlx::SqlitePool) {
+        let responder: Responder = Arc::new(|target: &str| {
+            let (_path, query) = split_target(target);
+            let offset = query_param(query, "offset").unwrap_or(0);
+            if offset >= 50 {
+                return (503, "{\"error\":\"tides are rough\"}".to_string());
+            }
+            let items = slice_catalog(3490, offset, 10, false);
+            (200, tidal_page_body(items, 3490, offset, 10))
+        });
+        let (base, _requests) = spawn_mock_tidal(responder).await;
+        let client = mock_client(base);
+        ensure_test_account(&pool, 8).await;
+
+        let result = client
+            .import_favorites(&pool, 8, None)
+            .await
+            .expect("partial failure is not an Err");
+        assert_eq!(
+            result.imported, 50,
+            "only the pages before the persistent failure are imported"
+        );
+
+        let liked: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM library_entries WHERE account_id = 8 AND is_liked = 1",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(liked, 50);
+    }
+
+    /// Auth rejections are terminal: they propagate as RequiresAuth instead of
+    /// being swallowed as a silent empty import.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn test_s187_mock_auth_failure_propagates_terminal(pool: sqlx::SqlitePool) {
+        let responder: Responder = Arc::new(|target: &str| {
+            let (path, _q) = split_target(target);
+            if path.ends_with("/playlists") {
+                return (401, "{\"error\":\"invalid token\"}".to_string());
+            }
+            (404, "{}".to_string())
+        });
+        let (base, _requests) = spawn_mock_tidal(responder).await;
+        let client = mock_client(base);
+
+        let err = client
+            .import_playlists(&pool, 42, None)
+            .await
+            .expect_err("401 must surface");
+        assert!(
+            err.contains("RequiresAuth"),
+            "auth failure must propagate as RequiresAuth, got: {}",
+            err
+        );
     }
 }
 
@@ -3442,6 +3551,20 @@ mod search_response_shape_tests {
   }
  ]
 }"##;
+
+    #[test]
+    fn real_isrc_lookup_body_parses() {
+        let parsed: TidalSearchResponse = serde_json::from_str(REAL_ISRC_LOOKUP).unwrap();
+        let items = parsed.into_items();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].id, 490308791);
+        assert_eq!(items[0].isrc.as_deref(), Some("USMO16490001"));
+        assert_eq!(items[0].duration, 176);
+        assert_eq!(
+            items[0].artist.as_ref().map(|a| a.name.as_str()),
+            Some("THE TEMPTATIONS")
+        );
+    }
 
     /// La copia de la recopilación solo lleva `LOSSLESS`: no es hi-res, y la
     /// sesión device-code la serviría como AAC.

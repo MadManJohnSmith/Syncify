@@ -3898,6 +3898,26 @@ mod spotify_api_credentials_tests {
     }
 
     #[tokio::test]
+    async fn empty_value_clears_the_credential() {
+        init_test_crypto();
+        let pool = memory_pool().await;
+
+        perform_save_spotify_setting(&pool, SPOTIFY_KEY_CLIENT_ID, "id")
+            .await
+            .unwrap();
+        perform_save_spotify_setting(&pool, SPOTIFY_KEY_CLIENT_SECRET, "sec")
+            .await
+            .unwrap();
+        perform_save_spotify_setting(&pool, SPOTIFY_KEY_CLIENT_ID, "")
+            .await
+            .unwrap();
+
+        let creds = perform_load_spotify_api_credentials(&pool).await.unwrap();
+        assert!(creds.is_none(), "missing client id ⇒ not configured");
+        assert!(crate::services::spotify::cached_spotify_credentials().is_none());
+    }
+
+    #[tokio::test]
     async fn masked_round_trip_never_overwrites_the_stored_secret() {
         init_test_crypto();
         let pool = memory_pool().await;

@@ -15,7 +15,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createRouter, createMemoryHistory } from 'vue-router'
 import LibraryView from '@/views/LibraryView.vue'
-import { mockInvoke, resetMocks } from '../setup'
+import { emitMockEvent, mockInvoke, resetMocks } from '../setup'
+import { TauriEvents } from '@/composables/useEventBus'
 import type { LibraryTrack } from '@/api/types'
 
 function createTrack(id: number, title: string, quarantined = false): LibraryTrack {
@@ -141,6 +142,10 @@ function detailFixture(trackId: number, restored = false) {
 function installMocks() {
     const calls: Array<{ command: string; args?: Record<string, unknown> }> = []
     let restored = false
+    /** Simula que #72 retira la marca en el siguiente barrido. */
+    const markRestored = () => {
+        restored = true
+    }
     const modeTracks = (mode: string) => {
         const live = [createTrack(1, 'Live')]
         const partial = createTrack(3, 'Partial', !restored)
@@ -182,7 +187,7 @@ function installMocks() {
         if (cmd === 'get_playlists') return []
         return null
     })
-    return { calls }
+    return { calls, markRestored }
 }
 
 async function mountLibrary() {
@@ -224,6 +229,51 @@ describe('Library quarantine — chip, badge, panel y restauración (L09 #457/#4
     afterEach(() => {
         vi.restoreAllMocks()
         vi.useRealTimers()
+    })
+
+    it('el chip cuenta el conjunto only, no cuenta por defecto y coincide al aplicarlo', async () => {
+        installMocks()
+        const wrapper = await mountLibrary()
+        const chip = () => wrapper.find('[data-testid="library-chip-quarantine"]')
+
+        // Por defecto `exclude`: la cuarentena no suma al total, pero el
+        // contador del chip sí la cuenta (una pista sin pertenencia viva).
+        expect(chip().text()).toContain('1')
+        expect(wrapper.text()).toContain('2 Tracks')
+        expect(chip().attributes('aria-pressed')).toBe('false')
+
+        await selectMode(wrapper, 'only')
+        expect(chip().text()).toContain('1')
+        expect(wrapper.text()).toContain('1 Tracks')
+        expect(chip().attributes('aria-pressed')).toBe('true')
+
+        await selectMode(wrapper, 'include')
+        expect(chip().text()).toContain('1')
+        expect(wrapper.text()).toContain('3 Tracks')
+    })
+
+    it('el panel dice qué cuenta o playlist ya no devuelve una pista parcial', async () => {
+        installMocks()
+        const wrapper = await mountLibrary()
+
+        await openPanel(3)
+
+        const partial = document.querySelector('[data-testid="track-detail-quarantine-partial"]')
+        expect(partial).not.toBeNull()
+        expect(partial!.textContent).toContain('Still live')
+
+        const memberships = document.querySelectorAll('[data-testid="track-detail-quarantine-membership"]')
+        expect(memberships).toHaveLength(1)
+        expect(memberships[0].textContent).toContain('A2')
+        expect(memberships[0].textContent).toContain('playlist "Road trip"')
+        expect(memberships[0].textContent).toContain('no longer returns this track')
+        // La pertenencia viva no se presenta como ausente.
+        expect(memberships[0].textContent).not.toContain('A1')
+
+        expect(document.querySelector('[data-testid="track-detail-quarantine-reason"]')?.textContent)
+            .toContain('No longer in the playlist')
+        expect(document.querySelector('[data-testid="track-detail-restore-quarantine"]')).not.toBeNull()
+        wrapper.unmount()
     })
 
     it('restaurar es por pista, pide confirmación y no toca nada si se cancela', async () => {

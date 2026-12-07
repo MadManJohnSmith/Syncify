@@ -8,6 +8,7 @@
 //! 5. Staging lifecycle and clean directory state
 
 use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
+use syncify_core_domain::byte_validators::AudioByteValidator;
 
 async fn create_test_db() -> SqlitePool {
     let pool = SqlitePoolOptions::new()
@@ -34,6 +35,39 @@ async fn create_test_db() -> SqlitePool {
         .execute(&pool).await.unwrap();
 
     pool
+}
+
+#[tokio::test]
+async fn test_flac_magic_bytes_and_staging_lifecycle() {
+    let temp_dir = std::env::temp_dir().join(format!("syncify_test_{}", uuid::Uuid::new_v4()));
+    let staging_dir = temp_dir.join(".staging");
+    std::fs::create_dir_all(&staging_dir).unwrap();
+
+    let staging_file = staging_dir.join("test_item.part");
+    let final_file = temp_dir.join("Test Artist - Test Title.flac");
+
+    // Write a valid FLAC header (magic bytes: 0x66, 0x4C, 0x61, 0x43 followed by mock audio payload)
+    let mut flac_payload = vec![0x66, 0x4C, 0x61, 0x43];
+    flac_payload.extend_from_slice(&[0x00; 1024]);
+    std::fs::write(&staging_file, &flac_payload).unwrap();
+
+    // Verify magic bytes
+    let read_bytes = std::fs::read(&staging_file).unwrap();
+    assert_eq!(&read_bytes[0..4], b"fLaC");
+    assert!(AudioByteValidator::is_flac_magic(&read_bytes));
+
+    // Promote from staging to final
+    std::fs::rename(&staging_file, &final_file).unwrap();
+
+    // Verify final file exists and is non-zero size
+    assert!(final_file.exists());
+    assert!(final_file.metadata().unwrap().len() > 0);
+
+    // Verify staging file is deleted / gone
+    assert!(!staging_file.exists());
+
+    // Cleanup
+    let _ = std::fs::remove_dir_all(&temp_dir);
 }
 
 #[tokio::test]

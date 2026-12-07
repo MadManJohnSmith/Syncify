@@ -9,7 +9,7 @@ use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
 use std::sync::Arc;
 use syncify_tauri_lib::commands::settings::{
     perform_get_crossfade_settings, perform_set_crossfade_settings, validate_crossfade_seconds,
-    CROSSFADE_SECONDS_KEY, MAX_CROSSFADE_SECONDS,
+    CrossfadeSettings, CROSSFADE_SECONDS_KEY, MAX_CROSSFADE_SECONDS,
 };
 use syncify_tauri_lib::enrichment_worker::EnrichmentWorkerState;
 use syncify_tauri_lib::worker::DownloadWorkerState;
@@ -55,6 +55,40 @@ async fn write_stored_value(pool: &SqlitePool, value: &str) {
     .execute(pool)
     .await
     .expect("seed settings KV");
+}
+
+#[tokio::test]
+async fn crossfade_defaults_to_off_and_persists_across_reads() {
+    let (state, pool) = setup_app_state().await;
+
+    assert_eq!(
+        perform_get_crossfade_settings(&pool).await.unwrap(),
+        CrossfadeSettings::default(),
+        "an untouched database must read as gapless"
+    );
+    assert!(
+        stored_value(&pool).await.is_none(),
+        "reading must not write a default row"
+    );
+
+    let saved = perform_set_crossfade_settings(&pool, 7.5).await.unwrap();
+    assert_eq!(saved.seconds, 7.5);
+    assert_eq!(stored_value(&pool).await.as_deref(), Some("7.5"));
+
+    // Una lectura nueva (equivalente a reiniciar la app) ve el valor guardado.
+    assert_eq!(
+        perform_get_crossfade_settings(&state.db)
+            .await
+            .unwrap()
+            .seconds,
+        7.5
+    );
+
+    perform_set_crossfade_settings(&pool, 0.0).await.unwrap();
+    assert_eq!(
+        perform_get_crossfade_settings(&pool).await.unwrap().seconds,
+        0.0
+    );
 }
 
 #[tokio::test]

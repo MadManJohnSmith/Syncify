@@ -4,12 +4,18 @@
 //! 1. Directory permissions are hardened to 0700 on Unix.
 //! 2. Sensitive files (syncify.db, .crypto_key, cookies, locks, etc.) are hardened to 0600 on Unix.
 //! 3. Residual Spotify OAuth WebView localstorage databases are audited and purged.
-//! 4. Platform compatibility across Unix and non-Unix environments.
+//! 4. Process umask (0o077) enforces secure default creation modes.
+//! 5. Platform compatibility across Unix and non-Unix environments.
 
 use std::fs;
 #[cfg(unix)]
+use std::fs::File;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
-use syncify_tauri_lib::crypto::ensure_secure_profile_permissions;
+use syncify_tauri_lib::crypto::{
+    audit_and_purge_webview_localstorage, ensure_secure_profile_permissions,
+    set_secure_process_umask,
+};
 
 #[test]
 fn test_ensure_secure_profile_permissions_hardens_directories_and_files() {
@@ -122,5 +128,111 @@ fn test_ensure_secure_profile_permissions_hardens_directories_and_files() {
                 file_path, file_mode
             );
         }
+    }
+}
+
+#[test]
+fn test_audit_and_purge_webview_localstorage_standalone() {
+    let temp_dir = tempfile::tempdir().expect("Failed to create tempdir");
+    let ls_dir = temp_dir.path().join("localstorage");
+    fs::create_dir_all(&ls_dir).expect("Failed to create localstorage dir");
+
+    let spotify_file = ls_dir.join("https_accounts.spotify.com_0.localstorage");
+    let spotify_wal = ls_dir.join("https_accounts.spotify.com_0.localstorage-wal");
+    let local_file = ls_dir.join("http_localhost_5173.localstorage");
+
+    fs::write(&spotify_file, b"token=sp_dc_mock_value").expect("Failed to write mock spotify db");
+    fs::write(&spotify_wal, b"wal_data").expect("Failed to write mock spotify wal");
+    fs::write(&local_file, b"ui_state").expect("Failed to write mock local db");
+
+    let purged = audit_and_purge_webview_localstorage(temp_dir.path())
+        .expect("audit_and_purge_webview_localstorage failed");
+
+    assert_eq!(purged, 2, "Expected 2 Spotify-related files to be purged");
+    assert!(
+        !spotify_file.exists(),
+        "Spotify localstorage must be deleted"
+    );
+    assert!(
+        !spotify_wal.exists(),
+        "Spotify localstorage-wal must be deleted"
+    );
+    assert!(
+        local_file.exists(),
+        "Localhost app UI localstorage must be preserved"
+    );
+}
+
+#[test]
+fn test_ensure_secure_profile_permissions_creates_missing_directory() {
+    let temp_dir = tempfile::tempdir().expect("Failed to create tempdir");
+    let non_existent_profile = temp_dir.path().join("new_profile_dir");
+
+    assert!(!non_existent_profile.exists());
+
+    // El informe solo se audita en unix (los permisos 0700 son POSIX); en el
+    // resto de plataformas se verifica igualmente que la llamada crea el dir.
+    #[cfg(unix)]
+    let report = ensure_secure_profile_permissions(&non_existent_profile)
+        .expect("ensure_secure_profile_permissions should create non-existent dir");
+    #[cfg(not(unix))]
+    let _ = ensure_secure_profile_permissions(&non_existent_profile)
+        .expect("ensure_secure_profile_permissions should create non-existent dir");
+
+    assert!(non_existent_profile.exists());
+
+    #[cfg(unix)]
+    {
+        let mode = fs::metadata(&non_existent_profile)
+            .expect("Failed to read metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            mode, 0o700,
+            "Created profile directory must have strictly 0700 permissions"
+        );
+        assert_eq!(report.directories_hardened, 1);
+    }
+}
+
+#[test]
+fn test_set_secure_process_umask_enforces_077() {
+    // Calling set_secure_process_umask should be safe and idempotent
+    set_secure_process_umask();
+
+    #[cfg(unix)]
+    {
+        let temp_dir = tempfile::tempdir().expect("Failed to create tempdir");
+        let test_file = temp_dir.path().join("umask_test_file.txt");
+        let test_dir = temp_dir.path().join("umask_test_dir");
+
+        File::create(&test_file).expect("Failed to create test file");
+        fs::create_dir(&test_dir).expect("Failed to create test dir");
+
+        let file_mode = fs::metadata(&test_file)
+            .expect("Metadata failed")
+            .permissions()
+            .mode()
+            & 0o777;
+        let dir_mode = fs::metadata(&test_dir)
+            .expect("Metadata failed")
+            .permissions()
+            .mode()
+            & 0o777;
+
+        // With umask 0o077, group and others have 0 permissions
+        assert_eq!(
+            file_mode & 0o077,
+            0,
+            "Process umask 0o077 must prevent group/other access on newly created files (mode: 0{:o})",
+            file_mode
+        );
+        assert_eq!(
+            dir_mode & 0o077,
+            0,
+            "Process umask 0o077 must prevent group/other access on newly created dirs (mode: 0{:o})",
+            dir_mode
+        );
     }
 }

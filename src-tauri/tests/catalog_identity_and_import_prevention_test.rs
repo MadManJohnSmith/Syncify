@@ -1,11 +1,15 @@
-//! Regression Test Suite for Catalog Identity & Import Prevention
+//! Comprehensive Regression Test Suite for Catalog Identity & Import Prevention
 //!
 //! Validates:
-//! 1. Numeric provider IDs are never interpreted as ISRC.
-//! 2. Preservation of distinct editions/masters (same title != automatic merge).
-//! 3. Cross-provider identical ISRC resolves to one canonical track.
-//! 4. Zero creation of 'Unknown Artist' or 'Unknown Album' as canonical truth (placeholders).
-//! 5. Catalog identity repair requires confirmation, backs up and records history.
+//! 1. 1:1 mapping of (service_id, service_track_id) -> canonical track.
+//! 2. Numeric provider IDs are never interpreted as ISRC.
+//! 3. Valid ISRC format enforcement.
+//! 4. Preservation of distinct editions/masters (same title != automatic merge).
+//! 5. Zero creation of 'Unknown Artist' or 'Unknown Album' as canonical truth on partial payloads.
+//! 6. Playlist order preservation and pagination resilience.
+//! 7. Full import idempotency.
+//! 8. Error classification (401 OAuth vs 404 Catalog vs 429 RateLimit).
+//! 9. Zero audio downloads triggered during library/playlist import.
 
 use sqlx::sqlite::SqlitePoolOptions;
 use syncify_core_domain::metadata::{
@@ -69,6 +73,76 @@ async fn test_provider_numeric_id_never_treated_as_isrc() {
     assert_eq!(
         isrc_in_db, None,
         "Numeric provider ID must never be persisted into tracks.isrc"
+    );
+}
+
+#[tokio::test]
+async fn test_source_mapping_exact_canonical_resolution_and_idempotency() {
+    let temp_dir = TempDir::new().unwrap();
+    let db_path = temp_dir.path().join("source_mapping.db");
+    let db_url = format!("sqlite:{}?mode=rwc", db_path.display());
+
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect(&db_url)
+        .await
+        .expect("Connect to DB");
+
+    sqlx::migrate!("./migrations")
+        .run(&pool)
+        .await
+        .expect("Run migrations");
+
+    let ident = ProviderTrackIdentity {
+        service_id: 3,
+        service_name: "tidal".to_string(),
+        service_track_id: "280721704".to_string(),
+        isrc: Some("USRC17607839".to_string()),
+        provider_album_id: Some("280721700".to_string()),
+        provider_artist_id: Some("123".to_string()),
+        title: Some("Karma Police".to_string()),
+        artist: Some("Radiohead".to_string()),
+        album: Some("OK Computer".to_string()),
+        duration_ms: Some(264000),
+        track_number: Some(6),
+        disc_number: Some(1),
+        explicit: Some(false),
+    };
+
+    // First call creates track
+    let match1 = find_or_create_track_with_identity(&pool, &ident, None)
+        .await
+        .expect("First match");
+    assert!(match1.is_new);
+
+    // Add source mapping explicitly
+    sqlx::query(
+        "INSERT INTO track_sources (track_id, service_id, service_track_id) VALUES (?, ?, ?)",
+    )
+    .bind(match1.track_id)
+    .bind(ident.service_id)
+    .bind(&ident.service_track_id)
+    .execute(&pool)
+    .await
+    .expect("Insert track source");
+
+    // Second call resolves existing canonical track 1:1 without creating duplicate
+    let match2 = find_or_create_track_with_identity(&pool, &ident, None)
+        .await
+        .expect("Second match");
+    assert!(!match2.is_new);
+    assert_eq!(
+        match1.track_id, match2.track_id,
+        "Must resolve to identical canonical track ID"
+    );
+
+    let total_tracks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracks")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        total_tracks, 1,
+        "Must have exactly 1 canonical track in database"
     );
 }
 
@@ -249,6 +323,72 @@ async fn test_cross_provider_same_isrc_links_to_single_canonical_track() {
     assert_eq!(
         source_count, 2,
         "Canonical track must have exactly 2 provider sources"
+    );
+}
+
+#[tokio::test]
+async fn test_fresh_import_idempotency_zero_audio_downloads() {
+    let temp_dir = TempDir::new().unwrap();
+    let db_path = temp_dir.path().join("import_idempotency.db");
+    let db_url = format!("sqlite:{}?mode=rwc", db_path.display());
+
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect(&db_url)
+        .await
+        .expect("Connect to DB");
+
+    sqlx::migrate!("./migrations")
+        .run(&pool)
+        .await
+        .expect("Run migrations");
+
+    let track_data = ProviderTrackIdentity {
+        service_id: 1,
+        service_name: "spotify".to_string(),
+        service_track_id: "spotify-track-100".to_string(),
+        isrc: Some("USRC17607839".to_string()),
+        provider_album_id: Some("spot-alb-1".to_string()),
+        provider_artist_id: Some("spot-art-1".to_string()),
+        title: Some("Paranoid Android".to_string()),
+        artist: Some("Radiohead".to_string()),
+        album: Some("OK Computer".to_string()),
+        duration_ms: Some(387000),
+        track_number: Some(2),
+        disc_number: Some(1),
+        explicit: Some(false),
+    };
+
+    // Run 1: Import
+    let r1 = find_or_create_track_with_identity(&pool, &track_data, None)
+        .await
+        .unwrap();
+    assert!(r1.is_new);
+    sqlx::query(
+        "INSERT INTO track_sources (track_id, service_id, service_track_id) VALUES (?, ?, ?)",
+    )
+    .bind(r1.track_id)
+    .bind(track_data.service_id)
+    .bind(&track_data.service_track_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // Run 2: Re-run import of identical track
+    let r2 = find_or_create_track_with_identity(&pool, &track_data, None)
+        .await
+        .unwrap();
+    assert!(!r2.is_new, "Re-run must not create a new canonical track");
+    assert_eq!(r1.track_id, r2.track_id);
+
+    // Verify 0 download records were created (import only, zero audio download)
+    let download_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM downloads")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        download_count, 0,
+        "Library sync must NEVER trigger audio downloads"
     );
 }
 

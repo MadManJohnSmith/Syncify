@@ -195,6 +195,119 @@ async fn upgrade_desde_0125_con_datos_crea_la_cola_vacia_sin_tocar_el_catalogo()
 }
 
 #[tokio::test]
+async fn abrir_y_listar_devuelve_la_evidencia_de_los_dos_lados() {
+    let pool = migrated_pool().await;
+    let track_id = seed_track(&pool, "one").await;
+    let account_id = seed_account(&pool, "deezer", "dz main").await;
+    let deezer = service_id(&pool, "deezer").await;
+
+    let outcome = open(
+        &pool,
+        &[
+            conflict(
+                track_id,
+                MetadataField::Artist,
+                deezer,
+                Some(account_id),
+                "one artist",
+                "One Artist feat. Two",
+            ),
+            conflict(
+                track_id,
+                MetadataField::Year,
+                deezer,
+                Some(account_id),
+                "1999",
+                "2004",
+            ),
+        ],
+    )
+    .await;
+    assert_eq!(
+        outcome,
+        OpenOutcome {
+            opened: 2,
+            ..OpenOutcome::default()
+        }
+    );
+
+    let pending = list_reviews(&pool, ReviewStatusFilter::Pending, None)
+        .await
+        .unwrap();
+    assert_eq!(pending.len(), 2);
+    let artist = pending.iter().find(|r| r.field == "artist").unwrap();
+    assert_eq!(artist.track_id, track_id);
+    assert_eq!(artist.local_value, "one artist");
+    assert_eq!(artist.provider_value, "One Artist feat. Two");
+    assert_eq!(artist.service_name, "deezer");
+    assert_eq!(artist.account_id, Some(account_id));
+    assert_eq!(artist.account_name.as_deref(), Some("dz main"));
+    assert_eq!(artist.service_track_id, format!("item-{track_id}"));
+    assert_eq!(artist.status, "pending");
+    assert_eq!(artist.resolved_value, None);
+    assert_eq!(artist.resolved_at, None);
+}
+
+#[tokio::test]
+async fn reabrir_la_misma_contradiccion_es_idempotente_y_refresca_la_evidencia() {
+    let pool = migrated_pool().await;
+    let track_id = seed_track(&pool, "again").await;
+    let deezer = service_id(&pool, "deezer").await;
+    let first = conflict(
+        track_id,
+        MetadataField::Album,
+        deezer,
+        None,
+        "Local",
+        "Remote",
+    );
+
+    assert_eq!(open(&pool, std::slice::from_ref(&first)).await.opened, 1);
+    let again = open(&pool, std::slice::from_ref(&first)).await;
+    assert_eq!(
+        again,
+        OpenOutcome {
+            unchanged: 1,
+            ..OpenOutcome::default()
+        }
+    );
+
+    let changed = conflict(
+        track_id,
+        MetadataField::Album,
+        deezer,
+        None,
+        "Local",
+        "Remote (Deluxe)",
+    );
+    let refreshed = open(&pool, &[changed]).await;
+    assert_eq!(refreshed.refreshed, 1);
+
+    let rows = list_reviews(&pool, ReviewStatusFilter::All, None)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].provider_value, "Remote (Deluxe)");
+
+    // Otro servicio que contradice el mismo campo es otra revisión.
+    let qobuz = service_id(&pool, "qobuz").await;
+    let other = open(
+        &pool,
+        &[conflict(
+            track_id,
+            MetadataField::Album,
+            qobuz,
+            None,
+            "Local",
+            "Remote",
+        )],
+    )
+    .await;
+    assert_eq!(other.opened, 1);
+    assert_eq!(review_count(&pool).await, 2);
+}
+
+#[tokio::test]
 async fn resolver_cierra_con_el_valor_de_su_lado_y_una_decision_no_se_reabre_sola() {
     let pool = migrated_pool().await;
     let track_id = seed_track(&pool, "decide").await;
@@ -439,6 +552,138 @@ async fn aceptar_el_proveedor_actualiza_el_catalogo_y_deja_rastro() {
         .await
         .unwrap();
     assert!(pending.is_empty());
+}
+
+#[tokio::test]
+async fn el_esquema_exige_evidencia_y_cierre_coherentes() {
+    let pool = migrated_pool().await;
+    let track_id = seed_track(&pool, "schema").await;
+    let deezer = service_id(&pool, "deezer").await;
+    let insert = |field: &'static str,
+                  local: &'static str,
+                  provider: &'static str,
+                  status: &'static str,
+                  resolved_value: Option<&'static str>,
+                  resolved_at: Option<&'static str>| {
+        sqlx::query(
+            "INSERT INTO metadata_reviews
+                 (track_id, field, service_id, service_track_id, local_value, provider_value,
+                  status, resolved_value, resolved_at)
+             VALUES (?, ?, ?, 'item', ?, ?, ?, ?, ?)",
+        )
+        .bind(track_id)
+        .bind(field)
+        .bind(deezer)
+        .bind(local)
+        .bind(provider)
+        .bind(status)
+        .bind(resolved_value)
+        .bind(resolved_at)
+        .execute(&pool)
+    };
+
+    assert!(insert("title", "a", "b", "pending", None, None)
+        .await
+        .is_err());
+    assert!(insert("year", "1999", "1999", "pending", None, None)
+        .await
+        .is_err());
+    assert!(insert("year", "", "1999", "pending", None, None)
+        .await
+        .is_err());
+    assert!(
+        insert("year", "1999", "2001", "resolved_local", Some("1999"), None)
+            .await
+            .is_err()
+    );
+    assert!(insert(
+        "year",
+        "1999",
+        "2001",
+        "resolved_local",
+        Some("2001"),
+        Some("2026-01-01")
+    )
+    .await
+    .is_err());
+    assert!(insert(
+        "year",
+        "1999",
+        "2001",
+        "dismissed",
+        Some("1999"),
+        Some("2026-01-01")
+    )
+    .await
+    .is_err());
+    assert!(
+        insert("year", "1999", "2001", "pending", None, Some("2026-01-01"))
+            .await
+            .is_err()
+    );
+
+    insert("year", "1999", "2001", "pending", None, None)
+        .await
+        .expect("pending válida");
+    assert!(
+        insert("year", "1999", "2002", "pending", None, None)
+            .await
+            .is_err(),
+        "como mucho una pending por (pista, campo, servicio)"
+    );
+    insert(
+        "year",
+        "1999",
+        "2001",
+        "resolved_provider",
+        Some("2001"),
+        Some("2026-01-01"),
+    )
+    .await
+    .expect("las cerradas no cuentan para la unicidad");
+}
+
+#[tokio::test]
+async fn borrar_la_cuenta_conserva_la_decision_y_borrar_la_pista_la_retira() {
+    let pool = migrated_pool().await;
+    let track_id = seed_track(&pool, "fk").await;
+    let account_id = seed_account(&pool, "deezer", "gone").await;
+    let deezer = service_id(&pool, "deezer").await;
+    open(
+        &pool,
+        &[conflict(
+            track_id,
+            MetadataField::Year,
+            deezer,
+            Some(account_id),
+            "1999",
+            "2001",
+        )],
+    )
+    .await;
+
+    sqlx::query("DELETE FROM accounts WHERE id = ?")
+        .bind(account_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let rows = list_reviews(&pool, ReviewStatusFilter::All, None)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].account_id, None);
+
+    sqlx::query("DELETE FROM downloads WHERE track_id = ?")
+        .bind(track_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM tracks WHERE id = ?")
+        .bind(track_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(review_count(&pool).await, 0);
 }
 
 #[tokio::test]

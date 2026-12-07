@@ -270,3 +270,35 @@ async fn test_dashboard_snapshot_unified_payload_matches_separate_reads() {
     assert_eq!(payload.stats.queued_downloads, 1);
     assert_eq!(payload.stats.active_downloads, 1);
 }
+
+#[tokio::test]
+async fn test_dashboard_snapshot_upserts_todays_row() {
+    let pool = setup_test_db().await;
+    seed_library(&pool).await;
+
+    let app = tauri::test::mock_app();
+    app.manage(AppState {
+        db: pool.clone(),
+        worker_state: DownloadWorkerState::new(2),
+        enrichment_state: EnrichmentWorkerState::new(),
+        concurrency_manager: Arc::new(ConcurrencyManager::new()),
+    });
+
+    let first = get_dashboard_snapshot(app.state::<AppState>(), 30)
+        .await
+        .expect("first read must succeed");
+    let second = get_dashboard_snapshot(app.state::<AppState>(), 30)
+        .await
+        .expect("second read must succeed");
+
+    assert_eq!(
+        second.snapshot.id, first.snapshot.id,
+        "re-running updates today's snapshot in place"
+    );
+
+    let (rows,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM library_snapshots")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 1, "one snapshot row for today, not one per call");
+}

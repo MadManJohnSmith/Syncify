@@ -10,7 +10,7 @@ use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 use std::sync::Arc;
 
-use syncify_tauri_lib::commands::library::remove_track;
+use syncify_tauri_lib::commands::library::{bulk_remove_tracks, remove_track};
 use syncify_tauri_lib::worker::DownloadWorkerState;
 use syncify_tauri_lib::{AppState, EnrichmentWorkerState};
 use tauri::Manager;
@@ -144,5 +144,47 @@ async fn test_remove_track_recounts_the_playlists_it_belonged_to() {
         position_of(&pool, playlist, survivor).await,
         0,
         "BD-6: the positions left with a hole must be recompacted"
+    );
+}
+
+#[tokio::test]
+async fn test_bulk_remove_tracks_recounts_every_affected_playlist() {
+    let pool = setup_test_db().await;
+    let first = seed_playlist(&pool, "First").await;
+    let second = seed_playlist(&pool, "Second").await;
+    let untouched = seed_playlist(&pool, "Untouched").await;
+
+    let a = seed_track(&pool, "A").await;
+    let b = seed_track(&pool, "B").await;
+    let c = seed_track(&pool, "C").await;
+    link(&pool, first, a, 0).await;
+    link(&pool, first, b, 1).await;
+    link(&pool, second, b, 0).await;
+    link(&pool, second, c, 1).await;
+    link(&pool, untouched, c, 0).await;
+    set_count(&pool, first, 2).await;
+    set_count(&pool, second, 2).await;
+    set_count(&pool, untouched, 1).await;
+
+    let app = test_app(pool.clone());
+    let removed = bulk_remove_tracks(app.state::<AppState>(), vec![a, b])
+        .await
+        .expect("bulk_remove_tracks must succeed");
+
+    assert_eq!(removed, 2);
+    assert_eq!(
+        count(&pool, first).await,
+        0,
+        "BD-6: first playlist is empty"
+    );
+    assert_eq!(
+        count(&pool, second).await,
+        1,
+        "BD-6: the playlist keeps the track that was not deleted"
+    );
+    assert_eq!(
+        count(&pool, untouched).await,
+        1,
+        "BD-6: a playlist that held no removed track is left as it was"
     );
 }

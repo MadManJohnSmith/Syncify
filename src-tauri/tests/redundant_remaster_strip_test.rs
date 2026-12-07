@@ -122,3 +122,92 @@ fn test_preservation_of_legitimate_variants() {
         "Heroes (Extended Mix)"
     );
 }
+
+#[test]
+fn test_complex_track_title_remaster_purging() {
+    let remaster_album = "Heroes (2011 Remaster)";
+
+    // (Live / 2011 Remaster) -> (Live)
+    assert_eq!(
+        strip_redundant_remaster("Heroes (Live / 2011 Remaster)", remaster_album),
+        "Heroes (Live)"
+    );
+
+    // (2011 Remaster / Live) -> (Live)
+    assert_eq!(
+        strip_redundant_remaster("Heroes (2011 Remaster / Live)", remaster_album),
+        "Heroes (Live)"
+    );
+
+    // (Live - 2011 Remaster) -> (Live)
+    assert_eq!(
+        strip_redundant_remaster("Heroes (Live - 2011 Remaster)", remaster_album),
+        "Heroes (Live)"
+    );
+
+    // (Live, 2011 Remaster) -> (Live)
+    assert_eq!(
+        strip_redundant_remaster("Heroes (Live, 2011 Remaster)", remaster_album),
+        "Heroes (Live)"
+    );
+
+    // (Live; 2011 Remaster) -> (Live)
+    assert_eq!(
+        strip_redundant_remaster("Heroes (Live; 2011 Remaster)", remaster_album),
+        "Heroes (Live)"
+    );
+
+    // [Live / 2011 Remaster] -> [Live]
+    assert_eq!(
+        strip_redundant_remaster("Heroes [Live / 2011 Remaster]", remaster_album),
+        "Heroes [Live]"
+    );
+
+    // (Remix / 2020 Remaster) -> (Remix)
+    assert_eq!(
+        strip_redundant_remaster("Heroes (Remix / 2020 Remaster)", remaster_album),
+        "Heroes (Remix)"
+    );
+
+    // (Radio Edit / Remastered) -> (Radio Edit)
+    assert_eq!(
+        strip_redundant_remaster("Heroes (Radio Edit / Remastered)", remaster_album),
+        "Heroes (Radio Edit)"
+    );
+
+    // (Acoustic / 2008 Remaster) -> (Acoustic)
+    assert_eq!(
+        strip_redundant_remaster("Heroes (Acoustic / 2008 Remaster)", remaster_album),
+        "Heroes (Acoustic)"
+    );
+
+    // (Extended Mix / 2014 Remaster) -> (Extended Mix)
+    assert_eq!(
+        strip_redundant_remaster("Heroes (Extended Mix / 2014 Remaster)", remaster_album),
+        "Heroes (Extended Mix)"
+    );
+
+    // (Live) (2011 Remaster) -> (Live)
+    assert_eq!(
+        strip_redundant_remaster("Heroes (Live) (2011 Remaster)", remaster_album),
+        "Heroes (Live)"
+    );
+
+    // (2011 Remaster) (Live) -> (Live)
+    assert_eq!(
+        strip_redundant_remaster("Heroes (2011 Remaster) (Live)", remaster_album),
+        "Heroes (Live)"
+    );
+
+    // (Live) - 2011 Remaster -> (Live)
+    assert_eq!(
+        strip_redundant_remaster("Heroes (Live) - 2011 Remaster", remaster_album),
+        "Heroes (Live)"
+    );
+
+    // - Live / 2011 Remaster -> - Live
+    assert_eq!(
+        strip_redundant_remaster("Heroes - Live / 2011 Remaster", remaster_album),
+        "Heroes - Live"
+    );
+}

@@ -1,10 +1,11 @@
 /**
  * Unit tests for useDownloadSettings composable
  */
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { useDownloadSettings } from '../../composables/useDownloadSettings'
 import { mockInvoke, resetMocks } from '../setup'
 import { invoke } from '@tauri-apps/api/core'
+import { open } from '@tauri-apps/plugin-dialog'
 
 const sampleFolder = {
   id: 1,
@@ -91,6 +92,28 @@ describe('useDownloadSettings composable', () => {
     })
   })
 
+  it('#261: saveGeneralSettings no longer writes the retired dl_retry_count/dl_retry_delay keys', async () => {
+    const { saveGeneralSettings } = useDownloadSettings()
+
+    await saveGeneralSettings()
+
+    const batchCall = vi.mocked(invoke).mock.calls.find(([cmd]) => cmd === 'save_settings_batch')
+    expect(batchCall).toBeDefined()
+    const settings = (batchCall?.[1] as { settings: Record<string, string> }).settings
+    expect(settings.dl_retry_count).toBeUndefined()
+    expect(settings.dl_retry_delay).toBeUndefined()
+  })
+
+  it('S203: allows up to 10 concurrent threads without clamping', async () => {
+    const { setMaxConcurrent, concurrentDownloads } = useDownloadSettings()
+
+    await setMaxConcurrent(10)
+
+    expect(concurrentDownloads.value).toBe(10)
+    expect(invoke).toHaveBeenCalledWith('set_max_concurrent_downloads', { max: 10 })
+    expect(invoke).toHaveBeenCalledWith('save_setting', { key: 'dl_concurrent_downloads', value: '10' })
+  })
+
   it('S203: still clamps to the minimum of 1 thread', async () => {
     const { setMaxConcurrent, concurrentDownloads } = useDownloadSettings()
 
@@ -119,7 +142,67 @@ describe('useDownloadSettings composable', () => {
     expect(result.error_message).toContain('OS I/O error')
   })
 
+  it('TASK-10: validateDirectory does not update lastValidLibraryRoot when validation returns valid:false', async () => {
+    const { validateDirectory, downloadDto, lastValidLibraryRoot } = useDownloadSettings()
+    lastValidLibraryRoot.value = '/Users/tardis/Music/Valid'
+
+    mockInvoke((command, args) => {
+      if (command === 'validate_directory_path') {
+        return {
+          valid: false,
+          exists: false,
+          is_dir: false,
+          is_writable: false,
+          available_bytes: 0,
+          drive_mounted: false,
+          canonical_path: (args as any)?.path,
+          error_message: 'Drive not mounted',
+        }
+      }
+      return null
+    })
+
+    const result = await validateDirectory('/nonexistent/path')
+
+    expect(result.valid).toBe(false)
+    expect(downloadDto.path_status).toBe('unavailable')
+    expect(lastValidLibraryRoot.value).toBe('/Users/tardis/Music/Valid')
+  })
+
   describe('TASK-13: updateGlobalQuality race condition & determinism', () => {
+    it('executes updateGlobalQuality sequentially across all known services in deterministic order', async () => {
+      const invokedServices: string[] = []
+      mockInvoke((command, args) => {
+        if (command === 'get_quality_preferences') return sampleQuality
+        if (command === 'update_quality_preference') {
+          const p = args as { serviceName: string; maxQuality: string; preferredFormat: string }
+          invokedServices.push(p.serviceName)
+          return {
+            id: 1,
+            service_name: p.serviceName,
+            max_quality: p.maxQuality,
+            preferred_format: p.preferredFormat,
+            fallback_quality: 'high',
+            fallback_format: 'mp3',
+          }
+        }
+        return null
+      })
+
+      const { updateGlobalQuality } = useDownloadSettings()
+      const success = await updateGlobalQuality('lossless', 'flac')
+
+      expect(success).toBe(true)
+      expect(invokedServices).toEqual([
+        'qobuz',
+        'tidal',
+        'spotify',
+        'deezer',
+        'apple_music',
+        'soundcloud',
+      ])
+    })
+
     it('isUpdatingGlobalQuality guard blocks concurrent overlapping invocations', async () => {
       let resolveFirstCall: (() => void) | null = null
       const firstCallGate = new Promise<void>(resolve => {

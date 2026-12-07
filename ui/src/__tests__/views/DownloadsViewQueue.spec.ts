@@ -6,7 +6,7 @@
  * R11: la cola se guarda como datos planos con un aviso de cambio explícito, y
  *      las listas largas solo materializan la porción que se pinta.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import DownloadsView from '@/views/DownloadsView.vue';
 import { mockInvoke, resetMocks, emitMockEvent } from '../setup';
@@ -181,6 +181,31 @@ describe('DownloadsView — historial en ventana (#601)', () => {
         expect(reads[3]?.limit).toBe(250);
         // El contador visible de Completed es el real (stats), no lo cargado.
         expect(wrapper.text()).toContain('300');
+        wrapper.unmount();
+    });
+
+    it('Show More revela filas cargadas y pide la página siguiente con afterId', async () => {
+        const secondPage = completedRows(351, 50);
+        const calls = installWindowedBackend(secondPage);
+        const wrapper = mount(DownloadsView);
+        await flushPromises();
+
+        // Ventana inicial: 250 cargadas, 50 pintadas. Un clic revela otras 50
+        // y, como quedan más en el backend (300 > 250), trae la página 2.
+        const showMore = wrapper.findAll('button').find((b) => b.text().includes('Show More'));
+        expect(showMore).toBeDefined();
+        await showMore!.trigger('click');
+        await flushPromises();
+
+        const pageCall = calls.find((a) => a.statusFilter === 'complete' && a.afterId);
+        expect(pageCall?.afterId).toBe(350);
+        expect(pageCall?.limit).toBe(250);
+        expect(wrapper.findAll('.completed-item').length).toBe(100);
+        // Con la segunda página ya agotada, otro clic no vuelve a pedir nada.
+        const after = calls.filter((a) => a.statusFilter === 'complete' && a.afterId).length;
+        await showMore!.trigger('click');
+        await flushPromises();
+        expect(calls.filter((a) => a.statusFilter === 'complete' && a.afterId).length).toBe(after);
         wrapper.unmount();
     });
 });

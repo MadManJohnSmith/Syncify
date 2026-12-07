@@ -16,7 +16,7 @@ use syncify_tauri_lib::services::disambiguation_repair::{
     execute_disambiguation_repair, plan_disambiguation_repair,
 };
 use syncify_tauri_lib::services::repair_guardrail::{
-    compute_file_sha256, validate_repair_baseline,
+    compute_file_sha256, compute_repair_baseline, validate_repair_baseline,
 };
 use syncify_tauri_lib::services::tidal_pipeline::{
     reenrich_download_file, reenrich_download_file_with_baseline,
@@ -312,6 +312,30 @@ async fn test_guardrail_changed_file_blocks_repair_with_zero_mutations() {
         .await
         .unwrap();
     assert_eq!(db_path, flac_path.to_string_lossy().to_string());
+}
+
+#[tokio::test]
+async fn test_guardrail_changed_audio_payload_blocks_repair() {
+    let temp_dir = TempDir::new().unwrap();
+    let flac_path = temp_dir.path().join("audio.flac");
+
+    write_test_flac(&flac_path, b"ORIGINAL_AUDIO_FRAMES").await;
+    let baseline = compute_repair_baseline(&flac_path, None).await.unwrap();
+
+    // Alter only audio frames (same container header length)
+    write_test_flac(&flac_path, b"MODIFIED_AUDIO_FRAMES").await;
+
+    let val = validate_repair_baseline(&baseline, &flac_path, None).await;
+    assert!(!val.is_valid());
+    match val {
+        RepairValidationStatus::RepairInputChanged { reason } => {
+            assert!(
+                reason.contains("File SHA-256 mismatch")
+                    || reason.contains("Audio content payload changed")
+            );
+        }
+        other => panic!("Expected RepairInputChanged, got {:?}", other),
+    }
 }
 
 #[tokio::test]

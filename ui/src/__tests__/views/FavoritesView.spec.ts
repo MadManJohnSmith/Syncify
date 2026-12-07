@@ -18,7 +18,7 @@ import { createRouter, createMemoryHistory } from 'vue-router'
 import FavoritesView from '@/views/FavoritesView.vue'
 import { useToast } from '@/composables/useToast'
 import { emitMockEvent, mockInvoke, resetMocks } from '../setup'
-import type { FavoriteAlbumItem } from '@/api/library'
+import type { FavoriteAlbumItem, FavoriteArtistItem } from '@/api/library'
 
 const mockPlayerReplaceQueue = vi.fn().mockResolvedValue(undefined)
 const mockPlayerEnqueue = vi.fn().mockResolvedValue('queued')
@@ -40,6 +40,18 @@ function favoriteAlbum(id: number, overrides: Partial<FavoriteAlbumItem> = {}): 
         service: 'spotify',
         total_tracks: 10,
         release_date: '2020-01-01',
+        favorited_at: '2026-01-01T00:00:00Z',
+        ...overrides,
+    }
+}
+
+function favoriteArtist(id: number, overrides: Partial<FavoriteArtistItem> = {}): FavoriteArtistItem {
+    return {
+        id,
+        service_artist_id: `svc-${id}`,
+        name: `Artist ${id}`,
+        image_url: null,
+        service: 'tidal',
         favorited_at: '2026-01-01T00:00:00Z',
         ...overrides,
     }
@@ -95,6 +107,39 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
         expect(wrapper.findAll('[data-testid="favorites-album-card"]')).toHaveLength(2);
     });
 
+    it('carga ambas rejillas del backend con stubs incluidos y paginación por página completa', async () => {
+        const albumCalls: any[] = [];
+        const artistCalls: any[] = [];
+        mockInvoke((cmd, args) => {
+            if (cmd === 'get_favorites_albums') {
+                albumCalls.push(args);
+                return [favoriteAlbum(1), favoriteAlbum(2, { service: 'qobuz' })];
+            }
+            if (cmd === 'get_favorites_artists') {
+                artistCalls.push(args);
+                return [favoriteArtist(7)];
+            }
+            return null;
+        });
+
+        const { wrapper } = await mountFavorites();
+        expect(wrapper.findAll('[data-testid="favorites-album-card"]')).toHaveLength(2);
+        expect(wrapper.findAll('[data-testid="favorites-artist-card"]')).toHaveLength(1);
+        expect(wrapper.find('[data-testid="favorites-total"]').text()).toContain('2 albums');
+        expect(wrapper.find('[data-testid="favorites-total"]').text()).toContain('1 artists');
+
+        // Datos reales en pantalla, no decoraciones.
+        const cards = wrapper.findAll('[data-testid="favorites-album-card"]');
+        expect(cards[0].text()).toContain('Album 1');
+        expect(cards[0].text()).toContain('Artist 1');
+        expect(cards[0].find('[data-testid="favorites-album-service"]').text()).toBe('spotify');
+        expect(cards[1].find('[data-testid="favorites-album-service"]').text()).toBe('qobuz');
+
+        // Contrato IPC: stubs incluidos, primera página, tamaño de página fijo.
+        expect(albumCalls[0]).toMatchObject({ offset: 0, limit: 100, includeStubs: true });
+        expect(artistCalls[0]).toMatchObject({ offset: 0, limit: 100 });
+    });
+
     it('reproducir un álbum encola sus pistas en orden vía replaceQueueAndPlay', async () => {
         mockInvoke((cmd, args) => {
             if (cmd === 'get_favorites_albums') return [favoriteAlbum(42, { title: 'Favourite', artist: 'Iron Maiden', cover_art_url: 'https://cdn.test/cover.jpg' })];
@@ -141,6 +186,42 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
         expect(mockPlayerReplaceQueue).not.toHaveBeenCalled();
         expect(mockPlayerEnqueue).not.toHaveBeenCalled();
         expect(useToast().toasts.value.some((t) => t.type === 'warning' && t.title === 'No indexed tracks')).toBe(true);
+    });
+
+    it('el filtro de servicio viaja al backend y recarga ambas rejillas desde offset 0', async () => {
+        const albumCalls: any[] = [];
+        const artistCalls: any[] = [];
+        mockInvoke((cmd, args) => {
+            if (cmd === 'get_favorites_albums') {
+                albumCalls.push(args);
+                return albumCalls.length > 1 ? [favoriteAlbum(2, { service: 'qobuz' })] : [favoriteAlbum(1)];
+            }
+            if (cmd === 'get_favorites_artists') {
+                artistCalls.push(args);
+                return [];
+            }
+            if (cmd === 'get_services') {
+                return [
+                    { id: 1, name: 'spotify', supports_download: 1, max_quality: null },
+                    { id: 2, name: 'qobuz', supports_download: 1, max_quality: null },
+                ];
+            }
+            return null;
+        });
+
+        const { wrapper } = await mountFavorites();
+        // El backend no envía display_name para servicios: la opción muestra el nombre crudo.
+        expect(wrapper.find('[data-testid="favorites-filter-service"]').text()).toContain('qobuz');
+
+        await wrapper.find('[data-testid="favorites-filter-service"]').setValue('qobuz');
+        await flushPromises();
+
+        expect(albumCalls[albumCalls.length - 1]).toMatchObject({ service: 'qobuz', offset: 0, includeStubs: true });
+        expect(artistCalls[artistCalls.length - 1]).toMatchObject({ service: 'qobuz', offset: 0 });
+        // El filtro aplica a ambas rejillas: la de álbumes se recargó con la página nueva.
+        const cards = wrapper.findAll('[data-testid="favorites-album-card"]');
+        expect(cards).toHaveLength(1);
+        expect(cards[0].text()).toContain('Album 2');
     });
 
     it('pide la página siguiente solo cuando la página vino completa, y el contador marca el truncajo con «+»', async () => {
@@ -240,5 +321,33 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
             qualityPreference: 'lossless',
             filter: { albumId: 43 },
         });
+    });
+
+    it('un fallo de derecho al descargar un favorito se muestra sin romper la vista', async () => {
+        mockInvoke((cmd) => {
+            if (cmd === 'get_favorites_albums') return [favoriteAlbum(7)];
+            if (cmd === 'get_favorites_artists') return [];
+            if (cmd === 'estimate_download_job') {
+                return {
+                    total: 3,
+                    bySource: [],
+                    byDestination: [],
+                    byCapacity: { hires: 0, lossless: 3, high: 0, lossy: 0, unknown: 0 },
+                    estimatedSizeMb: 105,
+                };
+            }
+            if (cmd === 'create_download_job') {
+                throw new Error('RequiresAuth: account has no right to download this album');
+            }
+            return null;
+        });
+
+        const { wrapper } = await mountFavorites();
+        await wrapper.find('[data-testid="favorites-album-download"]').trigger('click');
+        await flushPromises();
+
+        expect(wrapper.find('[data-testid="favorites-download-error"]').text()).toContain('RequiresAuth');
+        expect(wrapper.findAll('[data-testid="favorites-album-card"]')).toHaveLength(1);
+        expect(wrapper.find('[data-testid="download-job-status"][data-job-id]').exists()).toBe(false);
     });
 });

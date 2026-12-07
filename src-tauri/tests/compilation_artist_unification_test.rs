@@ -127,6 +127,130 @@ fn test_domain_various_artists_detection_and_normalization() {
 }
 
 #[tokio::test]
+async fn test_sqlite_migration_0081_clean_application_and_triggers() {
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .expect("Failed to connect to in-memory SQLite database");
+
+    sqlx::query("PRAGMA foreign_keys = ON;")
+        .execute(&pool)
+        .await
+        .expect("Enable foreign keys");
+
+    // Apply all canonical migrations
+    let migrator = sqlx::migrate!("./migrations");
+    migrator
+        .run(&pool)
+        .await
+        .expect("All migrations through 0081 must apply cleanly");
+
+    // Verify is_compilation column exists on albums
+    let album_id: i64 = sqlx::query_scalar(
+        "INSERT INTO albums (title, is_compilation) VALUES ('Test Compilation', 1) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("Album with is_compilation must insert successfully");
+
+    let is_comp: (i64,) = sqlx::query_as("SELECT is_compilation FROM albums WHERE id = ?")
+        .bind(album_id)
+        .fetch_one(&pool)
+        .await
+        .expect("Read is_compilation");
+    assert_eq!(is_comp.0, 1, "is_compilation column must be 1");
+
+    // Verify recurrence prevention triggers reject compilation variants
+    let res_vi = sqlx::query("INSERT INTO artists (name) VALUES ('Various Interprets')")
+        .execute(&pool)
+        .await;
+    assert!(
+        res_vi.is_err(),
+        "Trigger must reject inserting 'Various Interprets'"
+    );
+
+    let res_va_short = sqlx::query("INSERT INTO artists (name) VALUES ('VA')")
+        .execute(&pool)
+        .await;
+    assert!(res_va_short.is_err(), "Trigger must reject inserting 'VA'");
+
+    let res_va_dot = sqlx::query("INSERT INTO artists (name) VALUES ('V.A.')")
+        .execute(&pool)
+        .await;
+    assert!(res_va_dot.is_err(), "Trigger must reject inserting 'V.A.'");
+
+    let res_single_interpret =
+        sqlx::query("INSERT INTO artists (name) VALUES ('Various Interpret')")
+            .execute(&pool)
+            .await;
+    assert!(
+        res_single_interpret.is_err(),
+        "Trigger must reject inserting 'Various Interpret'"
+    );
+
+    // Legitimate artist insert must succeed
+    let clean_artist_id: i64 =
+        sqlx::query_scalar("INSERT INTO artists (name) VALUES ('Clean Artist') RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .expect("Clean artist insert must succeed");
+
+    // Update with compilation variant must be rejected
+    let res_upd = sqlx::query("UPDATE artists SET name = 'Various Interprets' WHERE id = ?")
+        .bind(clean_artist_id)
+        .execute(&pool)
+        .await;
+    assert!(
+        res_upd.is_err(),
+        "Trigger must reject updating artist to 'Various Interprets'"
+    );
+
+    // Verify automatic album compilation flag trigger
+    let va_artist_id: i64 =
+        sqlx::query_scalar("INSERT INTO artists (name) VALUES ('Various Artists') RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .expect("Insert Various Artists");
+
+    let standard_album_id: i64 = sqlx::query_scalar(
+        "INSERT INTO albums (title, is_compilation) VALUES ('Soundtrack 2025', 0) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("Insert standard album");
+
+    // Link standard album to Various Artists
+    sqlx::query("INSERT INTO album_artists (album_id, artist_id) VALUES (?, ?)")
+        .bind(standard_album_id)
+        .bind(va_artist_id)
+        .execute(&pool)
+        .await
+        .expect("Link album to Various Artists");
+
+    let auto_comp: (i64,) = sqlx::query_as("SELECT is_compilation FROM albums WHERE id = ?")
+        .bind(standard_album_id)
+        .fetch_one(&pool)
+        .await
+        .expect("Read auto is_compilation");
+    assert_eq!(
+        auto_comp.0, 1,
+        "Linking album to Various Artists must automatically set is_compilation = 1"
+    );
+
+    // Integrity checks
+    let fk_violations: Vec<(String, i64, String, i64)> =
+        sqlx::query_as("PRAGMA foreign_key_check;")
+            .fetch_all(&pool)
+            .await
+            .expect("FK check");
+    assert!(
+        fk_violations.is_empty(),
+        "0 foreign key violations expected"
+    );
+}
+
+#[tokio::test]
 async fn test_sqlite_migration_0081_unifies_variants_and_remaps_albums() {
     let pool = SqlitePoolOptions::new()
         .max_connections(1)

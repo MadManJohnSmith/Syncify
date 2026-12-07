@@ -24,13 +24,16 @@ vi.mock('../../api/player', async (importOriginal) =>
 
 import { invokeCommand } from '../../api/tauri'
 import * as playerApi from '../../api/player'
+import type { PlayerTick } from '../../api/player'
 import { usePlayer } from '../../composables/usePlayer'
 
 const mockInvoke = vi.mocked(invokeCommand);
 const engine = vi.mocked(playerApi);
 
-// The load sequence the fake engine reports; the engine reports the current one.
+// The load sequence the fake engine reports; `ended()` uses the current one.
 let seq = 0;
+let tickCb: ((tick: PlayerTick) => void) | null = null;
+let endedCb: ((seq: number) => void) | null = null;
 let advancedCb: ((advanced: import('../../api/player').PlayerAdvanced) => void) | null = null;
 let queueEntryCb: ((entry: import('../../api/types').PlaybackQueueEntryDto) => void) | null = null;
 
@@ -46,9 +49,15 @@ function configureEngineMocks(): void {
     engine.playerSeek.mockReset().mockResolvedValue(undefined);
     engine.playerSetVolume.mockReset().mockResolvedValue(undefined);
     engine.playerSetRate.mockReset().mockResolvedValue(undefined);
-    engine.onPlayerTick.mockReset().mockResolvedValue(() => {});
+    engine.onPlayerTick.mockReset().mockImplementation((cb) => {
+        tickCb = cb;
+        return Promise.resolve(() => {});
+    });
     engine.onPlayerStreamState.mockReset().mockResolvedValue(() => {});
-    engine.onPlayerEnded.mockReset().mockResolvedValue(() => {});
+    engine.onPlayerEnded.mockReset().mockImplementation((cb) => {
+        endedCb = cb;
+        return Promise.resolve(() => {});
+    });
     engine.onPlayerAdvanced.mockReset().mockImplementation((cb) => {
         advancedCb = cb;
         return Promise.resolve(() => {});
@@ -59,12 +68,61 @@ function configureEngineMocks(): void {
     });
 }
 
+function ended(): void {
+    endedCb?.(seq);
+}
+
+function advanced(trackId: number, entryId: string): void {
+    advancedCb?.({ seq: ++seq, trackId, entryId });
+}
+
 describe('usePlayer playback queue (FE-9)', () => {
     beforeEach(() => {
         mockInvoke.mockReset();
         configureEngineMocks();
         usePlayer().stop();
         mockInvoke.mockClear();
+    });
+
+    it('does NOT advance on ended (P01): the backend advances and notifies with player:advanced', async () => {
+        mockInvoke.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+            if (cmd === 'playback_queue_enqueue') {
+                return Promise.resolve([`be-${(args?.trackIds as number[])[0]}`]);
+            }
+            if (cmd === 'get_track_metadata') {
+                const trackId = (args?.trackId as number) ?? 0;
+                return Promise.resolve({
+                    track_id: trackId,
+                    title: `Song ${trackId}`,
+                    artist_name: 'Artist',
+                    album_name: null,
+                    cover_art_url: null,
+                    sources: [],
+                });
+            }
+            return Promise.resolve(undefined);
+        });
+        const player = usePlayer();
+        await player.play({ id: 1, title: 'One', artist: 'X' });
+        await player.playNext({ id: 2, title: 'Two', artist: 'X' });
+        expect(player.upNext.value).toHaveLength(1);
+
+        ended();
+        await flushPromises();
+
+        // The UI stays where it was: no new load, still on track 1.
+        expect(engine.playerLoadTrack).toHaveBeenCalledTimes(1);
+        expect(player.current.value?.id).toBe(1);
+
+        // The backend decides the next track, loads it in the engine and
+        // notifies; the UI syncs its projection from the event.
+        advanced(2, 'be-2');
+        await flushPromises();
+
+        expect(player.current.value?.id).toBe(2);
+        expect(player.isPlaying.value).toBe(true);
+        expect(player.queue.value).toHaveLength(0);
+        expect(player.history.value[player.history.value.length - 1]?.trackId).toBe(1);
     });
 
     it('proyecta player:advanced de proveedor sin pedir metadatos de biblioteca', async () => {

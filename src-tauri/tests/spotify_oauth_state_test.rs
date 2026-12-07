@@ -1,6 +1,22 @@
 use syncify_tauri_lib::commands::{
-    process_spotify_callback_request, validate_spotify_callback, SpotifyCallbackError,
+    build_spotify_callback_response, process_spotify_callback_request, validate_spotify_callback,
+    SpotifyCallbackError,
 };
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+#[test]
+fn test_build_spotify_callback_response_direct() {
+    let success = Ok("test_code".to_string());
+    let (status, resp) = build_spotify_callback_response(&success);
+    assert_eq!(status, 200);
+    assert!(resp.starts_with("HTTP/1.1 200 OK"));
+
+    let missing = Err(SpotifyCallbackError::MissingState);
+    let (status_m, resp_m) = build_spotify_callback_response(&missing);
+    assert_eq!(status_m, 400);
+    assert!(resp_m.starts_with("HTTP/1.1 400 Bad Request"));
+}
 
 #[test]
 fn test_valid_callback_with_matching_state_extracts_code() {
@@ -56,4 +72,111 @@ fn test_callback_rejected_when_state_mismatches_csrf() {
     assert_eq!(processed_result, Err(SpotifyCallbackError::InvalidState));
     assert!(body.starts_with("HTTP/1.1 400 Bad Request"));
     assert!(body.contains("state inv"));
+}
+
+#[tokio::test]
+async fn test_tcp_listener_end_to_end_state_enforcement() {
+    // Spin up dynamic TCP listener
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("Failed to bind ephemeral TCP port");
+    let local_addr = listener.local_addr().expect("Failed to get local addr");
+    let expected_state = "session_bound_cryptographic_state_999";
+
+    // Server loop task replicating spotify_auth_webview logic
+    let expected_state_clone = expected_state.to_string();
+    let server_handle = tokio::spawn(async move {
+        let captured = loop {
+            let (mut socket, _) = listener.accept().await.expect("Accept failed");
+            let mut buf = [0u8; 1024];
+            let n = socket.read(&mut buf).await.expect("Read failed");
+            if n == 0 {
+                continue;
+            }
+            let request = String::from_utf8_lossy(&buf[..n]);
+            let (_status, callback_res, response) =
+                process_spotify_callback_request(&request, &expected_state_clone);
+
+            socket
+                .write_all(response.as_bytes())
+                .await
+                .expect("Write failed");
+            socket.flush().await.expect("Flush failed");
+
+            if let Ok(code) = callback_res {
+                break code;
+            }
+        };
+        Some(captured)
+    });
+
+    // 1. Client sends request with MISSING state -> must receive HTTP 400
+    {
+        let mut stream = TcpStream::connect(local_addr)
+            .await
+            .expect("Connect failed");
+        let req = "GET /callback?code=unverified_code_001 HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+        stream
+            .write_all(req.as_bytes())
+            .await
+            .expect("Write failed");
+
+        let mut res = String::new();
+        stream.read_to_string(&mut res).await.expect("Read failed");
+        assert!(
+            res.starts_with("HTTP/1.1 400 Bad Request"),
+            "Expected 400 for missing state, got: {}",
+            res
+        );
+    }
+
+    // 2. Client sends request with DIVERGENT state -> must receive HTTP 400
+    {
+        let mut stream = TcpStream::connect(local_addr)
+            .await
+            .expect("Connect failed");
+        let req = "GET /callback?code=unverified_code_002&state=tampered_or_divergent_state HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+        stream
+            .write_all(req.as_bytes())
+            .await
+            .expect("Write failed");
+
+        let mut res = String::new();
+        stream.read_to_string(&mut res).await.expect("Read failed");
+        assert!(
+            res.starts_with("HTTP/1.1 400 Bad Request"),
+            "Expected 400 for divergent state, got: {}",
+            res
+        );
+    }
+
+    // 3. Client sends request with MATCHING expected state -> must receive HTTP 200 and complete server loop
+    {
+        let mut stream = TcpStream::connect(local_addr)
+            .await
+            .expect("Connect failed");
+        let req = format!(
+            "GET /callback?code=legitimate_auth_code_777&state={} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+            expected_state
+        );
+        stream
+            .write_all(req.as_bytes())
+            .await
+            .expect("Write failed");
+
+        let mut res = String::new();
+        stream.read_to_string(&mut res).await.expect("Read failed");
+        assert!(
+            res.starts_with("HTTP/1.1 200 OK"),
+            "Expected 200 for matching state, got: {}",
+            res
+        );
+    }
+
+    // Verify server successfully terminated and extracted the legitimate code
+    let captured_code = server_handle
+        .await
+        .expect("Server task panicked")
+        .expect("Server did not capture code");
+    assert_eq!(captured_code, "legitimate_auth_code_777");
 }

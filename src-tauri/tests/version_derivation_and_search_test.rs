@@ -1,6 +1,47 @@
-//! Version derivation: confidence levels and when a disambiguator may be applied.
+//! Comprehensive Integration Tests for Version Derivation, Search, Source Precedence & Migration Lifecycle (S143B Final Gate)
 
 use syncify_core_domain::{derive_track_version, VersionConfidence, VersionDerivationInput};
+use syncify_tauri_lib::crypto;
+use tempfile::TempDir;
+
+async fn setup_test_db() -> (sqlx::SqlitePool, TempDir) {
+    let _ = crypto::init_keychain_crypto().or_else(|_| crypto::init_crypto([42u8; 32]));
+
+    let temp_dir = TempDir::new().unwrap();
+    let db_path = temp_dir.path().join("test_gate.db");
+    let db_url = format!("sqlite:{}?mode=rwc", db_path.display());
+
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect(&db_url)
+        .await
+        .unwrap();
+
+    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+
+    // Populate initial data
+    sqlx::query("INSERT OR IGNORE INTO services (id, name, supports_download, max_quality) VALUES (1, 'spotify', 0, '320kbps')")
+        .execute(&pool).await.unwrap();
+    sqlx::query("INSERT OR IGNORE INTO services (id, name, supports_download, max_quality) VALUES (2, 'qobuz', 1, 'hires')")
+        .execute(&pool).await.unwrap();
+    sqlx::query("INSERT OR IGNORE INTO services (id, name, supports_download, max_quality) VALUES (3, 'tidal', 1, 'lossless')")
+        .execute(&pool).await.unwrap();
+
+    sqlx::query("INSERT INTO artists (id, name) VALUES (1, 'Gorillaz')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO albums (id, title) VALUES (1, 'Gorillaz')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO album_artists (album_id, artist_id, is_primary) VALUES (1, 1, 1)")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    (pool, temp_dir)
+}
 
 #[test]
 fn test_version_derivation_confidence_levels() {
@@ -101,4 +142,84 @@ fn test_version_derivation_confidence_levels() {
     );
     assert_eq!(res5.display_title, None);
     assert_eq!(res5.file_disambiguator, None);
+}
+
+#[tokio::test]
+async fn test_reopen_persistence_across_app_restart() {
+    let _ = crypto::init_keychain_crypto().or_else(|_| crypto::init_crypto([42u8; 32]));
+
+    let temp_dir = TempDir::new().unwrap();
+    let db_path = temp_dir.path().join("restart_test.db");
+    let db_url = format!("sqlite:{}?mode=rwc", db_path.display());
+
+    // Session 1: Run migrations, insert repaired track
+    {
+        let pool1 = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect(&db_url)
+            .await
+            .unwrap();
+
+        sqlx::migrate!("./migrations").run(&pool1).await.unwrap();
+
+        sqlx::query(
+            r#"INSERT INTO tracks (id, title, display_title, source_title, file_disambiguator)
+               VALUES (2507, '19-2000', '19-2000 (Soulchild Remix)', '19-2000', 'Soulchild Remix')"#
+        )
+        .execute(&pool1).await.unwrap();
+
+        sqlx::query(
+            r#"INSERT INTO downloads (id, track_id, source_service_id, file_path, file_disambiguator)
+               VALUES (806, 2507, 2, 'F:\Music\17 - 19-2000 [Soulchild Remix].flac', 'Soulchild Remix')"#
+        )
+        .execute(&pool1).await.unwrap();
+
+        pool1.close().await;
+    }
+
+    // Session 2: Reopen pool and assert complete persistence without data loss
+    {
+        let pool2 = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect(&db_url)
+            .await
+            .unwrap();
+
+        let (display_title, source_title, file_dis): (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        ) = sqlx::query_as(
+            "SELECT display_title, source_title, file_disambiguator FROM tracks WHERE id = 2507",
+        )
+        .fetch_one(&pool2)
+        .await
+        .unwrap();
+
+        assert_eq!(display_title, Some("19-2000 (Soulchild Remix)".to_string()));
+        assert_eq!(source_title, Some("19-2000".to_string()));
+        assert_eq!(file_dis, Some("Soulchild Remix".to_string()));
+
+        let (dl_path, dl_dis): (String, Option<String>) = sqlx::query_as(
+            "SELECT file_path, file_disambiguator FROM downloads WHERE track_id = 2507",
+        )
+        .fetch_one(&pool2)
+        .await
+        .unwrap();
+
+        assert_eq!(dl_path, r"F:\Music\17 - 19-2000 [Soulchild Remix].flac");
+        assert_eq!(dl_dis, Some("Soulchild Remix".to_string()));
+    }
+}
+
+#[tokio::test]
+async fn test_migration_0055_0056_idempotency() {
+    let (pool, _temp) = setup_test_db().await;
+
+    // Running migrations a second time on an already migrated database must succeed without errors
+    let migrate_res = sqlx::migrate!("./migrations").run(&pool).await;
+    assert!(
+        migrate_res.is_ok(),
+        "Second migration execution must be completely idempotent"
+    );
 }

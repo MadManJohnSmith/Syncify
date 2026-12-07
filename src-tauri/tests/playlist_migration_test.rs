@@ -5,7 +5,7 @@
 
 use syncify_tauri_lib::services::playlist_migration::{
     mirror_playlist, ExistingPlaylist, PlaylistMirrorOptions, PlaylistMirrorRequest,
-    PlaylistMirrorStatus,
+    PlaylistMirrorStatus, PlaylistMirrorWarning,
 };
 use syncify_tauri_lib::sync::playlist_write::{
     FakePlaylistWriteProvider, PlaylistWriteCapabilities, PlaylistWriteGateway,
@@ -76,6 +76,37 @@ async fn merging_by_name_does_not_duplicate_the_destination_list() {
             .count(),
         1,
         "the seed is the only Create; the merge must not issue a second one"
+    );
+}
+
+#[tokio::test]
+async fn repeated_tracks_are_sent_and_the_collapse_risk_is_reported() {
+    let provider = FakePlaylistWriteProvider::new();
+    let gateway = PlaylistWriteGateway::new(&provider);
+
+    let report = mirror_playlist(
+        &gateway,
+        &mirror_request("Loop", &["9", "9", "10"]),
+        &[],
+        PlaylistMirrorOptions::default(),
+    )
+    .await;
+
+    assert!(report.succeeded());
+    assert_eq!(report.added_tracks, 3);
+    assert_eq!(
+        report.warnings,
+        vec![PlaylistMirrorWarning::RepeatedTracksMayCollapse {
+            repeated_occurrences: 1,
+        }]
+    );
+    assert_eq!(
+        provider
+            .playlist(report.playlist_id.as_deref().expect("created id"))
+            .expect("created playlist")
+            .items
+            .len(),
+        3
     );
 }
 

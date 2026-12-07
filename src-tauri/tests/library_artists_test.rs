@@ -24,9 +24,10 @@
 
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
+use syncify_tauri_lib::commands::library::fetch_artist;
 use syncify_tauri_lib::commands::library_artists::{
-    query_library_artist_tracks_inner, query_library_artists_inner, ArtistTracksQuery,
-    LibraryArtistQuery, LibraryArtistSortKey,
+    artist_query_plan, query_library_artist_tracks_inner, query_library_artists_inner,
+    ArtistTracksQuery, LibraryArtistQuery, LibraryArtistSortKey, TOP_TRACKS_LIMIT,
 };
 use syncify_tauri_lib::commands::library_query::SortDirection;
 
@@ -350,6 +351,40 @@ async fn orden_por_fecha_anadida_deja_los_nulos_al_final() {
 // viejo `track_count` contaba filas de `track_artists` —roles duplicados y
 // pistas sin pertenencia viva incluidas— y divergía del total visible. Ya no
 // existe en el payload: la pista repetida y la no viva no mueven la cifra.
+#[tokio::test]
+async fn detalle_publica_un_solo_contador_de_pistas() {
+    let pool = seed().await;
+
+    // T1 ya cuenta para Alpha: un segundo rol para el mismo artista duplica
+    // la fila. T13 es de Alpha pero no tiene pertenencia viva (no es visible).
+    sqlx::query("INSERT INTO track_artists (track_id, artist_id, role) VALUES (1, 1, 'featured')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO tracks (id, title, created_at) VALUES (13, 'Hidden', '2025-12-01T09:00:00Z')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO track_artists (track_id, artist_id, role) VALUES (13, 1, 'primary')")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let detail = fetch_artist(&pool, 1).await.unwrap();
+    assert_eq!(detail.tracks_total, 8, "pistas vivas distintas");
+
+    let payload = serde_json::to_value(&detail).unwrap();
+    assert!(
+        payload.get("track_count").is_none(),
+        "el detalle ya no publica un segundo contador que diverge: {payload}"
+    );
+    assert_eq!(payload["tracks_total"], 8);
+    // La cabecera sigue prometiendo lo que la acción encola: el total vive.
+    assert!(detail.top_tracks.len() <= TOP_TRACKS_LIMIT as usize);
+}
+
 // ==========================================================================
 // Detalle: todas las pistas, no solo cinco
 // ==========================================================================
@@ -450,4 +485,22 @@ async fn colaboraciones_cross_service_muestran_sus_fuentes() {
     .unwrap();
     let duet = beta.tracks.iter().find(|t| t.id == 9).unwrap();
     assert_eq!(duet.collaborators, vec!["Guest Vocalist".to_owned()]);
+}
+
+#[tokio::test]
+async fn plan_de_consulta_usa_indices() {
+    let pool = seed().await;
+    let plan = artist_query_plan(&pool, &q()).await.unwrap().join("\n");
+    assert!(
+        plan.contains("idx_library_track")
+            || plan.contains("idx_playlist_tracks_track")
+            || plan.contains("idx_library_memberships_track_added")
+            || plan.contains("uq_library_memberships_identity"),
+        "plan={plan}"
+    );
+    assert!(
+        plan.contains("idx_track_artists_artist_role")
+            || plan.contains("sqlite_autoindex_track_artists"),
+        "plan={plan}"
+    );
 }

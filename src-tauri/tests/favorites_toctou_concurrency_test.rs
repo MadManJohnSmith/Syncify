@@ -1,10 +1,14 @@
-//! Regression & concurrency test for Favorites TOCTOU (TASK-54): concurrent calls to
-//! `upsert_canonical_favorite_artist` for the same artist name must not produce
+//! Regress & Concurrency Test for Favorites TOCTOU (TASK-54)
+//!
+//! Verifies that concurrent calls to `upsert_canonical_favorite_artist` and
+//! `upsert_canonical_favorite_album` for the same artist name do not produce
 //! `UNIQUE constraint failed: artists.name` errors.
 
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
-use syncify_tauri_lib::commands::upsert_canonical_favorite_artist;
+use syncify_tauri_lib::commands::{
+    upsert_canonical_favorite_album, upsert_canonical_favorite_artist,
+};
 
 async fn setup_test_db() -> SqlitePool {
     let pool = SqlitePoolOptions::new()
@@ -113,4 +117,52 @@ async fn test_concurrent_favorite_artist_upsert_no_unique_violation() {
 
     assert_eq!(is_fav, 1);
     assert!(fav_at.is_some(), "favorite_at must be populated");
+}
+
+#[tokio::test]
+async fn test_concurrent_favorite_album_upsert_no_unique_artist_violation() {
+    let db = setup_test_db().await;
+    let artist_name = "Concurrent Album Artist";
+    let concurrency = 20;
+
+    let mut handles = Vec::new();
+    for i in 0..concurrency {
+        let pool = db.clone();
+        let album_title = format!("Album Volume {}", i % 3);
+        let upc = format!("UPC_TEST_{}", i % 3);
+        let service_album_id = format!("srv_alb_{}", i);
+        let handle = tokio::spawn(async move {
+            upsert_canonical_favorite_album(
+                &pool,
+                1,
+                &service_album_id,
+                &album_title,
+                artist_name,
+                Some(&upc),
+                Some("https://example.com/cover.jpg"),
+            )
+            .await
+        });
+        handles.push(handle);
+    }
+
+    for h in handles {
+        let res = h.await.expect("Task panicked");
+        assert!(
+            res.is_ok(),
+            "Concurrent upsert_canonical_favorite_album failed: {:?}",
+            res.err()
+        );
+    }
+
+    // Verify exactly one artist was created despite concurrent album insertions
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM artists WHERE name = ?")
+        .bind(artist_name)
+        .fetch_one(&db)
+        .await
+        .expect("Query failed");
+    assert_eq!(
+        count, 1,
+        "Exactly one artist row must exist after concurrent album upserts"
+    );
 }

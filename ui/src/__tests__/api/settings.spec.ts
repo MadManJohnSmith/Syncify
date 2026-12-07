@@ -3,13 +3,33 @@
  * Regression tests: get_download_settings tolerates every legacy payload shape.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { getDownloadSettings, deriveStagingRoot, clampCrossfadeSeconds, getPlaybackGainSettings, PLAYBACK_GAIN_TARGET_MIN_LUFS, PLAYBACK_GAIN_TARGET_MAX_LUFS, PLAYBACK_GAIN_TARGET_DEFAULT_LUFS, downloadQualityLabelForCaps } from '@/api/settings';
+import { getDownloadSettings, deriveStagingRoot, determinePathStatus, getServicePreferredAccounts, setServicePreferredAccount, getCrossfadeSettings, setCrossfadeSettings, clampCrossfadeSeconds, CROSSFADE_MAX_SECONDS, getPlaybackGainSettings, setPlaybackGainSettings, clampPlaybackGainTargetLufs, PLAYBACK_GAIN_TARGET_MIN_LUFS, PLAYBACK_GAIN_TARGET_MAX_LUFS, PLAYBACK_GAIN_TARGET_DEFAULT_LUFS, downloadQualityLabelForCaps } from '@/api/settings';
+import { invoke } from '@tauri-apps/api/core';
 import { mockInvoke, resetMocks } from '../setup';
 
 describe('settings_handles_missing_fields_test', () => {
     beforeEach(() => {
         resetMocks();
         vi.clearAllMocks();
+    });
+
+    it('maps the canonical snake_case DownloadSettingsDto fields', async () => {
+        mockInvoke((cmd) => (cmd === 'get_download_settings'
+            ? {
+                library_root: 'D:\\Music',
+                staging_root: 'D:\\Music\\.staging',
+                max_concurrent_downloads: 4,
+                fallback_action: 'keep_both',
+            }
+            : null));
+
+        const settings = await getDownloadSettings();
+
+        expect(settings.download_path).toBe('D:\\Music');
+        expect(settings.temporary_root).toBe('D:\\Music\\.staging');
+        expect(settings.concurrent_downloads).toBe(4);
+        expect(settings.fallback_action).toBe('keep_both');
+        expect(settings.folder_settings?.base_folder).toBe('D:\\Music');
     });
 
     it('falls back to KV settings when the command resolves null', async () => {
@@ -26,6 +46,14 @@ describe('settings_handles_missing_fields_test', () => {
         expect(settings.concurrent_downloads).toBe(5);
     });
 
+    it('determinePathStatus maps validation results to renderable statuses', () => {
+        expect(determinePathStatus(null)).toBe('valid');
+        expect(determinePathStatus({ valid: true, exists: true, is_dir: true, is_writable: true, available_bytes: 1, drive_mounted: true, canonical_path: '' })).toBe('valid');
+        expect(determinePathStatus({ valid: false, exists: false, is_dir: false, is_writable: false, available_bytes: 0, drive_mounted: true, canonical_path: '' })).toBe('missing');
+        expect(determinePathStatus({ valid: false, exists: true, is_dir: true, is_writable: false, available_bytes: 0, drive_mounted: true, canonical_path: '' })).toBe('not_writable');
+        expect(determinePathStatus({ valid: false, exists: true, is_dir: true, is_writable: true, available_bytes: 0, drive_mounted: false, canonical_path: '' })).toBe('unavailable');
+    });
+
     it('deriveStagingRoot tolerates unknown and non-string inputs without throwing TypeError', () => {
         expect(deriveStagingRoot(null)).toBe('');
         expect(deriveStagingRoot(undefined)).toBe('');
@@ -37,11 +65,15 @@ describe('settings_handles_missing_fields_test', () => {
         expect(deriveStagingRoot('/music/library')).toBe('/music/library/.staging');
         expect(deriveStagingRoot('C:\\Music\\Library\\')).toBe('C:\\Music\\Library\\.staging');
     });
-
 });
 
 // P06b (#414): the crossfade setting is 0–12 s and 0 means gapless.
 describe('crossfade settings wrappers', () => {
+    beforeEach(() => {
+        resetMocks();
+        vi.clearAllMocks();
+    });
+
     it('clampCrossfadeSeconds covers the boundaries', () => {
         expect(clampCrossfadeSeconds(0)).toBe(0);
         expect(clampCrossfadeSeconds(12)).toBe(12);

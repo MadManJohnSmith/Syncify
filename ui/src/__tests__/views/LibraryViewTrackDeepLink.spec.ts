@@ -71,6 +71,25 @@ describe('LibraryView deep-link ?track=<id> (ítem 45)', () => {
         document.body.innerHTML = ''
     })
 
+    it('hace scroll a la fila, la resalta y limpia el query', async () => {
+        mockInvoke((cmd) => {
+            if (cmd === 'query_library') return makePage([createTestTrack(42, 'Target Track'), createTestTrack(43, 'Other')], false);
+            return null;
+        })
+
+        const { wrapper, router } = await mountAtQuery({ track: '42' })
+
+        const row = document.querySelector('[data-track-id="42"]')
+        expect(row).not.toBeNull()
+        // Scroll hasta la fila
+        expect(row!.scrollIntoView).toHaveBeenCalledWith({ behavior: 'smooth', block: 'center' })
+        // Resaltada
+        expect(row!.classList.contains('bg-primary/10')).toBe(true)
+        // El query se consumió
+        expect(router.currentRoute.value.query.track).toBeUndefined()
+        wrapper.unmount()
+    })
+
     it('pagina automáticamente hasta encontrar la pista enlazada', async () => {
         const page1 = [createTestTrack(1, 'First'), createTestTrack(2, 'Second')];
         const page2 = [createTestTrack(77, 'Deep Track')];
@@ -90,5 +109,4 @@ describe('LibraryView deep-link ?track=<id> (ítem 45)', () => {
         expect(router.currentRoute.value.query.track).toBeUndefined()
         wrapper.unmount()
     })
-
 })

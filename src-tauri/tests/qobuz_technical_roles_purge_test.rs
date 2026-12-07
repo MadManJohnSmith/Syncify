@@ -7,7 +7,9 @@
 //!    technical roles from artist names while preserving legitimate names ('Guitar Wolf', 'Jean-Luc Ponty').
 //! 2. Migration 0082 purges technical role prefixes ('Guitar - ...', 'Choir - ...', 'Producer - ...'),
 //!    remaps track_credits/track_artists/album_artists, unifies duplicates, preserves roles, and purges unlinked stubs.
-//! 3. Qobuz import gate sanitizes and rejects technical role strings before DB persistence.
+//! 3. Recurrence prevention triggers (`trg_artists_reject_technical_roles_ins`, `trg_artists_reject_technical_roles_upd`)
+//!    strictly reject inserting or updating artists with technical role prefixes.
+//! 4. Qobuz import gate sanitizes and rejects technical role strings before DB persistence.
 
 use sqlx::sqlite::SqlitePoolOptions;
 use syncify_core_domain::metadata::{
@@ -399,6 +401,104 @@ async fn test_migration_0082_purges_technical_role_artists_and_preserves_legitim
         .await
         .unwrap();
     assert_eq!(integrity, "ok", "Database integrity check must pass");
+}
+
+#[tokio::test]
+async fn test_recurrence_prevention_triggers_reject_technical_role_artists() {
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .expect("Failed to connect to in-memory SQLite database");
+
+    // Run all migrations including 0082
+    sqlx::migrate!("./migrations")
+        .run(&pool)
+        .await
+        .expect("All migrations must apply cleanly");
+
+    // 1. Reject insertion of artists with technical role prefixes
+    let ins_guitar = sqlx::query("INSERT INTO artists (name) VALUES ('Guitar - Paco de Lucia')")
+        .execute(&pool)
+        .await;
+    assert!(
+        ins_guitar.is_err(),
+        "Trigger must reject inserting 'Guitar - Paco de Lucia'"
+    );
+
+    let ins_producer =
+        sqlx::query("INSERT INTO artists (name) VALUES ('Producer - George Martin')")
+            .execute(&pool)
+            .await;
+    assert!(
+        ins_producer.is_err(),
+        "Trigger must reject inserting 'Producer - George Martin'"
+    );
+
+    let ins_drums = sqlx::query("INSERT INTO artists (name) VALUES ('Drums - John Bonham')")
+        .execute(&pool)
+        .await;
+    assert!(
+        ins_drums.is_err(),
+        "Trigger must reject inserting 'Drums - John Bonham'"
+    );
+
+    let ins_vocals = sqlx::query("INSERT INTO artists (name) VALUES ('Vocals - Freddie Mercury')")
+        .execute(&pool)
+        .await;
+    assert!(
+        ins_vocals.is_err(),
+        "Trigger must reject inserting 'Vocals - Freddie Mercury'"
+    );
+
+    let ins_bass = sqlx::query("INSERT INTO artists (name) VALUES ('Bass - Jaco Pastorius')")
+        .execute(&pool)
+        .await;
+    assert!(
+        ins_bass.is_err(),
+        "Trigger must reject inserting 'Bass - Jaco Pastorius'"
+    );
+
+    // 2. Reject updating artist name to technical role prefix
+    let clean_ins = sqlx::query("INSERT INTO artists (name) VALUES ('Paul McCartney')")
+        .execute(&pool)
+        .await;
+    assert!(clean_ins.is_ok(), "Clean artist insert must succeed");
+
+    let update_bad = sqlx::query(
+        "UPDATE artists SET name = 'Bass - Paul McCartney' WHERE name = 'Paul McCartney'",
+    )
+    .execute(&pool)
+    .await;
+    assert!(
+        update_bad.is_err(),
+        "Trigger must reject updating name to technical role prefix"
+    );
+
+    // 3. Allow clean and legitimate artist inserts
+    let ins_clean1 = sqlx::query("INSERT INTO artists (name) VALUES ('Paco de Lucia')")
+        .execute(&pool)
+        .await;
+    assert!(
+        ins_clean1.is_ok(),
+        "Clean artist 'Paco de Lucia' must be allowed"
+    );
+
+    let ins_gw = sqlx::query("INSERT INTO artists (name) VALUES ('Guitar Wolf')")
+        .execute(&pool)
+        .await;
+    assert!(
+        ins_gw.is_ok(),
+        "Legitimate artist 'Guitar Wolf' must be allowed"
+    );
+
+    let ins_jl = sqlx::query("INSERT INTO artists (name) VALUES ('Jean-Luc Ponty')")
+        .execute(&pool)
+        .await;
+    assert!(
+        ins_jl.is_ok(),
+        "Legitimate artist 'Jean-Luc Ponty' must be allowed"
+    );
 }
 
 #[tokio::test]

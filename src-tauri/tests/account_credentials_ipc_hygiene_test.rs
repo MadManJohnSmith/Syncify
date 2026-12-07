@@ -213,3 +213,65 @@ async fn startup_detection_marks_key_mismatch_without_blocking_or_losing_the_lib
         2
     );
 }
+
+/// La marca de daño de clave se levanta si la clave vuelve a estar disponible,
+/// pero un latch de proveedor (401/403) no se toca: su credencial descifra y
+/// solo un login nuevo debe limpiarlo.
+#[tokio::test]
+async fn detection_recovers_a_key_damage_latch_but_never_a_provider_rejection() {
+    let pool = setup_test_db().await;
+    let qobuz_id: i64 = sqlx::query_scalar("SELECT id FROM services WHERE name = 'qobuz'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let tidal_id: i64 = sqlx::query_scalar("SELECT id FROM services WHERE name = 'tidal'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let ciphertext = crypto::encrypt(r#"{"auth_token":"valid"}"#).unwrap();
+
+    let key_damage_id: i64 = sqlx::query_scalar(
+        "INSERT INTO accounts (service_id, credentials_json, display_name, is_active, credentials_invalid)
+         VALUES (?, ?, 'Key damage', 1, 1) RETURNING id",
+    )
+    .bind(qobuz_id)
+    .bind(&ciphertext)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let provider_rejected_id: i64 = sqlx::query_scalar(
+        "INSERT INTO accounts (service_id, credentials_json, display_name, is_active, credentials_invalid, invalid_reason, last_auth_error)
+         VALUES (?, ?, 'Rejected', 1, 1, 'token_expired', '401 Unauthorized') RETURNING id",
+    )
+    .bind(tidal_id)
+    .bind(&ciphertext)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let report = detect_undecryptable_credentials(&pool).await.unwrap();
+    assert_eq!(report.recovered_account_ids, vec![key_damage_id]);
+    assert_eq!(report.recovered_services, vec!["qobuz".to_string()]);
+    assert!(report.undecryptable_account_ids.is_empty());
+
+    let key_damage_invalid: i64 =
+        sqlx::query_scalar("SELECT credentials_invalid FROM accounts WHERE id = ?")
+            .bind(key_damage_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let provider_invalid: i64 =
+        sqlx::query_scalar("SELECT credentials_invalid FROM accounts WHERE id = ?")
+            .bind(provider_rejected_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        key_damage_invalid, 0,
+        "la sesión recuperada vuelve a estar viva"
+    );
+    assert_eq!(
+        provider_invalid, 1,
+        "un 401/403 sigue pidiendo reautenticación hasta un login nuevo"
+    );
+}

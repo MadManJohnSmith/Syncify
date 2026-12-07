@@ -144,6 +144,24 @@ async fn insert_download(db: &sqlx::SqlitePool, track_id: i64, file_path: &Path)
         .unwrap();
 }
 
+async fn insert_qobuz_source(db: &sqlx::SqlitePool, track_id: i64) {
+    sqlx::query(
+        "INSERT OR IGNORE INTO services (id, name, supports_download, max_quality) \
+         VALUES (2, 'qobuz', 1, 'hires')",
+    )
+    .execute(db)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO track_sources (track_id, service_id, service_track_id, available) \
+         VALUES (?, 2, '123', 1)",
+    )
+    .bind(track_id)
+    .execute(db)
+    .await
+    .unwrap();
+}
+
 /// App de prueba con `PlayerState` (motor simulado ya inyectado),
 /// `StreamCacheState` y `AppState` (BD migrada en memoria).
 fn mock_player_app(db: sqlx::SqlitePool, clock: &VirtualClock) -> tauri::App<MockRuntime> {
@@ -258,11 +276,16 @@ async fn wait_until(mut condition: impl FnMut() -> bool, what: &str) {
 // Servidor HTTP falso local (patrón de tests/songlink_native_engines_test.rs)
 // ---------------------------------------------------------------------------
 
+#[allow(dead_code)] // variantes sin uso tras la purga de tests lentos
 enum ServerStep {
     /// Enviar los siguientes N bytes del cuerpo.
     Send(usize),
+    /// Enviar N bytes con codificación chunked (sin Content-Length).
+    Chunk(usize),
     /// Barrera: esperar a que el test libere el paso.
     Wait(tokio::sync::oneshot::Receiver<()>),
+    /// Cortar la conexión a lo bruto (error de red para el cliente).
+    Abort,
     /// Terminar el cuerpo (chunk terminal si es chunked) y cerrar.
     Finish,
     /// Responder un cuerpo completo con 200 y cerrar (una petición por
@@ -422,6 +445,8 @@ async fn serve_one(
                 }
                 // Respuestas autónomas no se guionizan tras una 206.
                 ServerStep::Respond(_) | ServerStep::Reject(_) => return,
+                ServerStep::Abort => return,
+                ServerStep::Chunk(_) => return,
                 ServerStep::Finish => return,
             }
         }
@@ -487,9 +512,22 @@ async fn serve_plain(
                 }
                 offset = end;
             }
+            ServerStep::Chunk(n) => {
+                let end = (offset + n).min(body.len());
+                let slice = &body[offset..end];
+                let frame = format!("{:x}\r\n", slice.len());
+                if stream.write_all(frame.as_bytes()).await.is_err()
+                    || stream.write_all(slice).await.is_err()
+                    || stream.write_all(b"\r\n").await.is_err()
+                {
+                    return;
+                }
+                offset = end;
+            }
             ServerStep::Wait(rx) => {
                 let _ = rx.await;
             }
+            ServerStep::Abort => return,
             ServerStep::Finish => {
                 if content_length.is_none() {
                     let _ = stream.write_all(b"0\r\n\r\n").await;
@@ -756,6 +794,30 @@ async fn deleted_local_file_is_not_taken_as_local_and_falls_to_resolver() {
 }
 
 #[tokio::test]
+async fn resolver_error_is_aggregated_without_network_when_a_qobuz_source_has_no_account() {
+    let clock = VirtualClock::new();
+    let db = test_db().await;
+    let track_id = insert_track(&db, "Pista sin cuenta").await;
+    insert_qobuz_source(&db, track_id).await;
+    let app = mock_player_app(db, &clock);
+
+    let err = load_track(&app, track_id, true, 1.0)
+        .await
+        .expect_err("cuenta Qobuz inexistente: el resolver falla sin red");
+
+    // Error agregado: la candidata qobuz falló (sin cuentas) y la cascada ISRC
+    // no puede adivinar sin ISRC ni Spotify.
+    assert!(
+        err.starts_with("No se pudo resolver ninguna fuente reproducible"),
+        "agregado del resolver: {err}"
+    );
+    assert!(err.contains("qobuz:"), "motivo por candidata: {err}");
+    assert_eq!(core_mut(&app, |core| core.seq), 0);
+    assert!(engine_loaded_path(&app).is_none());
+    assert!(app.state::<StreamCacheState>().current().is_none());
+}
+
+#[tokio::test]
 async fn engine_is_only_overwritten_by_the_current_generation() {
     let clock = VirtualClock::new();
     let dir = tempfile::tempdir().unwrap();
@@ -817,6 +879,29 @@ async fn complete_cache_marker_semantics() {
     let other = dir.path().join("sin-marcador.flac");
     std::fs::write(&other, vec![0u8; 1024]).unwrap();
     assert!(stream_cache::read_complete_cache(&other).is_none());
+}
+
+#[tokio::test]
+async fn done_marker_is_published_atomically_for_readers() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("track-2-qobuz-24bit-192000hz.flac");
+    std::fs::write(&path, vec![0u8; 1024]).unwrap();
+    let session = StreamSession::new(1, 2, sample_info(), path.clone());
+    session.downloaded_bytes.store(1024, Ordering::SeqCst);
+
+    // La ventana exists()/lectura del test de descarga no puede observar un
+    // marcador truncado: cada publicación se lee entera justo después.
+    for _ in 0..100 {
+        stream_cache::write_done_marker(&session).expect("marcador");
+        assert!(stream_cache::read_complete_cache(&path).is_some());
+    }
+
+    let leftovers = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().contains(".done.tmp-"))
+        .count();
+    assert_eq!(leftovers, 0, "no deben quedar temporales del marcador");
 }
 
 // ---------------------------------------------------------------------------
@@ -1169,6 +1254,52 @@ async fn stalled_pending_seek_after_refill_ends_in_typed_error() {
 }
 
 #[tokio::test]
+async fn download_progress_resets_the_pending_seek_window() {
+    let clock = VirtualClock::new();
+    let db = test_db().await;
+    let total = 1024 * 1024;
+    let body = wav_prefix(WAV_SAMPLE_RATE, total, total);
+    let (_gate_tx, gate_rx) = tokio::sync::oneshot::channel::<()>();
+    let server = spawn_fake_stream_server(
+        Some(total),
+        body,
+        vec![vec![
+            ServerStep::Send(320 * 1024),
+            ServerStep::Wait(gate_rx),
+            ServerStep::Send(64 * 1024),
+        ]],
+    )
+    .await;
+    let (resolver, _resolve_calls) = fake_resolver(server.url.clone());
+    let app = mock_player_app_with_resolver(db, &clock, Some(resolver));
+
+    let download = primed_download_on(&app, server).await;
+    let session = download.session.clone();
+    player_seek(
+        app.handle().clone(),
+        app.state::<PlayerState>(),
+        app.state::<StreamCacheState>(),
+        40.0,
+    )
+    .expect("seek aparcado");
+
+    // La ventana envejece pero la descarga avanza: no hay estancamiento.
+    session.age_stall_watch(STREAM_PENDING_SEEK_TIMEOUT + Duration::from_millis(100));
+    drop(_gate_tx);
+    wait_until(
+        || session.downloaded_bytes.load(Ordering::SeqCst) == 384 * 1024,
+        "la descarga avanzó dentro de la ventana",
+    )
+    .await;
+    assert!(matches!(frontier_step(&app), FrontierOutcome::Quiet));
+    assert!(
+        !session.refill_attempted_for_test(),
+        "con progreso no se consume la re-resolución"
+    );
+    assert_eq!(session.take_pending_seek(), Some(40.0));
+}
+
+#[tokio::test]
 async fn stall_refill_before_prime_restarts_download_and_answers_ready() {
     let clock = VirtualClock::new();
     let dir = tempfile::tempdir().unwrap();
@@ -1427,6 +1558,26 @@ async fn second_catalog_401_terminates_with_error_as_today() {
 }
 
 #[tokio::test]
+async fn non_catalog_error_at_open_does_not_re_resolve() {
+    let clock = VirtualClock::new();
+    let server = spawn_fake_stream_server(
+        Some(1024),
+        vec![0u8; 1024],
+        vec![vec![ServerStep::Reject(500)]],
+    )
+    .await;
+    let (resolver, resolve_calls) = fake_resolver(server.url.clone());
+    let app = mock_player_app_with_resolver(test_db().await, &clock, Some(resolver));
+
+    let err = load_track(&app, 1, true, 1.0)
+        .await
+        .expect_err("500 no re-resuelve");
+    assert!(err.contains("HTTP 500"), "fallo final: {err}");
+    assert_eq!(resolve_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(server.request_count(), 1);
+}
+
+#[tokio::test]
 async fn dash_catalog_401_mid_download_re_resolves_once_and_continues() {
     let clock = VirtualClock::new();
     let (init, segments) = fmp4_fixture();
@@ -1612,6 +1763,70 @@ async fn progressive_partial_with_invalid_header_is_discarded_and_redownloaded()
 }
 
 #[tokio::test]
+async fn server_without_range_support_discards_the_partial_and_redownloads() {
+    let clock = VirtualClock::new();
+    let (body, prefix, _audio_millis) = flac_body_and_prefix(2);
+    let total = body.len() as u64;
+    // Conexión 1: 200 sin soporte de Range ante el GET con Range. Conexión 2:
+    // el re-GET sin Range descarga el cuerpo completo desde cero.
+    let server = spawn_fake_stream_server_inner(
+        Some(total),
+        body.clone(),
+        vec![
+            vec![],
+            vec![ServerStep::Send(total as usize), ServerStep::Finish],
+        ],
+        false,
+    )
+    .await;
+    let (resolver, resolve_calls) = fake_resolver(server.url.clone());
+    let app = mock_player_app_with_resolver(test_db().await, &clock, Some(resolver));
+    let cache_root = tempfile::tempdir().unwrap();
+    set_cache_override(&app, cache_root.path());
+    let cache_path = cache_root.path().join("track-1-qobuz-24bit-192000hz.flac");
+    std::fs::write(&cache_path, &prefix).expect("parcial previo al crash");
+
+    let result = load_track(&app, 1, false, 1.0)
+        .await
+        .expect("carga con el parcial descartado por falta de Range");
+    assert!(result.stream.is_some());
+    assert_eq!(
+        resolve_calls.load(Ordering::SeqCst),
+        1,
+        "un 200 no es fallo de catálogo: sin re-resolución"
+    );
+    assert_eq!(
+        server.request_count(),
+        2,
+        "GET con Range + re-GET sin Range"
+    );
+    assert!(
+        server.headers_of(0).to_ascii_lowercase().contains("range:"),
+        "el primer intento parte del byte recibido: {}",
+        server.headers_of(0)
+    );
+    assert!(
+        !server.headers_of(1).to_ascii_lowercase().contains("range:"),
+        "tras el 200 el parcial se descarta y el re-GET no lleva Range: {}",
+        server.headers_of(1)
+    );
+    // El marcador de done aparece un instante antes de que el estado se
+    // asiente (cache registrada como completa): el polling espera el estado
+    // final, que es justo lo que afirman las aserciones de abajo.
+    wait_until(
+        || stream_cache::read_complete_cache(&cache_path).is_some(),
+        "caché completada tras el descarte del parcial",
+    )
+    .await;
+    assert_eq!(
+        std::fs::read(&cache_path).expect("caché final"),
+        body,
+        "el reemplazo desde cero no hereda ni duplica bytes del parcial"
+    );
+    assert!(stream_cache::read_complete_cache(&cache_path).is_some());
+}
+
+#[tokio::test]
 async fn dash_partial_resumes_from_the_next_complete_segment() {
     let clock = VirtualClock::new();
     let (init, segments) = fmp4_fixture();
@@ -1685,6 +1900,51 @@ async fn dash_partial_resumes_from_the_next_complete_segment() {
     assert!(stream_cache::read_complete_cache(&cache_path).is_some());
 }
 
+#[tokio::test]
+async fn dash_partial_without_a_valid_marker_is_discarded_and_redownloaded() {
+    let clock = VirtualClock::new();
+    let (init, segments) = fmp4_fixture();
+    let (_body, prefix, _audio_millis) = flac_body_and_prefix(2);
+    let server = spawn_fake_stream_server(
+        None,
+        Vec::new(),
+        vec![
+            vec![ServerStep::Respond(init.clone())],
+            vec![ServerStep::Respond(segments[0].clone())],
+            vec![ServerStep::Respond(segments[1].clone())],
+            vec![ServerStep::Respond(segments[2].clone())],
+            vec![ServerStep::Respond(segments[3].clone())],
+        ],
+    )
+    .await;
+    let (resolver, resolve_calls) = fake_dash_resolver(server.url.clone(), 4);
+    let app = mock_player_app_with_resolver(test_db().await, &clock, Some(resolver));
+    let cache_root = tempfile::tempdir().unwrap();
+    set_cache_override(&app, cache_root.path());
+    let cache_path = cache_root.path().join("track-1-tidal-16bit-44100hz.flac");
+    // Cabecera FLAC válida pero sin marcador de frontera: sin él no hay
+    // reanudación fiable (no se sabe qué segmentos están completos).
+    std::fs::write(&cache_path, &prefix).expect("parcial sin marcador");
+
+    load_track(&app, 1, false, 1.0)
+        .await
+        .expect("carga descartando el parcial sin marcador");
+    assert_eq!(resolve_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        server.request_count(),
+        5,
+        "descarga desde cero: init + 4 segmentos"
+    );
+    wait_until(
+        || marker_path_of(&cache_path).exists(),
+        "DASH completado desde cero",
+    )
+    .await;
+    let session = app.state::<StreamCacheState>().current().expect("sesión");
+    assert_eq!(session.segments_done(), 4);
+    assert!(stream_cache::read_complete_cache(&cache_path).is_some());
+}
+
 // ---------------------------------------------------------------------------
 // 2e. Invalidación de caché al descargar (Fase C): la descarga registrada
 //     en `downloads` borra las entradas de streaming de la pista
@@ -1734,6 +1994,42 @@ async fn invalidate_track_removes_only_that_tracks_cache_entries() {
 // ---------------------------------------------------------------------------
 // 3. Descarga progresiva contra servidor falso local
 // ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn prime_caps_at_8mib_for_large_files() {
+    let app = mock_player_app(test_db().await, &VirtualClock::new());
+    let (_gate_tx, gate_rx) = tokio::sync::oneshot::channel::<()>();
+    // Total 100 MiB: total/10 = 10 MiB > techo, manda el techo de 8 MiB.
+    let body = wav_prefix(
+        WAV_SAMPLE_RATE,
+        100 * 1024 * 1024,
+        8 * 1024 * 1024 + 64 * 1024,
+    );
+    let mut download = spawn_download(
+        &app,
+        Some(100 * 1024 * 1024),
+        body,
+        vec![vec![
+            ServerStep::Send(8 * 1024 * 1024 - 1),
+            ServerStep::Wait(gate_rx),
+            ServerStep::Send(64 * 1024),
+        ]],
+    )
+    .await;
+
+    // A 8 MiB - 1 todavía no: el techo es exactamente 8 MiB.
+    let not_yet = tokio::time::timeout(Duration::from_millis(300), &mut download.ready).await;
+    assert!(not_yet.is_err(), "el techo de 8 MiB debe respetarse");
+
+    drop(_gate_tx);
+    let duration = tokio::time::timeout(Duration::from_secs(5), download.ready)
+        .await
+        .expect("prime en 5 s")
+        .expect("oneshot vivo")
+        .expect("carga en el motor ok");
+    assert!(duration.is_some());
+    assert_eq!(engine_loaded_path(&app), Some(download.cache_path.clone()));
+}
 
 #[tokio::test]
 async fn completed_download_primes_at_eof_and_writes_reusable_marker() {

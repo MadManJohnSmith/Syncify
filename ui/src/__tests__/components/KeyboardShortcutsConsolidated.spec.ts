@@ -3,8 +3,14 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { createRouter, createMemoryHistory } from 'vue-router'
 import KeyboardShortcuts from '@/components/KeyboardShortcuts.vue'
 import {
+  useKeyboardShortcuts,
+  showShortcutsHelp,
+  openShortcutsHelp,
   closeShortcutsHelp,
+  toggleShortcutsHelp,
+  registerShortcut,
   getRegisteredShortcuts,
+  formatKeys,
 } from '@/composables/useKeyboardShortcuts'
 
 describe('KeyboardShortcuts Consolidated Composable (TASK-59)', () => {
@@ -31,6 +37,66 @@ describe('KeyboardShortcuts Consolidated Composable (TASK-59)', () => {
   afterEach(() => {
     closeShortcutsHelp()
     document.body.innerHTML = ''
+  })
+
+  it('shares reactive modal visibility state between composable and component', async () => {
+    const wrapper = mount(KeyboardShortcuts, {
+      attachTo: document.body,
+      global: {
+        plugins: [router],
+      },
+    })
+    await flushPromises()
+
+    expect(showShortcutsHelp.value).toBe(false)
+    expect((wrapper.vm as any).showHelpModal).toBe(false)
+    expect(document.querySelector('.shortcuts-modal')).toBeNull()
+
+    // Open via composable helper
+    openShortcutsHelp()
+    await flushPromises()
+
+    expect(showShortcutsHelp.value).toBe(true)
+    expect((wrapper.vm as any).showHelpModal).toBe(true)
+    expect(document.querySelector('.shortcuts-modal')).not.toBeNull()
+
+    // Close via composable helper
+    closeShortcutsHelp()
+    await flushPromises()
+
+    expect(showShortcutsHelp.value).toBe(false)
+    expect((wrapper.vm as any).showHelpModal).toBe(false)
+    expect(document.querySelector('.shortcuts-modal')).toBeNull()
+
+    // Toggle via composable helper
+    toggleShortcutsHelp()
+    await flushPromises()
+
+    expect(showShortcutsHelp.value).toBe(true)
+    expect((wrapper.vm as any).showHelpModal).toBe(true)
+
+    // Close via component exposed method
+    ;(wrapper.vm as any).hide()
+    await flushPromises()
+
+    expect(showShortcutsHelp.value).toBe(false)
+    expect((wrapper.vm as any).showHelpModal).toBe(false)
+
+    // Open via component exposed method
+    ;(wrapper.vm as any).show()
+    await flushPromises()
+
+    expect(showShortcutsHelp.value).toBe(true)
+    expect((wrapper.vm as any).showHelpModal).toBe(true)
+
+    // Toggle via component exposed method
+    ;(wrapper.vm as any).toggle()
+    await flushPromises()
+
+    expect(showShortcutsHelp.value).toBe(false)
+    expect((wrapper.vm as any).showHelpModal).toBe(false)
+
+    wrapper.unmount()
   })
 
   it('leaves Ctrl+K and Ctrl+F to their owners instead of swallowing them', async () => {

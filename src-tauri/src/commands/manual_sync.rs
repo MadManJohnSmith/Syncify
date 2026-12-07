@@ -470,6 +470,35 @@ mod tests {
     }
 
     #[test]
+    fn solo_una_corrida_completa_sin_listado_prueba_que_la_fuente_desaparecio() {
+        // El proveedor listó la playlist: no es huérfana.
+        assert!(!refresh_reports_missing_source(&ServiceSyncResult {
+            success: true,
+            playlists_total: 1,
+            ..Default::default()
+        }));
+        // Una corrida con errores no demuestra ausencia (pudo caer una página).
+        assert!(!refresh_reports_missing_source(&ServiceSyncResult {
+            success: true,
+            playlists_total: 0,
+            errors: vec!["page 2 failed".to_string()],
+            ..Default::default()
+        }));
+        // Una corrida fallida tampoco.
+        assert!(!refresh_reports_missing_source(&ServiceSyncResult {
+            success: false,
+            playlists_total: 0,
+            ..Default::default()
+        }));
+        // Corrida completa, sin errores y sin la playlist: la fuente se fue.
+        assert!(refresh_reports_missing_source(&ServiceSyncResult {
+            success: true,
+            playlists_total: 0,
+            ..Default::default()
+        }));
+    }
+
+    #[test]
     fn una_fuente_que_ya_no_lista_la_playlist_falla_con_motivo() {
         let missing = source_outcome(
             7,

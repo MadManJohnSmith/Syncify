@@ -8,19 +8,24 @@
 //!
 //! Estos tests fijan el contrato nuevo:
 //!  1. La identidad se resuelve por email NORMALIZADO (LOWER/TRIM) y por
-//!     `external_user_id`, sin fusionar cuentas distintas.
-//!  2. Sin identidad (SoundCloud con perfil fallido) no se pisa la cuenta
-//!     anterior.
-//!  3. Exclusividad: activar una cuenta deja EXACTAMENTE una activa por servicio.
-//!  4. Desconectar es por cuenta: limpia solo esa fila y no borra su biblioteca
-//!     ni sus playlists.
-//!  5. Un 401 sobre la cuenta A no envenena a la B.
+//!     `external_user_id`; ambos matchears usan `ORDER BY id DESC LIMIT 1`.
+//!  2. Una identidad nueva INSERTA su cuenta y conserva las anteriores.
+//!  3. `user_id` gana cuando email y user_id apuntan a filas distintas (email
+//!     cambiado en el proveedor) — y por construcción no choca con el índice
+//!     parcial de 0089.
+//!  4. Sin identidad, Deezer conserva el fallback monocuenta; SoundCloud
+//!     con perfil fallido inserta otra fila en vez de pisar la anterior.
+//!  5. Exclusividad: activar, añadir o conectar deja EXACTAMENTE una activa por
+//!     servicio.
+//!  6. El estado y la invalidación son por cuenta: un `account_id` de otro
+//!     servicio no responde, una cuenta desactivada elegida sí se evalúa, y un
+//!     401 sobre la cuenta A no envenena a la B.
 
 use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
 use std::sync::Arc;
 use syncify_tauri_lib::commands::{
-    logout_service, mark_account_credentials_invalid, set_active_account, toggle_account_active,
-    upsert_service_account,
+    logout_service, mark_account_credentials_invalid, perform_get_service_auth_status,
+    set_active_account, toggle_account_active, upsert_service_account,
 };
 use syncify_tauri_lib::{crypto, worker::DownloadWorkerState, AppState, EnrichmentWorkerState};
 use tauri::Manager;
@@ -142,6 +147,61 @@ async fn test_normalized_email_revives_the_existing_row() {
         .await
         .unwrap();
     assert_eq!(count, 1, "no se crea una cuenta duplicada");
+}
+
+/// Una hermana con el email YA normalizado hace que escribir el email canónico
+/// en la fila objetivo choque con la UNIQUE BINARY de 0002 (la identidad ya casó
+/// case-insensitive). El UPDATE debe reintentarse SIN reescribir la columna
+/// email, no fallar el login.
+///
+/// Verified en sqlite3 (pre-0089 schema + 0089 aplicada):
+///   id=1 'a@x.com' (canónico) | id=2 ' A@X.COM ' (residuo)
+///   match por LOWER(TRIM(email)) → id=2 (la de id mayor)
+///   UPDATE ... email='a@x.com' → UNIQUE constraint failed: accounts.service_id, accounts.email
+#[tokio::test]
+async fn test_case_variant_sibling_does_not_break_the_update() {
+    let pool = setup_test_db().await;
+    let svc = service_id(&pool, "qobuz").await;
+
+    // Residuos previos: el login normaliza a 'a@x.com', que es EXACTAMENTE lo que
+    // ya guarda la hermana de id menor.
+    let canonical = insert_account(&pool, "qobuz", Some("a@x.com"), None, false).await;
+    let kept = insert_account(&pool, "qobuz", Some(" A@X.COM "), None, false).await;
+    assert!(kept > canonical, "la fila objetivo es la de id mayor");
+
+    let returned = upsert_service_account(
+        &pool,
+        svc,
+        "Owner",
+        Some("A@X.com"),
+        None,
+        "enc_no_email_rewrite",
+        None,
+    )
+    .await
+    .expect("el login no debe caer en el UNIQUE(email)");
+
+    assert_eq!(returned, kept, "gana la fila de id mayor");
+    let (email, creds, active, _) = row_state(&pool, kept).await;
+    assert_eq!(creds.as_deref(), Some("enc_no_email_rewrite"));
+    assert_eq!(active, 1);
+    assert_eq!(
+        email.as_deref(),
+        Some(" A@X.COM "),
+        "el email almacenado no se reescribe: la identidad ya casó case-insensitive"
+    );
+    assert_eq!(
+        row_state(&pool, canonical).await.1,
+        None,
+        "la hermana queda intacta"
+    );
+
+    let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM accounts WHERE service_id = ?")
+        .bind(svc)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(total, 2, "ninguna fila se borra");
 }
 
 // ── 2. Matching por external_user_id ──────────────────────────────────────────
@@ -407,6 +467,41 @@ async fn test_logout_of_the_only_account_keeps_its_data_but_deactivates_it() {
 }
 
 // ── 5. Estado e invalidación por cuenta ────────────────────────────────────────
+
+/// Una cuenta ELEGIDA y desactivada se evalúa con sus credenciales reales: el
+/// corte `is_active == 0 → requires_auth` se aplica solo al camino sin id.
+#[tokio::test]
+async fn test_auth_status_by_id_does_not_short_circuit_on_inactive() {
+    let pool = setup_test_db().await;
+    let svc = service_id(&pool, "qobuz").await;
+
+    let credentials =
+        crypto::encrypt(r#"{"user_auth_token":"token_de_la_cuenta_elegida"}"#).expect("encrypt");
+    let account_id: i64 = sqlx::query_scalar(
+        r#"INSERT INTO accounts (service_id, display_name, email, credentials_json, is_active, credentials_invalid)
+           VALUES (?, 'Chosen', 'chosen@x.com', ?, 0, 0) RETURNING id"#,
+    )
+    .bind(svc)
+    .bind(&credentials)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let status = perform_get_service_auth_status(&pool, "qobuz", Some(account_id))
+        .await
+        .expect("status by id");
+
+    assert_eq!(
+        status.status, "connected_valid",
+        "la cuenta elegida desactivada conserva su diagnóstico real"
+    );
+    assert!(status.is_authenticated);
+    assert!(
+        !status.is_active,
+        "el DTO dice explícitamente que NO es la activa del servicio"
+    );
+    assert_eq!(status.account_id, Some(account_id));
+}
 
 /// Un 401 durante el sync de la cuenta A no puede envenenar a la B.
 #[tokio::test]

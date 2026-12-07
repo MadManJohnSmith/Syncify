@@ -88,6 +88,40 @@ fn test_keychain_load_success_removes_preexisting_fallback_file() {
 }
 
 #[test]
+fn test_keychain_store_success_removes_preexisting_fallback_file() {
+    let temp_dir = tempfile::tempdir().expect("Failed to create temporary directory");
+    let fallback_key_path = temp_dir.path().join(".crypto_key");
+
+    // Seed an obsolete file on disk
+    fs::write(&fallback_key_path, b"obsolete_key_file").expect("Failed to write obsolete file");
+    assert!(fallback_key_path.exists());
+
+    let stored_key = std::cell::RefCell::new(None::<[u8; 32]>);
+
+    // Simulate a functional Keychain: empty at first, store persists, read-back works
+    let load = || {
+        stored_key
+            .borrow()
+            .as_ref()
+            .copied()
+            .ok_or_else(|| "Keychain empty".to_string())
+    };
+    let store = |k: &[u8; 32]| {
+        *stored_key.borrow_mut() = Some(*k);
+        Ok(())
+    };
+    let resolved_key =
+        resolve_or_create_key_with_persistence(load, store, Some(&fallback_key_path), true)
+            .expect("resolve_or_create_key failed");
+
+    assert_eq!(stored_key.borrow().as_ref().copied(), Some(resolved_key));
+    assert!(
+        !fallback_key_path.exists(),
+        "Existing .crypto_key file must be purged when a new key is successfully stored in Keychain"
+    );
+}
+
+#[test]
 fn test_keychain_failure_triggers_fallback_with_strict_0600_permissions() {
     let temp_dir = tempfile::tempdir().expect("Failed to create temporary directory");
     let fallback_key_path = temp_dir.path().join(".crypto_key");

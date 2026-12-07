@@ -9,9 +9,12 @@
  * NT-04: classification is asserted directly on the exported plans.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { useNotificationListener, planDownloadNotification, NAVIGATE_EVENT } from '@/composables/useNotificationListener';
+import { mount, flushPromises } from '@vue/test-utils';
+import ToastNotifications from '@/components/ToastNotifications.vue';
+import { useNotificationListener, planDownloadNotification, planServiceNotification, planCredentialNotification, planWorkerNotification, planSyncNotification, planBackgroundNotification, NAVIGATE_EVENT } from '@/composables/useNotificationListener';
 import { useToast } from '@/composables/useToast';
 import { TauriEvents } from '@/api/tauri';
+import { retryFailed } from '@/api/library';
 import { resetMocks, emitMockEvent } from '../setup';
 
 vi.mock('@/api/library', () => ({
@@ -21,11 +24,52 @@ vi.mock('@/api/library', () => ({
 describe('useNotificationListener — Rust events without listeners (IN-2)', () => {
     let toast: ReturnType<typeof useToast>;
 
+    function resetToastState() {
+        toast.toasts.value.forEach((t) => toast.dismiss(t.id));
+    }
+
     beforeEach(() => {
         resetMocks();
         vi.clearAllMocks();
         toast = useToast();
-        toast.toasts.value.forEach((t) => toast.dismiss(t.id));
+        resetToastState();
+    });
+
+    it('registers listeners for the canonical notification channel and the 7 unserved Rust events', async () => {
+        const listener = useNotificationListener();
+        await listener.startListening();
+
+        const requiredEvents = [
+            TauriEvents.NOTIFICATION,
+            TauriEvents.WORKER_FATAL,
+            TauriEvents.WORKER_RESTARTED,
+            TauriEvents.CREDENTIAL_MIGRATION_PARTIAL,
+            TauriEvents.STALE_CREDENTIALS_PURGED,
+            TauriEvents.FAVORITES_SYNC_COMPLETED,
+            TauriEvents.SERVICE_NOTIFICATION,
+            TauriEvents.TRAY_NOTIFICATION,
+        ];
+
+        const { listen } = await import('@tauri-apps/api/event');
+        for (const event of requiredEvents) {
+            expect(listen, `must listen to "${event}"`).toHaveBeenCalledWith(event, expect.any(Function));
+        }
+    });
+
+    it('shows an error toast when the download worker dies fatally (worker_fatal)', async () => {
+        const listener = useNotificationListener();
+        await listener.startListening();
+
+        emitMockEvent(TauriEvents.WORKER_FATAL, {
+            message: 'Download worker crashed and could not recover.',
+            restart_count: 3,
+        });
+
+        expect(toast.toasts.value.length).toBeGreaterThan(0);
+        const last = toast.toasts.value[0];
+        expect(last.type).toBe('error');
+        expect(last.title).toContain('worker crashed');
+        expect(last.description).toContain('could not recover');
     });
 
     it('unlistens every registered event on stopListening', async () => {
@@ -65,6 +109,24 @@ describe('NT-01..NT-04 — notification taxonomy and actions', () => {
         expect(quality.actions.map(a => a.route)).toEqual(['/downloads?filter=failed', '/settings']);
     });
 
+    it('classifies auth, expansion and network service notifications distinctly', () => {
+        // A per-track download failure over the service channel maps to the same
+        // batch as the AppNotification it rides with (no duplicate popup).
+        expect(planServiceNotification('auth', 'download', 'qobuz').batchKey).toBe('download:auth');
+        expect(planServiceNotification('auth', 'download', 'qobuz').actions[0].route).toBe('/accounts');
+        expect(planServiceNotification('auth', 'download', 'qobuz').critical).toBe(true);
+        expect(planServiceNotification('expansion', 'download').actions[0].kind).toBe('resolve');
+        expect(planServiceNotification('expansion', 'download').batchKey).toBe('download:failed');
+        expect(planServiceNotification('network', 'download').batchKey).toBe('download:failed');
+        // A non-download operation (sync, enrichment) falls back to the system
+        // channel and points at logs.
+        expect(planServiceNotification('auth', 'sync', 'tidal').batchKey).toBe('system:auth:sync');
+        expect(planServiceNotification('network', 'sync').actions[0].route).toBe('/logs');
+        expect(planCredentialNotification('purged').actions[0].route).toBe('/accounts');
+        expect(planWorkerNotification().actions[0].route).toBe('/downloads');
+        expect(planSyncNotification().category).toBe('sync');
+    });
+
     it('does not duplicate a failed track: service failure is ignored after AppNotification', async () => {
         const listener = useNotificationListener();
         await listener.startListening();
@@ -83,6 +145,23 @@ describe('NT-01..NT-04 — notification taxonomy and actions', () => {
         expect(toast.toasts.value[0].type).toBe('error');
         expect(toast.history.value.length).toBe(1);
         expect(toast.toasts.value[0].batchCount).toBe(1);
+    });
+
+    it('aggregates 100 per-track download successes into one popup, preserving 50 recent history entries', async () => {
+        const listener = useNotificationListener();
+        await listener.startListening();
+        for (let i = 0; i < 100; i++) {
+            emitMockEvent(TauriEvents.NOTIFICATION, {
+                kind: 'success', title: 'Download Complete', message: `Artist - Track ${i}`,
+                category: 'download', metadata: { queue_id: i, status: 'failed' },
+            });
+        }
+        expect(toast.toasts.value.length).toBe(1);
+        expect(toast.toasts.value[0].batchCount).toBe(100);
+        expect(toast.toasts.value[0].description).toContain('100 tracks');
+        expect(toast.history.value.length).toBe(50); // Existing center retention cap.
+        expect(new Set(toast.history.value.map(h => h.id)).size).toBe(50); // Valid Vue keys.
+        expect(toast.history.value[0].description).toContain('Track 99');
     });
 
     it('aggregates failed tracks separately and never suppresses critical errors', async () => {
@@ -132,6 +211,22 @@ describe('NT-01..NT-04 — notification taxonomy and actions', () => {
         }
     });
 
+    it('stores category preferences and suppresses only routine activity', () => {
+        toast.setPopupPreference('download', false);
+        expect(toast.isPopupEnabled('download')).toBe(false);
+        expect(JSON.parse(localStorage.getItem('syncify:popup-preferences:v1') || '{}').download).toBe(false);
+        const id = toast.notify({
+            type: 'success', title: 'Saved', description: 'One track', category: 'download', batchKey: 'download:completed',
+        });
+        expect(id).toBeNull();
+        expect(toast.history.value[0].title).toBe('Saved');
+        expect(toast.toasts.value.length).toBe(0);
+        toast.notify({
+            type: 'error', title: 'Download Failed', category: 'download', batchKey: 'download:failed', critical: true,
+        });
+        expect(toast.toasts.value[0].type).toBe('error');
+    });
+
     it('reads the real backend tray preference instead of a second store (NT-03)', () => {
         // `TraySettings` is the same KV table worker.rs:1623 already consults
         // through `notification_category_enabled`, so muting "download
@@ -164,3 +259,4 @@ describe('NT-01..NT-04 — notification taxonomy and actions', () => {
         expect(toast.isPopupEnabled('download')).toBe(true);
     });
 });
+

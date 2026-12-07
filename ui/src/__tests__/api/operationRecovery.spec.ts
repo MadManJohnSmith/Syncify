@@ -2,13 +2,16 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
     getRecoveryAuditSummary,
     triggerStartupReconciliation,
+    normalizeRecoveryAuditSummary,
 } from '../../api/metadata';
 import {
     executeWithRecovery,
+    isRetryableError,
     createOperationRecoveryTracker,
 } from '../../api/resilience';
 import type {
     RecoveryAuditSummary,
+    OperationRecoveryDetail,
 } from '../../api/types';
 
 // Mock invokeCommand
@@ -83,6 +86,17 @@ describe('Operation Recovery & Resilience API (TASK-29)', () => {
             // Terminal error: should not retry 3 times
             expect(attempts).toBe(1);
             expect(result).toEqual(fallbackValue);
+        });
+
+        it('correctly classifies retryable vs non-retryable error strings and objects', () => {
+            expect(isRetryableError('Database locked')).toBe(true);
+            expect(isRetryableError('TemporaryNetworkFailure')).toBe(true);
+            expect(isRetryableError('IPC disconnected')).toBe(true);
+            expect(isRetryableError(new Error('Connection reset by peer'))).toBe(true);
+
+            expect(isRetryableError('AuthInvalid { token: "expired" }')).toBe(false);
+            expect(isRetryableError(new Error('Unauthorized request'))).toBe(false);
+            expect(isRetryableError(new Error('InvalidInput: trackId cannot be zero'))).toBe(false);
         });
     });
 

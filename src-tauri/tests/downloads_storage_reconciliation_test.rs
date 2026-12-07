@@ -11,7 +11,7 @@
 
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use syncify_tauri_lib::commands::{
     perform_reconcile_downloads_from_storage, perform_run_integrity_audit,
 };
@@ -125,6 +125,58 @@ fn create_test_flac(path: &Path, isrc: Option<&str>, title: &str, artist: &str) 
     let _ = syncify_flac_writer::apply_and_verify_flac_tags(path, &meta);
 }
 
+fn create_test_m4a(path: &PathBuf, isrc: Option<&str>, title: &str, artist: &str) {
+    // Generate minimal PCM wav and convert to aac/m4a using ffmpeg if available
+    let temp_wav = path.with_extension("wav");
+    let mut wav_bytes = Vec::new();
+    let num_samples = 44100 / 2; // 0.5s
+    let sample_rate = 44100u32;
+    let byte_rate = sample_rate * 2;
+
+    wav_bytes.extend_from_slice(b"RIFF");
+    wav_bytes.extend_from_slice(&((36 + num_samples * 2) as u32).to_le_bytes());
+    wav_bytes.extend_from_slice(b"WAVEfmt ");
+    wav_bytes.extend_from_slice(&16u32.to_le_bytes());
+    wav_bytes.extend_from_slice(&1u16.to_le_bytes());
+    wav_bytes.extend_from_slice(&1u16.to_le_bytes());
+    wav_bytes.extend_from_slice(&sample_rate.to_le_bytes());
+    wav_bytes.extend_from_slice(&byte_rate.to_le_bytes());
+    wav_bytes.extend_from_slice(&2u16.to_le_bytes());
+    wav_bytes.extend_from_slice(&16u16.to_le_bytes());
+    wav_bytes.extend_from_slice(b"data");
+    wav_bytes.extend_from_slice(&((num_samples * 2) as u32).to_le_bytes());
+    wav_bytes.extend(vec![0u8; (num_samples * 2) as usize]);
+
+    std::fs::write(&temp_wav, &wav_bytes).expect("Write temp wav");
+
+    let status = std::process::Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-i",
+            temp_wav.to_str().unwrap(),
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            path.to_str().unwrap(),
+        ])
+        .output();
+
+    let _ = std::fs::remove_file(&temp_wav);
+
+    if status.is_ok() && path.exists() {
+        let meta = syncify_tauri_lib::services::mp4_writer::Mp4Metadata {
+            title: title.to_string(),
+            artist: artist.to_string(),
+            album: "Test M4A Album".to_string(),
+            isrc: isrc.map(|s| s.to_string()),
+            audio_source: Some("Tidal".to_string()),
+            ..Default::default()
+        };
+        let _ = syncify_tauri_lib::services::mp4_writer::apply_and_verify_mp4_tags(path, &meta);
+    }
+}
+
 #[tokio::test]
 async fn test_reconcile_flac_exact_isrc_and_purge_staging() {
     let pool = SqlitePoolOptions::new()
@@ -223,6 +275,148 @@ async fn test_reconcile_flac_exact_isrc_and_purge_staging() {
     // 7. Verify disk state: .part purged, flac preserved
     assert!(!part_file.exists(), ".part staging file must be purged");
     assert!(flac_path.exists(), "Physical FLAC file must remain on disk");
+}
+
+#[tokio::test]
+async fn test_reconcile_flac_title_artist_fallback() {
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    setup_test_schema(&pool).await;
+
+    let temp_root = TempDir::new().unwrap();
+    let music_dir = temp_root.path().join("Music");
+    std::fs::create_dir_all(&music_dir).unwrap();
+    let music_dir_str = music_dir.to_str().unwrap();
+
+    sqlx::query("INSERT INTO folder_settings (id, base_folder) VALUES (1, ?)")
+        .bind(music_dir_str)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // 1. Seed track without ISRC
+    let artist_id: i64 =
+        sqlx::query_scalar("INSERT INTO artists (name) VALUES ('M83') RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let album_id: i64 = sqlx::query_scalar(
+        "INSERT INTO albums (title, artist_id) VALUES ('Hurry Up', ?) RETURNING id",
+    )
+    .bind(artist_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let track_id: i64 = sqlx::query_scalar(
+        "INSERT INTO tracks (title, album_id, isrc) VALUES ('Midnight City', ?, NULL) RETURNING id",
+    )
+    .bind(album_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO track_artists (track_id, artist_id) VALUES (?, ?)")
+        .bind(track_id)
+        .bind(artist_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // 2. Create physical FLAC with Title + Artist only (no ISRC)
+    let flac_path = music_dir.join("01 - Midnight City.flac");
+    create_test_flac(&flac_path, None, "Midnight City", "M83");
+
+    // 3. Execute reconciliation
+    let res = perform_reconcile_downloads_from_storage(&pool, Some(music_dir_str.to_string()))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        res.relinked_downloads, 0,
+        "title and artist cannot prove edition identity"
+    );
+    assert_eq!(res.ambiguous_files, vec![flac_path.to_str().unwrap()]);
+    let registered_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM downloads WHERE file_path = ? AND track_id = ?")
+            .bind(flac_path.to_str().unwrap())
+            .bind(track_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(registered_count, 0);
+}
+
+#[tokio::test]
+async fn test_reconcile_m4a_by_isrc() {
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    setup_test_schema(&pool).await;
+
+    let temp_root = TempDir::new().unwrap();
+    let music_dir = temp_root.path().join("Music");
+    std::fs::create_dir_all(&music_dir).unwrap();
+    let music_dir_str = music_dir.to_str().unwrap();
+
+    sqlx::query("INSERT INTO folder_settings (id, base_folder) VALUES (1, ?)")
+        .bind(music_dir_str)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // 1. Seed track in DB
+    let artist_id: i64 =
+        sqlx::query_scalar("INSERT INTO artists (name) VALUES ('Dua Lipa') RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let album_id: i64 = sqlx::query_scalar(
+        "INSERT INTO albums (title, artist_id) VALUES ('Future Nostalgia', ?) RETURNING id",
+    )
+    .bind(artist_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let track_id: i64 = sqlx::query_scalar("INSERT INTO tracks (title, album_id, isrc) VALUES ('Levitating', ?, 'GBAYE2000001') RETURNING id")
+        .bind(album_id).fetch_one(&pool).await.unwrap();
+    sqlx::query("INSERT INTO track_artists (track_id, artist_id) VALUES (?, ?)")
+        .bind(track_id)
+        .bind(artist_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // 2. Create physical M4A file
+    let m4a_path = music_dir.join("05 - Levitating.m4a");
+    create_test_m4a(&m4a_path, Some("GBAYE2000001"), "Levitating", "Dua Lipa");
+
+    if !m4a_path.exists() {
+        eprintln!("ffmpeg not generating M4A in test environment, skipping M4A test");
+        return;
+    }
+
+    // 3. Execute reconciliation
+    let res = perform_reconcile_downloads_from_storage(&pool, Some(music_dir_str.to_string()))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        res.relinked_downloads, 0,
+        "M4A ISRC alone cannot prove edition identity"
+    );
+    assert_eq!(res.ambiguous_files, vec![m4a_path.to_str().unwrap()]);
+    let registered_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM downloads WHERE file_path = ? AND track_id = ?")
+            .bind(m4a_path.to_str().unwrap())
+            .bind(track_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(registered_count, 0);
 }
 
 #[tokio::test]

@@ -132,3 +132,69 @@ fn apply_writes_the_canonical_country_and_keeps_every_other_tag() {
     assert_eq!(tag_value(&flac.path, "TITLE").as_deref(), Some("Heroes"));
     assert_eq!(tag_value(&flac.path, "TRACKNUMBER").as_deref(), Some("3"));
 }
+
+#[test]
+fn apply_completes_the_region_pair_without_dropping_the_country_tag() {
+    let dir = TempDir::new().unwrap();
+    let flac = create_synthetic_flac(dir.path(), "region_pair.flac");
+    syncify_flac_writer::apply_flac_tags(
+        &flac.path,
+        &FlacMetadata {
+            title: "Nightcall".to_string(),
+            artist: "Kavinsky".to_string(),
+            album: "OutRun".to_string(),
+            ..Default::default()
+        },
+    )
+    .expect("seed tags");
+    let mut tag = metaflac::Tag::read_from_path(&flac.path).unwrap();
+    tag.set_vorbis("RELEASECOUNTRY", vec!["Europe".to_string()]);
+    tag.set_vorbis("COUNTRY", vec!["Europe".to_string()]);
+    tag.remove_vorbis("RELEASEREGION");
+    tag.write_to_path(&flac.path).unwrap();
+
+    let report =
+        run_country_tag_repair_on_path(2, flac.path.to_str().unwrap(), true).expect("apply");
+
+    assert!(report.applied);
+    assert_eq!(report.plan.target_country.as_deref(), Some("Europe"));
+    assert_eq!(report.plan.target_region.as_deref(), Some("XE"));
+    assert_eq!(
+        tag_value(&flac.path, "RELEASECOUNTRY").as_deref(),
+        Some("Europe")
+    );
+    assert_eq!(
+        tag_value(&flac.path, "RELEASEREGION").as_deref(),
+        Some("XE")
+    );
+}
+
+#[test]
+fn a_file_already_on_the_wire_contract_is_left_alone() {
+    let dir = TempDir::new().unwrap();
+    let flac = create_synthetic_flac(dir.path(), "already_ok.flac");
+    syncify_flac_writer::apply_flac_tags(
+        &flac.path,
+        &FlacMetadata {
+            title: "Heroes".to_string(),
+            artist: "David Bowie".to_string(),
+            album: "Heroes".to_string(),
+            release_country: Some("United States".to_string()),
+            ..Default::default()
+        },
+    )
+    .expect("seed tags");
+
+    let report =
+        run_country_tag_repair_on_path(3, flac.path.to_str().unwrap(), true).expect("apply");
+
+    assert!(
+        !report.applied,
+        "nothing to repair must not rewrite the file"
+    );
+    assert!(!report.needs_repair);
+    assert_eq!(
+        tag_value(&flac.path, "RELEASECOUNTRY").as_deref(),
+        Some("United States")
+    );
+}

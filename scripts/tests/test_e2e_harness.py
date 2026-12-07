@@ -8,10 +8,13 @@ escenarios y su lectura de logs.
 import hashlib
 from contextlib import closing
 import json
+import socket
 import struct
 import sqlite3
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -23,7 +26,52 @@ import subprocess  # noqa: E402
 import math  # noqa: E402
 import wave  # noqa: E402
 
-from e2e import a11y, audio, explore, fixtures, runner, visual_diff  # noqa: E402
+from e2e import a11y, audio, client, explore, fixtures, perf, runner, visual_diff  # noqa: E402
+
+TOKEN = "t" * 24
+
+
+class FakeBridge:
+    """Puente mínimo: responde `ping`, hace eco de `eval` y falla lo demás."""
+
+    def __init__(self):
+        self.server = socket.socket()
+        self.server.bind(("127.0.0.1", 0))
+        self.server.listen(1)
+        self.port = self.server.getsockname()[1]
+        self.requests = []
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
+
+    def _serve(self):
+        conn, _ = self.server.accept()
+        with conn, conn.makefile("rw", encoding="utf-8") as f:
+            for line in f:
+                req = json.loads(line)
+                self.requests.append(req)
+                if req["token"] != TOKEN:
+                    resp = {"id": req["id"], "ok": False, "error": "token inválido"}
+                elif req["cmd"] == "ping":
+                    resp = {"id": req["id"], "ok": True, "value": {"protocol": 1}}
+                elif req["cmd"] == "eval":
+                    resp = {"id": req["id"], "ok": True, "value": len(req["args"]["script"])}
+                else:
+                    resp = {"id": req["id"], "ok": False, "error": f"comando desconocido: {req['cmd']}"}
+                f.write(json.dumps(resp) + "\n")
+                f.flush()
+
+    def close(self):
+        self.server.close()
+
+
+class BridgeClientTest(unittest.TestCase):
+    def setUp(self):
+        self.fake = FakeBridge()
+        self.bridge = client.Bridge(self.fake.port, TOKEN, timeout=5)
+
+    def tearDown(self):
+        self.bridge.close()
+        self.fake.close()
 
 class FixturesTest(unittest.TestCase):
     def test_build_db_records_sqlx_checksums_of_the_tree(self):
@@ -87,15 +135,39 @@ class AudioAnalysisTest(unittest.TestCase):
         self.assertEqual(audio.first(segments, "B").label, "B")
 
 
+def _has_jeepney():
+    try:
+        import jeepney  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
 class ExploreTest(unittest.TestCase):
     SNAP = {"route": "/library", "title": "Library", "dialog": False,
             "candidates": [{"id": f"c{i}", "role": "button", "label": f"B{i}"} for i in range(1, 8)]}
+
+    def test_expected_command_errors_and_known_findings(self):
+        self.assertTrue(explore.EXPECTED_COMMAND_ERRORS.search(
+            '[Tauri] Command "sync_service" failed: RequiresAuth: spotify account authentication required'))
+        self.assertFalse(explore.EXPECTED_COMMAND_ERRORS.search(
+            '[Tauri] Command "player_seek" failed: no track is loaded'))
+        new, issues = explore.classify(
+            ['consola: [Tauri] Command "cancel_account_login" failed: No active login attempt for x', "log: boom"],
+            explore.known_findings())
+        self.assertEqual(issues, ["#565"])
+        self.assertEqual(new, ["log: boom"])
 
     def test_jev_request_offers_only_observed_controls_plus_escape_and_blocked(self):
         state, questions = explore.JevChooser("Open an album.").request(self.SNAP, [])
         allowed = state["allowed_actions"]
         self.assertEqual(set(allowed), {f"c{i}" for i in range(1, 8)} | {"escape", "blocked"})
         self.assertEqual(set(questions["action"]["criteria"]), set(allowed))
+
+    def test_denylist_blocks_destructive_and_exit_actions(self):
+        for label in ("Quit Syncify", "Delete account", "Reset to Defaults", "Clear All", "Disconnect"):
+            self.assertTrue(explore.DENY.search(label), label)
+        self.assertFalse(explore.DENY.search("Play Album"))
 
 
 class A11yTest(unittest.TestCase):
@@ -107,6 +179,81 @@ class A11yTest(unittest.TestCase):
         worse, better = a11y.check("/v", self._found(**{"color-contrast": 6, "label": 1}), baseline)
         self.assertEqual(len(worse), 2)
         self.assertEqual(sorted(better), ["/v: select-name 2 → 0"])
+
+    def test_lower_baseline_keeps_ceilings_of_unmeasured_views(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp) / "run"
+            (run / "accessibility_views").mkdir(parents=True)
+            (run / "accessibility_views" / "a11y.json").write_text(
+                json.dumps({"/a": self._found(**{"label": 1})}), encoding="utf-8")
+            base = Path(tmp) / "a11y_baseline.json"
+            base.write_text(json.dumps({"/a": {"label": 3}, "/b": {"color-contrast": 4}}), encoding="utf-8")
+            original = a11y.BASELINE
+            a11y.BASELINE = base
+            try:
+                a11y.lower_baseline(run)
+            finally:
+                a11y.BASELINE = original
+            self.assertEqual(json.loads(base.read_text(encoding="utf-8")),
+                             {"/a": {"label": 1}, "/b": {"color-contrast": 4}})
+
+class PerfTest(unittest.TestCase):
+    def test_over_budget_reports_excess_and_missing(self):
+        table = {"s": {"a_ms": 100, "b_mb": 50, "missing_s": 1}}
+        out = perf.over_budget("s", {"a_ms": 150, "b_mb": 10}, table)
+        self.assertEqual(len(out), 2)
+        self.assertIn("a_ms = 150 > presupuesto 100", out)
+        self.assertTrue(any("missing_s" in line for line in out))
+
+    def test_compare_needs_relative_and_absolute_worsening(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base, cur = Path(tmp) / "b", Path(tmp) / "c"
+            for root, values in ((base, {"x_ms": 100, "y_ms": 1000, "z_mb": 10}),
+                                 (cur, {"x_ms": 140, "y_ms": 1500, "z_mb": 20})):
+                (root / "perf_s").mkdir(parents=True)
+                perf.record(root / "perf_s", values)
+            regressions, compared = perf.compare(base, cur, tolerance=0.3)
+        # x: +40 % pero +40 ms (< 50 ms mínimo); z: +100 % pero +10 MB (< 25 MB): ruido.
+        self.assertEqual([r.metric for r in regressions], ["y_ms"])
+        self.assertEqual(len(compared), 3)
+
+
+class DesktopTest(unittest.TestCase):
+    @unittest.skipUnless(_has_jeepney() and shutil.which("dbus-daemon") and sys.platform.startswith("linux"),
+                         "necesita jeepney y dbus-daemon")
+    def test_fake_watcher_records_a_registration(self):
+        from e2e import desktop
+        from e2e.session import DBUS_CONFIG
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "bus.conf").write_text(DBUS_CONFIG.format(socket=tmp / "bus"), encoding="utf-8")
+            daemon = subprocess.Popen(["dbus-daemon", f"--config-file={tmp / 'bus.conf'}", "--nofork",
+                                       "--print-address=1"], stdout=subprocess.PIPE, text=True)
+            address = daemon.stdout.readline().strip()
+            out = tmp / "items.json"
+            watcher = subprocess.Popen([sys.executable, "-m", "e2e.desktop", "watcher", "--address", address,
+                                        "--out", str(out)], cwd=Path(__file__).resolve().parents[1])
+            try:
+                deadline = time.monotonic() + 10
+                while not out.exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                bus = desktop.Bus(address)
+                registered = bus.get(desktop.WATCHER_NAME, desktop.WATCHER_PATH, desktop.WATCHER_NAME,
+                                     "IsStatusNotifierHostRegistered")
+                bus.call(desktop.WATCHER_NAME, desktop.WATCHER_PATH, desktop.WATCHER_NAME,
+                         "RegisterStatusNotifierItem", "s", ("/org/ayatana/NotificationItem/test",))
+                item = desktop.wait_registration(out, timeout=5)
+                bus.close()
+            finally:
+                watcher.terminate()
+                daemon.terminate()
+                watcher.wait(5)
+                daemon.wait(5)
+                daemon.stdout.close()
+        self.assertTrue(registered)
+        self.assertEqual(item["service"], "/org/ayatana/NotificationItem/test")
+        self.assertTrue(item["sender"].startswith(":"))
+
 
 @unittest.skipUnless(shutil.which("magick") or shutil.which("compare"), "sin ImageMagick")
 class VisualDiffTest(unittest.TestCase):

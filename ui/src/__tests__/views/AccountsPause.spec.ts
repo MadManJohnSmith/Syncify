@@ -138,6 +138,25 @@ beforeEach(() => {
 })
 
 describe('account pause notice (#449)', () => {
+
+  it('shows a provider outage as retrying without offering reauthentication', async () => {
+    installBackend()
+    const wrapper = await mountAccounts()
+
+    const notice = wrapper.find('[data-testid="account-pause-501"]')
+    expect(notice.exists()).toBe(true)
+    expect(notice.attributes('data-pause-reason')).toBe('provider_unavailable')
+    expect(notice.attributes('data-paused')).toBe('false')
+    expect(notice.attributes('data-failure')).toBe('provider_unavailable')
+    expect(notice.attributes('data-retry-at')).toBe('2026-11-29T12:30:00Z')
+    expect(notice.text()).toContain('Provider unavailable')
+    expect(notice.text()).toContain('Retry 2026-11-29 12:30 UTC')
+    expect(notice.text()).not.toContain('credential')
+    expect(wrapper.find('[data-testid="account-pause-reauth-501"]').exists()).toBe(false)
+
+    wrapper.unmount()
+  })
+
   it('reauthenticates only the affected account and leaves the sibling pause', async () => {
     installBackend()
     const wrapper = await mountAccounts()

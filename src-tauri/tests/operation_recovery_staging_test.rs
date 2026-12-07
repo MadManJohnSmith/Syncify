@@ -13,7 +13,9 @@ use sqlx::sqlite::SqlitePoolOptions;
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;
-use syncify_tauri_lib::services::operation_recovery::cleanup_staging_and_recover_stuck_queue;
+use syncify_tauri_lib::services::operation_recovery::{
+    cleanup_staging_and_recover_stuck_queue, cleanup_staging_and_recover_stuck_queue_with_message,
+};
 use tempfile::TempDir;
 
 fn create_dummy_file(path: &Path, content: &[u8]) {
@@ -221,6 +223,85 @@ async fn test_cleanup_staging_and_recover_stuck_queue_item_15623() {
         idempotent_summary.recovered_stuck_items, 0,
         "No stuck items should remain"
     );
+}
+
+#[tokio::test]
+async fn test_cleanup_staging_custom_message_and_nested_directories() {
+    let temp = TempDir::new().unwrap();
+    let db_path = temp.path().join("test_recovery_nested.db");
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect(&format!("sqlite:{}?mode=rwc", db_path.display()))
+        .await
+        .unwrap();
+
+    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+
+    // 1. Seed track and stuck queue item
+    sqlx::query(
+        "INSERT INTO tracks (id, title, duration_ms) VALUES (50001, 'Nested Test Track', 180000)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "INSERT INTO download_queue (id, track_id, status) VALUES (50001, 50001, 'downloading')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // 2. Create nested subfolder in .staging
+    let staging_dir = temp.path().join(".staging");
+    let nested_session_dir = staging_dir.join("session_worker_alpha");
+    std::fs::create_dir_all(&nested_session_dir).unwrap();
+
+    let nested_part = nested_session_dir.join("chunk_01.part");
+    let nested_tmp = nested_session_dir.join("chunk_01.tmp");
+    let root_lrc = staging_dir.join("50001.lrc");
+
+    create_dummy_file(&nested_part, b"PARTIAL_CHUNK_BYTES");
+    create_dummy_file(&nested_tmp, b"TEMP_METADATA_BYTES");
+    create_dummy_file(&root_lrc, b"[00:00.00]Nested lyrics");
+
+    assert!(nested_part.exists());
+    assert!(nested_tmp.exists());
+    assert!(root_lrc.exists());
+
+    // 3. Run recovery with custom reason
+    let custom_msg = "Orphaned downloading item recovered on startup";
+    let summary =
+        cleanup_staging_and_recover_stuck_queue_with_message(&pool, Some(&staging_dir), custom_msg)
+            .await
+            .unwrap();
+
+    assert_eq!(summary.purged_staging_files, 3);
+    assert_eq!(summary.recovered_stuck_items, 1);
+    assert_eq!(summary.recovered_queue_ids, vec![50001]);
+
+    assert!(!nested_part.exists());
+    assert!(!nested_tmp.exists());
+    assert!(!root_lrc.exists());
+    // The empty subfolder should be pruned
+    assert!(
+        !nested_session_dir.exists(),
+        "Empty subfolder inside staging must be pruned"
+    );
+    // Root staging must remain
+    assert!(staging_dir.exists(), "Staging root must remain");
+
+    // 4. Verify custom error message in SQLite
+    let (status, err_msg, last_err): (String, Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT status, error_message, last_error FROM download_queue WHERE id = 50001",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    assert_eq!(status, "failed");
+    assert_eq!(err_msg.as_deref(), Some(custom_msg));
+    assert_eq!(last_err.as_deref(), Some(custom_msg));
 }
 
 #[tokio::test]

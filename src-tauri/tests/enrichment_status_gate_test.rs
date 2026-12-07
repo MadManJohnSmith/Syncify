@@ -17,6 +17,9 @@ use sqlx::SqlitePool;
 use syncify_tauri_lib::services::enrichment::{
     EnrichmentEngine, OriginTrackMetadata, SyncTrackInput,
 };
+use syncify_tauri_lib::services::incremental_enrichment::{
+    EnrichmentMode, IncrementalEnrichmentService,
+};
 
 async fn setup_clean_db() -> SqlitePool {
     let pool = SqlitePoolOptions::new()
@@ -525,5 +528,44 @@ async fn test_enrichment_engine_gate_assigns_partial_or_enriched() {
     assert_eq!(
         status_after_update, "enriched",
         "Track backfilled with fingerprint must transition to 'enriched'"
+    );
+}
+
+#[tokio::test]
+async fn test_incremental_enrichment_service_discovers_partial_tracks() {
+    let pool = setup_clean_db().await;
+    let service = IncrementalEnrichmentService::new();
+
+    // Insert a truly complete track: 'enriched' with all acoustic and metadata fields
+    sqlx::query(
+        "INSERT INTO tracks (id, title, isrc, musicbrainz_id, release_year, genre, record_label, bpm, musical_key, acoustid_fingerprint, enrichment_status)
+         VALUES (301, 'Complete Track', 'GBAYE1100001', 'mb-rec-1', 2020, 'Rock', 'Label', 120.0, 'C', 'AQAA_FP', 'enriched')"
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // Insert a partial track (missing acoustic fingerprint)
+    sqlx::query(
+        "INSERT INTO tracks (id, title, isrc, musicbrainz_id, release_year, genre, record_label, bpm, musical_key, acoustid_fingerprint, enrichment_status)
+         VALUES (302, 'Partial Track', 'GBAYE1100002', 'mb-rec-2', 2020, 'Rock', 'Label', 120.0, 'C', NULL, 'partial')"
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let preview = service
+        .preview_enrichment(&pool, EnrichmentMode::IncompleteOnly, None)
+        .await
+        .unwrap();
+
+    assert_eq!(preview.total_tracks, 2);
+    assert_eq!(
+        preview.total_eligible, 1,
+        "Only the 'partial' track should be eligible for incremental enrichment"
+    );
+    assert_eq!(
+        preview.total_complete, 1,
+        "The truly enriched track should be skipped complete"
     );
 }

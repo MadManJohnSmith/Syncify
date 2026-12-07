@@ -1,12 +1,17 @@
-//! S176M Exhaustive Enrichment - Multi-Block Genre Tag Writing Test Suite
+//! S176M Exhaustive Enrichment - Genre Fusion & Multi-Block Tag Writing Test Suite
 //!
-//! Writes fused genres as discrete GENRE VorbisComment blocks in FLAC, and as a single
-//! `©gen` atom (without a freeform GENRE atom) in MP4 / M4A.
+//! Tests:
+//! 1. Multi-provider genre collection across Qobuz, Tidal, Spotify, and MusicBrainz.
+//! 2. Splitting by ';' and '/', casing normalization, and case-insensitive deduplication.
+//! 3. Preservation of non-English genres (e.g. French, Spanish) without language filtering.
+//! 4. Writing multiple GENRE VorbisComment blocks in FLAC (`comments.get("GENRE")` has multiple entries).
+//! 5. Writing and verifying fused genres in MP4 / M4A (`©gen` and `----:com.apple.iTunes:GENRE`).
 
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;
 use syncify_flac_writer::{apply_and_verify_flac_tags, FlacMetadata};
+use syncify_tauri_lib::services::enrichment::{EnrichmentEngine, OriginTrackMetadata};
 use syncify_tauri_lib::services::mp4_writer::{apply_and_verify_mp4_tags, Mp4Metadata};
 use tempfile::TempDir;
 
@@ -74,6 +79,67 @@ fn create_minimal_mp4(path: &Path) {
 
     assert!(status.status.success(), "ffmpeg AAC encoding must succeed");
     let _ = std::fs::remove_file(&temp_wav);
+}
+
+#[tokio::test]
+async fn test_exhaustive_enrichment_genre_multi_provider_collection() {
+    let engine = EnrichmentEngine::new();
+
+    let qobuz_source = OriginTrackMetadata {
+        title: Some("La Foule".to_string()),
+        artist: Some("Édith Piaf".to_string()),
+        album: Some("L'Essentiel".to_string()),
+        genre: Some("Chanson française; Valse".to_string()),
+        source_name: "qobuz".to_string(),
+        ..Default::default()
+    };
+
+    let tidal_source = OriginTrackMetadata {
+        title: Some("La Foule".to_string()),
+        artist: Some("Édith Piaf".to_string()),
+        album: Some("L'Essentiel".to_string()),
+        genre: Some("World/French Pop".to_string()),
+        source_name: "tidal".to_string(),
+        ..Default::default()
+    };
+
+    let spotify_source = OriginTrackMetadata {
+        title: Some("La Foule".to_string()),
+        artist: Some("Édith Piaf".to_string()),
+        album: Some("L'Essentiel".to_string()),
+        genre: Some("chanson française; Traditional Pop".to_string()),
+        source_name: "spotify".to_string(),
+        ..Default::default()
+    };
+
+    let enriched = engine
+        .resolve_exhaustive_track_metadata(
+            "Édith Piaf",
+            "L'Essentiel",
+            "La Foule",
+            None,
+            &[qobuz_source, tidal_source, spotify_source],
+            false,
+        )
+        .await;
+
+    let expected_genres = [
+        "Chanson française",
+        "Valse",
+        "World",
+        "French Pop",
+        "Traditional Pop",
+    ];
+
+    let enriched_genre_str = enriched.genre.value().unwrap();
+    for g in &expected_genres {
+        assert!(
+            enriched_genre_str.contains(g),
+            "Expected fused genre to contain '{}', got '{}'",
+            g,
+            enriched_genre_str
+        );
+    }
 }
 
 #[test]

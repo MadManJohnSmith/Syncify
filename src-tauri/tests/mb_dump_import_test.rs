@@ -91,6 +91,27 @@ fn valid_recording_line(id: i64, ac: i64) -> String {
 }
 
 #[tokio::test]
+async fn large_stream_uses_bounded_chunks() {
+    let dir = tempfile::tempdir().unwrap();
+    let (isrc, rec) = large_rows(50_000);
+    let path = dump(&dir, &isrc, &rec);
+    drop(isrc);
+    drop(rec);
+    let (db, _dbdir) = pool().await;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let counts = start_import(&path, &db, tx).await.unwrap();
+    assert_eq!(counts.recording, 50_000);
+    assert_eq!(counts.isrc, 50_000);
+    let mut progress = 0;
+    while let Ok(event) = rx.try_recv() {
+        if event.table == "isrc" {
+            progress += 1;
+        }
+    }
+    assert!(progress >= 5, "expected bounded chunk events");
+}
+
+#[tokio::test]
 async fn import_ingests_mapping_and_is_idempotent() {
     let dir = tempfile::tempdir().unwrap();
     let isrc = format!(

@@ -4,6 +4,10 @@
 //! `EnrichmentEngine::enrich_and_persist_sync_track` y el esquema migrado de
 //! verdad:
 //!
+//!   * un ISRC idéntico enlaza dos ítems de servicios distintos al mismo Track
+//!     y conserva una fuente por servicio;
+//!   * el título por sí solo nunca enlaza (mismo título y duración, artista
+//!     distinto → dos Tracks);
 //!   * sin ISRC no había huella: mismo artista + título + duración duplicaba el
 //!     Track. Es el hueco que cierra la huella; la expectativa se invierte abajo
 //!     con la decisión nueva y el cambio queda en el diff;
@@ -26,9 +30,13 @@
 
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::SqlitePoolOptions;
+use sqlx::{Acquire, Row};
 use std::borrow::Cow;
 use syncify_tauri_lib::services::enrichment::{
     EnrichmentEngine, OriginTrackMetadata, SyncTrackInput,
+};
+use syncify_tauri_lib::services::track_identity::{
+    resolve_identity, IdentityBasis, IdentityOutcome, IdentityRequest,
 };
 
 async fn setup() -> sqlx::SqlitePool {
@@ -101,6 +109,128 @@ fn input(sid: i64, account_id: i64, fixture: TrackFixture<'_>) -> SyncTrackInput
         album_is_favorite: false,
         album_provider_track_id: None,
     }
+}
+
+/// AC1: un ISRC idéntico enlaza automáticamente y el Track conserva las dos
+/// fuentes, una por servicio.
+#[tokio::test]
+async fn caracterizacion_isrc_identico_enlaza_y_conserva_las_dos_fuentes() {
+    let pool = setup().await;
+    let qobuz = service_id(&pool, "qobuz").await;
+    let tidal = service_id(&pool, "tidal").await;
+    let qobuz_account = account(&pool, qobuz).await;
+    let tidal_account = account(&pool, tidal).await;
+    let engine = EnrichmentEngine::new();
+
+    let first = engine
+        .enrich_and_persist_sync_track(
+            &pool,
+            input(
+                qobuz,
+                qobuz_account,
+                TrackFixture {
+                    service: "qobuz",
+                    item: "qobuz-1",
+                    artist: "The Same Artist",
+                    title: "Same Recording",
+                    album: "Shared Album",
+                    duration_ms: Some(201_000),
+                    isrc: Some("ED73ISRC0001"),
+                },
+            ),
+        )
+        .await
+        .expect("el primer ítem entra");
+
+    let second = engine
+        .enrich_and_persist_sync_track(
+            &pool,
+            input(
+                tidal,
+                tidal_account,
+                TrackFixture {
+                    service: "tidal",
+                    item: "tidal-1",
+                    artist: "The Same Artist",
+                    title: "Same Recording",
+                    album: "Shared Album",
+                    duration_ms: Some(201_400),
+                    isrc: Some("ED73ISRC0001"),
+                },
+            ),
+        )
+        .await
+        .expect("el segundo ítem entra");
+
+    assert_eq!(
+        first.track_id, second.track_id,
+        "el ISRC idéntico enlaza el mismo Track"
+    );
+    let sources: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM track_sources WHERE track_id = ?")
+        .bind(first.track_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(sources, 2, "cada servicio conserva su fuente");
+    let tracks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracks")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(tracks, 1, "no se duplica el Track");
+}
+
+/// AC4: el título por sí solo nunca enlaza. Mismo título y misma duración, pero
+/// otro artista, son dos grabaciones distintas.
+#[tokio::test]
+async fn caracterizacion_el_titulo_por_si_solo_no_enlaza() {
+    let pool = setup().await;
+    let tidal = service_id(&pool, "tidal").await;
+    let acc = account(&pool, tidal).await;
+    let engine = EnrichmentEngine::new();
+
+    let first = engine
+        .enrich_and_persist_sync_track(
+            &pool,
+            input(
+                tidal,
+                acc,
+                TrackFixture {
+                    service: "tidal",
+                    item: "tidal-a",
+                    artist: "Artist One",
+                    title: "Shared Title",
+                    album: "Album One",
+                    duration_ms: Some(180_000),
+                    isrc: None,
+                },
+            ),
+        )
+        .await
+        .unwrap();
+    let second = engine
+        .enrich_and_persist_sync_track(
+            &pool,
+            input(
+                tidal,
+                acc,
+                TrackFixture {
+                    service: "tidal",
+                    item: "tidal-b",
+                    artist: "Artist Two",
+                    title: "Shared Title",
+                    album: "Album Two",
+                    duration_ms: Some(180_000),
+                    isrc: None,
+                },
+            ),
+        )
+        .await
+        .unwrap();
+
+    assert_ne!(
+        first.track_id, second.track_id,
+        "el título no es evidencia de identidad"
+    );
 }
 
 /// AC2: sin ISRC, la huella enlaza al mismo Track cuando artista, título y
@@ -295,6 +425,224 @@ async fn ambiguo_no_se_fusiona_y_queda_en_revision_con_evidencia() {
     assert_eq!(tracks, 3, "dos candidatos y el ítem ambiguo, nada más");
 }
 
+/// El esquema del que parte la huella. No hay columna nueva que justifique una
+/// migración por sí sola: la evidencia ya vive en `tracks`, `track_artists` y
+/// los índices de 0032/0064. La de 0115 solo añade la cola de revisión.
+#[tokio::test]
+async fn caracterizacion_el_esquema_no_tiene_columna_de_huella() {
+    let pool = setup().await;
+
+    let columns: Vec<String> = sqlx::query("SELECT name FROM pragma_table_info('tracks')")
+        .map(|row: sqlx::sqlite::SqliteRow| row.get::<String, _>("name"))
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    // `acoustid_fingerprint` es una huella acústica de análisis, no la huella
+    // de identidad del sync: no hay columna de identidad que migrar.
+    assert!(
+        columns.iter().any(|name| name == "acoustid_fingerprint"),
+        "la huella acústica existente es otra cosa"
+    );
+    assert!(
+        !columns
+            .iter()
+            .any(|name| name == "fingerprint" || name == "identity_fingerprint"),
+        "tracks no tiene columna de huella de identidad: se calcula"
+    );
+    assert!(columns.iter().any(|name| name == "isrc"));
+    assert!(columns.iter().any(|name| name == "duration_ms"));
+
+    let isrc_index: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master
+         WHERE type = 'index' AND name = 'idx_tracks_isrc_unique' AND sql LIKE '%COLLATE NOCASE%'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(isrc_index, 1, "el ISRC es único sin distinguir mayúsculas");
+
+    let title_duration_index: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master
+         WHERE type = 'index' AND name = 'idx_tracks_title_duration'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        title_duration_index, 1,
+        "0032 ya indexa título + duración para las pistas sin ISRC"
+    );
+
+    let role_default: Option<String> = sqlx::query_scalar(
+        "SELECT dflt_value FROM pragma_table_info('track_artists') WHERE name = 'role'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        role_default.as_deref(),
+        Some("'primary'"),
+        "el artista primario es la columna que compara la huella"
+    );
+}
+
+/// AC5: el fixture reproduce las cardinalidades medidas en la biblioteca real
+/// el 2026-11-09 (1.557 pistas sin ISRC y 834 ítems de Apple sin
+/// `track_sources`). No se leen datos personales: las filas son sintéticas y
+/// solo se comprueba el contrato de la huella.
+///
+///   * los 834 ítems de Apple enlazan al Track sin ISRC que ya existe;
+///   * 100 ítems de otra edición (misma huella, +30 s) no enlazan;
+///   * 3 pares duplicados locales dejan sus ítems en revisión, sin fusionar.
+#[tokio::test]
+async fn escala_de_referencia_1557_sin_isrc_y_834_de_apple() {
+    const LOCAL_TRACKS: i64 = 1_557;
+    const APPLE_ITEMS: i64 = 834;
+    const OTHER_EDITION_ITEMS: i64 = 100;
+    const AMBIGUOUS_PAIRS: i64 = 3;
+
+    let pool = setup().await;
+    let apple = service_id(&pool, "apple_music").await;
+    let mut conn = pool.acquire().await.unwrap();
+
+    // 1.557 pistas locales sin ISRC, cada una con su artista primario.
+    let mut tx = conn.begin().await.unwrap();
+    let mut local_ids = Vec::with_capacity(LOCAL_TRACKS as usize);
+    for i in 0..LOCAL_TRACKS {
+        let artist_id: i64 =
+            sqlx::query_scalar("INSERT INTO artists (name) VALUES (?) RETURNING id")
+                .bind(format!("Reference Artist {i:04}"))
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+        let track_id: i64 = sqlx::query_scalar(
+            "INSERT INTO tracks (title, duration_ms) VALUES (?, ?) RETURNING id",
+        )
+        .bind(format!("Reference Song {i:04}"))
+        .bind(180_000 + (i % 60) * 1_000)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO track_artists (track_id, artist_id, role) VALUES (?, ?, 'primary')",
+        )
+        .bind(track_id)
+        .bind(artist_id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        local_ids.push(track_id);
+    }
+    tx.commit().await.unwrap();
+
+    // Los 834 ítems de Apple con la misma huella enlazan al Track existente.
+    let mut linked = 0;
+    for i in 0..APPLE_ITEMS {
+        let artist = format!("Reference Artist {i:04}");
+        let title = format!("Reference Song {i:04}");
+        let request = IdentityRequest {
+            service_id: apple,
+            service_track_id: "apple-item",
+            account_id: None,
+            title: &title,
+            artist: &artist,
+            album: None,
+            duration_ms: Some(180_000 + (i % 60) * 1_000 + (i % 3) * 500),
+            isrc: None,
+            explicit: None,
+        };
+        match resolve_identity(&mut conn, &request).await.unwrap() {
+            IdentityOutcome::Linked {
+                track_id,
+                basis: IdentityBasis::Fingerprint,
+            } => {
+                assert_eq!(track_id, local_ids[i as usize], "ítem {i} enlaza al suyo");
+                linked += 1;
+            }
+            other => panic!("el ítem {i} de Apple debía enlazar por huella: {other:?}"),
+        }
+    }
+    assert_eq!(linked, APPLE_ITEMS);
+
+    // Otra edición de la misma canción: fuera de la tolerancia, Track nuevo.
+    for i in 0..OTHER_EDITION_ITEMS {
+        let artist = format!("Reference Artist {i:04}");
+        let title = format!("Reference Song {i:04}");
+        let request = IdentityRequest {
+            service_id: apple,
+            service_track_id: "apple-item",
+            account_id: None,
+            title: &title,
+            artist: &artist,
+            album: None,
+            duration_ms: Some(180_000 + (i % 60) * 1_000 + 30_000),
+            isrc: None,
+            explicit: None,
+        };
+        assert_eq!(
+            resolve_identity(&mut conn, &request).await.unwrap(),
+            IdentityOutcome::New,
+            "la edición larga del ítem {i} no es la misma grabación"
+        );
+    }
+
+    for pair in 0..AMBIGUOUS_PAIRS {
+        let artist = format!("Ambiguous Pair {pair}");
+        let artist_id: i64 =
+            sqlx::query_scalar("INSERT INTO artists (name) VALUES (?) RETURNING id")
+                .bind(&artist)
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap();
+        for copy in 0..2 {
+            let track_id: i64 = sqlx::query_scalar(
+                "INSERT INTO tracks (title, duration_ms) VALUES (?, ?) RETURNING id",
+            )
+            .bind(format!("Ambiguous Pair Song {pair}"))
+            .bind(200_000 + copy * 400)
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO track_artists (track_id, artist_id, role) VALUES (?, ?, 'primary')",
+            )
+            .bind(track_id)
+            .bind(artist_id)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        }
+        let title = format!("Ambiguous Pair Song {pair}");
+        let request = IdentityRequest {
+            service_id: apple,
+            service_track_id: "ambiguous-apple-item",
+            account_id: None,
+            title: &title,
+            artist: &artist,
+            album: None,
+            duration_ms: Some(200_400),
+            isrc: None,
+            explicit: None,
+        };
+        let IdentityOutcome::Ambiguous { candidates } =
+            resolve_identity(&mut conn, &request).await.unwrap()
+        else {
+            panic!("el par {pair} tenía que ser ambiguo");
+        };
+        assert_eq!(candidates.len(), 2, "los dos duplicados son candidatos");
+    }
+
+    let tracks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracks")
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+    assert_eq!(
+        tracks,
+        LOCAL_TRACKS + AMBIGUOUS_PAIRS * 2,
+        "la huella no creó ni fusionó Tracks fuera de lo previsto"
+    );
+}
+
 /// #73: las ediciones manuales escriben `role='main'` y las filas legacy
 /// pueden tener NULL; ambos son primarios para la huella, como en el resto
 /// del repo. Sin esto, un Track editado a mano se duplicaba en el siguiente
@@ -351,6 +699,65 @@ async fn manual_main_and_null_roles_are_fingerprint_candidates() {
             .unwrap();
         assert_eq!(imported.track_id, track_id, "role {role:?} debe enlazar");
         assert!(!imported.is_new_global_track);
+    }
+}
+
+/// #73: una duración 0 o negativa no es evidencia; hay rutas que pasan
+/// `Some(0)` sin filtrar y no deben enlazar por artista + título.
+#[tokio::test]
+async fn zero_or_negative_duration_is_not_fingerprint_evidence() {
+    let pool = setup().await;
+    let tidal = service_id(&pool, "tidal").await;
+    let acc = account(&pool, tidal).await;
+    let engine = EnrichmentEngine::new();
+
+    let artist_id: i64 =
+        sqlx::query_scalar("INSERT INTO artists(name) VALUES ('No Duration Artist') RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let track_id: i64 = sqlx::query_scalar(
+        "INSERT INTO tracks(title,duration_ms) VALUES ('No Duration Song', 240000) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO track_artists(track_id, artist_id, role) VALUES (?, ?, 'primary')")
+        .bind(track_id)
+        .bind(artist_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    for duration in [0_i64, -1_i64] {
+        let imported = engine
+            .enrich_and_persist_sync_track(
+                &pool,
+                input(
+                    tidal,
+                    acc,
+                    TrackFixture {
+                        service: "tidal",
+                        item: if duration == 0 {
+                            "zero-duration"
+                        } else {
+                            "negative-duration"
+                        },
+                        artist: "No Duration Artist",
+                        title: "No Duration Song",
+                        album: "Album",
+                        duration_ms: Some(duration),
+                        isrc: None,
+                    },
+                ),
+            )
+            .await
+            .unwrap();
+        assert_ne!(
+            imported.track_id, track_id,
+            "duración {duration} no puede enlazar"
+        );
+        assert!(imported.is_new_global_track);
     }
 }
 

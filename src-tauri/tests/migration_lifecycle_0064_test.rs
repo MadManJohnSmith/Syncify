@@ -4,6 +4,64 @@ use sqlx::sqlite::SqlitePoolOptions;
 use tempfile::TempDir;
 
 #[tokio::test]
+async fn test_migration_0064_on_real_user_db_copy() {
+    let user_db_path = std::path::Path::new("/home/user/.local/share/com.syncify.app/syncify.db");
+    if !user_db_path.exists() {
+        return;
+    }
+
+    let temp_dir = TempDir::new().unwrap();
+    let test_db_path = temp_dir.path().join("real_user_copy.db");
+    std::fs::copy(user_db_path, &test_db_path).expect("Failed to copy user db");
+
+    let db_url = format!("sqlite:{}?mode=rwc", test_db_path.display());
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect(&db_url)
+        .await
+        .expect("Failed to connect to copied user DB");
+
+    // Run canonical migrator (will apply 0064 on the existing 0063 db)
+    let migrator = sqlx::migrate!("./migrations");
+    migrator
+        .run(&pool)
+        .await
+        .expect("Migrator must successfully upgrade real user db from 0063 to 0064");
+
+    // Verify foreign key integrity
+    let fk_violations: Vec<(String, i64, String, i64)> = sqlx::query_as("PRAGMA foreign_key_check")
+        .fetch_all(&pool)
+        .await
+        .expect("PRAGMA foreign_key_check failed");
+    assert!(
+        fk_violations.is_empty(),
+        "Foreign key check must have zero violations on user db"
+    );
+
+    // Verify zero duplicate ISRCs
+    let dup_isrc_count: (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM (SELECT isrc COLLATE NOCASE, count(*) c FROM tracks WHERE isrc IS NOT NULL GROUP BY 1 HAVING c > 1)"
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        dup_isrc_count.0, 0,
+        "All duplicate ISRCs must be eliminated"
+    );
+
+    // Verify max migration version is 64
+    let max_v: (i64,) = sqlx::query_as("SELECT MAX(version) FROM _sqlx_migrations")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(
+        max_v.0 >= 64,
+        "Database must be at least migration version 64"
+    );
+}
+
+#[tokio::test]
 async fn test_migration_0064_upgrade_stepwise_with_existing_data() {
     let temp_dir = TempDir::new().unwrap();
     let db_path = temp_dir.path().join("migration_0064_upgrade.db");

@@ -21,7 +21,7 @@ except ModuleNotFoundError:
     sys.modules["aiohttp"] = MagicMock()
 
 from services.qobuz_service import QobuzService
-from services.service_base import DownloadQuality, ServiceCredentials, ServiceType
+from services.service_base import DownloadQuality, ServiceCredentials, ServiceType, TrackMetadata
 
 
 class QobuzAlbumContractTests(unittest.IsolatedAsyncioTestCase):
@@ -41,6 +41,16 @@ class QobuzAlbumContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(album.service_type, ServiceType.QOBUZ)
         self.assertEqual((album.title, album.artist, album.year), ("Album", "Artist", 2024))
         self.assertEqual(album.genres, ["Jazz"])
+
+    async def test_album_tracks_use_track_normalizer(self):
+        self.service._get_album_payload = AsyncMock(return_value={
+            "tracks": {"items": [{"id": 10}, {"id": 11}, {}]}
+        })
+        track = TrackMetadata("10", ServiceType.QOBUZ, "Track", ["Artist"], "Album")
+        self.service.get_track_metadata = AsyncMock(side_effect=[track, None])
+        tracks = await self.service.get_album_tracks("album-1")
+        self.assertEqual(tracks, [track])
+        self.assertEqual(self.service.get_track_metadata.await_count, 2)
 
     async def test_available_qualities_follow_subscription_entitlements(self):
         self.service.subscription_credential = {"lossless_streaming": True, "hires_streaming": False}

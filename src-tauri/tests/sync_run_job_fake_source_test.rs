@@ -1,9 +1,10 @@
 //! Issue #65 — seam 1 del spec (#64): el job de `SyncRun` se prueba contra el
 //! proveedor falso en proceso (`FakeLibrarySource`), sin red y con BD
-//! `:memory:`. Cubre el recorrido feliz, la cancelación en el límite de página
-//! conservando lo importado (criterio 2), el reintento con backoff, el hueco
-//! registrado como corrida `partial` o `failed` (decisión 17) y la credencial
-//! rechazada a mitad de recorrido, que no toca otra cuenta (decisión 20).
+//! `:memory:`. Cubre los estados del contrato (criterio 3 del issue),
+//! la cancelación en el límite de página conservando lo importado (criterio 2),
+//! el reintento con backoff, el hueco registrado (decisión 17), la cobertura
+//! desconocida cuando el proveedor no publica total (decisión 5/27) y la poda
+//! del historial a 20 corridas por cuenta (decisión 22).
 
 use sqlx::sqlite::SqlitePoolOptions;
 use std::sync::atomic::Ordering;
@@ -396,6 +397,87 @@ async fn cancelar_detiene_en_el_limite_de_pagina_y_conserva_lo_importado() {
     assert_eq!(terminal.imported, 1);
 }
 
+/// Credencial inválida (401/403 → `AuthExpired`): la corrida queda `failed`
+/// (criterio 3), el error queda registrado y la cuenta se marca para
+/// reautenticar (decisión 20 del ADR-0006).
+#[tokio::test]
+async fn credencial_invalida_deja_la_corrida_failed() {
+    let pool = setup_test_db().await;
+    let (account_id, service_id) = seed_qobuz_account(&pool).await;
+    let run_id = start_run(&pool, account_id, service_id).await;
+
+    let source = FakeLibrarySource::with_pages(vec![vec![favorite_track(
+        42_001,
+        "Never Imported",
+        "QZAUTH00000001",
+    )]])
+    .with_service_name("qobuz")
+    .with_reported_total(Some(1))
+    .with_failure(SourceError::auth_expired(
+        "Qobuz API error (401 Unauthorized): user authentication required",
+    ));
+
+    let collector = TestCollector::new();
+    let progress = as_progress_emitter(&collector);
+    let meta = RunMeta {
+        run_id,
+        account_id,
+        service: "qobuz".to_string(),
+        scope: "favorites".to_string(),
+    };
+    let cancel = job::register_live_run(run_id);
+    let result = job::run_favorites_job(
+        &pool,
+        &meta,
+        service_id,
+        &source,
+        &prefs_solo_favoritos(),
+        Some(&progress),
+        &collector,
+        cancel,
+    )
+    .await
+    .expect("AuthExpired no es un error de entorno del job");
+
+    assert_eq!(result.status, "failed");
+
+    let run = read_run(&pool, run_id).await;
+    assert_eq!(run.status, "failed");
+    assert_eq!(run.imported_total, 0, "nada se importó");
+    assert_eq!(run.error_count, 1);
+
+    // El hueco queda registrado con su colección.
+    let errors = run_errors(&pool, run_id).await;
+    assert_eq!(errors.len(), 1);
+    assert!(
+        errors[0].contains("401") || errors[0].contains("Unauthorized"),
+        "el error registra el rechazo de sesión: {}",
+        errors[0]
+    );
+
+    // Nada se importó.
+    let tracks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracks")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(tracks, 0);
+
+    // La cuenta quedó marcada para reautenticar (decisión 20).
+    let (invalid, reason): (i64, Option<String>) =
+        sqlx::query_as("SELECT credentials_invalid, invalid_reason FROM accounts WHERE id = ?")
+            .bind(account_id)
+            .fetch_one(&pool)
+            .await
+            .expect("estado de credencial");
+    assert_eq!(invalid, 1, "la credencial queda marcada inválida");
+    assert!(reason.is_some(), "el motivo del rechazo queda registrado");
+
+    // El evento terminal llegó por el canal de error.
+    let terminal = collector.run_events().last().expect("terminal").clone();
+    assert!(terminal.terminal);
+    assert_eq!(terminal.status, "failed");
+}
+
 /// Página que persiste el fallo (`Permanent`): se registra el hueco, la
 /// corrida continúa con lo ya importado y queda `partial` (decisiones 17 y 36
 /// del spec; criterio 3 del issue).
@@ -689,6 +771,53 @@ async fn credencial_invalida_a_mitad_conserva_lo_importado_y_no_toca_otra_cuenta
         vec![(account_id, 1), (other_account, 0)],
         "solo la cuenta rechazada queda marcada para reautenticar"
     );
+}
+
+/// Total ausente: el proveedor no publica total y la cobertura es
+/// «desconocida», no un porcentaje inventado (decisión 27 del spec).
+#[tokio::test]
+async fn total_ausente_deja_la_cobertura_desconocida() {
+    let pool = setup_test_db().await;
+    let (account_id, service_id) = seed_qobuz_account(&pool).await;
+    let run_id = start_run(&pool, account_id, service_id).await;
+
+    let source = FakeLibrarySource::with_pages(vec![vec![favorite_track(
+        42_001,
+        "Unknown Total",
+        "QZUNKW00000001",
+    )]])
+    .with_service_name("qobuz")
+    .with_reported_total(None);
+
+    let collector = TestCollector::new();
+    let progress = as_progress_emitter(&collector);
+    let meta = RunMeta {
+        run_id,
+        account_id,
+        service: "qobuz".to_string(),
+        scope: "favorites".to_string(),
+    };
+    let cancel = job::register_live_run(run_id);
+    let result = job::run_favorites_job(
+        &pool,
+        &meta,
+        service_id,
+        &source,
+        &prefs_solo_favoritos(),
+        Some(&progress),
+        &collector,
+        cancel,
+    )
+    .await
+    .expect("corrida sin total reportado completa");
+
+    assert_eq!(result.status, "completed");
+    assert_eq!(result.reported_total, None);
+
+    let (reported, imported, coverage) = coverage_of(&pool, run_id).await;
+    assert_eq!(reported, None);
+    assert_eq!(imported, 1);
+    assert_eq!(coverage, "unknown", "un total ausente no es un 100 %");
 }
 
 /// Envoltorio de tamaño de página: el job no conoce offsets concretos y el

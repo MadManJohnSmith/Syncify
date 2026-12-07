@@ -3953,6 +3953,27 @@ mod session_auth_tests {
         );
     }
 
+    /// La otra mitad del contrato: un rechazo REAL del proveedor SIGUE
+    /// invalidando. Si esto pasara, el usuario no podría recuperar la cuenta.
+    #[test]
+    fn real_credential_rejection_still_marks_session_dead() {
+        let auth_errors = [
+            "OAuth token refresh failed: invalid_grant",
+            "OAuth token rejected: invalid_grant",
+            "401 login required",
+            "401 oauth token rejected",
+            "Qobuz rejected the credentials (HTTP 401)",
+            "Spotify authentication failed for user token (HTTP 401)",
+        ];
+        for err in auth_errors {
+            assert!(
+                classify_session_auth_failure(err),
+                "un rechazo REAL de credenciales debe seguir invalidando: {:?}",
+                err
+            );
+        }
+    }
+
     /// El matiz importante: "invalid_grant" ES un veredicto del proveedor
     /// aunque la cadena "OAuth token refresh failed" lo acompañe. El guard de
     /// transporte no debe tragarse esta señal.
@@ -3981,6 +4002,45 @@ mod session_auth_tests {
             !classify_session_auth_failure("Failed to get Deezer API token - ARL may be invalid"),
             "el clasificador por texto no reconoce este rechazo; por eso la traducción es tipada"
         );
+    }
+
+    #[test]
+    fn deezer_transient_and_success_map_to_the_right_verdict() {
+        let transient: Result<(), crate::services::deezer::DeezerInitError> = Err(
+            crate::services::deezer::DeezerInitError::Transient("Request failed: dns".into()),
+        );
+        assert!(matches!(
+            AuthVerdict::from_deezer_init(&transient),
+            AuthVerdict::UnverifiedTransient(_)
+        ));
+        assert!(!AuthVerdict::from_deezer_init(&transient).invalidates_session());
+
+        let ok: Result<(), crate::services::deezer::DeezerInitError> = Ok(());
+        assert_eq!(AuthVerdict::from_deezer_init(&ok), AuthVerdict::Valid);
+    }
+
+    /// Un 5xx desde init() se clasifica igual por ambos caminos, pero solo la
+    /// traducción tipada distingue bien los dos extremos.
+    #[test]
+    fn transport_markers_are_detected() {
+        for e in [
+            "NetworkError",
+            "connection refused",
+            "request timed out",
+            "dns failure",
+            "HTTP 502",
+            "HTTP 429",
+            "temporarily unavailable",
+        ] {
+            assert!(is_transport_failure(e), "debería ser transporte: {}", e);
+        }
+        for e in [
+            "401 login required",
+            "invalid_grant",
+            "Qobuz rejected the credentials (HTTP 403)",
+        ] {
+            assert!(!is_transport_failure(e), "no es transporte: {}", e);
+        }
     }
 
     /// A-0: el `bool` de dos valores colapsa "sé que funciona" y "no sé" en el
@@ -4020,11 +4080,66 @@ mod session_auth_tests {
         assert!(!ok.invalidates_session());
         assert!(!classify_session_auth_failure("Deezer session OK"));
     }
+
+    /// Un string de error jamás puede producir `Valid`: no es una señal de
+    /// éxito. Un 200 sin comprobar que el token sirva no se marca `Valid`.
+    #[test]
+    fn a_bare_error_string_is_never_verified_valid() {
+        for e in [
+            "Deezer session OK",
+            "Token valid (storefront: 1234)",
+            "algo que no encaja con ningún marcador",
+        ] {
+            assert_ne!(
+                classify_auth_verdict(e),
+                AuthVerdict::Valid,
+                "un error no puede certificar la sesión: {:?}",
+                e
+            );
+            assert!(matches!(
+                classify_auth_verdict(e),
+                AuthVerdict::UnverifiedTransient(_)
+            ));
+        }
+    }
+
+    /// A-0: el wrapper bool NO puede cambiar de veredicto a ningún mensaje
+    /// existente. Fijado contra los marcadores reales de los servicios.
+    #[test]
+    fn auth_verdict_projection_to_bool_is_identical_to_legacy() {
+        let casos = [
+            "OAuth token refresh failed: invalid_grant",
+            "Qobuz rejected the credentials (HTTP 401)",
+            "Service said HTTP 403",
+            "Spotify authentication failed for user token (HTTP 401)",
+            "Unauthorized",
+            "Forbidden",
+            "NetworkError: request failed",
+            "connect error: dns",
+            "HTTP 500 internal",
+            "HTTP 502",
+            "HTTP 503 service unavailable",
+            "HTTP 429 too many requests",
+            "timed out",
+            "connection refused",
+            "Deezer session OK",
+            "algo que no encaja con ningún marcador",
+        ];
+        for e in casos {
+            let legacy_bool = matches!(classify_auth_verdict(e), AuthVerdict::Revoked);
+            assert_eq!(
+                legacy_bool,
+                classify_session_auth_failure(e),
+                "discrepancia para {:?}",
+                e
+            );
+        }
+    }
 }
 
 #[cfg(test)]
 mod bpm_postprocess_tests {
-    use super::{bpm_postprocess_key, DownloadWorker, DownloadWorkerState};
+    use super::{bpm_enabled, bpm_postprocess_key, DownloadWorker, DownloadWorkerState};
     use sqlx::SqlitePool;
 
     async fn fixture() -> (SqlitePool, DownloadWorker) {
@@ -4054,6 +4169,22 @@ mod bpm_postprocess_tests {
             .fetch_optional(db)
             .await
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn disabled_setting_does_not_schedule_or_change_success() {
+        let (db, worker) = fixture().await;
+        worker.schedule_bpm_postprocess(42, 5).await;
+        assert_eq!(status(&db).await, None);
+        sqlx::query("INSERT INTO settings VALUES ('dl_analyze_bpm_on_download', 'false')")
+            .execute(&db)
+            .await
+            .unwrap();
+        worker.schedule_bpm_postprocess(42, 5).await;
+        assert_eq!(status(&db).await, None);
+        assert!(!bpm_enabled(Some("FALSE")));
+        assert!(bpm_enabled(Some("true")));
+        assert!(bpm_enabled(Some("1")));
     }
 
     #[tokio::test]
@@ -4108,6 +4239,31 @@ mod bpm_postprocess_tests {
         .await
         .unwrap();
         assert_eq!(tokio::fs::read(&audio).await.unwrap(), original);
+    }
+
+    #[tokio::test]
+    async fn cancelled_or_missing_ledger_never_schedules_analysis() {
+        let (db, worker) = fixture().await;
+        sqlx::query("INSERT INTO settings VALUES ('dl_analyze_bpm_on_download', 'true')")
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE download_queue SET status = 'failed' WHERE id = 42")
+            .execute(&db)
+            .await
+            .unwrap();
+        worker.schedule_bpm_postprocess(42, 5).await;
+        assert_eq!(status(&db).await, None);
+        sqlx::query("UPDATE download_queue SET status = 'complete' WHERE id = 42")
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM downloads WHERE track_id = 5")
+            .execute(&db)
+            .await
+            .unwrap();
+        worker.schedule_bpm_postprocess(42, 5).await;
+        assert_eq!(status(&db).await, None);
     }
 
     #[tokio::test]
@@ -4200,11 +4356,99 @@ mod embed_preferences_tests {
             assert!(!disabled.permits_sidecar(name), "{name}");
         }
     }
+
+    /// La lectura de ajustes alimenta los flags de incrustación de ambos caminos
+    /// de descarga; una fila ausente usa los defaults del esquema.
+    #[tokio::test]
+    async fn embed_preferences_come_from_settings_not_hardcoded() {
+        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::query(
+            "CREATE TABLE audio_processing_settings (
+                id INTEGER PRIMARY KEY,
+                replay_gain_mode TEXT NOT NULL DEFAULT 'off',
+                target_loudness_lufs REAL NOT NULL DEFAULT -14.0,
+                transcode_enabled INTEGER NOT NULL DEFAULT 0,
+                transcode_format TEXT,
+                transcode_bitrate INTEGER,
+                keep_original_after_transcode INTEGER NOT NULL DEFAULT 0,
+                embed_lyrics INTEGER NOT NULL DEFAULT 1,
+                embed_artwork INTEGER NOT NULL DEFAULT 1,
+                artwork_max_size INTEGER,
+                created_at TEXT,
+                updated_at TEXT
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let worker = super::DownloadWorker::new(pool.clone(), super::DownloadWorkerState::new(1));
+        assert_eq!(
+            worker.resolve_embed_preferences().await.unwrap(),
+            (true, true)
+        );
+
+        // Sin fila: default del esquema.
+        let sin_fila: Option<(i64, i64)> = sqlx::query_as(
+            "SELECT embed_lyrics, embed_artwork FROM audio_processing_settings WHERE id = 1",
+        )
+        .fetch_optional(&pool)
+        .await
+        .unwrap();
+        assert!(sin_fila.is_none(), "no debe existir fila todavia");
+
+        // Usuario apaga ambas.
+        sqlx::query(
+            "INSERT INTO audio_processing_settings (id, embed_lyrics, embed_artwork) VALUES (1, 0, 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let row: (i64, i64) = sqlx::query_as(
+            "SELECT embed_lyrics, embed_artwork FROM audio_processing_settings WHERE id = 1",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            row,
+            (0, 0),
+            "las preferencias del usuario deben leerse tal cual"
+        );
+
+        assert_eq!((row.0 != 0, row.1 != 0), (false, false));
+        assert_eq!(
+            worker.resolve_embed_preferences().await.unwrap(),
+            (false, false)
+        );
+
+        sqlx::query("DROP TABLE audio_processing_settings")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(worker.resolve_embed_preferences().await.is_err());
+    }
 }
 
 #[cfg(test)]
 mod cover_gate_tests {
     use super::{has_cover_url, require_cover_art};
+
+    /// D16 (#376): fija la matriz del gate de portada. MP3 sin URL no la exige
+    /// (el hook no tiene de dónde descargar el APIC); MP3 con URL sí; FLAC/M4A
+    /// conservan el comportamiento previo; apagar `embed_artwork` la retira en
+    /// todos los formatos.
+    #[test]
+    fn require_cover_follows_embed_artwork_and_mp3_cover_url() {
+        assert!(!require_cover_art(true, true, false));
+        assert!(require_cover_art(true, true, true));
+        assert!(require_cover_art(true, false, false));
+        assert!(require_cover_art(true, false, true));
+        assert!(!require_cover_art(false, true, false));
+        assert!(!require_cover_art(false, true, true));
+        assert!(!require_cover_art(false, false, false));
+        assert!(!require_cover_art(false, false, true));
+    }
 
     /// D16 (#376): `cover_expected` usa el mismo filtro que el hook. Una URL
     /// ausente, vacía o en blanco no promete portada y no la exige en MP3.
@@ -4282,5 +4526,31 @@ mod live_isrc_resolution_tests {
             skipped_track_reason(&original, None),
             Some("Track only has catalogue sources (Spotify/Apple Music); no adapter destination")
         );
+    }
+
+    #[test]
+    fn account_blocked_skips_stay_retryable_and_catalogue_only_do_not() {
+        let blocked = crate::download::ResolutionError::NoUsableAccount {
+            service_name: "qobuz".into(),
+            reason: "Qobuz has this track, but no Qobuz account has a valid subscription".into(),
+        };
+        let catalogue = crate::download::ResolutionError::NoProvider {
+            reason: "Track only has catalogue sources".into(),
+        };
+        assert!(skip_is_account_blocked(&catalogue, Some(&blocked)));
+        assert!(skip_is_account_blocked(&blocked, None));
+        assert!(!skip_is_account_blocked(&catalogue, None));
+    }
+
+    /// Otros fallos del resolver (DB, ambigüedad, cuentas...) no se disfrazan de
+    /// "sin fuente": la búsqueda viva no es un comodín para todo error.
+    #[test]
+    fn live_resolution_does_not_cover_other_resolution_errors() {
+        let db_error = crate::download::ResolutionError::DatabaseError {
+            reason: "reading track_sources: database is locked".to_string(),
+        };
+        assert!(!should_live_resolve_missing_source(
+            &db_error, true, true, true
+        ));
     }
 }

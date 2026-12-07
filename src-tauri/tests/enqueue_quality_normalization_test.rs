@@ -262,3 +262,87 @@ async fn test_enqueue_lossy_candidates_without_explicit_quality_inserts_high() {
         );
     }
 }
+
+#[tokio::test]
+async fn test_enqueue_explicit_quality_variations_satisfy_check_constraint() {
+    let db = create_test_db().await;
+
+    let test_inputs = vec![
+        ("Track Lossy", "lossy", Some("high")),
+        ("Track Standard", "standard", Some("high")),
+        ("Track Low", "low", Some("high")),
+        ("Track Medium", "medium", Some("high")),
+        ("Track MP3", "mp3", Some("high")),
+        ("Track AAC", "aac", Some("high")),
+        ("Track OGG", "ogg", Some("high")),
+        ("Track Hires", "hires", Some("hires")),
+        ("Track Lossless", "lossless", Some("lossless")),
+        ("Track High", "high", Some("high")),
+        ("Track Any", "any", Some("any")),
+        ("Track None", "", None),
+    ];
+
+    for (idx, (title, pref, expected_db_val)) in test_inputs.into_iter().enumerate() {
+        let isrc_code = format!("USCHECK{:04}", idx);
+        let tid: i64 =
+            sqlx::query_scalar("INSERT INTO tracks (title, isrc) VALUES (?, ?) RETURNING id")
+                .bind(title)
+                .bind(isrc_code)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+
+        sqlx::query(
+            "INSERT INTO track_sources (track_id, service_id, service_track_id, format, bit_depth, sample_rate, quality_score, available) VALUES (?, 2, ?, 'FLAC', 16, 44100, 80, 1)"
+        )
+        .bind(tid)
+        .bind(format!("src_{}", tid))
+        .execute(&db)
+        .await
+        .unwrap();
+
+        let qual_opt = if pref.is_empty() {
+            None
+        } else {
+            Some(pref.to_string())
+        };
+
+        let q_id = perform_add_to_queue(
+            &db,
+            tid,
+            Some(50),
+            qual_opt,
+            None,
+            Some(2),
+            Some("qobuz".to_string()),
+            None,
+            Some(format!("src_{}", tid)),
+            None,
+            Some(title.to_string()),
+            None,
+            None,
+            None,
+            Some(false),
+            Some(true),
+            None,
+            None,
+        )
+        .await
+        .expect("Adding to queue with explicit quality variation must not trigger CHECK constraint violation");
+
+        let db_quality: Option<String> =
+            sqlx::query_scalar("SELECT quality_preference FROM download_queue WHERE id = ?")
+                .bind(q_id)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+
+        assert_eq!(
+            db_quality.as_deref(),
+            expected_db_val,
+            "Quality for '{}' with input '{}' must match expected DB value",
+            title,
+            pref
+        );
+    }
+}

@@ -2823,6 +2823,122 @@ mod library_tests {
         assert_eq!(bucket("Stream Only").as_deref(), None);
     }
 
+    // ADR-0025 (decisión 5): search_tracks must expose the same quality-bucket
+    // classification as get_audio_quality_distribution so the
+    // /library?filter=quality&quality=<label> deep-link matches the
+    // dashboard's quality card counts instead of degrading on FTS results.
+    #[tokio::test]
+    async fn test_search_tracks_quality_bucket_matches_dashboard() {
+        let pool = setup_test_db().await;
+
+        // The FTS trigger auto-indexes each title.
+        sqlx::query("INSERT INTO tracks (title) VALUES ('HiRes Song')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO tracks (title) VALUES ('CD Song')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO tracks (title) VALUES ('Lossy Song')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO tracks (title) VALUES ('Stream Only Song')")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        // 24/96 FLAC -> Hi-Res (24-bit+); 16/44.1 FLAC -> CD Quality;
+        // MP3 -> Lossy; no downloads row -> NULL bucket.
+        sqlx::query(
+            "INSERT INTO downloads (track_id, file_path, file_format, bit_depth, sample_rate) VALUES (1, '/tmp/hires.flac', 'FLAC', 24, 96000)",
+        ).execute(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO downloads (track_id, file_path, file_format, bit_depth, sample_rate) VALUES (2, '/tmp/cd.flac', 'FLAC', 16, 44100)",
+        ).execute(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO downloads (track_id, file_path, file_format) VALUES (3, '/tmp/lossy.mp3', 'MP3')",
+        ).execute(&pool).await.unwrap();
+
+        let result = search_tracks_inner(&pool, "Song", Some(0), Some(50))
+            .await
+            .unwrap();
+        assert_eq!(result.tracks.len(), 4);
+
+        let bucket = |title: &str| {
+            result
+                .tracks
+                .iter()
+                .find(|t| t.title == title)
+                .unwrap()
+                .quality_bucket
+                .clone()
+        };
+        assert_eq!(bucket("HiRes Song").as_deref(), Some("Hi-Res (24-bit+)"));
+        assert_eq!(bucket("CD Song").as_deref(), Some("CD Quality"));
+        assert_eq!(bucket("Lossy Song").as_deref(), Some("Lossy"));
+        assert_eq!(bucket("Stream Only Song").as_deref(), None);
+    }
+
+    // ADR-0025 (decisión 5): get_favorite_tracks must expose the same
+    // quality-bucket classification as get_audio_quality_distribution so the
+    // /library?filter=quality&quality=<label> deep-link matches the
+    // dashboard's quality card counts instead of degrading on favorites.
+    #[tokio::test]
+    async fn test_favorite_tracks_quality_bucket_matches_dashboard() {
+        let pool = setup_test_db().await;
+
+        // Favorited tracks with no mapped favorites rows come from the CTE's
+        // fallback branch.
+        sqlx::query("INSERT INTO tracks (title, is_favorite) VALUES ('HiRes Song', 1)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO tracks (title, is_favorite) VALUES ('CD Song', 1)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO tracks (title, is_favorite) VALUES ('Lossy Song', 1)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO tracks (title, is_favorite) VALUES ('Stream Only', 1)")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        // 24/96 FLAC -> Hi-Res (24-bit+); 16/44.1 FLAC -> CD Quality;
+        // MP3 -> Lossy; no downloads row -> NULL bucket.
+        sqlx::query(
+            "INSERT INTO downloads (track_id, file_path, file_format, bit_depth, sample_rate) VALUES (1, '/tmp/hires.flac', 'FLAC', 24, 96000)",
+        ).execute(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO downloads (track_id, file_path, file_format, bit_depth, sample_rate) VALUES (2, '/tmp/cd.flac', 'FLAC', 16, 44100)",
+        ).execute(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO downloads (track_id, file_path, file_format) VALUES (3, '/tmp/lossy.mp3', 'MP3')",
+        ).execute(&pool).await.unwrap();
+
+        let page = query_favorite_tracks(&pool, Some(0), Some(50))
+            .await
+            .unwrap();
+        assert_eq!(page.tracks.len(), 4);
+
+        let bucket = |title: &str| {
+            page.tracks
+                .iter()
+                .find(|t| t.title == title)
+                .unwrap()
+                .quality_bucket
+                .clone()
+        };
+        assert_eq!(bucket("HiRes Song").as_deref(), Some("Hi-Res (24-bit+)"));
+        assert_eq!(bucket("CD Song").as_deref(), Some("CD Quality"));
+        assert_eq!(bucket("Lossy Song").as_deref(), Some("Lossy"));
+        assert_eq!(bucket("Stream Only").as_deref(), None);
+    }
+
     #[sqlx::test]
     async fn test_auto_resolve_duplicates_merges_sources_and_relations() {
         let pool = setup_test_db().await;
@@ -3110,6 +3226,39 @@ mod library_tests {
     }
 
     #[test]
+    fn sidecars_resolve_from_the_album_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let album_dir = temp.path().join("The Weeknd").join("Starboy");
+        std::fs::create_dir_all(&album_dir).unwrap();
+        let track_path = album_dir.join("01 - Starboy.flac");
+        std::fs::write(&track_path, b"fLaC").unwrap();
+        std::fs::write(album_dir.join("booklet.pdf"), b"%PDF-1.4").unwrap();
+        std::fs::write(album_dir.join("cover.animated.webp"), animated_webp_bytes()).unwrap();
+        std::fs::write(album_dir.join("cover.jpg"), b"\xff\xd8\xff").unwrap();
+
+        let (booklet, animated, hd) =
+            resolve_track_sidecars(Some(&track_path.to_string_lossy()), None);
+
+        assert_eq!(
+            booklet.as_deref(),
+            Some(album_dir.join("booklet.pdf").to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            animated.as_deref(),
+            Some(
+                album_dir
+                    .join("cover.animated.webp")
+                    .to_string_lossy()
+                    .as_ref()
+            )
+        );
+        assert_eq!(
+            hd.as_deref(),
+            Some(album_dir.join("cover.jpg").to_string_lossy().as_ref())
+        );
+    }
+
+    #[test]
     fn sidecars_accept_alternate_names_and_reject_static_webp_as_animated() {
         let temp = tempfile::tempdir().unwrap();
         let album_dir = temp.path().join("Album");
@@ -3166,6 +3315,38 @@ mod library_tests {
             booklet.as_deref(),
             Some(album_dir.join("booklet.pdf").to_string_lossy().as_ref())
         );
+    }
+
+    #[test]
+    fn sidecars_pick_up_the_mp4_fallback_and_missing_files_stay_none() {
+        let temp = tempfile::tempdir().unwrap();
+        let album_dir = temp.path().join("Album");
+        std::fs::create_dir_all(&album_dir).unwrap();
+        let track_path = album_dir.join("track.flac");
+        std::fs::write(&track_path, b"fLaC").unwrap();
+        std::fs::write(
+            album_dir.join("animated_cover.mp4"),
+            b"\x00\x00\x00\x18ftyp",
+        )
+        .unwrap();
+
+        let (booklet, animated, hd) =
+            resolve_track_sidecars(Some(&track_path.to_string_lossy()), None);
+        assert_eq!(booklet, None);
+        assert_eq!(
+            animated.as_deref(),
+            Some(
+                album_dir
+                    .join("animated_cover.mp4")
+                    .to_string_lossy()
+                    .as_ref()
+            )
+        );
+        assert_eq!(hd, None);
+
+        // A track without sidecars and without a path resolves to nothing.
+        let (b, a, h) = resolve_track_sidecars(None, None);
+        assert_eq!((b, a, h), (None, None, None));
     }
 
     #[tokio::test]
@@ -3236,6 +3417,22 @@ mod library_tests {
             )
         );
         assert!(metadata.downloaded_at.is_some());
+    }
+
+    #[test]
+    fn open_local_sidecar_extension_allowlist_is_narrow() {
+        for ext in ["pdf", "jpg", "jpeg", "png", "webp", "mp4", "lrc"] {
+            assert!(
+                OPENABLE_SIDECAR_EXTENSIONS.contains(&ext),
+                "{ext} must be openable"
+            );
+        }
+        for ext in ["sh", "exe", "bat", "ps1", "dll", "so"] {
+            assert!(
+                !OPENABLE_SIDECAR_EXTENSIONS.contains(&ext),
+                "{ext} must never be handed to the OS handler"
+            );
+        }
     }
 }
 
@@ -7290,6 +7487,54 @@ mod local_library_tests {
     }
 
     #[tokio::test]
+    async fn test_local_scoring_weights_fallback_only_when_row_missing() {
+        use syncify_metadata_domain::scoring::ScoringWeights;
+
+        let db = create_test_db().await;
+        // A present row uses the migration defaults (all i64), not hard-coded scores.
+        assert_eq!(
+            load_local_scoring_weights(&db).await.unwrap(),
+            ScoringWeights::default()
+        );
+        sqlx::query("DELETE FROM metadata_preferences WHERE id = 1")
+            .execute(&db)
+            .await
+            .unwrap();
+        assert_eq!(
+            load_local_scoring_weights(&db).await.unwrap(),
+            ScoringWeights::default()
+        );
+
+        // Missing table (or missing column/decoding failure) is an error, never
+        // mistaken for an absent singleton row.
+        sqlx::query("DROP TABLE metadata_preferences")
+            .execute(&db)
+            .await
+            .unwrap();
+        let err = load_local_scoring_weights(&db).await.unwrap_err();
+        assert!(
+            err.contains("Failed to load metadata scoring weights"),
+            "{err}"
+        );
+
+        let temp_dir = TempDir::new().unwrap();
+        create_dummy_flac_with_tags(
+            &temp_dir.path().join("unscored.flac"),
+            "Song",
+            "Artist",
+            "Album",
+            None,
+        );
+        let err = sync_local_library(&db, temp_dir.path().to_str().unwrap(), true)
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("Failed to load metadata scoring weights"),
+            "{err}"
+        );
+    }
+
+    #[tokio::test]
     async fn test_sync_local_library_deduplicates_by_isrc() {
         let db = create_test_db().await;
 
@@ -7383,6 +7628,33 @@ mod local_library_tests {
             .unwrap();
         assert_eq!(rep2.imported, 0);
         assert_eq!(rep2.duplicates_skipped, 1);
+    }
+
+    /// #370: la cuarentena de rechazos del gate D05 vive junto al audio
+    /// (`<directorio>/.syncify-quarantine/`) y el escáner no debe indexarla.
+    /// Sin exclusión, cualquier re-escaneo reimporta el fichero rechazado.
+    #[test]
+    fn test_scan_local_audio_files_skips_rejection_quarantine() {
+        let temp_dir = TempDir::new().unwrap();
+        let kept = temp_dir.path().join("kept.flac");
+        create_dummy_flac_with_tags(&kept, "Kept", "Artist", "Album", None);
+
+        let quarantine = syncify_core_domain::layout::rejection_quarantine_dir(temp_dir.path());
+        std::fs::create_dir_all(&quarantine).unwrap();
+        let rejected = quarantine.join("rejected.rejected-q7.flac");
+        create_dummy_flac_with_tags(&rejected, "Rejected", "Artist", "Album", None);
+
+        let scanned = scan_local_audio_files(temp_dir.path(), true).unwrap();
+        let paths: Vec<_> = scanned
+            .iter()
+            .map(|track| track.file_path.clone())
+            .collect();
+        assert_eq!(
+            paths.len(),
+            1,
+            "the rejection quarantine must not be scanned: {paths:?}"
+        );
+        assert!(paths[0].ends_with("kept.flac"), "got: {paths:?}");
     }
 
     /// #370: la reproducción del bug de reimport. Una entrega rechazada que el

@@ -16,7 +16,9 @@ JSON envelope is asserted at the end of this file.
 """
 
 import io
+import json
 import os
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -100,6 +102,9 @@ def classify_windows_calls(calls):
     return get_pip, pip, smoke
 
 
+class RuntimeLayoutContractTest(unittest.TestCase):
+    """The trees the Tauri overlay and the packaging steps consume."""
+
 class InstallRuntimeLinuxTest(unittest.TestCase):
     """python-build-standalone: download, verify, extract, requirements, smoke."""
 
@@ -181,6 +186,44 @@ class InstallRuntimeLinuxTest(unittest.TestCase):
         self.assertEqual(calls, [], "no subprocess runs without a verified archive")
         self.assertEqual([p.name for p in self.base_dir.iterdir() if p.is_file()], [])
 
+    def test_missing_hash_row_prevents_the_download(self):
+        downloaded = []
+        fake_run, _ = make_fake_run()
+        empty_hashes = dict(dependency_manager.KNOWN_SHA256_HASHES)
+        empty_hashes["cpython"] = {}
+
+        with patch.object(dependency_manager, "download_file",
+                          side_effect=self._fake_download(downloaded)), \
+                patch.object(dependency_manager, "KNOWN_SHA256_HASHES", empty_hashes), \
+                patch.object(dependency_manager.subprocess, "run", fake_run):
+            result = dependency_manager.install_runtime(dest=self.dest, plat="linux")
+
+        self.assertFalse(result["success"])
+        self.assertIn("No pinned CPython runtime", result["error"])
+        self.assertEqual(downloaded, [], "no hash, no download")
+        self.assertFalse(self.dest.exists())
+
+    def test_unexpected_layout_fails_loudly(self):
+        truncated = io.BytesIO()
+        with tarfile.open(fileobj=truncated, mode="w:gz") as tf:
+            payload = FAKE_CPYTHON_PAYLOAD
+            info = tarfile.TarInfo(name="not-python/bin/python3")
+            info.size = len(payload)
+            info.mode = 0o755
+            tf.addfile(info, io.BytesIO(payload))
+        self.fixture = truncated.getvalue()
+        self.fixture_hash = sha256_of(self.fixture)
+        fake_run, _ = make_fake_run()
+
+        with patch.object(dependency_manager, "download_file",
+                          side_effect=self._fake_download([])), \
+                patch.dict(dependency_manager.KNOWN_SHA256_HASHES["cpython"],
+                           {"linux": self.fixture_hash}), \
+                patch.object(dependency_manager.subprocess, "run", fake_run):
+            result = dependency_manager.install_runtime(dest=self.dest, plat="linux")
+
+        self.assertFalse(result["success"])
+        self.assertIn("unexpected runtime layout", result["error"])
 
 class InstallRuntimeWindowsTest(unittest.TestCase):
     """embed + ._pth patch + pinned get-pip + requirements + 10-import smoke."""
@@ -258,6 +301,52 @@ class InstallRuntimeWindowsTest(unittest.TestCase):
             self.assertIn(module, smoke_cmd[2])
         self.assertTrue(pth.exists())
 
+    def test_missing_pth_fails_the_mount(self):
+        no_pth = io.BytesIO()
+        with zipfile.ZipFile(no_pth, "w") as zf:
+            zf.writestr("python.exe", FAKE_CPYTHON_PAYLOAD)
+        self.fixture = no_pth.getvalue()
+        self.fixture_hash = sha256_of(self.fixture)
+        fake_run, calls = make_fake_run()
+
+        with patch.object(dependency_manager, "download_file",
+                          side_effect=self._fake_download([])), \
+                patch.dict(dependency_manager.KNOWN_SHA256_HASHES["cpython"],
+                           {"windows": self.fixture_hash}), \
+                patch.dict(dependency_manager.KNOWN_SHA256_HASHES["get-pip"],
+                           {"windows": self.get_pip_hash}), \
+                patch.object(dependency_manager.subprocess, "run", fake_run):
+            result = dependency_manager.install_runtime(dest=self.dest, plat="windows")
+
+        self.assertFalse(result["success"])
+        self.assertIn("no *._pth file", result["error"])
+        self.assertEqual(
+            calls, [], "without site there is no working pip: nothing must run"
+        )
+
+    def test_pth_already_enabled_is_idempotent(self):
+        self.fixture = build_embed_zip(pth_content=EMBED_PTH_ENABLED)
+        self.fixture_hash = sha256_of(self.fixture)
+        fake_run, calls = make_fake_run()
+
+        with patch.object(dependency_manager, "download_file",
+                          side_effect=self._fake_download([])), \
+                patch.dict(dependency_manager.KNOWN_SHA256_HASHES["cpython"],
+                           {"windows": self.fixture_hash}), \
+                patch.dict(dependency_manager.KNOWN_SHA256_HASHES["get-pip"],
+                           {"windows": self.get_pip_hash}), \
+                patch.object(dependency_manager.subprocess, "run", fake_run):
+            result = dependency_manager.install_runtime(dest=self.dest, plat="windows")
+
+        self.assertTrue(result["success"], result)
+        # Nothing got double-patched and the flow still completed.
+        self.assertEqual(
+            (self.dest / EMBED_PTH_NAME).read_text(encoding="utf-8"),
+            EMBED_PTH_ENABLED,
+        )
+        _, _, smoke = classify_windows_calls(calls)
+        self.assertEqual(len(smoke), 1)
+
     def test_get_pip_hash_mismatch_aborts_before_bootstrap(self):
         downloaded = []
         fake_run, calls = make_fake_run()
@@ -277,7 +366,6 @@ class InstallRuntimeWindowsTest(unittest.TestCase):
             calls, [], "an unverified bootstrap must never be executed"
         )
         self.assertFalse((self.dest / "get-pip.py").exists(), "purged, not kept")
-
 
 class CanonicalSmokeTest(unittest.TestCase):
     """The smoke runner: clean env, honest failures, bounded time."""
@@ -301,6 +389,53 @@ class CanonicalSmokeTest(unittest.TestCase):
             self.assertNotIn(cleared, env)
         self.assertEqual(env.get("LD_LIBRARY_PATH"), "/appimage/usr/lib")
         self.assertEqual(env.get("PATH"), "/usr/bin")
+
+class RuntimeCliEnvelopeTest(unittest.TestCase):
+    """install-runtime / smoke-imports speak the same JSON envelope contract."""
+
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.base_dir = Path(self.temp_dir.name).resolve()
+        self.dest = self.base_dir / "bundle"
+        self.fixture = build_standalone_tarball()
+        self.fixture_hash = sha256_of(self.fixture)
+        self.get_pip_hash = sha256_of(FAKE_GET_PIP_PAYLOAD)
+        self.stdout = io.StringIO()
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def _run_cli(self, *argv, extra_patches=()):
+        patches = [
+            patch.object(sys, "argv", ["dependency_manager.py", *argv]),
+            patch("sys.stdout", self.stdout),
+            *extra_patches,
+        ]
+        for patcher in patches:
+            patcher.start()
+        try:
+            rc = dependency_manager.main()
+        finally:
+            for patcher in reversed(patches):
+                patcher.stop()
+        return rc, self.stdout.getvalue()
+
+    def _linux_fakes(self):
+        def fake_download(url, dest_path, progress_callback=None):
+            dest_path.write_bytes(self.fixture)
+            return True
+
+        fake_run, calls = make_fake_run()
+        return [
+            patch.object(dependency_manager, "download_file", side_effect=fake_download),
+            patch.dict(dependency_manager.KNOWN_SHA256_HASHES["cpython"],
+                       {"linux": self.fixture_hash}),
+            patch.object(dependency_manager.subprocess, "run", fake_run),
+            # The fixtures are the Linux standalone flow; force the platform
+            # so the CLI seam exercises it on any host (the Windows embed flow
+            # has its own class below).
+            patch.object(dependency_manager, "get_platform", return_value="linux"),
+        ]
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

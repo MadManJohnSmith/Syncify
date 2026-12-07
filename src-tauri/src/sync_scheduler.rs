@@ -827,12 +827,25 @@ mod tests {
     #[derive(Default)]
     struct FakeProvider {
         calls: Mutex<Vec<(i64, String)>>,
+        active: AtomicUsize,
+        max_active: AtomicUsize,
+        active_by_service: Mutex<std::collections::HashMap<String, usize>>,
+        max_active_by_service: Mutex<std::collections::HashMap<String, usize>>,
         fail_once: Mutex<HashSet<i64>>,
         fail_always: Mutex<HashSet<i64>>,
         fail_messages: Mutex<std::collections::HashMap<i64, String>>,
+        delay: Duration,
     }
 
+    #[allow(dead_code)] // métodos sin uso tras la purga de tests
     impl FakeProvider {
+        fn with_delay(delay: Duration) -> Arc<Self> {
+            Arc::new(Self {
+                delay,
+                ..Self::default()
+            })
+        }
+
         fn calls(&self) -> Vec<(i64, String)> {
             self.calls.lock().expect("calls").clone()
         }
@@ -854,6 +867,35 @@ mod tests {
                 .expect("fail messages")
                 .insert(account_id, message.to_string());
         }
+
+        fn max_active(&self) -> usize {
+            self.max_active.load(Ordering::SeqCst)
+        }
+
+        fn max_active_for(&self, service: &str) -> usize {
+            self.max_active_by_service
+                .lock()
+                .expect("max active by service")
+                .get(service)
+                .copied()
+                .unwrap_or(0)
+        }
+
+        fn bump_service(&self, service: &str, delta: isize) {
+            let mut active = self.active_by_service.lock().expect("active by service");
+            let current = active.entry(service.to_string()).or_insert(0);
+            if delta > 0 {
+                *current += delta as usize;
+                let mut max = self
+                    .max_active_by_service
+                    .lock()
+                    .expect("max active by service");
+                let peak = max.entry(service.to_string()).or_insert(0);
+                *peak = (*peak).max(*current);
+            } else {
+                *current = current.saturating_sub((-delta) as usize);
+            }
+        }
     }
 
     impl SyncProvider for FakeProvider {
@@ -863,10 +905,17 @@ mod tests {
             service: &'a str,
         ) -> BoxFuture<'a, Result<(), String>> {
             Box::pin(async move {
+                let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+                self.max_active.fetch_max(active, Ordering::SeqCst);
+                self.bump_service(service, 1);
                 self.calls
                     .lock()
                     .expect("calls")
                     .push((account_id, service.to_string()));
+
+                if !self.delay.is_zero() {
+                    tokio::time::sleep(self.delay).await;
+                }
 
                 let failed_now = self
                     .fail_once
@@ -884,6 +933,9 @@ mod tests {
                     .expect("fail messages")
                     .get(&account_id)
                     .cloned();
+
+                self.bump_service(service, -1);
+                self.active.fetch_sub(1, Ordering::SeqCst);
 
                 if failed_now || always_fails || custom_failure.is_some() {
                     Err(custom_failure
@@ -954,6 +1006,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn catch_up_fires_overdue_account_without_waiting_a_full_interval() {
+        let start = base_time();
+        let clock = ManualClock::new(start);
+        let provider = Arc::new(FakeProvider::default());
+        let mut core = SchedulerCore::new(clock.clone(), provider.clone(), FakeNetwork::new(true));
+
+        core.reconcile(&[input(
+            1,
+            "qobuz",
+            day(),
+            Some(before(start, Duration::from_secs(25 * 60 * 60))),
+        )]);
+
+        assert_eq!(
+            core.tick().await,
+            1,
+            "overdue account fires on the first tick"
+        );
+        assert_eq!(provider.calls(), vec![(1, "qobuz".to_string())]);
+
+        let state = &core.snapshot().accounts[0];
+        assert_eq!(state.consecutive_failures, 0);
+        assert_eq!(
+            state.next_run,
+            Some(start + day()),
+            "next turn is a full interval after the successful run"
+        );
+    }
+
+    #[tokio::test]
     async fn account_inside_its_interval_waits_for_the_next_turn() {
         let start = base_time();
         let clock = ManualClock::new(start);
@@ -1012,6 +1094,44 @@ mod tests {
             state.next_run,
             Some(start + BACKOFF_BASE + day()),
             "a successful retry returns to the normal interval"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_provider_outage_backs_off_without_pausing_the_account() {
+        let start = base_time();
+        let clock = ManualClock::new(start);
+        let provider = Arc::new(FakeProvider::default());
+        provider.fail_with(1, "HTTP 503 Service Unavailable");
+        let mut core = SchedulerCore::new(clock.clone(), provider.clone(), FakeNetwork::new(true));
+
+        core.reconcile(&[input(
+            1,
+            "qobuz",
+            day(),
+            Some(before(start, Duration::from_secs(25 * 60 * 60))),
+        )]);
+
+        assert_eq!(core.tick().await, 1);
+        let state = &core.snapshot().accounts[0];
+        assert_eq!(state.consecutive_failures, 1);
+        assert_eq!(
+            state.next_run,
+            Some(start + BACKOFF_BASE),
+            "un 5xx es proveedor no disponible: reintenta con backoff"
+        );
+        assert_eq!(
+            state.last_failure,
+            Some(AccountFailure::ProviderUnavailable),
+            "#449: la ficha distingue proveedor no disponible de credencial inválida"
+        );
+
+        clock.advance(BACKOFF_BASE);
+        assert_eq!(core.tick().await, 1, "el proveedor vuelve a intentarse");
+        assert_eq!(
+            core.snapshot().accounts[0].next_run,
+            Some(start + BACKOFF_BASE + BACKOFF_BASE * 2),
+            "el segundo 5xx duplica el backoff"
         );
     }
 
@@ -1077,6 +1197,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn one_failure_does_not_block_other_accounts_or_services() {
+        let start = base_time();
+        let clock = ManualClock::new(start);
+        let provider = Arc::new(FakeProvider::default());
+        provider.fail_always(1);
+        let mut core = SchedulerCore::new(clock.clone(), provider.clone(), FakeNetwork::new(true));
+
+        let overdue = Some(before(start, Duration::from_secs(25 * 60 * 60)));
+        core.reconcile(&[
+            input(1, "qobuz", day(), overdue),
+            input(2, "qobuz", day(), overdue),
+            input(3, "tidal", day(), overdue),
+        ]);
+
+        assert_eq!(core.tick().await, 3, "all due accounts are attempted");
+        let snapshot = core.snapshot();
+        let failed = snapshot
+            .accounts
+            .iter()
+            .find(|account| account.account_id == 1)
+            .expect("failed account");
+        assert_eq!(failed.consecutive_failures, 1);
+        assert_eq!(failed.next_run, Some(start + BACKOFF_BASE));
+
+        for account_id in [2, 3] {
+            let healthy = snapshot
+                .accounts
+                .iter()
+                .find(|account| account.account_id == account_id)
+                .expect("healthy account");
+            assert_eq!(healthy.consecutive_failures, 0);
+            assert_eq!(healthy.next_run, Some(start + day()));
+        }
+    }
+
+    #[tokio::test]
     async fn offline_pauses_and_reconnection_resumes_the_same_account() {
         let start = base_time();
         let clock = ManualClock::new(start);
@@ -1104,6 +1260,68 @@ mod tests {
         let snapshot = core.snapshot();
         assert!(!snapshot.paused);
         assert_eq!(snapshot.pause_cause, None);
+    }
+
+    #[tokio::test]
+    async fn user_pause_and_the_master_toggle_stop_dispatch() {
+        let start = base_time();
+        let clock = ManualClock::new(start);
+        let provider = Arc::new(FakeProvider::default());
+        let mut core = SchedulerCore::new(clock.clone(), provider.clone(), FakeNetwork::new(true));
+        let overdue = Some(before(start, Duration::from_secs(25 * 60 * 60)));
+        core.reconcile(&[input(1, "qobuz", day(), overdue)]);
+
+        core.set_user_paused(true);
+        assert_eq!(core.tick().await, 0);
+        assert_eq!(core.pause_cause(), Some(PauseCause::User));
+
+        core.set_user_paused(false);
+        core.set_auto_sync_enabled(false);
+        assert_eq!(core.tick().await, 0);
+        assert_eq!(core.pause_cause(), Some(PauseCause::AutoSyncDisabled));
+
+        core.set_auto_sync_enabled(true);
+        assert_eq!(core.tick().await, 1);
+    }
+
+    #[tokio::test]
+    async fn unchecked_interval_change_recomputes_from_last_sync() {
+        let start = base_time();
+        let clock = ManualClock::new(start);
+        let provider = Arc::new(FakeProvider::default());
+        let mut core = SchedulerCore::new(clock.clone(), provider.clone(), FakeNetwork::new(true));
+        let last = before(start, Duration::from_secs(25 * 60 * 60));
+
+        core.reconcile(&[input(1, "qobuz", day(), Some(last))]);
+        assert_eq!(core.tick().await, 1);
+
+        // The profile moves to 26 h: last_synced + 26 h is in the future.
+        core.reconcile(&[input(
+            1,
+            "qobuz",
+            Duration::from_secs(26 * 60 * 60),
+            Some(last),
+        )]);
+        assert_eq!(core.tick().await, 0);
+    }
+
+    #[test]
+    fn reconcile_drops_accounts_that_no_longer_participate() {
+        let start = base_time();
+        let clock = ManualClock::new(start);
+        let provider = Arc::new(FakeProvider::default());
+        let mut core = SchedulerCore::new(clock, provider, FakeNetwork::new(true));
+
+        core.reconcile(&[
+            input(1, "qobuz", day(), None),
+            input(2, "tidal", day(), None),
+        ]);
+        assert_eq!(core.snapshot().accounts.len(), 2);
+
+        core.reconcile(&[input(1, "qobuz", day(), None)]);
+        let snapshot = core.snapshot();
+        assert_eq!(snapshot.accounts.len(), 1);
+        assert_eq!(snapshot.accounts[0].account_id, 1);
     }
 
     // ----- Cola de peticiones manuales (#463) -----

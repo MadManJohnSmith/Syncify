@@ -158,6 +158,22 @@ describe('TASK-07 / SEC-011: Tauri Logger Security & Secret Obfuscation', () => 
             expect(original.nested.token).toBe('original_token_456');
         });
 
+        it('redacts elements within arrays and array of objects', () => {
+            const list = [
+                { id: 1, access_token: 'tok1', name: 'Item 1' },
+                { id: 2, password: 'pwd2', name: 'Item 2' },
+                'normal_string',
+            ];
+
+            const sanitized = sanitizeSensitivePayload(list) as any[];
+
+            expect(sanitized[0].access_token).toBe('[REDACTED]');
+            expect(sanitized[0].name).toBe('Item 1');
+            expect(sanitized[1].password).toBe('[REDACTED]');
+            expect(sanitized[1].name).toBe('Item 2');
+            expect(sanitized[2]).toBe('normal_string');
+        });
+
         it('parses and redacts secrets within serialized JSON strings', () => {
             const rawJsonString = JSON.stringify({
                 service: 'spotify',
@@ -197,7 +213,6 @@ describe('TASK-07 / SEC-011: Tauri Logger Security & Secret Obfuscation', () => 
             expect(sanitized.name).toBe('cyclic_node');
             expect(sanitized.self).toBe('[CIRCULAR]');
         });
-
     });
 
     describe('3. invokeCommand logging and isolation', () => {

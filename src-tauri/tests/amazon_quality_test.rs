@@ -16,11 +16,46 @@
 
 use std::path::{Path, PathBuf};
 
-use syncify_tauri_lib::download::amazon::{effective_quality, AmazonDeclaredQuality};
+use syncify_tauri_lib::download::amazon::{
+    effective_quality, parse_status_payload, AmazonDeclaredQuality,
+};
 use syncify_tauri_lib::download::audio_inspector::inspect_physical_audio_file;
+
+const STATUS_DONE_DECLARED: &str =
+    include_str!("fixtures/amazon/status_done_declared_quality.json");
+const STATUS_DONE_INVALID_QUALITY: &str =
+    include_str!("fixtures/amazon/status_done_invalid_quality.json");
 
 fn flac_fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/silence.flac")
+}
+
+#[test]
+fn declared_quality_is_extracted_from_the_status_payload() {
+    let status = parse_status_payload(STATUS_DONE_DECLARED).expect("valid status payload");
+    assert_eq!(status.status, "done");
+    assert_eq!(
+        status.url.as_deref(),
+        Some("https://files.example.test/amazon/track.flac")
+    );
+    assert_eq!(
+        status.declared_quality,
+        Some(AmazonDeclaredQuality {
+            format: "FLAC".to_string(),
+            bit_depth: 24,
+            sample_rate: 96_000,
+        })
+    );
+}
+
+#[test]
+fn invalid_quality_values_are_rejected() {
+    let err = parse_status_payload(STATUS_DONE_INVALID_QUALITY)
+        .expect_err("20 bits no es un bit depth de audio soportado");
+    assert!(
+        err.to_string().contains("invalid bit depth 20"),
+        "mensaje: {err}"
+    );
 }
 
 #[test]

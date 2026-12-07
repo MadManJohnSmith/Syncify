@@ -1689,6 +1689,81 @@ pub async fn cancel_account_login(profile_key: String) -> Result<Value, String> 
 mod tests {
     use super::*;
 
+    // ── Descriptores ────────────────────────────────────────────────────────
+
+    #[test]
+    fn descriptores_de_artefacto_contra_el_proveedor() {
+        // Deezer: cookie ARL del jar nativo (la HttpOnly de la sonda #63).
+        let deezer = &login_descriptor("deezer").unwrap().artifact;
+        match deezer {
+            ArtifactSpec::Cookie { name, min_len, .. } => {
+                assert_eq!(*name, "arl");
+                assert!(*min_len > 100);
+            }
+            _ => panic!("deezer debe capturar la cookie arl"),
+        }
+        // Apple Music: cookie media-user-token + developer token opcional.
+        let apple = &login_descriptor("apple_music").unwrap().artifact;
+        match apple {
+            ArtifactSpec::CookieWithJavaScript { cookie_name, .. } => {
+                assert_eq!(*cookie_name, "media-user-token");
+            }
+            _ => panic!("apple_music debe capturar cookie + js"),
+        }
+        // Qobuz y SoundCloud: clave por JavaScript.
+        for service in ["qobuz", "soundcloud"] {
+            let spec = &login_descriptor(service).unwrap().artifact;
+            match spec {
+                ArtifactSpec::JavaScript {
+                    init_script,
+                    poll_script,
+                } => {
+                    assert!(!init_script.is_empty());
+                    assert!(poll_script.contains("SYNCIFY_ARTIFACT::"));
+                }
+                _ => panic!("{} debe capturar por JavaScript", service),
+            }
+        }
+        // Tidal: PKCE con el cliente Android (#546); el device code da AAC.
+        assert!(matches!(
+            login_descriptor("tidal").unwrap().artifact,
+            ArtifactSpec::TidalPkce
+        ));
+        // Spotify: PKCE dentro del webview.
+        assert!(matches!(
+            login_descriptor("spotify").unwrap().artifact,
+            ArtifactSpec::PkceOAuth
+        ));
+    }
+
+    // ── Criterio 5: sin contraseña ni correo ────────────────────────────────
+
+    /// Los scripts de captura nunca leen formularios: ni `password`, ni campos
+    /// de email, ni ningún sondeo de inputs.
+    #[test]
+    fn los_scripts_de_captura_no_leen_credenciales_del_formulario() {
+        let scripts = [
+            AUTH_HEADER_HOOK_INIT,
+            QOBUZ_POLL_SCRIPT,
+            SOUNDCLOUD_POLL_SCRIPT,
+            APPLE_POLL_SCRIPT,
+        ];
+        for script in scripts {
+            let lowered = script.to_ascii_lowercase();
+            assert!(!lowered.contains("password"), "script lee password");
+            assert!(
+                !lowered.contains("input"),
+                "el script no debe tocar campos del formulario"
+            );
+            assert!(
+                !lowered.contains("queryselector"),
+                "no sondeo el DOM del formulario"
+            );
+        }
+    }
+
+    // ── Artefacto falso -> payload del camino existente ────────────────────
+
     /// #612: la captura no puede aceptar lo que `save_auth_result` rechaza. Un
     /// JWT del reproductor cerraba la ventana y la cuenta fallaba sin token.
     #[test]
@@ -1807,6 +1882,42 @@ mod tests {
         }
         // Un servicio sin builder explícito se rechaza: nada de passthrough.
         assert!(artifact_payload("no_existe", &serde_json::json!({})).is_err());
+    }
+
+    // ── Cancelación y limpieza con fixture ─────────────────────────────────
+
+    #[test]
+    fn cleanup_borra_el_perfil_provisional_y_tolera_doble_llamada() {
+        let dir = std::env::temp_dir().join(format!("syncify-a84-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Cookies"), b"fixture").unwrap();
+
+        cleanup_profile_dir(&dir);
+        assert!(!dir.exists(), "el perfil provisional se borra al cancelar");
+
+        // Segunda llamada (ya inexistente) no falla ni hace ruido.
+        cleanup_profile_dir(&dir);
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn el_eco_del_artefacto_sube_al_titulo_nativo_y_el_titulo_de_la_pagina_no() {
+        // Fixture: el título que el sondeo escribe al encontrar el token. Es el
+        // único que debe republicarse como título nativo; sin esta publicación
+        // `window.title()` nunca ve el eco y la captura no termina (#599).
+        let artifact = format!(
+            "{}{{\"user_auth_token\":\"{}\"}}",
+            ARTIFACT_TITLE_PREFIX,
+            "q".repeat(24)
+        );
+        assert_eq!(artifact_native_title(&artifact), Some(artifact.as_str()));
+        // Un título honesto de Qobuz (o de cualquier página) no se toca.
+        assert_eq!(artifact_native_title("Qobuz — Music"), None);
+        assert_eq!(artifact_native_title(""), None);
+        // Y lo que el sondeo lee del título nativo es el artefacto completo.
+        let echoed: Value =
+            serde_json::from_str(artifact.strip_prefix(ARTIFACT_TITLE_PREFIX).unwrap()).unwrap();
+        assert_eq!(echoed["user_auth_token"], "q".repeat(24));
     }
 
     #[test]

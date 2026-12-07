@@ -12,6 +12,7 @@ use super::*;
 use crate::commands::accounts::{ensure_account_can_sync_with, get_service_fallback_account_ids};
 use crate::services::account_subscription::record_subscription;
 
+const PAST: &str = "2000-01-01T00:00:00Z";
 const FUTURE: &str = "2999-01-01T00:00:00Z";
 
 async fn migrated_pool() -> Pool<Sqlite> {
@@ -307,6 +308,26 @@ async fn sync_refresh_records_then_waits_24_hours() {
 }
 
 #[tokio::test]
+async fn reauth_refreshes_even_with_a_fresh_reading() {
+    let pool = migrated_pool().await;
+    let id = seed_account(&pool, "tidal", "bea").await;
+    record_subscription(&pool, id, SubscriptionStatus::Active, Some(FUTURE))
+        .await
+        .unwrap();
+
+    let reader = FakeReader::reading(SubscriptionStatus::Active, Some("2998-06-01T00:00:00Z"));
+    let outcome = refresh(&pool, id, RefreshTrigger::Reauth, &reader, Utc::now()).await;
+    assert_eq!(reader.calls(), 1);
+    let SubscriptionRefresh::Recorded { validity, .. } = outcome else {
+        panic!("reautenticar guarda: {outcome:?}");
+    };
+    assert_eq!(
+        validity.valid_until.as_deref(),
+        Some("2998-06-01T00:00:00Z")
+    );
+}
+
+#[tokio::test]
 async fn expired_reading_warns_and_cuts_only_that_account() {
     let pool = migrated_pool().await;
     let expiring = seed_account(&pool, "qobuz", "caducada").await;
@@ -345,6 +366,27 @@ async fn expired_reading_warns_and_cuts_only_that_account() {
             ..
         }
     ));
+}
+
+#[tokio::test]
+async fn past_valid_until_cuts_and_renewal_routes_again() {
+    let pool = migrated_pool().await;
+    let id = seed_account(&pool, "qobuz", "fecha").await;
+
+    let lapsed = FakeReader::reading(SubscriptionStatus::Active, Some(PAST));
+    let outcome = refresh(&pool, id, RefreshTrigger::Sync, &lapsed, Utc::now()).await;
+    assert!(matches!(
+        outcome,
+        SubscriptionRefresh::Recorded {
+            expired_now: true,
+            ..
+        }
+    ));
+    assert!(fallback(&pool, "qobuz").await.is_empty());
+
+    let renewed = FakeReader::reading(SubscriptionStatus::Active, Some(FUTURE));
+    refresh(&pool, id, RefreshTrigger::Reauth, &renewed, Utc::now()).await;
+    assert_eq!(fallback(&pool, "qobuz").await, vec![id]);
 }
 
 #[tokio::test]
@@ -404,6 +446,25 @@ async fn spotify_plan_is_persisted_and_a_silent_profile_is_stamped() {
     assert!(validity.checked_at.is_some());
 }
 
+#[tokio::test]
+async fn account_without_readable_credentials_is_not_asked() {
+    let pool = migrated_pool().await;
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO accounts (service_id, display_name, is_active, credentials_json)
+         SELECT id, 'rota', 1, 'no-cifrado' FROM services WHERE name = 'qobuz' RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let reader = FakeReader::new(Ok(None));
+    assert_eq!(
+        refresh(&pool, id, RefreshTrigger::Reauth, &reader, Utc::now()).await,
+        SubscriptionRefresh::NoCredentials
+    );
+    assert_eq!(reader.calls(), 0);
+    assert_eq!(checked_at(&pool, id).await, None);
+}
+
 // ── Enganches ─────────────────────────────────────────────────────────────
 
 #[tokio::test]
@@ -422,6 +483,22 @@ async fn sync_gate_refreshes_and_an_expired_account_still_syncs() {
         .await
         .unwrap();
     assert_eq!(reader.calls(), 1, "el segundo sync del día no pregunta");
+}
+
+#[tokio::test]
+async fn sync_gate_does_not_refresh_a_disabled_account() {
+    let pool = migrated_pool().await;
+    let id = seed_account(&pool, "qobuz", "apagada").await;
+    sqlx::query("UPDATE accounts SET state = 'disabled' WHERE id = ?")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let reader = FakeReader::reading(SubscriptionStatus::Active, None);
+    assert!(ensure_account_can_sync_with(&pool, id, &reader)
+        .await
+        .is_err());
+    assert_eq!(reader.calls(), 0);
 }
 
 #[tokio::test]

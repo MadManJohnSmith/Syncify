@@ -1,4 +1,10 @@
-use syncify_tauri_lib::cmd_utils::{is_executable_file, scripts_dir_from};
+use std::ffi::OsStr;
+use std::path::Path;
+use std::time::Duration;
+use syncify_tauri_lib::cmd_utils::{
+    bundled_tool_candidates, create_python_std_command, find_scripts_dir, is_executable_file,
+    packaged_python_candidates, run_command_with_timeout, scripts_dir_from,
+};
 
 #[test]
 fn test_scripts_dir_from_packaged_layouts() {
@@ -55,6 +61,99 @@ fn test_scripts_dir_from_packaged_layouts() {
 }
 
 #[test]
+fn test_find_scripts_dir_falls_back_to_project_root() {
+    // Sin layout empaquetado real en el runner de tests, el fallback dev debe
+    // preservar el comportamiento histórico: <project_root>/scripts.
+    let root = std::env::temp_dir();
+    assert!(find_scripts_dir(&root).starts_with(&root));
+    assert!(find_scripts_dir(&root).ends_with("scripts"));
+}
+
+#[test]
+fn test_packaged_python_candidates_sit_beside_scripts() {
+    // El Python empaquetado vive junto al `scripts/` resuelto: es la regla
+    // única que cubre `<_up_>/python` (AppImage/DEB) y `<raíz>/python`
+    // (tarball crudo). Un renombrado de la convención rompe el arranque con
+    // features Python deshabilitadas en todos los paquetes a la vez.
+    let scripts = Path::new("/opt/syncify/_up_/scripts");
+    let candidates = packaged_python_candidates(scripts);
+    assert_eq!(
+        candidates.len(),
+        1,
+        "un candidato por layout: {candidates:?}"
+    );
+    if cfg!(windows) {
+        assert_eq!(
+            candidates[0],
+            Path::new("/opt/syncify/_up_/python/python.exe")
+        );
+    } else {
+        assert_eq!(
+            candidates[0],
+            Path::new("/opt/syncify/_up_/python/bin/python")
+        );
+    }
+
+    // Tarball crudo: scripts/ junto al binario.
+    let tarball = packaged_python_candidates(Path::new("/dist/Syncify-Linux-Raw/scripts"));
+    if cfg!(windows) {
+        assert_eq!(
+            tarball[0],
+            Path::new("/dist/Syncify-Linux-Raw/python/python.exe")
+        );
+    } else {
+        assert_eq!(
+            tarball[0],
+            Path::new("/dist/Syncify-Linux-Raw/python/bin/python")
+        );
+    }
+
+    // En el árbol dev no hay `python/` junto a `scripts/`; el candidato no
+    // debe existir para no pisar el `.venv` de desarrollo.
+    let repo_scripts = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("workspace root")
+        .join("scripts");
+    for candidate in packaged_python_candidates(&repo_scripts) {
+        assert!(
+            !candidate.exists(),
+            "el árbol dev no debe contener Python empaquetado en {candidate:?}"
+        );
+    }
+}
+
+#[test]
+fn test_bundled_tool_candidates_cover_exe_dir_and_bin() {
+    let candidates = bundled_tool_candidates("ffmpeg");
+    let exe_dir = std::env::current_exe()
+        .expect("test executable path")
+        .parent()
+        .expect("exe directory")
+        .to_path_buf();
+    let file = if cfg!(windows) {
+        "ffmpeg.exe"
+    } else {
+        "ffmpeg"
+    };
+
+    assert!(
+        candidates.contains(&exe_dir.join(file)),
+        "candidates must include the executable directory: {:?}",
+        candidates
+    );
+    assert!(
+        candidates.contains(&exe_dir.join("bin").join(file)),
+        "candidates must include bin/ beside the executable: {:?}",
+        candidates
+    );
+    assert!(
+        candidates.len() >= 4,
+        "candidates must also walk up one level: {:?}",
+        candidates
+    );
+}
+
+#[test]
 fn test_resolve_tool_rejects_non_executable_candidate() {
     // tauri-build copies the externalBin placeholders (plain text, mode 644)
     // to target/<profile>/ on every build. The resolver must not accept them
@@ -86,4 +185,60 @@ fn test_resolve_tool_rejects_non_executable_candidate() {
     assert!(is_executable_file(&placeholder));
 
     let _ = std::fs::remove_file(&placeholder);
+}
+
+#[test]
+fn test_create_python_std_command_env_injection() {
+    let scripts_dir = Path::new("/fake/scripts/dir");
+    let cmd = create_python_std_command("python", Some(scripts_dir));
+
+    let envs: Vec<(&OsStr, Option<&OsStr>)> = cmd.get_envs().collect();
+
+    assert!(
+        envs.iter()
+            .any(|(k, v)| *k == "PYTHONUNBUFFERED" && *v == Some(OsStr::new("1"))),
+        "PYTHONUNBUFFERED=1 must be set in std::process::Command"
+    );
+
+    assert!(
+        envs.iter()
+            .any(|(k, v)| *k == "PYTHONIOENCODING" && *v == Some(OsStr::new("utf-8"))),
+        "PYTHONIOENCODING=utf-8 must be set in std::process::Command"
+    );
+
+    assert!(
+        envs.iter()
+            .any(|(k, v)| *k == "PYTHONPATH" && *v == Some(scripts_dir.as_os_str())),
+        "PYTHONPATH must be set when scripts_dir is provided"
+    );
+}
+
+#[tokio::test]
+async fn test_run_command_with_timeout_terminates_cleanly() {
+    #[cfg(unix)]
+    let mut cmd = tokio::process::Command::new("sleep");
+    #[cfg(unix)]
+    cmd.arg("5");
+
+    #[cfg(windows)]
+    let mut cmd = tokio::process::Command::new("ping");
+    #[cfg(windows)]
+    cmd.args(["-n", "6", "127.0.0.1"]);
+
+    let start = std::time::Instant::now();
+    let res = run_command_with_timeout(cmd, Duration::from_secs(1)).await;
+    let elapsed = start.elapsed();
+
+    assert!(res.is_err(), "Command should have timed out");
+    let err_msg = res.unwrap_err();
+    assert!(
+        err_msg.contains("timed out after 1 seconds"),
+        "Error message should indicate timeout: {}",
+        err_msg
+    );
+    assert!(
+        elapsed < Duration::from_secs(4),
+        "Execution should abort near timeout duration, elapsed: {:?}",
+        elapsed
+    );
 }

@@ -227,6 +227,82 @@ async fn test_sync_pre_enrichment_persists_track_album_artist_credits_metadata()
 }
 
 #[tokio::test]
+async fn test_sync_pre_enrichment_idempotency() {
+    let pool = setup_test_db().await;
+    let (service_id, account_id) = create_test_account(&pool, "starman@test.local").await;
+    let engine = EnrichmentEngine::new();
+
+    let input = SyncTrackInput {
+        origin_meta: OriginTrackMetadata {
+            title: Some("Starman".to_string()),
+            artist: Some("David Bowie".to_string()),
+            album: Some("The Rise and Fall of Ziggy Stardust".to_string()),
+            isrc: Some("GBAYE7200012".to_string()),
+            release_year: Some("1972".to_string()),
+            source_name: "qobuz".to_string(),
+            ..Default::default()
+        },
+        service_track_id: "789012".to_string(),
+        service_name: "qobuz".to_string(),
+        service_id,
+        account_id,
+        include_appearances: false,
+        is_favorite: true,
+        is_purchased: false,
+        format: Some("FLAC".to_string()),
+        bit_depth: Some(16),
+        sample_rate: Some(44100),
+        quality_score: Some(80),
+        audio_quality: Some("lossless".to_string()),
+        cover_art_url: None,
+        duration_ms: Some(254000),
+        query_musicbrainz: false,
+        album_is_favorite: false,
+        album_provider_track_id: None,
+    };
+
+    // First Run
+    let res1 = engine
+        .enrich_and_persist_sync_track(&pool, input.clone())
+        .await
+        .unwrap();
+    assert!(res1.is_new_import);
+
+    // Second Run (Identical sync)
+    let res2 = engine
+        .enrich_and_persist_sync_track(&pool, input.clone())
+        .await
+        .unwrap();
+    assert!(!res2.is_new_import);
+    assert_eq!(res1.track_id, res2.track_id);
+    assert_eq!(res1.artist_id, res2.artist_id);
+    assert_eq!(res1.album_id, res2.album_id);
+
+    // Verify Row Counts in SQLite
+    let tracks_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracks")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let artists_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM artists")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let albums_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM albums")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let entries_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM library_entries")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+    assert_eq!(tracks_count, 1);
+    assert_eq!(artists_count, 1);
+    assert_eq!(albums_count, 1);
+    assert_eq!(entries_count, 1);
+}
+
+#[tokio::test]
 async fn test_sync_pre_enrichment_manual_precedence_preservation() {
     let pool = setup_test_db().await;
     let (service_id, account_id) = create_test_account(&pool, "manual@test.local").await;
@@ -324,6 +400,73 @@ async fn test_sync_pre_enrichment_manual_precedence_preservation() {
     .await
     .unwrap();
     assert_eq!(qobuz_id.as_deref(), Some("qobuz-999"));
+}
+
+#[tokio::test]
+async fn test_separation_of_imported_available_downloaded_and_zero_audio_files() {
+    let pool = setup_test_db().await;
+    let (service_id, account_id) = create_test_account(&pool, "space@test.local").await;
+    let engine = EnrichmentEngine::new();
+
+    let input = SyncTrackInput {
+        origin_meta: OriginTrackMetadata {
+            title: Some("Space Oddity".to_string()),
+            artist: Some("David Bowie".to_string()),
+            album: Some("Space Oddity".to_string()),
+            isrc: Some("GBAYE6900010".to_string()),
+            source_name: "qobuz".to_string(),
+            ..Default::default()
+        },
+        service_track_id: "track-space-oddity".to_string(),
+        service_name: "qobuz".to_string(),
+        service_id,
+        account_id,
+        include_appearances: false,
+        is_favorite: true,
+        is_purchased: false,
+        format: Some("FLAC".to_string()),
+        bit_depth: Some(24),
+        sample_rate: Some(192000),
+        quality_score: Some(99),
+        audio_quality: Some("hires".to_string()),
+        cover_art_url: None,
+        duration_ms: Some(315000),
+        query_musicbrainz: false,
+        album_is_favorite: false,
+        album_provider_track_id: None,
+    };
+
+    let result = engine
+        .enrich_and_persist_sync_track(&pool, input)
+        .await
+        .unwrap();
+
+    // 1. Library entry exists (imported)
+    let imported_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM library_entries WHERE track_id = ?")
+            .bind(result.track_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(imported_count, 1);
+
+    // 2. Track source exists and is marked 'available'
+    let (available, avail_status): (i32, String) = sqlx::query_as(
+        "SELECT available, availability_status FROM track_sources WHERE track_id = ?",
+    )
+    .bind(result.track_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(available, 1);
+    assert_eq!(avail_status, "available");
+
+    // 3. ZERO audio downloads exist
+    let downloads_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM downloads")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(downloads_count, 0);
 }
 
 // S198: favorite-album marking + guarded provider-id persistence through the

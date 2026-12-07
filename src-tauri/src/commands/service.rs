@@ -9302,8 +9302,6 @@ mod service_tests {
         pool
     }
 
-    // S189-F2: scope-403 degradation — a missing OAuth scope must become a
-    // warning (success_with_warnings), never a sync failure.
     #[test]
     fn test_spotify_scope_forbidden_error_requires_both_markers() {
         // 403 but different reason (e.g. subscription/region) → NOT a scope issue.
@@ -9494,6 +9492,25 @@ mod service_tests {
     }
 
     #[test]
+    fn qobuz_auth_detection_ignores_item_ids_containing_401() {
+        assert!(!is_qobuz_auth_error(
+            "Qobuz API error (500): track 4012345 failed"
+        ));
+        assert!(!is_qobuz_auth_error(
+            "Qobuz API error (400): invalid item 4012345"
+        ));
+        assert!(!is_qobuz_auth_error("Qobuz API error (4012): invalid item"));
+        assert!(is_qobuz_auth_error("Qobuz API error (401): token expired"));
+        assert!(is_qobuz_auth_error(
+            "Qobuz API error (401 Unauthorized): token expired"
+        ));
+        assert!(is_qobuz_auth_error("Authentication required"));
+        assert!(is_qobuz_auth_error(
+            "Qobuz API error (400): User authentication is required"
+        ));
+    }
+
+    #[test]
     fn qobuz_retry_classification_keeps_auth_and_client_errors_terminal() {
         assert!(!qobuz_error_is_retryable("Qobuz API error (401): nope"));
         assert!(!qobuz_error_is_retryable(
@@ -9589,6 +9606,91 @@ mod service_tests {
             .await
             .unwrap();
         assert_eq!(track_count, 3);
+    }
+}
+
+#[cfg(test)]
+mod sync_orchestrator_characterization {
+    //! Caracterización del orquestador de sincronización (D-08).
+    //!
+    //! Fija el contrato observable de `perform_sync_service_with_emitter_inner`
+    //! ANTES de extraer sus brazos: secuencia de eventos, terminalidad y el
+    //! prefijo del error. Solo cubre caminos sin red; si un corte mueve el
+    //! comportamiento de estos caminos, el test lo dice.
+
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    /// Emisor falso: guarda los campos que forman el contrato observable.
+    #[derive(Clone, Default)]
+    struct RecordingEmitter {
+        events: Arc<Mutex<Vec<(String, String, bool, String, Option<i64>)>>>,
+    }
+
+    impl RecordingEmitter {
+        fn recorded(&self) -> Vec<(String, String, bool, String, Option<i64>)> {
+            self.events.lock().unwrap().clone()
+        }
+    }
+
+    impl SyncProgressEmitter for RecordingEmitter {
+        fn emit_sync_progress(&self, event: &SyncProgressEvent) {
+            self.events.lock().unwrap().push((
+                event.phase.clone(),
+                event.status.clone(),
+                event.terminal,
+                event.service.clone(),
+                event.account_id,
+            ));
+        }
+    }
+
+    async fn fixture_pool() -> sqlx::SqlitePool {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("pool SQLite en memoria");
+        sqlx::migrate!("./migrations")
+            .run(&pool)
+            .await
+            .expect("migraciones aplicadas");
+        pool
+    }
+
+    #[tokio::test]
+    async fn sin_cuenta_autenticada_emite_started_y_requires_auth() {
+        let pool = fixture_pool().await;
+        let emitter = RecordingEmitter::default();
+
+        let error = perform_sync_service_with_emitter_inner::<RecordingEmitter>(
+            &pool,
+            "tidal",
+            None,
+            None,
+            Some(&emitter),
+            None,
+        )
+        .await
+        .expect_err("sin cuenta autenticada el sync debe fallar");
+
+        assert!(
+            error.starts_with("RequiresAuth:"),
+            "el contrato del error es RequiresAuth:, llegó: {error}"
+        );
+
+        let events = emitter.recorded();
+        assert_eq!(
+            events.len(),
+            2,
+            "secuencia esperada: started + requires_auth, llegó: {events:?}"
+        );
+        assert_eq!(events[0].0, "authenticating");
+        assert_eq!(events[0].1, "running");
+        assert!(!events[0].2, "el primer evento no es terminal");
+        assert_eq!(events[0].3, "tidal");
+        assert_eq!(events[1].1, "requires_auth");
+        assert!(events[1].2, "el último evento debe ser terminal");
     }
 }
 
@@ -9959,14 +10061,19 @@ mod sync_arm_contracts {
     }
 
     // ═════════════════════════════════════════════════════════════════════
-    // A03-ter (#342): la puerta única en los dos puntos del sync — Spotify
-    // (`get_or_refresh_spotify_token`) y el reactivo del brazo Qobuz
-    // (`sync_reactive_credential_rejection`). Transporte falso contando
-    // llamadas y vencimientos relativos al reloj real: cero red, cero bucle.
+    // A03-ter (#342): caracterización de `get_or_refresh_spotify_token`.
+    // Fija el comportamiento ANTES de sustituir el cuerpo ad-hoc por la
+    // puerta de `account_refresh` (ADR-0007 decisión 14). Sin red: la rama de
+    // red real no es caracterizable offline; el wire format del refresco ya
+    // lo espeja `spotify_refresh_payload` en `account_refresh.rs`.
     // ═════════════════════════════════════════════════════════════════════
 
     use sqlx::sqlite::SqlitePoolOptions;
 
+    /// Clave falsa del binario de pruebas unitarias (mismo patrón que
+    /// `account_profiles.rs` / `download/tidal.rs`): el cifrado global queda
+    /// inicializado una vez por proceso y los tests cifran y descifran con la
+    /// MISMA clave global, sea quien sea quien la fijara.
     fn characterization_crypto() {
         let _ = crate::crypto::init_crypto([42u8; 32]);
     }
@@ -10006,6 +10113,13 @@ mod sync_arm_contracts {
         .await
         .unwrap()
     }
+
+    // ═════════════════════════════════════════════════════════════════════
+    // A03-ter (#342): la puerta única en los dos puntos del sync — Spotify
+    // (`get_or_refresh_spotify_token`) y el reactivo del brazo Qobuz
+    // (`sync_reactive_credential_rejection`). Transporte falso contando
+    // llamadas y vencimientos relativos al reloj real: cero red, cero bucle.
+    // ═════════════════════════════════════════════════════════════════════
 
     struct GateTransport {
         outcome: Result<serde_json::Value, crate::commands::account_refresh::RefreshError>,
@@ -10152,6 +10266,37 @@ mod sync_arm_contracts {
         assert!(is_marked(&db, account_id).await);
     }
 
+    /// Cuenta ya marcada: la puerta anti-bucle no recibe ni un intento.
+    #[tokio::test]
+    async fn puerta_spotify_cuenta_marcada_no_recibe_intentos() {
+        characterization_crypto();
+        let db = characterization_db().await;
+        let now = crate::commands::account_refresh::now_epoch_secs();
+        let creds = json!({
+            "access_token": "viejo",
+            "refresh_token": "rt",
+            "expires_at": now - 100,
+        });
+        let account_id = insert_spotify_account(&db, &creds).await;
+        sqlx::query("UPDATE accounts SET credentials_invalid = 1 WHERE id = ?")
+            .bind(account_id)
+            .execute(&db)
+            .await
+            .unwrap();
+        let transport = GateTransport::ok(json!({ "access_token": "no-debe-persistirse" }));
+
+        let error =
+            get_or_refresh_spotify_token_with_transport(&db, account_id, &creds, &transport)
+                .await
+                .expect_err("una cuenta marcada no produce token");
+
+        assert!(
+            error.contains("provider rejected the credential refresh"),
+            "llegó: {error}"
+        );
+        assert_eq!(transport.call_count(), 0, "la cuenta ya estaba marcada");
+    }
+
     /// Reactivo del sync por la puerta: un 401 sobre una credencial sin
     /// vencimiento publicado dispara UN intento; su rechazo marca y la
     /// segunda llamada ya no toca el transporte (anti-bucle compartido).
@@ -10233,7 +10378,7 @@ mod sync_playlist_canonical_wiring {
     //! fuente y recalcula su grupo canónico.
 
     use super::*;
-    use crate::services::playlist_canonical::finish_playlist_expansion;
+    use crate::services::playlist_canonical::{canonicalize_playlists, finish_playlist_expansion};
 
     async fn fixture_pool() -> sqlx::SqlitePool {
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
@@ -10325,6 +10470,30 @@ mod sync_playlist_canonical_wiring {
             .fetch_one(pool)
             .await
             .expect("estado de expansión")
+    }
+
+    #[tokio::test]
+    async fn sync_copies_stay_pending_and_unmerged_until_the_expansion_is_closed() {
+        let pool = fixture_pool().await;
+        let spotify = seed_account(&pool, "spotify", "Wiring Spotify").await;
+        let qobuz = seed_account(&pool, "qobuz", "Wiring Qobuz").await;
+        let tracks = seed_tracks(&pool, 2).await;
+        let first = import_like_sync(&pool, spotify, "wire-sp", "Wiring", 2, &tracks).await;
+        let second = import_like_sync(&pool, qobuz, "wire-qb", "wiring", 2, &tracks).await;
+
+        canonicalize_playlists(&pool).await.expect("pasada global");
+
+        assert_eq!(
+            canonical_id(&pool, first).await,
+            None,
+            "sin cierre explícito la fuente queda pendiente y no se fusiona"
+        );
+        assert_eq!(canonical_id(&pool, second).await, None);
+        assert_eq!(
+            expansion_state(&pool, first).await,
+            None,
+            "una fuente reencontrada por el sync no hereda completitud"
+        );
     }
 
     #[tokio::test]

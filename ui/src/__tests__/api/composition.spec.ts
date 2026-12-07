@@ -6,12 +6,25 @@
  * malformed backend payload crash or silently enable acceleration.
  */
 import { describe, it, expect, beforeEach } from 'vitest'
-import { getCompositionMode } from '@/api/composition'
+import {
+  getCompositionMode,
+  setCompositionMode,
+  normalizeCompositionMode,
+  isCompositionMode,
+} from '@/api/composition'
+import { invoke } from '@tauri-apps/api/core'
 import { mockInvoke, resetMocks } from '../setup'
 
 describe('composition API wrapper', () => {
   beforeEach(() => {
     resetMocks()
+  })
+
+  it('reads the bare wire string the backend serializes', async () => {
+    mockInvoke(cmd => (cmd === 'get_composition_mode' ? 'auto' : null))
+
+    await expect(getCompositionMode()).resolves.toBe('auto')
+    expect(invoke).toHaveBeenCalledWith('get_composition_mode')
   })
 
   it('accepts a { mode } envelope and unknown payloads fall back to compatible', async () => {

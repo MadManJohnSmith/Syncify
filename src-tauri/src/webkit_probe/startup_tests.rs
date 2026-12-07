@@ -7,7 +7,7 @@ use tempfile::TempDir;
 use super::policy::{CompositionMode, ProbeOutcome, RenderingRoute};
 use super::startup::{
     cached_probe_outcome, read_persisted_mode, store_probe_outcome, StartupInputs,
-    StartupRendering, LEDGER_FILE, PROBE_CACHE_FILE, UNSUPPORTED_CACHE_TTL_SECS,
+    StartupRendering, APP_IDENTIFIER, LEDGER_FILE, PROBE_CACHE_FILE, UNSUPPORTED_CACHE_TTL_SECS,
 };
 
 fn inputs(
@@ -22,6 +22,21 @@ fn inputs(
         fingerprint_complete: true,
         fingerprint: "fp-iris".into(),
         ledger_path,
+    }
+}
+
+#[test]
+fn without_a_stored_preference_linux_starts_in_auto() {
+    let dir = TempDir::new().unwrap();
+    let rendering = StartupRendering::resolve(inputs(
+        None,
+        ProbeOutcome::Supported,
+        Some(dir.path().join(LEDGER_FILE)),
+    ));
+    assert_eq!(rendering.decision.mode, CompositionMode::default());
+    if cfg!(target_os = "linux") {
+        assert_eq!(rendering.decision.mode, CompositionMode::Auto);
+        assert_eq!(rendering.decision.route, RenderingRoute::Accelerated);
     }
 }
 
@@ -50,6 +65,16 @@ fn a_negative_verdict_expires_so_a_fixed_environment_is_retried() {
         cached_probe_outcome(&cache, "fp-a", 1_000 + UNSUPPORTED_CACHE_TTL_SECS),
         None
     );
+}
+
+#[test]
+fn inconclusive_verdicts_and_garbage_are_never_reused() {
+    let dir = TempDir::new().unwrap();
+    let cache = dir.path().join(PROBE_CACHE_FILE);
+    store_probe_outcome(&cache, "fp-a", ProbeOutcome::Inconclusive, 1_000).unwrap();
+    assert!(!cache.exists());
+    std::fs::write(&cache, b"{not json").unwrap();
+    assert_eq!(cached_probe_outcome(&cache, "fp-a", 1_000), None);
 }
 
 #[test]
@@ -95,6 +120,17 @@ fn reaching_the_ui_clears_the_marker_so_the_next_start_accelerates_again() {
     assert_eq!(second.decision.route, RenderingRoute::Accelerated);
 }
 
+#[test]
+fn auto_does_not_accelerate_when_the_marker_cannot_be_written() {
+    let rendering = StartupRendering::resolve(inputs(
+        Some(CompositionMode::Auto),
+        ProbeOutcome::Supported,
+        None,
+    ));
+    assert_eq!(rendering.decision.route, RenderingRoute::Compatible);
+    assert_eq!(rendering.decision.reason, "attempt-marker-unavailable");
+}
+
 #[tokio::test]
 async fn the_stored_preference_is_read_without_migrating_the_database() {
     let dir = TempDir::new().unwrap();
@@ -122,6 +158,13 @@ async fn the_stored_preference_is_read_without_migrating_the_database() {
         read_persisted_mode(&dir.path().join("missing.db")).await,
         None
     );
+}
+
+#[test]
+fn the_data_dir_identifier_matches_tauri_conf() {
+    let conf: serde_json::Value =
+        serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
+    assert_eq!(conf["identifier"].as_str(), Some(APP_IDENTIFIER));
 }
 
 /// La recuperación `--syncify-compatible` impone sus variables aunque el

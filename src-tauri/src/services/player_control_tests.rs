@@ -20,6 +20,7 @@ use crate::commands::playback_queue::{
     perform_enqueue, perform_get_playback_queue, perform_set_current,
 };
 use crate::commands::player::player_load_track;
+use crate::services::mpris::PlaybackStatus;
 use crate::services::playback_advance::PlayerAdvancedPayload;
 use crate::services::playback_session::{lock_core, PlayerState};
 use crate::services::stream_cache::StreamCacheState;
@@ -112,6 +113,36 @@ async fn load_playing(app: &tauri::App<tauri::test::MockRuntime>, track_id: i64)
 }
 
 #[tokio::test]
+async fn play_pause_alterna_el_motor_sin_webview() {
+    let db = memory_pool().await;
+    let dir = tempfile::tempdir().expect("tmp");
+    let a = seed_track_with_file(&db, dir.path(), "A", 30.0).await;
+    let clock = VirtualClock::new();
+    let app = mock_app(db, &clock).await;
+    load_playing(&app, a).await;
+
+    let state = app.state::<PlayerState>();
+    assert_eq!(state.playback_status(), PlaybackStatus::Playing);
+
+    run_action(app.handle(), BackendAction::PlayPause)
+        .await
+        .unwrap();
+    assert_eq!(state.playback_status(), PlaybackStatus::Paused);
+
+    run_action(app.handle(), BackendAction::PlayPause)
+        .await
+        .unwrap();
+    assert_eq!(state.playback_status(), PlaybackStatus::Playing);
+
+    run_action(app.handle(), BackendAction::Pause)
+        .await
+        .unwrap();
+    assert_eq!(state.playback_status(), PlaybackStatus::Paused);
+    run_action(app.handle(), BackendAction::Play).await.unwrap();
+    assert_eq!(state.playback_status(), PlaybackStatus::Playing);
+}
+
+#[tokio::test]
 async fn next_consume_la_cabeza_y_previous_la_devuelve_a_pendientes() {
     let db = memory_pool().await;
     let dir = tempfile::tempdir().expect("tmp");
@@ -189,6 +220,53 @@ async fn previous_con_mas_de_tres_segundos_reinicia_la_actual() {
         Some(Duration::from_secs(0))
     );
     assert_eq!(app.state::<PlayerState>().current_track_id(), Some(a));
+}
+
+#[tokio::test]
+async fn seek_relativo_y_absoluto_mueven_el_motor() {
+    let db = memory_pool().await;
+    let dir = tempfile::tempdir().expect("tmp");
+    let a = seed_track_with_file(&db, dir.path(), "A", 60.0).await;
+    let clock = VirtualClock::new();
+    let app = mock_app(db, &clock).await;
+    load_playing(&app, a).await;
+
+    run_action(app.handle(), BackendAction::SeekByMicros(5_000_000))
+        .await
+        .unwrap();
+    assert_eq!(
+        app.state::<PlayerState>().position(),
+        Some(Duration::from_secs(5))
+    );
+
+    run_action(
+        app.handle(),
+        BackendAction::SetPositionMicros {
+            track_id: a,
+            position_us: 12_000_000,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        app.state::<PlayerState>().position(),
+        Some(Duration::from_secs(12))
+    );
+
+    // Track ajeno: la spec MPRIS manda ignorarlo.
+    run_action(
+        app.handle(),
+        BackendAction::SetPositionMicros {
+            track_id: a + 999,
+            position_us: 30_000_000,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        app.state::<PlayerState>().position(),
+        Some(Duration::from_secs(12))
+    );
 }
 
 #[tokio::test]

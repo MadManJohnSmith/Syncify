@@ -1,5 +1,6 @@
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
+use syncify_tauri_lib::commands::types::ServiceSyncResult;
 use syncify_tauri_lib::crypto;
 use syncify_tauri_lib::services::tidal::{
     check_album_availability, classify_album_expansion_error, record_album_availability,
@@ -51,6 +52,22 @@ fn test_classify_404_substatus_2001_as_unavailable_from_provider() {
         reason.contains("309652808"),
         "Reason must contain album ID message"
     );
+}
+
+#[test]
+fn test_classify_400_region_restricted_not_unavailable() {
+    let body =
+        r#"{"status":400,"subStatus":4005,"userMessage":"Asset is not available in country MX"}"#;
+    let status = reqwest::StatusCode::BAD_REQUEST;
+
+    let (expansion_status, sub_status, reason) = classify_album_expansion_error(status, body);
+
+    assert_eq!(
+        expansion_status,
+        TidalAlbumExpansionStatus::RegionRestricted
+    );
+    assert_eq!(sub_status, Some(4005));
+    assert!(reason.contains("country MX"));
 }
 
 #[test]
@@ -168,4 +185,74 @@ async fn test_resync_expired_ttl_returns_none_to_trigger_api_call() {
         check.is_none(),
         "Expired TTL must return None to allow re-checking provider API"
     );
+}
+
+#[tokio::test]
+async fn test_service_sync_result_ipc_contract_camel_case_validation() {
+    let pool = setup_test_db().await;
+
+    // Verify accounts credentials_invalid is false (0)
+    let creds_invalid: i64 =
+        sqlx::query_scalar("SELECT credentials_invalid FROM accounts WHERE id = 50")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(creds_invalid, 0, "credentials_invalid must be false (0)");
+
+    let result = ServiceSyncResult {
+        service: "tidal".to_string(),
+        account_id: Some(50),
+        success: true,
+        message: "Sync completed with warnings for tidal: 91 favorites, 107 albums (10 unavailable from provider)".to_string(),
+        imported_tracks_total: 0,
+        favorite_tracks_total: 91,
+        favorite_albums_total: 107,
+        favorite_artists_total: 0,
+        playlists_total: 57,
+        purchases_total: 0,
+        skipped_tracks_total: 3526,
+        albums_total: 107,
+        metadata_enriched: 3526,
+        metadata_partial: 0,
+        availability_unknown: 0,
+        availability_checked: 3526,
+        phase_timings: None,
+        album_expansion_metrics: None,
+        tracks_processed: 3526,
+        tracks_changed_unique: 0,
+        tracks_new_global: 0,
+        sources_new_for_service: 0,
+        library_entries_new_for_account: 0,
+        tracks_already_present: 3526,
+        favorites_seen: 91,
+        albums_seen: 107,
+        playlists_seen: 57,
+        tracks_expanded: 3435,
+        tracks_expansion_failed: 0,
+        albums_unavailable: 10,
+        tracks_unavailable: 47,
+        tracks_expansion_deferred: 47,
+        sync_outcome: Some("success_with_warnings".to_string()),
+        warnings: vec![
+            "Album 'DANSE MACABRE' (309652808) is unavailable from Tidal (UnavailableFromProvider)".to_string(),
+        ],
+        errors: vec![],
+        ..Default::default()
+    };
+
+    let json_val = serde_json::to_value(&result).expect("Must serialize to JSON");
+
+    // Assert exact IPC camelCase properties
+    assert_eq!(json_val["syncOutcome"], "success_with_warnings");
+    assert_eq!(json_val["albumsUnavailable"], 10);
+    assert_eq!(json_val["tracksUnavailable"], 47);
+    assert_eq!(json_val["tracksExpansionDeferred"], 47);
+    assert_eq!(json_val["tracksExpansionFailed"], 0);
+    assert_eq!(json_val["success"], true);
+
+    // Verify snake_case does NOT exist in direct serialization
+    assert!(json_val.get("sync_outcome").is_none());
+    assert!(json_val.get("albums_unavailable").is_none());
+    assert!(json_val.get("tracks_unavailable").is_none());
+    assert!(json_val.get("tracks_expansion_deferred").is_none());
 }

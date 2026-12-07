@@ -3,8 +3,11 @@
 //!
 //! Validates:
 //! 1. Absolute path enforcement & rejection of path traversal (`..`) sequences to /etc/, ~/.bashrc, ~/.ssh/.
-//! 2. Rejection of dangerous extensions (.sh, .exe, .bat, .bashrc, .desktop, .service) in allowed directories.
-//! 3. Prevention of symlink hijacking / traversal.
+//! 2. Confinement to allowed user directories (Downloads, Documents, app data).
+//! 3. Extension whitelisting (.txt, .json, .csv, .m3u, .m3u8, .log, .lrc, .ttml)
+//!    and rejection of dangerous extensions (.sh, .exe, .bat, .bashrc, .desktop, .service).
+//! 4. Prevention of symlink hijacking / traversal.
+//! 5. Successful writes for legitimate paths and formats with cleanup in allowed directories.
 
 mod common;
 
@@ -149,6 +152,55 @@ async fn test_dangerous_extensions_rejected_in_allowed_directories() {
             err
         );
     }
+}
+
+#[tokio::test]
+async fn test_empty_path_or_content_rejected() {
+    assert!(
+        write_text_file("".to_string(), "hello".to_string())
+            .await
+            .is_err(),
+        "Empty path must be rejected"
+    );
+    assert!(
+        write_text_file("   ".to_string(), "hello".to_string())
+            .await
+            .is_err(),
+        "Whitespace-only path must be rejected"
+    );
+
+    let doc_dir = resolve_writable_documents_test_dir();
+    let valid_path = doc_dir.join("empty_test.txt").to_string_lossy().to_string();
+    let res_empty_content = write_text_file(valid_path, "".to_string()).await;
+    assert!(res_empty_content.is_err(), "Empty content must be rejected");
+}
+
+#[tokio::test]
+async fn test_nested_subdirectory_creation_in_allowed_directory() {
+    let base_test_dir = resolve_writable_documents_test_dir();
+    let test_dir = base_test_dir.join("nested_creation_test");
+    let nested_dir = test_dir.join("nested_folder");
+    let target_file = nested_dir.join("subfolder").join("test_log.log");
+    let content = "2026-03-30 12:00:00 [INFO] Syncify test log entry\n";
+
+    let result = write_text_file(
+        target_file.to_string_lossy().to_string(),
+        content.to_string(),
+    )
+    .await;
+
+    assert!(
+        result.is_ok(),
+        "Nested directory creation within allowed directory should succeed: {:?}",
+        result.err()
+    );
+
+    let read_back = fs::read_to_string(&target_file).expect("File must be readable");
+    assert_eq!(read_back, content);
+
+    // Clean up created test folder
+    let _ = fs::remove_file(&target_file);
+    let _ = fs::remove_dir_all(&test_dir);
 }
 
 // El escape por symlink de la prueba es un mecanismo POSIX (std::os::unix);

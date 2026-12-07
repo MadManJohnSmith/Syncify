@@ -3868,6 +3868,26 @@ mod tests {
         assert!(!staging.exists());
     }
 
+    #[tokio::test]
+    async fn qobuz_static_cover_ordinary_failure_remains_best_effort() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let staging = dir.path().join("track.part");
+        std::fs::write(&staging, b"fLaC").unwrap();
+
+        let cover = QobuzDownloader::fetch_static_cover_for_qobuz(
+            &reqwest::Client::new(),
+            "not-a-url",
+            None,
+            None,
+            &staging,
+        )
+        .await
+        .expect("ordinary cover failure must not abort audio");
+
+        assert!(cover.is_none());
+        assert!(staging.exists());
+    }
+
     #[test]
     fn qobuz_preview_is_not_full_flac_or_320() {
         let preview = b"ID3\x04\x00\x00\x00\x00\x00\x00\xff\xfb\x90\x00";
@@ -3886,6 +3906,17 @@ mod tests {
         assert!(
             validate_qobuz_audio_payload("5", b"\xff\xfb\x90\x00", 11_000_000, 210_000).is_err()
         );
+    }
+
+    #[test]
+    fn genuine_flac_magic_is_not_a_false_positive() {
+        let flac = b"fLaC\x80\x00\x00\x22";
+        assert!(validate_qobuz_audio_payload("6", flac, 1_200_588, 210_000).is_ok());
+        assert!(validate_qobuz_audio_payload("7", flac, 1_200_588, 210_000).is_ok());
+        assert!(validate_qobuz_audio_payload("27", flac, 1_200_588, 210_000).is_ok());
+        let invalid = validate_qobuz_audio_payload("6", b"<html>error", 1_200_588, 210_000)
+            .expect_err("non-audio is invalid, not preview or auth");
+        assert!(invalid.to_string().contains("InvalidAudioPayload"));
     }
 
     /// Punto 2: un sample/preview servido por UNA cuenta es evidencia sobre esa
@@ -4008,6 +4039,26 @@ mod tests {
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
+    /// Caracterización previa a #515: casos que `title_matches` ya aceptaba y
+    /// debe seguir aceptando cuando la contención exija límites de palabra.
+    #[test]
+    fn title_matches_characterizes_current_acceptance() {
+        // Igualdad tras normalizar mayúsculas.
+        assert!(title_matches("Heroes", "heroes"));
+        // Contención en ambos sentidos.
+        assert!(title_matches("Heroes", "Heroes (2017 Remaster)"));
+        assert!(title_matches("Heroes (2017 Remaster)", "Heroes"));
+        // Un calificador que clean_title ya quitaba.
+        assert!(title_matches("Heroes (Remastered 2017)", "Heroes"));
+        // Prefijo y sufijo separados por un límite de palabra.
+        assert!(title_matches("One", "One More Time"));
+        assert!(title_matches("Love", "My Love"));
+        assert!(title_matches("Love", "Love!"));
+        // El `&` se compara como `and` en ambos sentidos.
+        assert!(title_matches("Tom & Jerry", "Tom and Jerry"));
+        assert!(title_matches("Tom and Jerry", "Tom & Jerry"));
+    }
+
     /// #515: un título contenido dentro de otra palabra no confirma identidad.
     #[test]
     fn title_matches_rejects_containment_inside_a_word() {
@@ -4015,6 +4066,12 @@ mod tests {
         assert!(!title_matches("Lovely", "Love"));
         assert!(!title_matches("One", "Someone"));
         assert!(!title_matches("Someone", "One"));
+    }
+
+    /// Revisión de #594: una aparición solapada con límites válidos cuenta.
+    #[test]
+    fn title_matches_accepts_an_overlapping_boundary_occurrence() {
+        assert!(title_matches("La La", "ShaLa La La"));
     }
 
     /// Revisión de #594: la promoción por copia reemplaza el fichero de la
@@ -4050,6 +4107,15 @@ mod tests {
             b"fLaC old",
             "la copia local sigue igual"
         );
+    }
+
+    /// #515: en CJK no hay espacios que separen palabras; un ideograma suelto
+    /// dentro de uno más largo tampoco casa porque el carácter vecino es
+    /// alfanumérico.
+    #[test]
+    fn title_matches_rejects_cjk_containment_inside_a_longer_title() {
+        assert!(!title_matches("愛", "愛情"));
+        assert!(!title_matches("愛情", "愛"));
     }
 
     /// El catálogo publica `田中 望` donde Spotify guardó la anotación de
@@ -4170,5 +4236,53 @@ mod tests {
             active_id.0, 1,
             "is_active exclusivity in SQLite must not be modified"
         );
+    }
+
+    #[test]
+    fn test_crash_stack_qobuz_staging_download_on_constrained_stack() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let child = std::thread::Builder::new()
+            .name("test-qobuz-staging-stack".to_string())
+            .stack_size(256 * 1024)
+            .spawn(|| {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("Failed to build tokio runtime");
+
+                rt.block_on(async {
+                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let port = listener.local_addr().unwrap().port();
+
+                    tokio::spawn(async move {
+                        if let Ok((mut socket, _)) = listener.accept().await {
+                            let mut buf = [0u8; 1024];
+                            let _ = socket.read(&mut buf).await;
+                            let response = "HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\nfLaC_payload";
+                            let _ = socket.write_all(response.as_bytes()).await;
+                            let _ = socket.flush().await;
+                        }
+                    });
+
+                    let temp_dir = tempfile::tempdir().unwrap();
+                    let staging_path = temp_dir.path().join("constrained_staging.part");
+                    let downloader = QobuzDownloader::new();
+                    let url = format!("http://127.0.0.1:{}/stream", port);
+
+                    let res = downloader
+                        .download_to_staging(&url, &staging_path, "item_constrained_1")
+                        .await;
+
+                    assert!(res.is_ok(), "Streaming payload must succeed without stack overflow: {:?}", res.err());
+                    assert_eq!(res.unwrap(), 12);
+                    assert!(staging_path.exists());
+                });
+            })
+            .expect("spawn thread");
+
+        child
+            .join()
+            .expect("Constrained stack thread must not abort with stack overflow");
     }
 }

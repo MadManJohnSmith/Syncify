@@ -19,7 +19,8 @@
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 use syncify_tauri_lib::commands::library_albums::{
-    query_library_albums_inner, AlbumCoverageFilter, LibraryAlbumQuery, LibraryAlbumSortKey,
+    album_query_plan, query_library_albums_inner, AlbumCoverageFilter, LibraryAlbumQuery,
+    LibraryAlbumSortKey,
 };
 use syncify_tauri_lib::commands::library_query::SortDirection;
 
@@ -378,3 +379,24 @@ async fn ordena_por_titulo_artista_anio_y_fecha_anadida() {
 // ==========================================================================
 // Detalle con todas las pistas (sin truncar)
 // ==========================================================================
+
+// ==========================================================================
+// Plan de consulta (EXPLAIN QUERY PLAN)
+// ==========================================================================
+
+#[tokio::test]
+async fn plan_de_consulta_usa_indices() {
+    let pool = seed().await;
+    let plan = album_query_plan(&pool, &q()).await.unwrap().join("\n");
+    assert!(
+        plan.contains("idx_library_track")
+            || plan.contains("idx_playlist_tracks_track")
+            || plan.contains("idx_library_memberships_track_added")
+            || plan.contains("uq_library_memberships_identity"),
+        "plan={plan}"
+    );
+    assert!(
+        plan.contains("idx_tracks_album") || plan.contains("idx_tracks_search_filters"),
+        "plan={plan}"
+    );
+}

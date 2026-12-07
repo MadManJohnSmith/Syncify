@@ -251,6 +251,50 @@ async fn deezer_sin_total_reporta_desconocido_no_cero() {
 // ============================================================
 
 #[tokio::test]
+async fn deezer_401_se_mapea_a_credencial_caducada() {
+    let server = spawn_mock(Arc::new(|method, target| {
+        if method == "POST" && target.contains("method=deezer.getUserData") {
+            return MockResponse::ok(DEEZER_USER_DATA.to_string());
+        }
+        MockResponse::status(
+            401,
+            r#"{"error":{"type":"Exception","message":"Invalid arl"}}"#,
+        )
+    }))
+    .await;
+    let client = deezer_client(&server).await;
+    let source = DeezerLibrarySource::new(&client);
+
+    let error = source
+        .fetch_albums_page(0)
+        .await
+        .expect_err("401 no puede pasar como página vacía");
+
+    assert_eq!(error.kind, SourceErrorKind::AuthExpired);
+    assert!(error.message.contains("401"), "{}", error.message);
+}
+
+#[tokio::test]
+async fn deezer_404_se_mapea_a_error_permanente() {
+    let server = spawn_mock(Arc::new(|method, target| {
+        if method == "POST" && target.contains("method=deezer.getUserData") {
+            return MockResponse::ok(DEEZER_USER_DATA.to_string());
+        }
+        MockResponse::status(404, r#"{"error":{"message":"no such playlist"}}"#)
+    }))
+    .await;
+    let client = deezer_client(&server).await;
+    let source = DeezerLibrarySource::new(&client);
+
+    let error = source
+        .fetch_playlist_tracks_page("999", 0)
+        .await
+        .expect_err("404 no puede pasar como página vacía");
+
+    assert_eq!(error.kind, SourceErrorKind::Permanent);
+}
+
+#[tokio::test]
 async fn deezer_429_reintenta_respestando_retry_after_y_devuelve_la_pagina() {
     let attempts = Arc::new(AtomicUsize::new(0));
     let attempts_for_responder = attempts.clone();
@@ -284,6 +328,34 @@ async fn deezer_429_reintenta_respestando_retry_after_y_devuelve_la_pagina() {
     );
 }
 
+#[tokio::test]
+async fn deezer_429_persistente_es_reintentable_tras_agotar_los_intentos() {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_for_responder = attempts.clone();
+    let server = spawn_mock(Arc::new(move |method, target| {
+        if method == "POST" && target.contains("method=deezer.getUserData") {
+            return MockResponse::ok(DEEZER_USER_DATA.to_string());
+        }
+        attempts_for_responder.fetch_add(1, Ordering::SeqCst);
+        MockResponse::status(429, "{}").with_header("Retry-After", "0")
+    }))
+    .await;
+    let client = deezer_client(&server).await;
+    let source = DeezerLibrarySource::new(&client);
+
+    let error = source
+        .fetch_albums_page(0)
+        .await
+        .expect_err("429 persistente");
+
+    assert_eq!(error.kind, SourceErrorKind::Retryable);
+    assert_eq!(
+        attempts.load(Ordering::SeqCst),
+        3,
+        "el cliente respeta MAX_ATTEMPTS antes de devolver el error"
+    );
+}
+
 #[test]
 fn deezer_clasifica_401_y_403_como_auth_y_el_resto_por_taxonomia() {
     assert_eq!(
@@ -312,3 +384,7 @@ fn deezer_clasifica_401_y_403_como_auth_y_el_resto_por_taxonomia() {
         SourceErrorKind::Retryable
     );
 }
+
+// ============================================================
+// Ritmo: 50 peticiones / 5 s
+// ============================================================

@@ -297,3 +297,21 @@ async fn recuento_declarado_manda_y_el_orden_se_cumple() {
     );
     server.handle.abort();
 }
+
+/// Guard de limpieza: nada de las pruebas de este fichero deja temporales
+/// fuera de los `tempdir` desechables (las descargas que fallan purgan su
+/// `.stream.tmp`).
+#[tokio::test]
+async fn fallo_en_init_no_deja_temporal() {
+    // Servidor que no existe: el init agota reintentos y falla limpio.
+    let dir = tempfile::tempdir().unwrap();
+    let salida = dir.path().join("track.flac");
+    let spec = "DASH_MANIFEST|http://127.0.0.1:9/init.mp4|http://127.0.0.1:9/seg_$Number$.mp4|4";
+    let res = TidalDownloader::new()
+        .download_audio_payload_with_progress(spec, &salida, |_, _, _| {})
+        .await;
+    let err = res.expect_err("sin servidor debe fallar");
+    assert!(err.to_string().contains("SegmentDownloadFailed"));
+    assert!(!salida.exists());
+    assert!(!salida.with_extension("stream.tmp").exists());
+}

@@ -1,17 +1,39 @@
-//! Network resilience and credential redaction: retry of transient HTTP errors,
-//! fast-fail on auth/not-found statuses, staging `.part` cleanup between and
-//! after failed attempts, quality downgrade rejection and token redaction.
+//! Integration and Unit Tests for S115B & S117B:
+//! Network Resilience, Central Connection Pooling, Rate Limiting, Cooperative Cancellation,
+//! Worker Concurrency Control, Fast-Fail Non-Retry Policies & Credential Redaction.
 
+use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
 use reqwest::StatusCode;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 use syncify_core_domain::quality::{QualityClass, QualityPolicy};
-use syncify_tauri_lib::download::http_client::{create_http_client, execute_with_retry};
+use syncify_tauri_lib::download::http_client::{
+    create_http_client, execute_with_retry, parse_retry_after,
+};
 use syncify_tauri_lib::download::qobuz::{build_request_signature, QobuzDownloader};
 use syncify_tidal_downloader::anonymize_identifier;
+
+#[test]
+fn test_retry_after_header_parsing_seconds_and_date() {
+    let mut headers_secs = HeaderMap::new();
+    headers_secs.insert(RETRY_AFTER, HeaderValue::from_static("60"));
+    let parsed_secs = parse_retry_after(&headers_secs, SystemTime::now());
+    assert_eq!(parsed_secs, Some(Duration::from_secs(60)));
+
+    let mut headers_date = HeaderMap::new();
+    headers_date.insert(
+        RETRY_AFTER,
+        HeaderValue::from_static("Sun, 06 Nov 1994 08:49:37 GMT"),
+    );
+    let target_timestamp = 784111777; // Sun, 06 Nov 1994 08:49:37 GMT
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(target_timestamp - 30); // 30s before target
+    let parsed_date = parse_retry_after(&headers_date, now);
+    assert_eq!(parsed_date, Some(Duration::from_secs(30)));
+}
 
 #[tokio::test]
 async fn test_execute_with_retry_recovers_from_transient_server_errors() {

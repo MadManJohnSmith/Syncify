@@ -38,6 +38,7 @@ let mod: UsePlayerModule | null = null;
 const LEGACY_KEY = 'syncify.playerState.v1';
 
 let seq = 0;
+let tickCb: ((tick: import('../../api/player').PlayerTick) => void) | null = null;
 
 function mockInvoke(): ReturnType<typeof vi.mocked<TauriModule['invokeCommand']>> {
     return vi.mocked(tauriApi.invokeCommand);
@@ -59,11 +60,20 @@ function configureEngineMocks(): void {
     engine().playerSeek.mockReset().mockResolvedValue(undefined);
     engine().playerSetVolume.mockReset().mockResolvedValue(undefined);
     engine().playerSetRate.mockReset().mockResolvedValue(undefined);
-    engine().onPlayerTick.mockReset().mockResolvedValue(() => {});
+    engine().onPlayerTick.mockReset().mockImplementation((cb) => {
+        tickCb = cb;
+        return Promise.resolve(() => {});
+    });
     engine().onPlayerStreamState.mockReset().mockResolvedValue(() => {});
     engine().onPlayerAdvanced.mockReset().mockResolvedValue(() => {});
     engine().onPlayerQueueEntryChanged.mockReset().mockResolvedValue(() => {});
     engine().onPlayerEnded.mockReset().mockResolvedValue(() => {});
+}
+
+/** Un tick del ticker: avanza el reloj 250 ms y entrega la posición. */
+function tick(positionSec: number): void {
+    vi.advanceTimersByTime(250);
+    tickCb?.({ seq, state: 'playing', positionSec, durationSec: 200, crossfade: 'off' });
 }
 
 /** Instantánea que devuelve `playback_queue_get` en los tests. */
@@ -119,15 +129,20 @@ async function freshPlayer(): Promise<UsePlayerModule> {
 }
 
 describe('usePlayer — persistencia en el backend y restauración (#131)', () => {
-    beforeEach(async () => {
+    beforeEach(() => {
         vi.useFakeTimers();
         localStorage.clear();
-        tauriApi = await import('../../api/tauri');
-        playerApi = await import('../../api/player');
     });
     afterEach(() => {
         vi.useRealTimers();
+        tickCb = null;
         mod = null;
+    });
+
+    it('importar el módulo no dispara invokes ni reproducción (restauración perezosa)', async () => {
+        await freshPlayer();
+        expect(mockInvoke()).not.toHaveBeenCalled();
+        expect(engine().playerLoadTrack).not.toHaveBeenCalled();
     });
 
     it('restaura track/cola/posición/modos desde playback_queue_get, PAUSADO y sin file_path', async () => {
@@ -195,6 +210,66 @@ describe('usePlayer — persistencia en el backend y restauración (#131)', () =
         expect(player.history.value.map(e => e.trackId)).toEqual([1]);
     });
 
+    it('restaura una efímera por entry_id sin consultar la biblioteca', async () => {
+        backend({
+            playback_queue_get: () => Promise.resolve(snapshot({
+                current: {
+                    entry_id: 'provider-current',
+                    track_id: 0,
+                    service_id: 2,
+                    service_track_id: 'qobuz-7',
+                    kind: 'current',
+                    position: 0,
+                    promotion_error: null,
+                },
+                position_sec: 12,
+            })),
+        });
+        const player = (await freshPlayer()).usePlayer();
+
+        await player.restoreFromPersistence();
+        await flushPromises();
+
+        expect(engine().playerLoadQueueEntry).toHaveBeenCalledWith('provider-current', false, 1);
+        expect(engine().playerLoadTrack).not.toHaveBeenCalled();
+        expect(engine().playerSeek).toHaveBeenCalledWith(12);
+        expect(mockInvoke().mock.calls.some(([cmd]) => cmd === 'get_track_metadata')).toBe(false);
+        expect(player.current.value?.id).toBe(0);
+        expect(player.positionSec.value).toBe(12);
+    });
+
+    it('reproduce una efímera pendiente por entry_id y la activa por identidad', async () => {
+        backend({
+            playback_queue_get: () => Promise.resolve(snapshot({
+                pending: [{
+                    entry_id: 'provider-pending',
+                    track_id: 0,
+                    service_id: 2,
+                    service_track_id: 'qobuz-8',
+                    kind: 'pending',
+                    position: 0,
+                    promotion_error: null,
+                }],
+            })),
+        });
+        const player = (await freshPlayer()).usePlayer();
+        await player.restoreFromPersistence();
+        await flushPromises();
+        mockInvoke().mockClear();
+
+        await player.play();
+        await flushPromises();
+
+        expect(engine().playerLoadQueueEntry).toHaveBeenCalledWith('provider-pending', true, 1);
+        expect(engine().playerLoadTrack).not.toHaveBeenCalled();
+        expect(mockInvoke().mock.calls.some(([cmd]) => cmd === 'get_track_metadata')).toBe(false);
+        expect(mockInvoke()).toHaveBeenCalledWith('playback_queue_set_current_entry', {
+            entryId: 'provider-pending',
+        });
+        expect(player.current.value?.id).toBe(0);
+        expect(player.queue.value).toHaveLength(0);
+    });
+
     it('la clave antigua syncify.playerState.v1 se descarta sin migrar y la UI no escribe localStorage de reproducción', async () => {
         backend();
         localStorage.setItem(LEGACY_KEY, JSON.stringify({ version: 1, queue: [{ entryId: 'e', trackId: 1 }] }));
@@ -225,6 +300,126 @@ describe('usePlayer — persistencia en el backend y restauración (#131)', () =
         setItemSpy.mockRestore();
     });
 
+    it('enqueue adopta la identidad del backend y set_current acompaña cada avance', async () => {
+        backend();
+        const player = (await freshPlayer()).usePlayer();
+
+        await player.play({ id: 7, title: 'Song', artist: 'Artist' });
+        await flushPromises();
+        mockInvoke().mockClear();
+        backend();
+        mockInvoke().mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+            if (cmd === 'playback_queue_enqueue') {
+                return Promise.resolve(['be-1']);
+            }
+            if (cmd === 'playback_queue_set_current_entry') return Promise.resolve({
+                entry_id: args?.entryId,
+                track_id: 8,
+                service_id: null,
+                service_track_id: null,
+                kind: 'current',
+                position: 0,
+                promotion_error: null,
+            });
+            if (cmd === 'get_track_metadata') {
+                return Promise.resolve({ track_id: args?.trackId, title: 'S', artist_name: 'A', album_name: null, cover_art_url: null, file_path: '/lib/x.flac', sources: [] });
+            }
+            return Promise.resolve(undefined);
+        });
+
+        const queued = await player.enqueue({ id: 8, title: 'Other', artist: 'Artist' });
+        await flushPromises();
+        expect(queued).toBe('queued');
+        expect(mockInvoke()).toHaveBeenCalledWith('playback_queue_enqueue', { trackIds: [8], atFront: false });
+        // La entrada local usa la identidad DEVUELTA por el backend.
+        expect(player.queue.value.map(e => e.entryId)).toEqual(['be-1']);
+
+        // next(): consume la cabeza y el backend hace la transición atómica.
+        player.next();
+        await flushPromises();
+        expect(mockInvoke()).toHaveBeenCalledWith('playback_queue_set_current_entry', { entryId: 'be-1' });
+        expect(player.current.value?.id).toBe(8);
+        expect(player.queue.value).toHaveLength(0);
+    });
+
+    it('stop vuelca el agregado (playback_state_reset) y stop conserva modos en el backend', async () => {
+        backend();
+        const player = (await freshPlayer()).usePlayer();
+        await player.play({ id: 7, title: 'Song', artist: 'Artist' });
+        await flushPromises();
+        mockInvoke().mockClear();
+
+        player.stop();
+        await flushPromises();
+        expect(mockInvoke()).toHaveBeenCalledWith('playback_state_reset');
+        expect(player.current.value).toBeNull();
+        expect(player.queue.value).toHaveLength(0);
+    });
+
+    it('modos y volumen persisten con playback_state_set_modes / _set_volume', async () => {
+        backend();
+        const player = (await freshPlayer()).usePlayer();
+        mockInvoke().mockClear();
+
+        player.toggleShuffle();
+        player.cycleRepeat();
+        player.setVolume(0.25);
+        player.setMuted(true);
+        await flushPromises();
+
+        const modes = mockInvoke().mock.calls.filter(c => c[0] === 'playback_state_set_modes');
+        expect(modes).toHaveLength(2);
+        expect(modes[0]?.[1]).toEqual({ shuffle: true, repeat: 'off' });
+        expect(modes[1]?.[1]).toEqual({ shuffle: true, repeat: 'all' });
+        expect(mockInvoke()).toHaveBeenCalledWith('playback_state_set_volume', { volume: 0.25, muted: false });
+        expect(mockInvoke()).toHaveBeenCalledWith('playback_state_set_volume', { volume: 0.25, muted: true });
+    });
+
+    it('visibilitychange (hidden) persiste la posición en el backend', async () => {
+        backend();
+        const player = (await freshPlayer()).usePlayer();
+        await player.play({ id: 7, title: 'Song', artist: 'Artist' });
+        await flushPromises();
+        mockInvoke().mockClear();
+
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+        document.dispatchEvent(new Event('visibilitychange'));
+        await flushPromises();
+        try {
+            expect(mockInvoke()).toHaveBeenCalledWith('playback_state_set_position', { positionSec: 0 });
+        } finally {
+            delete (document as unknown as Record<string, unknown>).visibilityState;
+        }
+    });
+
+    it('la UI no cronometra (#132): los ticks de posición jamás invocan record_local_play', async () => {
+        backend({
+            playback_queue_get: () => Promise.resolve(snapshot({
+                current: { entry_id: 'e-cur', track_id: 7, kind: 'current', position: 0 },
+                position_sec: 120,
+            })),
+        });
+        const player = (await freshPlayer()).usePlayer();
+
+        await player.restoreFromPersistence();
+        await flushPromises();
+        mockInvoke().mockClear();
+
+        // El usuario reanuda: el estado pasa a 'playing'.
+        player.toggle();
+        await flushPromises();
+        expect(engine().playerResume).toHaveBeenCalled();
+        expect(player.isPlaying.value).toBe(true);
+
+        // 200 ticks (50 s simulados) sobre la posición restaurada: la
+        // acreditación es del BACKEND (P01) — la UI no llama al comando
+        // (que ya ni siquiera existe como IPC).
+        tick(120);
+        for (let i = 1; i <= 200; i++) tick(120 + i * 0.25);
+        await flushPromises();
+        expect(mockInvoke().mock.calls.filter(c => c[0] === 'record_local_play')).toHaveLength(0);
+    });
+
     it('la pista actual desaparecida arranca sin current conservando la cola', async () => {
         backend({
             playback_queue_get: () => Promise.resolve(snapshot({
@@ -241,6 +436,16 @@ describe('usePlayer — persistencia en el backend y restauración (#131)', () =
 
         expect(player.current.value).toBeNull();
         expect(player.queue.value.map(e => e.trackId)).toEqual([2]);
+        expect(engine().playerLoadTrack).not.toHaveBeenCalled();
+    });
+
+    it('fallo de IPC al leer la instantánea deja el reproductor limpio, sin bloquear', async () => {
+        backend({ playback_queue_get: () => Promise.reject(new Error('IPC caído')) });
+        const player = (await freshPlayer()).usePlayer();
+
+        await expect(player.restoreFromPersistence()).resolves.toBeUndefined();
+        expect(player.current.value).toBeNull();
+        expect(player.queue.value).toHaveLength(0);
         expect(engine().playerLoadTrack).not.toHaveBeenCalled();
     });
 

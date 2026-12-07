@@ -2,9 +2,13 @@
 //!
 //! Validates:
 //! 1. Known audio fixture -> BPM detected in expected range (~120 BPM).
-//! 2. Low confidence (noise) -> rejected without false defaults.
-//! 3. Non-destructive physical M4A tagging (`tmpo`) & audio payload hash invariant.
-//! 4. A manual BPM survives a non-forced re-analysis.
+//! 2. Double-time / half-time ambiguity resolution.
+//! 3. Low confidence (noise / silence) -> rejected without false defaults.
+//! 4. Non-destructive physical FLAC tagging (`BPM`, `TEMPO`) & re-read verification.
+//! 5. Non-destructive physical M4A tagging (`tmpo`) & re-read verification.
+//! 6. Audio payload content hash invariant before & after tagging.
+//! 7. Database persistence, manual precedence preservation, and error handling.
+//! 8. Exclusion of un-downloaded tracks from analysis.
 
 use std::path::PathBuf;
 use syncify_tauri_lib::services::repair_guardrail::compute_file_audio_content_hash;
@@ -254,4 +258,84 @@ async fn test_manual_precedence_and_database_persistence() {
 
     assert_eq!(bpm_after, 140.0);
     assert_eq!(source_after, "Manual");
+}
+
+#[tokio::test]
+async fn test_undownloaded_track_fails_safely_without_analysis() {
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+
+    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+
+    let track_id: i64 = sqlx::query_scalar(
+        "INSERT INTO tracks (title, isrc) VALUES ('Cloud Track', 'USXYZ2400002') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    // Track has no row in downloads table
+    let res = TempoAnalyzer::analyze_and_retag_track(&pool, track_id, 0.35, false).await;
+    assert!(
+        res.is_err(),
+        "Must fail safely when track has no physical download"
+    );
+}
+
+#[tokio::test]
+async fn test_streaming_metadata_precedence_test() {
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+
+    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+
+    // 1. Insert track with StreamingMetadata BPM 128
+    let track_id: i64 = sqlx::query_scalar(
+        "INSERT INTO tracks (title, isrc, bpm, tempo_source, tempo_confidence)
+         VALUES ('Stream Track', 'USXYZ2400003', 128.0, 'StreamingMetadata', 0.95)
+         RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let dir = tempdir().unwrap();
+    let flac_path = dir.path().join("stream_track.flac");
+    let samples = generate_rhythmic_audio_pcm(110.0, 22050, 4.0);
+    create_flac_from_pcm(&flac_path, &samples, 22050);
+
+    if !flac_path.exists() {
+        return;
+    }
+
+    sqlx::query("INSERT INTO downloads (track_id, file_path, file_format) VALUES (?, ?, 'FLAC')")
+        .bind(track_id)
+        .bind(flac_path.to_str().unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // 2. Run analysis without force — must NOT overwrite StreamingMetadata!
+    let res = TempoAnalyzer::analyze_and_retag_track(&pool, track_id, 0.35, false)
+        .await
+        .unwrap();
+
+    assert_eq!(res.bpm, Some(128));
+    assert_eq!(res.source, TempoSource::StreamingMetadata);
+
+    let (bpm_db, source_db): (f64, String) =
+        sqlx::query_as("SELECT bpm, tempo_source FROM tracks WHERE id = ?")
+            .bind(track_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+    assert_eq!(bpm_db, 128.0);
+    assert_eq!(source_db, "StreamingMetadata");
 }

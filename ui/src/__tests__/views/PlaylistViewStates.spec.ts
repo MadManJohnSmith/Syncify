@@ -217,6 +217,40 @@ describe('PlaylistView — menú de opciones (auditoría 26)', () => {
     });
 });
 
+describe('PlaylistView — acción rápida /playlists?create=1 (auditoría 46)', () => {
+    beforeEach(() => {
+        resetMocks();
+        vi.clearAllMocks();
+        document.body.innerHTML = '';
+    });
+
+    afterEach(() => {
+        routerState.query = {};
+        document.body.innerHTML = '';
+    });
+
+    it('montar con ?create=1 abre el formulario y limpia el query del router', async () => {
+        routerState.query = { create: '1' };
+        const replace = vi.fn().mockResolvedValue(undefined);
+        routerState.replace = replace;
+
+        const wrapper = await mountView((cmd) => {
+            if (cmd === 'get_playlists') return mockPlaylists;
+            if (cmd === 'get_local_playlist_tracks') return page(mockTracks);
+            return null;
+        });
+
+        // El formulario de creación está abierto sin ningún clic. El modal es
+        // un <Teleport to="body">, así que se consulta el body (texto único
+        // del modal; el encabezado de la página también dice «Create Playlist»).
+        expect(document.body.textContent).toContain('Make playlist public');
+
+        // El parámetro se consume: el replace va sin `create`.
+        expect(replace).toHaveBeenCalledTimes(1);
+        expect(replace.mock.calls[0][0]).toEqual({ query: {} });
+    });
+});
+
 describe('PlaylistView — catálogo de playlists', () => {
     beforeEach(() => {
         resetMocks();

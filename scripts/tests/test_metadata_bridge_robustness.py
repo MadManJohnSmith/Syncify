@@ -13,12 +13,14 @@ Verifies:
 """
 
 import asyncio
+import io
+import json
 import os
 import sys
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, patch, AsyncMock
 
 # Add repo root and scripts to sys.path, and discover venv site-packages
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -38,15 +40,17 @@ try:
 except ModuleNotFoundError:
     sys.modules["aiohttp"] = MagicMock()
 
-from metadata_bridge import extract_enriched_metadata
+from metadata_bridge import extract_enriched_metadata, enrich_track
 from services.metadata_enrichment import (
     EnrichedMetadata,
     enrich_metadata,
+    normalize_album_title,
     select_release_for_album,
 )
 from services.acoustid_matcher import (
     AcoustIDMatcher,
     AcoustIDNotConfiguredError,
+    AcoustIDResult,
 )
 
 
@@ -114,6 +118,16 @@ class TestMetadataBridgeRobustness(unittest.TestCase):
 class TestAlbumContextEnrichment(unittest.TestCase):
     """PY-5: the album argument is forwarded and used to pick the MusicBrainz release."""
 
+    def test_enrich_track_forwards_album_to_enrichment_service(self):
+        """The --album value must reach enrich_metadata (it used to be dropped)."""
+        meta = EnrichedMetadata(language="eng", country="GB")
+
+        with patch("services.metadata_enrichment.enrich_metadata", new=AsyncMock(return_value=meta)) as mock_enrich:
+            enrich_track("Song", "Artist", isrc="GBAYE0000123", album="Parachutes")
+
+        self.assertEqual(mock_enrich.await_args.kwargs["album"], "Parachutes")
+        self.assertEqual(mock_enrich.await_args.kwargs["isrc"], "GBAYE0000123")
+
     def test_enrich_metadata_selects_release_matching_the_album(self):
         """Without album context an arbitrary edition was taken; now the album decides."""
         releases = [
@@ -155,7 +169,6 @@ class TestAlbumContextEnrichment(unittest.TestCase):
         # Unknown album falls back to the first release instead of dropping the data.
         self.assertEqual(select_release_for_album(releases, "Nonexistent")["id"], "rel-1")
         self.assertIsNone(select_release_for_album([], "Rumours"))
-
 
 @contextmanager
 def _acoustid_installed():

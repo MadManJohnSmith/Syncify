@@ -8,16 +8,70 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { useGlobalTasks, resetGlobalTasks } from '@/composables/useGlobalTasks'
+import { useEventBus, TauriEvents } from '@/composables/useEventBus'
 import { resetMocks } from '../setup'
 
 describe('R18/41: serialized counters and weighted global progress', () => {
+    let eventBus: ReturnType<typeof useEventBus>
+
     beforeEach(() => {
         resetMocks()
         resetGlobalTasks()
+        eventBus = useEventBus()
+        eventBus.offAll()
     })
 
     afterEach(() => {
         resetGlobalTasks()
+        eventBus.offAll()
+    })
+
+    it('lee imported_tracks_total y favorite_tracks_total de sync-progress', async () => {
+        const { activeTasks, initEventListeners } = useGlobalTasks()
+        initEventListeners()
+
+        await eventBus.emit(TauriEvents.SYNC_PROGRESS, {
+            service: 'tidal',
+            status: 'running',
+            phase: 'Tracks',
+            current: 40,
+            total: 100,
+            message: 'Importing favourites',
+            imported_tracks_total: 137,
+            favorite_tracks_total: 12,
+        })
+
+        const task = activeTasks.value[0]
+        expect(task.importedCount).toBe(137)
+        expect(task.favoriteCount).toBe(12)
+        expect(task.description).toContain('137 imported')
+        expect(task.description).toContain('12 favorites')
+    })
+
+    it('lee los contadores serializados al cerrar la sincronización', async () => {
+        const { allTasks, initEventListeners } = useGlobalTasks()
+        initEventListeners()
+
+        await eventBus.emit(TauriEvents.SYNC_PROGRESS, {
+            service: 'spotify',
+            status: 'running',
+            current: 10,
+            total: 100,
+            imported_tracks_total: 10,
+        })
+
+        await eventBus.emit(TauriEvents.SYNC_COMPLETE, {
+            service: 'spotify',
+            status: 'completed',
+            imported_tracks_total: 342,
+            favorite_tracks_total: 27,
+            message: 'Sync completed',
+        })
+
+        const task = allTasks.value.find(t => t.service === 'Spotify')
+        expect(task?.status).toBe('completed')
+        expect(task?.importedCount).toBe(342)
+        expect(task?.favoriteCount).toBe(27)
     })
 
     it('aggregateProgress pondera por el volumen y no por la media de porcentajes', () => {

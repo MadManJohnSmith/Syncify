@@ -2,20 +2,34 @@
 //! Restricción de Rutas y Confinamiento de Archivos en import_lyrics_file, write_m3u_to_disk y export_library
 //!
 //! Validates:
-//! 1. `import_lyrics_file`: rejection of path traversal (`..`) and unauthorized locations.
-//! 2. `write_m3u_to_disk`: rejection of path traversal (`..`), unauthorized locations, and valid `.m3u`/`.m3u8` writes.
-//! 3. `export_library`: rejection of path traversal (`..`) and unauthorized destinations.
+//! 1. `import_lyrics_file`:
+//!    - Rejection of relative paths and path traversal (`..`).
+//!    - Rejection of disallowed extensions (strictly `.lrc` or `.txt`).
+//!    - Rejection of files exceeding 1 MB (`MAX_LYRICS_FILE_SIZE_BYTES`).
+//!    - Rejection of unauthorized locations (/etc, ~/.ssh, etc.).
+//!    - Success of legitimate `.lrc` and `.txt` imports from allowed directories.
+//! 2. `write_m3u_to_disk`:
+//!    - Rejection of relative paths and path traversal (`..`).
+//!    - Rejection of extensions other than `.m3u` or `.m3u8`.
+//!    - Rejection of unauthorized locations (/etc, ~/.ssh, etc.).
+//!    - Success of legitimate `.m3u` and `.m3u8` playlist persistence in allowed directories.
+//! 3. `export_library`:
+//!    - Rejection of relative paths and path traversal (`..`).
+//!    - Enforcement of `.json` extension and rejection of non-JSON extensions.
+//!    - Rejection of unauthorized destinations (/etc, ~/.ssh, etc.).
+//!    - Success of legitimate export with explicit path and default (None) path.
 
 mod common;
 
 use common::{render_ipc_string, resolve_sandbox_test_base};
 use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use syncify_tauri_lib::commands::{
     export_library, get_allowed_backup_export_directories, get_allowed_lyrics_read_directories,
-    get_allowed_m3u_directories, import_lyrics_file, write_m3u_to_disk,
+    get_allowed_m3u_directories, import_lyrics_file, validate_safe_backup_export_path_with_bases,
+    write_m3u_to_disk, MAX_LYRICS_FILE_SIZE_BYTES,
 };
 use syncify_tauri_lib::worker::DownloadWorkerState;
 use syncify_tauri_lib::AppState;
@@ -143,6 +157,83 @@ async fn test_lyrics_import_path_traversal_rejected() {
 }
 
 #[tokio::test]
+async fn test_lyrics_import_invalid_extensions_rejected() {
+    let (app, _pool, track_id) = setup_test_context().await;
+    let app_state = app.state::<AppState>();
+    let test_dir = resolve_writable_test_dir("lyrics_invalid_ext");
+    let _guard = TestDirGuard(test_dir.clone());
+
+    let bad_extensions = [
+        "payload.sh",
+        "payload.exe",
+        "payload.json",
+        "payload.m3u",
+        "payload.csv",
+        "payload.py",
+        "payload.bin",
+        "payload",
+        ".hidden_lyrics.lrc",
+    ];
+
+    for file_name in bad_extensions {
+        let file_path = test_dir.join(file_name);
+        let _ = fs::write(&file_path, "[00:01.00] Bad extension test");
+
+        let res = import_lyrics_file(
+            app_state.clone(),
+            track_id,
+            file_path.to_string_lossy().to_string(),
+        )
+        .await;
+
+        assert!(
+            res.is_err(),
+            "File '{}' with invalid extension must be rejected",
+            file_name
+        );
+        let err = res.unwrap_err();
+        assert!(
+            err.contains("sandbox violation") || err.contains("Acceso denegado"),
+            "Expected sandbox violation for '{}', got: {}",
+            file_name,
+            err
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_lyrics_import_oversized_file_rejected() {
+    let (app, _pool, track_id) = setup_test_context().await;
+    let app_state = app.state::<AppState>();
+    let test_dir = resolve_writable_test_dir("lyrics_oversized");
+    let _guard = TestDirGuard(test_dir.clone());
+
+    let oversized_path = test_dir.join("oversized.lrc");
+    // Create file exceeding 1 MB limit (1 MB + 1024 bytes)
+    let payload = vec![b'A'; (MAX_LYRICS_FILE_SIZE_BYTES + 1024) as usize];
+    fs::write(&oversized_path, payload).expect("Failed to write oversized test file");
+
+    let res = import_lyrics_file(
+        app_state,
+        track_id,
+        oversized_path.to_string_lossy().to_string(),
+    )
+    .await;
+
+    assert!(
+        res.is_err(),
+        "Lyrics file exceeding 1 MB must be strictly rejected"
+    );
+    let err = res.unwrap_err();
+    assert!(
+        err.contains("1 MB")
+            && (err.contains("sandbox violation") || err.contains("Acceso denegado")),
+        "Error must mention 1 MB size limit and sandbox violation, got: {}",
+        err
+    );
+}
+
+#[tokio::test]
 async fn test_lyrics_import_unauthorized_system_paths_rejected() {
     let (app, _pool, track_id) = setup_test_context().await;
     let app_state = app.state::<AppState>();
@@ -173,6 +264,58 @@ async fn test_lyrics_import_unauthorized_system_paths_rejected() {
             err
         );
     }
+}
+
+#[tokio::test]
+async fn test_lyrics_import_legitimate_files_succeed() {
+    let (app, _pool, track_id) = setup_test_context().await;
+    let app_state = app.state::<AppState>();
+    let test_dir = resolve_writable_test_dir("lyrics_legitimate");
+    let _guard = TestDirGuard(test_dir.clone());
+
+    // 1. Valid .lrc file
+    let valid_lrc_path = test_dir.join("song.lrc");
+    let lrc_content = "[00:12.34] Ticking away the moments that make up a dull day\n[00:16.78] Fritter and waste the hours in an offhand way";
+    fs::write(&valid_lrc_path, lrc_content).expect("Failed to write valid .lrc");
+
+    let lrc_res = import_lyrics_file(
+        app_state.clone(),
+        track_id,
+        valid_lrc_path.to_string_lossy().to_string(),
+    )
+    .await;
+
+    assert!(
+        lrc_res.is_ok(),
+        "Legitimate .lrc import must succeed: {:?}",
+        lrc_res.err()
+    );
+    let lyrics = lrc_res.unwrap();
+    assert_eq!(lyrics.format, "lrc");
+    assert_eq!(lyrics.sync_level, Some("line".to_string()));
+    assert!(lyrics.content.contains("Ticking away"));
+
+    // 2. Valid .txt file
+    let valid_txt_path = test_dir.join("song.txt");
+    let txt_content = "Plain text lyrics\nWithout timestamps\nFor testing purposes";
+    fs::write(&valid_txt_path, txt_content).expect("Failed to write valid .txt");
+
+    let txt_res = import_lyrics_file(
+        app_state,
+        track_id,
+        valid_txt_path.to_string_lossy().to_string(),
+    )
+    .await;
+
+    assert!(
+        txt_res.is_ok(),
+        "Legitimate .txt import must succeed: {:?}",
+        txt_res.err()
+    );
+    let txt_lyrics = txt_res.unwrap();
+    assert_eq!(txt_lyrics.format, "plain");
+    assert_eq!(txt_lyrics.sync_level, Some("none".to_string()));
+    assert!(txt_lyrics.content.contains("Plain text lyrics"));
 }
 
 // =========================================================================
@@ -210,6 +353,39 @@ fn test_m3u_write_relative_and_traversal_paths_rejected() {
             err.contains("sandbox violation") || err.contains("Acceso denegado"),
             "Expected sandbox violation for '{}', got: {}",
             path,
+            err
+        );
+    }
+}
+
+#[test]
+fn test_m3u_write_invalid_extensions_rejected() {
+    let test_dir = resolve_writable_test_dir("m3u_invalid_ext");
+    let _guard = TestDirGuard(test_dir.clone());
+
+    let bad_cases = [
+        "playlist.txt",
+        "playlist.json",
+        "playlist.sh",
+        "playlist.csv",
+        "playlist.mp3",
+        "playlist",
+        ".hidden.m3u",
+    ];
+
+    for file_name in bad_cases {
+        let path = test_dir.join(file_name).to_string_lossy().to_string();
+        let res = write_m3u_to_disk(&path, "#EXTM3U\n");
+        assert!(
+            res.is_err(),
+            "write_m3u_to_disk must reject non-m3u extension for '{}'",
+            file_name
+        );
+        let err = res.unwrap_err();
+        assert!(
+            err.contains("sandbox violation") || err.contains("Acceso denegado"),
+            "Expected sandbox violation for '{}', got: {}",
+            file_name,
             err
         );
     }
@@ -312,6 +488,41 @@ async fn test_backup_export_relative_and_traversal_paths_rejected() {
 }
 
 #[tokio::test]
+async fn test_backup_export_invalid_extensions_rejected() {
+    let (app, _pool, _track_id) = setup_test_context().await;
+    let app_state = app.state::<AppState>();
+    let test_dir = resolve_writable_test_dir("backup_invalid_ext");
+    let _guard = TestDirGuard(test_dir.clone());
+
+    let bad_cases = [
+        "backup.xml",
+        "backup.txt",
+        "backup.csv",
+        "backup.sh",
+        "backup.sql",
+        "backup",
+        ".hidden_backup.json",
+    ];
+
+    for file_name in bad_cases {
+        let path = test_dir.join(file_name).to_string_lossy().to_string();
+        let res = export_library(app_state.clone(), Some(path.clone())).await;
+        assert!(
+            res.is_err(),
+            "export_library must reject non-json extension for '{}'",
+            file_name
+        );
+        let err = res.unwrap_err();
+        assert!(
+            err.contains("sandbox violation") || err.contains("Acceso denegado"),
+            "Expected sandbox violation for '{}', got: {}",
+            file_name,
+            err
+        );
+    }
+}
+
+#[tokio::test]
 async fn test_backup_export_unauthorized_destinations_rejected() {
     let (app, _pool, _track_id) = setup_test_context().await;
     let app_state = app.state::<AppState>();
@@ -338,3 +549,69 @@ async fn test_backup_export_unauthorized_destinations_rejected() {
         );
     }
 }
+
+#[tokio::test]
+async fn test_backup_export_legitimate_destinations_succeed() {
+    let (app, _pool, _track_id) = setup_test_context().await;
+    let app_state = app.state::<AppState>();
+    let test_dir = resolve_writable_test_dir("backup_legitimate");
+    let _guard = TestDirGuard(test_dir.clone());
+
+    // 1. Explicit valid destination path in allowed directory
+    let custom_backup_path = test_dir.join("library_backup_test.json");
+    let custom_res = export_library(
+        app_state.clone(),
+        Some(custom_backup_path.to_string_lossy().to_string()),
+    )
+    .await;
+
+    assert!(
+        custom_res.is_ok(),
+        "export_library with valid custom path must succeed: {:?}",
+        custom_res.err()
+    );
+    let custom_output = custom_res.unwrap();
+    assert!(Path::new(&custom_output.file_path).exists());
+    assert!(custom_output.file_size_bytes > 0);
+    assert!(!custom_output.checksum.is_empty());
+
+    let content = fs::read_to_string(&custom_output.file_path).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&content).expect("Must be valid JSON");
+    // Manifest v2 (ADR-0020): ajustes y metadatos de cuenta viajan en el export.
+    assert_eq!(parsed["version"], "2.0.0");
+    assert_eq!(parsed["tracks"].as_array().unwrap().len(), 1);
+
+    // 2. Default destination path (output_path == None)
+    // In test environment under workspace-write sandbox, dirs::download_dir() is mounted read-only.
+    // We execute export_library(app_state, None) and verify path validation approved the default path.
+    let default_output = export_library(app_state, None).await;
+    match default_output {
+        Ok(res) => {
+            let default_file = Path::new(&res.file_path);
+            assert!(default_file.exists());
+            assert!(res.file_path.ends_with(".json"));
+            let _ = fs::remove_file(default_file);
+        }
+        Err(e) if e.contains("Read-only file system") || e.contains("os error 30") => {
+            // Path validation passed, but sandbox prevented disk write to Downloads
+            let timestamp = chrono::Utc::now().format("%Y%m%d_%H%M%S");
+            let filename = format!("Syncify_Backup_{}.json", timestamp);
+            let default_dir = dirs::download_dir().unwrap();
+            let default_path = default_dir.join(filename);
+            let validated = validate_safe_backup_export_path_with_bases(
+                &default_path,
+                &get_allowed_backup_export_directories(),
+            );
+            assert!(
+                validated.is_ok(),
+                "Default path must pass safe validation: {:?}",
+                validated.err()
+            );
+        }
+        Err(e) => panic!("Unexpected error on default export: {}", e),
+    }
+}
+
+// =========================================================================
+// 4. VERIFY ALLOWED DIRECTORIES DISCOVERY CONTRACT
+// =========================================================================

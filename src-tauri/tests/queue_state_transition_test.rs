@@ -96,6 +96,56 @@ async fn in_flight_cancellation_is_not_overwritten_by_completion() {
     );
 }
 
+/// Una fila que el worker sigue poseyendo sí se promueve, y no se duplica el
+/// registro en `downloads` cuando la promoción gana exactamente una vez.
+#[tokio::test]
+async fn owned_row_is_promoted_once() {
+    let dir = TempDir::new().unwrap();
+    let pool = migrated_pool(&dir, "promote_once.db").await;
+
+    sqlx::query("INSERT INTO services (id, name) VALUES (1, 'qobuz') ON CONFLICT(id) DO NOTHING")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let track_id: i64 = sqlx::query_scalar(
+        "INSERT INTO tracks (title, duration_ms, isrc) VALUES ('Owned Row', 200000, 'USAAA2000002') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let queue_id: i64 = sqlx::query_scalar(
+        "INSERT INTO download_queue (track_id, status, progress_percent) VALUES (?, 'downloading', 90.0) RETURNING id",
+    )
+    .bind(track_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let worker = DownloadWorker::new(pool.clone(), DownloadWorkerState::new(1));
+    let res = DownloadResult {
+        file_path: dir
+            .path()
+            .join("owned_row.flac")
+            .to_string_lossy()
+            .to_string(),
+        title: "Owned Row".to_string(),
+        service: "qobuz".to_string(),
+        ..Default::default()
+    };
+    worker.mark_complete(queue_id, &res).await;
+
+    assert_eq!(status_of(&pool, queue_id).await, "complete");
+    let ledger_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM downloads WHERE track_id = ?")
+        .bind(track_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        ledger_rows, 1,
+        "una pista completa genera un registro único"
+    );
+}
+
 /// El rechazo de la cuenta primaria persiste aunque una hermana complete la pista.
 #[tokio::test]
 async fn sibling_success_persists_rejected_primary_account() {

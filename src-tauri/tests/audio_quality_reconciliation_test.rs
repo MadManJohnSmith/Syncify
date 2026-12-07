@@ -1,13 +1,25 @@
-//! TASK-72: Audio Quality Reconciliation en base de datos.
+//! TASK-72: Audio Quality Reconciliation and Real Disk Quality Tracking Tests
 //!
-//! Tras una descarga, `mark_complete` reconcilia la calidad prometida con la
-//! que hay realmente en disco (STREAMINFO del FLAC):
-//! 1. Shortfall: se pidió Hi-Res pero el fichero es 16-bit/44.1kHz; `tracks`,
-//!    `downloads` y `download_queue` registran la calidad real y el fallback.
-//! 2. Promoción: el fichero es 24-bit/96kHz; `tracks.audio_quality` sube a `hires`.
+//! Tests:
+//! 1. Physical inspection of FLAC headers via `inspect_physical_audio_file`:
+//!    - Standard CD quality (16-bit / 44.1kHz) -> AudioTier::Lossless
+//!    - Hi-Res quality (24-bit / 96kHz) -> AudioTier::HiRes
+//!    - Hi-Res quality (24-bit / 44.1kHz) -> AudioTier::HiRes
+//!    - Hi-Res quality (16-bit / 96kHz) -> AudioTier::HiRes
+//! 2. DownloadOrchestrator physical quality reconciliation:
+//!    - Shortfall detection: Hi-Res requested, but physical file verified as 16-bit/44.1kHz CD quality
+//!      -> Sets QualityDecisionKind::CompletedWithQualityShortfall, quality_fallback_used = true.
+//!    - Exact Hi-Res: Hi-Res requested and verified 24-bit/96kHz on disk
+//!      -> Sets QualityDecisionKind::CompletedExactQuality, quality_fallback_used = false.
+//! 3. Worker mark_complete end-to-end database synchronization:
+//!    - Shortfall scenario: Updates `tracks.audio_quality` to 'lossless' based on true disk reality,
+//!      records exact bit_depth (16) and sample_rate (44100) in `downloads`, and flags `CompletedWithQualityShortfall`.
+//!    - Hi-Res promotion scenario: Updates `tracks.audio_quality` to 'hires', records 24-bit/96kHz in `downloads`.
 
 use sqlx::sqlite::SqlitePoolOptions;
 use std::path::Path;
+use syncify_core_domain::quality::AudioTier;
+use syncify_tauri_lib::download::audio_inspector::inspect_physical_audio_file;
 use syncify_tauri_lib::download::progress::DownloadResult;
 use syncify_tauri_lib::worker::{DownloadWorker, DownloadWorkerState};
 use tempfile::TempDir;
@@ -50,6 +62,36 @@ fn create_synthetic_flac(path: &Path, bit_depth: u8, sample_rate: u32, channels:
     data.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]); // user comment count 0
 
     std::fs::write(path, data).expect("Failed to write synthetic FLAC");
+}
+
+#[test]
+fn test_physical_flac_header_parsing_lossless_cd() {
+    let dir = TempDir::new().unwrap();
+    let flac_path = dir.path().join("cd_quality.flac");
+    create_synthetic_flac(&flac_path, 16, 44100, 2);
+
+    let info = inspect_physical_audio_file(&flac_path).expect("Must parse CD quality FLAC");
+    assert_eq!(info.format, "FLAC");
+    assert_eq!(info.bit_depth, 16);
+    assert_eq!(info.sample_rate, 44100);
+    assert_eq!(info.channels, 2);
+    assert_eq!(info.classify_tier(), AudioTier::Lossless);
+    assert_eq!(info.quality_string(), "FLAC 16-bit / 44.1kHz");
+}
+
+#[test]
+fn test_physical_flac_header_parsing_hires_24_96() {
+    let dir = TempDir::new().unwrap();
+    let flac_path = dir.path().join("hires_96.flac");
+    create_synthetic_flac(&flac_path, 24, 96000, 2);
+
+    let info = inspect_physical_audio_file(&flac_path).expect("Must parse 24/96 HiRes FLAC");
+    assert_eq!(info.format, "FLAC");
+    assert_eq!(info.bit_depth, 24);
+    assert_eq!(info.sample_rate, 96000);
+    assert_eq!(info.channels, 2);
+    assert_eq!(info.classify_tier(), AudioTier::HiRes);
+    assert_eq!(info.quality_string(), "FLAC 24-bit / 96.0kHz");
 }
 
 #[tokio::test]

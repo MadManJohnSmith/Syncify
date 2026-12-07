@@ -5461,6 +5461,14 @@ mod ly07_deletion_mark_pipeline_tests {
         assert!(lyrics_format_mark_blocks(&db, 7, "plain").await);
         assert!(lyrics_total_mark_blocks(&db, 7).await);
     }
+
+    #[tokio::test]
+    async fn mark_consult_fails_closed_without_the_schema() {
+        let db = fixture_with_tracks().await;
+        // No marks tables: a broken consult must never bypass LY-12b.
+        assert!(lyrics_total_mark_blocks(&db, 7).await);
+        assert!(lyrics_format_mark_blocks(&db, 7, "lrc").await);
+    }
 }
 
 #[cfg(test)]
@@ -5573,6 +5581,31 @@ mod flac_static_cover_tests {
         assert_eq!(server.requests.load(Ordering::SeqCst), 2, "503 + reintento");
         let sidecar = staging.path().join("cover.jpg");
         assert_eq!(std::fs::read(&sidecar).unwrap(), SYNTHETIC_COVER);
+    }
+
+    /// Fetch agotado con embed_artwork activo: el helper falla con error
+    /// reintentable y NO escribe el FLAC. Antes del arreglo seguía adelante
+    /// con `warn!` y el gate acababa de cuarentena el fichero sin portada.
+    #[tokio::test]
+    async fn exhausted_fetch_with_embed_required_fails_before_writing() {
+        let server = start_planned_server(vec![503, 503], b"").await;
+        let staging = tempfile::TempDir::new().unwrap();
+        let error = fetch_from(&server, &staging, true)
+            .await
+            .expect_err("con embed_artwork el fetch agotado debe abortar");
+        assert!(
+            error.starts_with("SourceUnavailable:"),
+            "el prefijo clasifica el fallo como reintentable: {error}"
+        );
+        assert_eq!(
+            server.requests.load(Ordering::SeqCst),
+            2,
+            "intento + reintento"
+        );
+        assert!(
+            !staging.path().join("cover.jpg").exists(),
+            "sin portada no debe quedar sidecar escrito"
+        );
     }
 
     /// #609: con embed_artwork activo, un fetch agotado aborta el pipeline

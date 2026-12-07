@@ -20,10 +20,73 @@ function estimateFixture(total: number) {
     };
 }
 
+const accountsFixture = [
+    {
+        id: 7,
+        service_id: 1,
+        service_name: 'qobuz',
+        display_name: 'Studio Account',
+        email: 'studio@example.com',
+        is_active: true,
+        last_synced: null,
+        created_at: null,
+    },
+];
+
 describe('DownloadFavoritesModal — job creator (D08, #120)', () => {
     beforeEach(() => {
         resetMocks();
         vi.clearAllMocks();
+    });
+
+    it('sends source, destination, account override, quality, type and limit', async () => {
+        const invokeCalls: { cmd: string; args: any }[] = [];
+        mockInvoke((cmd, args) => {
+            invokeCalls.push({ cmd, args });
+            if (cmd === 'get_accounts') return accountsFixture;
+            if (cmd === 'estimate_download_job') return estimateFixture(25);
+            // Never resolves: the modal must not wait for it.
+            if (cmd === 'create_download_job') return new Promise(() => {});
+            return null;
+        });
+
+        const wrapper = mount(DownloadFavoritesModal, {
+            props: { modelValue: true },
+        });
+        await flushPromises();
+
+        await wrapper.find('[data-testid="job-source"]').setValue('qobuz');
+        await wrapper.find('[data-testid="job-destination"]').setValue('qobuz');
+        await flushPromises();
+        await wrapper.find('[data-testid="job-account"]').setValue('7');
+        await wrapper.find('[data-testid="job-type"]').setValue('albums');
+        const hires = wrapper.findAll('button').find(b => b.text().includes('Hi-Res FLAC'));
+        await hires!.trigger('click');
+        const limit25 = wrapper.findAll('button').find(b => b.text().includes('Quick'));
+        await limit25!.trigger('click');
+
+        await wrapper.find('[data-testid="job-submit"]').trigger('click');
+        await flushPromises();
+
+        const expectedRequest = {
+            kind: 'favorites',
+            sourceService: 'qobuz',
+            destinationService: 'qobuz',
+            preferredAccountId: 7,
+            qualityPreference: 'hires',
+            priority: 60,
+            allowFallback: true,
+            limit: 25,
+            filter: { itemType: 'albums' },
+        };
+
+        const estimateCall = invokeCalls.find(c => c.cmd === 'estimate_download_job');
+        expect(estimateCall).toBeDefined();
+        expect(estimateCall?.args).toEqual({ request: expectedRequest });
+
+        const createCall = invokeCalls.find(c => c.cmd === 'create_download_job');
+        expect(createCall).toBeDefined();
+        expect(createCall?.args).toEqual({ request: expectedRequest });
     });
 
     it('creates at exactly 1.000 tracks without confirmation and closes immediately', async () => {
@@ -85,6 +148,27 @@ describe('DownloadFavoritesModal — job creator (D08, #120)', () => {
 
         expect(invokeCalls.some(c => c.cmd === 'create_download_job')).toBe(true);
         expect(wrapper.emitted('update:modelValue')?.[0]).toEqual([false]);
+    });
+
+    it('keeps the modal open when the estimate has no candidates', async () => {
+        const invokeCalls: { cmd: string; args: any }[] = [];
+        mockInvoke((cmd, args) => {
+            invokeCalls.push({ cmd, args });
+            if (cmd === 'estimate_download_job') return estimateFixture(0);
+            return null;
+        });
+
+        const wrapper = mount(DownloadFavoritesModal, {
+            props: { modelValue: true },
+        });
+        await flushPromises();
+
+        await wrapper.find('[data-testid="job-submit"]').trigger('click');
+        await flushPromises();
+
+        expect(wrapper.text()).toContain('No tracks match these criteria');
+        expect(wrapper.emitted('update:modelValue')).toBeUndefined();
+        expect(invokeCalls.some(c => c.cmd === 'create_download_job')).toBe(false);
     });
 
     it('shows the estimate error and stays open when the backend rejects', async () => {

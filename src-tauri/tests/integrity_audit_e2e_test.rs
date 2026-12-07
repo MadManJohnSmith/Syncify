@@ -37,6 +37,48 @@ fn create_temp_test_dir(prefix: &str) -> std::path::PathBuf {
 }
 
 #[tokio::test]
+async fn test_integrity_audit_clean_database_passes() {
+    let db = create_test_db().await;
+    let temp_dir = create_temp_test_dir("syncify_audit_clean");
+    let flac_path = temp_dir.join("valid_track.flac");
+
+    let mut valid_flac_data = Vec::new();
+    valid_flac_data.extend_from_slice(b"fLaC");
+    valid_flac_data.extend_from_slice(&[0x80, 0x00, 0x00, 0x22]); // STREAMINFO header
+    valid_flac_data.resize(42, 0);
+    fs::write(&flac_path, &valid_flac_data).unwrap();
+
+    let track_id: i64 =
+        sqlx::query_scalar("INSERT INTO tracks (title) VALUES ('Valid FLAC Track') RETURNING id")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+
+    sqlx::query("INSERT INTO downloads (track_id, source_service_id, file_path, file_format) VALUES (?, 3, ?, 'FLAC')")
+        .bind(track_id)
+        .bind(flac_path.to_string_lossy().to_string())
+        .execute(&db)
+        .await
+        .unwrap();
+
+    // Invoke production integrity audit
+    let report = perform_run_integrity_audit(&db, Some(temp_dir.to_string_lossy().to_string()))
+        .await
+        .expect("perform_run_integrity_audit must succeed");
+
+    assert!(
+        report.is_healthy,
+        "Audit must report healthy for valid file and database state"
+    );
+    assert_eq!(report.total_tracks_scanned, 1);
+    assert_eq!(report.verified_files, 1);
+    assert!(report.missing_files.is_empty());
+    assert!(report.corrupt_or_zero_byte_files.is_empty());
+
+    let _ = fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
 async fn test_integrity_audit_missing_physical_file_detected() {
     let db = create_test_db().await;
 

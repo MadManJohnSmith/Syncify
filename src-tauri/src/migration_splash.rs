@@ -212,6 +212,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_notice_says_how_many_migrations_are_pending() {
+        assert_eq!(splash_title(1), "Updating the database… 1 migration");
+        assert_eq!(splash_title(3), "Updating the database… 3 migrations");
+    }
+
+    #[test]
     fn a_missing_database_is_left_to_init_db() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let dir = tempfile::tempdir().unwrap();
@@ -221,5 +227,27 @@ mod tests {
             PremigrationReport::NothingPending
         ));
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn an_up_to_date_database_opens_no_window() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("syncify.db");
+        rt.block_on(async {
+            let options = sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(&path)
+                .create_if_missing(true);
+            sqlx::SqlitePool::connect_with(options)
+                .await
+                .unwrap()
+                .close()
+                .await;
+            db::premigrate(&path).await.unwrap();
+        });
+        assert!(matches!(
+            run_for(&rt, &path),
+            PremigrationReport::NothingPending
+        ));
     }
 }
