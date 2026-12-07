@@ -42,67 +42,91 @@ fn secondary_allowed_write_dir() -> PathBuf {
 }
 
 #[tokio::test]
-async fn test_path_traversal_sequences_rejected() {
+async fn test_rejected_paths_explain_why() {
     let download_dir = secondary_allowed_write_dir();
     let doc_dir = resolve_writable_documents_test_dir();
 
-    // Traversal using .. components toward sensitive targets (/etc/, ~/.bashrc, ~/.ssh/)
-    let traversal_cases = [
-        // STRING crudo (superficie real de IPC), sin prefijo verbatim: sobre
-        // `\\?\` el parseo de components() no clasifica los `..` como
-        // ParentDir y el pre-check de traversal del validador no los ve.
-        format!("{}/../.bashrc", render_ipc_string(&download_dir)),
-        format!("{}/../../etc/passwd.txt", render_ipc_string(&download_dir)),
-        format!(
-            "{}/../.ssh/authorized_keys",
-            render_ipc_string(&download_dir)
+    let sandbox_errors: &[&str] = &["sandbox violation", "Acceso denegado"];
+    let relative_errors: &[&str] = &["absoluta"];
+    // (ruta, contenido, mensajes de error aceptables)
+    let cases: Vec<(String, &str, &[&str])> = vec![
+        // Traversal usando componentes .. hacia objetivos sensibles
+        // (/etc/, ~/.bashrc, ~/.ssh/). STRING crudo (superficie real de IPC), sin
+        // prefijo verbatim: sobre `\\?\` el parseo de components() no clasifica
+        // los `..` como ParentDir y el pre-check de traversal no los ve.
+        (
+            format!("{}/../.bashrc", render_ipc_string(&download_dir)),
+            "malicious_payload",
+            sandbox_errors,
         ),
-        format!("{}/sub/../../.profile", render_ipc_string(&download_dir)),
-        // STRING crudo (superficie real de IPC), sin prefijo verbatim: sobre
-        // `\\?\` el parseo de components() no clasifica los `..` como
-        // ParentDir y el pre-check de traversal del validador no los ve.
-        format!("{}/../../../etc/shadow.log", render_ipc_string(&doc_dir)),
-        format!("{}/../.bashrc", render_ipc_string(&doc_dir)),
-        format!("{}/../.ssh/id_rsa.txt", render_ipc_string(&doc_dir)),
-        "/etc/passwd".to_string(),
-        "/etc/cron.d/malicious.txt".to_string(),
-        "/var/log/audit.log".to_string(),
+        (
+            format!("{}/../../etc/passwd.txt", render_ipc_string(&download_dir)),
+            "malicious_payload",
+            sandbox_errors,
+        ),
+        (
+            format!(
+                "{}/../.ssh/authorized_keys",
+                render_ipc_string(&download_dir)
+            ),
+            "malicious_payload",
+            sandbox_errors,
+        ),
+        (
+            format!("{}/sub/../../.profile", render_ipc_string(&download_dir)),
+            "malicious_payload",
+            sandbox_errors,
+        ),
+        (
+            format!("{}/../../../etc/shadow.log", render_ipc_string(&doc_dir)),
+            "malicious_payload",
+            sandbox_errors,
+        ),
+        (
+            format!("{}/../.bashrc", render_ipc_string(&doc_dir)),
+            "malicious_payload",
+            sandbox_errors,
+        ),
+        (
+            format!("{}/../.ssh/id_rsa.txt", render_ipc_string(&doc_dir)),
+            "malicious_payload",
+            sandbox_errors,
+        ),
+        (
+            "/etc/passwd".to_string(),
+            "malicious_payload",
+            sandbox_errors,
+        ),
+        (
+            "/etc/cron.d/malicious.txt".to_string(),
+            "malicious_payload",
+            sandbox_errors,
+        ),
+        (
+            "/var/log/audit.log".to_string(),
+            "malicious_payload",
+            sandbox_errors,
+        ),
+        // Rutas relativas: deben rechazarse por no ser absolutas.
+        ("export.txt".to_string(), "some text", relative_errors),
+        ("./export.json".to_string(), "some text", relative_errors),
+        ("../export.csv".to_string(), "some text", relative_errors),
+        (
+            "subdir/export.m3u".to_string(),
+            "some text",
+            relative_errors,
+        ),
     ];
 
-    for path in traversal_cases {
-        let result = write_text_file(path.clone(), "malicious_payload".to_string()).await;
-        assert!(
-            result.is_err(),
-            "Path traversal attempt must be rejected for path: {}",
-            path
-        );
+    for (path, content, expected_messages) in cases {
+        let result = write_text_file(path.clone(), content.to_string()).await;
+        assert!(result.is_err(), "Path must be rejected: {}", path);
         let err = result.unwrap_err();
         assert!(
-            err.contains("sandbox violation") || err.contains("Acceso denegado"),
-            "Error message for {} must indicate sandbox violation or access denied, got: {}",
+            expected_messages.iter().any(|msg| err.contains(msg)),
+            "Error message for {} must contain one of {:?}, got: {}",
             path,
-            err
-        );
-    }
-}
-
-#[tokio::test]
-async fn test_relative_paths_rejected() {
-    let relative_cases = [
-        "export.txt".to_string(),
-        "./export.json".to_string(),
-        "../export.csv".to_string(),
-        "subdir/export.m3u".to_string(),
-    ];
-
-    for path in relative_cases {
-        let result = write_text_file(path.clone(), "some text".to_string()).await;
-        assert!(result.is_err(), "Relative path must be rejected: {}", path);
-        let err = result.unwrap_err();
-        assert!(
-            err.contains("absoluta"),
-            "Error should mention absolute path requirement for {}, got: {}",
-            path,
+            expected_messages,
             err
         );
     }
@@ -154,23 +178,30 @@ async fn test_dangerous_extensions_rejected_in_allowed_directories() {
 
 #[tokio::test]
 async fn test_empty_path_or_content_rejected() {
-    assert!(
+    assert_eq!(
         write_text_file("".to_string(), "hello".to_string())
             .await
-            .is_err(),
+            .unwrap_err(),
+        "La ruta de destino está vacía",
         "Empty path must be rejected"
     );
-    assert!(
+    assert_eq!(
         write_text_file("   ".to_string(), "hello".to_string())
             .await
-            .is_err(),
+            .unwrap_err(),
+        "La ruta de destino está vacía",
         "Whitespace-only path must be rejected"
     );
 
     let doc_dir = resolve_writable_documents_test_dir();
     let valid_path = doc_dir.join("empty_test.txt").to_string_lossy().to_string();
-    let res_empty_content = write_text_file(valid_path, "".to_string()).await;
-    assert!(res_empty_content.is_err(), "Empty content must be rejected");
+    assert_eq!(
+        write_text_file(valid_path, "".to_string())
+            .await
+            .unwrap_err(),
+        "Contenido vacío: nada que exportar",
+        "Empty content must be rejected"
+    );
 }
 
 #[tokio::test]

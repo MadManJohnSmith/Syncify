@@ -269,16 +269,19 @@ async fn la_cola_y_los_modos_sobreviven_al_reinicio() {
 #[tokio::test]
 async fn encolar_rechaza_tracks_inexistentes_y_vacios() {
     let pool = memory_pool().await;
-    assert!(
-        perform_enqueue(&pool, &[], false).await.is_err(),
+    assert_eq!(
+        perform_enqueue(&pool, &[], false).await.unwrap_err(),
+        "track_ids vacío: se esperaba al menos un track",
         "lista vacía"
     );
+    let fantasma = perform_enqueue(&pool, &[999_999], false).await.unwrap_err();
     assert!(
-        perform_enqueue(&pool, &[999_999], false).await.is_err(),
-        "track fantasma"
+        fantasma.contains("FOREIGN KEY constraint failed"),
+        "track fantasma: {fantasma}"
     );
-    assert!(
-        perform_enqueue(&pool, &[-1], false).await.is_err(),
+    assert_eq!(
+        perform_enqueue(&pool, &[-1], false).await.unwrap_err(),
+        "track_id inválido en [-1]",
         "track_id inválido"
     );
     let snap = perform_get_playback_queue(&pool)

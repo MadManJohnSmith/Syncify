@@ -17,31 +17,58 @@ use syncify_tauri_lib::services::animated_cover::{
 };
 
 #[test]
-fn test_rejects_insecure_url_schemes() {
-    let insecure_urls = [
-        "file:///etc/passwd",
-        "file:///C:/Windows/System32/drivers/etc/hosts",
-        "http://video-ssl.itunes.apple.com/master.m3u8",
-        "http://a1.mzstatic.com/video/master.m3u8",
-        "concat:file1|file2",
-        "gopher://video-ssl.itunes.apple.com/",
-        "ftp://video-ssl.itunes.apple.com/master.m3u8",
-        "data:text/plain;base64,SGVsbG8sIFdvcmxkIQ==",
-        "tcp://127.0.0.1:8080",
+fn test_rejects_insecure_schemes_unauthorized_domains_and_spoofs() {
+    // (url, mensajes de error aceptables: cualquiera de ellos explica el rechazo)
+    let scheme_errors: &[&str] = &["Insecure URL scheme", "Invalid stream URL format"];
+    let host_errors: &[&str] = &["Unauthorized stream host"];
+    let rejected: [(&str, &[&str]); 20] = [
+        ("file:///etc/passwd", scheme_errors),
+        (
+            "file:///C:/Windows/System32/drivers/etc/hosts",
+            scheme_errors,
+        ),
+        (
+            "http://video-ssl.itunes.apple.com/master.m3u8",
+            scheme_errors,
+        ),
+        ("http://a1.mzstatic.com/video/master.m3u8", scheme_errors),
+        ("concat:file1|file2", scheme_errors),
+        ("gopher://video-ssl.itunes.apple.com/", scheme_errors),
+        (
+            "ftp://video-ssl.itunes.apple.com/master.m3u8",
+            scheme_errors,
+        ),
+        ("data:text/plain;base64,SGVsbG8sIFdvcmxkIQ==", scheme_errors),
+        ("tcp://127.0.0.1:8080", scheme_errors),
+        ("https://evil.com/master.m3u8", host_errors),
+        (
+            "https://attacker.apple.com.evil.com/video/master.m3u8",
+            host_errors,
+        ),
+        ("https://apple.com.attacker.com/video.m3u8", host_errors),
+        ("https://evilapple.com/video.m3u8", host_errors),
+        ("https://not-apple.com/video.m3u8", host_errors),
+        ("https://mzstatic.com.attacker.com/master.m3u8", host_errors),
+        ("https://fake-mzstatic.com/master.m3u8", host_errors),
+        ("https://192.168.1.100/master.m3u8", host_errors),
+        ("https://10.0.0.1/video.m3u8", host_errors),
+        ("https://169.254.169.254/latest/meta-data/", host_errors),
+        ("https://8.8.8.8/video.m3u8", host_errors),
     ];
 
-    for raw_url in insecure_urls {
+    for (raw_url, expected_messages) in rejected {
         let result = validate_hls_stream_url(raw_url);
         assert!(
             result.is_err(),
-            "Expected insecure scheme to be rejected: '{}', got {:?}",
+            "Expected URL to be rejected: '{}', got {:?}",
             raw_url,
             result
         );
         let err = result.unwrap_err();
         assert!(
-            err.contains("Insecure URL scheme") || err.contains("Invalid stream URL format"),
-            "Error message should clearly report scheme or parse failure: '{}' for '{}'",
+            expected_messages.iter().any(|msg| err.contains(msg)),
+            "Error message should report one of {:?}: '{}' for '{}'",
+            expected_messages,
             err,
             raw_url
         );
@@ -49,41 +76,7 @@ fn test_rejects_insecure_url_schemes() {
 }
 
 #[test]
-fn test_rejects_unauthorized_domains_and_spoofs() {
-    let unauthorized_urls = [
-        "https://evil.com/master.m3u8",
-        "https://attacker.apple.com.evil.com/video/master.m3u8",
-        "https://apple.com.attacker.com/video.m3u8",
-        "https://evilapple.com/video.m3u8",
-        "https://not-apple.com/video.m3u8",
-        "https://mzstatic.com.attacker.com/master.m3u8",
-        "https://fake-mzstatic.com/master.m3u8",
-        "https://192.168.1.100/master.m3u8",
-        "https://10.0.0.1/video.m3u8",
-        "https://169.254.169.254/latest/meta-data/",
-        "https://8.8.8.8/video.m3u8",
-    ];
-
-    for raw_url in unauthorized_urls {
-        let result = validate_hls_stream_url(raw_url);
-        assert!(
-            result.is_err(),
-            "Expected unauthorized domain to be rejected: '{}', got {:?}",
-            raw_url,
-            result
-        );
-        let err = result.unwrap_err();
-        assert!(
-            err.contains("Unauthorized stream host"),
-            "Error message should mention unauthorized stream host: '{}' for '{}'",
-            err,
-            raw_url
-        );
-    }
-}
-
-#[test]
-fn test_accepts_legitimate_apple_music_and_mzstatic_urls() {
+fn test_accepts_legitimate_apple_mzstatic_and_tidal_urls() {
     let legitimate_urls = [
         "https://video-ssl.itunes.apple.com/apple-assets-us-std-000001/video/master.m3u8",
         "https://itunes.apple.com/lookup?id=123456",
@@ -97,6 +90,11 @@ fn test_accepts_legitimate_apple_music_and_mzstatic_urls() {
         "https://VIDEO-SSL.ITUNES.APPLE.COM/apple-assets/master.m3u8",
         "https://A1.MzStatic.COM/motion/master.m3u8",
         "https://Music.Apple.Com/video.m3u8",
+        // Tidal fallback
+        "https://resources.tidal.com/videos/d5/e4/8f/de/b33c400aa632b1e667731cd4/640x640.mp4",
+        "https://resources.tidal.com/videos/d5/e4/8f/de/b33c400aa632b1e667731cd4/1280x1280.mp4",
+        "https://resources.tidal.com/videos/d5/e4/8f/de/b33c400aa632b1e667731cd4/origin.mp4",
+        "https://RESOURCES.TIDAL.COM/videos/d5/e4/8f/de/b33c400aa632b1e667731cd4/640x640.mp4",
     ];
 
     for raw_url in legitimate_urls {
@@ -108,7 +106,7 @@ fn test_accepts_legitimate_apple_music_and_mzstatic_urls() {
             result.err()
         );
         let parsed = result.unwrap();
-        assert_eq!(parsed.scheme(), "https");
+        assert_eq!(parsed.scheme(), "https", "url: {raw_url}");
     }
 }
 
@@ -230,27 +228,6 @@ fn test_ffmpeg_arguments_include_protocol_whitelist_before_input() {
 // ═══════════════════════════════════════════════════════
 // TIDAL FALLBACK (fuente secundaria)
 // ═══════════════════════════════════════════════════════
-
-#[test]
-fn test_accepts_legitimate_tidal_motion_cover_urls() {
-    let legitimate_urls = [
-        "https://resources.tidal.com/videos/d5/e4/8f/de/b33c400aa632b1e667731cd4/640x640.mp4",
-        "https://resources.tidal.com/videos/d5/e4/8f/de/b33c400aa632b1e667731cd4/1280x1280.mp4",
-        "https://resources.tidal.com/videos/d5/e4/8f/de/b33c400aa632b1e667731cd4/origin.mp4",
-        // Case-insensitivity
-        "https://RESOURCES.TIDAL.COM/videos/d5/e4/8f/de/b33c400aa632b1e667731cd4/640x640.mp4",
-    ];
-
-    for raw_url in legitimate_urls {
-        let result = validate_hls_stream_url(raw_url);
-        assert!(
-            result.is_ok(),
-            "Expected legitimate Tidal URL to be accepted: '{}', got error: {:?}",
-            raw_url,
-            result.err()
-        );
-    }
-}
 
 #[test]
 fn test_tidal_video_cover_url_builds_verified_pattern() {

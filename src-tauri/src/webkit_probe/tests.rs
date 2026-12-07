@@ -456,89 +456,98 @@ fn policy_input<'a>(
 }
 
 #[test]
-fn wk04_override_outranks_the_stored_preference_in_both_directions() {
+fn wk04_override_negative_probe_and_incomplete_fingerprint_decide_the_route() {
     let ledger = AttemptLedger::default();
-    let forced = decide(&policy_input(
-        Some(CompositionMode::Accelerated),
-        CompositionMode::Compatible,
-        ProbeOutcome::Unsupported,
-        false,
-        "fp-a",
-        &ledger,
-    ));
-    assert_eq!(forced.route, RenderingRoute::Accelerated);
-    assert_eq!(forced.reason, "override-accelerated");
-
-    // Un override a Auto es un acto explícito de este arranque: manda sobre la
-    // preferencia persistida y vuelve a consultar la sonda.
-    let auto = decide(&policy_input(
-        Some(CompositionMode::Auto),
-        CompositionMode::Compatible,
-        ProbeOutcome::Supported,
-        true,
-        "fp-a",
-        &ledger,
-    ));
-    assert_eq!(auto.route, RenderingRoute::Accelerated);
-    assert_eq!(auto.reason, "probe-supported");
-
-    let stored = decide(&policy_input(
-        None,
-        CompositionMode::Accelerated,
-        ProbeOutcome::Unsupported,
-        false,
-        "fp-a",
-        &ledger,
-    ));
-    assert_eq!(stored.route, RenderingRoute::Accelerated);
-    assert_eq!(stored.reason, "preference-accelerated");
-}
-
-#[test]
-fn wk04_negative_incomplete_or_skipped_probe_falls_back_to_compatible() {
-    let ledger = AttemptLedger::default();
-    for probe in [
-        ProbeOutcome::Unsupported,
-        ProbeOutcome::Inconclusive,
-        ProbeOutcome::Skipped,
-    ] {
-        let decision = decide(&policy_input(
+    // (override, preferencia, sonda, fingerprint completo, modo, ruta, reason)
+    let cases = [
+        (
+            Some(CompositionMode::Accelerated),
+            CompositionMode::Compatible,
+            ProbeOutcome::Unsupported,
+            false,
+            CompositionMode::Accelerated,
+            RenderingRoute::Accelerated,
+            "override-accelerated",
+        ),
+        // Un override a Auto es un acto explícito de este arranque: manda sobre la
+        // preferencia persistida y vuelve a consultar la sonda.
+        (
+            Some(CompositionMode::Auto),
+            CompositionMode::Compatible,
+            ProbeOutcome::Supported,
+            true,
+            CompositionMode::Auto,
+            RenderingRoute::Accelerated,
+            "probe-supported",
+        ),
+        (
+            None,
+            CompositionMode::Accelerated,
+            ProbeOutcome::Unsupported,
+            false,
+            CompositionMode::Accelerated,
+            RenderingRoute::Accelerated,
+            "preference-accelerated",
+        ),
+        (
             None,
             CompositionMode::Auto,
-            probe,
+            ProbeOutcome::Unsupported,
             true,
+            CompositionMode::Auto,
+            RenderingRoute::Compatible,
+            "probe-unsupported",
+        ),
+        (
+            None,
+            CompositionMode::Auto,
+            ProbeOutcome::Inconclusive,
+            true,
+            CompositionMode::Auto,
+            RenderingRoute::Compatible,
+            "probe-inconclusive",
+        ),
+        (
+            None,
+            CompositionMode::Auto,
+            ProbeOutcome::Skipped,
+            true,
+            CompositionMode::Auto,
+            RenderingRoute::Compatible,
+            "probe-skipped",
+        ),
+        (
+            None,
+            CompositionMode::Auto,
+            ProbeOutcome::Supported,
+            false,
+            CompositionMode::Auto,
+            RenderingRoute::Compatible,
+            "fingerprint-incomplete",
+        ),
+        (
+            None,
+            CompositionMode::Auto,
+            ProbeOutcome::Supported,
+            true,
+            CompositionMode::Auto,
+            RenderingRoute::Accelerated,
+            "probe-supported",
+        ),
+    ];
+    for (override_mode, preference, probe, fingerprint_complete, mode, route, reason) in cases {
+        let decision = decide(&policy_input(
+            override_mode,
+            preference,
+            probe,
+            fingerprint_complete,
             "fp-a",
             &ledger,
         ));
-        assert_eq!(decision.mode, CompositionMode::Auto);
-        assert_eq!(
-            decision.route,
-            RenderingRoute::Compatible,
-            "sonda {probe:?}"
-        );
+        assert_eq!(decision.mode, mode, "sonda {probe:?}");
+        assert_eq!(decision.route, route, "sonda {probe:?}");
+        assert_eq!(decision.reason, reason, "sonda {probe:?}");
     }
-
-    let incomplete = decide(&policy_input(
-        None,
-        CompositionMode::Auto,
-        ProbeOutcome::Supported,
-        false,
-        "fp-a",
-        &ledger,
-    ));
-    assert_eq!(incomplete.route, RenderingRoute::Compatible);
-    assert_eq!(incomplete.reason, "fingerprint-incomplete");
-
-    let positive = decide(&policy_input(
-        None,
-        CompositionMode::Auto,
-        ProbeOutcome::Supported,
-        true,
-        "fp-a",
-        &ledger,
-    ));
-    assert_eq!(positive.route, RenderingRoute::Accelerated);
-    assert_eq!(positive.reason, "probe-supported");
 }
 
 #[test]

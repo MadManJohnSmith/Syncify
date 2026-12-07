@@ -150,6 +150,35 @@ fn test_sidecar_zero_byte_guard_detects_and_regenerates() {
         let frames = validate_animated_webp_bytes(&contents).expect("Must be valid animated WebP");
         assert_eq!(frames, 6, "Must retain original frame count");
     }
+
+    // Caso multi-disco: sidecars 0-byte en Disc 1 y en la raíz del álbum, y la
+    // reparación de Disc 1 se propaga al directorio del álbum.
+    let multidisc_dir = tempdir().unwrap();
+    let album_root = multidisc_dir.path().join("Double_Album");
+    let disc1_dir = album_root.join("Disc 1");
+    std::fs::create_dir_all(&disc1_dir).unwrap();
+
+    let disc1_flac = disc1_dir.join("01 - Track 1.flac");
+    create_synthetic_flac(&disc1_flac);
+    let disc_art = create_synthetic_animated_webp(300, 300, 5);
+    attach_flac_cover_front(&disc1_flac, &disc_art);
+
+    let disc1_cover = disc1_dir.join("cover.webp");
+    std::fs::write(&disc1_cover, b"").unwrap();
+    let root_cover = album_root.join("cover.webp");
+    std::fs::write(&root_cover, b"").unwrap();
+
+    let repaired = ensure_flac_sidecars_intact(&disc1_flac, &disc1_dir).unwrap();
+    assert!(
+        repaired.contains(&disc1_cover),
+        "Disc 1 cover.webp must be repaired"
+    );
+    assert!(
+        repaired.contains(&root_cover),
+        "Album root cover.webp must be repaired via multi-disc propagation"
+    );
+    assert!(std::fs::metadata(&disc1_cover).unwrap().len() > 0);
+    assert!(std::fs::metadata(&root_cover).unwrap().len() > 0);
 }
 
 #[test]
@@ -254,43 +283,6 @@ fn test_three_albums_nine_zero_byte_files_remediation() {
             .expect("Repaired file must be valid animated WebP");
         assert!(frames > 0);
     }
-}
-
-#[test]
-fn test_multidisc_sidecar_zero_byte_repair_and_root_propagation() {
-    let dir = tempdir().unwrap();
-    let album_root = dir.path().join("Double_Album");
-    let disc1_dir = album_root.join("Disc 1");
-    std::fs::create_dir_all(&disc1_dir).unwrap();
-
-    let flac_path = disc1_dir.join("01 - Track 1.flac");
-    create_synthetic_flac(&flac_path);
-
-    let art = create_synthetic_animated_webp(300, 300, 5);
-    attach_flac_cover_front(&flac_path, &art);
-
-    // Disc 1 has 0-byte sidecars
-    let disc1_cover = disc1_dir.join("cover.webp");
-    std::fs::write(&disc1_cover, b"").unwrap();
-
-    // Album root has 0-byte sidecars
-    let root_cover = album_root.join("cover.webp");
-    std::fs::write(&root_cover, b"").unwrap();
-
-    // Call ensure_flac_sidecars_intact for Disc 1
-    let repaired = ensure_flac_sidecars_intact(&flac_path, &disc1_dir).unwrap();
-
-    assert!(
-        repaired.contains(&disc1_cover),
-        "Disc 1 cover.webp must be repaired"
-    );
-    assert!(
-        repaired.contains(&root_cover),
-        "Album root cover.webp must be repaired via multi-disc propagation"
-    );
-
-    assert!(std::fs::metadata(&disc1_cover).unwrap().len() > 0);
-    assert!(std::fs::metadata(&root_cover).unwrap().len() > 0);
 }
 
 #[test]

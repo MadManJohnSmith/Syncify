@@ -5,59 +5,72 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 #[test]
-fn test_valid_callback_with_matching_state_extracts_code() {
-    let expected_state = "cryptosecure_state_token_123456789";
-    let valid_request = format!(
-        "GET /callback?code=sp_auth_code_xyz789&state={} HTTP/1.1\r\nHost: 127.0.0.1:8888\r\n\r\n",
-        expected_state
-    );
+fn test_spotify_callback_state_matrix() {
+    // (etiqueta, petición, state esperado, resultado esperado, status,
+    //  prefijo del cuerpo, texto que debe aparecer en el cuerpo)
+    let cases = [
+        (
+            "válido",
+            format!(
+                "GET /callback?code=sp_auth_code_xyz789&state={} HTTP/1.1\r\nHost: 127.0.0.1:8888\r\n\r\n",
+                "cryptosecure_state_token_123456789"
+            ),
+            "cryptosecure_state_token_123456789",
+            Ok("sp_auth_code_xyz789".to_string()),
+            200u16,
+            "HTTP/1.1 200 OK",
+            "Autenticado",
+        ),
+        (
+            "ausente",
+            "GET /callback?code=any_auth_code_received HTTP/1.1\r\nHost: 127.0.0.1:8888\r\n\r\n"
+                .to_string(),
+            "legitimate_state_token",
+            Err(SpotifyCallbackError::MissingState),
+            400,
+            "HTTP/1.1 400 Bad Request",
+            "state ausente",
+        ),
+        (
+            "inválido",
+            format!(
+                "GET /callback?code=stolen_or_forged_code&state={} HTTP/1.1\r\nHost: 127.0.0.1:8888\r\n\r\n",
+                "forged_or_stale_state_456"
+            ),
+            "legitimate_state_token_123",
+            Err(SpotifyCallbackError::InvalidState),
+            400,
+            "HTTP/1.1 400 Bad Request",
+            "state inv",
+        ),
+    ];
 
-    let result = validate_spotify_callback(&valid_request, expected_state);
-    assert_eq!(result, Ok("sp_auth_code_xyz789".to_string()));
+    for (
+        label,
+        request,
+        expected_state,
+        expected_result,
+        expected_status,
+        body_prefix,
+        body_text,
+    ) in cases
+    {
+        let result = validate_spotify_callback(&request, expected_state);
+        assert_eq!(
+            &result, &expected_result,
+            "validate_spotify_callback: {label}"
+        );
 
-    let (status, processed_result, body) =
-        process_spotify_callback_request(&valid_request, expected_state);
-    assert_eq!(status, 200);
-    assert_eq!(processed_result, Ok("sp_auth_code_xyz789".to_string()));
-    assert!(body.starts_with("HTTP/1.1 200 OK"));
-    assert!(body.contains("Autenticado"));
-}
-
-#[test]
-fn test_callback_rejected_when_state_is_missing() {
-    let expected_state = "legitimate_state_token";
-    let request_without_state =
-        "GET /callback?code=any_auth_code_received HTTP/1.1\r\nHost: 127.0.0.1:8888\r\n\r\n";
-
-    let result = validate_spotify_callback(request_without_state, expected_state);
-    assert_eq!(result, Err(SpotifyCallbackError::MissingState));
-
-    let (status, processed_result, body) =
-        process_spotify_callback_request(request_without_state, expected_state);
-    assert_eq!(status, 400);
-    assert_eq!(processed_result, Err(SpotifyCallbackError::MissingState));
-    assert!(body.starts_with("HTTP/1.1 400 Bad Request"));
-    assert!(body.contains("state ausente"));
-}
-
-#[test]
-fn test_callback_rejected_when_state_mismatches_csrf() {
-    let expected_state = "legitimate_state_token_123";
-    let attacker_state = "forged_or_stale_state_456";
-    let forged_request = format!(
-        "GET /callback?code=stolen_or_forged_code&state={} HTTP/1.1\r\nHost: 127.0.0.1:8888\r\n\r\n",
-        attacker_state
-    );
-
-    let result = validate_spotify_callback(&forged_request, expected_state);
-    assert_eq!(result, Err(SpotifyCallbackError::InvalidState));
-
-    let (status, processed_result, body) =
-        process_spotify_callback_request(&forged_request, expected_state);
-    assert_eq!(status, 400);
-    assert_eq!(processed_result, Err(SpotifyCallbackError::InvalidState));
-    assert!(body.starts_with("HTTP/1.1 400 Bad Request"));
-    assert!(body.contains("state inv"));
+        let (status, processed_result, body) =
+            process_spotify_callback_request(&request, expected_state);
+        assert_eq!(status, expected_status, "status: {label}");
+        assert_eq!(
+            &processed_result, &expected_result,
+            "process_spotify_callback_request: {label}"
+        );
+        assert!(body.starts_with(body_prefix), "{label}: {body}");
+        assert!(body.contains(body_text), "{label}: {body}");
+    }
 }
 
 #[tokio::test]

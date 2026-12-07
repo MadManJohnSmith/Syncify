@@ -98,59 +98,59 @@ async fn readable_isrcs(pool: &Pool<Sqlite>) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn an_index_hit_is_never_promoted_into_l1_or_l2() {
-    let dir = TempDir::new().expect("temp dir");
-    let isrc = "USRC1HIT0002";
-    let mbid = "bbbbbbbb-0002-0002-0002-000000000002";
-    let pool = index_pool(&dir).await;
-    seed_track(&pool, isrc).await;
-    seed_index_row(&pool, isrc, mbid, "-1 day").await;
+async fn an_index_hit_changes_neither_cache_nor_tracks() {
+    let cases = [
+        ("USRC1HIT0002", "bbbbbbbb-0002-0002-0002-000000000002"),
+        ("USRC1HIT0004", "bbbbbbbb-0004-0004-0004-000000000004"),
+    ];
+    for (isrc, mbid) in cases {
+        let dir = TempDir::new().expect("temp dir");
+        let pool = index_pool(&dir).await;
+        seed_track(&pool, isrc).await;
+        let tracks_before: Vec<(String, String)> =
+            sqlx::query_as("SELECT title, CAST(isrc AS TEXT) FROM tracks")
+                .fetch_all(&pool)
+                .await
+                .expect("read tracks before the lookup");
+        seed_index_row(&pool, isrc, mbid, "-1 day").await;
 
-    let client = MusicBrainzClient::with_db(pool.clone());
-    let first = client.lookup_by_isrc(isrc).await.expect("first lookup");
-    assert_eq!(first.expect("recording").id, mbid);
+        let client = MusicBrainzClient::with_db(pool.clone());
+        let found = client.lookup_by_isrc(isrc).await.expect("lookup");
+        assert_eq!(found.expect("recording").id, mbid, "isrc: {isrc}");
 
-    // Nothing may have been written by the read.
-    let l2_tables: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'mb_query_cache'",
-    )
-    .fetch_one(&pool)
-    .await
-    .expect("count L2 tables");
-    assert_eq!(l2_tables, 0, "the index read must not create or write L2");
-    let stale_rows: Vec<(String,)> = sqlx::query_as("SELECT isrc FROM mb_library_index")
-        .fetch_all(&pool)
+        // Una sola comprobación de que el hit no escribe nada: ni L2, ni
+        // `tracks`, ni el match preexistente del índice.
+        let l2_tables: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'mb_query_cache'",
+        )
+        .fetch_one(&pool)
         .await
-        .expect("read index rows");
-    assert_eq!(stale_rows, vec![(isrc.to_string(),)]);
-}
+        .expect("count L2 tables");
+        assert_eq!(l2_tables, 0, "the index read must not create or write L2");
 
-#[tokio::test]
-async fn an_index_hit_leaves_tracks_and_existing_matches_untouched() {
-    let dir = TempDir::new().expect("temp dir");
-    let isrc = "USRC1HIT0004";
-    let mbid = "bbbbbbbb-0004-0004-0004-000000000004";
-    let pool = index_pool(&dir).await;
-    seed_track(&pool, isrc).await;
-    let tracks_before: Vec<(String, String)> =
-        sqlx::query_as("SELECT title, CAST(isrc AS TEXT) FROM tracks")
-            .fetch_all(&pool)
-            .await
-            .expect("read tracks before the lookup");
-    seed_index_row(&pool, isrc, mbid, "-1 day").await;
+        let tracks_after: Vec<(String, String)> =
+            sqlx::query_as("SELECT title, CAST(isrc AS TEXT) FROM tracks")
+                .fetch_all(&pool)
+                .await
+                .expect("list tracks after the lookup");
+        assert_eq!(tracks_after, tracks_before, "isrc: {isrc}");
+        assert_eq!(
+            tracks_after,
+            vec![("Track".to_string(), isrc.to_string())],
+            "isrc: {isrc}"
+        );
 
-    let client = MusicBrainzClient::with_db(pool.clone());
-    let found = client.lookup_by_isrc(isrc).await.expect("lookup");
-    assert_eq!(found.expect("recording").id, mbid);
-
-    // Nothing in `tracks` may be created, updated or deleted by a hit.
-    let tracks_after: Vec<(String, String)> =
-        sqlx::query_as("SELECT title, CAST(isrc AS TEXT) FROM tracks")
-            .fetch_all(&pool)
-            .await
-            .expect("list tracks after the lookup");
-    assert_eq!(tracks_after, tracks_before);
-    assert_eq!(tracks_after, vec![("Track".to_string(), isrc.to_string())]);
+        let index_rows: Vec<(String, String)> =
+            sqlx::query_as("SELECT isrc, mbid FROM mb_library_index")
+                .fetch_all(&pool)
+                .await
+                .expect("read index rows");
+        assert_eq!(
+            index_rows,
+            vec![(isrc.to_string(), mbid.to_string())],
+            "the pre-existing match must stay intact"
+        );
+    }
 }
 
 #[tokio::test]
