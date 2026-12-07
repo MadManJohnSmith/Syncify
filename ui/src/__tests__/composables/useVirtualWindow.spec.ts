@@ -65,7 +65,7 @@ describe('useVirtualWindow — LibraryView (56 px / overscan 10 / footer 48 / th
             end: 50,   // ceil(2200/56)=40, +10
             extra: (w: ReturnType<typeof useVirtualWindow>, items: { value: Row[] }) => {
                 expect(w.offsetY.value).toBe(15 * 56);
-                expect(w.visibleItems.value.map(r => r.id)).toEqual(items.value.slice(15, 50).map(r => r.id));
+                expect((w.visibleItems.value as Row[]).map(r => r.id)).toEqual(items.value.slice(15, 50).map(r => r.id));
             },
         },
         {
