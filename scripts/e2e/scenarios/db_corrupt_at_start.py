@@ -2,6 +2,7 @@
 
 import ctypes
 import hashlib
+import shutil
 import sqlite3
 import subprocess
 import time
@@ -236,6 +237,21 @@ def _wait_corrupt_dialog_ready(session) -> tuple[str, int]:
     return log, dialog_win
 
 
+def _capture_root(session, path):
+    """Captura el Xvfb entero con ImageMagick si está instalado.
+
+    El PNG es un artefacto para quien revise el diálogo, no una comprobación: sin
+    `import` (el runner de CI no lo trae) el escenario sigue y no falla.
+    """
+    if shutil.which("import") is None:
+        return False
+    subprocess.run(
+        ["import", "-window", "root", str(path)],
+        env=session.base_env(), check=False, capture_output=True,
+    )
+    return True
+
+
 def seed(session):
     session.corrupt_size, session.corrupt_hash = _seed_corrupt_db(session.db_path)
 
@@ -250,11 +266,7 @@ def run(session, app):
     # ── Caso 1: elegir «Salir» en el diálogo ────────────────────────────
     # La app debe salir con código 0 y dejar intacta la BD dañada (sin copias).
     _, dialog_win = _wait_corrupt_dialog_ready(session)
-    subprocess.run(
-        ["import", "-window", "root",
-         str(session.config.artifacts / "corrupt-db-dialog.png")],
-        env=session.base_env(), check=False, capture_output=True,
-    )
+    _capture_root(session, session.config.artifacts / "corrupt-db-dialog.png")
     _send_keys_to_window(session._display, dialog_win, [_XK_ESCAPE])
     exit_code = session.wait_exit(timeout=15)
     quit_log = session.terminal_log.read_text(encoding="utf-8", errors="replace")
