@@ -493,4 +493,97 @@ mod tests {
         assert!(!rejected_q.is_retryable());
         assert!(rejected_q.is_terminal());
     }
+
+    #[test]
+    fn error_taxonomy_retry_policy_is_explicit() {
+        let timeout = ErrorTaxonomy::Timeout {
+            endpoint: "api".to_string(),
+            elapsed_ms: 10,
+        };
+        assert_eq!(timeout.max_attempts(), 2);
+        assert_eq!(timeout.retry_delay_sec(), 5);
+
+        let network = ErrorTaxonomy::TemporaryNetworkFailure {
+            endpoint: "api".to_string(),
+            message: "down".to_string(),
+        };
+        assert_eq!(network.max_attempts(), 3);
+        assert_eq!(network.retry_delay_sec(), 3);
+
+        let rate = ErrorTaxonomy::RateLimited {
+            provider: "tidal".to_string(),
+            retry_after_sec: None,
+        };
+        assert_eq!(rate.max_attempts(), 3);
+        assert_eq!(rate.retry_delay_sec(), 30);
+        let rate_after = ErrorTaxonomy::RateLimited {
+            provider: "tidal".to_string(),
+            retry_after_sec: Some(7),
+        };
+        assert_eq!(rate_after.retry_delay_sec(), 7);
+
+        let auth = ErrorTaxonomy::AuthRefreshable {
+            message: "expired".to_string(),
+        };
+        assert_eq!(auth.max_attempts(), 2);
+        assert_eq!(auth.retry_delay_sec(), 1);
+
+        let preview = ErrorTaxonomy::QobuzPreviewPayload {
+            requested_format: "flac".to_string(),
+            obtained_format: "mp3".to_string(),
+            reason: "preview".to_string(),
+        };
+        assert_eq!(preview.retry_delay_sec(), 1);
+
+        // Everything else is a single attempt with no delay.
+        let other = ErrorTaxonomy::Cancelled {
+            reason: "user".to_string(),
+        };
+        assert_eq!(other.max_attempts(), 1);
+        assert_eq!(other.retry_delay_sec(), 0);
+    }
+
+    #[test]
+    fn requires_auth_reason_has_a_human_message() {
+        for reason in [
+            RequiresAuthReason::NoCredentialsStored,
+            RequiresAuthReason::TokenExpired,
+            RequiresAuthReason::InvalidPayload,
+            RequiresAuthReason::DeviceCodePending,
+            RequiresAuthReason::Unauthorized("token".to_string()),
+        ] {
+            assert!(!reason.to_string().is_empty(), "{reason:?}");
+        }
+        assert_eq!(
+            RequiresAuthReason::TokenExpired.to_string(),
+            "User token has expired and refresh failed"
+        );
+    }
+
+    #[test]
+    fn error_taxonomy_ui_message_renders_the_user_facing_text() {
+        assert_eq!(
+            ErrorTaxonomy::Cancelled {
+                reason: "user".to_string()
+            }
+            .ui_message(),
+            "Operation cancelled: user"
+        );
+        assert_eq!(
+            ErrorTaxonomy::Timeout {
+                endpoint: "api".to_string(),
+                elapsed_ms: 1500
+            }
+            .ui_message(),
+            "Timeout after 1500ms on api"
+        );
+        assert_eq!(
+            ErrorTaxonomy::RateLimited {
+                provider: "tidal".to_string(),
+                retry_after_sec: None
+            }
+            .ui_message(),
+            "Rate limit on tidal, wait 30s"
+        );
+    }
 }

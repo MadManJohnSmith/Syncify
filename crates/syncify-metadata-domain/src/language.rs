@@ -594,6 +594,205 @@ mod tests {
         assert_eq!(resolve_language("invalid_long_string_not_a_language"), None);
         assert_eq!(resolve_language("123"), None);
         assert_eq!(resolve_language("xx"), None); // Unknown 2-letter code rejected instead of leaking 2-letter
+                                                  // The fallback only preserves exactly three ASCII letters.
+        assert_eq!(resolve_language("abcd"), None);
+        assert_eq!(resolve_language("12x"), None);
+        assert_eq!(resolve_language("qq"), None);
+        assert_eq!(resolve_language("xyz"), Some("xyz".to_string()));
+    }
+
+    /// Every alias arm of the normalization table resolves to its canonical code.
+    /// One representative alias per arm: removing an arm no longer matches.
+    #[test]
+    fn test_every_language_alias_arm_resolves() {
+        let cases = [
+            ("en", "eng"),
+            ("es", "spa"),
+            ("fr", "fra"),
+            ("de", "deu"),
+            ("ja", "jpn"),
+            ("it", "ita"),
+            ("pt", "por"),
+            ("ru", "rus"),
+            ("zh", "zho"),
+            ("ko", "kor"),
+            ("nl", "nld"),
+            ("pl", "pol"),
+            ("sv", "swe"),
+            ("no", "nor"),
+            ("da", "dan"),
+            ("fi", "fin"),
+            ("el", "ell"),
+            ("tr", "tur"),
+            ("ar", "ara"),
+            ("hi", "hin"),
+            ("la", "lat"),
+            ("he", "heb"),
+            ("cs", "ces"),
+            ("hu", "hun"),
+            ("ro", "ron"),
+            ("uk", "ukr"),
+            ("vi", "vie"),
+            ("th", "tha"),
+            ("id", "ind"),
+            ("ms", "msa"),
+            ("is", "isl"),
+            ("ga", "gle"),
+            ("ca", "cat"),
+            ("gl", "glg"),
+            ("eu", "eus"),
+            ("fa", "fas"),
+            ("bg", "bul"),
+            ("sr", "srp"),
+            ("hr", "hrv"),
+            ("sk", "slk"),
+            ("sl", "slv"),
+            ("lt", "lit"),
+            ("lv", "lav"),
+            ("et", "est"),
+            ("af", "afr"),
+            ("sq", "sqi"),
+            ("hy", "hye"),
+            ("az", "aze"),
+            ("be", "bel"),
+            ("bn", "ben"),
+            ("bs", "bos"),
+            ("ka", "kat"),
+            ("mk", "mkd"),
+            ("sw", "swa"),
+            ("ta", "tam"),
+            ("te", "tel"),
+            ("ur", "urd"),
+            ("uz", "uzb"),
+            ("cy", "cym"),
+            ("eo", "epo"),
+            ("tl", "tgl"),
+            ("am", "amh"),
+            ("km", "khm"),
+            ("lo", "lao"),
+            ("mn", "mon"),
+            ("my", "mya"),
+            ("ne", "nep"),
+            ("pa", "pan"),
+            ("si", "sin"),
+            ("so", "som"),
+            ("jv", "jav"),
+            ("su", "sun"),
+            ("kn", "kan"),
+            ("ml", "mal"),
+            ("mr", "mar"),
+            ("gu", "guj"),
+            ("kk", "kaz"),
+            ("ky", "kir"),
+            ("tg", "tgk"),
+            ("tk", "tuk"),
+            ("ps", "pus"),
+            ("ku", "kur"),
+            ("ht", "hat"),
+            ("mg", "mlg"),
+            ("yo", "yor"),
+            ("ig", "ibo"),
+            ("ha", "hau"),
+            ("zu", "zul"),
+            ("xh", "xho"),
+            ("sn", "sna"),
+            ("st", "sot"),
+            ("tn", "tsn"),
+            ("ts", "tso"),
+            ("ss", "ssw"),
+            ("ve", "ven"),
+            ("nr", "nbl"),
+            ("nd", "nde"),
+            ("ny", "nya"),
+            ("rw", "kin"),
+            ("rn", "run"),
+            ("sm", "smo"),
+            ("to", "ton"),
+            ("fj", "fij"),
+            ("mi", "mri"),
+            ("fo", "fao"),
+            ("gd", "gla"),
+            ("gv", "glv"),
+            ("kw", "cor"),
+            ("br", "bre"),
+            ("co", "cos"),
+            ("sc", "srd"),
+            ("mt", "mlt"),
+            ("lb", "ltz"),
+            ("fy", "fry"),
+            ("yi", "yid"),
+            ("sa", "san"),
+            ("bo", "bod"),
+            ("dz", "dzo"),
+            ("ug", "uig"),
+            ("tt", "tat"),
+            ("ba", "bak"),
+            ("cv", "chv"),
+            ("kv", "kom"),
+            ("os", "oss"),
+            ("ab", "abk"),
+            ("av", "ava"),
+            ("ce", "che"),
+            ("mo", "ron"),
+            ("or", "ori"),
+            ("as", "asm"),
+            ("qu", "que"),
+            ("ay", "aym"),
+            ("gn", "grn"),
+            ("iu", "iku"),
+            ("ik", "ipk"),
+            ("kl", "kal"),
+            ("hawaiian", "haw"),
+            ("instrumental", "zxx"),
+        ];
+        for (alias, expected) in cases {
+            assert_eq!(
+                resolve_language(alias),
+                Some(expected.to_string()),
+                "alias {alias:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_sanitize_language_str_normalizes_accents_punctuation_and_case() {
+        assert_eq!(sanitize_language_str("  ESPAÑOL  "), "espanol");
+        assert_eq!(sanitize_language_str("Français"), "francais");
+        assert_eq!(sanitize_language_str("Português"), "portugues");
+        assert_eq!(sanitize_language_str("Türkçe"), "turkce");
+        // One character per diacritic arm, plus every stripped punctuation char.
+        assert_eq!(
+            sanitize_language_str("áéíóúàèìòùäëïöüâêîôûãõåñç.,-_/[]()"),
+            "aeiouaeiouaeiouaeiouaoanc"
+        );
+        assert_eq!(sanitize_language_str("a   b\tc"), "a b c");
+    }
+
+    #[test]
+    fn test_default_language_for_country_maps_each_family() {
+        let cases = [
+            ("US", "eng"),
+            ("United Kingdom", "eng"),
+            ("Spain", "spa"),
+            ("Mexico", "spa"),
+            ("France", "fra"),
+            ("Germany", "deu"),
+            ("Italy", "ita"),
+            ("Brazil", "por"),
+            ("Japan", "jpn"),
+            ("South Korea", "kor"),
+            ("Russia", "rus"),
+            ("China", "zho"),
+        ];
+        for (country, expected) in cases {
+            assert_eq!(
+                default_language_for_country(country),
+                Some(expected),
+                "country {country:?}"
+            );
+        }
+        assert_eq!(default_language_for_country("  Spain  "), Some("spa"));
+        assert_eq!(default_language_for_country("Atlantis"), None);
     }
 
     #[test]
