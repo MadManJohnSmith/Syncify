@@ -61,149 +61,162 @@ describe('MetadataView (fully wired tab)', () => {
         document.body.innerHTML = '';
     });
 
-    it('comparison modal diffs file tags against the database and adopts on click', async () => {
-        const updates: Array<{ trackId: number; metadata: Record<string, unknown> }> = [];
-        mockInvoke((cmd, args) => {
-            if (cmd === 'get_library') return { tracks: [createTestTrack({ id: 1 })], total: 1, offset: 0, limit: 500, has_more: false };
-            if (cmd === 'get_metadata_stats') return STATS;
-            if (cmd === 'get_metadata_preferences') return PREFS;
-            if (cmd === 'read_track_tags') {
-                return {
-                    file_path: '/music/test.flac',
-                    cover_present: true,
-                    unsynced_lyrics_present: false,
-                    tags_match: false,
-                    all_tags: {
-                        TITLE: ['File Title'],
-                        ARTIST: ['Test Artist'],
-                        ALBUM: ['Test Album'],
-                        GENRE: ['Rock'],
-                        TRACKNUMBER: ['7'],
-                    },
-                };
-            }
-            if (cmd === 'update_track_metadata') {
-                const a = args as { trackId: number; metadata: Record<string, unknown> };
-                updates.push(a);
-                return createTestTrack({ id: a.trackId });
-            }
-            return null;
-        });
+    const metadataFixCases = [
+        {
+            label: 'comparison modal diffs file tags against the database and adopts on click',
+            async run() {
+                const updates: Array<{ trackId: number; metadata: Record<string, unknown> }> = [];
+                mockInvoke((cmd, args) => {
+                    if (cmd === 'get_library') return { tracks: [createTestTrack({ id: 1 })], total: 1, offset: 0, limit: 500, has_more: false };
+                    if (cmd === 'get_metadata_stats') return STATS;
+                    if (cmd === 'get_metadata_preferences') return PREFS;
+                    if (cmd === 'read_track_tags') {
+                        return {
+                            file_path: '/music/test.flac',
+                            cover_present: true,
+                            unsynced_lyrics_present: false,
+                            tags_match: false,
+                            all_tags: {
+                                TITLE: ['File Title'],
+                                ARTIST: ['Test Artist'],
+                                ALBUM: ['Test Album'],
+                                GENRE: ['Rock'],
+                                TRACKNUMBER: ['7'],
+                            },
+                        };
+                    }
+                    if (cmd === 'update_track_metadata') {
+                        const a = args as { trackId: number; metadata: Record<string, unknown> };
+                        updates.push(a);
+                        return createTestTrack({ id: a.trackId });
+                    }
+                    return null;
+                });
 
-        const wrapper = mount(MetadataView);
-        await flushPromises();
+                const wrapper = mount(MetadataView);
+                await flushPromises();
 
-        // Select the only track
-        await wrapper.find('.track-row').trigger('click');
-        await flushPromises();
+                // Select the only track
+                await wrapper.find('.track-row').trigger('click');
+                await flushPromises();
 
-        await wrapper.findAll('button').find(b => b.text().includes('Compare Sources'))!.trigger('click');
-        await flushPromises();
+                await wrapper.findAll('button').find(b => b.text().includes('Compare Sources'))!.trigger('click');
+                await flushPromises();
 
-        const modalEl = document.body.querySelector('.comparison-modal');
-        expect(modalEl).not.toBeNull();
-        // Diff row shows both sides
-        expect(modalEl!.textContent).toContain('File Title');
+                const modalEl = document.body.querySelector('.comparison-modal');
+                expect(modalEl).not.toBeNull();
+                // Diff row shows both sides
+                expect(modalEl!.textContent).toContain('File Title');
 
-        // Adopt the file value for Title (first differing row)
-        const diffRow = Array.from(modalEl!.querySelectorAll('tbody tr'))
-            .find(tr => tr.textContent?.includes('Title')) as HTMLTableRowElement;
-        diffRow.click();
-        await flushPromises();
+                // Adopt the file value for Title (first differing row)
+                const diffRow = Array.from(modalEl!.querySelectorAll('tbody tr'))
+                    .find(tr => tr.textContent?.includes('Title')) as HTMLTableRowElement;
+                diffRow.click();
+                await flushPromises();
 
-        // Close modal and persist through Save Changes
-        const doneBtn = Array.from(modalEl!.querySelectorAll('button'))
-            .find(b => b.textContent?.includes('Done'))! as HTMLButtonElement;
-        doneBtn.click();
-        await flushPromises();
+                // Close modal and persist through Save Changes
+                const doneBtn = Array.from(modalEl!.querySelectorAll('button'))
+                    .find(b => b.textContent?.includes('Done'))! as HTMLButtonElement;
+                doneBtn.click();
+                await flushPromises();
 
-        const saveBtn = wrapper.findAll('button').find(b => b.text().trim() === 'Save Changes');
-        await saveBtn!.trigger('click');
-        await flushPromises();
+                const saveBtn = wrapper.findAll('button').find(b => b.text().trim() === 'Save Changes');
+                await saveBtn!.trigger('click');
+                await flushPromises();
 
-        const titleUpdate = updates.find(u => u.metadata.title === 'File Title');
-        expect(titleUpdate).toBeDefined();
-        expect(titleUpdate!.trackId).toBe(1);
-    });
+                const titleUpdate = updates.find(u => u.metadata.title === 'File Title');
+                expect(titleUpdate).toBeDefined();
+                expect(titleUpdate!.trackId).toBe(1);
+            },
+        },
+        {
+            label: '"Fix Common Issues" strips junk suffixes from selected titles via update_track_metadata',
+            async run() {
+                const updates: Array<{ trackId: number; metadata: Record<string, unknown> }> = [];
+                mockInvoke((cmd, args) => {
+                    if (cmd === 'get_library') return {
+                        tracks: [createTestTrack({ id: 4, title: 'Dirty Song (Official Audio)' })],
+                        total: 1, offset: 0, limit: 500, has_more: false,
+                    };
+                    if (cmd === 'get_metadata_stats') return STATS;
+                    if (cmd === 'get_metadata_preferences') return PREFS;
+                    if (cmd === 'update_track_metadata') {
+                        const a = args as { trackId: number; metadata: Record<string, unknown> };
+                        updates.push(a);
+                        return createTestTrack({ id: a.trackId, title: String(a.metadata.title ?? '') });
+                    }
+                    return null;
+                });
 
-    it('"Fix Common Issues" strips junk suffixes from selected titles via update_track_metadata', async () => {
-        const updates: Array<{ trackId: number; metadata: Record<string, unknown> }> = [];
-        mockInvoke((cmd, args) => {
-            if (cmd === 'get_library') return {
-                tracks: [createTestTrack({ id: 4, title: 'Dirty Song (Official Audio)' })],
-                total: 1, offset: 0, limit: 500, has_more: false,
-            };
-            if (cmd === 'get_metadata_stats') return STATS;
-            if (cmd === 'get_metadata_preferences') return PREFS;
-            if (cmd === 'update_track_metadata') {
-                const a = args as { trackId: number; metadata: Record<string, unknown> };
-                updates.push(a);
-                return createTestTrack({ id: a.trackId, title: String(a.metadata.title ?? '') });
-            }
-            return null;
-        });
+                const wrapper = mount(MetadataView);
+                await flushPromises();
 
-        const wrapper = mount(MetadataView);
-        await flushPromises();
+                // Select the track to reveal the batch toolbar
+                await wrapper.find('.track-row input[type="checkbox"]').trigger('click');
+                await flushPromises();
 
-        // Select the track to reveal the batch toolbar
-        await wrapper.find('.track-row input[type="checkbox"]').trigger('click');
-        await flushPromises();
+                // Open Auto-Fix panel
+                await wrapper.findAll('button').find(b => b.text().includes('Auto-Fix'))!.trigger('click');
+                await flushPromises();
 
-        // Open Auto-Fix panel
-        await wrapper.findAll('button').find(b => b.text().includes('Auto-Fix'))!.trigger('click');
-        await flushPromises();
+                const applyBtn = wrapper.findAll('button').find(b => b.text().trim() === 'Apply Fixes');
+                expect(applyBtn).toBeDefined();
+                await applyBtn!.trigger('click');
+                await flushPromises();
 
-        const applyBtn = wrapper.findAll('button').find(b => b.text().trim() === 'Apply Fixes');
-        expect(applyBtn).toBeDefined();
-        await applyBtn!.trigger('click');
-        await flushPromises();
+                expect(updates.length).toBe(1);
+                expect(updates[0].metadata.title).toBe('Dirty Song');
+            },
+        },
+        {
+            label: 'MusicBrainz enrichment is scoped per-track when a selection exists',
+            async run() {
+                const enrichedIds: number[] = [];
+                let globalCalled = false;
+                mockInvoke((cmd, args) => {
+                    if (cmd === 'get_library') return {
+                        tracks: [
+                            createTestTrack({ id: 1 }),
+                            createTestTrack({ id: 2, musicbrainz_id: null }),
+                        ],
+                        total: 2, offset: 0, limit: 500, has_more: false,
+                    };
+                    if (cmd === 'get_metadata_stats') return STATS;
+                    if (cmd === 'get_metadata_preferences') return PREFS;
+                    if (cmd === 'enrich_metadata') {
+                        enrichedIds.push(Number((args as { trackId: number }).trackId));
+                        return { success: true, updatedFields: [] };
+                    }
+                    if (cmd === 'enrich_metadata_musicbrainz') {
+                        globalCalled = true;
+                        return { total: 0, enriched: 0, failed: 0 };
+                    }
+                    return null;
+                });
 
-        expect(updates.length).toBe(1);
-        expect(updates[0].metadata.title).toBe('Dirty Song');
-    });
+                const wrapper = mount(MetadataView);
+                await flushPromises();
 
-    it('MusicBrainz enrichment is scoped per-track when a selection exists', async () => {
-        const enrichedIds: number[] = [];
-        let globalCalled = false;
-        mockInvoke((cmd, args) => {
-            if (cmd === 'get_library') return {
-                tracks: [
-                    createTestTrack({ id: 1 }),
-                    createTestTrack({ id: 2, musicbrainz_id: null }),
-                ],
-                total: 2, offset: 0, limit: 500, has_more: false,
-            };
-            if (cmd === 'get_metadata_stats') return STATS;
-            if (cmd === 'get_metadata_preferences') return PREFS;
-            if (cmd === 'enrich_metadata') {
-                enrichedIds.push(Number((args as { trackId: number }).trackId));
-                return { success: true, updatedFields: [] };
-            }
-            if (cmd === 'enrich_metadata_musicbrainz') {
-                globalCalled = true;
-                return { total: 0, enriched: 0, failed: 0 };
-            }
-            return null;
-        });
+                // Select both tracks
+                const checkboxes = wrapper.findAll('.track-row input[type="checkbox"]');
+                await checkboxes[0].trigger('click');
+                await checkboxes[1].trigger('click');
+                await flushPromises();
 
-        const wrapper = mount(MetadataView);
-        await flushPromises();
+                await wrapper.findAll('button').find(b => b.text().includes('Auto-Fix'))!.trigger('click');
+                await flushPromises();
 
-        // Select both tracks
-        const checkboxes = wrapper.findAll('.track-row input[type="checkbox"]');
-        await checkboxes[0].trigger('click');
-        await checkboxes[1].trigger('click');
-        await flushPromises();
+                await wrapper.findAll('button').find(b => b.text().includes('Fix Selected'))!.trigger('click');
+                await flushPromises();
 
-        await wrapper.findAll('button').find(b => b.text().includes('Auto-Fix'))!.trigger('click');
-        await flushPromises();
+                expect(globalCalled).toBe(false);
+                expect(enrichedIds.sort()).toEqual([1, 2]);
+            },
+        },
+    ];
 
-        await wrapper.findAll('button').find(b => b.text().includes('Fix Selected'))!.trigger('click');
-        await flushPromises();
-
-        expect(globalCalled).toBe(false);
-        expect(enrichedIds.sort()).toEqual([1, 2]);
+    it.each(metadataFixCases)('$label', async ({ run }) => {
+        await run();
     });
 });
 
@@ -353,10 +366,19 @@ describe('MET-01 & MT-02: Lifecycle, Virtualization & Refresh behavior', () => {
         const wrapper = mount(MetadataView);
         await flushPromises();
 
-        // 60 total tracks, but virtual window only renders a bounded subset
+        // 60 total tracks, viewport 800px, row 64px, overscan 5:
+        // ceil(800 / 64) + 5 = 18 rendered rows.
         const rows = wrapper.findAll('.track-row');
-        expect(rows.length).toBeLessThan(60);
-        expect(rows.length).toBeGreaterThan(0);
+        expect(rows.length).toBe(18);
         expect(wrapper.text()).toContain('Virtual Track 1');
+        expect(wrapper.text()).not.toContain('Virtual Track 40');
+
+        // Scroll far enough that the window reaches a later track.
+        const list = wrapper.find('.track-list');
+        (list.element as HTMLElement).scrollTop = 40 * 64;
+        await list.trigger('scroll');
+        await flushPromises();
+
+        expect(wrapper.text()).toContain('Virtual Track 40');
     });
 });

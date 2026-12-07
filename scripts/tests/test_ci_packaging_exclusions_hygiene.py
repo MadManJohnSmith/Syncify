@@ -79,8 +79,8 @@ class TestCiPackagingExclusionsHygiene(unittest.TestCase):
     # 1. EXCLUSIONS HYGIENE TESTS
     # ═══════════════════════════════════════════════════════
 
-    def test_sensitive_artifacts_are_excluded_by_patterns(self):
-        """Verify that known sensitive files match at least one exclusion pattern."""
+    def test_packaging_exclusions_match_sensitive_and_keep_legitimate_scripts(self):
+        """Sensitive artifacts match an exclusion pattern; legitimate scripts do not."""
         sensitive_samples = [
             ".gui_credentials_cache.json",
             ".gui_settings.json",
@@ -104,18 +104,6 @@ class TestCiPackagingExclusionsHygiene(unittest.TestCase):
             ".gitignore",
             ".git",
         ]
-
-        for sample in sensitive_samples:
-            matched = any(
-                fnmatch.fnmatch(sample, pat) for pat in self.exclusion_patterns
-            )
-            self.assertTrue(
-                matched,
-                f"Sensitive sample '{sample}' was NOT matched by any packaging exclusion pattern!"
-            )
-
-    def test_legitimate_production_scripts_not_excluded(self):
-        """Verify that legitimate script files are NOT inadvertently matched by file exclusion rules."""
         legitimate_files = [
             "auth_bridge.py",
             "conversion_bridge.py",
@@ -140,15 +128,28 @@ class TestCiPackagingExclusionsHygiene(unittest.TestCase):
             pat for pat in self.exclusion_patterns if pat != ".*"
         ]
 
-        for script in legitimate_files:
-            file_name = Path(script).name
-            matched = any(
-                fnmatch.fnmatch(file_name, pat) for pat in file_exclusion_patterns
-            )
-            self.assertFalse(
-                matched,
-                f"Legitimate script '{script}' falsely matched exclusion pattern!"
-            )
+        # (label, name matched by fnmatch, expected match, patterns)
+        cases = [
+            (sample, sample, True, self.exclusion_patterns)
+            for sample in sensitive_samples
+        ] + [
+            (script, Path(script).name, False, file_exclusion_patterns)
+            for script in legitimate_files
+        ]
+
+        for label, name, expected, patterns in cases:
+            with self.subTest(sample=label):
+                matched = any(fnmatch.fnmatch(name, pat) for pat in patterns)
+                if expected:
+                    self.assertTrue(
+                        matched,
+                        f"Sensitive sample '{label}' was NOT matched by any packaging exclusion pattern!"
+                    )
+                else:
+                    self.assertFalse(
+                        matched,
+                        f"Legitimate script '{label}' falsely matched exclusion pattern!"
+                    )
 
     # ═══════════════════════════════════════════════════════
     # 2. DOWNLOAD INTEGRITY & SHA-256 VERIFICATION TESTS

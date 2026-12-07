@@ -445,12 +445,15 @@ describe('Q-14 (#266) — recarga con la lista al fondo', () => {
         expect(room, 'el contenedor queda pegado al fondo: ningún scroll pedirá la página siguiente').toBeGreaterThan(0)
 
         // Desde la posición recuperada, bajar vuelve a cargar más allá de la
-        // primera página. Se deja pasar el corte de throttle del scroll (120 ms)
-        // que ya midió el primer fondo para que este evento mida en el acto.
-        await new Promise(resolve => setTimeout(resolve, 150))
+        // primera página. Se adelanta el reloj 150 ms con Date falseado para
+        // cruzar el corte de throttle del scroll (120 ms) sin esperar tiempo
+        // real; solo se falsea Date, así que flushPromises sigue funcionando.
+        vi.useFakeTimers({ toFake: ['Date'] })
+        vi.setSystemTime(Date.now() + 150)
         el.scrollTop = el.scrollHeight
         await scroller.trigger('scroll')
         await flushPromises()
+        vi.useRealTimers()
         expect(spacer()).toBe(11200)
         wrapper.unmount()
     })

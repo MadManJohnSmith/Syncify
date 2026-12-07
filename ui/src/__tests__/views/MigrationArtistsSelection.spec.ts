@@ -91,14 +91,17 @@ describe('M02 followed artists in the transfer wizard', () => {
     vi.clearAllMocks()
   })
 
-  it('starts the job with artists on the wire next to the selected favorites', async () => {
+  it.each([
+    ['Favorite Albums', ['tracks', 'albums']],
+    ['Followed Artists', ['tracks', 'artists']],
+  ])('starts the job with %s on the wire next to the selected favorites', async (label, collections) => {
     const calls: InvokeCalls = []
     backend(capabilitiesWith(allFollowable), calls)
     const wrapper = await mountView()
 
     await wrapper.find('[data-service-id="spotify"]').trigger('click')
     await clickNext(wrapper) // -> content
-    await selectContent(wrapper, 'Followed Artists')
+    await selectContent(wrapper, label)
     await clickNext(wrapper) // -> destinations
     await wrapper.find('[data-service-id="qobuz"]').trigger('click')
     await flushPromises()
@@ -114,7 +117,7 @@ describe('M02 followed artists in the transfer wizard', () => {
 
     const call = calls.find(c => c.cmd === 'start_migration')
     expect(call, 'start_migration should have been invoked').toBeTruthy()
-    expect((call!.args as { collections?: string[] }).collections).toEqual(['tracks', 'artists'])
+    expect((call!.args as { collections?: string[] }).collections).toEqual(collections)
     wrapper.unmount()
   })
 })

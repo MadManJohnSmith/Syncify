@@ -67,17 +67,27 @@ class PinTableIntegrityTest(unittest.TestCase):
                 f"{tool}: URL and hash tables must cover the same platforms",
             )
 
-    def test_supported_platforms_have_pinned_hashes(self):
-        # The two published platforms must carry a digest for every row that
-        # declares them; get-pip only declares windows (the standalone tarball
-        # ships pip already), so the rule is per declared row.
+    def test_supported_platforms_have_pinned_urls_and_hashes(self):
+        # The two published platforms must carry a URL and a digest for every
+        # row that declares them; get-pip only declares windows (the standalone
+        # tarball ships pip already), so the rule is per declared row.
+        expected_url_fragments = {
+            ("get-pip", "windows"): "bootstrap.pypa.io/get-pip.py",
+        }
         for tool, per_platform in dependency_manager.KNOWN_SHA256_HASHES.items():
             for platform, digest in per_platform.items():
-                self.assertRegex(
-                    digest,
-                    SHA256_RE,
-                    f"{tool}/{platform} must carry a pinned sha256 (got {digest!r})",
-                )
+                with self.subTest(tool=tool, platform=platform):
+                    self.assertIn(platform, dependency_manager.TOOL_URLS[tool])
+                    url = dependency_manager.TOOL_URLS[tool][platform]
+                    self.assertTrue(url, f"{tool}/{platform} must carry a download URL")
+                    fragment = expected_url_fragments.get((tool, platform))
+                    if fragment:
+                        self.assertIn(fragment, url)
+                    self.assertRegex(
+                        digest,
+                        SHA256_RE,
+                        f"{tool}/{platform} must carry a pinned sha256 (got {digest!r})",
+                    )
         for platform in ("windows", "linux"):
             self.assertIn(
                 platform,
@@ -130,14 +140,6 @@ class PinTableIntegrityTest(unittest.TestCase):
 
 class RuntimePinRowsTest(unittest.TestCase):
     """The cpython/get-pip rows: same 3.11.x runtime on both platforms."""
-
-    def test_get_pip_is_pinned_with_a_digest(self):
-        url = dependency_manager.TOOL_URLS["get-pip"]["windows"]
-        self.assertIn("bootstrap.pypa.io/get-pip.py", url)
-        self.assertRegex(
-            dependency_manager.KNOWN_SHA256_HASHES["get-pip"]["windows"], SHA256_RE,
-            "the mutable bootstrap must carry its hash in the table",
-        )
 
     def test_canonical_smoke_list_is_the_frozen_ten(self):
         # Ten modules on BOTH platforms; Windows used to verify only six and

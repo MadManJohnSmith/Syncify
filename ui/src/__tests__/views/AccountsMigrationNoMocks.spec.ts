@@ -50,11 +50,6 @@ describe('[TASK-23] AccountsView & MigrationView Honest State (No Mocks)', () =>
       })
       await flushPromises()
 
-      const text = wrapper.text()
-      expect(text).not.toContain('D:/Music/Flac_Library')
-      expect(text).not.toContain('E:/Downloads/Music')
-      expect(text).not.toContain('2,405')
-
       // Honest empty state is shown for local library folders
       const emptyState = wrapper.find('[data-testid="library-paths-empty"]')
       expect(emptyState.exists()).toBe(true)

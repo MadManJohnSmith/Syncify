@@ -82,6 +82,8 @@ describe('usePlayer', () => {
             qualityTier: 'hires',
             matchMethod: 'direct',
         });
+        // The buffering flag is honest too: a finished load is not buffering.
+        expect(player.isBuffering.value).toBe(false);
     });
 
     it('surfaces backend errors honestly when no source can be resolved', async () => {

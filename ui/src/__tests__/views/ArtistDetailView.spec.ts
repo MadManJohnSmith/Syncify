@@ -233,138 +233,149 @@ describe('ArtistDetailView', () => {
         });
     });
 
-    it('pagina todas las pistas del artista y muestra colaboradores y fuentes', async () => {
-        const artistWithMoreTracks = {
-            ...mockArtist,
-            tracks_total: 7,
-        };
-        const queries: any[] = [];
-        mockInvoke((cmd, args) => {
-            if (cmd === 'get_artist') return artistWithMoreTracks;
-            if (cmd === 'query_library_artist_tracks') {
-                const query = args?.query as { offset: number };
-                queries.push(query);
-                const tracks = query.offset === 2
-                    ? [{
-                        id: 103,
-                        title: 'Joint',
-                        album: 'Abbey Road',
-                        albumId: 10,
-                        durationMs: 240000,
-                        collaborators: ['Guest Vocalist'],
-                        sources: [
-                            { serviceId: 2, serviceName: 'qobuz' },
-                            { serviceId: 1, serviceName: 'spotify' },
-                        ],
-                    }]
-                    : [{
-                        id: 104,
-                        title: 'Later',
-                        album: 'Abbey Road',
-                        albumId: 10,
-                        durationMs: 200000,
-                        collaborators: [],
-                        sources: [{ serviceId: 1, serviceName: 'spotify' }],
-                    }];
-                return {
-                    tracks,
-                    total: 7,
-                    offset: query.offset,
-                    limit: 100,
-                    hasMore: query.offset + tracks.length < 7,
+    const artistPagingCases = [
+        {
+            label: 'pagina todas las pistas del artista y muestra colaboradores y fuentes',
+            async run() {
+                const artistWithMoreTracks = {
+                    ...mockArtist,
+                    tracks_total: 7,
                 };
-            }
-            return null;
-        });
+                const queries: any[] = [];
+                mockInvoke((cmd, args) => {
+                    if (cmd === 'get_artist') return artistWithMoreTracks;
+                    if (cmd === 'query_library_artist_tracks') {
+                        const query = args?.query as { offset: number };
+                        queries.push(query);
+                        const tracks = query.offset === 2
+                            ? [{
+                                id: 103,
+                                title: 'Joint',
+                                album: 'Abbey Road',
+                                albumId: 10,
+                                durationMs: 240000,
+                                collaborators: ['Guest Vocalist'],
+                                sources: [
+                                    { serviceId: 2, serviceName: 'qobuz' },
+                                    { serviceId: 1, serviceName: 'spotify' },
+                                ],
+                            }]
+                            : [{
+                                id: 104,
+                                title: 'Later',
+                                album: 'Abbey Road',
+                                albumId: 10,
+                                durationMs: 200000,
+                                collaborators: [],
+                                sources: [{ serviceId: 1, serviceName: 'spotify' }],
+                            }];
+                        return {
+                            tracks,
+                            total: 7,
+                            offset: query.offset,
+                            limit: 100,
+                            hasMore: query.offset + tracks.length < 7,
+                        };
+                    }
+                    return null;
+                });
 
-        const wrapper = mount(ArtistDetailView);
-        await flushPromises();
+                const wrapper = mount(ArtistDetailView);
+                await flushPromises();
 
-        const tracksTab = wrapper.findAll('button').find(b => b.text().includes('All Tracks'));
-        expect(tracksTab?.text()).toContain('7');
-        await tracksTab!.trigger('click');
-        await flushPromises();
+                const tracksTab = wrapper.findAll('button').find(b => b.text().includes('All Tracks'));
+                expect(tracksTab?.text()).toContain('7');
+                await tracksTab!.trigger('click');
+                await flushPromises();
 
-        // Primera página = top_tracks (2 de 7). Al abrir la pestaña se pide
-        // UNA página más (5 filas no desbordan el viewport y no habría scroll
-        // para pedir el resto); no se cargan las 7 de golpe.
-        expect(queries).toHaveLength(1);
-        expect(queries[0]).toEqual({ artistId: 42, offset: 2, limit: 100 });
-        let rows = wrapper.findAll('[data-testid="artist-track-row"]');
-        expect(rows).toHaveLength(3);
-        const joint = rows.find((row) => row.attributes('data-track-id') === '103');
-        expect(joint?.text()).toContain('feat. Guest Vocalist');
-        expect(joint?.find('[data-testid="artist-track-sources"]').text()).toContain('qobuz');
-        expect(joint?.find('[data-testid="artist-track-sources"]').text()).toContain('spotify');
+                // Primera página = top_tracks (2 de 7). Al abrir la pestaña se pide
+                // UNA página más (5 filas no desbordan el viewport y no habría scroll
+                // para pedir el resto); no se cargan las 7 de golpe.
+                expect(queries).toHaveLength(1);
+                expect(queries[0]).toEqual({ artistId: 42, offset: 2, limit: 100 });
+                let rows = wrapper.findAll('[data-testid="artist-track-row"]');
+                expect(rows).toHaveLength(3);
+                const joint = rows.find((row) => row.attributes('data-track-id') === '103');
+                expect(joint?.text()).toContain('feat. Guest Vocalist');
+                expect(joint?.find('[data-testid="artist-track-sources"]').text()).toContain('qobuz');
+                expect(joint?.find('[data-testid="artist-track-sources"]').text()).toContain('spotify');
 
-        // El scroll sigue paginando en servidor: offset de lo ya cargado.
-        await wrapper.find('[data-testid="artist-tracks-scroll"]').trigger('scroll');
-        await flushPromises();
-        await flushPromises();
+                // El scroll sigue paginando en servidor: offset de lo ya cargado.
+                await wrapper.find('[data-testid="artist-tracks-scroll"]').trigger('scroll');
+                await flushPromises();
+                await flushPromises();
 
-        expect(queries[queries.length - 1]).toEqual({ artistId: 42, offset: 3, limit: 100 });
-        rows = wrapper.findAll('[data-testid="artist-track-row"]');
-        expect(rows).toHaveLength(4);
-    });
+                expect(queries[queries.length - 1]).toEqual({ artistId: 42, offset: 3, limit: 100 });
+                rows = wrapper.findAll('[data-testid="artist-track-row"]');
+                expect(rows).toHaveLength(4);
+            },
+        },
+        {
+            // #336 (AC): recargar con la pestaña de pistas ACTIVA. Cambiar de artista
+            // no remonta la vista (App.vue no pone `:key` en router-view), así que el
+            // watch del parámetro debe recargar el detalle y repedir la página extra
+            // que el `onMounted` inicial ya no va a pedir.
+            label: 'recarga el artista con la pestaña de pistas activa y repide la página extra',
+            async run() {
+                const queries: { artistId: number; offset: number; limit: number }[] = [];
+                mockInvoke((cmd, args) => {
+                    if (cmd === 'get_artist') {
+                        const requestedId = (args as { artistId: number }).artistId;
+                        if (requestedId === 43) {
+                            return {
+                                ...mockArtist,
+                                id: 43,
+                                name: 'The Rolling Stones',
+                                tracks_total: 7,
+                                albums: [],
+                                top_tracks: [201, 202, 203, 204, 205].map(id => ({
+                                    id, title: `Track ${id}`, album: 'Let It Bleed', durationMs: 180000,
+                                })),
+                            };
+                        }
+                        return { ...mockArtist, tracks_total: 7 };
+                    }
+                    if (cmd === 'query_library_artist_tracks') {
+                        const query = (args as { query: { artistId: number; offset: number; limit: number } }).query;
+                        queries.push(query);
+                        return {
+                            tracks: [{
+                                id: 300 + query.offset, title: `More ${query.offset}`, album: 'Let It Bleed',
+                                albumId: 11, durationMs: 1000, collaborators: [], sources: [],
+                            }],
+                            total: 7,
+                            offset: query.offset,
+                            limit: query.limit,
+                            hasMore: false,
+                        };
+                    }
+                    return null;
+                });
 
-    // #336 (AC): recargar con la pestaña de pistas ACTIVA. Cambiar de artista
-    // no remonta la vista (App.vue no pone `:key` en router-view), así que el
-    // watch del parámetro debe recargar el detalle y repedir la página extra
-    // que el `onMounted` inicial ya no va a pedir.
-    it('recarga el artista con la pestaña de pistas activa y repide la página extra', async () => {
-        const queries: { artistId: number; offset: number; limit: number }[] = [];
-        mockInvoke((cmd, args) => {
-            if (cmd === 'get_artist') {
-                const requestedId = (args as { artistId: number }).artistId;
-                if (requestedId === 43) {
-                    return {
-                        ...mockArtist,
-                        id: 43,
-                        name: 'The Rolling Stones',
-                        tracks_total: 7,
-                        albums: [],
-                        top_tracks: [201, 202, 203, 204, 205].map(id => ({
-                            id, title: `Track ${id}`, album: 'Let It Bleed', durationMs: 180000,
-                        })),
-                    };
-                }
-                return { ...mockArtist, tracks_total: 7 };
-            }
-            if (cmd === 'query_library_artist_tracks') {
-                const query = (args as { query: { artistId: number; offset: number; limit: number } }).query;
-                queries.push(query);
-                return {
-                    tracks: [{
-                        id: 300 + query.offset, title: `More ${query.offset}`, album: 'Let It Bleed',
-                        albumId: 11, durationMs: 1000, collaborators: [], sources: [],
-                    }],
-                    total: 7,
-                    offset: query.offset,
-                    limit: query.limit,
-                    hasMore: false,
-                };
-            }
-            return null;
-        });
+                const wrapper = mount(ArtistDetailView);
+                await flushPromises();
 
-        const wrapper = mount(ArtistDetailView);
-        await flushPromises();
+                // Pestaña de pistas activa ANTES del cambio de artista: su watch pide
+                // una página extra de las 2 de `top_tracks` (2 de 7).
+                await wrapper.findAll('button').find(b => b.text().includes('All Tracks'))!.trigger('click');
+                await flushPromises();
+                expect(queries).toEqual([{ artistId: 42, offset: 2, limit: 100 }]);
 
-        // Pestaña de pistas activa ANTES del cambio de artista: su watch pide
-        // una página extra de las 2 de `top_tracks` (2 de 7).
-        await wrapper.findAll('button').find(b => b.text().includes('All Tracks'))!.trigger('click');
-        await flushPromises();
-        expect(queries).toEqual([{ artistId: 42, offset: 2, limit: 100 }]);
+                routeHarness.route.params.id = '43';
+                await flushPromises();
 
-        routeHarness.route.params.id = '43';
-        await flushPromises();
+                expect(wrapper.text()).toContain('The Rolling Stones');
+                expect(wrapper.find('[data-testid="artist-tracks-scroll"]').exists()).toBe(true);
+                // get_artist del nuevo artista trae 5 de 7: la página extra va al
+                // offset 5, no al 0 (la lista se reinició con su `top_tracks`).
+                expect(queries[queries.length - 1]).toEqual({ artistId: 43, offset: 5, limit: 100 });
+                expect(wrapper.findAll('[data-testid="artist-track-row"]')).toHaveLength(6);
+            },
+        },
+    ];
 
-        expect(wrapper.text()).toContain('The Rolling Stones');
-        expect(wrapper.find('[data-testid="artist-tracks-scroll"]').exists()).toBe(true);
-        // get_artist del nuevo artista trae 5 de 7: la página extra va al
-        // offset 5, no al 0 (la lista se reinició con su `top_tracks`).
-        expect(queries[queries.length - 1]).toEqual({ artistId: 43, offset: 5, limit: 100 });
-        expect(wrapper.findAll('[data-testid="artist-track-row"]')).toHaveLength(6);
+    it.each(artistPagingCases)('$label', async ({ run }) => {
+        await run();
     });
 
     it('reintenta la página siguiente tras un fallo de paginación', async () => {

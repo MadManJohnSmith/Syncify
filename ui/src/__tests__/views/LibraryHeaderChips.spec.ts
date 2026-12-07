@@ -101,117 +101,124 @@ describe('LibraryHeaderChips — cinco chips de estado (L03 #100)', () => {
         document.body.innerHTML = ''
     })
 
-    it('el contador del chip se calcula sin su propia condición y coincide con el total al aplicarlo', async () => {
-        // Servidor: 2 pistas; SIN el filtro de descarga hay 12 descargadas.
-        // Al aplicar el chip la lista pasa a 2 y el chip DEBE seguir
-        // mostrando 12 (contador sin su propia dimensión), no 2.
-        const all = [createTestTrack(1, 'One', 'downloaded'), createTestTrack(2, 'Two', 'downloaded')];
-        lastCounts = { total: all.length, favorites: 0, downloaded: 12, inPlaylists: 0, albums: 0, byService: [], byAccount: [] };
-        mockLibraryInvoke((cmd, args) => {
-            if (cmd === 'query_library') {
-                const q = (args?.query ?? {}) as { offset?: number; downloadStatuses?: string[] };
-                const filtered = q.downloadStatuses?.length
-                    ? all.filter((t) => q.downloadStatuses!.includes(t.download_status as string))
-                    : all;
-                if ((q.offset ?? 0) === 0) {
-                    return {
-                        tracks: filtered,
-                        total: filtered.length,
-                        offset: 0,
-                        limit: 100,
-                        has_more: false,
-                        counts: { total: all.length, favorites: 0, downloaded: 12, inPlaylists: 0, albums: 0, byService: [], byAccount: [] },
-                    };
-                }
-                return { tracks: filtered, total: filtered.length, offset: q.offset ?? 0, limit: 100, has_more: false };
-            }
-            return null;
-        });
-
-        const { wrapper } = await mountLibrary();
-        const chip = () => wrapper.find('[data-testid="library-chip-downloaded"]');
-        expect(chip().text()).toContain('12');
-
-        // Aplicar el chip: la consulta lleva la dimensión y el total de la
-        // cabecera cambia, pero el contador del chip no se recalcula.
-        await chip().trigger('click');
-        await flushPromises();
-        await flushPromises();
-        expect(chip().attributes('aria-pressed')).toBe('true');
-        expect(chip().text()).toContain('12');
-        expect(wrapper.text()).toContain('2 Tracks');
-
-        // Retirarlo: vuelve el filtro fuera y el contador sigue siendo el
-        // del servidor sin la condición.
-        await chip().trigger('click');
-        await flushPromises();
-        await flushPromises();
-        expect(chip().attributes('aria-pressed')).toBe('false');
-        expect(chip().text()).toContain('12');
-        expect(wrapper.text()).toContain('2 Tracks');
-    });
-
-    // #336: el tooltip del chip Artistas ya no promete «el filtro actual»: al
-    // abrir la lista solo heredan texto y orden (sin estado de descarga,
-    // calidad ni favoritos), y eso es lo que dice.
-
-    it('cuarentena aplica su modo con el contador real y duplicados filtra con el suyo', async () => {
-        const queries: Record<string, unknown>[] = [];
-        mockLibraryInvoke((cmd, args) => {
-            if (cmd === 'query_library') {
-                queries.push((args?.query ?? {}) as Record<string, unknown>);
-                return pageWithCounts([createTestTrack(1, 'One')], {
-                    total: 1, favorites: 0, downloaded: 0, inPlaylists: 0, albums: 0, artists: 0, duplicates: 2, quarantine: 3, byService: [], byAccount: [],
+    const chipCases = [
+        {
+            label: 'el contador del chip se calcula sin su propia condición y coincide con el total al aplicarlo',
+            async run() {
+                // Servidor: 2 pistas; SIN el filtro de descarga hay 12 descargadas.
+                // Al aplicar el chip la lista pasa a 2 y el chip DEBE seguir
+                // mostrando 12 (contador sin su propia dimensión), no 2.
+                const all = [createTestTrack(1, 'One', 'downloaded'), createTestTrack(2, 'Two', 'downloaded')];
+                lastCounts = { total: all.length, favorites: 0, downloaded: 12, inPlaylists: 0, albums: 0, byService: [], byAccount: [] };
+                mockLibraryInvoke((cmd, args) => {
+                    if (cmd === 'query_library') {
+                        const q = (args?.query ?? {}) as { offset?: number; downloadStatuses?: string[] };
+                        const filtered = q.downloadStatuses?.length
+                            ? all.filter((t) => q.downloadStatuses!.includes(t.download_status as string))
+                            : all;
+                        if ((q.offset ?? 0) === 0) {
+                            return {
+                                tracks: filtered,
+                                total: filtered.length,
+                                offset: 0,
+                                limit: 100,
+                                has_more: false,
+                                counts: { total: all.length, favorites: 0, downloaded: 12, inPlaylists: 0, albums: 0, byService: [], byAccount: [] },
+                            };
+                        }
+                        return { tracks: filtered, total: filtered.length, offset: q.offset ?? 0, limit: 100, has_more: false };
+                    }
+                    return null;
                 });
-            }
-            return null;
-        });
 
-        const { wrapper, router } = await mountLibrary();
+                const { wrapper } = await mountLibrary();
+                const chip = () => wrapper.find('[data-testid="library-chip-downloaded"]');
+                expect(chip().text()).toContain('12');
 
-        // Cuarentena (L09, #457/#466): el contador es el conjunto `only` con
-        // el filtro actual y el chip aplica/retira ese modo. Duplicados
-        // (107b/#447) cuenta las pistas con ISRC/huella compartidos.
-        const quarantine = wrapper.find('[data-testid="library-chip-quarantine"]');
-        const duplicates = wrapper.find('[data-testid="library-chip-duplicates"]');
-        expect(quarantine.attributes('disabled')).toBeUndefined();
-        expect(quarantine.attributes('title')).not.toContain('#72');
-        expect(quarantine.text()).toContain('3');
+                // Aplicar el chip: la consulta lleva la dimensión y el total de la
+                // cabecera cambia, pero el contador del chip no se recalcula.
+                await chip().trigger('click');
+                await flushPromises();
+                await flushPromises();
+                expect(chip().attributes('aria-pressed')).toBe('true');
+                expect(chip().text()).toContain('12');
+                expect(wrapper.text()).toContain('2 Tracks');
 
-        expect(duplicates.attributes('disabled')).toBeUndefined();
-        expect(duplicates.attributes('title')).toContain('ISRC');
-        expect(duplicates.text()).toContain('2');
+                // Retirarlo: vuelve el filtro fuera y el contador sigue siendo el
+                // del servidor sin la condición.
+                await chip().trigger('click');
+                await flushPromises();
+                await flushPromises();
+                expect(chip().attributes('aria-pressed')).toBe('false');
+                expect(chip().text()).toContain('12');
+                expect(wrapper.text()).toContain('2 Tracks');
+            },
+        },
+        {
+            label: 'cuarentena aplica su modo con el contador real y duplicados filtra con el suyo',
+            async run() {
+                const queries: Record<string, unknown>[] = [];
+                mockLibraryInvoke((cmd, args) => {
+                    if (cmd === 'query_library') {
+                        queries.push((args?.query ?? {}) as Record<string, unknown>);
+                        return pageWithCounts([createTestTrack(1, 'One')], {
+                            total: 1, favorites: 0, downloaded: 0, inPlaylists: 0, albums: 0, artists: 0, duplicates: 2, quarantine: 3, byService: [], byAccount: [],
+                        });
+                    }
+                    return null;
+                });
 
-        // El chip de cuarentena aplica `only` (modo por defecto: exclude).
-        await quarantine.trigger('click');
-        await flushPromises();
-        await flushPromises();
-        expect((queries[queries.length - 1] as Record<string, unknown>).quarantine).toBe('only');
-        expect(quarantine.attributes('aria-pressed')).toBe('true');
-        // El contador no cambia al aplicar el modo: coincide con el total.
-        expect(quarantine.text()).toContain('3');
+                const { wrapper, router } = await mountLibrary();
 
-        // El selector cubre `include` sin inventar otra dimensión.
-        await wrapper.find('[data-testid="library-quarantine-mode"]').setValue('include');
-        await flushPromises();
-        await flushPromises();
-        expect((queries[queries.length - 1] as Record<string, unknown>).quarantine).toBe('include');
+                // Cuarentena (L09, #457/#466): el contador es el conjunto `only` con
+                // el filtro actual y el chip aplica/retira ese modo. Duplicados
+                // (107b/#447) cuenta las pistas con ISRC/huella compartidos.
+                const quarantine = wrapper.find('[data-testid="library-chip-quarantine"]');
+                const duplicates = wrapper.find('[data-testid="library-chip-duplicates"]');
+                expect(quarantine.attributes('disabled')).toBeUndefined();
+                expect(quarantine.attributes('title')).not.toContain('#72');
+                expect(quarantine.text()).toContain('3');
 
-        // Volver al defecto retira el filtro. La página de `exclude` sigue en
-        // la caché de páginas (L13): el estado se comprueba por el chip, no
-        // exigiendo otra consulta.
-        await wrapper.find('[data-testid="library-quarantine-mode"]').setValue('exclude');
-        await flushPromises();
-        await flushPromises();
-        expect(quarantine.attributes('aria-pressed')).toBe('false');
-        expect(wrapper.text()).toContain('1 Tracks');
+                expect(duplicates.attributes('disabled')).toBeUndefined();
+                expect(duplicates.attributes('title')).toContain('ISRC');
+                expect(duplicates.text()).toContain('2');
 
-        // Duplicados escribe la dimensión en la consulta y en la URL.
-        await duplicates.trigger('click');
-        await flushPromises();
-        await flushPromises();
-        expect((queries[queries.length - 1] as Record<string, unknown>).duplicates).toBe('only');
-        expect(router.currentRoute.value.query.duplicates).toBe('only');
+                // El chip de cuarentena aplica `only` (modo por defecto: exclude).
+                await quarantine.trigger('click');
+                await flushPromises();
+                await flushPromises();
+                expect((queries[queries.length - 1] as Record<string, unknown>).quarantine).toBe('only');
+                expect(quarantine.attributes('aria-pressed')).toBe('true');
+                // El contador no cambia al aplicar el modo: coincide con el total.
+                expect(quarantine.text()).toContain('3');
+
+                // El selector cubre `include` sin inventar otra dimensión.
+                await wrapper.find('[data-testid="library-quarantine-mode"]').setValue('include');
+                await flushPromises();
+                await flushPromises();
+                expect((queries[queries.length - 1] as Record<string, unknown>).quarantine).toBe('include');
+
+                // Volver al defecto retira el filtro. La página de `exclude` sigue en
+                // la caché de páginas (L13): el estado se comprueba por el chip, no
+                // exigiendo otra consulta.
+                await wrapper.find('[data-testid="library-quarantine-mode"]').setValue('exclude');
+                await flushPromises();
+                await flushPromises();
+                expect(quarantine.attributes('aria-pressed')).toBe('false');
+                expect(wrapper.text()).toContain('1 Tracks');
+
+                // Duplicados escribe la dimensión en la consulta y en la URL.
+                await duplicates.trigger('click');
+                await flushPromises();
+                await flushPromises();
+                expect((queries[queries.length - 1] as Record<string, unknown>).duplicates).toBe('only');
+                expect(router.currentRoute.value.query.duplicates).toBe('only');
+            },
+        },
+    ];
+
+    it.each(chipCases)('$label', async ({ run }) => {
+        await run();
     });
 
     it('el contador del chip aparece como — hasta que resuelven los contadores aparte (#619)', async () => {

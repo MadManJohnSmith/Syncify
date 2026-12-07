@@ -590,34 +590,19 @@ describe('DownloadsView — Clear All on Failed (WF-DL-01)', () => {
     expect(wrapper.text()).toContain('Mass Track 2')
   })
 
-  it('shows an error toast when clearing fails and stays usable', async () => {
-    mockInvoke((command) => {
-      if (command === 'get_queue') return failedItems
-      if (command === 'get_queue_stats') return { ...mockStats, failed: 2 }
-      if (command === 'get_worker_status') return mockWorkerStatus
-      if (command === 'clear_failed_downloads') throw new Error('Database error: locked')
-    })
-
-    const wrapper = mount(DownloadsView)
-    await flushPromises()
-
-    const clearBtn = findClearAllButton(wrapper)!
-    await clearBtn.trigger('click')
-    await flushPromises()
-
-    const errorToasts = useToast().toasts.value.filter(t => t.type === 'error')
-    expect(errorToasts.some(t => t.title.includes('Failed to clear failed downloads') && t.description?.includes('Database error: locked'))).toBe(true)
-    // El estado ocupado se libera: el botón vuelve a estar operativo.
-    expect(clearBtn.attributes('disabled')).toBeUndefined()
-  })
-
-  it('blocks a second Clear All while the first one is in flight', async () => {
+  it.each([
+    ['fallo del backend', 'error'],
+    ['petición en vuelo', 'pending'],
+  ] as const)('clear all (%s): toasts and stays usable, or blocks both buttons while in flight', async (_label, mode) => {
     let releaseClear: (() => void) | undefined
     mockInvoke((command) => {
       if (command === 'get_queue') return failedItems
       if (command === 'get_queue_stats') return { ...mockStats, failed: 2 }
       if (command === 'get_worker_status') return mockWorkerStatus
-      if (command === 'clear_failed_downloads') return new Promise((resolve) => { releaseClear = () => resolve('Cleared 2 failed downloads') })
+      if (command === 'clear_failed_downloads') {
+        if (mode === 'error') throw new Error('Database error: locked')
+        return new Promise((resolve) => { releaseClear = () => resolve('Cleared 2 failed downloads') })
+      }
     })
 
     const wrapper = mount(DownloadsView)
@@ -626,6 +611,14 @@ describe('DownloadsView — Clear All on Failed (WF-DL-01)', () => {
     const clearBtn = findClearAllButton(wrapper)!
     await clearBtn.trigger('click')
     await flushPromises()
+
+    if (mode === 'error') {
+      const errorToasts = useToast().toasts.value.filter(t => t.type === 'error')
+      expect(errorToasts.some(t => t.title.includes('Failed to clear failed downloads') && t.description?.includes('Database error: locked'))).toBe(true)
+      // El estado ocupado se libera: el botón vuelve a estar operativo.
+      expect(clearBtn.attributes('disabled')).toBeUndefined()
+      return
+    }
 
     // Mientras opera: botón deshabilitado (sin doble clic) y Retry All también.
     expect(clearBtn.attributes('disabled')).toBeDefined()
