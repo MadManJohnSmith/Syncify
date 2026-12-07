@@ -40,6 +40,13 @@ fn qobuz_base_from_env() -> String {
         .unwrap_or_else(|| QOBUZ_API_BASE.to_string())
 }
 
+/// Costura pública de la base API de Qobuz para los llamadores que construyen
+/// sus endpoints a mano (p. ej. `download::qobuz`): respeta
+/// `SYNCIFY_QOBUZ_API_BASE` igual que `QobuzClient`.
+pub fn qobuz_api_base() -> String {
+    qobuz_base_from_env()
+}
+
 /// Resolve Qobuz App ID dynamically from environment or fallback placeholder.
 #[allow(dead_code)] // Cubierta por `tests/secrets_isolation_security_test.rs`.
 pub fn get_qobuz_app_id() -> String {

@@ -14,7 +14,7 @@ use crate::download::progress::{
 };
 use crate::services::animated_cover::{resolve_and_download_animated_cover, AnimatedCoverStatus};
 use crate::services::enrichment::{EnrichmentEngine, OriginTrackMetadata};
-use crate::services::qobuz::{QOBUZ_API_BASE, QOBUZ_APP_ID, QOBUZ_APP_SECRET};
+use crate::services::qobuz::{qobuz_api_base, QOBUZ_APP_ID, QOBUZ_APP_SECRET};
 use anyhow::{anyhow, Result};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use reqwest::Client;
@@ -601,7 +601,7 @@ impl QobuzDownloader {
 
             let get_url = format!(
                 "{}/track/getFileUrl?format_id={}&intent=stream&track_id={}&request_ts={}&request_sig={}",
-                QOBUZ_API_BASE, format_id, track_id_str, ts, sig
+                qobuz_api_base(), format_id, track_id_str, ts, sig
             );
 
             debug!(
@@ -806,7 +806,7 @@ impl QobuzDownloader {
     ) -> Result<Vec<QobuzTrack>> {
         QOBUZ_LIMITER.wait("qobuz").await;
 
-        let url = format!("{}/track/search", QOBUZ_API_BASE);
+        let url = format!("{}/track/search", qobuz_api_base());
         let mut params = vec![
             ("app_id", self.app_id.clone()),
             ("limit", "50".to_string()),
@@ -1248,7 +1248,7 @@ impl QobuzDownloader {
         let query_artist =
             syncify_core_domain::metadata::strip_artist_role_annotations(artist_name);
         let query = format!("{} {}", query_artist, track_name);
-        let url = format!("{}/track/search", QOBUZ_API_BASE);
+        let url = format!("{}/track/search", qobuz_api_base());
         let mut params = vec![
             ("app_id", self.app_id.clone()),
             ("limit", "50".to_string()),
@@ -1296,7 +1296,7 @@ impl QobuzDownloader {
     ) -> Result<QobuzTrack> {
         QOBUZ_LIMITER.wait("qobuz").await;
 
-        let url = format!("{}/track/get", QOBUZ_API_BASE);
+        let url = format!("{}/track/get", qobuz_api_base());
         let mut params = vec![
             ("app_id", self.app_id.clone()),
             ("track_id", track_id.to_string()),
@@ -1468,7 +1468,7 @@ impl QobuzDownloader {
     ) -> Result<QobuzAlbum> {
         QOBUZ_LIMITER.wait("qobuz").await;
 
-        let url = format!("{}/album/get", QOBUZ_API_BASE);
+        let url = format!("{}/album/get", qobuz_api_base());
         let mut params = vec![
             ("app_id", self.app_id.clone()),
             ("album_id", album_id.to_string()),
