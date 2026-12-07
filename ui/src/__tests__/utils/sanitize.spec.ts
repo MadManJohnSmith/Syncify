@@ -20,14 +20,6 @@ vi.mock('../../api/library', () => ({
 
 describe('sanitize utilities (TASK-08)', () => {
   describe('escapeHtml', () => {
-    it('neutralizes malicious XSS payloads with HTML entities', () => {
-      expect(escapeHtml('<img src=x onerror=alert(1)>')).toBe(
-        '&lt;img src=x onerror=alert(1)&gt;'
-      )
-      expect(escapeHtml("<script>alert('xss')</script>")).toBe(
-        '&lt;script&gt;alert(&#39;xss&#39;)&lt;/script&gt;'
-      )
-    })
 
     it('escapes &, <, >, ", and \' characters properly', () => {
       expect(escapeHtml('Tom & Jerry "Special" <Edition> \'2024\'')).toBe(

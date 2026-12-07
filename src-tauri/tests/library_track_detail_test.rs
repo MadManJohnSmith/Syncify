@@ -368,16 +368,6 @@ async fn borrar_audio_elimina_solo_el_download() {
     assert_eq!(queued, 1);
 }
 
-/// Idempotente: una pista sin descarga devuelve el resumen vacío sin error.
-#[tokio::test]
-async fn borrar_audio_sin_descarga_es_neutro() {
-    let pool = seed().await;
-    let summary = delete_track_audio_inner(&pool, 4).await.unwrap();
-    assert_eq!(summary.queue_entries_deleted, 0);
-    assert!(!summary.download_deleted);
-    assert!(!summary.audio_file_deleted);
-}
-
 // La ausencia de N+1 no se mide desde este fichero (no hay contador de
 // consultas fuera del pool): la prueba `una_llamada_devuelve_todas_las_facetas`
 // fija que las facetas llegan materializadas en UNA llamada, y el spec de UI

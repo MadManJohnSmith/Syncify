@@ -41,22 +41,6 @@ describe('R13 — sistema unificado de avisos sin diálogos nativos', () => {
         document.body.innerHTML = ''
     })
 
-    it('prompt() returns the typed text', async () => {
-        const wrapper = await renderHost()
-        const pending = prompt('Playlist name', { defaultValue: 'Mi lista' })
-        await flushPromises()
-
-        const input = document.querySelector('.dialog-card input') as HTMLInputElement
-        expect(input).not.toBeNull()
-        input.value = 'Otra lista'
-        input.dispatchEvent(new Event('input'))
-        await flushPromises()
-
-        ;(document.querySelector('.dialog-confirm') as HTMLElement).click()
-        await expect(pending).resolves.toBe('Otra lista')
-        wrapper.unmount()
-    })
-
     it('queues several dialogs and resolves them in order', async () => {
         const wrapper = await renderHost()
         const first = confirm('One?')

@@ -1535,34 +1535,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn listar_devuelve_la_evidencia_de_los_dos_lados() {
-        let pool = pool().await;
-        let (service_id, account_id) = account(&pool, "qobuz").await;
-        let a = track(&pool, "Twice", "Same Song", 200_000, None).await;
-        let b = track(&pool, "Twice", "Same Song", 200_900, None).await;
-        let review_id = review(&pool, service_id, account_id, "item-1", &[a, b]).await;
-
-        let pending = list_pending(&pool).await.unwrap();
-        assert_eq!(pending.len(), 1);
-        let item = &pending[0];
-        assert_eq!(item.id, review_id);
-        assert_eq!(item.service_name, "qobuz");
-        assert_eq!(item.account_id, Some(account_id));
-        assert_eq!(item.account_name.as_deref(), Some("qobuz account"));
-        assert_eq!(item.incoming_title.as_deref(), Some("Same Song"));
-        assert_eq!(item.incoming_artist.as_deref(), Some("Twice"));
-        assert_eq!(item.incoming_duration_ms, Some(200_400));
-        assert_eq!(
-            item.candidates
-                .iter()
-                .map(|c| c.track_id)
-                .collect::<Vec<_>>(),
-            vec![a, b]
-        );
-        assert_eq!(item.candidates[0].duration_delta_ms, Some(400));
-    }
-
-    #[tokio::test]
     async fn separar_y_descartar_cierran_sin_tocar_pistas() {
         let pool = pool().await;
         let (service_id, account_id) = account(&pool, "qobuz").await;

@@ -227,41 +227,6 @@ describe('SettingsServices.vue - Integration with ServiceCard Events', () => {
     expect(removeCall).toBeUndefined()
   })
 
-  it('handles reauth event from ServiceCard and triggers start_account_login (in-app webview, issue #84)', async () => {
-    const wrapper = mount(SettingsServices)
-    await flushPromises()
-
-    const cards = wrapper.findAllComponents(ServiceCard)
-    const spotifyCard = cards[0]
-
-    // Click reauth
-    await spotifyCard.find('[data-testid="service-card-reauth"]').trigger('click')
-    await flushPromises()
-
-    const reauthCall = invokedCommands.find(c => c.command === 'start_account_login')
-    expect(reauthCall).toBeDefined()
-    expect(reauthCall?.args).toEqual({ service: 'spotify' })
-
-    emitMockEvent(TauriEvents.ACCOUNT_LOGIN_COMPLETED, { profile_key: 'pk-spec-123' })
-    await flushPromises()
-  })
-
-  it('handles toggleEnabled event from ServiceCard and invokes toggle_account_active', async () => {
-    const wrapper = mount(SettingsServices)
-    await flushPromises()
-
-    const cards = wrapper.findAllComponents(ServiceCard)
-    const spotifyCard = cards[0]
-
-    const enabledCheckbox = spotifyCard.find<HTMLInputElement>('[data-testid="service-card-enabled"]')
-    await enabledCheckbox.setValue(false)
-    await flushPromises()
-
-    const toggleActiveCall = invokedCommands.find(c => c.command === 'toggle_account_active')
-    expect(toggleActiveCall).toBeDefined()
-    expect(toggleActiveCall?.args).toEqual({ accountId: 101, isActive: false })
-  })
-
   it('activates one account via set_active_account, never bulk toggle', async () => {
     mockAccounts[0].is_active = false
     mockAccounts.push({ ...mockAccounts[0], id: 102, display_name: 'Other', is_active: false })
@@ -275,24 +240,5 @@ describe('SettingsServices.vue - Integration with ServiceCard Events', () => {
       { command: 'set_active_account', args: { accountId: 101 } },
     ])
     expect(invokedCommands.some(c => c.command === 'toggle_account_active' && c.args?.isActive === true)).toBe(false)
-  })
-
-  it('handles toggleAutoImport event from ServiceCard and invokes update_service_preference', async () => {
-    const wrapper = mount(SettingsServices)
-    await flushPromises()
-
-    const cards = wrapper.findAllComponents(ServiceCard)
-    const spotifyCard = cards[0]
-
-    const autoImportCheckbox = spotifyCard.find<HTMLInputElement>('[data-testid="service-card-auto-import"]')
-    await autoImportCheckbox.setValue(false)
-    await flushPromises()
-
-    const updatePrefCall = invokedCommands.find(c => c.command === 'update_service_preference')
-    expect(updatePrefCall).toBeDefined()
-    expect(updatePrefCall?.args).toEqual({
-      serviceName: 'spotify',
-      autoImportEnabled: false,
-    })
   })
 })

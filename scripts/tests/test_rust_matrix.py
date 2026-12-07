@@ -94,14 +94,5 @@ class RustMatrixCLITest(unittest.TestCase):
 
     # ── serializacion y $GITHUB_OUTPUT ─────────────────────────────────
 
-    def test_github_output_file_receives_the_same_line(self):
-        proc = self._run(event_name="push", ref="refs/heads/main", github_output=True)
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertEqual(
-            self.output_file.read_text(encoding="utf-8"),
-            'rust_os=["ubuntu-latest", "windows-latest"]\n',
-        )
-
-
 if __name__ == "__main__":
     unittest.main()

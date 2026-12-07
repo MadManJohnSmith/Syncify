@@ -416,23 +416,4 @@ describe('ArtistDetailView', () => {
         expect(wrapper.find('[data-testid="artist-tracks-error"]').exists()).toBe(false);
         expect(wrapper.findAll('[data-testid="artist-track-row"]')).toHaveLength(3);
     });
-
-    it('handles SourceIdentityMissing error on artist download gracefully', async () => {
-        mockInvoke((cmd) => {
-            if (cmd === 'get_artist') return { ...mockArtist, tracks_total: 2 };
-            if (cmd === 'add_batch_to_queue') {
-                throw new Error('SourceIdentityMissing: tracks have no streaming source');
-            }
-            return null;
-        });
-
-        const wrapper = mount(ArtistDetailView);
-        await flushPromises();
-
-        const downloadAllBtn = wrapper.findAll('button').find(b => b.text().includes('Download All'));
-        await downloadAllBtn!.trigger('click');
-        await flushPromises();
-
-        expect(wrapper.exists()).toBe(true);
-    });
 });

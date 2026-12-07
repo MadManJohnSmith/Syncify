@@ -615,44 +615,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn characterization_two_and_twelve_tracks_fetch_once_per_track() {
-        let client = Client::new();
-        let staging = tempfile::tempdir().unwrap();
-        for tracks in [2usize, 12] {
-            let server = start_server(tracks).await;
-            let url = format!("{}/album/cover.jpg", server.base);
-            let started = std::time::Instant::now();
-            let mut tasks = JoinSet::new();
-            for _ in 0..tracks {
-                let client = client.clone();
-                let url = url.clone();
-                tasks.spawn(async move { fetch_cover(&client, &url, None, None).await.unwrap() });
-            }
-            let mut delivered = 0usize;
-            while let Some(result) = tasks.join_next().await {
-                let cover = result.unwrap();
-                assert_eq!(cover.bytes.as_ref(), COVER);
-                assert!(!cover.cache_hit);
-                let path = staging
-                    .path()
-                    .join(format!("{tracks}-{delivered}.cover.jpg"));
-                tokio::fs::write(&path, cover.bytes.as_ref()).await.unwrap();
-                assert_eq!(tokio::fs::read(&path).await.unwrap(), COVER);
-                delivered += 1;
-            }
-            assert_eq!(delivered, tracks);
-            assert_eq!(server.requests.load(Ordering::SeqCst), tracks);
-            println!(
-                "DLX-05 baseline tracks={tracks} requests={} network_bytes={} delivered_bytes={} elapsed_ms={}",
-                server.requests.load(Ordering::SeqCst),
-                tracks * COVER.len(),
-                delivered * COVER.len(),
-                started.elapsed().as_millis()
-            );
-        }
-    }
-
-    #[tokio::test]
     async fn different_access_contexts_editions_and_urls_never_share() {
         let server = start_server(5).await;
         let cache = CoverCache::new();

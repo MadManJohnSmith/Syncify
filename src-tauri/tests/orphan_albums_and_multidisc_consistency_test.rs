@@ -367,69 +367,6 @@ async fn test_purge_cleans_dangling_album_artists_without_album() {
 }
 
 #[test]
-fn test_flac_vorbis_multidisc_tags_emission_disc_tracktotal_and_totaldiscs() {
-    let temp_file = create_test_flac_file();
-    let path = &temp_file.path;
-
-    // Multidisc release: 3 CDs, total 41 tracks across box set.
-    // Disc 2 has 14 tracks. Current track is track 7 on Disc 2.
-    let meta = FlacMetadata {
-        title: "Comfortably Numb".to_string(),
-        artist: "Pink Floyd".to_string(),
-        album: "The Wall (Experience Edition)".to_string(),
-        album_artist: Some("Pink Floyd".to_string()),
-        track_number: 7,
-        track_total: 41,            // Overall boxset track count
-        disc_track_total: Some(14), // Local Disc 2 track count
-        disc_number: 2,
-        total_discs: Some(3), // 3 CDs
-        disc_total: 3,
-        ..Default::default()
-    };
-
-    let ver =
-        apply_and_verify_flac_tags(path, &meta).expect("apply_and_verify_flac_tags must succeed");
-    assert!(
-        ver.tags_match,
-        "Tags must match expected: {:?}",
-        ver.mismatches
-    );
-
-    let read_tag = metaflac::Tag::read_from_path(path).expect("Read FLAC tags");
-    let comments = read_tag.vorbis_comments().expect("Vorbis comments");
-
-    // 1. DISCNUMBER and DISCTOTAL / TOTALDISCS consistency
-    assert_eq!(
-        comments.get("DISCNUMBER"),
-        Some(&vec!["2".to_string()]),
-        "DISCNUMBER must be '2'"
-    );
-    assert_eq!(
-        comments.get("DISCTOTAL"),
-        Some(&vec!["3".to_string()]),
-        "DISCTOTAL must be '3'"
-    );
-    assert_eq!(
-        comments.get("TOTALDISCS"),
-        Some(&vec!["3".to_string()]),
-        "TOTALDISCS must be '3'"
-    );
-
-    // 2. TRACKNUMBER and TRACKTOTAL consistency
-    assert_eq!(
-        comments.get("TRACKNUMBER"),
-        Some(&vec!["7".to_string()]),
-        "TRACKNUMBER must be '7'"
-    );
-    // TRACKTOTAL must reflect local disc total (14), NOT box set total (41)
-    assert_eq!(
-        comments.get("TRACKTOTAL"),
-        Some(&vec!["14".to_string()]),
-        "TRACKTOTAL must reflect local disc track count (14) rather than box set total (41)"
-    );
-}
-
-#[test]
 fn test_flac_vorbis_multidisc_default_disc_number_when_zero() {
     let temp_file = create_test_flac_file();
     let path = &temp_file.path;

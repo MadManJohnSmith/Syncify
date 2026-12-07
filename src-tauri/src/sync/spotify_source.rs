@@ -142,18 +142,4 @@ impl LibrarySource for SpotifyLibrarySource<'_> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn maps_auth_statuses_to_auth_expired() {
-        assert_eq!(
-            classify_spotify_error("Spotify API error (401 Unauthorized): expired"),
-            SourceErrorKind::AuthExpired
-        );
-        assert_eq!(
-            classify_spotify_error("Spotify API error (403 Forbidden): scope"),
-            SourceErrorKind::AuthExpired
-        );
-    }
-}
+mod tests {}

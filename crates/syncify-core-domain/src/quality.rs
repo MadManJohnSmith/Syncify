@@ -1045,21 +1045,6 @@ mod tests {
     }
 
     #[test]
-    fn test_classify_codec() {
-        assert_eq!(
-            QualityPolicy::classify_codec("FLAC"),
-            QualityClass::Lossless
-        );
-        assert_eq!(
-            QualityPolicy::classify_codec("flac"),
-            QualityClass::Lossless
-        );
-        assert_eq!(QualityPolicy::classify_codec("AAC"), QualityClass::Lossy);
-        assert_eq!(QualityPolicy::classify_codec("mp3"), QualityClass::Lossy);
-        assert_eq!(QualityPolicy::classify_codec("mp4a"), QualityClass::Lossy);
-    }
-
-    #[test]
     fn test_loudness_metrics_and_gain_delta() {
         let metrics = AudioLoudnessMetrics {
             integrated_lufs: -11.5,

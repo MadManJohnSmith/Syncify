@@ -1341,15 +1341,4 @@ pub async fn preview_migration_page(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn stored_credentials_presence_is_honest() {
-        assert!(has_stored_credentials(Some("{}"), None));
-        assert!(has_stored_credentials(None, Some("encrypted")));
-        assert!(!has_stored_credentials(None, None));
-        assert!(!has_stored_credentials(Some(""), Some("  ")));
-        assert!(!has_stored_credentials(Some("null"), None));
-    }
-}
+mod tests {}

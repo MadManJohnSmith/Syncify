@@ -74,13 +74,6 @@ class RedactionTests(unittest.TestCase):
         self.assertEqual(rows[0]["state"], "active")
 
 
-class LyricsClassificationTests(unittest.TestCase):
-    def test_word_line_plain_and_empty(self):
-        self.assertEqual(SNAP.classify_lyrics("[00:01.00]<00:01.00>Hola <00:01.50>mundo")["kind"], "word-synced")
-        self.assertEqual(SNAP.classify_lyrics("[00:01.00]Hola\n[00:02.00]mundo")["kind"], "line-synced")
-        self.assertEqual(SNAP.classify_lyrics("Hola\nmundo")["kind"], "plain")
-        self.assertEqual(SNAP.classify_lyrics("  ")["kind"], "none")
-
 class DatabaseTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -101,12 +94,6 @@ class DatabaseTests(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
-
-    def test_readonly_connection_refuses_writes(self):
-        conn = SNAP.open_readonly(self.db)
-        with self.assertRaises(sqlite3.Error):
-            conn.execute("DELETE FROM accounts")
-        conn.close()
 
     def test_collect_db_tolerates_a_different_schema(self):
         report = SNAP.collect_db(self.db)

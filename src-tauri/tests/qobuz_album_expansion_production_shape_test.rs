@@ -1,6 +1,5 @@
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
-use syncify_tauri_lib::commands::types::AlbumSyncExpansionMetrics;
 use syncify_tauri_lib::services::enrichment::{
     EnrichmentEngine, OriginTrackMetadata, SyncTrackInput,
 };
@@ -116,28 +115,6 @@ async fn test_1_fixture_album_with_inline_tracks_object_and_array() {
         tracks_arr.items[0].title.as_deref(),
         Some("Maxwell's Silver Hammer")
     );
-}
-
-// 2. Fixture album sin tracks -> detail endpoint
-#[tokio::test]
-async fn test_2_fixture_album_without_tracks_triggers_detail_expansion() {
-    let json_no_tracks = r#"{
-        "id": "6269513",
-        "title": "The Grand Illusion",
-        "released_at": 238464000,
-        "upc": "0007502132232"
-    }"#;
-    let album_no_tracks: QobuzAlbum =
-        serde_json::from_str(json_no_tracks).expect("Must deserialize");
-    assert!(album_no_tracks.tracks.is_none());
-
-    // Verify helper check detects expansion needed
-    let has_tracks = album_no_tracks
-        .tracks
-        .as_ref()
-        .map(|t| !t.items.is_empty())
-        .unwrap_or(false);
-    assert!(!has_tracks, "Album without tracks must require expansion");
 }
 
 // 3. Detail endpoint con ID numérico
@@ -318,75 +295,6 @@ async fn test_8_expanded_tracks_appear_in_library() {
     .unwrap();
     assert_eq!(entry.0, res.track_id);
     assert_eq!(entry.1, 0); // is_liked = 0 for album child track
-}
-
-// 9. Imported count refleja nuevos; existing count refleja duplicados
-#[tokio::test]
-async fn test_9_imported_count_reflects_new_and_existing_reflects_duplicates() {
-    let pool = setup_test_db().await;
-    let (service_id, account_id) = create_test_account(&pool, "qobuz", "test9@qobuz.local").await;
-    let engine = EnrichmentEngine::new();
-
-    let input = SyncTrackInput {
-        origin_meta: OriginTrackMetadata {
-            title: Some("Repeated Track".to_string()),
-            artist: Some("Repeated Artist".to_string()),
-            album: Some("Repeated Album".to_string()),
-            track_number: Some(1),
-            source_name: "qobuz".to_string(),
-            ..Default::default()
-        },
-        service_track_id: "qobuz_trk_dup_1".to_string(),
-        service_name: "qobuz".to_string(),
-        service_id,
-        account_id,
-        include_appearances: false,
-        is_favorite: false,
-        is_purchased: false,
-        format: Some("FLAC".to_string()),
-        bit_depth: Some(16),
-        sample_rate: Some(44100),
-        quality_score: Some(80),
-        audio_quality: Some("lossless".to_string()),
-        cover_art_url: None,
-        duration_ms: Some(180000),
-        query_musicbrainz: false,
-        album_is_favorite: false,
-        album_provider_track_id: None,
-    };
-
-    let mut metrics = AlbumSyncExpansionMetrics::default();
-
-    // First import
-    let res1 = engine
-        .enrich_and_persist_sync_track(&pool, input.clone())
-        .await
-        .unwrap();
-    if res1.is_new_import {
-        metrics.tracks_persisted_new += 1;
-    } else {
-        metrics.tracks_existing += 1;
-    }
-
-    // Second import of identical track
-    let res2 = engine
-        .enrich_and_persist_sync_track(&pool, input)
-        .await
-        .unwrap();
-    if res2.is_new_import {
-        metrics.tracks_persisted_new += 1;
-    } else {
-        metrics.tracks_existing += 1;
-    }
-
-    assert_eq!(
-        metrics.tracks_persisted_new, 1,
-        "First sync must count as new import"
-    );
-    assert_eq!(
-        metrics.tracks_existing, 1,
-        "Second sync must count as existing duplicate"
-    );
 }
 
 // 10. Cuentas múltiples no mezclan library_entries

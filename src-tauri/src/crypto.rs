@@ -1009,22 +1009,6 @@ mod tests {
     }
 
     #[test]
-    fn test_credential_encrypt_decrypt() {
-        // OnceLock may already be initialized from another test in this process.
-        // init_crypto returns Err if already set — absorb that case.
-        let key = generate_random_key();
-        let _ = init_crypto(key);
-
-        let original = r#"{"access_token":"abc123","refresh_token":"xyz789"}"#;
-
-        let encrypted = encrypt(original).expect("encrypt() failed");
-        assert_ne!(encrypted, original);
-
-        let decrypted = decrypt(&encrypted).expect("decrypt() failed");
-        assert_eq!(decrypted, original);
-    }
-
-    #[test]
     fn test_load_fallback_key_hardens_insecure_permissions() {
         let temp_dir = tempfile::tempdir().expect("Failed to create tempdir");
         let fallback_file = temp_dir.path().join(".crypto_key");

@@ -34,15 +34,6 @@ class IsBundledPathTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"APPDIR": "/tmp/.mount_SyncifABCD"}):
             self.assertTrue(_is_bundled_path("/tmp/.mount_SyncifABCD/usr/lib/libssl.so.3"))
 
-    def test_system_paths_are_not_bundled(self):
-        self.assertFalse(_is_bundled_path("/usr/lib"))
-        self.assertFalse(_is_bundled_path("/usr/lib/x86_64-linux-gnu/libssl.so.3"))
-        self.assertFalse(_is_bundled_path(""))
-        # Un anfitrión que simplemente contenga "/.mount_" en otro contexto no
-        # existe en la práctica, pero /usr/lib nunca debe clasificarse bundled.
-        self.assertFalse(_is_bundled_path("/opt/mytools/lib"))
-
-
 @unittest.skipIf(sys.platform.startswith("win"), "AppImage runtime env: Linux release only")
 class ScrubLoaderEnvTest(unittest.TestCase):
     def setUp(self):

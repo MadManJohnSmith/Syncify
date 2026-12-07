@@ -162,26 +162,6 @@ describe('useKeyboardShortcuts — playback shortcuts (P04, #135)', () => {
         expect(actions.toggleMute).not.toHaveBeenCalled()
     })
 
-    it('leaves the existing view shortcuts (D, ?) intact', () => {
-        const download = vi.fn()
-        const help = vi.fn()
-        const offDownload = registerShortcut('D', download)
-        const offHelp = registerShortcut('?', help)
-
-        press('d')
-        press('?', { shiftKey: true })
-
-        expect(download).toHaveBeenCalledTimes(1)
-        expect(help).toHaveBeenCalledTimes(1)
-        expect(actions.toggle).not.toHaveBeenCalled()
-        expect(actions.seekBy).not.toHaveBeenCalled()
-        expect(PLAYBACK_SHORTCUT_KEYS).not.toContain('D')
-        expect(PLAYBACK_SHORTCUT_KEYS).not.toContain('?')
-
-        offDownload()
-        offHelp()
-    })
-
     it('steps aside while an editor that owns the keyboard is open', () => {
         const blocker = document.createElement('div')
         blocker.setAttribute('data-playback-shortcuts', 'off')

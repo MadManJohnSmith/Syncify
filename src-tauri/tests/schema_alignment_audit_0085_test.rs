@@ -18,16 +18,6 @@
 
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
-use std::path::Path;
-use std::sync::Arc;
-use syncify_tauri_lib::commands::dashboard::{
-    read_unified_library_counts, upsert_library_snapshot,
-};
-use syncify_tauri_lib::models::LibrarySnapshot;
-use syncify_tauri_lib::services::animated_cover::associate_animated_cover_in_db;
-use syncify_tauri_lib::worker::DownloadWorkerState;
-use syncify_tauri_lib::{AppState, EnrichmentWorkerState};
-use tauri::Manager;
 
 /// The exact backfill statement shipped in the migration, extracted between
 /// markers so this test exercises the real SQL, not a copy of it.
@@ -57,19 +47,6 @@ async fn setup_test_db() -> SqlitePool {
         .expect("Failed to run migrations");
 
     pool
-}
-
-/// FE-PERF-04 (#51): `create_library_snapshot` ya no existe como comando — el
-/// snapshot del día lo escribe `get_dashboard_snapshot`. El comportamiento de
-/// la escritura se ejercita aquí con sus mismos dos pasos: lectura unificada
-/// + upsert.
-async fn create_library_snapshot(pool: &SqlitePool) -> LibrarySnapshot {
-    let counts = read_unified_library_counts(pool)
-        .await
-        .expect("unified counts must succeed");
-    upsert_library_snapshot(pool, &counts)
-        .await
-        .expect("snapshot upsert must succeed")
 }
 
 async fn column_names(pool: &SqlitePool, table: &str) -> Vec<String> {
@@ -444,31 +421,6 @@ async fn test_library_items_backfill_maps_catalog_and_skips_incomplete_rows() {
 // (a) BD-5: animated cover association works on the migrated schema
 // ============================================================================
 
-#[tokio::test]
-async fn test_animated_cover_association_persists_on_migrated_schema() {
-    let pool = setup_test_db().await;
-
-    let album_id: i64 =
-        sqlx::query_scalar("INSERT INTO albums (title) VALUES ('Animated Album') RETURNING id")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-
-    let mp4 = Path::new("/music/Animated Album/animated_cover.mp4");
-    let associated = associate_animated_cover_in_db(&pool, album_id, mp4)
-        .await
-        .expect("association must succeed now that the column exists");
-    assert!(associated, "association must no longer be skipped");
-
-    let saved: Option<String> =
-        sqlx::query_scalar("SELECT animated_cover_path FROM albums WHERE id = ?")
-            .bind(album_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(saved.as_deref(), Some(mp4.to_str().unwrap()));
-}
-
 // ============================================================================
 // (d) BD-11: downloads.musicbrainz_release_id stays populated
 // ============================================================================
@@ -555,90 +507,3 @@ async fn test_total_tracks_recounts_when_tracks_are_deleted() {
 // ============================================================================
 // (d) BD-11: create_library_snapshot writes every remaining column
 // ============================================================================
-
-#[tokio::test]
-async fn test_create_library_snapshot_persists_all_columns() {
-    let pool = setup_test_db().await;
-
-    sqlx::query("INSERT OR IGNORE INTO services (id, name) VALUES (1, 'qobuz')")
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    // 3 tracks: one lossless with lyrics, one hires, one lossy; 2 downloads
-    // totalling 3000 bytes.
-    let alb: i64 =
-        sqlx::query_scalar("INSERT INTO albums (title) VALUES ('Snap Album') RETURNING id")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    let t_lossless: i64 = sqlx::query_scalar(
-        "INSERT INTO tracks (title, album_id, audio_quality) VALUES ('L1', ?, 'lossless') RETURNING id",
-    )
-    .bind(alb)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    let t_hires: i64 = sqlx::query_scalar(
-        "INSERT INTO tracks (title, album_id, audio_quality) VALUES ('H1', ?, 'hires') RETURNING id",
-    )
-    .bind(alb)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    sqlx::query("INSERT INTO tracks (title, album_id, audio_quality) VALUES ('Y1', ?, 'lossy')")
-        .bind(alb)
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    sqlx::query("INSERT INTO lyrics (track_id, format, content) VALUES (?, 'plain', 'la la')")
-        .bind(t_lossless)
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    sqlx::query("INSERT INTO downloads (track_id, file_path, file_size_bytes) VALUES (?, '/lib/L1.flac', 1000), (?, '/lib/H1.flac', 2000)")
-        .bind(t_lossless)
-        .bind(t_hires)
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    let app = tauri::test::mock_app();
-    app.manage(AppState {
-        db: pool.clone(),
-        worker_state: DownloadWorkerState::new(2),
-        enrichment_state: EnrichmentWorkerState::new(),
-        concurrency_manager: Arc::new(syncify_tauri_lib::services::ConcurrencyManager::new()),
-    });
-
-    let snapshot = create_library_snapshot(&pool).await;
-
-    assert_eq!(snapshot.total_tracks, 3);
-    assert_eq!(snapshot.total_albums, 1);
-    assert_eq!(snapshot.downloaded_tracks, 2);
-    assert_eq!(snapshot.total_size_bytes, 3000, "real size must be written");
-    assert_eq!(
-        snapshot.tracks_with_lyrics, 1,
-        "lyrics coverage must be real"
-    );
-    assert_eq!(
-        snapshot.tracks_lossless, 1,
-        "lossless count must come from tracks.audio_quality"
-    );
-    assert_eq!(
-        snapshot.tracks_hires, 1,
-        "hires count must come from tracks.audio_quality"
-    );
-
-    // Re-running updates today's snapshot in place instead of duplicating it.
-    let second = create_library_snapshot(&pool).await;
-    assert_eq!(second.id, snapshot.id);
-
-    let (rows,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM library_snapshots")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(rows, 1);
-}

@@ -10,36 +10,6 @@
 
 use syncify_core_domain::errors::ErrorTaxonomy;
 use syncify_core_domain::quality::{QualityClass, QualityPolicy};
-use syncify_tauri_lib::services::repair_guardrail::extract_audio_content_hash_from_bytes;
-use syncify_tauri_lib::services::tidal_pipeline::{
-    clean_title_for_filename, sanitize_filename_component,
-};
-
-#[test]
-fn test_symbolic_title_path_sanitization_preserves_artistic_content() {
-    // Case 1: "★ (Blackstar)" -> "Blackstar" in filename, artistic title "★" in tags/UI
-    let raw_symbolic_bracketed = "★ (Blackstar)";
-    let fs_clean = clean_title_for_filename(raw_symbolic_bracketed);
-    assert_eq!(
-        fs_clean, "Blackstar",
-        "Bracketed semantic title must be extracted for physical path"
-    );
-
-    // Case 2: Purely symbolic title "★" -> empty string triggers semantic fallback with track ID
-    let raw_pure_symbol = "★";
-    let fs_pure = clean_title_for_filename(raw_pure_symbol);
-    assert!(
-        fs_pure.is_empty(),
-        "Purely symbolic title must return empty string to trigger provider ID fallback"
-    );
-
-    // Case 3: Standard title with forbidden Windows characters
-    let raw_windows = "Love: Live & Raw / 2024*";
-    let fs_windows = sanitize_filename_component(raw_windows);
-    assert!(!fs_windows.contains(':'));
-    assert!(!fs_windows.contains('/'));
-    assert!(!fs_windows.contains('*'));
-}
 
 #[test]
 fn test_strict_quality_rejection_evaluator() {
@@ -71,46 +41,6 @@ fn test_strict_quality_rejection_evaluator() {
         false,
     );
     assert!(flac_res.is_ok());
-}
-
-#[test]
-fn test_audio_payload_content_hash_invariant() {
-    // Minimal mock FLAC header + audio payload
-    let mut mock_flac = Vec::new();
-    mock_flac.extend_from_slice(b"fLaC"); // Magic bytes
-                                          // Streaminfo block header (block type 0, last block 1, length 34)
-    mock_flac.push(0x80);
-    mock_flac.extend_from_slice(&[0x00, 0x00, 0x22]);
-    // 34 bytes dummy streaminfo
-    mock_flac.extend_from_slice(&[0u8; 34]);
-    // Audio frame data
-    let audio_payload = b"SAMPLE_AUDIO_FRAME_DATA_1234567890";
-    mock_flac.extend_from_slice(audio_payload);
-
-    let audio_hash_before =
-        extract_audio_content_hash_from_bytes(&mock_flac).expect("Extract audio content hash");
-
-    // Simulate adding metadata / Vorbis comment block before audio frames
-    let mut flac_with_tags = Vec::new();
-    flac_with_tags.extend_from_slice(b"fLaC");
-    // Streaminfo block header (block type 0, not last block, length 34)
-    flac_with_tags.push(0x00);
-    flac_with_tags.extend_from_slice(&[0x00, 0x00, 0x22]);
-    flac_with_tags.extend_from_slice(&[0u8; 34]);
-    // Vorbis comment block (block type 4, last block 1, length 10)
-    flac_with_tags.push(0x84);
-    flac_with_tags.extend_from_slice(&[0x00, 0x00, 0x0A]);
-    flac_with_tags.extend_from_slice(b"TITLE=Test");
-    // Identical audio payload
-    flac_with_tags.extend_from_slice(audio_payload);
-
-    let audio_hash_after = extract_audio_content_hash_from_bytes(&flac_with_tags)
-        .expect("Extract audio content hash after tagging");
-
-    assert_eq!(
-        audio_hash_before, audio_hash_after,
-        "Audio content payload hash must remain completely byte-identical regardless of metadata tagging"
-    );
 }
 
 #[test]

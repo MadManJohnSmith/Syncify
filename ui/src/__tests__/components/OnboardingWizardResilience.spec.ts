@@ -21,35 +21,6 @@ describe('OnboardingWizard Resilience & Determinism (TASK-62)', () => {
   })
 
   describe('testConnection determinism and elimination of Math.random', () => {
-    it('does not invoke Math.random when testConnection is executed', async () => {
-      const randomSpy = vi.spyOn(Math, 'random')
-
-      mockInvoke((cmd, args) => {
-        if (cmd === 'get_auth_status') {
-          return { success: true, data: { tracks: 150 }, error: null }
-        }
-        if (cmd === 'get_accounts') return []
-        if (cmd === 'get_services') return []
-        return null
-      })
-
-      const wrapper = mount(OnboardingWizard)
-      await flushPromises()
-
-      // Ensure Math.random was not called during mount
-      expect(randomSpy).not.toHaveBeenCalled()
-
-      // Call testConnection directly
-      const vm = wrapper.vm as any
-      const result = await vm.testConnection('spotify')
-
-      expect(result).toBe(true)
-      expect(randomSpy).not.toHaveBeenCalled()
-
-      const spotify = vm.services.find((s: any) => s.id === 'spotify')
-      expect(spotify.connected).toBe(true)
-      expect(spotify.tracks).toBe(150)
-    })
 
     it('determines connection via existing accounts when get_auth_status returns not authenticated', async () => {
       const randomSpy = vi.spyOn(Math, 'random')

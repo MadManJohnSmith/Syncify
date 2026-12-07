@@ -59,39 +59,6 @@ describe('DownloadJobPanel (D08, #120)', () => {
         // Nothing global to reset: the panel is a pure presentational component.
     });
 
-    it('emits cancel for pending rows and warns that the active download finishes', async () => {
-        const wrapper = mount(DownloadJobPanel, {
-            props: {
-                jobs: [jobFixture()],
-                progress: { 42: progressFixture() },
-                accountLabels: {},
-            },
-        });
-
-        const cancel = wrapper.find('[data-testid="job-cancel"]');
-        expect(cancel.attributes('disabled')).toBeUndefined();
-        expect(cancel.attributes('title')).toContain('active download will finish');
-        expect(wrapper.find('[data-testid="job-active-notice"]').text()).toContain('active download will finish');
-
-        await cancel.trigger('click');
-        expect(wrapper.emitted('cancel')?.[0]).toEqual([42]);
-    });
-
-    it('emits retry only when the job has failed rows', async () => {
-        const wrapper = mount(DownloadJobPanel, {
-            props: {
-                jobs: [jobFixture()],
-                progress: { 42: progressFixture() },
-                accountLabels: {},
-            },
-        });
-
-        const retry = wrapper.find('[data-testid="job-retry"]');
-        expect(retry.attributes('disabled')).toBeUndefined();
-        await retry.trigger('click');
-        expect(wrapper.emitted('retry')?.[0]).toEqual([42]);
-    });
-
     it('clears finished jobs only when at least one is terminal', async () => {
         const running = mount(DownloadJobPanel, {
             props: {

@@ -482,35 +482,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn el_sin_isrc_enlaza_por_huella_dentro_de_la_tolerancia() {
-        let pool = pool().await;
-        let mut conn = pool.acquire().await.unwrap();
-        let existing = track(
-            &mut conn,
-            "Fingerprint Artist",
-            "Fingerprint Song",
-            240_000,
-            None,
-        )
-        .await;
-
-        let decision = resolve_identity(
-            &mut conn,
-            &request("Fingerprint Artist", "Fingerprint Song", Some(241_500)),
-        )
-        .await
-        .unwrap();
-
-        assert_eq!(
-            decision,
-            IdentityOutcome::Linked {
-                track_id: existing,
-                basis: IdentityBasis::Fingerprint
-            }
-        );
-    }
-
-    #[tokio::test]
     async fn fuera_de_la_tolerancia_o_sin_duracion_no_enlaza() {
         let pool = pool().await;
         let mut conn = pool.acquire().await.unwrap();

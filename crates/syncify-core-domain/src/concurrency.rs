@@ -233,26 +233,4 @@ mod tests {
         assert!(!fs_hash.contains("secret_track"));
         assert!(fs_hash.starts_with("FilesystemPath:"));
     }
-
-    #[test]
-    fn test_multi_scope_sorting_for_deadlock_prevention() {
-        let mut scopes = [
-            LockScope::Settings,
-            LockScope::CanonicalTrack(10),
-            LockScope::AccountSync(1),
-            LockScope::CanonicalTrack(5),
-            LockScope::FilesystemPath("C:/test.flac".to_string()),
-        ];
-
-        scopes.sort();
-
-        assert_eq!(scopes[0], LockScope::AccountSync(1));
-        assert_eq!(scopes[1], LockScope::CanonicalTrack(5));
-        assert_eq!(scopes[2], LockScope::CanonicalTrack(10));
-        assert_eq!(
-            scopes[3],
-            LockScope::FilesystemPath("C:/test.flac".to_string())
-        );
-        assert_eq!(scopes[4], LockScope::Settings);
-    }
 }

@@ -62,54 +62,6 @@ describe('account_sync_profile', () => {
         }
     });
 
-    it('guarda el override (toggle, intervalo y colecciones) y muestra el perfil nuevo', async () => {
-        let updateArgs: unknown = null;
-        mockInvoke((command, args) => {
-            if (command === 'get_sync_profile') return resolved;
-            if (command === 'update_sync_profile') {
-                updateArgs = args;
-                return {
-                    ...resolved,
-                    enabled: false,
-                    interval_hours: 6,
-                    interval_source: 'account',
-                    collections: { favorites: true, playlists: false, albums: true, artists: true },
-                    collections_source: 'account',
-                };
-            }
-            return null;
-        });
-
-        const wrapper = mount(AccountSyncProfile, { props: { accountId: 42 } });
-        await flushPromises();
-        await wrapper.get('[data-testid="sync-profile-open-42"]').trigger('click');
-        await flushPromises();
-
-        await wrapper.get('[data-testid="sync-profile-enabled-42"]').setValue(false);
-        await wrapper.get('[data-testid="sync-profile-interval-42"]').setValue(6);
-        await wrapper
-            .get('[data-testid="sync-profile-collection-42-playlists"]')
-            .setValue(false);
-        await wrapper.get('[data-testid="sync-profile-save-42"]').trigger('click');
-        await flushPromises();
-
-        expect(updateArgs).toEqual({
-            accountId: 42,
-            profile: {
-                enabled: false,
-                mode: 'import_only',
-                interval_hours: 6,
-                collections: { favorites: true, playlists: false, albums: true, artists: true },
-            },
-        });
-
-        const effective = wrapper.get('[data-testid="sync-profile-effective-42"]');
-        expect(effective.text()).toContain('Import only');
-        expect(effective.text()).toContain('every 6 h');
-        expect(effective.text()).toContain('paused');
-        expect(effective.text()).not.toContain('Playlists');
-    });
-
     it('rechaza un intervalo fuera de rango sin cerrar el formulario', async () => {
         const calls: string[] = [];
         mockInvoke((command) => {

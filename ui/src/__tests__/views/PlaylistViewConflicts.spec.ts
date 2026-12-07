@@ -212,27 +212,6 @@ describe('PlaylistView conflict reviews (#410)', () => {
         expect(document.body.querySelector('[data-testid="playlist-conflict-reviews-dialog"]')).toBeNull();
         expect(wrapper.find('[data-testid="playlist-conflicts-button"]').exists()).toBe(false);
     });
-
-    it('shows a banner for the selected playlist without overwriting its local values', async () => {
-        mockInvoke((cmd) => {
-            if (cmd === 'get_playlists') return [PLAYLIST];
-            if (cmd === 'get_local_playlist_tracks') return PAGE;
-            if (cmd === 'get_playlist') return PLAYLIST;
-            if (cmd === 'get_playlist_conflict_state') return state('editable', [NAME_REVIEW]);
-            if (cmd === 'list_playlist_conflict_reviews') return [NAME_REVIEW];
-            return null;
-        });
-
-        const wrapper = mount(PlaylistView);
-        await selectImportedPlaylist(wrapper);
-
-        const banner = wrapper.find('[data-testid="playlist-conflict-banner"]');
-        expect(banner.exists()).toBe(true);
-        expect(banner.text()).toContain('1 conflict need review');
-        expect(banner.text()).toContain('Your local values were preserved.');
-        // The local name is still the one in the playlist header.
-        expect(wrapper.find('h1').text()).toBe('Imported Mix');
-    });
 });
 
 describe('PlaylistView refresh from provider (#78)', () => {

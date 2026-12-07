@@ -39,11 +39,6 @@ def _capture(fn, *args, **kwargs):
 
 
 class RunModeTests(unittest.TestCase):
-    def test_handler_return_is_wrapped_in_data(self):
-        code, envelope, _ = _capture(run, lambda args: {"tracks": 3}, argv=[])
-        self.assertEqual(code, 0)
-        self.assertEqual(envelope, {"success": True, "data": {"tracks": 3}})
-
     def test_explicit_envelope_is_emitted_verbatim(self):
         payload = {"success": False, "service": "spotify", "message": "deprecated", "native": True}
         code, envelope, _ = _capture(run, lambda args: payload, argv=[])

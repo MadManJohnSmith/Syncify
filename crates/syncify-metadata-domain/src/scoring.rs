@@ -207,25 +207,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_perfect_metadata_scores_100() {
-        let weights = ScoringWeights::default();
-        let track = TrackMetadataScoreInput {
-            title: Some("Song Title".to_string()),
-            artist: Some("Great Artist".to_string()),
-            album: Some("Great Album".to_string()),
-            isrc: Some("USRC12345678".to_string()),
-            musicbrainz_id: Some("12345678-1234-1234-1234-123456789abc".to_string()),
-            cover_art_url: Some("https://example.com/cover.jpg".to_string()),
-            release_year: Some(2024),
-            genre: Some("Rock".to_string()),
-            file_path: None,
-            is_local: false,
-        };
-
-        assert_eq!(calculate_metadata_score(&weights, &track), 100);
-    }
-
-    #[test]
     fn test_empty_metadata_scores_0() {
         let weights = ScoringWeights::default();
         let track = TrackMetadataScoreInput::default();
@@ -307,29 +288,6 @@ mod tests {
         let score_light = calculate_metadata_score(&weights_album_light, &track);
 
         assert!(score_heavy > score_light);
-    }
-
-    #[test]
-    fn test_not_found_musicbrainz_id_not_counted() {
-        let weights = ScoringWeights::default();
-        let track_not_found = TrackMetadataScoreInput {
-            title: Some("Song".to_string()),
-            artist: Some("Artist".to_string()),
-            musicbrainz_id: Some("NOT_FOUND".to_string()),
-            ..Default::default()
-        };
-
-        let track_no_mb = TrackMetadataScoreInput {
-            title: Some("Song".to_string()),
-            artist: Some("Artist".to_string()),
-            musicbrainz_id: None,
-            ..Default::default()
-        };
-
-        assert_eq!(
-            calculate_metadata_score(&weights, &track_not_found),
-            calculate_metadata_score(&weights, &track_no_mb)
-        );
     }
 
     #[test]

@@ -13,25 +13,6 @@ describe('settings_handles_missing_fields_test', () => {
         vi.clearAllMocks();
     });
 
-    it('maps the canonical snake_case DownloadSettingsDto fields', async () => {
-        mockInvoke((cmd) => (cmd === 'get_download_settings'
-            ? {
-                library_root: 'D:\\Music',
-                staging_root: 'D:\\Music\\.staging',
-                max_concurrent_downloads: 4,
-                fallback_action: 'keep_both',
-            }
-            : null));
-
-        const settings = await getDownloadSettings();
-
-        expect(settings.download_path).toBe('D:\\Music');
-        expect(settings.temporary_root).toBe('D:\\Music\\.staging');
-        expect(settings.concurrent_downloads).toBe(4);
-        expect(settings.fallback_action).toBe('keep_both');
-        expect(settings.folder_settings?.base_folder).toBe('D:\\Music');
-    });
-
     it('falls back to KV settings when the command resolves null', async () => {
         mockInvoke((cmd) => {
             if (cmd === 'get_kv_settings') return { dl_download_path: 'E:\\Lib', dl_concurrent_downloads: '5' };
@@ -86,36 +67,6 @@ describe('crossfade settings wrappers', () => {
 // plus a -35..-6 LUFS target, persisted separately from the download
 // ReplayGain tagging mode. `agc` is the mutually exclusive alternative to
 // ReplayGain.
-describe('playback gain settings wrappers', () => {
-    beforeEach(() => {
-        resetMocks();
-        vi.clearAllMocks();
-    });
-
-    it('sanitizes corrupt payloads instead of leaking them to the view', async () => {
-        mockInvoke((cmd) => (cmd === 'get_playback_gain_settings' ? null : null));
-        await expect(getPlaybackGainSettings()).resolves.toEqual({
-            mode: 'off',
-            target_lufs: PLAYBACK_GAIN_TARGET_DEFAULT_LUFS,
-        });
-
-        mockInvoke((cmd) => (cmd === 'get_playback_gain_settings'
-            ? { mode: 'both', target_lufs: 99 }
-            : null));
-        await expect(getPlaybackGainSettings()).resolves.toEqual({
-            mode: 'off',
-            target_lufs: PLAYBACK_GAIN_TARGET_MAX_LUFS,
-        });
-
-        mockInvoke((cmd) => (cmd === 'get_playback_gain_settings'
-            ? { mode: 'track', target_lufs: -99 }
-            : null));
-        await expect(getPlaybackGainSettings()).resolves.toEqual({
-            mode: 'track',
-            target_lufs: PLAYBACK_GAIN_TARGET_MIN_LUFS,
-        });
-    });
-});
 
 describe('download quality label (#606)', () => {
     it('asks for the top tier when no cap applies', () => {

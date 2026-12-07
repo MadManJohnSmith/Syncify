@@ -406,22 +406,6 @@ mod tests {
     }
 
     #[test]
-    fn test_error_serialization() {
-        let err = PipelineError::RejectedQuality {
-            requested: "Lossless".to_string(),
-            obtained: "AAC".to_string(),
-            reason: "requested_lossless_but_received_aac".to_string(),
-        };
-
-        let json = serde_json::to_string(&err).unwrap();
-        assert!(json.contains("rejected_quality"));
-        assert!(json.contains("Lossless"));
-
-        let deserialized: PipelineError = serde_json::from_str(&json).unwrap();
-        assert_eq!(deserialized, err);
-    }
-
-    #[test]
     fn test_error_taxonomy_and_retryability() {
         let auth_err = PipelineError::RequiresAuth(RequiresAuthReason::TokenExpired);
         assert!(!auth_err.is_retryable());

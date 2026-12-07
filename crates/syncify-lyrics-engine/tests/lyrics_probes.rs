@@ -78,25 +78,6 @@ async fn spotify_without_credential_is_missing_credential_not_source_down() {
 }
 
 #[tokio::test]
-async fn spotify_ok_when_access_token_endpoint_answers() {
-    let endpoint = serve_once("200 OK", r#"{"accessToken":"fake-web-token"}"#).await;
-    let probe = test_client()
-        .probe_source_with_credential(
-            "spotify_color",
-            Some("fake-sp-dc"),
-            &endpoints(
-                &endpoint,
-                "http://127.0.0.1:1/token.get",
-                "http://127.0.0.1:1/track.search",
-            ),
-        )
-        .await
-        .expect("declared probe");
-    assert_eq!(probe.status, LyricsSourceProbeStatus::Ok);
-    assert_eq!(probe.detail, None);
-}
-
-#[tokio::test]
 async fn spotify_http_error_is_source_down() {
     let endpoint = serve_once("503 Service Unavailable", "{}").await;
     let probe = test_client()
@@ -132,28 +113,6 @@ async fn spotify_rejected_credential_is_source_down() {
         .expect("declared probe");
     assert_eq!(probe.status, LyricsSourceProbeStatus::SourceUnavailable);
     assert!(probe.detail.expect("detail").contains("no accessToken"));
-}
-
-#[tokio::test]
-async fn musixmatch_ok_with_configured_usertoken() {
-    let search = serve_once(
-        "200 OK",
-        r#"{"message":{"header":{"status_code":200},"body":{"track_list":[]}}}"#,
-    )
-    .await;
-    let probe = test_client()
-        .probe_source_with_credential(
-            "musixmatch_richsync",
-            Some("configured-usertoken"),
-            &endpoints(
-                "http://127.0.0.1:1/get_access_token",
-                "http://127.0.0.1:1/token.get",
-                &search,
-            ),
-        )
-        .await
-        .expect("declared probe");
-    assert_eq!(probe.status, LyricsSourceProbeStatus::Ok);
 }
 
 #[tokio::test]

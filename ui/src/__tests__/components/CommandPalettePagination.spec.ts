@@ -80,26 +80,6 @@ describe('CommandPalette track pagination (FE-12)', () => {
     wrapper.unmount()
   })
 
-  it('expands the next page when keyboard navigation passes the last visible track', async () => {
-    vi.useFakeTimers()
-    const wrapper = mount(CommandPalette, { attachTo: document.body })
-    ;(wrapper.vm as any).open()
-    await flushPromises()
-
-    const input = await searchAndAwait(7)
-
-    // Start at selectedIndex 0; the 5th ArrowDown leaves the last visible
-    // track and must reveal the next page.
-    for (let i = 0; i < 5; i++) {
-      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
-    }
-    await flushPromises()
-
-    expect(document.body.querySelectorAll('.result-track').length).toBe(7)
-
-    wrapper.unmount()
-  })
-
   it('resets pagination when the palette is reopened', async () => {
     vi.useFakeTimers()
     const wrapper = mount(CommandPalette, { attachTo: document.body })

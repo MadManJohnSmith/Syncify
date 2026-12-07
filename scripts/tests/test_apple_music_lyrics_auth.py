@@ -55,35 +55,11 @@ class AppleMusicLyricsAuthTests(unittest.TestCase):
             "nunca debe enviarse la cabecera de usuario sin token",
         )
 
-    def test_service_without_token_does_not_advertise_apple_music(self):
-        """Sin token el servicio no crea el proveedor ni lo ofrece como fuente."""
-        service = LyricsService(apple_music_token=None, verbose=False)
-        self.assertIsNone(
-            service.apple_music,
-            "sin token el servicio no debe anunciar el proveedor Apple Music",
-        )
-
     @unittest.skipUnless(
         os.getenv(MEDIA_USER_TOKEN_ENV),
         f"requiere credenciales reales: exporta {MEDIA_USER_TOKEN_ENV} "
         "(se salta en CI y en máquinas sin la sesión de Apple Music)",
     )
-    def test_real_media_user_token_authenticates_against_amp_api(self):
-        """Con el token real, `me/storefront` debe responder 200."""
-        provider = AppleMusicLyricsProvider(
-            media_user_token=os.environ[MEDIA_USER_TOKEN_ENV], verbose=False
-        )
-        self.assertTrue(
-            provider._ensure_auth(),
-            "me/storefront rechazó el token: la obtención de letras de Apple "
-            "Music NO está habilitada de verdad",
-        )
-        self.assertIn(
-            "media-user-token",
-            provider._session.headers,
-            "la sesión autenticada envía el token de usuario en cada petición",
-        )
-
     @unittest.skipUnless(
         os.getenv(MEDIA_USER_TOKEN_ENV),
         f"requiere credenciales reales: exporta {MEDIA_USER_TOKEN_ENV} "

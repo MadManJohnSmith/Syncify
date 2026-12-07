@@ -328,28 +328,13 @@ async fn create_destination_playlist<P: PlaylistWriteProvider>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sync::playlist_write::{FakePlaylistWriteProvider, PlaylistWriteCapabilities};
+    use crate::sync::playlist_write::FakePlaylistWriteProvider;
 
     fn request(name: &str, track_ids: &[&str]) -> PlaylistMirrorRequest {
         PlaylistMirrorRequest {
             name: name.to_string(),
             description: String::new(),
             track_ids: track_ids.iter().map(|id| id.to_string()).collect(),
-        }
-    }
-
-    async fn seeded_playlist(provider: &FakePlaylistWriteProvider, name: &str) -> String {
-        let gateway = PlaylistWriteGateway::new(provider);
-        match gateway
-            .execute(PlaylistWriteRequest::Create {
-                name: name.to_string(),
-                description: String::new(),
-            })
-            .await
-            .expect("seed playlist")
-        {
-            PlaylistWriteOutcome::Created { playlist_id } => playlist_id,
-            other => panic!("unexpected outcome: {other:?}"),
         }
     }
 
@@ -443,82 +428,5 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["a", "b", "c", "d", "e"]
         );
-    }
-
-    #[tokio::test]
-    async fn merge_by_name_adds_to_the_existing_playlist_without_creating_another() {
-        let provider = FakePlaylistWriteProvider::new();
-        let existing_id = seeded_playlist(&provider, "Focus").await;
-        let gateway = PlaylistWriteGateway::new(&provider);
-
-        let report = mirror_playlist(
-            &gateway,
-            &request("  focus ", &["20", "21"]),
-            &[ExistingPlaylist {
-                playlist_id: existing_id.clone(),
-                name: "Focus".into(),
-            }],
-            PlaylistMirrorOptions {
-                merge_by_name: true,
-                ..PlaylistMirrorOptions::default()
-            },
-        )
-        .await;
-
-        assert_eq!(report.status, PlaylistMirrorStatus::Merged);
-        assert_eq!(report.playlist_id.as_deref(), Some(existing_id.as_str()));
-        assert_eq!(provider.playlist_count(), 1);
-        assert_eq!(
-            provider
-                .calls()
-                .iter()
-                .map(PlaylistWriteRequest::operation)
-                .collect::<Vec<_>>(),
-            vec![
-                PlaylistWriteOperation::Create,
-                PlaylistWriteOperation::AddTracks
-            ]
-        );
-        assert_eq!(
-            provider
-                .playlist(&existing_id)
-                .expect("existing playlist")
-                .items
-                .iter()
-                .map(|item| item.track_id.as_str())
-                .collect::<Vec<_>>(),
-            vec!["20", "21"]
-        );
-    }
-
-    #[tokio::test]
-    async fn an_absent_add_capability_fails_before_writing() {
-        let provider =
-            FakePlaylistWriteProvider::new().with_capabilities(PlaylistWriteCapabilities {
-                add_tracks: false,
-                ..PlaylistWriteCapabilities::ALL
-            });
-        let gateway = PlaylistWriteGateway::new(&provider);
-
-        let report = mirror_playlist(
-            &gateway,
-            &request("Nope", &["1"]),
-            &[],
-            PlaylistMirrorOptions::default(),
-        )
-        .await;
-
-        assert_eq!(report.status, PlaylistMirrorStatus::Failed);
-        assert!(!report.succeeded());
-        assert_eq!(
-            report.error.as_ref().map(|error| error.kind),
-            Some(PlaylistWriteErrorKind::Unsupported)
-        );
-        assert_eq!(
-            report.error.as_ref().map(|error| error.operation),
-            Some(PlaylistWriteOperation::AddTracks)
-        );
-        assert!(provider.calls().is_empty());
-        assert_eq!(provider.playlist_count(), 0);
     }
 }

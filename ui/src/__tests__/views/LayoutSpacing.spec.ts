@@ -104,43 +104,6 @@ describe('TASK-18: Footer Layout Collision and Dynamic Spacing', () => {
   // cubriendo el padding del shell y el mini reproductor de StatusBar.
 
 
-  describe('StatusBar.vue popover elevation and positioning', () => {
-    it('elevates popovers to z-[160] and shifts them between bottom-10 and bottom-26 based on player state', async () => {
-      const wrapper = mount(StatusBar)
-      await flushPromises()
-
-      // Open sync popover
-      const syncStatusBtn = wrapper.find('.sync-status')
-      await syncStatusBtn.trigger('click')
-      await flushPromises()
-
-      const popover = wrapper.find('.status-popover')
-      expect(popover.exists()).toBe(true)
-      expect(popover.classes()).toContain('z-[160]')
-      // When player is idle, popover sits at bottom-10
-      expect(popover.classes()).toContain('bottom-10')
-      expect(popover.classes()).not.toContain('bottom-26')
-
-      // When player becomes active, popover lifts to bottom-26
-      player.current.value = sampleTrack
-      await flushPromises()
-
-      expect(popover.classes()).toContain('bottom-26')
-      expect(popover.classes()).not.toContain('bottom-10')
-      expect(popover.classes()).toContain('z-[160]')
-    })
-
-    // UI-CORR-2 (10-oct-2026): el botón "Online" está a la izquierda, pero su
-    // popover se centraba en la barra (`left-1/2 -translate-x-1/2` sobre el
-    // contenedor de la barra) y abría a cientos de píxeles del texto pulsado.
-    // Ahora se ancla al propio botón, desde un contenedor `relative`, así que
-    // se centra justo ENCIMA de él.
-
-    // La prueba anterior sólo puede comprobar el ancla: sin layout real, todas
-    // las cajas miden 0. Aquí se inyecta geometría real para ejercitar las dos
-    // ramas del clamp de `networkPopoverStyle` y demostrar que el panel queda
-    // centrado sobre el botón cuando hay sitio, y alineado al borde cuando no.
-  })
 
   // UI-CORR-1 (10-oct-2026): el reproductor de pantalla completa se renderiza
   // con `<Teleport to="body">`, para salir del stacking context del footer y

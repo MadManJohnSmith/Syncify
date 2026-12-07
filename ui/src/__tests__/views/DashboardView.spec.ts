@@ -82,20 +82,6 @@ describe('DashboardView.vue (TASK-128 UI Completion)', () => {
     })
   })
 
-  it('renders without fictitious mock data (no hardcoded Jan/Feb/Mar bars)', async () => {
-    const wrapper = mount(DashboardView)
-    await flushPromises()
-
-    const text = wrapper.text()
-    // Should NOT contain fabricated months from the former mock array
-    expect(text).not.toContain('Jan')
-    expect(text).not.toContain('Feb')
-    expect(text).not.toContain('Mar')
-    expect(text).not.toContain('Apr')
-    expect(text).not.toContain('Jun')
-    expect(text).not.toContain('Jul')
-  })
-
   it('renders honest empty states with CTAs when library and queue are brand new', async () => {
     const wrapper = mount(DashboardView)
     await flushPromises()

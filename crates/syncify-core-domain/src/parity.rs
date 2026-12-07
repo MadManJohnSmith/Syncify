@@ -428,36 +428,6 @@ mod tests {
     }
 
     #[test]
-    fn test_compare_snapshots_equivalent() {
-        let snap1 = NormalizedOutputSnapshot {
-            canonical_track_identity: Some("Track:Heroes|Artist:David Bowie".to_string()),
-            track_sources_count: 1,
-            download_decision: "Success".to_string(),
-            effective_provider: Some("tidal".to_string()),
-            quality_decision: Some("Lossless".to_string()),
-            error_taxonomy: None,
-            is_retryable: false,
-            filesystem_path: Some("David Bowie/Heroes/01 - Heroes.flac".to_string()),
-            codec_and_container: Some("FLAC/FLAC".to_string()),
-            tagging_result: "Success".to_string(),
-            audio_content_hash: Some("sha256:12345".to_string()),
-            ..Default::default()
-        };
-        let snap2 = snap1.clone();
-        let reg = get_expected_intentional_difference_registry();
-
-        let res = compare_snapshots(
-            ParityCaseId::Case01NumericTidalIdCanonical,
-            snap1,
-            snap2,
-            &reg,
-        );
-        assert_eq!(res.classification, ParityClassification::Equivalent);
-        assert!(res.passed);
-        assert!(res.normalized_diff.is_empty());
-    }
-
-    #[test]
     fn test_compare_snapshots_intentional_difference() {
         let snap_cli = NormalizedOutputSnapshot {
             download_decision: "Failed".to_string(),

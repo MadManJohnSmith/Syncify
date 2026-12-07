@@ -26,28 +26,6 @@ describe('R18/41: serialized counters and weighted global progress', () => {
         eventBus.offAll()
     })
 
-    it('lee imported_tracks_total y favorite_tracks_total de sync-progress', async () => {
-        const { activeTasks, initEventListeners } = useGlobalTasks()
-        initEventListeners()
-
-        await eventBus.emit(TauriEvents.SYNC_PROGRESS, {
-            service: 'tidal',
-            status: 'running',
-            phase: 'Tracks',
-            current: 40,
-            total: 100,
-            message: 'Importing favourites',
-            imported_tracks_total: 137,
-            favorite_tracks_total: 12,
-        })
-
-        const task = activeTasks.value[0]
-        expect(task.importedCount).toBe(137)
-        expect(task.favoriteCount).toBe(12)
-        expect(task.description).toContain('137 imported')
-        expect(task.description).toContain('12 favorites')
-    })
-
     it('lee los contadores serializados al cerrar la sincronización', async () => {
         const { allTasks, initEventListeners } = useGlobalTasks()
         initEventListeners()

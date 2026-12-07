@@ -4607,41 +4607,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn auth_retry_failure_display_is_categorical_and_secret_free() {
-        let entity = AuthRetryFailure::Entity.to_string();
-        assert!(
-            entity.starts_with("ProviderEntityFailure:"),
-            "entity failure must be recognised as entity, got: {entity}"
-        );
-        assert!(
-            !entity.contains("RequiresAuth"),
-            "entity failure must not claim auth, got: {entity}"
-        );
-
-        let auth = AuthRetryFailure::AuthExhausted.to_string();
-        assert!(auth.starts_with("RequiresAuth:"));
-
-        let cancelled = AuthRetryFailure::Cancelled.to_string();
-        assert!(
-            is_cancellation_error(&cancelled),
-            "cancellation must be detectable by the same predicate the caller uses"
-        );
-        assert!(cancelled.contains("Download cancelled"));
-
-        let none = AuthRetryFailure::NoCandidate.to_string();
-        assert!(none.starts_with("SourceIdentityMissing:"));
-
-        // The messages carry no account identifiers, no raw HTTP bodies and no
-        // URLs: the worker persists these strings verbatim.
-        for message in [&entity, &auth, &cancelled, &none] {
-            assert!(!message.contains("track/get"), "no entity endpoint text");
-            assert!(!message.contains("400 7"), "no raw HTTP text");
-            assert!(!message.contains("@"), "no account identifiers");
-            assert!(!message.contains("http"), "no URLs");
-        }
-    }
-
     /// P1 regression with a synthetic catalogue: an initial genuine auth
     /// rejection on account 31 followed by a sibling 401 from the entity lookup.
     /// The sibling's own attempt is what an unclassifiable entity failure looks

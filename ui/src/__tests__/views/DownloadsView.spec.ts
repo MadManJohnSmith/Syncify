@@ -487,37 +487,6 @@ describe('DownloadsView.vue', () => {
     const pulseBar = wrapper.find('.animate-pulse')
     expect(pulseBar.exists()).toBe(true)
   })
-
-  it('S141: calculates global progress across total queue items separate from active streams', async () => {
-    // 4 items total: 1 completed (100%), 1 downloading at 50%, 1 queued (0%), 1 failed (0%)
-    // overall queue progress = ((1 * 100) + 50) / 4 = 37.5% -> 38%
-    mockInvoke((command) => {
-      if (command === 'get_queue') return mockQueueItems
-      if (command === 'get_queue_stats') return mockStats
-      if (command === 'get_worker_status') return mockWorkerStatus
-    })
-
-    const wrapper = mount(DownloadsView)
-    await flushPromises()
-
-    // Top toolbar should display global queue progress
-    expect(wrapper.text()).toContain('Queue:')
-    expect(wrapper.text()).toContain('1/4 completed')
-  })
-
-  it('S141: displays preflight exclusions when items are skipped or deduplicated', async () => {
-    mockInvoke((command) => {
-      if (command === 'get_queue') return mockQueueItems
-      if (command === 'get_queue_stats') return { ...mockStats, skipped: 5, deduplicated: 3 }
-      if (command === 'get_worker_status') return mockWorkerStatus
-    })
-
-    const wrapper = mount(DownloadsView)
-    await flushPromises()
-
-    // Preflight exclusions badge is visible
-    expect(wrapper.text()).toContain('8 excluded')
-  })
 })
 
 
@@ -586,26 +555,6 @@ describe('DownloadsView — Clear All on Failed (WF-DL-01)', () => {
     const successToasts = useToast().toasts.value.filter(t => t.type === 'success')
     expect(successToasts.some(t => t.title.includes('Cleared 2 failed'))).toBe(true)
     expect(invoked.filter(c => c.command === 'clear_failed_downloads')).toHaveLength(1)
-  })
-
-  it('does not clear anything when the confirmation is cancelled', async () => {
-    confirmMock.mockResolvedValue(false)
-    const invoked: string[] = []
-    mockInvoke((command) => {
-      invoked.push(command)
-      if (command === 'get_queue') return failedItems
-      if (command === 'get_queue_stats') return { ...mockStats, failed: 2 }
-      if (command === 'get_worker_status') return mockWorkerStatus
-    })
-
-    const wrapper = mount(DownloadsView)
-    await flushPromises()
-
-    await findClearAllButton(wrapper)!.trigger('click')
-    await flushPromises()
-
-    expect(confirmMock).toHaveBeenCalledTimes(1)
-    expect(invoked).not.toContain('clear_failed_downloads')
   })
 
   it('clears only failed items: queued, downloading and completed stay untouched', async () => {

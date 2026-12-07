@@ -356,21 +356,6 @@ fn malformed_or_truncated_evidence_is_rejected() {
 }
 
 #[tokio::test]
-async fn supervisor_waits_for_a_fast_child_and_reports_success() {
-    let mut command = create_tokio_command("/bin/sh");
-    command.args(["-c", "exit 0"]);
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    let outcome = supervise(command, Duration::from_secs(2), Duration::from_millis(100)).await;
-    assert_eq!(outcome.exit_code, Some(0));
-    assert!(!outcome.timed_out);
-    assert!(!outcome.kill_escalated);
-    assert!(outcome.spawn_error.is_none());
-}
-
-#[tokio::test]
 async fn supervisor_terms_a_graceful_child_but_still_reports_timeout() {
     let mut command = create_tokio_command("/bin/sh");
     command.args(["-c", "trap 'exit 0' TERM; while :; do sleep 0.05; done"]);

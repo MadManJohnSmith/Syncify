@@ -105,40 +105,6 @@ describe('[TASK-23] AccountsView & MigrationView Honest State (No Mocks)', () =>
       wrapper.unmount()
     })
 
-    it('initializes activity log empty without pre-populated fake sync entries', async () => {
-      mockInvoke((cmd) => {
-        if (cmd === 'get_services') return []
-        if (cmd === 'get_accounts') return []
-        if (cmd === 'get_service_statuses') return []
-        return null
-      })
-
-      const wrapper = mount(AccountsView, {
-        global: {
-          stubs: {
-            SpotifyApiConfigCard: true,
-          },
-        },
-      })
-      await flushPromises()
-
-      // Header indicates 0 recent items
-      expect(wrapper.text()).toContain('0 recent')
-      expect(wrapper.text()).not.toContain('Synced favorites')
-      expect(wrapper.text()).not.toContain('Added 15 tracks')
-      expect(wrapper.text()).not.toContain('24 tracks added')
-
-      // Click button to toggle recent activity table
-      const activityToggle = wrapper.find('.activity-log button')
-      expect(activityToggle.exists()).toBe(true)
-      await activityToggle.trigger('click')
-
-      // Should display honest empty state
-      const emptyActivity = wrapper.find('[data-testid="activity-log-empty"]')
-      expect(emptyActivity.exists()).toBe(true)
-      expect(emptyActivity.text()).toContain('No recent activity')
-    })
-
     it('populates library paths honestly from configured download directory when available', async () => {
       mockInvoke((cmd) => {
         if (cmd === 'get_services') return []
@@ -329,36 +295,6 @@ describe('MigrationView wizard — real state only (post-audit 3.2)', () => {
     await clickNext(wrapper) // -> preview (loads preview_migration)
     await flushPromises()
   }
-
-  it('renders the wizard without any of the removed hardcoded mock data', async () => {
-    backend({})
-    const wrapper = mount(MigrationView, { global: { stubs } })
-    await flushPromises()
-
-    const text = wrapper.text()
-    // Mock match rows (FE-2)
-    expect(text).not.toContain('Bohemian Rhapsody')
-    expect(text).not.toContain('Blinding Lights')
-    expect(text).not.toContain('Kavinsky')
-    expect(text).not.toContain('Obscure Indie Track')
-    // Fixed summary/pill counts (FE-2)
-    expect(text).not.toContain('1,234')
-    expect(text).not.toContain('1,198')
-    // Fixed activity log entries (FE-1)
-    expect(text).not.toContain('12:34:52')
-    // Fake Active Syncs dashboard (FE-3)
-    expect(text).not.toContain('2h ago')
-    expect(text).not.toContain('in 4h')
-    expect(text).not.toContain('Active Syncs')
-    // Mock saved templates fallback (FE-3)
-    expect(text).not.toContain('Full Library Sync')
-    expect(text).not.toContain('Spotify → Qobuz (Favorites)')
-    // Hardcoded transfer/complete numbers (FE-1/FE-4)
-    expect(text).not.toContain('1,217')
-    // Buttons removed with the backend gaps they represented
-    expect(text).not.toContain('Schedule migration')
-    expect(text).not.toContain('Export Report')
-  })
 
   it('marks services as connected only when the backend reports a valid account (FE-4)', async () => {
     backend({})

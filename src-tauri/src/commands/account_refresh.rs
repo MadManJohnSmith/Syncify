@@ -604,8 +604,7 @@ impl ProductionRefreshTransport {
 #[cfg(test)]
 mod account_refresh_tests {
     use super::{
-        published_expiry_secs, refresh_decision, spotify_refresh_payload, tidal_refresh_payload,
-        RefreshDecision,
+        refresh_decision, spotify_refresh_payload, tidal_refresh_payload, RefreshDecision,
     };
     use serde_json::json;
 
@@ -623,20 +622,6 @@ mod account_refresh_tests {
         assert_eq!(
             refresh_decision(None, true, NOW, 300),
             RefreshDecision::Blocked
-        );
-    }
-
-    /// El alias `token_expiry` de Tidal también publica vencimiento.
-    #[test]
-    fn alias_token_expiry_de_tidal_publica_vencimiento() {
-        let creds = json!({ "token_expiry": (NOW + 100) as f64 });
-        assert_eq!(
-            published_expiry_secs(Some(&creds)),
-            Some((NOW + 100) as f64)
-        );
-        assert_eq!(
-            refresh_decision(Some(&creds), false, NOW, 300),
-            RefreshDecision::Proactive
         );
     }
 

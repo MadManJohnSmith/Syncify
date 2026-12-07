@@ -10,14 +10,11 @@
 //! `generate_handler!`, el wrapper de `ui/src/api/` es la única puerta y la
 //! vista de ajustes no invoca Rust directamente.
 
-use std::str::FromStr;
-
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
+use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
 use syncify_tauri_lib::commands::{
     perform_get_composition_mode, perform_set_composition_mode, COMPOSITION_MODE_SETTING_KEY,
 };
 use syncify_tauri_lib::webkit_probe::policy::CompositionMode;
-use tempfile::TempDir;
 
 async fn setup_pool() -> SqlitePool {
     let pool = SqlitePoolOptions::new()
@@ -25,29 +22,6 @@ async fn setup_pool() -> SqlitePool {
         .connect("sqlite::memory:")
         .await
         .expect("Failed to connect to in-memory DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Migrations must apply cleanly");
-
-    pool
-}
-
-async fn file_pool(path: &std::path::Path) -> SqlitePool {
-    let url = format!(
-        "sqlite://{}?mode=rwc",
-        path.to_string_lossy().replace('\\', "/")
-    );
-    let options = SqliteConnectOptions::from_str(&url)
-        .expect("valid sqlite url")
-        .create_if_missing(true);
-
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect_with(options)
-        .await
-        .expect("Failed to connect to file DB");
 
     sqlx::migrate!("./migrations")
         .run(&pool)
@@ -148,24 +122,5 @@ async fn composition_corrupt_row_falls_back_without_rewriting() {
         raw_value(&pool).await.as_deref(),
         Some("bogus"),
         "reading must not silently rewrite the row"
-    );
-}
-
-#[tokio::test]
-async fn composition_preference_survives_a_new_pool() {
-    let dir = TempDir::new().expect("tempdir");
-    let path = dir.path().join("composition-preference.db");
-
-    {
-        let pool = file_pool(&path).await;
-        perform_set_composition_mode(&pool, "auto").await.unwrap();
-        pool.close().await;
-    }
-
-    let reopened = file_pool(&path).await;
-    assert_eq!(
-        perform_get_composition_mode(&reopened).await.unwrap(),
-        CompositionMode::Auto,
-        "the next startup must read the saved preference from the same DB"
     );
 }

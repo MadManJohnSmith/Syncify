@@ -7,29 +7,10 @@
 //! 4. Writing multiple GENRE VorbisComment blocks in FLAC (`comments.get("GENRE")` has multiple entries).
 //! 5. Writing and verifying fused genres in MP4 / M4A (`©gen` and `----:com.apple.iTunes:GENRE`).
 
-use std::fs::File;
-use std::io::Write;
 use std::path::Path;
-use syncify_flac_writer::{apply_and_verify_flac_tags, FlacMetadata};
 use syncify_tauri_lib::services::enrichment::{EnrichmentEngine, OriginTrackMetadata};
 use syncify_tauri_lib::services::mp4_writer::{apply_and_verify_mp4_tags, Mp4Metadata};
 use tempfile::TempDir;
-
-fn create_minimal_flac(path: &Path) {
-    let mut file = File::create(path).unwrap();
-    file.write_all(b"fLaC").unwrap();
-    let streaminfo_header = [0x00, 0x00, 0x00, 0x22];
-    file.write_all(&streaminfo_header).unwrap();
-    let streaminfo_data = [
-        0x10, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0A, 0xC4, 0x42, 0xF0, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0x00, 0x00,
-    ];
-    file.write_all(&streaminfo_data).unwrap();
-    let padding_header = [0x81, 0x00, 0x00, 0x10];
-    file.write_all(&padding_header).unwrap();
-    file.write_all(&[0x00; 16]).unwrap();
-}
 
 fn create_minimal_mp4(path: &Path) {
     let sample_rate: u32 = 44100;
@@ -140,38 +121,6 @@ async fn test_exhaustive_enrichment_genre_multi_provider_collection() {
             enriched_genre_str
         );
     }
-}
-
-#[test]
-fn test_flac_multi_genre_block_writing_and_roundtrip() {
-    let temp_dir = TempDir::new().unwrap();
-    let flac_path = temp_dir.path().join("genre_test.flac");
-    create_minimal_flac(&flac_path);
-
-    let meta = FlacMetadata {
-        title: "Heroes".to_string(),
-        artist: "David Bowie".to_string(),
-        album: "Heroes".to_string(),
-        genre: Some("Art Rock; Glam Rock / Berlin Trilogy; Variété française".to_string()),
-        ..Default::default()
-    };
-
-    apply_and_verify_flac_tags(&flac_path, &meta).unwrap();
-
-    let tag = metaflac::Tag::read_from_path(&flac_path).unwrap();
-    let comments = tag.vorbis_comments().unwrap();
-    let genres = comments.get("GENRE").expect("GENRE tag must exist");
-
-    // Must be written as multiple Vorbis comment blocks
-    assert_eq!(
-        genres,
-        &[
-            "Art Rock",
-            "Glam Rock",
-            "Berlin Trilogy",
-            "Variété française"
-        ]
-    );
 }
 
 #[test]

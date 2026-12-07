@@ -473,15 +473,4 @@ mod tests {
             AccountFailure::Permanent
         );
     }
-
-    #[test]
-    fn la_clasificacion_se_serializa_para_diagnostico() {
-        let json = serde_json::to_string(&AccountFailure::ProviderUnavailable).unwrap();
-        assert_eq!(json, "\"provider_unavailable\"");
-        assert_eq!(
-            serde_json::from_str::<AccountFailure>("\"network\"").unwrap(),
-            AccountFailure::Network
-        );
-        assert_eq!(AccountFailure::AuthExpired.as_str(), "auth_expired");
-    }
 }

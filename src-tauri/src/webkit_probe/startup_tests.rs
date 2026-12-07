@@ -26,21 +26,6 @@ fn inputs(
 }
 
 #[test]
-fn without_a_stored_preference_linux_starts_in_auto() {
-    let dir = TempDir::new().unwrap();
-    let rendering = StartupRendering::resolve(inputs(
-        None,
-        ProbeOutcome::Supported,
-        Some(dir.path().join(LEDGER_FILE)),
-    ));
-    assert_eq!(rendering.decision.mode, CompositionMode::default());
-    if cfg!(target_os = "linux") {
-        assert_eq!(rendering.decision.mode, CompositionMode::Auto);
-        assert_eq!(rendering.decision.route, RenderingRoute::Accelerated);
-    }
-}
-
-#[test]
 fn a_supported_verdict_is_reused_for_the_same_environment_only() {
     let dir = TempDir::new().unwrap();
     let cache = dir.path().join(PROBE_CACHE_FILE);

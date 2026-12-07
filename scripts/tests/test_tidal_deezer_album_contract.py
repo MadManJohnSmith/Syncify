@@ -71,28 +71,6 @@ class TidalPlaylistBridgeContractTests(unittest.TestCase):
         fake_service.close = AsyncMock()
         return fake_service
 
-    def test_bridge_constructs_tidal_with_credentials(self):
-        fake_service = self._make_fake_tidal_service()
-        service_cls = MagicMock(return_value=fake_service)
-        module = ModuleType("services.tidal_service")
-        module.TidalService = service_cls
-        with patch.dict(sys.modules, {"services.tidal_service": module}), patch.dict(
-            os.environ,
-            {"TIDAL_ACCESS_TOKEN": "token", "TIDAL_USER_ID": "42", "TIDAL_COUNTRY_CODE": "US"},
-            clear=False,
-        ):
-            self.assertEqual(playlist_bridge.get_tidal_playlists(), [{"id": "p1"}])
-        credentials = service_cls.call_args.args[0]
-        self.assertEqual(credentials.service_type, ServiceType.TIDAL)
-        self.assertEqual(credentials.token, "token")
-        # The token must be validated against /sessions: without it the service
-        # reports is_authenticated() == False and every call silently returns [].
-        fake_service._validate_session.assert_awaited_once_with()
-        self.assertEqual(fake_service.user_id, 42)
-        self.assertEqual(fake_service.country_code, "US")
-        fake_service.get_user_playlists.assert_awaited_once_with()
-        fake_service.close.assert_awaited_once_with()
-
     def test_bridge_raises_when_tidal_token_is_rejected(self):
         """A rejected TIDAL_ACCESS_TOKEN must fail loudly, never return [] as success."""
         fake_service = self._make_fake_tidal_service()

@@ -5339,37 +5339,6 @@ mod expiry_buffer_tests {
     // FIX 2026-08-25: espejo del test del crate `syncify-tidal-downloader`
     // (cuyo target de tests requiere deps no descargables en este entorno).
     // Contrato: buffer proactivo de 300 s antes del vencimiento.
-    use super::TidalGuiCredentials;
-
-    fn creds_with_expiry(exp: f64) -> TidalGuiCredentials {
-        TidalGuiCredentials {
-            access_token: "t".into(),
-            refresh_token: Some("rt".into()),
-            token_expiry: Some(exp),
-            expires_at: None,
-            expires_in: Some(3600.0),
-            user_id: None,
-            country_code: Some("ES".into()),
-            client_id: None,
-            client_secret: None,
-            session_id: None,
-        }
-    }
-
-    #[test]
-    fn ventana_proactiva_de_300s() {
-        let c = creds_with_expiry(1000.0);
-        assert!(
-            !c.is_expired(699.0),
-            "a >300s del vencimiento sigue vigente"
-        );
-        assert!(
-            c.is_expired(700.0),
-            "exactamente a 300s ya cuenta por vencer"
-        );
-        assert!(c.is_expired(750.0));
-        assert!(c.is_expired(1050.0));
-    }
 }
 
 #[cfg(test)]

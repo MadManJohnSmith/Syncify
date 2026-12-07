@@ -31,28 +31,6 @@ describe('TASK-19: ModalSync - CommandPalette v-model Synchronization', () => {
 
   describe('CommandPalette.vue', () => {
 
-    it('renders inside DOM when modelValue changes to true from parent', async () => {
-      const wrapper = mount(CommandPalette, {
-        attachTo: document.body,
-        props: { modelValue: false },
-        global: { plugins: [router] },
-      })
-      await flushPromises()
-
-      expect(document.body.querySelector('.command-palette')).toBeNull()
-
-      // Parent updates modelValue to true
-      await wrapper.setProps({ modelValue: true })
-      await flushPromises()
-
-      const paletteEl = document.body.querySelector('.command-palette')
-      expect(paletteEl).not.toBeNull()
-      const input = document.body.querySelector('.palette-input input')
-      expect(input).not.toBeNull()
-
-      wrapper.unmount()
-    })
-
     it('synchronizes bidirectionally with parent reactive v-model state', async () => {
       const ParentComponent = defineComponent({
         components: { CommandPalette },

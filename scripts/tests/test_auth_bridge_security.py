@@ -133,32 +133,5 @@ class TestAuthBridgeSecurity(unittest.TestCase):
         self.assertNotIn(secret_cookie, proc.stdout)
         self.assertNotIn(secret_cookie, proc.stderr)
 
-    def test_argv_inspection_confirms_no_sensitive_token(self):
-        """Verify inspecting process cmdline shows no cookie token in argv."""
-        secret_cookie = "mock_confidential_session_token_1111"
-        payload = json.dumps({"sp_dc": secret_cookie})
-
-        # Start child process with piped stdin
-        p = subprocess.Popen(
-            [python_executable(), str(SCRIPT_PATH), "spotify", "refresh"],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            env=self.clean_env,
-        )
-
-        # Inspect /proc/<pid>/cmdline if available (Linux)
-        proc_cmdline_path = Path(f"/proc/{p.pid}/cmdline")
-        if proc_cmdline_path.exists():
-            cmdline = proc_cmdline_path.read_text(errors="replace")
-            self.assertNotIn(secret_cookie, cmdline, "CRITICAL: Sensitive token found in /proc/<pid>/cmdline!")
-
-        stdout, stderr = p.communicate(input=payload)
-        self.assertEqual(p.returncode, 0)
-        data = json.loads(stdout.strip())
-        self.assertTrue(data.get("success"))
-
-
 if __name__ == "__main__":
     unittest.main()

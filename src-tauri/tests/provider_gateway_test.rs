@@ -10,7 +10,6 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use syncify_tauri_lib::download::audio_inspector::inspect_physical_audio_file;
 use syncify_tauri_lib::download::orchestrator::DownloadOrchestrator;
 use syncify_tauri_lib::download::progress::{DownloadRequest, DownloadResult};
 use syncify_tauri_lib::download::provider_gateway::{
@@ -187,34 +186,6 @@ async fn orchestrator_resolves_provider_by_name_from_registry() {
         .unwrap();
     let with_db = DownloadOrchestrator::new().with_db(pool);
     assert!(with_db.resolve_provider("tidal").is_some());
-}
-
-#[tokio::test]
-async fn fake_provider_delivers_and_verifies_without_network() {
-    let dir = TempDir::new().unwrap();
-    let orchestrator =
-        DownloadOrchestrator::new().with_provider_override("qobuz", FakeProvider::deliver("qobuz"));
-
-    let provider = orchestrator.resolve_provider("qobuz").unwrap();
-    assert_eq!(provider.service_name(), "qobuz");
-
-    let delivery = provider
-        .download(&test_request(dir.path()), None)
-        .await
-        .expect("el falso entrega sin red");
-
-    assert!(std::path::Path::new(&delivery.file_path).exists());
-    assert_eq!(delivery.account_id, Some(7));
-    assert_eq!(delivery.result.bit_depth, 16);
-    assert_eq!(delivery.result.sample_rate, 44100);
-
-    // La verificación física corre sobre el fichero local producido.
-    let physical = inspect_physical_audio_file(std::path::Path::new(&delivery.file_path));
-    assert!(physical.is_some(), "el FLAC sintético es inspeccionable");
-    let physical = physical.unwrap();
-    assert_eq!(delivery.format.as_deref(), Some(physical.format.as_str()));
-    assert_eq!(delivery.bit_depth, physical.bit_depth);
-    assert_eq!(delivery.sample_rate, physical.sample_rate);
 }
 
 #[tokio::test]

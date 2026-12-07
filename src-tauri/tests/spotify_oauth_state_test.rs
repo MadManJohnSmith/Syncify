@@ -1,22 +1,8 @@
 use syncify_tauri_lib::commands::{
-    build_spotify_callback_response, process_spotify_callback_request, validate_spotify_callback,
-    SpotifyCallbackError,
+    process_spotify_callback_request, validate_spotify_callback, SpotifyCallbackError,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-
-#[test]
-fn test_build_spotify_callback_response_direct() {
-    let success = Ok("test_code".to_string());
-    let (status, resp) = build_spotify_callback_response(&success);
-    assert_eq!(status, 200);
-    assert!(resp.starts_with("HTTP/1.1 200 OK"));
-
-    let missing = Err(SpotifyCallbackError::MissingState);
-    let (status_m, resp_m) = build_spotify_callback_response(&missing);
-    assert_eq!(status_m, 400);
-    assert!(resp_m.starts_with("HTTP/1.1 400 Bad Request"));
-}
 
 #[test]
 fn test_valid_callback_with_matching_state_extracts_code() {

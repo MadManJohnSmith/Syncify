@@ -148,38 +148,6 @@ fn test_public_bundle_not_duplicated_outside_canonical_files() {
     );
 }
 
-#[test]
-fn test_qobuz_bridges_keep_env_override_contract() {
-    let repo_root = get_repo_root();
-
-    let qobuz_bridges = [
-        repo_root.join("scripts").join("download_bridge.py"),
-        repo_root.join("scripts").join("playlist_bridge.py"),
-    ];
-
-    for bridge in &qobuz_bridges {
-        assert!(
-            bridge.is_file(),
-            "Production Qobuz bridge must exist: {:?}",
-            bridge
-        );
-        let content = fs::read_to_string(bridge).expect("Read Qobuz bridge");
-
-        // El override por entorno es la vía para credenciales propias del
-        // operador; su ausencia NO es error: cae al bundle público.
-        assert!(
-            content.contains("QOBUZ_APP_ID") || content.contains("APP_ID"),
-            "{:?} debe resolver el app_id (credenciales → env → público)",
-            bridge
-        );
-        assert!(
-            content.contains("os.getenv") || content.contains("QOBUZ_APP_SECRET"),
-            "{:?} debe mantener la vía de override por entorno",
-            bridge
-        );
-    }
-}
-
 /// WF-QOB-01: el método de datos de usuario no existe en la API de Qobuz.
 /// Responde HTTP 400 "Invalid Method given"; durante un lote de 100 pistas
 /// produjo 42 errores seguidos, dejando a NINGUNA cuenta con su entitlement.

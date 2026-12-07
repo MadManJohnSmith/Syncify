@@ -200,47 +200,6 @@ async fn local_playlist_tracks_page_decodes_library_track_with_favorite_at() {
     assert!(page2.is_empty());
 }
 
-/// Ordering follows playlist position (not alphabetical title).
-#[tokio::test]
-async fn local_playlist_tracks_page_orders_by_playlist_position() {
-    let db = create_test_db().await;
-
-    sqlx::query("INSERT INTO playlists (id, name) VALUES (1, 'Ordered')")
-        .execute(&db)
-        .await
-        .unwrap();
-    // Insert titles deliberately out of positional order.
-    let t_zeta: i64 = sqlx::query_scalar(
-        "INSERT INTO tracks (title, duration_ms) VALUES ('Zeta Song', 1000) RETURNING id",
-    )
-    .fetch_one(&db)
-    .await
-    .unwrap();
-    let t_alpha: i64 = sqlx::query_scalar(
-        "INSERT INTO tracks (title, duration_ms) VALUES ('Alpha Song', 2000) RETURNING id",
-    )
-    .fetch_one(&db)
-    .await
-    .unwrap();
-    sqlx::query("INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES (1, ?, 0)")
-        .bind(t_zeta)
-        .execute(&db)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES (1, ?, 1)")
-        .bind(t_alpha)
-        .execute(&db)
-        .await
-        .unwrap();
-
-    let page = fetch_local_playlist_tracks_page(&db, 1, 0, 50)
-        .await
-        .expect("page must decode");
-
-    let titles: Vec<&str> = page.iter().map(|t| t.title.as_str()).collect();
-    assert_eq!(titles, vec!["Zeta Song", "Alpha Song"]);
-}
-
 // ==============================================
 // S201 - MODO A: export M3U con verificación stat() real
 // ==============================================

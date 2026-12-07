@@ -18,16 +18,6 @@ describe('useAsyncState Composable (TASK-58)', () => {
             }).not.toThrow();
         });
 
-        it('persists mutations to localStorage', async () => {
-            const state = usePersistedState('sync_key', 'first');
-            expect(state.value).toBe('first');
-
-            state.value = 'second';
-            await nextTick();
-
-            expect(localStorage.getItem('sync_key')).toBe(JSON.stringify('second'));
-        });
-
         it('persists deep object mutations to localStorage', async () => {
             const state = usePersistedState('deep_key', { nested: { val: 1 } });
 

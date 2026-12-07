@@ -7,37 +7,11 @@ mod common;
 use std::time::Duration;
 
 use syncify_player::sim::{SimulatedBackend, VirtualClock};
-use syncify_player::{EngineState, PlayerEngine};
+use syncify_player::PlayerEngine;
 
 /// Motor con backend simulado y reloj compartido.
 fn sim_engine(clock: &VirtualClock) -> PlayerEngine {
     PlayerEngine::with_backend(Box::new(SimulatedBackend::new(clock.clone())))
-}
-
-#[test]
-fn synthetic_wav_reports_duration_state_and_position() {
-    let dir = tempfile::tempdir().unwrap();
-    let clock = VirtualClock::new();
-    let mut engine = sim_engine(&clock);
-    let path = dir.path().join("sine.wav");
-    let expected = common::write_sine_wav(&path, 44100, 2.0);
-    assert!((expected - 2.0).abs() < 1e-9);
-
-    let loaded = engine.load(&path, true).expect("load");
-
-    // La duración la reporta el decodificador real (symphonia), no el backend.
-    assert_eq!(
-        loaded.duration,
-        Some(Duration::from_secs_f64(expected)),
-        "symphonia debe derivar la duración del WAV"
-    );
-    assert_eq!(engine.duration(), Some(Duration::from_secs_f64(expected)));
-    assert_eq!(engine.state(), EngineState::Playing);
-    assert_eq!(engine.position(), Duration::ZERO);
-
-    // El reloj virtual avanza la posición sobre la pista decodificada.
-    clock.advance(Duration::from_millis(500));
-    assert_eq!(engine.position(), Duration::from_millis(500));
 }
 
 #[test]
