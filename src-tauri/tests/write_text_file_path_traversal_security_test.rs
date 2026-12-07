@@ -14,9 +14,7 @@ mod common;
 use common::{render_ipc_string, resolve_sandbox_test_base, resolve_secondary_sandbox_dir};
 use std::fs;
 use std::path::PathBuf;
-use syncify_tauri_lib::commands::{
-    get_allowed_write_directories, validate_safe_write_path_with_bases, write_text_file,
-};
+use syncify_tauri_lib::commands::{get_allowed_write_directories, write_text_file};
 
 /// Resolves a writable directory strictly confined to the write sandbox for live tests.
 ///
@@ -227,7 +225,10 @@ async fn test_symlink_overwriting_prevented() {
 
     #[cfg(unix)]
     {
-        let validation_res = validate_safe_write_path_with_bases(&symlink_path, &allowed_bases);
+        let validation_res = syncify_tauri_lib::commands::validate_safe_write_path_with_bases(
+            &symlink_path,
+            &allowed_bases,
+        );
         assert!(
             validation_res.is_err(),
             "Writing to a symlink must be rejected"
