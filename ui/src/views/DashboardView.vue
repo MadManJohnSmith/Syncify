@@ -393,8 +393,11 @@ import { useRouter } from 'vue-router'
 import { useToast } from '@/composables/useToast'
 import { useEventBus, TauriEvents } from '@/composables/useEventBus'
 import { getVersion } from '@tauri-apps/api/app'
+import { downloadDir } from '@tauri-apps/api/path'
+import { save as saveDialog } from '@tauri-apps/plugin-dialog'
 // R13: unified confirm (previously the native plugin-dialog, outside the window).
 import { confirm } from '@/composables/useToast'
+import { toolsApi } from '@/api/tools'
 import { libraryApi } from '@/api/library'
 import { queueApi } from '@/api/queue'
 import { accountsApi } from '@/api/accounts'
@@ -727,7 +730,10 @@ function goToDuplicates() {
   router.push('/library?filter=duplicates')
 }
 
-function exportReport() {
+// #568: la descarga por `<a download>` la guardaba WebKitGTK sin preguntar en
+// el directorio de trabajo del proceso (a menudo `$HOME` o `/`). La ruta la
+// elige el usuario en el diálogo nativo y la escribe el backend.
+async function exportReport() {
   const report = {
     exportedAt: new Date().toISOString(),
     syncifyVersion: appVersion.value || 'unknown',
@@ -766,16 +772,39 @@ function exportReport() {
     }
   }
 
-  // Create downloadable JSON file
-  const blob = new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = `syncify-dashboard-report-${new Date().toISOString().slice(0, 10)}.json`
-  document.body.appendChild(a)
-  a.click()
-  document.body.removeChild(a)
-  URL.revokeObjectURL(url)
+  let target: string | null = null
+  // Ancla el diálogo en Downloads: con un nombre suelto se abría en el cwd del
+  // proceso (el mismo sitio del que hay que sacar la escritura), que además
+  // suele quedar fuera de los directorios donde `write_text_file` acepta escribir.
+  const fileName = `syncify-dashboard-report-${new Date().toISOString().slice(0, 10)}.json`
+  let defaultPath = fileName
+  try {
+    const dir = await downloadDir()
+    if (dir) defaultPath = `${dir.replace(/\/+$/, '')}/${fileName}`
+  } catch {
+    // Sin plugin de rutas se queda el nombre suelto; el diálogo manda igual.
+  }
+  try {
+    target = await saveDialog({
+      title: 'Export dashboard report',
+      defaultPath,
+      filters: [{ name: 'JSON', extensions: ['json'] }],
+    })
+  } catch (e) {
+    console.error('Failed to open the save dialog:', e)
+    toast.error('Export failed', 'Could not open the save dialog')
+    return
+  }
+  if (!target) return // User cancelled: nothing is written
+
+  try {
+    const bytes = await toolsApi.writeTextFile(target, JSON.stringify(report, null, 2))
+    toast.success('Report exported', `${bytes} bytes → ${target}`)
+  } catch (e) {
+    console.error('Failed to export the dashboard report:', e)
+    toast.error('Export failed', e instanceof Error ? e.message : String(e))
+    return
+  }
 
   // Also copy to clipboard for easy sharing
   const textReport = `
@@ -800,11 +829,13 @@ Failed: ${(queueStats.value?.failed ?? 0).toLocaleString()}
 ${serviceStatuses.value.map(s => `- ${formatServiceName(s.name)}: ${s.connected ? 'Connected' : 'Disconnected'} (${s.library_count.toLocaleString()} tracks)`).join('\n')}
 `.trim()
 
-  navigator.clipboard.writeText(textReport).then(() => {
-    console.log('Report copied to clipboard!')
-  }).catch(() => {
-    console.log('Clipboard copy failed, but file was downloaded')
-  })
+  if (navigator.clipboard?.writeText) {
+    navigator.clipboard.writeText(textReport).then(() => {
+      console.log('Report copied to clipboard!')
+    }).catch(() => {
+      console.log('Clipboard copy failed, but file was downloaded')
+    })
+  }
 
   console.log('Dashboard report exported:', report)
 }
