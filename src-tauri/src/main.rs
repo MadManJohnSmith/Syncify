@@ -344,6 +344,20 @@ fn main() {
             };
             tracing::info!("Database connected");
 
+            // #652: antes de aceptar corridas nuevas, cerrar las que quedaron
+            // `running` de un proceso anterior. Es síncrono y previo a
+            // `app.manage`: ninguna orden IPC puede arrancar una corrida
+            // mientras el barrido está en curso.
+            match rt.block_on(syncify_tauri_lib::sync::runs::recover_interrupted_runs(
+                &db_pool,
+            )) {
+                Ok(0) => {}
+                Ok(closed) => {
+                    tracing::warn!(closed, "Closed sync runs interrupted by a previous process")
+                }
+                Err(e) => tracing::warn!("Failed to close interrupted sync runs: {}", e),
+            }
+
             // Post-DB initialization check to ensure newly created DB / WAL / SHM files conform to 0600
             if let Ok(profile_dir) = init_handle.path().app_local_data_dir() {
                 let _ = crate::crypto::ensure_secure_profile_permissions(&profile_dir);
