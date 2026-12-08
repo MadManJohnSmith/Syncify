@@ -29,8 +29,8 @@ use tempfile::tempdir;
 
 use syncify_tauri_lib::commands::playback_queue::{
     perform_clear_history, perform_clear_queue, perform_enqueue, perform_get_playback_queue,
-    perform_reset, perform_set_current, perform_set_modes, perform_set_position,
-    perform_set_volume,
+    perform_reset, perform_return_to_pending_and_set_current_entry, perform_set_current,
+    perform_set_modes, perform_set_position, perform_set_volume,
 };
 
 const MIGRATOR: Migrator = sqlx::migrate!("./migrations");
@@ -348,6 +348,55 @@ async fn set_current_mueve_el_current_previo_al_historial() {
         snap.pending[0].entry_id, ids[2],
         "el resto de la cola sigue"
     );
+}
+
+/// #643: `previous` de la UI comparte la transición persistida del de MPRIS.
+/// La pista que sonaba vuelve al FRENTE de pendientes y la histórica pasa a
+/// actual (no al revés: la actual al historial).
+#[tokio::test]
+async fn previous_devuelve_la_actual_a_pendientes_y_activa_la_historica() {
+    let pool = memory_pool().await;
+    let t1 = seed_track(&pool, "A").await;
+    let t2 = seed_track(&pool, "B").await;
+    let t3 = seed_track(&pool, "C").await;
+    let ids = perform_enqueue(&pool, &[t1, t2, t3], false)
+        .await
+        .expect("encolar");
+    perform_set_current(&pool, &ids[0], t1)
+        .await
+        .expect("current A");
+    perform_set_current(&pool, &ids[1], t2)
+        .await
+        .expect("current B: A al historial");
+    perform_set_position(&pool, 12.0)
+        .await
+        .expect("posición previa");
+
+    let entry = perform_return_to_pending_and_set_current_entry(&pool, &ids[0])
+        .await
+        .expect("previous");
+    assert_eq!(entry.entry_id, ids[0], "la histórica A pasa a actual");
+
+    let snap = perform_get_playback_queue(&pool)
+        .await
+        .expect("instantánea");
+    assert_eq!(snap.current.as_ref().expect("current").entry_id, ids[0]);
+    assert_eq!(
+        snap.pending
+            .iter()
+            .map(|e| e.entry_id.as_str())
+            .collect::<Vec<_>>(),
+        vec![ids[1].as_str(), ids[2].as_str()],
+        "la que sonaba (B) vuelve al frente; C sigue detrás"
+    );
+    assert!(snap.history.is_empty(), "A salió del historial");
+    assert_eq!(snap.position_sec, 0.0, "previous resetea la posición");
+
+    // Una entrada que no está en el historial no mueve nada.
+    let err = perform_return_to_pending_and_set_current_entry(&pool, &ids[2])
+        .await
+        .unwrap_err();
+    assert!(err.contains("no está en el historial"), "{err}");
 }
 
 #[tokio::test]

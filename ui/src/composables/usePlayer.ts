@@ -65,6 +65,7 @@ import {
     playbackQueueEnqueueProviderItem,
     playbackQueueRemove,
     playbackQueueReorder,
+    playbackQueueReturnToPendingAndSetCurrentEntry,
     playbackQueueSetCurrent,
     playbackQueueSetCurrentEntry,
     playbackStateReset,
@@ -1184,7 +1185,10 @@ async function previous(): Promise<void> {
             baseOrder = [back.entryId, ...baseOrder.filter(id => id !== back.entryId)];
         }
         currentEntry.value = { ...entry, track: proj };
-        persistQueueWrite('set-current', () => playbackQueueSetCurrentEntry(entry.entryId));
+        // La pista que sonaba vuelve al frente de pendientes y la histórica pasa
+        // a actual: misma transición persistida que el `previous` de MPRIS.
+        persistQueueWrite('previous', () =>
+            playbackQueueReturnToPendingAndSetCurrentEntry(entry.entryId));
         return;
     }
     // No history: back to the start of the loaded track. With nothing loaded

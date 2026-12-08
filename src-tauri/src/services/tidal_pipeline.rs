@@ -892,17 +892,18 @@ async fn resolve_embed_artwork_preference(db: &DbPool) -> bool {
     }
 }
 
-/// #608: obtiene la portada estática para el bloque PICTURE del FLAC y la
-/// deja como sidecar `cover.jpg` del staging.
+/// #608 / #624: obtiene la portada estática de una entrega (bloque PICTURE
+/// del FLAC o átomo `covr` del M4A) y la deja como sidecar `cover.jpg` del
+/// staging.
 ///
 /// El contrato depende de la preferencia del usuario:
 /// - `embed_required = true`: la entrega se verifica con `require_cover`, así
-///   que sin portada el FLAC acabaría rechazado en cuarentena. Si el fetch se
-///   agota (o no hay URL), devuelve `Err` reintentable y el pipeline aborta
+///   que sin portada el fichero acabaría rechazado en cuarentena. Si el fetch
+///   se agota (o no hay URL), devuelve `Err` reintentable y el pipeline aborta
 ///   ANTES de escribir nada: el worker reintenta la fila más tarde.
 /// - `embed_required = false`: la portada es metadata opcional; un fetch
-///   fallido devuelve `Ok(None)` y el FLAC se escribe sin ella, como siempre.
-async fn acquire_flac_static_cover(
+///   fallido devuelve `Ok(None)` y la entrega se escribe sin ella.
+async fn acquire_static_cover(
     client: &reqwest::Client,
     cover_url: Option<&str>,
     identity: Option<&crate::download::cover_art::CoverIdentity>,
@@ -910,20 +911,19 @@ async fn acquire_flac_static_cover(
     embed_required: bool,
 ) -> Result<Option<Vec<u8>>, String> {
     let result =
-        acquire_flac_static_cover_inner(client, cover_url, identity, staging_dir, embed_required)
-            .await;
-    // #609: el aborto por portada requerida ocurre DESPUÉS de descargar el
-    // audio a staging. Sin esta limpieza cada intento dejaba un FLAC completo
-    // huérfano en disco.
+        acquire_static_cover_inner(client, cover_url, identity, staging_dir, embed_required).await;
+    // #609 / #624: el aborto por portada requerida ocurre DESPUÉS de descargar
+    // el audio a staging. Sin esta limpieza cada intento dejaba una entrega
+    // completa huérfana en disco.
     if result.is_err() {
-        discard_flac_staging_after_cover_error(staging_dir).await;
+        discard_staging_after_cover_error(staging_dir).await;
     }
     result
 }
 
-/// #609: borra el staging de un FLAC abortado por la portada. Un fallo del
+/// #609 / #624: borra el staging de una entrega abortada por la portada. Un fallo del
 /// borrado solo deja rastro: el error de la portada sigue siendo la causa.
-async fn discard_flac_staging_after_cover_error(staging_dir: &Path) {
+async fn discard_staging_after_cover_error(staging_dir: &Path) {
     if let Err(clean_err) = tokio::fs::remove_dir_all(staging_dir).await {
         warn!(
             path = %staging_dir.display(),
@@ -933,7 +933,7 @@ async fn discard_flac_staging_after_cover_error(staging_dir: &Path) {
     }
 }
 
-async fn acquire_flac_static_cover_inner(
+async fn acquire_static_cover_inner(
     client: &reqwest::Client,
     cover_url: Option<&str>,
     identity: Option<&crate::download::cover_art::CoverIdentity>,
@@ -972,7 +972,7 @@ async fn acquire_flac_static_cover_inner(
                 }
                 if embed_required {
                     return Err(format!(
-                        "SourceUnavailable: static cover art fetch failed after {attempt} attempts ({error}); embed_artwork requires a cover, aborting before writing a FLAC the delivery gate would quarantine"
+                        "SourceUnavailable: static cover art fetch failed after {attempt} attempts ({error}); embed_artwork requires a cover, aborting before writing a delivery the gate would quarantine"
                     ));
                 }
                 warn!(url = %url, error = %error, "[Pipeline §6a] Static cover unavailable (embed_artwork off); delivering without one");
@@ -1991,7 +1991,7 @@ where
         // agotado, el pipeline aborta con error reintentable antes de
         // escribir nada; apagada, la portada sigue siendo opcional.
         let embed_requires_cover = resolve_embed_artwork_preference(db).await;
-        match acquire_flac_static_cover(
+        match acquire_static_cover(
             http_client,
             cover_url.as_deref(),
             cover_identity.as_ref(),
@@ -2511,43 +2511,48 @@ where
             }
         }
 
+        // #624: el M4A sigue el mismo contrato que el FLAC de #608. Con
+        // embed_artwork activo el gate exige `covr`; entregar sin portada solo
+        // producía una cuarentena (`cover art missing`) después de anunciar
+        // «tags written and verified». Si no se puede obtener, se aborta con
+        // una razón reintentable antes de etiquetar y promocionar.
+        let embed_requires_cover = resolve_embed_artwork_preference(db).await;
         let client = crate::download::http_client::shared_http_client();
         for url in &candidate_cover_urls {
-            let mut attempts = 0;
-            let mut downloaded = false;
-            while attempts < 2 && !downloaded {
-                attempts += 1;
-                match crate::download::cover_art::fetch_cover(
-                    client,
-                    url,
-                    cover_identity.as_ref(),
-                    None,
-                )
-                .await
-                {
-                    Ok(cover) => {
-                        let sidecar_jpg = temp_staging_dir.join("cover.jpg");
-                        if let Err(w_err) =
-                            tokio::fs::write(&sidecar_jpg, cover.bytes.as_ref()).await
-                        {
-                            warn!(path = %sidecar_jpg.display(), error = %w_err, "[Pipeline §6a] Failed to write M4A sidecar cover.jpg");
-                        }
-                        m4a_cover_bytes = Some(cover.bytes.to_vec());
-                        cover_result_str = "StaticJPEG".to_string();
-                        info!(size = cover.bytes.len(), url = %url, cache_hit = cover.cache_hit, "[Pipeline §6a] Sidecar cover.jpg saved and staged for M4A atom embedding");
-                        downloaded = true;
-                        break;
-                    }
-                    Err(error) => {
-                        debug!(url = %url, %error, "[Pipeline §6a] M4A cover candidate failed");
-                    }
+            match acquire_static_cover(
+                client,
+                Some(url),
+                cover_identity.as_ref(),
+                &temp_staging_dir,
+                false,
+            )
+            .await
+            {
+                Ok(Some(cover_bytes)) => {
+                    m4a_cover_bytes = Some(cover_bytes);
+                    cover_result_str = "StaticJPEG".to_string();
+                    info!(url = %url, "[Pipeline §6a] Sidecar cover.jpg saved and staged for M4A atom embedding");
+                    break;
                 }
-            }
-            if downloaded {
-                break;
+                Ok(None) => {
+                    debug!(url = %url, "[Pipeline §6a] M4A cover candidate exhausted");
+                }
+                Err(error) => {
+                    if error.starts_with("Download cancelled") {
+                        return Err(error);
+                    }
+                    debug!(url = %url, %error, "[Pipeline §6a] M4A cover candidate failed");
+                }
             }
         }
         if m4a_cover_bytes.is_none() {
+            if embed_requires_cover {
+                discard_staging_after_cover_error(&temp_staging_dir).await;
+                return Err(format!(
+                    "SourceUnavailable: embed_artwork requires a cover but no static cover could be retrieved for this M4A delivery ({} candidate URL(s))",
+                    candidate_cover_urls.len()
+                ));
+            }
             cover_result_str = "Failed".to_string();
         }
 
@@ -5535,7 +5540,7 @@ mod flac_static_cover_tests {
         staging: &tempfile::TempDir,
         embed_required: bool,
     ) -> Result<Option<Vec<u8>>, String> {
-        acquire_flac_static_cover(
+        acquire_static_cover(
             crate::download::http_client::shared_http_client(),
             Some(&server.base),
             None,

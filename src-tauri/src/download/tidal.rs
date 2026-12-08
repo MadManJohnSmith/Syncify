@@ -171,7 +171,10 @@ impl TidalOrchestratorExt for TidalDownloader {
                 release_date: request.release_date.clone(),
                 track_number: request.track_number,
                 disc_number: request.disc_number,
-                isrc: request.isrc.clone(),
+                // #627: el ISRC del ítem resuelto, no el de la petición. El
+                // gate lo usa como evidencia de grabación; copiar el del
+                // catálogo convertiría la comprobación en tautológica.
+                isrc: res.isrc,
                 service: "tidal".to_string(),
                 phase_timings: res.phase_timings,
                 ..Default::default()
