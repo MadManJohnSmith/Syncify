@@ -3693,8 +3693,10 @@ impl DownloadWorker {
         tracing::info!("Download worker started");
         self.state.active_count.store(0, Ordering::SeqCst);
 
-        // TASK-84: Sanitize stuck downloads older than 1 hour to failed and purge staging files
-        let _ = Self::sanitize_stuck_downloads(&self.db, None).await;
+        // #649: al arrancar no se sanea por antigüedad. Toda fila `downloading`
+        // es de un proceso anterior y la recuperación la devuelve a `queued`;
+        // el timeout de 1 h (barrido periódico) solo aplica a filas que este
+        // proceso reclamó y dejó de avanzar.
 
         // The post-crash reconciliation is also spawned as a detached task at startup.
         // Running it here too, under the same process-wide lock, means the queue is
@@ -3743,7 +3745,9 @@ impl DownloadWorker {
         let mut last_timeout_check = tokio::time::Instant::now();
 
         loop {
-            // TASK-84: Periodic sweep for stuck downloads (> 1 hour)
+            // TASK-84: Periodic sweep for rows this process claimed and left
+            // stuck for > 1 hour. Never runs before the startup recovery, so
+            // rows from a previous process are requeued instead of failed (#649).
             if last_timeout_check.elapsed() >= tokio::time::Duration::from_secs(60) {
                 last_timeout_check = tokio::time::Instant::now();
                 let _ = Self::sanitize_stuck_downloads(&self.db, None).await;
