@@ -3898,6 +3898,109 @@ mod tests {
     }
 
     #[test]
+    fn compilation_detection_and_unification_cover_each_trigger() {
+        // Empty input: no compilation, and unification is a no-op.
+        let empty: Vec<FlacMetadata> = Vec::new();
+        assert!(!detect_album_is_compilation(&empty));
+        let mut empty = empty;
+        unify_album_compilation_metadata(&mut empty, None);
+
+        // Explicit compilation flag.
+        let flagged = vec![FlacMetadata {
+            artist: "Solo".to_string(),
+            compilation: Some(true),
+            ..Default::default()
+        }];
+        assert!(detect_album_is_compilation(&flagged));
+
+        // Various-artists album artist.
+        let various = vec![FlacMetadata {
+            artist: "Solo".to_string(),
+            album_artist: Some("Various".to_string()),
+            ..Default::default()
+        }];
+        assert!(detect_album_is_compilation(&various));
+
+        // Release/media type marker.
+        for meta in [
+            FlacMetadata {
+                artist: "Solo".to_string(),
+                release_type: Some("Compilation".to_string()),
+                ..Default::default()
+            },
+            FlacMetadata {
+                artist: "Solo".to_string(),
+                media_type: Some("Soundtrack".to_string()),
+                ..Default::default()
+            },
+        ] {
+            assert!(detect_album_is_compilation(std::slice::from_ref(&meta)));
+        }
+
+        // One distinct artist is not a compilation; two are.
+        let mono = vec![FlacMetadata {
+            artist: "Solo".to_string(),
+            ..Default::default()
+        }];
+        assert!(!detect_album_is_compilation(&mono));
+        let duo = vec![
+            FlacMetadata {
+                artist: "A".to_string(),
+                ..Default::default()
+            },
+            FlacMetadata {
+                artist: "B".to_string(),
+                ..Default::default()
+            },
+        ];
+        assert!(detect_album_is_compilation(&duo));
+
+        // A valid, shared album artist survives even with an explicit override.
+        let mut shared = vec![
+            FlacMetadata {
+                artist: "A".to_string(),
+                album_artist: Some("Shared Compiler".to_string()),
+                ..Default::default()
+            },
+            FlacMetadata {
+                artist: "B".to_string(),
+                album_artist: Some("Shared Compiler".to_string()),
+                ..Default::default()
+            },
+        ];
+        unify_album_compilation_metadata(&mut shared, Some("Override Artist"));
+        for t in &shared {
+            assert_eq!(t.compilation, Some(true));
+            assert_eq!(t.album_artist.as_deref(), Some("Shared Compiler"));
+        }
+
+        // Missing album_artist is filled, and the explicit override wins.
+        let mut missing = vec![
+            FlacMetadata {
+                artist: "X".to_string(),
+                ..Default::default()
+            },
+            FlacMetadata {
+                artist: "Y".to_string(),
+                ..Default::default()
+            },
+        ];
+        unify_album_compilation_metadata(&mut missing, Some("Various Artists"));
+        for t in &missing {
+            assert_eq!(t.album_artist.as_deref(), Some("Various Artists"));
+        }
+
+        // Mono-artist albums inherit the common artist when album_artist is absent.
+        let mut mono = vec![FlacMetadata {
+            artist: "Solo".to_string(),
+            ..Default::default()
+        }];
+        unify_album_compilation_metadata(&mut mono, None);
+        assert_eq!(mono[0].album_artist.as_deref(), Some("Solo"));
+        assert_ne!(mono[0].compilation, Some(true));
+    }
+
+    #[test]
     fn test_read_flac_metadata_roundtrip() {
         let temp_file = create_test_flac_file();
         let path = &temp_file.path;

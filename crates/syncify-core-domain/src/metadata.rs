@@ -2640,4 +2640,136 @@ mod tests {
             "Heroes - Live"
         );
     }
+
+    #[test]
+    fn various_artists_variants_are_detected_and_canonicalized() {
+        let variants = [
+            "Various Artists",
+            "various artists",
+            "Various Artist",
+            "Various Interprets",
+            "various interprets",
+            "Various Interpret",
+            "Verschiedene Interpreten",
+            "Divers Interprètes",
+            "Divers Interpretes",
+            "V.A.",
+            "v.a.",
+            "VA",
+            "va",
+            "V/A",
+            "v / a",
+            "Various",
+        ];
+        for variant in variants {
+            assert!(is_various_artists_variant(variant), "{variant}");
+            assert_eq!(
+                sanitize_artist_name(variant),
+                "Various Artists",
+                "{variant}"
+            );
+            assert_eq!(
+                normalize_compilation_artist_name(variant, false),
+                "Various Artists",
+                "{variant}"
+            );
+        }
+        for name in ["Queen", "Tony Castle", "Unknown Mortal Orchestra", ""] {
+            assert!(!is_various_artists_variant(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn placeholder_artists_are_various_only_in_compilation_context() {
+        for placeholder in [
+            "",
+            "  ",
+            "unknown",
+            "Unknown Artist",
+            "n/a",
+            "N/A",
+            "null",
+            "none",
+            "?",
+            "??",
+            "???",
+        ] {
+            assert_eq!(
+                normalize_compilation_artist_name(placeholder, true),
+                "Various Artists",
+                "{placeholder:?}"
+            );
+        }
+        assert_eq!(
+            normalize_compilation_artist_name("Unknown Artist", false),
+            "Unknown Artist"
+        );
+        assert_eq!(normalize_compilation_artist_name("Queen", true), "Queen");
+        assert_eq!(normalize_compilation_artist_name("Queen", false), "Queen");
+        // normalize_compilation_artist assumes the compilation context.
+        assert_eq!(normalize_compilation_artist("Unknown"), "Various Artists");
+        assert_eq!(normalize_compilation_artist("V.A."), "Various Artists");
+        assert_eq!(normalize_compilation_artist("Queen"), "Queen");
+
+        assert!(is_placeholder_artist("Unknown Artist"));
+        assert!(!is_placeholder_artist("Queen"));
+    }
+
+    #[test]
+    fn clean_title_and_extract_featured_handles_bracket_bare_and_false_positive_forms() {
+        let cases: &[(&str, &str, &[&str])] = &[
+            ("23 (feat. Sasha Dobson)", "23", &["Sasha Dobson"]),
+            (
+                "After The Storm (Ft. Tyler, The Creator)",
+                "After The Storm",
+                &["Tyler, The Creator"],
+            ),
+            (
+                "Ain't No Love [feat. Melanie Williams]",
+                "Ain't No Love",
+                &["Melanie Williams"],
+            ),
+            (
+                "4 Minutes (feat. Justin Timberlake & Timbaland)",
+                "4 Minutes",
+                &["Justin Timberlake", "Timbaland"],
+            ),
+            (
+                "202 feat. 泉まくら - New Mix",
+                "202 - New Mix",
+                &["泉まくら"],
+            ),
+            (
+                "Burn My Shadow feat. Ian Astbury",
+                "Burn My Shadow",
+                &["Ian Astbury"],
+            ),
+            ("Song(feat. X)", "Song", &["X"]),
+            ("BIRDS OF A FEATHER", "BIRDS OF A FEATHER", &[]),
+            ("", "", &[]),
+        ];
+        for (input, title, artists) in cases {
+            let (clean, featured) = clean_title_and_extract_featured(input);
+            assert_eq!(clean, *title, "{input:?}");
+            assert_eq!(
+                featured,
+                artists.iter().map(|s| (*s).to_string()).collect::<Vec<_>>(),
+                "{input:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn sanitize_artist_name_strips_roles_controls_entities_and_canonicalizes_various() {
+        let cases = [
+            ("Piano\r - Glenn Gould", "Glenn Gould"),
+            ("Piano\n - Glenn Gould", "Glenn Gould"),
+            ("SNEAKER KIDS &amp; Eli Noir", "SNEAKER KIDS & Eli Noir"),
+            (" Oasis ", "Oasis"),
+            ("Various Interprets", "Various Artists"),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(sanitize_artist_name(input), expected, "{input:?}");
+        }
+    }
 }

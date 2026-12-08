@@ -808,6 +808,23 @@ mod tests {
     }
 
     #[test]
+    fn deduplication_requires_both_timestamp_and_text_to_match() {
+        let line = |start_time_ms, words: &str| LyricsLineDomain {
+            start_time_ms,
+            words: words.to_string(),
+            end_time_ms: None,
+        };
+        let deduped = deduplicate_lines(vec![
+            line(1000, "Echo"),
+            line(1000, "Other"), // same time, different text: kept
+            line(2000, "Other"), // different time, same text: kept
+        ]);
+        assert_eq!(deduped.len(), 3);
+        assert_eq!(deduped[1].words, "Other");
+        assert_eq!(deduped[2].start_time_ms, 2000);
+    }
+
+    #[test]
     fn test_tag_contract_synced_vs_plain() {
         let elrc = "[00:10.00] <00:10.00>I <00:10.50>wish <00:11.00>you";
         let res_karaoke = LyricsResolution::new_resolved(

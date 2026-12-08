@@ -151,4 +151,20 @@ impl PipelineProgressEvent {
 }
 
 #[cfg(test)]
-mod tests {}
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pipeline_step_status_displays_its_wire_name() {
+        let cases = [
+            (PipelineStepStatus::Authenticating, "authenticating"),
+            (PipelineStepStatus::Downloading, "downloading"),
+            (PipelineStepStatus::Completed, "completed"),
+            (PipelineStepStatus::RequiresAuth, "requires_auth"),
+            (PipelineStepStatus::Cancelled, "cancelled"),
+        ];
+        for (status, wire) in cases {
+            assert_eq!(status.to_string(), wire, "{status:?}");
+        }
+    }
+}

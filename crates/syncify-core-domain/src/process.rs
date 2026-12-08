@@ -107,4 +107,17 @@ mod tests {
         // The report holds counts, not child-supplied text (which could be secret).
         assert!(!format!("{report:?}").contains("secret-value"));
     }
+
+    #[test]
+    fn drain_without_stderr_pipe_is_an_empty_report() {
+        use std::process::Stdio;
+
+        let mut child = Command::new("true")
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn");
+        assert!(spawn_stderr_drain(&mut child).is_none());
+        child.wait().unwrap();
+        assert_eq!(join_stderr_drain(None), StderrDrainReport::default());
+    }
 }
