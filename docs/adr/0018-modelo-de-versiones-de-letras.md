@@ -27,10 +27,10 @@ faltantes, pipeline Tidal y re-fetch karaoke.
    anomalía `lrc > plain > ttml`.
 
 3. **Solo datos nuevos, lectura en unión.** No se migran filas existentes: las
-   escrituras nuevas van al almacén de versiones; las filas antiguas (una por
-   formato) quedan intactas y se leen en unión para la regla, el pin y la UI. La
-   tabla antigua deja de crecer; el dedup ISRC remapea ambos almacenes. Migración
-   nueva; no se edita una aplicada.
+   escrituras nuevas van al almacén de versiones y, mientras dure la transición,
+   también a la tabla `lyrics` (escritura dual); las filas antiguas (una por
+   formato) quedan intactas y se leen en unión para la regla, el pin y la UI. El
+   dedup ISRC remapea ambos almacenes. Migración nueva; no se edita una aplicada.
 
 4. **Marcas de borrado en todas las rutas.** Las cuatro rutas que hoy re-descargan
    lo borrado a mano dejan de hacerlo. La violación de LY-12b es un defecto, no una
@@ -58,8 +58,11 @@ faltantes, pipeline Tidal y re-fetch karaoke.
   dual mientras la UI de versiones no exista. #411 implementa la lectura en
   unión, la regla de versión activa (Pin, Nivel de sincronía, idioma, prioridad
   de Fuente) y los consumidores (consulta, estadísticas, dedup ISRC, filtros de
-  biblioteca y pipelines). «Saved Versions» de la UI muestra la unión, pero
-  todavía no la identidad de versión ni la acción de Pin: eso es #189.
+  biblioteca y pipelines). «Saved Versions» de la UI muestra la unión.
+- **Estado a 2026-12-08:** la acción de Pin ya existe: `pin_lyrics_version` y
+  `unpin_lyrics_version` están registrados (`src-tauri/src/main.rs`) y la UI
+  fija/afija desde el listado de «Saved Versions» (`docs/features/lyrics.md`
+  §3.2, #439). La escritura dual a `lyrics` continúa.
 - **Comportamiento real, con lo pendiente declarado:** `docs/features/lyrics.md`
   §3 y §9. Este ADR registra la decisión de destino y el avance del esquema.
 

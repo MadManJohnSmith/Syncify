@@ -1,6 +1,6 @@
 # ADR-0019 — Ajustes: consumo acreditado, huérfanos ocultos y reset único
 
-**Estado:** propuesto · **Fecha:** 2026-11-05
+**Estado:** aceptado (flujo cerrado el 2026-11-16) · **Fecha:** 2026-11-05
 **Origen:** ronda de grilling del flujo AJUSTES/BACKUP.
 **Spec:** #195 · **Tickets:** #196–#202.
 

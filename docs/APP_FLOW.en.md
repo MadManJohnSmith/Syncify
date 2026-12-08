@@ -48,10 +48,15 @@ records what should be imported later. The actual import is triggered from the
 
 ### 1.2 Login under the hood
 
-The UI calls `start_auth_and_save` (`ui/src/api/accounts.ts`), except for
-Spotify, which uses the native `spotify_auth_webview` flow.
+The UI starts an in-app webview login with `start_account_login`
+(`ui/src/api/accounts.ts`; `src-tauri/src/commands/account_login.rs`): each
+service has a descriptor that captures only the needed artifact (cookie or
+storage value). Tidal uses OAuth PKCE and opens its verification URL in the
+system browser; Spotify uses PKCE inside the webview. The Python bridge path
+(`start_auth_and_save` → `scripts/auth_bridge.py`) remains as legacy until the
+migration in #62 completes.
 
-On the Rust side (`src-tauri/src/commands/auth.rs`):
+On the Rust side, the legacy path (`src-tauri/src/commands/auth.rs`):
 
 1. It runs `python scripts/auth_bridge.py <service> login` with the bundled
    Python runtime.
@@ -65,14 +70,18 @@ On the Rust side (`src-tauri/src/commands/auth.rs`):
    service is preserved, this one is marked as the only active account, and the
    encrypted `credentials_json` is stored.
 
-| Service | Login mechanism | Credentials stored |
+| Service | Login mechanism (`start_account_login`) | Credentials stored |
 |---|---|---|
-| **Qobuz** | Playwright: browser login and session capture | `user_auth_token`, `username`, `password` |
-| **Tidal** | Device code + PKCE: opens a verification URL | `access_token`, `refresh_token`, `token_expiry`, `user_id` |
-| **Spotify** | Native OAuth PKCE in a Tauri webview; refresh via `sp_dc` | tokens and expiry |
-| **Deezer** | Playwright: captures the ARL cookie | `arl` (also used as `access_token`) |
-| **SoundCloud** | Playwright: OAuth token and `/me` lookup | `oauth_token`, `access_token`, profile |
-| **Apple Music** | Playwright: Music User Token + developer token | `music_user_token`, `developer_token`, `storefront` |
+| **Qobuz** | In-app webview; captures the auth token from XHR/JS | `user_auth_token`, `username`, `password` |
+| **Tidal** | OAuth PKCE (`TidalPkce`); verification URL opens in the system browser (device code only with `SYNCIFY_TIDAL_DEVICE_LOGIN=1`) | `access_token`, `refresh_token`, `token_expiry`, `user_id` |
+| **Spotify** | OAuth PKCE inside the Tauri webview (`PkceOAuth`) | tokens and expiry |
+| **Deezer** | In-app webview; captures the `arl` cookie | `arl` (also used as `access_token`) |
+| **SoundCloud** | In-app webview; captures the OAuth token via JS | `oauth_token`, `access_token`, profile |
+| **Apple Music** | In-app webview; `media-user-token` cookie + developer token via JS | `music_user_token`, `developer_token`, `storefront` |
+
+Legacy path (`start_auth_and_save`): the same services through Playwright in
+Python bridges (Qobuz browser login, Tidal device code, Deezer ARL, SoundCloud
+OAuth, Apple Music MUT; Spotify uses `spotify_auth_webview`).
 
 ### 1.3 What happens at startup and before using an account
 
@@ -197,8 +206,9 @@ attempted by ISRC/MusicBrainz/title. Ambiguous matches are blocked with
 `src-tauri/src/worker.rs` runs under a supervisor that restarts it up to 3 times
 if it panics.
 
-- Default concurrency: **2 downloads**; configurable in settings
-  (`dl_concurrent_downloads`).
+- Default concurrency: **3 downloads**; the canonical setting is
+  `sync_settings.max_concurrent_downloads` (`dl_concurrent_downloads` is the
+  legacy key, still read as a fallback).
 - Claims work with an atomic `UPDATE ... WHERE status='queued'`, ordered by
   priority, position and date.
 - When there is no work, waits 500 ms or for a notification.
@@ -231,12 +241,15 @@ the locked source and can re-resolve up to 4 times if a candidate fails.
   they are resolved via **SongLink/Odesli**, which looks for equivalents on
   Tidal/Qobuz and, as a fallback, Amazon.
 - In strict mode, lower quality is not accepted; in fallback mode it may step
-  down, but **never below 320 kbps**.
+  down, but never below the provider's lossy floor
+  (`provider_lossy_floor_kbps` in `crates/syncify-core-domain/src/quality.rs`):
+  128 kbps for SoundCloud (and Deezer on free accounts), 320 kbps otherwise.
 
 ### 3.4 Quality and transfer
 
-The policy (`crates/syncify-core-domain/src/quality.rs`) prioritizes FLAC/Hi-Res
-and enforces a 320 kbps floor for lossy audio. After downloading, the file is
+The policy (`crates/syncify-core-domain/src/quality.rs`) prioritizes FLAC/Hi-Res;
+the lossy floor is per provider (`provider_lossy_floor_kbps`), 320 kbps except
+SoundCloud and free Deezer accounts (128). After downloading, the file is
 physically re-inspected with `audio_inspector` (STREAMINFO for FLAC, metadata
 for MP4) and compared against what the provider promised.
 
@@ -264,9 +277,10 @@ Before moving the file to its final destination, the pipeline:
    `track_sources`, and optionally queues BPM analysis.
 8. Generates a `manifest.json` in the output folder.
 
-If something fails, the error is classified: transient failures stay in
-`failed` with `retry_count+1`; terminal failures are marked so they are not
-retried automatically. Retrying is manual from the Downloads view.
+If something fails, the error is classified: retryable failures stay in
+`failed` with `retry_count+1` and a `next_attempt_at` backoff (up to five
+automatic attempts); terminal failures are marked permanent. Manual retry is
+also available from the Downloads view (ADR-0022).
 
 ---
 
@@ -293,11 +307,13 @@ retried automatically. Retrying is manual from the Downloads view.
 - **Only Qobuz and Tidal download natively**; Amazon is the fallback via
   SongLink. Spotify, Deezer, SoundCloud and Apple Music are for
   importing/migrating, not for direct downloads.
-- **Transient download failures are not retried automatically**: they stay in
-  `failed` and must be retried manually.
-- **Cancelling a download does not abort the in-flight transfer**: it changes
-  the state, but the pipeline may still promote the file; the `mark_complete`
-  guard prevents marking it complete in the queue.
+- **Transient download failures retry automatically with backoff** (1m → 5m →
+  15m → 1h → 4h, up to five attempts, ADR-0022); terminal failures are not
+  retried and can be retried manually from the Downloads view.
+- **Cancelling a download aborts the in-flight transfer**: `cancel_queue_item`
+  marks the row `cancelled` and then cancels its `CancellationToken`; the
+  provider adapters check the token and return `Cancelled`, and the partial
+  staging file is kept so it can resume (ADR-0022).
 - **Imports cannot resume per page or be cancelled**: the journal detects the
   interruption, but the next sync walks everything again.
 - The documents in `docs/features/` are **design references**, not a verified
