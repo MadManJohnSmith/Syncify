@@ -269,7 +269,7 @@ configurada en Settings → Folder Structure («Library & Download Location»).
 - **Pasos:** fija 2 hilos en el selector «Threads», lanza varias descargas y
   vigila «Active» en Downloads/Library.
 - **Esperado:** «Active» nunca pasa de 2; al terminar no quedan filas en
-  «Queued»/«Active» que no correspondan a nada real («Clear missing rows» en
+  «Queued»/«Active» que no correspondan a nada real («Clean rows without file» en
   Downloads limpia las completadas cuyo fichero ya no existe, sin tocar el
   disco ni el ledger).
 - **Anotar/mirar:** pico de «Active»; panel de detalles de cola (icono `tune`)
