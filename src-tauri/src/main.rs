@@ -1362,6 +1362,7 @@ fn main() {
             commands::playback_queue_reorder,
             commands::playback_queue_set_current,
             commands::playback_queue_set_current_entry,
+            commands::playback_queue_return_to_pending_and_set_current_entry,
             commands::playback_queue_clear,
             commands::playback_history_clear,
             commands::playback_state_set_position,
