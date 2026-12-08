@@ -200,8 +200,8 @@ que pasan de 100 ms.
 
 ## Fallos duros
 
-Etiqueta `failures`: corren cada noche, salvo `crash_recovery_queue`, que va en
-`smoke`.
+Etiqueta `failures`: corren cada noche, salvo `crash_recovery_queue` y
+`disk_full`, que van también en `smoke`.
 
 | Escenario | Qué provoca | Qué exige |
 |---|---|---|
@@ -211,7 +211,7 @@ Etiqueta `failures`: corren cada noche, salvo `crash_recovery_queue`, que va en
 | `kill9_mid_write` | SIGKILL en mitad de `reset_database` sobre 20 000 pistas | `integrity_check` ok; la operación quedó entera o no quedó |
 | `db_locked_at_start` | Otro proceso con `BEGIN EXCLUSIVE` 8 s durante el arranque | La app espera y funciona al liberarse |
 | `db_corrupt_at_start` | Páginas de la BD sobrescritas | La app no se cae en silencio y conserva el fichero (#559) |
-| `disk_full` | Carpeta de datos en un tmpfs lleno (`DATA_TMPFS_KB`; `tools/e2e.sh` corre bajo `unshare -rnm`) | Arranca o avisa, y la BD no se corrompe (#559) |
+| `disk_full` | Carpeta de datos en un tmpfs lleno (`DATA_TMPFS_KB`; `tools/e2e.sh` corre bajo `unshare -rnm`) | Avisa del disco lleno con la ruta de la BD, sale con 0 y la BD queda intacta (#559) |
 | `second_instance` | Otra instancia sobre el mismo perfil | No quedan dos procesos escribiendo la misma BD (#560) |
 
 `KNOWN_ISSUE = "#NNN"` marca un escenario cuyo fallo tiene issue abierto:

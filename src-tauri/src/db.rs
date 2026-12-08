@@ -56,7 +56,9 @@ pub async fn init_db(app_handle: &tauri::AppHandle) -> Result<DbPool, sqlx::Erro
     let pool = connect_pool(&db_url).await?;
 
     // Run migrations if needed (con reparación de arranque BD-8; ver MIGRATOR)
-    run_migrations(&pool).await?;
+    run_migrations(&pool)
+        .await
+        .map_err(|error| normalize_disk_full_error(error, Some(&db_path)))?;
     refresh_planner_stats(&pool).await;
 
     tracing::info!("Database initialized successfully");
@@ -84,18 +86,51 @@ pub async fn refresh_planner_stats(pool: &DbPool) {
     }
 }
 
+/// Pragmas de la app, aplicados a cada conexión del pool y a la sonda inicial.
+async fn apply_connection_pragmas(conn: &mut sqlx::SqliteConnection) -> Result<(), sqlx::Error> {
+    conn.execute("PRAGMA foreign_keys = ON;").await?;
+    conn.execute("PRAGMA journal_mode = WAL;").await?; // Better concurrency
+    conn.execute("PRAGMA busy_timeout = 30000;").await?; // 30 second timeout for parallel imports
+    conn.execute("PRAGMA wal_autocheckpoint = 1000;").await?; // Checkpoint every 1000 pages
+    Ok(())
+}
+
 /// Pool con los pragmas de la app en cada conexión.
 pub async fn connect_pool(db_url: &str) -> Result<DbPool, sqlx::Error> {
+    // Sonda de una sola conexión antes de crear el pool: si un pragma falla
+    // (p. ej. SQLITE_FULL al activar WAL con el disco lleno), el pool reintenta
+    // `after_connect` hasta agotar `acquire_timeout` y solo devuelve un
+    // `PoolTimedOut` genérico que oculta la causa real. Solo se adelanta el
+    // error de disco lleno: un bloqueo (otra instancia migrando) sigue el
+    // camino de reintentos del pool, como siempre.
+    let options: SqliteConnectOptions = db_url.parse()?;
+    let probe_path = options.get_filename().to_path_buf();
+    match sqlx::SqliteConnection::connect_with(&options).await {
+        Ok(mut probe) => {
+            let pragmas = apply_connection_pragmas(&mut probe).await;
+            let _ = probe.close().await;
+            if let Err(error) = pragmas {
+                let error = normalize_disk_full_error(error, Some(&probe_path));
+                if is_disk_full_error(&error) {
+                    return Err(error);
+                }
+            }
+        }
+        Err(error) => {
+            let error = normalize_disk_full_error(error, Some(&probe_path));
+            if is_disk_full_error(&error) {
+                return Err(error);
+            }
+        }
+    }
+
     SqlitePoolOptions::new()
         .max_connections(10) // Increase pool size for concurrent operations
         .acquire_timeout(std::time::Duration::from_secs(10)) // Timeout on pool acquire
         // Enable foreign key enforcement on EVERY connection
         .after_connect(|conn, _meta| {
             Box::pin(async move {
-                conn.execute("PRAGMA foreign_keys = ON;").await?;
-                conn.execute("PRAGMA journal_mode = WAL;").await?; // Better concurrency
-                conn.execute("PRAGMA busy_timeout = 30000;").await?; // 30 second timeout for parallel imports
-                conn.execute("PRAGMA wal_autocheckpoint = 1000;").await?; // Checkpoint every 1000 pages
+                apply_connection_pragmas(conn).await?;
                 tracing::debug!("SQLite pragmas enabled");
                 Ok(())
             })
@@ -837,6 +872,98 @@ mod tests {
         ));
     }
 
+    /// #559: disco lleno (SQLITE_FULL / ENOSPC) no es corrupción ni bloqueo, y
+    /// debe reconocerse también cuando llega envuelto en `MigrateError`.
+    #[test]
+    fn s559_classifies_disk_full_errors() {
+        let io_full = || {
+            sqlx::Error::Io(std::io::Error::new(
+                std::io::ErrorKind::StorageFull,
+                "no space left on device",
+            ))
+        };
+        assert!(is_disk_full_error(&io_full()));
+        assert!(is_disk_full_error(&MigrateError::Execute(io_full()).into()));
+        assert!(is_disk_full_message(
+            "error returned from database: (code: 13) database or disk is full"
+        ));
+        assert!(is_disk_full_message(
+            "SQLITE_FULL: database or disk is full"
+        ));
+
+        // Ni corrupción ni bloqueo: cada clase tiene su propio camino.
+        assert!(!is_disk_full_error(&sqlx::Error::PoolTimedOut));
+        assert!(!is_disk_full_error(&sqlx::Error::RowNotFound));
+        assert!(!is_disk_full_error(&sqlx::Error::Protocol(
+            "malformed database".to_string()
+        )));
+        assert!(!is_corruption_error(&io_full()));
+    }
+
+    /// #559: el aviso de disco lleno nombra la causa y la ruta de la BD.
+    #[test]
+    fn s559_disk_full_notice_names_the_cause_and_the_database_path() {
+        let path = Path::new("/home/u/.local/share/com.syncify.app/syncify.db");
+        let message = disk_full_error_description(path);
+        assert!(
+            message.contains(&path.display().to_string()),
+            "el aviso debe incluir la ruta de la BD: {message}"
+        );
+        let lower = message.to_lowercase();
+        assert!(
+            lower.contains("disco") && lower.contains("espacio"),
+            "el aviso debe nombrar el disco lleno / sin espacio: {message}"
+        );
+    }
+
+    /// #559: los errores I/O genéricos de SQLite (como `SQLITE_IOERR_SHMSIZE = 4874`)
+    /// no se clasifican solos como disco lleno, sino únicamente cuando el sistema
+    /// de ficheros corrobora falta de espacio en el directorio de la BD.
+    #[test]
+    fn s559_sqlite_storage_io_errors_require_filesystem_corroboration() {
+        assert!(!is_disk_full_error(&sqlx::Error::Protocol(
+            "disk I/O error".to_string()
+        )));
+        assert!(!is_disk_full_message(
+            "error returned from database: (code: 4874) disk I/O error"
+        ));
+
+        for code in ["4874", "4618", "5386", "778", "10"] {
+            assert!(
+                is_sqlite_storage_io_error_code(Some(code)),
+                "código I/O esperado: {code}"
+            );
+        }
+        for code in ["11", "5", "13"] {
+            assert!(
+                !is_sqlite_storage_io_error_code(Some(code)),
+                "no debe tratarse como I/O ambiguo: {code}"
+            );
+        }
+        assert!(!is_sqlite_storage_io_error_code(None));
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let writable_db = dir.path().join("syncify.db");
+        assert!(
+            corroborate_disk_full_for_path(&writable_db).is_none(),
+            "en un directorio con espacio no debe corroborar disco lleno"
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .expect("read_dir")
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with(".syncify-space-probe-")
+            })
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "la sonda debe limpiar su temporal: {leftovers:?}"
+        );
+        assert!(corroborate_disk_full_for_path(Path::new(":memory:")).is_none());
+    }
+
     #[tokio::test]
     async fn log04_read_only_persisted_settings_and_fallback() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1058,6 +1185,125 @@ pub fn is_corruption_error(error: &sqlx::Error) -> bool {
         },
         _ => false,
     }
+}
+
+/// Reconoce un fallo por falta de espacio (SQLITE_FULL, ENOSPC). El disco lleno
+/// no es corrupción: la BD puede estar intacta y solo no admite escrituras.
+pub fn is_disk_full_error(error: &sqlx::Error) -> bool {
+    match error {
+        sqlx::Error::Database(database) => {
+            database.code().as_deref() == Some("13") || is_disk_full_message(database.message())
+        }
+        sqlx::Error::Io(io) => is_disk_full_io_error(io),
+        sqlx::Error::Migrate(migrate) => match migrate.as_ref() {
+            MigrateError::Execute(inner) | MigrateError::ExecuteMigration(inner, _) => {
+                is_disk_full_error(inner)
+            }
+            _ => false,
+        },
+        other => is_disk_full_message(&other.to_string()),
+    }
+}
+
+fn is_disk_full_io_error(error: &std::io::Error) -> bool {
+    let disk_full_errno = match error.raw_os_error() {
+        // ENOSPC en Unix y en el CRT de Windows.
+        Some(28) => true,
+        // ERROR_DISK_FULL en Win32 (en Linux errno 112 es EHOSTDOWN).
+        #[cfg(windows)]
+        Some(112) => true,
+        _ => false,
+    };
+    error.kind() == std::io::ErrorKind::StorageFull
+        || disk_full_errno
+        || is_disk_full_message(&error.to_string())
+}
+
+/// Mensajes con los que SQLite y el sistema operativo informan de disco lleno.
+fn is_disk_full_message(message: &str) -> bool {
+    let message = message.to_ascii_lowercase();
+    message.contains("database or disk is full")
+        || message.contains("disk is full")
+        || message.contains("disk full")
+        || message.contains("no space left on device")
+        || message.contains("sqlite_full")
+        || message.contains("(code: 13)")
+}
+
+static SPACE_PROBE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Códigos de error I/O de SQLite que pueden encubrir `ENOSPC`/`ERROR_DISK_FULL`
+/// (p. ej. `SQLITE_IOERR_SHMSIZE = 4874` al recrear `-shm` en una BD en modo WAL).
+/// Nunca se tratan como disco lleno por sí solos: solo disparan la corroboración
+/// sobre el sistema de ficheros.
+fn is_sqlite_storage_io_error_code(code: Option<&str>) -> bool {
+    matches!(code, Some("4874" | "4618" | "5386" | "778" | "10"))
+}
+
+fn is_sqlite_storage_io_error(error: &sqlx::Error) -> bool {
+    match error {
+        sqlx::Error::Database(database) => {
+            is_sqlite_storage_io_error_code(database.code().as_deref())
+        }
+        sqlx::Error::Migrate(migrate) => match migrate.as_ref() {
+            MigrateError::Execute(inner) | MigrateError::ExecuteMigration(inner, _) => {
+                is_sqlite_storage_io_error(inner)
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Corrobora si el directorio de `db_path` está sin espacio intentando escribir
+/// 64 KiB (2× la región inicial de `-shm`) en un fichero temporal que siempre se
+/// elimina. Solo devuelve `Some(io_err)` cuando el SO confirma `StorageFull`/`ENOSPC`/
+/// `ERROR_DISK_FULL`; errores de permisos o hardware devuelven `None`.
+fn corroborate_disk_full_for_path(db_path: &Path) -> Option<std::io::Error> {
+    if db_path.as_os_str().is_empty() || db_path == Path::new(":memory:") {
+        return None;
+    }
+    let dir = match db_path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    let seq = SPACE_PROBE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let probe_path = dir.join(format!(
+        ".syncify-space-probe-{}-{}.tmp",
+        std::process::id(),
+        seq
+    ));
+    let write_result = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&probe_path)?;
+        file.write_all(&[0u8; 64 * 1024])?;
+        Ok(())
+    })();
+    let _ = std::fs::remove_file(&probe_path);
+    match write_result {
+        Err(io_err) if is_disk_full_io_error(&io_err) => Some(io_err),
+        _ => None,
+    }
+}
+
+/// Si SQLite devolvió un error I/O de almacenamiento (como `SQLITE_IOERR_SHMSIZE`)
+/// y el sistema de ficheros confirma falta de espacio, devuelve ese `io::Error`
+/// real para que el arranque muestre el aviso de disco lleno. En cualquier otro
+/// caso preserva el error original intacto.
+fn normalize_disk_full_error(error: sqlx::Error, db_path: Option<&Path>) -> sqlx::Error {
+    if is_disk_full_error(&error) {
+        return error;
+    }
+    if is_sqlite_storage_io_error(&error) {
+        if let Some(io_err) = db_path.and_then(corroborate_disk_full_for_path) {
+            return sqlx::Error::Io(io_err);
+        }
+    }
+    error
 }
 
 /// Resultado de apartar una BD dañada bajo bloqueo exclusivo entre lanzamientos.
@@ -1286,6 +1532,51 @@ pub fn recovery_error_description(path: &Path, reason: &str) -> String {
         path.display(),
         reason
     )
+}
+
+/// Texto del aviso cuando la BD no se puede abrir por falta de espacio.
+pub fn disk_full_error_description(path: &Path) -> String {
+    format!(
+        "El disco está lleno (no queda espacio libre) y Syncify no puede abrir la base de datos:\n\n{}\n\n\
+         Libera espacio en disco y vuelve a abrir la aplicación.",
+        path.display()
+    )
+}
+
+/// Aviso nativo de disco lleno al arrancar. Se muestra antes de salir de forma
+/// limpia: sin él, el fallo de `init_db` cerraba la app sin explicar nada.
+#[cfg(target_os = "linux")]
+pub fn show_disk_full_error_dialog(path: &Path) {
+    use gtk::prelude::*;
+
+    if gtk::init().is_err() {
+        return;
+    }
+    let description = disk_full_error_description(path);
+    let dialog = gtk::MessageDialog::new(
+        None::<&gtk::Window>,
+        gtk::DialogFlags::MODAL,
+        gtk::MessageType::Error,
+        gtk::ButtonsType::Ok,
+        &description,
+    );
+    dialog.set_title("Syncify: disco lleno");
+    dialog.run();
+    dialog.close();
+    while gtk::events_pending() {
+        gtk::main_iteration_do(false);
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn show_disk_full_error_dialog(path: &Path) {
+    let description = disk_full_error_description(path);
+    let _ = rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title("Syncify: disco lleno")
+        .set_description(&description)
+        .set_buttons(rfd::MessageButtons::Ok)
+        .show();
 }
 
 /// Diálogo nativo de error cuando el usuario eligió empezar de cero pero el
