@@ -150,7 +150,9 @@ relajan y las minas. Empieza por ahí. Este índice no duplica su contenido.
   `wave/*`, matriz) y dónde está el último relevo fechado
   (`historico/HANDOFF-*.md`).
 - **`CHECKLIST_SALIDA_BETA.md`**: los recorridos que el propietario comprueba
-  en cada candidata para salir de beta.
+  en cada candidata para salir de beta. **`CHECKLIST_SALIDA_BETA_GUIA.md`**:
+  cómo ejecutar cada punto, qué evidencia automática ya existe y qué hacer si
+  falla.
 - **`PLAN_MEJORA_POST_BETA.md`**: lista de espera del post-beta (no cola de
   trabajo). Ojo: sus IDs `C-01…C-06` y `D-01/D-02` son **propios** y no
   coinciden con los de la Deuda.

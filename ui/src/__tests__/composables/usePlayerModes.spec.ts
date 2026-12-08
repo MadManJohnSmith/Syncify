@@ -207,11 +207,24 @@ describe('usePlayer — cola, modos, next/previous y carreras (fase 1)', () => {
         await player.playNext(B);
         ended(); advanced(2, 'be-2'); await flushPromises(); // el backend avanza: current B, history [A]
 
+        const historyEntry = player.history.value[0]?.entryId;
+        expect(historyEntry).toBeTruthy();
+        mockInvoke().mockClear();
         player.previous();
         await flushPromises();
         // positionSec 0 (≤ 3 s) → pop del historial: suena A y B vuelve al frente.
         expect(player.current.value?.id).toBe(1);
         expect(player.upNext.value.map(t => t.id)).toEqual([2]);
+        // Persistido como en MPRIS: la que sonaba (B) vuelve a pendientes y A
+        // pasa a actual; no se manda B al historial con set-current.
+        expect(mockInvoke()).toHaveBeenCalledWith(
+            'playback_queue_return_to_pending_and_set_current_entry',
+            { entryId: historyEntry },
+        );
+        expect(mockInvoke()).not.toHaveBeenCalledWith(
+            'playback_queue_set_current_entry',
+            expect.anything(),
+        );
 
         // Posición > 3 s → seek(0), sin nueva resolución.
         tick(5);
