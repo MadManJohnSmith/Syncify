@@ -460,7 +460,11 @@ impl QualityPolicy {
         let bd = candidate_bit_depth.unwrap_or(0);
 
         let req_rank = match req.as_str() {
-            "hires" | "24-192" | "24-96" | "hi_res" | "hi-res" | "max" => 3,
+            // #657: `DEFAULT_REQUEST` se persiste tal cual (`HI_RES_LOSSLESS`)
+            // cuando la fila no trae preferencia; sin estas dos grafías caía en
+            // `_ => 1` y el gate estricto aceptaba cualquier candidato.
+            "hires" | "24-192" | "24-96" | "hi_res" | "hi-res" | "max" | "hi_res_lossless"
+            | "hires_lossless" => 3,
             "lossless" | "flac" | "16-44" | "cd" => 2,
             _ => 1,
         };
@@ -1222,6 +1226,42 @@ mod tests {
                     start_id
                 );
             }
+        }
+    }
+
+    #[test]
+    fn test_is_quality_inferior_recognizes_hi_res_lossless() {
+        // #657: sin preferencia en la fila, `DEFAULT_REQUEST` persiste
+        // `HI_RES_LOSSLESS` como `requested_quality`. El gate estricto debe
+        // leerlo como Hi-Res y no como rank lossy, que aceptaba todo.
+        for requested in ["HI_RES_LOSSLESS", "hires_lossless"] {
+            assert!(
+                QualityPolicy::is_quality_inferior(
+                    Some(requested),
+                    Some("lossless"),
+                    Some("FLAC"),
+                    Some(16)
+                ),
+                "{requested} debe rechazar un lossless de 16 bits"
+            );
+            assert!(
+                QualityPolicy::is_quality_inferior(
+                    Some(requested),
+                    Some("lossy"),
+                    Some("AAC"),
+                    Some(16)
+                ),
+                "{requested} debe rechazar un lossy"
+            );
+            assert!(
+                !QualityPolicy::is_quality_inferior(
+                    Some(requested),
+                    Some("hires"),
+                    Some("FLAC"),
+                    Some(24)
+                ),
+                "{requested} debe aceptar un Hi-Res de 24 bits"
+            );
         }
     }
 
