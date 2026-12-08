@@ -95,6 +95,39 @@ async fn call_reports_failures_with_context() {
 }
 
 #[tokio::test]
+async fn call_never_exposes_a_python_traceback_to_the_ui() {
+    // Dos desenlaces del bug del puente: stdout vacío (ExitFailure) y stdout
+    // con basura (Parse). En ambos el traceback se queda en el log y la UI solo
+    // recibe el resumen corto (issue #566).
+    let cases = [
+        (
+            "traceback_exit.py",
+            "raise RuntimeError('secreto_interno')\n",
+        ),
+        (
+            "traceback_parse.py",
+            "print('{oops')\nraise RuntimeError('secreto_interno')\n",
+        ),
+    ];
+    for (file, body) in cases {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = script(dir.path(), file, body);
+        let err = BridgeClient::call::<serde_json::Value>(&path, &[], options())
+            .await
+            .expect_err("un puente que revienta no produce envelope");
+        let message = err.to_string();
+
+        assert!(
+            message.contains("internal error (traceback in logs)"),
+            "{file}: {message}"
+        );
+        assert!(!message.contains("Traceback"), "{file}: {message}");
+        assert!(!message.contains("secreto_interno"), "{file}: {message}");
+        assert!(!message.contains("RuntimeError"), "{file}: {message}");
+    }
+}
+
+#[tokio::test]
 async fn call_times_out_with_declared_budget() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = script(dir.path(), "slow.py", "import time\ntime.sleep(5)\n");
