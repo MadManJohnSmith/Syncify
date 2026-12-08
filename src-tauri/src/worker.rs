@@ -1001,8 +1001,27 @@ impl DownloadWorker {
                 .requested_quality_for_queue(queue_id)
                 .await
                 .unwrap_or_else(|| "lossless".to_string());
+            // #657: si un techo recortó la petición, la entrega se juzga contra
+            // la calidad despachada (`effective_quality`). Contra la original se
+            // rechazaría la entrega que el propio techo pidió (p. ej. un FLAC
+            // 16-bit con petición Hi-Res bajo techo lossless). Sin recorte manda
+            // la petición original.
+            let dispatched = self.dispatched_quality_for_queue(queue_id).await;
+            let reference = match dispatched {
+                Some(dispatched)
+                    if syncify_core_domain::quality::QualityPolicy::is_quality_inferior(
+                        Some(&requested),
+                        Some(&dispatched),
+                        Some(&dispatched),
+                        None,
+                    ) =>
+                {
+                    dispatched
+                }
+                _ => requested,
+            };
             let inferior = syncify_core_domain::quality::QualityPolicy::is_quality_inferior(
-                Some(&requested),
+                Some(&reference),
                 Some(physical_tier.as_str()),
                 Some(&fmt),
                 Some(bd as i64),
@@ -1010,7 +1029,7 @@ impl DownloadWorker {
             if inferior {
                 return Err(format!(
                     "RejectedQuality: requested {} but delivered {} under strict quality policy",
-                    requested, physical_tier
+                    reference, physical_tier
                 ));
             }
         }
@@ -1270,6 +1289,25 @@ impl DownloadWorker {
     async fn requested_quality_for_queue(&self, queue_id: i64) -> Option<String> {
         sqlx::query_scalar::<_, Option<String>>(
             "SELECT requested_quality FROM download_queue WHERE id = ?",
+        )
+        .bind(queue_id)
+        .fetch_optional(&self.db)
+        .await
+        .ok()
+        .flatten()
+        .flatten()
+    }
+
+    /// Calidad con la que se despachó la fila tras aplicar el techo.
+    ///
+    /// `resolve_effective_download_quality` guarda en `effective_quality` el
+    /// label recortado que se entrega al proveedor y conserva `requested_quality`
+    /// como petición original (procedencia y shortfall de `mark_complete`).
+    /// Antes de completar, `effective_quality` es ese label; `mark_complete` lo
+    /// sustituye por la calidad realmente servida.
+    async fn dispatched_quality_for_queue(&self, queue_id: i64) -> Option<String> {
+        sqlx::query_scalar::<_, Option<String>>(
+            "SELECT COALESCE(effective_quality, requested_quality) FROM download_queue WHERE id = ?",
         )
         .bind(queue_id)
         .fetch_optional(&self.db)

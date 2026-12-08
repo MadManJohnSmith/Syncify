@@ -480,7 +480,11 @@ impl QualityPolicy {
 
         let cand_rank = if is_lossy_codec {
             1
-        } else if bd >= 24 || cand_q == "hires" {
+        } else if bd >= 24
+            || cand_q == "hires"
+            || cand_q == "hi_res_lossless"
+            || cand_q == "hires_lossless"
+        {
             3
         } else if fmt == "FLAC"
             || fmt == "ALAC"
@@ -1261,6 +1265,43 @@ mod tests {
                     Some(24)
                 ),
                 "{requested} debe aceptar un Hi-Res de 24 bits"
+            );
+        }
+    }
+
+    #[test]
+    fn test_is_quality_inferior_recognizes_hi_res_lossless_candidate() {
+        // #657: el fallback Qobuz→Tidal pasa `HI_RES_LOSSLESS` como calidad y
+        // formato del candidato, sin bit depth. La rama Hi-Res debe reconocerlo;
+        // hoy cae en rank 1 y se marca inferior a una petición lossless.
+        for candidate in ["HI_RES_LOSSLESS", "hires_lossless"] {
+            assert!(
+                !QualityPolicy::is_quality_inferior(
+                    Some("hires"),
+                    Some(candidate),
+                    Some(candidate),
+                    None
+                ),
+                "{candidate} satisface una petición Hi-Res"
+            );
+            assert!(
+                !QualityPolicy::is_quality_inferior(
+                    Some("lossless"),
+                    Some(candidate),
+                    Some(candidate),
+                    None
+                ),
+                "{candidate} satisface una petición lossless"
+            );
+            // El códec lossy declarado manda sobre la etiqueta: sigue inferior.
+            assert!(
+                QualityPolicy::is_quality_inferior(
+                    Some("hires"),
+                    Some(candidate),
+                    Some("AAC"),
+                    None
+                ),
+                "un AAC con etiqueta Hi-Res sigue siendo lossy"
             );
         }
     }
