@@ -189,6 +189,7 @@ fn expected_delivery() -> ExpectedDelivery {
         track_number: Some(1),
         disc_number: Some(1),
         catalog_duration_ms: Some(catalog_duration_ms()),
+        isrc: None,
     }
 }
 
@@ -243,9 +244,9 @@ fn legacy_fragmented_delivery_without_duration_or_cover_is_rejected() {
         verification.mismatches
     );
 
-    let failures = verify_delivery_snapshot(&path, &expected_delivery(), true, 0.0, None)
+    let failures = verify_delivery_snapshot(&path, &expected_delivery(), None, true, 0.0, None)
         .expect_err("una entrega sin duración ni portada no pasa el gate");
-    let reason = failures.join("; ");
+    let reason = failures.into_failures().join("; ");
     assert!(
         reason.contains("cover art missing or invalid"),
         "motivo con portada ausente: {reason}"
@@ -273,7 +274,7 @@ fn fragmented_delivery_with_cover_declares_duration_and_passes_gate() {
         tag.duration()
     );
 
-    let verified = verify_delivery_snapshot(&path, &expected_delivery(), true, 0.0, None)
+    let verified = verify_delivery_snapshot(&path, &expected_delivery(), None, true, 0.0, None)
         .expect("la entrega fragmentada con portada pasa el gate D05");
     assert!(verified.delivered.has_valid_cover);
     assert_eq!(verified.parser_reads, 1);
@@ -287,9 +288,9 @@ fn fragmented_delivery_without_cover_is_rejected_with_reason() {
     apply_and_verify_mp4_tags(&path, &metadata_with_cover(None))
         .expect("los tags se escriben aunque no haya portada");
 
-    let failures = verify_delivery_snapshot(&path, &expected_delivery(), true, 0.0, None)
+    let failures = verify_delivery_snapshot(&path, &expected_delivery(), None, true, 0.0, None)
         .expect_err("sin covr el gate debe rechazar la entrega");
-    let reason = failures.join("; ");
+    let reason = failures.into_failures().join("; ");
     assert!(
         reason.contains("cover art missing or invalid"),
         "motivo con portada ausente: {reason}"
