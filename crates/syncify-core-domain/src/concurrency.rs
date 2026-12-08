@@ -233,4 +233,62 @@ mod tests {
         assert!(!fs_hash.contains("secret_track"));
         assert!(fs_hash.starts_with("FilesystemPath:"));
     }
+
+    #[test]
+    fn lock_scopes_have_a_total_order_by_hierarchy_then_key() {
+        let mut scopes = [
+            LockScope::Settings,
+            LockScope::CanonicalTrack(10),
+            LockScope::AccountSync(1),
+            LockScope::CanonicalTrack(5),
+            LockScope::FilesystemPath("C:/test.flac".to_string()),
+        ];
+        scopes.sort();
+        assert_eq!(scopes[0], LockScope::AccountSync(1));
+        assert_eq!(scopes[1], LockScope::CanonicalTrack(5));
+        assert_eq!(scopes[2], LockScope::CanonicalTrack(10));
+        assert_eq!(
+            scopes[3],
+            LockScope::FilesystemPath("C:/test.flac".to_string())
+        );
+        assert_eq!(scopes[4], LockScope::Settings);
+
+        // Same-variant keys order by their inner value.
+        assert!(LockScope::AccountSync(1) < LockScope::AccountSync(2));
+        assert!(LockScope::CanonicalTrack(5) < LockScope::CanonicalTrack(10));
+        assert!(LockScope::Download(1) < LockScope::Download(2));
+        assert!(LockScope::Repair(1) < LockScope::Repair(2));
+        assert!(
+            LockScope::FilesystemPath("a".to_string()) < LockScope::FilesystemPath("b".to_string())
+        );
+        assert_eq!(
+            LockScope::Settings.cmp(&LockScope::Settings),
+            Ordering::Equal
+        );
+        assert_eq!(
+            LockScope::CatalogWrite.cmp(&LockScope::CatalogWrite),
+            Ordering::Equal
+        );
+
+        // Download and Repair share a level and cross-compare by track id.
+        assert_eq!(
+            LockScope::Download(1).cmp(&LockScope::Repair(2)),
+            Ordering::Less
+        );
+        assert_eq!(
+            LockScope::Repair(2).cmp(&LockScope::Download(1)),
+            Ordering::Greater
+        );
+
+        // TrackIdentity orders by service id, then track id.
+        let a = LockScope::TrackIdentity {
+            service_id: 1,
+            service_track_id: "1".to_string(),
+        };
+        let b = LockScope::TrackIdentity {
+            service_id: 1,
+            service_track_id: "2".to_string(),
+        };
+        assert!(a < b);
+    }
 }
