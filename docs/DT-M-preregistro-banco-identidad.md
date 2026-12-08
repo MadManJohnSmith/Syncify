@@ -100,17 +100,19 @@ Por debajo: se lee y NO se integra. La señal solo autoriza pasar a sombra
 ## Partición fija
 
 Estratificada por clase, semilla 539, regla: dentro de cada clase, ordenar los
-ids por `sha256("539:split:<id>")` y mandar los 4 primeros a validación.
+ids por `sha256("539:split:<id>")` y mandar a validación los primeros
+`max(4, ceil(n_clase / 3))`. La regla escala con el corpus para que una corrida
+futura pueda cumplir el suelo de adopción; con 24 pares da 5 S y 4 N.
 
-- **Validación (no se toca durante el ajuste):** S = 3, 16, 19, 22; N = 7, 8,
-  11, 21.
-- **Entrenamiento:** S = 1, 4, 6, 10, 15, 18, 20, 23, 24; N = 2, 5, 9, 12, 13,
-  14, 17.
+- **Validación (no se toca durante el ajuste):** S = 3, 16, 19, 20, 22; N = 7,
+  8, 11, 21.
+- **Entrenamiento:** S = 1, 4, 6, 10, 15, 18, 23, 24; N = 2, 5, 9, 12, 13, 14,
+  17.
 
 ## Fase 5 (hill climb de umbrales)
 
 Solo procede si el entrenamiento tiene ≥ 20 pares por clase y la validación ≥ 10
-por clase. Con 24 pares (9 S + 7 N en entrenamiento, 4 + 4 en validación) **no
+por clase. Con 24 pares (8 S + 7 N en entrenamiento, 5 + 4 en validación) **no
 procede**: se reporta como no aplicable en vez de forzar un ajuste. Si en una
 corrida futura procediera, se ajustaría solo el umbral de decisión (nunca el
 modelo ni el wording) maximizando exactitud balanceada en entrenamiento, con
