@@ -929,14 +929,22 @@ impl DownloadWorker {
         extra_tolerance_secs: f64,
     ) -> Result<crate::download::verification::VerifiedDelivery, String> {
         let file_path = std::path::PathBuf::from(&res.file_path);
+        // #627: el gate contrasta la grabación con lo que el adaptador recibió
+        // del ítem de la API (ISRC y release), no solo con la fila del catálogo.
+        let delivered_item = crate::download::verification::DeliveredItemEvidence {
+            isrc: res.isrc.clone(),
+            album: Some(res.album.trim().to_string()).filter(|album| !album.is_empty()),
+        };
         let gate = {
             let file_path = file_path.clone();
             let expected = expected.clone();
+            let delivered_item = delivered_item.clone();
             let known_physical = res.physical_audio.clone();
             tokio::task::spawn_blocking(move || {
                 crate::download::verification::verify_delivery_snapshot(
                     &file_path,
                     &expected,
+                    Some(&delivered_item),
                     require_cover,
                     extra_tolerance_secs,
                     known_physical,
@@ -945,10 +953,22 @@ impl DownloadWorker {
             .await
             .unwrap_or_else(|e| {
                 tracing::warn!("D05: verificación de entrega cancelada: {e}");
-                Err(vec!["delivery verification task was cancelled".to_string()])
+                Err(crate::download::verification::DeliveryFailure::Rejected(
+                    vec!["delivery verification task was cancelled".to_string()],
+                ))
             })
         };
-        let gate = gate.map_err(|failures| failures.join("; "))?;
+        let gate = gate.map_err(|failure| match failure {
+            // ED-04: una diferencia de identidad va a revisión con su
+            // evidencia, no a un error genérico que se reintenta solo.
+            crate::download::verification::DeliveryFailure::NeedsReview(evidence) => format!(
+                "IdentityConflict: delivery needs manual review: {}",
+                evidence.join("; ")
+            ),
+            crate::download::verification::DeliveryFailure::Rejected(failures) => {
+                failures.join("; ")
+            }
+        })?;
 
         // La calidad física entregada manda (issue #111: «la calidad entregada
         // manda sobre la anunciada»). Bajo política estricta, por debajo de lo
@@ -2889,6 +2909,9 @@ impl DownloadWorker {
                 .as_ref()
                 .and_then(|meta| meta.disc_number)
                 .map(i64::from),
+            isrc: t_isrc
+                .clone()
+                .or_else(|| track_meta.as_ref().and_then(|meta| meta.isrc.clone())),
             catalog_duration_ms: track_meta.as_ref().and_then(|meta| meta.duration_ms),
         };
         let mut cover_expected = false;

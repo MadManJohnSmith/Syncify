@@ -182,9 +182,46 @@ pub async fn prune_runs(db: &sqlx::SqlitePool, account_id: i64, keep: i64) -> Re
     Ok(result.rows_affected())
 }
 
-/// ¿Hay una corrida en vivo para esta cuenta? También cubre corridas huérfanas
-/// tras un cierre brusco: sin registro vivo, el estado `running` de la fila es
-/// la señal de ocupación (el job marca su fila al terminar).
+/// Cierra las corridas que quedaron `running` de un proceso anterior (#652).
+///
+/// Al arrancar no hay ninguna corrida viva en memoria: toda fila `running`
+/// pertenece a un proceso que ya no existe. Se marca `failed` (el único estado
+/// del esquema que expresa una ejecución interrumpida sin inventar uno nuevo),
+/// con `finished_at` y el motivo en `sync_run_errors`, antes de aceptar
+/// corridas nuevas. Devuelve cuántas filas se cerraron.
+pub async fn recover_interrupted_runs(db: &sqlx::SqlitePool) -> Result<u64, String> {
+    const REASON: &str = "Sync run interrupted by an application restart";
+    let mut tx = db
+        .begin()
+        .await
+        .map_err(|e| format!("sync run persistence error: {}", e))?;
+    sqlx::query(
+        "INSERT INTO sync_run_errors (run_id, collection, message)
+         SELECT id, NULL, ? FROM sync_runs WHERE status = 'running'",
+    )
+    .bind(REASON)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| format!("sync run persistence error: {}", e))?;
+    let result = sqlx::query(
+        "UPDATE sync_runs
+         SET status = 'failed', finished_at = CURRENT_TIMESTAMP,
+             error_count = error_count + 1
+         WHERE status = 'running'",
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| format!("sync run persistence error: {}", e))?;
+    tx.commit()
+        .await
+        .map_err(|e| format!("sync run persistence error: {}", e))?;
+    Ok(result.rows_affected())
+}
+
+/// ¿Hay una corrida en vivo para esta cuenta? Las filas `running` huérfanas de
+/// un proceso anterior las cierra `recover_interrupted_runs` al arrancar, así
+/// que aquí `running` es ocupación real de una corrida viva (o de una que
+/// arrancó después del barrido).
 pub async fn has_running_run(db: &sqlx::SqlitePool, account_id: i64) -> Result<bool, String> {
     let count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM sync_runs WHERE account_id = ? AND status = 'running'",

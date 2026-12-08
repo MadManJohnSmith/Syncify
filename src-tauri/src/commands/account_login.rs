@@ -47,8 +47,9 @@ pub const LOGIN_PROFILE_BASE: &str = "login-profiles";
 /// no puede falsear un artefacto.
 pub const ARTIFACT_TITLE_PREFIX: &str = "SYNCIFY_ARTIFACT::";
 
-/// Ventana abierta durante el sondeo de cookies/JS.
-const POLL_INTERVAL: Duration = Duration::from_millis(500);
+/// Ventana abierta durante el sondeo de cookies/JS. También marca el ritmo con
+/// el que el runner PKCE de Spotify detecta que su ventana se cerró (#661).
+pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(500);
 
 /// Eco del artefacto vía título: espera entre `eval` y lectura del título.
 const EVAL_ECHO_INTERVAL: Duration = Duration::from_millis(300);
@@ -500,6 +501,9 @@ struct AttemptRecord {
     /// El runner entró a guardar credenciales: desde aquí «Cancel» ya no puede
     /// ganar, y se rechaza en vez de informar una cancelación que no ocurrió.
     committing: bool,
+    /// «Cancel» ya reclamó la cancelación: un runner que llegue después no
+    /// puede reclamar el guardado a espaldas de esa cancelación (#661).
+    cancelling: bool,
 }
 
 /// Directorio base de los perfiles de intento para esta instalación.
@@ -557,6 +561,7 @@ async fn begin_attempt(
                 service_id,
                 db: db.clone(),
                 committing: false,
+                cancelling: false,
             },
         );
     Ok((profile_key, profile_dir, window_label))
@@ -710,16 +715,28 @@ fn attempt_is_registered(profile_key: &str) -> bool {
 
 /// Reserva el guardado del intento frente a `cancel_account_login`: `true` si
 /// el intento sigue vivo y nadie lo canceló; a partir de aquí Cancel se rechaza.
+/// La marca `cancelling` la pone `cancel_account_login` bajo el mismo candado:
+/// o gana la cancelación o gana el guardado, nunca ambos (#661).
 fn claim_commit(profile_key: &str) -> bool {
     let Ok(mut attempts) = ATTEMPTS.lock() else {
         return false;
     };
     match attempts.get_mut(profile_key) {
-        Some(record) if !record.committing => {
+        Some(record) if !record.committing && !record.cancelling => {
             record.committing = true;
             true
         }
         _ => false,
+    }
+}
+
+/// Reclama el guardado de un intento de Spotify antes del canje del token
+/// (#661). `None` es el camino histórico sin intento en Cuentas: no hay nada
+/// que reclamar. `false` = la cancelación ganó y el runner no debe guardar.
+pub(crate) fn claim_spotify_commit(profile_key: Option<&str>) -> bool {
+    match profile_key {
+        Some(profile_key) => claim_commit(profile_key),
+        None => true,
     }
 }
 
@@ -736,10 +753,35 @@ enum AttemptOutcome {
     Failed,
 }
 
+/// Fin clasificado de un runner PKCE de Spotify (#661).
+#[derive(Debug, PartialEq, Eq)]
+enum SpotifyAttemptEnd {
+    Completed,
+    Cancelled,
+    Failed(Option<String>),
+}
+
+/// Clasifica el final del runner PKCE SOLO por su resultado (#661): que la
+/// ventana ya esté cerrada no convierte un fallo real (canje del token, upsert
+/// en BD, timeout) en una cancelación silenciosa.
+fn classify_spotify_attempt(
+    result: &Result<crate::commands::auth::AuthResult, crate::commands::auth::SpotifyPkceFailure>,
+) -> SpotifyAttemptEnd {
+    use crate::commands::auth::SpotifyPkceFailure;
+    match result {
+        Ok(result) if result.success => SpotifyAttemptEnd::Completed,
+        Ok(result) => SpotifyAttemptEnd::Failed(result.error.clone()),
+        Err(SpotifyPkceFailure::Cancelled) => SpotifyAttemptEnd::Cancelled,
+        Err(SpotifyPkceFailure::Failed(message)) => {
+            SpotifyAttemptEnd::Failed(Some(message.clone()))
+        }
+    }
+}
+
 /// `true` si la ventana del intento sigue abierta y visible. Una ventana
 /// oculta cuenta como cerrada: el usuario ya no puede completar el login en
 /// ella (#486).
-fn window_is_open(app: &tauri::AppHandle, label: &str) -> bool {
+pub(crate) fn window_is_open(app: &tauri::AppHandle, label: &str) -> bool {
     use tauri::Manager;
     app.get_webview_window(label)
         .is_some_and(|window| window.is_visible().unwrap_or(true))
@@ -1385,30 +1427,21 @@ async fn run_spotify_attempt(
     profile_dir: PathBuf,
 ) {
     let spec = crate::commands::auth::SpotifyAuthWindowSpec {
-        label: window_label.clone(),
+        label: window_label,
         title: "Connect Spotify",
-        data_directory: Some(profile_dir.clone()),
+        data_directory: Some(profile_dir),
+        profile_key: Some(profile_key.clone()),
     };
     emit_login_started("spotify", &profile_key);
 
-    let result = crate::commands::auth::run_spotify_pkce_login(app.clone(), db, spec).await;
+    let result = crate::commands::auth::run_spotify_pkce_login(app, db, spec).await;
     let saved = result
         .as_ref()
         .ok()
         .filter(|r| r.success)
         .and_then(|r| r.data.clone());
-    let outcome = match result {
-        Ok(result) if result.success => AttemptOutcome::Completed,
-        Ok(_) => AttemptOutcome::Failed,
-        Err(_) if !window_is_open(&app, &window_label) => {
-            // El runner terminó sin callback porque el usuario cerró la
-            // ventana: cancelación, no fallo.
-            AttemptOutcome::Cancelled
-        }
-        Err(_) => AttemptOutcome::Failed,
-    };
-    match outcome {
-        AttemptOutcome::Completed => {
+    match classify_spotify_attempt(&result) {
+        SpotifyAttemptEnd::Completed => {
             finalize_attempt(
                 &profile_key,
                 AttemptOutcome::Completed,
@@ -1417,11 +1450,11 @@ async fn run_spotify_attempt(
             )
             .await;
         }
-        AttemptOutcome::Cancelled => {
+        SpotifyAttemptEnd::Cancelled => {
             finalize_attempt(&profile_key, AttemptOutcome::Cancelled, None, None).await;
         }
-        AttemptOutcome::Failed => {
-            finalize_attempt(&profile_key, AttemptOutcome::Failed, None, None).await;
+        SpotifyAttemptEnd::Failed(error) => {
+            finalize_attempt(&profile_key, AttemptOutcome::Failed, None, error.as_deref()).await;
         }
     }
 }
@@ -1658,16 +1691,27 @@ async fn begin_login_for_service(
 /// y emite `account-login-cancelled`. Sin cuenta ni perfil a medias.
 #[tauri::command]
 pub async fn cancel_account_login(profile_key: String) -> Result<Value, String> {
-    let record = ATTEMPTS
-        .lock()
-        .map_err(|e| format!("Login attempt registry poisoned: {}", e))?
-        .get(&profile_key)
-        .map(|r| (r.window_label.clone(), r.profile_dir.clone(), r.committing));
+    let record = {
+        let mut attempts = ATTEMPTS
+            .lock()
+            .map_err(|e| format!("Login attempt registry poisoned: {}", e))?;
+        match attempts.get_mut(&profile_key) {
+            None => None,
+            Some(record) if record.committing => {
+                return Err(
+                    "The login is already being saved; it can no longer be cancelled".into(),
+                );
+            }
+            Some(record) => {
+                // Reclamo atómico frente a `claim_commit`: el runner que llegue
+                // ahora no puede guardar a espaldas de esta cancelación (#661).
+                record.cancelling = true;
+                Some((record.window_label.clone(), record.profile_dir.clone()))
+            }
+        }
+    };
 
-    if let Some((_, _, true)) = record {
-        return Err("The login is already being saved; it can no longer be cancelled".into());
-    }
-    let Some((window_label, profile_dir, _)) = record else {
+    let Some((window_label, profile_dir)) = record else {
         return Err(format!(
             "No active login attempt for profile_key '{}'",
             profile_key
@@ -1893,6 +1937,143 @@ mod tests {
     }
 
     // ── Cancelación y limpieza con fixture ─────────────────────────────────
+
+    /// #661: la clasificación del runner mira SOLO su resultado. Un fallo de
+    /// canje, de BD o un timeout con la ventana ya cerrada es `Failed` con su
+    /// motivo, nunca una cancelación silenciosa.
+    #[test]
+    fn un_fallo_real_tras_cerrar_la_ventana_sigue_siendo_failed() {
+        use crate::commands::auth::{AuthResult, SpotifyPkceFailure};
+        let cases: Vec<(Result<AuthResult, SpotifyPkceFailure>, SpotifyAttemptEnd)> = vec![
+            (
+                Ok(AuthResult {
+                    success: true,
+                    data: Some(serde_json::json!({ "account_id": 7 })),
+                    error: None,
+                }),
+                SpotifyAttemptEnd::Completed,
+            ),
+            (
+                Ok(AuthResult {
+                    success: false,
+                    data: None,
+                    error: Some("upsert rejected".to_string()),
+                }),
+                SpotifyAttemptEnd::Failed(Some("upsert rejected".into())),
+            ),
+            (
+                Err(SpotifyPkceFailure::Cancelled),
+                SpotifyAttemptEnd::Cancelled,
+            ),
+            (
+                Err(SpotifyPkceFailure::Failed(
+                    "Token exchange failed: 400".into(),
+                )),
+                SpotifyAttemptEnd::Failed(Some("Token exchange failed: 400".into())),
+            ),
+            (
+                Err(SpotifyPkceFailure::Failed("Authorization timed out".into())),
+                SpotifyAttemptEnd::Failed(Some("Authorization timed out".into())),
+            ),
+        ];
+        for (result, expected) in cases {
+            assert_eq!(classify_spotify_attempt(&result), expected);
+        }
+    }
+
+    /// Registro de intento mínimo para probar el reclamo atómico sin abrir
+    /// ventana ni tocar la BD real (el pool es perezoso y sus escrituras
+    /// fallan y solo se registran, como en el camino de limpieza).
+    fn insert_attempt_for_test(profile_key: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(profile_key);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = sqlx::SqlitePool::connect_lazy("sqlite::memory:").expect("lazy pool");
+        ATTEMPTS.lock().unwrap().insert(
+            profile_key.to_string(),
+            AttemptRecord {
+                window_label: format!("login-{}", &profile_key[..12]),
+                profile_dir: dir.clone(),
+                archive_path: dir.join("profile.syncprof"),
+                service_id: 1,
+                db,
+                committing: false,
+                cancelling: false,
+            },
+        );
+        dir
+    }
+
+    struct AttemptRegistryGuard(String);
+
+    impl Drop for AttemptRegistryGuard {
+        fn drop(&mut self) {
+            if let Ok(mut attempts) = ATTEMPTS.lock() {
+                attempts.remove(&self.0);
+            }
+        }
+    }
+
+    /// #661: el runner de Spotify reclama el guardado antes del canje del
+    /// token. Una cancelación que llega después se rechaza y el desenlace real
+    /// del intento se conserva (antes se aceptaba y el runner guardaba igual).
+    #[tokio::test]
+    async fn cancelar_tras_el_reclamo_del_guardado_no_pierde_el_desenlace() {
+        let profile_key = format!("pkce-commit-{}", uuid::Uuid::new_v4().simple());
+        let dir = insert_attempt_for_test(&profile_key);
+        let _guard = AttemptRegistryGuard(profile_key.clone());
+
+        assert!(
+            claim_spotify_commit(Some(&profile_key)),
+            "el runner reclama el guardado antes del canje"
+        );
+        let error = cancel_account_login(profile_key.clone())
+            .await
+            .expect_err("cancelar ya no puede ganar");
+        assert!(error.contains("already being saved"), "{error}");
+        assert!(
+            attempt_is_registered(&profile_key),
+            "el intento sigue vivo para guardar su desenlace"
+        );
+
+        // El desenlace real del runner (completed) no se pierde: finaliza el
+        // intento y limpia su perfil provisional.
+        assert!(
+            finalize_attempt(
+                &profile_key,
+                AttemptOutcome::Completed,
+                Some(&serde_json::json!({ "service": "spotify" })),
+                None,
+            )
+            .await
+        );
+        assert!(!attempt_is_registered(&profile_key));
+        assert!(
+            !dir.exists(),
+            "el perfil provisional se limpia al finalizar"
+        );
+    }
+
+    /// #661: si la cancelación reclama primero, el runner no puede guardar; y
+    /// el camino histórico (sin intento en Cuentas) no tiene nada que reclamar.
+    #[tokio::test]
+    async fn si_la_cancelacion_gana_el_runner_no_reclama_el_guardado() {
+        let profile_key = format!("pkce-cancel-{}", uuid::Uuid::new_v4().simple());
+        insert_attempt_for_test(&profile_key);
+        let _guard = AttemptRegistryGuard(profile_key.clone());
+
+        cancel_account_login(profile_key.clone())
+            .await
+            .expect("la cancelación gana");
+        assert!(!attempt_is_registered(&profile_key));
+        assert!(
+            !claim_spotify_commit(Some(&profile_key)),
+            "un intento cancelado no se puede guardar"
+        );
+        assert!(
+            claim_spotify_commit(None),
+            "el camino histórico no reclama nada"
+        );
+    }
 
     #[test]
     fn cleanup_borra_el_perfil_provisional_y_tolera_doble_llamada() {
