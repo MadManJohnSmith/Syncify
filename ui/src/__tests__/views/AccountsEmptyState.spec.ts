@@ -61,11 +61,18 @@ interface InvokeCall {
   args?: Record<string, unknown>
 }
 
+interface LoginStartReply {
+  service: unknown
+  profile_key: string
+}
+
 function installBackend(state: {
   accounts: Account[]
   statuses: ServiceStatus[]
   calls: InvokeCall[]
   spotifyConfigured?: boolean
+  startReply?: 'immediate' | 'deferred'
+  resolveStart?: (reply: LoginStartReply) => void
 }) {
   mockInvoke((command, args) => {
     state.calls.push({ command, args })
@@ -98,7 +105,16 @@ function installBackend(state: {
         : {}
     }
     if (command === 'start_account_login') {
-      return { service: args?.service, profile_key: 'pk-empty-state' }
+      const reply = { service: args?.service, profile_key: 'pk-empty-state' }
+      if (state.startReply === 'deferred') {
+        return new Promise<LoginStartReply>(resolve => {
+          state.resolveStart = resolve
+        })
+      }
+      return reply
+    }
+    if (command === 'cancel_account_login') {
+      return { cancelled: true, profile_key: args?.profileKey }
     }
     return []
   })
@@ -190,6 +206,68 @@ describe('Accounts empty state (#93)', () => {
     expect(qobuzCard?.text()).toContain('Add account')
 
     wrapper.unmount()
+  })
+})
+
+describe('Salir de Cuentas durante un login (#661)', () => {
+  /**
+   * Contrato: al desmontar la vista con un intento vivo, la app lo cancela por
+   * el wrapper existente de la API; al volver a montar no queda un intento
+   * bloqueando el siguiente Connect hasta el timeout del backend.
+   */
+  it('cancela el intento al desmontar y deja conectar de nuevo al remontar', async () => {
+    const state = { accounts: [] as Account[], statuses: disconnectedStatuses(), calls: [] as InvokeCall[] }
+    installBackend(state)
+
+    const wrapper = await mountAccounts()
+    await wrapper.find('[data-testid="connect-service-qobuz"]').trigger('click')
+    await flushPromises()
+    expect(state.calls.some(call => call.command === 'start_account_login')).toBe(true)
+
+    wrapper.unmount()
+    await flushPromises()
+
+    expect(state.calls.find(call => call.command === 'cancel_account_login')?.args)
+      .toEqual({ profileKey: 'pk-empty-state' })
+
+    // Al remontar, Connect arranca un intento nuevo en vez de chocar con el viejo.
+    const again = await mountAccounts()
+    await again.find('[data-testid="connect-service-qobuz"]').trigger('click')
+    await flushPromises()
+    expect(state.calls.filter(call => call.command === 'start_account_login')).toHaveLength(2)
+
+    // Asienta la espera del segundo intento antes de terminar.
+    emitMockEvent(TauriEvents.ACCOUNT_LOGIN_CANCELLED, { profile_key: 'pk-empty-state' })
+    await flushPromises()
+    again.unmount()
+  })
+
+  it('cancela el intento si la respuesta del start llega tras el desmontaje', async () => {
+    const state = {
+      accounts: [] as Account[],
+      statuses: disconnectedStatuses(),
+      calls: [] as InvokeCall[],
+      startReply: 'deferred' as const,
+      resolveStart: undefined as ((reply: LoginStartReply) => void) | undefined,
+    }
+    installBackend(state)
+
+    const wrapper = await mountAccounts()
+    await wrapper.find('[data-testid="connect-service-qobuz"]').trigger('click')
+    await flushPromises()
+    expect(state.calls.some(call => call.command === 'start_account_login')).toBe(true)
+
+    // La vista se va antes de que el backend confirme la ventana abierta.
+    wrapper.unmount()
+    await flushPromises()
+    expect(state.calls.some(call => call.command === 'cancel_account_login')).toBe(false)
+
+    state.resolveStart?.({ service: 'qobuz', profile_key: 'pk-late-start' })
+    await flushPromises()
+
+    // La respuesta tardía no registra oyentes en una vista muerta: cancela.
+    expect(state.calls.find(call => call.command === 'cancel_account_login')?.args)
+      .toEqual({ profileKey: 'pk-late-start' })
   })
 })
 
