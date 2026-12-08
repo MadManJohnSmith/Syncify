@@ -112,6 +112,9 @@ pub fn ensure_flac_sidecars_intact<P: AsRef<Path>, Q: AsRef<Path>>(
         || pic.mime_type.to_lowercase().contains("jpeg")
         || pic.mime_type.to_lowercase().contains("jpg");
 
+    // #623: the FLAC CoverFront may now be an animated WebP. Its bytes must never
+    // land in `cover.jpg` (a WebP payload behind a `.jpg` name), so the target
+    // list is derived from the actual cover type, never the other way around.
     let mut required_sidecars: Vec<&str> = if is_webp {
         vec!["cover.webp", "folder.webp", "animated.webp"]
     } else if is_jpeg {
@@ -253,7 +256,16 @@ pub fn scan_and_repair_album_sidecars<P: AsRef<Path>>(
     };
 
     let mut repaired = Vec::new();
+    // #623: never write WebP bytes into `cover.jpg` (or JPEG bytes into a `.webp`
+    // sidecar) when repairing truncated files from the CoverFront block.
+    let pic_is_webp = pic.cover_type.is_webp() || pic.mime_type.to_lowercase().contains("webp");
     for target in zero_byte_targets {
+        let name = target.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let target_is_webp = name.ends_with(".webp");
+        let target_is_jpg = name.ends_with(".jpg") || name.ends_with(".jpeg");
+        if (pic_is_webp && target_is_jpg) || (!pic_is_webp && target_is_webp) {
+            continue;
+        }
         // Rewrite truncated file with extracted picture data
         if std::fs::write(&target, &pic.data).is_ok() {
             info!(path = %target.display(), "[FlacPicture] Repaired 0-byte sidecar from FLAC PICTURE block");
