@@ -868,7 +868,7 @@
                       <p class="text-sm font-medium text-gray-900 dark:text-white">{{ provider.provider_name }}</p>
                       <p class="text-xs text-text-secondary">#{{ provider.priority }} · {{ provider.sync_level }}</p>
                     </div>
-                    <button @click="testProvider(provider)" :disabled="testingProviderId === provider.provider_id" class="px-2 py-1 rounded text-[11px] font-medium transition-colors flex items-center gap-1"
+                    <button v-if="provider.test_supported" @click="testProvider(provider)" :disabled="testingProviderId === provider.provider_id" class="px-2 py-1 rounded text-[11px] font-medium transition-colors flex items-center gap-1"
                       :class="testResults[provider.provider_id] === true ? 'bg-success/10 text-success' : testResults[provider.provider_id] === false ? 'bg-error/10 text-error' : 'bg-gray-500/10 text-gray-500 hover:bg-gray-500/20'"
                       title="Test provider connection">
                       <span :class="['material-symbols-outlined text-[12px]', testingProviderId === provider.provider_id && 'animate-spin']">

@@ -338,8 +338,9 @@ convertirlos a LRC; si se pierden, el reproductor degrada a línea.
 Dos tablas y una capa de comandos:
 
 - `lyrics_provider_settings` (0013, recatalogada en 0100): `provider_id`,
-  `enabled`, `priority`, `sync_level`. La UI permite activar/desactivar,
-  reordenar prioridad y probar la conexión.
+  `enabled`, `priority`, `sync_level`. La UI permite activar/desactivar y
+  reordenar prioridad; «Test» solo aparece en fuentes que el backend puede
+  sondear (ids legacy, #564).
 - `lyrics_config` (0014, singleton `id = 1`): `min_sync_level`,
   `preferred_language`, `storage_format`, `auto_fetch_on_import`,
   `retry_failed`, `retry_frequency`.
@@ -356,7 +357,9 @@ Estado real de las credenciales y las sondas de Fuente:
 - `test_lyrics_provider` sigue siendo el puente Python legacy: rechaza
   explícitamente cualquier `provider_id` del catálogo Rust y solo prueba ids
   legacy (`scripts/lyrics_bridge.py`, `scripts/services/lyrics_service.py`).
-  La sonda Rust por Fuente es #185, pendiente.
+  `get_lyrics_providers` marca `test_supported` para que la UI no ofrezca
+  «Test» en las Fuentes Rust (#564). La sonda Rust por Fuente es #185,
+  pendiente.
 - `auto_fetch_on_import` y `retry_failed` se guardan, se leen en la
   configuración y se muestran en la UI, pero **ningún worker los consume hoy**:
   no hay auto-fetch al importar (#190) ni barrido de reintentos al arrancar
