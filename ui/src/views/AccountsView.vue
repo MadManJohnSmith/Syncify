@@ -2066,10 +2066,24 @@ const activeLoginProfileKey = ref<string | null>(null)
 /** Resuelve la espera del desenlace si la vista se desmonta: sin oyentes la
  *  promesa no volvería a asentarse nunca (#661). */
 let pendingLoginWaitCancel: (() => void) | null = null
+/** La vista ya se desmontó: una respuesta tardía de `start_*_login` no debe
+ *  registrar oyentes en una vista muerta ni dejar el intento vivo (#661). */
+let viewDisposed = false
 
 function settlePendingLoginWait() {
   pendingLoginWaitCancel?.()
   pendingLoginWaitCancel = null
+}
+
+/**
+ * Cancela el intento devuelto por `start_*_login` si la vista se desmontó
+ * mientras el backend abría la ventana. `true` = no hay que esperar el
+ * desenlace (no se registran oyentes).
+ */
+async function cancelLoginStartedAfterUnmount(profileKey: string): Promise<boolean> {
+  if (!viewDisposed) return false
+  await accountsApi.cancelAccountLogin(profileKey).catch(() => {})
+  return true
 }
 
 /** #546: enlace del login PKCE de Tidal en curso y la dirección pegada por el usuario. */
@@ -2176,6 +2190,7 @@ function awaitLoginOutcome(profileKey: string): Promise<{ outcome: AccountLoginO
 }
 
 onBeforeUnmount(() => {
+  viewDisposed = true
   const profileKey = activeLoginProfileKey.value
   if (profileKey) {
     // Salir de Cuentas no deja el intento vivo: sin la vista no hay panel para
@@ -2312,6 +2327,7 @@ async function reauthenticateAccount(account: any) {
   authLoading.value = serviceId ?? 'reauth'
   try {
     const started = await accountsApi.reauthenticateAccount(accountId)
+    if (await cancelLoginStartedAfterUnmount(started.profile_key)) return
     const { outcome, payload } = await awaitLoginOutcome(started.profile_key)
     if (outcome === 'completed') {
       await fetchData()
@@ -2527,6 +2543,7 @@ async function connectServiceFromCard(serviceId: string) {
       }
     }
     const started = await accountsApi.startAccountLogin(serviceId)
+    if (await cancelLoginStartedAfterUnmount(started.profile_key)) return
     const { outcome, payload } = await awaitLoginOutcome(started.profile_key)
 
     if (outcome === 'completed') {

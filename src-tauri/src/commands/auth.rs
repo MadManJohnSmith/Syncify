@@ -2024,6 +2024,10 @@ pub struct SpotifyAuthWindowSpec {
     pub label: String,
     pub title: &'static str,
     pub data_directory: Option<std::path::PathBuf>,
+    /// Intento de login de la app al que pertenece la ventana (#661): permite
+    /// reclamar el guardado antes del canje. La vía histórica
+    /// (`spotify_auth_webview`) no registra intento y pasa `None`.
+    pub profile_key: Option<String>,
 }
 
 /// Authenticate Spotify using native Tauri WebView2 window and PKCE OAuth2 flow.
@@ -2039,6 +2043,7 @@ pub async fn spotify_auth_webview(
             label: "spotify-auth".to_string(),
             title: "Connect Spotify",
             data_directory: None,
+            profile_key: None,
         },
     )
     .await
@@ -2322,6 +2327,14 @@ async fn spotify_pkce_inner(
 
     // Audit and purge residual OAuth webview localstorage (TASK-112)
     purge_attempt_profile(&app, window_spec);
+
+    // #661: reclamar el guardado ANTES del canje del token. Si «Cancel» ganó,
+    // el resultado se descarta sin guardar; reclamado el commit,
+    // `cancel_account_login` ya no puede ganar y el desenlace real
+    // (completed/failed) no se pierde.
+    if !super::account_login::claim_spotify_commit(window_spec.profile_key.as_deref()) {
+        return Err(SpotifyPkceFailure::Cancelled);
+    }
 
     // 9. POST reqwest → accounts.spotify.com/api/token
     let http_client = reqwest::Client::new();
