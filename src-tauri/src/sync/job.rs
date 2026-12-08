@@ -407,7 +407,7 @@ where
             arm.favorite_tracks_total,
             arm.imported_tracks_total,
             arm.reported_favorites,
-            arm.errors.len() as u64,
+            arm.errors.len() as u64 + 1,
             started.elapsed().as_millis() as u64,
         )
         .await;
