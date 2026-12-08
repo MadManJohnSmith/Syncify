@@ -840,6 +840,17 @@ pub async fn playback_queue_set_current_entry(
     perform_set_current_entry(&state.db, &entry_id).await
 }
 
+/// `previous` desde la UI: la pista que sonaba vuelve al frente de pendientes
+/// y la entrada histórica pasa a actual (misma semántica que el `previous` de
+/// MPRIS).
+#[tauri::command]
+pub async fn playback_queue_return_to_pending_and_set_current_entry(
+    state: State<'_, crate::AppState>,
+    entry_id: String,
+) -> Result<PlaybackQueueEntryDto, String> {
+    perform_return_to_pending_and_set_current_entry(&state.db, &entry_id).await
+}
+
 /// Vacía la cola pendiente (la pista actual y el historial se conservan).
 #[tauri::command]
 pub async fn playback_queue_clear(state: State<'_, crate::AppState>) -> Result<(), String> {
