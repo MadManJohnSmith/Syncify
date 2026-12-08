@@ -398,6 +398,9 @@ jobs:
     - name: Suite unittest de scripts/
       if: contains(fromJSON(needs.changed.outputs.areas), 'python')
       run: python -m unittest discover -s scripts/tests -p 'test_*.py' -v
+    - name: Suite del banco de identidad por audio (sin red)
+      if: contains(fromJSON(needs.changed.outputs.areas), 'python')
+      run: python -m unittest discover -s tools/identity_audio_bench/tests -p 'test_*.py' -v
   docs:
     needs: changed
     name: Docs (consistencia · claims · README)

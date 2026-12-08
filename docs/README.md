@@ -136,6 +136,10 @@ relajan y las minas. Empieza por ahí. Este índice no duplica su contenido.
 - **`PLAN_MEJORA_POST_BETA.md`**: lista de espera del post-beta (no cola de
   trabajo). Ojo: sus IDs `C-01…C-06` y `D-01/D-02` son **propios** y no
   coinciden con los de la Deuda.
+- **`DT-M-protocolo-audio-identidad.md`**: protocolo pre-registrado del banco
+  de identidad por audio (#658): qué medidas deciden si dos ficheros son el
+  mismo máster, umbrales S/N/`?`, anonimización y hashes congelados. Es una
+  herramienta de QA post-beta, fuera de la app.
 
 ## Estado actual — qué está hecho y qué no
 
@@ -234,6 +238,8 @@ ID **y fichero**:
 
 - `crates/README.md` (raíz de `crates/`): qué hace cada crate del workspace.
 - `scripts/maintenance/README.md`: herramientas de mantenimiento de scripts.
+- `tools/identity_audio_bench/README.md`: banco de identidad por audio (QA
+  post-beta, fuera de la app).
 - `src-tauri/binaries/README.md`: binarios externos empaquetados.
 - `ui/public/fonts/README.md`: fuentes locales servidas sin red.
 
