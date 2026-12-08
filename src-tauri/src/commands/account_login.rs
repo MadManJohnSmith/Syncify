@@ -47,8 +47,9 @@ pub const LOGIN_PROFILE_BASE: &str = "login-profiles";
 /// no puede falsear un artefacto.
 pub const ARTIFACT_TITLE_PREFIX: &str = "SYNCIFY_ARTIFACT::";
 
-/// Ventana abierta durante el sondeo de cookies/JS.
-const POLL_INTERVAL: Duration = Duration::from_millis(500);
+/// Ventana abierta durante el sondeo de cookies/JS. También marca el ritmo con
+/// el que el runner PKCE de Spotify detecta que su ventana se cerró (#661).
+pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(500);
 
 /// Eco del artefacto vía título: espera entre `eval` y lectura del título.
 const EVAL_ECHO_INTERVAL: Duration = Duration::from_millis(300);
@@ -736,10 +737,35 @@ enum AttemptOutcome {
     Failed,
 }
 
+/// Fin clasificado de un runner PKCE de Spotify (#661).
+#[derive(Debug, PartialEq, Eq)]
+enum SpotifyAttemptEnd {
+    Completed,
+    Cancelled,
+    Failed(Option<String>),
+}
+
+/// Clasifica el final del runner PKCE SOLO por su resultado (#661): que la
+/// ventana ya esté cerrada no convierte un fallo real (canje del token, upsert
+/// en BD, timeout) en una cancelación silenciosa.
+fn classify_spotify_attempt(
+    result: &Result<crate::commands::auth::AuthResult, crate::commands::auth::SpotifyPkceFailure>,
+) -> SpotifyAttemptEnd {
+    use crate::commands::auth::SpotifyPkceFailure;
+    match result {
+        Ok(result) if result.success => SpotifyAttemptEnd::Completed,
+        Ok(result) => SpotifyAttemptEnd::Failed(result.error.clone()),
+        Err(SpotifyPkceFailure::Cancelled) => SpotifyAttemptEnd::Cancelled,
+        Err(SpotifyPkceFailure::Failed(message)) => {
+            SpotifyAttemptEnd::Failed(Some(message.clone()))
+        }
+    }
+}
+
 /// `true` si la ventana del intento sigue abierta y visible. Una ventana
 /// oculta cuenta como cerrada: el usuario ya no puede completar el login en
 /// ella (#486).
-fn window_is_open(app: &tauri::AppHandle, label: &str) -> bool {
+pub(crate) fn window_is_open(app: &tauri::AppHandle, label: &str) -> bool {
     use tauri::Manager;
     app.get_webview_window(label)
         .is_some_and(|window| window.is_visible().unwrap_or(true))
@@ -1385,30 +1411,20 @@ async fn run_spotify_attempt(
     profile_dir: PathBuf,
 ) {
     let spec = crate::commands::auth::SpotifyAuthWindowSpec {
-        label: window_label.clone(),
+        label: window_label,
         title: "Connect Spotify",
-        data_directory: Some(profile_dir.clone()),
+        data_directory: Some(profile_dir),
     };
     emit_login_started("spotify", &profile_key);
 
-    let result = crate::commands::auth::run_spotify_pkce_login(app.clone(), db, spec).await;
+    let result = crate::commands::auth::run_spotify_pkce_login(app, db, spec).await;
     let saved = result
         .as_ref()
         .ok()
         .filter(|r| r.success)
         .and_then(|r| r.data.clone());
-    let outcome = match result {
-        Ok(result) if result.success => AttemptOutcome::Completed,
-        Ok(_) => AttemptOutcome::Failed,
-        Err(_) if !window_is_open(&app, &window_label) => {
-            // El runner terminó sin callback porque el usuario cerró la
-            // ventana: cancelación, no fallo.
-            AttemptOutcome::Cancelled
-        }
-        Err(_) => AttemptOutcome::Failed,
-    };
-    match outcome {
-        AttemptOutcome::Completed => {
+    match classify_spotify_attempt(&result) {
+        SpotifyAttemptEnd::Completed => {
             finalize_attempt(
                 &profile_key,
                 AttemptOutcome::Completed,
@@ -1417,11 +1433,11 @@ async fn run_spotify_attempt(
             )
             .await;
         }
-        AttemptOutcome::Cancelled => {
+        SpotifyAttemptEnd::Cancelled => {
             finalize_attempt(&profile_key, AttemptOutcome::Cancelled, None, None).await;
         }
-        AttemptOutcome::Failed => {
-            finalize_attempt(&profile_key, AttemptOutcome::Failed, None, None).await;
+        SpotifyAttemptEnd::Failed(error) => {
+            finalize_attempt(&profile_key, AttemptOutcome::Failed, None, error.as_deref()).await;
         }
     }
 }
@@ -1893,6 +1909,49 @@ mod tests {
     }
 
     // ── Cancelación y limpieza con fixture ─────────────────────────────────
+
+    /// #661: la clasificación del runner mira SOLO su resultado. Un fallo de
+    /// canje, de BD o un timeout con la ventana ya cerrada es `Failed` con su
+    /// motivo, nunca una cancelación silenciosa.
+    #[test]
+    fn un_fallo_real_tras_cerrar_la_ventana_sigue_siendo_failed() {
+        use crate::commands::auth::{AuthResult, SpotifyPkceFailure};
+        let cases: Vec<(Result<AuthResult, SpotifyPkceFailure>, SpotifyAttemptEnd)> = vec![
+            (
+                Ok(AuthResult {
+                    success: true,
+                    data: Some(serde_json::json!({ "account_id": 7 })),
+                    error: None,
+                }),
+                SpotifyAttemptEnd::Completed,
+            ),
+            (
+                Ok(AuthResult {
+                    success: false,
+                    data: None,
+                    error: Some("upsert rejected".to_string()),
+                }),
+                SpotifyAttemptEnd::Failed(Some("upsert rejected".into())),
+            ),
+            (
+                Err(SpotifyPkceFailure::Cancelled),
+                SpotifyAttemptEnd::Cancelled,
+            ),
+            (
+                Err(SpotifyPkceFailure::Failed(
+                    "Token exchange failed: 400".into(),
+                )),
+                SpotifyAttemptEnd::Failed(Some("Token exchange failed: 400".into())),
+            ),
+            (
+                Err(SpotifyPkceFailure::Failed("Authorization timed out".into())),
+                SpotifyAttemptEnd::Failed(Some("Authorization timed out".into())),
+            ),
+        ];
+        for (result, expected) in cases {
+            assert_eq!(classify_spotify_attempt(&result), expected);
+        }
+    }
 
     #[test]
     fn cleanup_borra_el_perfil_provisional_y_tolera_doble_llamada() {

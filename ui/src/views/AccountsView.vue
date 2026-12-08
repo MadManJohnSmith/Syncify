@@ -2042,6 +2042,14 @@ function openLoginResolutionAccount() {
 let loginOutcomeUnlisteners: UnlistenFn[] = []
 /** Intento de login en curso: habilita «Cancel» mientras su ventana sigue abierta (#486). */
 const activeLoginProfileKey = ref<string | null>(null)
+/** Resuelve la espera del desenlace si la vista se desmonta: sin oyentes la
+ *  promesa no volvería a asentarse nunca (#661). */
+let pendingLoginWaitCancel: (() => void) | null = null
+
+function settlePendingLoginWait() {
+  pendingLoginWaitCancel?.()
+  pendingLoginWaitCancel = null
+}
 
 /** #546: enlace del login PKCE de Tidal en curso y la dirección pegada por el usuario. */
 const tidalLoginLink = ref<string | null>(null)
@@ -2121,15 +2129,21 @@ function awaitLoginOutcome(profileKey: string): Promise<{ outcome: AccountLoginO
   if (authLoading.value === 'tidal') void loadTidalLoginLink(profileKey)
   return new Promise(resolve => {
     let settled = false
-    const settle = (outcome: AccountLoginOutcome) => async (event: { payload?: AccountLoginPayload }) => {
-      const payload = event?.payload ?? {}
-      // Un intento vivo a la vez por diseño (backend): el profile_key filtra
-      // cuando el payload lo trae.
-      if (settled || (payload.profile_key && payload.profile_key !== profileKey)) return
+    const finish = (outcome: AccountLoginOutcome, payload: AccountLoginPayload) => {
+      if (settled) return
       settled = true
+      pendingLoginWaitCancel = null
       if (activeLoginProfileKey.value === profileKey) activeLoginProfileKey.value = null
       unlistenLoginOutcome()
       resolve({ outcome, payload })
+    }
+    pendingLoginWaitCancel = () => finish('cancelled', { profile_key: profileKey })
+    const settle = (outcome: AccountLoginOutcome) => (event: { payload?: AccountLoginPayload }) => {
+      const payload = event?.payload ?? {}
+      // Un intento vivo a la vez por diseño (backend): el profile_key filtra
+      // cuando el payload lo trae.
+      if (payload.profile_key && payload.profile_key !== profileKey) return
+      finish(outcome, payload)
     }
     listen<AccountLoginPayload>(TauriEvents.ACCOUNT_LOGIN_COMPLETED, settle('completed'))
       .then(unlisten => loginOutcomeUnlisteners.push(unlisten))
@@ -2140,7 +2154,17 @@ function awaitLoginOutcome(profileKey: string): Promise<{ outcome: AccountLoginO
   })
 }
 
-onBeforeUnmount(unlistenLoginOutcome)
+onBeforeUnmount(() => {
+  const profileKey = activeLoginProfileKey.value
+  if (profileKey) {
+    // Salir de Cuentas no deja el intento vivo: sin la vista no hay panel para
+    // verlo ni «Cancel», y el siguiente Connect chocaría con él hasta el
+    // timeout del backend (#661).
+    void accountsApi.cancelAccountLogin(profileKey).catch(() => {})
+  }
+  settlePendingLoginWait()
+  unlistenLoginOutcome()
+})
 
 /**
  * Identity line shown on a service card. Uses the shared resolver so it can
