@@ -93,6 +93,29 @@ fn write_verified_flac(path: &Path, total_samples: u64) {
     tag.write_to_path(path).unwrap();
 }
 
+/// #627: FLAC sintético con la identidad de release que declara el ítem
+/// entregado (título, álbum, pista, disco e ISRC). Sin ffmpeg ni fixtures
+/// externos.
+fn write_verified_flac_with_identity(
+    path: &Path,
+    title: &str,
+    album: &str,
+    track_number: &str,
+    disc_number: &str,
+    isrc: &str,
+) {
+    write_verified_flac(path, 200 * 44_100);
+    let mut tag = metaflac::Tag::read_from_path(path).unwrap();
+    let vc = tag.vorbis_comments_mut();
+    vc.set("TITLE", vec![title]);
+    vc.set("ARTIST", vec!["Radiohead"]);
+    vc.set("ALBUM", vec![album]);
+    vc.set("TRACKNUMBER", vec![track_number]);
+    vc.set("DISCNUMBER", vec![disc_number]);
+    vc.set("ISRC", vec![isrc]);
+    tag.write_to_path(path).unwrap();
+}
+
 fn expected_delivery(catalog_duration_ms: i64) -> ExpectedDelivery {
     ExpectedDelivery {
         title: "Verified Track".to_string(),
@@ -100,6 +123,7 @@ fn expected_delivery(catalog_duration_ms: i64) -> ExpectedDelivery {
         album: Some("Verified Album".to_string()),
         track_number: Some(3),
         disc_number: Some(1),
+        isrc: None,
         catalog_duration_ms: Some(catalog_duration_ms),
     }
 }
@@ -1059,4 +1083,143 @@ async fn rejected_delivery_keeps_a_diverged_row_no_journal_claims() {
     );
     assert!(ledger_row(&pool, queue_track).await.is_none());
     assert!(quarantined_files(dir.path()).is_empty());
+}
+
+/// #627: el catálogo sitúa la grabación en una recopilación, pero el ítem
+/// entregado es su versión de álbum (mismo ISRC y título calificado). El gate
+/// acepta la entrega: álbum, pista y disco del catálogo no son gates entre
+/// releases distintos (ED-03). El worker toma el ISRC del `DownloadResult`,
+/// que el adaptador rellena con los metadatos del ítem de la API.
+#[tokio::test]
+async fn album_version_of_a_compilation_recording_completes() {
+    let dir = TempDir::new().unwrap();
+    let pool = migrated_pool(&dir, "compilation-album.db").await;
+    let (queue_id, track_id) = seed_downloading_row(&pool, &dir, 1, "lossless").await;
+    let worker = DownloadWorker::new(pool.clone(), DownloadWorkerState::new(1));
+
+    let path = dir.path().join("kid-a.flac");
+    write_verified_flac_with_identity(
+        &path,
+        "Everything In Its Right Place",
+        "Kid A",
+        "8",
+        "1",
+        "GBAYE0000001",
+    );
+    let mut res = delivered_result(&path);
+    res.title = "Everything In Its Right Place".to_string();
+    res.artist = "Radiohead".to_string();
+    res.album = "Kid A".to_string();
+    res.isrc = Some("GBAYE0000001".to_string());
+
+    let expected = ExpectedDelivery {
+        title: "Everything In Its Right Place".to_string(),
+        artist: "Radiohead".to_string(),
+        album: Some("The Best Of".to_string()),
+        track_number: Some(11),
+        disc_number: Some(2),
+        isrc: Some("GBAYE0000001".to_string()),
+        catalog_duration_ms: Some(200_000),
+    };
+
+    let (_, outcome) = worker
+        .verify_then_complete(queue_id, &res, expected, true, false, 0.0)
+        .await
+        .expect("la versión de álbum de la misma grabación completa");
+    assert_eq!(outcome, CompletionOutcome::Completed);
+    assert_eq!(queue_status(&pool, queue_id).await, "complete");
+    assert!(
+        ledger_row(&pool, track_id).await.is_some(),
+        "ledger escrito"
+    );
+}
+
+/// #627/ED-04: mismo ISRC pero el título calificado del catálogo nombra un
+/// directo y el fichero no. No se acepta ni se rechaza en silencio: la fila
+/// queda en revisión (conflicto de identidad), el audio se conserva en
+/// cuarentena y no hay reintento automático.
+#[tokio::test]
+async fn title_qualifier_conflict_goes_to_review_without_retry() {
+    let dir = TempDir::new().unwrap();
+    let pool = migrated_pool(&dir, "title-review.db").await;
+    let (queue_id, track_id) = seed_downloading_row(&pool, &dir, 1, "lossless").await;
+    let worker = DownloadWorker::new(pool.clone(), DownloadWorkerState::new(1));
+
+    let path = dir.path().join("true-love-waits.flac");
+    write_verified_flac_with_identity(
+        &path,
+        "True Love Waits",
+        "I Might Be Wrong",
+        "4",
+        "1",
+        "GBAYE0100002",
+    );
+    let mut res = delivered_result(&path);
+    res.title = "True Love Waits".to_string();
+    res.artist = "Radiohead".to_string();
+    res.album = "I Might Be Wrong".to_string();
+    res.isrc = Some("GBAYE0100002".to_string());
+
+    let expected = ExpectedDelivery {
+        title: "True Love Waits - Live at Oslo Spektrum, Oslo, Norway, 9/9/2001".to_string(),
+        artist: "Radiohead".to_string(),
+        album: Some("The Best Of".to_string()),
+        track_number: Some(4),
+        disc_number: Some(1),
+        isrc: Some("GBAYE0100002".to_string()),
+        catalog_duration_ms: Some(200_000),
+    };
+
+    // Ruta real de Tidal: la fila del ledger y el journal ya existen cuando
+    // corre el gate; el rechazo debe retirar la fila y conservar el audio.
+    seed_pipeline_ledger_row(&pool, track_id, &path).await;
+    seed_delivery_journal(&pool, queue_id, track_id, &dir, &path).await;
+
+    let reason = worker
+        .verify_then_complete(queue_id, &res, expected, true, false, 0.0)
+        .await
+        .expect_err("un choque de calificador debe ir a revisión");
+    assert!(
+        reason.contains("IdentityConflict"),
+        "la revisión se clasifica como conflicto de identidad: {reason}"
+    );
+    assert!(
+        reason.contains("True Love Waits") && reason.contains("Live at Oslo Spektrum"),
+        "la evidencia conserva las dos versiones del título: {reason}"
+    );
+    assert!(
+        reason.contains("quarantined"),
+        "el audio revisable se conserva en cuarentena: {reason}"
+    );
+
+    worker
+        .mark_permanent_failure(
+            queue_id,
+            "failed",
+            &format!("DeliveryVerificationFailed: {reason}"),
+        )
+        .await;
+
+    let row: (String, Option<String>, Option<String>, Option<String>, i64) = sqlx::query_as(
+        "SELECT status, failure_class, quality_decision, next_attempt_at, retry_count \
+         FROM download_queue WHERE id = ?",
+    )
+    .bind(queue_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(row.0, "failed");
+    assert_eq!(row.1.as_deref(), Some("identity_conflict"));
+    assert_eq!(row.2.as_deref(), Some("AmbiguousSource"));
+    assert!(row.3.is_none(), "sin reintento automático en bucle");
+    assert_eq!(row.4, 1, "un solo intento registrado");
+    assert!(
+        ledger_row(&pool, track_id).await.is_none(),
+        "la fila de la propia entrega se retira antes de la revisión"
+    );
+    assert_eq!(
+        quarantined_files(dir.path()).len(),
+        1,
+        "el audio queda en cuarentena para la revisión"
+    );
 }
