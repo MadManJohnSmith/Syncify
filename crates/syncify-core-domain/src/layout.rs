@@ -506,7 +506,7 @@ impl LibraryLayout {
             let ext_suffix = format!(".{}", ext_clean);
             let stem = file_name.trim_end_matches(&ext_suffix);
             if stem.len() > overflow + 1 {
-                let truncated_stem = &stem[..stem.len() - overflow];
+                let truncated_stem = truncate_at_char_boundary(stem, stem.len() - overflow);
                 let truncated_file_name = format!(
                     "{}{}",
                     truncated_stem.trim_end_matches(&[' ', '.'][..]),
@@ -1127,5 +1127,82 @@ mod tests {
         assert!(!is_rejection_quarantine(Path::new(
             "/Music/Album/.syncify-quarantine-copy/01 - Track.flac"
         )));
+    }
+}
+
+/// Regresión #659: el recorte del nombre de fichero por `max_path_length` cortaba
+/// en BYTES y podía caer dentro de un carácter UTF-8 multi-byte.
+#[cfg(test)]
+mod issue_659_truncation_tests {
+    use super::*;
+
+    fn layout_with_max_len(max_path_length: usize) -> LibraryLayout {
+        LibraryLayout::with_config(
+            "/Music",
+            FolderFileTemplateConfig {
+                folder_template: "{AlbumArtist}/{Album}".to_string(),
+                file_template: "{Title}".to_string(),
+                artist_separator: ", ".to_string(),
+                replace_spaces_with: None,
+                max_path_length,
+            },
+        )
+    }
+
+    fn context(title: &str) -> TrackLayoutContext<'_> {
+        TrackLayoutContext {
+            artist: "A",
+            album_artist: Some("A"),
+            album: "B",
+            title,
+            format: "flac",
+            track_number: 1,
+            disc_number: 1,
+            total_discs: 1,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn multibyte_title_truncation_stays_on_a_char_boundary_and_fits() {
+        for unit in ["日本語…", "Кино…"] {
+            for max_len in 50..=55 {
+                let title = unit.repeat(30);
+                let resolution =
+                    layout_with_max_len(max_len).resolve_track_path_report(&context(&title));
+                let rendered = resolution.path.to_string_lossy();
+                assert!(
+                    rendered.len() <= max_len,
+                    "max_len {max_len}: {} bytes en {rendered:?}",
+                    rendered.len()
+                );
+                let file_name = resolution
+                    .path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .expect("nombre UTF-8");
+                let stem = file_name.strip_suffix(".flac").expect("extensión .flac");
+                assert!(
+                    title.starts_with(stem),
+                    "max_len {max_len}: {stem:?} no es prefijo de {title:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ascii_title_truncation_keeps_the_byte_arithmetic() {
+        let title = "abcdefghijklmnopqrstuvwxyz".repeat(10);
+        let max_len = 80;
+        let resolution = layout_with_max_len(max_len).resolve_track_path_report(&context(&title));
+
+        let prefix_len = "/Music/A/B/".len();
+        let path_len = prefix_len + title.len() + ".flac".len();
+        let overflow = path_len - max_len;
+        let expected_stem = &title[..title.len() - overflow];
+        assert_eq!(
+            resolution.path,
+            PathBuf::from("/Music/A/B/").join(format!("{expected_stem}.flac"))
+        );
     }
 }
