@@ -359,7 +359,7 @@ impl ImageByteValidator {
         }
 
         // 1. PNG: magic \x89PNG\r\n\x1a\n
-        if bytes.starts_with(b"\x89PNG\r\n\x1a\n") && bytes.len() >= 24 && &bytes[12..16] == b"IHDR"
+        if bytes.starts_with(b"\x89PNG\r\n\x1a\n") && bytes.len() >= 26 && &bytes[12..16] == b"IHDR"
         {
             let width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
             let height = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
@@ -787,5 +787,49 @@ mod tests {
         let info = WebpByteValidator::validate_animated_webp(&data).expect("valid animated WebP");
         assert_eq!(info.canvas_width, 0x1234 + 1);
         assert_eq!(info.canvas_height, 0x5678 + 1);
+    }
+}
+
+/// Regresión #659: `parse_dimensions` exigía 24 bytes de PNG pero leía
+/// `bytes[24]` y `bytes[25]`.
+#[cfg(test)]
+mod issue_659_png_tests {
+    use super::*;
+
+    /// Firma PNG válida + chunk IHDR con ancho/alto, rellenado hasta `total_len`.
+    fn png_header(total_len: usize) -> Vec<u8> {
+        let mut png = Vec::new();
+        png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+        png.extend_from_slice(&13u32.to_be_bytes());
+        png.extend_from_slice(b"IHDR");
+        png.extend_from_slice(&640u32.to_be_bytes());
+        png.extend_from_slice(&480u32.to_be_bytes());
+        png.resize(total_len, 0);
+        png
+    }
+
+    #[test]
+    fn truncated_png_headers_return_none_instead_of_panicking() {
+        for len in [24usize, 25] {
+            let png = png_header(len);
+            assert_eq!(png.len(), len);
+            assert!(
+                ImageByteValidator::parse_dimensions(&png).is_none(),
+                "un PNG de {len} bytes no tiene cabecera IHDR completa"
+            );
+        }
+    }
+
+    #[test]
+    fn complete_png_header_still_parses() {
+        let mut png = png_header(26);
+        png[24] = 8; // bit depth
+        png[25] = 2; // color type RGB
+
+        let dims = ImageByteValidator::parse_dimensions(&png).expect("26 bytes bastan");
+        assert_eq!(dims.width, 640);
+        assert_eq!(dims.height, 480);
+        assert_eq!(dims.depth, 24);
+        assert_eq!(dims.mime_type, "image/png");
     }
 }
