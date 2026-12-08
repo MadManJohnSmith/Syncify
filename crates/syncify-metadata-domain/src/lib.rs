@@ -1344,4 +1344,600 @@ mod tests {
             }
         }
     }
+
+    fn resolved(value: &str, source: &str, confidence: f64, now: &str) -> FieldResolution {
+        FieldResolution::Resolved {
+            value: value.to_string(),
+            source: source.to_string(),
+            confidence,
+            resolved_at: now.to_string(),
+            conflict: None,
+        }
+    }
+
+    #[test]
+    fn test_source_priority_from_source_name_covers_every_tier() {
+        for name in ["manual", "user", "user_override", "Manual"] {
+            assert_eq!(
+                SourcePriority::from_source_name(name),
+                SourcePriority::Manual,
+                "{name}"
+            );
+        }
+        for name in [
+            "qobuz",
+            "tidal",
+            "deezer",
+            "apple_music",
+            "stream",
+            "origin",
+            "input",
+            "streaming",
+            "streamingservice",
+            "Qobuz",
+        ] {
+            assert_eq!(
+                SourcePriority::from_source_name(name),
+                SourcePriority::StreamingService,
+                "{name}"
+            );
+        }
+        for name in ["musicbrainz", "mb", "MusicBrainz"] {
+            assert_eq!(
+                SourcePriority::from_source_name(name),
+                SourcePriority::MusicBrainz,
+                "{name}"
+            );
+        }
+        for name in ["spotify", "spotify_metadata", "spotifymetadata", "Spotify"] {
+            assert_eq!(
+                SourcePriority::from_source_name(name),
+                SourcePriority::SpotifyMetadata,
+                "{name}"
+            );
+        }
+        for name in ["inferred", "filename", "", "unknown_source"] {
+            assert_eq!(
+                SourcePriority::from_source_name(name),
+                SourcePriority::Inferred,
+                "{name}"
+            );
+        }
+
+        // The whole precedence chain the merge policy relies on.
+        assert!(SourcePriority::Manual > SourcePriority::StreamingService);
+        assert!(SourcePriority::StreamingService > SourcePriority::MusicBrainz);
+        assert!(SourcePriority::MusicBrainz > SourcePriority::SpotifyMetadata);
+        assert!(SourcePriority::SpotifyMetadata > SourcePriority::Inferred);
+    }
+
+    #[test]
+    fn test_musicbrainz_validation_error_display_names_each_variant() {
+        let cases = [
+            (MusicBrainzValidationError::EmptyOrWhitespace, "empty"),
+            (
+                MusicBrainzValidationError::SentinelValue("NOT_FOUND".to_string()),
+                "NOT_FOUND",
+            ),
+            (
+                MusicBrainzValidationError::MalformedUuid("bad".to_string()),
+                "bad",
+            ),
+            (MusicBrainzValidationError::NilUuid, "nil"),
+            (
+                MusicBrainzValidationError::SyntheticApocryphalId("abc".to_string()),
+                "abc",
+            ),
+        ];
+        for (err, needle) in cases {
+            let text = err.to_string();
+            assert!(
+                text.to_lowercase().contains(&needle.to_lowercase()),
+                "{err:?} -> {text:?} must mention {needle:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_has_technical_role_prefix_separators_and_boundaries() {
+        for value in [
+            "Guitar - John",
+            "Guitar – John",
+            "Guitar — John",
+            "Guitar: John",
+            "Guitar:John",
+            "Guitar, John",
+            "PRODUCER - Quincy",
+            "Bass -   Paul",
+        ] {
+            assert!(has_technical_role_prefix(value), "{value:?}");
+        }
+        for value in [
+            "Guitar - ",
+            "Guitar:",
+            "Guitar -",
+            "The Beatles",
+            "Guitarist",
+            "",
+            "   ",
+        ] {
+            assert!(!has_technical_role_prefix(value), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn test_is_valid_title_rejects_only_placeholders() {
+        for invalid in ["", "   ", "???", "null", "None"] {
+            assert!(!FieldValidator::is_valid_title(invalid), "{invalid:?}");
+        }
+        // Genuine names that merely look generic are allowed.
+        for valid in ["Song", "Untitled", "Unknown", "Heroes"] {
+            assert!(FieldValidator::is_valid_title(valid), "{valid:?}");
+        }
+    }
+
+    #[test]
+    fn test_is_valid_artist_rejects_placeholders_linebreaks_and_roles() {
+        for invalid in [
+            "",
+            "   ",
+            "???",
+            "null",
+            "None",
+            "David\rBowie",
+            "David\nBowie",
+            "Guitar - John",
+        ] {
+            assert!(!FieldValidator::is_valid_artist(invalid), "{invalid:?}");
+        }
+        for valid in [
+            "Various Artists",
+            "Various",
+            "The Beatles",
+            "Jean-Luc Ponty",
+        ] {
+            assert!(FieldValidator::is_valid_artist(valid), "{valid:?}");
+        }
+    }
+
+    #[test]
+    fn test_is_valid_country_accepts_only_two_or_three_ascii_letters() {
+        for valid in ["GB", "USA", "es", "gbr", " ES "] {
+            assert!(FieldValidator::is_valid_country(valid), "{valid:?}");
+        }
+        for invalid in ["", "   ", "G", "Great Britain", "U1", "12", "ESPAÑA"] {
+            assert!(!FieldValidator::is_valid_country(invalid), "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn test_is_valid_key_rejects_unknown_and_placeholders() {
+        for valid in ["D", "C#m", "Am"] {
+            assert!(FieldValidator::is_valid_key(valid), "{valid:?}");
+        }
+        for invalid in ["", "   ", "Unknown", "unknown", "null", "None", "???"] {
+            assert!(!FieldValidator::is_valid_key(invalid), "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn test_is_valid_gain_rejects_unknown_and_placeholders() {
+        for valid in ["-7.3 dB", "0.98", "1.0"] {
+            assert!(FieldValidator::is_valid_gain(valid), "{valid:?}");
+        }
+        for invalid in ["", "   ", "Unknown", "unknown", "null", "None", "???"] {
+            assert!(!FieldValidator::is_valid_gain(invalid), "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn test_is_valid_acoustid_accepts_hex_and_dashes_only() {
+        for valid in ["a1b2c3d4e5f6", "a1b2c3d4-56e7-89ab-cdef-0123456789ab"] {
+            assert!(FieldValidator::is_valid_acoustid(valid), "{valid:?}");
+        }
+        for invalid in [
+            "",
+            "   ",
+            "0",
+            "null",
+            "None",
+            "???",
+            "N/A",
+            "not hex!",
+            "a1b2c3d4e5fz",
+            "a1b2 c3d4",
+        ] {
+            assert!(!FieldValidator::is_valid_acoustid(invalid), "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn test_is_canonical_uuid_checks_every_group_boundary() {
+        let valid = "b10bbbfc-cf9e-42e0-be17-e2c3e1d2600d";
+        assert!(FieldValidator::is_canonical_uuid(valid));
+        assert!(FieldValidator::is_canonical_uuid(&format!(" {valid} ")));
+        for invalid in [
+            // wrong length
+            "b10bbbfc-cf9e-42e0-be17-e2c3e1d2600",
+            "b10bbbfc-cf9e-42e0-be17-e2c3e1d2600dz",
+            // dash in the wrong slot
+            "b10bbbfccf9e-42e0-be17-e2c3e1d2600d",
+            "b10bbbfc-cf9e42e0--be17-e2c3e1d2600d",
+            // non-hex inside each group
+            "g10bbbfc-cf9e-42e0-be17-e2c3e1d2600d",
+            "b10bbbfc-gf9e-42e0-be17-e2c3e1d2600d",
+            "b10bbbfc-cf9e-42e0-be17-e2c3e1d2600g",
+            // underscore separators
+            "b10bbbfc_cf9e_42e0_be17_e2c3e1d2600d",
+        ] {
+            assert!(!FieldValidator::is_canonical_uuid(invalid), "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn test_validate_musicbrainz_id_reports_each_rejection_reason() {
+        for sentinel in [
+            "NOT_FOUND",
+            "not_found",
+            "null",
+            "None",
+            "undefined",
+            "unknown",
+            "???",
+            "N/A",
+            "0",
+            "0000",
+        ] {
+            match FieldValidator::validate_musicbrainz_id(sentinel, None) {
+                Err(MusicBrainzValidationError::SentinelValue(value)) => {
+                    assert_eq!(value, sentinel)
+                }
+                other => panic!("{sentinel:?}: expected SentinelValue, got {other:?}"),
+            }
+        }
+        assert_eq!(
+            FieldValidator::validate_musicbrainz_id("   ", None),
+            Err(MusicBrainzValidationError::EmptyOrWhitespace)
+        );
+        assert!(matches!(
+            FieldValidator::validate_musicbrainz_id("bad-uuid", None),
+            Err(MusicBrainzValidationError::MalformedUuid(_))
+        ));
+        assert_eq!(
+            FieldValidator::validate_musicbrainz_id("00000000-0000-0000-0000-000000000000", None),
+            Err(MusicBrainzValidationError::NilUuid)
+        );
+        assert!(matches!(
+            FieldValidator::validate_musicbrainz_id(KNOWN_SYNTHETIC_MBIDS[0], None),
+            Err(MusicBrainzValidationError::SyntheticApocryphalId(_))
+        ));
+        assert_eq!(
+            FieldValidator::validate_musicbrainz_id("b10bbbfc-cf9e-42e0-be17-e2c3e1d2600d", None),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn test_musicbrainz_artist_id_wrapper_accepts_valid_and_rejects_synthetic() {
+        let valid = "b10bbbfc-cf9e-42e0-be17-e2c3e1d2600d";
+        assert!(is_valid_musicbrainz_artist_id(valid, Some("David Bowie")));
+        assert!(FieldValidator::is_valid_musicbrainz_artist_id(valid, None));
+        let synth = FieldValidator::compute_synthetic_artist_mbid("Wrapper Artist");
+        assert!(!is_valid_musicbrainz_artist_id(
+            &synth,
+            Some("Wrapper Artist")
+        ));
+        // Without the artist name the generic gate cannot recompute the hash.
+        assert!(is_valid_musicbrainz_id(&synth));
+    }
+
+    #[test]
+    fn test_field_resolution_accessors_per_variant() {
+        let ok = resolved("V", "s", 0.7, "t");
+        assert_eq!(ok.value(), Some("V"));
+        assert_eq!(ok.source(), Some("s"));
+        assert_eq!(ok.confidence(), 0.7);
+
+        let not_found = FieldResolution::NotFound {
+            source: "mb".to_string(),
+            checked_at: "t".to_string(),
+        };
+        assert_eq!(not_found.value(), None);
+        assert_eq!(not_found.source(), Some("mb"));
+        assert_eq!(not_found.confidence(), 0.0);
+
+        let not_supported = FieldResolution::NotSupported {
+            reason: "r".to_string(),
+        };
+        assert_eq!(not_supported.value(), None);
+        assert_eq!(not_supported.source(), None);
+        assert_eq!(not_supported.confidence(), 0.0);
+
+        let unavailable = FieldResolution::SourceUnavailable {
+            source: "q".to_string(),
+            error: "e".to_string(),
+        };
+        assert_eq!(unavailable.value(), None);
+        assert_eq!(unavailable.source(), Some("q"));
+
+        let failed = FieldResolution::Failed {
+            source: "f".to_string(),
+            error: "e".to_string(),
+            failed_at: "t".to_string(),
+        };
+        assert_eq!(failed.value(), None);
+        assert_eq!(failed.source(), Some("f"));
+        assert_eq!(failed.confidence(), 0.0);
+
+        let not_requested = FieldResolution::NotRequested;
+        assert_eq!(not_requested.value(), None);
+        assert_eq!(not_requested.source(), None);
+        assert_eq!(not_requested.confidence(), 0.0);
+    }
+
+    #[test]
+    fn test_merge_candidate_same_value_updates_only_on_strictly_higher_priority_or_confidence() {
+        // Equal priority, higher confidence -> source/confidence/date update.
+        let mut higher_conf = FieldResolution::default();
+        higher_conf.merge_candidate(Some("X".to_string()), "musicbrainz", 0.5, "t1");
+        higher_conf.merge_candidate(Some(" X ".to_string()), "mb", 0.9, "t2");
+        assert_eq!(higher_conf.value(), Some("X"));
+        assert_eq!(higher_conf.source(), Some("mb"));
+        assert_eq!(higher_conf.confidence(), 0.9);
+
+        // Equal priority, lower confidence -> untouched.
+        let mut lower_conf = FieldResolution::default();
+        lower_conf.merge_candidate(Some("Y".to_string()), "musicbrainz", 0.9, "t1");
+        lower_conf.merge_candidate(Some("Y".to_string()), "musicbrainz", 0.1, "t2");
+        assert_eq!(lower_conf.confidence(), 0.9);
+
+        // Lower priority, higher confidence -> untouched.
+        let mut lower_prio = FieldResolution::default();
+        lower_prio.merge_candidate(Some("Z".to_string()), "qobuz", 0.2, "t1");
+        lower_prio.merge_candidate(Some("Z".to_string()), "musicbrainz", 0.99, "t2");
+        assert_eq!(lower_prio.source(), Some("qobuz"));
+        assert_eq!(lower_prio.confidence(), 0.2);
+
+        // Manual is immutable unless forced.
+        let mut manual = FieldResolution::default();
+        manual.merge_candidate(Some("M".to_string()), "manual", 0.1, "t1");
+        manual.merge_candidate(Some("M".to_string()), "qobuz", 0.9, "t2");
+        assert_eq!(manual.source(), Some("manual"));
+        assert_eq!(manual.confidence(), 0.1);
+        manual.merge_candidate_with_force(Some("M".to_string()), "qobuz", 0.9, "t3", true);
+        assert_eq!(manual.source(), Some("qobuz"));
+        assert_eq!(manual.confidence(), 0.9);
+    }
+
+    #[test]
+    fn test_merge_candidate_conflict_recording_rules() {
+        let now = "now";
+
+        // Higher priority replaces and records the displaced value.
+        let mut field = FieldResolution::default();
+        field.merge_candidate(Some("MB".to_string()), "musicbrainz", 0.5, now);
+        field.merge_candidate(Some("Stream".to_string()), "qobuz", 0.1, now);
+        match &field {
+            FieldResolution::Resolved {
+                conflict: Some(conflict),
+                ..
+            } => {
+                assert_eq!(conflict.alternate_value, "MB");
+                assert_eq!(conflict.alternate_source, "musicbrainz");
+                assert!(conflict.conflict_reason.contains("higher-priority"));
+            }
+            other => panic!("{other:?}"),
+        }
+
+        // A later rejected candidate must not overwrite the first conflict.
+        field.merge_candidate(Some("OtherMB".to_string()), "musicbrainz", 0.99, now);
+        match &field {
+            FieldResolution::Resolved {
+                value,
+                conflict: Some(conflict),
+                ..
+            } => {
+                assert_eq!(value, "Stream");
+                assert_eq!(conflict.alternate_value, "MB");
+                assert!(conflict.conflict_reason.contains("higher-priority"));
+            }
+            other => panic!("{other:?}"),
+        }
+
+        // Force overrides a manual value and says so in the conflict reason.
+        let mut forced = FieldResolution::default();
+        forced.merge_candidate(Some("Manual".to_string()), "manual", 1.0, now);
+        forced.merge_candidate_with_force(Some("Forced".to_string()), "spotify", 0.2, now, true);
+        assert_eq!(forced.value(), Some("Forced"));
+        match &forced {
+            FieldResolution::Resolved {
+                conflict: Some(conflict),
+                ..
+            } => assert!(conflict.conflict_reason.contains("force-overridden")),
+            other => panic!("{other:?}"),
+        }
+
+        // Empty or absent values are ignored entirely.
+        let mut empty = FieldResolution::default();
+        empty.merge_candidate(Some("   ".to_string()), "manual", 1.0, now);
+        empty.merge_candidate(None, "manual", 1.0, now);
+        assert_eq!(empty, FieldResolution::NotRequested);
+    }
+
+    #[test]
+    fn test_completeness_classifies_core_ids_and_extended_fields() {
+        let mut md = EnrichedMetadata::default();
+        assert_eq!(md.completeness(), EnrichmentCompleteness::Minimal);
+
+        // Core needs title AND artist AND album.
+        md.title = resolved("T", "manual", 1.0, "t");
+        assert_eq!(md.completeness(), EnrichmentCompleteness::Minimal);
+        md.artist = resolved("A", "manual", 1.0, "t");
+        assert_eq!(md.completeness(), EnrichmentCompleteness::Minimal);
+        md.album = resolved("B", "manual", 1.0, "t");
+        assert_eq!(md.completeness(), EnrichmentCompleteness::Partial);
+
+        // Any identifier also makes it Partial on its own.
+        let ids_only = EnrichedMetadata {
+            isrc: resolved("USRC12345678", "manual", 1.0, "t"),
+            ..Default::default()
+        };
+        assert_eq!(ids_only.completeness(), EnrichmentCompleteness::Partial);
+        let mb_only = EnrichedMetadata {
+            musicbrainz_release_id: resolved("id", "mb", 1.0, "t"),
+            ..Default::default()
+        };
+        assert_eq!(mb_only.completeness(), EnrichmentCompleteness::Partial);
+
+        // Core + extended but no id stays Partial...
+        md.genre = resolved("Rock", "manual", 1.0, "t");
+        assert_eq!(md.completeness(), EnrichmentCompleteness::Partial);
+        // ...and adding an id reaches Enriched.
+        md.isrc = resolved("USRC12345678", "manual", 1.0, "t");
+        assert_eq!(md.completeness(), EnrichmentCompleteness::Enriched);
+    }
+
+    #[test]
+    fn test_apply_audio_analysis_merges_valid_and_ignores_invalid_metrics() {
+        let now = "now";
+        let analysis = AudioAnalysisMetrics {
+            bpm: Some(128),
+            initial_key: Some("Am".to_string()),
+            energy: Some(0.5),
+            danceability: Some(0.25),
+            loudness: Some(-8.5),
+            replaygain_track_gain: Some("-7.0 dB".to_string()),
+            replaygain_track_peak: Some("0.9".to_string()),
+            replaygain_album_gain: Some("-6.0 dB".to_string()),
+            replaygain_album_peak: Some("0.8".to_string()),
+            r128_track_gain: Some("-5".to_string()),
+            acoustid_id: Some("a1b2c3d4e5f6".to_string()),
+            acoustid_fingerprint: Some("AQAD".to_string()),
+            duration_sec: Some(200.0),
+        };
+        let mut md = EnrichedMetadata::default();
+        md.apply_audio_analysis(&analysis, "analysis", now);
+        assert_eq!(md.bpm.value(), Some("128"));
+        assert_eq!(md.initial_key.value(), Some("Am"));
+        assert_eq!(md.energy.value(), Some("0.50"));
+        assert_eq!(md.danceability.value(), Some("0.25"));
+        assert_eq!(md.loudness.value(), Some("-8.5"));
+        for field in [
+            &md.replaygain_track_gain,
+            &md.replaygain_track_peak,
+            &md.replaygain_album_gain,
+            &md.replaygain_album_peak,
+            &md.r128_track_gain,
+        ] {
+            assert!(field.value().is_some());
+        }
+        assert_eq!(md.acoustid_id.value(), Some("a1b2c3d4e5f6"));
+        assert_eq!(md.acoustid_fingerprint.value(), Some("AQAD"));
+
+        let invalid = AudioAnalysisMetrics {
+            bpm: Some(0),
+            initial_key: Some("Unknown".to_string()),
+            energy: None,
+            danceability: None,
+            loudness: None,
+            replaygain_track_gain: Some("null".to_string()),
+            replaygain_track_peak: Some("None".to_string()),
+            replaygain_album_gain: Some("???".to_string()),
+            replaygain_album_peak: Some("unknown".to_string()),
+            r128_track_gain: Some(String::new()),
+            acoustid_id: Some("not hex!".to_string()),
+            acoustid_fingerprint: Some("   ".to_string()),
+            duration_sec: None,
+        };
+        let mut untouched = EnrichedMetadata::default();
+        untouched.apply_audio_analysis(&invalid, "analysis", now);
+        assert_eq!(untouched, EnrichedMetadata::default());
+    }
+
+    #[test]
+    fn test_normalize_title_lowercases_strips_punctuation_and_collapses_space() {
+        assert_eq!(normalize_title("  Hello,   WORLD!! "), "hello world");
+        assert_eq!(normalize_title("AC/DC"), "acdc");
+        assert_eq!(
+            normalize_title("Heroes (2017 Remaster)"),
+            "heroes 2017 remaster"
+        );
+        assert_eq!(normalize_title(""), "");
+    }
+
+    #[test]
+    fn test_chrono_now_iso_shape() {
+        let now = chrono_now_iso();
+        let (secs, rest) = now.split_once('.').expect("seconds and fraction");
+        assert!(!secs.is_empty() && secs.chars().all(|c| c.is_ascii_digit()));
+        assert_eq!(rest.len(), 4, "{now}");
+        assert!(rest.ends_with('Z'));
+        assert!(rest[..3].chars().all(|c| c.is_ascii_digit()));
+    }
+
+    #[test]
+    fn test_fuse_languages_filters_invalid_and_breaks_ties_by_confidence() {
+        assert_eq!(fuse_languages(&[]), None);
+        assert_eq!(fuse_languages(&[("Klingonish", "qobuz", 0.9)]), None);
+        // Equal priority, different languages: highest confidence wins.
+        assert_eq!(
+            fuse_languages(&[("English", "qobuz", 0.2), ("French", "tidal", 0.9)]),
+            Some("fra".to_string())
+        );
+        // Equal priority majority beats confidence.
+        assert_eq!(
+            fuse_languages(&[
+                ("English", "qobuz", 0.99),
+                ("English", "tidal", 0.1),
+                ("French", "deezer", 0.95),
+            ]),
+            Some("eng".to_string())
+        );
+    }
+
+    #[test]
+    fn test_fuse_countries_priority_regions_and_unknowns() {
+        assert_eq!(fuse_countries(&[]), None);
+        // Blank values are skipped.
+        assert_eq!(fuse_countries(&[("   ", "qobuz", 0.9)]), None);
+        // Region entities are not countries.
+        assert_eq!(fuse_countries(&[("Europe", "qobuz", 0.9)]), None);
+        // Unknown 2-letter codes are rejected, longer unknown labels are kept.
+        assert_eq!(fuse_countries(&[("ZZ", "qobuz", 0.9)]), None);
+        assert_eq!(
+            fuse_countries(&[("Atlantis", "qobuz", 0.9)]),
+            Some("Atlantis".to_string())
+        );
+        // Higher priority wins even with lower confidence.
+        assert_eq!(
+            fuse_countries(&[("ES", "musicbrainz", 0.99), ("Spain", "qobuz", 0.1)]),
+            Some("Spain".to_string())
+        );
+        // Equal priority: confidence decides.
+        assert_eq!(
+            fuse_countries(&[("Spain", "qobuz", 0.1), ("Germany", "tidal", 0.9)]),
+            Some("Germany".to_string())
+        );
+    }
+
+    #[test]
+    fn test_fuse_labels_skips_invalid_and_dedupes_case_insensitively() {
+        assert!(fuse_labels(&[]).is_empty());
+        assert_eq!(
+            fuse_labels(&["  ", "N/A", "null", "???", "None"]),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            fuse_labels(&["Sony", "sony", " SONY "]),
+            vec!["Sony".to_string()]
+        );
+        assert_eq!(
+            fuse_labels(&["A; B; A", "b"]),
+            vec!["A".to_string(), "B".to_string()]
+        );
+        assert_eq!(
+            fuse_labels(&["Sony;  ; Columbia"]),
+            vec!["Sony".to_string(), "Columbia".to_string()]
+        );
+    }
 }

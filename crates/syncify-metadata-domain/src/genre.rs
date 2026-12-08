@@ -626,4 +626,174 @@ mod tests {
             Vec::<String>::new()
         );
     }
+
+    #[test]
+    fn test_is_valid_genre_rejects_each_blacklist_family() {
+        for junk in [
+            // empty / too short / placeholders
+            "",
+            " ",
+            "x",
+            "Unknown",
+            "unknown",
+            "N/A",
+            "nulL",
+            "None",
+            "???",
+            "--",
+            "-",
+            // mood descriptors
+            "Emotional",
+            "Extremely Bored",
+            "Happy",
+            "Mellow",
+            "Upbeat",
+            // metadata artifacts
+            "Hidden Track",
+            "Interview",
+            "Meme",
+            "Misc",
+            "Non-Music",
+            "Part II",
+            "Test",
+            "Title Track",
+            "Varios",
+            "Well-Known",
+            // usage contexts / charts
+            "Exercise",
+            "Kuschelrock",
+            "Oldies",
+            "Party",
+            "Top 40",
+            "Video Game",
+            "Offizielle Charts",
+            // isolated languages / continents
+            "English",
+            "Spanish",
+            "Africa",
+            "África",
+            // junk substrings
+            "Rock (Remaster)",
+            "Live Version",
+            "Deluxe Edition",
+            "feat. Someone",
+            "Rock Live at X",
+        ] {
+            assert!(!is_valid_genre(junk), "{junk:?} must be rejected");
+        }
+        for ok in [
+            "Rock",
+            "Art Rock",
+            "Hip Hop",
+            "Synth-Pop",
+            "Berlin Trilogy",
+            "Folk Rock",
+            "English Folk",
+        ] {
+            assert!(is_valid_genre(ok), "{ok:?} must be valid");
+        }
+    }
+
+    #[test]
+    fn test_is_valid_genre_context_rejects_matching_entity_names() {
+        let ctx = GenreContext::new()
+            .with_title(Some("Heroes"))
+            .with_artist(Some("David Bowie"))
+            .with_album(Some("Low"))
+            .with_label(Some("RCA"));
+        for same in ["Heroes", "heroes", "  DAVID BOWIE ", "Low", "rca"] {
+            assert!(
+                !is_valid_genre_with_context(same, Some(&ctx)),
+                "{same:?} repeats an entity name"
+            );
+        }
+        for other in ["Rock", "Heroes Rock", "Bowie"] {
+            assert!(is_valid_genre_with_context(other, Some(&ctx)), "{other:?}");
+        }
+        // Empty context fields never reject.
+        let empty = GenreContext::new()
+            .with_title(Some("   "))
+            .with_artist(None);
+        assert!(is_valid_genre_with_context("Rock", Some(&empty)));
+    }
+
+    #[test]
+    fn test_normalize_genre_token_special_cases_and_casing() {
+        let cases = [
+            ("", ""),
+            ("   ", ""),
+            ("r&b", "R&B"),
+            ("EDM", "EDM"),
+            ("edm", "EDM"),
+            ("idm", "IDM"),
+            ("ost", "OST"),
+            ("dj", "DJ"),
+            ("bpm", "BPM"),
+            ("uk garage", "UK Garage"),
+            ("k-pop", "K-Pop"),
+            ("j-pop", "J-Pop"),
+            ("art rock", "Art Rock"),
+            ("ART ROCK", "Art Rock"),
+            ("synth-pop", "Synth-Pop"),
+            ("hip hop", "Hip Hop"),
+            ("rock", "Rock"),
+            // Mixed casing is preserved apart from a leading lowercase char.
+            ("Variété française", "Variété française"),
+            ("música Latina", "Música Latina"),
+            ("Synth-pop", "Synth-pop"),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(normalize_genre_token(input), expected, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn test_genre_variant_key_folds_diacritics_and_separators() {
+        // Each assertion goes through genre_variant_key on the input side.
+        assert_eq!(canonicalize_genre("Híp-Hop"), "Hip Hop");
+        assert_eq!(canonicalize_genre("Ròck & Roll"), "Rock And Roll");
+        assert_eq!(canonicalize_genre("Dóo Wop"), "Doo Wop");
+        assert_eq!(canonicalize_genre("Nü-Metal"), "Nu Metal");
+        assert_eq!(canonicalize_genre("Rap_Metal"), "Rap-Metal");
+        assert_eq!(canonicalize_genre("  Trip   Hop  "), "Trip Hop");
+        // A key with no letters at all is returned trimmed, not invented.
+        assert_eq!(canonicalize_genre("---"), "---");
+    }
+
+    #[test]
+    fn test_is_corrupt_concatenation_edges() {
+        assert!(is_corrupt_concatenation("rockrock"));
+        assert!(is_corrupt_concatenation("abcabc"));
+        assert!(is_corrupt_concatenation("rerip grunge"));
+        assert!(is_corrupt_concatenation("dance_electronic"));
+        assert!(!is_corrupt_concatenation("abcabd"));
+        assert!(!is_corrupt_concatenation("ab"));
+        assert!(!is_corrupt_concatenation("indie"));
+        assert!(!is_corrupt_concatenation("rock"));
+    }
+
+    #[test]
+    fn test_fuse_genres_semicolon_only_keeps_slash_composites() {
+        let inputs = ["Glam Rock / Berlin Trilogy", "Rock; Pop"];
+        assert_eq!(
+            fuse_genres(&inputs),
+            vec![
+                "Glam Rock".to_string(),
+                "Berlin Trilogy".to_string(),
+                "Rock".to_string(),
+                "Pop".to_string()
+            ]
+        );
+        assert_eq!(
+            fuse_genres_semicolon_only(&inputs),
+            vec![
+                "Glam Rock / Berlin Trilogy".to_string(),
+                "Rock".to_string(),
+                "Pop".to_string()
+            ]
+        );
+        assert!(fuse_genres(&[]).is_empty());
+        assert!(fuse_genres(&["", "   ", "Unknown"]).is_empty());
+        assert_eq!(format_fused_genres(&["Unknown", "???"]), None);
+    }
 }

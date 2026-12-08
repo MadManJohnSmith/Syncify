@@ -986,4 +986,78 @@ mod tests {
         assert_eq!(plan_absent.target_country, None);
         assert_eq!(plan_absent.target_region.as_deref(), Some("XE"));
     }
+
+    #[test]
+    fn test_sanitize_country_str_folds_accents_and_strips_punctuation() {
+        assert_eq!(sanitize_country_str("  ESPAÑA  "), "espana");
+        assert_eq!(sanitize_country_str("Côte d'Ivoire"), "cote d'ivoire");
+        assert_eq!(sanitize_country_str("Türkiye"), "turkiye");
+        assert_eq!(sanitize_country_str("a.,-_/[]()b"), "ab");
+        assert_eq!(
+            sanitize_country_str("áéíóúàèìòùäëïöüâêîôûãõåñç"),
+            "aeiouaeiouaeiouaeiouaoanc"
+        );
+        assert_eq!(sanitize_country_str("a   b\tc"), "a b c");
+    }
+
+    /// Every ISO 3166-1 alpha-2 code the table knows must resolve to itself, with a
+    /// non-empty canonical name that is also what the wire helpers emit. Deleting or
+    /// swapping any arm of the canonical table breaks this.
+    #[test]
+    fn test_every_iso_alpha2_code_resolves_to_itself_and_a_canonical_name() {
+        const ISO_ALPHA2: &str = "AF AX AL DZ AS AD AO AI AQ AG AR AM AW AU AT AZ BS BH BD BB BY \
+BE BZ BJ BM BT BO BQ BA BW BV BR IO BN BG BF BI CV KH CM CA KY CF TD CL CN CX CC CO KM CG CD \
+CK CR CI HR CU CW CY CZ DK DJ DM DO EC EG SV GQ ER EE SZ ET FK FO FJ FI FR GF PF TF GA GM GE \
+DE GH GI GR GL GD GP GU GT GG GN GW GY HT HM VA HN HK HU IS IN ID IR IQ IE IM IL IT JM JP JE \
+JO KZ KE KI KP KR KW KG LA LV LB LS LR LY LI LT LU MO MG MW MY MV ML MT MH MQ MR MU YT MX FM \
+MD MC MN ME MS MA MZ MM NA NR NP NL NC NZ NI NE NG NU NF MK MP NO OM PK PW PS PA PG PY PE PH \
+PN PL PT PR QA RE RO RU RW BL SH KN LC MF PM VC WS SM ST SA SN RS SC SL SG SX SK SI SB SO ZA \
+GS SS ES LK SD SR SJ SE CH SY TW TJ TZ TH TL TG TK TO TT TN TR TM TC TV UG UA AE US UM UY UZ \
+VU VE VN VG VI WF EH YE ZM ZW";
+        let codes: Vec<&str> = ISO_ALPHA2.split_whitespace().collect();
+        assert_eq!(codes.len(), 248, "the ISO table has 248 entries");
+        for code in codes {
+            match resolve_country(code) {
+                CountryResolution::Country {
+                    iso_alpha2,
+                    canonical_name,
+                } => {
+                    assert_eq!(iso_alpha2, code, "code resolves to itself");
+                    assert!(
+                        !canonical_name.trim().is_empty(),
+                        "{code} has an empty canonical name"
+                    );
+                    assert_eq!(
+                        wire_country_value(code),
+                        canonical_name,
+                        "{code} wire value equals its canonical name"
+                    );
+                    assert_eq!(wire_region_value(code), None, "{code} is not a region");
+                }
+                other => panic!("{code} must resolve to a country, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn test_plan_country_repair_region_pair_edges() {
+        // Existing region tag matches case-insensitively -> only the country name may change.
+        let plan_ok = plan_country_repair(Some("Europe"), Some("xe"));
+        assert!(!plan_ok.needs_repair);
+        assert_eq!(plan_ok.target_country.as_deref(), Some("Europe"));
+        assert_eq!(plan_ok.target_region.as_deref(), Some("xe"));
+
+        // A localized region name still normalizes the country while keeping the code.
+        let plan_alias = plan_country_repair(Some("Europa"), Some("XE"));
+        assert!(plan_alias.needs_repair);
+        assert_eq!(plan_alias.target_country.as_deref(), Some("Europe"));
+        assert_eq!(plan_alias.target_region.as_deref(), Some("XE"));
+        assert!(plan_alias.reason.is_some());
+
+        // Unknown region input is echoed verbatim and never gains a region tag.
+        let plan_unknown = plan_country_repair(Some("Atlantis"), None);
+        assert!(!plan_unknown.needs_repair);
+        assert_eq!(plan_unknown.target_country.as_deref(), Some("Atlantis"));
+        assert_eq!(plan_unknown.target_region, None);
+    }
 }
