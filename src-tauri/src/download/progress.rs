@@ -792,6 +792,9 @@ pub struct ArtifactPolicy {
     pub lyrics_lrc: bool,
     pub cover_art: bool,
     pub animated_cover: bool,
+    /// #623: opt-in embed of the animated WebP as the FLAC CoverFront block.
+    /// Independent of the animated sidecar above; default off.
+    pub embed_animated_cover: bool,
     pub booklet: bool,
     pub artist_sidecars: bool,
 }
@@ -802,6 +805,7 @@ impl Default for ArtifactPolicy {
             lyrics_lrc: true,
             cover_art: true,
             animated_cover: true,
+            embed_animated_cover: false,
             booklet: true,
             artist_sidecars: true,
         }
@@ -1084,6 +1088,7 @@ mod tests {
             lyrics_lrc: false,
             cover_art: false,
             animated_cover: false,
+            embed_animated_cover: false,
             booklet: false,
             artist_sidecars: false,
         };

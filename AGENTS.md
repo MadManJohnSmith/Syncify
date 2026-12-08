@@ -31,7 +31,7 @@ cargo nextest run --workspace --locked --no-fail-fast   # 372 objetivos de test:
 cargo test --workspace --locked --doc   # nextest no corre doctests
 cargo test --locked --test batch_50_audit_test -- --test-threads=1
 npm --prefix ui run build && npm --prefix ui run test:run                  # 172 ficheros de test UI
-.venv/bin/python -m unittest discover -s scripts/tests                    # 237 tests (2 skipped)
+.venv/bin/python -m unittest discover -s scripts/tests                    # 244 tests (2 skipped)
 
 ```
 
@@ -54,14 +54,17 @@ edites esas líneas a mano.
 
 ### CI por rama
 
-Un PR de carril a `wave/*` ejecuta Rust solo en Ubuntu; Frontend y Python
-mantienen sus dos patas y Docs corre sus tres puertas. La pata
-`windows-latest` de Rust se reserva para `push` a `main` y PRs con base
-`main`, donde su contexto es un check requerido con `strict=true` (regla y
-tests en `scripts/ci/rust_matrix.py`). El job Docs mide el árbol del head del
-PR, no el merge con la base, para que una base que avanza no invalide los
-recuentos de un carril (#368). El consolidado a `main` es la red final: corre
-la matriz completa sobre el árbol fusionado.
+Un PR de carril a `wave/*` ejecuta Rust y E2E solo en Ubuntu; Frontend y Python
+mantienen sus dos patas y Docs corre sus tres puertas. Las patas
+`windows-latest` de Rust (`scripts/ci/rust_matrix.py`) y E2E
+(`scripts/ci/e2e_scope.py`) se reservan para `push` a `main` y PRs con base
+`main`, donde sus contextos (`E2E (Linux · Xvfb · sin red)` y
+`E2E (Windows · WebView2)` además de los 6 de `ci.yml`) son checks requeridos
+con `strict=true`. En PRs que no tocan código de la app ni `scripts/e2e/`, los
+jobs E2E terminan en verde rápido sin compilar ni levantar Xvfb/WebView2. El job
+Docs mide el árbol del head del PR, no el merge con la base, para que una base
+que avanza no invalide los recuentos de un carril (#368). El consolidado a
+`main` es la red final: corre la matriz completa sobre el árbol fusionado.
 
 ### Puerta previa al push
 

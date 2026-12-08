@@ -85,6 +85,8 @@ export interface EffectiveDownloadPreferences {
     generateLyricsLrc: boolean;
     generateCoverArt: boolean;
     generateAnimatedCover: boolean;
+    /** #623: opt-in embed of the animated WebP as the FLAC CoverFront block. */
+    embedAnimatedCover: boolean;
     generateBooklet: boolean;
     generateArtistSidecars: boolean;
     autoSyncEnabled: boolean;
