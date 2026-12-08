@@ -119,7 +119,7 @@ that: it turns "your" catalog into *your* catalog.
 
 Under the hood: a **Tauri 2** desktop app (Rust core + Vue 3 UI) with a typed
 IPC layer, a multi-threaded download/repair engine, and a local schema
-hardened across **100 SQL migrations** (`src-tauri/migrations/`). Service
+hardened across **130 SQL migrations** (`src-tauri/migrations/`). Service
 logins run through small
 audited Python bridges (Playwright, Mutagen, AcoustID).
 
@@ -207,7 +207,7 @@ A few features rely on something the packages cannot bundle:
 - **On Windows**, the installer is not code-signed yet: SmartScreen may show
   "Windows protected your PC" once — choose *More info* → *Run anyway*.
 
-2. Run the first-run wizard: connect your accounts, pick your music folder,
+1. Run the first-run wizard: connect your accounts, pick your music folder,
    done. Credentials are encrypted and stored in Syncify's own SQLite
    database, inside the app profile folder. The encryption key lives in your
    OS keyring when one is available, and falls back to a `.crypto_key` file
@@ -369,7 +369,7 @@ Everything consultable, grouped by what it answers. The master index is
 
 | Document | What it answers |
 |---|---|
-| [`docs/adr/`](docs/adr/) | The 25 architecture decision records: identity, beta scope, editions, download routing, sync contract, multi-account, library model and native adapters |
+| [`docs/adr/`](docs/adr/) | The 26 architecture decision records: identity, beta scope, editions, download routing, sync contract, multi-account, library model and native adapters |
 | [`docs/APP_FLOW.en.md`](docs/APP_FLOW.en.md) | End-to-end application flow |
 | [`docs/design-system.md`](docs/design-system.md) | Visual language, themes and component rules |
 | [`docs/diagrams/`](docs/diagrams/) | Architecture, download journey, library care and user-journey diagrams (PNG + interactive HTML) |

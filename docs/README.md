@@ -99,6 +99,24 @@ relajan y las minas. Empieza por ahí. Este índice no duplica su contenido.
     playlists; capacidad declarada por destino y revisión de dudosos (propuesto).
   - `0016-migracion-ejecucion-y-undo.md`: idempotencia, reanudación, lotes con
     rate limit, journal y undo best-effort (propuesto).
+  - `0017-motor-de-letras-v2.md`: motor de letras v2 en un crate, selección con
+    mejora, caché negativa y sondas.
+  - `0018-modelo-de-versiones-de-letras.md`: letras como versiones por fuente e
+    idioma, con una versión activa fijada por pin.
+  - `0019-ajustes-consumo-huerfanos-reset.md`: consumo de ajustes acreditado,
+    huérfanos ocultos y reset único.
+  - `0020-backup-manifest-v2.md`: manifest de backup v2 con ajustes y cuentas sin
+    secretos.
+  - `0021-contrato-unico-de-puentes-python.md`: contrato único de puentes Python
+    (`BridgeClient` y `bridge_protocol`).
+  - `0022-maquina-de-estados-de-descargas.md`: máquina de estados de la cola de
+    descargas.
+  - `0023-puerto-de-proveedores-de-descarga.md`: puerto de proveedores de
+    descarga.
+  - `0024-sesion-de-reproduccion.md`: sesión de reproducción — una puerta para
+    resolver, cachear y gobernar.
+  - `0025-navegador-de-pistas.md`: navegador de pistas — kernel de ventana
+    virtual y composable de biblioteca.
   - `0026-capa-de-decisiones-tipadas.md`: motores de decisión opcionales
     (ninguno, local, red propia, API key); la señal nunca decide; todo lo que
     necesita modelo es post-beta (propuesto).

@@ -124,7 +124,7 @@ le da la vuelta: convierte "tu" catálogo en *tu* catálogo.
 
 Bajo el capó: una app de escritorio **Tauri 2** (núcleo Rust + UI en Vue 3)
 con IPC tipado, un motor de descarga/reparación multihilo y un esquema local
-endurecido a lo largo de **100 migraciones SQL** (`src-tauri/migrations/`).
+endurecido a lo largo de **130 migraciones SQL** (`src-tauri/migrations/`).
 Los logins de servicios
 corren por puentes Python pequeños y auditados (Playwright, Mutagen, AcoustID).
 
@@ -390,7 +390,7 @@ están en inglés hoy.
 
 | Documento | Qué responde |
 |---|---|
-| [`docs/adr/`](docs/adr/) | Los 25 ADR: identidad, alcance beta, ediciones, enrutado de descargas, contrato de sync, multi-cuenta, modelo de biblioteca y adaptadores nativos |
+| [`docs/adr/`](docs/adr/) | Los 26 ADR: identidad, alcance beta, ediciones, enrutado de descargas, contrato de sync, multi-cuenta, modelo de biblioteca y adaptadores nativos |
 | [`docs/APP_FLOW.en.md`](docs/APP_FLOW.en.md) | Flujo de aplicación de extremo a extremo (**EN**) |
 | [`docs/design-system.md`](docs/design-system.md) | Lenguaje visual, temas y reglas de componentes |
 | [`docs/diagrams/`](docs/diagrams/) | Diagramas de arquitectura, descarga, cuidado de biblioteca y viaje de usuario (PNG + HTML interactivo) |
