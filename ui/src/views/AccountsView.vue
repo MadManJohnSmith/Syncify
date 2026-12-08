@@ -1825,7 +1825,15 @@ async function syncAccountNow(acct: any): Promise<void> {
         try {
             const response = await syncRunsApi.startSyncRun(acct.id)
             const live = liveRuns[acct.id]
-            if (live) live.runId = response.run_id
+            if (live) {
+                live.runId = response.run_id
+                // Un fallo temprano puede emitir el terminal antes de que
+                // llegue esta respuesta (sin orden garantizado entre ambos):
+                // se aplica ahora para que la UI no quede en vivo (#653).
+                const early = earlyRunTerminals.get(acct.id)
+                earlyRunTerminals.delete(acct.id)
+                if (early && early.run_id === response.run_id) applyRunTerminal(live, early)
+            }
         } catch (e) {
             delete liveRuns[acct.id]
             stopTickerIfIdle()
@@ -1849,6 +1857,19 @@ async function syncAccountNow(acct: any): Promise<void> {
         live.lastEventAt = Date.now()
         stopTickerIfIdle()
     }
+}
+
+const earlyRunTerminals = new Map<number, any>()
+
+function applyRunTerminal(live: any, payload: any): void {
+    live.status = payload.status
+    live.phase = payload.phase || 'finished'
+    live.seen = payload.seen || live.seen
+    live.imported = payload.imported || live.imported
+    live.reportedTotal = payload.reported_total ?? live.reportedTotal
+    live.elapsedMs = payload.elapsed_ms || live.elapsedMs || Date.now() - live.startedAt
+    live.terminal = true
+    stopTickerIfIdle()
 }
 
 async function cancelAccountRun(acct: any): Promise<void> {
@@ -3603,14 +3624,11 @@ onMounted(async () => {
     if (typeof payload?.account_id !== 'number') return
     const live = liveRuns[payload.account_id]
     if (live && live.runId === payload.run_id) {
-      live.status = payload.status
-      live.phase = payload.phase || 'finished'
-      live.seen = payload.seen || live.seen
-      live.imported = payload.imported || live.imported
-      live.reportedTotal = payload.reported_total ?? live.reportedTotal
-      live.elapsedMs = payload.elapsed_ms || live.elapsedMs || Date.now() - live.startedAt
-      live.terminal = true
-      stopTickerIfIdle()
+      applyRunTerminal(live, payload)
+    } else if (live && live.runId === null && !live.terminal) {
+      // El terminal llegó antes que la respuesta de start_sync_run: se guarda
+      // y se aplica cuando la respuesta asigne el runId.
+      earlyRunTerminals.set(payload.account_id, payload)
     }
     await refreshRunHistory(payload.account_id)
     await fetchData()

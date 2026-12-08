@@ -242,6 +242,7 @@ class Session:
         self._wait_ready(deadline)
         self.timings.append({"bridge_s": round(bridge_up - spawned, 3),
                              "ready_s": round(time.monotonic() - spawned, 3)})
+        self._wait_interactive(deadline)
         width, height = self.config.size
         self.app.set_size(width, height)
         return self.app
@@ -289,6 +290,38 @@ class Session:
                 raise SessionError(f"la app terminó antes de pintar; ver {self.terminal_log}")
             if time.monotonic() > deadline:
                 raise SessionError("la ventana principal no llegó a pintar la UI")
+            time.sleep(0.3)
+
+    def _wait_interactive(self, deadline: float) -> None:
+        """Espera a que la splash de arranque se retire de la vista.
+
+        La splash es un overlay a pantalla completa: hasta que no se va, el
+        usuario no puede pulsar la barra lateral y `App.vue` todavía puede
+        lanzar la navegación de arranque (cero cuentas → `/accounts`). Esa
+        navegación es síncrona justo después de ocultar la splash, así que una
+        interacción posterior siempre gana; una anterior la pisa (#592).
+        `_wait_ready` no basta: solo espera a que la vista pinte, y la barra
+        lateral ya está en el DOM (tapada) desde el primer frame.
+        """
+        assert self._bridge is not None and self.app is not None
+        while True:
+            try:
+                state = self.app.eval("""
+                  const splash = document.querySelector('.splash-screen');
+                  if (!splash) return {ready: true};
+                  const error = splash.querySelector('[data-testid="splash-error"]');
+                  return error ? {error: error.innerText} : {ready: false};""")
+                if state and state.get("ready"):
+                    return
+                if state and state.get("error"):
+                    raise SessionError(f"la inicialización de la app falló: {state['error']}; "
+                                       f"ver {self.terminal_log}")
+            except BridgeError:
+                pass
+            if self._proc and self._proc.poll() is not None:
+                raise SessionError(f"la app terminó antes de retirar la splash; ver {self.terminal_log}")
+            if time.monotonic() > deadline:
+                raise SessionError("la splash de arranque no se retiró")
             time.sleep(0.3)
 
     def memory_mb(self) -> float:

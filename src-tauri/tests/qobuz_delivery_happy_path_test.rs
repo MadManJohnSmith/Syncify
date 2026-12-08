@@ -634,6 +634,7 @@ async fn qobuz_delivery_happy_path_is_offline_and_persists_completion() {
         album: Some(ALBUM.to_string()),
         track_number: Some(1),
         disc_number: Some(1),
+        isrc: None,
         catalog_duration_ms: Some(DURATION_SECS as i64 * 1000),
     };
     let (verified, outcome) = worker
