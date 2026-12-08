@@ -23,8 +23,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 /// Registro de corridas vivas: el id de la corrida apunta a su bandera de
 /// cancelación. Vivir en memoria es suficiente: si el proceso muere, la fila
-/// queda `running` huérfana y el registro de vivas la desconoce —
-/// `cancel_sync_run` la cierra como `cancelled` leyendo la fila.
+/// queda `running` huérfana, el registro de vivas la desconoce y el barrido de
+/// arranque (`runs::recover_interrupted_runs`, #652) la cierra antes de
+/// aceptar corridas nuevas. `cancel_sync_run` también puede cerrarla como
+/// `cancelled` leyendo la fila si el barrido aún no pasó.
 fn live_runs() -> &'static Mutex<HashMap<i64, Arc<AtomicBool>>> {
     static LIVE: OnceLock<Mutex<HashMap<i64, Arc<AtomicBool>>>> = OnceLock::new();
     LIVE.get_or_init(|| Mutex::new(HashMap::new()))
@@ -44,6 +46,56 @@ pub fn unregister_live_run(run_id: i64) {
         .lock()
         .expect("live run registry")
         .remove(&run_id);
+}
+
+/// Cierra una corrida que no puede continuar (#653): registra el motivo, deja
+/// la fila `failed` con `finished_at`, poda el historial, emite el evento
+/// terminal y desregistra la corrida viva. Los fallos del propio cierre se
+/// avisan pero no sustituyen al error original.
+#[allow(clippy::too_many_arguments)]
+pub async fn fail_run<R: SyncRunEmitter>(
+    db: &sqlx::SqlitePool,
+    meta: &RunMeta,
+    run_emitter: &R,
+    message: &str,
+    seen: u64,
+    imported: u64,
+    reported_total: Option<i64>,
+    error_count: u64,
+    elapsed_ms: u64,
+) {
+    if let Err(e) = runs::record_run_error(db, meta.run_id, "favorites", message).await {
+        tracing::warn!("sync run {}: cannot record the failure: {}", meta.run_id, e);
+    }
+    if let Err(e) = runs::finish_run(
+        db,
+        meta.run_id,
+        "failed",
+        reported_total,
+        imported as i64,
+        error_count as i64,
+    )
+    .await
+    {
+        tracing::warn!("sync run {}: cannot close the run: {}", meta.run_id, e);
+    }
+    if let Err(e) = runs::prune_runs(db, meta.account_id, runs::KEEP_RUNS_PER_ACCOUNT).await {
+        tracing::warn!("sync run {}: cannot prune the history: {}", meta.run_id, e);
+    }
+    run_emitter.emit_error(&SyncRunEvent::finished(
+        meta.run_id,
+        meta.account_id,
+        &meta.service,
+        &meta.scope,
+        "failed",
+        seen,
+        imported,
+        reported_total,
+        error_count,
+        elapsed_ms,
+        message.to_string(),
+    ));
+    unregister_live_run(meta.run_id);
 }
 
 /// Pide cancelación (criterio 2 del issue #65). `true` si la corrida está
@@ -186,23 +238,18 @@ where
         Err(error) => {
             // Fallo de persistencia o del entorno: la corrida falla y el error
             // queda registrado; nada se convierte en un éxito mudo.
-            let _ = runs::record_run_error(db, meta.run_id, "favorites", &error).await;
-            let _ = runs::finish_run(db, meta.run_id, "failed", None, 0, 1).await;
-            let _ = runs::prune_runs(db, meta.account_id, runs::KEEP_RUNS_PER_ACCOUNT).await;
-            run_emitter.emit_error(&SyncRunEvent::finished(
-                meta.run_id,
-                meta.account_id,
-                &meta.service,
-                &meta.scope,
-                "failed",
+            fail_run(
+                db,
+                meta,
+                run_emitter,
+                &error,
                 0,
                 0,
                 None,
                 1,
                 started.elapsed().as_millis() as u64,
-                error.clone(),
-            ));
-            unregister_live_run(meta.run_id);
+            )
+            .await;
             return Err(error);
         }
     };
@@ -298,7 +345,7 @@ where
         "error"
     };
     if arm.reported_favorites.is_some() {
-        crate::commands::service::record_account_import_count(
+        if let Err(e) = crate::commands::service::record_account_import_count(
             db,
             meta.account_id,
             "favorites",
@@ -306,7 +353,23 @@ where
             arm.favorite_tracks_total as i64,
             snapshot_state,
         )
-        .await?;
+        .await
+        {
+            let message = format!("Sync run persistence error: {}", e);
+            fail_run(
+                db,
+                meta,
+                run_emitter,
+                &message,
+                arm.favorite_tracks_total,
+                arm.imported_tracks_total,
+                arm.reported_favorites,
+                arm.errors.len() as u64 + 1,
+                started.elapsed().as_millis() as u64,
+            )
+            .await;
+            return Err(message);
+        }
     }
 
     // Estado de la corrida (eje de ejecución)...
@@ -332,8 +395,23 @@ where
     let prune = runs::prune_runs(db, meta.account_id, runs::KEEP_RUNS_PER_ACCOUNT).await;
 
     if let Err(e) = result.and(coverage).and(prune) {
-        unregister_live_run(meta.run_id);
-        return Err(e);
+        // El eje de la corrida o el de cobertura no se pudieron persistir: no
+        // hay éxito que anunciar. Se intenta cerrar como `failed` (si la fila
+        // sigue `running`) y se emite el terminal con la razón (#653).
+        let message = format!("Sync run persistence error: {}", e);
+        fail_run(
+            db,
+            meta,
+            run_emitter,
+            &message,
+            arm.favorite_tracks_total,
+            arm.imported_tracks_total,
+            arm.reported_favorites,
+            arm.errors.len() as u64,
+            started.elapsed().as_millis() as u64,
+        )
+        .await;
+        return Err(message);
     }
 
     let elapsed_ms = started.elapsed().as_millis() as u64;
