@@ -2,6 +2,8 @@
 
 Lo recorre el propietario en su escritorio sobre cada candidata (AppImage).
 Criterio y congelación: [ADR-0002, enmienda 2026-12-02](adr/0002-alcance-beta.md).
+Cómo ejecutar cada punto (precondiciones, pasos, evidencia automática y qué
+hacer si falla): [CHECKLIST_SALIDA_BETA_GUIA.md](CHECKLIST_SALIDA_BETA_GUIA.md).
 Un punto que falla y rompe el recorrido es un bloqueante del milestone «Beta
 exit»; cualquier otra observación se anota como issue `post-beta` y no frena la
 candidata.
