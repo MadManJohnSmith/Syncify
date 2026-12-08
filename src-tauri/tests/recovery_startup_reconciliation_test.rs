@@ -217,6 +217,16 @@ async fn stale_downloading_row_without_journal_is_requeued_on_startup() {
     .await
     .unwrap();
 
+    // La purga de staging resuelve la raíz de descargas desde la BD: sin
+    // override caería en el directorio real del usuario. Se aísla en el temp.
+    let download_root = temp.path().join("downloads");
+    std::fs::create_dir_all(&download_root).unwrap();
+    sqlx::query("UPDATE folder_settings SET base_folder = ? WHERE id = 1")
+        .bind(download_root.to_string_lossy().to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+
     // La recuperación de arranque real (journal + staging/stuck queue) es la
     // que ejecuta el worker antes de reclamar.
     reconcile_downloads_on_startup(&pool).await;

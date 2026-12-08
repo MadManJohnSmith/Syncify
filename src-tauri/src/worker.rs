@@ -460,7 +460,7 @@ pub struct DownloadWorkerState {
     /// Filas reclamadas y vivas en este proceso (claim → fin de la tarea).
     /// El barrido de timeout las excluye: una transferencia legítima de más de
     /// 1 h no se mata mientras sigue escribiendo (#649).
-    active_queue_ids: Arc<std::sync::Mutex<HashSet<i64>>>,
+    active_queue_ids: Arc<std::sync::Mutex<std::collections::HashMap<i64, usize>>>,
     /// Maximum concurrent downloads
     max_concurrent: Arc<AtomicUsize>,
     /// Notify when unpaused
@@ -477,7 +477,7 @@ impl Default for DownloadWorkerState {
             paused: Arc::new(AtomicBool::new(false)),
             stopped: Arc::new(AtomicBool::new(false)),
             active_count: Arc::new(AtomicUsize::new(0)),
-            active_queue_ids: Arc::new(std::sync::Mutex::new(HashSet::new())),
+            active_queue_ids: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             max_concurrent: Arc::new(AtomicUsize::new(2)),
             unpause_notify: Arc::new(Notify::new()),
             slot_available_notify: Arc::new(Notify::new()),
@@ -551,18 +551,28 @@ impl DownloadWorkerState {
 
     /// Registra una fila reclamada por este proceso como descarga viva.
     pub fn mark_queue_active(&self, queue_id: i64) {
-        self.active_queue_ids
+        *self
+            .active_queue_ids
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(queue_id);
+            .entry(queue_id)
+            .or_insert(0) += 1;
     }
 
     /// La descarga de esta fila ya terminó (con éxito, fallo o cancelación).
+    /// Una fila puede tener varios guards vivos tras un reclaim: el id sale del
+    /// registro solo cuando cae el último.
     pub fn unmark_queue_active(&self, queue_id: i64) {
-        self.active_queue_ids
+        let mut live = self
+            .active_queue_ids
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(&queue_id);
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(count) = live.get_mut(&queue_id) {
+            *count -= 1;
+            if *count == 0 {
+                live.remove(&queue_id);
+            }
+        }
     }
 
     /// Snapshot de las filas vivas; lo consulta el barrido de timeout.
@@ -570,7 +580,9 @@ impl DownloadWorkerState {
         self.active_queue_ids
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
+            .keys()
+            .copied()
+            .collect()
     }
 
     pub fn decrement_active(&self) {
@@ -4602,5 +4614,29 @@ mod live_isrc_resolution_tests {
         assert!(!should_live_resolve_missing_source(
             &db_error, true, true, true
         ));
+    }
+}
+
+#[cfg(test)]
+mod active_queue_registry_tests {
+    use super::*;
+
+    /// #649 (revisión): tras un reclaim, la misma fila puede tener dos guards.
+    /// El id sigue vivo hasta que cae el último.
+    #[test]
+    fn queue_id_stays_live_until_the_last_guard_drops() {
+        let state = DownloadWorkerState::default();
+        let first = ActiveDownloadGuard::new(state.clone(), 7);
+        let second = ActiveDownloadGuard::new(state.clone(), 7);
+        assert!(state.active_queue_ids().contains(&7));
+
+        drop(first);
+        assert!(
+            state.active_queue_ids().contains(&7),
+            "el segundo guard sigue vivo: el barrido de 1 h no puede matarlo"
+        );
+
+        drop(second);
+        assert!(state.active_queue_ids().is_empty());
     }
 }
