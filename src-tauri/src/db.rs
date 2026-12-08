@@ -1154,9 +1154,16 @@ pub fn is_disk_full_error(error: &sqlx::Error) -> bool {
 }
 
 fn is_disk_full_io_error(error: &std::io::Error) -> bool {
+    let disk_full_errno = match error.raw_os_error() {
+        // ENOSPC en Unix y en el CRT de Windows.
+        Some(28) => true,
+        // ERROR_DISK_FULL en Win32 (en Linux errno 112 es EHOSTDOWN).
+        #[cfg(windows)]
+        Some(112) => true,
+        _ => false,
+    };
     error.kind() == std::io::ErrorKind::StorageFull
-        // ENOSPC en Unix y en el CRT de Windows; ERROR_DISK_FULL en Win32.
-        || matches!(error.raw_os_error(), Some(28) | Some(112))
+        || disk_full_errno
         || is_disk_full_message(&error.to_string())
 }
 
