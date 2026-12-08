@@ -23,7 +23,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
+use sqlx::sqlite::SqlitePool;
 use syncify_tauri_lib::crypto;
 use syncify_tauri_lib::download::progress::{ArtifactPolicy, DownloadRequest};
 use syncify_tauri_lib::download::qobuz::QobuzDownloader;
@@ -412,16 +412,7 @@ async fn spawn_mock(flac: Vec<u8>, jpeg: Vec<u8>) -> MockServer {
 // ============================================================
 
 async fn migrated_pool() -> SqlitePool {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("in-memory pool");
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("migrations");
-    pool
+    syncify_tauri_lib::db::test_migrated_memory_pool().await
 }
 
 async fn seed_account_track_and_queue(pool: &SqlitePool) -> (i64, i64, i64) {
