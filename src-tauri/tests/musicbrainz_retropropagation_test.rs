@@ -6,6 +6,7 @@
 //! 3. Deterministic timeout sanitization of downloads stuck in `downloading` state (> 1 hour) to `failed` and purging of `.part` staging files.
 
 use sqlx::sqlite::SqlitePoolOptions;
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;
@@ -378,7 +379,7 @@ async fn test_stuck_downloads_timeout_sanitized_to_failed() {
     .unwrap();
 
     // Execute sanitization
-    let sanitized_count = sanitize_timed_out_downloads(&pool, Some(&staging_dir))
+    let sanitized_count = sanitize_timed_out_downloads(&pool, Some(&staging_dir), &HashSet::new())
         .await
         .expect("sanitize_timed_out_downloads should succeed");
 
@@ -508,5 +509,86 @@ async fn test_worker_mark_complete_retropropagates_mbid() {
         updated_mbid.as_deref(),
         Some(expected_mbid),
         "Worker mark_complete must retro-propagate physical MUSICBRAINZ_TRACKID to tracks table"
+    );
+}
+
+/// #649: el barrido de timeout no puede matar una transferencia que este
+/// proceso sigue ejecutando. Fila `downloading` de hace 2 h + `mark_complete`
+/// con un FLAC válido: si el barrido la pasa a `failed`, `mark_complete`
+/// descarta la entrega y el llamador la presenta como éxito con la fila
+/// fallida; la fila tiene que quedar `complete`.
+#[tokio::test]
+async fn live_download_over_one_hour_is_not_sanitized_and_completes() {
+    let temp = TempDir::new().unwrap();
+    let db_path = temp.path().join("test_live_over_one_hour.db");
+    syncify_tauri_lib::db::populate_migrated_file_db(&db_path)
+        .await
+        .expect("plantilla de BD migrada");
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect(&format!("sqlite:{}?mode=rwc", db_path.display()))
+        .await
+        .unwrap();
+
+    let tid: i64 = sqlx::query_scalar(
+        "INSERT INTO tracks (title, duration_ms) VALUES ('Long Transfer', 220000) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let qid: i64 = sqlx::query_scalar(
+        r#"
+        INSERT INTO download_queue (track_id, status, priority, position, started_at, created_at)
+        VALUES (?, 'downloading', 50, 1, datetime('now', '-2 hours'), datetime('now', '-2 hours'))
+        RETURNING id
+        "#,
+    )
+    .bind(tid)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let target_flac = temp.path().join("Long Transfer.flac");
+    create_minimal_flac(&target_flac);
+
+    let state = syncify_tauri_lib::worker::DownloadWorkerState::new(1);
+    // El worker registra el claim como descarga viva de este proceso.
+    let _guard = syncify_tauri_lib::worker::ActiveDownloadGuard::new(state.clone(), qid);
+
+    let sanitized =
+        sanitize_timed_out_downloads(&pool, Some(temp.path()), &state.active_queue_ids())
+            .await
+            .expect("sanitize_timed_out_downloads should succeed");
+    assert_eq!(
+        sanitized, 0,
+        "una transferencia viva de este proceso no se sanea por antigüedad"
+    );
+
+    let worker = syncify_tauri_lib::worker::DownloadWorker::new(pool.clone(), state);
+    let res = syncify_tauri_lib::download::DownloadResult {
+        file_path: target_flac.to_string_lossy().to_string(),
+        bit_depth: 16,
+        sample_rate: 44100,
+        title: "Long Transfer".to_string(),
+        artist: "Long Transfer Artist".to_string(),
+        album: "Long Transfer Album".to_string(),
+        service: "qobuz".to_string(),
+        ..Default::default()
+    };
+    let outcome = worker.mark_complete(qid, &res).await;
+    assert_eq!(
+        outcome,
+        syncify_tauri_lib::worker::CompletionOutcome::Completed,
+        "mark_complete debe completar la transferencia, no descartarla"
+    );
+
+    let status: String = sqlx::query_scalar("SELECT status FROM download_queue WHERE id = ?")
+        .bind(qid)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        status, "complete",
+        "la completion de una transferencia viva no puede quedar descartada con la fila failed"
     );
 }

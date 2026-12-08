@@ -9,6 +9,7 @@ use syncify_core_domain::errors::ErrorTaxonomy;
 
 use crate::services::operation_recovery::classify_operation_error;
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -456,6 +457,10 @@ pub struct DownloadWorkerState {
     stopped: Arc<AtomicBool>,
     /// Number of active downloads
     active_count: Arc<AtomicUsize>,
+    /// Filas reclamadas y vivas en este proceso (claim → fin de la tarea).
+    /// El barrido de timeout las excluye: una transferencia legítima de más de
+    /// 1 h no se mata mientras sigue escribiendo (#649).
+    active_queue_ids: Arc<std::sync::Mutex<HashSet<i64>>>,
     /// Maximum concurrent downloads
     max_concurrent: Arc<AtomicUsize>,
     /// Notify when unpaused
@@ -472,6 +477,7 @@ impl Default for DownloadWorkerState {
             paused: Arc::new(AtomicBool::new(false)),
             stopped: Arc::new(AtomicBool::new(false)),
             active_count: Arc::new(AtomicUsize::new(0)),
+            active_queue_ids: Arc::new(std::sync::Mutex::new(HashSet::new())),
             max_concurrent: Arc::new(AtomicUsize::new(2)),
             unpause_notify: Arc::new(Notify::new()),
             slot_available_notify: Arc::new(Notify::new()),
@@ -543,6 +549,30 @@ impl DownloadWorkerState {
         self.active_count.fetch_add(1, Ordering::SeqCst);
     }
 
+    /// Registra una fila reclamada por este proceso como descarga viva.
+    pub fn mark_queue_active(&self, queue_id: i64) {
+        self.active_queue_ids
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(queue_id);
+    }
+
+    /// La descarga de esta fila ya terminó (con éxito, fallo o cancelación).
+    pub fn unmark_queue_active(&self, queue_id: i64) {
+        self.active_queue_ids
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&queue_id);
+    }
+
+    /// Snapshot de las filas vivas; lo consulta el barrido de timeout.
+    pub fn active_queue_ids(&self) -> HashSet<i64> {
+        self.active_queue_ids
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
     pub fn decrement_active(&self) {
         // Saturating decrement via CAS: `fetch_update` is deprecated on the
         // newest stable (renamed `try_update`, absent on 1.98), so keep the
@@ -565,10 +595,22 @@ impl DownloadWorkerState {
 }
 
 /// RAII guard to ensure active download count is always decremented upon completion or error
-pub struct ActiveDownloadGuard(pub DownloadWorkerState);
+///
+/// También registra la fila como viva de este proceso: mientras el guard exista,
+/// el barrido de timeout no puede marcarla `failed` (#649).
+pub struct ActiveDownloadGuard(DownloadWorkerState, i64);
+
+impl ActiveDownloadGuard {
+    pub fn new(state: DownloadWorkerState, queue_id: i64) -> Self {
+        state.mark_queue_active(queue_id);
+        state.increment_active();
+        Self(state, queue_id)
+    }
+}
 
 impl Drop for ActiveDownloadGuard {
     fn drop(&mut self) {
+        self.0.unmark_queue_active(self.1);
         self.0.decrement_active();
     }
 }
@@ -3750,7 +3792,8 @@ impl DownloadWorker {
             // rows from a previous process are requeued instead of failed (#649).
             if last_timeout_check.elapsed() >= tokio::time::Duration::from_secs(60) {
                 last_timeout_check = tokio::time::Instant::now();
-                let _ = Self::sanitize_stuck_downloads(&self.db, None).await;
+                let live_queue_ids = self.state.active_queue_ids();
+                let _ = Self::sanitize_stuck_downloads(&self.db, None, &live_queue_ids).await;
             }
 
             // Check if stopped
@@ -3778,10 +3821,12 @@ impl DownloadWorker {
 
             // Claim next item and spawn concurrent execution
             if let Some((queue_id, track_id, title, artist)) = self.claim_next_item().await {
-                self.state.increment_active();
                 let worker = self.clone();
+                // El guard se crea antes del spawn: registra la fila como viva
+                // (el barrido no la puede matar) y cuenta el slot desde ya.
+                let guard = ActiveDownloadGuard::new(worker.state.clone(), queue_id);
                 tokio::spawn(async move {
-                    let _guard = ActiveDownloadGuard(worker.state.clone());
+                    let _guard = guard;
                     Box::pin(worker.process_download_claimed(queue_id, track_id, &title, &artist))
                         .await;
                 });
@@ -3837,11 +3882,20 @@ impl DownloadWorker {
     }
 
     /// Sanitize downloads stuck in 'downloading' for more than 1 hour (TASK-84).
+    ///
+    /// `live_queue_ids` son las descargas que este proceso sigue ejecutando; no
+    /// se tocan aunque superen la hora (#649).
     pub async fn sanitize_stuck_downloads(
         db: &sqlx::SqlitePool,
         staging_dir: Option<&std::path::Path>,
+        live_queue_ids: &HashSet<i64>,
     ) -> Result<usize, String> {
-        crate::services::operation_recovery::sanitize_timed_out_downloads(db, staging_dir).await
+        crate::services::operation_recovery::sanitize_timed_out_downloads(
+            db,
+            staging_dir,
+            live_queue_ids,
+        )
+        .await
     }
 }
 

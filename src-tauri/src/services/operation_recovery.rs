@@ -1836,12 +1836,14 @@ async fn cleanup_staging_and_recover_stuck_queue_with_message_locked(
 /// Sanitize downloads that have been stuck in 'downloading' for more than 1 hour (TASK-84).
 /// Transitions them to 'failed' and purges their staging files (.part, etc.)
 ///
-/// Solo lo llama el barrido periódico del worker, cuando toda fila `downloading`
-/// ya fue reclamada por este proceso. El arranque no lo usa: ahí las filas son de
-/// un proceso anterior y `recover_interrupted_jobs` las reencola (#649).
+/// Solo lo llama el barrido periódico del worker. `live_queue_ids` son las
+/// transferencias que este proceso sigue ejecutando: no se tocan aunque lleven
+/// más de una hora (#649). El arranque no llama a esta función: ahí las filas
+/// son de un proceso anterior y `recover_interrupted_jobs` las reencola.
 pub async fn sanitize_timed_out_downloads(
     db: &SqlitePool,
     staging_dir: Option<&Path>,
+    live_queue_ids: &HashSet<i64>,
 ) -> Result<usize, String> {
     let target_staging_dir: Option<PathBuf> = if let Some(dir) = staging_dir {
         Some(dir.to_path_buf())
@@ -1877,12 +1879,46 @@ pub async fn sanitize_timed_out_downloads(
     let mut sanitized_count = 0;
 
     for (qid, staging_path_opt) in stuck_items {
-        // 1. Purge explicit staging path if it exists
+        if live_queue_ids.contains(&qid) {
+            // Transferencia viva de este proceso: el reloj de 1 h no la mata (#649).
+            continue;
+        }
+
+        // 1. Transición condicionada (ADR-0022): si la fila dejó de estar
+        // `downloading` entre el SELECT y el UPDATE, se deja como está y no se
+        // toca su staging.
+        let res = sqlx::query(
+            r#"
+            UPDATE download_queue
+            SET status = 'failed',
+                error_message = 'Download timed out after 1 hour in downloading state',
+                last_error = 'Download timed out after 1 hour in downloading state'
+            WHERE id = ? AND status = 'downloading'
+            "#,
+        )
+        .bind(qid)
+        .execute(db)
+        .await;
+
+        match res {
+            Ok(result) if result.rows_affected() > 0 => sanitized_count += 1,
+            Ok(_) => continue,
+            Err(error) => {
+                warn!(
+                    queue_id = qid,
+                    %error,
+                    "[Recovery Engine] No se pudo marcar como failed una descarga agotada"
+                );
+                continue;
+            }
+        }
+
+        // 2. Purge explicit staging path if it exists
         if let Some(ref stg_path_str) = staging_path_opt {
             remove_staging_file(Path::new(stg_path_str), target_staging_dir.as_deref()).await;
         }
 
-        // 2. Purge potential staging files matching {qid}.part, {qid}.cover.jpg, {qid}.lrc in staging directory
+        // 3. Purge potential staging files matching {qid}.part, {qid}.cover.jpg, {qid}.lrc in staging directory
         if let Some(ref s_dir) = target_staging_dir {
             for ext in &[
                 "part",
@@ -1902,24 +1938,6 @@ pub async fn sanitize_timed_out_downloads(
                     let _ = tokio::fs::remove_file(&candidate).await;
                 }
             }
-        }
-
-        // 3. Mark as failed
-        let res = sqlx::query(
-            r#"
-            UPDATE download_queue
-            SET status = 'failed',
-                error_message = 'Download timed out after 1 hour in downloading state',
-                last_error = 'Download timed out after 1 hour in downloading state'
-            WHERE id = ?
-            "#,
-        )
-        .bind(qid)
-        .execute(db)
-        .await;
-
-        if let Ok(_) = res {
-            sanitized_count += 1;
         }
     }
 
