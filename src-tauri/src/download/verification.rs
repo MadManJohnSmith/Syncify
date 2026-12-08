@@ -62,6 +62,8 @@ pub struct ExpectedDelivery {
     pub album: Option<String>,
     pub track_number: Option<i64>,
     pub disc_number: Option<i64>,
+    /// ISRC que el catálogo declara para la grabación; `None` = desconocido.
+    pub isrc: Option<String>,
     /// Duración del catálogo en ms; `None` o 0 = desconocida (no se compara).
     pub catalog_duration_ms: Option<i64>,
 }
@@ -74,8 +76,20 @@ pub struct DeliveredTags {
     pub album: Option<String>,
     pub track_number: Option<i64>,
     pub disc_number: Option<i64>,
+    /// ISRC escrito en el fichero; `None` = el formato/tag no lo declara.
+    pub isrc: Option<String>,
     /// Portada frontal presente con datos no vacíos y magia JPEG/PNG.
     pub has_valid_cover: bool,
+}
+
+/// #627: evidencia del ítem que el proveedor entregó, tomada de la respuesta
+/// de su API y no de la petición. El gate la usa para distinguir una entrega
+/// de la misma grabación desde otro release (preferencia de edición) de una
+/// entrega que solo coincide en la fila del catálogo.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DeliveredItemEvidence {
+    pub isrc: Option<String>,
+    pub album: Option<String>,
 }
 
 /// Evidencia de una sola verificación de entrega. El worker reutiliza la
@@ -88,6 +102,32 @@ pub struct VerifiedDelivery {
     /// FLAC/M4A/MP3 con lector hacen una sola; un formato sin lector puede hacer
     /// cero o una inspección física de fallback.
     pub parser_reads: u8,
+}
+
+/// #627: el gate distingue un rechazo de una revisión manual. ED-04 exige que
+/// una diferencia de identidad no se acepte ni se rechace en silencio: se
+/// conserva su evidencia y el worker la deja en la cola de revisión (conflicto
+/// de identidad), sin reintentos automáticos.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DeliveryFailure {
+    /// La evidencia contradice la entrega: se rechaza y se cuarentena.
+    Rejected(Vec<String>),
+    /// Falta evidencia para aceptar o rechazar: revisión manual.
+    NeedsReview(Vec<String>),
+}
+
+impl DeliveryFailure {
+    pub fn failures(&self) -> &[String] {
+        match self {
+            Self::Rejected(failures) | Self::NeedsReview(failures) => failures,
+        }
+    }
+
+    pub fn into_failures(self) -> Vec<String> {
+        match self {
+            Self::Rejected(failures) | Self::NeedsReview(failures) => failures,
+        }
+    }
 }
 
 /// #338: resultado de releer los tags, con la distinción que el gate necesita.
@@ -119,8 +159,16 @@ pub fn verify_delivery(
     require_cover: bool,
     extra_tolerance_secs: f64,
 ) -> Result<DeliveredTags, Vec<String>> {
-    verify_delivery_snapshot(path, expected, require_cover, extra_tolerance_secs, None)
-        .map(|verified| verified.delivered)
+    verify_delivery_snapshot(
+        path,
+        expected,
+        None,
+        require_cover,
+        extra_tolerance_secs,
+        None,
+    )
+    .map(|verified| verified.delivered)
+    .map_err(DeliveryFailure::into_failures)
 }
 
 /// DLX-03: verifica una entrega y devuelve toda la evidencia para no repetir
@@ -132,11 +180,13 @@ pub fn verify_delivery(
 pub fn verify_delivery_snapshot(
     path: &Path,
     expected: &ExpectedDelivery,
+    item: Option<&DeliveredItemEvidence>,
     require_cover: bool,
     extra_tolerance_secs: f64,
     known_physical: Option<crate::download::audio_inspector::PhysicalAudioMetadata>,
-) -> Result<VerifiedDelivery, Vec<String>> {
+) -> Result<VerifiedDelivery, DeliveryFailure> {
     let mut failures: Vec<String> = Vec::new();
+    let mut review: Vec<String> = Vec::new();
 
     // Precondition re-verificada: existe, es regular y no está vacío.
     let metadata = match std::fs::metadata(path) {
@@ -146,7 +196,7 @@ pub fn verify_delivery_snapshot(
                 "file is missing, not a regular file, or empty at '{}'",
                 path.display()
             ));
-            return Err(failures);
+            return Err(DeliveryFailure::Rejected(failures));
         }
     };
 
@@ -163,7 +213,7 @@ pub fn verify_delivery_snapshot(
     // falta de evidencia. Solo una extensión sin lector se salta.
     let delivered = match outcome {
         TagReadOutcome::Readable(delivered) => {
-            verify_tags(&delivered, expected, &mut failures);
+            verify_tags(&delivered, expected, item, &mut failures, &mut review);
             if require_cover && !delivered.has_valid_cover {
                 failures.push("cover art missing or invalid in the delivered file".to_string());
             }
@@ -194,6 +244,12 @@ pub fn verify_delivery_snapshot(
         }
     }
 
+    if !review.is_empty() {
+        // ED-04: la revisión conserva también lo que ya falló; una persona
+        // decide con toda la evidencia, no con un error genérico.
+        review.extend(failures);
+        return Err(DeliveryFailure::NeedsReview(review));
+    }
     if failures.is_empty() {
         Ok(VerifiedDelivery {
             delivered,
@@ -201,7 +257,7 @@ pub fn verify_delivery_snapshot(
             parser_reads,
         })
     } else {
-        Err(failures)
+        Err(DeliveryFailure::Rejected(failures))
     }
 }
 
@@ -276,28 +332,107 @@ fn non_zero_catalog_duration(expected: &ExpectedDelivery) -> Option<i64> {
 
 /// Corrobora los tags releídos contra el catálogo. Un tag ausente cuando el
 /// catálogo sí lo declara es fallo; el catálogo sin dato no exige nada.
-fn verify_tags(delivered: &DeliveredTags, expected: &ExpectedDelivery, failures: &mut Vec<String>) {
-    match_tag(
+///
+/// #627: cuando el ISRC del ítem entregado coincide con el del catálogo y el
+/// título calificado también, la entrega es la misma grabación aunque venga de
+/// otro release. En ese caso álbum, pista y disco del catálogo no son gates:
+/// ED-03 solo los admite como corroboración dentro del mismo release. Si el
+/// título calificado discrepa, la evidencia va a revisión (ED-04).
+fn verify_tags(
+    delivered: &DeliveredTags,
+    expected: &ExpectedDelivery,
+    item: Option<&DeliveredItemEvidence>,
+    failures: &mut Vec<String>,
+    review: &mut Vec<String>,
+) {
+    let title_mismatch = tag_mismatch(
         delivered.title.as_deref(),
         Some(expected.title.as_str()),
         "title",
-        failures,
         titles_match,
     );
-    match_tag(
+    let artist_mismatch = tag_mismatch(
         delivered.artist.as_deref(),
         Some(expected.artist.as_str()),
         "artist",
-        failures,
         artists_match,
     );
-    match_tag(
+    let album_mismatch = tag_mismatch(
         delivered.album.as_deref(),
         expected.album.as_deref(),
         "album",
-        failures,
         |delivered, catalog| delivered.eq_ignore_ascii_case(catalog),
     );
+
+    let catalog_isrc = expected.isrc.as_deref().and_then(normalized_isrc);
+    let item_isrc = item
+        .and_then(|item| item.isrc.as_deref())
+        .and_then(normalized_isrc);
+    if let (Some(catalog), Some(item)) = (&catalog_isrc, &item_isrc) {
+        if catalog != item {
+            failures.push(format!(
+                "isrc mismatch: delivered item '{item}' vs catalog '{catalog}'"
+            ));
+        }
+    }
+    // El ISRC del fichero, cuando el formato lo declara, no puede contradecir
+    // al del ítem que lo generó.
+    if let (Some(item), Some(file)) = (
+        item_isrc.as_deref(),
+        delivered.isrc.as_deref().and_then(normalized_isrc),
+    ) {
+        if item != file {
+            failures.push(format!(
+                "tag 'isrc' mismatch: file '{file}' vs delivered item '{item}'"
+            ));
+        }
+    }
+
+    let title_ok = title_mismatch.is_none();
+    let isrc_matches = match (&catalog_isrc, &item_isrc) {
+        (Some(catalog), Some(item)) => catalog == item,
+        _ => false,
+    };
+    let catalog_album = expected
+        .album
+        .as_deref()
+        .map(str::trim)
+        .filter(|album| !album.is_empty());
+    let item_album = item
+        .and_then(|item| item.album.as_deref())
+        .map(str::trim)
+        .filter(|album| !album.is_empty());
+    let different_release = match (catalog_album, item_album) {
+        (Some(catalog), Some(item)) => !catalog.eq_ignore_ascii_case(item),
+        _ => false,
+    };
+    let identity_confirmed = isrc_matches && title_ok;
+
+    if let Some(mismatch) = title_mismatch {
+        if isrc_matches {
+            review.push(format!(
+                "same recording ISRC '{}' but the title needs manual review: {mismatch}",
+                catalog_isrc.as_deref().unwrap_or("<unknown>")
+            ));
+        } else {
+            failures.push(mismatch);
+        }
+    }
+    if let Some(mismatch) = artist_mismatch {
+        failures.push(mismatch);
+    }
+
+    if identity_confirmed && different_release {
+        // ED-03: la posición y el álbum corroboran solo dentro del mismo
+        // release. La grabación ya está acreditada por ISRC y título
+        // calificado, y el release entregado es otro: no se exigen los del
+        // catálogo.
+        return;
+    }
+
+    if let Some(mismatch) = album_mismatch {
+        failures.push(mismatch);
+    }
     if let Some(expected_track) = expected.track_number {
         if delivered.track_number != Some(expected_track) {
             failures.push(format!(
@@ -316,32 +451,42 @@ fn verify_tags(delivered: &DeliveredTags, expected: &ExpectedDelivery, failures:
     }
 }
 
+/// ISRC normalizado para comparar: sin guiones ni espacios y en mayúsculas.
+/// `None` para un valor vacío (desconocido, no un ISRC).
+fn normalized_isrc(value: &str) -> Option<String> {
+    let normalized: String = value
+        .chars()
+        .filter(|c| *c != '-' && !c.is_whitespace())
+        .flat_map(char::to_uppercase)
+        .collect();
+    (!normalized.is_empty()).then_some(normalized)
+}
+
 /// Compara un tag de texto con tolerancia de mayúsculas y espacios: el
 /// contenido debe coincidir, el formato no. `matches` es el comparador del
-/// campo: título, artista y álbum tienen reglas propias (#607).
-fn match_tag(
+/// campo: título, artista y álbum tienen reglas propias (#607). Devuelve el
+/// incumplimiento para que el llamador decida entre rechazo y revisión.
+fn tag_mismatch(
     delivered: Option<&str>,
     expected: Option<&str>,
     field: &str,
-    failures: &mut Vec<String>,
     matches: impl Fn(&str, &str) -> bool,
-) {
-    let Some(expected) = expected else {
-        return;
-    };
+) -> Option<String> {
+    let expected = expected?;
     let expected_norm = expected.trim();
     if expected_norm.is_empty() {
-        return;
+        return None;
     }
     let Some(delivered) = delivered.map(str::trim).filter(|t| !t.is_empty()) else {
-        failures.push(format!("tag '{field}' missing in the delivered file"));
-        return;
+        return Some(format!("tag '{field}' missing in the delivered file"));
     };
-    if !matches(delivered, expected_norm) {
-        failures.push(format!(
+    if matches(delivered, expected_norm) {
+        None
+    } else {
+        Some(format!(
             "tag '{field}' mismatch: file '{}' vs catalog '{}'",
             delivered, expected_norm
-        ));
+        ))
     }
 }
 
@@ -700,6 +845,7 @@ fn delivered_tags_from_flac_tag(tag: &metaflac::Tag) -> DeliveredTags {
         disc_number: vorbis
             .and_then(|v| vorbis_first(v, "DISCNUMBER"))
             .and_then(|raw| parse_number_prefix(&raw)),
+        isrc: vorbis.and_then(|v| vorbis_first(v, "ISRC")),
         has_valid_cover: cover,
     }
 }
@@ -721,6 +867,7 @@ fn delivered_tags_from_mp4_tag(tag: &mp4ameta::Tag) -> DeliveredTags {
         album: tag.album().map(|v| v.trim().to_string()),
         track_number: tag.track_number().map(|v| v as i64),
         disc_number: tag.disc_number().map(|v| v as i64),
+        isrc: tag.isrc().map(|v| v.trim().to_string()),
         has_valid_cover: cover,
     }
 }
@@ -737,6 +884,7 @@ fn read_mp3_tags(path: &Path) -> Result<DeliveredTags, String> {
         album: tags.album,
         track_number: tags.track_number.map(i64::from),
         disc_number: tags.disc_number.map(i64::from),
+        isrc: tags.isrc,
         has_valid_cover: tags
             .cover
             .as_ref()
@@ -804,6 +952,7 @@ mod tests {
             album: Some("Verified Album".to_string()),
             track_number: Some(3),
             disc_number: Some(1),
+            isrc: None,
             catalog_duration_ms: Some(duration_ms),
         }
     }
@@ -910,7 +1059,7 @@ mod tests {
         tag.write_to_path(&path).unwrap();
 
         let verified =
-            verify_delivery_snapshot(&path, &expected(200_000), false, 0.0, None).unwrap();
+            verify_delivery_snapshot(&path, &expected(200_000), None, false, 0.0, None).unwrap();
         assert_eq!(verified.parser_reads, 1, "un parser para tags y STREAMINFO");
         assert_eq!(verified.delivered.title.as_deref(), Some("Verified Track"));
         let physical = verified.physical.clone().expect("métricas físicas");
@@ -918,7 +1067,7 @@ mod tests {
         assert_eq!(physical.duration_secs, Some(200.0));
 
         let reused =
-            verify_delivery_snapshot(&path, &expected(200_000), false, 0.0, Some(physical))
+            verify_delivery_snapshot(&path, &expected(200_000), None, false, 0.0, Some(physical))
                 .unwrap();
         assert_eq!(reused.parser_reads, 1, "solo queda la lectura de tags");
         assert_eq!(reused.delivered, verified.delivered);
@@ -1020,7 +1169,7 @@ mod tests {
         let animated = animated_webp_with_payload(3_500_000);
         write_flac_with_cover(&path, "image/webp", animated.clone());
 
-        let verified = verify_delivery_snapshot(&path, &expected(200_000), true, 0.0, None)
+        let verified = verify_delivery_snapshot(&path, &expected(200_000), None, true, 0.0, None)
             .expect("animated WebP CoverFront satisfies require_cover");
         assert!(verified.delivered.has_valid_cover);
 
@@ -1032,7 +1181,8 @@ mod tests {
             animated_webp_with_payload(MAX_EMBEDDED_ANIMATED_WEBP_BYTES),
         );
         assert!(
-            verify_delivery_snapshot(&oversized_path, &expected(200_000), true, 0.0, None).is_err(),
+            verify_delivery_snapshot(&oversized_path, &expected(200_000), None, true, 0.0, None)
+                .is_err(),
             "animated WebP above 8 MB must be rejected"
         );
 
@@ -1042,7 +1192,8 @@ mod tests {
         let static_path = dir.path().join("static-webp.flac");
         write_flac_with_cover(&static_path, "image/webp", static_webp);
         assert!(
-            verify_delivery_snapshot(&static_path, &expected(200_000), true, 0.0, None).is_err(),
+            verify_delivery_snapshot(&static_path, &expected(200_000), None, true, 0.0, None)
+                .is_err(),
             "static WebP must not pass require_cover"
         );
 
@@ -1415,5 +1566,134 @@ mod tests {
                 motivo,
             );
         }
+    }
+
+    /// #627: escribe un FLAC sintético con la evidencia de release del ítem
+    /// entregado. Sin ffmpeg ni fixtures externos.
+    fn write_flac_with_release_tags(
+        path: &Path,
+        title: &str,
+        album: &str,
+        track_number: u32,
+        disc_number: u32,
+        isrc: &str,
+    ) {
+        write_flac_with_duration(path, 200 * 44_100);
+        let track = track_number.to_string();
+        let disc = disc_number.to_string();
+        let mut tag = metaflac::Tag::read_from_path(path).unwrap();
+        let vc = tag.vorbis_comments_mut();
+        vc.set("TITLE", vec![title]);
+        vc.set("ARTIST", vec!["Radiohead"]);
+        vc.set("ALBUM", vec![album]);
+        vc.set("TRACKNUMBER", vec![track.as_str()]);
+        vc.set("DISCNUMBER", vec![disc.as_str()]);
+        vc.set("ISRC", vec![isrc]);
+        tag.write_to_path(path).unwrap();
+    }
+
+    fn compilation_catalog() -> ExpectedDelivery {
+        ExpectedDelivery {
+            title: "Everything In Its Right Place".to_string(),
+            artist: "Radiohead".to_string(),
+            album: Some("The Best Of".to_string()),
+            track_number: Some(11),
+            disc_number: Some(2),
+            isrc: Some("GBAYE0000001".to_string()),
+            catalog_duration_ms: Some(200_000),
+        }
+    }
+
+    fn delivered_item() -> DeliveredItemEvidence {
+        DeliveredItemEvidence {
+            isrc: Some("GBAYE0000001".to_string()),
+            album: Some("Kid A".to_string()),
+        }
+    }
+
+    /// #627: el catálogo sitúa la grabación en una recopilación (pista 11,
+    /// disco 2) y el ítem entregado es su versión de álbum (pista 8, disco 1).
+    /// Con el mismo ISRC y el título calificado igual, la preferencia de
+    /// edición manda: álbum, pista y disco del catálogo no son gates entre
+    /// releases distintos (ED-03).
+    #[test]
+    fn album_delivery_of_a_compilation_recording_passes_the_gate() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("kid-a.flac");
+        write_flac_with_release_tags(
+            &path,
+            "Everything In Its Right Place",
+            "Kid A",
+            8,
+            1,
+            "GBAYE0000001",
+        );
+
+        let verified = verify_delivery_snapshot(
+            &path,
+            &compilation_catalog(),
+            Some(&delivered_item()),
+            false,
+            0.0,
+            None,
+        )
+        .unwrap_or_else(|failure| {
+            panic!(
+                "la versión de álbum de la misma grabación debe pasar: {:?}",
+                failure.failures()
+            )
+        });
+        assert_eq!(verified.delivered.album.as_deref(), Some("Kid A"));
+        assert_eq!(
+            verified.delivered.isrc.as_deref(),
+            Some("GBAYE0000001"),
+            "el ISRC físico se relee del fichero"
+        );
+    }
+
+    /// #627/ED-04: mismo ISRC pero el título calificado del catálogo nombra
+    /// otra grabación (directo) y el fichero no. No se acepta ni se rechaza en
+    /// silencio: el gate devuelve revisión con la evidencia de ambos lados.
+    #[test]
+    fn title_qualifier_difference_goes_to_manual_review() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("true-love-waits.flac");
+        write_flac_with_release_tags(
+            &path,
+            "True Love Waits",
+            "I Might Be Wrong",
+            4,
+            1,
+            "GBAYE0100002",
+        );
+
+        let expected = ExpectedDelivery {
+            title: "True Love Waits - Live at Oslo Spektrum, Oslo, Norway, 9/9/2001".to_string(),
+            artist: "Radiohead".to_string(),
+            album: Some("The Best Of".to_string()),
+            track_number: Some(4),
+            disc_number: Some(1),
+            isrc: Some("GBAYE0100002".to_string()),
+            catalog_duration_ms: Some(200_000),
+        };
+        let item = DeliveredItemEvidence {
+            isrc: Some("GBAYE0100002".to_string()),
+            album: Some("I Might Be Wrong".to_string()),
+        };
+
+        let evidence =
+            match verify_delivery_snapshot(&path, &expected, Some(&item), false, 0.0, None) {
+                Err(DeliveryFailure::NeedsReview(evidence)) => evidence,
+                other => panic!("un choque de calificador debe ir a revisión: {other:?}"),
+            };
+        let joined = evidence.join("; ");
+        assert!(
+            joined.contains("True Love Waits") && joined.contains("Live at Oslo Spektrum"),
+            "la revisión conserva las dos versiones del título: {joined}"
+        );
+        assert!(
+            joined.contains("GBAYE0100002"),
+            "la revisión conserva el ISRC: {joined}"
+        );
     }
 }
