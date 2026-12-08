@@ -149,11 +149,473 @@ pub struct Mp4TagVerification {
     pub mismatches: Vec<(String, String, String)>,
 }
 
+/// #624: declara la duración de un MP4 fragmentado en `mvhd`/`tkhd`/`mdhd`.
+///
+/// Tidal entrega AAC/M4A por DASH: un init (`ftyp` + `moov`) seguido de
+/// segmentos `moof`+`mdat`. En ese init `mvhd` y `mdhd` llevan duración 0 por
+/// diseño, así que `mp4ameta::Tag::duration()` (y el gate D05, que lo usa)
+/// leen 0.0 s aunque el audio esté completo. Esta función suma las duraciones
+/// de los `trun` de cada fragmento y las escribe en las cabeceras: no remuxea,
+/// no recodifica y no toca el audio. Un MP4 normal (sin `moof`) no se toca.
+///
+/// Devuelve la duración declarada en segundos, o `None` si el fichero no es
+/// fragmentado.
+pub fn declare_fragmented_mp4_duration(path: &Path) -> Result<Option<f64>, String> {
+    if !file_path_has_fragments(path)? {
+        return Ok(None);
+    }
+
+    let mut bytes = std::fs::read(path)
+        .map_err(|e| format!("Failed to read fragmented MP4 {:?}: {}", path, e))?;
+
+    let parsed = parse_fragmented_mp4(&bytes)?;
+    let Some(parsed) = parsed else {
+        return Ok(None);
+    };
+    let duration_secs = parsed.total_seconds();
+
+    apply_fragmented_durations(&mut bytes, &parsed, path)?;
+    std::fs::write(path, &bytes)
+        .map_err(|e| format!("Failed to write declared MP4 duration to {:?}: {}", path, e))?;
+    debug!(
+        duration_secs,
+        path = %path.display(),
+        "Declared duration on fragmented MP4 delivery"
+    );
+    Ok(Some(duration_secs))
+}
+
+fn file_path_has_fragments(path: &Path) -> Result<bool, String> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let mut file =
+        std::fs::File::open(path).map_err(|e| format!("Failed to open MP4 {:?}: {}", path, e))?;
+    let file_len = file
+        .metadata()
+        .map_err(|e| format!("Failed to stat MP4 {:?}: {}", path, e))?
+        .len();
+    let mut offset: u64 = 0;
+    while offset + 8 <= file_len {
+        let mut header = [0u8; 8];
+        file.seek(SeekFrom::Start(offset))
+            .and_then(|_| file.read_exact(&mut header))
+            .map_err(|e| format!("Failed to read MP4 box header at {offset}: {e}"))?;
+        let size32 = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
+        let fourcc = [header[4], header[5], header[6], header[7]];
+        if &fourcc == b"moof" {
+            return Ok(true);
+        }
+        let size = match size32 {
+            0 => file_len - offset,
+            1 => {
+                let mut large = [0u8; 8];
+                file.seek(SeekFrom::Start(offset + 8))
+                    .and_then(|_| file.read_exact(&mut large))
+                    .map_err(|e| format!("Failed to read 64-bit MP4 box size: {e}"))?;
+                u64::from_be_bytes(large)
+            }
+            n => u64::from(n),
+        };
+        if size < 8 || offset.saturating_add(size) > file_len {
+            return Err(format!(
+                "Malformed MP4 box {:?} at offset {offset} (size {size})",
+                String::from_utf8_lossy(&fourcc)
+            ));
+        }
+        offset += size;
+    }
+    Ok(false)
+}
+
+/// Cabecera de una caja ISO-BMFF dentro del buffer leído.
+#[derive(Debug, Clone, Copy)]
+struct Mp4BoxSpan {
+    fourcc: [u8; 4],
+    start: usize,
+    header_len: usize,
+    size: usize,
+}
+
+impl Mp4BoxSpan {
+    fn payload_start(&self) -> usize {
+        self.start + self.header_len
+    }
+
+    fn payload_end(&self) -> usize {
+        self.start + self.size
+    }
+}
+
+fn read_mp4_box(bytes: &[u8], offset: usize, end: usize) -> Result<Mp4BoxSpan, String> {
+    if offset + 8 > end {
+        return Err(format!("Truncated MP4 box header at offset {offset}"));
+    }
+    let size32 = read_be_u32(bytes, offset)?;
+    let fourcc = [
+        bytes[offset + 4],
+        bytes[offset + 5],
+        bytes[offset + 6],
+        bytes[offset + 7],
+    ];
+    let (header_len, size) = match size32 {
+        0 => (8usize, end - offset),
+        1 => {
+            if offset + 16 > end {
+                return Err(format!("Truncated 64-bit MP4 box at offset {offset}"));
+            }
+            (16usize, read_be_u64(bytes, offset + 8)? as usize)
+        }
+        n => (8usize, n as usize),
+    };
+    if size < header_len || offset.saturating_add(size) > end {
+        return Err(format!(
+            "Malformed MP4 box {:?} at offset {offset} (size {size})",
+            String::from_utf8_lossy(&fourcc)
+        ));
+    }
+    Ok(Mp4BoxSpan {
+        fourcc,
+        start: offset,
+        header_len,
+        size,
+    })
+}
+
+fn mp4_children(bytes: &[u8], parent: &Mp4BoxSpan) -> Result<Vec<Mp4BoxSpan>, String> {
+    let mut children = Vec::new();
+    let mut offset = parent.payload_start();
+    let end = parent.payload_end();
+    while offset + 8 <= end {
+        let child = read_mp4_box(bytes, offset, end)?;
+        let next = offset + child.size;
+        children.push(child);
+        if next <= offset {
+            return Err(format!("MP4 box at offset {offset} does not advance"));
+        }
+        offset = next;
+    }
+    Ok(children)
+}
+
+fn mp4_child(
+    bytes: &[u8],
+    parent: &Mp4BoxSpan,
+    fourcc: &[u8; 4],
+) -> Result<Option<Mp4BoxSpan>, String> {
+    Ok(mp4_children(bytes, parent)?
+        .into_iter()
+        .find(|child| &child.fourcc == fourcc))
+}
+
+fn read_be_u32(bytes: &[u8], offset: usize) -> Result<u32, String> {
+    let chunk = bytes
+        .get(offset..offset + 4)
+        .ok_or_else(|| format!("MP4 buffer ends before u32 at offset {offset}"))?;
+    Ok(u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+}
+
+fn read_be_u64(bytes: &[u8], offset: usize) -> Result<u64, String> {
+    let chunk = bytes
+        .get(offset..offset + 8)
+        .ok_or_else(|| format!("MP4 buffer ends before u64 at offset {offset}"))?;
+    Ok(u64::from_be_bytes([
+        chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
+    ]))
+}
+
+fn write_be_u32(bytes: &mut [u8], offset: usize, value: u32) -> Result<(), String> {
+    let chunk = bytes
+        .get_mut(offset..offset + 4)
+        .ok_or_else(|| format!("MP4 buffer ends before writable u32 at offset {offset}"))?;
+    chunk.copy_from_slice(&value.to_be_bytes());
+    Ok(())
+}
+
+fn write_be_u64(bytes: &mut [u8], offset: usize, value: u64) -> Result<(), String> {
+    let chunk = bytes
+        .get_mut(offset..offset + 8)
+        .ok_or_else(|| format!("MP4 buffer ends before writable u64 at offset {offset}"))?;
+    chunk.copy_from_slice(&value.to_be_bytes());
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy)]
+struct DurationField {
+    offset: usize,
+    wide: bool,
+}
+
+#[derive(Debug, Clone)]
+struct FragmentedTrackTiming {
+    track_id: u32,
+    media_timescale: u32,
+    mdhd_duration: Option<DurationField>,
+    tkhd_duration: DurationField,
+}
+
+#[derive(Debug, Clone)]
+struct FragmentedDurationPlan {
+    tracks: Vec<FragmentedTrackTiming>,
+    media_durations: std::collections::HashMap<u32, u64>,
+    mvhd_timescale: u32,
+    mvhd_duration: DurationField,
+    mehd_duration: Option<DurationField>,
+}
+
+impl FragmentedDurationPlan {
+    fn total_seconds(&self) -> f64 {
+        self.media_durations
+            .iter()
+            .filter_map(|(track_id, duration)| {
+                self.tracks
+                    .iter()
+                    .find(|track| track.track_id == *track_id && track.media_timescale > 0)
+                    .map(|track| *duration as f64 / track.media_timescale as f64)
+            })
+            .fold(0.0f64, f64::max)
+    }
+}
+
+fn versioned_duration_field(
+    bytes: &[u8],
+    atom: &Mp4BoxSpan,
+    v0_offset: usize,
+    v1_offset: usize,
+) -> Result<DurationField, String> {
+    let version = *bytes.get(atom.payload_start()).ok_or_else(|| {
+        format!(
+            "MP4 {:?} box is truncated",
+            String::from_utf8_lossy(&atom.fourcc)
+        )
+    })?;
+    Ok(DurationField {
+        offset: atom.payload_start() + if version == 1 { v1_offset } else { v0_offset },
+        wide: version == 1,
+    })
+}
+
+fn parse_fragmented_mp4(bytes: &[u8]) -> Result<Option<FragmentedDurationPlan>, String> {
+    let file_len = bytes.len();
+    let mut moov = None;
+    let mut moofs = Vec::new();
+    let mut offset = 0usize;
+    while offset + 8 <= file_len {
+        let atom = read_mp4_box(bytes, offset, file_len)?;
+        match &atom.fourcc {
+            b"moov" => moov = Some(atom),
+            b"moof" => moofs.push(atom),
+            _ => {}
+        }
+        let next = offset + atom.size;
+        if next <= offset {
+            return Err(format!("MP4 box at offset {offset} does not advance"));
+        }
+        offset = next;
+    }
+    if moofs.is_empty() {
+        return Ok(None);
+    }
+    let moov = moov.ok_or_else(|| "Fragmented MP4 has no moov atom".to_string())?;
+    let mvhd = mp4_child(bytes, &moov, b"mvhd")?
+        .ok_or_else(|| "Fragmented MP4 has no mvhd atom".to_string())?;
+    let mvhd_duration = versioned_duration_field(bytes, &mvhd, 16, 24)?;
+    let mvhd_timescale = read_be_u32(bytes, mvhd_duration.offset - 4)?;
+    if mvhd_timescale == 0 {
+        return Err("Fragmented MP4 declares mvhd timescale 0".to_string());
+    }
+
+    let mut tracks = Vec::new();
+    let mut trex_defaults = std::collections::HashMap::new();
+    let mut mehd_duration = None;
+    for child in mp4_children(bytes, &moov)? {
+        if &child.fourcc == b"trak" {
+            let Some(tkhd) = mp4_child(bytes, &child, b"tkhd")? else {
+                continue;
+            };
+            let version = *bytes
+                .get(tkhd.payload_start())
+                .ok_or_else(|| "tkhd atom is truncated".to_string())?;
+            let track_id = read_be_u32(
+                bytes,
+                tkhd.payload_start() + if version == 1 { 20 } else { 12 },
+            )?;
+            let tkhd_duration = versioned_duration_field(bytes, &tkhd, 20, 28)?;
+            let mdia = mp4_child(bytes, &child, b"mdia")?;
+            let mdhd = match mdia {
+                Some(mdia) => mp4_child(bytes, &mdia, b"mdhd")?,
+                None => None,
+            };
+            let (media_timescale, mdhd_duration) = match mdhd {
+                Some(mdhd) => {
+                    let duration = versioned_duration_field(bytes, &mdhd, 16, 24)?;
+                    (read_be_u32(bytes, duration.offset - 4)?, Some(duration))
+                }
+                // An init without mdia still declares its track in tkhd; the
+                // movie timescale is the only available scale.
+                None => (mvhd_timescale, None),
+            };
+            tracks.push(FragmentedTrackTiming {
+                track_id,
+                media_timescale,
+                mdhd_duration,
+                tkhd_duration,
+            });
+        } else if &child.fourcc == b"mvex" {
+            for entry in mp4_children(bytes, &child)? {
+                if &entry.fourcc == b"trex" {
+                    let track_id = read_be_u32(bytes, entry.payload_start() + 4)?;
+                    let default_duration = read_be_u32(bytes, entry.payload_start() + 12)?;
+                    trex_defaults.insert(track_id, default_duration);
+                } else if &entry.fourcc == b"mehd" {
+                    let version = *bytes
+                        .get(entry.payload_start())
+                        .ok_or_else(|| "mehd atom is truncated".to_string())?;
+                    mehd_duration = Some(DurationField {
+                        offset: entry.payload_start() + 4,
+                        wide: version == 1,
+                    });
+                }
+            }
+        }
+    }
+    if tracks.is_empty() {
+        return Err("Fragmented MP4 has no track timings".to_string());
+    }
+
+    let mut media_durations: std::collections::HashMap<u32, u64> = std::collections::HashMap::new();
+    for moof in &moofs {
+        for traf in mp4_children(bytes, moof)? {
+            if &traf.fourcc != b"traf" {
+                continue;
+            }
+            let Some(tfhd) = mp4_child(bytes, &traf, b"tfhd")? else {
+                continue;
+            };
+            let tfhd_flags = read_be_u32(bytes, tfhd.payload_start())?;
+            let track_id = read_be_u32(bytes, tfhd.payload_start() + 4)?;
+            let mut cursor = tfhd.payload_start() + 8;
+            if tfhd_flags & 0x000001 != 0 {
+                cursor += 8;
+            }
+            if tfhd_flags & 0x000002 != 0 {
+                cursor += 4;
+            }
+            let default_duration = if tfhd_flags & 0x000008 != 0 {
+                Some(read_be_u32(bytes, cursor)?)
+            } else {
+                trex_defaults.get(&track_id).copied()
+            };
+            for trun in mp4_children(bytes, &traf)? {
+                if &trun.fourcc != b"trun" {
+                    continue;
+                }
+                let flags = read_be_u32(bytes, trun.payload_start())?;
+                let sample_count = read_be_u32(bytes, trun.payload_start() + 4)?;
+                let mut sample_cursor = trun.payload_start() + 8;
+                if flags & 0x000001 != 0 {
+                    sample_cursor += 4;
+                }
+                if flags & 0x000004 != 0 {
+                    sample_cursor += 4;
+                }
+                let duration_present = flags & 0x000100 != 0;
+                let other_sample_fields_len = usize::from(flags & 0x000200 != 0) * 4
+                    + usize::from(flags & 0x000400 != 0) * 4
+                    + usize::from(flags & 0x000800 != 0) * 4;
+                let mut samples_duration = 0u64;
+                for _ in 0..sample_count {
+                    if duration_present {
+                        samples_duration += u64::from(read_be_u32(bytes, sample_cursor)?);
+                    } else {
+                        let duration = default_duration.ok_or_else(|| {
+                            format!(
+                                "Track {track_id} fragment has samples without duration or default"
+                            )
+                        })?;
+                        samples_duration += u64::from(duration);
+                    }
+                    sample_cursor += usize::from(duration_present) * 4 + other_sample_fields_len;
+                }
+                if sample_cursor > trun.payload_end() {
+                    return Err(format!(
+                        "Track {track_id} trun declares {sample_count} samples beyond its box"
+                    ));
+                }
+                *media_durations.entry(track_id).or_insert(0) += samples_duration;
+            }
+        }
+    }
+    if media_durations.values().all(|duration| *duration == 0) {
+        return Err("Fragmented MP4 fragments declare no sample durations".to_string());
+    }
+    Ok(Some(FragmentedDurationPlan {
+        tracks,
+        media_durations,
+        mvhd_timescale,
+        mvhd_duration,
+        mehd_duration,
+    }))
+}
+
+fn apply_fragmented_durations(
+    bytes: &mut [u8],
+    plan: &FragmentedDurationPlan,
+    path: &Path,
+) -> Result<(), String> {
+    let mut movie_duration = 0u64;
+    for track in &plan.tracks {
+        let Some(media_duration) = plan.media_durations.get(&track.track_id) else {
+            continue;
+        };
+        if track.media_timescale == 0 {
+            return Err(format!(
+                "Track {} declares mdhd timescale 0 in {:?}",
+                track.track_id, path
+            ));
+        }
+        if let Some(field) = track.mdhd_duration {
+            write_duration_field(bytes, field, *media_duration, path)?;
+        }
+        let track_movie_duration = (*media_duration as u128 * u128::from(plan.mvhd_timescale)
+            / u128::from(track.media_timescale)) as u64;
+        write_duration_field(bytes, track.tkhd_duration, track_movie_duration, path)?;
+        movie_duration = movie_duration.max(track_movie_duration);
+    }
+    write_duration_field(bytes, plan.mvhd_duration, movie_duration, path)?;
+    if let Some(mehd) = plan.mehd_duration {
+        write_duration_field(bytes, mehd, movie_duration, path)?;
+    }
+    Ok(())
+}
+
+fn write_duration_field(
+    bytes: &mut [u8],
+    field: DurationField,
+    value: u64,
+    path: &Path,
+) -> Result<(), String> {
+    if field.wide {
+        write_be_u64(bytes, field.offset, value)
+    } else if value <= u64::from(u32::MAX) {
+        write_be_u32(bytes, field.offset, value as u32)
+    } else {
+        Err(format!(
+            "Declared duration {value} does not fit the 32-bit header of {:?}",
+            path
+        ))
+    }
+}
+
 /// Apply metadata tags to an MP4/M4A file using `mp4ameta`
 pub fn apply_mp4_tags(file_path: &Path, metadata: &Mp4Metadata) -> Result<(), String> {
     if !file_path.exists() {
         return Err(format!("File does not exist: {:?}", file_path));
     }
+
+    // #624: un init DASH de Tidal declara duración 0. Se rellena antes de que
+    // el verificador (mp4ameta) la lea; si el fichero es un MP4 normal es un
+    // no-op.
+    declare_fragmented_mp4_duration(file_path)?;
 
     let mut tag = Tag::read_from_path(file_path).map_err(|e| {
         format!(
@@ -881,6 +1343,21 @@ pub fn verify_mp4_tags(
     // Check artwork
     if tag.artwork().is_some() || tag.artworks().next().is_some() {
         verification.cover_present = true;
+    } else if expected
+        .cover_data
+        .as_ref()
+        .is_some_and(|cover| !cover.is_empty())
+    {
+        // #624: pedir la portada y no encontrarla en el fichero escrito es un
+        // fallo de la entrega, no un reporte informativo. Antes el pipeline
+        // anunciaba «written and verified» con `cover:false` y el gate D05
+        // acababa poniendo el fichero en cuarentena.
+        verification.tags_match = false;
+        mismatches.push((
+            "COVER".to_string(),
+            "<embedded artwork>".to_string(),
+            "<missing>".to_string(),
+        ));
     }
 
     // Check lyrics
