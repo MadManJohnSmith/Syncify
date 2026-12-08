@@ -14,6 +14,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { mockInvoke, resetMocks, emitMockEvent } from '../setup'
 import { TauriEvents } from '@/api/tauri'
+import { useToast } from '@/composables/useToast'
 import type { Account, Service, ServiceStatus } from '@/api/types'
 import AccountsView from '@/views/AccountsView.vue'
 
@@ -73,6 +74,8 @@ function installBackend(state: {
   spotifyConfigured?: boolean
   startReply?: 'immediate' | 'deferred'
   resolveStart?: (reply: LoginStartReply) => void
+  /** Si el intento sigue vivo en el registro del backend (#565). */
+  attemptAlive?: boolean
 }) {
   mockInvoke((command, args) => {
     state.calls.push({ command, args })
@@ -113,8 +116,14 @@ function installBackend(state: {
       }
       return reply
     }
+    if (command === 'account_login_active') {
+      // #565: la vista pregunta si el intento sigue vivo antes de ofrecer «Cancel».
+      return state.attemptAlive ?? true
+    }
     if (command === 'cancel_account_login') {
-      return { cancelled: true, profile_key: args?.profileKey }
+      // Igual que el backend: cancelar un intento ya terminado NO es un error,
+      // responde `cancelled: false` (#565).
+      return { cancelled: state.attemptAlive ?? true, profile_key: args?.profileKey }
     }
     return []
   })
@@ -268,6 +277,66 @@ describe('Salir de Cuentas durante un login (#661)', () => {
     // La respuesta tardía no registra oyentes en una vista muerta: cancela.
     expect(state.calls.find(call => call.command === 'cancel_account_login')?.args)
       .toEqual({ profileKey: 'pk-late-start' })
+  })
+})
+
+describe('«Cancel» solo mientras el intento está vivo (#565)', () => {
+  /**
+   * Contrato del issue: «Cancel» solo aparece con un intento vivo; al terminar,
+   * la vista vuelve al estado inicial. Un intento puede acabar y emitir su
+   * evento ANTES de que la vista tenga sus oyentes puestos: ese evento no se
+   * repite, así que la vista pregunta al backend si el intento sigue vivo.
+   */
+  it('un intento que terminó antes de los oyentes no deja «Cancel» a la vista', async () => {
+    const state = {
+      accounts: [] as Account[],
+      statuses: disconnectedStatuses(),
+      calls: [] as InvokeCall[],
+      attemptAlive: false,
+    }
+    installBackend(state)
+
+    const wrapper = await mountAccounts()
+    await wrapper.find('[data-testid="connect-service-qobuz"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="cancel-login-qobuz"]').exists()).toBe(false)
+    // La tarjeta vuelve al estado inicial, no se queda en «Connecting…».
+    const connect = wrapper.find('[data-testid="connect-service-qobuz"]')
+    expect(connect.attributes('disabled')).toBeUndefined()
+    expect(connect.text()).toContain('Connect')
+    // No hubo nada que cancelar: no se llama al comando.
+    expect(state.calls.some(call => call.command === 'cancel_account_login')).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('pulsar «Cancel» sobre un intento ya terminado no da error y vuelve al estado inicial', async () => {
+    const state = {
+      accounts: [] as Account[],
+      statuses: disconnectedStatuses(),
+      calls: [] as InvokeCall[],
+      attemptAlive: true,
+    }
+    installBackend(state)
+    const { toasts } = useToast()
+    const errorsBefore = toasts.value.filter(toast => toast.type === 'error').length
+
+    const wrapper = await mountAccounts()
+    await wrapper.find('[data-testid="connect-service-qobuz"]').trigger('click')
+    await flushPromises()
+    const cancel = wrapper.find('[data-testid="cancel-login-qobuz"]')
+    expect(cancel.exists()).toBe(true)
+
+    // El intento terminó entre la última observación y el clic: el backend ya
+    // no tiene nada que cancelar.
+    state.attemptAlive = false
+    await cancel.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="cancel-login-qobuz"]').exists()).toBe(false)
+    expect(toasts.value.filter(toast => toast.type === 'error')).toHaveLength(errorsBefore)
+    expect(wrapper.find('[data-testid="connect-service-qobuz"]').attributes('disabled')).toBeUndefined()
+    wrapper.unmount()
   })
 })
 

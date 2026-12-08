@@ -2063,6 +2063,8 @@ function openLoginResolutionAccount() {
 let loginOutcomeUnlisteners: UnlistenFn[] = []
 /** Intento de login en curso: habilita «Cancel» mientras su ventana sigue abierta (#486). */
 const activeLoginProfileKey = ref<string | null>(null)
+/** Una sola petición de cancelación a la vez: un doble clic no pide dos veces. */
+let loginCancelInFlight = false
 /** Resuelve la espera del desenlace si la vista se desmonta: sin oyentes la
  *  promesa no volvería a asentarse nunca (#661). */
 let pendingLoginWaitCancel: (() => void) | null = null
@@ -2146,11 +2148,18 @@ async function submitTidalRedirect() {
 
 async function cancelActiveLogin() {
   const profileKey = activeLoginProfileKey.value
-  if (!profileKey) return
+  if (!profileKey || loginCancelInFlight) return
+  loginCancelInFlight = true
   try {
     await accountsApi.cancelAccountLogin(profileKey)
+    // Cancelar un intento que ya terminó responde `cancelled: false` y no es un
+    // error (#565). En ambos casos la vista vuelve al estado inicial sin
+    // esperar un `account-login-cancelled` que puede haberse perdido.
+    settlePendingLoginWait()
   } catch (e) {
     showToast(`Could not cancel the login: ${safeAuthError(e)}`, 'error')
+  } finally {
+    loginCancelInFlight = false
   }
 }
 
@@ -2180,12 +2189,27 @@ function awaitLoginOutcome(profileKey: string): Promise<{ outcome: AccountLoginO
       if (payload.profile_key && payload.profile_key !== profileKey) return
       finish(outcome, payload)
     }
-    listen<AccountLoginPayload>(TauriEvents.ACCOUNT_LOGIN_COMPLETED, settle('completed'))
-      .then(unlisten => loginOutcomeUnlisteners.push(unlisten))
-    listen<AccountLoginPayload>(TauriEvents.ACCOUNT_LOGIN_FAILED, settle('failed'))
-      .then(unlisten => loginOutcomeUnlisteners.push(unlisten))
-    listen<AccountLoginPayload>(TauriEvents.ACCOUNT_LOGIN_CANCELLED, settle('cancelled'))
-      .then(unlisten => loginOutcomeUnlisteners.push(unlisten))
+    const register = (outcome: AccountLoginOutcome, event: string) =>
+      listen<AccountLoginPayload>(event, settle(outcome)).then(unlisten => {
+        // El intento pudo terminar mientras `listen` se resolvía: `finish` ya
+        // limpió la lista y este oyente no debe quedar vivo.
+        if (settled) unlisten()
+        else loginOutcomeUnlisteners.push(unlisten)
+      })
+    // #565: el intento puede TERMINAR y emitir su evento antes de que estos
+    // oyentes estén puestos, y ese evento no se repite: la vista se quedaba con
+    // «Cancel» sobre un intento que ya no existía. Con los oyentes ya puestos,
+    // preguntar al backend cierra la ventana; si sigue vivo, cualquier final
+    // posterior llega por evento.
+    void Promise.all([
+      register('completed', TauriEvents.ACCOUNT_LOGIN_COMPLETED),
+      register('failed', TauriEvents.ACCOUNT_LOGIN_FAILED),
+      register('cancelled', TauriEvents.ACCOUNT_LOGIN_CANCELLED),
+    ]).then(async () => {
+      if (settled) return
+      const alive = await accountsApi.isAccountLoginActive(profileKey).catch(() => true)
+      if (!settled && !alive) finish('cancelled', { profile_key: profileKey })
+    })
   })
 }
 

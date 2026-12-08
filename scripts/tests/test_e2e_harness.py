@@ -8,6 +8,7 @@ escenarios y su lectura de logs.
 import hashlib
 from contextlib import closing
 import json
+import re
 import select
 import socket
 import struct
@@ -251,10 +252,11 @@ class ExploreTest(unittest.TestCase):
             '[Tauri] Command "sync_service" failed: RequiresAuth: spotify account authentication required'))
         self.assertFalse(explore.EXPECTED_COMMAND_ERRORS.search(
             '[Tauri] Command "player_seek" failed: no track is loaded'))
+        # Un hallazgo conocido se anota y la exploración sigue; lo nuevo la para.
+        known = [(re.compile(r"hallazgo conocido"), "#999")]
         new, issues = explore.classify(
-            ['consola: [Tauri] Command "cancel_account_login" failed: No active login attempt for x', "log: boom"],
-            explore.known_findings())
-        self.assertEqual(issues, ["#565"])
+            ["consola: hallazgo conocido", "log: boom"], known)
+        self.assertEqual(issues, ["#999"])
         self.assertEqual(new, ["log: boom"])
 
     def test_jev_request_offers_only_observed_controls_plus_escape_and_blocked(self):
