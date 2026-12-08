@@ -516,6 +516,54 @@ mod tests {
         }
     }
 
+    /// A PADDING block with a length that spans all three length bytes, whose
+    /// payload is hostile: every four-byte window begins with the "last block"
+    /// bit set. If the block length is off by any byte, the scan lands inside
+    /// that payload, believes it reached a last block and gives up instead of
+    /// reaching the STREAMINFO written right after the PADDING.
+    #[test]
+    fn read_init_honors_multibyte_metadata_block_lengths() {
+        let si = stream_info_bytes(48_000, 2, 16, 1000);
+        let padding_len: usize = 0x02_03_04;
+        let mut dfla = Vec::new();
+        dfla.extend_from_slice(&0u32.to_be_bytes()); // version/flags
+        dfla.push(0x01); // PADDING, not the last block
+        dfla.extend_from_slice(&(padding_len as u32).to_be_bytes()[1..]);
+        dfla.extend(std::iter::repeat(0x80u8).take(padding_len));
+        dfla.push(0x80); // last block + STREAMINFO
+        dfla.extend_from_slice(&[0x00, 0x00, 34]);
+        dfla.extend_from_slice(&si);
+
+        let info = read_init(&init_with_dfla(&dfla))
+            .expect("STREAMINFO after a multibyte PADDING block");
+        assert_eq!(info.sample_rate, 48_000);
+        assert_eq!(info.total_samples, 1000);
+    }
+
+    /// Every fixed field of the STREAMINFO body must reach `FlacStreamInfo`
+    /// verbatim, including the min/max frame sizes, which no other test pins.
+    #[test]
+    fn read_init_exposes_every_streaminfo_field_verbatim() {
+        let mut si = stream_info_bytes(44_100, 2, 16, 12_345);
+        si[0..2].copy_from_slice(&0x1234u16.to_be_bytes());
+        si[2..4].copy_from_slice(&0x5678u16.to_be_bytes());
+        si[4..7].copy_from_slice(&[0x0A, 0x0B, 0x0C]);
+        si[7..10].copy_from_slice(&[0x0D, 0x0E, 0x0F]);
+
+        let mut dfla = Vec::new();
+        dfla.extend_from_slice(&0u32.to_be_bytes());
+        dfla.push(0x80);
+        dfla.extend_from_slice(&[0x00, 0x00, 34]);
+        dfla.extend_from_slice(&si);
+
+        let info = read_init(&init_with_dfla(&dfla)).expect("init FLAC");
+        assert_eq!(info.min_block_size, 0x1234);
+        assert_eq!(info.max_block_size, 0x5678);
+        assert_eq!(info.min_frame_size, 0x0A_0B_0C);
+        assert_eq!(info.max_frame_size, 0x0D_0E_0F);
+        assert_eq!(info.bytes, si);
+    }
+
     #[test]
     fn rejects_aac_and_encrypted_manifests() {
         assert!(matches!(
