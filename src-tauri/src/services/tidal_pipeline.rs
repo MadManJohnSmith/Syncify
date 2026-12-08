@@ -281,6 +281,9 @@ pub struct AlbumCompilationContext {
     pub album_artist: Option<String>,
     /// Number of album tracks the decision was derived from (1 = track-only fallback).
     pub evidence_tracks: usize,
+    /// Record label from the album endpoint when the payload carried it there
+    /// and not on the track's embedded album (#645).
+    pub label: Option<String>,
 }
 
 /// Builds album-wide `FlacMetadata` stubs so the shared
@@ -328,25 +331,34 @@ pub async fn resolve_album_compilation_context(
                 is_compilation: false,
                 album_artist: track.artist_name(),
                 evidence_tracks: 1,
+                label: None,
             };
         }
     };
 
+    let mut fetched_album_label = None;
     let album_tracks = match album.tracks.clone() {
         Some(list) if !list.is_empty() => list,
         _ => match album.id {
-            Some(album_id) => downloader
+            Some(album_id) => match downloader
                 .get_album_with_country(album_id, country_code)
                 .await
-                .ok()
-                .and_then(|full| full.tracks)
-                .filter(|list| !list.is_empty())
-                .unwrap_or_else(|| vec![track.clone()]),
+            {
+                Ok(full) => {
+                    fetched_album_label = full.label.clone();
+                    full.tracks
+                        .filter(|list| !list.is_empty())
+                        .unwrap_or_else(|| vec![track.clone()])
+                }
+                Err(_) => vec![track.clone()],
+            },
             None => vec![track.clone()],
         },
     };
 
-    decide_album_compilation(&album, &album_tracks, track)
+    let mut context = decide_album_compilation(&album, &album_tracks, track);
+    context.label = album.label.clone().or(fetched_album_label);
+    context
 }
 
 /// Pure album-level compilation decision over an already-resolved track listing.
@@ -390,6 +402,7 @@ pub fn decide_album_compilation(
         is_compilation: syncify_flac_writer::detect_album_is_compilation(&stubs),
         album_artist: stubs.get(own_index).and_then(|s| s.album_artist.clone()),
         evidence_tracks: stubs.len(),
+        label: None,
     }
 }
 
@@ -1170,6 +1183,34 @@ async fn lyrics_format_mark_blocks(db: &DbPool, track_id: i64, format: &str) -> 
     }
 }
 
+/// Provider-owned Tidal album/track metadata fed to enrichment as origin
+/// metadata. Tidal exposes the record label on the album object; the track
+/// payload may omit it, so the label resolved from the album endpoint is
+/// accepted as `album_label` too (#645). This keeps the label available when
+/// MusicBrainz is disabled or finds nothing. The fields resolved by the
+/// pipeline (artist, album title, numbering, dates and the ISRC override) are
+/// layered on top by the caller.
+fn tidal_origin_metadata(track: &TidalTrack, album_label: Option<String>) -> OriginTrackMetadata {
+    OriginTrackMetadata {
+        title: Some(track.title.clone()),
+        bpm: track.bpm.map(|b| b as u32),
+        explicit: track.explicit,
+        copyright: track
+            .copyright
+            .clone()
+            .or_else(|| track.album.as_ref().and_then(|a| a.copyright.clone())),
+        barcode: track.album.as_ref().and_then(|a| a.upc.clone()),
+        label: track
+            .album
+            .as_ref()
+            .and_then(|a| a.label.clone())
+            .or(album_label),
+        audio_source: Some("Tidal".to_string()),
+        source_name: "Tidal".to_string(),
+        ..Default::default()
+    }
+}
+
 /// Pipeline body. `journal` is `Some` whenever a recovery-journal entry is open
 /// for this download; every milestone is reported through it.
 async fn execute_tidal_single_track_download_inner<F>(
@@ -1405,6 +1446,7 @@ where
                                 number_of_volumes: None,
                                 copyright: None,
                                 upc: None,
+                                label: None,
                                 album_type: None,
                                 tracks: None,
                             }),
@@ -1449,6 +1491,7 @@ where
                                 number_of_volumes: None,
                                 copyright: None,
                                 upc: None,
+                                label: None,
                                 album_type: None,
                                 tracks: None,
                             }),
@@ -2201,7 +2244,6 @@ where
 
         let enrichment_engine = EnrichmentEngine::with_db(db.clone());
         let origin_meta = OriginTrackMetadata {
-            title: Some(track.title.clone()),
             artist: Some(artist_name.clone()),
             album: Some(album_title.clone()),
             album_artist: Some(pipeline_album_artist.clone()),
@@ -2221,16 +2263,7 @@ where
             } else {
                 Some(isrc_str.clone())
             },
-            bpm: track.bpm.map(|b| b as u32),
-            explicit: track.explicit,
-            copyright: track
-                .copyright
-                .clone()
-                .or_else(|| track.album.as_ref().and_then(|a| a.copyright.clone())),
-            barcode: track.album.as_ref().and_then(|a| a.upc.clone()),
-            audio_source: Some("Tidal".to_string()),
-            source_name: "Tidal".to_string(),
-            ..Default::default()
+            ..tidal_origin_metadata(&track, album_compilation.label.clone())
         };
 
         let enriched = enrichment_engine
@@ -2691,7 +2724,6 @@ where
 
         let enrichment_engine = EnrichmentEngine::with_db(db.clone());
         let origin_meta = OriginTrackMetadata {
-            title: Some(track.title.clone()),
             artist: Some(artist_name.clone()),
             album: Some(album_title.clone()),
             album_artist: Some(pipeline_album_artist.clone()),
@@ -2711,16 +2743,7 @@ where
             } else {
                 Some(isrc_str.clone())
             },
-            bpm: track.bpm.map(|b| b as u32),
-            explicit: track.explicit,
-            copyright: track
-                .copyright
-                .clone()
-                .or_else(|| track.album.as_ref().and_then(|a| a.copyright.clone())),
-            barcode: track.album.as_ref().and_then(|a| a.upc.clone()),
-            audio_source: Some("Tidal".to_string()),
-            source_name: "Tidal".to_string(),
-            ..Default::default()
+            ..tidal_origin_metadata(&track, album_compilation.label.clone())
         };
 
         let enriched = enrichment_engine
@@ -5607,5 +5630,83 @@ mod flac_static_cover_tests {
             !staging.path().exists(),
             "el audio completo no puede quedar en staging tras abortar"
         );
+    }
+}
+
+#[cfg(test)]
+mod tidal_label_tests {
+    //! #645: `TidalAlbum.label` must reach the FLAC `LABEL` tag even when the
+    //! MusicBrainz lookup is disabled. Tidal used to drop it before building the
+    //! origin metadata, so `write_label=1` produced files without LABEL.
+
+    use super::*;
+    use syncify_core_domain::metadata::{TidalAlbum, TidalTrack};
+
+    fn track_with_album_label(label: Option<&str>) -> TidalTrack {
+        TidalTrack {
+            id: 645,
+            title: "Fixture Track".to_string(),
+            duration: 180,
+            track_number: Some(1),
+            volume_number: Some(1),
+            isrc: Some("USRC17607839".to_string()),
+            audio_quality: Some("LOSSLESS".to_string()),
+            version: None,
+            artist: None,
+            artists: None,
+            album: Some(TidalAlbum {
+                id: Some(645),
+                title: "Fixture Album".to_string(),
+                release_date: Some("2026-01-01".to_string()),
+                cover: None,
+                artist: None,
+                artists: None,
+                number_of_tracks: Some(1),
+                number_of_volumes: Some(1),
+                copyright: None,
+                upc: None,
+                label: label.map(str::to_string),
+                album_type: None,
+                tracks: None,
+            }),
+            media_metadata: None,
+            bpm: None,
+            copyright: None,
+            explicit: None,
+        }
+    }
+
+    /// The regression from #645: with MusicBrainz disabled, the album label is
+    /// the only source for the FLAC `LABEL`, so it must survive the origin
+    /// metadata and enrichment.
+    #[tokio::test]
+    async fn album_label_reaches_flac_metadata_when_musicbrainz_is_disabled() {
+        let track = track_with_album_label(Some("X"));
+        let origin = tidal_origin_metadata(&track, None);
+
+        let enriched = EnrichmentEngine::new()
+            .resolve_track_metadata_internal(
+                "Fixture Artist",
+                "Fixture Album",
+                &track.title,
+                track.isrc.as_deref(),
+                Some(&origin),
+                false,
+            )
+            .await;
+
+        let mut flac_meta = FlacMetadata::default();
+        if let Some(label) = enriched.label.value() {
+            flac_meta.label = Some(label.to_string());
+        }
+        assert_eq!(flac_meta.label.as_deref(), Some("X"));
+    }
+
+    /// The album endpoint label is used when the track payload omits it.
+    #[test]
+    fn album_endpoint_label_fills_the_origin_metadata() {
+        let track = track_with_album_label(None);
+        let origin = tidal_origin_metadata(&track, Some("Album Endpoint Label".to_string()));
+        assert_eq!(origin.label.as_deref(), Some("Album Endpoint Label"));
     }
 }
