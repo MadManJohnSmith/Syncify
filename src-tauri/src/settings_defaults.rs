@@ -207,6 +207,7 @@ pub const SETTINGS_KV_KEYS: &[&str] = &[
     "dl_generate_lyrics_lrc",
     "dl_generate_cover_art",
     "dl_generate_animated_cover",
+    "dl_embed_animated_cover",
     "dl_generate_booklet",
     "dl_generate_artist_sidecars",
     "dl_allow_downgrade",
