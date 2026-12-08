@@ -85,6 +85,7 @@ async fn test_physical_path_persistence_across_restart_and_execution() {
         generate_lyrics_lrc: true,
         generate_cover_art: true,
         generate_animated_cover: true,
+        embed_animated_cover: false,
         generate_booklet: true,
         generate_artist_sidecars: true,
         library_root: None,

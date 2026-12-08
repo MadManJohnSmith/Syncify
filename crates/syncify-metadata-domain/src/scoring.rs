@@ -214,6 +214,133 @@ mod tests {
     }
 
     #[test]
+    fn all_configurable_fields_present_scores_100() {
+        let weights = ScoringWeights::default();
+        let track = TrackMetadataScoreInput {
+            title: Some("Song Title".to_string()),
+            artist: Some("Great Artist".to_string()),
+            album: Some("Great Album".to_string()),
+            isrc: Some("USRC12345678".to_string()),
+            musicbrainz_id: Some("12345678-1234-1234-1234-123456789abc".to_string()),
+            cover_art_url: Some("https://example.com/cover.jpg".to_string()),
+            release_year: Some(2024),
+            genre: Some("Rock".to_string()),
+            file_path: None,
+            is_local: false,
+        };
+        assert_eq!(calculate_metadata_score(&weights, &track), 100);
+    }
+
+    #[test]
+    fn essential_fields_with_zero_weights_scale_to_100_50_0() {
+        let zero = ScoringWeights {
+            weight_album: 0,
+            weight_isrc: 0,
+            weight_mb_id: 0,
+            weight_cover: 0,
+            weight_year: 0,
+            weight_genre: 0,
+        };
+        let both = TrackMetadataScoreInput {
+            title: Some("Song".to_string()),
+            artist: Some("Artist".to_string()),
+            ..Default::default()
+        };
+        let title_only = TrackMetadataScoreInput {
+            title: Some("Song".to_string()),
+            ..Default::default()
+        };
+        let artist_only = TrackMetadataScoreInput {
+            artist: Some("Artist".to_string()),
+            ..Default::default()
+        };
+
+        assert_eq!(calculate_metadata_score(&zero, &both), 100);
+        assert_eq!(calculate_metadata_score(&zero, &title_only), 50);
+        assert_eq!(calculate_metadata_score(&zero, &artist_only), 50);
+        assert_eq!(
+            calculate_metadata_score(&zero, &TrackMetadataScoreInput::default()),
+            0
+        );
+
+        // Negative weights are clamped to zero, so this behaves like the zero set.
+        let negative = ScoringWeights {
+            weight_album: -5,
+            weight_isrc: -5,
+            weight_mb_id: -5,
+            weight_cover: -5,
+            weight_year: -5,
+            weight_genre: -5,
+        };
+        assert_eq!(calculate_metadata_score(&negative, &both), 100);
+    }
+
+    #[test]
+    fn blank_year_nonpositive_and_sentinel_fields_earn_nothing() {
+        let weights = ScoringWeights::default();
+        let base = TrackMetadataScoreInput {
+            title: Some("Song".to_string()),
+            artist: Some("Artist".to_string()),
+            ..Default::default()
+        };
+        let base_score = calculate_metadata_score(&weights, &base);
+
+        let ignored = [
+            TrackMetadataScoreInput {
+                album: Some("   ".to_string()),
+                ..base.clone()
+            },
+            TrackMetadataScoreInput {
+                isrc: Some(" \t ".to_string()),
+                ..base.clone()
+            },
+            TrackMetadataScoreInput {
+                cover_art_url: Some("  ".to_string()),
+                ..base.clone()
+            },
+            TrackMetadataScoreInput {
+                genre: Some("".to_string()),
+                ..base.clone()
+            },
+            TrackMetadataScoreInput {
+                release_year: Some(0),
+                ..base.clone()
+            },
+            TrackMetadataScoreInput {
+                release_year: Some(-1),
+                ..base.clone()
+            },
+            TrackMetadataScoreInput {
+                musicbrainz_id: Some("".to_string()),
+                ..base.clone()
+            },
+            TrackMetadataScoreInput {
+                musicbrainz_id: Some("  ".to_string()),
+                ..base.clone()
+            },
+            TrackMetadataScoreInput {
+                musicbrainz_id: Some("NOT_FOUND".to_string()),
+                ..base.clone()
+            },
+            TrackMetadataScoreInput {
+                musicbrainz_id: Some("MISMATCH".to_string()),
+                ..base.clone()
+            },
+            TrackMetadataScoreInput {
+                musicbrainz_id: Some("00000000-0000-0000-0000-000000000000".to_string()),
+                ..base.clone()
+            },
+        ];
+        for track in ignored {
+            assert_eq!(
+                calculate_metadata_score(&weights, &track),
+                base_score,
+                "{track:?}"
+            );
+        }
+    }
+
+    #[test]
     fn test_local_track_parity_with_downloaded_track_sc_03() {
         let weights = ScoringWeights::default();
         let downloaded = TrackMetadataScoreInput {

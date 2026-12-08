@@ -7,6 +7,8 @@ pub mod audio_inspector;
 pub mod breaker;
 // DLX-05 (#46): caché acotada de portada estática con single-flight.
 pub mod cover_art;
+// #623: decisión única de la portada FLAC (estática vs. WebP animado opt-in).
+pub mod cover_embed;
 // D04 (#116): evidencia de entrega por cuenta (granted/denied/stale).
 pub mod entitlements;
 // #459: un fichero por `track_id`; destino y retirada del fichero anterior.

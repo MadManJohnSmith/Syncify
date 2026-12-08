@@ -2667,6 +2667,9 @@ pub struct DownloadSettingsDto {
     pub generate_lyrics_lrc: bool,
     pub generate_cover_art: bool,
     pub generate_animated_cover: bool,
+    /// #623: opt-in embed of the animated WebP as the FLAC CoverFront block.
+    #[serde(default)]
+    pub embed_animated_cover: bool,
     pub generate_booklet: bool,
     pub generate_artist_sidecars: bool,
     #[serde(default)]
@@ -2730,6 +2733,10 @@ pub async fn perform_get_download_settings(
         .get("dl_generate_animated_cover")
         .map(|v| v == "true" || v == "1")
         .unwrap_or(true);
+    let embed_animated_cover = dl_map
+        .get("dl_embed_animated_cover")
+        .map(|v| v == "true" || v == "1")
+        .unwrap_or(false);
     let generate_booklet = dl_map
         .get("dl_generate_booklet")
         .map(|v| v == "true" || v == "1")
@@ -2772,6 +2779,7 @@ pub async fn perform_get_download_settings(
         generate_lyrics_lrc,
         generate_cover_art,
         generate_animated_cover,
+        embed_animated_cover,
         generate_booklet,
         generate_artist_sidecars,
         library_root: Some(effective.library_root),
@@ -2862,6 +2870,10 @@ pub async fn perform_save_download_settings(
             settings.generate_animated_cover.to_string(),
         ),
         (
+            "dl_embed_animated_cover".to_string(),
+            settings.embed_animated_cover.to_string(),
+        ),
+        (
             "dl_generate_booklet".to_string(),
             settings.generate_booklet.to_string(),
         ),
@@ -2929,6 +2941,9 @@ pub struct SidecarSettingsDto {
     pub generate_lyrics_lrc: bool,
     pub generate_cover_art: bool,
     pub generate_animated_cover: bool,
+    /// #623: opt-in embed of the animated WebP as the FLAC CoverFront block.
+    #[serde(default)]
+    pub embed_animated_cover: bool,
     pub generate_booklet: bool,
     pub generate_artist_sidecars: bool,
 }
@@ -2939,16 +2954,18 @@ pub async fn perform_get_sidecar_settings(
     db: &crate::DbPool,
 ) -> Result<SidecarSettingsDto, String> {
     tracing::info!("get_sidecar_settings called");
-    let rows: Vec<(String, String)> =
-        sqlx::query_as("SELECT key, value FROM settings WHERE key LIKE 'dl_generate_%'")
-            .fetch_all(db)
-            .await
-            .unwrap_or_default();
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT key, value FROM settings WHERE key LIKE 'dl_generate_%' OR key = 'dl_embed_animated_cover'",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
 
     let mut dto = SidecarSettingsDto {
         generate_lyrics_lrc: true,
         generate_cover_art: true,
         generate_animated_cover: true,
+        embed_animated_cover: false,
         generate_booklet: true,
         generate_artist_sidecars: true,
     };
@@ -2958,6 +2975,7 @@ pub async fn perform_get_sidecar_settings(
             "dl_generate_lyrics_lrc" => dto.generate_lyrics_lrc = v == "true" || v == "1",
             "dl_generate_cover_art" => dto.generate_cover_art = v == "true" || v == "1",
             "dl_generate_animated_cover" => dto.generate_animated_cover = v == "true" || v == "1",
+            "dl_embed_animated_cover" => dto.embed_animated_cover = v == "true" || v == "1",
             "dl_generate_booklet" => dto.generate_booklet = v == "true" || v == "1",
             "dl_generate_artist_sidecars" => dto.generate_artist_sidecars = v == "true" || v == "1",
             _ => {}
@@ -2987,6 +3005,10 @@ pub async fn perform_update_sidecar_settings(
         (
             "dl_generate_animated_cover",
             settings.generate_animated_cover.to_string(),
+        ),
+        (
+            "dl_embed_animated_cover",
+            settings.embed_animated_cover.to_string(),
         ),
         ("dl_generate_booklet", settings.generate_booklet.to_string()),
         (
@@ -3132,6 +3154,10 @@ pub async fn resolve_effective_download_preferences(
         .get("dl_generate_animated_cover")
         .map(|v| v == "true" || v == "1")
         .unwrap_or(true);
+    let embed_animated_cover = kv_map
+        .get("dl_embed_animated_cover")
+        .map(|v| v == "true" || v == "1")
+        .unwrap_or(false);
     let generate_booklet = kv_map
         .get("dl_generate_booklet")
         .map(|v| v == "true" || v == "1")
@@ -3169,6 +3195,7 @@ pub async fn resolve_effective_download_preferences(
         generate_lyrics_lrc,
         generate_cover_art,
         generate_animated_cover,
+        embed_animated_cover,
         generate_booklet,
         generate_artist_sidecars,
         auto_sync_enabled: sync.auto_sync_enabled,
@@ -3350,6 +3377,10 @@ pub async fn perform_save_effective_download_preferences(
         (
             "dl_generate_animated_cover".to_string(),
             prefs.generate_animated_cover.to_string(),
+        ),
+        (
+            "dl_embed_animated_cover".to_string(),
+            prefs.embed_animated_cover.to_string(),
         ),
         (
             "dl_generate_booklet".to_string(),

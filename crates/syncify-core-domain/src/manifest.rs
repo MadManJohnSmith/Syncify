@@ -102,4 +102,36 @@ impl FavoritesBatchSummary {
 }
 
 #[cfg(test)]
-mod tests {}
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manifest_success_flag_and_summary_mapping() {
+        let success = TrackManifestEntry {
+            download_result: "Success".to_string(),
+            ..Default::default()
+        };
+        assert!(success.is_success());
+        for result in ["Failed", "Skipped", "", "success"] {
+            let entry = TrackManifestEntry {
+                download_result: result.to_string(),
+                ..Default::default()
+            };
+            assert!(!entry.is_success(), "{result:?}");
+        }
+
+        let mut summary = FavoritesBatchSummary::new(4);
+        summary.succeeded = 1;
+        summary.failed = 2;
+        summary.skipped_existing = 1;
+        summary.manifest = vec![success];
+
+        let manifest = summary.to_batch_manifest("2026-01-01T00:00:00Z");
+        assert_eq!(manifest.generated_at, "2026-01-01T00:00:00Z");
+        assert_eq!(manifest.total_requested, 4);
+        assert_eq!(manifest.total_succeeded, 1);
+        assert_eq!(manifest.total_failed, 2);
+        assert_eq!(manifest.total_skipped, 1);
+        assert_eq!(manifest.entries, summary.manifest);
+    }
+}

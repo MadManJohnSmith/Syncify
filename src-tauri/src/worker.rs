@@ -2263,11 +2263,12 @@ impl DownloadWorker {
     async fn resolve_artifact_policy(
         &self,
     ) -> Result<crate::download::progress::ArtifactPolicy, String> {
-        let rows: Vec<(String, String)> =
-            sqlx::query_as("SELECT key, value FROM settings WHERE key LIKE 'dl_generate_%'")
-                .fetch_all(&self.db)
-                .await
-                .map_err(|e| format!("Cannot read artifact settings: {e}"))?;
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT key, value FROM settings WHERE key LIKE 'dl_generate_%' OR key = 'dl_embed_animated_cover'",
+        )
+        .fetch_all(&self.db)
+        .await
+        .map_err(|e| format!("Cannot read artifact settings: {e}"))?;
         let mut policy = crate::download::progress::ArtifactPolicy::default();
         for (key, value) in rows {
             let enabled = value == "true" || value == "1";
@@ -2275,6 +2276,7 @@ impl DownloadWorker {
                 "dl_generate_lyrics_lrc" => policy.lyrics_lrc = enabled,
                 "dl_generate_cover_art" => policy.cover_art = enabled,
                 "dl_generate_animated_cover" => policy.animated_cover = enabled,
+                "dl_embed_animated_cover" => policy.embed_animated_cover = enabled,
                 "dl_generate_booklet" => policy.booklet = enabled,
                 "dl_generate_artist_sidecars" => policy.artist_sidecars = enabled,
                 _ => {}
@@ -4308,6 +4310,10 @@ mod embed_preferences_tests {
                 && defaults.booklet
                 && defaults.artist_sidecars
         );
+        assert!(
+            !defaults.embed_animated_cover,
+            "#623: embedding the animated FLAC cover is opt-in"
+        );
         for key in [
             "dl_generate_lyrics_lrc",
             "dl_generate_cover_art",
@@ -4331,6 +4337,16 @@ mod embed_preferences_tests {
         ] {
             assert!(!disabled.permits_sidecar(name), "{name}");
         }
+
+        sqlx::query("INSERT INTO settings (key, value) VALUES ('dl_embed_animated_cover', 'true')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let opted_in = worker.resolve_artifact_policy().await.unwrap();
+        assert!(
+            opted_in.embed_animated_cover,
+            "#623: dl_embed_animated_cover=true must reach ArtifactPolicy"
+        );
     }
 
     /// La lectura de ajustes alimenta los flags de incrustación de ambos caminos

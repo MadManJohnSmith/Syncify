@@ -21,6 +21,11 @@ pub const MAX_EMBEDDED_PICTURE_BYTES: usize = 800 * 1024;
 /// Hard ceiling for FLAC PICTURE metadata block (1 MB / 1,048,576 bytes).
 pub const HARD_CEILING_PICTURE_BYTES: usize = 1024 * 1024;
 
+/// Opt-in ceiling for an animated WebP CoverFront embedded in FLAC (#623):
+/// 8 MB / 8,388,608 bytes. Only applies when the user enabled
+/// `dl_embed_animated_cover`; the default static cover keeps the 800 KB contract.
+pub const MAX_EMBEDDED_ANIMATED_WEBP_BYTES: usize = 8 * 1024 * 1024;
+
 /// A `std::process::Command` with the shared console-subsystem policy applied.
 /// No local copy of the Windows flag or configuration logic is needed.
 pub fn hidden_std_command<S: AsRef<std::ffi::OsStr>>(program: S) -> std::process::Command {
@@ -89,6 +94,10 @@ pub struct FlacMetadata {
     pub acoustid_fingerprint: Option<String>,
     pub lyrics_lrc: Option<String>,
     pub cover_data: Option<Vec<u8>>,
+    /// #623: opt-in. When true and `cover_data` is a valid animated WebP within
+    /// [`MAX_EMBEDDED_ANIMATED_WEBP_BYTES`], it is embedded verbatim as the
+    /// CoverFront block instead of being converted to a static JPEG.
+    pub embed_animated_cover: bool,
     pub lyrics_source: Option<String>,
     pub cover_source: Option<String>,
     pub audio_source: Option<String>,
@@ -983,7 +992,8 @@ pub fn apply_flac_tags_with_options(
     //    force overwrite/repair if existing picture is corrupt (0x0) or oversized (> 1 MB).
     if let Some(ref cover_bytes) = metadata.cover_data {
         if !cover_bytes.is_empty() {
-            let prepared_pic = prepare_flac_picture(cover_bytes)?;
+            let prepared_pic =
+                prepare_flac_picture_with_options(cover_bytes, metadata.embed_animated_cover)?;
 
             let existing_pic = tag
                 .pictures()
@@ -1000,11 +1010,20 @@ pub fn apply_flac_tags_with_options(
                 })
                 .unwrap_or((0, 0));
 
+            // #623: a valid animated WebP CoverFront gets the opt-in 8 MB ceiling
+            // instead of the 1 MB hard ceiling, so a legitimate animated embed is
+            // never treated as oversized and overwritten by the static fallback.
+            let existing_is_valid_animated_webp = existing_pic
+                .map(|p| is_embedded_animated_webp(&p.data))
+                .unwrap_or(false);
+            let existing_ceiling = if existing_is_valid_animated_webp {
+                MAX_EMBEDDED_ANIMATED_WEBP_BYTES
+            } else {
+                HARD_CEILING_PICTURE_BYTES
+            };
+
             let existing_is_corrupt_or_oversized = existing_pic
-                .map(|p| {
-                    (existing_w == 0 || existing_h == 0)
-                        || p.data.len() > HARD_CEILING_PICTURE_BYTES
-                })
+                .map(|p| (existing_w == 0 || existing_h == 0) || p.data.len() > existing_ceiling)
                 .unwrap_or(false);
 
             let existing_front_type = existing_pic
@@ -1408,6 +1427,61 @@ pub fn prepare_flac_picture(cover_bytes: &[u8]) -> Result<metaflac::block::Pictu
     build_picture_block(final_bytes, final_dims)
 }
 
+/// True when `data` is a structurally valid animated WebP with a real canvas.
+///
+/// Used to decide whether an existing CoverFront block is a legitimate animated
+/// embed (#623) that deserves the 8 MB ceiling and sanitizer preservation
+/// instead of the static 1 MB/800 KB contract.
+pub fn is_embedded_animated_webp(data: &[u8]) -> bool {
+    WebpByteValidator::validate_animated_webp(data)
+        .map(|info| info.is_animated && info.canvas_width > 0 && info.canvas_height > 0)
+        .unwrap_or(false)
+}
+
+/// #623: build a CoverFront PICTURE for FLAC honouring the opt-in animated-cover
+/// setting.
+///
+/// - `embed_animated_cover == true` and a valid animated WebP within
+///   [`MAX_EMBEDDED_ANIMATED_WEBP_BYTES`]: the payload is embedded verbatim as
+///   `image/webp` with the real canvas dimensions.
+/// - otherwise (setting off, not animated, invalid, or above the 8 MB limit):
+///   falls back to [`prepare_flac_picture`], which converts to a bounded JPEG.
+///   An oversized animated cover is logged with `tracing::warn!`.
+pub fn prepare_flac_picture_with_options(
+    cover_bytes: &[u8],
+    embed_animated_cover: bool,
+) -> Result<metaflac::block::Picture, String> {
+    if embed_animated_cover && !cover_bytes.is_empty() {
+        if let Ok(info) = WebpByteValidator::validate_animated_webp(cover_bytes) {
+            if info.is_animated && info.canvas_width > 0 && info.canvas_height > 0 {
+                if cover_bytes.len() > MAX_EMBEDDED_ANIMATED_WEBP_BYTES {
+                    tracing::warn!(
+                        size = cover_bytes.len(),
+                        limit = MAX_EMBEDDED_ANIMATED_WEBP_BYTES,
+                        "Animated WebP cover exceeds the 8 MB embed limit; falling back to static JPEG"
+                    );
+                } else {
+                    let depth = ImageByteValidator::parse_dimensions(cover_bytes)
+                        .map(|dims| dims.depth)
+                        .filter(|depth| *depth > 0)
+                        .unwrap_or(24);
+                    let mut pic = metaflac::block::Picture::new();
+                    pic.picture_type = metaflac::block::PictureType::CoverFront;
+                    pic.mime_type = "image/webp".to_string();
+                    pic.description = "Front Cover".to_string();
+                    pic.width = info.canvas_width;
+                    pic.height = info.canvas_height;
+                    pic.depth = depth;
+                    pic.num_colors = 0;
+                    pic.data = cover_bytes.to_vec();
+                    return Ok(pic);
+                }
+            }
+        }
+    }
+    prepare_flac_picture(cover_bytes)
+}
+
 fn build_picture_block(
     data: Vec<u8>,
     mut dims: ImageDimensions,
@@ -1651,6 +1725,20 @@ pub fn sanitize_flac_pictures_with_recovery(
     let mut sanitized_blocks = Vec::new();
 
     for pic in pictures {
+        // #623: a valid animated WebP CoverFront (real dimensions, <= 8 MB) is the
+        // opt-in embed contract, not a violation. Preserve it verbatim even when the
+        // setting that produced it was later turned off.
+        if pic.picture_type == metaflac::block::PictureType::CoverFront
+            && pic.mime_type.to_lowercase().contains("webp")
+            && pic.width > 0
+            && pic.height > 0
+            && pic.data.len() <= MAX_EMBEDDED_ANIMATED_WEBP_BYTES
+            && is_embedded_animated_webp(&pic.data)
+        {
+            sanitized_blocks.push(pic);
+            continue;
+        }
+
         let is_corrupt_dims = pic.width == 0 || pic.height == 0;
         let is_oversized = pic.data.len() > MAX_EMBEDDED_PICTURE_BYTES;
         let is_webp = pic.mime_type.to_lowercase().contains("webp");
@@ -3309,6 +3397,151 @@ mod tests {
         TestFlacFile { path }
     }
 
+    /// Minimal valid animated WebP container (16x16 canvas) with a chosen ANMF
+    /// payload length, used to exercise the #623 opt-in embed without a decoder.
+    fn animated_webp_with_payload(payload_len: usize) -> Vec<u8> {
+        let mut data = Vec::new();
+        data.extend_from_slice(b"RIFF");
+        data.extend_from_slice(&0u32.to_le_bytes());
+        data.extend_from_slice(b"WEBP");
+        data.extend_from_slice(b"VP8X");
+        data.extend_from_slice(&10u32.to_le_bytes());
+        data.push(0x02); // animation bit
+        data.extend_from_slice(&[0, 0, 0]);
+        data.extend_from_slice(&[0x0F, 0x00, 0x00]); // canvas width 16
+        data.extend_from_slice(&[0x0F, 0x00, 0x00]); // canvas height 16
+        data.extend_from_slice(b"ANMF");
+        data.extend_from_slice(&(payload_len as u32).to_le_bytes());
+        data.resize(data.len() + payload_len, 0u8);
+        data
+    }
+
+    fn tiny_jpeg() -> Vec<u8> {
+        vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x00, 0x00, 0x00]
+    }
+
+    #[test]
+    fn setting_off_keeps_the_static_jpeg_contract() {
+        let pic = prepare_flac_picture_with_options(&tiny_jpeg(), false).unwrap();
+        assert_eq!(pic.mime_type, "image/jpeg");
+        assert!(pic.data.len() <= MAX_EMBEDDED_PICTURE_BYTES);
+
+        let animated = animated_webp_with_payload(3_500_000);
+        match prepare_flac_picture_with_options(&animated, false) {
+            Ok(converted) => {
+                assert_ne!(converted.mime_type, "image/webp");
+                assert!(converted.data.len() <= MAX_EMBEDDED_PICTURE_BYTES);
+            }
+            Err(err) => assert!(
+                err.to_lowercase().contains("ffmpeg"),
+                "animated cover with opt-in off must only fail if ffmpeg is missing: {err}"
+            ),
+        }
+    }
+
+    /// #623: a 3.5 MB animated WebP is embedded verbatim as the single CoverFront
+    /// `image/webp` block with the real canvas dimensions.
+    #[test]
+    fn animated_cover_is_embedded_verbatim_when_opted_in() {
+        let temp_file = create_test_flac_file();
+        let animated = animated_webp_with_payload(3_500_000);
+        let meta = FlacMetadata {
+            title: "Animated".to_string(),
+            artist: "Artist".to_string(),
+            album: "Album".to_string(),
+            cover_data: Some(animated.clone()),
+            embed_animated_cover: true,
+            ..Default::default()
+        };
+        apply_flac_tags(&temp_file.path, &meta).expect("apply_flac_tags failed");
+
+        let tag = metaflac::Tag::read_from_path(&temp_file.path).unwrap();
+        let pics: Vec<_> = tag.pictures().cloned().collect();
+        assert_eq!(pics.len(), 1, "exactly one CoverFront block");
+        assert_eq!(
+            pics[0].picture_type,
+            metaflac::block::PictureType::CoverFront
+        );
+        assert_eq!(pics[0].mime_type, "image/webp");
+        assert_eq!((pics[0].width, pics[0].height), (16, 16));
+        assert_eq!(pics[0].data, animated, "payload must be byte-identical");
+    }
+
+    /// #623: re-tagging with a static cover and the setting OFF preserves an
+    /// already embedded 3.5 MB animated CoverFront (exceeding the legacy 1 MB ceiling).
+    #[test]
+    fn retag_with_static_cover_preserves_the_animated_embed() {
+        let temp_file = create_test_flac_file();
+        let animated = animated_webp_with_payload(3_500_000);
+        apply_flac_tags(
+            &temp_file.path,
+            &FlacMetadata {
+                cover_data: Some(animated.clone()),
+                embed_animated_cover: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        apply_flac_tags(
+            &temp_file.path,
+            &FlacMetadata {
+                cover_data: Some(tiny_jpeg()),
+                embed_animated_cover: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let tag = metaflac::Tag::read_from_path(&temp_file.path).unwrap();
+        let pics: Vec<_> = tag.pictures().cloned().collect();
+        assert_eq!(pics.len(), 1);
+        assert_eq!(pics[0].mime_type, "image/webp");
+        assert_eq!(pics[0].data, animated);
+    }
+
+    /// #623: the sanitizer leaves a valid 3.5 MB animated WebP CoverFront untouched.
+    #[test]
+    fn sanitizer_preserves_a_valid_animated_cover() {
+        let temp_file = create_test_flac_file();
+        let animated = animated_webp_with_payload(3_500_000);
+        apply_flac_tags(
+            &temp_file.path,
+            &FlacMetadata {
+                cover_data: Some(animated.clone()),
+                embed_animated_cover: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let report = sanitize_flac_pictures(&temp_file.path).unwrap();
+        assert!(!report.modified, "valid animated cover is not a violation");
+        let tag = metaflac::Tag::read_from_path(&temp_file.path).unwrap();
+        let pics: Vec<_> = tag.pictures().cloned().collect();
+        assert_eq!(pics.len(), 1);
+        assert_eq!(pics[0].mime_type, "image/webp");
+        assert_eq!(pics[0].data, animated);
+    }
+
+    /// #623: an animated cover above the 8 MB opt-in ceiling is never embedded as
+    /// WebP; it falls back to the static path (or fails only if ffmpeg is absent).
+    #[test]
+    fn oversized_animated_cover_is_never_embedded_as_webp() {
+        let oversized = animated_webp_with_payload(MAX_EMBEDDED_ANIMATED_WEBP_BYTES);
+        assert!(oversized.len() > MAX_EMBEDDED_ANIMATED_WEBP_BYTES);
+        match prepare_flac_picture_with_options(&oversized, true) {
+            Ok(pic) => {
+                assert_ne!(pic.mime_type, "image/webp");
+                assert!(pic.data.len() <= MAX_EMBEDDED_PICTURE_BYTES);
+            }
+            Err(err) => assert!(
+                err.to_lowercase().contains("ffmpeg"),
+                "oversized animated cover must not fail for another reason: {err}"
+            ),
+        }
+    }
+
     #[test]
     fn test_explicit_tag_written_only_when_true() {
         let cases: [(Option<bool>, Option<&str>); 3] =
@@ -3662,6 +3895,109 @@ mod tests {
                 assert_eq!(t.album_artist, Some(expected_album_artist.to_string()));
             }
         }
+    }
+
+    #[test]
+    fn compilation_detection_and_unification_cover_each_trigger() {
+        // Empty input: no compilation, and unification is a no-op.
+        let empty: Vec<FlacMetadata> = Vec::new();
+        assert!(!detect_album_is_compilation(&empty));
+        let mut empty = empty;
+        unify_album_compilation_metadata(&mut empty, None);
+
+        // Explicit compilation flag.
+        let flagged = vec![FlacMetadata {
+            artist: "Solo".to_string(),
+            compilation: Some(true),
+            ..Default::default()
+        }];
+        assert!(detect_album_is_compilation(&flagged));
+
+        // Various-artists album artist.
+        let various = vec![FlacMetadata {
+            artist: "Solo".to_string(),
+            album_artist: Some("Various".to_string()),
+            ..Default::default()
+        }];
+        assert!(detect_album_is_compilation(&various));
+
+        // Release/media type marker.
+        for meta in [
+            FlacMetadata {
+                artist: "Solo".to_string(),
+                release_type: Some("Compilation".to_string()),
+                ..Default::default()
+            },
+            FlacMetadata {
+                artist: "Solo".to_string(),
+                media_type: Some("Soundtrack".to_string()),
+                ..Default::default()
+            },
+        ] {
+            assert!(detect_album_is_compilation(std::slice::from_ref(&meta)));
+        }
+
+        // One distinct artist is not a compilation; two are.
+        let mono = vec![FlacMetadata {
+            artist: "Solo".to_string(),
+            ..Default::default()
+        }];
+        assert!(!detect_album_is_compilation(&mono));
+        let duo = vec![
+            FlacMetadata {
+                artist: "A".to_string(),
+                ..Default::default()
+            },
+            FlacMetadata {
+                artist: "B".to_string(),
+                ..Default::default()
+            },
+        ];
+        assert!(detect_album_is_compilation(&duo));
+
+        // A valid, shared album artist survives even with an explicit override.
+        let mut shared = vec![
+            FlacMetadata {
+                artist: "A".to_string(),
+                album_artist: Some("Shared Compiler".to_string()),
+                ..Default::default()
+            },
+            FlacMetadata {
+                artist: "B".to_string(),
+                album_artist: Some("Shared Compiler".to_string()),
+                ..Default::default()
+            },
+        ];
+        unify_album_compilation_metadata(&mut shared, Some("Override Artist"));
+        for t in &shared {
+            assert_eq!(t.compilation, Some(true));
+            assert_eq!(t.album_artist.as_deref(), Some("Shared Compiler"));
+        }
+
+        // Missing album_artist is filled, and the explicit override wins.
+        let mut missing = vec![
+            FlacMetadata {
+                artist: "X".to_string(),
+                ..Default::default()
+            },
+            FlacMetadata {
+                artist: "Y".to_string(),
+                ..Default::default()
+            },
+        ];
+        unify_album_compilation_metadata(&mut missing, Some("Various Artists"));
+        for t in &missing {
+            assert_eq!(t.album_artist.as_deref(), Some("Various Artists"));
+        }
+
+        // Mono-artist albums inherit the common artist when album_artist is absent.
+        let mut mono = vec![FlacMetadata {
+            artist: "Solo".to_string(),
+            ..Default::default()
+        }];
+        unify_album_compilation_metadata(&mut mono, None);
+        assert_eq!(mono[0].album_artist.as_deref(), Some("Solo"));
+        assert_ne!(mono[0].compilation, Some(true));
     }
 
     #[test]

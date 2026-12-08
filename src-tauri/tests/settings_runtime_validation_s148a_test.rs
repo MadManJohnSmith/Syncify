@@ -257,6 +257,7 @@ async fn test_runtime_validation_suite_s148a() {
         generate_lyrics_lrc: true,
         generate_cover_art: true,
         generate_animated_cover: true,
+        embed_animated_cover: false,
         generate_booklet: false,
         generate_artist_sidecars: true,
         auto_sync_enabled: true,

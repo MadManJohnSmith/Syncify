@@ -265,13 +265,23 @@
     <!-- Output flags are persisted as dl_generate_* settings used by the download worker. -->
     <section class="space-y-4" data-testid="sidecar-settings">
       <h3 class="text-lg font-semibold text-gray-900 dark:text-white">Download sidecars</h3>
-      <p class="text-xs text-text-secondary">Controls new output only; disabling a sidecar does not delete existing files. Animated artwork is a separate sidecar, not an animated FLAC cover embed.</p>
+      <p class="text-xs text-text-secondary">Controls new output only; disabling a sidecar does not delete existing files. Animated artwork is saved as a sidecar by default; embedding it as the FLAC front cover is opt-in and limited to 8 MB.</p>
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <label v-for="flag in sidecarFlags" :key="flag.key" class="flex items-center gap-3 p-3 rounded-lg bg-surface border border-line text-sm text-ink">
           <input type="checkbox" :data-testid="`sidecar-${flag.key}`" :checked="sidecars[flag.key]" @change="toggleSidecar(flag.key, $event)" />
           {{ flag.label }}
         </label>
       </div>
+      <label class="flex items-center gap-3 p-3 rounded-lg bg-surface border border-line text-sm text-ink" :class="{ 'opacity-50': !sidecars.dl_generate_animated_cover }">
+        <input
+          type="checkbox"
+          data-testid="sidecar-dl_embed_animated_cover"
+          :checked="embedAnimatedCover"
+          :disabled="!sidecars.dl_generate_animated_cover"
+          @change="toggleEmbedAnimatedCover"
+        />
+        Embed animated cover in FLAC (animated WebP, up to 8 MB)
+      </label>
       <button type="button" class="px-3 py-2 rounded-lg bg-accent text-on-accent text-sm" @click="applySymfoniumSidecars">Use Symfonium sidecar preset</button>
       <p v-if="sidecarError" role="alert" class="text-sm text-red-500">{{ sidecarError }}</p>
     </section>
@@ -457,6 +467,20 @@ const sidecars = ref<Record<SidecarKey, boolean>>({
   dl_generate_artist_sidecars: true,
 })
 const sidecarError = ref<string | null>(null)
+// #623: opt-in, independent of the sidecar preset; disabled until the animated
+// cover sidecar is enabled.
+const embedAnimatedCover = ref(false)
+async function toggleEmbedAnimatedCover(event: Event) {
+  const checked = (event.target as HTMLInputElement).checked
+  sidecarError.value = null
+  try {
+    await settingsApi.saveSetting('dl_embed_animated_cover', String(checked))
+    embedAnimatedCover.value = checked
+  } catch (error) {
+    (event.target as HTMLInputElement).checked = embedAnimatedCover.value
+    sidecarError.value = `Could not save animated cover embed setting: ${String(error)}`
+  }
+}
 async function applySymfoniumSidecars() {
   sidecarError.value = null
   try {
@@ -715,11 +739,12 @@ onMounted(async () => {
       selectedGlobalFormat.value = qobuzPref.preferred_format || 'flac'
     }
 
-    const sidecarKv = await settingsApi.getSettingsByKeys(sidecarFlags.map(flag => flag.key))
+    const sidecarKv = await settingsApi.getSettingsByKeys([...sidecarFlags.map(flag => flag.key), 'dl_embed_animated_cover'])
     for (const flag of sidecarFlags) {
       const value = sidecarKv[flag.key]
       if (value !== undefined) sidecars.value[flag.key] = value === 'true' || value === '1'
     }
+    embedAnimatedCover.value = sidecarKv.dl_embed_animated_cover === 'true' || sidecarKv.dl_embed_animated_cover === '1'
 
     // BPM-02: Load analyze BPM on download setting
     const bpmKv = await settingsApi.getSettingsByKeys(['dl_analyze_bpm_on_download']).catch(() => ({} as Record<string, string>))

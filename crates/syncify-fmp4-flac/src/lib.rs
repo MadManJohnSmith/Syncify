@@ -474,6 +474,48 @@ mod tests {
         assert!((info.duration_secs() - 223.6).abs() < 0.01);
     }
 
+    fn init_with_dfla(dfla: &[u8]) -> Vec<u8> {
+        let mut entry = Vec::new();
+        entry.extend_from_slice(&[0u8; 6]); // reserved
+        entry.extend_from_slice(&[0u8, 1u8]); // data_reference_index
+        entry.extend_from_slice(&boxed(b"dfLa", dfla).unwrap());
+
+        let mut stsd = Vec::new();
+        stsd.extend_from_slice(&0u32.to_be_bytes());
+        stsd.extend_from_slice(&1u32.to_be_bytes());
+        stsd.extend_from_slice(&boxed(b"fLaC", &entry).unwrap());
+
+        let stbl = boxed(b"stbl", &boxed(b"stsd", &stsd).unwrap()).unwrap();
+        let minf = boxed(b"minf", &stbl).unwrap();
+        let mdia = boxed(b"mdia", &minf).unwrap();
+        let trak = boxed(b"trak", &mdia).unwrap();
+        let moov = boxed(b"moov", &trak).unwrap();
+        let mut init = boxed(b"ftyp", b"isom\0\0\0\0isom").unwrap();
+        init.extend_from_slice(&moov);
+        init
+    }
+
+    #[test]
+    fn read_init_skips_metadata_blocks_with_multibyte_lengths() {
+        let si = stream_info_bytes(48_000, 2, 16, 1000);
+        // One non-STREAMINFO block before it, with a length that exercises each
+        // of the three length bytes.
+        for padding_len in [1usize, 0x100, 0x1_0000] {
+            let mut dfla = Vec::new();
+            dfla.extend_from_slice(&0u32.to_be_bytes()); // version/flags
+            dfla.push(0x01); // PADDING, not the last block
+            dfla.extend_from_slice(&(padding_len as u32).to_be_bytes()[1..]);
+            dfla.extend_from_slice(&vec![0u8; padding_len]);
+            dfla.push(0x80); // last block + STREAMINFO
+            dfla.extend_from_slice(&[0x00, 0x00, 34]);
+            dfla.extend_from_slice(&si);
+
+            let info = read_init(&init_with_dfla(&dfla))
+                .unwrap_or_else(|e| panic!("padding {padding_len}: {e}"));
+            assert_eq!(info.sample_rate, 48_000, "padding {padding_len}");
+        }
+    }
+
     #[test]
     fn rejects_aac_and_encrypted_manifests() {
         assert!(matches!(

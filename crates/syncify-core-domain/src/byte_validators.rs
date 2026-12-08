@@ -765,4 +765,27 @@ mod tests {
             res
         );
     }
+
+    #[test]
+    fn test_validate_animated_webp_requires_the_animation_flag() {
+        let mut data = animated_webp_header();
+        data[20] = 0x00; // no animation bit
+        assert!(matches!(
+            WebpByteValidator::validate_animated_webp(&data),
+            Err(WebpValidationError::AnimationBitNotSet)
+        ));
+    }
+
+    #[test]
+    fn test_validate_animated_webp_reads_the_full_24_bit_canvas() {
+        let mut data = animated_webp_header();
+        data[24..27].copy_from_slice(&[0x34, 0x12, 0x00]); // width - 1 = 0x1234
+        data[27..30].copy_from_slice(&[0x78, 0x56, 0x00]); // height - 1 = 0x5678
+        data.extend_from_slice(b"ANMF");
+        data.extend_from_slice(&0u32.to_le_bytes());
+
+        let info = WebpByteValidator::validate_animated_webp(&data).expect("valid animated WebP");
+        assert_eq!(info.canvas_width, 0x1234 + 1);
+        assert_eq!(info.canvas_height, 0x5678 + 1);
+    }
 }

@@ -13,9 +13,11 @@ use std::sync::Arc;
 use syncify_core_domain::{FolderFileTemplateConfig, LibraryLayout, TrackLayoutContext};
 use syncify_tauri_lib::commands::{
     perform_clear_download_history, perform_force_redownload_tracks, perform_get_download_settings,
-    perform_get_service_preferred_accounts, perform_reset_download_history,
-    perform_save_download_settings, perform_save_setting, perform_set_max_concurrent_downloads,
-    perform_set_service_preferred_account, resolve_effective_download_paths, DownloadSettingsDto,
+    perform_get_service_preferred_accounts, perform_get_sidecar_settings,
+    perform_reset_download_history, perform_save_download_settings, perform_save_setting,
+    perform_set_max_concurrent_downloads, perform_set_service_preferred_account,
+    perform_update_sidecar_settings, resolve_effective_download_paths, DownloadSettingsDto,
+    SidecarSettingsDto,
 };
 use syncify_tauri_lib::enrichment_worker::EnrichmentWorkerState;
 use syncify_tauri_lib::worker::DownloadWorkerState;
@@ -76,6 +78,10 @@ async fn test_download_settings_roundtrip_and_worker_synchronization() {
     // SB01 (#199): el DTO muestra la superficie canónica (sync_settings,
     // semilla 3), no el estado vivo del worker (2).
     assert_eq!(initial_settings.max_concurrent_downloads, 3);
+    assert!(
+        !initial_settings.embed_animated_cover,
+        "#623: embedding the animated FLAC cover is off by default"
+    );
 
     // Update settings with custom configuration
     let new_custom_path = format!("{}/CustomMusicLibrary", base_path);
@@ -95,6 +101,7 @@ async fn test_download_settings_roundtrip_and_worker_synchronization() {
         generate_lyrics_lrc: true,
         generate_cover_art: true,
         generate_animated_cover: false,
+        embed_animated_cover: true,
         generate_booklet: false,
         generate_artist_sidecars: true,
         library_root: None,
@@ -127,6 +134,10 @@ async fn test_download_settings_roundtrip_and_worker_synchronization() {
     assert_eq!(saved_settings.fallback_action, "skip");
     // #197 (SB02): auto_download_favorites fuera del DTO de descargas.
     assert_eq!(saved_settings.generate_animated_cover, false);
+    assert!(
+        saved_settings.embed_animated_cover,
+        "#623: the opt-in embed flag round-trips"
+    );
     assert_eq!(saved_settings.generate_booklet, false);
 
     // 3. Verify SQLite tables persistence directly
@@ -365,6 +376,7 @@ async fn test_configured_download_path_respected_in_library_layout() {
         generate_lyrics_lrc: true,
         generate_cover_art: true,
         generate_animated_cover: true,
+        embed_animated_cover: false,
         generate_booklet: true,
         generate_artist_sidecars: true,
         library_root: None,
@@ -501,6 +513,7 @@ async fn test_save_download_settings_leaves_a_single_trace() {
         generate_lyrics_lrc: true,
         generate_cover_art: true,
         generate_animated_cover: false,
+        embed_animated_cover: false,
         generate_booklet: false,
         generate_artist_sidecars: true,
         library_root: None,
@@ -662,5 +675,37 @@ async fn test_resolve_effective_download_paths_respects_temp_dir_configuration()
     assert_eq!(
         eff_canonical_fallback.staging_root,
         expected_default_staging
+    );
+}
+
+#[tokio::test]
+async fn test_sidecar_settings_embed_animated_cover_defaults_false_and_roundtrips() {
+    let (_state, pool, _temp_dir) = setup_test_app_state(2).await;
+
+    let initial = perform_get_sidecar_settings(&pool).await.unwrap();
+    assert!(initial.generate_animated_cover);
+    assert!(
+        !initial.embed_animated_cover,
+        "#623: SidecarSettingsDto embed_animated_cover must default to false"
+    );
+
+    let updated = perform_update_sidecar_settings(
+        &pool,
+        SidecarSettingsDto {
+            embed_animated_cover: true,
+            ..initial
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        updated.embed_animated_cover,
+        "#623: perform_update_sidecar_settings must persist and return dl_embed_animated_cover=true"
+    );
+
+    let reloaded = perform_get_sidecar_settings(&pool).await.unwrap();
+    assert!(
+        reloaded.embed_animated_cover,
+        "#623: perform_get_sidecar_settings must read dl_embed_animated_cover from SQLite"
     );
 }

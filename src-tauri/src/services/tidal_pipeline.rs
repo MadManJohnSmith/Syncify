@@ -2013,6 +2013,7 @@ where
         }
 
         // Attempt Apple Music Animated Cover resolution for motion artwork
+        let mut animated_cover_bytes: Option<Vec<u8>> = None;
         match resolve_and_download_animated_cover(
             http_client,
             &artist_name,
@@ -2032,22 +2033,12 @@ where
                             h = info.canvas_height,
                             "[Pipeline §6a] ✓ Validated animated WebP"
                         );
-                        // Preserve animated artwork in sidecar (cover.webp / cover.animated.webp).
-                        // For FLAC embedded PICTURE block, prefer static JPEG with real dimensions and bounded size.
-                        if let Some(jpeg_bytes) = raw_jpeg_bytes {
-                            flac_meta.cover_data = Some(jpeg_bytes);
-                            flac_meta.cover_source = Some("Tidal Cover Art".to_string());
-                        } else {
-                            flac_meta.cover_data = Some(webp_bytes);
-                            flac_meta.cover_source = Some("Apple Music Animated Cover".to_string());
-                        }
+                        // #623: keep the animated bytes for the shared cover decision;
+                        // the sidecar is still preserved separately.
+                        animated_cover_bytes = Some(webp_bytes);
                         cover_result_str = "StaticAndAnimated".to_string();
                     } else {
                         warn!("[Pipeline §6a] Animated WebP failed structural validation (falling back to static JPEG)");
-                        if let Some(jpeg_bytes) = raw_jpeg_bytes {
-                            flac_meta.cover_data = Some(jpeg_bytes);
-                            flac_meta.cover_source = Some("Tidal Cover Art".to_string());
-                        }
                     }
                 }
             }
@@ -2056,26 +2047,43 @@ where
                     "[Pipeline §6a] No motion cover art available on Apple Music for '{} - {}'",
                     artist_name, album_title
                 );
-                if let Some(jpeg_bytes) = raw_jpeg_bytes {
-                    flac_meta.cover_data = Some(jpeg_bytes);
-                    flac_meta.cover_source = Some("Tidal Cover Art".to_string());
-                }
             }
             AnimatedCoverStatus::SourceUnavailable(reason) => {
                 warn!(reason = %reason, "[Pipeline §6a] Animated cover source unavailable (falling back to static JPEG)");
-                if let Some(jpeg_bytes) = raw_jpeg_bytes {
-                    flac_meta.cover_data = Some(jpeg_bytes);
-                    flac_meta.cover_source = Some("Tidal Cover Art".to_string());
-                }
             }
             AnimatedCoverStatus::Failed(e) => {
                 warn!(error = %e, "[Pipeline §6a] Animated cover processing failed (falling back to static JPEG)");
-                if let Some(jpeg_bytes) = raw_jpeg_bytes {
-                    flac_meta.cover_data = Some(jpeg_bytes);
-                    flac_meta.cover_source = Some("Tidal Cover Art".to_string());
-                }
             }
         }
+
+        // #623: one shared decision for the FLAC CoverFront payload.
+        // Embedding the animated WebP depends on `dl_generate_animated_cover` being enabled.
+        let cover_kv: Vec<(String, String)> = sqlx::query_as(
+            "SELECT key, value FROM settings WHERE key IN ('dl_generate_animated_cover', 'dl_embed_animated_cover')",
+        )
+        .fetch_all(db)
+        .await
+        .unwrap_or_default();
+        let mut generate_animated_cover = true;
+        let mut embed_animated_cover = false;
+        for (key, value) in cover_kv {
+            let enabled = value == "true" || value == "1";
+            match key.as_str() {
+                "dl_generate_animated_cover" => generate_animated_cover = enabled,
+                "dl_embed_animated_cover" => embed_animated_cover = enabled,
+                _ => {}
+            }
+        }
+        let selected_cover = crate::download::cover_embed::select_flac_cover(
+            raw_jpeg_bytes.as_deref(),
+            animated_cover_bytes.as_deref(),
+            generate_animated_cover && embed_animated_cover,
+            "Tidal Cover Art",
+            "Apple Music Animated Cover",
+        );
+        flac_meta.cover_data = selected_cover.cover_data;
+        flac_meta.embed_animated_cover = selected_cover.embed_animated_cover;
+        flac_meta.cover_source = selected_cover.cover_source;
 
         on_prog_arc(
             PipelineProgressEvent::new(target, "tidal", PipelineStepStatus::CoverApplied)

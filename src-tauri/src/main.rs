@@ -286,6 +286,24 @@ fn main() {
 
             let db_pool = match rt.block_on(db::init_db(&init_handle)) {
                 Ok(pool) => pool,
+                Err(error) if db::is_disk_full_error(&error) => {
+                    // #559: con el disco lleno SQLite no puede activar WAL ni
+                    // escribir. Se avisa con la causa y la ruta, y se sale limpio
+                    // sin tocar la BD, en vez de dejar que el `Err` del setup
+                    // termine en un panic de Tauri sin explicación.
+                    let db_path = rt.block_on(db::get_db_path(&init_handle));
+                    tracing::error!(
+                        db = %db_path.display(),
+                        %error,
+                        "No hay espacio en disco para abrir la base de datos; se avisa y se sale"
+                    );
+                    eprintln!(
+                        "Syncify: no hay espacio en disco para abrir la base de datos: {}",
+                        db_path.display()
+                    );
+                    db::show_disk_full_error_dialog(&db_path);
+                    std::process::exit(0);
+                }
                 Err(error) if db::is_corruption_error(&error) => {
                     // #559: la comprobación previa no lo vio (carrera con otro
                     // proceso, fichero cambiado entre medias). Se pregunta aquí
