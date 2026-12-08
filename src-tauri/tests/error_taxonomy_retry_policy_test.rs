@@ -7,7 +7,6 @@
 //! 2. `commands::queue::perform_retry_queue_item` / `perform_retry_all_failed` — ManualRetry:
 //!    reencola cualquier fila failed, sin filtro de clase ni tope de intentos (ADR-0022).
 
-use sqlx::sqlite::SqlitePoolOptions;
 use syncify_core_domain::errors::ErrorTaxonomy;
 use syncify_tauri_lib::commands::queue::{perform_retry_all_failed, perform_retry_queue_item};
 use syncify_tauri_lib::download::qobuz::classify_qobuz_http_failure;
@@ -72,15 +71,7 @@ fn qobuz_http_failures_drive_the_retry_decision_from_the_taxonomy() {
 }
 
 async fn queue_db() -> sqlx::SqlitePool {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("sqlite");
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("migrations");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
     pool
 }
 

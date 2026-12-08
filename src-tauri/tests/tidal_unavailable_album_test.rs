@@ -1,4 +1,3 @@
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 use syncify_tauri_lib::crypto;
 use syncify_tauri_lib::services::tidal::{
@@ -9,16 +8,7 @@ use syncify_tauri_lib::services::tidal::{
 async fn setup_test_db() -> SqlitePool {
     let _ = crypto::init_keychain_crypto().or_else(|_| crypto::init_crypto([42u8; 32]));
 
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to create in-memory test database");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Failed to apply migrations to test database");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     // Ensure Tidal service exists
     sqlx::query("INSERT OR IGNORE INTO services (id, name) VALUES (3, 'tidal')")

@@ -9,7 +9,6 @@
 //! 6. Accounts marked `credentials_invalid = 1` return `RequiresAuth` error.
 //! 7. Fallback to `TIDAL_ACCESS_TOKEN` only works if user ID is configured/extractable (never hardcoded mock).
 
-use sqlx::sqlite::SqlitePoolOptions;
 use std::sync::{Arc, Mutex};
 use syncify_tauri_lib::commands::{import_service, resolve_tidal_import_credentials};
 use syncify_tauri_lib::crypto;
@@ -77,16 +76,7 @@ async fn spawn_mock_tidal(response_body: String) -> (String, Arc<Mutex<Vec<MockR
 async fn setup_test_db() -> sqlx::SqlitePool {
     let _ = crypto::init_crypto([42u8; 32]);
 
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Failed to run migrations");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     pool
 }

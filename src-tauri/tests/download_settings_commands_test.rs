@@ -8,7 +8,7 @@
 //! 5. Fine-grained `get_sidecar_settings` and `update_sidecar_settings` flags.
 //! 6. Configured download directory resolution in library layout and promotion.
 
-use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
+use sqlx::sqlite::SqlitePool;
 use std::sync::Arc;
 use syncify_core_domain::{FolderFileTemplateConfig, LibraryLayout, TrackLayoutContext};
 use syncify_tauri_lib::commands::{
@@ -26,16 +26,7 @@ use tempfile::TempDir;
 
 /// Helper to create an in-memory test database with full migrations and baseline data
 async fn setup_test_app_state(initial_concurrency: usize) -> (AppState, SqlitePool, TempDir) {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory test DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Migrations must apply cleanly");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     // Baseline services
     sqlx::query("INSERT OR IGNORE INTO services (id, name, supports_download, max_quality) VALUES (1, 'spotify', 0, 'lossy')")
@@ -445,12 +436,7 @@ async fn test_configured_download_path_respected_in_library_layout() {
 
 #[tokio::test]
 async fn test_effective_paths_deterministic_priority_and_compatibility() {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .unwrap();
-    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     // 1. Initial State: folder_settings is blank, settings table has no paths -> OS default
     let eff_default = resolve_effective_download_paths(&pool)

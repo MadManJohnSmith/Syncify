@@ -1,14 +1,14 @@
-use sqlx::{Pool, Sqlite, SqlitePool};
+use sqlx::Pool;
+use sqlx::Sqlite;
 use std::collections::HashMap;
 use syncify_tauri_lib::services::spotify::{
     SpotifyAlbum, SpotifyArtist, SpotifyClient, SpotifyExternalIds, SpotifySavedTrack, SpotifyTrack,
 };
 
 async fn setup_test_db() -> Pool<Sqlite> {
-    let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     // Run all migrations to build exact production schema
-    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
 
     // Seed services and accounts
     sqlx::query("INSERT OR IGNORE INTO services (id, name) VALUES (1, 'spotify')")

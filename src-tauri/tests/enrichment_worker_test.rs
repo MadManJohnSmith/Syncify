@@ -3,23 +3,15 @@
 //! Verifies Migration 0047, atomic progress tracking, rate limiting, error handling,
 //! pause/resume lifecycle and persistence across restarts.
 
-use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
+use sqlx::sqlite::SqlitePool;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use tokio::sync::Notify;
 
 async fn create_test_db() -> SqlitePool {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to create in-memory sqlite pool");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     // Apply all migrations including 0047
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("All migrations through 0047 must apply cleanly");
 
     // Insert sample artist and album
     let artist_id: i64 =

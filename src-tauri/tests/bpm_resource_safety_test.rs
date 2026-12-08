@@ -6,18 +6,11 @@
 //! 3. Clean batch cancellation and resource cleanup.
 //! 4. Concurrency lock enforcing maximum 1 simultaneous analyzer run.
 
-use sqlx::sqlite::SqlitePoolOptions;
 use syncify_tauri_lib::services::tempo_analyzer::TempoAnalyzer;
 
 #[tokio::test]
 async fn test_active_download_pause_test() {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .unwrap();
-
-    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     // Initially no downloads
     let has_downloads_initial = TempoAnalyzer::has_active_downloads(&pool).await.unwrap();

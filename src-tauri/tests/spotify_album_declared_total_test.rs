@@ -6,20 +6,10 @@
 //! `total_tracks` and is recorded in `declared_total_tracks`; the imported count
 //! stays in `local_track_count`.
 
-use sqlx::sqlite::SqlitePoolOptions;
 use syncify_tauri_lib::services::spotify::{SpotifyAlbum, SpotifyClient};
 
 async fn setup_db() -> sqlx::SqlitePool {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory SQLite database");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Failed to run migrations");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     pool
 }

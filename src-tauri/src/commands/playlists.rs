@@ -1,5 +1,6 @@
-#[allow(unused_imports)]
 use super::*;
+#[allow(unused_imports)]
+use sqlx::Row;
 
 // Playlist Commands - submodule of crate::commands
 // Manages playlist CRUD, reordering, and multi-service synchronization
@@ -3495,19 +3496,11 @@ mod playlist_import_parser_tests {
 #[cfg(test)]
 mod playlist_canonical_command_tests {
     use super::*;
-    use sqlx::sqlite::SqlitePoolOptions;
+
     use sqlx::{Pool, Sqlite};
 
     async fn migrated_pool() -> Pool<Sqlite> {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .expect("pool :memory:");
-        sqlx::migrate!("./migrations")
-            .run(&pool)
-            .await
-            .expect("migraciones reales");
+        let pool = crate::db::test_migrated_memory_pool().await;
         pool
     }
 

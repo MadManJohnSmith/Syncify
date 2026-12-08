@@ -7,7 +7,7 @@
 //! 4. Strict rejection and rollback when attempting to save invalid / non-writable download directories.
 //! 5. Dynamic priority resolution in `evaluate_track_preflight` fallback matching based on `service_preferences`.
 
-use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
+use sqlx::sqlite::SqlitePool;
 use std::sync::Arc;
 use syncify_tauri_lib::commands::{
     evaluate_track_preflight, perform_get_effective_download_preferences,
@@ -22,16 +22,7 @@ use tempfile::TempDir;
 
 /// Helper to create an in-memory test database with full migrations and baseline data
 async fn setup_test_app_state(initial_concurrency: usize) -> (AppState, SqlitePool, TempDir) {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory test DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Migrations must apply cleanly");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     // Baseline services
     sqlx::query("INSERT OR IGNORE INTO services (id, name, supports_download, max_quality) VALUES (1, 'spotify', 0, 'lossy')")

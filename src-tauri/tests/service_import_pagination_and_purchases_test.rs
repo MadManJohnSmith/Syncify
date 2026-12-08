@@ -2,7 +2,6 @@
 //! Service import pagination (Apple Music), purchases persistence (Qobuz is_purchased = 1),
 //! and added_at timestamp normalization (no NULL, no 1970 epoch).
 
-use sqlx::sqlite::SqlitePoolOptions;
 use std::sync::{Arc, Mutex};
 use syncify_tauri_lib::crypto;
 use syncify_tauri_lib::services::{AppleMusicClient, QobuzClient};
@@ -14,16 +13,7 @@ static DB_LOCK: Mutex<()> = Mutex::new(());
 async fn setup_test_db() -> sqlx::SqlitePool {
     let _ = crypto::init_crypto([42u8; 32]);
 
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Failed to run migrations");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     pool
 }

@@ -6,20 +6,10 @@
 //! 3. Error classification for 404 / stale sources without auth invalidation
 //! 4. Audio byte validation (fLaC magic header) and tag completeness
 //! 5. Staging lifecycle and clean directory state
-
-use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
+use sqlx::sqlite::SqlitePool;
 
 async fn create_test_db() -> SqlitePool {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory test DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("All migrations must apply cleanly");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     // Insert baseline services
     sqlx::query("INSERT OR IGNORE INTO services (id, name, supports_download, max_quality) VALUES (1, 'spotify', 0, 'lossy')")

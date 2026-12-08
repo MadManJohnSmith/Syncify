@@ -6,22 +6,13 @@
 //! recuento es de solo lectura y el borrado elimina únicamente las filas de
 //! `download_queue`: ni los ficheros del disco ni el ledger `downloads`.
 
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{Pool, Sqlite};
 use syncify_tauri_lib::commands::queue::{
     perform_count_missing_download_files, perform_remove_missing_download_rows,
 };
 
 async fn queue_db() -> Pool<Sqlite> {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("in-memory sqlite");
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("migrations");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
     pool
 }
 

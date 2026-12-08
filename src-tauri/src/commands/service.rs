@@ -1,5 +1,6 @@
-#[allow(unused_imports)]
 use super::*;
+#[allow(unused_imports)]
+use sqlx::Executor;
 
 // Service Commands - submodule of crate::commands
 //
@@ -9650,15 +9651,7 @@ mod sync_orchestrator_characterization {
     }
 
     async fn fixture_pool() -> sqlx::SqlitePool {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .expect("pool SQLite en memoria");
-        sqlx::migrate!("./migrations")
-            .run(&pool)
-            .await
-            .expect("migraciones aplicadas");
+        let pool = crate::db::test_migrated_memory_pool().await;
         pool
     }
 
@@ -9726,15 +9719,7 @@ mod sync_arm_contracts {
     }
 
     async fn fixture_pool() -> sqlx::SqlitePool {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .expect("pool SQLite en memoria");
-        sqlx::migrate!("./migrations")
-            .run(&pool)
-            .await
-            .expect("migraciones aplicadas");
+        let pool = crate::db::test_migrated_memory_pool().await;
         pool
     }
 
@@ -10072,8 +10057,6 @@ mod sync_arm_contracts {
     // lo espeja `spotify_refresh_payload` en `account_refresh.rs`.
     // ═════════════════════════════════════════════════════════════════════
 
-    use sqlx::sqlite::SqlitePoolOptions;
-
     /// Clave falsa del binario de pruebas unitarias (mismo patrón que
     /// `account_profiles.rs` / `download/tidal.rs`): el cifrado global queda
     /// inicializado una vez por proceso y los tests cifran y descifran con la
@@ -10083,12 +10066,7 @@ mod sync_arm_contracts {
     }
 
     async fn characterization_db() -> sqlx::SqlitePool {
-        let db = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!("./migrations").run(&db).await.unwrap();
+        let db = crate::db::test_migrated_memory_pool().await;
         db
     }
 
@@ -10385,15 +10363,7 @@ mod sync_playlist_canonical_wiring {
     use crate::services::playlist_canonical::{canonicalize_playlists, finish_playlist_expansion};
 
     async fn fixture_pool() -> sqlx::SqlitePool {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .expect("pool SQLite en memoria");
-        sqlx::migrate!("./migrations")
-            .run(&pool)
-            .await
-            .expect("migraciones aplicadas");
+        let pool = crate::db::test_migrated_memory_pool().await;
         pool
     }
 

@@ -97,13 +97,14 @@ fn test_sanitization_illegal_chars_and_space_collapse() {
 async fn test_canonical_allocation_and_database_reconciliation() {
     let temp_dir = TempDir::new().unwrap();
     let db_path = temp_dir.path().join("syncify_test_norm.db");
+    syncify_tauri_lib::db::populate_migrated_file_db(&db_path)
+        .await
+        .expect("plantilla de BD migrada");
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
         .connect(&format!("sqlite:{}?mode=rwc", db_path.display()))
         .await
         .unwrap();
-
-    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
 
     let music_root = temp_dir.path().join("Music");
     fs::create_dir_all(&music_root).unwrap();
@@ -225,13 +226,14 @@ async fn test_canonical_allocation_and_database_reconciliation() {
 async fn test_various_artists_orphans_reintegration() {
     let temp_dir = TempDir::new().unwrap();
     let db_path = temp_dir.path().join("syncify_test_va.db");
+    syncify_tauri_lib::db::populate_migrated_file_db(&db_path)
+        .await
+        .expect("plantilla de BD migrada");
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
         .connect(&format!("sqlite:{}?mode=rwc", db_path.display()))
         .await
         .unwrap();
-
-    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
 
     let music_root = temp_dir.path().join("Music");
     fs::create_dir_all(&music_root).unwrap();

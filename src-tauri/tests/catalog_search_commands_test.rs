@@ -18,13 +18,7 @@ use syncify_tauri_lib::services::catalog_search::{
 };
 
 async fn test_db() -> SqlitePool {
-    let pool = SqlitePool::connect("sqlite::memory:")
-        .await
-        .expect("in-memory pool");
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("fresh migrations");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
     pool
 }
 

@@ -137,16 +137,9 @@ async fn test_deduplication_by_isrc_and_service_track_id() {
 
 #[tokio::test]
 async fn test_migration_0044_clean_db_and_reapply_idempotence() {
-    let pool = SqlitePoolOptions::new()
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory test DB");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     // First run on clean DB: all migrations 0001 -> 0044
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Clean migration up to 0044 must succeed");
 
     // Verify favorite_at column and default is_favorite = 0
     let track_id: i64 = sqlx::query_scalar(

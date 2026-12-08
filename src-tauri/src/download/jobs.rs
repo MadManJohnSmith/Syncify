@@ -1264,12 +1264,7 @@ mod tests {
     /// igual que cuenta `estimate`.
     #[tokio::test]
     async fn explicit_track_ids_honour_the_source_filter() {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        let pool = crate::db::test_migrated_memory_pool().await;
         sqlx::query("INSERT INTO tracks (id, title) VALUES (1, 'a'), (2, 'b'), (3, 'c')")
             .execute(&pool)
             .await
@@ -1299,12 +1294,7 @@ mod tests {
 
     #[tokio::test]
     async fn candidate_sql_uses_validated_iddentifiers() {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        let pool = crate::db::test_migrated_memory_pool().await;
         sqlx::query("INSERT INTO tracks (id, title) VALUES (1, 'a'), (2, 'b'), (3, 'c')")
             .execute(&pool)
             .await

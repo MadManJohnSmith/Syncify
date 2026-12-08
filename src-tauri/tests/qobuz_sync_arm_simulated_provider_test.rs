@@ -21,7 +21,6 @@
 //! así que una cadena traducida que se cuele en el payload hace fallar el
 //! test — hay una prueba negativa que lo demuestra sin depender de la red.
 
-use sqlx::sqlite::SqlitePoolOptions;
 use std::sync::{Arc, Mutex};
 use syncify_tauri_lib::commands::{
     perform_sync_service_with_emitter, ImportPreferences, ServiceSyncResult, SyncProgressEmitter,
@@ -110,16 +109,7 @@ fn lock_env() -> std::sync::MutexGuard<'static, ()> {
 async fn setup_test_db() -> sqlx::SqlitePool {
     let _ = crypto::init_crypto([42u8; 32]);
 
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Failed to run migrations");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     pool
 }

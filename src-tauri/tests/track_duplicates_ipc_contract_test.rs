@@ -15,7 +15,6 @@
 
 use std::sync::Arc;
 
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 use syncify_tauri_lib::commands::library_query::{
     query_library, query_library_counts, DuplicatesFilter, LibraryQuery,
@@ -31,15 +30,7 @@ use syncify_tauri_lib::{AppState, EnrichmentWorkerState};
 use tauri::Manager;
 
 async fn migrated_pool() -> SqlitePool {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("conecta SQLite en memoria");
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("migraciones completas");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
     pool
 }
 

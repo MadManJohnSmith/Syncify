@@ -8,23 +8,13 @@
 //! 4. `push_favorite_to_service` (via `perform_push_favorite_sync`) updates canonical `tracks.is_favorite`,
 //!    `library_entries.is_liked`, and the unified `favorites` table atomically.
 
-use sqlx::sqlite::SqlitePoolOptions;
 use syncify_tauri_lib::commands::{
     perform_get_favorites_albums, perform_get_favorites_artists, perform_get_favorites_tracks,
     perform_push_favorite_sync,
 };
 
 async fn create_test_db() -> sqlx::Pool<sqlx::Sqlite> {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory test DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("All migrations must apply cleanly");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     // Baseline services
     sqlx::query("INSERT OR IGNORE INTO services (id, name, supports_download, max_quality) VALUES (1, 'spotify', 0, 'lossy')")

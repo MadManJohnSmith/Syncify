@@ -4,7 +4,6 @@
 //! reintento manual como trabajo real de la cola y `gana_proveedor` como solo
 //! lectura sin control de push.
 
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 use syncify_tauri_lib::commands::{
     get_playlist_push_state_core, retry_playlist_push_core, set_playlist_conflict_mode_core,
@@ -13,15 +12,7 @@ use syncify_tauri_lib::commands::{
 use syncify_tauri_lib::services::playlist_push::{claim_next_push, enqueue_push, mark_push_failed};
 
 async fn migrated_pool() -> SqlitePool {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("pool :memory:");
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("migraciones reales aplicadas");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
     pool
 }
 

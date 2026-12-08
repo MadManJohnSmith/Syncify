@@ -8,7 +8,6 @@
 //! - una playlist se refresca sin barrer la cuenta: se lista, pero solo se
 //!   expande la pedida.
 
-use sqlx::sqlite::SqlitePoolOptions;
 use std::sync::{Arc, Mutex};
 use syncify_tauri_lib::commands::{
     perform_refresh_playlist, perform_sync_account_scope, upsert_playlist_and_source,
@@ -166,15 +165,7 @@ fn lock_env() -> std::sync::MutexGuard<'static, ()> {
 
 async fn setup() -> (sqlx::SqlitePool, i64) {
     let _ = crypto::init_crypto([42u8; 32]);
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("in-memory DB");
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("migrations");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     let service_id: i64 = sqlx::query_scalar("SELECT id FROM services WHERE name = 'qobuz'")
         .fetch_one(&pool)

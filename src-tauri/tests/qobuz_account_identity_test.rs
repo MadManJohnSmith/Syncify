@@ -23,7 +23,6 @@
 //!     son dos filas; el mismo email y distinto `external_user_id` reutiliza la
 //!     fila del usuario estable sin duplicarla.
 
-use sqlx::sqlite::SqlitePoolOptions;
 use syncify_tauri_lib::commands::{
     is_plausible_qobuz_credential_value, login_email, mark_account_credentials_invalid,
     qobuz_plausible_email, sanitize_auth_error_reason, sanitize_visible_display_name,
@@ -132,15 +131,7 @@ async fn silent_relogin_never_demotes_a_known_entitlement() {
 async fn setup_test_db() -> sqlx::SqlitePool {
     let _ = crypto::init_crypto([23u8; 32]);
 
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("in-memory pool");
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("migrations must apply");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
     pool
 }
 

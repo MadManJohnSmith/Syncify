@@ -8,7 +8,6 @@
 //! colección, los contadores de una cuenta no ven los de otra, y una corrida
 //! cerrada sin errores pero con huecos se lee como parcial.
 
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 use syncify_tauri_lib::commands::sync_run::{
     account_coverage, account_sync_status, list_run_collections, SyncRunCollectionCoverage,
@@ -20,16 +19,7 @@ use syncify_tauri_lib::sync::source::SyncScope;
 async fn setup_test_db() -> SqlitePool {
     let _ = crypto::init_crypto([71u8; 32]);
 
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Failed to run migrations");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     pool
 }

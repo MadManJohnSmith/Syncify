@@ -6,10 +6,10 @@
 //! reproducir. Antes del arreglo la fila se borraba al encolar, así que el
 //! fichero quedaba huérfano y la app lo trataba como «no descargado».
 
+use sqlx::sqlite::SqlitePool;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
 use tempfile::TempDir;
 
 use syncify_tauri_lib::commands::perform_force_redownload_tracks;
@@ -19,15 +19,7 @@ use syncify_tauri_lib::worker::{DownloadWorker, DownloadWorkerState};
 use syncify_tauri_lib::AppState;
 
 async fn setup() -> (AppState, SqlitePool, TempDir) {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("in-memory database");
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("migrations");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     let temp_dir = TempDir::new().expect("tempdir");
     sqlx::query("UPDATE folder_settings SET base_folder = ? WHERE id = 1")

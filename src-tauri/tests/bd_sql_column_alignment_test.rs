@@ -12,10 +12,10 @@
 //!
 //! Each test below fails against the broken queries and passes against the real schema.
 
+use sqlx::sqlite::SqlitePool;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
 use tempfile::TempDir;
 
 use syncify_tauri_lib::commands::{
@@ -30,16 +30,7 @@ use syncify_tauri_lib::worker::DownloadWorkerState;
 use syncify_tauri_lib::AppState;
 
 async fn setup_test_db() -> SqlitePool {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory database");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Failed to run migrations");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     pool
 }

@@ -6,7 +6,6 @@
 //! `playlist_tracks` rows and the playlist kept advertising the old number of
 //! songs (the UI shows the persisted counter, PlaylistView.vue:95).
 
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 use std::sync::Arc;
 
@@ -16,16 +15,7 @@ use syncify_tauri_lib::{AppState, EnrichmentWorkerState};
 use tauri::Manager;
 
 async fn setup_test_db() -> SqlitePool {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory database");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Failed to run migrations");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     // The application enables foreign keys on every connection (db.rs) and the
     // ON DELETE CASCADE of playlist_tracks is what removes the relations.

@@ -8,7 +8,7 @@
 //! 5. Durable persistence and recovery of smart playlists and matching playlist_tracks in SQLite.
 //! 6. Handling of empty rules and invalid rule inputs.
 
-use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
+use sqlx::sqlite::SqlitePool;
 use std::time::Instant;
 use syncify_tauri_lib::commands::{
     create_smart_playlist_core, preview_smart_playlist_core, preview_smart_playlist_count_core,
@@ -16,16 +16,7 @@ use syncify_tauri_lib::commands::{
 };
 
 async fn create_test_db() -> SqlitePool {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory test DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("All migrations must apply cleanly");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     // Seed services and accounts
     sqlx::query(

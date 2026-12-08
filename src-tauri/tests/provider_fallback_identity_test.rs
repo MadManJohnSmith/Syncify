@@ -14,22 +14,13 @@
 //! 11. FS-05: Suelo mínimo estricto de 320 kbps (nunca descender por debajo de 320).
 //! 12. FS-05: Fallback bidireccional Tidal -> Qobuz.
 
-use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
+use sqlx::sqlite::SqlitePool;
 use syncify_core_domain::quality::QualityPolicy;
 use syncify_tauri_lib::download::orchestrator::DownloadOrchestrator;
 use syncify_tauri_lib::download::progress::DownloadRequest;
 
 async fn create_test_db() -> SqlitePool {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory test DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("All migrations must apply cleanly");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     // Insert baseline services
     sqlx::query("INSERT OR IGNORE INTO services (id, name, supports_download, max_quality) VALUES (1, 'spotify', 0, 'lossy')")

@@ -1,5 +1,6 @@
-#[allow(unused_imports)]
 use super::*;
+#[allow(unused_imports)]
+use sqlx::Row;
 
 // Library Commands - submodule of crate::commands
 //
@@ -2506,11 +2507,7 @@ mod library_tests {
     use sqlx::SqlitePool;
 
     async fn setup_test_db() -> SqlitePool {
-        let pool = SqlitePool::connect(":memory:").await.unwrap();
-        // Run all migrations
-        if let Err(e) = sqlx::migrate!("./migrations").run(&pool).await {
-            panic!("Migration failed in test: {}", e);
-        }
+        let pool = crate::db::test_migrated_memory_pool().await;
         pool
     }
 

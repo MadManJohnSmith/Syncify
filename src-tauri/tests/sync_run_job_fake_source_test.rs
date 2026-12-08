@@ -6,7 +6,6 @@
 //! desconocida cuando el proveedor no publica total (decisión 5/27) y la poda
 //! del historial a 20 corridas por cuenta (decisión 22).
 
-use sqlx::sqlite::SqlitePoolOptions;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use syncify_tauri_lib::commands::progress::{SyncCallback, SyncProgressEmitter};
@@ -25,16 +24,7 @@ use syncify_tauri_lib::sync::source::{LibrarySource, SourceError, SyncScope};
 async fn setup_test_db() -> sqlx::SqlitePool {
     let _ = crypto::init_crypto([42u8; 32]);
 
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Failed to run migrations");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     pool
 }

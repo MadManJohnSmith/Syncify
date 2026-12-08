@@ -4901,8 +4901,7 @@ mod tests {
     /// vez, sin mover el Track y con el álbum de llegada en la procedencia.
     #[tokio::test]
     async fn ed04b_la_llegada_de_otro_album_se_registra_como_aparicion() {
-        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
-        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        let pool = crate::db::test_migrated_memory_pool().await;
         let servicio = servicio_de_prueba(&pool, "qobuz").await;
         let track = track_de_prueba(&pool, "Lucky").await;
 
@@ -4920,6 +4919,7 @@ mod tests {
             .unwrap();
         }
 
+        drop(conn);
         let items: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM edition_provider_items WHERE service_track_id = 'item-9'",
         )
@@ -4963,8 +4963,7 @@ mod tests {
     /// ED-02a: sin evidencia, el ledger decide y la adopción se cuenta.
     #[tokio::test]
     async fn ed02_sin_evidencia_adopta_el_track_del_ledger() {
-        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
-        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        let pool = crate::db::test_migrated_memory_pool().await;
         let servicio = servicio_de_prueba(&pool, "tidal").await;
         let track = track_de_prueba(&pool, "In Dreams").await;
         ledger_de_prueba(&pool, servicio, "item-1", track).await;
@@ -4981,8 +4980,7 @@ mod tests {
     /// ED-02c: si la evidencia contradice al ledger, no se decide solo.
     #[tokio::test]
     async fn ed02_evidencia_que_contradice_al_ledger_es_conflicto() {
-        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
-        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        let pool = crate::db::test_migrated_memory_pool().await;
         let servicio = servicio_de_prueba(&pool, "qobuz").await;
         let del_ledger = track_de_prueba(&pool, "Lucky").await;
         let de_la_evidencia = track_de_prueba(&pool, "Lucky (otra pista)").await;
@@ -4998,8 +4996,7 @@ mod tests {
 
     #[tokio::test]
     async fn el_relleno_de_isrc_no_pisa_el_de_otra_pista() {
-        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
-        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        let pool = crate::db::test_migrated_memory_pool().await;
 
         let duena: i64 = sqlx::query_scalar(
             "INSERT INTO tracks (title, isrc) VALUES ('Dueña', 'ESABC2600003') RETURNING id",
@@ -5128,8 +5125,7 @@ mod tests {
     async fn el_alta_de_pista_tolera_un_isrc_ya_presente() {
         use sqlx::Row;
 
-        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
-        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        let pool = crate::db::test_migrated_memory_pool().await;
 
         let previa: i64 = sqlx::query_scalar(
             "INSERT INTO tracks (title, isrc) VALUES ('Previa', 'ESABC2600002') RETURNING id",

@@ -405,17 +405,9 @@ async fn test_migration_0082_purges_technical_role_artists_and_preserves_legitim
 
 #[tokio::test]
 async fn test_recurrence_prevention_triggers_reject_technical_role_artists() {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory SQLite database");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     // Run all migrations including 0082
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("All migrations must apply cleanly");
 
     // 1. Reject insertion of artists with technical role prefixes
     let ins_guitar = sqlx::query("INSERT INTO artists (name) VALUES ('Guitar - Paco de Lucia')")
@@ -503,16 +495,7 @@ async fn test_recurrence_prevention_triggers_reject_technical_role_artists() {
 
 #[tokio::test]
 async fn test_qobuz_service_get_or_create_artist_gate() {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory SQLite database");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Migrations must apply cleanly");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     let qobuz_client =
         syncify_tauri_lib::services::QobuzClient::new("test".to_string(), "test".to_string());

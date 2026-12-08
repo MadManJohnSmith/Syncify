@@ -6,7 +6,6 @@
 //! creada con posiciones 0..n-1 y track_count honesto; entradas sin match se
 //! reportan (nunca se inventan pistas).
 
-use sqlx::sqlite::SqlitePoolOptions;
 use syncify_tauri_lib::commands::{
     import_playlist_from_file_core, parse_m3u_content, parse_playlist_file,
 };
@@ -28,15 +27,7 @@ fn read_fixture(name: &str) -> String {
 }
 
 async fn create_test_db() -> sqlx::Pool<sqlx::Sqlite> {
-    let pool = SqlitePoolOptions::new()
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory test DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Migration failed in test");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     pool
 }

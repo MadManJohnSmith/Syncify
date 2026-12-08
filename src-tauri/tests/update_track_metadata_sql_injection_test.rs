@@ -1,4 +1,3 @@
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::Row;
 use std::sync::Arc;
 use syncify_tauri_lib::commands::{update_track_metadata, UpdateTrackMetadata};
@@ -9,16 +8,7 @@ use tauri::Manager;
 
 #[tokio::test]
 async fn test_update_track_metadata_prevents_sql_injection() {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory test DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Migrations must apply cleanly");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     // Insert dummy artist, album, track
     let artist_id: i64 =

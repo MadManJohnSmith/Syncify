@@ -140,6 +140,9 @@ async fn mock_advance_app_with_broken_resolution(
 }
 
 async fn memory_pool() -> sqlx::SqlitePool {
+    // Varias conexiones a la vez (el avance automático abre una pista mientras
+    // la cola sigue escribiendo): necesita un pool de más de una conexión, así
+    // que no usa la plantilla clonada de conexión única.
     let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
     sqlx::migrate!("./migrations").run(&pool).await.unwrap();
     pool

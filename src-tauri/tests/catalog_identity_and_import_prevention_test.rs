@@ -25,16 +25,14 @@ async fn test_provider_numeric_id_never_treated_as_isrc() {
     let db_path = temp_dir.path().join("isrc_prevention.db");
     let db_url = format!("sqlite:{}?mode=rwc", db_path.display());
 
+    syncify_tauri_lib::db::populate_migrated_file_db(&db_path)
+        .await
+        .expect("plantilla de BD migrada");
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
         .connect(&db_url)
         .await
         .expect("Connect to DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Run migrations");
 
     let tidal_numeric_id = "134683067";
     assert!(
@@ -82,16 +80,14 @@ async fn test_source_mapping_exact_canonical_resolution_and_idempotency() {
     let db_path = temp_dir.path().join("source_mapping.db");
     let db_url = format!("sqlite:{}?mode=rwc", db_path.display());
 
+    syncify_tauri_lib::db::populate_migrated_file_db(&db_path)
+        .await
+        .expect("plantilla de BD migrada");
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
         .connect(&db_url)
         .await
         .expect("Connect to DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Run migrations");
 
     let ident = ProviderTrackIdentity {
         service_id: 3,
@@ -152,16 +148,14 @@ async fn test_same_title_distinct_masters_are_not_falsely_merged() {
     let db_path = temp_dir.path().join("distinct_masters.db");
     let db_url = format!("sqlite:{}?mode=rwc", db_path.display());
 
+    syncify_tauri_lib::db::populate_migrated_file_db(&db_path)
+        .await
+        .expect("plantilla de BD migrada");
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
         .connect(&db_url)
         .await
         .expect("Connect to DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Run migrations");
 
     // Master A: Original Album version
     let master_a = ProviderTrackIdentity {
@@ -228,16 +222,14 @@ async fn test_cross_provider_same_isrc_links_to_single_canonical_track() {
     let db_path = temp_dir.path().join("cross_provider_isrc.db");
     let db_url = format!("sqlite:{}?mode=rwc", db_path.display());
 
+    syncify_tauri_lib::db::populate_migrated_file_db(&db_path)
+        .await
+        .expect("plantilla de BD migrada");
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
         .connect(&db_url)
         .await
         .expect("Connect to DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Run migrations");
 
     let shared_isrc = "GBAYE0601477";
 
@@ -332,16 +324,14 @@ async fn test_fresh_import_idempotency_zero_audio_downloads() {
     let db_path = temp_dir.path().join("import_idempotency.db");
     let db_url = format!("sqlite:{}?mode=rwc", db_path.display());
 
+    syncify_tauri_lib::db::populate_migrated_file_db(&db_path)
+        .await
+        .expect("plantilla de BD migrada");
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
         .connect(&db_url)
         .await
         .expect("Connect to DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Run migrations");
 
     let track_data = ProviderTrackIdentity {
         service_id: 1,
@@ -403,16 +393,14 @@ async fn test_apply_catalog_identity_repair_safety_and_backup() {
     let backup_dir = temp_dir.path().join("backups");
     let db_url = format!("sqlite:{}?mode=rwc", db_path.display());
 
+    syncify_tauri_lib::db::populate_migrated_file_db(&db_path)
+        .await
+        .expect("plantilla de BD migrada");
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
         .connect(&db_url)
         .await
         .expect("Connect to DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Run migrations");
 
     // Insert an anomaly: a track with valid track_source but invalid numeric ISRC
     let corrupt_tid: i64 = sqlx::query_scalar(

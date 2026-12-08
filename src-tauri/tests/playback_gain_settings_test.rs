@@ -8,7 +8,7 @@
 //! ReplayGain, límites inclusivos, rechazo de valores fuera de rango por IPC y
 //! degradación segura de filas KV corruptas.
 
-use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
+use sqlx::sqlite::SqlitePool;
 use std::sync::Arc;
 use syncify_player::gain::GainMode;
 use syncify_tauri_lib::commands::settings::{
@@ -21,16 +21,7 @@ use syncify_tauri_lib::worker::DownloadWorkerState;
 use syncify_tauri_lib::AppState;
 
 async fn setup_app_state() -> (AppState, SqlitePool) {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory test DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Migrations must apply cleanly");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     let state = AppState {
         db: pool.clone(),

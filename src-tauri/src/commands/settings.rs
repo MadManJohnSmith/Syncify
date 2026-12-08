@@ -1,5 +1,6 @@
-#[allow(unused_imports)]
 use super::*;
+#[allow(unused_imports)]
+use sqlx::Row;
 
 // Settings Commands - submodule of crate::commands
 //
@@ -3873,15 +3874,7 @@ mod spotify_api_credentials_tests {
     use super::*;
 
     async fn memory_pool() -> sqlx::SqlitePool {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .expect("in-memory pool");
-        sqlx::migrate!("./migrations")
-            .run(&pool)
-            .await
-            .expect("migrations");
+        let pool = crate::db::test_migrated_memory_pool().await;
         pool
     }
 

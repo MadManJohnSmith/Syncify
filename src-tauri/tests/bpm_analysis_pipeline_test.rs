@@ -194,13 +194,7 @@ async fn test_m4a_tmpo_reread_and_payload_hash_invariant() {
 
 #[tokio::test]
 async fn test_manual_precedence_and_database_persistence() {
-    let pool = sqlx::sqlite::SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .unwrap();
-
-    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     // 1. Insert dummy track and download
     let track_id: i64 = sqlx::query_scalar(
@@ -262,13 +256,7 @@ async fn test_manual_precedence_and_database_persistence() {
 
 #[tokio::test]
 async fn test_undownloaded_track_fails_safely_without_analysis() {
-    let pool = sqlx::sqlite::SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .unwrap();
-
-    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     let track_id: i64 = sqlx::query_scalar(
         "INSERT INTO tracks (title, isrc) VALUES ('Cloud Track', 'USXYZ2400002') RETURNING id",
@@ -288,13 +276,7 @@ async fn test_undownloaded_track_fails_safely_without_analysis() {
 
 #[tokio::test]
 async fn test_streaming_metadata_precedence_test() {
-    let pool = sqlx::sqlite::SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .unwrap();
-
-    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     // 1. Insert track with StreamingMetadata BPM 128
     let track_id: i64 = sqlx::query_scalar(

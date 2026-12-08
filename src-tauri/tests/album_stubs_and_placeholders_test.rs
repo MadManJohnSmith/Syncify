@@ -9,20 +9,10 @@
 //! 6. Default library queries (`perform_get_favorites_albums`) exclude stubs unless explicitly requested (`include_stubs = true`).
 //! 7. `upsert_canonical_favorite_album` creates new albums as `is_stub = 1` until tracks are attached.
 
-use sqlx::sqlite::SqlitePoolOptions;
 use syncify_tauri_lib::commands::upsert_canonical_favorite_album;
 
 async fn create_test_db() -> sqlx::Pool<sqlx::Sqlite> {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory test DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("All migrations must apply cleanly including 0078");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     // Baseline services
     sqlx::query("INSERT OR IGNORE INTO services (id, name, supports_download, max_quality) VALUES (1, 'spotify', 0, 'lossy')")

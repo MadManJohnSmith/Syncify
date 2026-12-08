@@ -456,15 +456,9 @@ async fn ensure_catalog_track(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sqlx::sqlite::SqlitePoolOptions;
 
     async fn db() -> DbPool {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        let pool = crate::db::test_migrated_memory_pool().await;
         // 0002 already seeds `qobuz` with id 2 and `supports_download = 1`.
         let qobuz: i64 = sqlx::query_scalar("SELECT id FROM services WHERE name = 'qobuz'")
             .fetch_one(&pool)

@@ -71,13 +71,14 @@ fn create_corrupt_part_file(path: &Path) {
 async fn test_fault_injection_boundary_a_after_journal_creation() {
     let temp = TempDir::new().unwrap();
     let db_path = temp.path().join("fault_a.db");
+    syncify_tauri_lib::db::populate_migrated_file_db(&db_path)
+        .await
+        .expect("plantilla de BD migrada");
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
         .connect(&format!("sqlite:{}?mode=rwc", db_path.display()))
         .await
         .unwrap();
-
-    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
 
     // Boundary A: Crash immediately after creating journal entry (status: started, phase: init)
     let entry = OperationJournalEntry {
@@ -136,13 +137,14 @@ async fn test_fault_injection_boundary_a_after_journal_creation() {
 async fn test_fault_injection_boundary_b_and_c_during_transfer_and_staging() {
     let temp = TempDir::new().unwrap();
     let db_path = temp.path().join("fault_b_c.db");
+    syncify_tauri_lib::db::populate_migrated_file_db(&db_path)
+        .await
+        .expect("plantilla de BD migrada");
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
         .connect(&format!("sqlite:{}?mode=rwc", db_path.display()))
         .await
         .unwrap();
-
-    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
 
     let staging_file = temp.path().join(".staging").join("op-fault-bc.part");
     create_corrupt_part_file(&staging_file);
@@ -227,13 +229,14 @@ async fn test_fault_injection_boundary_b_and_c_during_transfer_and_staging() {
 async fn test_fault_injection_boundary_f_after_tagging_before_promotion() {
     let temp = TempDir::new().unwrap();
     let db_path = temp.path().join("fault_f.db");
+    syncify_tauri_lib::db::populate_migrated_file_db(&db_path)
+        .await
+        .expect("plantilla de BD migrada");
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
         .connect(&format!("sqlite:{}?mode=rwc", db_path.display()))
         .await
         .unwrap();
-
-    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
 
     let staging_file = temp.path().join(".staging").join("op-fault-f.flac");
     create_valid_flac_file(&staging_file);
@@ -314,13 +317,14 @@ async fn test_fault_injection_boundary_f_after_tagging_before_promotion() {
 async fn test_fault_injection_boundary_g_and_h_after_promotion_before_db_commit() {
     let temp = TempDir::new().unwrap();
     let db_path = temp.path().join("fault_g_h.db");
+    syncify_tauri_lib::db::populate_migrated_file_db(&db_path)
+        .await
+        .expect("plantilla de BD migrada");
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
         .connect(&format!("sqlite:{}?mode=rwc", db_path.display()))
         .await
         .unwrap();
-
-    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
 
     // Destination file exists physically
     let dest_file = temp.path().join("Music").join("Promoted Track.flac");
@@ -478,12 +482,14 @@ async fn test_fault_injection_boundaries_are_reconciled_by_type_and_phase() {
     for (index, (name, entry, expected_summary, expected_status)) in cases.into_iter().enumerate() {
         let temp = TempDir::new().unwrap();
         let db_path = temp.path().join(format!("fault_{index}.db"));
+        syncify_tauri_lib::db::populate_migrated_file_db(&db_path)
+            .await
+            .expect("plantilla de BD migrada");
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
             .connect(&format!("sqlite:{}?mode=rwc", db_path.display()))
             .await
             .unwrap();
-        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
 
         let operation_id = entry.operation_id.clone();
         create_operation_journal(&pool, &entry).await.unwrap();
@@ -526,12 +532,14 @@ async fn test_fault_injection_boundaries_are_reconciled_by_type_and_phase() {
 async fn migrated_pool(name: &str) -> (TempDir, sqlx::SqlitePool) {
     let temp = TempDir::new().unwrap();
     let db_path = temp.path().join(name);
+    syncify_tauri_lib::db::populate_migrated_file_db(&db_path)
+        .await
+        .expect("plantilla de BD migrada");
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
         .connect(&format!("sqlite:{}?mode=rwc", db_path.display()))
         .await
         .unwrap();
-    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
     (temp, pool)
 }
 

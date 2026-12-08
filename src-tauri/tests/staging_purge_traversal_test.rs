@@ -8,23 +8,13 @@
 //! 5. Directory paths (including staging root itself) cannot be removed.
 //! 6. Symlink traversal pointing outside staging directory is detected and rejected.
 
-use sqlx::sqlite::SqlitePoolOptions;
 use std::fs;
 use std::path::Path;
 use syncify_tauri_lib::commands::perform_repair_integrity_issues;
 use tempfile::TempDir;
 
 async fn setup_test_db(base_folder: &Path) -> sqlx::SqlitePool {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory test DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Migrations must apply cleanly");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     let base_folder_str = base_folder.to_string_lossy().to_string();
 

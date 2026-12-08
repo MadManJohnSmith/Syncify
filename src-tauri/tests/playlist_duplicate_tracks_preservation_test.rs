@@ -8,7 +8,6 @@
 //! 4. Pagination (offset / limit) works accurately across duplicate occurrences.
 //! 5. Multiple `track_sources` for a duplicate track aggregate cleanly without creating cartesian artifacts.
 
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 use std::sync::Arc;
 use syncify_tauri_lib::{
@@ -21,15 +20,7 @@ use syncify_tauri_lib::{
 use tauri::Manager;
 
 async fn setup_test_db() -> SqlitePool {
-    let pool = SqlitePoolOptions::new()
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory SQLite database");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Migrations must apply cleanly");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     // Insert standard services and a test account for playlist foreign key integrity
     sqlx::query("INSERT OR IGNORE INTO services (id, name) VALUES (1, 'spotify'), (2, 'tidal'), (3, 'qobuz')")

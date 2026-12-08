@@ -11,20 +11,11 @@
 //! 1. Repone el contador tras un borrado en cascada y recompacta las posiciones.
 //! 2. Corrige solo lo que está mal cuando conviven playlists sanas y rotas.
 
-use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
+use sqlx::sqlite::SqlitePool;
 use syncify_tauri_lib::commands::reconcile_playlist_track_counts;
 
 async fn create_test_db() -> SqlitePool {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory test DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("All migrations must apply cleanly");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     sqlx::query(
         "INSERT OR IGNORE INTO services (id, name, supports_download, max_quality) \

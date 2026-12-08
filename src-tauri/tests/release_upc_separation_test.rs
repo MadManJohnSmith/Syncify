@@ -1,17 +1,11 @@
 //! Synthetic same-title, different-UPC release separation during sync.
-use sqlx::sqlite::SqlitePoolOptions;
 use syncify_tauri_lib::services::enrichment::{
     EnrichmentEngine, OriginTrackMetadata, SyncTrackInput,
 };
 
 #[tokio::test]
 async fn distinct_upcs_never_merge_same_titled_albums() {
-    let db = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .unwrap();
-    sqlx::migrate!("./migrations").run(&db).await.unwrap();
+    let db = syncify_tauri_lib::db::test_migrated_memory_pool().await;
     let sid: i64 = sqlx::query_scalar("SELECT id FROM services WHERE name = 'qobuz'")
         .fetch_one(&db)
         .await

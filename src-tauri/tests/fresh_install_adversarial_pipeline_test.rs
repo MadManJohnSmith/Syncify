@@ -13,7 +13,7 @@
 //! 10. M15: HTML entity decoding cleans strings like "SNEAKER KIDS &amp; Eli Noir".
 //! 11. M17/M18: Animated cover processing preserves FLAC front cover PICTURE blocks without injecting WebP frames.
 
-use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
+use sqlx::sqlite::SqlitePool;
 use std::path::Path;
 use syncify_core_domain::metadata::{parse_credits_string, sanitize_artist_name};
 use syncify_core_domain::quality::AudioTier;
@@ -30,16 +30,7 @@ use tempfile::tempdir;
 
 /// Helper to spin up an in-memory test database and run all canonical migrations up to 0064
 async fn setup_fresh_test_db() -> SqlitePool {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory SQLite test DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Canonical migrator must upgrade cleanly from 0001 to 0064");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     // Foreign key check assertion
     let fk_violations: Vec<(String, i64, String, i64)> = sqlx::query_as("PRAGMA foreign_key_check")

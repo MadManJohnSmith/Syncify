@@ -165,16 +165,7 @@ async fn test_sqlite_migration_0080_purge_and_triggers() {
 
 #[tokio::test]
 async fn test_search_and_dashboard_library_hardening() {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory SQLite database");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Migrations must apply cleanly");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     // 1. Seed artists:
     // Artist 1: "Daft Punk" - linked to a track in track_artists

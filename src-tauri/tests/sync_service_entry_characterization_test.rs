@@ -11,7 +11,6 @@
 //! Cada test usa servicios propios: la puerta es global al proceso y los tests
 //! de un mismo binario corren en paralelo.
 
-use sqlx::sqlite::SqlitePoolOptions;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use syncify_tauri_lib::commands::{
@@ -22,15 +21,7 @@ use syncify_tauri_lib::services::concurrency_manager::acquire_service_sync_gate;
 
 async fn setup_test_db() -> sqlx::SqlitePool {
     let _ = crypto::init_crypto([42u8; 32]);
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("in-memory DB");
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("migrations");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
     pool
 }
 

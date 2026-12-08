@@ -15,7 +15,6 @@
 //! No test here touches the network: the refresh probes Apple Music rows,
 //! whose resolver arm answers instantly with "no identity".
 
-use sqlx::sqlite::SqlitePoolOptions;
 use syncify_tauri_lib::commands::{
     apply_provider_identity, identity_needs_refresh, plausible_identity_email,
     upsert_service_account, ProviderIdentity,
@@ -25,16 +24,7 @@ use syncify_tauri_lib::crypto;
 async fn setup_test_db() -> sqlx::SqlitePool {
     let _ = crypto::init_crypto([42u8; 32]);
 
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Failed to run migrations");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     pool
 }

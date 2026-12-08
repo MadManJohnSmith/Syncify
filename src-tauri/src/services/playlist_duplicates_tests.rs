@@ -17,15 +17,7 @@ use crate::services::playlist_canonical::{
 };
 
 async fn migrated_pool() -> Pool<Sqlite> {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("pool :memory:");
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("todas las migraciones reales aplican");
+    let pool = crate::db::test_migrated_memory_pool().await;
     pool
 }
 

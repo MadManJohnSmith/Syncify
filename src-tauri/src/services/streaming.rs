@@ -1902,8 +1902,7 @@ mod tests {
 
     #[tokio::test]
     async fn preferred_streaming_account_is_tried_first() {
-        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
-        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        let pool = crate::db::test_migrated_memory_pool().await;
         let service_id: i64 = sqlx::query_scalar("SELECT id FROM services WHERE name = 'tidal'")
             .fetch_one(&pool)
             .await
@@ -2111,8 +2110,7 @@ mod tests {
 
     #[tokio::test]
     async fn lookup_context_reads_title_artist_duration_and_valid_isrc() {
-        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
-        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        let pool = crate::db::test_migrated_memory_pool().await;
 
         let artist_id: i64 =
             sqlx::query_scalar("INSERT INTO artists (name) VALUES ('Veri Fy') RETURNING id")
@@ -2158,8 +2156,7 @@ mod tests {
 
     #[tokio::test]
     async fn isrc_cascade_is_honest_without_isrc_or_spotify() {
-        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
-        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        let pool = crate::db::test_migrated_memory_pool().await;
         let track_id: i64 =
             sqlx::query_scalar("INSERT INTO tracks (title) VALUES ('Sin ISRC') RETURNING id")
                 .fetch_one(&pool)

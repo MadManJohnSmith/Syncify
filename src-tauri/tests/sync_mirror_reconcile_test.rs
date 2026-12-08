@@ -9,7 +9,6 @@
 
 use std::collections::BTreeSet;
 
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 use syncify_tauri_lib::commands::ImportPreferences;
 use syncify_tauri_lib::crypto;
@@ -26,16 +25,7 @@ use syncify_tauri_lib::sync::source::{FavoritesPage, LibrarySource, SourceError,
 async fn setup_test_db() -> SqlitePool {
     let _ = crypto::init_crypto([43u8; 32]);
 
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("in-memory DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("migraciones reales");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     pool
 }

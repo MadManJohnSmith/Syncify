@@ -10,7 +10,6 @@
 
 use std::path::{Path, PathBuf};
 
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{Pool, Sqlite};
 
 use syncify_tauri_lib::commands::account_profiles::{
@@ -24,15 +23,7 @@ use syncify_tauri_lib::crypto::{encrypt, init_crypto};
 const PASSWORD: &str = r#"{"user_auth_token":"token-de-prueba-a05"}"#;
 
 async fn setup_db() -> Pool<Sqlite> {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("BD en memoria");
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("migraciones completas");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
     pool
 }
 

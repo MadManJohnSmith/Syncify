@@ -9,7 +9,6 @@
 //!
 //! BD `:memory:` y fixtures desechables: nunca la BD personal.
 
-use sqlx::sqlite::SqlitePoolOptions;
 use syncify_tauri_lib::commands::settings::{
     perform_get_service_import_preferences, perform_update_service_sync_settings,
 };
@@ -20,16 +19,7 @@ use syncify_tauri_lib::sync::profile::{
 };
 
 async fn setup_test_db() -> sqlx::SqlitePool {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Failed to run migrations");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     pool
 }

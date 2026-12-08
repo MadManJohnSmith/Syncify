@@ -13,12 +13,7 @@ fn offline_orchestrator() -> DownloadOrchestrator {
 }
 
 async fn fixture() -> SqlitePool {
-    let db = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .unwrap();
-    sqlx::migrate!("./migrations").run(&db).await.unwrap();
+    let db = syncify_tauri_lib::db::test_migrated_memory_pool().await;
     db
 }
 

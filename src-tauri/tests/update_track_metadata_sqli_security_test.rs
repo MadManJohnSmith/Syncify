@@ -1,4 +1,3 @@
-use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::Row;
 use std::sync::Arc;
 use syncify_tauri_lib::commands::{update_track_metadata, UpdateTrackMetadata};
@@ -13,16 +12,7 @@ async fn setup_test_context() -> (
     i64,
     i64,
 ) {
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .expect("Failed to connect to in-memory test DB");
-
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .expect("Migrations must apply cleanly");
+    let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
     // Insert 2 initial artists
     let artist_1: i64 =

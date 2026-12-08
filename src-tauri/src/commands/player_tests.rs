@@ -122,8 +122,7 @@ fn sample_info() -> StreamSourceInfo {
 }
 
 async fn test_db() -> sqlx::SqlitePool {
-    let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
-    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+    let pool = crate::db::test_migrated_memory_pool().await;
     pool
 }
 

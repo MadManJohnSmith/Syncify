@@ -3742,14 +3742,7 @@ mod tests {
     /// the `(service_id, service_track_id)` unique index (migration 0064).
     #[tokio::test]
     async fn rsq03_refresh_upsert_updates_in_place_and_survives_collisions() {
-        use sqlx::sqlite::SqlitePoolOptions;
-
-        let db = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!("./migrations").run(&db).await.unwrap();
+        let db = crate::db::test_migrated_memory_pool().await;
         sqlx::query(
             "INSERT OR IGNORE INTO services (id, name, supports_download, max_quality) VALUES (2, 'qobuz', 1, 'hires')",
         )
@@ -3852,14 +3845,8 @@ mod tests {
     #[tokio::test]
     async fn auth_retry_never_attempts_another_edition_after_a_accounts_are_excluded() {
         use crate::download::ReResolutionTrigger;
-        use sqlx::sqlite::SqlitePoolOptions;
 
-        let db = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!("./migrations").run(&db).await.unwrap();
+        let db = crate::db::test_migrated_memory_pool().await;
         // The current persistent schema permits only one source per (track,
         // service). Shadow that empty table on this one SQLite connection to
         // exercise the resolver's edition boundary without altering migrations.
@@ -4004,13 +3991,7 @@ mod tests {
 
     #[tokio::test]
     async fn auth_re_resolution_selects_same_edition_sibling_without_relaxing_quality() {
-        use sqlx::sqlite::SqlitePoolOptions;
-        let db = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!("./migrations").run(&db).await.unwrap();
+        let db = crate::db::test_migrated_memory_pool().await;
         sqlx::query("INSERT OR IGNORE INTO services (id, name, supports_download, max_quality) VALUES (2, 'qobuz', 1, 'hires'), (3, 'tidal', 1, 'hires')")
             .execute(&db).await.unwrap();
         sqlx::query("INSERT INTO accounts (id, service_id, display_name, email, is_active, credentials_json, credentials_invalid, streaming_entitled) VALUES (11, 2, 'primary', 'primary@test.invalid', 1, 'synthetic', 0, 1), (12, 2, 'sibling', 'sibling@test.invalid', 1, 'synthetic', 0, 1)")
@@ -4222,14 +4203,8 @@ mod tests {
     #[tokio::test]
     async fn entity_lookup_401_on_retry_does_not_advance_to_third_account() {
         use crate::download::ReResolutionTrigger;
-        use sqlx::sqlite::SqlitePoolOptions;
 
-        let db = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!("./migrations").run(&db).await.unwrap();
+        let db = crate::db::test_migrated_memory_pool().await;
         // Service 2 (qobuz) already exists in the migrated schema.
         sqlx::query(
             "INSERT INTO accounts (id, service_id, display_name, email, is_active, credentials_json, credentials_invalid, streaming_entitled) \
@@ -4615,14 +4590,8 @@ mod tests {
     #[tokio::test]
     async fn auth_rejection_then_entity_401_reports_entity_not_requires_auth() {
         use crate::download::ReResolutionTrigger;
-        use sqlx::sqlite::SqlitePoolOptions;
 
-        let db = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!("./migrations").run(&db).await.unwrap();
+        let db = crate::db::test_migrated_memory_pool().await;
         sqlx::query(
             "INSERT INTO accounts (id, service_id, display_name, email, is_active, credentials_json, credentials_invalid, streaming_entitled) \
              VALUES (31, 2, 'one', 'one@test.invalid', 1, 'synthetic', 0, 1), \
@@ -4727,14 +4696,8 @@ mod tests {
     #[tokio::test]
     async fn all_accounts_rejecting_still_reports_requires_auth_exhaustion() {
         use crate::download::ReResolutionTrigger;
-        use sqlx::sqlite::SqlitePoolOptions;
 
-        let db = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!("./migrations").run(&db).await.unwrap();
+        let db = crate::db::test_migrated_memory_pool().await;
         sqlx::query(
             "INSERT INTO accounts (id, service_id, display_name, email, is_active, credentials_json, credentials_invalid, streaming_entitled) \
              VALUES (41, 2, 'one', 'one@test.invalid', 1, 'synthetic', 0, 1), \
@@ -4776,14 +4739,8 @@ mod tests {
     #[tokio::test]
     async fn cancellation_inside_reresolution_is_not_relabelled() {
         use crate::download::ReResolutionTrigger;
-        use sqlx::sqlite::SqlitePoolOptions;
 
-        let db = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!("./migrations").run(&db).await.unwrap();
+        let db = crate::db::test_migrated_memory_pool().await;
         // No accounts: an empty sequence cannot corroborate the trigger.
         let track: i64 = sqlx::query_scalar(
             "INSERT INTO tracks (title) VALUES ('synthetic cancel') RETURNING id",
@@ -4931,12 +4888,7 @@ mod tests {
     }
 
     async fn wiring_db() -> sqlx::SqlitePool {
-        let db = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!("./migrations").run(&db).await.unwrap();
+        let db = crate::db::test_migrated_memory_pool().await;
         crate::crypto::init_crypto([42u8; 32])
             .ok()
             .unwrap_or_default();
