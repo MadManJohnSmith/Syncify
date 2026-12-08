@@ -558,10 +558,10 @@ async fn qobuz_delivery_happy_path_is_offline_and_persists_completion() {
         embed_artwork: true,
         artifact_policy: ArtifactPolicy {
             lyrics_lrc: false,
-            cover_art: true,
             animated_cover: false,
             booklet: false,
             artist_sidecars: false,
+            ..Default::default()
         },
         smart_studio_origin: false,
         allow_fallback: false,
@@ -591,12 +591,9 @@ async fn qobuz_delivery_happy_path_is_offline_and_persists_completion() {
             "falta la petición {expected}: {paths:?}"
         );
     }
+    let checks = mock.signature_checks.lock().expect("signature checks");
     assert!(
-        mock.signature_checks
-            .lock()
-            .expect("signature checks")
-            .iter()
-            .all(|ok| *ok),
+        !checks.is_empty() && checks.iter().all(|ok| *ok),
         "la firma de track/getFileUrl debe verificar"
     );
 
