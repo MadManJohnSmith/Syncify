@@ -4101,4 +4101,125 @@ mod tests {
             "a chatty child must have produced drain counters"
         );
     }
+
+    #[test]
+    fn effective_totals_prefer_the_local_disc_values() {
+        let local = FlacMetadata {
+            track_total: 9,
+            disc_track_total: Some(1),
+            disc_total: 3,
+            total_discs: Some(5),
+            ..Default::default()
+        };
+        assert_eq!(local.effective_track_total(), 1);
+        assert_eq!(local.effective_disc_total(), 5);
+
+        // A zero local value is not a value: fall back to the release totals.
+        let zero_local = FlacMetadata {
+            track_total: 9,
+            disc_track_total: Some(0),
+            disc_total: 3,
+            total_discs: Some(0),
+            ..Default::default()
+        };
+        assert_eq!(zero_local.effective_track_total(), 9);
+        assert_eq!(zero_local.effective_disc_total(), 3);
+
+        let empty = FlacMetadata::default();
+        assert_eq!(empty.effective_track_total(), 0);
+        assert_eq!(empty.effective_disc_total(), 0);
+    }
+
+    #[test]
+    fn is_compilation_matrix() {
+        // An explicit false wins over the release/media type markers...
+        let explicit_false = FlacMetadata {
+            compilation: Some(false),
+            release_type: Some("Compilation".to_string()),
+            media_type: Some("Soundtrack".to_string()),
+            ..Default::default()
+        };
+        assert!(!explicit_false.is_compilation());
+
+        // ...but not over a "Various Artists" album artist.
+        let explicit_false_various = FlacMetadata {
+            compilation: Some(false),
+            album_artist: Some("Various Artists".to_string()),
+            ..Default::default()
+        };
+        assert!(explicit_false_various.is_compilation());
+
+        let release = FlacMetadata {
+            release_type: Some(" compilation ".to_string()),
+            ..Default::default()
+        };
+        assert!(release.is_compilation());
+        let media = FlacMetadata {
+            media_type: Some("Soundtrack".to_string()),
+            ..Default::default()
+        };
+        assert!(media.is_compilation());
+        let explicit_true = FlacMetadata {
+            compilation: Some(true),
+            ..Default::default()
+        };
+        assert!(explicit_true.is_compilation());
+        assert!(!FlacMetadata::default().is_compilation());
+    }
+
+    #[test]
+    fn resolve_flac_artists_dedupes_filters_and_splits() {
+        let provided = vec![
+            "A".to_string(),
+            "a".to_string(),
+            "Unknown".to_string(),
+            " B ".to_string(),
+        ];
+        // Case-insensitive dedupe, trim, and placeholder filtering; the primary
+        // artist is ignored when the discrete list already resolved something.
+        assert_eq!(
+            resolve_flac_artists("ignored", Some(&provided), &[]),
+            vec!["A".to_string(), "B".to_string()]
+        );
+
+        // Falls back to the primary artist, splitting ';' and extracting features.
+        assert_eq!(
+            resolve_flac_artists("X; Y feat. Z", None, &[]),
+            vec!["X".to_string(), "Y".to_string(), "Z".to_string()]
+        );
+
+        // Featured-from-title entries are appended after the primary artist.
+        assert_eq!(
+            resolve_flac_artists("Solo", None, &["Guest".to_string()]),
+            vec!["Solo".to_string(), "Guest".to_string()]
+        );
+
+        // A placeholder primary artist resolves to nothing.
+        assert!(resolve_flac_artists("Unknown", None, &[]).is_empty());
+    }
+
+    #[test]
+    fn cover_payload_extension_matches_container_magic() {
+        assert_eq!(
+            cover_payload_extension(b"RIFF\0\0\0\0WEBPrest"),
+            Some("webp")
+        );
+        assert_eq!(cover_payload_extension(&[0xFF, 0xD8, 0xFF, 0xE0]), Some("jpg"));
+        assert_eq!(
+            cover_payload_extension(b"\x89PNG\r\n\x1a\nxxxx"),
+            Some("png")
+        );
+        assert_eq!(cover_payload_extension(b"GIF89a"), None);
+        assert_eq!(cover_payload_extension(b"RIFF\0\0\0\0WAVE"), None);
+        assert_eq!(cover_payload_extension(&[]), None);
+    }
+
+    #[test]
+    fn unique_salvage_token_is_not_constant() {
+        let a = unique_salvage_token();
+        let b = unique_salvage_token();
+        assert_ne!(a, b, "two salvage runs must never share a temp path");
+        assert_ne!(a, 0);
+        assert_ne!(a, 1);
+    }
 }
