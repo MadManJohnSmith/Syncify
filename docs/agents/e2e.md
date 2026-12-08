@@ -34,8 +34,12 @@ Las pruebas son deterministas: asserts, logs y medidas, sin un modelo en el
 bucle. Un agente las lanza y lee la última línea; solo abre `REPORT.md` y los
 artefactos si algo falló.
 
-CI: `.github/workflows/e2e.yml` corre `smoke` en cada PR que toca código de la
-app y todo cada noche. Sube los artefactos.
+CI: `.github/workflows/e2e.yml` emite `E2E (Linux · Xvfb · sin red)` y
+`E2E (Windows · WebView2)` como checks requeridos en `main` (`strict=true`).
+El job `changed` (`scripts/ci/e2e_scope.py`) corre `smoke` cuando el PR toca
+código de la app o `scripts/e2e/` (todo cada noche y en `push` a `main`), y
+cierra ambos jobs en verde rápido sin compilar cuando el PR no toca esas rutas.
+Sube los artefactos al ejecutar escenarios.
 
 ## Cómo funciona
 
@@ -326,5 +330,6 @@ Si una línea ERROR es la conducta esperada, el escenario la declara en
   - Los escenarios que dependen de Linux lo declaran con `PLATFORMS = {"linux"}`
     y fuera se saltan.
   - El job `windows` de `.github/workflows/e2e.yml` corre como la pata Windows
-    de CI: en main, cada noche y en PRs con base main.
+    de CI (`scripts/ci/e2e_scope.py`): en `main`, cada noche, a mano y en PRs
+    con base `main` (terminando en verde rápido si no hay cambios de app/e2e).
 - **Pendiente**: la prueba nocturna contra servicios reales.

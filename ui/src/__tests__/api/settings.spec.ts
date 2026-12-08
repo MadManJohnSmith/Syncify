@@ -3,7 +3,8 @@
  * Regression tests: get_download_settings tolerates every legacy payload shape.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { getDownloadSettings, deriveStagingRoot, determinePathStatus, getServicePreferredAccounts, setServicePreferredAccount, getCrossfadeSettings, setCrossfadeSettings, clampCrossfadeSeconds, CROSSFADE_MAX_SECONDS, getPlaybackGainSettings, setPlaybackGainSettings, clampPlaybackGainTargetLufs, PLAYBACK_GAIN_TARGET_MIN_LUFS, PLAYBACK_GAIN_TARGET_MAX_LUFS, PLAYBACK_GAIN_TARGET_DEFAULT_LUFS, downloadQualityLabelForCaps } from '@/api/settings';
+import { getDownloadSettings, deriveStagingRoot, determinePathStatus, getEffectiveDownloadPreferences, saveEffectiveDownloadPreferences, getSettingsByKeys, saveSetting, getServicePreferredAccounts, setServicePreferredAccount, getCrossfadeSettings, setCrossfadeSettings, clampCrossfadeSeconds, CROSSFADE_MAX_SECONDS, getPlaybackGainSettings, setPlaybackGainSettings, clampPlaybackGainTargetLufs, PLAYBACK_GAIN_TARGET_MIN_LUFS, PLAYBACK_GAIN_TARGET_MAX_LUFS, PLAYBACK_GAIN_TARGET_DEFAULT_LUFS, downloadQualityLabelForCaps } from '@/api/settings';
+import type { EffectiveDownloadPreferences } from '@/api/types';
 import { invoke } from '@tauri-apps/api/core';
 import { mockInvoke, resetMocks } from '../setup';
 
@@ -81,5 +82,78 @@ describe('download quality label (#606)', () => {
         { args: ['hires', 'inherit'], expected: 'hires' },
     ])('takes the strictest of the global and per-service caps: $args', ({ args, expected }) => {
         expect(downloadQualityLabelForCaps(...args)).toBe(expected);
+    });
+});
+
+describe('animated FLAC cover embed API wrappers (#623)', () => {
+    beforeEach(() => {
+        resetMocks();
+        vi.clearAllMocks();
+    });
+
+    it('routes embedAnimatedCover through effective download preferences and KV wrappers', async () => {
+        const samplePrefs = {
+            downloadPath: '/music',
+            stagingPath: '/music/.staging',
+            pathStatus: 'valid',
+            freeSpaceBytes: 1024,
+            maxQuality: 'hires',
+            preferredFormat: 'flac',
+            fallbackAction: 'try_next',
+            allowDowngrade: true,
+            strictQuality: false,
+            preferredDownloadService: 'qobuz',
+            servicePriorityOrder: ['qobuz'],
+            serviceQualities: [],
+            maxConcurrentDownloads: 2,
+            rateLimitDelayMs: 0,
+            maxRetries: 3,
+            retryDelaySeconds: 5,
+            generateLyricsLrc: true,
+            generateCoverArt: true,
+            generateAnimatedCover: true,
+            embedAnimatedCover: false,
+            generateBooklet: true,
+            generateArtistSidecars: true,
+            autoSyncEnabled: false,
+            syncIntervalValue: 1,
+            syncIntervalUnit: 'hours',
+            syncOnStartup: false,
+            backgroundDownload: false,
+            pauseOnMetered: false,
+            pauseOnLowBattery: false,
+            folderTemplate: '{AlbumArtist}/{Album}',
+            fileTemplate: '{TrackNumber:pad2}. {Title}',
+            artistSeparator: ', ',
+            replaceSpacesWith: null,
+            maxPathLength: 255,
+        } satisfies EffectiveDownloadPreferences;
+
+        mockInvoke((cmd, args) => {
+            if (cmd === 'get_effective_download_preferences') return samplePrefs;
+            if (cmd === 'save_effective_download_preferences') {
+                return (args as { preferences: EffectiveDownloadPreferences }).preferences;
+            }
+            if (cmd === 'get_kv_settings') return { dl_embed_animated_cover: 'true' };
+            return null;
+        });
+
+        const loaded = await getEffectiveDownloadPreferences();
+        expect(loaded.embedAnimatedCover).toBe(false);
+
+        const saved = await saveEffectiveDownloadPreferences({ ...samplePrefs, embedAnimatedCover: true });
+        expect(saved.embedAnimatedCover).toBe(true);
+        expect(invoke).toHaveBeenCalledWith('save_effective_download_preferences', {
+            preferences: expect.objectContaining({ embedAnimatedCover: true }),
+        });
+
+        const kv = await getSettingsByKeys(['dl_embed_animated_cover']);
+        expect(kv.dl_embed_animated_cover).toBe('true');
+
+        await saveSetting('dl_embed_animated_cover', 'true');
+        expect(invoke).toHaveBeenCalledWith('save_setting', {
+            key: 'dl_embed_animated_cover',
+            value: 'true',
+        });
     });
 });
