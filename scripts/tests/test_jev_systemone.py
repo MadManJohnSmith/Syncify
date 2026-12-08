@@ -1,6 +1,7 @@
 """Cliente de Jev (OpenCode System One) sin red: clave, contrato y needs_review."""
 
 import io
+import json
 import os
 import sys
 import unittest
@@ -33,6 +34,29 @@ class JevSystemOneTest(unittest.TestCase):
         self.assertIsNone(jev_systemone.choice({"type": "choice", "choice": "z", "confidence": 1}, allowed))
         self.assertIsNone(jev_systemone.choice({"type": "choice", "choice": "a", "confidence": 0.2}, allowed))
         self.assertIsNone(jev_systemone.choice({"type": "noul", "noul": 0.9}, allowed))
+
+    def test_success_exposes_resolved_model_and_cost(self):
+        payload = json.dumps({
+            "answers": {"q": {"type": "noul", "noul": 0.7}},
+            "model": "jev-1.13-free",
+            "usage": {"cost": 0, "opencode": {"billing_source": "free"}},
+        }).encode("utf-8")
+
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self):
+                return payload
+
+        with mock.patch("urllib.request.urlopen", return_value=Response()):
+            decision = jev_systemone.decide({}, {})
+        self.assertEqual(decision.model, "jev-1.13-free")
+        self.assertEqual(decision.cost, 0)
+        self.assertEqual(decision.billing, "free")
 
 
 if __name__ == "__main__":
