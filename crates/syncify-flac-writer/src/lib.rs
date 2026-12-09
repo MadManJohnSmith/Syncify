@@ -4302,6 +4302,242 @@ mod tests {
         }
     }
 
+    /// A static WebP (no animation bit) with a `width`×`height` canvas and
+    /// exactly `len` bytes; the tail is an unknown RIFF chunk.
+    fn static_webp(width: u32, height: u32, len: usize) -> Vec<u8> {
+        let mut data = Vec::with_capacity(len);
+        data.extend_from_slice(b"RIFF");
+        data.extend_from_slice(&((len - 8) as u32).to_le_bytes());
+        data.extend_from_slice(b"WEBPVP8X");
+        data.extend_from_slice(&10u32.to_le_bytes());
+        data.extend_from_slice(&[0, 0, 0, 0]); // flags (no animation) + reserved
+        data.extend_from_slice(&(width - 1).to_le_bytes()[..3]);
+        data.extend_from_slice(&(height - 1).to_le_bytes()[..3]);
+        data.extend_from_slice(b"JUNK");
+        data.extend_from_slice(&((len - data.len() - 4) as u32).to_le_bytes());
+        data.resize(len, 0);
+        data
+    }
+
+    /// A PNG whose IHDR declares `width`×`height` RGB at 8 bits, padded with
+    /// zeros to exactly `len` bytes: enough for the header readers, not for a
+    /// decoder.
+    fn synthetic_png(width: u32, height: u32, len: usize) -> Vec<u8> {
+        let mut data = b"\x89PNG\r\n\x1a\n".to_vec();
+        data.extend_from_slice(&13u32.to_be_bytes());
+        data.extend_from_slice(b"IHDR");
+        data.extend_from_slice(&width.to_be_bytes());
+        data.extend_from_slice(&height.to_be_bytes());
+        data.extend_from_slice(&[8, 2, 0, 0, 0]);
+        data.resize(len, 0);
+        data
+    }
+
+    /// Writes `data` into the file as its CoverFront block, declaring `size`.
+    fn seed_front_cover(path: &Path, data: &[u8], (width, height): (u32, u32)) {
+        let mut tag = metaflac::Tag::read_from_path(path).unwrap();
+        let mut pic = metaflac::block::Picture::new();
+        pic.picture_type = metaflac::block::PictureType::CoverFront;
+        pic.mime_type = "image/webp".to_string();
+        pic.width = width;
+        pic.height = height;
+        pic.data = data.to_vec();
+        tag.push_block(metaflac::Block::Picture(pic));
+        tag.write_to_path(path).unwrap();
+    }
+
+    fn front_covers(path: &Path) -> Vec<metaflac::block::Picture> {
+        let tag = metaflac::Tag::read_from_path(path).unwrap();
+        tag.pictures()
+            .filter(|p| p.picture_type == metaflac::block::PictureType::CoverFront)
+            .cloned()
+            .collect()
+    }
+
+    /// A real 8×6 lossless WebP, as a provider could serve it.
+    const TINY_WEBP: [u8; 40] = [
+        0x52, 0x49, 0x46, 0x46, 0x20, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38,
+        0x4C, 0x14, 0x00, 0x00, 0x00, 0x2F, 0x07, 0x40, 0x01, 0x00, 0x07, 0x10, 0xF5, 0x8F, 0xFE,
+        0x07, 0x00, 0x82, 0xF0, 0xBF, 0x6D, 0x22, 0xA2, 0xFF, 0x21,
+    ];
+
+    /// The salvage route names the staged payload after its container so ffmpeg
+    /// picks the demuxer from the bytes; anything else is refused.
+    #[test]
+    fn cover_payload_extension_follows_the_container_magic() {
+        let cases: [(&[u8], Option<&str>); 8] = [
+            (b"RIFF\0\0\0\0WEBP", Some("webp")),
+            (b"RIFF\0\0\0\0WAVE", None),
+            (b"riff\0\0\0\0WEBP", None),
+            (b"RIFF", None),
+            (b"\xFF\xD8\xFF", Some("jpg")),
+            (b"\x89PNG\r\n\x1a\n", Some("png")),
+            (b"\x89PNG\r\n\x1a", None),
+            (b"GIF89a\0\0", None),
+        ];
+        for (bytes, expected) in cases {
+            assert_eq!(cover_payload_extension(bytes), expected, "{bytes:?}");
+        }
+    }
+
+    /// Two salvage runs in one process never stage their payloads at one path.
+    #[test]
+    fn salvage_tokens_differ_between_calls() {
+        assert_ne!(unique_salvage_token(), unique_salvage_token());
+    }
+
+    /// Only a structurally valid animated WebP is an animated embed: a static
+    /// WebP, a JPEG or junk stays under the static 1 MiB rules.
+    #[test]
+    fn only_an_animated_container_counts_as_an_animated_embed() {
+        assert!(is_embedded_animated_webp(&animated_webp_with_payload(16)));
+        for not_animated in [static_webp(32, 32, 64), tiny_jpeg(), b"junk".to_vec()] {
+            assert!(!is_embedded_animated_webp(&not_animated));
+        }
+    }
+
+    /// #623: the opt-in ceiling is inclusive (an animated cover of exactly 8 MiB
+    /// is still embedded verbatim) and the block carries the canvas colour depth,
+    /// 32 bits when it has alpha.
+    #[test]
+    fn opted_in_animated_cover_is_embedded_up_to_the_ceiling() {
+        let header_len = animated_webp_with_payload(0).len();
+        let at_limit = animated_webp_with_payload(MAX_EMBEDDED_ANIMATED_WEBP_BYTES - header_len);
+        assert_eq!(at_limit.len(), MAX_EMBEDDED_ANIMATED_WEBP_BYTES);
+        let pic = prepare_flac_picture_with_options(&at_limit, true).unwrap();
+        assert_eq!((pic.mime_type.as_str(), pic.depth), ("image/webp", 24));
+        assert!(pic.data == at_limit, "payload must be byte-identical");
+
+        let mut with_alpha = animated_webp_with_payload(16);
+        with_alpha[20] |= 0x10;
+        let pic = prepare_flac_picture_with_options(&with_alpha, true).unwrap();
+        assert_eq!((pic.mime_type.as_str(), pic.depth), ("image/webp", 32));
+    }
+
+    /// A PNG cover with readable dimensions is embedded byte for byte, without a
+    /// re-encode, up to and including the 800 KiB limit.
+    #[test]
+    fn a_static_cover_within_the_limit_is_embedded_verbatim() {
+        for len in [4096, MAX_EMBEDDED_PICTURE_BYTES] {
+            let png = synthetic_png(640, 480, len);
+            let pic = prepare_flac_picture(&png).unwrap();
+            assert_eq!(
+                (pic.mime_type.as_str(), pic.width, pic.height, pic.depth),
+                ("image/png", 640, 480, 24),
+                "{len} bytes"
+            );
+            assert!(
+                pic.data == png,
+                "{len} bytes: payload must be byte-identical"
+            );
+        }
+    }
+
+    /// A payload that is no image at all is refused with an error, not a panic.
+    #[test]
+    fn a_payload_that_is_not_an_image_is_rejected() {
+        assert!(prepare_flac_picture(b"definitely not an image").is_err());
+    }
+
+    /// Every WebP cover is re-encoded: a static one is embedded as a JPEG of the
+    /// same size, never as `image/webp`.
+    #[test]
+    fn a_static_webp_cover_is_embedded_as_a_jpeg() {
+        let pic = prepare_flac_picture(&TINY_WEBP).expect("ffmpeg converts a static WebP");
+        assert_eq!(
+            (pic.mime_type.as_str(), pic.width, pic.height),
+            ("image/jpeg", 8, 6)
+        );
+        assert!(pic.data.starts_with(b"\xFF\xD8\xFF"));
+    }
+
+    /// D-03: the salvage route turns a decodable payload into a JPEG that fits
+    /// the embedding contract and keeps the real size.
+    #[test]
+    fn salvage_returns_a_jpeg_with_the_real_dimensions() {
+        let jpeg = salvage_cover_to_jpeg(&TINY_WEBP).expect("ffmpeg salvages a WebP");
+        assert!(jpeg.starts_with(b"\xFF\xD8\xFF"));
+        assert_eq!(extract_image_dimensions(&jpeg), (8, 6));
+        assert!(jpeg.len() <= MAX_EMBEDDED_PICTURE_BYTES);
+    }
+
+    /// An existing WebP cover beats an incoming static JPEG up to the 1 MiB hard
+    /// ceiling; past it the block counts as oversized and is replaced.
+    #[test]
+    fn an_existing_webp_cover_is_kept_up_to_the_hard_ceiling() {
+        for (existing_len, kept) in [
+            (HARD_CEILING_PICTURE_BYTES, true),
+            (HARD_CEILING_PICTURE_BYTES + 2, false),
+        ] {
+            let temp_file = create_test_flac_file();
+            let existing = static_webp(32, 32, existing_len);
+            seed_front_cover(&temp_file.path, &existing, (32, 32));
+            let meta = FlacMetadata {
+                cover_data: Some(tiny_jpeg()),
+                ..Default::default()
+            };
+            apply_flac_tags(&temp_file.path, &meta).unwrap();
+
+            let covers = front_covers(&temp_file.path);
+            assert_eq!(covers.len(), 1, "{existing_len} bytes");
+            let expected = if kept { existing } else { tiny_jpeg() };
+            assert!(
+                covers[0].data == expected,
+                "{existing_len} bytes: existing kept = {kept}"
+            );
+        }
+    }
+
+    /// An existing cover whose payload measures zero on one side is as broken as
+    /// a 0×0 one: it is replaced, not preserved.
+    #[test]
+    fn an_existing_cover_measuring_zero_on_one_side_is_replaced() {
+        // A lossy VP8 keyframe header declaring a 0×32 frame.
+        let mut zero_wide = b"RIFF\x16\0\0\0WEBPVP8 \x0A\0\0\0".to_vec();
+        zero_wide.extend_from_slice(&[0x00, 0x00, 0x00, 0x9D, 0x01, 0x2A, 0x00, 0x00, 0x20, 0x00]);
+        assert_eq!(extract_image_dimensions(&zero_wide), (0, 32));
+
+        let temp_file = create_test_flac_file();
+        seed_front_cover(&temp_file.path, &zero_wide, (0, 0));
+        let meta = FlacMetadata {
+            cover_data: Some(tiny_jpeg()),
+            ..Default::default()
+        };
+        apply_flac_tags(&temp_file.path, &meta).unwrap();
+
+        let covers = front_covers(&temp_file.path);
+        assert_eq!(covers.len(), 1);
+        assert_eq!(covers[0].data, tiny_jpeg());
+    }
+
+    /// TASK-131: a picture block that declares 0 on either side gets its real
+    /// size from the payload, whether the retag brings a cover (the animated
+    /// embed is preserved) or none.
+    #[test]
+    fn a_picture_block_missing_a_dimension_is_measured_from_its_payload() {
+        let animated = animated_webp_with_payload(16);
+        for declared in [(0, 0), (16, 0), (0, 16)] {
+            for incoming in [None, Some(tiny_jpeg())] {
+                let case = format!(
+                    "declared {declared:?}, incoming cover {}",
+                    incoming.is_some()
+                );
+                let temp_file = create_test_flac_file();
+                seed_front_cover(&temp_file.path, &animated, declared);
+                let meta = FlacMetadata {
+                    cover_data: incoming,
+                    ..Default::default()
+                };
+                apply_flac_tags(&temp_file.path, &meta).unwrap();
+
+                let covers = front_covers(&temp_file.path);
+                assert_eq!(covers.len(), 1, "{case}");
+                assert!(covers[0].data == animated, "{case}");
+                assert_eq!((covers[0].width, covers[0].height), (16, 16), "{case}");
+            }
+        }
+    }
+
     #[test]
     fn test_read_flac_metadata_roundtrip() {
         let temp_file = create_test_flac_file();
