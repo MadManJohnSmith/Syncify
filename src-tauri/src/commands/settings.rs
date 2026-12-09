@@ -1639,6 +1639,18 @@ pub async fn update_metadata_preferences(
 
 use crate::models::{LyricsConfig, LyricsProviderSetting};
 
+/// The legacy Python bridge only probes legacy provider ids. The Rust engine
+/// catalog (`LYRICS_SOURCE_IDS`) is a separate namespace and its per-source
+/// probe is pending (#185), so those sources must not offer «Test» (#564).
+fn lyrics_provider_test_supported(provider_id: &str) -> bool {
+    !crate::download::lyrics::LYRICS_SOURCE_IDS.contains(&provider_id)
+}
+
+fn with_lyrics_provider_test_support(mut provider: LyricsProviderSetting) -> LyricsProviderSetting {
+    provider.test_supported = lyrics_provider_test_supported(&provider.provider_id);
+    provider
+}
+
 /// Get all lyrics provider settings ordered by priority
 #[tauri::command]
 pub async fn get_lyrics_providers(
@@ -1646,13 +1658,17 @@ pub async fn get_lyrics_providers(
 ) -> Result<Vec<LyricsProviderSetting>, String> {
     tracing::info!("get_lyrics_providers");
 
-    sqlx::query_as::<_, LyricsProviderSetting>(
+    let providers = sqlx::query_as::<_, LyricsProviderSetting>(
         "SELECT id, provider_id, provider_name, enabled, priority, sync_level
          FROM lyrics_provider_settings ORDER BY priority ASC",
     )
     .fetch_all(&state.db)
     .await
-    .map_err(|e| format!("Database error: {}", e))
+    .map_err(|e| format!("Database error: {}", e))?;
+    Ok(providers
+        .into_iter()
+        .map(with_lyrics_provider_test_support)
+        .collect())
 }
 
 /// Update a lyrics provider setting
@@ -1682,14 +1698,15 @@ pub async fn update_lyrics_provider(
     .await
     .map_err(|e| format!("Update error: {}", e))?;
 
-    sqlx::query_as::<_, LyricsProviderSetting>(
+    let provider = sqlx::query_as::<_, LyricsProviderSetting>(
         "SELECT id, provider_id, provider_name, enabled, priority, sync_level
          FROM lyrics_provider_settings WHERE provider_id = ?",
     )
     .bind(&provider_id)
     .fetch_one(&state.db)
     .await
-    .map_err(|e| format!("Fetch error: {}", e))
+    .map_err(|e| format!("Fetch error: {}", e))?;
+    Ok(with_lyrics_provider_test_support(provider))
 }
 
 /// Reorder lyrics providers
@@ -1769,7 +1786,7 @@ pub async fn update_lyrics_config(
 /// source IDs are a separate namespace; do not reject legacy settings IDs here.
 #[tauri::command]
 pub async fn test_lyrics_provider(provider_id: String) -> Result<bool, String> {
-    if crate::download::lyrics::LYRICS_SOURCE_IDS.contains(&provider_id.as_str()) {
+    if !lyrics_provider_test_supported(&provider_id) {
         return Err(
             "Provider connectivity test is unavailable for this Rust lyrics source".to_string(),
         );
@@ -3440,6 +3457,77 @@ pub async fn save_effective_download_preferences(
 mod settings_tests {
     use super::*;
     use sqlx::sqlite::SqlitePoolOptions;
+
+    #[test]
+    fn rust_catalog_sources_have_no_connectivity_test() {
+        let provider = |provider_id: &str| LyricsProviderSetting {
+            id: 1,
+            provider_id: provider_id.to_string(),
+            provider_name: provider_id.to_string(),
+            enabled: true,
+            priority: 1,
+            sync_level: "line".to_string(),
+            test_supported: true,
+        };
+
+        for provider_id in crate::download::lyrics::LYRICS_SOURCE_IDS {
+            assert!(
+                !with_lyrics_provider_test_support(provider(provider_id)).test_supported,
+                "{provider_id} es una Fuente del motor Rust: test_lyrics_provider no la sondeará"
+            );
+        }
+        assert!(
+            with_lyrics_provider_test_support(provider("legacy_fixture")).test_supported,
+            "los ids legacy fuera del catálogo Rust siguen teniendo prueba"
+        );
+    }
+
+    #[tokio::test]
+    async fn provider_rows_get_the_test_support_flag_from_the_database() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("Failed to create test database");
+        sqlx::query(
+            "CREATE TABLE lyrics_provider_settings (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                provider_id TEXT NOT NULL UNIQUE,
+                provider_name TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                priority INTEGER NOT NULL DEFAULT 0,
+                sync_level TEXT NOT NULL DEFAULT 'line'
+            )",
+        )
+        .execute(&pool)
+        .await
+        .expect("Failed to create lyrics_provider_settings table");
+        sqlx::query(
+            "INSERT INTO lyrics_provider_settings
+                (provider_id, provider_name, priority, sync_level)
+             VALUES
+                ('lrclib_synced', 'LRCLIB (synced)', 1, 'line'),
+                ('legacy_fixture', 'Legacy fixture', 2, 'line')",
+        )
+        .execute(&pool)
+        .await
+        .expect("Failed to seed lyrics providers");
+
+        let rows = sqlx::query_as::<_, LyricsProviderSetting>(
+            "SELECT id, provider_id, provider_name, enabled, priority, sync_level
+             FROM lyrics_provider_settings ORDER BY priority",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("provider query must tolerate the computed field");
+        let rows: Vec<_> = rows
+            .into_iter()
+            .map(with_lyrics_provider_test_support)
+            .collect();
+
+        assert!(!rows[0].test_supported, "lrclib_synced es del motor Rust");
+        assert!(rows[1].test_supported, "legacy_fixture es un id legacy");
+    }
 
     /// Create an in-memory test database with schema
     async fn setup_test_db() -> sqlx::SqlitePool {

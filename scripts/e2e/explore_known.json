@@ -16,14 +16,6 @@
     {
       "issue": "#565",
       "pattern": "cancel_account_login\" failed: No active login attempt"
-    },
-    {
-      "issue": "#566",
-      "pattern": "identify_audio\" failed: Bridge fingerprint_bridge.py failed"
-    },
-    {
-      "issue": "#566",
-      "pattern": "^AcoustID identification failed"
     }
   ]
 }
