@@ -833,6 +833,21 @@ mod mutation_regressions {
     }
 
     #[test]
+    fn configured_id_tag_key_with_a_dash_is_kept() {
+        // The key charset gate is independent of the configured tag list: a key
+        // containing `-` is not an LRC id tag and must survive even when the
+        // caller declares it in `lrc_id_tags`.
+        let opts = HeaderCleanOptions {
+            lrc_id_tags: vec!["a-b".to_string()],
+            ..HeaderCleanOptions::default()
+        };
+        let input = "[a-b:X]\nlyrics";
+        let report = clean_lyrics_header(input, &opts);
+        assert_eq!(report.cleaned, input);
+        assert!(report.removed.is_empty());
+    }
+
+    #[test]
     fn aggressive_title_preamble_guards_by_shape() {
         let title_120 = "a".repeat(120);
         let title_121 = "a".repeat(121);
@@ -905,5 +920,19 @@ mod mutation_regressions {
         assert_eq!(report.ambiguous.len(), 1);
         assert_eq!(report.ambiguous[0].rule_id, "id_tag_rule_disabled");
         assert_eq!(report.ambiguous[0].text, "[ti:Song]");
+    }
+
+    #[test]
+    fn disabled_id_tag_rule_does_not_report_plain_lines_as_ambiguous() {
+        // With the rule off, only lines that actually look like id tags are
+        // reported; a non-tag line must not be flagged by the ambiguity probe.
+        let opts = HeaderCleanOptions {
+            remove_lrc_id_tags: false,
+            ..HeaderCleanOptions::default()
+        };
+        let report = clean_lyrics_header("just lyrics", &opts);
+        assert_eq!(report.cleaned, "just lyrics");
+        assert!(report.removed.is_empty());
+        assert!(report.ambiguous.is_empty());
     }
 }

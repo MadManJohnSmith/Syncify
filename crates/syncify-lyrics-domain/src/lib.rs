@@ -1026,8 +1026,10 @@ mod mutation_regressions {
         res.synced_content = Some("[00:01.00]bonjour les amis".to_string());
         assert_eq!(res.language(), Some("fr".to_string()));
 
-        res.plain_text = Some("   ".to_string());
-        assert_eq!(res.language(), None);
+        // Deliberately not pinned: `Some("   ")` does not fall back to
+        // `synced_content` because `language()` uses `Option::or`. Aligning it with
+        // `to_tag_contract` (which ignores blank payloads) is post-beta work
+        // tracked in #705.
     }
 
     // ---- contrato de tags: puertas por estado, sidecar y origen ----
@@ -1263,6 +1265,25 @@ mod mutation_regressions {
         assert_eq!(comma[0].start_time_ms, 995);
         let (default_bpm, _) = parse_ultrastar_to_elrc(": 8 40 0 X\n- 9 40 0\n");
         assert_eq!(default_bpm[0].start_time_ms, 1000);
+    }
+
+    #[test]
+    fn parse_ultrastar_to_elrc_does_not_flush_on_comment_or_blank_lines() {
+        // A comment or blank line between the `:` beat and its `-`/`E` terminator
+        // must be ignored: the beat line still owns the next syllable and only the
+        // terminator closes the lyric line.
+        for input in [
+            ": 0 20 0 First\n#comment\n: 8 40 0 Second\n- 9 40 0\n",
+            ": 0 20 0 First\n\n: 8 40 0 Second\n- 9 40 0\n",
+        ] {
+            let (lines, elrc) = parse_ultrastar_to_elrc(input);
+            assert_eq!(lines.len(), 1, "input: {input:?}");
+            assert_eq!(lines[0].words, "FirstSecond", "input: {input:?}");
+            assert_eq!(
+                elrc, "[00:00.00] <00:00.00>First <00:01.00>Second\n",
+                "input: {input:?}"
+            );
+        }
     }
 
     // ---- búsqueda ASCII insensible a mayúsculas ----
