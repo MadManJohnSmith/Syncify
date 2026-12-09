@@ -2000,7 +2000,12 @@ const spotifyApiCard = ref<InstanceType<typeof SpotifyApiConfigCard> | null>(nul
 // `start_account_login` devuelve en cuanto la ventana de webview está abierta;
 // el desenlace del intento llega por `account-login-*`. La cuenta guardada se
 // anuncia además por `auth-state-updated`, que esta vista ya escucha.
-type AccountLoginOutcome = 'completed' | 'failed' | 'cancelled'
+/**
+ * Desenlace del intento. `gone`: terminó antes de que la vista tuviera sus
+ * oyentes puestos, así que no se sabe si guardó la cuenta o falló; solo se
+ * puede refrescar el estado real, sin toast inventado (#565).
+ */
+type AccountLoginOutcome = 'completed' | 'failed' | 'cancelled' | 'gone'
 interface AccountLoginPayload {
   profile_key?: string
   account_id?: number
@@ -2063,6 +2068,8 @@ function openLoginResolutionAccount() {
 let loginOutcomeUnlisteners: UnlistenFn[] = []
 /** Intento de login en curso: habilita «Cancel» mientras su ventana sigue abierta (#486). */
 const activeLoginProfileKey = ref<string | null>(null)
+/** Una sola petición de cancelación a la vez: un doble clic no pide dos veces. */
+let loginCancelInFlight = false
 /** Resuelve la espera del desenlace si la vista se desmonta: sin oyentes la
  *  promesa no volvería a asentarse nunca (#661). */
 let pendingLoginWaitCancel: (() => void) | null = null
@@ -2146,11 +2153,18 @@ async function submitTidalRedirect() {
 
 async function cancelActiveLogin() {
   const profileKey = activeLoginProfileKey.value
-  if (!profileKey) return
+  if (!profileKey || loginCancelInFlight) return
+  loginCancelInFlight = true
   try {
     await accountsApi.cancelAccountLogin(profileKey)
+    // Cancelar un intento que ya terminó responde `cancelled: false` y no es un
+    // error (#565). En ambos casos la vista vuelve al estado inicial sin
+    // esperar un `account-login-cancelled` que puede haberse perdido.
+    settlePendingLoginWait()
   } catch (e) {
     showToast(`Could not cancel the login: ${safeAuthError(e)}`, 'error')
+  } finally {
+    loginCancelInFlight = false
   }
 }
 
@@ -2180,12 +2194,29 @@ function awaitLoginOutcome(profileKey: string): Promise<{ outcome: AccountLoginO
       if (payload.profile_key && payload.profile_key !== profileKey) return
       finish(outcome, payload)
     }
-    listen<AccountLoginPayload>(TauriEvents.ACCOUNT_LOGIN_COMPLETED, settle('completed'))
-      .then(unlisten => loginOutcomeUnlisteners.push(unlisten))
-    listen<AccountLoginPayload>(TauriEvents.ACCOUNT_LOGIN_FAILED, settle('failed'))
-      .then(unlisten => loginOutcomeUnlisteners.push(unlisten))
-    listen<AccountLoginPayload>(TauriEvents.ACCOUNT_LOGIN_CANCELLED, settle('cancelled'))
-      .then(unlisten => loginOutcomeUnlisteners.push(unlisten))
+    const register = (outcome: AccountLoginOutcome, event: string) =>
+      listen<AccountLoginPayload>(event, settle(outcome)).then(unlisten => {
+        // El intento pudo terminar mientras `listen` se resolvía: `finish` ya
+        // limpió la lista y este oyente no debe quedar vivo.
+        if (settled) unlisten()
+        else loginOutcomeUnlisteners.push(unlisten)
+      })
+    // #565: el intento puede TERMINAR y emitir su evento antes de que estos
+    // oyentes estén puestos, y ese evento no se repite: la vista se quedaba con
+    // «Cancel» sobre un intento que ya no existía. Con los oyentes ya puestos,
+    // preguntar al backend cierra la ventana; si sigue vivo, cualquier final
+    // posterior llega por evento.
+    void Promise.all([
+      register('completed', TauriEvents.ACCOUNT_LOGIN_COMPLETED),
+      register('failed', TauriEvents.ACCOUNT_LOGIN_FAILED),
+      register('cancelled', TauriEvents.ACCOUNT_LOGIN_CANCELLED),
+    ]).then(async () => {
+      if (settled) return
+      const alive = await accountsApi.isAccountLoginActive(profileKey).catch(() => true)
+      // Ya no está vivo y su evento se perdió: pudo completar (cuenta guardada)
+      // o fallar. Ni éxito ni error inventados: `gone` refresca el estado real.
+      if (!settled && !alive) finish('gone', { profile_key: profileKey })
+    })
   })
 }
 
@@ -2338,6 +2369,10 @@ async function reauthenticateAccount(account: any) {
       )
     } else if (outcome === 'failed') {
       showToast(`Failed to reconnect: ${safeAuthError(payload.error ?? 'Authentication failed')}`, 'error')
+    } else if (outcome === 'gone') {
+      // #565: terminó antes de que hubiera oyentes; pudo reconectar la cuenta,
+      // así que se refresca el estado real sin toast inventado.
+      await fetchData()
     }
     // `cancelled`: no account, no half profile; the pause stays as it was.
   } catch (e) {
@@ -2568,6 +2603,10 @@ async function connectServiceFromCard(serviceId: string) {
       if (serviceId === 'spotify' && isSpotifyCredentialsError(String(error))) {
         handleSpotifyCredentialsError()
       }
+    } else if (outcome === 'gone') {
+      // #565: terminó antes de que hubiera oyentes; pudo guardar la cuenta y no
+      // se sabe cuál es el desenlace. Refrescar el estado real, sin toast.
+      await fetchData()
     }
     // `cancelled`: the window was closed; no account and no half profile exist.
   } catch (e) {

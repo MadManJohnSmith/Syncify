@@ -1687,6 +1687,17 @@ async fn begin_login_for_service(
     }))
 }
 
+/// `true` mientras el intento siga vivo en el registro (nadie lo finalizó).
+///
+/// La vista lo consulta en cuanto instala sus oyentes de desenlace: un intento
+/// puede terminar y emitir su evento ANTES de que esos oyentes estén puestos, y
+/// el evento no se repite. Saber que ya no existe es lo que retira «Cancel» de
+/// la pantalla en vez de dejarlo sobre un intento terminado (#565).
+#[tauri::command]
+pub fn account_login_active(profile_key: String) -> bool {
+    attempt_is_registered(&profile_key)
+}
+
 /// Cancela un intento de login: cierra la ventana, borra el perfil provisional
 /// y emite `account-login-cancelled`. Sin cuenta ni perfil a medias.
 #[tauri::command]
@@ -1712,10 +1723,14 @@ pub async fn cancel_account_login(profile_key: String) -> Result<Value, String> 
     };
 
     let Some((window_label, profile_dir)) = record else {
-        return Err(format!(
-            "No active login attempt for profile_key '{}'",
-            profile_key
-        ));
+        // #565: «Cancel» puede llegar sobre un intento que ya terminó (su
+        // evento se emitió antes de que la vista lo escuchara, o el usuario
+        // pulsó tarde). No queda cuenta ni perfil a medias y no hay nada que
+        // deshacer: la vista solo necesita saber que ya no está vivo.
+        return Ok(serde_json::json!({
+            "cancelled": false,
+            "profile_key": profile_key,
+        }));
     };
 
     if let Some(app) = super::get_global_app_handle() {
@@ -2073,6 +2088,39 @@ mod tests {
             claim_spotify_commit(None),
             "el camino histórico no reclama nada"
         );
+    }
+
+    /// #565: «Cancel» puede llegar cuando el intento ya terminó (el evento se
+    /// emitió antes de que la vista lo escuchara, o el usuario pulsó tarde).
+    /// No es un error, y `account_login_active` es lo que permite a la vista
+    /// retirar el botón sin esperar un evento que ya no va a llegar.
+    #[tokio::test]
+    async fn cancelar_un_intento_ya_terminado_no_es_error_y_la_vivacidad_lo_dice() {
+        let profile_key = format!("cancel-gone-{}", uuid::Uuid::new_v4().simple());
+        assert!(!account_login_active(profile_key.clone()));
+
+        let result = cancel_account_login(profile_key.clone())
+            .await
+            .expect("cancelar un intento terminado no es un error");
+        assert_eq!(result["cancelled"], Value::Bool(false));
+        assert_eq!(result["profile_key"], profile_key);
+
+        let dir = insert_attempt_for_test(&profile_key);
+        let _guard = AttemptRegistryGuard(profile_key.clone());
+        assert!(
+            account_login_active(profile_key.clone()),
+            "un intento registrado sigue vivo"
+        );
+
+        let result = cancel_account_login(profile_key.clone())
+            .await
+            .expect("cancelar el intento vivo funciona");
+        assert_eq!(result["cancelled"], Value::Bool(true));
+        assert!(
+            !account_login_active(profile_key.clone()),
+            "tras cancelar ya no queda intento vivo"
+        );
+        assert!(!dir.exists(), "el perfil provisional se borra al cancelar");
     }
 
     #[test]
