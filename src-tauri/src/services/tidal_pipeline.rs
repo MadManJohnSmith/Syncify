@@ -1211,6 +1211,16 @@ fn tidal_origin_metadata(track: &TidalTrack, album_label: Option<String>) -> Ori
     }
 }
 
+/// SB03 (#198): el camino M4A no pasa por `apply_tag_policy` (tipada para
+/// `FlacMetadata`), así que su flag `write_label` se aplica aquí. Sin esto, el
+/// sello del proveedor propagado para #645 se escribiría con la preferencia
+/// apagada.
+fn apply_mp4_label_policy(meta: &mut Mp4Metadata, prefs: &crate::models::MetadataPreferences) {
+    if !prefs.write_label {
+        meta.label = None;
+    }
+}
+
 /// Pipeline body. `journal` is `Some` whenever a recovery-journal entry is open
 /// for this download; every milestone is reported through it.
 async fn execute_tidal_single_track_download_inner<F>(
@@ -2780,7 +2790,7 @@ where
 
         // 6d. Apply & Verify MP4/M4A Tags using mp4ameta
         phase_tracker.start_phase(DownloadPhase::Tagging);
-        let mp4_meta = Mp4Metadata {
+        let mut mp4_meta = Mp4Metadata {
             title: track.title.clone(),
             artist: artist_name.clone(),
             album: album_title.clone(),
@@ -2882,6 +2892,10 @@ where
             media_type: enriched.media_type.value().map(|s| s.to_string()),
             ..Default::default()
         };
+        // SB03 (#198): el camino M4A también respeta `write_label`; #645
+        // propaga el sello del proveedor, así que no puede saltarse el flag.
+        let tag_prefs = crate::services::tag_writer::load_tag_policy(db).await;
+        apply_mp4_label_policy(&mut mp4_meta, &tag_prefs);
 
         match apply_and_verify_mp4_tags(&staged_file_path, &mp4_meta) {
             Ok(report) => {
@@ -5708,5 +5722,29 @@ mod tidal_label_tests {
         let track = track_with_album_label(None);
         let origin = tidal_origin_metadata(&track, Some("Album Endpoint Label".to_string()));
         assert_eq!(origin.label.as_deref(), Some("Album Endpoint Label"));
+    }
+
+    /// The M4A path does not run `apply_tag_policy`, so the provider label
+    /// propagated for #645 must still honor `write_label` there.
+    #[test]
+    fn m4a_origin_label_respects_the_write_label_preference() {
+        let label_off = crate::models::MetadataPreferences {
+            write_label: false,
+            ..Default::default()
+        };
+
+        let mut mp4_meta = Mp4Metadata {
+            label: Some("X".to_string()),
+            ..Default::default()
+        };
+        apply_mp4_label_policy(&mut mp4_meta, &label_off);
+        assert_eq!(mp4_meta.label, None);
+
+        let mut mp4_meta = Mp4Metadata {
+            label: Some("X".to_string()),
+            ..Default::default()
+        };
+        apply_mp4_label_policy(&mut mp4_meta, &Default::default());
+        assert_eq!(mp4_meta.label.as_deref(), Some("X"));
     }
 }
