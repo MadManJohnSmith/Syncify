@@ -973,3 +973,465 @@ pub mod selection;
 pub use selection::{
     native_candidate_wins, SelectionOutcome, SequentialSelection, SourceOutcome, SyncLevel,
 };
+
+#[cfg(test)]
+mod mutation_regressions {
+    use super::*;
+    // ---- contrato de los constructores y accesores de LyricsResolution ----
+
+    #[test]
+    fn resolution_accessors_expose_what_the_constructors_set() {
+        let resolved = LyricsResolution::new_resolved(
+            "Provider",
+            "strategy",
+            LyricsSyncType::LineSynced,
+            Some("[00:01.00]A".to_string()),
+            Some("A".to_string()),
+            vec![LyricsLineDomain {
+                start_time_ms: 1000,
+                words: "A".to_string(),
+                end_time_ms: Some(1500),
+            }],
+            false,
+            "provenance",
+        );
+        assert_eq!(resolved.status, ResolutionStatus::Resolved);
+        assert_eq!(resolved.format, "LineSynced");
+        assert_eq!(resolved.rejection_reason(), None);
+
+        let unavailable = LyricsResolution::new_source_unavailable("P", "s", "boom");
+        assert_eq!(unavailable.status, ResolutionStatus::SourceUnavailable);
+        assert_eq!(unavailable.rejection_reason(), Some("boom"));
+
+        let auth = LyricsResolution::new_requires_auth("P", "s", "token");
+        assert_eq!(auth.status, ResolutionStatus::RequiresAuth);
+        assert_eq!(auth.rejection_reason(), Some("token"));
+    }
+
+    #[test]
+    fn language_prefers_plain_text_and_falls_back_to_synced() {
+        let mut res = LyricsResolution::new_resolved(
+            "P",
+            "s",
+            LyricsSyncType::Plain,
+            None,
+            Some("hello world".to_string()),
+            vec![],
+            false,
+            "p",
+        );
+        assert_eq!(res.language(), Some("en".to_string()));
+
+        res.plain_text = None;
+        res.synced_content = Some("[00:01.00]bonjour les amis".to_string());
+        assert_eq!(res.language(), Some("fr".to_string()));
+
+        res.plain_text = Some("   ".to_string());
+        assert_eq!(res.language(), None);
+    }
+
+    // ---- contrato de tags: puertas por estado, sidecar y origen ----
+
+    #[test]
+    fn tag_contract_gates_on_status_and_instrumental() {
+        let mut res = LyricsResolution::new_resolved(
+            "P",
+            "s",
+            LyricsSyncType::LineSynced,
+            Some("[00:01.00]A".to_string()),
+            Some("A".to_string()),
+            vec![],
+            false,
+            "p",
+        );
+        res.status = ResolutionStatus::NotFound;
+        let tags = res.to_tag_contract();
+        assert!(tags.lyrics.is_none());
+        assert!(tags.unsynced_lyrics.is_none());
+        assert!(tags.source.is_none());
+        assert!(tags.sidecar_lrc.is_none());
+        assert!(tags.vorbis_tags.is_empty());
+
+        res.status = ResolutionStatus::Resolved;
+        res.is_instrumental = true;
+        let tags = res.to_tag_contract();
+        assert!(tags.lyrics.is_none());
+        assert!(tags.sidecar_lrc.is_none());
+        assert!(tags.vorbis_tags.is_empty());
+    }
+
+    #[test]
+    fn tag_contract_builds_lyrics_from_lines_when_synced_content_is_absent() {
+        let res = LyricsResolution::new_resolved(
+            "P",
+            "s",
+            LyricsSyncType::LineSynced,
+            None,
+            None,
+            vec![
+                LyricsLineDomain {
+                    start_time_ms: 1000,
+                    words: "One".to_string(),
+                    end_time_ms: None,
+                },
+                LyricsLineDomain {
+                    start_time_ms: 61000,
+                    words: "Two".to_string(),
+                    end_time_ms: None,
+                },
+            ],
+            false,
+            "p",
+        );
+        let tags = res.to_tag_contract();
+        assert_eq!(
+            tags.lyrics.as_deref(),
+            Some("[00:01.00]One\n[01:01.00]Two\n")
+        );
+        assert_eq!(tags.sidecar_lrc, tags.lyrics);
+    }
+
+    #[test]
+    fn tag_contract_ignores_lines_for_plain_sync_type() {
+        let res = LyricsResolution::new_resolved(
+            "P",
+            "s",
+            LyricsSyncType::Plain,
+            None,
+            Some("plain".to_string()),
+            vec![LyricsLineDomain {
+                start_time_ms: 1000,
+                words: "One".to_string(),
+                end_time_ms: None,
+            }],
+            false,
+            "p",
+        );
+        let tags = res.to_tag_contract();
+        assert!(tags.lyrics.is_none());
+        assert!(tags.sidecar_lrc.is_none());
+        assert_eq!(tags.unsynced_lyrics.as_deref(), Some("plain"));
+    }
+
+    #[test]
+    fn tag_contract_skips_blank_payloads_and_the_none_provider() {
+        let res = LyricsResolution::new_resolved(
+            "None",
+            "s",
+            LyricsSyncType::LineSynced,
+            Some("   ".to_string()),
+            Some("  ".to_string()),
+            vec![],
+            false,
+            "p",
+        );
+        let tags = res.to_tag_contract();
+        assert!(tags.lyrics.is_none());
+        assert!(tags.unsynced_lyrics.is_none());
+        assert!(tags.source.is_none());
+        assert!(tags.sidecar_lrc.is_none());
+        assert!(tags.vorbis_tags.is_empty());
+    }
+
+    #[test]
+    fn sidecar_lrc_is_generated_only_for_synced_types() {
+        let line_synced = LyricsResolution::new_resolved(
+            "P",
+            "s",
+            LyricsSyncType::LineSynced,
+            Some("[00:01.00]A".to_string()),
+            None,
+            vec![],
+            false,
+            "p",
+        );
+        assert_eq!(
+            line_synced.generate_sidecar_lrc().as_deref(),
+            Some("[00:01.00]A")
+        );
+
+        let plain = LyricsResolution::new_resolved(
+            "P",
+            "s",
+            LyricsSyncType::Plain,
+            None,
+            Some("A".to_string()),
+            vec![],
+            false,
+            "p",
+        );
+        assert_eq!(plain.generate_sidecar_lrc(), None);
+    }
+
+    // ---- detección de tipo de sincronización ----
+
+    #[test]
+    fn detect_sync_type_requires_both_timestamp_delimiters() {
+        assert_eq!(
+            detect_sync_type(Some("<00:01.00partial"), None, false),
+            LyricsSyncType::None
+        );
+        assert_eq!(
+            detect_sync_type(Some("[00:01.00partial"), None, false),
+            LyricsSyncType::None
+        );
+        assert_eq!(
+            detect_sync_type(Some("[00:01.00] <00:01.00>A"), None, false),
+            LyricsSyncType::KaraokeWordSynced
+        );
+        assert_eq!(
+            detect_sync_type(Some("[00:01.00]A"), None, false),
+            LyricsSyncType::LineSynced
+        );
+        assert_eq!(
+            detect_sync_type(None, Some("   "), false),
+            LyricsSyncType::None
+        );
+        assert_eq!(
+            detect_sync_type(Some("[00:01.00]A"), Some("plain"), true),
+            LyricsSyncType::Instrumental
+        );
+    }
+
+    // ---- parsers LRC/TTML/UltraStar con valores dorados ----
+
+    #[test]
+    fn parse_lrc_line_reads_minutes_seconds_and_strips_word_timestamps() {
+        let parsed = parse_lrc_line("[01:23.45]Hello world").expect("line");
+        assert_eq!(parsed.start_time_ms, 83450);
+        assert_eq!(parsed.words, "Hello world");
+        assert_eq!(parsed.end_time_ms, None);
+
+        let karaoke = parse_lrc_line("[00:10.00] <00:10.00>I <00:10.50>wish").expect("line");
+        assert_eq!(karaoke.start_time_ms, 10000);
+        assert_eq!(karaoke.words, "I wish");
+
+        assert!(parse_lrc_line("no bracket").is_none());
+        assert!(parse_lrc_line("[bad]text").is_none());
+        assert!(parse_lrc_line("[1:2:3]text").is_none());
+    }
+
+    #[test]
+    fn ms_to_lrc_timestamp_formats_minutes_and_hundredths() {
+        assert_eq!(ms_to_lrc_timestamp(0), "[00:00.00]");
+        assert_eq!(ms_to_lrc_timestamp(1000), "[00:01.00]");
+        assert_eq!(ms_to_lrc_timestamp(61000), "[01:01.00]");
+        assert_eq!(ms_to_lrc_timestamp(83450), "[01:23.45]");
+    }
+
+    #[test]
+    fn parse_time_str_to_ms_accepts_two_and_three_part_forms() {
+        assert_eq!(parse_time_str_to_ms("01:23.45"), Some(83450));
+        assert_eq!(parse_time_str_to_ms("00:01:23.45"), Some(83450));
+        assert_eq!(parse_time_str_to_ms("12:34"), Some(754000));
+        assert_eq!(parse_time_str_to_ms("bad"), None);
+        assert_eq!(parse_time_str_to_ms("01:bad"), None);
+        assert_eq!(parse_time_str_to_ms("01:23:bad"), None);
+    }
+
+    #[test]
+    fn parse_ttml_to_elrc_emits_exact_enhanced_lrc() {
+        assert_eq!(
+            parse_ttml_to_elrc(crate::fixtures::FIXTURE_APPLE_TTML_XML),
+            "[00:10.00]<00:10.00>I <00:10.50>wish <00:11.00>you <00:11.50>could\n"
+        );
+        assert_eq!(
+            parse_ttml_to_elrc(
+                "<p begin=\"00:00:10.00\"><span begin=\"00:00:12.50\">Hi</span></p>"
+            ),
+            "[00:10.00]<00:12.50>Hi\n"
+        );
+        assert_eq!(parse_ttml_to_elrc("plain text"), "plain text");
+    }
+
+    #[test]
+    fn parse_ultrastar_to_elrc_uses_the_beat_clock() {
+        let input = "#BPM:120\n: 0 20 0 First line\n- 1 40 0\n: 8 40 0 Second line\nE 9 40 0\n";
+        let (lines, elrc) = parse_ultrastar_to_elrc(input);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].start_time_ms, 0);
+        assert_eq!(lines[0].words, "First line");
+        assert_eq!(lines[1].start_time_ms, 1000);
+        assert_eq!(lines[1].words, "Second line");
+        assert_eq!(
+            elrc,
+            "[00:00.00] <00:00.00>First line\n[00:01.00] <00:01.00>Second line\n"
+        );
+
+        // Coma decimal y BPM por defecto.
+        let (comma, _) = parse_ultrastar_to_elrc("#BPM:120,5\n: 8 40 0 X\n- 9 40 0\n");
+        assert_eq!(comma[0].start_time_ms, 995);
+        let (default_bpm, _) = parse_ultrastar_to_elrc(": 8 40 0 X\n- 9 40 0\n");
+        assert_eq!(default_bpm[0].start_time_ms, 1000);
+    }
+
+    // ---- búsqueda ASCII insensible a mayúsculas ----
+
+    #[test]
+    fn ascii_case_insensitive_search_returns_char_safe_offsets() {
+        assert_eq!(find_ascii_case_insensitive("Hello World", "world"), Some(6));
+        assert_eq!(find_ascii_case_insensitive("xxxABCxxx", "abc"), Some(3));
+        assert_eq!(find_ascii_case_insensitive("abc", "zz"), None);
+        assert_eq!(find_ascii_case_insensitive("abc", ""), Some(0));
+        assert_eq!(find_ascii_case_insensitive("ab", "AB"), Some(0));
+        assert_eq!(find_ascii_case_insensitive("ab", "abc"), None);
+    }
+
+    // ---- normalización de nombres ----
+
+    #[test]
+    fn simplify_track_name_strips_noise_and_edge_punctuation() {
+        assert_eq!(simplify_track_name("Song - Remastered 2011"), "Song");
+        assert_eq!(simplify_track_name("Song - Live"), "Song");
+        assert_eq!(simplify_track_name("Song (Deluxe Edition)"), "Song");
+        assert_eq!(simplify_track_name("Song [Live]"), "Song");
+        assert_eq!(simplify_track_name("Song feat. X"), "Song");
+        assert_eq!(simplify_track_name("Song ft. X"), "Song");
+        assert_eq!(simplify_track_name("Song (FEAT. X)"), "Song");
+        assert_eq!(simplify_track_name("  Plain Song  "), "Plain Song");
+        for (raw, expected) in [
+            ("Song?", "Song"),
+            ("Song!", "Song"),
+            ("Song_", "Song"),
+            ("Song.", "Song"),
+            ("Song:", "Song"),
+            ("??Song!!", "Song"),
+        ] {
+            assert_eq!(simplify_track_name(raw), expected, "raw: {raw:?}");
+        }
+    }
+
+    #[test]
+    fn preserve_word_timestamps_exact_is_the_identity() {
+        let elrc = "[00:10.00] <00:10.00>I <00:10.50>wish";
+        assert_eq!(preserve_word_timestamps_exact(elrc), elrc);
+    }
+
+    // ---- validación y deduplicación ----
+
+    #[test]
+    fn timestamp_validation_boundaries() {
+        let line = |start, end| LyricsLineDomain {
+            start_time_ms: start,
+            words: "x".to_string(),
+            end_time_ms: end,
+        };
+        assert!(!validate_lyrics_timestamps(&[]));
+        assert!(validate_lyrics_timestamps(&[line(0, None)]));
+        assert!(validate_lyrics_timestamps(&[
+            line(1000, None),
+            line(1000, None)
+        ]));
+        assert!(validate_lyrics_timestamps(&[line(1000, Some(1000))]));
+        assert!(!validate_lyrics_timestamps(&[line(1000, Some(999))]));
+        assert!(!validate_lyrics_timestamps(&[
+            line(2000, None),
+            line(1000, None)
+        ]));
+    }
+
+    // ---- puntuación de calidad ----
+
+    #[test]
+    fn confidence_score_table() {
+        let resolved = ResolutionStatus::Resolved;
+        let cases = [
+            (
+                resolved.clone(),
+                LyricsSyncType::KaraokeWordSynced,
+                10usize,
+                None,
+                0.98f32,
+            ),
+            (resolved.clone(), LyricsSyncType::LineSynced, 3, None, 0.748),
+            (resolved.clone(), LyricsSyncType::Plain, 0, None, 0.49),
+            (
+                resolved.clone(),
+                LyricsSyncType::Instrumental,
+                12,
+                Some(0.5),
+                0.95,
+            ),
+            (resolved.clone(), LyricsSyncType::None, 10, None, 0.0),
+            (
+                resolved.clone(),
+                LyricsSyncType::LineSynced,
+                10,
+                Some(1.0),
+                0.88,
+            ),
+            (
+                resolved.clone(),
+                LyricsSyncType::LineSynced,
+                10,
+                Some(3.0),
+                0.83,
+            ),
+            (
+                resolved.clone(),
+                LyricsSyncType::LineSynced,
+                10,
+                Some(3.5),
+                0.68,
+            ),
+            (
+                ResolutionStatus::NotFound,
+                LyricsSyncType::KaraokeWordSynced,
+                10,
+                None,
+                0.0,
+            ),
+        ];
+        for (status, sync, lines, diff, expected) in cases {
+            let actual = calculate_confidence_score(&status, &sync, lines, diff);
+            assert!(
+                (actual - expected).abs() < 1e-6,
+                "expected {expected}, got {actual}"
+            );
+        }
+    }
+
+    // ---- detección de idioma ----
+
+    #[test]
+    fn language_detection_by_script_and_markers() {
+        assert_eq!(detect_language_heuristic(""), None);
+        assert_eq!(detect_language_heuristic("   "), None);
+        assert_eq!(
+            detect_language_heuristic("just some words"),
+            Some("en".to_string())
+        );
+        assert_eq!(
+            detect_language_heuristic("こんにちは"),
+            Some("ja".to_string())
+        );
+        assert_eq!(
+            detect_language_heuristic("カタカナ"),
+            Some("ja".to_string())
+        );
+        assert_eq!(
+            detect_language_heuristic("안녕하세요"),
+            Some("ko".to_string())
+        );
+        assert_eq!(
+            detect_language_heuristic("你好世界"),
+            Some("zh".to_string())
+        );
+        assert_eq!(
+            detect_language_heuristic("to jest tylko test"),
+            Some("pl".to_string())
+        );
+        assert_eq!(
+            detect_language_heuristic("quiero bailar"),
+            Some("es".to_string())
+        );
+        assert_eq!(
+            detect_language_heuristic("ich liebe dich"),
+            Some("de".to_string())
+        );
+        assert_eq!(
+            detect_language_heuristic("les amours"),
+            Some("fr".to_string())
+        );
+    }
+}

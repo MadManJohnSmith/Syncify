@@ -772,3 +772,125 @@ mod tests {
         assert_eq!(strip_lrc_timestamps(&boundary), "First line");
     }
 }
+
+#[cfg(test)]
+mod mutation_regressions {
+    use super::*;
+
+    fn opts_default() -> HeaderCleanOptions {
+        HeaderCleanOptions::default()
+    }
+    #[test]
+    fn rule_ids_are_stable() {
+        assert_eq!(
+            HeaderLineReason::LrcIdTag("ar".into()).rule_id(),
+            "lrc_id_tag"
+        );
+        assert_eq!(
+            HeaderLineReason::CreditBoilerplate("x".into()).rule_id(),
+            "credit_boilerplate"
+        );
+        assert_eq!(
+            HeaderLineReason::CreditLabel("作词".into()).rule_id(),
+            "credit_label"
+        );
+        assert_eq!(
+            HeaderLineReason::HeaderSeparator.rule_id(),
+            "header_separator"
+        );
+        assert_eq!(HeaderLineReason::LeadingTitle.rule_id(), "leading_title");
+    }
+
+    #[test]
+    fn is_unchanged_tracks_whether_anything_was_removed() {
+        assert!(clean_lyrics_header("just lyrics", &opts_default()).is_unchanged());
+        assert!(!clean_lyrics_header("[ti:S]\nlyrics", &opts_default()).is_unchanged());
+    }
+
+    #[test]
+    fn credit_labels_require_a_separator_in_all_supported_forms() {
+        for input in [
+            "作词:Composer\nverso",
+            "作词：Composer\nverso",
+            "compositor=Composer\nverso",
+            "compositor＝Composer\nverso",
+        ] {
+            assert_eq!(strip_lyrics_header(input), "verso", "input: {input:?}");
+        }
+    }
+
+    #[test]
+    fn id_tag_key_parsing_is_strict() {
+        let tags = opts_default().lrc_id_tags;
+        assert_eq!(lrc_id_tag_key("[ar:Artist]", &tags), Some("ar".to_string()));
+        assert_eq!(
+            lrc_id_tag_key("  [AR:Artist]  ", &tags),
+            Some("ar".to_string())
+        );
+        assert_eq!(lrc_id_tag_key("[unknown:X]", &tags), None);
+        assert_eq!(lrc_id_tag_key("[ar]", &tags), None);
+        assert_eq!(lrc_id_tag_key("no brackets", &tags), None);
+    }
+
+    #[test]
+    fn aggressive_title_preamble_guards_by_shape() {
+        let title_120 = "a".repeat(120);
+        let title_121 = "a".repeat(121);
+        let words_12 = "one two three four five six seven eight nine ten eleven twelve";
+        let words_13 = "one two three four five six seven eight nine ten eleven twelve thirteen";
+        assert_eq!(
+            strip_lyrics_header_with(
+                &format!("{title_120}\n\nverse"),
+                &HeaderCleanOptions::aggressive()
+            ),
+            "verse"
+        );
+        for kept in [
+            format!("{title_121}\n\nverse"),
+            format!("{words_13}\n\nverse"),
+            "Title,\n\nverse".to_string(),
+            "- Dash title\n\nverse".to_string(),
+            "Title\nverse".to_string(),
+        ] {
+            assert_eq!(
+                strip_lyrics_header_with(&kept, &HeaderCleanOptions::aggressive()),
+                kept,
+                "kept: {kept:?}"
+            );
+        }
+        assert_eq!(
+            strip_lyrics_header_with(
+                &format!("{words_12}\n\nverse"),
+                &HeaderCleanOptions::aggressive()
+            ),
+            "verse"
+        );
+    }
+
+    #[test]
+    fn scan_window_boundaries() {
+        let input = "[ti:A]\n[ar:B]\nlyric";
+        let mut opts = opts_default();
+        opts.max_leading_lines = 1;
+        assert_eq!(strip_lyrics_header_with(input, &opts), "[ar:B]\nlyric");
+        opts.max_leading_lines = 0;
+        assert_eq!(strip_lyrics_header_with(input, &opts), input);
+        opts.max_leading_lines = 40;
+        assert_eq!(strip_lyrics_header_with(input, &opts), "lyric");
+    }
+
+    #[test]
+    fn title_preamble_only_applies_before_content() {
+        let input = "Header Title\n\nverse.\n\nLater\n\nmore";
+        let report = clean_lyrics_header(input, &HeaderCleanOptions::aggressive());
+        assert_eq!(report.cleaned, "verse.\n\nLater\n\nmore");
+        assert!(report.ambiguous.is_empty());
+    }
+
+    #[test]
+    fn trailing_newline_is_preserved_after_removal() {
+        assert_eq!(strip_lyrics_header("[ti:S]\nLyric\n"), "Lyric\n");
+        assert_eq!(strip_lyrics_header("[ti:S]\nLyric"), "Lyric");
+        assert_eq!(strip_lyrics_header("[ti:S]\n"), "");
+    }
+}
