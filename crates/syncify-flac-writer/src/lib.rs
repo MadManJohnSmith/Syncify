@@ -4897,6 +4897,99 @@ mod tests {
         }
     }
 
+    /// Reading a file tagged elsewhere: the year is cut from a full date (a
+    /// short one is kept whole), COMPILATION "1" marks a compilation, and a
+    /// STREAMINFO without a sample rate reports none.
+    #[test]
+    fn read_flac_metadata_normalises_dates_flags_and_rates() {
+        let file = flac_with_streaminfo(0, 0, [0; 16]);
+        set_vorbis(&file.path, "DATE", &["2003-05-12"]);
+        set_vorbis(&file.path, "COMPILATION", &["1"]);
+        let meta = read_flac_metadata(&file.path).unwrap();
+        assert_eq!(
+            (meta.release_year.as_deref(), meta.release_date.as_deref()),
+            (Some("2003"), Some("2003-05-12"))
+        );
+        assert_eq!((meta.compilation, meta.sample_rate), (Some(true), None));
+
+        set_vorbis(&file.path, "DATE", &["99"]);
+        let meta = read_flac_metadata(&file.path).unwrap();
+        assert_eq!(meta.release_year.as_deref(), Some("99"));
+    }
+
+    /// TASK-76: the STREAMINFO patch rewrites only the 36-bit sample count and
+    /// the MD5: in place on the standard layout, through a metadata rewrite when
+    /// the first block is not STREAMINFO (never a blind byte patch there).
+    #[test]
+    fn streaminfo_patch_is_in_place_only_on_the_standard_layout() {
+        let md5 = [0xA5; 16];
+        let standard = flac_with_streaminfo(48_000, 0, [0; 16]);
+        let padded = flac_with_streaminfo(48_000, 0, [0; 16]);
+        let bytes = fs::read(&padded.path).unwrap();
+        let mut layout = b"fLaC".to_vec();
+        layout.extend_from_slice(&[0x01, 0, 0, 34]); // a 34-byte PADDING block first
+        layout.extend_from_slice(&[0; 34]);
+        layout.extend_from_slice(&bytes[4..]);
+        fs::write(&padded.path, layout).unwrap();
+
+        for (file, mode) in [(&standard, "in_place"), (&padded, "metaflac_rewrite")] {
+            assert_eq!(
+                patch_flac_streaminfo_fields(&file.path, 0x9_8765_4321, md5),
+                Ok(mode)
+            );
+            let tag = metaflac::Tag::read_from_path(&file.path).unwrap();
+            let si = tag.get_streaminfo().unwrap();
+            assert_eq!(
+                (
+                    si.sample_rate,
+                    si.num_channels,
+                    si.bits_per_sample,
+                    si.total_samples
+                ),
+                (48_000, 2, 16, 0x9_8765_4321),
+                "{mode}"
+            );
+            assert_eq!(si.md5, md5, "{mode}");
+        }
+    }
+
+    /// TASK-132: an MD5 already set in STREAMINFO is trusted as it is; populate
+    /// does not decode the stream to second-guess it.
+    #[test]
+    fn populate_keeps_an_md5_that_is_already_set() {
+        let file = flac_with_streaminfo(44_100, 0, [0xA5; 16]);
+        assert_eq!(populate_streaminfo_md5(&file.path), Ok([0xA5; 16]));
+    }
+
+    /// TASK-132: a stream without audio frames has the MD5 of no samples and a
+    /// count of zero when STREAMINFO declares none, whatever MD5 it stores, and
+    /// is an error when STREAMINFO promises samples that no decoder delivers.
+    #[test]
+    fn pcm_md5_of_a_frameless_stream_depends_on_the_declared_samples() {
+        const MD5_OF_NOTHING: [u8; 16] = [
+            0xD4, 0x1D, 0x8C, 0xD9, 0x8F, 0x00, 0xB2, 0x04, 0xE9, 0x80, 0x09, 0x98, 0xEC, 0xF8,
+            0x42, 0x7E,
+        ];
+        // A stored MD5 other than the MD5 of nothing makes the flac CLI fail its
+        // own check, so that variant is decoded by the ffmpeg fallback.
+        for stored in [[0; 16], [0xA5; 16]] {
+            let declares_none = flac_with_streaminfo(44_100, 0, stored);
+            assert_eq!(
+                compute_pcm_stream_md5(&declares_none.path),
+                Ok(MD5_OF_NOTHING),
+                "{stored:?}"
+            );
+            assert_eq!(
+                compute_pcm_stream_md5_and_sample_count(&declares_none.path),
+                Ok((MD5_OF_NOTHING, 0)),
+                "{stored:?}"
+            );
+        }
+        let promises_samples = flac_with_streaminfo(44_100, 88_200, [0; 16]);
+        assert!(compute_pcm_stream_md5(&promises_samples.path).is_err());
+        assert!(compute_pcm_stream_md5_and_sample_count(&promises_samples.path).is_err());
+    }
+
     #[test]
     fn test_read_flac_metadata_roundtrip() {
         let temp_file = create_test_flac_file();
