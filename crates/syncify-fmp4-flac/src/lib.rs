@@ -437,16 +437,23 @@ mod tests {
         entry.extend_from_slice(&[0u8; 6]); // reserved
         entry.extend_from_slice(&[0u8, 1u8]); // data_reference_index
         entry.extend_from_slice(&boxed(b"dfLa", &dfla).unwrap());
+        init_with_stsd(&stsd_with_entry(entry_type, &entry))
+    }
 
+    /// Payload de `stsd` con una sola entrada: version/flags + entry_count + entrada.
+    fn stsd_with_entry(entry_type: &[u8; 4], entry: &[u8]) -> Vec<u8> {
         let mut stsd = Vec::new();
         stsd.extend_from_slice(&0u32.to_be_bytes());
         stsd.extend_from_slice(&1u32.to_be_bytes());
-        stsd.extend_from_slice(&boxed(entry_type, &entry).unwrap_or_default());
+        stsd.extend_from_slice(&boxed(entry_type, entry).unwrap());
+        stsd
+    }
 
-        let mut stbl = boxed(b"stbl", &boxed(b"stsd", &stsd).unwrap()).unwrap();
+    /// `ftyp` + `moov/trak/mdia/minf/stbl/stsd` con el payload de `stsd` dado.
+    fn init_with_stsd(stsd: &[u8]) -> Vec<u8> {
+        let stbl = boxed(b"stbl", &boxed(b"stsd", stsd).unwrap()).unwrap();
         let minf = boxed(b"minf", &stbl).unwrap();
-        stbl = minf;
-        let mdia = boxed(b"mdia", &stbl).unwrap();
+        let mdia = boxed(b"mdia", &minf).unwrap();
         let trak = boxed(b"trak", &mdia).unwrap();
         let moov = boxed(b"moov", &trak).unwrap();
         let mut init = boxed(b"ftyp", b"isom\0\0\0\0isom").unwrap();
@@ -479,33 +486,24 @@ mod tests {
         entry.extend_from_slice(&[0u8; 6]); // reserved
         entry.extend_from_slice(&[0u8, 1u8]); // data_reference_index
         entry.extend_from_slice(&boxed(b"dfLa", dfla).unwrap());
-
-        let mut stsd = Vec::new();
-        stsd.extend_from_slice(&0u32.to_be_bytes());
-        stsd.extend_from_slice(&1u32.to_be_bytes());
-        stsd.extend_from_slice(&boxed(b"fLaC", &entry).unwrap());
-
-        let stbl = boxed(b"stbl", &boxed(b"stsd", &stsd).unwrap()).unwrap();
-        let minf = boxed(b"minf", &stbl).unwrap();
-        let mdia = boxed(b"mdia", &minf).unwrap();
-        let trak = boxed(b"trak", &mdia).unwrap();
-        let moov = boxed(b"moov", &trak).unwrap();
-        let mut init = boxed(b"ftyp", b"isom\0\0\0\0isom").unwrap();
-        init.extend_from_slice(&moov);
-        init
+        init_with_stsd(&stsd_with_entry(b"fLaC", &entry))
     }
 
     #[test]
     fn read_init_skips_metadata_blocks_with_multibyte_lengths() {
         let si = stream_info_bytes(48_000, 2, 16, 1000);
         // One non-STREAMINFO block before it, with a length that exercises each
-        // of the three length bytes.
-        for padding_len in [1usize, 0x100, 0x1_0000] {
+        // of the three length bytes. Its payload is hostile: every byte reads as
+        // a "last block" header, so a length that is off by any amount lands
+        // inside it and stops the scan (a zero payload is walked in steps of
+        // four and can realign onto the STREAMINFO by luck). A PADDING block of
+        // exactly STREAMINFO_LEN bytes must still be skipped by its type.
+        for padding_len in [1usize, STREAMINFO_LEN, 0x100, 0x1_0000] {
             let mut dfla = Vec::new();
             dfla.extend_from_slice(&0u32.to_be_bytes()); // version/flags
             dfla.push(0x01); // PADDING, not the last block
             dfla.extend_from_slice(&(padding_len as u32).to_be_bytes()[1..]);
-            dfla.extend_from_slice(&vec![0u8; padding_len]);
+            dfla.resize(dfla.len() + padding_len, 0x80);
             dfla.push(0x80); // last block + STREAMINFO
             dfla.extend_from_slice(&[0x00, 0x00, 34]);
             dfla.extend_from_slice(&si);
@@ -513,7 +511,69 @@ mod tests {
             let info = read_init(&init_with_dfla(&dfla))
                 .unwrap_or_else(|e| panic!("padding {padding_len}: {e}"));
             assert_eq!(info.sample_rate, 48_000, "padding {padding_len}");
+            assert_eq!(info.total_samples, 1000, "padding {padding_len}");
         }
+    }
+
+    /// Inits cut short or whose boxes overrun their parent: each one ends in
+    /// `MissingStreamInfo` instead of panicking on an out-of-range slice.
+    #[test]
+    fn read_init_reports_truncated_structures_as_missing_streaminfo() {
+        let si = stream_info_bytes(48_000, 2, 16, 1000);
+        // dfLa whose STREAMINFO header declares 34 bytes and carries 30.
+        let mut short_streaminfo = 0u32.to_be_bytes().to_vec();
+        short_streaminfo.extend_from_slice(&[0x80, 0x00, 0x00, 34]);
+        short_streaminfo.extend_from_slice(&si[..30]);
+        // dfLa with one empty PADDING block, not flagged last, and nothing after it.
+        let mut unterminated = 0u32.to_be_bytes().to_vec();
+        unterminated.extend_from_slice(&[0x01, 0x00, 0x00, 0x00]);
+        // fLaC sample entry whose dfLa declares more bytes than the entry holds.
+        let mut overrun_entry = vec![0u8; 6]; // reserved
+        overrun_entry.extend_from_slice(&[0u8, 1u8]); // data_reference_index
+        overrun_entry.extend_from_slice(&200u32.to_be_bytes());
+        overrun_entry.extend_from_slice(b"dfLa");
+        overrun_entry.extend_from_slice(&[0u8; 16]);
+
+        let cases = [
+            (
+                "stsd shorter than its own header",
+                init_with_stsd(&[0u8; 4]),
+            ),
+            (
+                "dfLa overruns the sample entry",
+                init_with_stsd(&stsd_with_entry(b"fLaC", &overrun_entry)),
+            ),
+            ("STREAMINFO cut short", init_with_dfla(&short_streaminfo)),
+            ("blocks run off the end", init_with_dfla(&unterminated)),
+        ];
+        for (case, init) in cases {
+            assert!(
+                matches!(read_init(&init), Err(Fmp4FlacError::MissingStreamInfo)),
+                "{case}"
+            );
+        }
+    }
+
+    /// Block and frame sizes live in their own byte ranges of STREAMINFO;
+    /// a distinct value in every byte catches a shift or a mask applied to the
+    /// wrong one. No other test sets them: the helper leaves them at 4096/0.
+    #[test]
+    fn streaminfo_block_and_frame_sizes_are_decoded_byte_exact() {
+        let mut si = stream_info_bytes(44_100, 2, 16, 12_345);
+        si[0..2].copy_from_slice(&0x1234u16.to_be_bytes());
+        si[2..4].copy_from_slice(&0x5678u16.to_be_bytes());
+        si[4..7].copy_from_slice(&[0x0A, 0x0B, 0x0C]);
+        si[7..10].copy_from_slice(&[0x0D, 0x0E, 0x0F]);
+        let mut native = b"fLaC\x80\x00\x00\x22".to_vec();
+        native.extend_from_slice(&si);
+
+        let info = read_flac_header(&mut Cursor::new(native)).expect("valid header");
+        assert_eq!((info.min_block_size, info.max_block_size), (0x1234, 0x5678));
+        assert_eq!(
+            (info.min_frame_size, info.max_frame_size),
+            (0x0A_0B_0C, 0x0D_0E_0F)
+        );
+        assert_eq!(info.bytes, si);
     }
 
     #[test]
@@ -565,6 +625,63 @@ mod tests {
         ));
     }
 
+    /// A cached partial is only resumed when its first block is exactly what
+    /// `write_flac_header` writes: STREAMINFO, flagged last, 34 bytes long.
+    /// Each header breaks one of those properties (the length in each of its
+    /// three bytes) and is followed by a well-formed STREAMINFO body, so only
+    /// the header check stands between it and an `Ok`.
+    #[test]
+    fn read_flac_header_rejects_any_other_first_block_header() {
+        let si = stream_info_bytes(44_100, 2, 16, 1000);
+        for header in [
+            [0x00, 0x00, 0x00, 34], // STREAMINFO not flagged last
+            [0x81, 0x00, 0x00, 34], // PADDING flagged last, STREAMINFO-sized
+            [0x80, 0x00, 0x00, 33], // STREAMINFO one byte short
+            [0x80, 0x00, 0x01, 34], // length 0x000122
+            [0x80, 0x01, 0x00, 34], // length 0x010022
+        ] {
+            let mut native = b"fLaC".to_vec();
+            native.extend_from_slice(&header);
+            native.extend_from_slice(&si);
+            assert!(
+                matches!(
+                    read_flac_header(&mut Cursor::new(native)),
+                    Err(Fmp4FlacError::NotFlacStream(_))
+                ),
+                "header {header:02x?}"
+            );
+        }
+    }
+
+    /// `patch_total_samples` rewrites only the 36-bit sample count: rate,
+    /// channels and depth share those eight bytes and survive, and every byte
+    /// around the field (MD5, frames) is left as it was.
+    #[test]
+    fn patch_total_samples_rewrites_only_the_36_bit_count() {
+        let mut si = stream_info_bytes(96_000, 2, 24, 0);
+        si[18..34].fill(0xA5); // MD5
+        let info = parse_stream_info(si).expect("valid STREAMINFO");
+        let mut native = Vec::new();
+        write_flac_header(&mut native, &info).expect("header");
+        native.extend_from_slice(&[0xFF, 0xF8, 0x69, 0x18]); // start of a frame
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("partial.flac");
+        std::fs::write(&path, &native).expect("write");
+        let total = 0x9_8765_4321; // above u32::MAX: all 36 bits matter
+        patch_total_samples(&path, total).expect("patch");
+
+        let patched = std::fs::read(&path).expect("read");
+        let reread = read_flac_header(&mut Cursor::new(&patched)).expect("still valid");
+        assert_eq!(reread.total_samples, total);
+        assert_eq!(
+            (reread.sample_rate, reread.channels, reread.bits_per_sample),
+            (96_000, 2, 24)
+        );
+        assert_eq!(patched[..18], native[..18]);
+        assert_eq!(patched[26..], native[26..]);
+    }
+
     #[test]
     fn rejects_invalid_streaminfo() {
         let mut init = init_with(b"fLaC", true);
@@ -578,6 +695,15 @@ mod tests {
         ));
     }
 
+    /// Box header with the 64-bit `largesize` (size field 1).
+    fn large_box(typ: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut out = 1u32.to_be_bytes().to_vec();
+        out.extend_from_slice(typ);
+        out.extend_from_slice(&(16 + payload.len() as u64).to_be_bytes());
+        out.extend_from_slice(payload);
+        out
+    }
+
     #[test]
     fn box_iterator_handles_truncated_and_64bit_boxes() {
         assert!(box_iter(&[0, 0, 0]).next().is_none());
@@ -589,5 +715,42 @@ mod tests {
         let (typ, payload) = box_iter(&data).next().unwrap();
         assert_eq!(&typ, b"free");
         assert_eq!(payload, b"payload");
+
+        // size 0 after another box: runs from its own offset to the end.
+        let mut after = boxed(b"ftyp", b"isom").unwrap();
+        after.extend_from_slice(&0u32.to_be_bytes());
+        after.extend_from_slice(b"mdat");
+        after.extend_from_slice(b"frames");
+        let boxes: Vec<_> = box_iter(&after).collect();
+        assert_eq!(
+            boxes,
+            [(*b"ftyp", &b"isom"[..]), (*b"mdat", &b"frames"[..])]
+        );
+
+        // 64-bit largesize, then an empty box that ends exactly at the end.
+        let mut large = large_box(b"mdat", b"audio");
+        large.extend_from_slice(&boxed(b"free", b"").unwrap());
+        let boxes: Vec<_> = box_iter(&large).collect();
+        assert_eq!(boxes, [(*b"mdat", &b"audio"[..]), (*b"free", &b""[..])]);
+
+        // An empty 64-bit box whose 16-byte header ends exactly at the end.
+        let mut large_last = boxed(b"ftyp", b"isom").unwrap();
+        large_last.extend_from_slice(&large_box(b"skip", b""));
+        let boxes: Vec<_> = box_iter(&large_last).collect();
+        assert_eq!(boxes, [(*b"ftyp", &b"isom"[..]), (*b"skip", &b""[..])]);
+
+        // Malformed: 64-bit header cut short, largesize below its own header,
+        // and a size past the end of the data.
+        let mut cut = 1u32.to_be_bytes().to_vec();
+        cut.extend_from_slice(b"mdat");
+        cut.extend_from_slice(&[0, 0, 0]);
+        let mut undersized = large_box(b"mdat", b"audio");
+        undersized[8..16].copy_from_slice(&8u64.to_be_bytes());
+        let mut overrun = 64u32.to_be_bytes().to_vec();
+        overrun.extend_from_slice(b"mdat");
+        overrun.extend_from_slice(b"audio");
+        for bad in [cut, undersized, overrun] {
+            assert!(box_iter(&bad).next().is_none(), "{bad:02x?}");
+        }
     }
 }
