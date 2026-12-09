@@ -15,12 +15,6 @@ fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny-fmp4-flac.m4a")
 }
 
-fn out_path(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join("syncify-fmp4-flac-tests");
-    std::fs::create_dir_all(&dir).expect("create test dir");
-    dir.join(name)
-}
-
 /// Divide el fichero en (init, segmentos moof+mdat).
 fn split_segments(data: &[u8]) -> (Vec<u8>, Vec<Vec<u8>>) {
     let mut init: Vec<u8> = Vec::new();
@@ -96,7 +90,10 @@ fn segments_convert_to_a_native_flac_that_decodes_identically() {
     assert_eq!(info.bits_per_sample, 16);
     assert_eq!(info.total_samples, 88_200);
 
-    let by_segments = out_path("by-segments.flac");
+    // Un directorio propio por ejecución: dos procesos de test a la vez
+    // (cargo-mutants -j N, dos worktrees) no deben leer el FLAC del otro.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let by_segments = dir.path().join("by-segments.flac");
     let mut out: Vec<u8> = Vec::new();
     write_flac_header(&mut out, &info).expect("header");
     let mut samples = 0u64;
@@ -111,7 +108,7 @@ fn segments_convert_to_a_native_flac_that_decodes_identically() {
     assert_eq!(samples, 88_200);
     assert_eq!(decode_flac_samples(&by_segments), 88_200);
 
-    let converted = out_path("converted.flac");
+    let converted = dir.path().join("converted.flac");
     let converted_samples =
         convert_fmp4_to_flac(&fixture(), &converted).expect("convert whole file");
     assert_eq!(converted_samples, 88_200);
