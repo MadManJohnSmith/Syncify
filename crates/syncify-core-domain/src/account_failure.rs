@@ -473,4 +473,61 @@ mod tests {
             AccountFailure::Permanent
         );
     }
+
+    /// En segundos, no en función de las constantes: el primer reintento de
+    /// una cuenta espera cinco minutos y el techo son seis horas (el
+    /// scheduler reutiliza ambas como `BACKOFF_BASE` y `BACKOFF_MAX`).
+    #[test]
+    fn el_backoff_empieza_en_cinco_minutos_y_se_corta_en_seis_horas() {
+        let secs = |n| AccountFailure::Network.retry_delay(n).map(|d| d.as_secs());
+        assert_eq!(secs(1), Some(300));
+        assert_eq!(secs(2), Some(600));
+        assert_eq!(secs(7), Some(19_200), "64 × 5 min aún no llega al techo");
+        assert_eq!(secs(8), Some(21_600), "128 × 5 min se corta en 6 h");
+        assert_eq!(
+            AccountFailure::ProviderUnavailable.disposition(1),
+            AccountDisposition::RetryAfter(Duration::from_secs(300))
+        );
+    }
+
+    /// Un fallo de transporte no es un veredicto sobre la credencial ni
+    /// sobre el ítem: aunque el mensaje cite un 401 o no diga nada útil, la
+    /// cuenta se reintenta. Un 5xx citado sí apunta al proveedor.
+    #[test]
+    fn un_fallo_de_red_temporal_se_reintenta_aunque_el_mensaje_cite_un_401() {
+        let temporary = |message: &str| {
+            AccountFailure::from_taxonomy(&ErrorTaxonomy::TemporaryNetworkFailure {
+                endpoint: "qobuz".into(),
+                message: message.into(),
+            })
+        };
+        assert_eq!(
+            temporary("connection reset by peer"),
+            AccountFailure::Network
+        );
+        assert_eq!(
+            temporary("HTTP 503 Service Unavailable"),
+            AccountFailure::ProviderUnavailable
+        );
+        assert_eq!(temporary("HTTP 401 Unauthorized"), AccountFailure::Network);
+        assert_eq!(temporary("algo ilegible"), AccountFailure::Network);
+    }
+
+    /// `as_str` va a los logs del scheduler y la forma serializada al
+    /// snapshot que lee la vista de cuentas: tienen que decir lo mismo.
+    #[test]
+    fn el_literal_estable_coincide_con_el_nombre_serializado() {
+        for (failure, literal) in [
+            (AccountFailure::AuthExpired, "auth_expired"),
+            (AccountFailure::ProviderUnavailable, "provider_unavailable"),
+            (AccountFailure::Network, "network"),
+            (AccountFailure::Permanent, "permanent"),
+        ] {
+            assert_eq!(failure.as_str(), literal);
+            assert_eq!(
+                serde_json::to_string(&failure).unwrap(),
+                format!("\"{literal}\"")
+            );
+        }
+    }
 }

@@ -111,4 +111,22 @@ mod tests {
             CoverUpdateDecision::Overwrite
         );
     }
+
+    /// flac-writer convierte a JPEG la portada entrante que sea WebP (animada
+    /// o no) antes de incrustarla: solo las dos variantes WebP son WebP y
+    /// solo la animada es animada.
+    #[test]
+    fn test_only_webp_variants_are_webp_and_only_the_animated_one_animates() {
+        for (cover, webp, animated) in [
+            (CoverType::AnimatedWebp, true, true),
+            (CoverType::StaticWebp, true, false),
+            (CoverType::StaticJpeg, false, false),
+            (CoverType::StaticPng, false, false),
+            (CoverType::None, false, false),
+            (CoverType::Unknown, false, false),
+        ] {
+            assert_eq!(cover.is_webp(), webp, "{cover:?}");
+            assert_eq!(cover.is_animated(), animated, "{cover:?}");
+        }
+    }
 }
