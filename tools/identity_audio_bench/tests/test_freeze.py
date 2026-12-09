@@ -45,6 +45,21 @@ class FreezeFormatTests(unittest.TestCase):
                 "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
             )
 
+    def test_crlf_checkout_hashes_like_lf(self):
+        """Un checkout Windows (CRLF) no cambia el hash de los ficheros de texto."""
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as directory:
+            lf = Path(directory) / "lf.py"
+            crlf = Path(directory) / "crlf.py"
+            lf.write_bytes(b"primera\nsegunda\n")
+            crlf.write_bytes(b"primera\r\nsegunda\r\n")
+            self.assertEqual(
+                freeze.sha256_file(lf),
+                freeze.sha256_file(crlf),
+                "el hash congelado no puede depender de core.autocrlf",
+            )
+
     def test_render_has_one_hash_per_manifest_path(self):
         text = freeze.render(REPO_ROOT, "2026-12-08")
         lines = [

@@ -31,11 +31,14 @@ def repo_root(start: Path | None = None) -> Path:
 
 
 def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with open(path, "rb") as handle:
-        for chunk in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+    """SHA-256 del contenido canónico, con finales de línea LF.
+
+    Un checkout de Windows con `core.autocrlf=true` entrega los mismos ficheros
+    de texto con CRLF. Hashear el contenido canónico evita que el manifiesto
+    dependa de la configuración de git de cada máquina.
+    """
+    canonical = path.read_bytes().replace(b"\r\n", b"\n")
+    return hashlib.sha256(canonical).hexdigest()
 
 
 def tool_files(root: Path) -> list[str]:
