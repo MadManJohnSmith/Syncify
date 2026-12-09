@@ -33,7 +33,11 @@ for sp in REPO_ROOT.glob(".venv/lib/python*/site-packages"):
 
 import fingerprint_bridge
 from services.bridge_protocol import BridgeFailure
-from services.acoustid_matcher import AcoustIDMatcher, AcoustIDResult
+from services.acoustid_matcher import (
+    AcoustIDMatcher,
+    AcoustIDNotConfiguredError,
+    AcoustIDResult,
+)
 
 # Shape returned by https://api.acoustid.org/v2/lookup?meta=recordings
 ACOUSTID_LOOKUP_PAYLOAD = {
@@ -223,6 +227,45 @@ class TestFingerprintBridgeIdentifyContract(unittest.TestCase):
         self.assertEqual(top["score"], 0.98)
         self.assertEqual(top["duration"], 180)
         self.assertEqual(data["file"], str(self.audio.absolute()))
+
+class _NotConfiguredMatcher(_FakeMatcher):
+    """Matcher instalado pero sin `ACOUSTID_API_KEY`."""
+
+    def identify_with_fingerprint(self, duration, fingerprint):
+        raise AcoustIDNotConfiguredError(
+            "AcoustID API key no configurada — define ACOUSTID_API_KEY"
+        )
+
+
+class TestFingerprintBridgeMainEnvelope(unittest.TestCase):
+    """`main()` habla el protocolo de los puentes: fallo de dominio -> envelope.
+
+    Sin pasar por `bridge_protocol.run`, `BridgeFailure` salía como excepción sin
+    capturar: stdout vacío, traceback en stderr y Rust lo pintaba entero en la UI
+    (issue #566).
+    """
+
+    def _run_main(self, argv, matcher):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch.object(sys, "argv", ["fingerprint_bridge.py", *argv]), \
+             patch("services.acoustid_matcher.AcoustIDMatcher", return_value=matcher), \
+             contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            code = fingerprint_bridge.main()
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    def test_missing_api_key_becomes_a_short_envelope_without_traceback(self):
+        code, stdout, stderr = self._run_main(
+            ["identify", str(Path(__file__).resolve())], _NotConfiguredMatcher()
+        )
+
+        self.assertEqual(code, 1)
+        payload = json.loads(stdout)
+        self.assertFalse(payload["success"])
+        self.assertIn("API key no configurada", payload["error"])
+        self.assertIn("ACOUSTID_API_KEY", payload["error"])
+        self.assertNotIn("Traceback", stderr)
+        self.assertNotIn("Traceback", stdout)
+
 
 class TestUiConsumesAcoustIDContract(unittest.TestCase):
     """The UI must read the keys the bridge emits."""

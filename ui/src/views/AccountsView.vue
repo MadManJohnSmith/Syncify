@@ -1825,7 +1825,15 @@ async function syncAccountNow(acct: any): Promise<void> {
         try {
             const response = await syncRunsApi.startSyncRun(acct.id)
             const live = liveRuns[acct.id]
-            if (live) live.runId = response.run_id
+            if (live) {
+                live.runId = response.run_id
+                // Un fallo temprano puede emitir el terminal antes de que
+                // llegue esta respuesta (sin orden garantizado entre ambos):
+                // se aplica ahora para que la UI no quede en vivo (#653).
+                const early = earlyRunTerminals.get(acct.id)
+                earlyRunTerminals.delete(acct.id)
+                if (early && early.run_id === response.run_id) applyRunTerminal(live, early)
+            }
         } catch (e) {
             delete liveRuns[acct.id]
             stopTickerIfIdle()
@@ -1849,6 +1857,19 @@ async function syncAccountNow(acct: any): Promise<void> {
         live.lastEventAt = Date.now()
         stopTickerIfIdle()
     }
+}
+
+const earlyRunTerminals = new Map<number, any>()
+
+function applyRunTerminal(live: any, payload: any): void {
+    live.status = payload.status
+    live.phase = payload.phase || 'finished'
+    live.seen = payload.seen || live.seen
+    live.imported = payload.imported || live.imported
+    live.reportedTotal = payload.reported_total ?? live.reportedTotal
+    live.elapsedMs = payload.elapsed_ms || live.elapsedMs || Date.now() - live.startedAt
+    live.terminal = true
+    stopTickerIfIdle()
 }
 
 async function cancelAccountRun(acct: any): Promise<void> {
@@ -1979,7 +2000,12 @@ const spotifyApiCard = ref<InstanceType<typeof SpotifyApiConfigCard> | null>(nul
 // `start_account_login` devuelve en cuanto la ventana de webview está abierta;
 // el desenlace del intento llega por `account-login-*`. La cuenta guardada se
 // anuncia además por `auth-state-updated`, que esta vista ya escucha.
-type AccountLoginOutcome = 'completed' | 'failed' | 'cancelled'
+/**
+ * Desenlace del intento. `gone`: terminó antes de que la vista tuviera sus
+ * oyentes puestos, así que no se sabe si guardó la cuenta o falló; solo se
+ * puede refrescar el estado real, sin toast inventado (#565).
+ */
+type AccountLoginOutcome = 'completed' | 'failed' | 'cancelled' | 'gone'
 interface AccountLoginPayload {
   profile_key?: string
   account_id?: number
@@ -2042,6 +2068,30 @@ function openLoginResolutionAccount() {
 let loginOutcomeUnlisteners: UnlistenFn[] = []
 /** Intento de login en curso: habilita «Cancel» mientras su ventana sigue abierta (#486). */
 const activeLoginProfileKey = ref<string | null>(null)
+/** Una sola petición de cancelación a la vez: un doble clic no pide dos veces. */
+let loginCancelInFlight = false
+/** Resuelve la espera del desenlace si la vista se desmonta: sin oyentes la
+ *  promesa no volvería a asentarse nunca (#661). */
+let pendingLoginWaitCancel: (() => void) | null = null
+/** La vista ya se desmontó: una respuesta tardía de `start_*_login` no debe
+ *  registrar oyentes en una vista muerta ni dejar el intento vivo (#661). */
+let viewDisposed = false
+
+function settlePendingLoginWait() {
+  pendingLoginWaitCancel?.()
+  pendingLoginWaitCancel = null
+}
+
+/**
+ * Cancela el intento devuelto por `start_*_login` si la vista se desmontó
+ * mientras el backend abría la ventana. `true` = no hay que esperar el
+ * desenlace (no se registran oyentes).
+ */
+async function cancelLoginStartedAfterUnmount(profileKey: string): Promise<boolean> {
+  if (!viewDisposed) return false
+  await accountsApi.cancelAccountLogin(profileKey).catch(() => {})
+  return true
+}
 
 /** #546: enlace del login PKCE de Tidal en curso y la dirección pegada por el usuario. */
 const tidalLoginLink = ref<string | null>(null)
@@ -2103,11 +2153,18 @@ async function submitTidalRedirect() {
 
 async function cancelActiveLogin() {
   const profileKey = activeLoginProfileKey.value
-  if (!profileKey) return
+  if (!profileKey || loginCancelInFlight) return
+  loginCancelInFlight = true
   try {
     await accountsApi.cancelAccountLogin(profileKey)
+    // Cancelar un intento que ya terminó responde `cancelled: false` y no es un
+    // error (#565). En ambos casos la vista vuelve al estado inicial sin
+    // esperar un `account-login-cancelled` que puede haberse perdido.
+    settlePendingLoginWait()
   } catch (e) {
     showToast(`Could not cancel the login: ${safeAuthError(e)}`, 'error')
+  } finally {
+    loginCancelInFlight = false
   }
 }
 
@@ -2121,26 +2178,60 @@ function awaitLoginOutcome(profileKey: string): Promise<{ outcome: AccountLoginO
   if (authLoading.value === 'tidal') void loadTidalLoginLink(profileKey)
   return new Promise(resolve => {
     let settled = false
-    const settle = (outcome: AccountLoginOutcome) => async (event: { payload?: AccountLoginPayload }) => {
-      const payload = event?.payload ?? {}
-      // Un intento vivo a la vez por diseño (backend): el profile_key filtra
-      // cuando el payload lo trae.
-      if (settled || (payload.profile_key && payload.profile_key !== profileKey)) return
+    const finish = (outcome: AccountLoginOutcome, payload: AccountLoginPayload) => {
+      if (settled) return
       settled = true
+      pendingLoginWaitCancel = null
       if (activeLoginProfileKey.value === profileKey) activeLoginProfileKey.value = null
       unlistenLoginOutcome()
       resolve({ outcome, payload })
     }
-    listen<AccountLoginPayload>(TauriEvents.ACCOUNT_LOGIN_COMPLETED, settle('completed'))
-      .then(unlisten => loginOutcomeUnlisteners.push(unlisten))
-    listen<AccountLoginPayload>(TauriEvents.ACCOUNT_LOGIN_FAILED, settle('failed'))
-      .then(unlisten => loginOutcomeUnlisteners.push(unlisten))
-    listen<AccountLoginPayload>(TauriEvents.ACCOUNT_LOGIN_CANCELLED, settle('cancelled'))
-      .then(unlisten => loginOutcomeUnlisteners.push(unlisten))
+    pendingLoginWaitCancel = () => finish('cancelled', { profile_key: profileKey })
+    const settle = (outcome: AccountLoginOutcome) => (event: { payload?: AccountLoginPayload }) => {
+      const payload = event?.payload ?? {}
+      // Un intento vivo a la vez por diseño (backend): el profile_key filtra
+      // cuando el payload lo trae.
+      if (payload.profile_key && payload.profile_key !== profileKey) return
+      finish(outcome, payload)
+    }
+    const register = (outcome: AccountLoginOutcome, event: string) =>
+      listen<AccountLoginPayload>(event, settle(outcome)).then(unlisten => {
+        // El intento pudo terminar mientras `listen` se resolvía: `finish` ya
+        // limpió la lista y este oyente no debe quedar vivo.
+        if (settled) unlisten()
+        else loginOutcomeUnlisteners.push(unlisten)
+      })
+    // #565: el intento puede TERMINAR y emitir su evento antes de que estos
+    // oyentes estén puestos, y ese evento no se repite: la vista se quedaba con
+    // «Cancel» sobre un intento que ya no existía. Con los oyentes ya puestos,
+    // preguntar al backend cierra la ventana; si sigue vivo, cualquier final
+    // posterior llega por evento.
+    void Promise.all([
+      register('completed', TauriEvents.ACCOUNT_LOGIN_COMPLETED),
+      register('failed', TauriEvents.ACCOUNT_LOGIN_FAILED),
+      register('cancelled', TauriEvents.ACCOUNT_LOGIN_CANCELLED),
+    ]).then(async () => {
+      if (settled) return
+      const alive = await accountsApi.isAccountLoginActive(profileKey).catch(() => true)
+      // Ya no está vivo y su evento se perdió: pudo completar (cuenta guardada)
+      // o fallar. Ni éxito ni error inventados: `gone` refresca el estado real.
+      if (!settled && !alive) finish('gone', { profile_key: profileKey })
+    })
   })
 }
 
-onBeforeUnmount(unlistenLoginOutcome)
+onBeforeUnmount(() => {
+  viewDisposed = true
+  const profileKey = activeLoginProfileKey.value
+  if (profileKey) {
+    // Salir de Cuentas no deja el intento vivo: sin la vista no hay panel para
+    // verlo ni «Cancel», y el siguiente Connect chocaría con él hasta el
+    // timeout del backend (#661).
+    void accountsApi.cancelAccountLogin(profileKey).catch(() => {})
+  }
+  settlePendingLoginWait()
+  unlistenLoginOutcome()
+})
 
 /**
  * Identity line shown on a service card. Uses the shared resolver so it can
@@ -2267,6 +2358,7 @@ async function reauthenticateAccount(account: any) {
   authLoading.value = serviceId ?? 'reauth'
   try {
     const started = await accountsApi.reauthenticateAccount(accountId)
+    if (await cancelLoginStartedAfterUnmount(started.profile_key)) return
     const { outcome, payload } = await awaitLoginOutcome(started.profile_key)
     if (outcome === 'completed') {
       await fetchData()
@@ -2277,6 +2369,10 @@ async function reauthenticateAccount(account: any) {
       )
     } else if (outcome === 'failed') {
       showToast(`Failed to reconnect: ${safeAuthError(payload.error ?? 'Authentication failed')}`, 'error')
+    } else if (outcome === 'gone') {
+      // #565: terminó antes de que hubiera oyentes; pudo reconectar la cuenta,
+      // así que se refresca el estado real sin toast inventado.
+      await fetchData()
     }
     // `cancelled`: no account, no half profile; the pause stays as it was.
   } catch (e) {
@@ -2482,6 +2578,7 @@ async function connectServiceFromCard(serviceId: string) {
       }
     }
     const started = await accountsApi.startAccountLogin(serviceId)
+    if (await cancelLoginStartedAfterUnmount(started.profile_key)) return
     const { outcome, payload } = await awaitLoginOutcome(started.profile_key)
 
     if (outcome === 'completed') {
@@ -2506,6 +2603,10 @@ async function connectServiceFromCard(serviceId: string) {
       if (serviceId === 'spotify' && isSpotifyCredentialsError(String(error))) {
         handleSpotifyCredentialsError()
       }
+    } else if (outcome === 'gone') {
+      // #565: terminó antes de que hubiera oyentes; pudo guardar la cuenta y no
+      // se sabe cuál es el desenlace. Refrescar el estado real, sin toast.
+      await fetchData()
     }
     // `cancelled`: the window was closed; no account and no half profile exist.
   } catch (e) {
@@ -3579,14 +3680,11 @@ onMounted(async () => {
     if (typeof payload?.account_id !== 'number') return
     const live = liveRuns[payload.account_id]
     if (live && live.runId === payload.run_id) {
-      live.status = payload.status
-      live.phase = payload.phase || 'finished'
-      live.seen = payload.seen || live.seen
-      live.imported = payload.imported || live.imported
-      live.reportedTotal = payload.reported_total ?? live.reportedTotal
-      live.elapsedMs = payload.elapsed_ms || live.elapsedMs || Date.now() - live.startedAt
-      live.terminal = true
-      stopTickerIfIdle()
+      applyRunTerminal(live, payload)
+    } else if (live && live.runId === null && !live.terminal) {
+      // El terminal llegó antes que la respuesta de start_sync_run: se guarda
+      // y se aplica cuando la respuesta asigne el runId.
+      earlyRunTerminals.set(payload.account_id, payload)
     }
     await refreshRunHistory(payload.account_id)
     await fetchData()

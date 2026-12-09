@@ -594,6 +594,7 @@ describe('AccountsSyncRunCard: la corrida de Apple usa la misma tarjeta (#68)', 
 
   let runInvoked: Array<{ command: string; args: any }> = []
   let resolveScopedSync: ((value: unknown) => void) | null = null
+  let holdStartRun: Promise<unknown> | null = null
 
   function installRunBackend(
     syncServiceResult: Record<string, unknown> = {},
@@ -662,7 +663,7 @@ describe('AccountsSyncRunCard: la corrida de Apple usa la misma tarjeta (#68)', 
         ]
       }
       if (command === 'list_sync_runs') return []
-      if (command === 'start_sync_run') return { run_id: 70, status: 'running' }
+      if (command === 'start_sync_run') return holdStartRun ?? { run_id: 70, status: 'running' }
       if (command === 'sync_account_scope') {
         return new Promise(resolve => {
           resolveScopedSync = resolve
@@ -760,6 +761,41 @@ describe('AccountsSyncRunCard: la corrida de Apple usa la misma tarjeta (#68)', 
     expect(modalText()).toContain('Importing favorites…')
     expect(modalText()).toContain('12 seen of 40 · 5 imported')
     expect(document.body.querySelector('[data-testid="sync-run-cancel-2"]')).not.toBeNull()
+
+    wrapper.unmount()
+  })
+
+  it('applies a terminal event that arrives before the start response (#653)', async () => {
+    installRunBackend()
+    let releaseStart: (value: unknown) => void = () => {}
+    holdStartRun = new Promise(resolve => { releaseStart = resolve })
+    const wrapper = await mountRunAccounts()
+    await openAccountTab(wrapper, 'Qobuz')
+
+    const start = document.body.querySelector('[data-testid="sync-run-start-2"]') as HTMLButtonElement
+    start.click()
+    await flushPromises()
+
+    // El fallo temprano emite el terminal ANTES de que start_sync_run responda.
+    const eventBus = useEventBus()
+    await eventBus.emit(TauriEvents.SYNC_RUN_ERROR, {
+      run_id: 70,
+      account_id: 2,
+      phase: 'finished',
+      status: 'failed',
+      seen: 0,
+      imported: 0,
+      elapsed_ms: 12,
+      error: 'RequiresAuth: Credentials missing for account 2',
+    })
+    releaseStart({ run_id: 70, status: 'running' })
+    holdStartRun = null
+    await flushPromises()
+
+    expect(
+      document.body.querySelector('[data-testid="sync-run-cancel-2"]'),
+      'una corrida ya terminada no debe seguir en vivo',
+    ).toBeNull()
 
     wrapper.unmount()
   })

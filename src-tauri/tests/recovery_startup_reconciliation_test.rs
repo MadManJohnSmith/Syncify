@@ -14,7 +14,7 @@ use syncify_core_domain::{
     ErrorTaxonomy, OperationJournalEntry, OperationPhase, OperationStatus, OperationType,
 };
 use syncify_tauri_lib::services::operation_recovery::{
-    create_operation_journal, reconcile_startup_operations,
+    create_operation_journal, reconcile_downloads_on_startup, reconcile_startup_operations,
 };
 use tempfile::TempDir;
 
@@ -180,4 +180,64 @@ async fn test_recovery_actions_follow_error_taxonomy() {
                 .unwrap();
         assert_eq!(journal_status, expected_journal, "{operation_id}");
     }
+}
+
+/// #649: al arrancar, toda fila `downloading` es de un proceso anterior. Una
+/// descarga que llevaba más de una hora en curso cuando la app se cerró debe
+/// volver a `queued`, no quedar `failed` sin `next_attempt_at` (irreclamable).
+#[tokio::test]
+async fn stale_downloading_row_without_journal_is_requeued_on_startup() {
+    let temp = TempDir::new().unwrap();
+    let db_path = temp.path().join("rec_stale_downloading.db");
+    syncify_tauri_lib::db::populate_migrated_file_db(&db_path)
+        .await
+        .expect("plantilla de BD migrada");
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect(&format!("sqlite:{}?mode=rwc", db_path.display()))
+        .await
+        .unwrap();
+
+    let tid: i64 = sqlx::query_scalar(
+        "INSERT INTO tracks (title, duration_ms) VALUES (?, 214000) RETURNING id",
+    )
+    .bind("Stale Downloading Track")
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let qid: i64 = sqlx::query_scalar(
+        r#"
+        INSERT INTO download_queue (track_id, status, priority, position, started_at)
+        VALUES (?, 'downloading', 50, 1, datetime('now', '-2 hours'))
+        RETURNING id
+        "#,
+    )
+    .bind(tid)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    // La purga de staging resuelve la raíz de descargas desde la BD: sin
+    // override caería en el directorio real del usuario. Se aísla en el temp.
+    let download_root = temp.path().join("downloads");
+    std::fs::create_dir_all(&download_root).unwrap();
+    sqlx::query("UPDATE folder_settings SET base_folder = ? WHERE id = 1")
+        .bind(download_root.to_string_lossy().to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // La recuperación de arranque real (journal + staging/stuck queue) es la
+    // que ejecuta el worker antes de reclamar.
+    reconcile_downloads_on_startup(&pool).await;
+
+    let status: String = sqlx::query_scalar("SELECT status FROM download_queue WHERE id = ?")
+        .bind(qid)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        status, "queued",
+        "#649: una fila `downloading` de un proceso anterior se reencola aunque supere la hora"
+    );
 }

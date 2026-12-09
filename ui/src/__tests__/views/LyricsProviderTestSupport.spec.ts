@@ -1,0 +1,79 @@
+/**
+ * #564: el botón «Test» del diálogo de fuentes de letras solo se ofrece en las
+ * fuentes que `test_lyrics_provider` puede sondear. Las 12 Fuentes del motor
+ * Rust no lo admiten: el usuario pulsaba un botón condenado a fallar.
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { mount, flushPromises } from '@vue/test-utils';
+import LyricsView from '@/views/LyricsView.vue';
+import { mockInvoke, resetMocks } from '../setup';
+
+const PROVIDERS = [
+    {
+        id: 1,
+        provider_id: 'lrclib_synced',
+        provider_name: 'LRCLIB (synced)',
+        enabled: true,
+        priority: 1,
+        sync_level: 'line',
+        test_supported: false,
+    },
+    {
+        id: 2,
+        provider_id: 'legacy_lrclib',
+        provider_name: 'Legacy LRCLIB',
+        enabled: true,
+        priority: 2,
+        sync_level: 'line',
+        test_supported: true,
+    },
+];
+
+const CONFIG = {
+    id: 1, min_sync_level: 'none', preferred_language: '', storage_format: 'lrc',
+    auto_fetch_on_import: false, retry_failed: false, retry_frequency: 'always',
+};
+
+function testButtons(row: Element): HTMLButtonElement[] {
+    return Array.from(row.querySelectorAll('button')).filter(
+        button => button.getAttribute('title') === 'Test provider connection',
+    );
+}
+
+describe('#564: «Test» solo en fuentes con prueba de conectividad', () => {
+    beforeEach(() => {
+        resetMocks();
+        vi.clearAllMocks();
+        document.body.innerHTML = '';
+    });
+
+    it('oculta «Test» en las Fuentes del motor Rust y lo mantiene en las que lo admiten', async () => {
+        mockInvoke((cmd) => {
+            if (cmd === 'get_library') return { tracks: [], total: 0, offset: 0, limit: 500, has_more: false };
+            if (cmd === 'get_lyrics_stats') return { total_tracks: 0, with_lyrics: 0, synced_lyrics: 0, embedded_lyrics: 0 };
+            if (cmd === 'get_lyrics_providers') return PROVIDERS;
+            if (cmd === 'get_lyrics_config') return CONFIG;
+            return undefined;
+        });
+
+        const wrapper = mount(LyricsView);
+        await flushPromises();
+
+        const openSources = wrapper.find('button[title="Lyrics sources and preferences"]');
+        expect(openSources.exists()).toBe(true);
+        await openSources.trigger('click');
+        await flushPromises();
+
+        const dialog = document.body.querySelector('.provider-settings');
+        expect(dialog).not.toBeNull();
+        const rows = Array.from(dialog!.querySelectorAll('.provider-list > div'));
+
+        const rustRow = rows.find(row => row.textContent?.includes('LRCLIB (synced)'));
+        expect(rustRow).toBeTruthy();
+        expect(testButtons(rustRow!)).toHaveLength(0);
+
+        const legacyRow = rows.find(row => row.textContent?.includes('Legacy LRCLIB'));
+        expect(legacyRow).toBeTruthy();
+        expect(testButtons(legacyRow!)).toHaveLength(1);
+    });
+});

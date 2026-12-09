@@ -1,9 +1,13 @@
 # Decisiones tipadas: duplicados, colas de revisión y calidad de biblioteca
 
-**Estado de revisión:** 2026-11-30 — diseño, nada implementado. Las rutas
-citadas se verificaron contra `main` (`95818e9`). La decisión de arquitectura
-y alcance es ADR-0026, y lo diferido está registrado en
-`docs/PLAN_MEJORA_POST_BETA.md`, grupo F.
+**Estado de revisión:** 2026-11-30 (actualizado 2026-12-08) — `DT-A`
+implementado; `DT-B` y `DT-C` siguen en diseño. Las rutas citadas se verificaron
+contra `main` (`95818e9`). La decisión de arquitectura y alcance es ADR-0026, y
+lo diferido está registrado en `docs/PLAN_MEJORA_POST_BETA.md`, grupo F.
+
+Queda de la beta determinista: `DT-B` (acción «no es duplicado» y registro de
+descartes en la vista de duplicados) y `DT-C` (retención verificada y
+exportación de las decisiones humanas).
 
 ## La regla
 
@@ -32,6 +36,10 @@ Una fase se cierra con su medición antes de empezar la siguiente.
 ## Antes de cerrar la beta (deterministas)
 
 ### DT-A — `title_matches` no confirma por subcadena
+
+> **Estado (2026-12-08): implementado.** `title_matches`
+> (`src-tauri/src/download/qobuz.rs`) ya exige límites de palabra; los tests de
+> #515 cubren «Love»/«Lovely», «One»/«Someone», los remasters y el caso CJK.
 
 **Problema.** `title_matches` en `src-tauri/src/download/qobuz.rs` acepta que un
 título contenga al otro carácter a carácter. Así, «Love» casa con «Lovely» y

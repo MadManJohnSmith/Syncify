@@ -109,13 +109,14 @@ loop (mientras no esté detenido):
 
 Lo que el worker **no** hace, frente a lo que decía esta narrativa antes:
 
-- **Solo lee `enable_musicbrainz` de `metadata_preferences`** (MT-01 en
-  `process_next_track`): si está a 0, la pista se salta la consulta MB y su fila de
-  `enrichment_progress` termina `'completed'` con
-  `last_error = 'MusicBrainz enrichment disabled in settings'`. `enable_lastfm` y
-  `enable_acoustid` siguen sin lector: se guardan y se editan en Settings → Metadata,
-  pero ningún camino de enriquecimiento los consulta (esos dos flags solo aparecen en
-  el modelo y en la escritura de `commands/settings.rs`).
+- **El worker de fondo solo lee `enable_musicbrainz` de `metadata_preferences`**
+  (MT-01 en `process_next_track`): si está a 0, la pista se salta la consulta MB y su
+  fila de `enrichment_progress` termina `'completed'` con
+  `last_error = 'MusicBrainz enrichment disabled in settings'`. `enable_lastfm` sí
+  tiene lector (SB03, #198): puerta `enrich_genre_lastfm` y el fallback de
+  `enrich_track` en `commands/enrichment.rs`. `enable_acoustid` sigue sin lector: se
+  guarda y se edita en Settings → Metadata, pero ningún camino de enriquecimiento lo
+  consulta.
 - **No llama a Spotify ni a Last.fm.** Ni audio features ni género: la única escritura
   de metadatos del bucle es `tracks.musicbrainz_id` (+ `enrichment_status`/`enriched_at`).
 - **No marca `'NOT_FOUND'`.** Ese centinela lo escribe el comando por lotes
@@ -159,7 +160,7 @@ ni en los comandos.
 | Flag | Column | Default | Estado real |
 |------|--------|---------|-------------|
 | MusicBrainz | `enable_musicbrainz` | 1 (true) | Se persiste, se edita en Settings → Metadata y **lo lee el worker de fondo** (MT-01): a 0 cada pista pendiente se salta la consulta MB (evento `skipped`, fila `'completed'` con `last_error`) |
-| Last.fm | `enable_lastfm` | 0 (false) | Se persiste y se edita; **ningún camino de enriquecimiento lo lee** |
+| Last.fm | `enable_lastfm` | 1 (true) | Se persiste y se edita; **puerta `enrich_genre_lastfm` y el fallback de `enrich_track`** (SB03, #198) |
 | AcoustID | `enable_acoustid` | 0 (false) | Ídem: se persiste, no condiciona la ejecución |
 
 Los flags viven en `metadata_preferences` y los leen/escriben
