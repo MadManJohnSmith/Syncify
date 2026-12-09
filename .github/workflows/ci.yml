@@ -458,3 +458,9 @@ jobs:
     - name: Cifras del AGENTS.md
       if: contains(fromJSON(needs.changed.outputs.areas), 'docs')
       run: python -m unittest discover -s scripts/tests -p 'test_agents_claims.py' -v
+    - name: Verificar freeze del protocolo de audio
+      if: contains(fromJSON(needs.changed.outputs.areas), 'docs')
+      # Un cambio solo en docs/DT-M-protocolo-audio-identidad.md o en su
+      # .sha256 no activa el área python; el docs job debe detectar el
+      # manifiesto obsoleto en el mismo cambio que lo introduce.
+      run: PYTHONPATH=tools python -m identity_audio_bench freeze --check
