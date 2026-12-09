@@ -779,14 +779,428 @@ mod tests {
     #[test]
     fn test_validate_animated_webp_reads_the_full_24_bit_canvas() {
         let mut data = animated_webp_header();
-        data[24..27].copy_from_slice(&[0x34, 0x12, 0x00]); // width - 1 = 0x1234
-        data[27..30].copy_from_slice(&[0x78, 0x56, 0x00]); // height - 1 = 0x5678
+        data[24..27].copy_from_slice(&[0x34, 0x12, 0x01]); // width - 1 = 0x011234
+        data[27..30].copy_from_slice(&[0x78, 0x56, 0x02]); // height - 1 = 0x025678
         data.extend_from_slice(b"ANMF");
         data.extend_from_slice(&0u32.to_le_bytes());
 
         let info = WebpByteValidator::validate_animated_webp(&data).expect("valid animated WebP");
-        assert_eq!(info.canvas_width, 0x1234 + 1);
-        assert_eq!(info.canvas_height, 0x5678 + 1);
+        assert_eq!(info.canvas_width, 0x01_1234 + 1);
+        assert_eq!(info.canvas_height, 0x02_5678 + 1);
+    }
+
+    /// Cabecera real (42 bytes) que escribe `flac -5 --blocksize=4096` para 0,5 s
+    /// de ruido blanco de 8 canales, 24 bits y 88,2 kHz; los valores esperados
+    /// son los de `metaflac --list`. El ruido no se comprime, así que cada frame
+    /// pasa de 65 535 bytes y los tres bytes de los tamaños de frame cuentan.
+    const FLAC_8CH_24BIT_88K2_HEADER: [u8; 42] = [
+        0x66, 0x4c, 0x61, 0x43, 0x00, 0x00, 0x00, 0x22, 0x10, 0x00, 0x10, 0x00, 0x01, 0x26, 0x72,
+        0x01, 0x80, 0x10, 0x15, 0x88, 0x8f, 0x70, 0x00, 0x00, 0xac, 0x44, 0x45, 0x50, 0x06, 0xf5,
+        0xde, 0xd4, 0x6f, 0x91, 0x56, 0xd3, 0x62, 0x17, 0x1a, 0xac, 0xff, 0xd0,
+    ];
+
+    #[test]
+    fn test_parse_flac_streaminfo_reads_every_field_of_a_real_encoder_header() {
+        let expected = FlacStreamInfo {
+            min_block_size: 4096,
+            max_block_size: 4096,
+            min_frame_size: 75_378,
+            max_frame_size: 98_320,
+            sample_rate: 88_200,
+            channels: 8,
+            bits_per_sample: 24,
+            total_samples: 44_100,
+        };
+        let header = FLAC_8CH_24BIT_88K2_HEADER;
+        assert_eq!(
+            AudioByteValidator::parse_flac_streaminfo(&header),
+            Some(expected)
+        );
+        // Bloque STREAMINFO suelto, sin `fLaC` ni cabecera de bloque.
+        assert_eq!(
+            AudioByteValidator::parse_flac_streaminfo(&header[8..]),
+            Some(expected)
+        );
+        // STREAMINFO como único bloque: el bit de «último bloque» no cambia su tipo.
+        let mut only_block = header;
+        only_block[4] = 0x80;
+        assert_eq!(
+            AudioByteValidator::parse_flac_streaminfo(&only_block),
+            Some(expected)
+        );
+        // Si el primer bloque no es STREAMINFO (aquí VORBIS_COMMENT) no hay nada que leer.
+        let mut comment_first = header;
+        comment_first[4] = 0x04;
+        assert_eq!(
+            AudioByteValidator::parse_flac_streaminfo(&comment_first),
+            None
+        );
+    }
+
+    #[test]
+    fn test_parse_flac_streaminfo_total_samples_is_a_36_bit_field() {
+        // Los 4 bits bajos del byte 13 del bloque son los bits 35..32 del total
+        // de muestras: más de 2^32 muestras no se truncan, y esos bits no se
+        // mezclan con los bits por muestra que comparten el byte.
+        let mut header = FLAC_8CH_24BIT_88K2_HEADER;
+        header[8 + 13] |= 0x0A;
+        let info = AudioByteValidator::parse_flac_streaminfo(&header).expect("STREAMINFO válido");
+        assert_eq!(info.total_samples, (0x0A_u64 << 32) | 44_100);
+        assert_eq!(info.bits_per_sample, 24);
+    }
+
+    #[test]
+    fn test_parse_flac_streaminfo_rejects_truncated_input() {
+        let header = FLAC_8CH_24BIT_88K2_HEADER;
+        // `fLaC` seguido de un bloque cortado: ni cabecera completa ni bloque suelto.
+        for len in [4, 8, 34, 41] {
+            assert_eq!(
+                AudioByteValidator::parse_flac_streaminfo(&header[..len]),
+                None,
+                "{len} bytes"
+            );
+        }
+        // Bloque suelto al que le falta un byte.
+        assert_eq!(
+            AudioByteValidator::parse_flac_streaminfo(&header[8..41]),
+            None
+        );
+        assert_eq!(AudioByteValidator::parse_flac_streaminfo(&[]), None);
+    }
+
+    #[test]
+    fn test_is_mp3_magic_needs_the_whole_frame_sync() {
+        // Sync MPEG de 11 bits: 0xFF y los 3 bits altos del segundo byte a uno.
+        assert!(AudioByteValidator::is_mp3_magic(&[0xFF, 0xFB]));
+        assert!(AudioByteValidator::is_mp3_magic(&[0xFF, 0xE0]));
+        // Un JPEG empieza por 0xFF 0xD8: el segundo byte no completa el sync.
+        assert!(!AudioByteValidator::is_mp3_magic(&[0xFF, 0xD8, 0xFF, 0xE0]));
+        // Los bits de sync del segundo byte no bastan sin el 0xFF inicial.
+        assert!(!AudioByteValidator::is_mp3_magic(&[0x7F, 0xFB]));
+        assert!(!AudioByteValidator::is_mp3_magic(&[0xFF]));
+        assert!(!AudioByteValidator::is_mp3_magic(b""));
+    }
+
+    #[test]
+    fn test_m4a_and_isobmff_magic_reject_other_audio_and_short_buffers() {
+        let m4a = b"\x00\x00\x00\x20ftypM4A \x00\x00\x02\x00";
+        let mp3 = b"ID3\x04\x00\x00\x00\x00\x00\x0a";
+        let checks: [fn(&[u8]) -> bool; 2] = [
+            AudioByteValidator::is_m4a_magic,
+            AudioByteValidator::is_isobmff_container,
+        ];
+        for check in checks {
+            assert!(check(m4a));
+            assert!(!check(&FLAC_8CH_24BIT_88K2_HEADER));
+            assert!(!check(mp3));
+            // Siete bytes no alcanzan para leer el tipo de la primera caja.
+            assert!(!check(&m4a[..7]));
+        }
+    }
+
+    /// Firma PNG + chunk IHDR con la profundidad y el tipo de color dados.
+    fn png_ihdr(width: u32, height: u32, bit_depth: u8, color_type: u8) -> Vec<u8> {
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.extend_from_slice(&13u32.to_be_bytes());
+        png.extend_from_slice(b"IHDR");
+        png.extend_from_slice(&width.to_be_bytes());
+        png.extend_from_slice(&height.to_be_bytes());
+        png.extend_from_slice(&[bit_depth, color_type, 0, 0, 0]);
+        png
+    }
+
+    fn depth_of(bytes: &[u8]) -> u32 {
+        ImageByteValidator::parse_dimensions(bytes)
+            .expect("cabecera reconocida")
+            .depth
+    }
+
+    #[test]
+    fn test_png_depth_is_bits_per_pixel_of_the_color_type() {
+        // Bits por píxel = bits por muestra × muestras del tipo de color (PNG §11.2.2).
+        for (color_type, bit_depth, bits_per_pixel) in [
+            (0, 16, 16), // escala de grises
+            (2, 16, 48), // RGB
+            (3, 8, 8),   // paleta: un índice por píxel
+            (4, 8, 16),  // grises + alfa
+            (6, 8, 32),  // RGBA
+            (6, 16, 64),
+        ] {
+            assert_eq!(
+                depth_of(&png_ihdr(3, 2, bit_depth, color_type)),
+                bits_per_pixel,
+                "tipo de color {color_type} a {bit_depth} bits"
+            );
+        }
+        // Tipo de color desconocido o profundidad 0 (IHDR corrupto): 24 bits.
+        assert_eq!(depth_of(&png_ihdr(3, 2, 8, 5)), 24);
+        assert_eq!(depth_of(&png_ihdr(3, 2, 0, 6)), 24);
+    }
+
+    /// Segmento JPEG: marcador, longitud big-endian (cuenta sus 2 bytes) y carga.
+    fn jpeg_segment(marker: u8, payload: &[u8]) -> Vec<u8> {
+        let len = u16::try_from(payload.len() + 2).expect("segmento JPEG < 64 KiB");
+        let mut segment = vec![0xFF, marker];
+        segment.extend_from_slice(&len.to_be_bytes());
+        segment.extend_from_slice(payload);
+        segment
+    }
+
+    /// Carga de un SOFn: precisión, alto, ancho y 3 bytes por componente.
+    fn sof_payload(precision: u8, height: u16, width: u16, components: u8) -> Vec<u8> {
+        let mut payload = vec![precision];
+        payload.extend_from_slice(&height.to_be_bytes());
+        payload.extend_from_slice(&width.to_be_bytes());
+        payload.push(components);
+        for id in 1..=components {
+            payload.extend_from_slice(&[id, 0x11, 0x00]);
+        }
+        payload
+    }
+
+    /// SOI seguido de las partes dadas.
+    fn jpeg(parts: &[&[u8]]) -> Vec<u8> {
+        let mut bytes = vec![0xFF, 0xD8];
+        for part in parts {
+            bytes.extend_from_slice(part);
+        }
+        bytes
+    }
+
+    fn jpeg_dims(bytes: &[u8]) -> Option<(u32, u32, u32)> {
+        ImageByteValidator::parse_dimensions(bytes).map(|dims| {
+            assert_eq!(dims.mime_type, "image/jpeg");
+            (dims.width, dims.height, dims.depth)
+        })
+    }
+
+    #[test]
+    fn test_parse_dimensions_jpeg_skips_the_exif_thumbnail() {
+        // APP1 EXIF con una miniatura JPEG embebida (SOI + SOF0 de 160×120),
+        // tablas DQT/DHT y luego el SOF2 de la imagen: cada segmento se salta
+        // entero por su longitud, así que mandan las dimensiones de la imagen.
+        let mut exif = b"Exif\0\0".to_vec();
+        exif.extend_from_slice(&[0xFF, 0xD8]);
+        exif.extend_from_slice(&jpeg_segment(0xC0, &sof_payload(8, 120, 160, 3)));
+        exif.extend_from_slice(&[0xFF, 0xD9]);
+        let app1 = jpeg_segment(0xE1, &exif);
+        let dqt = jpeg_segment(0xDB, &[0u8; 65]);
+        // DHT (0xC4) no es un SOF aunque comparta la familia 0xCn.
+        let dht = jpeg_segment(0xC4, &[0x00, 0x00, 0x01, 0x00, 0x01, 0x01]);
+        let sof2 = jpeg_segment(0xC2, &sof_payload(8, 800, 1200, 3));
+        assert_eq!(
+            jpeg_dims(&jpeg(&[&app1, &dqt, &dht, &sof2])),
+            Some((1200, 800, 24))
+        );
+
+        // Fichero cortado justo tras el APP1: sin SOF propio, el resultado es el
+        // relleno de 500×500 y nunca las dimensiones de la miniatura.
+        assert_eq!(jpeg_dims(&jpeg(&[&app1])), Some((500, 500, 24)));
+    }
+
+    #[test]
+    fn test_parse_dimensions_jpeg_depth_is_precision_times_components() {
+        for (marker, precision, components, depth) in [
+            (0xC2, 8, 1, 8),   // progresivo en escala de grises
+            (0xC0, 8, 4, 32),  // CMYK (Adobe)
+            (0xC1, 12, 3, 36), // secuencial extendido de 12 bits
+        ] {
+            let sof = jpeg_segment(marker, &sof_payload(precision, 0x0321, 0x0456, components));
+            assert_eq!(
+                jpeg_dims(&jpeg(&[&sof])),
+                Some((0x0456, 0x0321, depth)),
+                "SOF {marker:#04x}"
+            );
+        }
+        // SOF corrupto sin componentes o sin precisión: 24 bits por defecto.
+        let no_components = jpeg_segment(0xC0, &sof_payload(8, 10, 10, 0));
+        assert_eq!(jpeg_dims(&jpeg(&[&no_components])), Some((10, 10, 24)));
+        let no_precision = jpeg_segment(0xC0, &sof_payload(0, 10, 10, 3));
+        assert_eq!(jpeg_dims(&jpeg(&[&no_precision])), Some((10, 10, 24)));
+    }
+
+    #[test]
+    fn test_parse_dimensions_jpeg_tolerates_fill_and_stray_bytes_before_a_marker() {
+        let sof = jpeg_segment(0xC0, &sof_payload(8, 0x0321, 0x0456, 3));
+        let expected = Some((0x0456, 0x0321, 24));
+        // Relleno 0xFF antes del marcador, que la norma permite (T.81 B.1.1.2).
+        assert_eq!(jpeg_dims(&jpeg(&[&[0xFF, 0xFF, 0xFF], &sof])), expected);
+        // Bytes sueltos entre segmentos (fichero dañado): se saltan hasta el siguiente 0xFF.
+        assert_eq!(jpeg_dims(&jpeg(&[&[0x00, 0x00, 0x04], &sof])), expected);
+        // Un APPn vacío (longitud 2) es válido y no corta la búsqueda.
+        assert_eq!(
+            jpeg_dims(&jpeg(&[&jpeg_segment(0xE0, &[]), &sof])),
+            expected
+        );
+    }
+
+    #[test]
+    fn test_parse_dimensions_jpeg_without_a_readable_sof_falls_back_to_500px() {
+        let fallback = Some((500, 500, 24));
+        let sof = jpeg_segment(0xC0, &sof_payload(8, 800, 1200, 3));
+        // Marcador cortado antes de su longitud, o en mitad del relleno 0xFF.
+        assert_eq!(jpeg_dims(&[0xFF, 0xD8, 0xFF, 0xE0]), fallback);
+        assert_eq!(jpeg_dims(&[0xFF, 0xD8, 0xFF, 0xFF]), fallback);
+        // Longitud de segmento imposible (< 2): se deja de buscar.
+        assert_eq!(
+            jpeg_dims(&jpeg(&[&[0xFF, 0xE0, 0x00, 0x01], &sof])),
+            fallback
+        );
+        // SOF cortado antes de su número de componentes.
+        let mut cut_sof = jpeg(&[&sof]);
+        cut_sof.truncate(2 + 2 + 2 + 5);
+        assert_eq!(jpeg_dims(&cut_sof), fallback);
+        // Tras un SOS vienen datos de imagen: lo que parezca un SOF ya no cuenta.
+        let sos = jpeg_segment(0xDA, &[0x01, 0x01, 0x00, 0x00, 0x3F, 0x00]);
+        assert_eq!(jpeg_dims(&jpeg(&[&sos, &sof])), fallback);
+        // Con menos de 4 bytes no hay imagen que suponer.
+        assert_eq!(jpeg_dims(&[0xFF, 0xD8, 0xFF]), None);
+    }
+
+    /// Primeros 30 bytes de WebP reales escritos por ImageMagick (libwebp); las
+    /// dimensiones son las de `magick identify`.
+    const WEBP_LOSSY_1000X700_HEADER: [u8; 30] = [
+        0x52, 0x49, 0x46, 0x46, 0x1c, 0xfb, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38,
+        0x20, 0x10, 0xfb, 0x00, 0x00, 0x70, 0x67, 0x04, 0x9d, 0x01, 0x2a, 0xe8, 0x03, 0xbc, 0x02,
+    ];
+    /// Sin pérdida con canal alfa: el bit `alpha_is_used` cae junto a la altura.
+    const WEBP_LOSSLESS_ALPHA_1000X700_HEADER: [u8; 30] = [
+        0x52, 0x49, 0x46, 0x46, 0x42, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38,
+        0x4c, 0x35, 0x00, 0x00, 0x00, 0x2f, 0xe7, 0xc3, 0xae, 0x10, 0x07, 0x50, 0x8a, 0x2a, 0xd4,
+    ];
+    const WEBP_LOSSLESS_9000X5000_HEADER: [u8; 30] = [
+        0x52, 0x49, 0x46, 0x46, 0xec, 0x06, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38,
+        0x4c, 0xdf, 0x06, 0x00, 0x00, 0x2f, 0x27, 0xe3, 0xe1, 0x04, 0x07, 0x10, 0xd1, 0xff, 0xfe,
+    ];
+
+    fn webp_dims(bytes: &[u8]) -> Option<(u32, u32)> {
+        ImageByteValidator::parse_dimensions(bytes).map(|dims| {
+            assert_eq!(dims.mime_type, "image/webp");
+            (dims.width, dims.height)
+        })
+    }
+
+    #[test]
+    fn test_parse_dimensions_reads_simple_lossy_and_lossless_webp() {
+        assert_eq!(webp_dims(&WEBP_LOSSY_1000X700_HEADER), Some((1000, 700)));
+        assert_eq!(depth_of(&WEBP_LOSSY_1000X700_HEADER), 24);
+        assert_eq!(
+            webp_dims(&WEBP_LOSSLESS_ALPHA_1000X700_HEADER),
+            Some((1000, 700))
+        );
+        assert_eq!(depth_of(&WEBP_LOSSLESS_ALPHA_1000X700_HEADER), 32);
+        assert_eq!(
+            webp_dims(&WEBP_LOSSLESS_9000X5000_HEADER),
+            Some((9000, 5000))
+        );
+
+        // VP8: los 2 bits altos de cada dimensión son la escala de ampliación
+        // (RFC 6386 §9.1), no parte del tamaño.
+        let mut upscaled = WEBP_LOSSY_1000X700_HEADER;
+        upscaled[27] |= 0x40;
+        upscaled[29] |= 0xC0;
+        assert_eq!(webp_dims(&upscaled), Some((1000, 700)));
+    }
+
+    /// WebP extendido: RIFF + VP8X de 30 bytes con el tamaño RIFF real.
+    fn webp_vp8x(flags: u8, width_minus_one: u32, height_minus_one: u32) -> Vec<u8> {
+        let mut data = b"RIFF\0\0\0\0WEBPVP8X".to_vec();
+        data.extend_from_slice(&10u32.to_le_bytes());
+        data.extend_from_slice(&[flags, 0, 0, 0]);
+        data.extend_from_slice(&width_minus_one.to_le_bytes()[..3]);
+        data.extend_from_slice(&height_minus_one.to_le_bytes()[..3]);
+        set_riff_size(&mut data);
+        data
+    }
+
+    /// Añade un chunk RIFF (con su byte de relleno si es impar) y actualiza el tamaño RIFF.
+    fn push_webp_chunk(data: &mut Vec<u8>, fourcc: &[u8; 4], payload: &[u8]) {
+        data.extend_from_slice(fourcc);
+        data.extend_from_slice(&u32::try_from(payload.len()).unwrap().to_le_bytes());
+        data.extend_from_slice(payload);
+        if payload.len() % 2 == 1 {
+            data.push(0);
+        }
+        set_riff_size(data);
+    }
+
+    fn set_riff_size(data: &mut [u8]) {
+        let riff_size = u32::try_from(data.len() - 8).unwrap();
+        data[4..8].copy_from_slice(&riff_size.to_le_bytes());
+    }
+
+    #[test]
+    fn test_parse_dimensions_vp8x_reads_the_24_bit_canvas_and_alpha_flag() {
+        let opaque = webp_vp8x(0x00, 0x01_0203, 0x02_0405);
+        assert_eq!(webp_dims(&opaque), Some((0x01_0204, 0x02_0406)));
+        assert_eq!(depth_of(&opaque), 24);
+        let translucent = webp_vp8x(0x10, 0x01_0203, 0x02_0405);
+        assert_eq!(depth_of(&translucent), 32);
+    }
+
+    #[test]
+    fn test_parse_dimensions_rejects_truncated_or_foreign_riff_and_gif() {
+        let vp8x = webp_vp8x(0x00, 0x0F, 0x0F);
+        // RIFF/WEBP sin la cabecera de chunk completa.
+        for len in 12..16 {
+            assert_eq!(webp_dims(&vp8x[..len]), None, "{len} bytes");
+        }
+        // Lienzo VP8X o bitstream VP8/VP8L cortados por el final.
+        assert_eq!(webp_dims(&vp8x[..29]), None);
+        assert_eq!(webp_dims(&WEBP_LOSSY_1000X700_HEADER[..29]), None);
+        assert_eq!(webp_dims(&WEBP_LOSSLESS_ALPHA_1000X700_HEADER[..24]), None);
+        // VP8 sin el código de inicio de frame, VP8L sin su byte de firma 0x2F.
+        let mut no_start_code = WEBP_LOSSY_1000X700_HEADER;
+        no_start_code[24] = 0x00;
+        assert_eq!(webp_dims(&no_start_code), None);
+        let mut no_signature = WEBP_LOSSLESS_ALPHA_1000X700_HEADER;
+        no_signature[20] = 0x00;
+        assert_eq!(webp_dims(&no_signature), None);
+        // Otros formatos sin soporte: un RIFF que no es WebP y la cabecera de un GIF.
+        assert_eq!(
+            ImageByteValidator::parse_dimensions(b"RIFF\x24\x00\x00\x00WAVE"),
+            None
+        );
+        assert_eq!(
+            ImageByteValidator::parse_dimensions(b"GIF89a\x10\x00\x10\x00\x80\x00\x00"),
+            None
+        );
+    }
+
+    #[test]
+    fn test_detect_cover_type_short_riff_is_unknown_and_simple_webp_is_static() {
+        assert_eq!(
+            WebpByteValidator::detect_cover_type(b"RIFF\x24\x00\x00\x00"),
+            CoverType::Unknown
+        );
+        assert_eq!(
+            WebpByteValidator::detect_cover_type(&WEBP_LOSSY_1000X700_HEADER),
+            CoverType::StaticWebp
+        );
+    }
+
+    #[test]
+    fn test_validate_animated_webp_reads_alpha_and_counts_frames_with_a_real_riff_size() {
+        // Dos fotogramas ANMF de 300 bytes: el tamaño RIFF (fichero − 8) pasa de
+        // 255, y el tamaño de cada chunk debe salir solo de sus propios 4 bytes.
+        for (flags, has_alpha) in [(0x02, false), (0x12, true)] {
+            let mut data = webp_vp8x(flags, 0x01_0203, 0x02_0405);
+            push_webp_chunk(&mut data, b"ANIM", &[0u8; 6]);
+            push_webp_chunk(&mut data, b"ANMF", &[0u8; 300]);
+            push_webp_chunk(&mut data, b"ANMF", &[0u8; 300]);
+            assert_eq!(
+                WebpByteValidator::validate_animated_webp(&data),
+                Ok(WebpStructureInfo {
+                    is_extended: true,
+                    is_animated: true,
+                    has_alpha,
+                    canvas_width: 0x01_0204,
+                    canvas_height: 0x02_0406,
+                    anmf_frame_count: 2,
+                    file_size_bytes: data.len(),
+                })
+            );
+        }
     }
 }
 
