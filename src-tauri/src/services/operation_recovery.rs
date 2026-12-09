@@ -9,6 +9,7 @@
 //! - Interrupted migration job discovery (the migration runner performs the resume)
 
 use sqlx::{Row, SqlitePool};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use syncify_core_domain::{
@@ -37,6 +38,23 @@ const SLOW_STAGING_PURGE_WARN_MS: u64 = 500;
 fn reconciliation_lock() -> &'static tokio::sync::Mutex<()> {
     static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+/// Segundos epoch UTC del arranque del proceso, fijados en la primera
+/// recuperación (siempre antes de que el worker reclame su primera fila).
+///
+/// `download_queue.started_at` lo escribe el claim con `CURRENT_TIMESTAMP`
+/// (segundos UTC). Una fila `downloading` anterior a esta marca es un resto de
+/// un proceso que ya no existe; una posterior la reclamó este proceso y su
+/// descarga puede estar escribiendo ahora mismo (#650).
+fn process_start_epoch() -> i64 {
+    static START: OnceLock<i64> = OnceLock::new();
+    *START.get_or_init(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_secs() as i64)
+            .unwrap_or(0)
+    })
 }
 
 /// Runs both post-crash download passes (journal reconciliation and
@@ -134,7 +152,14 @@ async fn remove_staging_file(path: &Path, staging_root: Option<&Path>) -> bool {
 /// los subdirectorios vacíos. Es una pasada de `walkdir` + stat + unlink: con la
 /// cola en tormenta puede recorrer miles de ficheros, así que corre entera en el
 /// pool de blocking y no retiene un hilo del runtime.
-fn purge_abandoned_staging(canonical_staging: &Path) -> Vec<String> {
+///
+/// `protected_ids`/`protected_paths` son las descargas reclamadas por este
+/// proceso (#650): sus ficheros de staging están vivos y no se tocan.
+fn purge_abandoned_staging(
+    canonical_staging: &Path,
+    protected_ids: &HashSet<i64>,
+    protected_paths: &HashSet<PathBuf>,
+) -> Vec<String> {
     let mut purged = Vec::new();
     for entry in walkdir::WalkDir::new(canonical_staging)
         .max_depth(3)
@@ -151,6 +176,9 @@ fn purge_abandoned_staging(canonical_staging: &Path) -> Vec<String> {
 
             // Defensa contra path traversal: el fichero debe quedar estrictamente dentro del staging canónico
             if let Ok(canonical_file) = std::fs::canonicalize(p) {
+                if is_active_claim_file(&canonical_file, protected_ids, protected_paths) {
+                    continue;
+                }
                 if canonical_file != canonical_staging
                     && canonical_file.starts_with(canonical_staging)
                     && std::fs::remove_file(&canonical_file).is_ok()
@@ -174,6 +202,27 @@ fn purge_abandoned_staging(canonical_staging: &Path) -> Vec<String> {
         }
     }
     purged
+}
+
+/// ¿El fichero pertenece a una descarga reclamada por este proceso? (#650)
+///
+/// El worker nombra el staging como `{queue_id}.part` (y `{queue_id}.cover.jpg`,
+/// `{queue_id}.lrc`...) en `download_staging_path`, así que el id previo al
+/// primer punto identifica la descarga incluso si la fila aún no guarda
+/// `staging_path`.
+fn is_active_claim_file(
+    path: &Path,
+    protected_ids: &HashSet<i64>,
+    protected_paths: &HashSet<PathBuf>,
+) -> bool {
+    if protected_paths.contains(path) {
+        return true;
+    }
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.split('.').next())
+        .and_then(|queue_id| queue_id.parse::<i64>().ok())
+        .is_some_and(|queue_id| protected_ids.contains(&queue_id))
 }
 
 /// Record a new operation in the persistent journal.
@@ -960,6 +1009,11 @@ async fn reconcile_startup_operations_locked(
     db: &SqlitePool,
     _music_dir: Option<&Path>,
 ) -> Result<RecoveryAuditSummary, String> {
+    // La marca de arranque queda fijada aquí, antes de que el worker pueda
+    // reclamar su primera fila; la limpieza de staging la usa para distinguir
+    // las filas de este proceso de las de uno anterior (#650).
+    process_start_epoch();
+
     info!("[Recovery Engine] Starting post-crash deterministic reconciliation...");
 
     let mut summary = RecoveryAuditSummary::default();
@@ -1407,8 +1461,11 @@ async fn reconcile_startup_operations_locked(
         });
     }
 
-    // TASK-84: Sanitize downloads stuck in 'downloading' for more than 1 hour to failed and purge staging files
-    let _ = sanitize_timed_out_downloads(db, None).await;
+    // #649: aquí no se sanean por antigüedad las filas `downloading`. Al
+    // arrancar todas son de un proceso anterior y `recover_interrupted_jobs`
+    // las reencola; el timeout de 1 h solo tiene sentido para filas que el
+    // proceso vivo reclamó y siguen sin avanzar
+    // (`DownloadWorker::sanitize_stuck_downloads` en su barrido periódico).
 
     // 2. Reconcile any orphan download_queue rows stuck in 'downloading' without journal entries.
     //    Una unica transicion RecoveryReset (ADR-0022); no toca failed/cancelled.
@@ -1581,8 +1638,13 @@ pub struct StagingRecoverySummary {
 }
 
 /// Purges residual/abandoned files from the .staging directory (*.part, *.cover.jpg, *.lrc, etc.)
-/// and recovers orphan items in download_queue stuck in 'downloading' status by transitioning
-/// them to 'failed' with an explanatory message (TASK-148).
+/// and recovers orphan items in download_queue stuck in 'downloading' status from a
+/// **previous process** by transitioning them to 'failed' with an explanatory message
+/// (TASK-148).
+///
+/// Rows claimed by the running process (`started_at` at or after this process started)
+/// and their staging files are left untouched: the worker may be writing them right
+/// now (#650).
 ///
 /// Ensures items in 'complete'/'completed' or 'queued' are preserved untouched.
 pub async fn cleanup_staging_and_recover_stuck_queue(
@@ -1632,6 +1694,30 @@ async fn cleanup_staging_and_recover_stuck_queue_with_message_locked(
         }
     };
 
+    let process_start = process_start_epoch();
+
+    // #650: filas reclamadas por este proceso. Su descarga puede estar
+    // escribiendo ahora mismo, así que ni se fallan ni se les borra el staging.
+    let active_claims: Vec<(i64, Option<String>)> = sqlx::query_as(
+        r#"
+        SELECT id, staging_path
+        FROM download_queue
+        WHERE status = 'downloading'
+          AND started_at IS NOT NULL
+          AND CAST(strftime('%s', started_at) AS INTEGER) >= ?
+        "#,
+    )
+    .bind(process_start)
+    .fetch_all(db)
+    .await
+    .map_err(|e| format!("Failed to query active download_queue claims: {}", e))?;
+    let protected_ids: HashSet<i64> = active_claims.iter().map(|(id, _)| *id).collect();
+    let protected_paths: HashSet<PathBuf> = active_claims
+        .iter()
+        .filter_map(|(_, staging_path)| staging_path.as_deref())
+        .map(PathBuf::from)
+        .collect();
+
     // 2. Scan and purge abandoned staging files
     if let Some(ref s_dir) = target_staging_dir {
         if tokio::fs::metadata(s_dir)
@@ -1642,9 +1728,17 @@ async fn cleanup_staging_and_recover_stuck_queue_with_message_locked(
             if let Ok(canonical_staging) = tokio::fs::canonicalize(s_dir).await {
                 let purge_start = std::time::Instant::now();
                 let root = canonical_staging.clone();
-                let purged = tokio::task::spawn_blocking(move || purge_abandoned_staging(&root))
-                    .await
-                    .unwrap_or_default();
+                let purged = tokio::task::spawn_blocking(move || {
+                    // El walk compara rutas canónicas; canonicalizar aquí deja el
+                    // IO sync fuera del runtime (S222).
+                    let protected_paths: HashSet<PathBuf> = protected_paths
+                        .iter()
+                        .map(|path| std::fs::canonicalize(path).unwrap_or_else(|_| path.clone()))
+                        .collect();
+                    purge_abandoned_staging(&root, &protected_ids, &protected_paths)
+                })
+                .await
+                .unwrap_or_default();
                 let purge_elapsed_ms = purge_start.elapsed().as_millis() as u64;
                 tracing::debug!(
                     purged = purged.len(),
@@ -1664,14 +1758,47 @@ async fn cleanup_staging_and_recover_stuck_queue_with_message_locked(
         }
     }
 
-    // 3. Reconcile stuck download_queue items (status = 'downloading')
-    let stuck_items: Vec<(i64, Option<String>)> =
-        sqlx::query_as("SELECT id, staging_path FROM download_queue WHERE status = 'downloading'")
-            .fetch_all(db)
-            .await
-            .map_err(|e| format!("Failed to query stuck download_queue items: {}", e))?;
+    // 3. Reconcile stuck download_queue items left by a previous process (#650:
+    //    las filas reclamadas por este proceso quedan fuera del SELECT y del
+    //    UPDATE; la condición se repite para cerrar la ventana entre ambos).
+    let stuck_items: Vec<(i64, Option<String>)> = sqlx::query_as(
+        r#"
+        SELECT id, staging_path
+        FROM download_queue
+        WHERE status = 'downloading'
+          AND (started_at IS NULL OR CAST(strftime('%s', started_at) AS INTEGER) < ?)
+        "#,
+    )
+    .bind(process_start)
+    .fetch_all(db)
+    .await
+    .map_err(|e| format!("Failed to query stuck download_queue items: {}", e))?;
 
     for (qid, staging_path_opt) in stuck_items {
+        // Transition stuck downloading item to failed status
+        let updated = sqlx::query(
+            r#"
+            UPDATE download_queue
+            SET status = 'failed',
+                error_message = ?,
+                last_error = ?
+            WHERE id = ?
+              AND status = 'downloading'
+              AND (started_at IS NULL OR CAST(strftime('%s', started_at) AS INTEGER) < ?)
+            "#,
+        )
+        .bind(error_message)
+        .bind(error_message)
+        .bind(qid)
+        .bind(process_start)
+        .execute(db)
+        .await
+        .map_err(|e| format!("Failed to update stuck download_queue item #{}: {}", qid, e))?;
+        if updated.rows_affected() == 0 {
+            // El worker la reclamó entre el SELECT y el UPDATE: sigue viva.
+            continue;
+        }
+
         // If an explicit staging path was tracked on the queue item, ensure it is removed
         if let Some(ref stg_path_str) = staging_path_opt {
             let p = Path::new(stg_path_str);
@@ -1693,23 +1820,6 @@ async fn cleanup_staging_and_recover_stuck_queue_with_message_locked(
             }
         }
 
-        // Transition stuck downloading item to failed status
-        sqlx::query(
-            r#"
-            UPDATE download_queue
-            SET status = 'failed',
-                error_message = ?,
-                last_error = ?
-            WHERE id = ?
-            "#,
-        )
-        .bind(error_message)
-        .bind(error_message)
-        .bind(qid)
-        .execute(db)
-        .await
-        .map_err(|e| format!("Failed to update stuck download_queue item #{}: {}", qid, e))?;
-
         summary.recovered_stuck_items += 1;
         summary.recovered_queue_ids.push(qid);
     }
@@ -1725,9 +1835,15 @@ async fn cleanup_staging_and_recover_stuck_queue_with_message_locked(
 
 /// Sanitize downloads that have been stuck in 'downloading' for more than 1 hour (TASK-84).
 /// Transitions them to 'failed' and purges their staging files (.part, etc.)
+///
+/// Solo lo llama el barrido periódico del worker. `live_queue_ids` son las
+/// transferencias que este proceso sigue ejecutando: no se tocan aunque lleven
+/// más de una hora (#649). El arranque no llama a esta función: ahí las filas
+/// son de un proceso anterior y `recover_interrupted_jobs` las reencola.
 pub async fn sanitize_timed_out_downloads(
     db: &SqlitePool,
     staging_dir: Option<&Path>,
+    live_queue_ids: &HashSet<i64>,
 ) -> Result<usize, String> {
     let target_staging_dir: Option<PathBuf> = if let Some(dir) = staging_dir {
         Some(dir.to_path_buf())
@@ -1763,12 +1879,46 @@ pub async fn sanitize_timed_out_downloads(
     let mut sanitized_count = 0;
 
     for (qid, staging_path_opt) in stuck_items {
-        // 1. Purge explicit staging path if it exists
+        if live_queue_ids.contains(&qid) {
+            // Transferencia viva de este proceso: el reloj de 1 h no la mata (#649).
+            continue;
+        }
+
+        // 1. Transición condicionada (ADR-0022): si la fila dejó de estar
+        // `downloading` entre el SELECT y el UPDATE, se deja como está y no se
+        // toca su staging.
+        let res = sqlx::query(
+            r#"
+            UPDATE download_queue
+            SET status = 'failed',
+                error_message = 'Download timed out after 1 hour in downloading state',
+                last_error = 'Download timed out after 1 hour in downloading state'
+            WHERE id = ? AND status = 'downloading'
+            "#,
+        )
+        .bind(qid)
+        .execute(db)
+        .await;
+
+        match res {
+            Ok(result) if result.rows_affected() > 0 => sanitized_count += 1,
+            Ok(_) => continue,
+            Err(error) => {
+                warn!(
+                    queue_id = qid,
+                    %error,
+                    "[Recovery Engine] No se pudo marcar como failed una descarga agotada"
+                );
+                continue;
+            }
+        }
+
+        // 2. Purge explicit staging path if it exists
         if let Some(ref stg_path_str) = staging_path_opt {
             remove_staging_file(Path::new(stg_path_str), target_staging_dir.as_deref()).await;
         }
 
-        // 2. Purge potential staging files matching {qid}.part, {qid}.cover.jpg, {qid}.lrc in staging directory
+        // 3. Purge potential staging files matching {qid}.part, {qid}.cover.jpg, {qid}.lrc in staging directory
         if let Some(ref s_dir) = target_staging_dir {
             for ext in &[
                 "part",
@@ -1788,24 +1938,6 @@ pub async fn sanitize_timed_out_downloads(
                     let _ = tokio::fs::remove_file(&candidate).await;
                 }
             }
-        }
-
-        // 3. Mark as failed
-        let res = sqlx::query(
-            r#"
-            UPDATE download_queue
-            SET status = 'failed',
-                error_message = 'Download timed out after 1 hour in downloading state',
-                last_error = 'Download timed out after 1 hour in downloading state'
-            WHERE id = ?
-            "#,
-        )
-        .bind(qid)
-        .execute(db)
-        .await;
-
-        if let Ok(_) = res {
-            sanitized_count += 1;
         }
     }
 

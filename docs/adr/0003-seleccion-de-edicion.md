@@ -11,11 +11,14 @@ La selección de edición es determinista y fail-closed: el origen explícito ma
 ED-04b/04c cableados a UI (`src-tauri/src/commands/editions.rs` con
 `ediciones_de_pista`/`resolver_aparicion_de_pista`, `ui/src/api/editions.ts`,
 `ui/src/components/EdicionesDePista.vue`). Deuda ED-02 residual: el patrón ISRC
-`LIMIT 1` que esta decisión manda eliminar sigue vivo fuera de Qobuz —
-`src-tauri/src/services/tidal.rs` (ruta de importación), `services/deezer.rs`,
-`services/apple_music.rs`, `commands/library.rs` y `commands/backup.rs` (en
-`download/qobuz.rs` ya no queda ninguno). Las citas de línea del cuerpo son la
-fotografía del 2026-10-13; los símbolos mandan sobre los números.
+`LIMIT 1` que esta decisión manda eliminar sigue vivo fuera de Qobuz.
+Re-derivado con grep el 2026-12-08 (`SELECT ... WHERE isrc ... LIMIT 1`):
+`services/musicbrainz.rs`, `services/spotify.rs`, `services/tidal.rs`,
+`services/tidal_pipeline.rs`, `services/track_matcher.rs`,
+`commands/service.rs` y `commands/playlists.rs`. Ya no queda en
+`download/qobuz.rs`, `commands/library.rs`, `commands/backup.rs`,
+`services/deezer.rs` ni `services/apple_music.rs`. Las citas de línea del cuerpo
+son la fotografía del 2026-10-13; los símbolos mandan sobre los números.
 
 **Justificación de alcance:** `0002-alcance-beta.md` §1 prohíbe añadir alcance
 nuevo. El propietario autorizó expresamente esta corrección dentro de la beta
@@ -62,8 +65,10 @@ problema, y el segundo es más grave: puede ocurrir sin que ninguna carpeta se v
   coincidente con duración ±10 s; `search_by_metadata` toma el primer título/artista
   aproximados con duración. La búsqueda usa `limit=50`: no garantiza cobertura de
   todas las ediciones ni estabilidad del orden. `clean_title` (`:2652`) quita
-  calificadores live/remix/remaster y `title_matches` (`:2611`) acepta subcadenas:
-  útiles para descubrimiento, no para afirmar identidad.
+  calificadores live/remix/remaster y `title_matches` (`:2611`) ya no acepta
+  subcadenas: la contención solo cuenta en límites de palabra (#515), así que
+  «Love» no casa con «Lovely»; sigue sirviendo para descubrimiento, no para
+  afirmar identidad.
 - `src-tauri/src/download/tidal.rs:134-192` también busca por ISRC y metadatos.
   Inventariar su ruta con/sin BD antes de cambiar adaptadores.
 - `src-tauri/src/download/resolver.rs:483-605,608-712`: el resolver ordena fuentes

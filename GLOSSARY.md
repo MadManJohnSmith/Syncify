@@ -228,16 +228,16 @@ local por su nombre.
 
 **local_uuid**:
 Identificador textual UUID v4 de una playlist local, generado al crearla y asignado
-por la migración 0107 a las locales existentes. Es la clave de identidad que la UI,
+por la migración 0110 a las locales existentes. Es la clave de identidad que la UI,
 el export y el push citan; sobrevive a renombrados y a borrados de cuenta.
 _Evitar_: usar `service_playlist_id` como identidad de una local.
 
 **Tombstone de playlist**:
 Marca de borrado (`playlists.deleted_at`) que oculta una playlist de todas las
-lecturas sin borrar su fila: es lo que acabará impidiendo que el siguiente sync
-la recree. PL00 solo añade la columna y filtra las lecturas por
-`deleted_at IS NULL`; el borrado con tombstone se activa en fases posteriores
-de la spec #152.
+lecturas sin borrar su fila: es lo que impide que el siguiente sync la recree.
+`delete_playlist` (`commands/playlists.rs`) ya escribe el tombstone de las
+playlists importadas (las locales se borran de verdad) y las lecturas filtran
+por `deleted_at IS NULL`.
 _Evitar_: «borrado lógico» a secas; filtrar por «existe fila» en lugar de por
 `deleted_at IS NULL`.
 

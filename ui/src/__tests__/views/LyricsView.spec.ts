@@ -67,8 +67,8 @@ function plainLyrics(trackId: number): Lyrics {
 }
 
 const PROVIDERS = [
-    { id: 1, provider_id: 'lrclib', provider_name: 'LRCLIB', enabled: true, priority: 1, sync_level: 'line' },
-    { id: 2, provider_id: 'musixmatch', provider_name: 'Musixmatch', enabled: false, priority: 2, sync_level: 'line' },
+    { id: 1, provider_id: 'lrclib', provider_name: 'LRCLIB', enabled: true, priority: 1, sync_level: 'line', test_supported: true },
+    { id: 2, provider_id: 'musixmatch', provider_name: 'Musixmatch', enabled: false, priority: 2, sync_level: 'line', test_supported: true },
 ];
 
 const CONFIG = {

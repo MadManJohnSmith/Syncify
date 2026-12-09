@@ -460,7 +460,11 @@ impl QualityPolicy {
         let bd = candidate_bit_depth.unwrap_or(0);
 
         let req_rank = match req.as_str() {
-            "hires" | "24-192" | "24-96" | "hi_res" | "hi-res" | "max" => 3,
+            // #657: `DEFAULT_REQUEST` se persiste tal cual (`HI_RES_LOSSLESS`)
+            // cuando la fila no trae preferencia; sin estas dos grafías caía en
+            // `_ => 1` y el gate estricto aceptaba cualquier candidato.
+            "hires" | "24-192" | "24-96" | "hi_res" | "hi-res" | "max" | "hi_res_lossless"
+            | "hires_lossless" => 3,
             "lossless" | "flac" | "16-44" | "cd" => 2,
             _ => 1,
         };
@@ -476,7 +480,11 @@ impl QualityPolicy {
 
         let cand_rank = if is_lossy_codec {
             1
-        } else if bd >= 24 || cand_q == "hires" {
+        } else if bd >= 24
+            || cand_q == "hires"
+            || cand_q == "hi_res_lossless"
+            || cand_q == "hires_lossless"
+        {
             3
         } else if fmt == "FLAC"
             || fmt == "ALAC"
@@ -1222,6 +1230,79 @@ mod tests {
                     start_id
                 );
             }
+        }
+    }
+
+    #[test]
+    fn test_is_quality_inferior_recognizes_hi_res_lossless() {
+        // #657: sin preferencia en la fila, `DEFAULT_REQUEST` persiste
+        // `HI_RES_LOSSLESS` como `requested_quality`. El gate estricto debe
+        // leerlo como Hi-Res y no como rank lossy, que aceptaba todo.
+        for requested in ["HI_RES_LOSSLESS", "hires_lossless"] {
+            assert!(
+                QualityPolicy::is_quality_inferior(
+                    Some(requested),
+                    Some("lossless"),
+                    Some("FLAC"),
+                    Some(16)
+                ),
+                "{requested} debe rechazar un lossless de 16 bits"
+            );
+            assert!(
+                QualityPolicy::is_quality_inferior(
+                    Some(requested),
+                    Some("lossy"),
+                    Some("AAC"),
+                    Some(16)
+                ),
+                "{requested} debe rechazar un lossy"
+            );
+            assert!(
+                !QualityPolicy::is_quality_inferior(
+                    Some(requested),
+                    Some("hires"),
+                    Some("FLAC"),
+                    Some(24)
+                ),
+                "{requested} debe aceptar un Hi-Res de 24 bits"
+            );
+        }
+    }
+
+    #[test]
+    fn test_is_quality_inferior_recognizes_hi_res_lossless_candidate() {
+        // #657: el fallback Qobuz→Tidal pasa `HI_RES_LOSSLESS` como calidad y
+        // formato del candidato, sin bit depth. La rama Hi-Res debe reconocerlo;
+        // hoy cae en rank 1 y se marca inferior a una petición lossless.
+        for candidate in ["HI_RES_LOSSLESS", "hires_lossless"] {
+            assert!(
+                !QualityPolicy::is_quality_inferior(
+                    Some("hires"),
+                    Some(candidate),
+                    Some(candidate),
+                    None
+                ),
+                "{candidate} satisface una petición Hi-Res"
+            );
+            assert!(
+                !QualityPolicy::is_quality_inferior(
+                    Some("lossless"),
+                    Some(candidate),
+                    Some(candidate),
+                    None
+                ),
+                "{candidate} satisface una petición lossless"
+            );
+            // El códec lossy declarado manda sobre la etiqueta: sigue inferior.
+            assert!(
+                QualityPolicy::is_quality_inferior(
+                    Some("hires"),
+                    Some(candidate),
+                    Some("AAC"),
+                    None
+                ),
+                "un AAC con etiqueta Hi-Res sigue siendo lossy"
+            );
         }
     }
 

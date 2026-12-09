@@ -75,8 +75,10 @@ datos reales solo se usa para flujos que no los modifican.
   `RUST_LOG=syncify=debug`. #506 cambia el valor por defecto.
 - **Cerrar a bandeja.** Hasta #498, cerrar cualquier ventana (también las de
   login) la oculta en vez de destruirla.
-- **Modo de render.** El selector de composición se guarda pero `main.rs`
-  fuerza siempre el camino sin aceleración (#54).
+- **Modo de render.** `main.rs` ya no fuerza siempre el camino sin aceleración:
+  la política decide (override de recuperación > preferencia de Settings >
+  sonda) y por defecto sigue el camino compatible (#54). Un arranque acelerado
+  deja un marcador que se borra cuando la página principal carga.
 - **Migraciones al arrancar.** Corren antes de pintar la ventana: un primer
   arranque tras actualizar puede quedarse en negro decenas de segundos.
 

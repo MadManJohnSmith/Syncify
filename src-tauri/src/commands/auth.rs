@@ -105,6 +105,101 @@ mod spotify_auth_concurrency_tests {
             .count();
         assert_eq!(admitted, 1);
     }
+
+    /// #661: cerrar la ventana o pulsar «Cancel» resuelve la espera en el acto.
+    /// Antes del arreglo el bucle de `accept` seguía hasta el timeout de 300 s,
+    /// con el listener (puerto 8888) y el candado de login retenidos.
+    #[tokio::test]
+    async fn cancelar_libera_el_listener_el_puerto_y_el_candado() {
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel::<()>();
+        assert!(try_begin_spotify_auth(&AUTH_IN_PROGRESS));
+        let task = tokio::spawn(async move {
+            let _guard = AuthGuard;
+            wait_for_spotify_callback(
+                listener,
+                "expected-state",
+                std::time::Duration::from_secs(300),
+                async move {
+                    let _ = cancel_rx.await;
+                },
+            )
+            .await
+        });
+
+        assert!(!task.is_finished(), "la espera sigue bloqueada en accept");
+        cancel_tx.send(()).unwrap();
+
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(2), task)
+            .await
+            .expect("la cancelación debe resolver la espera, no el timeout de 300 s")
+            .expect("join")
+            .expect("io");
+        assert_eq!(outcome, SpotifyCallbackWait::Cancelled);
+        TcpListener::bind(addr)
+            .await
+            .expect("el puerto del callback se libera al cancelar");
+        assert!(
+            try_begin_spotify_auth(&AUTH_IN_PROGRESS),
+            "el candado de login en curso se libera al cancelar"
+        );
+    }
+
+    /// El callback válido sigue entregando el código: la espera extraída no
+    /// cambió el camino feliz.
+    #[tokio::test]
+    async fn un_callback_valido_sigue_entregando_el_codigo() {
+        use tokio::io::AsyncWriteExt;
+        use tokio::net::{TcpListener, TcpStream};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            wait_for_spotify_callback(
+                listener,
+                "state-1",
+                std::time::Duration::from_secs(5),
+                std::future::pending::<()>(),
+            )
+            .await
+        });
+
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        client
+            .write_all(
+                b"GET /callback?code=abc123&state=state-1 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+            )
+            .await
+            .unwrap();
+
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(2), task)
+            .await
+            .expect("el callback válido resuelve la espera")
+            .expect("join")
+            .expect("io");
+        assert_eq!(outcome, SpotifyCallbackWait::Code("abc123".into()));
+    }
+
+    /// #661: solo el cierre de la ventana cancela; el timeout es un fallo con
+    /// su motivo (antes se clasificaba como cancelación y se tragaba).
+    #[test]
+    fn el_desenlace_distingue_cancelacion_de_fallo() {
+        assert_eq!(
+            spotify_callback_outcome(SpotifyCallbackWait::Code("abc".into())),
+            Ok("abc".to_string())
+        );
+        assert_eq!(
+            spotify_callback_outcome(SpotifyCallbackWait::Cancelled),
+            Err(SpotifyPkceFailure::Cancelled)
+        );
+        assert_eq!(
+            spotify_callback_outcome(SpotifyCallbackWait::TimedOut),
+            Err(SpotifyPkceFailure::Failed("Authorization timed out".into()))
+        );
+    }
 }
 
 struct AuthGuard;
@@ -1929,6 +2024,10 @@ pub struct SpotifyAuthWindowSpec {
     pub label: String,
     pub title: &'static str,
     pub data_directory: Option<std::path::PathBuf>,
+    /// Intento de login de la app al que pertenece la ventana (#661): permite
+    /// reclamar el guardado antes del canje. La vía histórica
+    /// (`spotify_auth_webview`) no registra intento y pasa `None`.
+    pub profile_key: Option<String>,
 }
 
 /// Authenticate Spotify using native Tauri WebView2 window and PKCE OAuth2 flow.
@@ -1944,9 +2043,11 @@ pub async fn spotify_auth_webview(
             label: "spotify-auth".to_string(),
             title: "Connect Spotify",
             data_directory: None,
+            profile_key: None,
         },
     )
     .await
+    .map_err(|e| e.to_string())
 }
 
 /// Directorio a auditar y purgar tras cerrar la ventana PKCE: el perfil
@@ -1963,13 +2064,130 @@ fn attempt_profile_dir(
         .or_else(|| app.path().app_local_data_dir().ok())
 }
 
+/// Fin del runner PKCE de Spotify (#661): el cierre de la ventana o «Cancel»
+/// es una cancelación explícita; cualquier otra salida es un fallo con motivo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SpotifyPkceFailure {
+    /// El usuario cerró la ventana o pulsó «Cancel»: no hay cuenta ni perfil.
+    Cancelled,
+    /// Canje del token, upsert en BD, timeout, socket…: se reporta con su motivo.
+    Failed(String),
+}
+
+impl From<String> for SpotifyPkceFailure {
+    fn from(message: String) -> Self {
+        Self::Failed(message)
+    }
+}
+
+impl From<&str> for SpotifyPkceFailure {
+    fn from(message: &str) -> Self {
+        Self::Failed(message.to_string())
+    }
+}
+
+impl std::fmt::Display for SpotifyPkceFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Cancelled => f.write_str("Authorization cancelled"),
+            Self::Failed(message) => f.write_str(message),
+        }
+    }
+}
+
+/// Resultado de esperar el callback OAuth en el listener local.
+#[derive(Debug, PartialEq, Eq)]
+enum SpotifyCallbackWait {
+    Code(String),
+    Cancelled,
+    TimedOut,
+}
+
+/// Traduce el desenlace de la espera al resultado del runner (#661): solo el
+/// cierre de la ventana («Cancel») cancela; el timeout es un fallo con motivo.
+fn spotify_callback_outcome(wait: SpotifyCallbackWait) -> Result<String, SpotifyPkceFailure> {
+    match wait {
+        SpotifyCallbackWait::Code(code) => Ok(code),
+        SpotifyCallbackWait::Cancelled => Err(SpotifyPkceFailure::Cancelled),
+        SpotifyCallbackWait::TimedOut => {
+            Err(SpotifyPkceFailure::Failed("Authorization timed out".into()))
+        }
+    }
+}
+
+/// Espera el callback OAuth en `listener` hasta `timeout` o hasta que
+/// `cancelled` resuelva (#661). El listener se consume aquí: al volver, el
+/// puerto queda libre en el acto, no al vencer el plazo.
+async fn wait_for_spotify_callback(
+    listener: tokio::net::TcpListener,
+    expected_state: &str,
+    timeout: std::time::Duration,
+    cancelled: impl std::future::Future<Output = ()>,
+) -> std::io::Result<SpotifyCallbackWait> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    tokio::select! {
+        accepted = async {
+            loop {
+                let (mut socket, _) = listener.accept().await?;
+                let mut buf = [0; 1024];
+                let n = socket.read(&mut buf).await?;
+                if n == 0 {
+                    continue;
+                }
+                let request = String::from_utf8_lossy(&buf[..n]);
+
+                let (status, callback_result, response) =
+                    process_spotify_callback_request(&request, expected_state);
+
+                let _ = socket.write_all(response.as_bytes()).await;
+                let _ = socket.flush().await;
+
+                match callback_result {
+                    Ok(code) => {
+                        tracing::info!(
+                            "spotify_auth_webview: valid callback with matching state received"
+                        );
+                        return Ok(SpotifyCallbackWait::Code(code));
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            "spotify_auth_webview: invalid callback attempt (HTTP {}, kind {})",
+                            status,
+                            spotify_callback_error_kind(&e)
+                        );
+                    }
+                }
+            }
+        } => accepted,
+        _ = cancelled => Ok(SpotifyCallbackWait::Cancelled),
+        _ = tokio::time::sleep(timeout) => Ok(SpotifyCallbackWait::TimedOut),
+    }
+}
+
+/// Espera a que la ventana del intento se cierre u oculte, con la misma regla
+/// que la captura de los demás servicios: [`super::account_login::window_is_open`].
+async fn wait_window_closed(app: tauri::AppHandle, label: String) {
+    while super::account_login::window_is_open(&app, &label) {
+        tokio::time::sleep(super::account_login::POLL_INTERVAL).await;
+    }
+}
+
+/// Audita y purga el almacenamiento residual del webview OAuth (TASK-112).
+fn purge_attempt_profile(app: &tauri::AppHandle, window_spec: &SpotifyAuthWindowSpec) {
+    if let Some(profile_dir) = attempt_profile_dir(app, window_spec) {
+        let _ = crate::crypto::audit_and_purge_webview_localstorage(&profile_dir);
+        let _ = crate::crypto::ensure_secure_profile_permissions(&profile_dir);
+    }
+}
+
 /// Runner del login PKCE de Spotify, reutilizado por el login dentro de la app
 /// (`commands/account_login.rs`) con ventana y perfil por intento.
 pub async fn run_spotify_pkce_login(
     app: tauri::AppHandle,
     db: sqlx::SqlitePool,
     window_spec: SpotifyAuthWindowSpec,
-) -> Result<AuthResult, String> {
+) -> Result<AuthResult, SpotifyPkceFailure> {
     let result = spotify_pkce_inner(app, db, &window_spec).await;
     // El perfil provisional de un intento no sobrevive a la ventana: la sesión
     // se recuerda mediante el artefacto cifrado en la BD (ADR-0007, decisión 5),
@@ -1984,12 +2202,11 @@ async fn spotify_pkce_inner(
     app: tauri::AppHandle,
     db: sqlx::SqlitePool,
     window_spec: &SpotifyAuthWindowSpec,
-) -> Result<AuthResult, String> {
+) -> Result<AuthResult, SpotifyPkceFailure> {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
     use rand::{rngs::OsRng, RngCore};
     use sha2::{Digest, Sha256};
     use tauri::Manager;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
     tracing::info!("spotify_auth_webview: starting PKCE auth flow");
@@ -2000,7 +2217,7 @@ async fn spotify_pkce_inner(
             window_present = app.get_webview_window(&window_spec.label).is_some(),
             "spotify pkce login rejected concurrent invocation"
         );
-        return Err("Auth already in progress".to_string());
+        return Err("Auth already in progress".to_string().into());
     }
     let _guard = AuthGuard;
 
@@ -2087,71 +2304,37 @@ async fn spotify_pkce_inner(
     tracing::info!(stage = "window_created", "Spotify auth window ready");
 
     let timeout_duration = std::time::Duration::from_secs(300);
-    let mut code_opt = None;
 
-    // 6. TcpListener captures the GET request
-    match tokio::time::timeout(timeout_duration, async {
-        loop {
-            let (mut socket, _) = listener.accept().await?;
-            let mut buf = [0; 1024];
-            let n = socket.read(&mut buf).await?;
-            if n == 0 {
-                continue;
-            }
-            let request = String::from_utf8_lossy(&buf[..n]);
-
-            let (status, callback_result, response) =
-                process_spotify_callback_request(&request, &expected_state);
-
-            let _ = socket.write_all(response.as_bytes()).await;
-            let _ = socket.flush().await;
-
-            match callback_result {
-                Ok(code) => {
-                    tracing::info!(
-                        "spotify_auth_webview: valid callback with matching state received"
-                    );
-                    code_opt = Some(code);
-                    break;
-                }
-                Err(e) => {
-                    tracing::warn!(
-                        "spotify_auth_webview: invalid callback attempt (HTTP {}, kind {})",
-                        status,
-                        spotify_callback_error_kind(&e)
-                    );
-                }
-            }
-        }
-        Ok::<(), std::io::Error>(())
-    })
+    // 6. TcpListener captures the GET request. La espera también termina en el
+    // acto si el usuario cierra la ventana o pulsa «Cancel» (#661): el listener
+    // se suelta y el puerto 8888 deja de estar retenido.
+    let wait = wait_for_spotify_callback(
+        listener,
+        &expected_state,
+        timeout_duration,
+        wait_window_closed(app.clone(), window_spec.label.clone()),
+    )
     .await
-    {
-        Ok(Ok(_)) => {}
-        Ok(Err(e)) => return Err(format!("Socket error: {}", e)),
-        Err(_) => {
-            let _ = auth_window.close();
-            if let Some(profile_dir) = attempt_profile_dir(&app, window_spec) {
-                let _ = crate::crypto::audit_and_purge_webview_localstorage(&profile_dir);
-                let _ = crate::crypto::ensure_secure_profile_permissions(&profile_dir);
-            }
-            return Err("Authorization timed out".into());
-        }
+    .map_err(|e| format!("Socket error: {}", e))?;
+    if !matches!(wait, SpotifyCallbackWait::Code(_)) {
+        let _ = auth_window.close();
+        purge_attempt_profile(&app, window_spec);
     }
+    let code = spotify_callback_outcome(wait)?;
 
     // 8. Close WebView
     let _ = auth_window.close();
 
     // Audit and purge residual OAuth webview localstorage (TASK-112)
-    if let Some(profile_dir) = attempt_profile_dir(&app, window_spec) {
-        let _ = crate::crypto::audit_and_purge_webview_localstorage(&profile_dir);
-        let _ = crate::crypto::ensure_secure_profile_permissions(&profile_dir);
-    }
+    purge_attempt_profile(&app, window_spec);
 
-    let code = match code_opt {
-        Some(c) => c,
-        None => return Err("No authorization code received".into()),
-    };
+    // #661: reclamar el guardado ANTES del canje del token. Si «Cancel» ganó,
+    // el resultado se descarta sin guardar; reclamado el commit,
+    // `cancel_account_login` ya no puede ganar y el desenlace real
+    // (completed/failed) no se pierde.
+    if !super::account_login::claim_spotify_commit(window_spec.profile_key.as_deref()) {
+        return Err(SpotifyPkceFailure::Cancelled);
+    }
 
     // 9. POST reqwest → accounts.spotify.com/api/token
     let http_client = reqwest::Client::new();
@@ -2172,7 +2355,7 @@ async fn spotify_pkce_inner(
 
     if !token_resp.status().is_success() {
         let body = token_resp.text().await.unwrap_or_default();
-        return Err(format!("Token exchange failed: {}", body));
+        return Err(format!("Token exchange failed: {}", body).into());
     }
 
     let token_data: serde_json::Value = token_resp
