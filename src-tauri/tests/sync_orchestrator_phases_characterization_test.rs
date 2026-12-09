@@ -205,7 +205,7 @@ async fn run_favorites(pool: &SqlitePool, account_id: i64) -> Collector {
 /// se pide la página siguiente y el snapshot se certifica `complete` con 2 de
 /// 100. Fija el corte actual para que un cambio futuro no pase invisible.
 //
-// CARACTERIZACIÓN: posible bug, ver issue
+// CARACTERIZACIÓN: posible bug, ver #688
 // El proveedor reporta 100 y solo se importan 2, pero la cobertura queda
 // `complete`: la página corta se toma como fin sin registrar hueco.
 #[tokio::test]
@@ -400,11 +400,11 @@ async fn primer_401_marca_la_cuenta_y_aborta_con_requires_auth() {
 
 // ── 4. errores: 500 reintenta y termina en fallo duro ──────────────────────
 
-/// Una página 500 se reintenta (3 intentos) y, como no se importó nada, el
-/// veredicto es `failed`: `success=false`, evento terminal `failed` y snapshot
-/// en `error`.
+/// Una página 500 se pide 3 veces (tres intentos totales) y, como no se
+/// importó nada, el veredicto es `failed`: `success=false`, evento terminal
+/// `failed` y snapshot en `error`.
 #[tokio::test]
-async fn pagina_500_reintenta_tres_veces_y_termina_en_fallo_duro() {
+async fn pagina_500_tras_tres_intentos_termina_en_fallo_duro() {
     let _env = ENV_LOCK.lock().await;
     let (base, requests) = spawn_mock(Arc::new(|target: &str| {
         if target.contains("favorite/getUserFavorites") {
@@ -459,7 +459,7 @@ async fn pagina_500_reintenta_tres_veces_y_termina_en_fallo_duro() {
     assert_eq!(
         favorites_requests(&requests).len(),
         3,
-        "retry_source_page reintenta el 500 tres veces"
+        "retry_source_page hace tres intentos con el 500"
     );
 }
 
@@ -512,7 +512,7 @@ async fn corrida_de_una_coleccion_no_toca_los_demas_snapshots() {
     run_favorites(&pool, account).await;
     std::env::remove_var(syncify_tauri_lib::services::qobuz::QOBUZ_API_BASE_ENV);
 
-    for collection in ["albums", "playlists"] {
+    for (collection, total, imported) in [("albums", 9i64, 7i64), ("playlists", 4, 4)] {
         let row: (i64, i64, String, String) = sqlx::query_as(
             "SELECT reported_total, imported_total, completeness, scanned_at
              FROM account_import_counts WHERE account_id = ? AND collection = ?",
@@ -522,6 +522,8 @@ async fn corrida_de_una_coleccion_no_toca_los_demas_snapshots() {
         .fetch_one(&pool)
         .await
         .unwrap();
+        assert_eq!(row.0, total, "{collection} conserva reported_total");
+        assert_eq!(row.1, imported, "{collection} conserva imported_total");
         assert_eq!(row.2, "complete", "{collection} no se degrada");
         assert_eq!(
             row.3, "2020-01-01 00:00:00",

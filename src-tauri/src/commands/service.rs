@@ -10717,14 +10717,14 @@ mod sync_qobuz_favorites_phase_characterization {
     async fn cancelacion_antes_de_la_primera_pagina_no_pide_nada() {
         let flag = Arc::new(AtomicBool::new(true));
         let source = FakeSource::new(vec![Ok(page(&[1], 1))], 50);
-        let (pool, account_id, _) = fixture().await;
+        let (pool, account_id, service_id) = fixture().await;
         let engine = crate::services::enrichment::EnrichmentEngine::with_db(pool.clone());
         let mut arm = SyncOutcome::default();
         let result = sync_qobuz_favorites_phase(
             &pool,
             "qobuz",
             account_id,
-            1,
+            service_id,
             &source,
             &prefs(),
             None::<&PhaseEmitter>,
@@ -10758,10 +10758,11 @@ mod sync_qobuz_favorites_phase_characterization {
         assert!(arm.errors.is_empty());
     }
 
-    /// Un error permanente se registra como hueco y la fase cierra normal: el
-    /// orquestador decide después el veredicto con ese hueco.
+    /// Un error permanente se registra como hueco: la fase devuelve `Completed`
+    /// y deja el snapshot en `error`, y el orquestador decide después el
+    /// veredicto con ese hueco.
     #[tokio::test]
-    async fn error_permanente_registra_hueco_y_cierra_completo() {
+    async fn error_permanente_registra_hueco_y_cierra_con_snapshot_error() {
         let source = FakeSource::new(
             vec![Err(SourceError::new(
                 SourceErrorKind::Permanent,
@@ -10769,14 +10770,14 @@ mod sync_qobuz_favorites_phase_characterization {
             ))],
             50,
         );
-        let (pool, account_id, _) = fixture().await;
+        let (pool, account_id, service_id) = fixture().await;
         let engine = crate::services::enrichment::EnrichmentEngine::with_db(pool.clone());
         let mut arm = SyncOutcome::default();
         let result = sync_qobuz_favorites_phase(
             &pool,
             "qobuz",
             account_id,
-            1,
+            service_id,
             &source,
             &prefs(),
             None::<&PhaseEmitter>,
@@ -10809,7 +10810,7 @@ mod sync_qobuz_favorites_phase_characterization {
             ))],
             50,
         );
-        let (pool, account_id, _) = fixture().await;
+        let (pool, account_id, service_id) = fixture().await;
         let engine = crate::services::enrichment::EnrichmentEngine::with_db(pool.clone());
         let emitter = PhaseEmitter::default();
         let mut arm = SyncOutcome::default();
@@ -10817,7 +10818,7 @@ mod sync_qobuz_favorites_phase_characterization {
             &pool,
             "qobuz",
             account_id,
-            1,
+            service_id,
             &source,
             &prefs(),
             Some(&emitter),
