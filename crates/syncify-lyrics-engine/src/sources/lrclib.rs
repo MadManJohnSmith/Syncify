@@ -234,3 +234,94 @@ impl LyricsClient {
         })
     }
 }
+
+/// La respuesta JSON de LRCLIB es entrada externa: cualquier documento debe
+/// deserializarse a un valor tipado o fallar con error, nunca entrar en pánico.
+#[cfg(test)]
+mod hostile_json_tests {
+    use super::LRCLibResponse;
+
+    const HOSTILE: &[&str] = &[
+        "",
+        "null",
+        "[]",
+        "{}",
+        "{",
+        "}",
+        "\"text\"",
+        "0",
+        "1e999",
+        r#"{"trackName":null}"#,
+        r#"{"trackName":42,"duration":"x"}"#,
+        r#"{"trackName":"x","duration":1e999}"#,
+        r#"{"syncedLyrics":"\u0000","plainLyrics":"é"}"#,
+        r#"{"syncedLyrics":["a"]}"#,
+        r#"{"a":1,"a":2,"b":{"c":[true,false,null]}}"#,
+    ];
+
+    const JSON_CHARS: &[char] = &[
+        '{', '}', '[', ']', '"', ':', ',', '\\', 'n', 'u', 'l', 't', 'r', 'e', 'a', '0', '9', '.',
+        '-', '+', 'é', '表', '\0', '\n', '\r', ' ',
+    ];
+
+    fn next(state: &mut u64) -> u64 {
+        let mut x = *state;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        *state = x;
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    fn generated_documents(rounds: usize, max_chars: usize) -> Vec<String> {
+        let mut state = 0x5EED_0F_57_1217u64;
+        (0..rounds)
+            .map(|_| {
+                let len = (next(&mut state) % (max_chars as u64 + 1)) as usize;
+                (0..len)
+                    .map(|_| JSON_CHARS[(next(&mut state) % JSON_CHARS.len() as u64) as usize])
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn deserialization_is_total() {
+        for raw in HOSTILE
+            .iter()
+            .map(|s| (*s).to_string())
+            .chain(generated_documents(256, 48))
+        {
+            match serde_json::from_str::<LRCLibResponse>(&raw) {
+                Ok(parsed) => {
+                    let _ = (
+                        parsed.track_name,
+                        parsed.duration,
+                        parsed.instrumental,
+                        parsed.synced_lyrics,
+                        parsed.plain_lyrics,
+                    );
+                }
+                Err(err) => assert!(!err.to_string().is_empty()),
+            }
+        }
+    }
+
+    #[test]
+    fn arbitrary_bytes_never_panic_the_json_layer() {
+        for len in 0..=64 {
+            for fill in [0x00u8, 0x80, 0xFF, b'{', b'[', b'"'] {
+                let bytes = vec![fill; len];
+                let _ = serde_json::from_slice::<LRCLibResponse>(&bytes);
+                let _ = serde_json::from_slice::<serde_json::Value>(&bytes);
+            }
+        }
+
+        let mut state = 0x0D15_EA5E_0BAD_F00Du64;
+        for _ in 0..128 {
+            let len = (next(&mut state) % 65) as usize;
+            let bytes: Vec<u8> = (0..len).map(|_| next(&mut state) as u8).collect();
+            let _ = serde_json::from_slice::<LRCLibResponse>(&bytes);
+        }
+    }
+}

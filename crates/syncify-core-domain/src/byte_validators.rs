@@ -833,3 +833,131 @@ mod issue_659_png_tests {
         assert_eq!(dims.mime_type, "image/png");
     }
 }
+
+/// Robustez de los parsers de cabeceras: bytes externos arbitrarios no deben
+/// provocar pánico ni producir valores fuera del rango que define el formato.
+/// Longitudes acotadas (<= 256 bytes, cientos de casos) para que el barrido sea
+/// determinista y barato en CI; no es un fuzzer abierto.
+#[cfg(test)]
+mod hostile_input_tests {
+    use super::*;
+    use crate::hostile_input::{mutations, random_bytes, truncations};
+
+    fn flac_seed() -> Vec<u8> {
+        let mut data = b"fLaC".to_vec();
+        data.extend_from_slice(&[0x00, 0x00, 0x00, 0x22]); // STREAMINFO, 34 bytes
+        data.extend_from_slice(&[0x10, 0x00, 0x10, 0x00]); // block sizes
+        data.extend_from_slice(&[0x00, 0x00, 0x0E, 0x00, 0x38, 0xA4]); // frame sizes
+        data.extend_from_slice(&[0x0A, 0xC4, 0x42, 0xF0]); // sr/ch/bps/ts
+        data.extend_from_slice(&[0x00, 0x0D, 0x75, 0x50]); // total samples
+        data.extend_from_slice(&[0u8; 16]); // md5
+        data
+    }
+
+    fn png_seed() -> Vec<u8> {
+        let mut data = b"\x89PNG\r\n\x1a\n".to_vec();
+        data.extend_from_slice(&13u32.to_be_bytes());
+        data.extend_from_slice(b"IHDR");
+        data.extend_from_slice(&640u32.to_be_bytes());
+        data.extend_from_slice(&480u32.to_be_bytes());
+        data.extend_from_slice(&[8, 2, 0, 0, 0]);
+        data
+    }
+
+    fn jpeg_seed() -> Vec<u8> {
+        let mut data = vec![
+            0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x08, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01,
+        ];
+        data.extend_from_slice(&[0xFF, 0xC0, 0x00, 0x0B, 0x08]); // SOF0
+        data.extend_from_slice(&300u16.to_be_bytes()); // height
+        data.extend_from_slice(&500u16.to_be_bytes()); // width
+        data.extend_from_slice(&[0x03, 0xFF, 0xD9]);
+        data
+    }
+
+    fn animated_webp_seed() -> Vec<u8> {
+        let mut data = b"RIFF".to_vec();
+        data.extend_from_slice(&0u32.to_le_bytes());
+        data.extend_from_slice(b"WEBP");
+        data.extend_from_slice(b"VP8X");
+        data.extend_from_slice(&10u32.to_le_bytes());
+        data.push(0x02); // animation flag
+        data.extend_from_slice(&[0, 0, 0]);
+        data.extend_from_slice(&[0x0F, 0, 0]); // canvas width - 1
+        data.extend_from_slice(&[0x0F, 0, 0]); // canvas height - 1
+        data.extend_from_slice(b"ANMF");
+        data.extend_from_slice(&3u32.to_le_bytes());
+        data.extend_from_slice(&[1, 2, 3]);
+        data
+    }
+
+    fn corpus() -> Vec<Vec<u8>> {
+        let seeds = vec![flac_seed(), png_seed(), jpeg_seed(), animated_webp_seed()];
+        let seed_refs: Vec<&[u8]> = seeds.iter().map(Vec::as_slice).collect();
+        let mut all: Vec<Vec<u8>> = seeds.iter().flat_map(|seed| truncations(seed)).collect();
+        all.extend(mutations(&seed_refs, 512, 256));
+        all.extend(random_bytes(128, 128));
+        all
+    }
+
+    #[test]
+    fn audio_header_parsers_are_total() {
+        for bytes in corpus() {
+            let _ = AudioByteValidator::is_flac_magic(&bytes);
+            let _ = AudioByteValidator::is_mp3_magic(&bytes);
+            let _ = AudioByteValidator::is_m4a_magic(&bytes);
+            let _ = AudioByteValidator::is_isobmff_container(&bytes);
+
+            if let Some(info) = AudioByteValidator::parse_flac_streaminfo(&bytes) {
+                assert!(
+                    (1..=8).contains(&info.channels),
+                    "canales fuera del rango de 3 bits: {info:?}"
+                );
+                assert!(
+                    (1..=32).contains(&info.bits_per_sample),
+                    "profundidad fuera del rango de 5 bits: {info:?}"
+                );
+                assert!(
+                    info.sample_rate <= 0xFF_FFFF,
+                    "frecuencia fuera del rango de 20 bits: {info:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn image_dimension_parser_is_total() {
+        for bytes in corpus() {
+            let _ = WebpByteValidator::detect_cover_type(&bytes);
+
+            if let Some(dims) = ImageByteValidator::parse_dimensions(&bytes) {
+                assert!(
+                    matches!(dims.mime_type, "image/png" | "image/jpeg" | "image/webp"),
+                    "mime no reconocido: {dims:?}"
+                );
+                assert!(dims.depth >= 1, "profundidad cero: {dims:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn animated_webp_structure_invariants_hold_on_hostile_input() {
+        for bytes in corpus() {
+            match WebpByteValidator::validate_animated_webp(&bytes) {
+                Ok(info) => {
+                    assert!(info.is_extended && info.is_animated, "{info:?}");
+                    assert!(info.anmf_frame_count >= 1, "{info:?}");
+                    assert!(
+                        info.canvas_width >= 1 && info.canvas_height >= 1,
+                        "{info:?}"
+                    );
+                    assert_eq!(info.file_size_bytes, bytes.len());
+                }
+                Err(err) => {
+                    // El Display también forma parte del contrato: no puede vaciarse.
+                    assert!(!err.to_string().is_empty());
+                }
+            }
+        }
+    }
+}

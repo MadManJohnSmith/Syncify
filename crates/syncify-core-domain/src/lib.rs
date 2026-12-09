@@ -13,6 +13,7 @@
 
 pub mod account_failure;
 pub mod byte_validators;
+
 pub mod concurrency;
 pub mod cover_rules;
 pub mod errors;
@@ -27,6 +28,9 @@ pub mod process;
 pub mod quality;
 pub mod repair;
 pub mod version_derivation;
+
+#[cfg(test)]
+mod hostile_input;
 
 pub use account_failure::{
     AccountDisposition, AccountFailure, BACKOFF_BASE_SECS, BACKOFF_MAX_SECS,
