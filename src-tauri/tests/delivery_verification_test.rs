@@ -29,6 +29,7 @@ use std::path::Path;
 use sqlx::sqlite::SqlitePoolOptions;
 use syncify_core_domain::quality::{
     classify_audio_tier, is_below_provider_floor, provider_lossy_floor_kbps, AudioTier,
+    QualityPolicy,
 };
 use syncify_tauri_lib::download::progress::DownloadResult;
 use syncify_tauri_lib::download::verification::ExpectedDelivery;
@@ -93,6 +94,29 @@ fn write_verified_flac(path: &Path, total_samples: u64) {
     tag.write_to_path(path).unwrap();
 }
 
+/// #627: FLAC sintético con la identidad de release que declara el ítem
+/// entregado (título, álbum, pista, disco e ISRC). Sin ffmpeg ni fixtures
+/// externos.
+fn write_verified_flac_with_identity(
+    path: &Path,
+    title: &str,
+    album: &str,
+    track_number: &str,
+    disc_number: &str,
+    isrc: &str,
+) {
+    write_verified_flac(path, 200 * 44_100);
+    let mut tag = metaflac::Tag::read_from_path(path).unwrap();
+    let vc = tag.vorbis_comments_mut();
+    vc.set("TITLE", vec![title]);
+    vc.set("ARTIST", vec!["Radiohead"]);
+    vc.set("ALBUM", vec![album]);
+    vc.set("TRACKNUMBER", vec![track_number]);
+    vc.set("DISCNUMBER", vec![disc_number]);
+    vc.set("ISRC", vec![isrc]);
+    tag.write_to_path(path).unwrap();
+}
+
 fn expected_delivery(catalog_duration_ms: i64) -> ExpectedDelivery {
     ExpectedDelivery {
         title: "Verified Track".to_string(),
@@ -100,6 +124,7 @@ fn expected_delivery(catalog_duration_ms: i64) -> ExpectedDelivery {
         album: Some("Verified Album".to_string()),
         track_number: Some(3),
         disc_number: Some(1),
+        isrc: None,
         catalog_duration_ms: Some(catalog_duration_ms),
     }
 }
@@ -407,6 +432,146 @@ async fn strict_policy_rejects_shortfall_before_complete() {
         )
         .await;
     assert!(verdict.is_ok(), "{:?}", verdict.err());
+}
+
+/// #657: con un techo por debajo de Hi-Res la fila conserva
+/// `requested_quality = HI_RES_LOSSLESS` (procedencia y shortfall de
+/// `mark_complete`) pero despacha la etiqueta recortada (`effective_quality`).
+/// El gate estricto debe exigir esa etiqueta; comparar con la petición original
+/// rechazaría la entrega que el propio techo pidió.
+#[tokio::test]
+async fn strict_gate_uses_the_ceiling_clamped_quality() {
+    let dir = TempDir::new().unwrap();
+    let pool = migrated_pool(&dir, "ceiling-clamped.db").await;
+    let (queue_id, _track_id) = seed_downloading_row(&pool, &dir, 0, "HI_RES_LOSSLESS").await;
+    let worker = DownloadWorker::new(pool.clone(), DownloadWorkerState::new(1));
+
+    // Lo que persiste `resolve_effective_download_quality` con techo lossless.
+    sqlx::query("UPDATE download_queue SET effective_quality = 'LOSSLESS' WHERE id = ?")
+        .bind(queue_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let file = dir.path().join("delivered.flac");
+    let res = delivered_result(&file); // el físico es FLAC 16/44.1
+    let verdict = worker
+        .verify_delivery_before_complete(
+            queue_id,
+            &res,
+            expected_delivery(200_000),
+            true,
+            true,
+            0.0,
+        )
+        .await;
+    assert!(
+        verdict.is_ok(),
+        "bajo techo lossless el FLAC 16-bit es lo despachado: {:?}",
+        verdict.err()
+    );
+
+    // Sin techo (sin etiqueta despachada) la petición Hi-Res sigue siendo
+    // estricta: el mismo fichero 16-bit se rechaza.
+    sqlx::query("UPDATE download_queue SET effective_quality = NULL WHERE id = ?")
+        .bind(queue_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let reason = worker
+        .verify_delivery_before_complete(
+            queue_id,
+            &res,
+            expected_delivery(200_000),
+            true,
+            true,
+            0.0,
+        )
+        .await
+        .expect_err("sin techo, Hi-Res exige Hi-Res");
+    assert!(
+        reason.contains("RejectedQuality"),
+        "el rechazo es de calidad: {reason}"
+    );
+}
+
+/// #657: el intento actual manda sobre la etiqueta guardada en la fila. Tras un
+/// intento legacy fallido bajo techo lossless la fila conserva
+/// `effective_quality = LOSSLESS`; si el retry, ya con el techo subido, despacha
+/// Hi-Res por plan, el gate debe juzgar con la decisión de este intento y no con
+/// la etiqueta vieja (que aceptaría el FLAC CD que la petición actual rechaza).
+#[tokio::test]
+async fn strict_gate_uses_the_current_attempt_quality_over_stale_storage() {
+    let dir = TempDir::new().unwrap();
+    let pool = migrated_pool(&dir, "stale-dispatched.db").await;
+    let (queue_id, _track_id) = seed_downloading_row(&pool, &dir, 0, "HI_RES_LOSSLESS").await;
+    let worker = DownloadWorker::new(pool.clone(), DownloadWorkerState::new(1));
+
+    // Etiqueta de un intento anterior que el retry no borró.
+    sqlx::query("UPDATE download_queue SET effective_quality = 'LOSSLESS' WHERE id = ?")
+        .bind(queue_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // El fichero es FLAC 16/44.1; la decisión de este intento se evaluó con
+    // la etiqueta despachada Hi-Res.
+    let file = dir.path().join("delivered.flac");
+    let mut res = delivered_result(&file);
+    res.quality_decision = Some(QualityPolicy::evaluate_stream_resolution(
+        "HI_RES_LOSSLESS",
+        "lossless",
+        "FLAC",
+        16,
+        44100.0,
+        "qobuz",
+        "qobuz",
+        true,
+        false,
+        320,
+    ));
+    let reason = worker
+        .verify_delivery_before_complete(
+            queue_id,
+            &res,
+            expected_delivery(200_000),
+            true,
+            true,
+            0.0,
+        )
+        .await
+        .expect_err("el intento actual pidió Hi-Res: el FLAC CD no vale");
+    assert!(
+        reason.contains("RejectedQuality"),
+        "el rechazo es de calidad: {reason}"
+    );
+
+    // Y al revés: una etiqueta vieja Hi-Res no puede rechazar un intento actual
+    // despachado como lossless.
+    sqlx::query("UPDATE download_queue SET effective_quality = 'HI_RES_LOSSLESS' WHERE id = ?")
+        .bind(queue_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut res = delivered_result(&file);
+    res.quality_decision = Some(QualityPolicy::evaluate_stream_resolution(
+        "LOSSLESS", "lossless", "FLAC", 16, 44100.0, "qobuz", "qobuz", true, false, 320,
+    ));
+    let verdict = worker
+        .verify_delivery_before_complete(
+            queue_id,
+            &res,
+            expected_delivery(200_000),
+            true,
+            true,
+            0.0,
+        )
+        .await;
+    assert!(
+        verdict.is_ok(),
+        "el intento actual despachó lossless: {:?}",
+        verdict.err()
+    );
 }
 
 /// AC «con `true` completa y declara la caída» y «El ledger guarda la calidad
@@ -1059,4 +1224,143 @@ async fn rejected_delivery_keeps_a_diverged_row_no_journal_claims() {
     );
     assert!(ledger_row(&pool, queue_track).await.is_none());
     assert!(quarantined_files(dir.path()).is_empty());
+}
+
+/// #627: el catálogo sitúa la grabación en una recopilación, pero el ítem
+/// entregado es su versión de álbum (mismo ISRC y título calificado). El gate
+/// acepta la entrega: álbum, pista y disco del catálogo no son gates entre
+/// releases distintos (ED-03). El worker toma el ISRC del `DownloadResult`,
+/// que el adaptador rellena con los metadatos del ítem de la API.
+#[tokio::test]
+async fn album_version_of_a_compilation_recording_completes() {
+    let dir = TempDir::new().unwrap();
+    let pool = migrated_pool(&dir, "compilation-album.db").await;
+    let (queue_id, track_id) = seed_downloading_row(&pool, &dir, 1, "lossless").await;
+    let worker = DownloadWorker::new(pool.clone(), DownloadWorkerState::new(1));
+
+    let path = dir.path().join("kid-a.flac");
+    write_verified_flac_with_identity(
+        &path,
+        "Everything In Its Right Place",
+        "Kid A",
+        "8",
+        "1",
+        "GBAYE0000001",
+    );
+    let mut res = delivered_result(&path);
+    res.title = "Everything In Its Right Place".to_string();
+    res.artist = "Radiohead".to_string();
+    res.album = "Kid A".to_string();
+    res.isrc = Some("GBAYE0000001".to_string());
+
+    let expected = ExpectedDelivery {
+        title: "Everything In Its Right Place".to_string(),
+        artist: "Radiohead".to_string(),
+        album: Some("The Best Of".to_string()),
+        track_number: Some(11),
+        disc_number: Some(2),
+        isrc: Some("GBAYE0000001".to_string()),
+        catalog_duration_ms: Some(200_000),
+    };
+
+    let (_, outcome) = worker
+        .verify_then_complete(queue_id, &res, expected, true, false, 0.0)
+        .await
+        .expect("la versión de álbum de la misma grabación completa");
+    assert_eq!(outcome, CompletionOutcome::Completed);
+    assert_eq!(queue_status(&pool, queue_id).await, "complete");
+    assert!(
+        ledger_row(&pool, track_id).await.is_some(),
+        "ledger escrito"
+    );
+}
+
+/// #627/ED-04: mismo ISRC pero el título calificado del catálogo nombra un
+/// directo y el fichero no. No se acepta ni se rechaza en silencio: la fila
+/// queda en revisión (conflicto de identidad), el audio se conserva en
+/// cuarentena y no hay reintento automático.
+#[tokio::test]
+async fn title_qualifier_conflict_goes_to_review_without_retry() {
+    let dir = TempDir::new().unwrap();
+    let pool = migrated_pool(&dir, "title-review.db").await;
+    let (queue_id, track_id) = seed_downloading_row(&pool, &dir, 1, "lossless").await;
+    let worker = DownloadWorker::new(pool.clone(), DownloadWorkerState::new(1));
+
+    let path = dir.path().join("true-love-waits.flac");
+    write_verified_flac_with_identity(
+        &path,
+        "True Love Waits",
+        "I Might Be Wrong",
+        "4",
+        "1",
+        "GBAYE0100002",
+    );
+    let mut res = delivered_result(&path);
+    res.title = "True Love Waits".to_string();
+    res.artist = "Radiohead".to_string();
+    res.album = "I Might Be Wrong".to_string();
+    res.isrc = Some("GBAYE0100002".to_string());
+
+    let expected = ExpectedDelivery {
+        title: "True Love Waits - Live at Oslo Spektrum, Oslo, Norway, 9/9/2001".to_string(),
+        artist: "Radiohead".to_string(),
+        album: Some("The Best Of".to_string()),
+        track_number: Some(4),
+        disc_number: Some(1),
+        isrc: Some("GBAYE0100002".to_string()),
+        catalog_duration_ms: Some(200_000),
+    };
+
+    // Ruta real de Tidal: la fila del ledger y el journal ya existen cuando
+    // corre el gate; el rechazo debe retirar la fila y conservar el audio.
+    seed_pipeline_ledger_row(&pool, track_id, &path).await;
+    seed_delivery_journal(&pool, queue_id, track_id, &dir, &path).await;
+
+    let reason = worker
+        .verify_then_complete(queue_id, &res, expected, true, false, 0.0)
+        .await
+        .expect_err("un choque de calificador debe ir a revisión");
+    assert!(
+        reason.contains("IdentityConflict"),
+        "la revisión se clasifica como conflicto de identidad: {reason}"
+    );
+    assert!(
+        reason.contains("True Love Waits") && reason.contains("Live at Oslo Spektrum"),
+        "la evidencia conserva las dos versiones del título: {reason}"
+    );
+    assert!(
+        reason.contains("quarantined"),
+        "el audio revisable se conserva en cuarentena: {reason}"
+    );
+
+    worker
+        .mark_permanent_failure(
+            queue_id,
+            "failed",
+            &format!("DeliveryVerificationFailed: {reason}"),
+        )
+        .await;
+
+    let row: (String, Option<String>, Option<String>, Option<String>, i64) = sqlx::query_as(
+        "SELECT status, failure_class, quality_decision, next_attempt_at, retry_count \
+         FROM download_queue WHERE id = ?",
+    )
+    .bind(queue_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(row.0, "failed");
+    assert_eq!(row.1.as_deref(), Some("identity_conflict"));
+    assert_eq!(row.2.as_deref(), Some("AmbiguousSource"));
+    assert!(row.3.is_none(), "sin reintento automático en bucle");
+    assert_eq!(row.4, 1, "un solo intento registrado");
+    assert!(
+        ledger_row(&pool, track_id).await.is_none(),
+        "la fila de la propia entrega se retira antes de la revisión"
+    );
+    assert_eq!(
+        quarantined_files(dir.path()).len(),
+        1,
+        "el audio queda en cuarentena para la revisión"
+    );
 }

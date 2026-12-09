@@ -425,9 +425,21 @@ export async function startAccountLogin(service: string): Promise<AccountLoginSt
 /**
  * Cancel an in-app login attempt: closes the window, deletes the temporary
  * profile and emits `account-login-cancelled`. No half-created account.
+ * `cancelled: false` means the attempt had already finished: nothing to cancel
+ * and nothing to undo (#565).
  */
 export async function cancelAccountLogin(profileKey: string): Promise<{ cancelled: boolean; profile_key: string }> {
     return invokeCommand('cancel_account_login', { profileKey });
+}
+
+/**
+ * `true` while the attempt is still registered in the backend (#565). The view
+ * asks this once its terminal-event listeners are installed: an attempt can
+ * finish and emit its event before those listeners exist, and that event is
+ * not replayed. Knowing it is gone is what takes «Cancel» off the screen.
+ */
+export async function isAccountLoginActive(profileKey: string): Promise<boolean> {
+    return invokeCommand<boolean>('account_login_active', { profileKey });
 }
 
 /**
@@ -731,6 +743,7 @@ export const accountsApi = {
     // In-app login per account (issue #84)
     startAccountLogin,
     cancelAccountLogin,
+    isAccountLoginActive,
     getTidalLoginLink,
     submitTidalLoginRedirect,
     getSpotifyApiConfig,

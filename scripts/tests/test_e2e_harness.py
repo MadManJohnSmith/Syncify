@@ -8,6 +8,7 @@ escenarios y su lectura de logs.
 import hashlib
 from contextlib import closing
 import json
+import re
 import select
 import socket
 import struct
@@ -27,7 +28,7 @@ import subprocess  # noqa: E402
 import math  # noqa: E402
 import wave  # noqa: E402
 
-from e2e import a11y, audio, client, explore, fixtures, perf, runner, visual_diff  # noqa: E402
+from e2e import a11y, audio, client, explore, fixtures, perf, runner, session, visual_diff  # noqa: E402
 
 TOKEN = "t" * 24
 
@@ -73,6 +74,71 @@ class BridgeClientTest(unittest.TestCase):
     def tearDown(self):
         self.bridge.close()
         self.fake.close()
+
+
+class SessionLaunchTest(unittest.TestCase):
+    def test_launch_returns_only_after_the_startup_splash_is_gone(self):
+        """#592: con la splash aún en el DOM, la navegación de arranque pisaba la del escenario."""
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            artifacts = root / "artifacts"
+            artifacts.mkdir()
+            config = session.SessionConfig(binary=Path("syncify-tauri"), artifacts=artifacts,
+                                           root=root / "run")
+            launched = session.Session(config)
+            launched.root.mkdir(parents=True)
+
+            class FakeApp:
+                def __init__(self, bridge, artifacts):
+                    del bridge, artifacts
+                    self.splash_polls = 0
+                    self.splash_poll_had_timing = False
+                    self.size = None
+
+                def eval(self, body, timeout=30.0):
+                    del timeout
+                    if "splash-screen" not in body:
+                        return True
+                    self.splash_polls += 1
+                    if self.splash_polls == 1:
+                        self.splash_poll_had_timing = bool(launched.timings)
+                    return {"ready": self.splash_polls > 1}
+
+                def set_size(self, width, height):
+                    self.size = (width, height)
+
+            class FakeBridge:
+                def __init__(self, port, token):
+                    del port, token
+
+                def call(self, cmd, **kwargs):
+                    del cmd, kwargs
+                    return [{"label": "main", "visible": True}]
+
+            class FakeProc:
+                returncode = None
+                pid = 1
+
+                def poll(self):
+                    return None
+
+            def fake_popen(*args, **kwargs):
+                del args, kwargs
+                (launched.root / "bridge.port").write_text("1234", encoding="utf-8")
+                return FakeProc()
+
+            with mock.patch.object(session.subprocess, "Popen", side_effect=fake_popen), \
+                    mock.patch.object(session, "Bridge", FakeBridge), \
+                    mock.patch.object(session, "App", FakeApp):
+                app = launched.launch()
+
+        self.assertIsInstance(app, FakeApp)
+        self.assertEqual(app.splash_polls, 2)
+        self.assertTrue(app.splash_poll_had_timing, "la métrica ready_s cambió de significado")
+        self.assertEqual(app.size, config.size)
+
 
 class FixturesTest(unittest.TestCase):
     def test_build_db_records_sqlx_checksums_of_the_tree(self):
@@ -186,10 +252,11 @@ class ExploreTest(unittest.TestCase):
             '[Tauri] Command "sync_service" failed: RequiresAuth: spotify account authentication required'))
         self.assertFalse(explore.EXPECTED_COMMAND_ERRORS.search(
             '[Tauri] Command "player_seek" failed: no track is loaded'))
+        # Un hallazgo conocido se anota y la exploración sigue; lo nuevo la para.
+        known = [(re.compile(r"hallazgo conocido"), "#999")]
         new, issues = explore.classify(
-            ['consola: [Tauri] Command "cancel_account_login" failed: No active login attempt for x', "log: boom"],
-            explore.known_findings())
-        self.assertEqual(issues, ["#565"])
+            ["consola: hallazgo conocido", "log: boom"], known)
+        self.assertEqual(issues, ["#999"])
         self.assertEqual(new, ["log: boom"])
 
     def test_jev_request_offers_only_observed_controls_plus_escape_and_blocked(self):

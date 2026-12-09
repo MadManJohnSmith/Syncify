@@ -28,6 +28,14 @@ class AcoustIDNotConfiguredError(RuntimeError):
     """
 
 
+# Mensaje único para la credencial ausente: corto y con el sitio donde se
+# configura, como el de Last.fm. La UI lo pinta tal cual (issue #566).
+ACOUSTID_API_KEY_MISSING_MESSAGE = (
+    "AcoustID API key no configurada — define ACOUSTID_API_KEY en las variables "
+    "de entorno del sistema (o en .env en desarrollo)"
+)
+
+
 @dataclass
 class AcoustIDResult:
     """Result from AcoustID lookup."""
@@ -178,10 +186,7 @@ class AcoustIDMatcher:
             return []
 
         if not self.api_key:
-            raise AcoustIDNotConfiguredError(
-                "ACOUSTID_API_KEY is not set. Configure it in .env or in the app "
-                "settings before identifying tracks by fingerprint."
-            )
+            raise AcoustIDNotConfiguredError(ACOUSTID_API_KEY_MISSING_MESSAGE)
 
         self._log(f"Identifying: {audio_path.name}")
 
@@ -206,10 +211,7 @@ class AcoustIDMatcher:
             return []
         
         if not self.api_key:
-            raise AcoustIDNotConfiguredError(
-                "ACOUSTID_API_KEY is not set. Configure it in .env or in the app "
-                "settings before identifying tracks by fingerprint."
-            )
+            raise AcoustIDNotConfiguredError(ACOUSTID_API_KEY_MISSING_MESSAGE)
 
         try:
             import urllib.request

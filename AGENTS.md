@@ -27,11 +27,11 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/syncify-target-$(basen
 cargo check --workspace --all-targets --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo fmt --all -- --check
-cargo nextest run --workspace --locked --no-fail-fast   # 376 objetivos de test: recuento real
+cargo nextest run --workspace --locked --no-fail-fast   # 377 objetivos de test: recuento real
 cargo test --workspace --locked --doc   # nextest no corre doctests
 cargo test --locked --test batch_50_audit_test -- --test-threads=1
-npm --prefix ui run build && npm --prefix ui run test:run                  # 172 ficheros de test UI
-.venv/bin/python -m unittest discover -s scripts/tests                    # 244 tests (2 skipped)
+npm --prefix ui run build && npm --prefix ui run test:run                  # 173 ficheros de test UI
+.venv/bin/python -m unittest discover -s scripts/tests                    # 246 tests (2 skipped)
 
 ```
 

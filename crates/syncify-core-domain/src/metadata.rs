@@ -60,10 +60,10 @@ impl ProviderTrackIdentity {
 /// Never treat numeric provider IDs as ISRC.
 pub fn is_valid_isrc(candidate: &str) -> bool {
     let trimmed = candidate.trim();
-    if trimmed.len() != 12 {
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() != 12 {
         return false;
     }
-    let chars: Vec<char> = trimmed.chars().collect();
     // First 2: Country code (letters A-Z)
     if !chars[0].is_ascii_alphabetic() || !chars[1].is_ascii_alphabetic() {
         return false;
@@ -348,6 +348,10 @@ pub struct TidalAlbum {
     pub number_of_volumes: Option<u32>,
     pub copyright: Option<String>,
     pub upc: Option<String>,
+    /// Record label as returned by Tidal's album resource. The track payload
+    /// may omit it; the album endpoint carries it.
+    #[serde(default)]
+    pub label: Option<String>,
     #[serde(rename = "type", default)]
     pub album_type: Option<String>,
     /// Track listing shipped with the album payload. Needed for album-level
@@ -2770,6 +2774,49 @@ mod tests {
         ];
         for (input, expected) in cases {
             assert_eq!(sanitize_artist_name(input), expected, "{input:?}");
+        }
+    }
+}
+
+/// Regresión #659: `is_valid_isrc` medía BYTES con `len()` y luego indexaba
+/// `chars[..]`, así que un candidato multi-byte de 12 bytes entraba en pánico.
+#[cfg(test)]
+mod issue_659_isrc_tests {
+    use super::*;
+
+    #[test]
+    fn multibyte_candidates_are_rejected_without_panicking() {
+        // 12 bytes, 6 chars: la comprobación por bytes pasaba y `chars[6]` paniqueaba.
+        assert!(!is_valid_isrc("éééééé"));
+        // 12 chars, 24 bytes.
+        assert!(!is_valid_isrc("éééééééééééé"));
+        // 18 bytes, 6 chars.
+        assert!(!is_valid_isrc("日本語日本語"));
+        // 9 bytes ASCII + un carácter de 3 bytes = 12 bytes, 10 chars.
+        assert!(!is_valid_isrc("USRC17607日"));
+    }
+
+    #[test]
+    fn ascii_isrcs_still_validate() {
+        assert!(is_valid_isrc("USRC17607839"));
+        assert!(is_valid_isrc("GBAYE0601477"));
+        assert!(is_valid_isrc("FR6V81200045"));
+        assert!(!is_valid_isrc("USRC1760783"));
+        assert!(!is_valid_isrc("USRC1760783X"));
+    }
+
+    #[test]
+    fn arbitrary_unicode_never_panics() {
+        for candidate in [
+            "",
+            "é",
+            "éééééé",
+            "日本語日本語",
+            "КиноКиноКино",
+            "🇯🇵🇯🇵🇯🇵",
+            "USRC17607839 ",
+        ] {
+            let _ = is_valid_isrc(candidate);
         }
     }
 }

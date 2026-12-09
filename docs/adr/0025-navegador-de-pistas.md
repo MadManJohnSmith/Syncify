@@ -3,6 +3,11 @@
 **Estado:** aceptado · **Fecha:** 2026-11-07
 **Origen:** parte P7 del informe de arquitectura (ficha 5), cerrada en grilling con inventario verificado contra `dev` (`a2bb90d`).
 
+> **Nota de estado (2026-12-08):** la agrupación de LibraryView ya se virtualiza
+> con el kernel variable (`ui/src/views/LibraryView.vue`,
+> `ui/src/composables/useVirtualWindow.ts`), así que la «no virtualización»
+> citada en el contexto y en la decisión 4 es histórica.
+
 ## Contexto
 
 Tres vistas clonan el comportamiento de lista con tres fuentes que ya divergieron:

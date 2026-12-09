@@ -281,6 +281,9 @@ pub struct AlbumCompilationContext {
     pub album_artist: Option<String>,
     /// Number of album tracks the decision was derived from (1 = track-only fallback).
     pub evidence_tracks: usize,
+    /// Record label from the album endpoint when the payload carried it there
+    /// and not on the track's embedded album (#645).
+    pub label: Option<String>,
 }
 
 /// Builds album-wide `FlacMetadata` stubs so the shared
@@ -328,25 +331,34 @@ pub async fn resolve_album_compilation_context(
                 is_compilation: false,
                 album_artist: track.artist_name(),
                 evidence_tracks: 1,
+                label: None,
             };
         }
     };
 
+    let mut fetched_album_label = None;
     let album_tracks = match album.tracks.clone() {
         Some(list) if !list.is_empty() => list,
         _ => match album.id {
-            Some(album_id) => downloader
+            Some(album_id) => match downloader
                 .get_album_with_country(album_id, country_code)
                 .await
-                .ok()
-                .and_then(|full| full.tracks)
-                .filter(|list| !list.is_empty())
-                .unwrap_or_else(|| vec![track.clone()]),
+            {
+                Ok(full) => {
+                    fetched_album_label = full.label.clone();
+                    full.tracks
+                        .filter(|list| !list.is_empty())
+                        .unwrap_or_else(|| vec![track.clone()])
+                }
+                Err(_) => vec![track.clone()],
+            },
             None => vec![track.clone()],
         },
     };
 
-    decide_album_compilation(&album, &album_tracks, track)
+    let mut context = decide_album_compilation(&album, &album_tracks, track);
+    context.label = album.label.clone().or(fetched_album_label);
+    context
 }
 
 /// Pure album-level compilation decision over an already-resolved track listing.
@@ -390,6 +402,7 @@ pub fn decide_album_compilation(
         is_compilation: syncify_flac_writer::detect_album_is_compilation(&stubs),
         album_artist: stubs.get(own_index).and_then(|s| s.album_artist.clone()),
         evidence_tracks: stubs.len(),
+        label: None,
     }
 }
 
@@ -892,17 +905,18 @@ async fn resolve_embed_artwork_preference(db: &DbPool) -> bool {
     }
 }
 
-/// #608: obtiene la portada estática para el bloque PICTURE del FLAC y la
-/// deja como sidecar `cover.jpg` del staging.
+/// #608 / #624: obtiene la portada estática de una entrega (bloque PICTURE
+/// del FLAC o átomo `covr` del M4A) y la deja como sidecar `cover.jpg` del
+/// staging.
 ///
 /// El contrato depende de la preferencia del usuario:
 /// - `embed_required = true`: la entrega se verifica con `require_cover`, así
-///   que sin portada el FLAC acabaría rechazado en cuarentena. Si el fetch se
-///   agota (o no hay URL), devuelve `Err` reintentable y el pipeline aborta
+///   que sin portada el fichero acabaría rechazado en cuarentena. Si el fetch
+///   se agota (o no hay URL), devuelve `Err` reintentable y el pipeline aborta
 ///   ANTES de escribir nada: el worker reintenta la fila más tarde.
 /// - `embed_required = false`: la portada es metadata opcional; un fetch
-///   fallido devuelve `Ok(None)` y el FLAC se escribe sin ella, como siempre.
-async fn acquire_flac_static_cover(
+///   fallido devuelve `Ok(None)` y la entrega se escribe sin ella.
+async fn acquire_static_cover(
     client: &reqwest::Client,
     cover_url: Option<&str>,
     identity: Option<&crate::download::cover_art::CoverIdentity>,
@@ -910,20 +924,19 @@ async fn acquire_flac_static_cover(
     embed_required: bool,
 ) -> Result<Option<Vec<u8>>, String> {
     let result =
-        acquire_flac_static_cover_inner(client, cover_url, identity, staging_dir, embed_required)
-            .await;
-    // #609: el aborto por portada requerida ocurre DESPUÉS de descargar el
-    // audio a staging. Sin esta limpieza cada intento dejaba un FLAC completo
-    // huérfano en disco.
+        acquire_static_cover_inner(client, cover_url, identity, staging_dir, embed_required).await;
+    // #609 / #624: el aborto por portada requerida ocurre DESPUÉS de descargar
+    // el audio a staging. Sin esta limpieza cada intento dejaba una entrega
+    // completa huérfana en disco.
     if result.is_err() {
-        discard_flac_staging_after_cover_error(staging_dir).await;
+        discard_staging_after_cover_error(staging_dir).await;
     }
     result
 }
 
-/// #609: borra el staging de un FLAC abortado por la portada. Un fallo del
+/// #609 / #624: borra el staging de una entrega abortada por la portada. Un fallo del
 /// borrado solo deja rastro: el error de la portada sigue siendo la causa.
-async fn discard_flac_staging_after_cover_error(staging_dir: &Path) {
+async fn discard_staging_after_cover_error(staging_dir: &Path) {
     if let Err(clean_err) = tokio::fs::remove_dir_all(staging_dir).await {
         warn!(
             path = %staging_dir.display(),
@@ -933,7 +946,7 @@ async fn discard_flac_staging_after_cover_error(staging_dir: &Path) {
     }
 }
 
-async fn acquire_flac_static_cover_inner(
+async fn acquire_static_cover_inner(
     client: &reqwest::Client,
     cover_url: Option<&str>,
     identity: Option<&crate::download::cover_art::CoverIdentity>,
@@ -972,7 +985,7 @@ async fn acquire_flac_static_cover_inner(
                 }
                 if embed_required {
                     return Err(format!(
-                        "SourceUnavailable: static cover art fetch failed after {attempt} attempts ({error}); embed_artwork requires a cover, aborting before writing a FLAC the delivery gate would quarantine"
+                        "SourceUnavailable: static cover art fetch failed after {attempt} attempts ({error}); embed_artwork requires a cover, aborting before writing a delivery the gate would quarantine"
                     ));
                 }
                 warn!(url = %url, error = %error, "[Pipeline §6a] Static cover unavailable (embed_artwork off); delivering without one");
@@ -1167,6 +1180,44 @@ async fn lyrics_format_mark_blocks(db: &DbPool, track_id: i64, format: &str) -> 
             warn!(track_id, format, error = %e, "Deletion-mark consult failed for lyrics: treating as blocked");
             true
         }
+    }
+}
+
+/// Provider-owned Tidal album/track metadata fed to enrichment as origin
+/// metadata. Tidal exposes the record label on the album object; the track
+/// payload may omit it, so the label resolved from the album endpoint is
+/// accepted as `album_label` too (#645). This keeps the label available when
+/// MusicBrainz is disabled or finds nothing. The fields resolved by the
+/// pipeline (artist, album title, numbering, dates and the ISRC override) are
+/// layered on top by the caller.
+fn tidal_origin_metadata(track: &TidalTrack, album_label: Option<String>) -> OriginTrackMetadata {
+    OriginTrackMetadata {
+        title: Some(track.title.clone()),
+        bpm: track.bpm.map(|b| b as u32),
+        explicit: track.explicit,
+        copyright: track
+            .copyright
+            .clone()
+            .or_else(|| track.album.as_ref().and_then(|a| a.copyright.clone())),
+        barcode: track.album.as_ref().and_then(|a| a.upc.clone()),
+        label: track
+            .album
+            .as_ref()
+            .and_then(|a| a.label.clone())
+            .or(album_label),
+        audio_source: Some("Tidal".to_string()),
+        source_name: "Tidal".to_string(),
+        ..Default::default()
+    }
+}
+
+/// SB03 (#198): el camino M4A no pasa por `apply_tag_policy` (tipada para
+/// `FlacMetadata`), así que su flag `write_label` se aplica aquí. Sin esto, el
+/// sello del proveedor propagado para #645 se escribiría con la preferencia
+/// apagada.
+fn apply_mp4_label_policy(meta: &mut Mp4Metadata, prefs: &crate::models::MetadataPreferences) {
+    if !prefs.write_label {
+        meta.label = None;
     }
 }
 
@@ -1405,6 +1456,7 @@ where
                                 number_of_volumes: None,
                                 copyright: None,
                                 upc: None,
+                                label: None,
                                 album_type: None,
                                 tracks: None,
                             }),
@@ -1449,6 +1501,7 @@ where
                                 number_of_volumes: None,
                                 copyright: None,
                                 upc: None,
+                                label: None,
                                 album_type: None,
                                 tracks: None,
                             }),
@@ -1991,7 +2044,7 @@ where
         // agotado, el pipeline aborta con error reintentable antes de
         // escribir nada; apagada, la portada sigue siendo opcional.
         let embed_requires_cover = resolve_embed_artwork_preference(db).await;
-        match acquire_flac_static_cover(
+        match acquire_static_cover(
             http_client,
             cover_url.as_deref(),
             cover_identity.as_ref(),
@@ -2201,7 +2254,6 @@ where
 
         let enrichment_engine = EnrichmentEngine::with_db(db.clone());
         let origin_meta = OriginTrackMetadata {
-            title: Some(track.title.clone()),
             artist: Some(artist_name.clone()),
             album: Some(album_title.clone()),
             album_artist: Some(pipeline_album_artist.clone()),
@@ -2221,16 +2273,7 @@ where
             } else {
                 Some(isrc_str.clone())
             },
-            bpm: track.bpm.map(|b| b as u32),
-            explicit: track.explicit,
-            copyright: track
-                .copyright
-                .clone()
-                .or_else(|| track.album.as_ref().and_then(|a| a.copyright.clone())),
-            barcode: track.album.as_ref().and_then(|a| a.upc.clone()),
-            audio_source: Some("Tidal".to_string()),
-            source_name: "Tidal".to_string(),
-            ..Default::default()
+            ..tidal_origin_metadata(&track, album_compilation.label.clone())
         };
 
         let enriched = enrichment_engine
@@ -2511,43 +2554,48 @@ where
             }
         }
 
+        // #624: el M4A sigue el mismo contrato que el FLAC de #608. Con
+        // embed_artwork activo el gate exige `covr`; entregar sin portada solo
+        // producía una cuarentena (`cover art missing`) después de anunciar
+        // «tags written and verified». Si no se puede obtener, se aborta con
+        // una razón reintentable antes de etiquetar y promocionar.
+        let embed_requires_cover = resolve_embed_artwork_preference(db).await;
         let client = crate::download::http_client::shared_http_client();
         for url in &candidate_cover_urls {
-            let mut attempts = 0;
-            let mut downloaded = false;
-            while attempts < 2 && !downloaded {
-                attempts += 1;
-                match crate::download::cover_art::fetch_cover(
-                    client,
-                    url,
-                    cover_identity.as_ref(),
-                    None,
-                )
-                .await
-                {
-                    Ok(cover) => {
-                        let sidecar_jpg = temp_staging_dir.join("cover.jpg");
-                        if let Err(w_err) =
-                            tokio::fs::write(&sidecar_jpg, cover.bytes.as_ref()).await
-                        {
-                            warn!(path = %sidecar_jpg.display(), error = %w_err, "[Pipeline §6a] Failed to write M4A sidecar cover.jpg");
-                        }
-                        m4a_cover_bytes = Some(cover.bytes.to_vec());
-                        cover_result_str = "StaticJPEG".to_string();
-                        info!(size = cover.bytes.len(), url = %url, cache_hit = cover.cache_hit, "[Pipeline §6a] Sidecar cover.jpg saved and staged for M4A atom embedding");
-                        downloaded = true;
-                        break;
-                    }
-                    Err(error) => {
-                        debug!(url = %url, %error, "[Pipeline §6a] M4A cover candidate failed");
-                    }
+            match acquire_static_cover(
+                client,
+                Some(url),
+                cover_identity.as_ref(),
+                &temp_staging_dir,
+                false,
+            )
+            .await
+            {
+                Ok(Some(cover_bytes)) => {
+                    m4a_cover_bytes = Some(cover_bytes);
+                    cover_result_str = "StaticJPEG".to_string();
+                    info!(url = %url, "[Pipeline §6a] Sidecar cover.jpg saved and staged for M4A atom embedding");
+                    break;
                 }
-            }
-            if downloaded {
-                break;
+                Ok(None) => {
+                    debug!(url = %url, "[Pipeline §6a] M4A cover candidate exhausted");
+                }
+                Err(error) => {
+                    if error.starts_with("Download cancelled") {
+                        return Err(error);
+                    }
+                    debug!(url = %url, %error, "[Pipeline §6a] M4A cover candidate failed");
+                }
             }
         }
         if m4a_cover_bytes.is_none() {
+            if embed_requires_cover {
+                discard_staging_after_cover_error(&temp_staging_dir).await;
+                return Err(format!(
+                    "SourceUnavailable: embed_artwork requires a cover but no static cover could be retrieved for this M4A delivery ({} candidate URL(s))",
+                    candidate_cover_urls.len()
+                ));
+            }
             cover_result_str = "Failed".to_string();
         }
 
@@ -2686,7 +2734,6 @@ where
 
         let enrichment_engine = EnrichmentEngine::with_db(db.clone());
         let origin_meta = OriginTrackMetadata {
-            title: Some(track.title.clone()),
             artist: Some(artist_name.clone()),
             album: Some(album_title.clone()),
             album_artist: Some(pipeline_album_artist.clone()),
@@ -2706,16 +2753,7 @@ where
             } else {
                 Some(isrc_str.clone())
             },
-            bpm: track.bpm.map(|b| b as u32),
-            explicit: track.explicit,
-            copyright: track
-                .copyright
-                .clone()
-                .or_else(|| track.album.as_ref().and_then(|a| a.copyright.clone())),
-            barcode: track.album.as_ref().and_then(|a| a.upc.clone()),
-            audio_source: Some("Tidal".to_string()),
-            source_name: "Tidal".to_string(),
-            ..Default::default()
+            ..tidal_origin_metadata(&track, album_compilation.label.clone())
         };
 
         let enriched = enrichment_engine
@@ -2752,7 +2790,7 @@ where
 
         // 6d. Apply & Verify MP4/M4A Tags using mp4ameta
         phase_tracker.start_phase(DownloadPhase::Tagging);
-        let mp4_meta = Mp4Metadata {
+        let mut mp4_meta = Mp4Metadata {
             title: track.title.clone(),
             artist: artist_name.clone(),
             album: album_title.clone(),
@@ -2854,6 +2892,10 @@ where
             media_type: enriched.media_type.value().map(|s| s.to_string()),
             ..Default::default()
         };
+        // SB03 (#198): el camino M4A también respeta `write_label`; #645
+        // propaga el sello del proveedor, así que no puede saltarse el flag.
+        let tag_prefs = crate::services::tag_writer::load_tag_policy(db).await;
+        apply_mp4_label_policy(&mut mp4_meta, &tag_prefs);
 
         match apply_and_verify_mp4_tags(&staged_file_path, &mp4_meta) {
             Ok(report) => {
@@ -5535,7 +5577,7 @@ mod flac_static_cover_tests {
         staging: &tempfile::TempDir,
         embed_required: bool,
     ) -> Result<Option<Vec<u8>>, String> {
-        acquire_flac_static_cover(
+        acquire_static_cover(
             crate::download::http_client::shared_http_client(),
             Some(&server.base),
             None,
@@ -5602,5 +5644,107 @@ mod flac_static_cover_tests {
             !staging.path().exists(),
             "el audio completo no puede quedar en staging tras abortar"
         );
+    }
+}
+
+#[cfg(test)]
+mod tidal_label_tests {
+    //! #645: `TidalAlbum.label` must reach the FLAC `LABEL` tag even when the
+    //! MusicBrainz lookup is disabled. Tidal used to drop it before building the
+    //! origin metadata, so `write_label=1` produced files without LABEL.
+
+    use super::*;
+    use syncify_core_domain::metadata::{TidalAlbum, TidalTrack};
+
+    fn track_with_album_label(label: Option<&str>) -> TidalTrack {
+        TidalTrack {
+            id: 645,
+            title: "Fixture Track".to_string(),
+            duration: 180,
+            track_number: Some(1),
+            volume_number: Some(1),
+            isrc: Some("USRC17607839".to_string()),
+            audio_quality: Some("LOSSLESS".to_string()),
+            version: None,
+            artist: None,
+            artists: None,
+            album: Some(TidalAlbum {
+                id: Some(645),
+                title: "Fixture Album".to_string(),
+                release_date: Some("2026-01-01".to_string()),
+                cover: None,
+                artist: None,
+                artists: None,
+                number_of_tracks: Some(1),
+                number_of_volumes: Some(1),
+                copyright: None,
+                upc: None,
+                label: label.map(str::to_string),
+                album_type: None,
+                tracks: None,
+            }),
+            media_metadata: None,
+            bpm: None,
+            copyright: None,
+            explicit: None,
+        }
+    }
+
+    /// The regression from #645: with MusicBrainz disabled, the album label is
+    /// the only source for the FLAC `LABEL`, so it must survive the origin
+    /// metadata and enrichment.
+    #[tokio::test]
+    async fn album_label_reaches_flac_metadata_when_musicbrainz_is_disabled() {
+        let track = track_with_album_label(Some("X"));
+        let origin = tidal_origin_metadata(&track, None);
+
+        let enriched = EnrichmentEngine::new()
+            .resolve_track_metadata_internal(
+                "Fixture Artist",
+                "Fixture Album",
+                &track.title,
+                track.isrc.as_deref(),
+                Some(&origin),
+                false,
+            )
+            .await;
+
+        let mut flac_meta = FlacMetadata::default();
+        if let Some(label) = enriched.label.value() {
+            flac_meta.label = Some(label.to_string());
+        }
+        assert_eq!(flac_meta.label.as_deref(), Some("X"));
+    }
+
+    /// The album endpoint label is used when the track payload omits it.
+    #[test]
+    fn album_endpoint_label_fills_the_origin_metadata() {
+        let track = track_with_album_label(None);
+        let origin = tidal_origin_metadata(&track, Some("Album Endpoint Label".to_string()));
+        assert_eq!(origin.label.as_deref(), Some("Album Endpoint Label"));
+    }
+
+    /// The M4A path does not run `apply_tag_policy`, so the provider label
+    /// propagated for #645 must still honor `write_label` there.
+    #[test]
+    fn m4a_origin_label_respects_the_write_label_preference() {
+        let label_off = crate::models::MetadataPreferences {
+            write_label: false,
+            ..Default::default()
+        };
+
+        let mut mp4_meta = Mp4Metadata {
+            label: Some("X".to_string()),
+            ..Default::default()
+        };
+        apply_mp4_label_policy(&mut mp4_meta, &label_off);
+        assert_eq!(mp4_meta.label, None);
+
+        let mut mp4_meta = Mp4Metadata {
+            label: Some("X".to_string()),
+            ..Default::default()
+        };
+        apply_mp4_label_policy(&mut mp4_meta, &Default::default());
+        assert_eq!(mp4_meta.label.as_deref(), Some("X"));
     }
 }

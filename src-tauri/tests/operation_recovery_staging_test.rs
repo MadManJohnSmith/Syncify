@@ -3,7 +3,8 @@
 //! Verifies:
 //! 1. Abandoned staging files (15623.part, 15623.cover.jpg, 15623.lrc) are cleanly purged.
 //! 2. Hidden files such as .nomedia are preserved.
-//! 3. Stuck 'downloading' queue rows (e.g. item 15623) are transitioned to 'failed'.
+//! 3. Stuck 'downloading' queue rows from a previous process (e.g. item 15623)
+//!    are transitioned to 'failed'; rows claimed by the running process are not touched (#650).
 //! 4. Explanatory error message is recorded in both error_message and last_error.
 //! 5. Unrelated queue rows in 'queued' and 'complete' states are strictly unaltered.
 //! 6. The cleanup routine is fully idempotent.
@@ -82,12 +83,13 @@ async fn test_cleanup_staging_and_recover_stuck_queue_item_15623() {
     assert!(nomedia_file.exists());
 
     // 3. Seed download_queue rows
-    // Item 15623: Stuck in 'downloading'
+    // Item 15623: Stuck in 'downloading' from a previous process. La limpieza
+    // solo falla filas anteriores al arranque de este proceso (#650).
     sqlx::query(
         r#"
         INSERT INTO download_queue (
             id, track_id, status, priority, position, staging_path, started_at
-        ) VALUES (15623, 15623, 'downloading', 50, 1, ?, CURRENT_TIMESTAMP)
+        ) VALUES (15623, 15623, 'downloading', 50, 1, ?, datetime('now', '-2 hours'))
         "#,
     )
     .bind(part_file.to_string_lossy().to_string())

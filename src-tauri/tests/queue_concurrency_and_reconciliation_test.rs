@@ -10,6 +10,9 @@ use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
 use std::sync::Arc;
 use syncify_tauri_lib::{
     commands::queue::{perform_add_to_queue, perform_audit_download_queue},
+    services::operation_recovery::{
+        cleanup_staging_and_recover_stuck_queue, reconcile_startup_operations,
+    },
     worker::{DownloadWorker, DownloadWorkerState},
 };
 
@@ -313,4 +316,77 @@ async fn test_worker_concurrency_execution_and_atomic_claim() {
     assert_eq!(worker_state.active_downloads(), 1);
     worker_state.decrement_active();
     assert_eq!(worker_state.active_downloads(), 0);
+}
+
+/// #650: la limpieza de arranque no puede tocar una fila que el worker de este
+/// mismo proceso ya reclamó. Secuencia de la carrera: la recuperación de
+/// arranque termina, el worker reclama (`downloading`) y empieza a escribir su
+/// `.part`; la limpieza de staging, que también corre al arrancar, ve la fila
+/// `downloading`, borra el `.part` y la deja `failed` sin `next_attempt_at`.
+#[tokio::test]
+async fn startup_cleanup_leaves_current_process_claim_downloading() {
+    let db = create_test_db().await;
+    let tid: i64 = sqlx::query_scalar(
+        "INSERT INTO tracks (title, duration_ms) VALUES ('Claim Race Track', 180000) RETURNING id",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let qid: i64 = sqlx::query_scalar(
+        "INSERT INTO download_queue (track_id, status, priority, position) VALUES (?, 'queued', 50, 1) RETURNING id",
+    )
+    .bind(tid)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+
+    reconcile_startup_operations(&db, None)
+        .await
+        .expect("startup reconciliation must succeed");
+
+    let worker = DownloadWorker::new(db.clone(), DownloadWorkerState::new(1));
+    let claimed = worker
+        .claim_next_item()
+        .await
+        .expect("the queued row must be claimable");
+    assert_eq!(claimed.0, qid);
+
+    // El worker ya escribe el payload en el staging de esta descarga.
+    let staging_dir = tempfile::TempDir::new().unwrap();
+    let part = staging_dir.path().join(format!("{qid}.part"));
+    std::fs::write(&part, b"IN_FLIGHT_PAYLOAD").unwrap();
+    sqlx::query("UPDATE download_queue SET staging_path = ? WHERE id = ?")
+        .bind(part.to_string_lossy().to_string())
+        .bind(qid)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let summary = cleanup_staging_and_recover_stuck_queue(&db, Some(staging_dir.path()))
+        .await
+        .expect("startup cleanup must succeed");
+
+    let (status, staging_path): (String, Option<String>) =
+        sqlx::query_as("SELECT status, staging_path FROM download_queue WHERE id = ?")
+            .bind(qid)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(
+        status, "downloading",
+        "#650: la limpieza no puede fallar la fila reclamada por este proceso"
+    );
+    assert_eq!(
+        staging_path.as_deref(),
+        Some(part.to_string_lossy().as_ref()),
+        "#650: la limpieza no puede soltar el staging de la fila reclamada"
+    );
+    assert!(
+        part.exists(),
+        "#650: el .part de una descarga en curso no se puede borrar"
+    );
+    assert_eq!(
+        summary.recovered_stuck_items, 0,
+        "#650: no hay filas de un proceso anterior que recuperar"
+    );
 }

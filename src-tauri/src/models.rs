@@ -124,6 +124,11 @@ pub struct LyricsProviderSetting {
     pub enabled: bool,
     pub priority: i64,
     pub sync_level: String,
+    /// Whether `test_lyrics_provider` can probe this source. The Rust engine
+    /// catalog is not part of the legacy Python bridge namespace (#564).
+    #[sqlx(default)]
+    #[serde(default)]
+    pub test_supported: bool,
 }
 
 /// Global lyrics configuration (singleton)

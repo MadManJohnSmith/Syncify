@@ -155,24 +155,48 @@ fn subtree_has_audio(dir: &Path) -> bool {
 }
 
 fn move_into(from: &Path, to: &Path, report: &mut TidyReport) {
-    if to.exists() {
-        return;
-    }
     if let Some(parent) = to.parent() {
         if let Err(e) = std::fs::create_dir_all(parent) {
             tracing::warn!(dir = %parent.display(), error = %e, "[Worker] Cannot create quarantine for a rejected sidecar");
             return;
         }
     }
-    match std::fs::rename(from, to) {
-        Ok(()) => report.moved.push(to.to_path_buf()),
-        Err(e) => tracing::warn!(
+    // Un reintento reutiliza el `queue_id`, así que el destino puede existir ya
+    // con los restos del intento anterior. La cuarentena es evidencia: no se
+    // sobrescribe ni se borra, el nuevo sidecar entra con otro nombre.
+    let Some(target) = unique_target(to) else {
+        tracing::warn!(
             from = %from.display(),
             to = %to.display(),
+            "[Worker] Cannot find a free name in the rejection quarantine; keeping the sidecar"
+        );
+        return;
+    };
+    match std::fs::rename(from, &target) {
+        Ok(()) => report.moved.push(target),
+        Err(e) => tracing::warn!(
+            from = %from.display(),
+            to = %target.display(),
             error = %e,
             "[Worker] Cannot quarantine a rejected delivery's sidecar"
         ),
     }
+}
+
+/// El primer nombre libre para `to`: el propio `to` o, si ya existe,
+/// `<stem>.<n>.<ext>` con el menor `n`. `None` si no hay ninguno.
+fn unique_target(to: &Path) -> Option<PathBuf> {
+    if !to.exists() {
+        return Some(to.to_path_buf());
+    }
+    let stem = to.file_stem()?.to_string_lossy().into_owned();
+    let ext = to.extension().map(|ext| ext.to_string_lossy().into_owned());
+    (1..=1000u32)
+        .map(|n| match &ext {
+            Some(ext) => to.with_file_name(format!("{stem}.{n}.{ext}")),
+            None => to.with_file_name(format!("{stem}.{n}")),
+        })
+        .find(|candidate| !candidate.exists())
 }
 
 #[cfg(test)]
@@ -272,6 +296,62 @@ mod tests {
         let report = tidy_rejected_delivery(&audio, &quarantine, 1, Some(root.path()));
         assert!(report.removed_dirs.is_empty());
         assert!(album.join("notes.txt").is_file());
+    }
+
+    /// #625: un reintento reutiliza la fila de cola, así que la cuarentena ya
+    /// tiene los sidecars del primer rechazo. La segunda entrega debe salir de
+    /// la biblioteca igual: nada de restos ni de carpetas huérfanas, y la
+    /// cuarentena conserva (no sobrescribe ni borra) los dos intentos.
+    #[test]
+    fn repeated_rejection_of_the_same_queue_id_clears_the_library() {
+        let root = tempfile::tempdir().unwrap();
+        let album = root.path().join("Radiohead/[1993] Pablo Honey");
+        let audio = album.join("01 - You.flac");
+        let quarantine = quarantine_dir_for(&audio, Some(root.path()));
+
+        // Cada intento vuelve a dejar la entrega en la biblioteca y la rechaza.
+        // El audio entra con nombre propio para no colisionar entre intentos:
+        // lo que se prueba es la colisión de los sidecars.
+        let reject = |attempt: u32| {
+            touch(&audio);
+            touch(&album.join("01 - You.lrc"));
+            touch(&album.join("cover.jpg"));
+            fs::create_dir_all(&quarantine).unwrap();
+            fs::rename(
+                &audio,
+                quarantine.join(format!("01 - You.rejected-q273.a{attempt}.flac")),
+            )
+            .unwrap();
+            tidy_rejected_delivery(&audio, &quarantine, 273, Some(root.path()))
+        };
+
+        let first = reject(1);
+        assert_eq!(first.moved.len(), 2);
+        assert!(!album.exists());
+
+        let second = reject(2);
+        assert_eq!(
+            second.moved.len(),
+            2,
+            "the retry must quarantine its sidecars instead of stopping at the name collision"
+        );
+        assert!(!album.exists(), "no folder may survive the retry");
+
+        let names: Vec<String> = fs::read_dir(&quarantine)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            names.iter().filter(|name| name.ends_with(".lrc")).count(),
+            2,
+            "both attempts' lyrics stay in quarantine: {names:?}"
+        );
+        assert_eq!(
+            names.iter().filter(|name| name.contains("cover")).count(),
+            2,
+            "both attempts' cover stays in quarantine: {names:?}"
+        );
     }
 
     /// Sin raíz de biblioteca se conserva la cuarentena hermana de #338 y no

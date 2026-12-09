@@ -40,7 +40,7 @@ function createTestTrack(overrides: Partial<LibraryTrack> = {}): LibraryTrack {
 }
 
 const PROVIDERS = [
-    { id: 1, provider_id: 'lrclib', provider_name: 'LRCLIB', enabled: true, priority: 1, sync_level: 'line' },
+    { id: 1, provider_id: 'lrclib', provider_name: 'LRCLIB', enabled: true, priority: 1, sync_level: 'line', test_supported: true },
 ];
 const CONFIG = {
     id: 1, min_sync_level: 'none', preferred_language: '', storage_format: 'lrc',

@@ -96,11 +96,48 @@ against the code.
   - `0004-encolado-no-bloqueante.md`: the download queue must not block the UI and must scale to tens of thousands of tracks (proposed).
   - `0005-enrutado-de-descargas-por-cuenta.md`: a download is routed to an entitled account, reusing evidence from earlier deliveries (proposed).
   - `0006-contrato-de-sincronizacion.md`: the sync contract — configurable mode
+    defaulting to import-only, quarantine, triggers, traversal and coverage (proposed).
   - `0007-cuentas-multiples-y-sesiones.md`: multiple accounts per service with no
+    active account, aggregated library, per-account webview profile and lifecycle (proposed).
   - `0008-modelo-de-biblioteca.md`: scope, tabs, detail panel and bulk selection over
     the aggregated library (proposed).
-    active account, aggregated library, per-account webview profile and lifecycle (proposed).
-    defaulting to import-only, quarantine, triggers, traversal and coverage (proposed).
+  - `0009-adaptadores-de-descarga-nativos.md`: download targets in beta; native Rust
+    adapters for Qobuz, Tidal, Deezer, SoundCloud and Amazon; Spotify and Apple
+    Music stay catalogue-only (proposed).
+  - `0010-reproductor-cola-backend.md`: playback queue and state in the backend,
+    ephemeral entries and provider catalogue search (accepted).
+  - `0011-motor-de-audio-dsp.md`: gapless, crossfade, ReplayGain, AGC and parametric
+    EQ in the native engine (accepted).
+  - `0012-playlists-entidad-y-escritura.md`: local playlist without an account,
+    remote sources, duplicates, tombstones and opt-in two-way push (proposed).
+  - `0013-playlists-escala-y-smart.md`: pagination without the 500 cap, smart
+    playlists v2 with AND/OR, order and limit, and mosaic covers (proposed).
+  - `0014-adopcion-hallazgos-symfonium-audirvana.md`: selective adoption of the
+    Symfonium and Audirvāna findings; tag contract, queue, streaming and scope
+    limits (accepted).
+  - `0015-migracion-colecciones-y-destinos.md`: favourites, albums, artists and
+    playlists; capacity declared per destination and review of doubtful ones (proposed).
+  - `0016-migracion-ejecucion-y-undo.md`: idempotency, resumption, rate-limited
+    batches, journal and best-effort undo (proposed).
+  - `0017-motor-de-letras-v2.md`: the lyrics engine v2 in a crate, upgrade
+    selection, negative cache and probes.
+  - `0018-modelo-de-versiones-de-letras.md`: lyrics as versions per source and
+    language, with a pinned active version.
+  - `0019-ajustes-consumo-huerfanos-reset.md`: settings consumption, hidden
+    orphans and a single reset.
+  - `0020-backup-manifest-v2.md`: backup manifest v2 with settings and accounts
+    without secrets.
+  - `0021-contrato-unico-de-puentes-python.md`: a single Python bridge contract
+    (`BridgeClient` and `bridge_protocol`).
+  - `0022-maquina-de-estados-de-descargas.md`: the download-queue state machine.
+  - `0023-puerto-de-proveedores-de-descarga.md`: the download-provider port.
+  - `0024-sesion-de-reproduccion.md`: the playback session — one door to resolve,
+    cache and govern.
+  - `0025-navegador-de-pistas.md`: the track browser — virtual-window kernel and a
+    library composable.
+  - `0026-capa-de-decisiones-tipadas.md`: optional decision engines (none, local,
+    own network, API key); the signal never decides; anything needing a model is
+    post-beta (proposed).
 - `APP_FLOW.en.md`: an end-to-end walkthrough of the current flow, from
   connecting an account through library import to a verified download on disk.
 - `design-system.md`: the 10 themes (4 standard + 6 service), CSS tokens and
