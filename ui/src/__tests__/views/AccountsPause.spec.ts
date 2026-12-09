@@ -10,6 +10,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { mockInvoke, resetMocks, defaultInvokeHandler, emitMockEvent } from '../setup'
 import { TauriEvents } from '@/api/tauri'
+import { useToast } from '@/composables/useToast'
 import type { Account, AccountPause, Service, ServiceStatus } from '@/api/types'
 import AccountsView from '@/views/AccountsView.vue'
 
@@ -87,6 +88,8 @@ const STATUSES: ServiceStatus[] = [connectedStatus('qobuz'), connectedStatus('ti
 
 const invokedCommands: { command: string; args: Record<string, unknown> }[] = []
 let reauthenticated = false
+/** Registro del backend: el intento de login sigue vivo (#565). */
+let attemptActive = true
 
 function accountsNow(): Account[] {
   if (!reauthenticated) return BASE_ACCOUNTS
@@ -116,6 +119,7 @@ function installBackend() {
     if (command === 'reauthenticate_account') {
       return { service: 'qobuz', profile_key: 'pk-pause', account_id: args?.accountId }
     }
+    if (command === 'account_login_active') return attemptActive
     return defaultInvokeHandler(command)
   })
 }
@@ -134,6 +138,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   invokedCommands.length = 0
   reauthenticated = false
+  attemptActive = true
   document.body.innerHTML = ''
 })
 
@@ -188,6 +193,27 @@ describe('account pause notice (#449)', () => {
       wrapper.find('[data-testid="account-pause-501"]').attributes('data-pause-reason'),
     ).toBe('provider_unavailable')
 
+    wrapper.unmount()
+  })
+
+  it('si el intento terminó antes de los oyentes, refresca el estado sin toast (#565)', async () => {
+    installBackend()
+    const { toasts } = useToast()
+    const wrapper = await mountAccounts()
+    const toastIdsBefore = new Set(toasts.value.map(toast => toast.id))
+
+    // El intento ya no está registrado (su evento se perdió) y la cuenta quedó
+    // reautenticada en el backend: solo refrescar puede reflejarlo.
+    attemptActive = false
+    reauthenticated = true
+    await wrapper.find('[data-testid="account-pause-reauth-500"]').trigger('click')
+    await flushPromises()
+
+    expect(invokedCommands.filter(entry => entry.command === 'get_accounts').length)
+      .toBeGreaterThan(1)
+    expect(wrapper.find('[data-testid="account-pause-500"]').exists()).toBe(false)
+    // Ni éxito ni error inventados: el desenlace real no se conoce.
+    expect(toasts.value.filter(toast => !toastIdsBefore.has(toast.id))).toEqual([])
     wrapper.unmount()
   })
 })

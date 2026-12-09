@@ -51,4 +51,5 @@ pisarla en silencio:
 
 > _Contradice `docs/adr/0003-seleccion-de-edicion.md`, pero merece reabrirse porque…_
 
-Cita el fichero, no un número inventado: este repo no numera las decisiones.
+Cita el fichero o su identificador real (`ADR-0003`, `ED-02`, `DT-A`); no
+inventes un número.

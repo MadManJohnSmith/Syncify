@@ -71,6 +71,20 @@ export function playbackQueueSetCurrentEntry(entryId: string): Promise<PlaybackQ
     return invokeCommand<PlaybackQueueEntryDto>('playback_queue_set_current_entry', { entryId });
 }
 
+/**
+ * `previous`: la pista actual vuelve al frente de pendientes y la entrada
+ * histórica pasa a actual. Misma semántica persistida que el `previous` de
+ * MPRIS.
+ */
+export function playbackQueueReturnToPendingAndSetCurrentEntry(
+    entryId: string,
+): Promise<PlaybackQueueEntryDto> {
+    return invokeCommand<PlaybackQueueEntryDto>(
+        'playback_queue_return_to_pending_and_set_current_entry',
+        { entryId },
+    );
+}
+
 /** Vacía la cola pendiente (la pista actual y el historial se conservan). */
 export function playbackQueueClear(): Promise<void> {
     return invokeCommand<void>('playback_queue_clear');

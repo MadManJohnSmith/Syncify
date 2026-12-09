@@ -12,7 +12,7 @@ use crate::sync::runs::{self, SyncRunRecord};
 use crate::sync::source::SyncScope;
 use crate::sync::QobuzLibrarySource;
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, State};
 
 /// Respuesta de `start_sync_run`: el id de la corrida ya persistida en estado
 /// `running` (criterio 1 del issue #65).
@@ -364,6 +364,67 @@ pub async fn start_sync_run(
     })
 }
 
+/// Resuelve las credenciales descifradas de una corrida ya insertada (#653).
+///
+/// Cualquier fallo (lectura de BD, descifrado o JSON mal formado) cierra la
+/// corrida como `failed`, la desregistra del mapa de vivas y emite el evento
+/// terminal antes de devolver el error: nunca queda una fila `running` sin
+/// dueño. Es independiente de Tauri para poder probarse sin red ni ventana.
+pub async fn load_run_credentials<R: crate::sync::events::SyncRunEmitter>(
+    db: &sqlx::SqlitePool,
+    meta: &RunMeta,
+    run_emitter: &R,
+) -> Result<serde_json::Value, String> {
+    let started = std::time::Instant::now();
+    let failed = |message: String| {
+        let elapsed = started.elapsed().as_millis() as u64;
+        async move {
+            job::fail_run(db, meta, run_emitter, &message, 0, 0, None, 1, elapsed).await;
+            Err(message)
+        }
+    };
+
+    let creds_json: Option<(String,)> =
+        match sqlx::query_as("SELECT credentials_json FROM accounts WHERE id = ?")
+            .bind(meta.account_id)
+            .fetch_optional(db)
+            .await
+        {
+            Ok(row) => row,
+            Err(e) => {
+                return failed(format!(
+                    "Database error loading credentials for account {}: {}",
+                    meta.account_id, e
+                ))
+                .await
+            }
+        };
+
+    let decrypted = match creds_json {
+        Some((c,)) if !c.trim().is_empty() => match crate::crypto::decrypt(&c) {
+            Ok(plain) => plain,
+            Err(e) => {
+                return failed(format!(
+                    "RequiresAuth: Cannot decrypt credentials for account {}: {}",
+                    meta.account_id, e
+                ))
+                .await
+            }
+        },
+        _ => {
+            return failed(format!(
+                "RequiresAuth: Credentials missing for account {}",
+                meta.account_id
+            ))
+            .await
+        }
+    };
+    match serde_json::from_str(&decrypted) {
+        Ok(creds) => Ok(creds),
+        Err(e) => failed(format!("RequiresAuth: Malformed credentials JSON: {}", e)).await,
+    }
+}
+
 /// Ejecuta la corrida real de Qobuz + favoritos: resuelve la credencial
 /// almacenada, toma los mismos candados de escritor que el orquestador y
 /// corre el job genérico sobre el adaptador Qobuz. Cualquier fallo previo a
@@ -379,59 +440,7 @@ async fn execute_qobuz_favorites_run(
 ) -> Result<(), String> {
     let started = std::time::Instant::now();
 
-    let fail_run = |db: &sqlx::SqlitePool, message: &str| {
-        let db = db.clone();
-        let run_id = meta.run_id;
-        let account_id = meta.account_id;
-        let service = meta.service.clone();
-        let scope = meta.scope.clone();
-        let elapsed = started.elapsed().as_millis() as u64;
-        let message = message.to_string();
-        async move {
-            crate::sync::job::unregister_live_run(run_id);
-            let _ = runs::record_run_error(&db, run_id, "favorites", &message).await;
-            let _ = runs::finish_run(&db, run_id, "failed", None, 0, 1).await;
-            let _ = runs::prune_runs(&db, account_id, runs::KEEP_RUNS_PER_ACCOUNT).await;
-            let _ = app.emit(
-                "sync-run-error",
-                crate::sync::SyncRunEvent::finished(
-                    run_id, account_id, &service, &scope, "failed", 0, 0, None, 1, elapsed, message,
-                ),
-            );
-        }
-    };
-
-    let creds_json: Option<(String,)> =
-        sqlx::query_as("SELECT credentials_json FROM accounts WHERE id = ?")
-            .bind(meta.account_id)
-            .fetch_optional(db)
-            .await
-            .map_err(|e| {
-                format!(
-                    "Database error loading credentials for account {}: {}",
-                    meta.account_id, e
-                )
-            })?;
-
-    let decrypted = match creds_json {
-        Some((c,)) if !c.trim().is_empty() => crate::crypto::decrypt(&c)?,
-        _ => {
-            let message = format!(
-                "RequiresAuth: Credentials missing for account {}",
-                meta.account_id
-            );
-            fail_run(db, &message).await;
-            return Err(message);
-        }
-    };
-    let creds: serde_json::Value = match serde_json::from_str(&decrypted) {
-        Ok(creds) => creds,
-        Err(e) => {
-            let message = format!("RequiresAuth: Malformed credentials JSON: {}", e);
-            fail_run(db, &message).await;
-            return Err(message);
-        }
-    };
+    let creds = load_run_credentials(db, meta, app).await?;
 
     let token =
         match crate::commands::service::resolve_qobuz_user_auth_token(db, meta.account_id, &creds)
@@ -439,7 +448,8 @@ async fn execute_qobuz_favorites_run(
         {
             Ok(token) => token,
             Err(err_msg) => {
-                fail_run(db, &err_msg).await;
+                let elapsed = started.elapsed().as_millis() as u64;
+                job::fail_run(db, meta, app, &err_msg, 0, 0, None, 1, elapsed).await;
                 return Err(err_msg);
             }
         };
@@ -467,7 +477,8 @@ async fn execute_qobuz_favorites_run(
                 } else {
                     error
                 };
-                fail_run(db, &message).await;
+                let elapsed = started.elapsed().as_millis() as u64;
+                job::fail_run(db, meta, app, &message, 0, 0, None, 1, elapsed).await;
                 return Err(message);
             }
         };

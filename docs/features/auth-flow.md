@@ -6,6 +6,8 @@
 
 **Estado de revisión:** 2026-11-14 — re-derivación contra el árbol (verificación dirigida de símbolos y comportamiento). Re-deriva y absorbe la re-revisión del 2026-10-25 (refresh de Spotify con un único camino PKCE, sin discriminación por `token_type`; `refresh_from_sp_dc` no existe en el árbol; el fallback Qobuz lee la BD cifrada canónica, no el JSON del puente; upsert de cuentas con reconciliación de identidades en `upsert_service_account`; siembra de `services` en la migration 0002; fallback a Chrome del sistema compartido por 5 puentes de auth). Novedades del árbol desde entonces: el contrato del puente es único — `scripts/services/bridge_protocol.py` define el envelope `{"success": …}`/`BridgeFailure` con exit 1 y `scripts/auth_bridge.py` cierra en `run(_handle, parse=_parse)` — y `HANDLERS` incluye `apple_music` (6 servicios). El refresh de Spotify resuelve su configuración con `resolve_spotify_config` (`src-tauri/src/commands/settings.rs`, no `service.rs`). La sonda solo-debug de Deezer (`debug_deezer_cookie_probe`) se documenta en `authentication.md`. Sigue sin verificar en escritorio real el flujo completo contra proveedores vivos: los tests que necesitan red están `#[ignore]`.
 
+**Ruta primaria (2026-12-08):** el login por cuenta entra por `start_account_login` (`ui/src/api/accounts.ts`; `src-tauri/src/commands/account_login.rs`), un webview de la app con un descriptor por proveedor. Spotify es PKCE dentro del webview (`PkceOAuth`) y Tidal es `TidalPkce` (OAuth PKCE; la URL de verificación se abre en el navegador del sistema porque la página de Tidal se congela en WebKitGTK). El device code de Tidal por el puente solo se usa con `SYNCIFY_TIDAL_DEVICE_LOGIN=1`. El diagrama y la sección de mecanismos de abajo describen el camino histórico `start_auth_and_save` (puente Python + Playwright), que sigue como vía legacy hasta completar #62.
+
 **Migración declarada:** [#62](https://github.com/MadManJohnSmith/Syncify/issues/62) — inicio de sesión dentro del webview de la app; la sonda de Deezer es [#63](https://github.com/MadManJohnSmith/Syncify/issues/63).
 
 **Último cambio:** 2026-11-19 — módulo de refresco de credenciales (`src-tauri/src/commands/account_refresh.rs`, issue #95). Previo: 2026-11-14 — re-derivación completa contra el árbol (D-04a, issue #58); archivos: `src-tauri/src/commands/auth.rs`, `scripts/auth_bridge.py`, `scripts/services/bridge_protocol.py`, `src-tauri/src/commands/settings.rs`. Previo: 2026-10-25 — re-revisión de comportamiento; archivos: `src-tauri/src/commands/auth.rs`, `src-tauri/src/commands/service.rs`, `src-tauri/src/services/spotify.rs`
@@ -74,14 +76,27 @@
 
 ### Per-Service Auth Mechanisms
 
-| Service      | Method               | Token Key(s)                          | Stored In                |
+Ruta primaria (`start_account_login`, in-app webview):
+
+| Service      | Method (descriptor)  | Token Key(s)                          | Stored In                |
 |-------------|----------------------|---------------------------------------|--------------------------|
-| **Spotify** | Playwright → sp_dc   | `sp_dc`, `access_token`, `expires_at` | accounts.credentials_json (encrypted) |
-| **Qobuz**   | Playwright → XHR intercept | `user_auth_token`, `username`, `password` | accounts.credentials_json (encrypted) |
-| **Tidal**   | Device Code (PKCE)   | `access_token`, `refresh_token`       | accounts.credentials_json |
-| **Deezer**  | Playwright → ARL     | `arl` (used as access_token)          | accounts.credentials_json |
-| **SoundCloud** | Playwright → OAuth | `oauth_token`, `access_token`        | accounts.credentials_json |
-| **Apple Music** | Playwright → MUT | `music_user_token`, `developer_token` | accounts.credentials_json |
+| **Spotify** | PKCE en webview (`PkceOAuth`) | `access_token`, `refresh_token`, `expires_at` | accounts.credentials_json (encrypted) |
+| **Qobuz**   | Webview → captura XHR/JS | `user_auth_token`, `username`, `password` | accounts.credentials_json (encrypted) |
+| **Tidal**   | `TidalPkce` (OAuth PKCE; navegador del sistema para la verificación) | `access_token`, `refresh_token`       | accounts.credentials_json |
+| **Deezer**  | Cookie `arl` del webview | `arl` (used as access_token)          | accounts.credentials_json |
+| **SoundCloud** | Webview → captura JS | `oauth_token`, `access_token`        | accounts.credentials_json |
+| **Apple Music** | Cookie `media-user-token` + JS | `music_user_token`, `developer_token` | accounts.credentials_json |
+
+Vía legacy (`start_auth_and_save` → puente Python + Playwright, hasta completar #62):
+
+| Service      | Method               | Token Key(s)                          |
+|-------------|----------------------|---------------------------------------|
+| **Spotify** | Playwright → sp_dc   | `sp_dc`, `access_token`, `expires_at` |
+| **Qobuz**   | Playwright → XHR intercept | `user_auth_token`, `username`, `password` |
+| **Tidal**   | Device Code (PKCE)   | `access_token`, `refresh_token`       |
+| **Deezer**  | Playwright → ARL     | `arl` (used as access_token)          |
+| **SoundCloud** | Playwright → OAuth | `oauth_token`, `access_token`        |
+| **Apple Music** | Playwright → MUT | `music_user_token`, `developer_token` |
 
 ### Spotify Token Refresh (Rust-side)
 

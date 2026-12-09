@@ -4,7 +4,7 @@
 > sigue en español; no hay traducción de este documento todavía. El índice
 > que marca su estado está en `docs/README.en.md`.
 
-**Estado de revisión:** 2026-11-14 — re-derivación contra el árbol (verificación dirigida de símbolos y comportamiento; D-04c, issue #60). Re-deriva y absorbe la re-revisión del 2026-10-25 (números de línea de `commands/service.rs` sustituidos por símbolos; `import_qobuz_library` delega en el motor unificado `perform_sync_service_with_emitter`, S128B/TASK-108; page sizes Deezer 50, SoundCloud 100 vía `next_href`, Tidal 10 en favoritos; caché de álbumes con `get_or_create_album_with_compilation`, Various Artists canónico + `is_compilation`). Corregido ahora: `library_entries` se escribe con `INSERT … ON CONFLICT(account_id, track_id) DO UPDATE` (upsert que repara `added_at` 1970/NULL), no con un INSERT que dependa de la UNIQUE; la creación de álbumes usa `INSERT … RETURNING id` con un reintento de conciliación vía `find_album_candidates`; el reintento de `track_artists` (3 reintentos, backoff 100 ms × reintento) vive en `commands/service.rs` y al agotarse registra el error y deja el enlace sin escribir; `service.rs` ronda hoy las 9.000 líneas. `import_service` es el dispatcher legacy: Spotify solo devuelve la auth URL, Qobuz usa credenciales de entorno con `insert_synthetic_account`, Deezer exige `DEEZER_ARL` de entorno. Sigue sin verificar en escritorio real la ejecución de imports contra servicios vivos (GUI, red): véase README §"Verification and limitations".
+**Estado de revisión:** 2026-11-14 — re-derivación contra el árbol (verificación dirigida de símbolos y comportamiento; D-04c, issue #60). Re-deriva y absorbe la re-revisión del 2026-10-25 (números de línea de `commands/service.rs` sustituidos por símbolos; `import_qobuz_library` delega en el motor unificado `perform_sync_service_with_emitter`, S128B/TASK-108; page sizes Deezer 50, SoundCloud 100 vía `next_href`, Tidal 10 en favoritos; caché de álbumes con `get_or_create_album_with_compilation`, Various Artists canónico + `is_compilation`). Corregido ahora: `library_entries` se escribe con `INSERT … ON CONFLICT(account_id, track_id) DO UPDATE` (upsert que repara `added_at` 1970/NULL), no con un INSERT que dependa de la UNIQUE; la creación de álbumes usa `INSERT … RETURNING id` con un reintento de conciliación vía `find_album_candidates`; el reintento de `track_artists` (3 reintentos, backoff 100 ms × reintento) vive en `commands/service.rs` y al agotarse registra el error y deja el enlace sin escribir. `import_service` es el dispatcher legacy: Spotify solo devuelve la auth URL, Qobuz usa credenciales de entorno con `insert_synthetic_account`, Deezer exige `DEEZER_ARL` de entorno. Sigue sin verificar en escritorio real la ejecución de imports contra servicios vivos (GUI, red): véase README §"Verification and limitations".
 
 **Último cambio:** 2026-11-14 — re-derivación completa contra el árbol (issue #60) — archivos: `commands/service.rs`, `import_cache.rs`, `services/import_pagination.rs`, `services/soundcloud.rs`, `services/tidal.rs`. Previo: 2026-10-25 — re-revisión de comportamiento contra el árbol. Previo: S42 — 2026-04-01 — archivos: `service.rs`, `import_cache.rs`, `services/qobuz.rs`
 **Leer antes de modificar:** `commands/auth.rs`, `crypto.rs`
@@ -50,8 +50,8 @@ PHASE 5: Emit "import-complete" → return ImportResult { imported, skipped }
 
 ### Import Functions
 
-Todas viven en `commands/service.rs`. Se citan por símbolo (el fichero ronda las
-9.000 líneas y los números de línea rotan con cada commit).
+Todas viven en `commands/service.rs`. Se citan por símbolo (los números de línea
+rotan con cada commit).
 
 | Function                      | Concurrency      | Page Size | Notas |
 |------------------------------|------------------|-----------|-------|

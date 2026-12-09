@@ -9,6 +9,7 @@ use syncify_core_domain::errors::ErrorTaxonomy;
 
 use crate::services::operation_recovery::classify_operation_error;
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -456,6 +457,10 @@ pub struct DownloadWorkerState {
     stopped: Arc<AtomicBool>,
     /// Number of active downloads
     active_count: Arc<AtomicUsize>,
+    /// Filas reclamadas y vivas en este proceso (claim → fin de la tarea).
+    /// El barrido de timeout las excluye: una transferencia legítima de más de
+    /// 1 h no se mata mientras sigue escribiendo (#649).
+    active_queue_ids: Arc<std::sync::Mutex<std::collections::HashMap<i64, usize>>>,
     /// Maximum concurrent downloads
     max_concurrent: Arc<AtomicUsize>,
     /// Notify when unpaused
@@ -472,6 +477,7 @@ impl Default for DownloadWorkerState {
             paused: Arc::new(AtomicBool::new(false)),
             stopped: Arc::new(AtomicBool::new(false)),
             active_count: Arc::new(AtomicUsize::new(0)),
+            active_queue_ids: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             max_concurrent: Arc::new(AtomicUsize::new(2)),
             unpause_notify: Arc::new(Notify::new()),
             slot_available_notify: Arc::new(Notify::new()),
@@ -543,6 +549,42 @@ impl DownloadWorkerState {
         self.active_count.fetch_add(1, Ordering::SeqCst);
     }
 
+    /// Registra una fila reclamada por este proceso como descarga viva.
+    pub fn mark_queue_active(&self, queue_id: i64) {
+        *self
+            .active_queue_ids
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entry(queue_id)
+            .or_insert(0) += 1;
+    }
+
+    /// La descarga de esta fila ya terminó (con éxito, fallo o cancelación).
+    /// Una fila puede tener varios guards vivos tras un reclaim: el id sale del
+    /// registro solo cuando cae el último.
+    pub fn unmark_queue_active(&self, queue_id: i64) {
+        let mut live = self
+            .active_queue_ids
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(count) = live.get_mut(&queue_id) {
+            *count -= 1;
+            if *count == 0 {
+                live.remove(&queue_id);
+            }
+        }
+    }
+
+    /// Snapshot de las filas vivas; lo consulta el barrido de timeout.
+    pub fn active_queue_ids(&self) -> HashSet<i64> {
+        self.active_queue_ids
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .keys()
+            .copied()
+            .collect()
+    }
+
     pub fn decrement_active(&self) {
         // Saturating decrement via CAS: `fetch_update` is deprecated on the
         // newest stable (renamed `try_update`, absent on 1.98), so keep the
@@ -565,10 +607,22 @@ impl DownloadWorkerState {
 }
 
 /// RAII guard to ensure active download count is always decremented upon completion or error
-pub struct ActiveDownloadGuard(pub DownloadWorkerState);
+///
+/// También registra la fila como viva de este proceso: mientras el guard exista,
+/// el barrido de timeout no puede marcarla `failed` (#649).
+pub struct ActiveDownloadGuard(DownloadWorkerState, i64);
+
+impl ActiveDownloadGuard {
+    pub fn new(state: DownloadWorkerState, queue_id: i64) -> Self {
+        state.mark_queue_active(queue_id);
+        state.increment_active();
+        Self(state, queue_id)
+    }
+}
 
 impl Drop for ActiveDownloadGuard {
     fn drop(&mut self) {
+        self.0.unmark_queue_active(self.1);
         self.0.decrement_active();
     }
 }
@@ -875,14 +929,22 @@ impl DownloadWorker {
         extra_tolerance_secs: f64,
     ) -> Result<crate::download::verification::VerifiedDelivery, String> {
         let file_path = std::path::PathBuf::from(&res.file_path);
+        // #627: el gate contrasta la grabación con lo que el adaptador recibió
+        // del ítem de la API (ISRC y release), no solo con la fila del catálogo.
+        let delivered_item = crate::download::verification::DeliveredItemEvidence {
+            isrc: res.isrc.clone(),
+            album: Some(res.album.trim().to_string()).filter(|album| !album.is_empty()),
+        };
         let gate = {
             let file_path = file_path.clone();
             let expected = expected.clone();
+            let delivered_item = delivered_item.clone();
             let known_physical = res.physical_audio.clone();
             tokio::task::spawn_blocking(move || {
                 crate::download::verification::verify_delivery_snapshot(
                     &file_path,
                     &expected,
+                    Some(&delivered_item),
                     require_cover,
                     extra_tolerance_secs,
                     known_physical,
@@ -891,10 +953,22 @@ impl DownloadWorker {
             .await
             .unwrap_or_else(|e| {
                 tracing::warn!("D05: verificación de entrega cancelada: {e}");
-                Err(vec!["delivery verification task was cancelled".to_string()])
+                Err(crate::download::verification::DeliveryFailure::Rejected(
+                    vec!["delivery verification task was cancelled".to_string()],
+                ))
             })
         };
-        let gate = gate.map_err(|failures| failures.join("; "))?;
+        let gate = gate.map_err(|failure| match failure {
+            // ED-04: una diferencia de identidad va a revisión con su
+            // evidencia, no a un error genérico que se reintenta solo.
+            crate::download::verification::DeliveryFailure::NeedsReview(evidence) => format!(
+                "IdentityConflict: delivery needs manual review: {}",
+                evidence.join("; ")
+            ),
+            crate::download::verification::DeliveryFailure::Rejected(failures) => {
+                failures.join("; ")
+            }
+        })?;
 
         // La calidad física entregada manda (issue #111: «la calidad entregada
         // manda sobre la anunciada»). Bajo política estricta, por debajo de lo
@@ -927,8 +1001,39 @@ impl DownloadWorker {
                 .requested_quality_for_queue(queue_id)
                 .await
                 .unwrap_or_else(|| "lossless".to_string());
+            // #657: si un techo recortó la petición, la entrega se juzga contra
+            // la calidad despachada (`effective_quality`). Contra la original se
+            // rechazaría la entrega que el propio techo pidió (p. ej. un FLAC
+            // 16-bit con petición Hi-Res bajo techo lossless). Sin recorte manda
+            // la petición original.
+            // #657: el intento actual manda. `quality_decision` se evaluó con la
+            // etiqueta que este intento despachó (la recortada por el techo);
+            // preferirla evita que un `effective_quality` viejo de la fila
+            // gobierne el gate (p. ej. tras un retry con otro techo). Sin
+            // decisión (proveedor sin reconciliación) se cae a la fila.
+            let dispatched = match res
+                .quality_decision
+                .as_ref()
+                .map(|qd| qd.requested_quality.clone())
+            {
+                Some(current) => Some(current),
+                None => self.dispatched_quality_for_queue(queue_id).await,
+            };
+            let reference = match dispatched {
+                Some(dispatched)
+                    if syncify_core_domain::quality::QualityPolicy::is_quality_inferior(
+                        Some(&requested),
+                        Some(&dispatched),
+                        Some(&dispatched),
+                        None,
+                    ) =>
+                {
+                    dispatched
+                }
+                _ => requested,
+            };
             let inferior = syncify_core_domain::quality::QualityPolicy::is_quality_inferior(
-                Some(&requested),
+                Some(&reference),
                 Some(physical_tier.as_str()),
                 Some(&fmt),
                 Some(bd as i64),
@@ -936,7 +1041,7 @@ impl DownloadWorker {
             if inferior {
                 return Err(format!(
                     "RejectedQuality: requested {} but delivered {} under strict quality policy",
-                    requested, physical_tier
+                    reference, physical_tier
                 ));
             }
         }
@@ -1196,6 +1301,25 @@ impl DownloadWorker {
     async fn requested_quality_for_queue(&self, queue_id: i64) -> Option<String> {
         sqlx::query_scalar::<_, Option<String>>(
             "SELECT requested_quality FROM download_queue WHERE id = ?",
+        )
+        .bind(queue_id)
+        .fetch_optional(&self.db)
+        .await
+        .ok()
+        .flatten()
+        .flatten()
+    }
+
+    /// Calidad con la que se despachó la fila tras aplicar el techo.
+    ///
+    /// `resolve_effective_download_quality` guarda en `effective_quality` el
+    /// label recortado que se entrega al proveedor y conserva `requested_quality`
+    /// como petición original (procedencia y shortfall de `mark_complete`).
+    /// Antes de completar, `effective_quality` es ese label; `mark_complete` lo
+    /// sustituye por la calidad realmente servida.
+    async fn dispatched_quality_for_queue(&self, queue_id: i64) -> Option<String> {
+        sqlx::query_scalar::<_, Option<String>>(
+            "SELECT COALESCE(effective_quality, requested_quality) FROM download_queue WHERE id = ?",
         )
         .bind(queue_id)
         .fetch_optional(&self.db)
@@ -2835,6 +2959,9 @@ impl DownloadWorker {
                 .as_ref()
                 .and_then(|meta| meta.disc_number)
                 .map(i64::from),
+            isrc: t_isrc
+                .clone()
+                .or_else(|| track_meta.as_ref().and_then(|meta| meta.isrc.clone())),
             catalog_duration_ms: track_meta.as_ref().and_then(|meta| meta.duration_ms),
         };
         let mut cover_expected = false;
@@ -3693,8 +3820,10 @@ impl DownloadWorker {
         tracing::info!("Download worker started");
         self.state.active_count.store(0, Ordering::SeqCst);
 
-        // TASK-84: Sanitize stuck downloads older than 1 hour to failed and purge staging files
-        let _ = Self::sanitize_stuck_downloads(&self.db, None).await;
+        // #649: al arrancar no se sanea por antigüedad. Toda fila `downloading`
+        // es de un proceso anterior y la recuperación la devuelve a `queued`;
+        // el timeout de 1 h (barrido periódico) solo aplica a filas que este
+        // proceso reclamó y dejó de avanzar.
 
         // The post-crash reconciliation is also spawned as a detached task at startup.
         // Running it here too, under the same process-wide lock, means the queue is
@@ -3743,10 +3872,13 @@ impl DownloadWorker {
         let mut last_timeout_check = tokio::time::Instant::now();
 
         loop {
-            // TASK-84: Periodic sweep for stuck downloads (> 1 hour)
+            // TASK-84: Periodic sweep for rows this process claimed and left
+            // stuck for > 1 hour. Never runs before the startup recovery, so
+            // rows from a previous process are requeued instead of failed (#649).
             if last_timeout_check.elapsed() >= tokio::time::Duration::from_secs(60) {
                 last_timeout_check = tokio::time::Instant::now();
-                let _ = Self::sanitize_stuck_downloads(&self.db, None).await;
+                let live_queue_ids = self.state.active_queue_ids();
+                let _ = Self::sanitize_stuck_downloads(&self.db, None, &live_queue_ids).await;
             }
 
             // Check if stopped
@@ -3774,10 +3906,12 @@ impl DownloadWorker {
 
             // Claim next item and spawn concurrent execution
             if let Some((queue_id, track_id, title, artist)) = self.claim_next_item().await {
-                self.state.increment_active();
                 let worker = self.clone();
+                // El guard se crea antes del spawn: registra la fila como viva
+                // (el barrido no la puede matar) y cuenta el slot desde ya.
+                let guard = ActiveDownloadGuard::new(worker.state.clone(), queue_id);
                 tokio::spawn(async move {
-                    let _guard = ActiveDownloadGuard(worker.state.clone());
+                    let _guard = guard;
                     Box::pin(worker.process_download_claimed(queue_id, track_id, &title, &artist))
                         .await;
                 });
@@ -3833,11 +3967,20 @@ impl DownloadWorker {
     }
 
     /// Sanitize downloads stuck in 'downloading' for more than 1 hour (TASK-84).
+    ///
+    /// `live_queue_ids` son las descargas que este proceso sigue ejecutando; no
+    /// se tocan aunque superen la hora (#649).
     pub async fn sanitize_stuck_downloads(
         db: &sqlx::SqlitePool,
         staging_dir: Option<&std::path::Path>,
+        live_queue_ids: &HashSet<i64>,
     ) -> Result<usize, String> {
-        crate::services::operation_recovery::sanitize_timed_out_downloads(db, staging_dir).await
+        crate::services::operation_recovery::sanitize_timed_out_downloads(
+            db,
+            staging_dir,
+            live_queue_ids,
+        )
+        .await
     }
 }
 
@@ -4544,5 +4687,29 @@ mod live_isrc_resolution_tests {
         assert!(!should_live_resolve_missing_source(
             &db_error, true, true, true
         ));
+    }
+}
+
+#[cfg(test)]
+mod active_queue_registry_tests {
+    use super::*;
+
+    /// #649 (revisión): tras un reclaim, la misma fila puede tener dos guards.
+    /// El id sigue vivo hasta que cae el último.
+    #[test]
+    fn queue_id_stays_live_until_the_last_guard_drops() {
+        let state = DownloadWorkerState::default();
+        let first = ActiveDownloadGuard::new(state.clone(), 7);
+        let second = ActiveDownloadGuard::new(state.clone(), 7);
+        assert!(state.active_queue_ids().contains(&7));
+
+        drop(first);
+        assert!(
+            state.active_queue_ids().contains(&7),
+            "el segundo guard sigue vivo: el barrido de 1 h no puede matarlo"
+        );
+
+        drop(second);
+        assert!(state.active_queue_ids().is_empty());
     }
 }

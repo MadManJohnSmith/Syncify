@@ -15,7 +15,8 @@ una linea suelta en una automatización de ZCode
 (`.zcode/workflows/resolutor-unico-descargas.dwf.ts:177`, sobre no hacer i18n hasta
 después de la beta). Todo lo demás de esta conversación vivía solo en la sesión.
 
-**Estado de ejecución (re-verificado el 2026-10-25):** las tres palancas muertas del
+**Estado de ejecución (re-verificado el 2026-10-25) — SUPERADO, ver la nota siguiente.**
+Las tres palancas muertas del
 punto 3 (`incremental_sync`, `snapshot_id`, `auto_download_favorites`) siguen sin
 consumidor en código. De la cola del punto 2, Q-04/Q-06/Q-07/Q-09/Q-12/Q-15/Q-16 están
 HECHO con pruebas y Q-02/Q-03 se resolvieron después; siguen abiertos Q-13, Q-14 y
@@ -26,6 +27,13 @@ consumidor en la UI (`ui/src/api/library.ts` invoca `get_favorites_albums`/
 están implementadas (`crates/syncify-player`, `src-tauri/src/services/mpris.rs`,
 `src-tauri/src/services/stream_cache.rs`); su verificación en sesión gráfica real
 sigue pendiente.
+
+> **Superado (2026-12-08):** las tres palancas del punto 3 se resolvieron después.
+> `incremental_sync` y `auto_download_favorites` se retiraron del contrato (#197) y
+> `playlist_sources.snapshot_id` ya se escribe y se lee
+> (`src-tauri/src/services/playlist_canonical.rs`). El párrafo anterior es historia,
+> no estado actual; el estado canónico vive en el tracker y en
+> `../auditoria/matriz-ajustes.md`.
 
 ---
 
@@ -93,7 +101,10 @@ y verificado solo a medias. Concreto:
    construido y probado.
 4. **El reproductor mínimo defendible**, pero solo lo que ya está dentro del veredicto
    S194 que declaró el propio proyecto: streaming de proveedores y búsqueda externa
-   quedan fuera (`commands/playback.rs:14`, `ui/src/composables/usePlayer.ts:8-9`). Lo
+   quedan fuera (`commands/playback.rs:14`, `ui/src/composables/usePlayer.ts:8-9`).
+   *(Estado posterior, 2026-12-08: la ruta `syncify-media://` se retiró y el motor
+   nativo resuelve streaming progresivo de Qobuz/Tidal en Fase 2; ver C-19 en
+   `../Deuda_Tecnica_y_UX.md`.)* Lo
    que sí es scope: atajos de teclado de reproducción, verificar MPRIS en sesión gráfica
    real (nunca se ejecutó: `docs/README.md` §features lo declara sin verificar), y las dos
    rejillas de favoritos de álbumes y artistas cuyo backend está completo
