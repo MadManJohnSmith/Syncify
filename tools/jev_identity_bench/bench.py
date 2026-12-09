@@ -44,6 +44,10 @@ REVIEW_LABELS = {"unknown", "uncertain", "abstain", "insufficient_evidence"}
 #: Anclas de la regla determinista v2 del propietario (pre-registro).
 RULE_MAX_DURATION_DELTA_S = 5
 
+#: Suelo de adopción del pre-registro: 40 pares y 15 por clase en validación.
+ADOPTION_MIN_PAIRS = 40
+ADOPTION_MIN_VALIDATION_PER_CLASS = 15
+
 
 @dataclass
 class ClientDecision:
@@ -67,6 +71,7 @@ class Config:
     seed: int = 539
     bootstrap: int = 2000
     limit: int | None = None
+    simulated: bool = False
 
 
 @dataclass
@@ -209,6 +214,8 @@ def run(config: Config, decide: Decide, pairs: list[Pair] | None = None,
     questions = build_questions(question_ids)
     run_id = run_id or uuid.uuid4().hex[:16]
     started = clock()
+    simulated = config.simulated or decide is simulated_client
+    model_requested = "simulated" if simulated else config.model
 
     def work(pair: Pair) -> tuple[Pair, dict, ClientDecision | None, str | None]:
         state = state_for(pair)
@@ -228,7 +235,8 @@ def run(config: Config, decide: Decide, pairs: list[Pair] | None = None,
     for pair, state, decision, error in outcomes:
         for question_id in question_ids:
             spec = SPEC_BY_ID[question_id]
-            answer = (decision.answers or {}).get(question_id) if decision else None
+            answers = decision.answers if decision is not None and isinstance(decision.answers, dict) else {}
+            answer = answers.get(question_id)
             review = error is not None or is_needs_review(answer, spec)
             p_same = extract_p_same(answer, spec)
             rows.append({
@@ -241,7 +249,8 @@ def run(config: Config, decide: Decide, pairs: list[Pair] | None = None,
                 "question_hash": question_hash(spec),
                 "state_hash": state_hash(state),
                 "state_chars": len(canonical_json(state)),
-                "model_requested": config.model,
+                "simulated": simulated,
+                "model_requested": model_requested,
                 "model_resolved": decision.model if decision else None,
                 "answer_type": answer.get("type") if isinstance(answer, dict) else None,
                 "choice": answer.get("choice") if isinstance(answer, dict) else None,
@@ -258,7 +267,8 @@ def run(config: Config, decide: Decide, pairs: list[Pair] | None = None,
     meta = {
         "run_id": run_id,
         "started_utc": started,
-        "model_requested": config.model,
+        "simulated": simulated,
+        "model_requested": model_requested,
         "question_hashes": {qid: question_hash(SPEC_BY_ID[qid]) for qid in question_ids},
         "seed": config.seed,
         "bootstrap_resamples": config.bootstrap,
@@ -393,6 +403,27 @@ def split_ids(pairs: list[Pair], seed: int = 539, min_validation: int = 4) -> di
     return {"validation": validation, "training": training, "by_class": by_class}
 
 
+def adoption_gate(result: RunResult) -> dict:
+    """Suelo de adopción del pre-registro, derivado del corpus y su partición."""
+    split = split_ids(result.pairs, seed=result.config.seed)
+    validation_s = len(split["by_class"]["S"]["validation"])
+    validation_n = len(split["by_class"]["N"]["validation"])
+    n_pairs = len(result.pairs)
+    blockers = []
+    if n_pairs < ADOPTION_MIN_PAIRS:
+        blockers.append(f"{n_pairs} < {ADOPTION_MIN_PAIRS} pares")
+    if validation_s < ADOPTION_MIN_VALIDATION_PER_CLASS:
+        blockers.append(f"{validation_s} S en validación < {ADOPTION_MIN_VALIDATION_PER_CLASS}")
+    if validation_n < ADOPTION_MIN_VALIDATION_PER_CLASS:
+        blockers.append(f"{validation_n} N en validación < {ADOPTION_MIN_VALIDATION_PER_CLASS}")
+    return {
+        "n_pairs": n_pairs,
+        "validation": {"S": validation_s, "N": validation_n},
+        "eligible": not blockers,
+        "blockers": blockers,
+    }
+
+
 def hill_climb(result: RunResult, question_id: str | None = None) -> dict:
     """Ajuste de umbral solo si el pre-registro lo permite; si no, no aplicable."""
     split = split_ids(result.pairs, seed=result.config.seed)
@@ -453,7 +484,8 @@ def build_report(result: RunResult) -> str:
         "",
         f"- run_id: {result.run_id}",
         f"- inicio (UTC): {result.started_utc}",
-        f"- modelo pedido: {result.config.model}",
+        f"- modelo pedido: {result.meta.get('model_requested', result.config.model)}",
+        f"- simulado: {'sí' if result.meta.get('simulated', result.config.simulated) else 'no'}",
         f"- pares: {len(result.pairs)} ({positives} S, {negatives} N)",
         f"- semilla: {result.config.seed}; bootstrap: {result.config.bootstrap}",
         f"- commit: {result.meta.get('repo_commit') or 'n/a'}",
@@ -498,12 +530,22 @@ def build_report(result: RunResult) -> str:
         )
     else:
         lines.append(f"- {climb['reason']} ({climb['counts']}).")
-    lines += [
-        "",
-        "Lectura: con 24 pares el IC es ancho; ninguna formulación se adopta en esta corrida. "
-        "El orden entre preguntas es una pista, no verdad calibrada.",
-        "",
-    ]
+    gate = adoption_gate(result)
+    if gate["eligible"]:
+        reading = (
+            f"Lectura: con {gate['n_pairs']} pares se cumple el suelo de adopción. "
+            "Se adopta una formulación solo si el límite inferior del IC 95 % del AUC es ≥ 0.70, "
+            "su AUC en validación es ≥ 0.80 y supera a la regla determinista v2. "
+            "El orden entre preguntas es una pista, no verdad calibrada."
+        )
+    else:
+        blockers = "; ".join(gate["blockers"])
+        reading = (
+            f"Lectura: con {gate['n_pairs']} pares no se cumple el suelo de adopción "
+            f"({blockers}); ninguna formulación se adopta en esta corrida. "
+            "El orden entre preguntas es una pista, no verdad calibrada."
+        )
+    lines += ["", reading, ""]
     return "\n".join(lines)
 
 
@@ -574,15 +616,17 @@ def main(argv: list[str] | None = None) -> int:
             "question_hashes": {spec["id"]: question_hash(spec) for spec in QUESTION_SPECS},
         }, indent=2, ensure_ascii=False))
         return 0
+    simulated = args.client == "simulated"
     config = Config(
         pairs_path=args.pairs,
         out_dir=args.out,
-        model=args.model,
+        model="simulated" if simulated else args.model,
         question_ids=question_ids,
         concurrency=args.concurrency,
         seed=args.seed,
         bootstrap=args.bootstrap,
         limit=args.limit,
+        simulated=simulated,
     )
     decide = real_client(args.model) if args.client == "real" else simulated_client
     result = run(config, decide, pairs)

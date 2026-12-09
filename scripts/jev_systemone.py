@@ -84,6 +84,8 @@ def decide(state, questions: dict, model: str = MODEL, timeout: float = 30.0) ->
         answers = data["answers"]
     except (ValueError, KeyError, TypeError):
         raise JevUnavailable("respuesta ilegible") from None
+    if not isinstance(answers, dict):
+        raise JevUnavailable("respuesta ilegible: answers no es un objeto")
     usage = data.get("usage") or {}
     return Decision(answers=answers, latency_ms=latency, cost=usage.get("cost"),
                     billing=(usage.get("opencode") or {}).get("billing_source"),

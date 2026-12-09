@@ -34,10 +34,17 @@ Evidencia estructurada, nunca texto crudo:
 - `catalog_item` y `delivered_item`: título y, si el par lo trae, duración en
   segundos.
 - `derived`: diferencia de duración en segundos, palabras de variante
-  detectadas en cada lado (live, acoustic, remix, mono, mix, edit, unplugged,
-  re-recorded, instrumental, single version), y si faltan duraciones.
+  detectadas en cada lado (la lista cerrada vive en
+  `tools/jev_identity_bench/pairs.py`: acoustic, alt, alternate, demo, edit,
+  instrumental, live, mix, mono, outtake, piano, re-recorded, rerecorded,
+  remix, soundtrack, unplugged, 12", 7"), y si faltan duraciones.
 - La aritmética y la detección de palabras las hace el código; al modelo le
   llegan categorías y números ya calculados.
+
+Nota de revisión (2026-12-09, posterior a la corrida real del 2026-12-08): la
+corrida usó la lista cerrada de `pairs.py`; este documento se alinea a ella. No
+incluye «single version» porque el código lo trata como un caso de misma toma
+(una versión single acortada de la misma toma), no como palabra de variante.
 
 La política del propietario va en las instrucciones de la pregunta, no en el
 estado. El estado es evidencia, no instrucciones.
@@ -45,14 +52,15 @@ estado. El estado es evidencia, no instrucciones.
 ## Preguntas (formulaciones)
 
 Cada formulación es una pregunta tipada con id y versión; su `question_hash`
-es el SHA-256 del JSON canónico de id, versión y pregunta. Todas las
-formulaciones de un par viajan en la misma petición (son independientes).
+es el SHA-256 completo del JSON canónico de id, versión, etiquetas positivas y
+pregunta, y el `state_hash` es el SHA-256 completo del estado canónico. Todas
+las formulaciones de un par viajan en la misma petición (son independientes).
 
 | id | tipo | qué mide |
 |---|---|---|
 | `direct_v1` | choice | ¿misma grabación? con la regla del propietario y un caso `unknown` explícito. |
 | `master_v2` | choice | ¿mismo máster / misma firma sónica? enmarcado en audio, no en edición. |
-| `duration_v1` | choice | ¿misma toma? ponderando diferencia de duración frente a palabras de variante; `uncertain` cuando las señales chocan. |
+| `duration_v1` | choice | ¿misma toma? pondera diferencia de duración frente a palabras de variante; una versión single acortada de la misma toma cuenta como misma si el título no trae palabra de variante; `uncertain` cuando las señales chocan. |
 | `noul_same_v1` | noul | probabilidad continua de misma grabación (0 = seguro distinto, 1 = seguro mismo). |
 | `score_same_v1` | score (5 anclas, 0–4) | escala ordinal de misma grabación; se normaliza a 0–1 dividiendo por 4. |
 
@@ -121,10 +129,13 @@ una única evaluación en validación y el criterio de adopción de arriba.
 ## Procedencia y reproducibilidad
 
 Cada fila JSONL guarda: `run_id`, `timestamp_utc`, `pair_id`, `question_id`,
-`question_version`, `question_hash`, `state_hash` y longitud del estado (nunca
-el texto), `model_requested`, `model_resolved` si el endpoint lo expone,
-`answer_type`, etiqueta, `p_same`, `confidence`, distribución, `latency_ms`,
-`coste`, `billing`, `needs_review` y `error`. Una fila por (par, pregunta).
+`question_version`, `question_hash`, `state_hash` (SHA-256 completos) y
+longitud del estado (nunca el texto), `simulated`, `model_requested`,
+`model_resolved` si el endpoint lo expone, `answer_type`, etiqueta, `p_same`,
+`confidence`, distribución, `latency_ms`, `coste`, `billing`, `needs_review` y
+`error`. Una fila por (par, pregunta). Una corrida con `--client simulated`
+escribe `simulated: true` y `model_requested: simulated`: nunca se puede leer
+como una corrida real.
 
 Concurrencia acotada (8 hilos por defecto) sobre pares independientes. La
 corrida real se hace fuera de CI y sus resultados no se versionan: van a un

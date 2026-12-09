@@ -14,6 +14,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import jev_systemone  # noqa: E402
 
 
+class _Response:
+    def __init__(self, payload: bytes):
+        self.payload = payload
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self):
+        return self.payload
+
+
 class JevSystemOneTest(unittest.TestCase):
     def setUp(self):
         self.env = mock.patch.dict(os.environ, {"OPENCODE_API_KEY": "test-key"}, clear=False)
@@ -42,21 +56,18 @@ class JevSystemOneTest(unittest.TestCase):
             "usage": {"cost": 0, "opencode": {"billing_source": "free"}},
         }).encode("utf-8")
 
-        class Response:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *exc):
-                return False
-
-            def read(self):
-                return payload
-
-        with mock.patch("urllib.request.urlopen", return_value=Response()):
+        with mock.patch("urllib.request.urlopen", return_value=_Response(payload)):
             decision = jev_systemone.decide({}, {})
         self.assertEqual(decision.model, "jev-1.13-free")
         self.assertEqual(decision.cost, 0)
         self.assertEqual(decision.billing, "free")
+
+    def test_answers_must_be_an_object(self):
+        for answers in ([], "nope", None):
+            payload = json.dumps({"answers": answers}).encode("utf-8")
+            with mock.patch("urllib.request.urlopen", return_value=_Response(payload)):
+                with self.assertRaises(jev_systemone.JevUnavailable):
+                    jev_systemone.decide({}, {})
 
 
 if __name__ == "__main__":
