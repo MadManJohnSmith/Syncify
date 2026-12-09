@@ -119,7 +119,7 @@ mod hostile_payload_tests {
     }
 
     fn generated_strings(rounds: usize, max_chars: usize) -> Vec<String> {
-        let mut state = 0x5EED_0F_57_1217u64;
+        let mut state = 0x5EED_0F57_1217u64;
         (0..rounds)
             .map(|_| {
                 let len = (next(&mut state) % (max_chars as u64 + 1)) as usize;

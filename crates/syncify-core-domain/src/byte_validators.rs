@@ -892,7 +892,7 @@ mod hostile_input_tests {
     }
 
     fn corpus() -> Vec<Vec<u8>> {
-        let seeds = vec![flac_seed(), png_seed(), jpeg_seed(), animated_webp_seed()];
+        let seeds = [flac_seed(), png_seed(), jpeg_seed(), animated_webp_seed()];
         let seed_refs: Vec<&[u8]> = seeds.iter().map(Vec::as_slice).collect();
         let mut all: Vec<Vec<u8>> = seeds.iter().flat_map(|seed| truncations(seed)).collect();
         all.extend(mutations(&seed_refs, 512, 256));

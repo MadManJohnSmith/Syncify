@@ -144,7 +144,7 @@ pub(crate) const TRICKY_CHARS: &[char] = &[
 
 /// `rounds` deterministic strings over [`TRICKY_CHARS`], at most `max_chars` long.
 pub(crate) fn strings(rounds: usize, max_chars: usize) -> Vec<String> {
-    let mut rng = Rng::new(0x5EED_0F_57_1217);
+    let mut rng = Rng::new(0x5EED_0F57_1217);
     (0..rounds)
         .map(|_| {
             let len = rng.below(max_chars + 1);

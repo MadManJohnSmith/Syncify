@@ -1011,6 +1011,9 @@ mod hostile_input_tests {
     ];
 
     fn corpus() -> Vec<String> {
+        // #701: minutos enormes desbordan i64 en `parse_lrc_line` /
+        // `parse_time_str_to_ms` (pánico con overflow checks). No se incluyen
+        // aquí hasta que se decida el contrato; la entrada mínima está en el issue.
         let mut all: Vec<String> = HOSTILE.iter().map(|s| (*s).to_string()).collect();
         all.extend(strings(256, 64));
         all

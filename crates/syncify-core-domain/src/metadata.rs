@@ -2871,7 +2871,7 @@ mod hostile_input_tests {
     }
 
     fn has_layout_control(text: &str) -> bool {
-        text.contains(|c: char| matches!(c, '\r' | '\n' | '\t'))
+        text.contains(['\r', '\n', '\t'])
     }
 
     #[test]

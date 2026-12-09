@@ -274,7 +274,7 @@ mod hostile_json_tests {
     }
 
     fn generated_documents(rounds: usize, max_chars: usize) -> Vec<String> {
-        let mut state = 0x5EED_0F_57_1217u64;
+        let mut state = 0x5EED_0F57_1217u64;
         (0..rounds)
             .map(|_| {
                 let len = (next(&mut state) % (max_chars as u64 + 1)) as usize;
@@ -287,10 +287,12 @@ mod hostile_json_tests {
 
     #[test]
     fn deserialization_is_total() {
+        let deeply_nested = "[".repeat(256);
         for raw in HOSTILE
             .iter()
             .map(|s| (*s).to_string())
             .chain(generated_documents(256, 48))
+            .chain(std::iter::once(deeply_nested))
         {
             match serde_json::from_str::<LRCLibResponse>(&raw) {
                 Ok(parsed) => {
