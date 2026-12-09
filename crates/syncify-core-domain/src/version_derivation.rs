@@ -261,3 +261,146 @@ fn extract_remixer_from_credit(credit: &str) -> Option<String> {
     }
     None
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn input(title: &str) -> VersionDerivationInput {
+        VersionDerivationInput {
+            title: title.to_string(),
+            provider_version: None,
+            musicbrainz_disambiguation: None,
+            performer_or_remixer_credit: None,
+            comment_text: None,
+            track_number: Some(1),
+            is_duplicate_title_in_album: true,
+        }
+    }
+
+    fn derived(
+        input: &VersionDerivationInput,
+    ) -> (VersionConfidence, Option<String>, Option<String>) {
+        let info = derive_track_version(input);
+        (info.confidence, info.file_disambiguator, info.display_title)
+    }
+
+    fn high(
+        disambiguator: &str,
+        display: &str,
+    ) -> (VersionConfidence, Option<String>, Option<String>) {
+        (
+            VersionConfidence::High,
+            Some(disambiguator.to_string()),
+            Some(display.to_string()),
+        )
+    }
+
+    const NOTHING: (VersionConfidence, Option<String>, Option<String>) =
+        (VersionConfidence::Low, None, None);
+
+    /// Solo High y Medium con desambiguador pueden renombrar en disco y
+    /// catálogo; Low es diagnóstico.
+    #[test]
+    fn only_medium_or_high_with_a_disambiguator_may_touch_disk() {
+        let info = |confidence, disambiguator: Option<&str>| DerivedVersionInfo {
+            source_title: "Song".to_string(),
+            display_title: None,
+            file_disambiguator: disambiguator.map(str::to_string),
+            confidence,
+            reason: String::new(),
+        };
+        assert!(info(VersionConfidence::High, Some("Live")).can_apply_to_catalog_and_disk());
+        assert!(info(VersionConfidence::Medium, Some("X Remix")).can_apply_to_catalog_and_disk());
+        assert!(!info(VersionConfidence::Low, Some("Live")).can_apply_to_catalog_and_disk());
+        assert!(!info(VersionConfidence::High, None).can_apply_to_catalog_and_disk());
+    }
+
+    #[test]
+    fn provider_version_wins_unless_blank_or_album_version() {
+        let mut song = input("Song");
+        song.provider_version = Some(" Extended Mix ".to_string());
+        assert_eq!(derived(&song), high("Extended Mix", "Song (Extended Mix)"));
+
+        // Entre paréntesis o corchetes completos se quitan; a medias, no.
+        song.provider_version = Some("(Live)".to_string());
+        assert_eq!(derived(&song), high("Live", "Song (Live)"));
+        song.provider_version = Some("[Mono]".to_string());
+        assert_eq!(derived(&song), high("Mono", "Song (Mono)"));
+        song.provider_version = Some("Live (Remastered)".to_string());
+        assert_eq!(
+            derived(&song),
+            high("Live (Remastered)", "Song (Live (Remastered))")
+        );
+
+        // Si el título ya lo dice, no se repite.
+        let mut live = input("Song (Live)");
+        live.provider_version = Some("Live".to_string());
+        assert_eq!(derived(&live), high("Live", "Song (Live)"));
+
+        for ignored in ["Album Version", "album version", "   "] {
+            song.provider_version = Some(ignored.to_string());
+            assert_eq!(derived(&song), NOTHING, "{ignored:?}");
+        }
+    }
+
+    #[test]
+    fn musicbrainz_disambiguation_is_high_confidence_when_present() {
+        let mut song = input("DARE");
+        song.musicbrainz_disambiguation = Some("Live [Bonus Track]".to_string());
+        assert_eq!(
+            derived(&song),
+            high("Live [Bonus Track]", "DARE (Live [Bonus Track])")
+        );
+        song.musicbrainz_disambiguation = Some("  ".to_string());
+        assert_eq!(derived(&song), NOTHING);
+    }
+
+    #[test]
+    fn title_markers_in_parentheses_brackets_or_after_a_dash() {
+        let cases = [
+            ("Song (Radio Edit)", high("Radio Edit", "Song (Radio Edit)")),
+            (
+                "Song [Extended Mix]",
+                high("Extended Mix", "Song (Extended Mix)"),
+            ),
+            (
+                "Song - Live at Wembley",
+                high("Live at Wembley", "Song (Live at Wembley)"),
+            ),
+            // Un paréntesis sin palabra de versión no es marcador.
+            ("Song (Part 2)", NOTHING),
+        ];
+        for (title, expected) in cases {
+            assert_eq!(derived(&input(title)), expected, "{title:?}");
+        }
+    }
+
+    #[test]
+    fn remixer_credit_forms_give_medium_confidence() {
+        for credit in [
+            "Remixed by Soulwax",
+            "Remix by Soulwax",
+            "Remix: Soulwax",
+            "Soulwax Remix",
+            "Soulwax",
+        ] {
+            let mut song = input("NY Excuse");
+            song.performer_or_remixer_credit = Some(credit.to_string());
+            assert_eq!(
+                derived(&song),
+                (
+                    VersionConfidence::Medium,
+                    Some("Soulwax Remix".to_string()),
+                    Some("NY Excuse (Soulwax Remix)".to_string()),
+                ),
+                "{credit:?}"
+            );
+        }
+        // Un crédito largo sin forma de remezcla no es un nombre de remezclador.
+        let mut song = input("NY Excuse");
+        song.performer_or_remixer_credit =
+            Some("Additional production and mixing at the studio".to_string());
+        assert_eq!(derived(&song), NOTHING);
+    }
+}
