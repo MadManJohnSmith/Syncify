@@ -27,6 +27,7 @@ fn album(album_artist: Option<&str>, album_type: Option<&str>, with_listing: boo
         number_of_volumes: Some(1),
         copyright: None,
         upc: None,
+        label: None,
         album_type: album_type.map(|t| t.to_string()),
         tracks: if with_listing { None } else { Some(Vec::new()) },
     }

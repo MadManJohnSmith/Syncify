@@ -101,6 +101,9 @@ export interface LyricsProviderSetting {
     enabled: boolean;
     priority: number;
     sync_level: string;
+    /** `test_lyrics_provider` only probes legacy providers; the Rust engine
+     * catalog reports false (#564). */
+    test_supported: boolean;
 }
 
 export interface LyricsConfig {

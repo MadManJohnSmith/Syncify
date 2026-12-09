@@ -29,6 +29,7 @@ use std::path::Path;
 use sqlx::sqlite::SqlitePoolOptions;
 use syncify_core_domain::quality::{
     classify_audio_tier, is_below_provider_floor, provider_lossy_floor_kbps, AudioTier,
+    QualityPolicy,
 };
 use syncify_tauri_lib::download::progress::DownloadResult;
 use syncify_tauri_lib::download::verification::ExpectedDelivery;
@@ -431,6 +432,146 @@ async fn strict_policy_rejects_shortfall_before_complete() {
         )
         .await;
     assert!(verdict.is_ok(), "{:?}", verdict.err());
+}
+
+/// #657: con un techo por debajo de Hi-Res la fila conserva
+/// `requested_quality = HI_RES_LOSSLESS` (procedencia y shortfall de
+/// `mark_complete`) pero despacha la etiqueta recortada (`effective_quality`).
+/// El gate estricto debe exigir esa etiqueta; comparar con la petición original
+/// rechazaría la entrega que el propio techo pidió.
+#[tokio::test]
+async fn strict_gate_uses_the_ceiling_clamped_quality() {
+    let dir = TempDir::new().unwrap();
+    let pool = migrated_pool(&dir, "ceiling-clamped.db").await;
+    let (queue_id, _track_id) = seed_downloading_row(&pool, &dir, 0, "HI_RES_LOSSLESS").await;
+    let worker = DownloadWorker::new(pool.clone(), DownloadWorkerState::new(1));
+
+    // Lo que persiste `resolve_effective_download_quality` con techo lossless.
+    sqlx::query("UPDATE download_queue SET effective_quality = 'LOSSLESS' WHERE id = ?")
+        .bind(queue_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let file = dir.path().join("delivered.flac");
+    let res = delivered_result(&file); // el físico es FLAC 16/44.1
+    let verdict = worker
+        .verify_delivery_before_complete(
+            queue_id,
+            &res,
+            expected_delivery(200_000),
+            true,
+            true,
+            0.0,
+        )
+        .await;
+    assert!(
+        verdict.is_ok(),
+        "bajo techo lossless el FLAC 16-bit es lo despachado: {:?}",
+        verdict.err()
+    );
+
+    // Sin techo (sin etiqueta despachada) la petición Hi-Res sigue siendo
+    // estricta: el mismo fichero 16-bit se rechaza.
+    sqlx::query("UPDATE download_queue SET effective_quality = NULL WHERE id = ?")
+        .bind(queue_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let reason = worker
+        .verify_delivery_before_complete(
+            queue_id,
+            &res,
+            expected_delivery(200_000),
+            true,
+            true,
+            0.0,
+        )
+        .await
+        .expect_err("sin techo, Hi-Res exige Hi-Res");
+    assert!(
+        reason.contains("RejectedQuality"),
+        "el rechazo es de calidad: {reason}"
+    );
+}
+
+/// #657: el intento actual manda sobre la etiqueta guardada en la fila. Tras un
+/// intento legacy fallido bajo techo lossless la fila conserva
+/// `effective_quality = LOSSLESS`; si el retry, ya con el techo subido, despacha
+/// Hi-Res por plan, el gate debe juzgar con la decisión de este intento y no con
+/// la etiqueta vieja (que aceptaría el FLAC CD que la petición actual rechaza).
+#[tokio::test]
+async fn strict_gate_uses_the_current_attempt_quality_over_stale_storage() {
+    let dir = TempDir::new().unwrap();
+    let pool = migrated_pool(&dir, "stale-dispatched.db").await;
+    let (queue_id, _track_id) = seed_downloading_row(&pool, &dir, 0, "HI_RES_LOSSLESS").await;
+    let worker = DownloadWorker::new(pool.clone(), DownloadWorkerState::new(1));
+
+    // Etiqueta de un intento anterior que el retry no borró.
+    sqlx::query("UPDATE download_queue SET effective_quality = 'LOSSLESS' WHERE id = ?")
+        .bind(queue_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // El fichero es FLAC 16/44.1; la decisión de este intento se evaluó con
+    // la etiqueta despachada Hi-Res.
+    let file = dir.path().join("delivered.flac");
+    let mut res = delivered_result(&file);
+    res.quality_decision = Some(QualityPolicy::evaluate_stream_resolution(
+        "HI_RES_LOSSLESS",
+        "lossless",
+        "FLAC",
+        16,
+        44100.0,
+        "qobuz",
+        "qobuz",
+        true,
+        false,
+        320,
+    ));
+    let reason = worker
+        .verify_delivery_before_complete(
+            queue_id,
+            &res,
+            expected_delivery(200_000),
+            true,
+            true,
+            0.0,
+        )
+        .await
+        .expect_err("el intento actual pidió Hi-Res: el FLAC CD no vale");
+    assert!(
+        reason.contains("RejectedQuality"),
+        "el rechazo es de calidad: {reason}"
+    );
+
+    // Y al revés: una etiqueta vieja Hi-Res no puede rechazar un intento actual
+    // despachado como lossless.
+    sqlx::query("UPDATE download_queue SET effective_quality = 'HI_RES_LOSSLESS' WHERE id = ?")
+        .bind(queue_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut res = delivered_result(&file);
+    res.quality_decision = Some(QualityPolicy::evaluate_stream_resolution(
+        "LOSSLESS", "lossless", "FLAC", 16, 44100.0, "qobuz", "qobuz", true, false, 320,
+    ));
+    let verdict = worker
+        .verify_delivery_before_complete(
+            queue_id,
+            &res,
+            expected_delivery(200_000),
+            true,
+            true,
+            0.0,
+        )
+        .await;
+    assert!(
+        verdict.is_ok(),
+        "el intento actual despachó lossless: {:?}",
+        verdict.err()
+    );
 }
 
 /// AC «con `true` completa y declara la caída» y «El ledger guarda la calidad

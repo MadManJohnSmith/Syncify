@@ -69,7 +69,7 @@ impl std::fmt::Display for BridgeError {
                 status,
             } => {
                 let detail = if !stderr.is_empty() {
-                    stderr.clone()
+                    user_facing_stderr(stderr)
                 } else {
                     format!("Process exited with status {}", status)
                 };
@@ -81,12 +81,19 @@ impl std::fmt::Display for BridgeError {
                 stderr,
             } => {
                 if stdout.is_empty() && !stderr.is_empty() {
-                    write!(f, "Bridge {} produced no output. Error: {}", script, stderr)
+                    write!(
+                        f,
+                        "Bridge {} produced no output. Error: {}",
+                        script,
+                        user_facing_stderr(stderr)
+                    )
                 } else if !stderr.is_empty() {
                     write!(
                         f,
                         "Failed to parse result from {}: {} (stderr: {})",
-                        script, stdout, stderr
+                        script,
+                        stdout,
+                        user_facing_stderr(stderr)
                     )
                 } else {
                     write!(f, "Failed to parse result from {}: {}", script, stdout)
@@ -97,3 +104,19 @@ impl std::fmt::Display for BridgeError {
 }
 
 impl std::error::Error for BridgeError {}
+
+/// Marca de un traceback de Python en stderr.
+const PYTHON_TRACEBACK_MARKER: &str = "Traceback (most recent call last):";
+
+/// stderr apto para la UI.
+///
+/// Un traceback es un bug del puente y su sitio es el log: `BridgeClient::call`
+/// ya vuelca el stderr completo con `tracing::warn!`. La UI recibe un resumen
+/// corto en vez de rutas internas del build (issue #566).
+fn user_facing_stderr(stderr: &str) -> String {
+    if stderr.contains(PYTHON_TRACEBACK_MARKER) {
+        "internal error (traceback in logs)".to_string()
+    } else {
+        stderr.to_string()
+    }
+}

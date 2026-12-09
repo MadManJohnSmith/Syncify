@@ -2972,8 +2972,11 @@ async function identifyWithAcoustID() {
       showToast('Could not identify track', 'warning')
     }
   } catch (error) {
-    console.error('AcoustID identification failed:', error)
-    showToast('Fingerprint identification failed', 'error')
+    // #566: el puente ya manda un mensaje corto y accionable (p. ej. falta
+    // ACOUSTID_API_KEY); se pinta tal cual en vez de un genérico. Un fallo de
+    // configuración esperado no ensucia la consola como error.
+    console.warn('AcoustID identification failed:', error)
+    showToast(error instanceof Error ? error.message : String(error), 'error')
   } finally {
     isIdentifying.value = false
   }
