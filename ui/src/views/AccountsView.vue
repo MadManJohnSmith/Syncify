@@ -2000,7 +2000,12 @@ const spotifyApiCard = ref<InstanceType<typeof SpotifyApiConfigCard> | null>(nul
 // `start_account_login` devuelve en cuanto la ventana de webview está abierta;
 // el desenlace del intento llega por `account-login-*`. La cuenta guardada se
 // anuncia además por `auth-state-updated`, que esta vista ya escucha.
-type AccountLoginOutcome = 'completed' | 'failed' | 'cancelled'
+/**
+ * Desenlace del intento. `gone`: terminó antes de que la vista tuviera sus
+ * oyentes puestos, así que no se sabe si guardó la cuenta o falló; solo se
+ * puede refrescar el estado real, sin toast inventado (#565).
+ */
+type AccountLoginOutcome = 'completed' | 'failed' | 'cancelled' | 'gone'
 interface AccountLoginPayload {
   profile_key?: string
   account_id?: number
@@ -2208,7 +2213,9 @@ function awaitLoginOutcome(profileKey: string): Promise<{ outcome: AccountLoginO
     ]).then(async () => {
       if (settled) return
       const alive = await accountsApi.isAccountLoginActive(profileKey).catch(() => true)
-      if (!settled && !alive) finish('cancelled', { profile_key: profileKey })
+      // Ya no está vivo y su evento se perdió: pudo completar (cuenta guardada)
+      // o fallar. Ni éxito ni error inventados: `gone` refresca el estado real.
+      if (!settled && !alive) finish('gone', { profile_key: profileKey })
     })
   })
 }
@@ -2362,6 +2369,10 @@ async function reauthenticateAccount(account: any) {
       )
     } else if (outcome === 'failed') {
       showToast(`Failed to reconnect: ${safeAuthError(payload.error ?? 'Authentication failed')}`, 'error')
+    } else if (outcome === 'gone') {
+      // #565: terminó antes de que hubiera oyentes; pudo reconectar la cuenta,
+      // así que se refresca el estado real sin toast inventado.
+      await fetchData()
     }
     // `cancelled`: no account, no half profile; the pause stays as it was.
   } catch (e) {
@@ -2592,6 +2603,10 @@ async function connectServiceFromCard(serviceId: string) {
       if (serviceId === 'spotify' && isSpotifyCredentialsError(String(error))) {
         handleSpotifyCredentialsError()
       }
+    } else if (outcome === 'gone') {
+      // #565: terminó antes de que hubiera oyentes; pudo guardar la cuenta y no
+      // se sabe cuál es el desenlace. Refrescar el estado real, sin toast.
+      await fetchData()
     }
     // `cancelled`: the window was closed; no account and no half profile exist.
   } catch (e) {
