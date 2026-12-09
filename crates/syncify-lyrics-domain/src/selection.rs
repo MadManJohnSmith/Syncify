@@ -341,3 +341,37 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod mutation_regressions {
+    use super::*;
+    use crate::fixtures::fixture_line_synced_resolution;
+
+    fn candidate(
+        level: SyncLevel,
+        value: crate::LyricsResolution,
+    ) -> SourceOutcome<crate::LyricsResolution> {
+        SourceOutcome::Candidate { level, value }
+    }
+
+    #[test]
+    fn equal_level_candidates_keep_the_earlier_source() {
+        let mut selection = SequentialSelection::new("word");
+        assert_eq!(
+            selection.offer(candidate(
+                SyncLevel::Line,
+                fixture_line_synced_resolution("First")
+            )),
+            SelectionOutcome::Continue
+        );
+        assert_eq!(
+            selection.offer(candidate(
+                SyncLevel::Line,
+                fixture_line_synced_resolution("Second")
+            )),
+            SelectionOutcome::Continue
+        );
+        let winner = selection.finish().expect("hay ganador");
+        assert_eq!(winner.provider, "First");
+    }
+}
