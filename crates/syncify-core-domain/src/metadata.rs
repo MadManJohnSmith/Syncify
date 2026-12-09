@@ -2776,6 +2776,544 @@ mod tests {
             assert_eq!(sanitize_artist_name(input), expected, "{input:?}");
         }
     }
+
+    /// `animated_cover` corta el nombre de la portada en el primer sufijo que
+    /// encuentra: el desplazamiento tiene que ser el de la primera aparición y
+    /// un límite de carácter de la cadena original.
+    #[test]
+    fn find_ascii_case_insensitive_returns_the_first_match_offset() {
+        assert_eq!(find_ascii_case_insensitive("Song (LIVE)", "(live"), Some(5));
+        // La coincidencia puede ocupar la cadena entera o caer al final.
+        assert_eq!(find_ascii_case_insensitive("FEAT", "feat"), Some(0));
+        assert_eq!(find_ascii_case_insensitive("Song Feat", "feat"), Some(5));
+        assert_eq!(find_ascii_case_insensitive("ft ft", "FT"), Some(0));
+        assert_eq!(find_ascii_case_insensitive("Song", "remix"), None);
+        assert_eq!(find_ascii_case_insensitive("ft", "feat"), None);
+        assert_eq!(find_ascii_case_insensitive("Song", ""), Some(0));
+        // KELVIN SIGN ocupa 3 bytes y en minúsculas es 'k' (1 byte): el índice
+        // sale de la cadena original, no de su `to_lowercase()`.
+        let haystack = "\u{212A}ing feat. X";
+        let at = find_ascii_case_insensitive(haystack, "FEAT").expect("match");
+        assert_eq!(&haystack[at..], "feat. X");
+    }
+
+    #[test]
+    fn sanitized_isrc_trims_drops_dashes_and_uppercases_a_valid_code() {
+        let ident = ProviderTrackIdentity {
+            isrc: Some(" usrc1-76-07839 ".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(ident.sanitized_isrc().as_deref(), Some("USRC17607839"));
+        assert_eq!(ProviderTrackIdentity::default().sanitized_isrc(), None);
+    }
+
+    /// CC-XXX-YY-NNNNN: país (letras), registrante (alfanumérico), año y
+    /// designación (dígitos). Cada caso estropea UNA posición de un ISRC válido.
+    #[test]
+    fn is_valid_isrc_checks_every_position_of_the_code() {
+        assert!(is_valid_isrc("USRC17607839"));
+        assert!(
+            is_valid_isrc("usrc17607839"),
+            "minúsculas: siguen siendo letras"
+        );
+        let one_bad_position = [
+            "1SRC17607839",
+            "U1RC17607839",
+            "US-C17607839",
+            "USR-17607839",
+            "USRC-7607839",
+            "USRC1X607839",
+            "USRC17X07839",
+            "USRC176X7839",
+            "USRC1760783X",
+        ];
+        for candidate in one_bad_position {
+            assert!(!is_valid_isrc(candidate), "{candidate:?}");
+        }
+    }
+
+    #[test]
+    fn classify_title_flags_every_provider_placeholder_form() {
+        let placeholders = [
+            "unknown",
+            "Unknown Track",
+            "N/A",
+            "null",
+            "NONE",
+            "???",
+            "??",
+            "Tidal Track 134683067",
+            "Qobuz track 1",
+            "Spotify Track 4uLU6hMCjMI75M1A2tKUQC",
+            "Track 07",
+        ];
+        for title in placeholders {
+            assert_eq!(
+                classify_title(Some(title)),
+                MetadataClassification::ProviderPlaceholder,
+                "{title:?}"
+            );
+        }
+        for partial in [None, Some(""), Some("   ")] {
+            assert_eq!(
+                classify_title(partial),
+                MetadataClassification::PartialMetadata,
+                "{partial:?}"
+            );
+        }
+        // «Track» seguido de algo que no es solo un número es un título real.
+        for legit in ["Track Seven", "Track 7b", "Unknown Pleasures"] {
+            assert_eq!(
+                classify_title(Some(legit)),
+                MetadataClassification::LegitimateCatalogName,
+                "{legit:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn classify_artist_and_album_flag_every_placeholder_form() {
+        let artists = [
+            "Unknown Artist",
+            "unknown",
+            "V.A.",
+            "n/a",
+            "NULL",
+            "None",
+            "???",
+            "??",
+        ];
+        for artist in artists {
+            assert_eq!(
+                classify_artist(Some(artist)),
+                MetadataClassification::ProviderPlaceholder,
+                "{artist:?}"
+            );
+        }
+        assert_eq!(
+            classify_artist(Some("The Unknown")),
+            MetadataClassification::LegitimateCatalogName
+        );
+
+        let albums = [
+            "Unknown Album",
+            "UNKNOWN",
+            "N/A",
+            "null",
+            "none",
+            "???",
+            "??",
+        ];
+        for album in albums {
+            assert_eq!(
+                classify_album(Some(album)),
+                MetadataClassification::ProviderPlaceholder,
+                "{album:?}"
+            );
+        }
+        assert_eq!(
+            classify_album(Some("Unknown Pleasures")),
+            MetadataClassification::LegitimateCatalogName
+        );
+    }
+
+    fn tidal_track_json(extra: serde_json::Value) -> TidalTrack {
+        let mut payload = serde_json::json!({ "id": 1, "title": "Heroes", "duration": 371 });
+        payload
+            .as_object_mut()
+            .expect("object")
+            .extend(extra.as_object().expect("object").clone());
+        serde_json::from_value(payload).expect("TidalTrack")
+    }
+
+    fn tidal_album_titled(title: &str) -> TidalAlbum {
+        serde_json::from_value(serde_json::json!({ "title": title })).expect("TidalAlbum")
+    }
+
+    fn tidal_artist(name: &str) -> TidalArtist {
+        TidalArtist {
+            id: None,
+            name: name.to_string(),
+        }
+    }
+
+    #[test]
+    fn tidal_track_numbers_default_to_one_and_album_title_is_sanitized() {
+        let bare = tidal_track_json(serde_json::json!({}));
+        assert_eq!((bare.get_track_number(), bare.get_disc_number()), (1, 1));
+
+        let full = tidal_track_json(serde_json::json!({
+            "trackNumber": 7,
+            "volumeNumber": 2,
+            "album": { "title": "Heroes  &amp; Villains" },
+        }));
+        assert_eq!((full.get_track_number(), full.get_disc_number()), (7, 2));
+        assert_eq!(full.album_title().as_deref(), Some("Heroes & Villains"));
+    }
+
+    #[test]
+    fn tidal_album_reads_volumes_and_builds_the_cover_url_from_the_uuid() {
+        let album: TidalAlbum = serde_json::from_value(serde_json::json!({
+            "title": "Heroes",
+            "numberOfVolumes": 2,
+            "cover": "1f2e3d4c-5b6a-7980-a1b2-c3d4e5f60718",
+        }))
+        .expect("TidalAlbum");
+        assert_eq!(album.total_discs(), Some(2));
+        let base = "https://resources.tidal.com/images/1f2e3d4c/5b6a/7980/a1b2/c3d4e5f60718";
+        assert_eq!(album.cover_url(), Some(format!("{base}/1280x1280.jpg")));
+        assert_eq!(
+            album.cover_url_with_dimensions(640, 320),
+            Some(format!("{base}/640x320.jpg"))
+        );
+
+        let absolute = TidalAlbum {
+            cover: Some("https://cdn.example/cover.jpg".to_string()),
+            ..album.clone()
+        };
+        assert_eq!(
+            absolute.cover_url_with_dimensions(80, 80).as_deref(),
+            Some("https://cdn.example/cover.jpg")
+        );
+        assert_eq!(tidal_album_titled("Heroes").cover_url(), None);
+    }
+
+    #[test]
+    fn tidal_album_is_a_compilation_by_type_various_artists_or_several_artists() {
+        let plain = tidal_album_titled("Heroes");
+        assert!(!plain.is_compilation());
+        let single = TidalAlbum {
+            album_type: Some("ALBUM".to_string()),
+            artists: Some(vec![tidal_artist("David Bowie")]),
+            ..plain.clone()
+        };
+        assert!(!single.is_compilation());
+
+        let compilations = [
+            TidalAlbum {
+                album_type: Some("COMPILATION".to_string()),
+                ..plain.clone()
+            },
+            TidalAlbum {
+                artist: Some(tidal_artist("Various Artists")),
+                ..plain.clone()
+            },
+            TidalAlbum {
+                artists: Some(vec![tidal_artist("V.A.")]),
+                ..plain.clone()
+            },
+            TidalAlbum {
+                artists: Some(vec![tidal_artist("David Bowie"), tidal_artist("Brian Eno")]),
+                ..plain.clone()
+            },
+        ];
+        for album in compilations {
+            assert!(album.is_compilation(), "{album:?}");
+        }
+    }
+
+    /// `/v1/search?types=TRACKS` anida la lista en `tracks.items` y
+    /// `/v1/search/tracks` la deja en `items`: las dos formas dan pistas.
+    #[test]
+    fn tidal_search_response_reads_items_from_both_search_endpoints() {
+        let ids = |payload: serde_json::Value| -> Vec<i64> {
+            let response: TidalSearchResponse =
+                serde_json::from_value(payload).expect("TidalSearchResponse");
+            response.into_items().iter().map(|t| t.id).collect()
+        };
+        let track = |id: i64| serde_json::json!({ "id": id, "title": "T", "duration": 1 });
+
+        assert_eq!(
+            ids(serde_json::json!({ "tracks": { "items": [track(1), track(2)] } })),
+            [1, 2]
+        );
+        assert_eq!(ids(serde_json::json!({ "items": [track(3)] })), [3]);
+        assert_eq!(
+            ids(serde_json::json!({ "tracks": { "items": [] }, "items": [track(4)] })),
+            [4]
+        );
+        assert!(ids(serde_json::json!({})).is_empty());
+    }
+
+    #[test]
+    fn metadata_effective_totals_are_the_declared_totals() {
+        let meta = Metadata {
+            track_total: Some(12),
+            total_discs: Some(2),
+            ..Default::default()
+        };
+        assert_eq!(meta.effective_track_total(), Some(12));
+        assert_eq!(meta.effective_disc_total(), Some(2));
+    }
+
+    #[test]
+    fn score_tidal_candidate_adds_and_subtracts_each_signal_exactly() {
+        let score = |album: &str, performer: &str, track: &str, version: &str, hires: bool| {
+            score_tidal_candidate(album, "", performer, track, version, "David Bowie", hires)
+        };
+        // +30 si el intérprete coincide, contiene al esperado o está contenido en él.
+        assert_eq!(score("Heroes", "David Bowie", "Heroes", "", false), 30);
+        assert_eq!(
+            score("Heroes", "David Bowie & Brian Eno", "Heroes", "", false),
+            30
+        );
+        assert_eq!(score("Heroes", "Bowie", "Heroes", "", false), 30);
+        assert_eq!(score("Heroes", "Brian Eno", "Heroes", "", false), 0);
+        // +20 por hi-res.
+        assert_eq!(score("Heroes", "David Bowie", "Heroes", "", true), 50);
+        // −50 si el álbum o la versión son en directo y la pista esperada no.
+        assert_eq!(
+            score("Live in Berlin", "David Bowie", "Heroes", "", false),
+            -20
+        );
+        assert_eq!(
+            score("Heroes", "David Bowie", "Heroes", "Live at Wembley", false),
+            -20
+        );
+        assert_eq!(
+            score("Live in Berlin", "David Bowie", "Heroes (Live)", "", false),
+            30
+        );
+        // +15 por marca de estudio en el álbum o en la versión.
+        assert_eq!(
+            score("Heroes (2017 Remaster)", "David Bowie", "Heroes", "", false),
+            45
+        );
+        assert_eq!(
+            score("Heroes", "David Bowie", "Heroes", "Remastered", true),
+            65
+        );
+    }
+
+    #[test]
+    fn score_tidal_release_reads_album_performer_and_hires_from_the_track() {
+        let mut track = tidal_track_json(serde_json::json!({
+            "artist": { "name": "David Bowie" },
+            "album": { "title": "Heroes (2017 Remaster)" },
+            "audioQuality": "LOSSLESS",
+        }));
+        assert_eq!(score_tidal_release(&track, "David Bowie"), 45);
+        track.audio_quality = Some("HI_RES_LOSSLESS".to_string());
+        assert_eq!(score_tidal_release(&track, "David Bowie"), 65);
+        track.album = Some(tidal_album_titled("Live in Berlin"));
+        track.audio_quality = None;
+        assert_eq!(score_tidal_release(&track, "David Bowie"), -20);
+    }
+
+    #[test]
+    fn title_matches_accepts_equal_cleaned_titles_and_bounded_containment() {
+        // Iguales tras limpiar: mayúsculas, sufijo de remaster y «&» frente a «and».
+        assert!(title_matches("Heroes", "HEROES"));
+        assert!(title_matches("Heroes", "Heroes (Remastered 2017)"));
+        assert!(title_matches("Rock & Roll", "Rock and Roll"));
+        // Contención en límite de palabra, en las dos direcciones.
+        assert!(title_matches("Heroes", "Heroes - Single Version"));
+        assert!(title_matches("Heroes - Single Version", "Heroes"));
+        // Basta una aparición válida aunque otra, solapada, caiga dentro de una palabra.
+        assert!(title_matches("La La", "ShaLa La La"));
+        assert!(!title_matches("Heroes", "Changes"));
+    }
+
+    #[test]
+    fn strip_artist_role_annotations_handles_nesting_and_every_cv_form() {
+        let cases = [
+            ("Name (CV)", "Name"),
+            ("Name (CV X)", "Name"),
+            ("Name (cv. X)", "Name"),
+            ("Name（CV：X）", "Name"),
+            // Una palabra que solo empieza por «cv» no es anotación.
+            ("Name (CVX)", "Name (CVX)"),
+            // Anidado: el grupo exterior se conserva o se quita entero.
+            ("Orchestra (Live (2001))", "Orchestra (Live (2001))"),
+            ("田中 望(CV:赤﨑千夏 (Akasaki))", "田中 望"),
+            // Un cierre sin apertura no es anotación.
+            ("Name) X", "Name) X"),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(strip_artist_role_annotations(input), expected, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn artist_matches_by_containment_either_way_or_by_a_shared_credit() {
+        // El esperado contiene al candidato (crédito más corto en el proveedor).
+        assert!(artist_matches("David Bowie", "Bowie"));
+        // Ninguno contiene al otro, pero comparten un artista del crédito.
+        assert!(artist_matches(
+            "Daft Punk, Pharrell Williams",
+            "Pharrell Williams & Nile Rodgers"
+        ));
+        assert!(artist_matches("YOASOBI／幾田りら", "幾田りら＆Ayase"));
+        assert!(!artist_matches(
+            "Daft Punk, Pharrell Williams",
+            "Justice & Busy P"
+        ));
+    }
+
+    #[test]
+    fn extract_featured_artists_strips_any_kind_of_surrounding_quote() {
+        for title in [
+            "Song (feat. 'Artist')",
+            "Song (feat. \"Artist\")",
+            "Song (feat. “Artist”)",
+        ] {
+            assert_eq!(extract_featured_artists(title), ["Artist"], "{title:?}");
+        }
+    }
+
+    #[test]
+    fn clean_title_and_extract_featured_drops_the_separator_left_behind() {
+        for title in ["Song - feat. X", "Song, feat. X"] {
+            assert_eq!(
+                clean_title_and_extract_featured(title),
+                ("Song".to_string(), vec!["X".to_string()]),
+                "{title:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn decode_html_entities_maps_every_named_entity_and_numeric_references() {
+        let named = [
+            ("amp", "&"),
+            ("quot", "\""),
+            ("apos", "'"),
+            ("lt", "<"),
+            ("gt", ">"),
+            ("nbsp", " "),
+            ("ndash", "–"),
+            ("mdash", "—"),
+            ("hellip", "…"),
+            ("lsquo", "‘"),
+            ("rsquo", "’"),
+            ("ldquo", "“"),
+            ("rdquo", "”"),
+            ("copy", "©"),
+            ("reg", "®"),
+            ("trade", "™"),
+            ("aacute", "á"),
+            ("eacute", "é"),
+            ("iacute", "í"),
+            ("oacute", "ó"),
+            ("uacute", "ú"),
+            ("ntilde", "ñ"),
+            ("uuml", "ü"),
+            ("ouml", "ö"),
+            ("auml", "ä"),
+            ("ccedil", "ç"),
+        ];
+        for (name, decoded) in named {
+            assert_eq!(
+                decode_html_entities(&format!("a&{name};b")),
+                format!("a{decoded}b"),
+                "&{name};"
+            );
+        }
+        assert_eq!(decode_html_entities("Rock &#38; Roll"), "Rock & Roll");
+        assert_eq!(decode_html_entities("Don&#x27;t &#X2019;"), "Don't ’");
+        // Lo que no se reconoce vuelve tal cual.
+        for verbatim in ["&foo;", "&#xZZ;", "&#1114112;", "AT&T", "5 & 6"] {
+            assert_eq!(decode_html_entities(verbatim), verbatim);
+        }
+        // Un «&» suelto no se traga la entidad que viene detrás.
+        assert_eq!(decode_html_entities("R&B &amp; Soul"), "R&B & Soul");
+    }
+
+    #[test]
+    fn clean_mojibake_repairs_each_marker_family_on_its_own() {
+        let cases = [
+            ("CafÃ©", "Café"),
+            ("Tàº y yo", "Tú y yo"),
+            ("Àºltimo", "Último"),
+            ("Ê»Hola", "“Hola"),
+            ("AdiósÊ¼", "Adiós”"),
+            // Fuera de la tabla directa: reinterpretar latin-1 como UTF-8.
+            ("FranÃ§ais", "Français"),
+            // Texto correcto con «â» no se toca.
+            ("Château", "Château"),
+            // Con caracteres fuera de latin-1 no se reinterpreta: truncarlos a
+            // un byte inventaría texto.
+            ("FranÃ§ais ♪", "FranÃ§ais ♪"),
+        ];
+        for (broken, fixed) in cases {
+            assert_eq!(clean_mojibake(broken), fixed, "{broken:?}");
+        }
+    }
+
+    #[test]
+    fn sanitize_artist_name_cuts_any_separator_around_the_line_break() {
+        let cases = [
+            // Rol delante del salto: el nombre va detrás, tras cualquier separador.
+            ("Piano\r – Glenn Gould", "Glenn Gould"),
+            ("Piano\r — Glenn Gould", "Glenn Gould"),
+            ("Piano\r: Glenn Gould", "Glenn Gould"),
+            ("Piano\r\t- Glenn Gould", "Glenn Gould"),
+            ("Piano\r\n- Glenn Gould", "Glenn Gould"),
+            // Nada detrás del salto: el nombre es lo de delante, sin el separador.
+            ("Tony Castle -\r", "Tony Castle"),
+            ("Tony Castle –\r\n", "Tony Castle"),
+            ("Tony Castle —\r", "Tony Castle"),
+            ("Tony Castle:\r\n", "Tony Castle"),
+            ("Tony Castle - \r", "Tony Castle"),
+            ("Tony Castle -\t\r", "Tony Castle"),
+            // Un carácter de control suelto separa palabras.
+            ("Tony\u{0}Castle", "Tony Castle"),
+        ];
+        for (raw, expected) in cases {
+            assert_eq!(sanitize_artist_name(raw), expected, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn sanitize_titles_turn_stray_control_characters_into_spaces() {
+        assert_eq!(sanitize_album_title("Abbey\u{0}Road"), "Abbey Road");
+        assert_eq!(sanitize_track_title("Come\u{1b}Together"), "Come Together");
+    }
+
+    #[test]
+    fn strip_redundant_remaster_handles_every_keyword_and_keeps_other_groups() {
+        let cases = [
+            // Cualquier palabra de la familia basta: deluxe o aniversario.
+            ("Heroes (Deluxe Edition)", "Heroes (Deluxe)", "Heroes"),
+            (
+                "Heroes (50th Anniversary Edition)",
+                "Heroes (Remastered)",
+                "Heroes",
+            ),
+            (
+                "Heroes - 50th Anniversary Edition",
+                "Heroes (Remastered)",
+                "Heroes",
+            ),
+            // Del grupo solo se va la marca; el resto de la variante queda.
+            (
+                "Heroes (Remastered Single Version)",
+                "Heroes (Remastered)",
+                "Heroes (Single Version)",
+            ),
+            // Un grupo sin marca se conserva tal cual, comas incluidas.
+            (
+                "Heroes (Live, Acoustic)",
+                "Heroes (Remastered)",
+                "Heroes (Live, Acoustic)",
+            ),
+            // Corchetes detrás de un título con comas.
+            (
+                "Symphony No. 5, Op. 67 [2011 Remaster]",
+                "Symphonies (Remastered)",
+                "Symphony No. 5, Op. 67",
+            ),
+            // Sin cierre no hay grupo: se conserva.
+            ("Heroes (Live", "Heroes (Remastered)", "Heroes (Live"),
+        ];
+        for (track, album, expected) in cases {
+            assert_eq!(
+                strip_redundant_remaster(track, album),
+                expected,
+                "{track:?} / {album:?}"
+            );
+        }
+    }
 }
 
 /// Regresión #659: `is_valid_isrc` medía BYTES con `len()` y luego indexaba
