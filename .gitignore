@@ -132,3 +132,7 @@ src-tauri/.staging/
 # Guiones de flujo de los agentes (DSH): su sitio es .zcode/ o fuera del arbol.
 # Uno de ellos llego a la raiz del repositorio y solo se vio en la auditoria.
 *.dwf.ts
+
+# Salidas del banco DT-M de identidad: resultados locales, nunca versionados.
+tools/jev_identity_bench/out/
+tools/jev_identity_bench/*.jsonl
