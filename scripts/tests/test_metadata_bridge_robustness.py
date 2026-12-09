@@ -221,6 +221,7 @@ class TestAcoustIDMatcherRobustness(unittest.TestCase):
             with self.assertRaises(AcoustIDNotConfiguredError) as ctx:
                 matcher.identify(Path("/nonexistent/audio.mp3"))
             self.assertIn("ACOUSTID_API_KEY", str(ctx.exception))
+            self.assertIn("API key no configurada", str(ctx.exception))
 
 if __name__ == "__main__":
     unittest.main()

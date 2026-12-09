@@ -198,6 +198,18 @@ def find_duplicates(paths: List[str]):
         raise BridgeFailure(str(e))
 
 
+def _handle(args):
+    if args.command == "check":
+        return check_availability()
+    if args.command == "fingerprint":
+        return get_fingerprint(args.audio_file)
+    if args.command == "identify":
+        return identify_track(args.audio_file)
+    if args.command == "duplicates":
+        return find_duplicates(args.paths)
+    raise BridgeFailure(f"Unknown command: {args.command}")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Audio fingerprinting via AcoustID")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -217,17 +229,8 @@ def main():
     dup_parser = subparsers.add_parser("duplicates", help="Find duplicate audio files")
     dup_parser.add_argument("paths", nargs="+", help="Files or directories to scan")
     
-    args = parser.parse_args()
-    
-    if args.command == "check":
-        check_availability()
-    elif args.command == "fingerprint":
-        get_fingerprint(args.audio_file)
-    elif args.command == "identify":
-        identify_track(args.audio_file)
-    elif args.command == "duplicates":
-        find_duplicates(args.paths)
+    return run(_handle, parse=parser.parse_args)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
