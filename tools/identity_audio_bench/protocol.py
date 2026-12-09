@@ -120,7 +120,13 @@ def _duration_signal(
         return
     delta = abs(float(duration["delta_s"]))
     ratio = duration.get("delta_ratio")
-    if delta > DURATION_DIFF_MIN_S or (ratio is not None and ratio > DURATION_DIFF_MIN_RATIO):
+    # El ratio solo puede endurecer la decisión fuera de la banda de padding:
+    # 2.00 s + 30 ms de padding de códec da un ratio de 1.5 %, y sigue siendo S.
+    if delta > DURATION_DIFF_MIN_S or (
+        delta > DURATION_SAME_MAX_S
+        and ratio is not None
+        and ratio > DURATION_DIFF_MIN_RATIO
+    ):
         signals.append({"gate": "duration", "signal": "different", "delta_s": delta})
         hard.append("duration")
     elif delta <= DURATION_SAME_MAX_S:

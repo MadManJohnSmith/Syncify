@@ -27,6 +27,10 @@ ANALYSIS_RATE = 32_000
 #: masivos. Se recorta y se declara en las medidas.
 MAX_DECODED_SECONDS = 300
 
+#: Lóbulos del FIR windowed-sinc por lado. Con 8, un tono de 12 kHz que baja de
+#: 48 a 32 kHz deja su imagen de 4 kHz por debajo de −90 dB en el reparto.
+RESAMPLE_ZERO_CROSSINGS = 8
+
 
 class DecodeError(RuntimeError):
     """El audio no se pudo decodificar; el mensaje no contiene rutas."""
@@ -53,27 +57,39 @@ def _decode_wav(path: Path) -> Audio:
         width = handle.getsampwidth()
         rate = handle.getframerate()
         frames = handle.getnframes()
-        if rate <= 0 or channels <= 0:
+        if rate <= 0 or channels <= 0 or width <= 0:
             raise DecodeError("wav_invalid_header")
-        raw = handle.readframes(frames)
+        max_frames = int(MAX_DECODED_SECONDS * rate)
+        truncated = frames > max_frames
+        raw = handle.readframes(min(frames, max_frames))
+    frame_bytes = width * channels
+    expected_bytes = min(frames, max_frames) * frame_bytes
+    if len(raw) != expected_bytes:
+        raise DecodeError("wav_truncated_pcm")
     if width == 1:
         values = [(value - 128) / 128.0 for value in raw]
     elif width == 2:
         data = array.array("h")
-        data.frombytes(raw)
+        try:
+            data.frombytes(raw)
+        except ValueError:
+            raise DecodeError("wav_malformed_pcm") from None
         if sys.byteorder == "big":
             data.byteswap()
         values = [value / 32768.0 for value in data]
     elif width == 3:
         values = []
-        for index in range(0, len(raw) - 2, 3):
+        for index in range(0, len(raw), 3):
             value = raw[index] | (raw[index + 1] << 8) | (raw[index + 2] << 16)
             if value & 0x800000:
                 value -= 0x1000000
             values.append(value / 8388608.0)
     elif width == 4:
         data = array.array("i")
-        data.frombytes(raw)
+        try:
+            data.frombytes(raw)
+        except ValueError:
+            raise DecodeError("wav_malformed_pcm") from None
         if sys.byteorder == "big":
             data.byteswap()
         values = [value / 2147483648.0 for value in data]
@@ -84,7 +100,7 @@ def _decode_wav(path: Path) -> Audio:
         for index in range(0, len(values) - channels + 1, channels):
             mono.append(math.fsum(values[index:index + channels]) / channels)
         values = mono
-    return _resample_and_cap(values, rate)
+    return _resample_and_cap(values, rate, truncated)
 
 
 def _decode_with_ffmpeg(path: Path) -> Audio:
@@ -96,42 +112,91 @@ def _decode_with_ffmpeg(path: Path) -> Audio:
         "-map", "0:a:0", "-ac", "1", "-ar", str(ANALYSIS_RATE),
         "-f", "f32le", "-",
     ]
-    completed = subprocess.run(command, capture_output=True, check=False)
-    if completed.returncode != 0 or not completed.stdout:
+    max_bytes = int(MAX_DECODED_SECONDS * ANALYSIS_RATE) * 4
+    with subprocess.Popen(
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    ) as process:
+        assert process.stdout is not None
+        chunks = []
+        remaining = max_bytes + 4
+        while remaining > 0:
+            chunk = process.stdout.read(remaining)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        payload = b"".join(chunks)
+        truncated = len(payload) > max_bytes
+        if truncated:
+            process.kill()
+        returncode = process.wait()
+    if not payload or (returncode != 0 and not truncated):
         raise DecodeError("ffmpeg_decode_failed")
+    if truncated:
+        payload = payload[:max_bytes]
+    payload = payload[: len(payload) - (len(payload) % 4)]
     data = array.array("f")
-    data.frombytes(completed.stdout)
+    try:
+        data.frombytes(payload)
+    except ValueError:
+        raise DecodeError("ffmpeg_decode_failed") from None
     if sys.byteorder == "big":
         data.byteswap()
-    return _resample_and_cap(list(data), ANALYSIS_RATE)
+    return _resample_and_cap(list(data), ANALYSIS_RATE, truncated)
 
 
-def _resample_and_cap(samples: list[float], rate: int) -> Audio:
-    truncated = len(samples) > int(MAX_DECODED_SECONDS * rate)
-    if truncated:
-        samples = samples[: int(MAX_DECODED_SECONDS * rate)]
+def _resample_and_cap(samples: list[float], rate: int, truncated: bool = False) -> Audio:
+    source_cap = int(MAX_DECODED_SECONDS * rate)
+    if len(samples) > source_cap:
+        samples = samples[:source_cap]
+        truncated = True
     if rate != ANALYSIS_RATE and samples:
-        samples = resample_linear(samples, rate, ANALYSIS_RATE)
+        samples = resample(samples, rate, ANALYSIS_RATE)
         rate = ANALYSIS_RATE
+    target_cap = int(MAX_DECODED_SECONDS * ANALYSIS_RATE)
+    if len(samples) > target_cap:
+        samples = samples[:target_cap]
+        truncated = True
     return Audio(tuple(samples), rate, truncated)
 
 
-def resample_linear(samples: list[float], source_rate: int, target_rate: int) -> list[float]:
-    """Remuestreo lineal determinista; suficiente para comparar, no para masterizar."""
+def resample(samples: list[float], source_rate: int, target_rate: int) -> list[float]:
+    """Remuestreo por FIR windowed-sinc, con anti-aliasing al bajar la tasa.
+
+    La interpolación lineal dejaba una imagen de 4 kHz al convertir un tono de
+    12 kHz de 48 a 32 kHz; el balance espectral la contaba como contenido. El
+    FIR usa una ventana de Hann y normaliza la suma de pesos para conservar el
+    nivel continuo, sin depender de binarios externos.
+    """
     if source_rate == target_rate or not samples:
         return list(samples)
-    count = max(1, int(round(len(samples) * target_rate / source_rate)))
+    ratio = target_rate / float(source_rate)
+    cutoff = min(1.0, ratio)
+    half = max(1, int(math.ceil(RESAMPLE_ZERO_CROSSINGS / cutoff)))
+    count = max(1, int(round(len(samples) * ratio)))
     step = source_rate / float(target_rate)
-    out = []
     last = len(samples) - 1
+    out = []
     for index in range(count):
         position = index * step
-        left = int(position)
-        if left >= last:
-            out.append(samples[last])
-            continue
-        fraction = position - left
-        out.append(samples[left] * (1.0 - fraction) + samples[left + 1] * fraction)
+        base = int(math.floor(position))
+        total = 0.0
+        weight_sum = 0.0
+        for tap in range(base - half + 1, base + half + 1):
+            distance = position - tap
+            window = 0.5 + 0.5 * math.cos(math.pi * distance / half)
+            if distance == 0.0:
+                sinc = 1.0
+            else:
+                angle = math.pi * cutoff * distance
+                sinc = math.sin(angle) / angle
+            weight = cutoff * sinc * window
+            sample = samples[tap] if 0 <= tap <= last else 0.0
+            total += weight * sample
+            weight_sum += weight
+        out.append(total / weight_sum if weight_sum else 0.0)
     return out
 
 

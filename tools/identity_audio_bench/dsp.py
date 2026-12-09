@@ -118,8 +118,10 @@ def _waveform_lag_candidates(
     max_lag = max(1, int(max_lag_seconds * rate / factor))
     left_window = _decimate_range(left, start, window, factor)
     right_window = _decimate_range(right, start - max_lag * factor, window + 2 * max_lag, factor)
-    left_window = [value - _mean(left_window) for value in left_window]
-    right_window = [value - _mean(right_window) for value in right_window]
+    left_mean = _mean(left_window)
+    right_mean = _mean(right_window)
+    left_window = [value - left_mean for value in left_window]
+    right_window = [value - right_mean for value in right_window]
     size = next_pow2(len(left_window) + len(right_window))
     spectrum_left = [complex(value, 0.0) for value in left_window] + [0j] * (
         size - len(left_window)
@@ -160,11 +162,13 @@ def _refine_candidate(
 ) -> tuple[float, int]:
     """Mejor lag en `candidate ± radius` con una ventana corta.
 
-    El llamador rellena con `radius` ceros la cabecera de ambas señales, así
-    que `candidate >= radius` y todos los desplazamientos tienen índices
-    válidos. Se puntúa el error de `right[lag+i] − g·left[i]` con la ganancia
-    óptima de cada lag; la ventana se acota a `max_samples` para que el coste
-    no dependa de la duración del fichero.
+    El llamador rellena la cabecera de `left` con `radius` ceros y la de
+    `right` con `padding` ceros (>= el lag máximo), y pasa
+    `candidate + padding`; así los lags negativos tienen índices válidos. El
+    lag devuelto incluye `padding` y el llamador lo resta. Se puntúa el error
+    de `right[lag+i] − g·left[i]` con la ganancia óptima de cada lag; la
+    ventana se acota a `max_samples` para que el coste no dependa de la
+    duración del fichero.
     """
     if candidate < radius:
         return float("inf"), candidate
@@ -184,13 +188,14 @@ def _refine_candidate(
     best_error = float("inf")
     best_lag = candidate - radius
     for step in range(2 * radius + 1):
-        dot = math.fsum(
-            left_core[index] * right_core[step + index] for index in range(core)
-        )
-        error = right_energy - (dot * dot / left_energy)
-        if error < best_error:
-            best_error = error
-            best_lag = candidate - radius + step
+        if right_energy > 0.0:
+            dot = math.fsum(
+                left_core[index] * right_core[step + index] for index in range(core)
+            )
+            error = right_energy - (dot * dot / left_energy)
+            if error < best_error:
+                best_error = error
+                best_lag = candidate - radius + step
         if step < 2 * radius:
             right_energy += (
                 right_core[step + core] ** 2 - right_core[step] ** 2
@@ -245,20 +250,25 @@ def align(
     right_full = list(right[start:short_end])
     if not left_full or not right_full:
         return None
-    padding = 8
-    padded_left = [0.0] * padding + left_full
-    padded_right = [0.0] * padding + right_full
+    radius = 8
+    right_padding = max(radius, int(max_lag_seconds * rate) + radius)
+    padded_left = [0.0] * radius + left_full
+    padded_right = [0.0] * right_padding + right_full
     scored = []
     for candidate in shortlist:
         error, local_best = _refine_candidate(
             padded_left,
             padded_right,
-            candidate + padding,
+            candidate + right_padding,
             int(0.5 * rate),
-            radius=padding,
+            radius=radius,
         )
-        local_best -= padding
+        if not math.isfinite(error):
+            continue
+        local_best -= right_padding
         scored.append((round(error, 12), abs(local_best), local_best))
+    if not scored:
+        return None
     best = min(scored)[2]
     return best, _ncc(left, right, best)
 

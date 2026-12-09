@@ -45,6 +45,44 @@ class AlignmentTests(unittest.TestCase):
         self.assertTrue(measured["available"])
         self.assertLess(measured["residual_db"], -40.0)
 
+    def test_negative_shift_is_recovered_and_cancels(self):
+        base = synth.tone(duration=1.5)
+        left = synth.prepend_silence(base, 37)
+        right = list(base)
+        aligned = dsp.align(left, right, synth.RATE)
+        self.assertIsNotNone(aligned)
+        lag, ncc = aligned
+        self.assertLessEqual(abs(lag + 37), 1)
+        self.assertGreater(ncc, 0.99)
+        measured = dsp.null_test(left, right, synth.RATE)
+        self.assertTrue(measured["available"])
+        self.assertLess(measured["residual_db"], -40.0)
+
+    def test_all_refinements_silent_returns_no_alignment(self):
+        left = synth.prepend_silence(synth.tone(duration=1.25), int(0.75 * synth.RATE))
+        right = synth.tone(duration=1.25)
+        self.assertIsNone(dsp.align(left, right, synth.RATE))
+        measured = dsp.null_test(left, right, synth.RATE)
+        self.assertFalse(measured["available"])
+        self.assertEqual(measured["reason"], "no_overlap")
+
+    def test_window_means_are_computed_once(self):
+        base = synth.tone(duration=0.2)
+        right = synth.prepend_silence(base, 5)
+        calls = []
+        original = dsp._mean
+
+        def counting(values):
+            calls.append(len(values))
+            return original(values)
+
+        dsp._mean = counting
+        try:
+            dsp._waveform_lag_candidates(base, right, synth.RATE, 0)
+        finally:
+            dsp._mean = original
+        self.assertEqual(len(calls), 2, "cada media de ventana debe calcularse una vez")
+
     def test_different_mix_does_not_cancel(self):
         left = synth.tone(duration=1.5)
         right = synth.tone(duration=1.5, frequencies=(90.0, 400.0, 5000.0, 9000.0))

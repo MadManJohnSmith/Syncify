@@ -103,6 +103,16 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual(decision["verdict"], "?")
         self.assertIn("duration_ambiguous", decision["blockers"])
 
+    def test_duration_padding_with_a_nonzero_ratio_is_still_same(self):
+        decision = protocol.decide(measures(duration_delta=0.03, duration_ratio=0.015))
+        self.assertEqual(decision["verdict"], "S")
+        self.assertNotIn("duration", decision["hard_differences"])
+
+    def test_ratio_beyond_the_padding_band_is_n(self):
+        decision = protocol.decide(measures(duration_delta=0.40, duration_ratio=0.02))
+        self.assertEqual(decision["verdict"], "N")
+        self.assertIn("duration", decision["hard_differences"])
+
     def test_large_spectral_delta_is_n(self):
         decision = protocol.decide(measures(spectral_delta=9.0))
         self.assertEqual(decision["verdict"], "N")

@@ -83,7 +83,7 @@ def command_measure(arguments: argparse.Namespace) -> int:
         _write_records([record], Path(arguments.out))
         print(f"par {record['pair_id']}: medidas escritas", file=sys.stderr)
     else:
-        print(json.dumps(record, ensure_ascii=False, sort_keys=True, indent=1))
+        _write_records([record], None)
     if arguments.blind_dir:
         written = blind.write_blind_files([record], arguments.blind_dir, arguments.salt)
         print(f"ciego: {len(written)} fichero(s) en {arguments.blind_dir}", file=sys.stderr)

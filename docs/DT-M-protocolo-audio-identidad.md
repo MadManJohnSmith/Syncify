@@ -80,8 +80,9 @@ Justificación, escrita antes de mirar pares reales:
   de códecs mueven décimas: AAC ronda 20–50 ms, MP3 ~26 ms y algunos
   contenedores Ogg más. 0.35 s absorbe eso y el redondeo de duraciones
   declaradas; por encima de 0.50 s ya no es padding y se considera edición. El
-  1 % evita que un par de 10 minutos con 4 s de diferencia pase por «casi
-  igual».
+  1 % solo puede endurecer la decisión fuera de esa banda de padding
+  (`delta > 0.35 s`): así 2.00 s + 30 ms de padding, con ratio 1.5 %, sigue
+  siendo S, mientras que 0.40 s con ratio 2 % ya es N.
 - **Residuo de anulación −18 dB / −8 dB.** En señales sintéticas de este repo
   medimos FLAC −120 dB, AAC 128k −44 dB, MP3 192k −39 dB, Opus 128k −31 dB.
   −18 dB deja margen para música real con pérdida (que no se cancela tan bien
@@ -129,6 +130,28 @@ PYTHONPATH=tools python3 -m identity_audio_bench freeze --check
 Cambiar un umbral o el código que lo aplica invalida el manifiesto: hay que
 subir la versión del protocolo y volver a congelar, dejando el anterior como
 evidencia histórica.
+
+### Correcciones previas a la primera corrida real (2026-12-09)
+
+No se ha medido ningún par real todavía: no hay `.jsonl` ni `out/` en el árbol
+y la fase 1 no mide pares. Antes de la primera corrida se corrigen fallos de
+implementación **sin cambiar los umbrales ni la versión del protocolo**:
+
+- La congelación hashea contenido canónico LF: un checkout Windows con CRLF ya
+  no invalida los hashes.
+- Alineación: se refinan también los lags negativos; si ninguna refinación
+  tiene una ventana con energía, `align` devuelve no disponible en vez de
+  elegir un lag.
+- La media de las ventanas de correlación se calcula una vez (antes era O(n²)).
+- Remuestreo con FIR windowed-sinc: un tono de 12 kHz que baja de 48 a 32 kHz
+  ya no deja una imagen de 4 kHz que el balance espectral contara como
+  contenido.
+- El tope de decodificación se aplica antes de reservar toda la grabación, en
+  WAV y en ffmpeg; un payload PCM truncado es `DecodeError`.
+- El ratio de duración solo actúa fuera de la banda de padding de 0.35 s.
+- `measure` escribe JSONL de una línea también cuando la salida es stdout.
+
+El manifiesto se regenera con `freeze --write` en la misma fecha.
 
 ## Aceptación sintética
 

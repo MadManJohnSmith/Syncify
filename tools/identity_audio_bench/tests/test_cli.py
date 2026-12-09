@@ -57,6 +57,19 @@ class CliTests(unittest.TestCase):
             record = json.loads(output.read_text(encoding="utf-8").strip())
             self.assertEqual(record["decision"]["verdict"], "N")
 
+    def test_measure_stdout_is_a_single_jsonl_record(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            base = synth.write_wav(root / "a.wav", synth.tone(0.3))
+            copy = synth.write_wav(root / "b.wav", synth.tone(0.3))
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                code = cli.main(["measure", str(base), str(copy)])
+        self.assertEqual(code, 0)
+        lines = output.getvalue().splitlines()
+        self.assertEqual(len(lines), 1, "stdout debe ser JSONL: un objeto por línea")
+        self.assertIn("pair_id", json.loads(lines[0]))
+
     def test_freeze_check_passes(self):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(cli.main(["freeze", "--check"]), 0)
