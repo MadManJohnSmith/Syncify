@@ -55,6 +55,7 @@ class Decision:
     latency_ms: int
     cost: float | None
     billing: str | None
+    model: str | None = None
 
 
 def decide(state, questions: dict, model: str = MODEL, timeout: float = 30.0) -> Decision:
@@ -83,9 +84,12 @@ def decide(state, questions: dict, model: str = MODEL, timeout: float = 30.0) ->
         answers = data["answers"]
     except (ValueError, KeyError, TypeError):
         raise JevUnavailable("respuesta ilegible") from None
+    if not isinstance(answers, dict):
+        raise JevUnavailable("respuesta ilegible: answers no es un objeto")
     usage = data.get("usage") or {}
     return Decision(answers=answers, latency_ms=latency, cost=usage.get("cost"),
-                    billing=(usage.get("opencode") or {}).get("billing_source"))
+                    billing=(usage.get("opencode") or {}).get("billing_source"),
+                    model=data.get("model"))
 
 
 def choice(answer: dict, allowed: set[str], min_confidence: float = 0.5) -> str | None:
