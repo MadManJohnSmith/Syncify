@@ -13,7 +13,8 @@
 //! 3. **Resolución de token**: sin pool, orden de la cuenta activa (id DESC,
 //!    solo Qobuz) y un id explícito que no es Qobuz.
 //! 4. **Entrega MP3 (format_id=5)**: promueve el fichero `.mp3` sin etiquetado
-//!    FLAC y devuelve los metadatos del catálogo.
+//!    FLAC, devuelve los metadatos del catálogo y, si `/track/get` no publica
+//!    `isrc`, hereda el de `DownloadRequest` (#664 punto 4).
 //!
 //! La ruta feliz FLAC ya está anclada en `qobuz_delivery_happy_path_test.rs` y
 //! la resolución de token por estados en
@@ -21,6 +22,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use sqlx::sqlite::SqlitePool;
 use syncify_tauri_lib::crypto;
@@ -37,24 +39,39 @@ use tokio_util::sync::CancellationToken;
 // ============================================================
 
 /// `SYNCIFY_QOBUZ_API_BASE` es global al proceso: los tests que la fijan se
-/// serializan con este candado y la limpian al salir, incluso si fallan.
+/// serializan con este candado y restauran el valor previo al salir, incluso si
+/// fallan.
 fn env_lock() -> &'static tokio::sync::Mutex<()> {
     static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
-struct EnvGuard;
+/// Guard único del entorno: `Drop` corre antes de soltar el mutex, así que
+/// ningún otro test del proceso puede observar la variable restaurada a medias.
+struct ApiBaseGuard {
+    previous: Option<std::ffi::OsString>,
+    // Campo declarado después de `previous`, pero `Drop` se ejecuta antes de
+    // que se suelten los campos: la restauración ocurre con el lock tomado.
+    _permit: tokio::sync::MutexGuard<'static, ()>,
+}
 
-impl Drop for EnvGuard {
+impl Drop for ApiBaseGuard {
     fn drop(&mut self) {
-        std::env::remove_var(QOBUZ_API_BASE_ENV);
+        match self.previous.take() {
+            Some(previous) => std::env::set_var(QOBUZ_API_BASE_ENV, previous),
+            None => std::env::remove_var(QOBUZ_API_BASE_ENV),
+        }
     }
 }
 
-async fn lock_api_base(base: &str) -> (tokio::sync::MutexGuard<'static, ()>, EnvGuard) {
-    let guard = env_lock().lock().await;
+async fn lock_api_base(base: &str) -> ApiBaseGuard {
+    let permit = env_lock().lock().await;
+    let previous = std::env::var_os(QOBUZ_API_BASE_ENV);
     std::env::set_var(QOBUZ_API_BASE_ENV, base);
-    (guard, EnvGuard)
+    ApiBaseGuard {
+        previous,
+        _permit: permit,
+    }
 }
 
 // ============================================================
@@ -99,7 +116,7 @@ async fn serve_one(mut socket: TcpStream, responder: Responder, requests: Arc<Mu
         _ => "Error",
     };
     let retry_after = if status == 429 {
-        "Retry-After: 0\r\n"
+        "Retry-After: 1\r\n"
     } else {
         ""
     };
@@ -386,13 +403,25 @@ async fn staging_429_honors_retry_after_and_recovers() {
     let dir = TempDir::new().unwrap();
     let staging = dir.path().join("item.part");
 
+    let started = Instant::now();
     let bytes = QobuzDownloader::new()
         .download_to_staging(&format!("{}/stream", server.base), &staging, "item-429")
         .await
         .expect("tras el 429 llega el 200");
+    let elapsed = started.elapsed();
     assert_eq!(bytes, 7);
     assert_eq!(std::fs::read(&staging).unwrap(), b"PAYLOAD");
     assert_eq!(server.targets().len(), 2, "429 + reintento");
+    // El header manda sobre el backoff: sin él la taxonomía dormiría 30 s y
+    // fallaría la cota superior; sin dormir nada, la inferior.
+    assert!(
+        elapsed >= Duration::from_millis(900),
+        "Retry-After: 1 debe esperar ~1 s, no {elapsed:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "Retry-After: 1 no debe caer al default de 30 s; tardó {elapsed:?}"
+    );
 }
 
 #[tokio::test]
@@ -667,20 +696,115 @@ async fn mp3_delivery_promotes_without_flac_tagging_and_reports_catalog_metadata
     assert_eq!(result.isrc.as_deref(), Some(ISRC));
     assert_eq!(result.service, "qobuz");
 
-    // Sin `.part` huérfano en staging.
+    // Sin `.part` huérfano en staging. El directorio debe existir: un
+    // `read_dir` fallido no puede pasar por "sin huérfanos".
     let staging = output_dir.path().join(".staging");
+    assert!(
+        staging.is_dir(),
+        "el camino de descarga debe crear .staging: {}",
+        staging.display()
+    );
     let orphans: Vec<String> = std::fs::read_dir(&staging)
-        .map(|entries| {
-            entries
-                .filter_map(|entry| entry.ok())
-                .map(|entry| entry.file_name().to_string_lossy().to_string())
-                .filter(|name| name.ends_with(".part"))
-                .collect()
-        })
-        .unwrap_or_default();
+        .expect("leer .staging")
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().to_string())
+        .filter(|name| name.ends_with(".part"))
+        .collect();
     assert!(orphans.is_empty(), "sin .part huérfano: {orphans:?}");
 
-    // El proveedor vio la calidad MP3 pedida y el stream una sola vez.
+    // El proveedor vio la calidad MP3 pedida y una sola llamada a getFileUrl.
     let formats = requested_format_ids(&server.targets());
     assert_eq!(formats, ["5"]);
+}
+
+/// #664 punto 4: `/track/get` puede no publicar `isrc`; la entrega hereda
+/// entonces el de `DownloadRequest`. Es el comportamiento actual (una
+/// tautología potencial al verificar identidad) y se fija aquí tal cual para
+/// que un cambio futuro lo altere a propósito, no por accidente.
+#[tokio::test]
+async fn delivery_falls_back_to_request_isrc_when_track_has_none() {
+    // Distinto del ISRC del fixture de BD para probar de dónde sale.
+    const REQUEST_ISRC: &str = "USAAA3000009";
+
+    let _ = crypto::init_crypto([42u8; 32]);
+    let mp3 = synthetic_mp3();
+    let served = Arc::new(mp3.clone());
+    let base_holder: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+    let base_for_responder = base_holder.clone();
+    let served_for_responder = served.clone();
+
+    let server = spawn_server(Arc::new(move |target| {
+        let path = target.split('?').next().unwrap_or(target);
+        match path {
+            // Sin `isrc`: el payload del proveedor no lo publica.
+            "/track/get" => (
+                200,
+                "application/json",
+                json_body(serde_json::json!({
+                    "id": TRACK_ID,
+                    "title": TITLE,
+                    "duration": 1,
+                    "track_number": 1,
+                    "media_number": 1,
+                    "performer": { "name": ARTIST },
+                })),
+            ),
+            "/track/getFileUrl" => (
+                200,
+                "application/json",
+                json_body(serde_json::json!({
+                    "url": format!("{}/stream/track.mp3", base_for_responder.lock().unwrap()),
+                    "mime_type": "audio/mpeg"
+                })),
+            ),
+            "/stream/track.mp3" => (200, "audio/mpeg", served_for_responder.to_vec()),
+            other => (
+                404,
+                "application/json",
+                json_body(serde_json::json!({ "error": format!("unexpected {other}") })),
+            ),
+        }
+    }))
+    .await;
+    *base_holder.lock().unwrap() = server.base.clone();
+    let _env = lock_api_base(&server.base).await;
+
+    let pool = migrated_pool().await;
+    let (_account_id, queue_id) = seed_mp3_queue(&pool).await;
+    let output_dir = TempDir::new().expect("output dir");
+
+    let request = DownloadRequest {
+        item_id: queue_id.to_string(),
+        queue_id: Some(queue_id),
+        service_name: Some("qobuz".to_string()),
+        service_track_id: Some(TRACK_ID.to_string()),
+        track_name: TITLE.to_string(),
+        artist_name: ARTIST.to_string(),
+        album_name: ALBUM.to_string(),
+        duration_ms: 1000,
+        track_number: 1,
+        disc_number: 1,
+        total_tracks: 1,
+        output_dir: output_dir.path().to_string_lossy().to_string(),
+        quality: "HIGH".to_string(),
+        allow_fallback: false,
+        isrc: Some(REQUEST_ISRC.to_string()),
+        ..Default::default()
+    };
+
+    let result = QobuzDownloader::new()
+        .download_track(&request, Some(&pool), None)
+        .await
+        .expect("la entrega MP3 completa contra el proveedor simulado");
+
+    assert_eq!(
+        result.isrc.as_deref(),
+        Some(REQUEST_ISRC),
+        "sin isrc en /track/get, el resultado usa el de la petición"
+    );
+    assert_ne!(
+        result.isrc.as_deref(),
+        Some(ISRC),
+        "el ISRC del fixture de BD no se cuela en el resultado"
+    );
 }
