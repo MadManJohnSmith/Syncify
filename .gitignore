@@ -137,3 +137,7 @@ src-tauri/.staging/
 tools/identity_audio_bench/*.jsonl
 tools/identity_audio_bench/out/
 tools/identity_audio_bench/blind/
+
+# Salidas del banco DT-M de identidad: resultados locales, nunca versionados.
+tools/jev_identity_bench/out/
+tools/jev_identity_bench/*.jsonl
