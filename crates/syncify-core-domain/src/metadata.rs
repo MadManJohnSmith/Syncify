@@ -348,6 +348,10 @@ pub struct TidalAlbum {
     pub number_of_volumes: Option<u32>,
     pub copyright: Option<String>,
     pub upc: Option<String>,
+    /// Record label as returned by Tidal's album resource. The track payload
+    /// may omit it; the album endpoint carries it.
+    #[serde(default)]
+    pub label: Option<String>,
     #[serde(rename = "type", default)]
     pub album_type: Option<String>,
     /// Track listing shipped with the album payload. Needed for album-level
