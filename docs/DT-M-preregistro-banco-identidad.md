@@ -45,6 +45,11 @@ Nota de revisión (2026-12-09, posterior a la corrida real del 2026-12-08): la
 corrida usó la lista cerrada de `pairs.py`; este documento se alinea a ella. No
 incluye «single version» porque el código lo trata como un caso de misma toma
 (una versión single acortada de la misma toma), no como palabra de variante.
+También se aclara el texto de `duration_v1`: una versión single acortada de la
+misma toma puede contar como misma si el título no trae palabra de variante,
+mientras que `edit` sigue siendo señal de otra toma. Ese cambio de wording
+cambia su `question_hash`; los resultados locales de la corrida reportada
+conservan el hash con el que se midió.
 
 La política del propietario va en las instrucciones de la pregunta, no en el
 estado. El estado es evidencia, no instrucciones.
