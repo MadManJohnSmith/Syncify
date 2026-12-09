@@ -4000,6 +4000,308 @@ mod tests {
         assert_ne!(mono[0].compilation, Some(true));
     }
 
+    /// A disc-local count wins over the release-wide one, but zero means
+    /// "unknown", not "this disc has no tracks": it falls back instead.
+    #[test]
+    fn effective_totals_prefer_the_disc_values_and_treat_zero_as_unknown() {
+        let local = FlacMetadata {
+            track_total: 9,
+            disc_track_total: Some(1),
+            disc_total: 3,
+            total_discs: Some(5),
+            ..Default::default()
+        };
+        assert_eq!(
+            (local.effective_track_total(), local.effective_disc_total()),
+            (1, 5)
+        );
+
+        let zero_local = FlacMetadata {
+            track_total: 9,
+            disc_track_total: Some(0),
+            disc_total: 3,
+            total_discs: Some(0),
+            ..Default::default()
+        };
+        assert_eq!(
+            (
+                zero_local.effective_track_total(),
+                zero_local.effective_disc_total()
+            ),
+            (9, 3)
+        );
+
+        let empty = FlacMetadata::default();
+        assert_eq!(
+            (empty.effective_track_total(), empty.effective_disc_total()),
+            (0, 0)
+        );
+    }
+
+    #[test]
+    fn resolve_flac_artists_dedupes_filters_and_splits() {
+        let provided: Vec<String> = ["A", "a", "Unknown", " B "].map(String::from).to_vec();
+        // Discrete list: trimmed, placeholders dropped, deduplicated without
+        // regard to case (first spelling wins); the primary artist is not added.
+        assert_eq!(
+            resolve_flac_artists("Primary", Some(&provided), &[]),
+            ["A", "B"]
+        );
+        // No list: the primary artist is split on ';' and its features extracted.
+        assert_eq!(
+            resolve_flac_artists("X; Y feat. Z", None, &[]),
+            ["X", "Y", "Z"]
+        );
+        // Featured artists from the title come after the primary artist.
+        assert_eq!(
+            resolve_flac_artists("Solo", None, &["Guest".to_string()]),
+            ["Solo", "Guest"]
+        );
+        assert!(resolve_flac_artists("Unknown", None, &[]).is_empty());
+    }
+
+    /// Compilation: the first real album artist found on the tracks becomes the
+    /// compilation artist of every track whose album artist is a placeholder,
+    /// missing, or just repeats its own artist. Mono-artist: an album artist
+    /// already set is kept.
+    #[test]
+    fn unify_album_compilation_metadata_spreads_the_shared_album_artist() {
+        let mut compilation = vec![
+            FlacMetadata {
+                artist: "A".to_string(),
+                album_artist: Some("N/A".to_string()),
+                ..Default::default()
+            },
+            FlacMetadata {
+                artist: "B".to_string(),
+                album_artist: Some("Label Mix".to_string()),
+                ..Default::default()
+            },
+            FlacMetadata {
+                artist: "C".to_string(),
+                album_artist: Some("C".to_string()),
+                ..Default::default()
+            },
+            FlacMetadata {
+                artist: "D".to_string(),
+                ..Default::default()
+            },
+        ];
+        unify_album_compilation_metadata(&mut compilation, None);
+        for t in &compilation {
+            assert_eq!(t.album_artist.as_deref(), Some("Label Mix"), "{}", t.artist);
+            assert_eq!(t.compilation, Some(true), "{}", t.artist);
+        }
+
+        let mut mono = vec![FlacMetadata {
+            artist: "Solo".to_string(),
+            album_artist: Some("Solo & Friends".to_string()),
+            ..Default::default()
+        }];
+        unify_album_compilation_metadata(&mut mono, None);
+        assert_eq!(mono[0].album_artist.as_deref(), Some("Solo & Friends"));
+    }
+
+    /// Vorbis comments the writer does not manage survive a retag by default and
+    /// are stripped when `preserve_custom_tags` is off; the managed set is
+    /// written either way.
+    #[test]
+    fn custom_vorbis_comments_survive_only_when_preserved() {
+        for preserve_custom_tags in [true, false] {
+            let temp_file = create_test_flac_file();
+            let mut tag = metaflac::Tag::read_from_path(&temp_file.path).unwrap();
+            tag.vorbis_comments_mut().set("MY_RATING", vec!["5"]);
+            tag.write_to_path(&temp_file.path).unwrap();
+
+            let meta = FlacMetadata {
+                title: "Track".to_string(),
+                artist: "Artist".to_string(),
+                album: "Album".to_string(),
+                ..Default::default()
+            };
+            let options = TagWriteOptions {
+                preserve_custom_tags,
+            };
+            apply_flac_tags_with_options(&temp_file.path, &meta, &options).unwrap();
+
+            let tag = metaflac::Tag::read_from_path(&temp_file.path).unwrap();
+            let comments = tag.vorbis_comments().expect("vorbis comments");
+            assert_eq!(
+                comments.get("MY_RATING").is_some(),
+                preserve_custom_tags,
+                "preserve_custom_tags = {preserve_custom_tags}"
+            );
+            assert_eq!(comments.get("TITLE"), Some(&vec!["Track".to_string()]));
+        }
+    }
+
+    /// Values of one Vorbis comment key, as a reader of the file sees them.
+    fn vorbis_values(path: &Path, key: &str) -> Option<Vec<String>> {
+        let tag = metaflac::Tag::read_from_path(path).unwrap();
+        tag.vorbis_comments().and_then(|c| c.get(key).cloned())
+    }
+
+    /// Every non-blank text field lands under its Vorbis keys: titles lose the
+    /// featured credit (which joins the artists), list fields are split and
+    /// normalised by the genre fusion, and the rest is written verbatim.
+    #[test]
+    fn provided_text_fields_are_written_under_their_vorbis_keys() {
+        let temp_file = create_test_flac_file();
+        let meta = FlacMetadata {
+            title: "Song (feat. Guest)".to_string(),
+            artist: "Lead".to_string(),
+            artists: Some(vec!["Lead".to_string(), "Second".to_string()]),
+            genre: Some("electronic; techno".to_string()),
+            style: Some("dream pop; shoegaze".to_string()),
+            mood: Some("dreamy; nocturnal".to_string()),
+            tags: Some("indie; synthwave".to_string()),
+            artist_tags: Some(vec!["ambient".to_string()]),
+            disc_subtitle: Some("Side B".to_string()),
+            release_year: Some("1999".to_string()),
+            release_date: Some("1999-03-01".to_string()),
+            initial_key: Some("8A".to_string()),
+            replaygain_track_gain: Some("-7.20 dB".to_string()),
+            replaygain_track_peak: Some("0.988".to_string()),
+            replaygain_album_gain: Some("-6.90 dB".to_string()),
+            replaygain_album_peak: Some("0.999".to_string()),
+            replaygain_reference_loudness: Some("89.0 dB".to_string()),
+            r128_track_gain: Some("-512".to_string()),
+            comment: Some("From the vinyl".to_string()),
+            musicbrainz_albumartist_id: Some("aa-id".to_string()),
+            musicbrainz_release_group_id: Some("rg-id".to_string()),
+            musicbrainz_work_id: Some("work-id".to_string()),
+            ..Default::default()
+        };
+        apply_flac_tags(&temp_file.path, &meta).unwrap();
+
+        let expected: &[(&str, &[&str])] = &[
+            ("TITLE", &["Song"]),
+            ("ARTIST", &["Lead", "Second", "Guest"]),
+            ("GENRE", &["Electronic", "Techno"]),
+            ("STYLE", &["Dream Pop", "Shoegaze"]),
+            ("ALBUMSTYLE", &["Dream Pop", "Shoegaze"]),
+            ("TRACKSTYLE", &["Dream Pop", "Shoegaze"]),
+            ("MOOD", &["Dreamy", "Nocturnal"]),
+            ("ALBUMMOOD", &["Dreamy", "Nocturnal"]),
+            ("TRACKMOOD", &["Dreamy", "Nocturnal"]),
+            ("TAGS", &["Indie", "Synthwave"]),
+            ("ALBUMTAGS", &["Indie", "Synthwave"]),
+            ("ARTISTS_TAGS", &["Ambient"]),
+            ("DISCSUBTITLE", &["Side B"]),
+            ("YEAR", &["1999"]),
+            ("RELEASEDATE", &["1999-03-01"]),
+            ("KEY", &["8A"]),
+            ("INITIALKEY", &["8A"]),
+            ("REPLAYGAIN_TRACK_GAIN", &["-7.20 dB"]),
+            ("REPLAYGAIN_TRACK_PEAK", &["0.988"]),
+            ("REPLAYGAIN_ALBUM_GAIN", &["-6.90 dB"]),
+            ("REPLAYGAIN_ALBUM_PEAK", &["0.999"]),
+            ("REPLAYGAIN_REFERENCE_LOUDNESS", &["89.0 dB"]),
+            ("R128_TRACK_GAIN", &["-512"]),
+            ("COMMENT", &["From the vinyl"]),
+            ("MUSICBRAINZ_ALBUMARTISTID", &["aa-id"]),
+            ("MUSICBRAINZ_RELEASEGROUPID", &["rg-id"]),
+            ("MUSICBRAINZ_WORKID", &["work-id"]),
+        ];
+        for (key, values) in expected {
+            assert_eq!(
+                vorbis_values(&temp_file.path, key),
+                Some(values.iter().map(|v| v.to_string()).collect()),
+                "{key}"
+            );
+        }
+    }
+
+    /// Zero is "unknown" for every number, so nothing is written for it; a
+    /// release with more than one disc and no disc number is tagged as disc 1.
+    #[test]
+    fn zero_numbers_are_omitted_and_multidisc_defaults_to_disc_one() {
+        struct Case {
+            track_number: u32,
+            disc_number: u32,
+            disc_total: u32,
+            bpm: Option<u32>,
+            expected: [(&'static str, Option<&'static str>); 5],
+        }
+        let cases = [
+            Case {
+                track_number: 0,
+                disc_number: 0,
+                disc_total: 0,
+                bpm: Some(0),
+                expected: [
+                    ("TRACKNUMBER", None),
+                    ("TRACKTOTAL", None),
+                    ("DISCNUMBER", None),
+                    ("DISCTOTAL", None),
+                    ("BPM", None),
+                ],
+            },
+            Case {
+                track_number: 0,
+                disc_number: 0,
+                disc_total: 1,
+                bpm: None,
+                expected: [
+                    ("TRACKNUMBER", None),
+                    ("TRACKTOTAL", None),
+                    ("DISCNUMBER", None),
+                    ("DISCTOTAL", Some("1")),
+                    ("BPM", None),
+                ],
+            },
+            Case {
+                track_number: 0,
+                disc_number: 0,
+                disc_total: 2,
+                bpm: None,
+                expected: [
+                    ("TRACKNUMBER", None),
+                    ("TRACKTOTAL", None),
+                    ("DISCNUMBER", Some("1")),
+                    ("DISCTOTAL", Some("2")),
+                    ("BPM", None),
+                ],
+            },
+            Case {
+                track_number: 3,
+                disc_number: 2,
+                disc_total: 2,
+                bpm: Some(128),
+                expected: [
+                    ("TRACKNUMBER", Some("3")),
+                    ("TRACKTOTAL", None),
+                    ("DISCNUMBER", Some("2")),
+                    ("DISCTOTAL", Some("2")),
+                    ("BPM", Some("128")),
+                ],
+            },
+        ];
+        for case in cases {
+            let temp_file = create_test_flac_file();
+            let meta = FlacMetadata {
+                title: "Track".to_string(),
+                track_number: case.track_number,
+                disc_number: case.disc_number,
+                disc_total: case.disc_total,
+                bpm: case.bpm,
+                ..Default::default()
+            };
+            apply_flac_tags(&temp_file.path, &meta).unwrap();
+            for (key, expected) in case.expected {
+                assert_eq!(
+                    vorbis_values(&temp_file.path, key),
+                    expected.map(|v| vec![v.to_string()]),
+                    "{key} for track {} disc {}/{} bpm {:?}",
+                    case.track_number,
+                    case.disc_number,
+                    case.disc_total,
+                    case.bpm
+                );
+            }
+        }
+    }
+
     #[test]
     fn test_read_flac_metadata_roundtrip() {
         let temp_file = create_test_flac_file();
