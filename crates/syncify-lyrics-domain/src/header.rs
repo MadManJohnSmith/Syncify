@@ -893,4 +893,17 @@ mod mutation_regressions {
         assert_eq!(strip_lyrics_header("[ti:S]\nLyric"), "Lyric");
         assert_eq!(strip_lyrics_header("[ti:S]\n"), "");
     }
+
+    #[test]
+    fn disabled_id_tag_rule_reports_the_kept_tag_as_ambiguous() {
+        let opts = HeaderCleanOptions {
+            remove_lrc_id_tags: false,
+            ..HeaderCleanOptions::default()
+        };
+        let report = clean_lyrics_header("[ti:Song]\nlyric", &opts);
+        assert_eq!(report.cleaned, "[ti:Song]\nlyric");
+        assert_eq!(report.ambiguous.len(), 1);
+        assert_eq!(report.ambiguous[0].rule_id, "id_tag_rule_disabled");
+        assert_eq!(report.ambiguous[0].text, "[ti:Song]");
+    }
 }
