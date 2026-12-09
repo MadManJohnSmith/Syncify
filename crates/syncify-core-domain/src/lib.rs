@@ -29,9 +29,6 @@ pub mod quality;
 pub mod repair;
 pub mod version_derivation;
 
-#[cfg(test)]
-mod hostile_input;
-
 pub use account_failure::{
     AccountDisposition, AccountFailure, BACKOFF_BASE_SECS, BACKOFF_MAX_SECS,
 };
@@ -87,3 +84,8 @@ pub use repair::{
 pub use version_derivation::{
     derive_track_version, DerivedVersionInfo, VersionConfidence, VersionDerivationInput,
 };
+
+// Declared at the END of the file so the test-support module does not shift the
+// line numbers cited by `docs/auditoria/` and existing tests.
+#[cfg(test)]
+mod hostile_input;

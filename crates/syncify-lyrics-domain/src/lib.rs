@@ -6,9 +6,6 @@
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod fixtures;
 
-#[cfg(test)]
-mod hostile_input;
-
 use serde::{Deserialize, Serialize};
 
 /// Explicit Resolution Status
@@ -1091,3 +1088,8 @@ mod hostile_input_tests {
         }
     }
 }
+
+// Declared at the END of the file so the test-support module does not shift the
+// line numbers cited by `docs/auditoria/` and existing tests.
+#[cfg(test)]
+mod hostile_input;

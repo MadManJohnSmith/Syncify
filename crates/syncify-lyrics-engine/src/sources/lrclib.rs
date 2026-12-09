@@ -287,12 +287,10 @@ mod hostile_json_tests {
 
     #[test]
     fn deserialization_is_total() {
-        let deeply_nested = "[".repeat(256);
         for raw in HOSTILE
             .iter()
             .map(|s| (*s).to_string())
             .chain(generated_documents(256, 48))
-            .chain(std::iter::once(deeply_nested))
         {
             match serde_json::from_str::<LRCLibResponse>(&raw) {
                 Ok(parsed) => {
@@ -307,6 +305,26 @@ mod hostile_json_tests {
                 Err(err) => assert!(!err.to_string().is_empty()),
             }
         }
+    }
+
+    #[test]
+    fn deeply_nested_document_hits_the_recursion_limit() {
+        // A balanced 256-level array is valid JSON, unlike `"[".repeat(256)`: the
+        // typed `LRCLibResponse` parse cannot reject it on the first field, so the
+        // generic `Value` parse is what reaches serde_json's recursion guard.
+        let deep = format!("{}{}", "[".repeat(256), "]".repeat(256));
+        let err = serde_json::from_str::<serde_json::Value>(&deep)
+            .expect_err("256 nesting levels must exceed the recursion limit");
+        assert!(
+            err.to_string().contains("recursion"),
+            "unexpected error: {err}"
+        );
+
+        // Shallow control: a balanced document under the limit still deserializes.
+        let shallow = format!("{}{}", "[".repeat(64), "]".repeat(64));
+        let value = serde_json::from_str::<serde_json::Value>(&shallow)
+            .expect("64 nesting levels are valid JSON");
+        assert!(value.is_array());
     }
 
     #[test]
