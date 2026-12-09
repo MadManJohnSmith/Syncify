@@ -1006,7 +1006,19 @@ impl DownloadWorker {
             // rechazaría la entrega que el propio techo pidió (p. ej. un FLAC
             // 16-bit con petición Hi-Res bajo techo lossless). Sin recorte manda
             // la petición original.
-            let dispatched = self.dispatched_quality_for_queue(queue_id).await;
+            // #657: el intento actual manda. `quality_decision` se evaluó con la
+            // etiqueta que este intento despachó (la recortada por el techo);
+            // preferirla evita que un `effective_quality` viejo de la fila
+            // gobierne el gate (p. ej. tras un retry con otro techo). Sin
+            // decisión (proveedor sin reconciliación) se cae a la fila.
+            let dispatched = match res
+                .quality_decision
+                .as_ref()
+                .map(|qd| qd.requested_quality.clone())
+            {
+                Some(current) => Some(current),
+                None => self.dispatched_quality_for_queue(queue_id).await,
+            };
             let reference = match dispatched {
                 Some(dispatched)
                     if syncify_core_domain::quality::QualityPolicy::is_quality_inferior(
