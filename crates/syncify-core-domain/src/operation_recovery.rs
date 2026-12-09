@@ -329,4 +329,35 @@ mod tests {
         }
         assert_eq!(OperationPhase::from_str("rewind"), None);
     }
+
+    #[test]
+    fn test_operation_status_wire_names_round_trip() {
+        let statuses = [
+            (OperationStatus::Planned, "planned"),
+            (OperationStatus::Started, "started"),
+            (OperationStatus::Checkpointed, "checkpointed"),
+            (OperationStatus::Persisting, "persisting"),
+            (OperationStatus::Committed, "committed"),
+            (OperationStatus::RolledBack, "rolled_back"),
+            (OperationStatus::Interrupted, "interrupted"),
+            (OperationStatus::Recovering, "recovering"),
+            (OperationStatus::Recovered, "recovered"),
+            (OperationStatus::FailedTerminal, "failed_terminal"),
+            (OperationStatus::Cancelled, "cancelled"),
+        ];
+        for (status, wire) in statuses {
+            assert_eq!(status.as_str(), wire);
+            assert_eq!(OperationStatus::from_str(wire), Some(status));
+            // El journal guarda `as_str()` y serde escribe el mismo nombre.
+            assert_eq!(
+                serde_json::to_string(&status).expect("json"),
+                format!("\"{wire}\"")
+            );
+        }
+        assert_eq!(
+            OperationStatus::from_str("COMMITTED"),
+            Some(OperationStatus::Committed)
+        );
+        assert_eq!(OperationStatus::from_str("paused"), None);
+    }
 }
