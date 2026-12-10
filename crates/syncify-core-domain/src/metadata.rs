@@ -1359,8 +1359,12 @@ fn finalize_cleaned_title(title: &str) -> String {
     let collapsed = title.split_whitespace().collect::<Vec<_>>().join(" ");
 
     let mut result = collapsed.trim();
-    while result.ends_with(" -") || result.ends_with(" –") || result.ends_with(" —") {
-        result = result[..result.len() - 2].trim();
+    while let Some(stripped) = result
+        .strip_suffix(" -")
+        .or_else(|| result.strip_suffix(" –"))
+        .or_else(|| result.strip_suffix(" —"))
+    {
+        result = stripped.trim();
     }
 
     clean_empty_parentheticals(result)
@@ -1900,10 +1904,46 @@ pub fn parse_credit_role_and_name(raw: &str, default_role: &str) -> (String, Str
     }
 }
 
+/// Parses Qobuz's name-first credit list (`"Name, Role, Role - Name, Role"`).
+///
+/// Qobuz serializes `performers` in that shape (`scripts/services/qobuz_service.py`),
+/// with `" - "` separating people and commas separating a person from their
+/// roles. Returns `None` for any other shape so the generic splitter handles it.
+fn parse_qobuz_credit_list(raw: &str, default_role: &str) -> Option<Vec<(String, String)>> {
+    let segments: Vec<&str> = raw.split(" - ").collect();
+    if segments.len() < 2 {
+        return None;
+    }
+
+    let mut parsed = Vec::with_capacity(segments.len());
+    for segment in segments {
+        let mut fields = segment.split(',').map(str::trim);
+        let name = fields.next().unwrap_or("");
+        let roles: Vec<&str> = fields.filter(|field| !field.is_empty()).collect();
+        // Role-first lists also contain " - " ("Guitar - Juan Perez, Choir
+        // - Coro de Praga"); their first field is the role, not a person.
+        if name.is_empty() || roles.is_empty() || is_technical_role(name) {
+            return None;
+        }
+
+        let clean_name = sanitize_artist_name(&name.replace("__COMMA_SPACE__", ", "));
+        if clean_name.is_empty() || matches!(clean_name.as_str(), "???" | "null" | "None") {
+            continue;
+        }
+        parsed.push((
+            clean_name,
+            clean_credit_role_helper(&roles.join(", "), default_role),
+        ));
+    }
+
+    Some(parsed)
+}
+
 /// Splits a raw credit string into individual entries, extracting their roles and clean names.
 ///
-/// Handles multi-entry lists delimited by commas, semicolons, slashes, or entry-separating newlines,
-/// as well as serialized JSON performer objects.
+/// Handles multi-entry lists delimited by commas, semicolons, or entry-separating
+/// newlines, Qobuz's name-first `"Name, Role - …"` lists, and serialized JSON
+/// performer objects.
 pub fn parse_credits_string(raw: &str, default_role: &str) -> Vec<(String, String)> {
     let trimmed_raw = raw.trim();
     if trimmed_raw.is_empty() {
@@ -1948,7 +1988,12 @@ pub fn parse_credits_string(raw: &str, default_role: &str) -> Vec<(String, Strin
         .replace("Tyler, the Creator", "Tyler__COMMA_SPACE__The Creator")
         .replace("Tyler,THE CREATOR", "Tyler__COMMA_SPACE__The Creator");
 
-    // Split on commas, semicolons, slashes, or newlines that are NOT followed by "- " or ":"
+    // Qobuz sends "Name, Role - Name, Role": split people before roles.
+    if let Some(qobuz_credits) = parse_qobuz_credit_list(&protected, default_role) {
+        return qobuz_credits;
+    }
+
+    // Split on commas, semicolons, or newlines that are NOT followed by "- " or ":"
     let mut current = String::new();
     let chars: Vec<char> = protected.chars().collect();
     let len = chars.len();
@@ -1956,7 +2001,7 @@ pub fn parse_credits_string(raw: &str, default_role: &str) -> Vec<(String, Strin
 
     while i < len {
         let c = chars[i];
-        if c == ',' || c == ';' || c == '/' {
+        if c == ',' || c == ';' {
             if !current.trim().is_empty() {
                 entries.push(current.trim().to_string());
                 current.clear();
@@ -3452,6 +3497,64 @@ mod tests {
             parse_credits_string(json, "performer"),
             vec![("Brian May".to_string(), "guitar".to_string())]
         );
+    }
+
+    /// #714: Qobuz serializa `performers` como "Nombre, Rol - Nombre, Rol".
+    /// Trocear por comas antes que por " - " convierte cada rol en artista y
+    /// desplaza el rol a la persona anterior; un "/" en el nombre no separa.
+    #[test]
+    fn parse_credits_string_keeps_qobuz_name_first_roles_with_their_names() {
+        let pair = |name: &str, role: &str| (name.to_string(), role.to_string());
+
+        let parsed = parse_credits_string(
+            "Michael Jackson, Vocal - Vincent Price, Speaker",
+            "performer",
+        );
+        assert_eq!(
+            parsed,
+            vec![
+                pair("Michael Jackson", "Vocal"),
+                pair("Vincent Price", "Speaker")
+            ],
+            "roles must not become artists and must stay with their person"
+        );
+
+        let parsed = parse_credits_string(
+            "Michael Jackson, MainArtist, Composer, Lyricist - Quincy Jones, Producer",
+            "performer",
+        );
+        assert_eq!(
+            parsed,
+            vec![
+                pair("Michael Jackson", "MainArtist, Composer, Lyricist"),
+                pair("Quincy Jones", "Producer")
+            ]
+        );
+
+        assert_eq!(
+            parse_credits_string("AC/DC", "performer"),
+            vec![pair("AC/DC", "performer")],
+            "a '/' inside an artist name is not a list separator"
+        );
+    }
+}
+
+/// Regresión #715: `finalize_cleaned_title` recortaba `len() - 2` bytes para
+/// quitar " -", pero " –" y " —" ocupan 4, así que el índice caía dentro de
+/// la raya y el slice entraba en pánico.
+#[cfg(test)]
+mod issue_715_remaster_dash_tests {
+    use super::*;
+
+    #[test]
+    fn trailing_en_and_em_dashes_are_removed_without_panicking() {
+        for title in ["Song – (Remastered)", "Song — (Remastered)", "Song –"] {
+            assert_eq!(
+                strip_redundant_remaster(title, "Album (Remastered)"),
+                "Song",
+                "{title:?}"
+            );
+        }
     }
 }
 
