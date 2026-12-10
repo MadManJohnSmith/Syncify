@@ -9,3 +9,6 @@ description = "Convierte FLAC-en-ISOBMFF fragmentado (manifiestos DASH de Tidal)
 # (mkv, adpcm…) para no engordar el árbol de dependencias.
 symphonia = { version = "0.5.5", default-features = false, features = ["flac", "isomp4"] }
 thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"

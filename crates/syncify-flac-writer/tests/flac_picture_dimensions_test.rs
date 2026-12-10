@@ -152,6 +152,42 @@ fn create_synthetic_vp8l_lossless(width: u32, height: u32) -> Vec<u8> {
     data
 }
 
+/// Inserts an unknown `ICCP` chunk (plus its RIFF pad byte) right after the
+/// `WEBP` fourcc and fixes the RIFF size.
+fn with_leading_chunk(webp: &[u8], payload: &[u8]) -> Vec<u8> {
+    let mut data = webp[..12].to_vec();
+    data.extend_from_slice(b"ICCP");
+    data.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    data.extend_from_slice(payload);
+    if payload.len() % 2 == 1 {
+        data.push(0);
+    }
+    data.extend_from_slice(&webp[12..]);
+    let riff_len = (data.len() - 8) as u32;
+    data[4..8].copy_from_slice(&riff_len.to_le_bytes());
+    data
+}
+
+/// A WebP whose only chunk declares `declared_len` bytes but whose file ends
+/// after `payload`.
+fn truncated_webp(fourcc: &[u8; 4], declared_len: u32, payload: &[u8]) -> Vec<u8> {
+    let mut data = b"RIFF".to_vec();
+    data.extend_from_slice(&(12 + payload.len() as u32).to_le_bytes());
+    data.extend_from_slice(b"WEBP");
+    data.extend_from_slice(fourcc);
+    data.extend_from_slice(&declared_len.to_le_bytes());
+    data.extend_from_slice(payload);
+    data
+}
+
+/// Puts `bytes` between the SOI marker and the first segment of a JPEG.
+fn after_soi(jpeg: &[u8], bytes: &[u8]) -> Vec<u8> {
+    let mut data = jpeg[..2].to_vec();
+    data.extend_from_slice(bytes);
+    data.extend_from_slice(&jpeg[2..]);
+    data
+}
+
 fn create_synthetic_flac(path: &Path) {
     let mut flac_bytes = Vec::new();
     flac_bytes.extend_from_slice(b"fLaC");
@@ -217,6 +253,95 @@ fn test_extract_dimensions_fallbacks() {
         (0, 0)
     );
     assert_eq!(extract_image_dimensions(&[0xFF, 0xD8, 0xFF, 0xC0]), (0, 0));
+}
+
+#[test]
+fn test_extract_dimensions_webp_chunk_layout() {
+    let mut interframe = create_synthetic_vp8_lossy(300, 600);
+    interframe[20] |= 0x01; // frame tag: not a keyframe
+    let mut unsigned_vp8l = create_synthetic_vp8l_lossless(1000, 2000);
+    unsigned_vp8l[20] = 0x00; // no 0x2F signature
+                              // (case, payload, expected size): every byte of a size field counts, RIFF
+                              // chunks are padded to an even length, and a chunk that is not a keyframe,
+                              // has no signature or is cut short yields (0, 0) instead of a guess.
+    let cases = [
+        (
+            "24-bit VP8X canvas",
+            create_synthetic_animated_webp(70_000, 90_000, 1),
+            (70_000, 90_000),
+        ),
+        (
+            "VP8 height above one byte",
+            create_synthetic_vp8_lossy(300, 600),
+            (300, 600),
+        ),
+        (
+            "VP8L height in the fourth byte",
+            create_synthetic_vp8l_lossless(1000, 2000),
+            (1000, 2000),
+        ),
+        (
+            "odd-sized leading chunk",
+            with_leading_chunk(&create_synthetic_vp8l_lossless(1000, 2000), &[0xAB; 301]),
+            (1000, 2000),
+        ),
+        ("VP8 interframe", interframe, (0, 0)),
+        ("VP8L without signature", unsigned_vp8l, (0, 0)),
+        (
+            "truncated VP8X",
+            truncated_webp(b"VP8X", 10, &[0x02, 0, 0, 0]),
+            (0, 0),
+        ),
+        (
+            "truncated VP8",
+            truncated_webp(b"VP8 ", 10, &[0x00, 0x00, 0x00, 0x9D, 0x01, 0x2A]),
+            (0, 0),
+        ),
+        (
+            "truncated VP8L",
+            truncated_webp(b"VP8L", 5, &[0x2F, 0xE7]),
+            (0, 0),
+        ),
+        ("RIFF magic alone", b"RIFF".to_vec(), (0, 0)),
+    ];
+    for (case, bytes, expected) in cases {
+        assert_eq!(extract_image_dimensions(&bytes), expected, "{case}");
+    }
+}
+
+#[test]
+fn test_extract_dimensions_jpeg_scan_rules() {
+    let sof0 = create_synthetic_jpeg_sof0(640, 480);
+    // (case, payload, expected size): the scan skips what carries no length
+    // (stray bytes, RSTn and TEM markers, empty segments), stops at the start
+    // of scan, and a stream that ends mid-scan yields (0, 0) instead of a panic.
+    let cases = [
+        (
+            "stray byte before a marker",
+            after_soi(&sof0, &[0x00]),
+            (640, 480),
+        ),
+        (
+            "standalone RST0 and TEM markers",
+            after_soi(&sof0, &[0xFF, 0xD0, 0xFF, 0x01]),
+            (640, 480),
+        ),
+        (
+            "empty APP1 segment",
+            after_soi(&sof0, &[0xFF, 0xE1, 0x00, 0x02]),
+            (640, 480),
+        ),
+        (
+            "frame header after the start of scan",
+            after_soi(&sof0, &[0xFF, 0xDA, 0x00, 0x02]),
+            (0, 0),
+        ),
+        ("ends on stray bytes", vec![0xFF, 0xD8, 0x00, 0x00], (0, 0)),
+        ("ends on fill bytes", vec![0xFF, 0xD8, 0xFF, 0xFF], (0, 0)),
+    ];
+    for (case, bytes, expected) in cases {
+        assert_eq!(extract_image_dimensions(&bytes), expected, "{case}");
+    }
 }
 
 #[test]
