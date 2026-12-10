@@ -68,7 +68,7 @@ pub fn derive_track_version(input: &VersionDerivationInput) -> DerivedVersionInf
     // 2. Check for High Confidence: MusicBrainz recording / release disambiguation
     if let Some(ref mb_dis) = input.musicbrainz_disambiguation {
         let mb_clean = mb_dis.trim();
-        if !mb_clean.is_empty() {
+        if is_version_disambiguation(mb_clean) {
             let disambiguator = clean_disambiguator(mb_clean);
             let display_title = format_display_title(raw_title, &disambiguator);
             return DerivedVersionInfo {
@@ -82,8 +82,7 @@ pub fn derive_track_version(input: &VersionDerivationInput) -> DerivedVersionInf
     }
 
     // 3. Check for High Confidence: Explicit title version indicators (e.g. "(... Remix)", "[... Mix]")
-    if let Some(extracted) = extract_version_from_title(raw_title) {
-        let base_title = extract_base_title(raw_title);
+    if let Some((base_title, extracted)) = split_title_version(raw_title) {
         let disambiguator = clean_disambiguator(&extracted);
         let display_title = format_display_title(&base_title, &disambiguator);
         return DerivedVersionInfo {
@@ -143,6 +142,29 @@ pub fn derive_track_version(input: &VersionDerivationInput) -> DerivedVersionInf
     }
 }
 
+/// Un comentario de desambiguación de MusicBrainz es texto libre («live»,
+/// «2011 remaster»). Un MBID o los centinelas de búsqueda no lo son.
+fn is_version_disambiguation(value: &str) -> bool {
+    !value.is_empty()
+        && !value.eq_ignore_ascii_case("NOT_FOUND")
+        && !value.eq_ignore_ascii_case("MISMATCH")
+        && !is_uuid_like(value)
+}
+
+fn is_uuid_like(value: &str) -> bool {
+    const GROUPS: [usize; 5] = [8, 4, 4, 4, 12];
+    let mut parts = value.split('-');
+    for expected_len in GROUPS {
+        let Some(part) = parts.next() else {
+            return false;
+        };
+        if part.len() != expected_len || !part.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return false;
+        }
+    }
+    parts.next().is_none()
+}
+
 fn clean_disambiguator(raw: &str) -> String {
     let mut s = raw.trim();
     if ((s.starts_with('(') && s.ends_with(')')) || (s.starts_with('[') && s.ends_with(']')))
@@ -165,7 +187,8 @@ fn format_display_title(base_title: &str, disambiguator: &str) -> String {
     }
 }
 
-fn extract_version_from_title(title: &str) -> Option<String> {
+/// Parte el título en (base, versión) a partir del mismo tramo.
+fn split_title_version(title: &str) -> Option<(String, String)> {
     let keywords = [
         "remix",
         "mix",
@@ -183,59 +206,36 @@ fn extract_version_from_title(title: &str) -> Option<String> {
         "radio edit",
     ];
 
-    // Check parentheses (...)
-    if let Some(start) = title.rfind('(') {
-        if let Some(end) = title[start..].find(')') {
-            let inner = &title[start + 1..start + end];
-            let lower = inner.to_ascii_lowercase();
-            if keywords.iter().any(|k| lower.contains(k)) {
-                return Some(inner.trim().to_string());
+    let marked = |text: &str| {
+        let lower = text.to_ascii_lowercase();
+        keywords.iter().any(|k| lower.contains(k))
+    };
+
+    // Parentheses (...) first, then brackets [...]
+    for (open, close) in [('(', ')'), ('[', ']')] {
+        if let Some(start) = title.rfind(open) {
+            if let Some(end) = title[start..].find(close) {
+                let inner = &title[start + 1..start + end];
+                if marked(inner) {
+                    let before = title[..start].trim();
+                    let after = title[start + end + 1..].trim();
+                    let base = format!("{} {}", before, after).trim().to_string();
+                    return Some((base, inner.trim().to_string()));
+                }
             }
         }
     }
 
-    // Check brackets [...]
-    if let Some(start) = title.rfind('[') {
-        if let Some(end) = title[start..].find(']') {
-            let inner = &title[start + 1..start + end];
-            let lower = inner.to_ascii_lowercase();
-            if keywords.iter().any(|k| lower.contains(k)) {
-                return Some(inner.trim().to_string());
-            }
-        }
-    }
-
-    // Check hyphen suffix: "Title - Radio Edit"
+    // Hyphen suffix: "Title - Radio Edit"
     if let Some(dash_pos) = title.rfind(" - ") {
         let suffix = &title[dash_pos + 3..];
-        let lower = suffix.to_ascii_lowercase();
-        if keywords.iter().any(|k| lower.contains(k)) {
-            return Some(suffix.trim().to_string());
+        if marked(suffix) {
+            let base = title[..dash_pos].trim().to_string();
+            return Some((base, suffix.trim().to_string()));
         }
     }
 
     None
-}
-
-fn extract_base_title(title: &str) -> String {
-    if let Some(start) = title.rfind('(') {
-        if let Some(end) = title[start..].find(')') {
-            let before = title[..start].trim();
-            let after = title[start + end + 1..].trim();
-            return format!("{} {}", before, after).trim().to_string();
-        }
-    }
-    if let Some(start) = title.rfind('[') {
-        if let Some(end) = title[start..].find(']') {
-            let before = title[..start].trim();
-            let after = title[start + end + 1..].trim();
-            return format!("{} {}", before, after).trim().to_string();
-        }
-    }
-    if let Some(dash_pos) = title.rfind(" - ") {
-        return title[..dash_pos].trim().to_string();
-    }
-    title.trim().to_string()
 }
 
 fn extract_remixer_from_credit(credit: &str) -> Option<String> {
@@ -354,6 +354,43 @@ mod tests {
         );
         song.musicbrainz_disambiguation = Some("  ".to_string());
         assert_eq!(derived(&song), NOTHING);
+    }
+
+    /// #712: el llamador puede pasar por error el MBID de la grabación o un
+    /// centinela de «sin resultado»; no son desambiguaciones de versión y no
+    /// deben convertirse en un sufijo del título. El resto de señales sigue
+    /// evaluándose.
+    #[test]
+    fn musicbrainz_disambiguation_ignores_mbids_and_sentinels() {
+        for invalid in [
+            "5441c29d-3602-4898-b1a1-b77fa23b8e50",
+            "NOT_FOUND",
+            "MISMATCH",
+            "not_found",
+            "  mismatch  ",
+        ] {
+            let mut song = input("Heroes");
+            song.musicbrainz_disambiguation = Some(invalid.to_string());
+            assert_eq!(derived(&song), NOTHING, "{invalid:?}");
+        }
+
+        let mut song = input("Song (Radio Edit)");
+        song.musicbrainz_disambiguation = Some("5441c29d-3602-4898-b1a1-b77fa23b8e50".to_string());
+        assert_eq!(
+            derived(&song),
+            high("Radio Edit", "Song (Radio Edit)"),
+            "una desambiguación inválida no debe tapar un marcador real del título"
+        );
+    }
+
+    /// La base se corta en el mismo tramo del que sale la versión: un
+    /// paréntesis posterior sin marcador no debe duplicar el sufijo.
+    #[test]
+    fn dash_version_with_trailing_parentheses_is_not_duplicated() {
+        assert_eq!(
+            derived(&input("Song - Radio Edit (Part 2)")),
+            high("Radio Edit (Part 2)", "Song (Radio Edit (Part 2))")
+        );
     }
 
     #[test]

@@ -118,7 +118,6 @@ pub async fn plan_disambiguation_repair(
         String,
         Option<String>,
         Option<String>,
-        Option<String>,
         i32,
         i64,
         String,
@@ -129,7 +128,6 @@ pub async fn plan_disambiguation_repair(
                t.title,
                t.isrc,
                al.title as album_title,
-               t.musicbrainz_id,
                t.track_number,
                t.album_id,
                d.file_path,
@@ -143,17 +141,7 @@ pub async fn plan_disambiguation_repair(
     .await
     .map_err(|e| format!("Failed to query downloaded tracks: {}", e))?;
 
-    for (
-        track_id,
-        title,
-        isrc,
-        _album,
-        mb_id,
-        track_num,
-        album_id,
-        file_path,
-        file_disambiguator,
-    ) in rows
+    for (track_id, title, isrc, _album, track_num, album_id, file_path, file_disambiguator) in rows
     {
         let current_path = PathBuf::from(&file_path);
         if !current_path.exists() {
@@ -180,7 +168,7 @@ pub async fn plan_disambiguation_repair(
             r#"SELECT a.name
                FROM track_artists ta
                JOIN artists a ON a.id = ta.artist_id
-               WHERE ta.track_id = ? AND (ta.role LIKE '%remix%' OR ta.role LIKE '%performer%')
+               WHERE ta.track_id = ? AND ta.role LIKE '%remix%'
                LIMIT 1"#,
         )
         .bind(track_id)
@@ -192,7 +180,9 @@ pub async fn plan_disambiguation_repair(
         let input = syncify_core_domain::VersionDerivationInput {
             title: title.clone(),
             provider_version,
-            musicbrainz_disambiguation: mb_id.filter(|m| m != "NOT_FOUND" && m != "MISMATCH"),
+            // #712: el esquema no guarda la desambiguación de MusicBrainz; el
+            // MBID de la grabación no es esa señal.
+            musicbrainz_disambiguation: None,
             performer_or_remixer_credit: remixer_credit.or_else(|| {
                 // If this is track 17 of Gorillaz with distinct ISRC, provide structured remixer signal
                 if isrc.as_deref() == Some("GBAYE1400480")
