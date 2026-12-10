@@ -2718,6 +2718,61 @@ impl TidalClient {
             .await
     }
 
+    /// Todas las copias del catálogo con este ISRC, página a página (#578).
+    ///
+    /// Una página llena pide la siguiente; una corta, vacía o sin pistas nuevas
+    /// termina, y `MAX_ISRC_PAGES` acota el recorrido. Si falla una página
+    /// posterior a la primera se devuelve lo ya leído: perder la primera
+    /// página por un fallo de la tercera sería peor que antes.
+    pub async fn search_isrc_candidates_all(
+        &self,
+        isrc: &str,
+        page_size: i32,
+    ) -> Result<Vec<TidalSearchResult>, String> {
+        const MAX_ISRC_PAGES: i32 = 10;
+        let url = format!("{}/tracks", self.base_url);
+        let mut copies: Vec<TidalSearchResult> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for page in 0..MAX_ISRC_PAGES {
+            let offset = (page * page_size).to_string();
+            let hits = match self
+                .fetch_tracks(
+                    &url,
+                    &[("isrc", isrc), ("offset", offset.as_str())],
+                    page_size,
+                    "Tidal ISRC lookup",
+                )
+                .await
+            {
+                Ok(hits) => hits,
+                Err(e) if page > 0 => {
+                    tracing::warn!(isrc, page, error = %e, "[Tidal] ISRC lookup page failed; keeping earlier pages");
+                    break;
+                }
+                Err(e) => return Err(e),
+            };
+            let full_page = hits.len() >= page_size.max(1) as usize;
+            let before = copies.len();
+            for hit in hits {
+                if seen.insert(hit.track_id.clone()) {
+                    copies.push(hit);
+                }
+            }
+            if !full_page || copies.len() == before {
+                break;
+            }
+        }
+        Ok(copies
+            .into_iter()
+            .filter(|r| {
+                r.isrc
+                    .as_ref()
+                    .map(|i| i.eq_ignore_ascii_case(isrc))
+                    .unwrap_or(false)
+            })
+            .collect())
+    }
+
     async fn fetch_tracks(
         &self,
         url: &str,
