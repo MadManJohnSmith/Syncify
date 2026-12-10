@@ -375,16 +375,42 @@ fn resolve_track_sidecars(
     (booklet_path, animated_path, hd_cover_path)
 }
 
+/// #670: el alcance estático de `asset:` no incluye las carpetas de música
+/// del usuario; los sidecars que el backend acaba de verificar en disco se
+/// habilitan uno a uno para que el reproductor pueda pintarlos.
+pub(crate) fn allow_sidecars_in_asset_scope(
+    scope: &tauri::scope::fs::Scope,
+    metadata: &TrackMetadata,
+) {
+    for path in [
+        &metadata.booklet_path,
+        &metadata.animated_cover_path,
+        &metadata.hd_cover_path,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Err(error) = scope.allow_file(path) {
+            tracing::warn!("asset scope: could not allow sidecar {path}: {error}");
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn get_track_metadata(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     track_id: i64,
 ) -> Result<TrackMetadata, String> {
+    use tauri::Manager;
+
     if track_id <= 0 {
         return Err(format!("Invalid track_id: {}", track_id));
     }
 
-    fetch_track_metadata(&state.db, track_id).await
+    let metadata = fetch_track_metadata(&state.db, track_id).await?;
+    allow_sidecars_in_asset_scope(&app.asset_protocol_scope(), &metadata);
+    Ok(metadata)
 }
 
 /// Get all tracks in the library (with artist, album, and service info) - paginated
@@ -2505,6 +2531,47 @@ mod library_tests {
 
     use super::*;
     use sqlx::SqlitePool;
+
+    /// #670: los sidecars de una carpeta del usuario (fuera del alcance
+    /// estático) se habilitan para el webview; el audio y su carpeta, no.
+    #[test]
+    fn los_sidecars_devueltos_quedan_en_el_alcance_de_asset() {
+        use tauri::Manager;
+
+        let app = tauri::test::mock_app();
+        let scope = app.asset_protocol_scope();
+        let album = tempfile::tempdir().expect("tempdir");
+        let audio = album.path().join("01 - Track.flac");
+        let booklet = album.path().join("booklet.pdf");
+        let animated = album.path().join("animated_cover.mp4");
+        let hd_cover = album.path().join("cover.jpg");
+        for file in [&audio, &booklet, &animated, &hd_cover] {
+            std::fs::write(file, b"x").expect("write fixture");
+        }
+        let metadata: TrackMetadata = serde_json::from_value(serde_json::json!({
+            "trackId": 1,
+            "title": "Track",
+            "filePath": audio,
+            "bookletPath": booklet,
+            "animatedCoverPath": animated,
+            "hdCoverPath": hd_cover,
+        }))
+        .expect("metadata fixture");
+        for sidecar in [&booklet, &animated, &hd_cover] {
+            assert!(!scope.is_allowed(sidecar), "fuera de alcance de partida");
+        }
+
+        allow_sidecars_in_asset_scope(&scope, &metadata);
+
+        for sidecar in [&booklet, &animated, &hd_cover] {
+            assert!(scope.is_allowed(sidecar), "{} no carga", sidecar.display());
+        }
+        assert!(!scope.is_allowed(&audio), "el audio no pasa por asset:");
+        assert!(
+            !scope.is_allowed(album.path().join("otro.txt")),
+            "solo los ficheros devueltos, no la carpeta"
+        );
+    }
 
     async fn setup_test_db() -> SqlitePool {
         let pool = crate::db::test_migrated_memory_pool().await;

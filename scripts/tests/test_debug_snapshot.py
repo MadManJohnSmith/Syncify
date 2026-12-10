@@ -48,6 +48,20 @@ class RedactionTests(unittest.TestCase):
             self.assertIn("[redactado]", out)
         self.assertEqual(SNAP.redact("sp_dc: xyz"), "sp_dc: [redactado]")
 
+    def test_api_keys_and_provider_tokens_are_removed(self):
+        # #668: claves de API y tokens de proveedor por nombre, también cortos.
+        for line in (
+            "lastfm_api_key=k1k1k1",
+            "api_key: k1k1k1",
+            "ACOUSTID_API_KEY=k1k1k1",
+            "acoustid_key=k1k1k1",
+            '"oauth_token": "k1k1k1"',
+            "music_user_token=k1k1k1",
+        ):
+            out = SNAP.redact(line)
+            self.assertNotIn("k1k1k1", out, line)
+            self.assertIn("[redactado]", out, line)
+
     def test_json_reports_redact_free_text_and_keep_numbers(self):
         report = {
             "queue_recent": [
@@ -87,6 +101,10 @@ class DatabaseTests(unittest.TestCase):
             INSERT INTO accounts (email, credentials, service_name, state)
                 VALUES ('someone@example.com', '{"access_token":"abc"}', 'tidal', 'active');
             INSERT INTO health (token_valid) VALUES (1);
+            CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            INSERT INTO settings (key, value) VALUES ('lastfm_api_key', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
+            INSERT INTO settings (key, value) VALUES ('lyrics_source_musixmatch_usertoken', 'mxm-user-token');
+            INSERT INTO settings (key, value) VALUES ('theme', 'dark');
             """
         )
         conn.commit()
@@ -115,6 +133,24 @@ class DatabaseTests(unittest.TestCase):
         # El origen queda intacto.
         conn = sqlite3.connect(self.db)
         self.assertEqual(conn.execute("SELECT email FROM accounts").fetchone()[0], "someone@example.com")
+        conn.close()
+
+
+    def test_redacted_copy_clears_secret_values_of_key_value_settings(self):
+        # #668: el secreto está en settings.value, columna sin nombre de secreto.
+        target = Path(self.tmp.name) / "copy.db"
+        result = SNAP.copy_db_redacted(self.db, target)
+        conn = sqlite3.connect(target)
+        values = dict(conn.execute("SELECT key, value FROM settings"))
+        conn.close()
+        self.assertNotIn("a" * 32, values["lastfm_api_key"])
+        self.assertNotIn("mxm-user-token", values["lyrics_source_musixmatch_usertoken"])
+        self.assertEqual(values["theme"], "dark")
+        self.assertIn("settings.value[lastfm_api_key]", result["redacted_columns"])
+        conn = sqlite3.connect(self.db)
+        self.assertEqual(
+            conn.execute("SELECT value FROM settings WHERE key = 'lastfm_api_key'").fetchone()[0], "a" * 32
+        )
         conn.close()
 
 

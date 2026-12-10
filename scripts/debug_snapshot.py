@@ -68,7 +68,8 @@ _EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 _SECRET_KV = re.compile(
     r"(?i)\b(access_token|refresh_token|id_token|token|bearer|authorization|sp_dc|sp_key|"
     r"client_secret|password|passwd|cookie|session_id|x-tidal-sessionid|user_auth_token|"
-    r"media-user-token|arl)\b(\"?\s*[:=]\s*\"?|\s+)((?:(?:bearer|basic)\s+)?[^\s\",;&]+)"
+    r"media-user-token|arl|[a-z0-9_]*api_key|acoustid(?:_key|_client)?|oauth_token|music_user_token)"
+    r"\b(\"?\s*[:=]\s*\"?|\s+)((?:(?:bearer|basic)\s+)?[^\s\",;&]+)"
 )
 _JWT = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")
 _LONG_SECRET = re.compile(r"\b[A-Za-z0-9+/_-]{48,}={0,2}\b")
@@ -412,6 +413,13 @@ def copy_db_redacted(db_path: Path, target: Path) -> dict[str, Any]:
                     f'UPDATE "{table}" SET "{column}" = \'<masked:\' || "rowid" || \'>\' WHERE "{column}" IS NOT NULL'
                 )
                 nulled.append(f"{table}.{column} (masked)")
+        # Tablas clave-valor (`settings`): el secreto vive en `value` y lo
+        # delata `key`, no el nombre de la columna.
+        if {"key", "value"} <= set(columns(dst, table)):
+            for (key,) in dst.execute(f'SELECT "key" FROM "{table}" WHERE "value" IS NOT NULL').fetchall():
+                if isinstance(key, str) and SECRET_COLUMN.search(key):
+                    dst.execute(f'UPDATE "{table}" SET "value" = \'\' WHERE "key" = ?', (key,))
+                    nulled.append(f"{table}.value[{key}]")
     dst.commit()
     dst.execute("VACUUM")
     dst.close()

@@ -39,8 +39,48 @@ fn get_repo_root() -> PathBuf {
 }
 
 // Credenciales personales que NUNCA deben aparecer en ficheros del repo.
-const FORBIDDEN_SPOTIFY_SECRET: &str = "ef45c66f47c94e829bcb85c3ce77da87";
-const FORBIDDEN_SPOTIFY_CLIENT_ID: &str = "2e875ba784df4889806776da4a6f5bfd";
+// Solo su SHA-256 (#667): el literal en este test era la fuga que vigilaba.
+const FORBIDDEN_SPOTIFY_SECRET_SHA256: &str =
+    "e9af22bc2216dae00c6e513eee5d4254ab001b8cfc83d0977fd74cc1df1a41ce";
+const FORBIDDEN_SPOTIFY_CLIENT_ID_SHA256: &str =
+    "dfd5bab2e17a8065e5150dac9812039fd8777258b0e7f4f47245600686a46863";
+const FORBIDDEN_SPOTIFY_SHA256: [&str; 2] = [
+    FORBIDDEN_SPOTIFY_SECRET_SHA256,
+    FORBIDDEN_SPOTIFY_CLIENT_ID_SHA256,
+];
+
+fn sha256_hex(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// ¿Contiene `content` algún tramo hex de 32 caracteres cuyo SHA-256 esté en
+/// `digests`? Equivale al antiguo `contains(literal)` sin versionar el literal.
+fn contains_forbidden_hex(content: &str, digests: &[&str]) -> bool {
+    let bytes = content.as_bytes();
+    let mut start = 0;
+    while start < bytes.len() {
+        if !bytes[start].is_ascii_hexdigit() {
+            start += 1;
+            continue;
+        }
+        let mut end = start;
+        while end < bytes.len() && bytes[end].is_ascii_hexdigit() {
+            end += 1;
+        }
+        let run = content[start..end].to_ascii_lowercase();
+        if run.len() >= 32
+            && (0..=run.len() - 32).any(|i| digests.contains(&sha256_hex(&run[i..i + 32]).as_str()))
+        {
+            return true;
+        }
+        start = end;
+    }
+    false
+}
 
 // Credenciales PÚBLICAS que DEBEN existir en el código como valores por defecto.
 const PUBLIC_QOBUZ_APP_ID: &str = "798273057";
@@ -67,11 +107,11 @@ fn test_env_files_and_gitignore_hygiene() {
     if env_path.exists() {
         let env_content = fs::read_to_string(&env_path).expect("Read .env");
         assert!(
-            !env_content.contains(FORBIDDEN_SPOTIFY_SECRET),
+            !contains_forbidden_hex(&env_content, &[FORBIDDEN_SPOTIFY_SECRET_SHA256]),
             ".env must NOT contain the real Spotify client secret"
         );
         assert!(
-            !env_content.contains(FORBIDDEN_SPOTIFY_CLIENT_ID),
+            !contains_forbidden_hex(&env_content, &[FORBIDDEN_SPOTIFY_CLIENT_ID_SHA256]),
             ".env must NOT contain the hardcoded Spotify client ID"
         );
     }
@@ -80,11 +120,11 @@ fn test_env_files_and_gitignore_hygiene() {
     assert!(env_example_path.exists(), ".env.example must exist");
     let example_content = fs::read_to_string(&env_example_path).expect("Read .env.example");
     assert!(
-        !example_content.contains(FORBIDDEN_SPOTIFY_SECRET),
+        !contains_forbidden_hex(&example_content, &[FORBIDDEN_SPOTIFY_SECRET_SHA256]),
         ".env.example must NOT contain real Spotify client secret"
     );
     assert!(
-        !example_content.contains(FORBIDDEN_SPOTIFY_CLIENT_ID),
+        !contains_forbidden_hex(&example_content, &[FORBIDDEN_SPOTIFY_CLIENT_ID_SHA256]),
         ".env.example must NOT contain real Spotify client ID"
     );
     for variable in [
@@ -111,6 +151,7 @@ fn test_personal_spotify_secrets_absent_from_source() {
         repo_root.join("src-tauri").join("src"),
         repo_root.join("scripts").join("services"),
         repo_root.join("crates"),
+        repo_root.join("src-tauri").join("tests"),
     ];
 
     let mut scanned_files = 0;
@@ -133,13 +174,11 @@ fn test_personal_spotify_secrets_absent_from_source() {
                 }
                 if let Ok(content) = fs::read_to_string(&path) {
                     scanned_files += 1;
-                    for forbidden in [FORBIDDEN_SPOTIFY_SECRET, FORBIDDEN_SPOTIFY_CLIENT_ID] {
-                        if content.contains(forbidden) {
-                            violations.push(format!(
-                                "{}: contains a PERSONAL Spotify credential",
-                                path.display()
-                            ));
-                        }
+                    if contains_forbidden_hex(&content, &FORBIDDEN_SPOTIFY_SHA256) {
+                        violations.push(format!(
+                            "{}: contains a PERSONAL Spotify credential",
+                            path.display()
+                        ));
                     }
                 }
             }
@@ -148,13 +187,34 @@ fn test_personal_spotify_secrets_absent_from_source() {
 
     assert!(
         scanned_files > 0,
-        "Expected to scan source trees under src-tauri/src, scripts/services and crates"
+        "Expected to scan source trees under src-tauri/src, scripts/services, crates and src-tauri/tests"
     );
     assert!(
         violations.is_empty(),
         "Personal Spotify credentials leaked into source (scanned {scanned_files} files):\n{}",
         violations.join("\n")
     );
+}
+
+#[test]
+fn the_digest_matcher_finds_a_forbidden_value_inside_longer_text() {
+    let fake = "0123456789abcdef0123456789abcdef";
+    let digest = sha256_hex(fake);
+    let digests = [digest.as_str()];
+    assert!(contains_forbidden_hex(
+        &format!("SECRET=\"{fake}\""),
+        &digests
+    ));
+    assert!(contains_forbidden_hex(
+        &format!("x{}", fake.to_uppercase()),
+        &digests
+    ));
+    assert!(contains_forbidden_hex(&format!("ff{fake}ff"), &digests));
+    assert!(!contains_forbidden_hex(&fake[..31], &digests));
+    assert!(!contains_forbidden_hex(
+        "fedcba9876543210fedcba9876543210",
+        &digests
+    ));
 }
 
 #[test]

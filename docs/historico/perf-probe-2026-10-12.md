@@ -4,7 +4,7 @@
 
 
 **Alcance:** se copió la base SQLite de `~/.local/share/com.syncify.app/syncify.db` a
-`/home/alan/perf-probe/probe.db` antes de ensayar cambios. No se modificó la base viva, el
+`~/perf-probe/probe.db` antes de ensayar cambios. No se modificó la base viva, el
 código, las migraciones ni los ficheros del workflow de descargas. El otro workflow puede
 seguir usando el mismo `target`; esta prueba solo usó Python `sqlite3` y copias locales.
 
@@ -64,7 +64,7 @@ flujo concurrente real.
 
 ## Reproducción
 
-Los scripts de la prueba están fuera del repositorio en `/home/alan/perf-probe/`:
+Los scripts de la prueba están fuera del repositorio en `~/perf-probe/`:
 `bench.py`, `bench_hit.py` y `bench_exists.py`; las copias probadas son
 `probe-no-index.db` y `probe-with-index.db`. El informe general, con 23 hallazgos
 confirmados, está en `docs/historico/perf-run-2026-10-12.md`.
@@ -72,7 +72,7 @@ confirmados, está en `docs/historico/perf-run-2026-10-12.md`.
 ## Ensayos adicionales sin interferir con el workflow de descargas
 
 Todas las escrituras de prueba se hicieron exclusivamente en copias bajo
-`/home/alan/perf-probe/`. No hubo compilación ni cambios en `target`.
+`~/perf-probe/`. No hubo compilación ni cambios en `target`.
 
 ### Mantenimiento del índice al actualizar pistas
 
@@ -128,7 +128,7 @@ En Node 26, con objetos **sintéticos** que imitan el comparador de `LibraryView
 Eso mide V8, no WebKit ni render DOM. El coste crece con las pistas cargadas,
 pero no justifica llamar a la ordenación, por sí sola, la causa de lag visible.
 
-El directorio de descargas configurado en la base (`/home/alan/Music/Syncify`)
+El directorio de descargas configurado en la base (`~/Music/Syncify`)
 contiene 29 archivos. Un recorrido con `os.walk` y `stat` repetido 100 veces dio
 mediana 0,253 ms, p95 0,347 ms. El comando Rust de `StatusBar.vue` usa `WalkDir`
 y `sysinfo::Disks`, por lo que el cronometraje Python no mide el comando entero;
