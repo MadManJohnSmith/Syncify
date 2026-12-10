@@ -1724,33 +1724,24 @@ pub fn sanitize_flac_pictures_with_recovery(
     let mut report = FlacPictureSanitizeReport::default();
     let mut sanitized_blocks = Vec::new();
 
-    for mut pic in pictures {
-        let is_webp = pic.mime_type.to_lowercase().contains("webp");
-        // #623: a valid animated WebP CoverFront (<= 8 MB) is the opt-in embed
-        // contract, not a violation. Preserve it verbatim even when the setting
-        // that produced it was later turned off.
-        let is_valid_animated_front = pic.picture_type == metaflac::block::PictureType::CoverFront
-            && is_webp
+    for pic in pictures {
+        // #623: a valid animated WebP CoverFront (real dimensions, <= 8 MB) is the
+        // opt-in embed contract, not a violation. Preserve it verbatim even when the
+        // setting that produced it was later turned off.
+        if pic.picture_type == metaflac::block::PictureType::CoverFront
+            && pic.mime_type.to_lowercase().contains("webp")
+            && pic.width > 0
+            && pic.height > 0
             && pic.data.len() <= MAX_EMBEDDED_ANIMATED_WEBP_BYTES
-            && is_embedded_animated_webp(&pic.data);
-        if is_valid_animated_front {
-            // #635: an external/legacy FLAC can carry a 0x0 PICTURE header even
-            // though the payload's canvas is valid. Heal the header from the
-            // payload instead of downgrading the cover to a static JPEG.
-            if pic.width == 0 || pic.height == 0 {
-                if let Ok(info) = WebpByteValidator::validate_animated_webp(&pic.data) {
-                    pic.width = info.canvas_width;
-                    pic.height = info.canvas_height;
-                    report.repaired_blocks += 1;
-                    report.modified = true;
-                }
-            }
+            && is_embedded_animated_webp(&pic.data)
+        {
             sanitized_blocks.push(pic);
             continue;
         }
 
         let is_corrupt_dims = pic.width == 0 || pic.height == 0;
         let is_oversized = pic.data.len() > MAX_EMBEDDED_PICTURE_BYTES;
+        let is_webp = pic.mime_type.to_lowercase().contains("webp");
 
         if is_corrupt_dims || is_oversized || is_webp {
             match prepare_flac_picture(&pic.data) {
@@ -4777,37 +4768,6 @@ mod tests {
         let clean = sanitize_flac_pictures(path).unwrap();
         assert_eq!(clean, FlacPictureSanitizeReport::default());
         assert!(!clean.dropped_cover_art());
-    }
-
-    /// #635: an external/legacy FLAC can declare `0x0` in the PICTURE header
-    /// while the animated WebP payload is structurally valid. The sanitizer
-    /// must heal the header from the validated canvas instead of sending the
-    /// payload through the static-JPEG conversion route.
-    #[test]
-    fn sanitizer_heals_a_zero_sized_animated_cover_header() {
-        use metaflac::block::PictureType;
-        let temp_file = create_test_flac_file();
-        let path = &temp_file.path;
-        let animated = animated_webp_with_payload(64);
-        seed_picture(
-            path,
-            PictureType::CoverFront,
-            "image/webp",
-            (0, 0),
-            &animated,
-        );
-
-        let report = sanitize_flac_pictures(path).unwrap();
-
-        assert!(report.modified);
-        assert_eq!((report.repaired_blocks, report.recovered_blocks), (1, 0));
-        assert!(report.dropped_unrepairable_blocks.is_empty());
-
-        let pics = front_covers(path);
-        assert_eq!(pics.len(), 1);
-        assert_eq!(pics[0].mime_type, "image/webp");
-        assert_eq!(pics[0].data, animated, "payload must stay byte-identical");
-        assert_eq!((pics[0].width, pics[0].height), (16, 16));
     }
 
     /// The verifier accepts what the writer wrote, whatever form the expected
