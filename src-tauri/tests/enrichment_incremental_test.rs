@@ -274,3 +274,41 @@ async fn test_cancellation_and_restart() {
     assert_eq!(fresh_summary.status, JobStatus::Completed);
     assert_eq!(fresh_summary.processed_tracks, 5);
 }
+
+/// #712: `musicbrainz_id` es el MBID de la grabación (un UUID), no el
+/// comentario de desambiguación de MusicBrainz. Revalidar una pista con MBID
+/// no debe escribir `display_title = "Título (<uuid>)"`.
+#[tokio::test]
+async fn test_recording_mbid_is_not_derived_as_display_title() {
+    const MBID: &str = "5441c29d-3602-4898-b1a1-b77fa23b8e50";
+    let (pool, _temp) = setup_test_db().await;
+
+    sqlx::query(
+        "INSERT INTO tracks (
+            id, title, source_title, musicbrainz_id, release_year, genre,
+            record_label, bpm, musical_key, enrichment_status
+        ) VALUES (601, 'Heroes', 'Heroes', ?, 1977, 'Rock', 'RCA', 108.0, 'D', 'enriched')",
+    )
+    .bind(MBID)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let service = IncrementalEnrichmentService::new();
+    service
+        .run_enrichment(&pool, EnrichmentMode::RevalidateAll, None, |_| {})
+        .await
+        .unwrap();
+
+    let (display_title, file_disambiguator): (Option<String>, Option<String>) =
+        sqlx::query_as("SELECT display_title, file_disambiguator FROM tracks WHERE id = 601")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+    assert_eq!(
+        display_title, None,
+        "el MBID de la grabación no es una desambiguación de versión"
+    );
+    assert_eq!(file_disambiguator, None);
+}

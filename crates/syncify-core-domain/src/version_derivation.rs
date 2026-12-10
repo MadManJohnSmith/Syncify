@@ -68,7 +68,7 @@ pub fn derive_track_version(input: &VersionDerivationInput) -> DerivedVersionInf
     // 2. Check for High Confidence: MusicBrainz recording / release disambiguation
     if let Some(ref mb_dis) = input.musicbrainz_disambiguation {
         let mb_clean = mb_dis.trim();
-        if !mb_clean.is_empty() {
+        if is_version_disambiguation(mb_clean) {
             let disambiguator = clean_disambiguator(mb_clean);
             let display_title = format_display_title(raw_title, &disambiguator);
             return DerivedVersionInfo {
@@ -141,6 +141,29 @@ pub fn derive_track_version(input: &VersionDerivationInput) -> DerivedVersionInf
         confidence: VersionConfidence::Low,
         reason: "No version signals detected".to_string(),
     }
+}
+
+/// Un comentario de desambiguación de MusicBrainz es texto libre («live»,
+/// «2011 remaster»). Un MBID o los centinelas de búsqueda no lo son.
+fn is_version_disambiguation(value: &str) -> bool {
+    !value.is_empty()
+        && !value.eq_ignore_ascii_case("NOT_FOUND")
+        && !value.eq_ignore_ascii_case("MISMATCH")
+        && !is_uuid_like(value)
+}
+
+fn is_uuid_like(value: &str) -> bool {
+    const GROUPS: [usize; 5] = [8, 4, 4, 4, 12];
+    let mut parts = value.split('-');
+    for expected_len in GROUPS {
+        let Some(part) = parts.next() else {
+            return false;
+        };
+        if part.len() != expected_len || !part.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return false;
+        }
+    }
+    parts.next().is_none()
 }
 
 fn clean_disambiguator(raw: &str) -> String {
@@ -354,6 +377,33 @@ mod tests {
         );
         song.musicbrainz_disambiguation = Some("  ".to_string());
         assert_eq!(derived(&song), NOTHING);
+    }
+
+    /// #712: el llamador puede pasar por error el MBID de la grabación o un
+    /// centinela de «sin resultado»; no son desambiguaciones de versión y no
+    /// deben convertirse en un sufijo del título. El resto de señales sigue
+    /// evaluándose.
+    #[test]
+    fn musicbrainz_disambiguation_ignores_mbids_and_sentinels() {
+        for invalid in [
+            "5441c29d-3602-4898-b1a1-b77fa23b8e50",
+            "NOT_FOUND",
+            "MISMATCH",
+            "not_found",
+            "  mismatch  ",
+        ] {
+            let mut song = input("Heroes");
+            song.musicbrainz_disambiguation = Some(invalid.to_string());
+            assert_eq!(derived(&song), NOTHING, "{invalid:?}");
+        }
+
+        let mut song = input("Song (Radio Edit)");
+        song.musicbrainz_disambiguation = Some("5441c29d-3602-4898-b1a1-b77fa23b8e50".to_string());
+        assert_eq!(
+            derived(&song),
+            high("Radio Edit", "Song (Radio Edit)"),
+            "una desambiguación inválida no debe tapar un marcador real del título"
+        );
     }
 
     #[test]
