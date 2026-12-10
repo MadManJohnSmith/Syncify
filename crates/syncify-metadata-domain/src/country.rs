@@ -455,7 +455,7 @@ pub fn resolve_country(input: &str) -> CountryResolution {
         "greece" | "grecia" => country("GR", "Greece"),
 
         // Turkey / Turquía
-        "turkey" | "turquia" | "turkiye" => country("TR", "Turkey"),
+        "turkey" | "turquia" | "turkiye" => country("TR", "Türkiye"),
 
         // Czech Republic / República Checa
         "czech republic" | "czechia" | "republica checa" => country("CZ", "Czech Republic"),
@@ -1029,7 +1029,32 @@ VN VNM VU VUT WF WLF WS WSM YE YEM YT MYT ZA ZAF ZM ZMB ZW ZWE";
                     "{input}"
                 );
             }
+            // #711: el valor de cable es punto fijo y la reparación no propone
+            // nada sobre lo que el escritor acaba de emitir.
+            let wire = wire_country_value(alpha2);
+            assert_eq!(wire_country_value(&wire), wire, "{alpha2}");
+            assert!(
+                !plan_country_repair(Some(&wire), None).needs_repair,
+                "{alpha2}"
+            );
         }
+    }
+
+    #[test]
+    fn test_turkiye_wire_value_is_a_fixed_point() {
+        // #711: la tabla alpha-2 dice «Türkiye» y la de nombres decía «Turkey»;
+        // escritor y reparación tienen que coincidir en el nombre canónico.
+        let wire = wire_country_value("TR");
+        assert_eq!(wire, "Türkiye");
+        assert_eq!(wire_country_value(&wire), wire);
+        assert!(!plan_country_repair(Some(&wire), None).needs_repair);
+
+        // Un fichero escrito con el nombre anterior se repara una sola vez.
+        let legacy = plan_country_repair(Some("Turkey"), None);
+        assert!(legacy.needs_repair);
+        assert_eq!(legacy.target_country.as_deref(), Some("Türkiye"));
+        let repaired = legacy.target_country.as_deref().expect("target country");
+        assert!(!plan_country_repair(Some(repaired), None).needs_repair);
     }
 
     /// Nombres localizados como llegan de proveedores y etiquetas: con
