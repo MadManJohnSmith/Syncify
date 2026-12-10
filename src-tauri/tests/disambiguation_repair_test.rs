@@ -466,3 +466,96 @@ fn test_execute_plan_argument_accepts_frontend_snake_case_payload() {
         "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     );
 }
+
+/// #712: el MBID de la grabación (UUID) no es la desambiguación de
+/// MusicBrainz. No debe producir una propuesta de renombrar el fichero a
+/// `NN - Título [<uuid>].ext`.
+#[tokio::test]
+async fn test_recording_mbid_is_not_a_version_disambiguator() {
+    const MBID: &str = "5441c29d-3602-4898-b1a1-b77fa23b8e50";
+    let (pool, temp) = setup_test_db().await;
+
+    let music_dir = temp.path().join("Gorillaz");
+    tokio::fs::create_dir_all(&music_dir).await.unwrap();
+    let flac_path = music_dir.join("03 - Heroes.flac");
+    tokio::fs::write(&flac_path, b"MBID_IS_NOT_A_DISAMBIGUATION")
+        .await
+        .unwrap();
+
+    sqlx::query(
+        "INSERT INTO tracks (id, title, album_id, track_number, musicbrainz_id)
+         VALUES (2601, 'Heroes', 1, 3, ?)",
+    )
+    .bind(MBID)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "INSERT INTO downloads (id, track_id, source_service_id, file_path, file_format)
+         VALUES (9601, 2601, 2, ?, 'FLAC')",
+    )
+    .bind(flac_path.to_string_lossy().to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let plan = plan_disambiguation_repair(&pool).await.unwrap();
+
+    assert_eq!(
+        plan.total_candidates, 0,
+        "un MBID no debe generar propuesta de renombrado: {:?}",
+        plan.items
+    );
+}
+
+/// #712: un crédito `performer` es un intérprete, no un remezclador. No debe
+/// convertirse en «<nombre> Remix» ni proponer renombrar el fichero.
+#[tokio::test]
+async fn test_performer_credit_is_not_a_remixer() {
+    let (pool, temp) = setup_test_db().await;
+
+    sqlx::query("INSERT INTO artists (id, name) VALUES (2, 'David Bowie')")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let music_dir = temp.path().join("Gorillaz");
+    tokio::fs::create_dir_all(&music_dir).await.unwrap();
+    let flac_path = music_dir.join("03 - Heroes.flac");
+    tokio::fs::write(&flac_path, b"PERFORMER_IS_NOT_A_REMIXER")
+        .await
+        .unwrap();
+
+    sqlx::query(
+        "INSERT INTO tracks (id, title, album_id, track_number)
+         VALUES (2602, 'Heroes', 1, 3)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "INSERT INTO track_artists (track_id, artist_id, role) VALUES (2602, 2, 'performer')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "INSERT INTO downloads (id, track_id, source_service_id, file_path, file_format)
+         VALUES (9602, 2602, 2, ?, 'FLAC')",
+    )
+    .bind(flac_path.to_string_lossy().to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let plan = plan_disambiguation_repair(&pool).await.unwrap();
+
+    assert_eq!(
+        plan.total_candidates, 0,
+        "un performer no es remezclador: {:?}",
+        plan.items
+    );
+}

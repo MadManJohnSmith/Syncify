@@ -6,6 +6,7 @@ Opens a browser for user to log in to SoundCloud, then extracts the OAuth token.
 
 import asyncio
 import json
+import os
 import time
 from pathlib import Path
 from typing import Optional, Tuple, Dict, Any
@@ -29,6 +30,13 @@ class SoundCloudAuth:
         if self.verbose:
             print(f"[SoundCloud Auth] {message}", flush=True)
     
+    def _write_cache(self, cache: Dict[str, Any]) -> None:
+        """Escribe la caché solo legible por su dueño (0600), también si ya existía."""
+        fd = os.open(self.credentials_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        os.chmod(self.credentials_file, 0o600)
+        with os.fdopen(fd, 'w') as f:
+            json.dump(cache, f, indent=2)
+
     def get_stored_token(self) -> Optional[str]:
         """Get stored OAuth token from credentials cache."""
         try:
@@ -51,8 +59,7 @@ class SoundCloudAuth:
             
             cache["soundcloud"] = {"token": token, "remember": "true"}
             
-            with open(self.credentials_file, 'w') as f:
-                json.dump(cache, f, indent=2)
+            self._write_cache(cache)
             
             self._log("OAuth token saved successfully")
             return True
@@ -70,8 +77,7 @@ class SoundCloudAuth:
                 if "soundcloud" in cache:
                     del cache["soundcloud"]
                     
-                    with open(self.credentials_file, 'w') as f:
-                        json.dump(cache, f, indent=2)
+                    self._write_cache(cache)
             
             self._log("Token cleared")
             return True

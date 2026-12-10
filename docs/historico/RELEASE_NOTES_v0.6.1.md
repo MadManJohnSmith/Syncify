@@ -55,7 +55,7 @@ Tests nuevos en `src-tauri/tests/queue_state_transition_test.rs`, sobre migracio
 reales: cancelación en vuelo, promoción única de la fila propia y rechazo persistido
 solo en la cuenta correcta sin tocar otras cuentas ni otros servicios.
 
-Los tests se ejecutaron con `HOME`/`XDG`/`TMPDIR` aislados bajo `/home/alan`; ninguno
+Los tests se ejecutaron con `HOME`/`XDG`/`TMPDIR` aislados bajo `~`; ninguno
 usa cuentas, base de datos ni música personales.
 
 ---

@@ -1292,6 +1292,15 @@ async fn finish_tidal_pkce_attempt(
     }
 }
 
+/// #672 B3: el navegador del sistema solo abre la verificación de Tidal; la
+/// URL llega de un subproceso y `opener` abriría cualquier esquema.
+fn is_tidal_browser_url(url: &tauri::Url) -> bool {
+    url.scheme() == "https"
+        && url
+            .host_str()
+            .is_some_and(|host| host == "tidal.com" || host.ends_with(".tidal.com"))
+}
+
 /// Tidal: el puente inicia el device code (`login_start`), la URL de
 /// verificación completa se abre en el NAVEGADOR DEL SISTEMA y el puente sondea
 /// los tokens (`login_poll`). El artefacto son los tokens del puente.
@@ -1365,6 +1374,17 @@ async fn run_tidal_device_code_attempt(
         .await;
         return;
     };
+    if !is_tidal_browser_url(&url) {
+        close_attempt_window(&app, &window_label);
+        finalize_attempt(
+            &profile_key,
+            AttemptOutcome::Failed,
+            None,
+            Some("Tidal verification URL is not an https tidal.com address"),
+        )
+        .await;
+        return;
+    }
     if let Err(error) = opener::open_browser(url.as_str()) {
         let message = format!("Could not open the system browser for Tidal: {error}");
         finalize_attempt(&profile_key, AttemptOutcome::Failed, None, Some(&message)).await;
@@ -1747,6 +1767,24 @@ pub async fn cancel_account_login(profile_key: String) -> Result<Value, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #672 B3: la URL de verificación viene del puente; solo https de Tidal.
+    #[test]
+    fn el_navegador_solo_abre_verificaciones_https_de_tidal() {
+        let parse = |raw: &str| tauri::Url::parse(raw).expect("url");
+        for ok in ["https://link.tidal.com/ABCDE", "https://tidal.com/login"] {
+            assert!(is_tidal_browser_url(&parse(ok)), "{ok}");
+        }
+        for bad in [
+            "http://link.tidal.com/ABCDE",
+            "file:///etc/passwd",
+            "https://tidal.com.evil.example/x",
+            "https://eviltidal.com/x",
+            "smb://link.tidal.com/x",
+        ] {
+            assert!(!is_tidal_browser_url(&parse(bad)), "{bad}");
+        }
+    }
 
     // ── Descriptores ────────────────────────────────────────────────────────
 

@@ -10,6 +10,11 @@
 # MUTANTS.md lista los mutantes que sobreviven: los tests que faltan. Es la
 # misma puerta del workflow nocturno .github/workflows/mutants.yml.
 set -euo pipefail
+# AGENTS.md recomienda exportar CARGO_TARGET_DIR para aislar el target de cada
+# worktree. Aquí no: los `-j N` workers de cargo-mutants lo compartirían y
+# competirían por los mismos artefactos, falseando cazados/timeouts. Sin la
+# variable, cargo-mutants aísla el target de cada worker.
+unset CARGO_TARGET_DIR
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 crates=(syncify-core-domain syncify-lyrics-domain syncify-metadata-domain syncify-fmp4-flac syncify-flac-writer)
 out="${MUTANTS_OUT:-$HOME/.cache/syncify-mutants/$(date +%Y%m%d-%H%M%S)}"

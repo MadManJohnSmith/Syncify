@@ -3,9 +3,11 @@
 #
 # Consumidores:
 #   - .github/workflows/ci.yml         (job Rust, pata Linux)
+#   - .github/workflows/mutants.yml    (tests de línea base de cargo-mutants)
 #   - .github/workflows/build-linux.yml (AppImage y DEB)
-# La caché de /var/cache/apt/archives de ambos se invalida con el hash de ESTE
-# fichero: editar la lista refresca los .deb; el resto del workflow no la tira.
+# La caché de /var/cache/apt/archives de ci.yml y build-linux.yml se invalida
+# con el hash de ESTE fichero: editar la lista refresca los .deb; el resto del
+# workflow no la tira.
 #
 # La lista es la unión exacta de las dos que vivían en los workflows: los 15
 # paquetes del build de release y los 7 del job Rust. Seis de los siete ya

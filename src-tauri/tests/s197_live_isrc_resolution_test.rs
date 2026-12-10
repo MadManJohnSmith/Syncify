@@ -418,6 +418,100 @@ async fn s197_duplicate_isrc_locks_only_the_agreeing_hit() {
     drop(db_dup);
 }
 
+/// #578: un ISRC puede estar en más copias del catálogo de las que caben en una
+/// página. Antes se leía solo la primera (300) y la copia que concuerda, en la
+/// segunda página, no llegaba al selector. Una página corta termina.
+#[tokio::test]
+async fn s197_isrc_copies_beyond_the_first_page_reach_the_selector() {
+    let _env = ENV_LOCK.lock().await;
+    let _ = syncify_tauri_lib::crypto::init_crypto([42u8; 32]);
+    const ISRC: &str = "US1977700001";
+    const FIRST_PAGE: i64 = 300;
+
+    let paged_responder: Responder = Arc::new(|target: &str| {
+        let query = split_target(target).1;
+        let queried = query_param(query, "isrc").unwrap_or_default();
+        let offset: i64 = query_param(query, "offset")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        let contradicted = |id: i64| {
+            serde_json::json!({
+                "id": 49_000_000 + id,
+                "title": "Run River",
+                "duration": 463,
+                "isrc": queried,
+                "audioQuality": "LOSSLESS",
+                "artist": {"id": 9, "name": "Mozez"},
+                "album": {"id": 1000 + id, "title": format!("Compilation {id}"),
+                          "releaseDate": "2012-05-01", "numberOfTracks": 10, "cover": null},
+                "trackNumber": 1,
+                "volumeNumber": 1
+            })
+        };
+        let items: Vec<serde_json::Value> = if offset == 0 {
+            (0..FIRST_PAGE).map(contradicted).collect()
+        } else if offset == FIRST_PAGE {
+            vec![serde_json::json!({
+                "id": 362915406,
+                "title": "After Dark",
+                "duration": 367,
+                "isrc": queried,
+                "audioQuality": "LOSSLESS",
+                "artist": {"id": 10, "name": "Mang Dynasty"},
+                "album": {"id": 4, "title": "After Dark", "releaseDate": "2015-01-01",
+                          "numberOfTracks": 12, "cover": null},
+                "trackNumber": 2,
+                "volumeNumber": 1
+            })]
+        } else {
+            Vec::new()
+        };
+        let body = serde_json::json!({
+            "limit": FIRST_PAGE,
+            "offset": offset,
+            "totalNumberOfItems": FIRST_PAGE + 1,
+            "items": items
+        });
+        (200, body.to_string())
+    });
+    let (base, requests) = spawn_mock_tidal(paged_responder).await;
+    let _base = EnvGuard::set("SYNCIFY_S197_TIDAL_BASE_URL", &base);
+
+    let db = fresh_db().await;
+    insert_active_tidal_account(&db).await;
+    let tid =
+        insert_spotify_origin_track_with_identity(&db, ISRC, "After Dark - Dub Mix", 367_827).await;
+
+    let pf = evaluate_track_preflight(&db, tid, None, None, false, true)
+        .await
+        .expect("preflight must not error on a paged ISRC lookup");
+
+    assert_eq!(
+        pf.resolved_service_track_id.as_deref(),
+        Some("362915406"),
+        "the agreeing copy on the second page must be locked (got {:?}: {})",
+        pf.status,
+        pf.reason
+    );
+    let offsets: Vec<i64> = requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|t| split_target(t).0.ends_with("/tracks"))
+        .map(|t| {
+            query_param(split_target(t).1, "offset")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0)
+        })
+        .collect();
+    assert_eq!(
+        offsets,
+        vec![0, FIRST_PAGE],
+        "a full page asks for the next one; the short page ends the walk"
+    );
+    drop(db);
+}
+
 /// (i-ter) todos los hits del mismo ISRC contradicen: no se bloquea ninguno.
 #[tokio::test]
 async fn s197_every_contradicted_hit_locks_nothing() {

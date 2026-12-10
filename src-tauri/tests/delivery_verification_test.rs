@@ -574,6 +574,76 @@ async fn strict_gate_uses_the_current_attempt_quality_over_stale_storage() {
     );
 }
 
+/// #698: una fila creada por un plan resuelto puede tener
+/// `requested_quality = NULL`. Antes el gate estricto tomaba entonces
+/// «lossless» como referencia aunque el intento despachara Hi-Res, y un FLAC
+/// 16-bit pasaba. Sin petición guardada manda la calidad del intento actual.
+#[tokio::test]
+async fn strict_gate_without_stored_request_uses_the_current_attempt_quality() {
+    let dir = TempDir::new().unwrap();
+    let pool = migrated_pool(&dir, "null-requested.db").await;
+    let (queue_id, _track_id) = seed_downloading_row(&pool, &dir, 0, "HI_RES_LOSSLESS").await;
+    let worker = DownloadWorker::new(pool.clone(), DownloadWorkerState::new(1));
+    sqlx::query(
+        "UPDATE download_queue SET requested_quality = NULL, effective_quality = NULL WHERE id = ?",
+    )
+    .bind(queue_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let file = dir.path().join("delivered.flac");
+    let mut res = delivered_result(&file); // el físico es FLAC 16/44.1
+    res.quality_decision = Some(QualityPolicy::evaluate_stream_resolution(
+        "HI_RES_LOSSLESS",
+        "lossless",
+        "FLAC",
+        16,
+        44100.0,
+        "qobuz",
+        "qobuz",
+        true,
+        false,
+        320,
+    ));
+    let reason = worker
+        .verify_delivery_before_complete(
+            queue_id,
+            &res,
+            expected_delivery(200_000),
+            true,
+            true,
+            0.0,
+        )
+        .await
+        .expect_err("el intento despachó Hi-Res: el FLAC 16-bit no vale");
+    assert!(
+        reason.contains("RejectedQuality") && reason.contains("HI_RES_LOSSLESS"),
+        "el rechazo es de calidad contra lo despachado: {reason}"
+    );
+
+    // Sin petición guardada ni decisión del intento, la etiqueta despachada de
+    // la fila es la referencia.
+    sqlx::query("UPDATE download_queue SET effective_quality = 'HI_RES_LOSSLESS' WHERE id = ?")
+        .bind(queue_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let res = delivered_result(&file);
+    let reason = worker
+        .verify_delivery_before_complete(
+            queue_id,
+            &res,
+            expected_delivery(200_000),
+            true,
+            true,
+            0.0,
+        )
+        .await
+        .expect_err("la fila despachó Hi-Res: el FLAC 16-bit no vale");
+    assert!(reason.contains("RejectedQuality"), "{reason}");
+}
+
 /// AC «con `true` completa y declara la caída» y «El ledger guarda la calidad
 /// física, no la anunciada»: shortfall declarado con `quality_fallback_used`
 /// y métricas del fichero, no del proveedor.

@@ -339,7 +339,7 @@ async fn official_stream_detects_fmt5_in_the_url_even_without_a_lossy_mime() {
 #[tokio::test]
 async fn official_stream_empty_url_and_http_error_fall_through_to_the_generic_error() {
     // 200 sin url utilizable: no hay evidencia de preview ni de auth, solo un
-    // fallo genérico con el último error (vacío en este caso).
+    // fallo genérico con el último error.
     let empty_url = spawn_server(Arc::new(|_| {
         (
             200,
@@ -361,6 +361,14 @@ async fn official_stream_empty_url_and_http_error_fall_through_to_the_generic_er
             "{error}"
         );
         assert!(!error.to_string().starts_with("QobuzPreviewPayload:"));
+        // #689 (2): el error final dice por qué; antes `last_error` quedaba
+        // vacío y el mensaje terminaba en «formats: ».
+        assert!(
+            error
+                .to_string()
+                .contains("HTTP 200 without a usable stream url"),
+            "{error}"
+        );
     }
 
     // 500 conserva el status y el cuerpo del proveedor en el error genérico.
@@ -380,9 +388,7 @@ async fn official_stream_empty_url_and_http_error_fall_through_to_the_generic_er
 
 #[tokio::test]
 async fn dispatch_without_token_or_fallback_requires_auth_before_any_network() {
-    // Sin token y sin fallback se corta antes de tocar la red. (Con un token
-    // solo de espacios el `if let` exterior sí entra y cae al proxy: ese camino
-    // no se ejercita aquí para no salir a hosts externos.)
+    // Sin token y sin fallback se corta antes de tocar la red.
     let error = QobuzDownloader::new()
         .get_download_url(1, "LOSSLESS", None, false)
         .await
@@ -393,6 +399,26 @@ async fn dispatch_without_token_or_fallback_requires_auth_before_any_network() {
         error.to_string(),
         "RequiresAuth: Tu cuenta de Qobuz está desconectada. Inicia sesión en Syncify (Ajustes > Cuentas)."
     );
+}
+
+/// #689: un token en blanco es una cuenta desconectada, igual que `None`. Con
+/// `allow_fallback=false` debe cortarse con el mismo `RequiresAuth` y sin
+/// probar el proxy de terceros. Antes caía a `get_proxy_download_url`: en un
+/// entorno sin red el error era «Falló el proxy de respaldo», con red era una
+/// salida a un host externo.
+#[tokio::test]
+async fn dispatch_with_blank_token_and_no_fallback_requires_auth_without_the_proxy() {
+    for blank in ["", "   "] {
+        let error = QobuzDownloader::new()
+            .get_download_url(1, "LOSSLESS", Some(blank), false)
+            .await
+            .expect_err("un token en blanco sin fallback no da URL");
+        assert_eq!(
+            error.to_string(),
+            "RequiresAuth: Tu cuenta de Qobuz está desconectada. Inicia sesión en Syncify (Ajustes > Cuentas).",
+            "token {blank:?}"
+        );
+    }
 }
 
 // ============================================================
@@ -883,5 +909,119 @@ async fn delivery_falls_back_to_request_isrc_when_track_has_none() {
         result.isrc.as_deref(),
         Some(ISRC),
         "el ISRC del fixture de BD no se cuela en el resultado"
+    );
+}
+
+/// #676: con los ajustes de carpeta por defecto (fila de la migración 0010:
+/// `{AlbumArtist}/{Album}`, `base_folder` vacío) Tidal entrega en
+/// `{AlbumArtist}/[{Year}] {Album}` (`tidal_pipeline::resolve_folder_template_config`
+/// trata esa plantilla como el default heredado). Qobuz leía la fila literal y
+/// entregaba en `{AlbumArtist}/{Album}`: una re-descarga partía el álbum en
+/// dos carpetas. Los dos proveedores deben resolver la misma carpeta.
+#[tokio::test]
+async fn mp3_delivery_with_default_folder_settings_lands_where_tidal_does() {
+    let _ = crypto::init_crypto([42u8; 32]);
+    let mp3 = synthetic_mp3();
+    let served = Arc::new(mp3);
+    let base_holder: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+    let base_for_responder = base_holder.clone();
+
+    let server = spawn_server(Arc::new(move |target| {
+        let path = target.split('?').next().unwrap_or(target);
+        match path {
+            "/track/get" => (
+                200,
+                "application/json",
+                json_body(serde_json::json!({
+                    "id": TRACK_ID,
+                    "title": TITLE,
+                    "duration": 1,
+                    "isrc": ISRC,
+                    "track_number": 1,
+                    "media_number": 1,
+                    "performer": { "name": ARTIST },
+                    "album": {
+                        "title": ALBUM,
+                        "artist": { "name": ARTIST },
+                        "release_date_original": "2020-01-02",
+                        "tracks_count": 1,
+                        "media_count": 1,
+                    },
+                })),
+            ),
+            "/track/getFileUrl" => (
+                200,
+                "application/json",
+                json_body(serde_json::json!({
+                    "url": format!("{}/stream/track.mp3", base_for_responder.lock().unwrap()),
+                    "mime_type": "audio/mpeg"
+                })),
+            ),
+            "/stream/track.mp3" => (200, "audio/mpeg", served.to_vec()),
+            other => (
+                404,
+                "application/json",
+                json_body(serde_json::json!({ "error": format!("unexpected {other}") })),
+            ),
+        }
+    }))
+    .await;
+    *base_holder.lock().unwrap() = server.base.clone();
+    let _env = lock_api_base(&server.base).await;
+
+    let pool = migrated_pool().await;
+    let stored: String =
+        sqlx::query_scalar("SELECT folder_template FROM folder_settings WHERE id = 1")
+            .fetch_one(&pool)
+            .await
+            .expect("fila de ajustes de carpeta de la migración");
+    assert_eq!(
+        stored, "{AlbumArtist}/{Album}",
+        "precondición: el default guardado"
+    );
+    let (_account_id, queue_id) = seed_mp3_queue(&pool).await;
+    let output_dir = TempDir::new().expect("output dir");
+
+    let request = DownloadRequest {
+        item_id: queue_id.to_string(),
+        queue_id: Some(queue_id),
+        service_name: Some("qobuz".to_string()),
+        service_track_id: Some(TRACK_ID.to_string()),
+        track_name: REQUEST_TITLE.to_string(),
+        artist_name: REQUEST_ARTIST.to_string(),
+        album_name: REQUEST_ALBUM.to_string(),
+        duration_ms: 1000,
+        track_number: 1,
+        disc_number: 1,
+        total_tracks: 1,
+        output_dir: output_dir.path().to_string_lossy().to_string(),
+        quality: "HIGH".to_string(),
+        allow_fallback: false,
+        isrc: Some(REQUEST_ISRC.to_string()),
+        ..Default::default()
+    };
+
+    let result = QobuzDownloader::new()
+        .download_track(&request, Some(&pool), None)
+        .await
+        .expect("la entrega MP3 completa contra el proveedor simulado");
+
+    let tidal_template =
+        syncify_tauri_lib::services::tidal_pipeline::resolve_folder_template_config(&pool)
+            .await
+            .folder_template;
+    assert_eq!(tidal_template, "{AlbumArtist}/[{Year}] {Album}");
+
+    let album_dir = std::path::PathBuf::from(&result.file_path)
+        .parent()
+        .expect("el fichero entregado tiene carpeta")
+        .to_path_buf();
+    assert_eq!(
+        album_dir,
+        output_dir
+            .path()
+            .join(ARTIST)
+            .join(format!("[2020] {ALBUM}")),
+        "Qobuz entrega en la carpeta que usaría Tidal con los mismos ajustes"
     );
 }

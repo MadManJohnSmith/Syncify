@@ -703,6 +703,78 @@ pub fn effective_target_filter(level: Level) -> tracing_subscriber::EnvFilter {
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(fallback))
 }
 
+/// Envuelve un destino de consola y sanea cada escritura (una por evento).
+#[derive(Clone)]
+struct SanitizingMakeWriter<M>(M);
+
+impl<M> SanitizingMakeWriter<M> {
+    fn new(inner: M) -> Self {
+        Self(inner)
+    }
+}
+
+impl<'a, M: tracing_subscriber::fmt::MakeWriter<'a>> tracing_subscriber::fmt::MakeWriter<'a>
+    for SanitizingMakeWriter<M>
+{
+    type Writer = SanitizingWriter<M::Writer>;
+    fn make_writer(&'a self) -> Self::Writer {
+        SanitizingWriter {
+            inner: self.0.make_writer(),
+            pending: Vec::new(),
+        }
+    }
+}
+
+/// Acumula el evento formateado y lo escribe saneado al soltarse. Si no hay
+/// nada que redactar conserva los colores; si lo hay, sale sin escapes ANSI,
+/// que podrían partir `clave=valor` y esquivar el saneado.
+struct SanitizingWriter<W: std::io::Write> {
+    inner: W,
+    pending: Vec<u8>,
+}
+
+impl<W: std::io::Write> std::io::Write for SanitizingWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.pending.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        if self.pending.is_empty() {
+            return self.inner.flush();
+        }
+        static ANSI: OnceLock<Regex> = OnceLock::new();
+        let ansi = ANSI.get_or_init(|| Regex::new(r"\x1b\[[0-9;]*m").unwrap());
+        let raw = String::from_utf8_lossy(&self.pending);
+        let plain = ansi.replace_all(&raw, "");
+        let sanitized = sanitize_log_message(&plain);
+        if sanitized == plain {
+            self.inner.write_all(&self.pending)?;
+        } else {
+            self.inner.write_all(sanitized.as_bytes())?;
+        }
+        self.pending.clear();
+        self.inner.flush()
+    }
+}
+
+impl<W: std::io::Write> Drop for SanitizingWriter<W> {
+    fn drop(&mut self) {
+        if let Err(error) = std::io::Write::flush(self) {
+            eprintln!("console log write failed: {error}");
+        }
+    }
+}
+
+/// Capa de consola. En release `log_to_file` es false y esta es la única
+/// salida persistente (journal, terminal): sanea como las demás (#669).
+fn console_fmt_layer<S, W>(make_writer: W) -> impl tracing_subscriber::Layer<S>
+where
+    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+    W: for<'w> tracing_subscriber::fmt::MakeWriter<'w> + 'static,
+{
+    tracing_subscriber::fmt::layer().with_writer(SanitizingMakeWriter::new(make_writer))
+}
+
 /// Initialize tracing subscriber with unified console, in-memory ring buffer, and rotating file logging
 pub fn init_logging_system(
     persisted_to_file: Option<bool>,
@@ -726,7 +798,7 @@ pub fn init_logging_system(
         let filter = effective_target_filter(config.log_level);
 
         let registry = tracing_subscriber::registry()
-            .with(tracing_subscriber::fmt::layer().with_filter(filter.clone()))
+            .with(console_fmt_layer(std::io::stdout).with_filter(filter.clone()))
             .with(buffer_layer.with_filter(filter.clone()));
 
         if config.log_to_file {
@@ -881,6 +953,70 @@ impl Visit for FieldVisitor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Destino de prueba para la capa de consola: acumula lo escrito.
+    #[derive(Clone, Default)]
+    struct CapturedConsole(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for CapturedConsole {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedConsole {
+        type Writer = CapturedConsole;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    /// #669: la consola (única salida en release) no debe llevar secretos.
+    #[test]
+    fn la_capa_de_consola_sanea_secretos() {
+        use tracing_subscriber::layer::SubscriberExt;
+
+        let captured = CapturedConsole::default();
+        let subscriber = tracing_subscriber::registry().with(console_fmt_layer(captured.clone()));
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::warn!("Bridge stderr: access_token=console_secret_123456");
+            tracing::warn!(arl = "field_secret_abcdef123456", "deezer login");
+            tracing::warn!(r#"auth payload {{"user_auth_token": "json_secret_987654321"}}"#);
+        });
+        let out = String::from_utf8_lossy(&captured.0.lock().unwrap()).to_string();
+        assert!(
+            out.contains("Bridge stderr"),
+            "la línea llega a consola: {out}"
+        );
+        for secret in [
+            "console_secret_123456",
+            "field_secret_abcdef123456",
+            "json_secret_987654321",
+        ] {
+            assert!(!out.contains(secret), "secreto en consola: {out}");
+        }
+    }
+
+    /// Los campos con color ANSI parten `arl=valor` con escapes: se sanea
+    /// sobre el texto sin escapes.
+    #[test]
+    fn la_capa_de_consola_sanea_campos_coloreados() {
+        use tracing_subscriber::fmt::MakeWriter;
+        let captured = CapturedConsole::default();
+        let console = SanitizingMakeWriter::new(captured.clone());
+        std::io::Write::write_all(
+            &mut console.make_writer(),
+            b"\x1b[3marl\x1b[0m\x1b[2m=\x1b[0mansi_secret_abcdef123456 done\n",
+        )
+        .unwrap();
+        let out = String::from_utf8_lossy(&captured.0.lock().unwrap()).to_string();
+        assert!(!out.contains("ansi_secret_abcdef123456"), "{out}");
+        assert!(out.contains("done"), "{out}");
+    }
 
     #[test]
     fn test_secret_sanitizer() {
