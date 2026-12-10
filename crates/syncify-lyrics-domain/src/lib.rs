@@ -173,6 +173,7 @@ impl LyricsResolution {
         let text = self
             .plain_text
             .as_deref()
+            .filter(|t| !t.trim().is_empty())
             .or(self.synced_content.as_deref())?;
         detect_language_heuristic(text)
     }
@@ -1149,10 +1150,33 @@ mod mutation_regressions {
         res.synced_content = Some("[00:01.00]bonjour les amis".to_string());
         assert_eq!(res.language(), Some("fr".to_string()));
 
-        // Deliberately not pinned: `Some("   ")` does not fall back to
-        // `synced_content` because `language()` uses `Option::or`. Aligning it with
-        // `to_tag_contract` (which ignores blank payloads) is post-beta work
-        // tracked in #705.
+        // #705: un plain_text en blanco se trata como ausente; ver
+        // `language_falls_back_to_synced_when_plain_text_is_blank`.
+    }
+
+    #[test]
+    fn language_falls_back_to_synced_when_plain_text_is_blank() {
+        // #705: un plain_text en blanco no oculta las letras sincronizadas.
+        let mut res = LyricsResolution::new_resolved(
+            "P",
+            "s",
+            LyricsSyncType::LineSynced,
+            Some("[00:01.00]bonjour les amis".to_string()),
+            Some("   ".to_string()),
+            vec![],
+            false,
+            "p",
+        );
+        assert_eq!(res.language(), Some("fr".to_string()));
+
+        // Ambos en blanco siguen sin idioma.
+        res.synced_content = Some(" \t\n".to_string());
+        assert_eq!(res.language(), None);
+
+        // La precedencia no cambia cuando plain_text tiene contenido.
+        res.plain_text = Some("hello world".to_string());
+        res.synced_content = Some("[00:01.00]bonjour les amis".to_string());
+        assert_eq!(res.language(), Some("en".to_string()));
     }
 
     // ---- contrato de tags: puertas por estado, sidecar y origen ----
