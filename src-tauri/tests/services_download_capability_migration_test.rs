@@ -1,10 +1,10 @@
 //! Issue #665 — `services.supports_download` refleja el adaptador real
 //! (ADR-0009). La semilla de 0002 dejó Deezer y SoundCloud en 1 sin adaptador
-//! de descarga; la migración 0137 los baja a 0 hasta que el adaptador aterrice.
+//! de descarga; la migración 0138 los baja a 0 hasta que el adaptador aterrice.
 //!
 //! Mina de AGENTS: una BD `:memory:` recién migrada no demuestra el upgrade.
-//! El fixture aplica las migraciones REALES anteriores a 0137 sobre una BD
-//! limpia y después la 0137.
+//! El fixture aplica las migraciones REALES anteriores a 0138 sobre una BD
+//! limpia y después la 0138.
 
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::SqlitePoolOptions;
@@ -12,7 +12,7 @@ use sqlx::{Pool, Sqlite};
 
 const MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 
-const NEW_VERSION: i64 = 137;
+const NEW_VERSION: i64 = 138;
 
 async fn apply_migrations(pool: &Pool<Sqlite>, keep: impl Fn(i64) -> bool) {
     for migration in MIGRATOR.iter().filter(|m| keep(m.version)) {
@@ -32,7 +32,7 @@ async fn supports_download(pool: &Pool<Sqlite>, service: &str) -> i64 {
 }
 
 #[tokio::test]
-async fn el_upgrade_a_0137_retira_la_descarga_de_deezer_y_soundcloud() {
+async fn el_upgrade_a_0138_retira_la_descarga_de_deezer_y_soundcloud() {
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")

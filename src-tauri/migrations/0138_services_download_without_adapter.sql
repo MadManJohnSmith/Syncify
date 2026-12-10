@@ -1,4 +1,4 @@
--- Migration 0137: Deezer y SoundCloud no son descargables sin adaptador (#665).
+-- Migration 0138: Deezer y SoundCloud no son descargables sin adaptador (#665).
 --
 -- ADR-0009 exige que `services.supports_download` refleje el adaptador real.
 -- La semilla de 0002 los dejó en 1 y el registro de proveedores solo tiene
