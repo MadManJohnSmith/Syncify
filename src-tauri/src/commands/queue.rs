@@ -1970,8 +1970,9 @@ pub fn s197_pick_identity_hit(
     crate::download::identity::pick_identity_candidate_for(expected, candidates)
 }
 
-/// Same-ISRC copies fetched per Tidal lookup. Compilations can number in the
-/// hundreds (191 for one Motown single); the API accepts this page size.
+/// Page size of the same-ISRC copies Tidal lookup. Compilations can number in
+/// the hundreds (191 for one Motown single); the API accepts this page size and
+/// further pages are read when one fills up (#578).
 const S197_TIDAL_ISRC_COPIES: i32 = 300;
 
 async fn s197_search_tidal_by_isrc(
@@ -2010,7 +2011,7 @@ async fn s197_search_tidal_by_isrc(
     // One ISRC can sit on the album, its reissues and hundreds of
     // compilations: fetch them all so the canonical release is among them.
     let mut candidates = client
-        .search_isrc_candidates(isrc, S197_TIDAL_ISRC_COPIES)
+        .search_isrc_candidates_all(isrc, S197_TIDAL_ISRC_COPIES)
         .await?;
     // Ties keep catalogue order, so list the HIRES_LOSSLESS copies first: the
     // device-code session streams those as FLAC and the CD-only ones as AAC.
