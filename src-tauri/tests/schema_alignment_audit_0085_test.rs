@@ -163,6 +163,8 @@ async fn test_migration_0085_recorded_and_schema_aligned() {
         "skip_reason",
         // 0103 (D00): cuenta que entregó el fichero; NULL en filas legacy.
         "account_id",
+        // 0135 (#647): fichero borrado fuera de la app; NULL = presente.
+        "missing_since",
     ] {
         assert!(
             download_cols.contains(&kept.to_string()),
@@ -172,8 +174,8 @@ async fn test_migration_0085_recorded_and_schema_aligned() {
     }
     assert_eq!(
         download_cols.len(),
-        31,
-        "downloads must have exactly 31 columns after 0103 added account_id to the 30 of 0085"
+        32,
+        "downloads must have exactly 32 columns: the 30 of 0085, account_id (0103) and missing_since (0135)"
     );
 
     // Indexes of the rebuilt table are back in place.

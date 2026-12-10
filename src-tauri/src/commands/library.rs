@@ -38,7 +38,12 @@ pub(crate) async fn verify_page_files(tracks: &mut [LibraryTrack]) -> Result<(),
         let exists = match tokio::fs::metadata(&path).await {
             Ok(metadata) => metadata.is_file(),
             Err(error) if error.kind() == ErrorKind::NotFound => false,
-            Err(error) => return Err(format!("Cannot verify local audio file: {error}")),
+            // #656: un fichero que no se puede verificar (sin permiso, montaje
+            // caído, ruta inválida) no está disponible, pero no tumba la página.
+            Err(error) => {
+                tracing::debug!(%error, "verify_page_files: fichero de descarga no verificable");
+                false
+            }
         };
         Ok::<_, String>((path, exists))
     }))
