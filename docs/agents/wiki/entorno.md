@@ -41,7 +41,7 @@ aquí solo queda lo aprendido con fecha. Relacionadas:
   space left on device`); el target privado del carril D-06c llegó a 8,5G.
   Contramedidas aplicadas: (1) cuando dos carriles gatean a la vez, el
   segundo usa target privado **fuera de tmpfs**
-  (`/home/alan/.cache/syncify-target-<carril>`; 509G libres en `/home`);
+  (`~/.cache/syncify-target-<carril>`; 509G libres en `/home`);
   (2) liberar el target privado de un carril que ya gateó verde (sus
   binarios además hornean rutas de un checkout que muere con el merge);
   (3) el delegado D-06c liberó `/tmp/syncify-target` compartido (inactivo,
@@ -65,7 +65,7 @@ aquí solo queda lo aprendido con fecha. Relacionadas:
   «Killed: out of memory» a mitad de gate; el WIP quedó íntegro sin
   commit y el carril se relanzó retomándolo. Contramedida estructural
   desde entonces: toda puerta cargo de carril local va envuelta en
-  exclusión mutua — `flock -w 3600 /home/alan/.cache/syncify-gate.lock
+  exclusión mutua — `flock -w 3600 ~/.cache/syncify-gate.lock
   <comando>` — y el brief prohíbe correr dos comandos cargo pesados en
   paralelo dentro del mismo carril. Fuente: muerte del delegado A86
   (2026-11-17) con el cargo test del carril L03 aún vivo.

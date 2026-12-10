@@ -33,7 +33,7 @@
 - Cada cifra de este informe sale de un comando ejecutado; los recuentos heurísticos van etiquetados **OBSERVED** (medido directamente) o **INFERRED** (proxy declarado).
 - **Convención de rutas:** todas las citas resuelven desde la raíz del repo `Syncify/`; se abrevian a la ruta mínima inequívoca (la ambigüedad de basename está eliminada: 0 citas dependen de adivinar el fichero).
 - **Método de recuento:** los totales de producción excluyen solo bloques `#[cfg(test)] mod … { }` (llaves balanceadas), **no** "todo lo que va después del primer `#[cfg(test)]`". Ese atajo infravaloraba ficheros con un ítem de test a mitad; al corregirlo, producción son 121 ficheros / 120 466 líneas (los módulos de test inline suman 20 543 líneas aparte) y los recuentos de pánico subieron de 45 a 48.
-- **Desviación 1 (sandbox):** la política de ficheros pasó a `workspace-write` a mitad de la auditoría y dejó `/home/alan/.cache` en solo lectura para comandos nuevos. El `CARGO_TARGET_DIR` que pediste (`~/.cache/syncify-audit/target`) quedó inservible; la suite completa se relanzó con el target en `/home/alan/Documents/Syncify/.dsh-scratch/` (fuera del repo, dentro del workspace). Los 8,5 G de `~/.cache/syncify-audit/target` y los 8,7 G de `.dsh-scratch/syncify-audit-target` son residuos de la auditoría, borrables cuando quieras.
+- **Desviación 1 (sandbox):** la política de ficheros pasó a `workspace-write` a mitad de la auditoría y dejó `~/.cache` en solo lectura para comandos nuevos. El `CARGO_TARGET_DIR` que pediste (`~/.cache/syncify-audit/target`) quedó inservible; la suite completa se relanzó con el target en `~/Documents/Syncify/.dsh-scratch/` (fuera del repo, dentro del workspace). Los 8,5 G de `~/.cache/syncify-audit/target` y los 8,7 G de `.dsh-scratch/syncify-audit-target` son residuos de la auditoría, borrables cuando quieras.
 - **Desviación 2 (skill no invocable):** `improve-codebase-architecture` tiene `disable-model-invocation`: no puedo cargarla, hay que invocarla tú. Usé el vocabulario de `codebase-design` (módulo, interfaz, implementación, profundidad, seam, adapter, leverage, locality) en su lugar.
 - Dos correcciones de mi propia contabilidad, porque casi reporto falsos positivos: (a) mi primera matriz IPC decía "50 comandos inalcanzables" y era mi regex truncando el bloque `generate_handler!` de 358 líneas; (b) dije "23 ficheros con drift de formato" cuando son **23 hunks en 9 ficheros**. Ambos corregidos abajo.
 
@@ -333,7 +333,7 @@ Reversión: borrar los ficheros y la aserción.
 ## 15. Reproducir cada número
 
 ```
-git -C /home/alan/Documents/Syncify/Syncify rev-parse --short HEAD   # c0ade98
+git -C ~/Documents/Syncify/Syncify rev-parse --short HEAD   # c0ade98
 CARGO_TARGET_DIR=<fuera del repo> cargo check --workspace --all-targets --locked      # exit 0, 0 warnings
 CARGO_TARGET_DIR=<fuera del repo> cargo clippy --workspace --all-targets --locked -- -D warnings   # exit 101
 CARGO_TARGET_DIR=<fuera del repo> cargo fmt --all -- --check                          # exit 1, 23 hunks / 9 ficheros
@@ -341,7 +341,7 @@ CARGO_TARGET_DIR=<fuera del repo> cargo test --locked --no-fail-fast            
 CARGO_TARGET_DIR=<fuera del repo> cargo test --locked --no-fail-fast                  # rama de reparación: 316 ok, 2756/2/13
 npm --prefix ui run build                                                            # exit 0
 ```
-Los recuentos de A1/A3/B1/B4 salen de scripts de análisis en `/tmp/` (`census_panics.py`, `lockawait.py`, `ipc_matrix2.py`, `events_matrix.py`, `coverage.py`, `func_size.py`) y los logs completos de cada puerta están en `/home/alan/.cache/syncify-audit/` (lectura) y `.dsh-scratch/syncify-audit/` (última corrida).
+Los recuentos de A1/A3/B1/B4 salen de scripts de análisis en `/tmp/` (`census_panics.py`, `lockawait.py`, `ipc_matrix2.py`, `events_matrix.py`, `coverage.py`, `func_size.py`) y los logs completos de cada puerta están en `~/.cache/syncify-audit/` (lectura) y `.dsh-scratch/syncify-audit/` (última corrida).
 
 
 ## 16. Estado de reparación (rama `fix/puertas-rust-verdes`)
