@@ -8,27 +8,38 @@ use super::*;
 /// Queue tracks for download as a single selection job
 #[tauri::command]
 pub async fn queue_downloads(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     track_ids: Vec<i64>,
 ) -> Result<i64, String> {
+    let job_id = perform_queue_downloads(&state.db, &track_ids).await?;
+    // Sin watcher, un job con filas no pasaba nunca a terminal (#660 F15):
+    // el mismo ciclo que `create_download_job`.
+    crate::download::job_events::spawn_job_watch(app, state.db.clone(), job_id);
+    Ok(job_id)
+}
+
+/// Cuerpo testable de [`queue_downloads`]: crea el job de selección y encola
+/// cada pista contra él.
+pub async fn perform_queue_downloads(db: &crate::DbPool, track_ids: &[i64]) -> Result<i64, String> {
     tracing::info!("queue_downloads called with {} tracks", track_ids.len());
 
     let job_request = crate::download::jobs::DownloadJobRequest {
         kind: "selection".to_string(),
         filter: crate::download::jobs::DownloadJobFilter {
-            track_ids: Some(track_ids.clone()),
+            track_ids: Some(track_ids.to_vec()),
             ..Default::default()
         },
         ..Default::default()
     };
-    let job_id = crate::download::jobs::create_job(&state.db, &job_request)
+    let job_id = crate::download::jobs::create_job(db, &job_request)
         .await
         .map_err(|e| e.to_string())?;
 
     let mut queued: i64 = 0;
-    for track_id in &track_ids {
+    for track_id in track_ids {
         let res = perform_add_to_queue(
-            &state.db,
+            db,
             *track_id,
             Some(50),
             None,
@@ -49,8 +60,14 @@ pub async fn queue_downloads(
         )
         .await;
 
-        if res.is_ok() {
-            queued += 1;
+        match res {
+            Ok(_) => queued += 1,
+            Err(error) => tracing::warn!(
+                job_id,
+                track_id = *track_id,
+                %error,
+                "[queue_downloads] track not enqueued"
+            ),
         }
     }
 
@@ -63,9 +80,14 @@ pub async fn queue_downloads(
     .bind(0_i64)
     .bind(requested - queued)
     .bind(job_id)
-    .execute(&state.db)
+    .execute(db)
     .await
     .map_err(|e| e.to_string())?;
+
+    // Encolado terminado: un job vacío o todo saltado pasa ya a terminal.
+    crate::download::jobs::refresh_job_status(db, job_id, Some(true))
+        .await
+        .map_err(|e| e.to_string())?;
 
     tracing::info!(
         "queue_downloads created job {} (queued {}/{})",
