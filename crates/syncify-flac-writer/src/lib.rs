@@ -3376,13 +3376,16 @@ mod tests {
     }
 
     fn create_test_flac_file() -> TestFlacFile {
-        let path = std::env::temp_dir().join(format!(
-            "test_flac_writer_{}.flac",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        // Created exclusively under a random name: a name built from the clock
+        // let two tests running at once share (and delete) the same file.
+        let path = tempfile::Builder::new()
+            .prefix("test_flac_writer_")
+            .suffix(".flac")
+            .tempfile()
+            .expect("Failed to create a temporary FLAC file")
+            .into_temp_path()
+            .keep()
+            .expect("Failed to keep the temporary FLAC file");
         let mut flac_bytes = Vec::new();
         flac_bytes.extend_from_slice(b"fLaC");
         flac_bytes.extend_from_slice(&[
