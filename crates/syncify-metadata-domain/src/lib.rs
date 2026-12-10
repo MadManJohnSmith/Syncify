@@ -1344,4 +1344,302 @@ mod tests {
             }
         }
     }
+
+    /// Los marcadores de relleno de los proveedores no son título, artista ni
+    /// sello; un título literal como «Unknown» sí es válido.
+    #[test]
+    fn test_title_artist_and_label_reject_provider_placeholders() {
+        for placeholder in ["", "   ", "???", "null", "None"] {
+            assert!(
+                !FieldValidator::is_valid_title(placeholder),
+                "{placeholder:?}"
+            );
+            assert!(
+                !FieldValidator::is_valid_artist(placeholder),
+                "{placeholder:?}"
+            );
+            assert!(
+                !FieldValidator::is_valid_label(placeholder),
+                "{placeholder:?}"
+            );
+        }
+        assert!(FieldValidator::is_valid_title("Unknown"));
+        assert!(!FieldValidator::is_valid_label("n/a"));
+        assert!(FieldValidator::is_valid_label("Warp Records"));
+        assert!(!FieldValidator::is_valid_artist("Tony\nCastle"));
+        assert!(!FieldValidator::is_valid_artist("Producer:Rick Rubin"));
+    }
+
+    /// AcoustID es hexadecimal con guiones; los marcadores de relleno y el
+    /// texto libre no se guardan como identificador.
+    #[test]
+    fn test_acoustid_is_hex_with_dashes_and_never_a_placeholder() {
+        assert!(FieldValidator::is_valid_acoustid(
+            "9ff43b6a-4f16-427c-93c2-92307ca505e0"
+        ));
+        for junk in ["", "  ", "0", "null", "None", "???", "N/A", "not-an-id"] {
+            assert!(!FieldValidator::is_valid_acoustid(junk), "{junk:?}");
+        }
+    }
+
+    /// Las puertas de primer nivel que usan musicbrainz.rs y enrichment.rs:
+    /// aceptan un MBID canónico y rechazan el nil y el UUIDv5 sintético
+    /// calculado para el mismo artista.
+    #[test]
+    fn test_top_level_mbid_gates_accept_real_ids_and_reject_synthetic_ones() {
+        let real = "5441c29d-3602-4898-b1a1-b77fa23b8e50";
+        assert!(is_valid_musicbrainz_id(real));
+        assert!(is_valid_musicbrainz_artist_id(real, Some("David Bowie")));
+        assert!(FieldValidator::is_valid_musicbrainz_artist_id(
+            real,
+            Some("David Bowie")
+        ));
+        assert!(!is_valid_musicbrainz_id(
+            "00000000-0000-0000-0000-000000000000"
+        ));
+        let synthetic = FieldValidator::compute_synthetic_artist_mbid("David Bowie");
+        assert!(!is_valid_musicbrainz_artist_id(
+            &synthetic,
+            Some("David Bowie")
+        ));
+    }
+
+    fn resolved_by(value: &str, source: &str, confidence: f64) -> FieldResolution {
+        let mut field = FieldResolution::default();
+        field.merge_candidate(Some(value.to_string()), source, confidence, "t0");
+        field
+    }
+
+    fn conflict_of(field: &FieldResolution) -> Option<&ConflictInfo> {
+        match field {
+            FieldResolution::Resolved { conflict, .. } => conflict.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// La prioridad de la fuente manda sobre la confianza: MusicBrainz no
+    /// cede ante Spotify ni Spotify ante una inferencia, y un candidato en
+    /// blanco no cuenta aunque venga de un nivel superior.
+    #[test]
+    fn test_merge_priority_beats_confidence_between_source_tiers() {
+        let mut field = resolved_by("MB Title", "mb", 0.5);
+        field.merge_candidate(Some("Spotify Title".into()), "spotify", 0.99, "t1");
+        assert_eq!(field.value(), Some("MB Title"));
+        assert_eq!(
+            conflict_of(&field).map(|c| c.alternate_source.as_str()),
+            Some("spotify")
+        );
+
+        let mut field = resolved_by("Spotify Title", "spotify_metadata", 0.5);
+        field.merge_candidate(Some("Guess".into()), "filename", 0.99, "t1");
+        assert_eq!(field.value(), Some("Spotify Title"));
+
+        let mut field = resolved_by("Heroes", "filename", 0.5);
+        field.merge_candidate(Some("   ".into()), "qobuz", 0.99, "t1");
+        assert_eq!(field.value(), Some("Heroes"));
+    }
+
+    /// En el mismo nivel decide la confianza, y solo si es estrictamente
+    /// mayor; el candidato perdedor queda como conflicto visible.
+    #[test]
+    fn test_merge_same_tier_needs_strictly_higher_confidence() {
+        let mut field = resolved_by("Qobuz Title", "qobuz", 0.8);
+        field.merge_candidate(Some("Tidal Title".into()), "tidal", 0.8, "t1");
+        assert_eq!(field.value(), Some("Qobuz Title"));
+        assert_eq!(
+            conflict_of(&field).map(|c| c.alternate_value.as_str()),
+            Some("Tidal Title")
+        );
+
+        field.merge_candidate(Some("Tidal Title".into()), "tidal", 0.9, "t2");
+        assert_eq!(field.value(), Some("Tidal Title"));
+        assert_eq!(field.source(), Some("tidal"));
+        assert_eq!(
+            conflict_of(&field).map(|c| c.alternate_value.as_str()),
+            Some("Qobuz Title")
+        );
+    }
+
+    /// El mismo valor desde otra fuente no abre conflicto: solo mejora la
+    /// procedencia si llega de un nivel superior, o del mismo nivel con más
+    /// confianza.
+    #[test]
+    fn test_merge_identical_value_only_upgrades_its_provenance() {
+        let provenance = |f: &FieldResolution| (f.source().map(str::to_string), f.confidence());
+        let mut field = resolved_by("Heroes", "musicbrainz", 0.9);
+
+        field.merge_candidate(Some(" Heroes ".into()), "spotify", 0.99, "t1");
+        assert_eq!(provenance(&field), (Some("musicbrainz".into()), 0.9));
+        field.merge_candidate(Some("Heroes".into()), "mb", 0.9, "t2");
+        assert_eq!(provenance(&field), (Some("musicbrainz".into()), 0.9));
+        field.merge_candidate(Some("Heroes".into()), "mb", 0.95, "t3");
+        assert_eq!(provenance(&field), (Some("mb".into()), 0.95));
+        field.merge_candidate(Some("Heroes".into()), "qobuz", 0.5, "t4");
+        assert_eq!(provenance(&field), (Some("qobuz".into()), 0.5));
+        assert_eq!(conflict_of(&field), None);
+    }
+
+    /// Un valor manual no cambia ni deja conflicto salvo que se fuerce; al
+    /// forzar, el valor manual queda como alternativa en el conflicto.
+    #[test]
+    fn test_merge_manual_value_yields_only_to_force() {
+        let mut field = resolved_by("My Title", "manual", 0.4);
+        field.merge_candidate(Some("Stream Title".into()), "qobuz", 0.99, "t1");
+        assert_eq!(field.value(), Some("My Title"));
+        assert_eq!(conflict_of(&field), None);
+
+        field.merge_candidate_with_force(Some("Stream Title".into()), "qobuz", 0.99, "t2", true);
+        assert_eq!(field.value(), Some("Stream Title"));
+        let conflict = conflict_of(&field).expect("el valor manual queda como alternativa");
+        assert_eq!(conflict.alternate_source, "manual");
+        assert_eq!(conflict.alternate_value, "My Title");
+    }
+
+    fn metadata_with(fields: &[&str]) -> EnrichedMetadata {
+        let mut md = EnrichedMetadata::default();
+        for name in fields {
+            let field = match *name {
+                "title" => &mut md.title,
+                "artist" => &mut md.artist,
+                "album" => &mut md.album,
+                "isrc" => &mut md.isrc,
+                "recording_id" => &mut md.musicbrainz_recording_id,
+                "release_id" => &mut md.musicbrainz_release_id,
+                "track_number" => &mut md.track_number,
+                "release_date" => &mut md.release_date,
+                "release_year" => &mut md.release_year,
+                "label" => &mut md.label,
+                "genre" => &mut md.genre,
+                "composer" => &mut md.composer,
+                other => panic!("campo desconocido: {other}"),
+            };
+            field.merge_candidate(Some("x".into()), "qobuz", 0.9, "t");
+        }
+        md
+    }
+
+    /// Enriched exige el núcleo completo (título, artista y álbum), un
+    /// identificador y cualquier campo extendido; núcleo o identificador por
+    /// sí solos dan Partial, y lo demás Minimal.
+    #[test]
+    fn test_completeness_needs_full_core_an_id_and_any_extended_field() {
+        use EnrichmentCompleteness::{Enriched, Minimal, Partial};
+        const CORE: [&str; 3] = ["title", "artist", "album"];
+        for fields in [&[][..], &["title"], &["album"], &["genre"]] {
+            assert_eq!(metadata_with(fields).completeness(), Minimal, "{fields:?}");
+        }
+        assert_eq!(metadata_with(&CORE).completeness(), Partial);
+        for id in ["isrc", "recording_id", "release_id"] {
+            assert_eq!(metadata_with(&[id]).completeness(), Partial, "{id}");
+        }
+        for extended in [
+            "track_number",
+            "release_date",
+            "release_year",
+            "label",
+            "genre",
+            "composer",
+        ] {
+            let fields = [&CORE[..], &["isrc", extended]].concat();
+            assert_eq!(
+                metadata_with(&fields).completeness(),
+                Enriched,
+                "{extended}"
+            );
+        }
+    }
+
+    /// Un país que no se reconoce no se inventa: un código desconocido de dos
+    /// o tres letras («YU», «SUN», retirados de ISO) se descarta; un nombre
+    /// largo («Yugoslavia») se conserva tal cual.
+    #[test]
+    fn test_fuse_countries_keeps_unknown_names_but_drops_unknown_codes() {
+        assert_eq!(fuse_countries(&[("YU", "musicbrainz", 0.9)]), None);
+        assert_eq!(fuse_countries(&[("SUN", "musicbrainz", 0.9)]), None);
+        assert_eq!(
+            fuse_countries(&[("Yugoslavia", "musicbrainz", 0.9)]),
+            Some("Yugoslavia".to_string())
+        );
+    }
+
+    /// El análisis de audio solo fusiona métricas válidas: los marcadores de
+    /// relleno de ReplayGain/R128, un AcoustID que no es hexadecimal, un BPM
+    /// fuera de rango o una huella en blanco no llegan a los campos.
+    #[test]
+    fn test_audio_analysis_merges_valid_metrics_and_skips_placeholders() {
+        let valid = AudioAnalysisMetrics {
+            bpm: Some(128),
+            initial_key: Some("Am".into()),
+            energy: Some(0.5),
+            loudness: Some(-8.54),
+            replaygain_track_gain: Some("-7.10 dB".into()),
+            replaygain_track_peak: Some("0.988".into()),
+            replaygain_album_gain: Some("-6.20 dB".into()),
+            replaygain_album_peak: Some("0.999".into()),
+            r128_track_gain: Some("-1234".into()),
+            acoustid_id: Some("9ff43b6a-4f16-427c-93c2-92307ca505e0".into()),
+            acoustid_fingerprint: Some("AQADtEmUJEkS".into()),
+            ..AudioAnalysisMetrics::default()
+        };
+        let mut md = EnrichedMetadata::default();
+        md.apply_audio_analysis(&valid, "analysis", "t");
+        assert_eq!(md.bpm.value(), Some("128"));
+        assert_eq!(md.initial_key.value(), Some("Am"));
+        assert_eq!(md.energy.value(), Some("0.50"));
+        assert_eq!(md.loudness.value(), Some("-8.5"));
+        assert_eq!(md.replaygain_track_gain.value(), Some("-7.10 dB"));
+        assert_eq!(md.replaygain_track_peak.value(), Some("0.988"));
+        assert_eq!(md.replaygain_album_gain.value(), Some("-6.20 dB"));
+        assert_eq!(md.replaygain_album_peak.value(), Some("0.999"));
+        assert_eq!(md.r128_track_gain.value(), Some("-1234"));
+        assert_eq!(
+            md.acoustid_id.value(),
+            Some("9ff43b6a-4f16-427c-93c2-92307ca505e0")
+        );
+        assert_eq!(md.acoustid_fingerprint.value(), Some("AQADtEmUJEkS"));
+
+        let placeholders = AudioAnalysisMetrics {
+            bpm: Some(500),
+            initial_key: Some("unknown".into()),
+            replaygain_track_gain: Some("unknown".into()),
+            replaygain_track_peak: Some("null".into()),
+            replaygain_album_gain: Some("None".into()),
+            replaygain_album_peak: Some("???".into()),
+            r128_track_gain: Some("  ".into()),
+            acoustid_id: Some("N/A".into()),
+            acoustid_fingerprint: Some("   ".into()),
+            ..AudioAnalysisMetrics::default()
+        };
+        let mut untouched = EnrichedMetadata::default();
+        untouched.apply_audio_analysis(&placeholders, "analysis", "t");
+        assert_eq!(untouched, EnrichedMetadata::default());
+    }
+
+    /// Clave de comparación de títulos: minúsculas, sin puntuación y con los
+    /// espacios colapsados; letras y dígitos de cualquier alfabeto se quedan.
+    #[test]
+    fn test_normalize_title_is_a_punctuation_free_lowercase_key() {
+        assert_eq!(
+            normalize_title("  Heroes (2017 Remaster)  "),
+            "heroes 2017 remaster"
+        );
+        assert_eq!(normalize_title("AC/DC"), "acdc");
+        assert_eq!(normalize_title("Beyoncé — Halo"), "beyoncé halo");
+        assert_eq!(normalize_title("Не всё потеряно"), "не всё потеряно");
+    }
+
+    /// El enriquecimiento valida los géneros con `FieldValidator`, no con el
+    /// módulo `genre`: la envoltura tiene que pasar el contexto de la pista.
+    #[test]
+    fn test_field_validator_genre_entry_point_applies_the_context() {
+        let ctx = GenreContext::new().with_title(Some("Heroes"));
+        assert!(FieldValidator::is_valid_genre_with_context(
+            "Art Rock",
+            Some(&ctx)
+        ));
+        assert!(!FieldValidator::is_valid_genre_with_context(
+            "Heroes",
+            Some(&ctx)
+        ));
+    }
 }

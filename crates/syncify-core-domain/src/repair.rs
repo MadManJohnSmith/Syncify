@@ -91,3 +91,36 @@ pub struct RepairHistoryRecord {
     pub result: String,
     pub details_json: Option<String>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// La ejecución de reparaciones y el pipeline de Tidal abortan con este
+    /// mensaje cuando el fichero cambió entre la inspección y la aplicación:
+    /// solo `Valid` deja seguir, y cada fallo nombra su causa con el detalle.
+    #[test]
+    fn only_valid_passes_and_each_failure_names_its_cause() {
+        let valid = RepairValidationStatus::Valid;
+        assert!(valid.is_valid());
+        assert_eq!(valid.error_message(), None);
+
+        let changed = RepairValidationStatus::RepairInputChanged {
+            reason: "sha256 mismatch".into(),
+        };
+        assert!(!changed.is_valid());
+        assert_eq!(
+            changed.error_message().as_deref(),
+            Some("RepairInputChanged: sha256 mismatch")
+        );
+
+        let missing = RepairValidationStatus::FileNotFound {
+            path: "/music/a.flac".into(),
+        };
+        assert!(!missing.is_valid());
+        assert_eq!(
+            missing.error_message().as_deref(),
+            Some("FileNotFound: /music/a.flac")
+        );
+    }
+}

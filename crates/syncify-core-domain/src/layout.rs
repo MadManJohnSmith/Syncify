@@ -1009,6 +1009,19 @@ mod tests {
     }
 
     #[test]
+    fn test_each_unknown_template_variable_is_reported_once_in_order() {
+        let config = extended_template_config(
+            "{AlbumArtist}/{Mood}/{Era}/{Mood}/{Album}",
+            "{TrackNumber:pad2} - {Title}.{Format:lower}",
+        );
+        let layout = LibraryLayout::with_config("/Music", config);
+
+        let resolution = layout.resolve_track_path_report(&extended_template_context());
+
+        assert_eq!(resolution.unknown_variables, ["Mood", "Era"]);
+    }
+
+    #[test]
     fn test_missing_optional_metadata_never_leaves_placeholder_or_account() {
         let config = extended_template_config(
             "{AlbumArtist}/{Composer}/{Work}/{AccountEmail}",
@@ -1127,6 +1140,304 @@ mod tests {
         assert!(!is_rejection_quarantine(Path::new(
             "/Music/Album/.syncify-quarantine-copy/01 - Track.flac"
         )));
+    }
+
+    #[test]
+    fn test_sanitize_filename_replaces_control_characters() {
+        assert_eq!(sanitize_filename("Intro\tOutro"), "Intro_Outro");
+        assert_eq!(sanitize_filename("A\u{0}B\u{1b}C"), "A_B_C");
+    }
+
+    #[test]
+    fn test_canonical_album_name_only_prefixes_plausible_years() {
+        assert_eq!(canonical_album_name("Album", Some(1900)), "[1900] Album");
+        assert_eq!(canonical_album_name("Album", Some(2100)), "[2100] Album");
+        // Los proveedores mandan 0 como «sin año»; tampoco valen años absurdos.
+        for year in [0, 1899, 2101] {
+            assert_eq!(canonical_album_name("Album", Some(year)), "Album", "{year}");
+        }
+    }
+
+    #[test]
+    fn test_album_artist_and_artist_dir_fall_back_and_sanitize() {
+        let layout = LibraryLayout::new("/Music");
+        let ctx = |album_artist| TrackLayoutContext {
+            artist: "Freddie Mercury",
+            album_artist,
+            ..Default::default()
+        };
+        assert_eq!(layout.effective_album_artist(&ctx(Some("Queen"))), "Queen");
+        assert_eq!(
+            layout.effective_album_artist(&ctx(Some("  "))),
+            "Freddie Mercury"
+        );
+        assert_eq!(layout.artist_dir("AC/DC"), PathBuf::from("/Music/AC_DC"));
+        assert_eq!(
+            layout.artist_dir("V.A."),
+            PathBuf::from("/Music/Various Artists")
+        );
+    }
+
+    #[test]
+    fn test_various_artists_track_named_various_is_not_repeated() {
+        let layout = LibraryLayout::new("/Music");
+        let path = layout.canonical_track_path(
+            "Various Artists",
+            "VA",
+            "Hits",
+            Some(2020),
+            1,
+            1,
+            3,
+            "Song",
+            "flac",
+        );
+        assert_eq!(
+            path,
+            PathBuf::from("/Music/Various Artists/[2020] Hits/03 - Song.flac")
+        );
+    }
+
+    fn layout_with_budget(max_path_length: usize) -> LibraryLayout {
+        LibraryLayout::with_config(
+            "/Music",
+            FolderFileTemplateConfig {
+                max_path_length,
+                ..Default::default()
+            },
+        )
+    }
+
+    fn album_component(layout: &LibraryLayout, album: &str) -> String {
+        let ctx = TrackLayoutContext {
+            artist: "Artist",
+            album_artist: Some("Artist"),
+            album,
+            title: "Title",
+            year: Some(2020),
+            track_number: 1,
+            disc_number: 1,
+            total_discs: 1,
+            format: "flac",
+            ..Default::default()
+        };
+        let path = layout.resolve_track_path(&ctx);
+        let parent = path.parent().expect("album dir");
+        parent
+            .file_name()
+            .expect("name")
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    /// Presupuesto por componente = (máximo − longitud de la base) / (número
+    /// de carpetas más el fichero). Con «/Music» y la plantilla por defecto
+    /// (dos carpetas): (255 − 6) / 3 = 83 bytes. Solo se recorta por debajo
+    /// de 260 (MAX_PATH).
+    #[test]
+    fn test_folder_components_are_cut_to_their_share_of_the_path_budget() {
+        let album = "x".repeat(120);
+        let full = format!("[2020] {album}");
+
+        assert_eq!(
+            album_component(&layout_with_budget(255), &album),
+            full[..83]
+        );
+        // 0 significa «sin configurar»: se aplica el mismo 255.
+        assert_eq!(album_component(&layout_with_budget(0), &album), full[..83]);
+        // Desde 260 no se recortan carpetas.
+        assert_eq!(album_component(&layout_with_budget(260), &album), full);
+        assert_eq!(album_component(&layout_with_budget(300), &album), full);
+        // Presupuesto corto: (60 − 6) / 3 = 18 bytes, sin el espacio final.
+        assert_eq!(
+            album_component(&layout_with_budget(60), "Album Name That Is Long"),
+            "[2020] Album Name"
+        );
+    }
+
+    #[test]
+    fn test_file_stem_is_never_cut_down_to_a_single_byte() {
+        // «/Music/A/B/abcdef.flac» mide 22 bytes: con 18 sobran 4 y el nombre
+        // queda en 2 bytes; con 17 tendría que quedarse en 1 y no se recorta.
+        let resolve = |max_path_length: usize| {
+            let layout = LibraryLayout::with_config(
+                "/Music",
+                FolderFileTemplateConfig {
+                    folder_template: "{AlbumArtist}/{Album}".to_string(),
+                    file_template: "{Title}".to_string(),
+                    max_path_length,
+                    ..Default::default()
+                },
+            );
+            let ctx = TrackLayoutContext {
+                artist: "A",
+                album_artist: Some("A"),
+                album: "B",
+                title: "abcdef",
+                format: "flac",
+                track_number: 1,
+                disc_number: 1,
+                total_discs: 1,
+                ..Default::default()
+            };
+            layout.resolve_track_path(&ctx)
+        };
+        assert_eq!(resolve(18), PathBuf::from("/Music/A/B/ab.flac"));
+        assert_eq!(resolve(17), PathBuf::from("/Music/A/B/abcdef.flac"));
+    }
+
+    fn track_ctx(album_artist: &str, total_discs: u32) -> TrackLayoutContext<'_> {
+        TrackLayoutContext {
+            artist: "Daft Punk",
+            album_artist: Some(album_artist),
+            album: "Discovery",
+            title: "One More Time",
+            year: Some(2001),
+            track_number: 1,
+            disc_number: 2,
+            total_discs,
+            format: "flac",
+            ..Default::default()
+        }
+    }
+
+    fn layout_with_templates(folder: &str, file: &str) -> LibraryLayout {
+        LibraryLayout::with_config(
+            "/Music",
+            FolderFileTemplateConfig {
+                folder_template: folder.to_string(),
+                file_template: file.to_string(),
+                ..Default::default()
+            },
+        )
+    }
+
+    #[test]
+    fn test_multi_disc_subfolder_unless_the_template_places_the_disc() {
+        let default = LibraryLayout::new("/Music");
+        assert_eq!(
+            default.resolve_track_path(&track_ctx("Daft Punk", 2)),
+            PathBuf::from("/Music/Daft Punk/[2001] Discovery/Disc 2/01 - One More Time.flac")
+        );
+        assert_eq!(
+            default.resolve_track_path(&track_ctx("Daft Punk", 1)),
+            PathBuf::from("/Music/Daft Punk/[2001] Discovery/01 - One More Time.flac")
+        );
+        let with_disc = layout_with_templates(
+            "{AlbumArtist}/{Album}/CD{DiscNumber}",
+            "{TrackNumber:pad2} - {Title}",
+        );
+        assert_eq!(
+            with_disc.resolve_track_path(&track_ctx("Daft Punk", 2)),
+            PathBuf::from("/Music/Daft Punk/Discovery/CD2/01 - One More Time.flac")
+        );
+    }
+
+    #[test]
+    fn test_various_artists_file_name_gains_the_track_artist_unless_templated() {
+        let default = LibraryLayout::new("/Music");
+        for album_artist in ["Various Artists", "VA", "various"] {
+            let path = default.resolve_track_path(&track_ctx(album_artist, 1));
+            assert_eq!(
+                path.file_name().expect("file"),
+                "01 - Daft Punk - One More Time.flac",
+                "{album_artist}"
+            );
+        }
+        // Una plantilla que ya nombra a un artista se respeta.
+        let artist_first = layout_with_templates("{AlbumArtist}", "{Artist} - {Title}");
+        let path = artist_first.resolve_track_path(&track_ctx("Various Artists", 1));
+        assert_eq!(
+            path.file_name().expect("file"),
+            "Daft Punk - One More Time.flac"
+        );
+        let album_artist = layout_with_templates("{AlbumArtist}", "{Title} ({AlbumArtist})");
+        let path = album_artist.resolve_track_path(&track_ctx("Various Artists", 1));
+        assert_eq!(
+            path.file_name().expect("file"),
+            "One More Time (Various Artists).flac"
+        );
+    }
+
+    #[test]
+    fn test_sidecar_and_disambiguated_paths() {
+        let layout = LibraryLayout::new("/Music");
+        assert_eq!(
+            layout.lyrics_path_for_track(Path::new("/Music/A/01 - X.flac")),
+            PathBuf::from("/Music/A/01 - X.lrc")
+        );
+        assert_eq!(
+            layout.with_disambiguator(Path::new("/Music/A/01 - X.flac"), " Qobuz: 24/96 "),
+            PathBuf::from("/Music/A/01 - X [Qobuz_ 24_96].flac")
+        );
+        assert_eq!(
+            layout.with_disambiguator(Path::new("/Music/A/notes"), "v2"),
+            PathBuf::from("/Music/A/notes [v2]")
+        );
+
+        let ctx = track_ctx("Daft Punk", 1);
+        let base = layout.resolve_track_path(&ctx);
+        assert_eq!(
+            layout.resolve_disambiguated_track_path(&ctx, Some("Tidal")),
+            base.with_file_name("01 - One More Time [Tidal].flac")
+        );
+        // En blanco no desambigua: queda la ruta base, libre en disco.
+        assert_eq!(
+            layout.resolve_disambiguated_track_path(&ctx, Some("  ")),
+            base
+        );
+    }
+
+    #[test]
+    fn test_resolve_unique_path_appends_the_first_free_counter() {
+        let dir =
+            std::env::temp_dir().join(format!("syncify-layout-unique-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let layout = LibraryLayout::new(&dir);
+
+        let song = dir.join("song.flac");
+        assert_eq!(layout.resolve_unique_path(&song), song);
+        std::fs::write(&song, b"").expect("song");
+        std::fs::write(dir.join("song (1).flac"), b"").expect("song (1)");
+        assert_eq!(layout.resolve_unique_path(&song), dir.join("song (2).flac"));
+
+        let notes = dir.join("notes");
+        std::fs::write(&notes, b"").expect("notes");
+        assert_eq!(layout.resolve_unique_path(&notes), dir.join("notes (1)"));
+
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn test_space_replacement_applies_only_with_a_non_empty_replacement() {
+        let ctx = track_ctx("Daft Punk", 1);
+        let resolve = |replacement: Option<&str>| {
+            LibraryLayout::with_config(
+                "/Music",
+                FolderFileTemplateConfig {
+                    replace_spaces_with: replacement.map(str::to_string),
+                    ..Default::default()
+                },
+            )
+            .resolve_track_path(&ctx)
+        };
+        assert_eq!(
+            resolve(Some("_")),
+            PathBuf::from("/Music/Daft_Punk/[2001]_Discovery/01_-_One_More_Time.flac")
+        );
+        assert_eq!(
+            resolve(None),
+            PathBuf::from("/Music/Daft Punk/[2001] Discovery/01 - One More Time.flac")
+        );
+        assert_eq!(resolve(Some("")), resolve(None));
+    }
+
+    #[test]
+    fn test_repeated_unknown_variable_is_reported_once() {
+        let layout = layout_with_templates("{AlbumArtist}", "{Title} {Mood} {Mood}");
+        let resolution = layout.resolve_track_path_report(&track_ctx("Daft Punk", 1));
+        assert_eq!(resolution.unknown_variables, ["Mood"]);
     }
 }
 

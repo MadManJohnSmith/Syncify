@@ -1762,4 +1762,360 @@ mod tests {
         assert_eq!(normalize_audio_quality("  standard \t"), "lossy");
         assert_eq!(normalize_audio_quality("unknown_fallback"), "lossy");
     }
+
+    /// `tidal_pipeline` guarda `decision.to_string()` en la BD: cada nombre
+    /// tiene que volver a leerse como la misma decisión.
+    #[test]
+    fn quality_decision_kind_round_trips_and_classifies_outcomes() {
+        use QualityDecisionKind::*;
+        let successes = [
+            ReadyExactQuality,
+            ReadyProviderFallbackExactQuality,
+            ReadyQualityFallback,
+            CompletedExactQuality,
+            CompletedWithProviderFallback,
+            CompletedWithQualityFallback,
+            CompletedWithQualityShortfall,
+        ];
+        let failures = [
+            RejectedQuality,
+            NoDownloadProvider,
+            UnavailableFromProvider,
+            EntitlementDenied,
+            AuthInvalid,
+            RateLimited,
+            TemporaryFailure,
+        ];
+        for kind in successes.into_iter().chain(failures) {
+            assert_eq!(kind.to_string(), kind.as_str());
+            assert_eq!(kind.as_str().parse::<QualityDecisionKind>(), Ok(kind));
+            assert_eq!(kind.is_success(), successes.contains(&kind), "{kind:?}");
+            // Solo se reintenta lo transitorio: cuota y fallos temporales.
+            assert_eq!(
+                kind.is_retryable(),
+                matches!(kind, RateLimited | TemporaryFailure),
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn quality_class_tier_and_format_predicates() {
+        // El manifiesto guarda el nombre de la clase tal cual.
+        assert_eq!(QualityClass::HiRes.to_string(), "HiRes");
+        assert_eq!(QualityClass::Lossless.to_string(), "Lossless");
+        assert_eq!(QualityClass::Lossy.to_string(), "Lossy");
+        let classes = [
+            (QualityClass::HiRes, (true, true, false)),
+            (QualityClass::Lossless, (false, true, false)),
+            (QualityClass::Lossy, (false, false, true)),
+        ];
+        for (class, expected) in classes {
+            let got = (class.is_hires(), class.is_lossless(), class.is_lossy());
+            assert_eq!(got, expected, "{class:?}");
+        }
+        let tiers = [
+            (AudioTier::HiRes, (true, true, false)),
+            (AudioTier::Lossless, (false, true, false)),
+            (AudioTier::Lossy, (false, false, true)),
+        ];
+        for (tier, expected) in tiers {
+            let got = (tier.is_hires(), tier.is_lossless(), tier.is_lossy());
+            assert_eq!(got, expected, "{tier:?}");
+            assert_eq!(tier.to_string().parse::<AudioTier>(), Ok(tier));
+        }
+        let formats = [
+            (FormatId::Mp3_320, false),
+            (FormatId::LosslessCd, false),
+            (FormatId::HiRes96, true),
+            (FormatId::HiResLossless, true),
+        ];
+        for (format, hires) in formats {
+            assert_eq!(format.is_hires(), hires, "{format:?}");
+        }
+    }
+
+    #[test]
+    fn classify_audio_tier_boundaries_between_cd_and_hires() {
+        // 48 kHz no es Hi-Res; por encima sí, también en kHz.
+        let cases = [
+            (
+                Some(16),
+                Some(48_000),
+                None,
+                Some("FLAC"),
+                AudioTier::Lossless,
+            ),
+            (Some(16), Some(48), None, Some("FLAC"), AudioTier::Lossless),
+            (None, Some(96), None, Some("FLAC"), AudioTier::HiRes),
+            (None, Some(96_000), None, None, AudioTier::HiRes),
+            // 16 bits bastan para lossless aunque falte el códec.
+            (Some(16), None, None, None, AudioTier::Lossless),
+            // El atajo «hay bitrate ⇒ lossy» es solo sin códec ni profundidad.
+            (
+                Some(16),
+                Some(44_100),
+                Some(1_411),
+                Some("FLAC"),
+                AudioTier::Lossless,
+            ),
+        ];
+        for (bit_depth, sample_rate, bitrate, codec, expected) in cases {
+            assert_eq!(
+                classify_audio_tier(bit_depth, sample_rate, bitrate, codec),
+                expected,
+                "{bit_depth:?} {sample_rate:?} {bitrate:?} {codec:?}"
+            );
+        }
+    }
+
+    /// Forma de los fallbacks entre servicios: la etiqueta del proveedor llega
+    /// como calidad y como formato a la vez, sin profundidad de bits.
+    #[test]
+    fn is_quality_inferior_ranks_every_provider_label() {
+        let inferior = |requested: &str, label: &str| {
+            QualityPolicy::is_quality_inferior(Some(requested), Some(label), Some(label), None)
+        };
+        for label in [
+            "HIGH", "LOW", "LOSSY", "320", "AAC", "MP3", "M4A", "OGG", "OPUS",
+        ] {
+            assert!(inferior("lossless", label), "{label} no llega a lossless");
+        }
+        for label in ["LOSSLESS", "FLAC", "ALAC", "WAV", "AIFF", "CD"] {
+            assert!(!inferior("lossless", label), "{label} es lossless");
+            assert!(inferior("hires", label), "{label} no llega a Hi-Res");
+        }
+        for label in ["HIRES", "HI_RES_LOSSLESS"] {
+            assert!(!inferior("hires", label), "{label} es Hi-Res");
+        }
+        // 24 bits verificados son Hi-Res aunque la etiqueta diga lossless.
+        assert!(!QualityPolicy::is_quality_inferior(
+            Some("hires"),
+            Some("lossless"),
+            Some("FLAC"),
+            Some(24)
+        ));
+        // Un contenedor lossy manda sobre una etiqueta lossless (Tidal sirve
+        // AAC etiquetado LOSSLESS a cuentas sin Hi-Res).
+        for format in ["AAC", "MP3", "M4A", "OGG", "OPUS"] {
+            assert!(
+                QualityPolicy::is_quality_inferior(
+                    Some("lossless"),
+                    Some("lossless"),
+                    Some(format),
+                    Some(16)
+                ),
+                "{format}"
+            );
+        }
+        // Y una etiqueta lossy manda sobre la profundidad: 16 bits no hacen
+        // lossless un stream etiquetado LOSSY, HIGH o 320.
+        for label in ["LOSSY", "HIGH", "320"] {
+            assert!(
+                QualityPolicy::is_quality_inferior(Some("lossless"), Some(label), None, Some(16)),
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn evaluate_preflight_rejects_unless_fallback_is_allowed_and_not_strict() {
+        let inferior_candidate = |strict: bool, allow: bool| {
+            QualityPolicy::evaluate_preflight(
+                "lossless",
+                Some("lossy"),
+                Some("AAC"),
+                Some(16),
+                "tidal",
+                "tidal",
+                strict,
+                allow,
+            )
+            .decision
+        };
+        assert_eq!(
+            inferior_candidate(true, true),
+            QualityDecisionKind::RejectedQuality
+        );
+        assert_eq!(
+            inferior_candidate(false, false),
+            QualityDecisionKind::RejectedQuality
+        );
+        assert_eq!(
+            inferior_candidate(false, true),
+            QualityDecisionKind::ReadyQualityFallback
+        );
+
+        // Sin inferioridad, la política relajada no inventa un fallback.
+        let exact = QualityPolicy::evaluate_preflight(
+            "lossless",
+            Some("lossless"),
+            Some("FLAC"),
+            Some(16),
+            "tidal",
+            "tidal",
+            false,
+            true,
+        );
+        assert_eq!(exact.decision, QualityDecisionKind::ReadyExactQuality);
+        assert!(!exact.quality_fallback_used);
+        assert_eq!(exact.effective_quality, "lossless");
+
+        // Formato pedido: mp3 para las peticiones lossy, flac para el resto.
+        for (requested, format) in [
+            ("MP3", "mp3"),
+            ("high", "mp3"),
+            ("320", "mp3"),
+            ("lossless", "flac"),
+            ("hires", "flac"),
+        ] {
+            let decision = QualityPolicy::evaluate_preflight(
+                requested,
+                Some("lossy"),
+                Some("MP3"),
+                None,
+                "tidal",
+                "tidal",
+                false,
+                true,
+            );
+            assert_eq!(decision.requested_format, format, "{requested}");
+        }
+    }
+
+    #[test]
+    fn requested_quality_predicates_cover_labels_and_qobuz_format_ids() {
+        for requested in [
+            "hires",
+            "HI_RES",
+            "Hi-Res",
+            "max",
+            "24-192",
+            "24/96",
+            "HiRes Lossless",
+            "Hi-Res 24/192",
+            "HI_RES (MQA)",
+            "7",
+            "27",
+        ] {
+            assert!(QualityPolicy::is_hires_requested(requested), "{requested}");
+            assert!(
+                QualityPolicy::is_lossless_or_hires(requested),
+                "{requested}"
+            );
+        }
+        for requested in ["lossless", "FLAC", "CD", "16/44.1", "6"] {
+            assert!(!QualityPolicy::is_hires_requested(requested), "{requested}");
+            assert!(
+                QualityPolicy::is_lossless_or_hires(requested),
+                "{requested}"
+            );
+        }
+        for requested in ["high", "5", "mp3", ""] {
+            assert!(!QualityPolicy::is_hires_requested(requested), "{requested}");
+            assert!(
+                !QualityPolicy::is_lossless_or_hires(requested),
+                "{requested}"
+            );
+        }
+    }
+
+    #[test]
+    fn minimum_floor_reads_bitrate_evidence_and_ignores_a_zero_bitrate() {
+        assert!(QualityPolicy::is_below_minimum_floor(
+            Some("MP3 128kbps"),
+            None,
+            None
+        ));
+        assert!(QualityPolicy::is_below_minimum_floor(None, None, Some(256)));
+        assert!(!QualityPolicy::is_below_minimum_floor(
+            Some("320"),
+            None,
+            None
+        ));
+        assert!(!QualityPolicy::is_below_minimum_floor(
+            Some("lossless"),
+            None,
+            None
+        ));
+        // Un bitrate 0 es «desconocido», no 0 kbps: manda la etiqueta.
+        assert!(!is_below_provider_floor(
+            "qobuz",
+            false,
+            Some(0),
+            Some("320")
+        ));
+    }
+
+    #[test]
+    fn evaluate_stream_resolution_policy_edges() {
+        use QualityDecisionKind::*;
+        let resolve = |requested: &str, quality: &str, codec: &str, bd: i32, sr: f64| {
+            QualityPolicy::evaluate_stream_resolution(
+                requested, quality, codec, bd, sr, "tidal", "tidal", true, false, 320,
+            )
+        };
+        // Una petición lossy servida en AAC es exacta, no un fallback.
+        let lossy = resolve("high", "high", "AAC", 0, 0.0);
+        assert_eq!(lossy.decision, CompletedExactQuality);
+        assert_eq!(lossy.requested_format, "mp3");
+        // 24 bits a 44.1 kHz y 16 bits a 96 kHz ya son Hi-Res: sin déficit.
+        assert_eq!(
+            resolve("hires", "hires", "FLAC", 24, 44_100.0).decision,
+            CompletedExactQuality
+        );
+        assert_eq!(
+            resolve("hires", "hires", "FLAC", 16, 96_000.0).decision,
+            CompletedExactQuality
+        );
+        // Un format_id Hi-Res de Qobuz servido a 16/44.1 es déficit.
+        assert_eq!(
+            resolve("27", "lossless", "FLAC", 16, 44_100.0).decision,
+            CompletedWithQualityShortfall
+        );
+
+        // strict manda aunque se permita el fallback.
+        let strict_with_fallback = QualityPolicy::evaluate_stream_resolution(
+            "lossless", "lossy", "AAC", 16, 44_100.0, "tidal", "tidal", true, true, 320,
+        );
+        assert_eq!(strict_with_fallback.decision, RejectedQuality);
+        // Con suelo 128 la etiqueta gruesa «low» no basta para rechazar.
+        let coarse_low = QualityPolicy::evaluate_stream_resolution(
+            "lossless",
+            "low",
+            "AAC",
+            0,
+            0.0,
+            "soundcloud",
+            "soundcloud",
+            false,
+            true,
+            128,
+        );
+        assert_eq!(coarse_low.decision, CompletedWithQualityFallback);
+    }
+
+    #[test]
+    fn hires_shortfall_reports_the_verified_format_only_when_it_is_known() {
+        let shortfall = |bd: i32, sr: f64| {
+            let decision = QualityPolicy::evaluate_stream_resolution(
+                "hires", "LOSSLESS", "FLAC", bd, sr, "qobuz", "qobuz", true, false, 320,
+            );
+            assert_eq!(
+                decision.decision,
+                QualityDecisionKind::CompletedWithQualityShortfall
+            );
+            (decision.effective_quality, decision.reason.expect("reason"))
+        };
+        let (effective, reason) = shortfall(16, 48_000.0);
+        assert_eq!(effective, "FLAC 16bit/48.0kHz");
+        assert!(reason.ends_with("(16bit/48.0kHz)"), "{reason}");
+        // Sin STREAMINFO completo se conserva la etiqueta del proveedor, y el
+        // motivo asume CD para lo que falte.
+        for (bd, sr) in [(0, 0.0), (0, 44_100.0), (16, 0.0)] {
+            let (effective, reason) = shortfall(bd, sr);
+            assert_eq!(effective, "LOSSLESS", "{bd}/{sr}");
+            assert!(reason.ends_with("(16bit/44.1kHz)"), "{reason}");
+        }
+    }
 }
