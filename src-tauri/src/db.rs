@@ -1221,7 +1221,9 @@ mod tests {
             "error returned from database: (code: 4874) disk I/O error"
         ));
 
-        for code in ["4874", "4618", "5386", "778", "10"] {
+        // #640: `SQLITE_CANTOPEN` (14) es lo que devuelve SQLite sin inodos
+        // libres; la sonda de 64 KiB decide si es disco lleno.
+        for code in ["4874", "4618", "5386", "778", "10", "14"] {
             assert!(
                 is_sqlite_storage_io_error_code(Some(code)),
                 "código I/O esperado: {code}"
@@ -1530,7 +1532,7 @@ static SPACE_PROBE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomic
 /// Nunca se tratan como disco lleno por sí solos: solo disparan la corroboración
 /// sobre el sistema de ficheros.
 fn is_sqlite_storage_io_error_code(code: Option<&str>) -> bool {
-    matches!(code, Some("4874" | "4618" | "5386" | "778" | "10"))
+    matches!(code, Some("4874" | "4618" | "5386" | "778" | "10" | "14"))
 }
 
 fn is_sqlite_storage_io_error(error: &sqlx::Error) -> bool {
@@ -1718,6 +1720,13 @@ where
             None
         }
     };
+
+    if let Err(error) = finish_interrupted_damaged_move(path) {
+        return StartupDbCheck::ExitFailed {
+            path: path.to_path_buf(),
+            reason: format!("no se pudo terminar de apartar la BD dañada: {error}"),
+        };
+    }
 
     if !rt.block_on(database_is_corrupt(path)) {
         return StartupDbCheck::Proceed(initial_lock);
@@ -2038,6 +2047,48 @@ where
     }
 
     Ok(backup)
+}
+
+/// Termina un apartado de BD dañada que se cortó a medias (#595): si
+/// `syncify.db` ya no existe pero quedan sus `-wal`/`-shm`, los lleva junto a
+/// la copia dañada más reciente que aún no tenga los suyos. Sin eso, `init_db`
+/// crearía una BD nueva junto al WAL viejo. Sin copia apartada no toca nada.
+fn finish_interrupted_damaged_move(path: &Path) -> std::io::Result<()> {
+    let orphaned = |path: &Path| {
+        !path.exists()
+            && ["-wal", "-shm"]
+                .iter()
+                .any(|sidecar| path_with_suffix(path, sidecar).exists())
+    };
+    if !orphaned(path) {
+        return Ok(());
+    }
+    let _lock = acquire_recovery_lock(path)?;
+    if !orphaned(path) {
+        return Ok(());
+    }
+    let (Some(dir), Some(file_name)) = (path.parent(), path.file_name()) else {
+        return Ok(());
+    };
+    let prefix = format!("{}.damaged-", file_name.to_string_lossy());
+    let latest_backup = std::fs::read_dir(dir)?
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| {
+            name.starts_with(&prefix) && !name.ends_with("-wal") && !name.ends_with("-shm")
+        })
+        .max();
+    let Some(backup) = latest_backup.map(|name| dir.join(name)) else {
+        return Ok(());
+    };
+    for sidecar in ["-wal", "-shm"] {
+        let source = path_with_suffix(path, sidecar);
+        let target = path_with_suffix(&backup, sidecar);
+        if source.exists() && !target.exists() {
+            std::fs::rename(&source, &target)?;
+        }
+    }
+    Ok(())
 }
 
 fn path_with_suffix(path: &Path, suffix: &str) -> PathBuf {
@@ -2672,6 +2723,52 @@ mod startup_corruption_tests {
                 InstanceLockAttempt::AlreadyHeld
             ),
             "la instancia activa debe mantener `<db>.instance.lock` retenido"
+        );
+    }
+
+    /// #595: el proceso murió tras apartar `syncify.db` y antes de mover sus
+    /// sidecars. El siguiente arranque termina la copia antes de que `init_db`
+    /// cree una BD nueva junto al WAL viejo.
+    #[test]
+    fn pre_window_check_finishes_an_interrupted_damaged_move() {
+        let rt = tokio::runtime::Runtime::new().expect("runtime");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("syncify.db");
+        let backup = dir.path().join("syncify.db.damaged-20261201-101500");
+        std::fs::write(&backup, b"bd apartada").expect("copia");
+        std::fs::write(path_with_suffix(&path, "-wal"), b"wal viejo").expect("wal");
+        std::fs::write(path_with_suffix(&path, "-shm"), b"shm viejo").expect("shm");
+
+        let outcome = check_database_before_window_with(
+            &rt,
+            &path,
+            || panic!("sin BD no hay diálogo"),
+            |_| panic!("sin BD no hay recuperación"),
+        );
+
+        assert!(
+            matches!(outcome, StartupDbCheck::Proceed(_)),
+            "obtenido: {outcome:?}"
+        );
+        assert!(
+            !path_with_suffix(&path, "-wal").exists(),
+            "sin WAL huérfano"
+        );
+        assert!(
+            !path_with_suffix(&path, "-shm").exists(),
+            "sin SHM huérfano"
+        );
+        assert_eq!(
+            std::fs::read(path_with_suffix(&backup, "-wal")).expect("WAL junto a su copia"),
+            b"wal viejo"
+        );
+        assert_eq!(
+            std::fs::read(path_with_suffix(&backup, "-shm")).expect("SHM junto a su copia"),
+            b"shm viejo"
+        );
+        assert_eq!(
+            std::fs::read(&backup).expect("copia intacta"),
+            b"bd apartada"
         );
     }
 
