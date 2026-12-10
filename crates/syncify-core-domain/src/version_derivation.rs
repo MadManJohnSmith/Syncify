@@ -82,8 +82,7 @@ pub fn derive_track_version(input: &VersionDerivationInput) -> DerivedVersionInf
     }
 
     // 3. Check for High Confidence: Explicit title version indicators (e.g. "(... Remix)", "[... Mix]")
-    if let Some(extracted) = extract_version_from_title(raw_title) {
-        let base_title = extract_base_title(raw_title);
+    if let Some((base_title, extracted)) = split_title_version(raw_title) {
         let disambiguator = clean_disambiguator(&extracted);
         let display_title = format_display_title(&base_title, &disambiguator);
         return DerivedVersionInfo {
@@ -188,7 +187,8 @@ fn format_display_title(base_title: &str, disambiguator: &str) -> String {
     }
 }
 
-fn extract_version_from_title(title: &str) -> Option<String> {
+/// Parte el título en (base, versión) a partir del mismo tramo.
+fn split_title_version(title: &str) -> Option<(String, String)> {
     let keywords = [
         "remix",
         "mix",
@@ -206,59 +206,36 @@ fn extract_version_from_title(title: &str) -> Option<String> {
         "radio edit",
     ];
 
-    // Check parentheses (...)
-    if let Some(start) = title.rfind('(') {
-        if let Some(end) = title[start..].find(')') {
-            let inner = &title[start + 1..start + end];
-            let lower = inner.to_ascii_lowercase();
-            if keywords.iter().any(|k| lower.contains(k)) {
-                return Some(inner.trim().to_string());
+    let marked = |text: &str| {
+        let lower = text.to_ascii_lowercase();
+        keywords.iter().any(|k| lower.contains(k))
+    };
+
+    // Parentheses (...) first, then brackets [...]
+    for (open, close) in [('(', ')'), ('[', ']')] {
+        if let Some(start) = title.rfind(open) {
+            if let Some(end) = title[start..].find(close) {
+                let inner = &title[start + 1..start + end];
+                if marked(inner) {
+                    let before = title[..start].trim();
+                    let after = title[start + end + 1..].trim();
+                    let base = format!("{} {}", before, after).trim().to_string();
+                    return Some((base, inner.trim().to_string()));
+                }
             }
         }
     }
 
-    // Check brackets [...]
-    if let Some(start) = title.rfind('[') {
-        if let Some(end) = title[start..].find(']') {
-            let inner = &title[start + 1..start + end];
-            let lower = inner.to_ascii_lowercase();
-            if keywords.iter().any(|k| lower.contains(k)) {
-                return Some(inner.trim().to_string());
-            }
-        }
-    }
-
-    // Check hyphen suffix: "Title - Radio Edit"
+    // Hyphen suffix: "Title - Radio Edit"
     if let Some(dash_pos) = title.rfind(" - ") {
         let suffix = &title[dash_pos + 3..];
-        let lower = suffix.to_ascii_lowercase();
-        if keywords.iter().any(|k| lower.contains(k)) {
-            return Some(suffix.trim().to_string());
+        if marked(suffix) {
+            let base = title[..dash_pos].trim().to_string();
+            return Some((base, suffix.trim().to_string()));
         }
     }
 
     None
-}
-
-fn extract_base_title(title: &str) -> String {
-    if let Some(start) = title.rfind('(') {
-        if let Some(end) = title[start..].find(')') {
-            let before = title[..start].trim();
-            let after = title[start + end + 1..].trim();
-            return format!("{} {}", before, after).trim().to_string();
-        }
-    }
-    if let Some(start) = title.rfind('[') {
-        if let Some(end) = title[start..].find(']') {
-            let before = title[..start].trim();
-            let after = title[start + end + 1..].trim();
-            return format!("{} {}", before, after).trim().to_string();
-        }
-    }
-    if let Some(dash_pos) = title.rfind(" - ") {
-        return title[..dash_pos].trim().to_string();
-    }
-    title.trim().to_string()
 }
 
 fn extract_remixer_from_credit(credit: &str) -> Option<String> {
@@ -403,6 +380,16 @@ mod tests {
             derived(&song),
             high("Radio Edit", "Song (Radio Edit)"),
             "una desambiguación inválida no debe tapar un marcador real del título"
+        );
+    }
+
+    /// La base se corta en el mismo tramo del que sale la versión: un
+    /// paréntesis posterior sin marcador no debe duplicar el sufijo.
+    #[test]
+    fn dash_version_with_trailing_parentheses_is_not_duplicated() {
+        assert_eq!(
+            derived(&input("Song - Radio Edit (Part 2)")),
+            high("Radio Edit (Part 2)", "Song (Radio Edit (Part 2))")
         );
     }
 

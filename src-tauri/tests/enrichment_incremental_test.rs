@@ -287,16 +287,17 @@ async fn test_recording_mbid_is_not_derived_as_display_title() {
         "INSERT INTO tracks (
             id, title, source_title, musicbrainz_id, release_year, genre,
             record_label, bpm, musical_key, enrichment_status
-        ) VALUES (601, 'Heroes', 'Heroes', ?, 1977, 'Rock', 'RCA', 108.0, 'D', 'enriched')",
+        ) VALUES (601, 'Heroes', 'Heroes', ?, 1977, 'Rock', 'RCA', NULL, 'D', 'enriched')",
     )
     .bind(MBID)
     .execute(&pool)
     .await
     .unwrap();
 
+    // Solo falta `bpm`: se deriva el título sin consultar MusicBrainz.
     let service = IncrementalEnrichmentService::new();
     service
-        .run_enrichment(&pool, EnrichmentMode::RevalidateAll, None, |_| {})
+        .run_enrichment(&pool, EnrichmentMode::IncompleteOnly, None, |_| {})
         .await
         .unwrap();
 
