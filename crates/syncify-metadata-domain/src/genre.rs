@@ -626,4 +626,92 @@ mod tests {
             Vec::<String>::new()
         );
     }
+
+    /// Marcadores de relleno de los proveedores y cadenas de un carácter: no
+    /// son géneros. Con dos caracteres ya puede serlo («Oi»).
+    #[test]
+    fn test_placeholders_and_single_characters_are_not_genres() {
+        for junk in ["x", "Unknown", "N/A", "null", "None", "???", "--", "-"] {
+            assert!(!is_valid_genre(junk), "{junk:?}");
+        }
+        assert!(is_valid_genre("Oi"));
+    }
+
+    /// El enriquecimiento pasa título, artista, álbum y sello: un «género»
+    /// que repite cualquiera de ellos es un error de scraping.
+    #[test]
+    fn test_genre_equal_to_a_context_field_is_rejected() {
+        let ctx = GenreContext::new()
+            .with_title(Some("Heroes"))
+            .with_artist(Some("David Bowie"))
+            .with_album(Some("Low"))
+            .with_label(Some("RCA"));
+        for same in ["heroes", " DAVID BOWIE ", "Low", "rca"] {
+            assert!(!is_valid_genre_with_context(same, Some(&ctx)), "{same:?}");
+        }
+        for genre in ["Art Rock", "Heroes Rock"] {
+            assert!(is_valid_genre_with_context(genre, Some(&ctx)), "{genre:?}");
+        }
+    }
+
+    /// La duplicación inmediata («Indieindie») solo se busca en cadenas de
+    /// longitud par: un género real de longitud par no la dispara.
+    #[test]
+    fn test_even_length_genres_are_not_taken_for_duplicated_words() {
+        for genre in ["Garage", "Techno", "Shoegaze"] {
+            assert!(is_valid_genre(genre), "{genre}");
+        }
+    }
+
+    /// Siglas conocidas en mayúsculas; una etiqueta toda en mayúsculas o toda
+    /// en minúsculas pasa a Title Case por palabra y por tramo con guion; con
+    /// mayúsculas mezcladas solo se sube la primera letra.
+    #[test]
+    fn test_normalize_genre_token_casing() {
+        for (input, expected) in [
+            ("edm", "EDM"),
+            ("Idm", "IDM"),
+            ("ost", "OST"),
+            ("dj", "DJ"),
+            ("Bpm", "BPM"),
+            ("uk garage", "UK Garage"),
+            ("ART ROCK", "Art Rock"),
+            ("art rock", "Art Rock"),
+            ("post-punk revival", "Post-Punk Revival"),
+            ("música Latina", "Música Latina"),
+            ("Synth-pop", "Synth-pop"),
+        ] {
+            assert_eq!(normalize_genre_token(input), expected, "{input:?}");
+        }
+    }
+
+    /// La clave de la matriz ignora tildes y separadores: una variante con
+    /// tilde o con otro separador cae en su fila canónica.
+    #[test]
+    fn test_variant_spellings_with_accents_or_separators_fold_onto_their_row() {
+        for (input, expected) in [
+            ("Électro-Pop", "Electropop"),
+            ("Nü Metal", "Nu Metal"),
+            ("Röck & Röll", "Rock And Roll"),
+            ("Punk Pop", "Pop Punk"),
+            ("R & B", "R&B"),
+        ] {
+            assert_eq!(fuse_genres(&[input]), [expected], "{input:?}");
+        }
+    }
+
+    /// STYLE, MOOD y TAGS solo se parten por ';': ahí la barra es parte de un
+    /// descriptor compuesto. GENRE parte también por '/'.
+    #[test]
+    fn test_semicolon_only_fusion_keeps_slash_composites() {
+        let inputs = ["Glam Rock / Berlin Trilogy", "Art Rock; Krautrock"];
+        assert_eq!(
+            fuse_genres_semicolon_only(&inputs),
+            ["Glam Rock / Berlin Trilogy", "Art Rock", "Krautrock"]
+        );
+        assert_eq!(
+            fuse_genres(&inputs),
+            ["Glam Rock", "Berlin Trilogy", "Art Rock", "Krautrock"]
+        );
+    }
 }
