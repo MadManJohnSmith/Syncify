@@ -133,6 +133,11 @@ src-tauri/.staging/
 # Uno de ellos llego a la raiz del repositorio y solo se vio en la auditoria.
 *.dwf.ts
 
+# identity_audio_bench: medidas y ficheros ciegos son datos locales, no producto
+tools/identity_audio_bench/*.jsonl
+tools/identity_audio_bench/out/
+tools/identity_audio_bench/blind/
+
 # Salidas del banco DT-M de identidad: resultados locales, nunca versionados.
 tools/jev_identity_bench/out/
 tools/jev_identity_bench/*.jsonl
