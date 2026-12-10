@@ -345,6 +345,105 @@ async fn repeat_all_reconstruye_el_ciclo_completo_y_lo_vuelve_a_recorrer() {
     assert_eq!(pending, vec![b], "B vuelve a la cola para cerrar el ciclo");
 }
 
+/// #644: el ciclo de `repeat all` se reconstruye en el backend; el evento debe
+/// llevar los pendientes nuevos o «a continuación» queda vacío en la UI.
+#[tokio::test]
+async fn repeat_all_publica_en_el_evento_los_pendientes_del_ciclo_reconstruido() {
+    let db = memory_pool().await;
+    let dir = tempfile::tempdir().expect("tmp");
+    let a = seed_track_with_file(&db, dir.path(), "A", 5.0).await;
+    let b = seed_track_with_file(&db, dir.path(), "B", 5.0).await;
+    let c = seed_track_with_file(&db, dir.path(), "C", 5.0).await;
+    let clock = VirtualClock::new();
+    let app = mock_advance_app(db.clone(), &clock).await;
+    let state = app.state::<PlayerState>();
+
+    // Historial [A, B], suena C, sin pendientes.
+    let ids = perform_enqueue(&db, &[a, b, c], false).await.unwrap();
+    for (entry_id, track_id) in ids.iter().zip([a, b, c]) {
+        perform_set_current(&db, entry_id, track_id).await.unwrap();
+    }
+    perform_set_modes(&db, false, "all").await.unwrap();
+    load_playing(&app, c).await;
+
+    let ended = (0..40)
+        .find_map(|_| tick_step(&state, &clock, 0.25).ended)
+        .expect("fin de C");
+    let payload = run_auto_advance(app.handle(), ended.seq)
+        .await
+        .unwrap()
+        .expect("repeat all reconstruye");
+
+    assert_eq!(payload.entry_id, ids[0], "el ciclo arranca por A");
+    assert_eq!(
+        payload.pending_entry_ids.as_deref(),
+        Some(&ids[1..]),
+        "B y C vuelven a «a continuación» en el orden del agregado"
+    );
+    let snapshot = perform_get_playback_queue(&db).await.unwrap();
+    let pending: Vec<&str> = snapshot
+        .pending
+        .iter()
+        .map(|e| e.entry_id.as_str())
+        .collect();
+    assert_eq!(
+        payload.pending_entry_ids.unwrap(),
+        pending,
+        "el evento y el agregado coinciden"
+    );
+}
+
+/// Un avance normal no reescribe la cola de la UI.
+#[tokio::test]
+async fn un_avance_a_la_cabeza_no_publica_pendientes() {
+    let db = memory_pool().await;
+    let dir = tempfile::tempdir().expect("tmp");
+    let a = seed_track_with_file(&db, dir.path(), "A", 5.0).await;
+    let b = seed_track_with_file(&db, dir.path(), "B", 5.0).await;
+    let clock = VirtualClock::new();
+    let app = mock_advance_app(db.clone(), &clock).await;
+    let state = app.state::<PlayerState>();
+
+    let ids = perform_enqueue(&db, &[a, b], false).await.unwrap();
+    perform_set_current(&db, &ids[0], a).await.unwrap();
+    perform_set_modes(&db, false, "all").await.unwrap();
+    load_playing(&app, a).await;
+
+    let ended = (0..40)
+        .find_map(|_| tick_step(&state, &clock, 0.25).ended)
+        .expect("fin de A");
+    let payload = run_auto_advance(app.handle(), ended.seq)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(payload.entry_id, ids[1]);
+    assert_eq!(payload.pending_entry_ids, None);
+}
+
+/// #644: tras `stop` el motor no tiene pista; MPRIS no debe seguir publicando
+/// la identidad de la anterior.
+#[tokio::test]
+async fn stop_retira_la_identidad_de_la_pista_de_mpris() {
+    let db = memory_pool().await;
+    let dir = tempfile::tempdir().expect("tmp");
+    let a = seed_track_with_file(&db, dir.path(), "A", 5.0).await;
+    let clock = VirtualClock::new();
+    let app = mock_advance_app(db.clone(), &clock).await;
+    let state = app.state::<PlayerState>();
+    load_playing(&app, a).await;
+    let before = tick_step(&state, &clock, 0.25).mpris.expect("mpris");
+    assert_eq!(before.track_id, Some(a));
+
+    state.stop(&app.state::<StreamCacheState>()).unwrap();
+
+    let after = tick_step(&state, &clock, 0.25).mpris.expect("mpris");
+    assert_eq!(after.track_id, None);
+    assert!(
+        lock_core(&state).unwrap().listen_session_id.is_none(),
+        "sin pista no hay sesión de escucha"
+    );
+}
+
 #[tokio::test]
 async fn repeat_off_con_cola_vacia_deja_la_reproduccion_parada() {
     let db = memory_pool().await;

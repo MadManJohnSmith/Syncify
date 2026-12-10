@@ -109,8 +109,11 @@ pub async fn player_load_queue_entry<R: tauri::Runtime>(
 
 /// Pausa (no-op si no hay nada sonando).
 #[tauri::command]
-pub fn player_pause(state: State<'_, PlayerState>) -> Result<(), String> {
-    state.pause()
+pub fn player_pause(
+    state: State<'_, PlayerState>,
+    cache: State<'_, StreamCacheState>,
+) -> Result<(), String> {
+    state.pause(&cache)
 }
 
 /// Reanuda la pista pausada (no-op si no hay nada cargado).
