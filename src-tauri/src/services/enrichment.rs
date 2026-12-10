@@ -1490,46 +1490,63 @@ impl EnrichmentEngine {
         title: &str,
         isrc_opt: Option<&str>,
     ) -> Option<MusicBrainzRecording> {
-        // 1. Try ISRC lookup first
+        // 1. Try ISRC lookup first. Un error (429/503, red) deja la pista sin
+        // MBID para la siguiente pasada, pero no en silencio (#646).
         if let Some(isrc) = isrc_opt {
-            if let Ok(Some(rec)) = self.musicbrainz.lookup_by_isrc(isrc).await {
-                return Some(rec);
+            match self.musicbrainz.lookup_by_isrc(isrc).await {
+                Ok(Some(rec)) => return Some(rec),
+                Ok(None) => {}
+                Err(error) => tracing::warn!(
+                    %error,
+                    isrc,
+                    "[Enrichment] MusicBrainz ISRC lookup failed; recording ID left unresolved"
+                ),
             }
         }
 
         // 2. Try text search
-        if let Ok(recordings) = self
+        match self
             .musicbrainz
             .search_recordings(title, artist, Some(album), 5)
             .await
         {
-            let recs_vec: Vec<_> = recordings.into_iter().collect();
-            let norm_album = normalize_title(album);
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    artist,
+                    title,
+                    "[Enrichment] MusicBrainz text search failed; recording ID left unresolved"
+                );
+                None
+            }
+            Ok(recordings) => {
+                let recs_vec: Vec<_> = recordings.into_iter().collect();
+                let norm_album = normalize_title(album);
 
-            return recs_vec
-                .iter()
-                .find(|&r| {
-                    if let Some(ref rels) = r.releases {
-                        rels.iter().any(|rel| {
-                            let t = normalize_title(&rel.title);
-                            t == norm_album
-                                || t.starts_with(&norm_album)
-                                || norm_album.starts_with(&t)
-                        })
-                    } else {
-                        false
-                    }
-                })
-                .cloned()
-                .or_else(|| recs_vec.into_iter().next());
+                recs_vec
+                    .iter()
+                    .find(|&r| {
+                        if let Some(ref rels) = r.releases {
+                            rels.iter().any(|rel| {
+                                let t = normalize_title(&rel.title);
+                                t == norm_album
+                                    || t.starts_with(&norm_album)
+                                    || norm_album.starts_with(&t)
+                            })
+                        } else {
+                            false
+                        }
+                    })
+                    .cloned()
+                    .or_else(|| recs_vec.into_iter().next())
+            }
         }
-
-        None
     }
 
     /// Comprehensive enrichment for staging audio:
     /// 1. Runs audio analysis (ReplayGain, Acoustic Features, AcoustID Fingerprint).
-    /// 2. Resolves metadata with MusicBrainz (trying ISRC first, then AcoustID, then text search).
+    /// 2. Resolves metadata with MusicBrainz (ISRC first, then text search; the AcoustID
+    ///    fingerprint from step 1 is not used as a lookup key).
     /// 3. Merges all fields with strict precedence rules into `EnrichedMetadata`.
     // Cubierta por los tests unitarios de este módulo (`#[cfg(test)] mod tests`) y por
     // `DownloadOrchestrator::enrich_staging_audio`, que la exercise desde su propio

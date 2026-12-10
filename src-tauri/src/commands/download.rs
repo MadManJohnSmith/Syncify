@@ -8,10 +8,15 @@ use super::*;
 /// Queue tracks for download as a single selection job
 #[tauri::command]
 pub async fn queue_downloads(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     track_ids: Vec<i64>,
 ) -> Result<i64, String> {
-    perform_queue_downloads(&state.db, &track_ids).await
+    let job_id = perform_queue_downloads(&state.db, &track_ids).await?;
+    // Sin watcher, un job con filas no pasaba nunca a terminal (#660 F15):
+    // el mismo ciclo que `create_download_job`.
+    crate::download::job_events::spawn_job_watch(app, state.db.clone(), job_id);
+    Ok(job_id)
 }
 
 /// Cuerpo testable de [`queue_downloads`]: crea el job de selección y encola
@@ -55,8 +60,14 @@ pub async fn perform_queue_downloads(db: &crate::DbPool, track_ids: &[i64]) -> R
         )
         .await;
 
-        if res.is_ok() {
-            queued += 1;
+        match res {
+            Ok(_) => queued += 1,
+            Err(error) => tracing::warn!(
+                job_id,
+                track_id = *track_id,
+                %error,
+                "[queue_downloads] track not enqueued"
+            ),
         }
     }
 
@@ -72,6 +83,11 @@ pub async fn perform_queue_downloads(db: &crate::DbPool, track_ids: &[i64]) -> R
     .execute(db)
     .await
     .map_err(|e| e.to_string())?;
+
+    // Encolado terminado: un job vacío o todo saltado pasa ya a terminal.
+    crate::download::jobs::refresh_job_status(db, job_id, Some(true))
+        .await
+        .map_err(|e| e.to_string())?;
 
     tracing::info!(
         "queue_downloads created job {} (queued {}/{})",
