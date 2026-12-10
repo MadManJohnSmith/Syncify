@@ -3314,6 +3314,129 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn is_technical_role_reads_role_lists_and_qualified_instruments() {
+        // Un instrumento con calificativo es un rol aunque no esté en la tabla.
+        assert!(is_technical_role("Prepared Piano"));
+        // Listas de roles con cualquier separador. «Harpsichord» no es un
+        // sustantivo de rol: sin trocear la lista no se reconocería.
+        for list in [
+            "Piano, Harpsichord",
+            "Piano/Harpsichord",
+            "Piano & Harpsichord",
+            "Piano and Harpsichord",
+        ] {
+            assert!(is_technical_role(list), "{list:?}");
+        }
+        // Un grupo con «&» o comas no es una lista de roles.
+        assert!(!is_technical_role("Simon & Garfunkel"));
+        assert!(!is_technical_role("Earth, Wind & Fire"));
+    }
+
+    #[test]
+    fn split_technical_role_and_name_needs_exactly_one_role_and_one_name() {
+        assert_eq!(
+            split_technical_role_and_name("Producer: Quincy Jones"),
+            Some(("Quincy Jones".to_string(), "Producer".to_string()))
+        );
+        for raw in [
+            // Dos puntos tras algo que no es un rol, o un rol sin nombre.
+            "Kraftwerk: Live",
+            "Producer:",
+            // Dos nombres a los lados de un guion.
+            "Ella Fitzgerald - Louis Armstrong",
+            // Dos roles, o un nombre con coma, no son un par nombre/rol.
+            "Vocals, Piano",
+            "Tyler, The Creator",
+            // La coma solo empareja una entrada suelta, no un bloque de
+            // varias líneas o separado por punto y coma.
+            "Guitar, Juan Perez\nJohn Doe",
+            "Guitar, Juan Perez; John Doe",
+        ] {
+            assert_eq!(split_technical_role_and_name(raw), None, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn credit_role_drops_any_control_character() {
+        // No solo \r, \n o \t: cualquier carácter de control.
+        assert_eq!(
+            parse_credit_role_and_name("Piano\u{0}\r - Glenn Gould", "performer"),
+            ("Glenn Gould".to_string(), "Piano".to_string())
+        );
+    }
+
+    #[test]
+    fn parse_credits_string_splits_entries_and_pairs_a_lone_role_with_its_name() {
+        let credits = |raw: &str| parse_credits_string(raw, "performer");
+        let pair = |name: &str, role: &str| (name.to_string(), role.to_string());
+
+        // Dos entradas con un solo rol son un único crédito, en cualquier orden.
+        assert_eq!(
+            credits("Guitar, Juan Perez"),
+            vec![pair("Juan Perez", "Guitar")]
+        );
+        assert_eq!(
+            credits("Juan Perez, Guitar"),
+            vec![pair("Juan Perez", "Guitar")]
+        );
+
+        // Punto y coma y salto de línea separan entradas; el salto final no
+        // deja una entrada vacía.
+        let bowie_fripp = vec![
+            pair("David Bowie", "performer"),
+            pair("Robert Fripp", "performer"),
+        ];
+        assert_eq!(credits("David Bowie; Robert Fripp"), bowie_fripp);
+        assert_eq!(credits("David Bowie\nRobert Fripp\n"), bowie_fripp);
+
+        // Un salto seguido de guion (de cualquier tipo) o de dos puntos sigue
+        // en la misma entrada, también con CRLF.
+        assert_eq!(
+            credits("Piano\r\n - Glenn Gould\r\nViolin\r\n - Yehudi Menuhin"),
+            vec![
+                pair("Glenn Gould", "Piano"),
+                pair("Yehudi Menuhin", "Violin")
+            ]
+        );
+        assert_eq!(
+            credits("Piano\r – Glenn Gould\nViolin\r — Yehudi Menuhin\nProducer\n: Quincy Jones"),
+            vec![
+                pair("Glenn Gould", "Piano"),
+                pair("Yehudi Menuhin", "Violin"),
+                pair("Quincy Jones", "Producer"),
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_credits_string_never_credits_a_placeholder_name() {
+        let json = r#"{"guitar": "Brian May", "bass": "None", "drums": "???"}"#;
+        for raw in [
+            "David Bowie, ???, None, null",
+            "Guitar, ???",
+            "???, Guitar",
+            json,
+        ] {
+            let credits = parse_credits_string(raw, "performer");
+            assert!(
+                !credits
+                    .iter()
+                    .any(|(name, _)| matches!(name.as_str(), "???" | "null" | "None")),
+                "{raw:?} -> {credits:?}"
+            );
+        }
+        // Los nombres reales de la misma lista se conservan.
+        assert_eq!(
+            parse_credits_string("David Bowie, ???, None, null", "performer"),
+            vec![("David Bowie".to_string(), "performer".to_string())]
+        );
+        assert_eq!(
+            parse_credits_string(json, "performer"),
+            vec![("Brian May".to_string(), "guitar".to_string())]
+        );
+    }
 }
 
 /// Regresión #659: `is_valid_isrc` medía BYTES con `len()` y luego indexaba
