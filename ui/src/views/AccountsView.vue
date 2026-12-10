@@ -1244,7 +1244,7 @@
                     <div class="pt-2">
                       <button
                         @click="connectServiceFromCard(selectedService?.id)"
-                        :disabled="authLoading === selectedService?.id"
+                        :disabled="authLoading !== null"
                         class="w-full px-4 py-2.5 bg-primary hover:bg-primary-hover text-on-accent rounded-lg text-sm font-medium transition-colors flex items-center justify-center gap-2 shadow-sm disabled:opacity-50"
                       >
                         <span v-if="authLoading === selectedService?.id" class="material-symbols-outlined text-[18px] animate-spin">sync</span>
@@ -1379,7 +1379,8 @@
                   v-for="service in services"
                   :key="service.id"
                   @click="connectService(service)"
-                  class="p-4 rounded-xl border border-gray-200 dark:border-border-dark hover:border-primary/50 hover:bg-primary/5 text-center transition-all cursor-pointer group"
+                  :disabled="authLoading !== null"
+                  class="disabled:opacity-50 disabled:cursor-not-allowed p-4 rounded-xl border border-gray-200 dark:border-border-dark hover:border-primary/50 hover:bg-primary/5 text-center transition-all cursor-pointer group"
                 >
                   <div :class="['h-12 w-12 mx-auto rounded-xl flex items-center justify-center mb-2 transition-transform group-hover:scale-105', service.bgClass]">
                     <span class="material-symbols-outlined text-[24px]" aria-hidden="true">{{ service.icon }}</span>
@@ -2213,9 +2214,15 @@ function awaitLoginOutcome(profileKey: string): Promise<{ outcome: AccountLoginO
     ]).then(async () => {
       if (settled) return
       const alive = await accountsApi.isAccountLoginActive(profileKey).catch(() => true)
-      // Ya no está vivo y su evento se perdió: pudo completar (cuenta guardada)
-      // o fallar. Ni éxito ni error inventados: `gone` refresca el estado real.
-      if (!settled && !alive) finish('gone', { profile_key: profileKey })
+      if (settled || alive) return
+      // Ya no está vivo y su evento se perdió. #576: el backend guarda el
+      // desenlace (p. ej. un fallo al crear la ventana) para mostrarlo con su
+      // motivo. Si no lo conoce, ni éxito ni error inventados: `gone` refresca
+      // el estado real.
+      const recorded = await accountsApi.getAccountLoginOutcome(profileKey).catch(() => null)
+      const known = recorded && ['completed', 'failed', 'cancelled'].includes(recorded.outcome)
+      if (known) finish(recorded.outcome, recorded.payload as AccountLoginPayload)
+      else finish('gone', { profile_key: profileKey })
     })
   })
 }
@@ -2556,6 +2563,10 @@ async function connectService(service: { id: string; name: string }) {
 // Connect (or link another account) through the in-app webview login (issue
 // #84). The empty state uses this exact path: six cards, one click, no wizard.
 async function connectServiceFromCard(serviceId: string) {
+  // #662: un login a la vez. Un segundo Connect (desde «Add Connection» o el
+  // modal de la cuenta) pisaba `authLoading` y ocultaba «Working…»/«Cancel»
+  // del intento en curso.
+  if (authLoading.value !== null) return
   if (serviceId === 'tidal') resetTidalLoginPanel()
   authLoading.value = serviceId
 

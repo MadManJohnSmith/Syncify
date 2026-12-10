@@ -79,6 +79,8 @@ function installBackend(state: {
   /** Cuenta que solo aparece en una lectura POSTERIOR de `get_accounts`: el
    *  intento guardó la cuenta y su evento se perdió (#565). */
   savedOnRefresh?: Account
+  /** Desenlace guardado por el backend para un intento ya cerrado (#576). */
+  recordedOutcome?: { outcome: string; payload: Record<string, unknown> } | null
 }) {
   let accountsReads = 0
   mockInvoke((command, args) => {
@@ -129,6 +131,9 @@ function installBackend(state: {
       // #565: la vista pregunta si el intento sigue vivo antes de ofrecer «Cancel».
       return state.attemptAlive ?? true
     }
+    if (command === 'account_login_outcome') return state.recordedOutcome ?? null
+    if (command === 'get_tidal_login_link') return 'https://login.tidal.com/authorize?client_id=test'
+    if (command === 'submit_tidal_login_redirect') return null
     if (command === 'cancel_account_login') {
       // Igual que el backend: cancelar un intento ya terminado NO es un error,
       // responde `cancelled: false` (#565).
@@ -425,6 +430,119 @@ describe('Spotify con la lectura de configuración fallida (#609)', () => {
     // Cierra el intento para que la promesa no sobreviva al test.
     emitMockEvent(TauriEvents.ACCOUNT_LOGIN_CANCELLED, { profile_key: 'pk-kv-fail' })
     await flushPromises()
+    wrapper.unmount()
+  })
+})
+
+describe('Desenlaces del login en Cuentas (#576, #662)', () => {
+  it('#576: un fallo de arranque emitido antes de los oyentes se muestra con su motivo', async () => {
+    const state = {
+      accounts: [] as Account[],
+      statuses: disconnectedStatuses(),
+      calls: [] as InvokeCall[],
+      attemptAlive: false,
+      recordedOutcome: {
+        outcome: 'failed',
+        payload: { profile_key: 'pk-empty-state', error: 'Failed to create login window' },
+      },
+    }
+    installBackend(state)
+    const { toasts } = useToast()
+    const toastIdsBefore = new Set(toasts.value.map(toast => toast.id))
+
+    const wrapper = await mountAccounts()
+    await wrapper.find('[data-testid="connect-service-qobuz"]').trigger('click')
+    await flushPromises()
+
+    const fresh = toasts.value.filter(toast => !toastIdsBefore.has(toast.id))
+    expect(fresh.map(toast => [toast.type, toast.title])).toEqual([
+      ['error', 'Failed to connect: Failed to create login window'],
+    ])
+    expect(state.calls.find(call => call.command === 'account_login_outcome')?.args)
+      .toEqual({ profileKey: 'pk-empty-state' })
+    expect(wrapper.find('[data-testid="cancel-login-qobuz"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="connect-service-qobuz"]').attributes('disabled')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('#662: ACCOUNT_LOGIN_FAILED muestra el motivo y devuelve la tarjeta al estado inicial', async () => {
+    const state = { accounts: [] as Account[], statuses: disconnectedStatuses(), calls: [] as InvokeCall[] }
+    installBackend(state)
+    const { toasts } = useToast()
+    const toastIdsBefore = new Set(toasts.value.map(toast => toast.id))
+
+    const wrapper = await mountAccounts()
+    await wrapper.find('[data-testid="connect-service-qobuz"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="cancel-login-qobuz"]').exists()).toBe(true)
+
+    emitMockEvent(TauriEvents.ACCOUNT_LOGIN_FAILED, {
+      profile_key: 'pk-empty-state',
+      error: 'Qobuz rejected the token',
+    })
+    await flushPromises()
+
+    const fresh = toasts.value.filter(toast => !toastIdsBefore.has(toast.id))
+    expect(fresh.map(toast => [toast.type, toast.title])).toEqual([
+      ['error', 'Failed to connect: Qobuz rejected the token'],
+    ])
+    expect(wrapper.find('[data-testid="cancel-login-qobuz"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="connect-service-qobuz"]').attributes('disabled')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('#662: un segundo Connect desde «Add Connection» no pisa el intento en curso', async () => {
+    const state = { accounts: [] as Account[], statuses: disconnectedStatuses(), calls: [] as InvokeCall[] }
+    installBackend(state)
+    const wrapper = await mountAccounts()
+
+    await wrapper.find('[data-testid="connect-service-qobuz"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="cancel-login-qobuz"]').exists()).toBe(true)
+
+    const addConnection = wrapper.findAll('button').find(button => button.text().includes('Add Connection'))
+    await addConnection!.trigger('click')
+    await flushPromises()
+    const deezer = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.add-connection-wizard button'))
+      .find(button => button.textContent?.includes('Deezer'))
+    expect(deezer).toBeDefined()
+    deezer!.click()
+    await flushPromises()
+
+    expect(state.calls.filter(call => call.command === 'start_account_login')).toHaveLength(1)
+    // «Working…»/«Cancel» del primer intento siguen a la vista.
+    expect(wrapper.find('[data-testid="cancel-login-qobuz"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('#662: el panel de pegado de Tidal envía la dirección y «Cancel» cierra el intento', async () => {
+    const state = { accounts: [] as Account[], statuses: disconnectedStatuses(), calls: [] as InvokeCall[] }
+    installBackend(state)
+    const wrapper = await mountAccounts()
+
+    await wrapper.find('[data-testid="connect-service-tidal"]').trigger('click')
+    await flushPromises()
+
+    const panel = wrapper.find('[data-testid="tidal-login-browser"]')
+    expect(panel.exists()).toBe(true)
+    expect((wrapper.find('[data-testid="tidal-login-link"]').element as HTMLInputElement).value)
+      .toBe('https://login.tidal.com/authorize?client_id=test')
+    const submit = wrapper.find('[data-testid="tidal-login-submit"]')
+    expect(submit.attributes('disabled')).toBeDefined()
+
+    const redirect = 'https://tidal.com/android/login/auth?code=abc'
+    await wrapper.find('[data-testid="tidal-login-redirect"]').setValue(redirect)
+    await submit.trigger('click')
+    await flushPromises()
+    expect(state.calls.find(call => call.command === 'submit_tidal_login_redirect')?.args)
+      .toEqual({ profileKey: 'pk-empty-state', redirectUrl: redirect })
+
+    await wrapper.find('[data-testid="cancel-login-tidal"]').trigger('click')
+    await flushPromises()
+    expect(state.calls.find(call => call.command === 'cancel_account_login')?.args)
+      .toEqual({ profileKey: 'pk-empty-state' })
+    expect(wrapper.find('[data-testid="tidal-login-browser"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="cancel-login-tidal"]').exists()).toBe(false)
     wrapper.unmount()
   })
 })
