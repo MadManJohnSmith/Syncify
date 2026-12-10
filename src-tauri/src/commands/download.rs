@@ -11,24 +11,30 @@ pub async fn queue_downloads(
     state: State<'_, AppState>,
     track_ids: Vec<i64>,
 ) -> Result<i64, String> {
+    perform_queue_downloads(&state.db, &track_ids).await
+}
+
+/// Cuerpo testable de [`queue_downloads`]: crea el job de selección y encola
+/// cada pista contra él.
+pub async fn perform_queue_downloads(db: &crate::DbPool, track_ids: &[i64]) -> Result<i64, String> {
     tracing::info!("queue_downloads called with {} tracks", track_ids.len());
 
     let job_request = crate::download::jobs::DownloadJobRequest {
         kind: "selection".to_string(),
         filter: crate::download::jobs::DownloadJobFilter {
-            track_ids: Some(track_ids.clone()),
+            track_ids: Some(track_ids.to_vec()),
             ..Default::default()
         },
         ..Default::default()
     };
-    let job_id = crate::download::jobs::create_job(&state.db, &job_request)
+    let job_id = crate::download::jobs::create_job(db, &job_request)
         .await
         .map_err(|e| e.to_string())?;
 
     let mut queued: i64 = 0;
-    for track_id in &track_ids {
+    for track_id in track_ids {
         let res = perform_add_to_queue(
-            &state.db,
+            db,
             *track_id,
             Some(50),
             None,
@@ -63,7 +69,7 @@ pub async fn queue_downloads(
     .bind(0_i64)
     .bind(requested - queued)
     .bind(job_id)
-    .execute(&state.db)
+    .execute(db)
     .await
     .map_err(|e| e.to_string())?;
 

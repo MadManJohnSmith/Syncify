@@ -308,6 +308,12 @@ fn mb_gate() -> std::sync::MutexGuard<'static, MbGate> {
     MB_GATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Abre el enfriamiento de la puerta como lo haría un 503/429 real.
+#[cfg(test)]
+pub(crate) fn force_busy_cooldown_for_tests() {
+    mb_gate().observe(true, std::time::Instant::now());
+}
+
 /// Pasa cada respuesta HTTP de MusicBrainz por la puerta.
 fn observe_mb_response(response: reqwest::Response) -> reqwest::Response {
     let status = response.status().as_u16();

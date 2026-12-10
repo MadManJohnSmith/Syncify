@@ -4813,6 +4813,53 @@ const UPDATE_PISTA_SQL: &str = r#"
 mod tests {
     use super::*;
 
+    #[derive(Clone, Default)]
+    struct LogBuffer(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogBuffer {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// #646: con MusicBrainz ocupado (503/429 abren el enfriamiento) fallan
+    /// la búsqueda por ISRC y la de texto. La pista queda sin MBID y la
+    /// siguiente pasada lo reintenta, pero cada fallo deja un `warn`.
+    #[tokio::test]
+    async fn musicbrainz_ocupado_deja_warn_por_cada_busqueda_fallida() {
+        let logs = LogBuffer::default();
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        crate::services::musicbrainz::force_busy_cooldown_for_tests();
+        let engine = EnrichmentEngine::new();
+        let recording = engine
+            .query_musicbrainz(
+                "Artista 646",
+                "Album 646",
+                "Titulo 646",
+                Some("ZZ6460000001"),
+            )
+            .await;
+
+        assert!(recording.is_none());
+        let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+        let warns: Vec<&str> = text.lines().filter(|l| l.contains("WARN")).collect();
+        assert_eq!(warns.len(), 2, "un warn por búsqueda fallida:\n{text}");
+        assert!(warns[0].contains("ZZ6460000001"), "{text}");
+        assert!(warns.iter().all(|l| l.contains("busy")), "{text}");
+    }
+
     /// ED-04c: rellenar el ISRC que falta en una pista no puede chocar con otra
     /// que ya lo tiene (índice NOCASE de 0064:186). Es el 2067 que la prueba
     /// manual del 2026-10-20 repitió 65 veces sobre 736 descargas: el `UPDATE`
