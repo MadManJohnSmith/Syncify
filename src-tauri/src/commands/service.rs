@@ -8839,7 +8839,6 @@ pub(crate) async fn perform_sync_service_with_emitter_inner<E: SyncProgressEmitt
         .await;
     }
 
-
     // Check partial failure: If albums were received/requested for sync but 0 tracks were found/persisted/existing due to arm.errors or empty expansions
     if arm.album_expansion_metrics.albums_received > 0
         && arm.album_expansion_metrics.tracks_persisted_new == 0
@@ -8905,15 +8904,8 @@ pub(crate) async fn perform_sync_service_with_emitter_inner<E: SyncProgressEmitt
             } else {
                 snapshot_state
             };
-            record_account_import_count(
-                db,
-                account_id,
-                collection,
-                total,
-                imported as i64,
-                state,
-            )
-            .await?;
+            record_account_import_count(db, account_id, collection, total, imported as i64, state)
+                .await?;
         }
     }
 
