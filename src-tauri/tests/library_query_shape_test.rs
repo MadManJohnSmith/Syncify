@@ -9,7 +9,8 @@
 //! - #622: el contador «por cuenta» evalúa el filtro de pertenencia viva UNA
 //!   vez (CTE `matched` materializado), no una por rama del UNION.
 //!
-//! Las sentencias se capturan del log de sqlx (como en
+//! La medida de tiempos (BD sintética de ≈27 400 pistas) va en el PR; aquí
+//! solo la forma. Las sentencias se capturan del log de sqlx (como en
 //! `library_first_page_counts_test.rs`) y se les pide `EXPLAIN QUERY PLAN`.
 //! Un solo test por binario: el subscriber de tracing es global.
 
