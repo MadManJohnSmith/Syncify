@@ -2050,15 +2050,15 @@ pub fn verify_flac_tags(
 
         let actual_artists = comments.get("ARTIST").cloned().unwrap_or_default();
         if let Some(ref exp_artists) = expected.artists {
-            let valid_exp: Vec<String> = exp_artists
-                .iter()
-                .filter(|a| is_valid_tag_val(a))
-                .cloned()
-                .collect();
-            if actual_artists != valid_exp {
+            let exp_resolved = resolve_flac_artists(
+                &expected.artist,
+                Some(exp_artists.as_slice()),
+                &feat_from_exp_title,
+            );
+            if actual_artists != exp_resolved {
                 mismatches.push((
                     "ARTIST".to_string(),
-                    valid_exp.join("; "),
+                    exp_resolved.join("; "),
                     actual_artists.join("; "),
                 ));
             }
@@ -3706,6 +3706,37 @@ mod tests {
         assert!(ver.synced_lyrics_present);
         assert!(ver.unsynced_lyrics_present);
         assert!(ver.mismatches.is_empty());
+    }
+
+    /// #709: `apply_flac_tags` writes the explicit artist list plus the
+    /// featured artist extracted from the title, so the verifier must compare
+    /// against that same resolved list, not the raw list.
+    #[test]
+    fn issue_709_verification_accepts_featured_artist_from_title() {
+        let temp_file = create_test_flac_file();
+        let meta = FlacMetadata {
+            title: "Song (feat. Guest)".to_string(),
+            artist: "Lead".to_string(),
+            artists: Some(vec!["Lead".to_string()]),
+            album: "Album".to_string(),
+            ..Default::default()
+        };
+
+        let verification = apply_and_verify_flac_tags(&temp_file.path, &meta)
+            .expect("apply_and_verify_flac_tags failed");
+
+        let read_tag = metaflac::Tag::read_from_path(&temp_file.path).expect("Failed to read FLAC");
+        let comments = read_tag.vorbis_comments().expect("No vorbis comments");
+        assert_eq!(
+            comments.get("ARTIST"),
+            Some(&vec!["Lead".to_string(), "Guest".to_string()]),
+            "the writer adds the title feature to the explicit list"
+        );
+        assert!(
+            verification.tags_match,
+            "verifier rejects the writer's own ARTIST values: {:?}",
+            verification.mismatches
+        );
     }
 
     /// TASK-75: relational acoustic identifiers must survive the physical

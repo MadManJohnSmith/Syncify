@@ -1,4 +1,4 @@
-# Handoff de AUDITORÍA pre-reset — workspace Syncify — `/home/alan/Documents/Syncify-improvement`
+# Handoff de AUDITORÍA pre-reset — workspace Syncify — `~/Documents/Syncify-improvement`
 
 ## LÉEME PRIMERO — actualización 2026-11-08 (agente de desarrollo; el formateo AÚN no se ejecutó)
 
@@ -106,7 +106,7 @@ verificado de abajo. El formateo sigue pendiente: este respaldo ES el estado pre
 5. `syncify-repro` (~5,2 GiB): el peso MUERE (decisión del dueño, 07-nov);
    harness y tools quedan respaldados en `syncify-respaldo-2026-11-08/`.
 6. Datos de la app: **MUEREN** (decisión del dueño, 07-nov).
-7. Cluster RE (`/home/alan/tools`, `squashfs-root`, `.owprobe`): fuera del alcance
+7. Cluster RE (`~/tools`, `squashfs-root`, `.owprobe`): fuera del alcance
    de este handoff; ver la auditoría general y sus handoffs.
 8. Regenerables confirmados: `.cache/syncify` y `/tmp/syncify-*` mueren.
 
@@ -116,17 +116,17 @@ verificado de abajo. El formateo sigue pendiente: este respaldo ES el estado pre
 
 > NOTA: el archivo `syncify.md` de esta carpeta contiene el handoff de SESIÓN DE DESARROLLO (P5/P6/P7 de MadManJohnSmith/Syncify) y se preserva intacto. Este documento, regenerado el 2026-11-07 tras ese solapamiento, es el handoff de la auditoría de almacenamiento.
 
-**Corrección del dueño (2026-11-07):** el workspace `Syncify-improvement` como tal NO es útil (regenerable, fue una prueba). Lo que SÍ se necesita es la SUBCARPETA `/home/alan/Documents/Syncify-improvement/Syncify/`.
+**Corrección del dueño (2026-11-07):** el workspace `Syncify-improvement` como tal NO es útil (regenerable, fue una prueba). Lo que SÍ se necesita es la SUBCARPETA `~/Documents/Syncify-improvement/Syncify/`.
 
 **Dato clave verificado (2026-11-07):** esa subcarpeta ES el checkout de `https://github.com/MadManJohnSmith/Syncify.git`, rama `dev`, 0 commits sin empujar, pero **18 archivos con cambios sin commit** (incluye trabajo del otro agente: errors.rs, docs — ver riesgos en `syncify.md`). Por tanto el rescate NO es "crear repo": es commit+push de lo pendiente ANTES del reset. Referirse a `syncify.md` (handoff de desarrollo) para el estado P5/P6/P7, riesgos y worktrees; ese documento debe PRESERVARSE (copia al repo o Drive privado junto con el rescate).
 
 Tareas del agente de auditoría:
 1. Con el dueño: revisar los 18 cambios sin commit de `Syncify/` (rama dev) y decidir commit+push o descarte. Cuidado: hay trabajo ajeno sin commitear mencionado en `syncify.md`; no descartar a ciegas.
 2. Preservar el handoff de desarrollo (`.../handoffs/syncify.md`): copiarlo a Drive privado junto al resto de la auditoría (ya está dentro de `20-auditoria.tar.zst` en `drive:respaldo-cachyos-20261107/`).
-3. `/home/alan/perf-probe`: benchmark de Syncify verificado por esquema (mb_dump_*, albums, download_queue) y por README; resultados YA documentados en `Syncify/docs/historico/perf-probe-2026-10-12.md`. Regla del dueño (regenerable → solo fuentes): las 7 bases .db mueren; valorar empujar los scripts bench_*.py al repo si aportan.
-4. `/home/alan/mb-analysis`: `ANALISIS_MUSICBRAINZ.md` documenta fuente oficial (ftp.musicbrainz.org fullexport 20261011) + SHA256SUMS. Los tarballs (~7,6 GiB) mueren; empujar el .md + SHA256SUMS al repo.
-5. `/home/alan/syncify-repro` (~5,2 GiB: AppImages dl/fixed, contract-check): preguntar al dueño si la evidencia del parche "fixed" ya quedó documentada en el repo; si sí, muere entero.
-6. Datos de la app `/home/alan/.local/share/com.syncify.app` (db+WAL ~5 GiB): pregunta abierta para el dueño — sin decisión, mueren con el reset.
-7. Cluster RE candidato a este workspace (confirmar): `/home/alan/tools` (ghidra/il2cpp/unity/paf scripts), `/home/alan/squashfs-root` (open-whispr), `/home/alan/.owprobe`.
-8. Regenerables confirmados del dominio (no rescatar): `/home/alan/.cache/syncify` (targets cargo ~16 GiB totales, regenerables; solo borrar tras confirmar con el dueño que no se reutilizan, ver `syncify.md` §Worktrees), `/tmp/syncify-*` (mueren solos).
+3. `~/perf-probe`: benchmark de Syncify verificado por esquema (mb_dump_*, albums, download_queue) y por README; resultados YA documentados en `Syncify/docs/historico/perf-probe-2026-10-12.md`. Regla del dueño (regenerable → solo fuentes): las 7 bases .db mueren; valorar empujar los scripts bench_*.py al repo si aportan.
+4. `~/mb-analysis`: `ANALISIS_MUSICBRAINZ.md` documenta fuente oficial (ftp.musicbrainz.org fullexport 20261011) + SHA256SUMS. Los tarballs (~7,6 GiB) mueren; empujar el .md + SHA256SUMS al repo.
+5. `~/syncify-repro` (~5,2 GiB: AppImages dl/fixed, contract-check): preguntar al dueño si la evidencia del parche "fixed" ya quedó documentada en el repo; si sí, muere entero.
+6. Datos de la app `~/.local/share/com.syncify.app` (db+WAL ~5 GiB): pregunta abierta para el dueño — sin decisión, mueren con el reset.
+7. Cluster RE candidato a este workspace (confirmar): `~/tools` (ghidra/il2cpp/unity/paf scripts), `~/squashfs-root` (open-whispr), `~/.owprobe`.
+8. Regenerables confirmados del dominio (no rescatar): `~/.cache/syncify` (targets cargo ~16 GiB totales, regenerables; solo borrar tras confirmar con el dueño que no se reutilizan, ver `syncify.md` §Worktrees), `/tmp/syncify-*` (mueren solos).
 Skills: `research`, `grill-with-docs`.

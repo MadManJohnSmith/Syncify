@@ -584,7 +584,10 @@ impl IncrementalEnrichmentService {
             let input = VersionDerivationInput {
                 title: track.title.clone(),
                 provider_version: None,
-                musicbrainz_disambiguation: track.musicbrainz_id.clone(),
+                // #712: musicbrainz_id es el MBID de la grabación (UUID), no el
+                // comentario de desambiguación de MusicBrainz. El esquema no
+                // guarda esa desambiguación, así que no hay señal que pasar.
+                musicbrainz_disambiguation: None,
                 performer_or_remixer_credit: None,
                 comment_text: None,
                 track_number: track.track_number,

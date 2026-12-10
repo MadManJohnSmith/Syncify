@@ -3,7 +3,7 @@ use std::path::Path;
 use std::time::Duration;
 use syncify_tauri_lib::cmd_utils::{
     bundled_tool_candidates, create_python_std_command, find_scripts_dir, is_executable_file,
-    packaged_python_candidates, run_command_with_timeout, scripts_dir_from,
+    packaged_python_candidates, run_command_with_timeout, scripts_dir_from, tool_candidates_from,
 };
 
 #[test]
@@ -149,6 +149,35 @@ fn test_bundled_tool_candidates_cover_exe_dir_and_bin() {
         candidates.len() >= 4,
         "candidates must also walk up one level: {:?}",
         candidates
+    );
+}
+
+/// #672 B1: un `ffmpeg` dejado en la carpeta desde la que se lanza la app
+/// (Descargas, un USB) no debe ganar al del sistema. El cwd solo cuenta
+/// cuando es un checkout de Syncify (desarrollo: `bin/` del repo).
+#[test]
+fn test_tool_candidates_ignore_a_cwd_that_is_not_a_syncify_checkout() {
+    let exe_dir = tempfile::tempdir().expect("exe dir");
+    let cwd = tempfile::tempdir().expect("cwd");
+    let file = if cfg!(windows) {
+        "ffmpeg.exe"
+    } else {
+        "ffmpeg"
+    };
+
+    let candidates = tool_candidates_from("ffmpeg", Some(exe_dir.path()), Some(cwd.path()));
+    assert!(
+        candidates.iter().all(|c| !c.starts_with(cwd.path())),
+        "un cwd cualquiera no aporta herramientas: {candidates:?}"
+    );
+    assert!(candidates.contains(&exe_dir.path().join(file)));
+
+    std::fs::create_dir_all(cwd.path().join("scripts")).expect("scripts");
+    std::fs::write(cwd.path().join("scripts").join("dependency_manager.py"), "").expect("marker");
+    let candidates = tool_candidates_from("ffmpeg", Some(exe_dir.path()), Some(cwd.path()));
+    assert!(
+        candidates.contains(&cwd.path().join("bin").join(file)),
+        "el checkout de desarrollo conserva su bin/: {candidates:?}"
     );
 }
 

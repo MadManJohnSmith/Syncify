@@ -105,6 +105,17 @@ pub fn tidy_rejected_delivery(
                 );
             }
         }
+        // #675: sin audio en la carpeta, ninguna letra describe nada; las de
+        // intentos anteriores con otro nombre impedían eliminarla.
+        for lyrics in stray_lyrics(&dir) {
+            if let Some(name) = lyrics.file_name().map(|n| n.to_string_lossy().into_owned()) {
+                move_into(
+                    &lyrics,
+                    &quarantine.join(format!("{tag}.{name}")),
+                    &mut report,
+                );
+            }
+        }
         if !inside_root || std::fs::remove_dir(&dir).is_err() {
             break;
         }
@@ -132,6 +143,24 @@ fn relative_inside(dir: &Path, root: &Path) -> Option<PathBuf> {
         let root = std::fs::canonicalize(root).ok()?;
         strict(&dir, &root)
     })
+}
+
+/// Ficheros `.lrc` directamente en `dir`.
+fn stray_lyrics(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.is_file()
+                && path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("lrc"))
+        })
+        .collect()
 }
 
 fn subtree_has_audio(dir: &Path) -> bool {
@@ -352,6 +381,55 @@ mod tests {
             2,
             "both attempts' cover stays in quarantine: {names:?}"
         );
+    }
+
+    /// #675: una carpeta que se queda sin audio puede tener otras letras
+    /// sueltas (de un intento anterior con otro nombre de fichero). Sin audio
+    /// no describen nada: van a la cuarentena como el resto y la carpeta sale.
+    #[test]
+    fn stray_lyrics_in_a_folder_left_without_audio_are_quarantined() {
+        let root = tempfile::tempdir().unwrap();
+        let album = root.path().join("Artist/[2010] Album");
+        let audio = album.join("02 - Song.flac");
+        touch(&audio);
+        touch(&album.join("02 - Song.lrc"));
+        touch(&album.join("02 - Song (Remastered).lrc"));
+        touch(&album.join("cover.jpg"));
+
+        let quarantine = quarantine_dir_for(&audio, Some(root.path()));
+        fs::create_dir_all(&quarantine).unwrap();
+        fs::rename(&audio, quarantine.join("02 - Song.rejected-q5.flac")).unwrap();
+
+        let report = tidy_rejected_delivery(&audio, &quarantine, 5, Some(root.path()));
+
+        assert!(!album.exists(), "the folder without audio is removed");
+        assert!(quarantine
+            .join("rejected-q5.02 - Song (Remastered).lrc")
+            .is_file());
+        assert_eq!(report.moved.len(), 3, "{:?}", report.moved);
+    }
+
+    /// Las letras sueltas solo salen de una carpeta SIN audio: junto a otras
+    /// pistas del usuario no se tocan.
+    #[test]
+    fn stray_lyrics_next_to_remaining_audio_stay() {
+        let root = tempfile::tempdir().unwrap();
+        let album = root.path().join("Artist/[2010] Album");
+        let audio = album.join("02 - Song.flac");
+        touch(&audio);
+        touch(&album.join("01 - Kept.flac"));
+        touch(&album.join("01 - Kept.lrc"));
+        touch(&album.join("03 - Other.lrc"));
+
+        let quarantine = quarantine_dir_for(&audio, Some(root.path()));
+        fs::create_dir_all(&quarantine).unwrap();
+        fs::rename(&audio, quarantine.join("02 - Song.rejected-q6.flac")).unwrap();
+
+        let report = tidy_rejected_delivery(&audio, &quarantine, 6, Some(root.path()));
+
+        assert!(report.moved.is_empty(), "{:?}", report.moved);
+        assert!(album.join("01 - Kept.lrc").is_file());
+        assert!(album.join("03 - Other.lrc").is_file());
     }
 
     /// Sin raíz de biblioteca se conserva la cuarentena hermana de #338 y no

@@ -229,6 +229,10 @@ pub fn redact_auth_payload(raw: &str) -> String {
         "user_token",
         "session_id",
         "sp_dc",
+        "arl",
+        "user_auth_token",
+        "oauth_token",
+        "music_user_token",
     ] {
         let pattern = format!(r#""{}":\s*"[^"]+""#, key);
         if let Ok(re) = regex::Regex::new(&pattern) {
@@ -2624,6 +2628,19 @@ mod auth_security_tests {
         assert!(redacted.contains(r#""refresh_token": "[REDACTED]""#));
         assert!(redacted.contains(r#""client_secret": "[REDACTED]""#));
         assert!(redacted.contains(r#""password": "[REDACTED]""#));
+
+        // #669: credenciales de Deezer, Qobuz, SoundCloud y Apple Music.
+        let provider_json = r#"{"success": true, "data": {"arl": "deezer_arl_secret", "user_auth_token": "qobuz_uat_secret", "oauth_token": "sc_oauth_secret", "music_user_token": "apple_mut_secret"}}"#;
+        let redacted = redact_auth_payload(provider_json);
+        for (key, secret) in [
+            ("arl", "deezer_arl_secret"),
+            ("user_auth_token", "qobuz_uat_secret"),
+            ("oauth_token", "sc_oauth_secret"),
+            ("music_user_token", "apple_mut_secret"),
+        ] {
+            assert!(!redacted.contains(secret), "{key} was not redacted");
+            assert!(redacted.contains(&format!(r#""{key}": "[REDACTED]""#)));
+        }
     }
 
     // ── Ruta de identidad de cuentas ─────────────────────────────────────────

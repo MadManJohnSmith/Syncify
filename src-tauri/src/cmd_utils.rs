@@ -19,26 +19,37 @@ fn tool_env_override(name: &str) -> Option<PathBuf> {
 /// Candidate locations for a bundled tool: the executable directory, `bin/`
 /// beside it, and the same two one level up (portable/tarball/repo layouts).
 pub fn bundled_tool_candidates(name: &str) -> Vec<PathBuf> {
+    let exe = std::env::current_exe().ok();
+    let cwd = std::env::current_dir().ok();
+    tool_candidates_from(name, exe.as_deref().and_then(Path::parent), cwd.as_deref())
+}
+
+/// `bundled_tool_candidates` con el directorio del ejecutable y el cwd explícitos.
+pub fn tool_candidates_from(
+    name: &str,
+    exe_dir: Option<&Path>,
+    cwd: Option<&Path>,
+) -> Vec<PathBuf> {
     let file = if cfg!(windows) {
         format!("{name}.exe")
     } else {
         name.to_string()
     };
     let mut dirs: Vec<PathBuf> = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(exe_dir) = exe.parent() {
-            let mut dir = exe_dir.to_path_buf();
-            for _ in 0..2 {
-                dirs.push(dir.clone());
-                match dir.parent() {
-                    Some(parent) => dir = parent.to_path_buf(),
-                    None => break,
-                }
+    if let Some(exe_dir) = exe_dir {
+        let mut dir = exe_dir.to_path_buf();
+        for _ in 0..2 {
+            dirs.push(dir.clone());
+            match dir.parent() {
+                Some(parent) => dir = parent.to_path_buf(),
+                None => break,
             }
         }
     }
-    if let Ok(cwd) = std::env::current_dir() {
-        dirs.push(cwd);
+    // #672 B1: el cwd solo aporta herramientas si es un checkout de Syncify;
+    // un `ffmpeg` en la carpeta desde la que se lanza la app no se ejecuta.
+    if let Some(cwd) = cwd.filter(|cwd| cwd.join("scripts").join(SCRIPTS_DIR_MARKER).is_file()) {
+        dirs.push(cwd.to_path_buf());
     }
     let mut candidates = Vec::new();
     for dir in dirs {
