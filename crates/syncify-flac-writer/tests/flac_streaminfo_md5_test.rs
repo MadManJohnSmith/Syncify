@@ -2,8 +2,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use syncify_flac_writer::{
-    apply_flac_tags, compute_pcm_stream_md5, inspect_and_verify_flac_stream,
-    populate_streaminfo_md5, verify_flac_integrity_stream, FlacMetadata,
+    apply_flac_tags, compute_pcm_stream_md5, compute_pcm_stream_md5_and_sample_count,
+    inspect_and_verify_flac_stream, populate_streaminfo_md5, verify_flac_integrity_stream,
+    FlacMetadata,
 };
 use tempfile::TempDir;
 
@@ -377,4 +378,42 @@ fn test_corrupted_flac_stream_fails_verification() {
         result.is_err(),
         "Corrupted audio stream must fail integrity verification"
     );
+}
+
+/// TASK-132: a stored MD5 that does not match the audio is reported as a failed
+/// check with the real PCM MD5 (the flac CLI refuses the file, the ffmpeg
+/// fallback decodes it) instead of making the inspection itself fail.
+#[test]
+fn a_wrong_streaminfo_md5_is_reported_next_to_the_real_one() {
+    let temp_dir = TempDir::new().unwrap();
+    let flac_path = generate_test_flac(temp_dir.path(), "wrong_md5.flac", 44100, 16, 1);
+    let real = compute_pcm_stream_md5(&flac_path).unwrap();
+    let mut bytes = fs::read(&flac_path).unwrap();
+    assert_eq!(&bytes[..5], b"fLaC\x00", "STREAMINFO first, MD5 at 26..42");
+    bytes[26..42].copy_from_slice(&[0xA5; 16]);
+    fs::write(&flac_path, &bytes).unwrap();
+
+    assert_eq!(compute_pcm_stream_md5(&flac_path).unwrap(), real);
+    let report = inspect_and_verify_flac_stream(&flac_path).unwrap();
+    assert_eq!(report.check_mode, "streaminfo_md5");
+    assert!(report.streaminfo_md5_valid);
+    assert!(!report.verified);
+    assert_eq!(
+        report.streaminfo_md5.as_deref(),
+        Some("a5".repeat(16).as_str())
+    );
+    let real_hex: String = real.iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(report.computed_md5, real_hex);
+    assert!(verify_flac_integrity_stream(&flac_path).is_err());
+}
+
+/// TASK-76: one decoding pass gives the PCM MD5 and the sample count, whose
+/// frame size is channels × bytes per sample (here mono at 16 bits).
+#[test]
+fn pcm_md5_and_sample_count_of_a_mono_stream() {
+    let temp_dir = TempDir::new().unwrap();
+    let flac_path = generate_test_flac(temp_dir.path(), "mono.flac", 44100, 16, 1);
+    let (md5, samples) = compute_pcm_stream_md5_and_sample_count(&flac_path).unwrap();
+    assert_eq!(samples, 44_100);
+    assert_eq!(md5, compute_pcm_stream_md5(&flac_path).unwrap());
 }

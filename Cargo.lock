@@ -5621,6 +5621,7 @@ name = "syncify-fmp4-flac"
 version = "0.1.0"
 dependencies = [
  "symphonia",
+ "tempfile",
  "thiserror 2.0.17",
 ]
 

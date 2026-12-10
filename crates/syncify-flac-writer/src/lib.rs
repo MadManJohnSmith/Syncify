@@ -3376,13 +3376,16 @@ mod tests {
     }
 
     fn create_test_flac_file() -> TestFlacFile {
-        let path = std::env::temp_dir().join(format!(
-            "test_flac_writer_{}.flac",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        // Created exclusively under a random name: a name built from the clock
+        // let two tests running at once share (and delete) the same file.
+        let path = tempfile::Builder::new()
+            .prefix("test_flac_writer_")
+            .suffix(".flac")
+            .tempfile()
+            .expect("Failed to create a temporary FLAC file")
+            .into_temp_path()
+            .keep()
+            .expect("Failed to keep the temporary FLAC file");
         let mut flac_bytes = Vec::new();
         flac_bytes.extend_from_slice(b"fLaC");
         flac_bytes.extend_from_slice(&[
@@ -3998,6 +4001,1047 @@ mod tests {
         unify_album_compilation_metadata(&mut mono, None);
         assert_eq!(mono[0].album_artist.as_deref(), Some("Solo"));
         assert_ne!(mono[0].compilation, Some(true));
+    }
+
+    /// A disc-local count wins over the release-wide one, but zero means
+    /// "unknown", not "this disc has no tracks": it falls back instead.
+    #[test]
+    fn effective_totals_prefer_the_disc_values_and_treat_zero_as_unknown() {
+        let local = FlacMetadata {
+            track_total: 9,
+            disc_track_total: Some(1),
+            disc_total: 3,
+            total_discs: Some(5),
+            ..Default::default()
+        };
+        assert_eq!(
+            (local.effective_track_total(), local.effective_disc_total()),
+            (1, 5)
+        );
+
+        let zero_local = FlacMetadata {
+            track_total: 9,
+            disc_track_total: Some(0),
+            disc_total: 3,
+            total_discs: Some(0),
+            ..Default::default()
+        };
+        assert_eq!(
+            (
+                zero_local.effective_track_total(),
+                zero_local.effective_disc_total()
+            ),
+            (9, 3)
+        );
+
+        let empty = FlacMetadata::default();
+        assert_eq!(
+            (empty.effective_track_total(), empty.effective_disc_total()),
+            (0, 0)
+        );
+    }
+
+    #[test]
+    fn resolve_flac_artists_dedupes_filters_and_splits() {
+        let provided: Vec<String> = ["A", "a", "Unknown", " B "].map(String::from).to_vec();
+        // Discrete list: trimmed, placeholders dropped, deduplicated without
+        // regard to case (first spelling wins); the primary artist is not added.
+        assert_eq!(
+            resolve_flac_artists("Primary", Some(&provided), &[]),
+            ["A", "B"]
+        );
+        // No list: the primary artist is split on ';' and its features extracted.
+        assert_eq!(
+            resolve_flac_artists("X; Y feat. Z", None, &[]),
+            ["X", "Y", "Z"]
+        );
+        // Featured artists from the title come after the primary artist.
+        assert_eq!(
+            resolve_flac_artists("Solo", None, &["Guest".to_string()]),
+            ["Solo", "Guest"]
+        );
+        assert!(resolve_flac_artists("Unknown", None, &[]).is_empty());
+    }
+
+    /// Compilation: the first real album artist found on the tracks becomes the
+    /// compilation artist of every track whose album artist is a placeholder,
+    /// missing, or just repeats its own artist. Mono-artist: an album artist
+    /// already set is kept.
+    #[test]
+    fn unify_album_compilation_metadata_spreads_the_shared_album_artist() {
+        let mut compilation = vec![
+            FlacMetadata {
+                artist: "A".to_string(),
+                album_artist: Some("N/A".to_string()),
+                ..Default::default()
+            },
+            FlacMetadata {
+                artist: "B".to_string(),
+                album_artist: Some("Label Mix".to_string()),
+                ..Default::default()
+            },
+            FlacMetadata {
+                artist: "C".to_string(),
+                album_artist: Some("C".to_string()),
+                ..Default::default()
+            },
+            FlacMetadata {
+                artist: "D".to_string(),
+                ..Default::default()
+            },
+        ];
+        unify_album_compilation_metadata(&mut compilation, None);
+        for t in &compilation {
+            assert_eq!(t.album_artist.as_deref(), Some("Label Mix"), "{}", t.artist);
+            assert_eq!(t.compilation, Some(true), "{}", t.artist);
+        }
+
+        let mut mono = vec![FlacMetadata {
+            artist: "Solo".to_string(),
+            album_artist: Some("Solo & Friends".to_string()),
+            ..Default::default()
+        }];
+        unify_album_compilation_metadata(&mut mono, None);
+        assert_eq!(mono[0].album_artist.as_deref(), Some("Solo & Friends"));
+    }
+
+    /// Vorbis comments the writer does not manage survive a retag by default and
+    /// are stripped when `preserve_custom_tags` is off; the managed set is
+    /// written either way.
+    #[test]
+    fn custom_vorbis_comments_survive_only_when_preserved() {
+        for preserve_custom_tags in [true, false] {
+            let temp_file = create_test_flac_file();
+            let mut tag = metaflac::Tag::read_from_path(&temp_file.path).unwrap();
+            tag.vorbis_comments_mut().set("MY_RATING", vec!["5"]);
+            tag.write_to_path(&temp_file.path).unwrap();
+
+            let meta = FlacMetadata {
+                title: "Track".to_string(),
+                artist: "Artist".to_string(),
+                album: "Album".to_string(),
+                ..Default::default()
+            };
+            let options = TagWriteOptions {
+                preserve_custom_tags,
+            };
+            apply_flac_tags_with_options(&temp_file.path, &meta, &options).unwrap();
+
+            let tag = metaflac::Tag::read_from_path(&temp_file.path).unwrap();
+            let comments = tag.vorbis_comments().expect("vorbis comments");
+            assert_eq!(
+                comments.get("MY_RATING").is_some(),
+                preserve_custom_tags,
+                "preserve_custom_tags = {preserve_custom_tags}"
+            );
+            assert_eq!(comments.get("TITLE"), Some(&vec!["Track".to_string()]));
+        }
+    }
+
+    /// Values of one Vorbis comment key, as a reader of the file sees them.
+    fn vorbis_values(path: &Path, key: &str) -> Option<Vec<String>> {
+        let tag = metaflac::Tag::read_from_path(path).unwrap();
+        tag.vorbis_comments().and_then(|c| c.get(key).cloned())
+    }
+
+    /// A genre made only of terms the genre fusion rejects (moods here) is not
+    /// lost: it is written as given, split on its separators.
+    #[test]
+    fn a_genre_the_fusion_rejects_entirely_is_kept_split() {
+        let temp_file = create_test_flac_file();
+        let meta = FlacMetadata {
+            genre: Some("Energetic; Fun".to_string()),
+            ..Default::default()
+        };
+        apply_flac_tags(&temp_file.path, &meta).unwrap();
+        assert_eq!(
+            vorbis_values(&temp_file.path, "GENRE"),
+            Some(vec!["Energetic".to_string(), "Fun".to_string()])
+        );
+    }
+
+    /// Every non-blank text field lands under its Vorbis keys: titles lose the
+    /// featured credit (which joins the artists), list fields are split and
+    /// normalised by the genre fusion, and the rest is written verbatim.
+    #[test]
+    fn provided_text_fields_are_written_under_their_vorbis_keys() {
+        let temp_file = create_test_flac_file();
+        let meta = FlacMetadata {
+            title: "Song (feat. Guest)".to_string(),
+            artist: "Lead".to_string(),
+            artists: Some(vec!["Lead".to_string(), "Second".to_string()]),
+            genre: Some("electronic; techno".to_string()),
+            style: Some("dream pop; shoegaze".to_string()),
+            mood: Some("dreamy; nocturnal".to_string()),
+            tags: Some("indie; synthwave".to_string()),
+            artist_tags: Some(vec!["ambient".to_string()]),
+            disc_subtitle: Some("Side B".to_string()),
+            release_year: Some("1999".to_string()),
+            release_date: Some("1999-03-01".to_string()),
+            initial_key: Some("8A".to_string()),
+            replaygain_track_gain: Some("-7.20 dB".to_string()),
+            replaygain_track_peak: Some("0.988".to_string()),
+            replaygain_album_gain: Some("-6.90 dB".to_string()),
+            replaygain_album_peak: Some("0.999".to_string()),
+            replaygain_reference_loudness: Some("89.0 dB".to_string()),
+            r128_track_gain: Some("-512".to_string()),
+            comment: Some("From the vinyl".to_string()),
+            musicbrainz_albumartist_id: Some("aa-id".to_string()),
+            musicbrainz_release_group_id: Some("rg-id".to_string()),
+            musicbrainz_work_id: Some("work-id".to_string()),
+            ..Default::default()
+        };
+        apply_flac_tags(&temp_file.path, &meta).unwrap();
+
+        let expected: &[(&str, &[&str])] = &[
+            ("TITLE", &["Song"]),
+            ("ARTIST", &["Lead", "Second", "Guest"]),
+            ("GENRE", &["Electronic", "Techno"]),
+            ("STYLE", &["Dream Pop", "Shoegaze"]),
+            ("ALBUMSTYLE", &["Dream Pop", "Shoegaze"]),
+            ("TRACKSTYLE", &["Dream Pop", "Shoegaze"]),
+            ("MOOD", &["Dreamy", "Nocturnal"]),
+            ("ALBUMMOOD", &["Dreamy", "Nocturnal"]),
+            ("TRACKMOOD", &["Dreamy", "Nocturnal"]),
+            ("TAGS", &["Indie", "Synthwave"]),
+            ("ALBUMTAGS", &["Indie", "Synthwave"]),
+            ("ARTISTS_TAGS", &["Ambient"]),
+            ("DISCSUBTITLE", &["Side B"]),
+            ("YEAR", &["1999"]),
+            ("RELEASEDATE", &["1999-03-01"]),
+            ("KEY", &["8A"]),
+            ("INITIALKEY", &["8A"]),
+            ("REPLAYGAIN_TRACK_GAIN", &["-7.20 dB"]),
+            ("REPLAYGAIN_TRACK_PEAK", &["0.988"]),
+            ("REPLAYGAIN_ALBUM_GAIN", &["-6.90 dB"]),
+            ("REPLAYGAIN_ALBUM_PEAK", &["0.999"]),
+            ("REPLAYGAIN_REFERENCE_LOUDNESS", &["89.0 dB"]),
+            ("R128_TRACK_GAIN", &["-512"]),
+            ("COMMENT", &["From the vinyl"]),
+            ("MUSICBRAINZ_ALBUMARTISTID", &["aa-id"]),
+            ("MUSICBRAINZ_RELEASEGROUPID", &["rg-id"]),
+            ("MUSICBRAINZ_WORKID", &["work-id"]),
+        ];
+        for (key, values) in expected {
+            assert_eq!(
+                vorbis_values(&temp_file.path, key),
+                Some(values.iter().map(|v| v.to_string()).collect()),
+                "{key}"
+            );
+        }
+    }
+
+    /// Zero is "unknown" for every number, so nothing is written for it; a
+    /// release with more than one disc and no disc number is tagged as disc 1.
+    #[test]
+    fn zero_numbers_are_omitted_and_multidisc_defaults_to_disc_one() {
+        struct Case {
+            track_number: u32,
+            disc_number: u32,
+            disc_total: u32,
+            bpm: Option<u32>,
+            expected: [(&'static str, Option<&'static str>); 5],
+        }
+        let cases = [
+            Case {
+                track_number: 0,
+                disc_number: 0,
+                disc_total: 0,
+                bpm: Some(0),
+                expected: [
+                    ("TRACKNUMBER", None),
+                    ("TRACKTOTAL", None),
+                    ("DISCNUMBER", None),
+                    ("DISCTOTAL", None),
+                    ("BPM", None),
+                ],
+            },
+            Case {
+                track_number: 0,
+                disc_number: 0,
+                disc_total: 1,
+                bpm: None,
+                expected: [
+                    ("TRACKNUMBER", None),
+                    ("TRACKTOTAL", None),
+                    ("DISCNUMBER", None),
+                    ("DISCTOTAL", Some("1")),
+                    ("BPM", None),
+                ],
+            },
+            Case {
+                track_number: 0,
+                disc_number: 0,
+                disc_total: 2,
+                bpm: None,
+                expected: [
+                    ("TRACKNUMBER", None),
+                    ("TRACKTOTAL", None),
+                    ("DISCNUMBER", Some("1")),
+                    ("DISCTOTAL", Some("2")),
+                    ("BPM", None),
+                ],
+            },
+            Case {
+                track_number: 3,
+                disc_number: 2,
+                disc_total: 2,
+                bpm: Some(128),
+                expected: [
+                    ("TRACKNUMBER", Some("3")),
+                    ("TRACKTOTAL", None),
+                    ("DISCNUMBER", Some("2")),
+                    ("DISCTOTAL", Some("2")),
+                    ("BPM", Some("128")),
+                ],
+            },
+        ];
+        for case in cases {
+            let temp_file = create_test_flac_file();
+            let meta = FlacMetadata {
+                title: "Track".to_string(),
+                track_number: case.track_number,
+                disc_number: case.disc_number,
+                disc_total: case.disc_total,
+                bpm: case.bpm,
+                ..Default::default()
+            };
+            apply_flac_tags(&temp_file.path, &meta).unwrap();
+            for (key, expected) in case.expected {
+                assert_eq!(
+                    vorbis_values(&temp_file.path, key),
+                    expected.map(|v| vec![v.to_string()]),
+                    "{key} for track {} disc {}/{} bpm {:?}",
+                    case.track_number,
+                    case.disc_number,
+                    case.disc_total,
+                    case.bpm
+                );
+            }
+        }
+    }
+
+    /// A static WebP (no animation bit) with a `width`×`height` canvas and
+    /// exactly `len` bytes; the tail is an unknown RIFF chunk.
+    fn static_webp(width: u32, height: u32, len: usize) -> Vec<u8> {
+        let mut data = Vec::with_capacity(len);
+        data.extend_from_slice(b"RIFF");
+        data.extend_from_slice(&((len - 8) as u32).to_le_bytes());
+        data.extend_from_slice(b"WEBPVP8X");
+        data.extend_from_slice(&10u32.to_le_bytes());
+        data.extend_from_slice(&[0, 0, 0, 0]); // flags (no animation) + reserved
+        data.extend_from_slice(&(width - 1).to_le_bytes()[..3]);
+        data.extend_from_slice(&(height - 1).to_le_bytes()[..3]);
+        data.extend_from_slice(b"JUNK");
+        data.extend_from_slice(&((len - data.len() - 4) as u32).to_le_bytes());
+        data.resize(len, 0);
+        data
+    }
+
+    /// A PNG whose IHDR declares `width`×`height` RGB at 8 bits, padded with
+    /// zeros to exactly `len` bytes: enough for the header readers, not for a
+    /// decoder.
+    fn synthetic_png(width: u32, height: u32, len: usize) -> Vec<u8> {
+        let mut data = b"\x89PNG\r\n\x1a\n".to_vec();
+        data.extend_from_slice(&13u32.to_be_bytes());
+        data.extend_from_slice(b"IHDR");
+        data.extend_from_slice(&width.to_be_bytes());
+        data.extend_from_slice(&height.to_be_bytes());
+        data.extend_from_slice(&[8, 2, 0, 0, 0]);
+        data.resize(len, 0);
+        data
+    }
+
+    /// An uncompressed 24-bit grey BMP: a format the header readers do not
+    /// parse, so a cover in it always goes through the ffmpeg conversion.
+    fn grey_bmp(width: u32, height: u32) -> Vec<u8> {
+        let pixels = (width * 3).div_ceil(4) * 4 * height;
+        let mut data = b"BM".to_vec();
+        data.extend_from_slice(&(54 + pixels).to_le_bytes());
+        data.extend_from_slice(&[0; 4]);
+        data.extend_from_slice(&54u32.to_le_bytes());
+        data.extend_from_slice(&40u32.to_le_bytes());
+        data.extend_from_slice(&width.to_le_bytes());
+        data.extend_from_slice(&height.to_le_bytes());
+        data.extend_from_slice(&1u16.to_le_bytes());
+        data.extend_from_slice(&24u16.to_le_bytes());
+        data.extend_from_slice(&[0; 4]); // BI_RGB
+        data.extend_from_slice(&pixels.to_le_bytes());
+        data.extend_from_slice(&[0; 16]); // resolution and palette counts
+        data.resize(54 + pixels as usize, 0x80);
+        data
+    }
+
+    /// Adds a picture block of the given type, MIME type and declared size.
+    fn seed_picture(
+        path: &Path,
+        picture_type: metaflac::block::PictureType,
+        mime_type: &str,
+        (width, height): (u32, u32),
+        data: &[u8],
+    ) {
+        let mut tag = metaflac::Tag::read_from_path(path).unwrap();
+        let mut pic = metaflac::block::Picture::new();
+        pic.picture_type = picture_type;
+        pic.mime_type = mime_type.to_string();
+        pic.width = width;
+        pic.height = height;
+        pic.data = data.to_vec();
+        tag.push_block(metaflac::Block::Picture(pic));
+        tag.write_to_path(path).unwrap();
+    }
+
+    /// Writes `data` into the file as its WebP CoverFront block, declaring `size`.
+    fn seed_front_cover(path: &Path, data: &[u8], size: (u32, u32)) {
+        let front = metaflac::block::PictureType::CoverFront;
+        seed_picture(path, front, "image/webp", size, data);
+    }
+
+    fn front_covers(path: &Path) -> Vec<metaflac::block::Picture> {
+        let tag = metaflac::Tag::read_from_path(path).unwrap();
+        tag.pictures()
+            .filter(|p| p.picture_type == metaflac::block::PictureType::CoverFront)
+            .cloned()
+            .collect()
+    }
+
+    /// A real 8×6 lossless WebP, as a provider could serve it.
+    const TINY_WEBP: [u8; 40] = [
+        0x52, 0x49, 0x46, 0x46, 0x20, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38,
+        0x4C, 0x14, 0x00, 0x00, 0x00, 0x2F, 0x07, 0x40, 0x01, 0x00, 0x07, 0x10, 0xF5, 0x8F, 0xFE,
+        0x07, 0x00, 0x82, 0xF0, 0xBF, 0x6D, 0x22, 0xA2, 0xFF, 0x21,
+    ];
+
+    /// The salvage route names the staged payload after its container so ffmpeg
+    /// picks the demuxer from the bytes; anything else is refused.
+    #[test]
+    fn cover_payload_extension_follows_the_container_magic() {
+        let cases: [(&[u8], Option<&str>); 8] = [
+            (b"RIFF\0\0\0\0WEBP", Some("webp")),
+            (b"RIFF\0\0\0\0WAVE", None),
+            (b"riff\0\0\0\0WEBP", None),
+            (b"RIFF", None),
+            (b"\xFF\xD8\xFF", Some("jpg")),
+            (b"\x89PNG\r\n\x1a\n", Some("png")),
+            (b"\x89PNG\r\n\x1a", None),
+            (b"GIF89a\0\0", None),
+        ];
+        for (bytes, expected) in cases {
+            assert_eq!(cover_payload_extension(bytes), expected, "{bytes:?}");
+        }
+    }
+
+    /// Two salvage runs in one process never stage their payloads at one path.
+    #[test]
+    fn salvage_tokens_differ_between_calls() {
+        assert_ne!(unique_salvage_token(), unique_salvage_token());
+    }
+
+    /// Only a structurally valid animated WebP is an animated embed: a static
+    /// WebP, a JPEG or junk stays under the static 1 MiB rules.
+    #[test]
+    fn only_an_animated_container_counts_as_an_animated_embed() {
+        assert!(is_embedded_animated_webp(&animated_webp_with_payload(16)));
+        for not_animated in [static_webp(32, 32, 64), tiny_jpeg(), b"junk".to_vec()] {
+            assert!(!is_embedded_animated_webp(&not_animated));
+        }
+    }
+
+    /// #623: the opt-in ceiling is inclusive (an animated cover of exactly 8 MiB
+    /// is still embedded verbatim) and the block carries the canvas colour depth,
+    /// 32 bits when it has alpha.
+    #[test]
+    fn opted_in_animated_cover_is_embedded_up_to_the_ceiling() {
+        let header_len = animated_webp_with_payload(0).len();
+        let at_limit = animated_webp_with_payload(MAX_EMBEDDED_ANIMATED_WEBP_BYTES - header_len);
+        assert_eq!(at_limit.len(), MAX_EMBEDDED_ANIMATED_WEBP_BYTES);
+        let pic = prepare_flac_picture_with_options(&at_limit, true).unwrap();
+        assert_eq!((pic.mime_type.as_str(), pic.depth), ("image/webp", 24));
+        assert!(pic.data == at_limit, "payload must be byte-identical");
+
+        let mut with_alpha = animated_webp_with_payload(16);
+        with_alpha[20] |= 0x10;
+        let pic = prepare_flac_picture_with_options(&with_alpha, true).unwrap();
+        assert_eq!((pic.mime_type.as_str(), pic.depth), ("image/webp", 32));
+    }
+
+    /// A PNG cover with readable dimensions is embedded byte for byte, without a
+    /// re-encode, up to and including the 800 KiB limit.
+    #[test]
+    fn a_static_cover_within_the_limit_is_embedded_verbatim() {
+        for len in [4096, MAX_EMBEDDED_PICTURE_BYTES] {
+            let png = synthetic_png(640, 480, len);
+            let pic = prepare_flac_picture(&png).unwrap();
+            assert_eq!(
+                (pic.mime_type.as_str(), pic.width, pic.height, pic.depth),
+                ("image/png", 640, 480, 24),
+                "{len} bytes"
+            );
+            assert!(
+                pic.data == png,
+                "{len} bytes: payload must be byte-identical"
+            );
+        }
+    }
+
+    /// A payload that is no image at all is refused with an error, not a panic.
+    #[test]
+    fn a_payload_that_is_not_an_image_is_rejected() {
+        assert!(prepare_flac_picture(b"definitely not an image").is_err());
+    }
+
+    /// A converted cover keeps its size up to 1200 px: the 1000 and 800 px
+    /// passes only run while the JPEG is still above the embedding limit.
+    #[test]
+    fn a_converted_cover_is_scaled_down_only_while_it_is_too_big() {
+        let pic = prepare_flac_picture(&grey_bmp(1100, 40)).expect("ffmpeg converts a BMP");
+        assert_eq!(
+            (pic.mime_type.as_str(), pic.width, pic.height),
+            ("image/jpeg", 1100, 40)
+        );
+        assert!(pic.data.len() <= MAX_EMBEDDED_PICTURE_BYTES);
+    }
+
+    /// Every WebP cover is re-encoded: a static one is embedded as a JPEG of the
+    /// same size, never as `image/webp`.
+    #[test]
+    fn a_static_webp_cover_is_embedded_as_a_jpeg() {
+        let pic = prepare_flac_picture(&TINY_WEBP).expect("ffmpeg converts a static WebP");
+        assert_eq!(
+            (pic.mime_type.as_str(), pic.width, pic.height),
+            ("image/jpeg", 8, 6)
+        );
+        assert!(pic.data.starts_with(b"\xFF\xD8\xFF"));
+    }
+
+    /// D-03: the salvage route turns a decodable payload into a JPEG that fits
+    /// the embedding contract and keeps the real size: below the limit there is
+    /// no second, smaller pass.
+    #[test]
+    fn salvage_returns_a_jpeg_with_the_real_dimensions() {
+        let jpeg = salvage_cover_to_jpeg(&TINY_WEBP).expect("ffmpeg salvages a WebP");
+        assert!(jpeg.starts_with(b"\xFF\xD8\xFF"));
+        assert_eq!(extract_image_dimensions(&jpeg), (8, 6));
+        assert!(jpeg.len() <= MAX_EMBEDDED_PICTURE_BYTES);
+
+        let wide_jpeg = convert_or_extract_to_jpeg(&grey_bmp(1100, 40), None, 85).unwrap();
+        let wide = salvage_cover_to_jpeg(&wide_jpeg).expect("ffmpeg salvages a JPEG");
+        assert_eq!(extract_image_dimensions(&wide), (1100, 40));
+    }
+
+    /// An existing WebP cover beats an incoming static JPEG up to the 1 MiB hard
+    /// ceiling; past it the block counts as oversized and is replaced.
+    #[test]
+    fn an_existing_webp_cover_is_kept_up_to_the_hard_ceiling() {
+        // The ceiling is the documented 1 MiB, not whatever the constant says.
+        const ONE_MIB: usize = 1 << 20;
+        for (existing_len, kept) in [(ONE_MIB, true), (ONE_MIB + 2, false)] {
+            let temp_file = create_test_flac_file();
+            let existing = static_webp(32, 32, existing_len);
+            seed_front_cover(&temp_file.path, &existing, (32, 32));
+            let meta = FlacMetadata {
+                cover_data: Some(tiny_jpeg()),
+                ..Default::default()
+            };
+            apply_flac_tags(&temp_file.path, &meta).unwrap();
+
+            let covers = front_covers(&temp_file.path);
+            assert_eq!(covers.len(), 1, "{existing_len} bytes");
+            let expected = if kept { existing } else { tiny_jpeg() };
+            assert!(
+                covers[0].data == expected,
+                "{existing_len} bytes: existing kept = {kept}"
+            );
+        }
+    }
+
+    /// An existing cover whose payload measures zero on one side is as broken as
+    /// a 0×0 one: it is replaced, not preserved.
+    #[test]
+    fn an_existing_cover_measuring_zero_on_one_side_is_replaced() {
+        // A lossy VP8 keyframe header declaring a 0×32 frame.
+        let mut zero_wide = b"RIFF\x16\0\0\0WEBPVP8 \x0A\0\0\0".to_vec();
+        zero_wide.extend_from_slice(&[0x00, 0x00, 0x00, 0x9D, 0x01, 0x2A, 0x00, 0x00, 0x20, 0x00]);
+        assert_eq!(extract_image_dimensions(&zero_wide), (0, 32));
+
+        let temp_file = create_test_flac_file();
+        seed_front_cover(&temp_file.path, &zero_wide, (0, 0));
+        let meta = FlacMetadata {
+            cover_data: Some(tiny_jpeg()),
+            ..Default::default()
+        };
+        apply_flac_tags(&temp_file.path, &meta).unwrap();
+
+        let covers = front_covers(&temp_file.path);
+        assert_eq!(covers.len(), 1);
+        assert_eq!(covers[0].data, tiny_jpeg());
+    }
+
+    /// TASK-131: a picture block that declares 0 on either side gets its real
+    /// size from the payload, whether the retag brings a cover (the animated
+    /// embed is preserved) or none.
+    #[test]
+    fn a_picture_block_missing_a_dimension_is_measured_from_its_payload() {
+        let animated = animated_webp_with_payload(16);
+        for declared in [(0, 0), (16, 0), (0, 16)] {
+            for incoming in [None, Some(tiny_jpeg())] {
+                let case = format!(
+                    "declared {declared:?}, incoming cover {}",
+                    incoming.is_some()
+                );
+                let temp_file = create_test_flac_file();
+                seed_front_cover(&temp_file.path, &animated, declared);
+                let meta = FlacMetadata {
+                    cover_data: incoming,
+                    ..Default::default()
+                };
+                apply_flac_tags(&temp_file.path, &meta).unwrap();
+
+                let covers = front_covers(&temp_file.path);
+                assert_eq!(covers.len(), 1, "{case}");
+                assert!(covers[0].data == animated, "{case}");
+                assert_eq!((covers[0].width, covers[0].height), (16, 16), "{case}");
+            }
+        }
+    }
+
+    /// A 42-byte FLAC whose STREAMINFO declares `sample_rate`, two channels,
+    /// 16 bits, `total_samples` and `md5`.
+    fn flac_with_streaminfo(sample_rate: u32, total_samples: u64, md5: [u8; 16]) -> TestFlacFile {
+        let temp_file = create_test_flac_file();
+        let packed: u64 = (u64::from(sample_rate) << 44)
+            | (1 << 41)
+            | (15 << 36)
+            | (total_samples & 0xF_FFFF_FFFF);
+        let mut bytes = fs::read(&temp_file.path).unwrap();
+        bytes[18..26].copy_from_slice(&packed.to_be_bytes());
+        bytes[26..42].copy_from_slice(&md5);
+        fs::write(&temp_file.path, bytes).unwrap();
+        temp_file
+    }
+
+    /// Replaces (or, with no values, removes) one Vorbis comment in the file.
+    fn set_vorbis(path: &Path, key: &str, values: &[&str]) {
+        let mut tag = metaflac::Tag::read_from_path(path).unwrap();
+        let comments = tag.vorbis_comments_mut();
+        if values.is_empty() {
+            comments.remove(key);
+        } else {
+            comments.set(key, values.to_vec());
+        }
+        tag.write_to_path(path).unwrap();
+    }
+
+    fn mismatched_keys(path: &Path, expected: &FlacMetadata) -> Vec<String> {
+        let verification = verify_flac_tags(path, expected).unwrap();
+        assert_eq!(verification.tags_match, verification.mismatches.is_empty());
+        verification
+            .mismatches
+            .into_iter()
+            .map(|(key, _, _)| key)
+            .collect()
+    }
+
+    /// SYNC-AUD-066 / D-03: the sanitizer keeps the blocks that meet the
+    /// contract (a PNG of exactly 800 KiB included), repairs the ones it can (a
+    /// PNG declaring a 0 side), offers the rest to the recovery route (a junk
+    /// WebP, an oversized PNG, an animated WebP that is not the front cover) and
+    /// reports each block the route gives up on.
+    #[test]
+    fn sanitizer_repairs_recovers_and_reports_each_violating_block() {
+        use metaflac::block::PictureType;
+        let temp_file = create_test_flac_file();
+        let path = &temp_file.path;
+        let at_limit = synthetic_png(64, 48, MAX_EMBEDDED_PICTURE_BYTES);
+        let half_sized = synthetic_png(32, 16, 1024);
+        let not_an_image = b"not an image at all".to_vec();
+        let oversized = synthetic_png(640, 480, MAX_EMBEDDED_PICTURE_BYTES + 2);
+        let animated = animated_webp_with_payload(16);
+        seed_picture(
+            path,
+            PictureType::CoverFront,
+            "image/png",
+            (64, 48),
+            &at_limit,
+        );
+        seed_picture(path, PictureType::Artist, "image/png", (32, 0), &half_sized);
+        seed_picture(
+            path,
+            PictureType::CoverBack,
+            "image/webp",
+            (100, 100),
+            &not_an_image,
+        );
+        seed_picture(
+            path,
+            PictureType::Media,
+            "image/png",
+            (640, 480),
+            &oversized,
+        );
+        seed_picture(
+            path,
+            PictureType::Illustration,
+            "image/webp",
+            (16, 16),
+            &animated,
+        );
+
+        let rescued = synthetic_png(8, 8, 256);
+        let mut offered = Vec::new();
+        let mut route = |bytes: &[u8], _: &metaflac::block::Picture| {
+            offered.push(bytes.len());
+            if bytes == not_an_image.as_slice() {
+                let mut pic = prepare_flac_picture(&rescued)?;
+                pic.picture_type = PictureType::Other;
+                Ok(pic)
+            } else {
+                Err("no replacement".to_string())
+            }
+        };
+        let report = sanitize_flac_pictures_with_recovery(path, Some(&mut route)).unwrap();
+
+        assert!(report.modified);
+        assert_eq!((report.repaired_blocks, report.recovered_blocks), (1, 1));
+        let dropped = &report.dropped_unrepairable_blocks;
+        assert_eq!(dropped.len(), 2, "{dropped:?}");
+        assert!(dropped[0].starts_with("Media") && dropped[0].ends_with("no replacement"));
+        assert!(dropped[1].starts_with("Illustration") && dropped[1].ends_with("no replacement"));
+        assert!(report.dropped_cover_art());
+        assert_eq!(
+            offered,
+            [not_an_image.len(), oversized.len(), animated.len()]
+        );
+
+        let tag = metaflac::Tag::read_from_path(path).unwrap();
+        let pictures: Vec<_> = tag
+            .pictures()
+            .map(|p| (p.picture_type, p.width, p.height, p.data.clone()))
+            .collect();
+        assert!(
+            pictures
+                == [
+                    (PictureType::CoverFront, 64, 48, at_limit),
+                    (PictureType::Artist, 32, 16, half_sized),
+                    (PictureType::CoverBack, 8, 8, rescued),
+                ],
+            "{:?}",
+            pictures
+                .iter()
+                .map(|(kind, w, h, data)| (kind, w, h, data.len()))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    /// Without a recovery route a block that cannot be repaired leaves the file,
+    /// and the report says so; a file without violations is not rewritten.
+    #[test]
+    fn sanitizer_without_a_recovery_route_drops_and_reports() {
+        use metaflac::block::PictureType;
+        let temp_file = create_test_flac_file();
+        let path = &temp_file.path;
+        let zero_sized = synthetic_png(32, 16, 1024);
+        seed_picture(
+            path,
+            PictureType::CoverFront,
+            "image/png",
+            (0, 0),
+            &zero_sized,
+        );
+        seed_picture(
+            path,
+            PictureType::CoverBack,
+            "image/webp",
+            (100, 100),
+            b"junk",
+        );
+
+        let report = sanitize_flac_pictures(path).unwrap();
+        assert!(report.modified);
+        assert_eq!((report.repaired_blocks, report.recovered_blocks), (1, 0));
+        assert_eq!(report.dropped_unrepairable_blocks.len(), 1);
+        assert!(report.dropped_unrepairable_blocks[0].starts_with("CoverBack"));
+        let tag = metaflac::Tag::read_from_path(path).unwrap();
+        let sizes: Vec<_> = tag.pictures().map(|p| (p.width, p.height)).collect();
+        assert_eq!(sizes, [(32, 16)]);
+
+        let clean = sanitize_flac_pictures(path).unwrap();
+        assert_eq!(clean, FlacPictureSanitizeReport::default());
+        assert!(!clean.dropped_cover_art());
+    }
+
+    /// The verifier accepts what the writer wrote, whatever form the expected
+    /// values take: a featured credit in the title, an explicit artist list,
+    /// lower-case genres, a release counted in discs without a disc number.
+    #[test]
+    fn verification_accepts_what_the_writer_wrote() {
+        let full = FlacMetadata {
+            title: "Song (feat. Guest)".to_string(),
+            artist: "Lead".to_string(),
+            album: "Album".to_string(),
+            album_artist: Some("Lead".to_string()),
+            composer: Some("Writer".to_string()),
+            performers: Some("Band".to_string()),
+            track_number: 3,
+            track_total: 12,
+            disc_total: 2,
+            genre: Some("electronic; techno".to_string()),
+            style: Some("dream pop".to_string()),
+            mood: Some("dreamy".to_string()),
+            tags: Some("indie; synthwave".to_string()),
+            artist_tags: Some(vec!["ambient".to_string()]),
+            media_type: Some("Digital Media".to_string()),
+            grouping: Some("Set A".to_string()),
+            release_type: Some("album".to_string()),
+            release_status: Some("official".to_string()),
+            release_country: Some("US".to_string()),
+            language: Some("eng".to_string()),
+            label: Some("Label".to_string()),
+            barcode: Some("0123456789012".to_string()),
+            catalog_number: Some("CAT-1".to_string()),
+            original_date: Some("1999".to_string()),
+            isrc: Some("USABC1234567".to_string()),
+            release_year: Some("1999".to_string()),
+            release_date: Some("1999-03-01".to_string()),
+            bpm: Some(128),
+            initial_key: Some("8A".to_string()),
+            replaygain_track_gain: Some("-7.20 dB".to_string()),
+            replaygain_track_peak: Some("0.988".to_string()),
+            replaygain_album_gain: Some("-6.90 dB".to_string()),
+            replaygain_album_peak: Some("0.999".to_string()),
+            replaygain_reference_loudness: Some("89.0 dB".to_string()),
+            r128_track_gain: Some("-512".to_string()),
+            loudness: Some(-8.04),
+            musicbrainz_track_id: Some("track-id".to_string()),
+            musicbrainz_artist_id: Some("artist-id".to_string()),
+            musicbrainz_album_id: Some("album-id".to_string()),
+            musicbrainz_albumartist_id: Some("aa-id".to_string()),
+            acoustid_id: Some("acoustid".to_string()),
+            acoustid_fingerprint: Some("fingerprint".to_string()),
+            lyrics_lrc: Some("[00:01.00] La".to_string()),
+            cover_data: Some(tiny_jpeg()),
+            ..Default::default()
+        };
+        let listed = FlacMetadata {
+            title: "Plain".to_string(),
+            artist: "Lead".to_string(),
+            artists: Some(vec!["Lead".to_string(), "Second".to_string()]),
+            album: "Album".to_string(),
+            disc_total: 1,
+            genre: Some("rock".to_string()),
+            compilation: Some(false),
+            ..Default::default()
+        };
+        for meta in [full, listed] {
+            let temp_file = create_test_flac_file();
+            let verification = apply_and_verify_flac_tags(&temp_file.path, &meta).unwrap();
+            assert!(verification.tags_match, "{:?}", verification.mismatches);
+        }
+    }
+
+    /// The verifier names each field the file contradicts, a missing one
+    /// included; the expected artist anywhere in the artist list is enough.
+    #[test]
+    fn verification_names_each_field_the_file_contradicts() {
+        let meta = FlacMetadata {
+            title: "Song".to_string(),
+            artist: "Lead".to_string(),
+            album: "Album".to_string(),
+            track_number: 3,
+            track_total: 12,
+            disc_total: 2,
+            genre: Some("Rock".to_string()),
+            artist_tags: Some(vec!["ambient".to_string()]),
+            compilation: Some(false),
+            ..Default::default()
+        };
+        let cases: &[(&str, &[&str], &[&str])] = &[
+            ("TITLE", &["Other"], &["TITLE"]),
+            ("ARTIST", &["Someone"], &["ARTIST"]),
+            ("ARTIST", &["Other", "Lead"], &[]),
+            ("ALBUM", &[], &["ALBUM"]),
+            ("TRACKNUMBER", &["4"], &["TRACKNUMBER"]),
+            ("TRACKTOTAL", &["11"], &["TRACKTOTAL"]),
+            ("DISCNUMBER", &["2"], &["DISCNUMBER"]),
+            ("DISCTOTAL", &["3"], &["DISCTOTAL"]),
+            ("GENRE", &["Jazz"], &["GENRE"]),
+            ("ARTISTS_TAGS", &["Jazz"], &["ARTISTS_TAGS"]),
+            ("COMPILATION", &["1"], &["COMPILATION"]),
+        ];
+        for (key, values, expected) in cases {
+            let temp_file = create_test_flac_file();
+            apply_flac_tags(&temp_file.path, &meta).unwrap();
+            assert!(mismatched_keys(&temp_file.path, &meta).is_empty());
+            set_vorbis(&temp_file.path, key, values);
+            assert_eq!(
+                mismatched_keys(&temp_file.path, &meta),
+                *expected,
+                "{key} = {values:?}"
+            );
+        }
+    }
+
+    /// A multi-value field matches the fused list, or a single value equal to
+    /// the expected text (first of several, or the whole text); when both sides
+    /// hold several values only the fused list will do.
+    #[test]
+    fn multi_value_fields_match_the_fused_list_or_the_raw_text() {
+        let cases: &[(&str, &[&str], bool)] = &[
+            ("electronic; techno", &["Electronic", "Techno"], true),
+            ("rock", &["Rock"], true),
+            ("Rock; Pop", &["Rock; Pop"], true),
+            ("Rock", &["Rock", "Pop"], true),
+            ("rock; pop", &["rock", "pop"], false),
+            ("Rock", &["Jazz"], false),
+            ("Rock", &[], false),
+        ];
+        for (expected, in_file, matches) in cases {
+            let temp_file = create_test_flac_file();
+            set_vorbis(&temp_file.path, "GENRE", in_file);
+            let meta = FlacMetadata {
+                genre: Some(expected.to_string()),
+                ..Default::default()
+            };
+            assert_eq!(
+                mismatched_keys(&temp_file.path, &meta).is_empty(),
+                *matches,
+                "{expected:?} against {in_file:?}"
+            );
+        }
+    }
+
+    /// Duration is samples over rate (none without a rate) and the MD5 only
+    /// counts as valid when it is not all zeros.
+    #[test]
+    fn verification_reads_duration_and_md5_from_streaminfo() {
+        let md5: [u8; 16] = std::array::from_fn(|i| i as u8 + 1);
+        let cases = [
+            (
+                44_100,
+                md5,
+                Some(2.0),
+                "0102030405060708090a0b0c0d0e0f10",
+                true,
+            ),
+            (0, [0; 16], None, "00000000000000000000000000000000", false),
+        ];
+        for (rate, md5, duration, hex, valid) in cases {
+            let file = flac_with_streaminfo(rate, 88_200, md5);
+            let v = verify_flac_tags(&file.path, &FlacMetadata::default()).unwrap();
+            assert_eq!(
+                (
+                    v.duration_sec,
+                    v.streaminfo_md5.as_deref(),
+                    v.streaminfo_md5_valid
+                ),
+                (duration, Some(hex), valid),
+                "sample rate {rate}"
+            );
+        }
+    }
+
+    /// BPM counts as present under any of the keys taggers use for it.
+    #[test]
+    fn bpm_is_present_under_any_of_its_keys() {
+        for key in ["BPM", "TEMPO", "TBPM"] {
+            let temp_file = create_test_flac_file();
+            set_vorbis(&temp_file.path, key, &["120"]);
+            let v = verify_flac_tags(&temp_file.path, &FlacMetadata::default()).unwrap();
+            assert!(v.bpm_present, "{key}");
+        }
+    }
+
+    /// Reading a file tagged elsewhere: the year is cut from a full date (a
+    /// short one is kept whole), COMPILATION "1" marks a compilation, and a
+    /// STREAMINFO without a sample rate reports none.
+    #[test]
+    fn read_flac_metadata_normalises_dates_flags_and_rates() {
+        let file = flac_with_streaminfo(0, 0, [0; 16]);
+        set_vorbis(&file.path, "DATE", &["2003-05-12"]);
+        set_vorbis(&file.path, "COMPILATION", &["1"]);
+        let meta = read_flac_metadata(&file.path).unwrap();
+        assert_eq!(
+            (meta.release_year.as_deref(), meta.release_date.as_deref()),
+            (Some("2003"), Some("2003-05-12"))
+        );
+        assert_eq!((meta.compilation, meta.sample_rate), (Some(true), None));
+
+        set_vorbis(&file.path, "DATE", &["99"]);
+        let meta = read_flac_metadata(&file.path).unwrap();
+        assert_eq!(meta.release_year.as_deref(), Some("99"));
+    }
+
+    /// TASK-76: the STREAMINFO patch rewrites only the 36-bit sample count and
+    /// the MD5: in place on the standard layout, through a metadata rewrite when
+    /// the first block is not STREAMINFO (never a blind byte patch there).
+    #[test]
+    fn streaminfo_patch_is_in_place_only_on_the_standard_layout() {
+        let md5 = [0xA5; 16];
+        let standard = flac_with_streaminfo(48_000, 0, [0; 16]);
+        let padded = flac_with_streaminfo(48_000, 0, [0; 16]);
+        let bytes = fs::read(&padded.path).unwrap();
+        let mut layout = b"fLaC".to_vec();
+        layout.extend_from_slice(&[0x01, 0, 0, 34]); // a 34-byte PADDING block first
+        layout.extend_from_slice(&[0; 34]);
+        layout.extend_from_slice(&bytes[4..]);
+        fs::write(&padded.path, layout).unwrap();
+
+        for (file, mode) in [(&standard, "in_place"), (&padded, "metaflac_rewrite")] {
+            assert_eq!(
+                patch_flac_streaminfo_fields(&file.path, 0x9_8765_4321, md5),
+                Ok(mode)
+            );
+            let tag = metaflac::Tag::read_from_path(&file.path).unwrap();
+            let si = tag.get_streaminfo().unwrap();
+            assert_eq!(
+                (
+                    si.sample_rate,
+                    si.num_channels,
+                    si.bits_per_sample,
+                    si.total_samples
+                ),
+                (48_000, 2, 16, 0x9_8765_4321),
+                "{mode}"
+            );
+            assert_eq!(si.md5, md5, "{mode}");
+        }
+    }
+
+    /// TASK-132: an MD5 already set in STREAMINFO is trusted as it is; populate
+    /// does not decode the stream to second-guess it.
+    #[test]
+    fn populate_keeps_an_md5_that_is_already_set() {
+        let file = flac_with_streaminfo(44_100, 0, [0xA5; 16]);
+        assert_eq!(populate_streaminfo_md5(&file.path), Ok([0xA5; 16]));
+    }
+
+    /// TASK-132: a stream without audio frames has the MD5 of no samples and a
+    /// count of zero when STREAMINFO declares none, whatever MD5 it stores, and
+    /// is an error when STREAMINFO promises samples that no decoder delivers.
+    #[test]
+    fn pcm_md5_of_a_frameless_stream_depends_on_the_declared_samples() {
+        const MD5_OF_NOTHING: [u8; 16] = [
+            0xD4, 0x1D, 0x8C, 0xD9, 0x8F, 0x00, 0xB2, 0x04, 0xE9, 0x80, 0x09, 0x98, 0xEC, 0xF8,
+            0x42, 0x7E,
+        ];
+        // A stored MD5 other than the MD5 of nothing makes the flac CLI fail its
+        // own check, so that variant is decoded by the ffmpeg fallback.
+        for stored in [[0; 16], [0xA5; 16]] {
+            let declares_none = flac_with_streaminfo(44_100, 0, stored);
+            assert_eq!(
+                compute_pcm_stream_md5(&declares_none.path),
+                Ok(MD5_OF_NOTHING),
+                "{stored:?}"
+            );
+            assert_eq!(
+                compute_pcm_stream_md5_and_sample_count(&declares_none.path),
+                Ok((MD5_OF_NOTHING, 0)),
+                "{stored:?}"
+            );
+        }
+        let promises_samples = flac_with_streaminfo(44_100, 88_200, [0; 16]);
+        assert!(compute_pcm_stream_md5(&promises_samples.path).is_err());
+        assert!(compute_pcm_stream_md5_and_sample_count(&promises_samples.path).is_err());
     }
 
     #[test]
