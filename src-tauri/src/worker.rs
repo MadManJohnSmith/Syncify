@@ -997,10 +997,7 @@ impl DownloadWorker {
                 res.bitrate,
                 Some(&fmt),
             );
-            let requested = self
-                .requested_quality_for_queue(queue_id)
-                .await
-                .unwrap_or_else(|| "lossless".to_string());
+            let stored_request = self.requested_quality_for_queue(queue_id).await;
             // #657: si un techo recortó la petición, la entrega se juzga contra
             // la calidad despachada (`effective_quality`). Contra la original se
             // rechazaría la entrega que el propio techo pidió (p. ej. un FLAC
@@ -1019,8 +1016,12 @@ impl DownloadWorker {
                 Some(current) => Some(current),
                 None => self.dispatched_quality_for_queue(queue_id).await,
             };
-            let reference = match dispatched {
-                Some(dispatched)
+            // #698: una fila sin `requested_quality` (creada por un plan
+            // resuelto) se juzga con lo despachado; «lossless» solo queda
+            // cuando no hay ni petición ni intento que lo diga.
+            let reference = match (stored_request, dispatched) {
+                (None, Some(dispatched)) => dispatched,
+                (Some(requested), Some(dispatched))
                     if syncify_core_domain::quality::QualityPolicy::is_quality_inferior(
                         Some(&requested),
                         Some(&dispatched),
@@ -1030,7 +1031,8 @@ impl DownloadWorker {
                 {
                     dispatched
                 }
-                _ => requested,
+                (Some(requested), _) => requested,
+                (None, None) => "lossless".to_string(),
             };
             let inferior = syncify_core_domain::quality::QualityPolicy::is_quality_inferior(
                 Some(&reference),
