@@ -174,6 +174,30 @@ describe('useTrackBrowser — fuente paginada (LibraryView: PAGE_SIZE 100)', () 
         expect(browser.isLoadingMore.value).toBe(false);
         expect(consoleSpy).toHaveBeenCalled();
     });
+
+    it('#656: una página mermada por un borrado concurrente continúa por filas devueltas, sin saltar ni duplicar', async () => {
+        // Servidor real: la consulta de ids ve [4, 5, 6] para la ventana
+        // [3, 6) y la 5 se borra antes de leer las filas, así que llegan 2.
+        // Tras el borrado la lista se corre una posición: el siguiente offset
+        // por filas devueltas (5) es la pista 7; avanzar por la ventana pedida
+        // (6) se la saltaría.
+        let library = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+        const source = vi.fn(async (offset: number, limit: number) => {
+            const windowIds = library.slice(offset, offset + limit);
+            if (windowIds.includes(5)) library = library.filter(id => id !== 5);
+            const served = windowIds.filter(id => library.includes(id));
+            return page(served, library.length, offset, offset + served.length < library.length);
+        });
+        const browser = useTrackBrowser<Item, Row>({ source: { kind: 'paged', load: source }, mapRow, pageSize: 3 });
+        await browser.load();
+        await browser.loadMore();
+        await browser.loadMore();
+
+        const ids = browser.rows.value.map(r => r.id);
+        expect(ids).toEqual([1, 2, 3, 4, 6, 7, 8, 9]);
+        expect(new Set(ids).size).toBe(ids.length);
+        expect(browser.hasMore.value).toBe(false);
+    });
 });
 
 

@@ -254,3 +254,40 @@ describe('LibraryAlbumsView — pestaña de álbumes (L07 #104)', () => {
         expect(wrapper.find(totalSelector).text()).toContain(totalLabel);
     });
 });
+
+describe('#656: el texto diferido no sobrevive al desmontaje', () => {
+    beforeEach(() => {
+        resetMocks()
+        document.body.innerHTML = ''
+    })
+
+    it.each([
+        { name: 'álbumes', command: 'query_library_albums', page: () => albumsPage([albumRow(1)]), mount: mountAlbums, input: 'albums-filter-text' },
+        { name: 'artistas', command: 'query_library_artists', page: () => artistsPage([artistRow(1)]), mount: mountArtists, input: 'artists-filter-text' },
+    ])('$name: desmontar antes del debounce no consulta ni reescribe la URL', async ({ command, page, mount, input }) => {
+        const texts: Array<string | null | undefined> = [];
+        mockInvoke((cmd, args) => {
+            if (cmd === command) {
+                texts.push((args?.query as { text?: string | null } | undefined)?.text);
+                return page();
+            }
+            if (cmd === 'get_accounts' || cmd === 'get_services') return [];
+            return null;
+        });
+
+        const { wrapper, router } = await mount();
+        const replace = vi.spyOn(router, 'replace');
+        vi.useFakeTimers();
+        try {
+            await wrapper.find(`[data-testid="${input}"]`).setValue('nightfall');
+            wrapper.unmount();
+            await vi.advanceTimersByTimeAsync(300);
+        } finally {
+            vi.useRealTimers();
+        }
+        await flushPromises();
+
+        expect(texts).not.toContain('nightfall');
+        expect(replace).not.toHaveBeenCalled();
+    });
+});

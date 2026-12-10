@@ -1759,6 +1759,9 @@ function handleAlbumPlay(album: { tracks: Track[] }) {
 // State - will be updated from backend
 const searchQuery = ref('')
 let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null
+// #656: búsqueda tecleada que no llegó a aplicarse porque la vista se
+// desactivó antes del debounce; se aplica al volver.
+let searchPendingOnReturn = false
 
 const sortBy = ref('dateAdded')
 const sortDirection = ref<'asc' | 'desc'>('desc')
@@ -2720,6 +2723,7 @@ watch(searchQuery, () => {
     clearTimeout(searchDebounceTimer)
   }
   searchDebounceTimer = setTimeout(() => {
+    searchDebounceTimer = null
     loadLibrary()
     syncUrlFromView(false)
   }, SEARCH_DEBOUNCE_MS)
@@ -4485,6 +4489,12 @@ onActivated(() => {
   // decidir volver arriba si estaba al fondo, ver Q-14).
   restoreVirtualScroll()
   startQueueStatsInterval()
+  if (searchPendingOnReturn) {
+    searchPendingOnReturn = false
+    void loadLibrary()
+    syncUrlFromView(false)
+    return
+  }
   // Una mutación ocurrida mientras la vista estaba cacheada invalidó la
   // caché; al volver se relee una vez en vez de mostrar filas viejas.
   if (cacheDirty) {
@@ -4500,6 +4510,13 @@ onDeactivated(() => {
   if (reloadDebounceTimer) {
     clearTimeout(reloadDebounceTimer)
     reloadDebounceTimer = null
+  }
+  // #656: el debounce de la búsqueda no puede vencer con la vista oculta: su
+  // `router.replace` reescribiría la URL de la pestaña activa.
+  if (searchDebounceTimer) {
+    clearTimeout(searchDebounceTimer)
+    searchDebounceTimer = null
+    searchPendingOnReturn = true
   }
 })
 

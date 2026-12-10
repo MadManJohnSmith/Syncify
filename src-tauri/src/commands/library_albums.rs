@@ -393,6 +393,10 @@ pub async fn query_library_albums_inner(
             .map(|album| album.album_id.to_string())
             .collect::<Vec<_>>()
             .join(", ");
+        // #656: los badges solo leen las pistas de los albums de la página. Con
+        // el CTE completo, cada consulta de badges volvía a evaluar el filtro
+        // de pertenencia viva sobre toda la tabla.
+        let cte = album_rows_cte(&format!("({track_where}) AND t.album_id IN ({page_ids})"));
 
         let service_sql = format!(
             "{cte} SELECT m.album_id, s.id AS service_id, s.name AS service_name \

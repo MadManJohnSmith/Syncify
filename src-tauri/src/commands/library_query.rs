@@ -347,12 +347,14 @@ const ALBUM_TITLE_SQL: &str = "(SELECT al2.title FROM albums al2 WHERE al2.id = 
 /// fichero, la pista está descargada aunque quede una fila de cola vieja.
 /// Después, el estado activo de la cola (`downloading` antes que `queued`) y
 /// el último fallo. `cancelled`/`complete` sin ledger no son un estado de
-/// descarga: la pista queda `not_downloaded`.
+/// descarga: la pista queda `not_downloaded`. Una fila del ledger marcada
+/// `missing_since` (#647: fichero borrado fuera de la app) no cuenta como
+/// descargada.
 ///
 /// La regla es ÚNICA: el filtro de la consulta de pistas, la fila y la
 /// cobertura de álbum (`library_albums.rs`) leen esta misma expresión.
 pub(crate) const DOWNLOAD_STATUS_SQL: &str = "(CASE \
-    WHEN EXISTS (SELECT 1 FROM downloads d WHERE d.track_id = t.id AND d.file_path IS NOT NULL) THEN 'downloaded' \
+    WHEN EXISTS (SELECT 1 FROM downloads d WHERE d.track_id = t.id AND d.file_path IS NOT NULL AND d.missing_since IS NULL) THEN 'downloaded' \
     WHEN EXISTS (SELECT 1 FROM download_queue dq WHERE dq.track_id = t.id AND dq.status = 'downloading') THEN 'downloading' \
     WHEN EXISTS (SELECT 1 FROM download_queue dq WHERE dq.track_id = t.id AND dq.status = 'queued') THEN 'queued' \
     WHEN EXISTS (SELECT 1 FROM download_queue dq WHERE dq.track_id = t.id AND dq.status = 'failed') THEN 'failed' \
@@ -364,12 +366,12 @@ pub(crate) const DOWNLOAD_STATUS_SQL: &str = "(CASE \
 /// pista no está descargada: una pista en cola no declara una calidad que
 /// todavía no tiene.
 pub(crate) const DOWNLOAD_QUALITY_SQL: &str = "(CASE \
-    WHEN NOT EXISTS (SELECT 1 FROM downloads d WHERE d.track_id = t.id AND d.file_path IS NOT NULL) THEN NULL \
+    WHEN NOT EXISTS (SELECT 1 FROM downloads d WHERE d.track_id = t.id AND d.file_path IS NOT NULL AND d.missing_since IS NULL) THEN NULL \
     ELSE (SELECT NULLIF(TRIM( \
         CASE WHEN d.file_format IS NOT NULL AND TRIM(d.file_format) != '' THEN d.file_format || ' ' ELSE '' END || \
         CASE WHEN d.bit_depth IS NOT NULL AND d.sample_rate IS NOT NULL \
              THEN d.bit_depth || '/' || printf('%g', d.sample_rate / 1000.0) ELSE '' END \
-    ), '') FROM downloads d WHERE d.track_id = t.id AND d.file_path IS NOT NULL LIMIT 1) END)";
+    ), '') FROM downloads d WHERE d.track_id = t.id AND d.file_path IS NOT NULL AND d.missing_since IS NULL LIMIT 1) END)";
 
 /// Bucket de calidad (misma clasificación que `get_audio_quality_distribution`
 /// y el deep-link FE-10; `downloads.track_id` es UNIQUE, así que la
@@ -1340,7 +1342,9 @@ async fn build_counts(
     // pertenencias espejo de L00 no duplican — y el COUNT es de PISTAS
     // DISTINTAS por cuenta: puede superar el total global (una pista en dos
     // cuentas cuenta en las dos). El conjunto filtrado va en un CTE para no
-    // duplicar sus placeholders.
+    // duplicar sus placeholders, MATERIALIZED (#622): las cuatro ramas lo
+    // leen y, sin materializar, cada una recorría otra vez el filtro de
+    // pertenencia viva sobre toda la tabla.
     let filter = query.quarantine.filter();
     let entry_match = sync_quarantine::favorite_entry_matches_filter_sql("le", filter);
     let playlist_match = sync_quarantine::playlist_track_matches_filter_sql("pl", "pt", filter);
@@ -1348,7 +1352,7 @@ async fn build_counts(
     let appearance_match = track_appearances::appearance_row_matches_filter_sql("ta", filter);
     let (where_acc, binds_acc) = build_where(query, Dimension::Accounts)?;
     let by_account_sql = format!(
-        "WITH matched AS (SELECT t.id FROM tracks t WHERE {where_acc}) \
+        "WITH matched AS MATERIALIZED (SELECT t.id FROM tracks t WHERE {where_acc}) \
          SELECT a.id AS account_id, a.display_name, sv.name AS service_name, COUNT(DISTINCT m.track_id) AS count \
          FROM ( \
            SELECT le.account_id AS account_id, le.track_id AS track_id \
