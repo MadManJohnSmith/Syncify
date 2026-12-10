@@ -1627,4 +1627,19 @@ mod tests {
         assert_eq!(normalize_title("Beyoncé — Halo"), "beyoncé halo");
         assert_eq!(normalize_title("Не всё потеряно"), "не всё потеряно");
     }
+
+    /// El enriquecimiento valida los géneros con `FieldValidator`, no con el
+    /// módulo `genre`: la envoltura tiene que pasar el contexto de la pista.
+    #[test]
+    fn test_field_validator_genre_entry_point_applies_the_context() {
+        let ctx = GenreContext::new().with_title(Some("Heroes"));
+        assert!(FieldValidator::is_valid_genre_with_context(
+            "Art Rock",
+            Some(&ctx)
+        ));
+        assert!(!FieldValidator::is_valid_genre_with_context(
+            "Heroes",
+            Some(&ctx)
+        ));
+    }
 }

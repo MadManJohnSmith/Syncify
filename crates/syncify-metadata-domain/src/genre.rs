@@ -655,10 +655,11 @@ mod tests {
     }
 
     /// La duplicación inmediata («Indieindie») solo se busca en cadenas de
-    /// longitud par: un género real de longitud par no la dispara.
+    /// longitud par y de 6 bytes o más: un género real de longitud par no la
+    /// dispara, ni uno corto que repite sílaba («Juju»).
     #[test]
     fn test_even_length_genres_are_not_taken_for_duplicated_words() {
-        for genre in ["Garage", "Techno", "Shoegaze"] {
+        for genre in ["Garage", "Techno", "Shoegaze", "Juju"] {
             assert!(is_valid_genre(genre), "{genre}");
         }
     }
