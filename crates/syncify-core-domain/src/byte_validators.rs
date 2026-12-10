@@ -163,12 +163,12 @@ impl AudioByteValidator {
 
     /// Validate if buffer starts with MP4/M4A `ftyp` box.
     pub fn is_m4a_magic(bytes: &[u8]) -> bool {
-        bytes.len() >= 8 && (&bytes[4..8] == b"ftyp" || bytes.starts_with(b"\x00\x00\x00"))
+        bytes.len() >= 8 && &bytes[4..8] == b"ftyp"
     }
 
     /// Validate if buffer is an ISOBMFF container requiring remuxing to native FLAC.
     pub fn is_isobmff_container(bytes: &[u8]) -> bool {
-        bytes.len() >= 8 && (bytes.starts_with(b"\x00\x00\x00") || &bytes[4..8] == b"ftyp")
+        bytes.len() >= 8 && &bytes[4..8] == b"ftyp"
     }
 }
 
@@ -895,6 +895,21 @@ mod tests {
             assert!(!check(mp3));
             // Siete bytes no alcanzan para leer el tipo de la primera caja.
             assert!(!check(&m4a[..7]));
+        }
+    }
+
+    #[test]
+    fn test_m4a_and_isobmff_magic_reject_zero_boxes_without_ftyp() {
+        // #713: un staging relleno de ceros no es un M4A. La caja `ftyp` debe
+        // ocupar [4..8]; no basta con que el tamaño empiece por ceros.
+        let checks: [fn(&[u8]) -> bool; 2] = [
+            AudioByteValidator::is_m4a_magic,
+            AudioByteValidator::is_isobmff_container,
+        ];
+        for check in checks {
+            assert!(!check(&[0u8; 16]));
+            assert!(!check(b"\x00\x00\x00\x08free"));
+            assert!(!check(b"\x00\x00\x00\x08moov"));
         }
     }
 
