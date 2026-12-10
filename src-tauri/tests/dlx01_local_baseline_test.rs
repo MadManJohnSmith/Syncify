@@ -313,11 +313,15 @@ async fn local_baseline_phases_and_artifact_roundtrip() {
 
     let out_dir = root.path().join("cronologias");
 
+    // La transferencia debe ser medible en la resolución del artefacto (1 ms):
+    // sin retardo, el fixture de audio puede servirse en <1 ms y
+    // audio.union_ms quedaría en 0 en un runner rápido. El retardo fija la
+    // cota inferior sin relajar la aserción.
     let baseline = correr_pipeline_local(
         root.path(),
         1,
         "baseline",
-        Duration::ZERO,
+        Duration::from_millis(20),
         Duration::from_millis(20),
     )
     .await;
@@ -336,7 +340,7 @@ async fn local_baseline_phases_and_artifact_roundtrip() {
         root.path(),
         2,
         "repeticion",
-        Duration::ZERO,
+        Duration::from_millis(20),
         Duration::from_millis(20),
     )
     .await;

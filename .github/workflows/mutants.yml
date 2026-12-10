@@ -30,6 +30,12 @@ jobs:
         workspaces: ". -> target"
         shared-key: mutants
         save-if: ${{ github.ref == 'refs/heads/main' }}
+    # La línea base de syncify-flac-writer ejecuta ffmpeg, ffprobe y flac; sin
+    # ellos cargo-mutants sale 4 (tests de línea base rojos) y la puerta nunca
+    # llega a comparar los suelos. Misma fuente de paquetes nativos que la pata
+    # Linux de ci.yml.
+    - name: Instalar herramientas nativas de los tests (ffmpeg, flac)
+      run: bash scripts/install_native_deps.sh
     - name: cargo mutants por crate
       env:
         MUTANTS_OUT: ${{ github.workspace }}/mutants-out
