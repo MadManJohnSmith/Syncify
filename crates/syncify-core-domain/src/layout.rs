@@ -1009,6 +1009,19 @@ mod tests {
     }
 
     #[test]
+    fn test_each_unknown_template_variable_is_reported_once_in_order() {
+        let config = extended_template_config(
+            "{AlbumArtist}/{Mood}/{Era}/{Mood}/{Album}",
+            "{TrackNumber:pad2} - {Title}.{Format:lower}",
+        );
+        let layout = LibraryLayout::with_config("/Music", config);
+
+        let resolution = layout.resolve_track_path_report(&extended_template_context());
+
+        assert_eq!(resolution.unknown_variables, ["Mood", "Era"]);
+    }
+
+    #[test]
     fn test_missing_optional_metadata_never_leaves_placeholder_or_account() {
         let config = extended_template_config(
             "{AlbumArtist}/{Composer}/{Work}/{AccountEmail}",

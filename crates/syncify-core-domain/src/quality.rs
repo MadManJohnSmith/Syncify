@@ -1908,6 +1908,14 @@ mod tests {
                 "{format}"
             );
         }
+        // Y una etiqueta lossy manda sobre la profundidad: 16 bits no hacen
+        // lossless un stream etiquetado LOSSY, HIGH o 320.
+        for label in ["LOSSY", "HIGH", "320"] {
+            assert!(
+                QualityPolicy::is_quality_inferior(Some("lossless"), Some(label), None, Some(16)),
+                "{label}"
+            );
+        }
     }
 
     #[test]

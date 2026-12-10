@@ -2788,6 +2788,7 @@ mod tests {
         assert_eq!(find_ascii_case_insensitive("Song Feat", "feat"), Some(5));
         assert_eq!(find_ascii_case_insensitive("ft ft", "FT"), Some(0));
         assert_eq!(find_ascii_case_insensitive("Song", "remix"), None);
+        assert_eq!(find_ascii_case_insensitive("Song (Remix)", "live"), None);
         assert_eq!(find_ascii_case_insensitive("ft", "feat"), None);
         assert_eq!(find_ascii_case_insensitive("Song", ""), Some(0));
         // KELVIN SIGN ocupa 3 bytes y en minúsculas es 'k' (1 byte): el índice
@@ -3162,6 +3163,19 @@ mod tests {
     }
 
     #[test]
+    fn extract_featured_artists_lists_each_artist_once_and_skips_empty_slots() {
+        // El repetido cuenta una vez aunque cambien las mayúsculas.
+        assert_eq!(
+            extract_featured_artists("Song (feat. Drake & DRAKE)"),
+            ["Drake"]
+        );
+        assert_eq!(
+            extract_featured_artists("Song (feat. Drake, , Future)"),
+            ["Drake", "Future"]
+        );
+    }
+
+    #[test]
     fn clean_title_and_extract_featured_drops_the_separator_left_behind() {
         for title in ["Song - feat. X", "Song, feat. X"] {
             assert_eq!(
@@ -3305,6 +3319,8 @@ mod tests {
             ),
             // Sin cierre no hay grupo: se conserva.
             ("Heroes (Live", "Heroes (Remastered)", "Heroes (Live"),
+            // El guion que queda colgando al quitar el grupo se va con él.
+            ("Heroes - (Remastered)", "Heroes (Remastered)", "Heroes"),
         ];
         for (track, album, expected) in cases {
             assert_eq!(
