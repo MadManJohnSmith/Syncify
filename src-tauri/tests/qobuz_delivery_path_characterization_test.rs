@@ -92,16 +92,43 @@ impl MockServer {
     }
 }
 
+const MAX_HEADER_BYTES: usize = 32 * 1024;
+
+/// Lee la cabecera HTTP completa antes de parsear el target: una única lectura
+/// TCP puede devolver `GET /tra` y el mock enrutaría un path truncado.
+async fn read_request_target(socket: &mut TcpStream) -> Option<String> {
+    let mut buffer = Vec::with_capacity(1024);
+    loop {
+        if let Some(end) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
+            let raw = String::from_utf8_lossy(&buffer[..end]);
+            return raw
+                .lines()
+                .next()
+                .and_then(|line| line.split_whitespace().nth(1))
+                .map(str::to_string);
+        }
+        if buffer.len() >= MAX_HEADER_BYTES {
+            return None;
+        }
+        let mut chunk = [0u8; 4096];
+        match socket.read(&mut chunk).await {
+            Ok(0) | Err(_) => return None,
+            Ok(read) => buffer.extend_from_slice(&chunk[..read]),
+        }
+    }
+}
+
 async fn serve_one(mut socket: TcpStream, responder: Responder, requests: Arc<Mutex<Vec<String>>>) {
-    let mut buffer = vec![0u8; 32 * 1024];
-    let read = socket.read(&mut buffer).await.unwrap_or(0);
-    let raw = String::from_utf8_lossy(&buffer[..read]).to_string();
-    let request_line = raw.lines().next().unwrap_or("");
-    let target = request_line
-        .split_whitespace()
-        .nth(1)
-        .unwrap_or("")
-        .to_string();
+    let Some(target) = read_request_target(&mut socket).await else {
+        // Cabecera incompleta o fuera de límite: no se enruta ni se registra
+        // como petición; el test debe fallar por el 400, no por un target parcial.
+        let _ = socket
+            .write_all(
+                b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )
+            .await;
+        return;
+    };
 
     requests.lock().expect("mock requests").push(target.clone());
 
@@ -360,9 +387,11 @@ async fn dispatch_without_token_or_fallback_requires_auth_before_any_network() {
         .get_download_url(1, "LOSSLESS", None, false)
         .await
         .expect_err("sin token ni fallback no hay URL");
-    assert!(
-        error.to_string().contains("RequiresAuth") && error.to_string().contains("desconectada"),
-        "{error}"
+    // El mensaje exacto del corte temprano; el fallback del proxy produce otro
+    // distinto tras el mismo prefijo "RequiresAuth: ... desconectada.".
+    assert_eq!(
+        error.to_string(),
+        "RequiresAuth: Tu cuenta de Qobuz está desconectada. Inicia sesión en Syncify (Ajustes > Cuentas)."
     );
 }
 
@@ -372,6 +401,9 @@ async fn dispatch_without_token_or_fallback_requires_auth_before_any_network() {
 
 #[tokio::test]
 async fn staging_403_is_terminal_and_attempted_once() {
+    // `QobuzDownloader::new()` inicializa el cliente HTTP compartido; el lock
+    // evita que esa inicialización lea el entorno mientras otro test lo muta.
+    let _permit = env_lock().lock().await;
     let server = spawn_server(Arc::new(|_| (403, "text/plain", Vec::new()))).await;
     let dir = TempDir::new().unwrap();
     let staging = dir.path().join("item.part");
@@ -388,9 +420,15 @@ async fn staging_403_is_terminal_and_attempted_once() {
 
 #[tokio::test]
 async fn staging_429_honors_retry_after_and_recovers() {
+    // Mismo motivo que el 403: serializar la inicialización del cliente con
+    // los tests que mutan `SYNCIFY_QOBUZ_API_BASE`.
+    let _permit = env_lock().lock().await;
     let attempts = Arc::new(Mutex::new(0u32));
     let attempts_for_responder = attempts.clone();
+    let arrivals = Arc::new(Mutex::new(Vec::<Instant>::new()));
+    let arrivals_for_responder = arrivals.clone();
     let server = spawn_server(Arc::new(move |_| {
+        arrivals_for_responder.lock().unwrap().push(Instant::now());
         let mut attempts = attempts_for_responder.lock().unwrap();
         *attempts += 1;
         if *attempts == 1 {
@@ -403,15 +441,19 @@ async fn staging_429_honors_retry_after_and_recovers() {
     let dir = TempDir::new().unwrap();
     let staging = dir.path().join("item.part");
 
-    let started = Instant::now();
     let bytes = QobuzDownloader::new()
         .download_to_staging(&format!("{}/stream", server.base), &staging, "item-429")
         .await
         .expect("tras el 429 llega el 200");
-    let elapsed = started.elapsed();
     assert_eq!(bytes, 7);
     assert_eq!(std::fs::read(&staging).unwrap(), b"PAYLOAD");
     assert_eq!(server.targets().len(), 2, "429 + reintento");
+
+    // Se mide entre la llegada del 429 y la del reintento, no alrededor de
+    // `new()` ni de la escritura de staging.
+    let arrivals = arrivals.lock().unwrap().clone();
+    assert_eq!(arrivals.len(), 2, "dos peticiones observadas");
+    let elapsed = arrivals[1].duration_since(arrivals[0]);
     // El header manda sobre el backoff: sin él la taxonomía dormiría 30 s y
     // fallaría la cota superior; sin dormir nada, la inferior.
     assert!(
@@ -426,7 +468,9 @@ async fn staging_429_honors_retry_after_and_recovers() {
 
 #[tokio::test]
 async fn staging_cancellation_does_not_open_a_connection() {
-    let server = spawn_server(Arc::new(|_| (200, "audio/flac", b"never".to_vec()))).await;
+    let _permit = env_lock().lock().await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
+    let address = listener.local_addr().expect("mock address");
     let dir = TempDir::new().unwrap();
     let staging = dir.path().join("item.part");
     let token = CancellationToken::new();
@@ -434,7 +478,7 @@ async fn staging_cancellation_does_not_open_a_connection() {
 
     let error = QobuzDownloader::new()
         .download_to_staging_internal(
-            &format!("{}/stream", server.base),
+            &format!("http://{address}/stream"),
             &staging,
             "item-cancel",
             None,
@@ -444,7 +488,16 @@ async fn staging_cancellation_does_not_open_a_connection() {
         .expect_err("cancelado antes del primer intento");
     assert!(error.to_string().contains("Download cancelled by user"));
     assert!(!staging.exists());
-    assert!(server.targets().is_empty(), "no se abre conexión");
+
+    // Sin tarea de accept: una conexión abierta queda en la cola del listener,
+    // aunque ninguna petición llegue a parsearse. Un timeout significa que no
+    // se abrió ninguna.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), listener.accept())
+            .await
+            .is_err(),
+        "la cancelación no debe abrir conexión"
+    );
 }
 
 // ============================================================
@@ -572,6 +625,12 @@ const TOKEN: &str = "qobuz_mp3_token_0123456789";
 const TITLE: &str = "MP3 Path Track";
 const ARTIST: &str = "MP3 Path Artist";
 const ALBUM: &str = "MP3 Path Album";
+// La petición pide otra cosa: así devolver sus valores en vez de los del
+// catálogo hace fallar el test.
+const REQUEST_TITLE: &str = "Requested MP3 Title";
+const REQUEST_ARTIST: &str = "Requested MP3 Artist";
+const REQUEST_ALBUM: &str = "Requested MP3 Album";
+const REQUEST_ISRC: &str = "USAAA3000009";
 
 /// MP3 sintético que pasa el validador: primer frame MPEG-1 Layer III a 320
 /// kbps y bytes suficientes para cubrir 1 s al suelo de 320 kbps.
@@ -635,6 +694,13 @@ async fn mp3_delivery_promotes_without_flac_tagging_and_reports_catalog_metadata
                     "track_number": 1,
                     "media_number": 1,
                     "performer": { "name": ARTIST },
+                    "album": {
+                        "title": ALBUM,
+                        "artist": { "name": ARTIST },
+                        "release_date_original": "2020-01-02",
+                        "tracks_count": 1,
+                        "media_count": 1,
+                    },
                 })),
             ),
             "/track/getFileUrl" => (
@@ -666,9 +732,9 @@ async fn mp3_delivery_promotes_without_flac_tagging_and_reports_catalog_metadata
         queue_id: Some(queue_id),
         service_name: Some("qobuz".to_string()),
         service_track_id: Some(TRACK_ID.to_string()),
-        track_name: TITLE.to_string(),
-        artist_name: ARTIST.to_string(),
-        album_name: ALBUM.to_string(),
+        track_name: REQUEST_TITLE.to_string(),
+        artist_name: REQUEST_ARTIST.to_string(),
+        album_name: REQUEST_ALBUM.to_string(),
         duration_ms: 1000,
         track_number: 1,
         disc_number: 1,
@@ -676,6 +742,7 @@ async fn mp3_delivery_promotes_without_flac_tagging_and_reports_catalog_metadata
         output_dir: output_dir.path().to_string_lossy().to_string(),
         quality: "HIGH".to_string(),
         allow_fallback: false,
+        isrc: Some(REQUEST_ISRC.to_string()),
         ..Default::default()
     };
 
@@ -689,7 +756,8 @@ async fn mp3_delivery_promotes_without_flac_tagging_and_reports_catalog_metadata
     assert_eq!(final_path.extension().and_then(|e| e.to_str()), Some("mp3"));
     assert_eq!(std::fs::read(&final_path).unwrap(), mp3);
 
-    // Metadatos del resultado: los del catálogo, con el servicio y el ISRC.
+    // Metadatos del resultado: los del catálogo (la petición trae REQUEST_*),
+    // con el servicio y el ISRC del catálogo.
     assert_eq!(result.title, TITLE);
     assert_eq!(result.artist, ARTIST);
     assert_eq!(result.album, ALBUM);
@@ -704,17 +772,29 @@ async fn mp3_delivery_promotes_without_flac_tagging_and_reports_catalog_metadata
         "el camino de descarga debe crear .staging: {}",
         staging.display()
     );
-    let orphans: Vec<String> = std::fs::read_dir(&staging)
-        .expect("leer .staging")
-        .filter_map(|entry| entry.ok())
-        .map(|entry| entry.file_name().to_string_lossy().to_string())
-        .filter(|name| name.ends_with(".part"))
-        .collect();
+    let mut orphans = Vec::new();
+    for entry in std::fs::read_dir(&staging).expect("leer .staging") {
+        let entry = entry.expect("entrada de .staging");
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.ends_with(".part") {
+            orphans.push(name);
+        }
+    }
     assert!(orphans.is_empty(), "sin .part huérfano: {orphans:?}");
 
-    // El proveedor vio la calidad MP3 pedida y una sola llamada a getFileUrl.
-    let formats = requested_format_ids(&server.targets());
-    assert_eq!(formats, ["5"]);
+    // El proveedor vio la calidad MP3 pedida y una sola llamada a getFileUrl:
+    // contar antes de extraer format_ids evita que una llamada extra sin
+    // `format_id` pase desapercibida.
+    let targets = server.targets();
+    let get_file_url_calls = targets
+        .iter()
+        .filter(|target| target.starts_with("/track/getFileUrl"))
+        .count();
+    assert_eq!(
+        get_file_url_calls, 1,
+        "getFileUrl una sola vez: {targets:?}"
+    );
+    assert_eq!(requested_format_ids(&targets), ["5"]);
 }
 
 /// #664 punto 4: `/track/get` puede no publicar `isrc`; la entrega hereda
@@ -723,9 +803,6 @@ async fn mp3_delivery_promotes_without_flac_tagging_and_reports_catalog_metadata
 /// que un cambio futuro lo altere a propósito, no por accidente.
 #[tokio::test]
 async fn delivery_falls_back_to_request_isrc_when_track_has_none() {
-    // Distinto del ISRC del fixture de BD para probar de dónde sale.
-    const REQUEST_ISRC: &str = "USAAA3000009";
-
     let _ = crypto::init_crypto([42u8; 32]);
     let mp3 = synthetic_mp3();
     let served = Arc::new(mp3.clone());
