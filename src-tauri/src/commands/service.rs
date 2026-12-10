@@ -10521,3 +10521,382 @@ mod sync_playlist_canonical_wiring {
         assert_eq!(sources, 1, "la copia completa queda sola, sin fusionarse");
     }
 }
+
+#[cfg(test)]
+mod sync_qobuz_favorites_phase_characterization {
+    //! Caracterización de la fase de favoritos del brazo Qobuz (issue #65) con
+    //! una `LibrarySource` falsa: sin red, fija cancelación, paginación y los
+    //! huecos que la fase registra antes de que el orquestador decida el cierre.
+    //!
+    //! La cancelación no es alcanzable desde `perform_sync_service_with_emitter`
+    //! (el brazo llama con `cancel: None`); el job de `SyncRun` es quien pasa la
+    //! bandera. Esta suite fija el contrato de la fase directamente.
+
+    use super::*;
+    use crate::sync::source::{FavoritesPage, LibrarySource, SourceError, SourceErrorKind};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Default)]
+    struct PhaseEmitter {
+        phases: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl PhaseEmitter {
+        fn phases(&self) -> Vec<String> {
+            self.phases.lock().unwrap().clone()
+        }
+    }
+
+    impl SyncProgressEmitter for PhaseEmitter {
+        fn emit_sync_progress(&self, event: &SyncProgressEvent) {
+            self.phases.lock().unwrap().push(event.phase.clone());
+        }
+    }
+
+    struct FakeSource {
+        pages: Vec<Result<FavoritesPage, SourceError>>,
+        page_size: i64,
+        calls: AtomicUsize,
+        offsets: Mutex<Vec<i64>>,
+        cancel_after: Option<(usize, Arc<AtomicBool>)>,
+    }
+
+    impl FakeSource {
+        fn new(pages: Vec<Result<FavoritesPage, SourceError>>, page_size: i64) -> Self {
+            Self {
+                pages,
+                page_size,
+                calls: AtomicUsize::new(0),
+                offsets: Mutex::new(Vec::new()),
+                cancel_after: None,
+            }
+        }
+
+        fn cancelling_after(mut self, page: usize, flag: Arc<AtomicBool>) -> Self {
+            self.cancel_after = Some((page, flag));
+            self
+        }
+
+        fn offsets(&self) -> Vec<i64> {
+            self.offsets.lock().unwrap().clone()
+        }
+    }
+
+    impl LibrarySource for FakeSource {
+        fn service_name(&self) -> &str {
+            "qobuz"
+        }
+
+        fn favorites_page_size(&self) -> i64 {
+            self.page_size
+        }
+
+        async fn fetch_favorites_page(&self, offset: i64) -> Result<FavoritesPage, SourceError> {
+            let index = self.calls.fetch_add(1, Ordering::SeqCst);
+            self.offsets.lock().unwrap().push(offset);
+            if let Some((after, flag)) = &self.cancel_after {
+                if index == *after {
+                    flag.store(true, Ordering::SeqCst);
+                }
+            }
+            match self.pages.get(index) {
+                Some(Ok(page)) => Ok(page.clone()),
+                Some(Err(error)) => Err(error.clone()),
+                None => Ok(FavoritesPage::default()),
+            }
+        }
+    }
+
+    fn favorite_track(id: i64) -> serde_json::Value {
+        serde_json::json!({
+            "id": id,
+            "title": format!("Phase Track {id}"),
+            "duration": 200,
+            "isrc": format!("QZPHASE{:07}", id),
+            "track_number": 1,
+            "media_number": 1,
+            "performer": {"id": 701, "name": "Phase Artist"},
+            "album": {
+                "id": 7100 + id,
+                "title": format!("Phase Album {id}"),
+                "released_at": 1_600_000_000i64,
+                "artist": {"id": 701, "name": "Phase Artist"},
+                "tracks": {"total": 1}
+            }
+        })
+    }
+
+    fn page(ids: &[i64], total: i64) -> FavoritesPage {
+        FavoritesPage {
+            items: ids.iter().map(|id| favorite_track(*id)).collect(),
+            reported_total: Some(total),
+        }
+    }
+
+    fn prefs() -> ImportPreferences {
+        ImportPreferences {
+            service_name: "qobuz".to_string(),
+            favorite_tracks: true,
+            favorite_albums: false,
+            favorite_artists: false,
+            playlists: false,
+            purchases: false,
+            library_history: false,
+            include_appearances: false,
+            force_retry_unavailable: false,
+            only_playlist_ids: None,
+        }
+    }
+
+    async fn fixture() -> (sqlx::SqlitePool, i64, i64) {
+        let _ = crate::crypto::init_crypto([42u8; 32]);
+        let pool = crate::db::test_migrated_memory_pool().await;
+        let service_id: i64 = sqlx::query_scalar("SELECT id FROM services WHERE name = 'qobuz'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let encrypted = crate::crypto::encrypt(r#"{"user_auth_token":"tok_0123456789"}"#).unwrap();
+        let account_id: i64 = sqlx::query_scalar(
+            "INSERT INTO accounts (service_id, display_name, is_active, credentials_json)
+             VALUES (?, 'Phase', 1, ?) RETURNING id",
+        )
+        .bind(service_id)
+        .bind(encrypted)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        (pool, account_id, service_id)
+    }
+
+    async fn run(
+        source: &FakeSource,
+        cancel: Option<&AtomicBool>,
+    ) -> (
+        Result<QobuzFavoritesOutcome, String>,
+        SyncOutcome,
+        PhaseEmitter,
+    ) {
+        let (pool, account_id, service_id) = fixture().await;
+        let engine = crate::services::enrichment::EnrichmentEngine::with_db(pool.clone());
+        let emitter = PhaseEmitter::default();
+        let mut arm = SyncOutcome::default();
+        let result = sync_qobuz_favorites_phase(
+            &pool,
+            "qobuz",
+            account_id,
+            service_id,
+            source,
+            &prefs(),
+            Some(&emitter),
+            &engine,
+            &mut arm,
+            cancel,
+        )
+        .await;
+        (result, arm, emitter)
+    }
+
+    async fn snapshot(
+        pool: &sqlx::SqlitePool,
+        account_id: i64,
+    ) -> Option<(Option<i64>, i64, String)> {
+        sqlx::query_as(
+            "SELECT reported_total, imported_total, completeness
+             FROM account_import_counts WHERE account_id = ? AND collection = 'favorites'",
+        )
+        .bind(account_id)
+        .fetch_optional(pool)
+        .await
+        .unwrap()
+    }
+
+    /// Cancelación ya pedida antes de la primera página: no se pide nada y no
+    /// se escribe snapshot.
+    #[tokio::test]
+    async fn cancelacion_antes_de_la_primera_pagina_no_pide_nada() {
+        let flag = Arc::new(AtomicBool::new(true));
+        let source = FakeSource::new(vec![Ok(page(&[1], 1))], 50);
+        let (pool, account_id, service_id) = fixture().await;
+        let engine = crate::services::enrichment::EnrichmentEngine::with_db(pool.clone());
+        let mut arm = SyncOutcome::default();
+        let result = sync_qobuz_favorites_phase(
+            &pool,
+            "qobuz",
+            account_id,
+            service_id,
+            &source,
+            &prefs(),
+            None::<&PhaseEmitter>,
+            &engine,
+            &mut arm,
+            Some(flag.as_ref()),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(result, QobuzFavoritesOutcome::Cancelled);
+        assert!(source.offsets().is_empty(), "ninguna página pedida");
+        assert_eq!(arm.favorite_tracks_total, 0);
+        assert_eq!(snapshot(&pool, account_id).await, None);
+    }
+
+    /// Cancelación pedida tras una página completa: la página en curso se
+    /// termina y se conserva lo importado, pero la siguiente no se pide.
+    #[tokio::test]
+    async fn cancelacion_tras_una_pagina_conserva_lo_importado_y_no_pide_la_siguiente() {
+        let flag = Arc::new(AtomicBool::new(false));
+        let source = FakeSource::new(vec![Ok(page(&[1, 2], 10)), Ok(page(&[3, 4], 10))], 2)
+            .cancelling_after(0, flag.clone());
+
+        let (result, arm, _emitter) = run(&source, Some(flag.as_ref())).await;
+
+        assert_eq!(result.unwrap(), QobuzFavoritesOutcome::Cancelled);
+        assert_eq!(source.offsets(), vec![0], "no se pide offset=2");
+        assert_eq!(arm.favorite_tracks_total, 2, "lo importado se conserva");
+        assert_eq!(arm.imported_tracks_total, 2);
+        assert!(arm.errors.is_empty());
+    }
+
+    /// Un error permanente se registra como hueco: la fase devuelve `Completed`
+    /// y deja el snapshot en `error`, y el orquestador decide después el
+    /// veredicto con ese hueco.
+    #[tokio::test]
+    async fn error_permanente_registra_hueco_y_cierra_con_snapshot_error() {
+        let source = FakeSource::new(
+            vec![Err(SourceError::new(
+                SourceErrorKind::Permanent,
+                "malformed page",
+            ))],
+            50,
+        );
+        let (pool, account_id, service_id) = fixture().await;
+        let engine = crate::services::enrichment::EnrichmentEngine::with_db(pool.clone());
+        let mut arm = SyncOutcome::default();
+        let result = sync_qobuz_favorites_phase(
+            &pool,
+            "qobuz",
+            account_id,
+            service_id,
+            &source,
+            &prefs(),
+            None::<&PhaseEmitter>,
+            &engine,
+            &mut arm,
+            None,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(result, QobuzFavoritesOutcome::Completed);
+        assert_eq!(
+            arm.errors,
+            vec!["Qobuz favorites error: malformed page".to_string()]
+        );
+        assert_eq!(
+            snapshot(&pool, account_id).await,
+            Some((None, 0, "error".to_string()))
+        );
+    }
+
+    /// Un 401 no es un hueco: la fase marca la cuenta, emite `requires_auth` y
+    /// devuelve `AuthFailed` para que el brazo aborte esa cuenta.
+    #[tokio::test]
+    async fn error_de_autenticacion_devuelve_auth_failed_y_marca_la_cuenta() {
+        let source = FakeSource::new(
+            vec![Err(SourceError::new(
+                SourceErrorKind::AuthExpired,
+                "Qobuz API error (401 Unauthorized): unauthorized",
+            ))],
+            50,
+        );
+        let (pool, account_id, service_id) = fixture().await;
+        let engine = crate::services::enrichment::EnrichmentEngine::with_db(pool.clone());
+        let emitter = PhaseEmitter::default();
+        let mut arm = SyncOutcome::default();
+        let result = sync_qobuz_favorites_phase(
+            &pool,
+            "qobuz",
+            account_id,
+            service_id,
+            &source,
+            &prefs(),
+            Some(&emitter),
+            &engine,
+            &mut arm,
+            None,
+        )
+        .await
+        .unwrap();
+
+        match result {
+            QobuzFavoritesOutcome::AuthFailed(message) => {
+                assert!(message.starts_with("RequiresAuth:"), "llegó: {message}");
+            }
+            other => panic!("se esperaba AuthFailed, llegó {other:?}"),
+        }
+        assert_eq!(
+            emitter.phases().last().map(String::as_str),
+            Some("requires_auth")
+        );
+        let invalid: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(credentials_invalid, 0) FROM accounts WHERE id = ?",
+        )
+        .bind(account_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(invalid, 1);
+    }
+
+    /// El estado HTTP se lee SOLO del prefijo estructurado del cliente: un id de
+    /// pista que contenga "401" no puede hacerse pasar por un rechazo de sesión.
+    #[test]
+    fn qobuz_error_status_solo_lee_el_prefijo_estructurado() {
+        assert_eq!(
+            qobuz_error_status("Qobuz API error (403): forbidden"),
+            Some("403")
+        );
+        assert_eq!(
+            qobuz_error_status("Qobuz API error (401 Unauthorized): x"),
+            Some("401")
+        );
+        assert_eq!(qobuz_error_status("Qobuz track 401 not found"), None);
+        assert!(is_qobuz_auth_error("Authentication required"));
+        assert!(is_qobuz_auth_error("Qobuz API error (401 Unauthorized): x"));
+        assert!(!is_qobuz_auth_error("Qobuz track 401 not found"));
+    }
+
+    /// El resumen del evento de fallo acota la lista y anuncia cuántos quedan.
+    #[test]
+    fn summarize_sync_errors_trunca_y_anuncia_el_resto() {
+        let errors: Vec<String> = (1..=7).map(|n| format!("e{n}")).collect();
+        assert_eq!(
+            summarize_sync_errors(&errors, 5),
+            "e1; e2; e3; e4; e5; … 2 more"
+        );
+        assert_eq!(summarize_sync_errors(&errors[..3], 5), "e1; e2; e3");
+    }
+
+    /// Los errores por ítem se agrupan por el motivo final, más frecuente
+    /// primero, para que el log no dependa del orden de llegada.
+    #[test]
+    fn sync_error_kinds_agrupa_por_motivo_y_ordena_por_frecuencia() {
+        let errors = vec![
+            "Tidal playlist track error for 1: duplicated edition".to_string(),
+            "Qobuz track error for 2: duplicated edition".to_string(),
+            "Spotify track error for 3: timeout".to_string(),
+        ];
+        assert_eq!(
+            sync_error_kinds(&errors),
+            vec![
+                ("duplicated edition".to_string(), 2),
+                ("timeout".to_string(), 1),
+            ]
+        );
+        assert_eq!(
+            format_sync_error_kinds(&sync_error_kinds(&errors), 1),
+            "2x duplicated edition"
+        );
+    }
+}
