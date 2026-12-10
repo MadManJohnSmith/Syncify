@@ -974,6 +974,121 @@ pub use selection::{
     native_candidate_wins, SelectionOutcome, SequentialSelection, SourceOutcome, SyncLevel,
 };
 
+/// Robustez de los parsers de letras (LRC, TTML y UltraStar) ante texto externo
+/// arbitrario. Corpus acotado y sembrado: mismo barrido en cada ejecución.
+#[cfg(test)]
+mod hostile_input_tests {
+    use super::*;
+    use crate::hostile_input::strings;
+
+    const HOSTILE: &[&str] = &[
+        "",
+        "[",
+        "]",
+        "[:]",
+        "[00:00]",
+        "[00:00.00]",
+        "[01:23.45]Hello",
+        "[01:23.45]<01:23.50>He<01:23.60>llo",
+        "[offset:100]",
+        "[ar:Artist]\n[ti:Title]\n[00:01.00]hola",
+        "<p begin=\"00:01.00\">hola</p>",
+        "<tt><p begin=\"1:02.5\"><span begin=\"1:02.6\">a</span></p></tt>",
+        "<p begin=\"x\"><span begin=\"y\">z",
+        "<p ",
+        "<span begin=\"",
+        "#BPM:120\n: 4 4 100 Hola\n- 10\nE",
+        "#BPM:0\n: 1 1 1 a\n- 0\n",
+        "#BPM:inf\n: 1 1 1 a\n- 0\n",
+        ": 1 1 1\n: 2 2 2 b\n- 5\n",
+        "\r\n\r\n",
+        "\0\0",
+        "é𝄞表🎵",
+        "\u{200F}\u{202E}",
+    ];
+
+    fn corpus() -> Vec<String> {
+        // #701: minutos enormes desbordan i64 en `parse_lrc_line` /
+        // `parse_time_str_to_ms` (pánico con overflow checks). No se incluyen
+        // aquí hasta que se decida el contrato; la entrada mínima está en el issue.
+        let mut all: Vec<String> = HOSTILE.iter().map(|s| (*s).to_string()).collect();
+        all.extend(strings(256, 64));
+        all
+    }
+
+    #[test]
+    fn lrc_line_parser_is_total() {
+        for raw in corpus() {
+            if let Some(line) = parse_lrc_line(&raw) {
+                assert_eq!(strip_lrc_timestamps(&line.words), line.words);
+                assert!(line.end_time_ms.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn time_parsers_are_total_at_the_numeric_extremes() {
+        for raw in corpus() {
+            let _ = parse_time_str_to_ms(&raw);
+        }
+        for ms in [i64::MIN, i64::MAX, 0, -1] {
+            let stamp = ms_to_lrc_timestamp(ms);
+            assert!(stamp.starts_with('[') && stamp.ends_with(']'), "{stamp}");
+        }
+    }
+
+    #[test]
+    fn ttml_parser_keeps_its_output_shape() {
+        for raw in corpus() {
+            let out = parse_ttml_to_elrc(&raw);
+            if out != raw {
+                for line in out.lines() {
+                    assert!(
+                        line.starts_with('[') && line.contains('<'),
+                        "línea ELRC mal formada: {line:?} (de {raw:?})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ultrastar_parser_output_is_consistent() {
+        for raw in corpus() {
+            let (lines, elrc) = parse_ultrastar_to_elrc(&raw);
+            for line in &lines {
+                assert_eq!(line.words, line.words.trim());
+                assert!(!line.words.is_empty());
+            }
+            for line in elrc.lines() {
+                assert!(line.starts_with('['), "línea ELRC sin timestamp: {line:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn remaining_lyrics_helpers_are_total() {
+        for raw in corpus() {
+            let _ = detect_sync_type(Some(&raw), Some(&raw), false);
+            let _ = detect_sync_type(None, Some(&raw), true);
+            let _ = simplify_track_name(&raw);
+            let _ = detect_language_heuristic(&raw);
+
+            let score = calculate_confidence_score(
+                &ResolutionStatus::Resolved,
+                &LyricsSyncType::LineSynced,
+                raw.len(),
+                Some(f64::NAN),
+            );
+            assert!(score.is_finite(), "score no finito para {raw:?}: {score}");
+            assert!(
+                (0.0..=1.0).contains(&score),
+                "score fuera de rango: {score}"
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod mutation_regressions {
     use super::*;
@@ -1456,3 +1571,8 @@ mod mutation_regressions {
         );
     }
 }
+
+// Declared at the END of the file so the test-support module does not shift the
+// line numbers cited by `docs/auditoria/` and existing tests.
+#[cfg(test)]
+mod hostile_input;

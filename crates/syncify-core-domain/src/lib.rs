@@ -13,6 +13,7 @@
 
 pub mod account_failure;
 pub mod byte_validators;
+
 pub mod concurrency;
 pub mod cover_rules;
 pub mod errors;
@@ -83,3 +84,8 @@ pub use repair::{
 pub use version_derivation::{
     derive_track_version, DerivedVersionInfo, VersionConfidence, VersionDerivationInput,
 };
+
+// Declared at the END of the file so the test-support module does not shift the
+// line numbers cited by `docs/auditoria/` and existing tests.
+#[cfg(test)]
+mod hostile_input;

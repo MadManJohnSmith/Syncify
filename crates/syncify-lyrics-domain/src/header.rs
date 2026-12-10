@@ -773,6 +773,82 @@ mod tests {
     }
 }
 
+/// Robustez del limpiador de cabeceras: el informe debe ser coherente con la
+/// entrada (índices válidos y crecientes, texto original) y no debe perder
+/// líneas que no declara haber quitado. Corpus acotado y sembrado.
+#[cfg(test)]
+mod hostile_input_tests {
+    use super::*;
+    use crate::hostile_input::strings;
+
+    const HOSTILE: &[&str] = &[
+        "",
+        "\n",
+        "\r\n",
+        "[ar:Artist]\n[00:01.00]Hola\n",
+        "[offset:100]\n[00:01.00]Hola",
+        "Title\n\n[00:01.00]Hola",
+        "Title\n[00:01.00]Hola",
+        "[ar:Artist]\r\n[00:01.00]Hola\r\n",
+        "\0\0\n[00:01.00]x",
+        "é𝄞\n[00:01.00]🎵",
+    ];
+
+    fn corpus() -> Vec<String> {
+        let mut all: Vec<String> = HOSTILE.iter().map(|s| (*s).to_string()).collect();
+        all.extend(strings(192, 80));
+        all
+    }
+
+    #[test]
+    fn report_is_consistent_with_the_input() {
+        for opts in [
+            HeaderCleanOptions::default(),
+            HeaderCleanOptions::aggressive(),
+            HeaderCleanOptions::disabled(),
+        ] {
+            for raw in corpus() {
+                let report = clean_lyrics_header(&raw, &opts);
+                let original: Vec<&str> = raw.lines().collect();
+
+                let mut previous = None;
+                for removed in &report.removed {
+                    assert!(
+                        removed.index < original.len(),
+                        "índice fuera del input: {removed:?} ({} líneas)",
+                        original.len()
+                    );
+                    assert_eq!(removed.text, original[removed.index], "texto no coincide");
+                    assert!(
+                        previous.is_none_or(|p| removed.index > p),
+                        "índices no crecientes en el informe"
+                    );
+                    previous = Some(removed.index);
+                }
+
+                if report.removed.is_empty() {
+                    assert_eq!(report.cleaned, raw, "sin cambios debe devolver la entrada");
+                } else {
+                    let dropped: Vec<usize> = report.removed.iter().map(|r| r.index).collect();
+                    let kept: Vec<&str> = original
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| !dropped.contains(i))
+                        .map(|(_, line)| *line)
+                        .collect();
+                    assert_eq!(
+                        report.cleaned.lines().collect::<Vec<_>>(),
+                        kept,
+                        "líneas perdidas o reordenadas para {raw:?}"
+                    );
+                }
+
+                assert_eq!(strip_lyrics_header_with(&raw, &opts), report.cleaned);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod mutation_regressions {
     use super::*;
