@@ -89,6 +89,60 @@ fn try_begin_spotify_auth(lock: &std::sync::atomic::AtomicBool) -> bool {
 mod spotify_auth_concurrency_tests {
     use super::*;
 
+    /// #662: el perfil del webview de un intento de Cuentas lo resuelve
+    /// `finalize_attempt` (lo archiva cifrado y borra el temporal). Si el
+    /// runner lo borra antes, el archivo no se crea nunca.
+    #[test]
+    fn el_runner_no_borra_el_perfil_de_un_intento_de_cuentas() {
+        let dir = std::path::PathBuf::from("/tmp/syncify-login-profile-test");
+        let attempt = SpotifyAuthWindowSpec {
+            label: "login-abc".to_string(),
+            title: "Connect Spotify",
+            data_directory: Some(dir.clone()),
+            profile_key: Some("abc".to_string()),
+        };
+        assert_eq!(pkce_runner_discards_profile(&attempt), None);
+
+        let ownerless = SpotifyAuthWindowSpec {
+            profile_key: None,
+            ..attempt
+        };
+        assert_eq!(
+            pkce_runner_discards_profile(&ownerless),
+            Some(dir.as_path())
+        );
+    }
+
+    /// #662: el PKCE escucha en el redirect URI configurado (el que la UI
+    /// muestra y el usuario registra en su app de Spotify), no en uno fijo.
+    #[test]
+    fn el_pkce_escucha_en_el_redirect_uri_configurado() {
+        assert_eq!(
+            spotify_pkce_listen_address("http://127.0.0.1:8888/callback").as_deref(),
+            Ok("127.0.0.1:8888")
+        );
+        assert_eq!(
+            spotify_pkce_listen_address("http://127.0.0.1:9123/callback").as_deref(),
+            Ok("127.0.0.1:9123")
+        );
+        assert_eq!(
+            spotify_pkce_listen_address("http://[::1]:9123/callback").as_deref(),
+            Ok("[::1]:9123")
+        );
+        for unsupported in [
+            "https://127.0.0.1:9123/callback",
+            "http://example.com:9123/callback",
+            "http://127.0.0.1/callback",
+            "http://127.0.0.1:9123/other",
+            "not a uri",
+        ] {
+            assert!(
+                spotify_pkce_listen_address(unsupported).is_err(),
+                "{unsupported}"
+            );
+        }
+    }
+
     #[test]
     fn simultaneous_login_attempts_admit_one_and_reject_one() {
         let lock = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -2185,6 +2239,42 @@ fn purge_attempt_profile(app: &tauri::AppHandle, window_spec: &SpotifyAuthWindow
     }
 }
 
+/// Perfil que el runner PKCE borra al terminar. El de un intento de Cuentas
+/// no: `finalize_attempt` lo archiva cifrado y después borra el temporal; si
+/// el runner lo borraba antes, el archivo no se creaba nunca (#662).
+fn pkce_runner_discards_profile(window_spec: &SpotifyAuthWindowSpec) -> Option<&std::path::Path> {
+    match window_spec.profile_key {
+        Some(_) => None,
+        None => window_spec.data_directory.as_deref(),
+    }
+}
+
+/// Dirección del listener local del callback PKCE, sacada del redirect URI
+/// configurado (#662): el mismo que la UI muestra y el usuario registra en su
+/// app de Spotify. Solo loopback http con puerto explícito y ruta `/callback`,
+/// que es lo que el listener sabe atender.
+fn spotify_pkce_listen_address(redirect_uri: &str) -> Result<String, String> {
+    let unsupported = || {
+        format!(
+            "Unsupported Spotify redirect URI '{redirect_uri}': use http://127.0.0.1:<port>/callback"
+        )
+    };
+    let url = tauri::Url::parse(redirect_uri).map_err(|_| unsupported())?;
+    let (Some(host), Some(port)) = (url.host_str(), url.port()) else {
+        return Err(unsupported());
+    };
+    let loopback = host == "localhost"
+        || host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    if url.scheme() != "http" || !loopback || url.path() != "/callback" {
+        return Err(unsupported());
+    }
+    Ok(format!("{host}:{port}"))
+}
+
 /// Runner del login PKCE de Spotify, reutilizado por el login dentro de la app
 /// (`commands/account_login.rs`) con ventana y perfil por intento.
 pub async fn run_spotify_pkce_login(
@@ -2196,7 +2286,7 @@ pub async fn run_spotify_pkce_login(
     // El perfil provisional de un intento no sobrevive a la ventana: la sesión
     // se recuerda mediante el artefacto cifrado en la BD (ADR-0007, decisión 5),
     // nunca mediante cookies en texto plano en disco.
-    if let Some(dir) = &window_spec.data_directory {
+    if let Some(dir) = pkce_runner_discards_profile(&window_spec) {
         let _ = std::fs::remove_dir_all(dir);
     }
     result
@@ -2253,7 +2343,8 @@ async fn spotify_pkce_inner(
     let config = crate::services::spotify::SpotifyConfig::from_env()
         .map_err(|e| format!("Spotify config error: {}", e))?;
     let client_id = config.client_id;
-    let redirect_uri = "http://127.0.0.1:8888/callback";
+    let redirect_uri = config.redirect_uri.as_str();
+    let listen_address = spotify_pkce_listen_address(redirect_uri)?;
     // user-follow-read: sin él, /me/following (artistas seguidos, fase S189-F2)
     // responde 403 "Insufficient client scope" para tokens emitidos antes de
     // pedirlo; debe coincidir con SPOTIFY_SCOPES en services/spotify.rs.
@@ -2271,9 +2362,9 @@ async fn spotify_pkce_inner(
     );
 
     // 3. Bind TcpListener on 127.0.0.1:8888
-    let listener = TcpListener::bind("127.0.0.1:8888")
+    let listener = TcpListener::bind(&listen_address)
         .await
-        .map_err(|e| format!("Failed to bind port 8888 for callback: {}", e))?;
+        .map_err(|e| format!("Failed to bind {} for callback: {}", listen_address, e))?;
 
     // 4. Open WebView pointing to accounts.spotify.com
     // A4: no unwrap — malformed URLs return an actionable error instead of a panic.

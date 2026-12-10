@@ -90,10 +90,127 @@ pub async fn reconcile_downloads_on_startup(db: &SqlitePool) {
             e
         );
     }
+    match sweep_missing_download_files(db).await {
+        Ok(sweep) => info!(
+            marked = sweep.marked,
+            restored = sweep.restored,
+            unverifiable = sweep.unverifiable,
+            "[Recovery Engine] Ficheros de descarga ausentes reconciliados"
+        ),
+        Err(e) => warn!("[Recovery Engine] Startup missing-file sweep failed: {}", e),
+    }
     info!(
         elapsed_ms = reconcile_start.elapsed().as_millis() as u64,
         "S222: reconcile_downloads_on_startup completado"
     );
+}
+
+/// Resultado de [`sweep_missing_download_files`].
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct MissingFileSweep {
+    /// Filas marcadas ahora con `missing_since`.
+    pub marked: u64,
+    /// Filas cuya marca se quitó porque el fichero volvió.
+    pub restored: u64,
+    /// Ficheros ausentes cuya carpeta no se pudo comprobar (disco desmontado,
+    /// carpeta inexistente o vacía, error de E/S): se dejan como estaban.
+    pub unverifiable: u64,
+}
+
+/// Qué se sabe del fichero de una fila de `downloads`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DownloadFileState {
+    Present,
+    /// Ausente con la carpeta que lo contenía montada: borrado de verdad.
+    ProvenMissing,
+    /// No se puede afirmar nada: no se toca la fila.
+    Unverifiable,
+}
+
+/// La ausencia solo cuenta si la carpeta del fichero existe y tiene algo
+/// dentro. Un disco externo desmontado deja la carpeta inexistente o un punto
+/// de montaje vacío, y eso no es un borrado.
+fn download_file_state(
+    path: &Path,
+    populated_dirs: &mut std::collections::HashMap<PathBuf, bool>,
+) -> DownloadFileState {
+    match std::fs::metadata(path) {
+        Ok(metadata) if metadata.is_file() => DownloadFileState::Present,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) else {
+                return DownloadFileState::Unverifiable;
+            };
+            let populated = *populated_dirs
+                .entry(parent.to_path_buf())
+                .or_insert_with(|| {
+                    std::fs::read_dir(parent)
+                        .map(|mut entries| entries.next().is_some())
+                        .unwrap_or(false)
+                });
+            if populated {
+                DownloadFileState::ProvenMissing
+            } else {
+                DownloadFileState::Unverifiable
+            }
+        }
+        _ => DownloadFileState::Unverifiable,
+    }
+}
+
+/// #647/#674: reconcilia al arrancar las filas de `downloads` cuyo fichero
+/// desapareció fuera de la app. Marca `missing_since` (migración 0135) solo
+/// con la ausencia demostrada y la quita si el fichero volvió. No borra filas
+/// ni toca ficheros: la purga sigue siendo la reconciliación física con
+/// confirmación.
+pub async fn sweep_missing_download_files(
+    db: &SqlitePool,
+) -> Result<MissingFileSweep, sqlx::Error> {
+    let rows: Vec<(i64, String, bool)> = sqlx::query_as(
+        "SELECT id, file_path, missing_since IS NOT NULL FROM downloads \
+         WHERE TRIM(file_path) != ''",
+    )
+    .fetch_all(db)
+    .await?;
+
+    let classified = tokio::task::spawn_blocking(move || {
+        let mut populated_dirs = std::collections::HashMap::new();
+        rows.into_iter()
+            .map(|(id, file_path, marked)| {
+                let state = download_file_state(Path::new(&file_path), &mut populated_dirs);
+                (id, marked, state)
+            })
+            .collect::<Vec<_>>()
+    })
+    .await
+    .map_err(|e| sqlx::Error::Io(std::io::Error::other(e)))?;
+
+    let mut sweep = MissingFileSweep::default();
+    let mut tx = db.begin().await?;
+    for (id, marked, state) in classified {
+        match (state, marked) {
+            (DownloadFileState::ProvenMissing, false) => {
+                sqlx::query(
+                    "UPDATE downloads SET missing_since = CURRENT_TIMESTAMP \
+                     WHERE id = ? AND missing_since IS NULL",
+                )
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+                sweep.marked += 1;
+            }
+            (DownloadFileState::Present, true) => {
+                sqlx::query("UPDATE downloads SET missing_since = NULL WHERE id = ?")
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+                sweep.restored += 1;
+            }
+            (DownloadFileState::Unverifiable, _) => sweep.unverifiable += 1,
+            _ => {}
+        }
+    }
+    tx.commit().await?;
+    Ok(sweep)
 }
 
 /// ¿Es `path` un fichero de staging que la recuperación puede borrar?

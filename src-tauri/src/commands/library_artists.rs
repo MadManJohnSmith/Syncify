@@ -365,6 +365,13 @@ pub async fn query_library_artists_inner(
             .map(|artist| artist.artist_id.to_string())
             .collect::<Vec<_>>()
             .join(", ");
+        // #656: los badges solo leen las pistas de los artists de la página. Con
+        // el CTE completo, cada consulta de badges volvía a evaluar el filtro
+        // de pertenencia viva sobre toda la tabla.
+        let cte = artist_rows_cte(&format!(
+            "({track_where}) AND EXISTS (SELECT 1 FROM track_artists ta_page \
+             WHERE ta_page.track_id = t.id AND ta_page.artist_id IN ({page_ids}))"
+        ));
 
         let service_sql = format!(
             "{cte} SELECT ta.artist_id AS artist_id, s.id AS service_id, \

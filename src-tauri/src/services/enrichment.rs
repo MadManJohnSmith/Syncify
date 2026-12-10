@@ -1490,46 +1490,63 @@ impl EnrichmentEngine {
         title: &str,
         isrc_opt: Option<&str>,
     ) -> Option<MusicBrainzRecording> {
-        // 1. Try ISRC lookup first
+        // 1. Try ISRC lookup first. Un error (429/503, red) deja la pista sin
+        // MBID para la siguiente pasada, pero no en silencio (#646).
         if let Some(isrc) = isrc_opt {
-            if let Ok(Some(rec)) = self.musicbrainz.lookup_by_isrc(isrc).await {
-                return Some(rec);
+            match self.musicbrainz.lookup_by_isrc(isrc).await {
+                Ok(Some(rec)) => return Some(rec),
+                Ok(None) => {}
+                Err(error) => tracing::warn!(
+                    %error,
+                    isrc,
+                    "[Enrichment] MusicBrainz ISRC lookup failed; recording ID left unresolved"
+                ),
             }
         }
 
         // 2. Try text search
-        if let Ok(recordings) = self
+        match self
             .musicbrainz
             .search_recordings(title, artist, Some(album), 5)
             .await
         {
-            let recs_vec: Vec<_> = recordings.into_iter().collect();
-            let norm_album = normalize_title(album);
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    artist,
+                    title,
+                    "[Enrichment] MusicBrainz text search failed; recording ID left unresolved"
+                );
+                None
+            }
+            Ok(recordings) => {
+                let recs_vec: Vec<_> = recordings.into_iter().collect();
+                let norm_album = normalize_title(album);
 
-            return recs_vec
-                .iter()
-                .find(|&r| {
-                    if let Some(ref rels) = r.releases {
-                        rels.iter().any(|rel| {
-                            let t = normalize_title(&rel.title);
-                            t == norm_album
-                                || t.starts_with(&norm_album)
-                                || norm_album.starts_with(&t)
-                        })
-                    } else {
-                        false
-                    }
-                })
-                .cloned()
-                .or_else(|| recs_vec.into_iter().next());
+                recs_vec
+                    .iter()
+                    .find(|&r| {
+                        if let Some(ref rels) = r.releases {
+                            rels.iter().any(|rel| {
+                                let t = normalize_title(&rel.title);
+                                t == norm_album
+                                    || t.starts_with(&norm_album)
+                                    || norm_album.starts_with(&t)
+                            })
+                        } else {
+                            false
+                        }
+                    })
+                    .cloned()
+                    .or_else(|| recs_vec.into_iter().next())
+            }
         }
-
-        None
     }
 
     /// Comprehensive enrichment for staging audio:
     /// 1. Runs audio analysis (ReplayGain, Acoustic Features, AcoustID Fingerprint).
-    /// 2. Resolves metadata with MusicBrainz (trying ISRC first, then AcoustID, then text search).
+    /// 2. Resolves metadata with MusicBrainz (ISRC first, then text search; the AcoustID
+    ///    fingerprint from step 1 is not used as a lookup key).
     /// 3. Merges all fields with strict precedence rules into `EnrichedMetadata`.
     // Cubierta por los tests unitarios de este módulo (`#[cfg(test)] mod tests`) y por
     // `DownloadOrchestrator::enrich_staging_audio`, que la exercise desde su propio
@@ -4812,6 +4829,53 @@ const UPDATE_PISTA_SQL: &str = r#"
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Clone, Default)]
+    struct LogBuffer(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogBuffer {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// #646: con MusicBrainz ocupado (503/429 abren el enfriamiento) fallan
+    /// la búsqueda por ISRC y la de texto. La pista queda sin MBID y la
+    /// siguiente pasada lo reintenta, pero cada fallo deja un `warn`.
+    #[tokio::test]
+    async fn musicbrainz_ocupado_deja_warn_por_cada_busqueda_fallida() {
+        let logs = LogBuffer::default();
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        crate::services::musicbrainz::force_busy_cooldown_for_tests();
+        let engine = EnrichmentEngine::new();
+        let recording = engine
+            .query_musicbrainz(
+                "Artista 646",
+                "Album 646",
+                "Titulo 646",
+                Some("ZZ6460000001"),
+            )
+            .await;
+
+        assert!(recording.is_none());
+        let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+        let warns: Vec<&str> = text.lines().filter(|l| l.contains("WARN")).collect();
+        assert_eq!(warns.len(), 2, "un warn por búsqueda fallida:\n{text}");
+        assert!(warns[0].contains("ZZ6460000001"), "{text}");
+        assert!(warns.iter().all(|l| l.contains("busy")), "{text}");
+    }
 
     /// ED-04c: rellenar el ISRC que falta en una pista no puede chocar con otra
     /// que ya lo tiene (índice NOCASE de 0064:186). Es el 2067 que la prueba

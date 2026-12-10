@@ -206,7 +206,14 @@ const {
   },
 })
 
-const { restore: restoreScrollPosition } = useScrollMemory(containerRef, '/library/artists')
+const scrollMemoryKey = computed(
+  () => `/library/artists?${pageQueryKey(buildQuery(0))}`
+)
+const {
+  restore: restoreScrollPosition,
+  reapply: reapplyScrollPosition,
+} = useScrollMemory(containerRef, scrollMemoryKey)
+watch(totalVirtualHeight, () => reapplyScrollPosition())
 
 const isEmpty = computed(() => !loading.value && !error.value && artists.value.length === 0)
 

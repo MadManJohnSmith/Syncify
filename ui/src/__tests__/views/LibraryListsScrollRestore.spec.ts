@@ -158,4 +158,62 @@ describe('#602 — volver del detalle conserva el scroll de las listas', () => {
     expect(returned).not.toBe(el)
     expect(returned.scrollTop).toBe(2280)
   })
+
+  it('álbumes: no reutiliza la posición de otra consulta', async () => {
+    stubInvoke()
+    const { wrapper, router } = await mountAt('/library/albums?q=Jazz')
+    const el = scrollElement(wrapper, 'albums-scroll')
+    el.scrollTop = 1520
+    el.dispatchEvent(new Event('scroll'))
+    await flushPromises()
+
+    await router.push('/album/42')
+    await flushPromises()
+
+    await router.push('/library/albums?q=Rock')
+    await flushPromises()
+    await flushPromises()
+
+    const other = scrollElement(wrapper, 'albums-scroll')
+    expect(other.scrollTop).toBe(0)
+
+    await router.push('/album/43')
+    await flushPromises()
+
+    await router.push('/library/albums?q=Jazz')
+    await flushPromises()
+    await flushPromises()
+
+    const returned = scrollElement(wrapper, 'albums-scroll')
+    expect(returned.scrollTop).toBe(1520)
+  })
+
+  it('artistas: no reutiliza la posición de otra consulta', async () => {
+    stubInvoke()
+    const { wrapper, router } = await mountAt('/library/artists?q=Jazz')
+    const el = scrollElement(wrapper, 'artists-scroll')
+    el.scrollTop = 1520
+    el.dispatchEvent(new Event('scroll'))
+    await flushPromises()
+
+    await router.push('/artist/42')
+    await flushPromises()
+
+    await router.push('/library/artists?q=Rock')
+    await flushPromises()
+    await flushPromises()
+
+    const other = scrollElement(wrapper, 'artists-scroll')
+    expect(other.scrollTop).toBe(0)
+
+    await router.push('/artist/43')
+    await flushPromises()
+
+    await router.push('/library/artists?q=Jazz')
+    await flushPromises()
+    await flushPromises()
+
+    const returned = scrollElement(wrapper, 'artists-scroll')
+    expect(returned.scrollTop).toBe(1520)
+  })
 })

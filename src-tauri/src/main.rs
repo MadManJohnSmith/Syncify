@@ -66,18 +66,21 @@ fn main() {
     // que `tauri-plugin-single-instance` reenvíe el foco y salga. En caso
     // contrario se comprueba la BD antes de crear la ventana y se retiene el
     // lock de instancia durante toda la vida del proceso.
-    let instance_lock = if let Some(db_path) = db::app_database_path() {
-        match db::check_database_before_window(&rt, &db_path) {
-            db::StartupDbCheck::Proceed(lock) => lock,
-            db::StartupDbCheck::SkippedAnotherInstanceRunning => None,
-            db::StartupDbCheck::ExitCancelled => std::process::exit(0),
-            db::StartupDbCheck::ExitFailed { path, reason } => {
-                db::show_recovery_error_dialog(&path, &reason);
-                std::process::exit(1);
-            }
+    let startup_check =
+        db::app_database_path().map(|db_path| db::check_database_before_window(&rt, &db_path));
+    #[cfg(target_os = "linux")]
+    let another_instance_running = matches!(
+        startup_check,
+        Some(db::StartupDbCheck::SkippedAnotherInstanceRunning)
+    );
+    let instance_lock = match startup_check {
+        None | Some(db::StartupDbCheck::SkippedAnotherInstanceRunning) => None,
+        Some(db::StartupDbCheck::Proceed(lock)) => lock,
+        Some(db::StartupDbCheck::ExitCancelled) => std::process::exit(0),
+        Some(db::StartupDbCheck::ExitFailed { path, reason }) => {
+            db::show_recovery_error_dialog(&path, &reason);
+            std::process::exit(1);
         }
-    } else {
-        None
     };
 
     // WK-02: completar la sonda antes de construir Tauri evita congelar una
@@ -156,7 +159,9 @@ fn main() {
     // Migraciones pendientes ANTES de crear la ventana de Tauri: `setup` las
     // corría con el hilo principal bloqueado y la ventana en negro.
     #[cfg(target_os = "linux")]
-    let premigration_report = migration_splash::run(&rt);
+    // #651: la segunda instancia sale en el setup de single-instance; no
+    // migra la BD que la primera tiene abierta.
+    let premigration_report = migration_splash::run(&rt, another_instance_running);
 
     // Create worker state (active by default for background queue execution)
     let worker_state = DownloadWorkerState::new(2); // 2 concurrent downloads
@@ -1319,6 +1324,7 @@ fn main() {
             commands::start_account_login,
             commands::cancel_account_login,
             commands::account_login_active,
+            commands::account_login_outcome,
             commands::get_tidal_login_link,
             commands::submit_tidal_login_redirect,
             // #449: reautenticar UNA cuenta desde su ficha (mismo webview).

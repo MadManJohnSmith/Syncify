@@ -272,6 +272,7 @@ where
     if reconciles_mirror
         && matches!(&phase, QobuzFavoritesOutcome::Completed)
         && arm.errors.is_empty()
+        && !arm.favorites_walk_short
     {
         match sweep.ids() {
             Some(present) => {
@@ -338,7 +339,12 @@ where
     // importados y huecos → partial; sin nada → error). Ni un error ni una
     // cancelación certifican una colección completa.
     let snapshot_state = if arm.errors.is_empty() && status != "cancelled" {
-        "complete"
+        // #688: un recorrido que acabó antes del total reportado no certifica.
+        if arm.favorites_walk_short {
+            "partial"
+        } else {
+            "complete"
+        }
     } else if arm.favorite_tracks_total > 0 {
         "partial"
     } else {

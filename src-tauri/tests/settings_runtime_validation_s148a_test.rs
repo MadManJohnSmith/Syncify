@@ -134,7 +134,9 @@ async fn setup_runtime_test_db(temp_dir: &TempDir) -> (SqlitePool, String) {
         .execute(&pool).await.unwrap();
     sqlx::query("INSERT OR IGNORE INTO services (id, name, supports_download, max_quality) VALUES (3, 'tidal', 1, 'hires')")
         .execute(&pool).await.unwrap();
-    sqlx::query("INSERT OR IGNORE INTO services (id, name, supports_download, max_quality) VALUES (4, 'deezer', 1, 'high')")
+    // La suite simula un proveedor lossy descargable: la semilla real deja
+    // Deezer sin descarga hasta que aterrice su adaptador (#665, migración 0138).
+    sqlx::query("INSERT INTO services (id, name, supports_download, max_quality) VALUES (4, 'deezer', 1, 'high') ON CONFLICT(name) DO UPDATE SET supports_download = 1")
         .execute(&pool).await.unwrap();
 
     // Accounts

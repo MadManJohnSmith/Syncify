@@ -509,6 +509,38 @@ async fn cinco_estados_de_descarga_en_la_fila_y_en_el_filtro() {
     assert_eq!(counts.downloaded, 3);
 }
 
+/// #656: un fichero descargado que no se puede verificar (directorio sin
+/// permiso, montaje caído con EIO, ruta inválida) no tumba la página. La
+/// ruta con un byte NUL da un error determinista de `metadata` que no es
+/// `NotFound`: la fila baja a `not_downloaded` y el resto de la página llega.
+#[tokio::test]
+async fn un_fichero_ilegible_no_tumba_la_pagina() {
+    let pool = seed_download_states().await;
+    sqlx::query("INSERT INTO downloads (track_id, file_path, file_format) VALUES (7, ?, 'FLAC')")
+        .bind("/syncify-656/unreadable\0path.flac")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let mut query = q();
+    query.limit = Some(50);
+    let result = query_library(&pool, query)
+        .await
+        .expect("un fichero ilegible no puede tumbar la página entera");
+    assert_eq!(result.tracks.len(), 7);
+    let idle = result.tracks.iter().find(|t| t.id == 7).unwrap();
+    assert_eq!(idle.download_status.as_deref(), Some("not_downloaded"));
+    let downloaded = result
+        .tracks
+        .iter()
+        .filter(|t| t.download_status.as_deref() == Some("downloaded"))
+        .count();
+    assert_eq!(
+        downloaded, 3,
+        "las descargas verificables siguen descargadas"
+    );
+}
+
 #[tokio::test]
 async fn filtro_de_calidad_por_bucket_de_la_descarga() {
     let pool = seed_download_states().await;

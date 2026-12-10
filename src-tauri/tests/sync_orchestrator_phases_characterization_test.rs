@@ -4,8 +4,9 @@
 //!
 //! Fija el comportamiento ACTUAL de:
 //!
-//! - paginación y cobertura: una página corta cierra el recorrido aunque el
-//!   total reportado diga que queda más;
+//! - paginación y cobertura: una página corta no cierra el recorrido si el
+//!   total reportado dice que queda más, y un recorrido que acaba antes del
+//!   total deja el snapshot `partial` (#654, #688);
 //! - idempotencia: reimportar la misma colección no duplica catálogo y la
 //!   segunda corrida cuenta lo ya presente como omitido;
 //! - errores: una página de error sin nada importado es un fallo duro
@@ -201,24 +202,23 @@ async fn run_favorites(pool: &SqlitePool, account_id: i64) -> Collector {
 
 // ── 1. paginación y cobertura ───────────────────────────────────────────────
 
-/// Una página corta es el fin del recorrido aunque `total` diga otra cosa: no
-/// se pide la página siguiente y el snapshot se certifica `complete` con 2 de
-/// 100. Fija el corte actual para que un cambio futuro no pase invisible.
-//
-// CARACTERIZACIÓN: posible bug, ver #688
-// El proveedor reporta 100 y solo se importan 2, pero la cobertura queda
-// `complete`: la página corta se toma como fin sin registrar hueco.
+/// Una página corta no es el fin del recorrido mientras el total reportado
+/// diga que queda más: se pide la siguiente en la longitud real. Si el
+/// proveedor acaba (página vacía) con 2 de 100, la cobertura queda `partial`,
+/// no `complete` (#688).
 #[tokio::test]
-async fn pagina_corta_cierra_el_recorrido_y_certifica_complete() {
+async fn pagina_corta_sigue_y_un_recorrido_incompleto_queda_partial() {
     let _env = ENV_LOCK.lock().await;
     let (base, requests) = spawn_mock(Arc::new(|target: &str| {
         if target.contains("favorite/getUserFavorites") {
+            let items = if target.contains("offset=0") {
+                vec![favorite_track(1), favorite_track(2)]
+            } else {
+                Vec::new()
+            };
             (
                 200,
-                serde_json::json!({
-                    "tracks": {"items": [favorite_track(1), favorite_track(2)], "total": 100}
-                })
-                .to_string(),
+                serde_json::json!({"tracks": {"items": items, "total": 100}}).to_string(),
             )
         } else {
             (200, serde_json::json!({"id": 12345}).to_string())
@@ -248,12 +248,13 @@ async fn pagina_corta_cierra_el_recorrido_y_certifica_complete() {
     assert_eq!(result, vec!["completed".to_string()]);
 
     let favorites = favorites_requests(&requests);
-    assert_eq!(favorites.len(), 1, "no se pide offset=50: {favorites:?}");
+    assert_eq!(favorites.len(), 2, "se pide offset=2: {favorites:?}");
+    assert!(favorites[1].contains("offset=2"), "{favorites:?}");
 
     assert_eq!(
         snapshot(&pool, account, "favorites").await,
-        Some((Some(100), 2, "complete".to_string())),
-        "2 importados de 100 reportados quedan certificados complete"
+        Some((Some(100), 2, "partial".to_string())),
+        "2 importados de 100 reportados no certifican la colección"
     );
 }
 
@@ -461,6 +462,59 @@ async fn pagina_500_tras_tres_intentos_termina_en_fallo_duro() {
         3,
         "retry_source_page hace tres intentos con el 500"
     );
+}
+
+/// #654: una corrida fallida (nada importado) no escribe `last_synced`: la
+/// cuenta no consta como sincronizada y el scheduler no pospone el reintento.
+#[tokio::test]
+async fn corrida_fallida_no_escribe_last_synced() {
+    let _env = ENV_LOCK.lock().await;
+    let (base, _requests) = spawn_mock(Arc::new(|target: &str| {
+        if target.contains("favorite/getUserFavorites") {
+            (500, serde_json::json!({"error": "boom"}).to_string())
+        } else {
+            (200, serde_json::json!({"id": 12345}).to_string())
+        }
+    }))
+    .await;
+    std::env::set_var(
+        syncify_tauri_lib::services::qobuz::QOBUZ_API_BASE_ENV,
+        &base,
+    );
+    let pool = migrated_pool().await;
+    let account = qobuz_account(
+        &pool,
+        &serde_json::json!({"user_auth_token": "qobuz_user_token_0123456789", "user_id": "12345"}),
+    )
+    .await;
+
+    let result = perform_sync_service_with_emitter(
+        &pool,
+        "qobuz",
+        Some(account),
+        Some(prefs_solo_favoritos()),
+        None::<&Collector>,
+    )
+    .await
+    .expect("un fallo de brazo con huecos cierra con Ok");
+    std::env::remove_var(syncify_tauri_lib::services::qobuz::QOBUZ_API_BASE_ENV);
+
+    assert_eq!(result.sync_outcome.as_deref(), Some("failed"));
+    let account_synced: Option<String> =
+        sqlx::query_scalar("SELECT last_synced FROM accounts WHERE id = ?")
+            .bind(account)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(account_synced, None, "una corrida fallida no es un sync");
+    let service_synced: Option<String> = sqlx::query_scalar(
+        "SELECT last_synced FROM service_sync_settings WHERE service_name = 'qobuz'",
+    )
+    .fetch_optional(&pool)
+    .await
+    .unwrap()
+    .flatten();
+    assert_eq!(service_synced, None);
 }
 
 // ── 5. alcance de la corrida ───────────────────────────────────────────────

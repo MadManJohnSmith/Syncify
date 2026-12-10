@@ -157,4 +157,24 @@ describe('Reconnecting an existing account (#94)', () => {
     expect(notice.text()).toContain('other Spotify accounts are unchanged')
     wrapper.unmount()
   })
+
+  it('explains that the login refreshed the existing account instead of duplicating it (#662)', async () => {
+    const state = { accounts: [ANA], statuses: connectedStatuses(), calls: [] as InvokeCall[] }
+    installBackend(state)
+    const wrapper = await mountAccounts()
+
+    await completeLogin(wrapper, {
+      account_id: ANA.id,
+      account_outcome: 'reconnected',
+      matched_by: 'email',
+    })
+
+    const notice = wrapper.find('[data-testid="login-resolution-notice"]')
+    expect(notice.attributes('data-outcome')).toBe('reconnected')
+    expect(notice.text()).toContain('was already connected')
+    expect(notice.text()).toContain('the same email')
+    expect(notice.text()).toContain('No duplicate was created')
+    expect(state.accounts).toHaveLength(1)
+    wrapper.unmount()
+  })
 })

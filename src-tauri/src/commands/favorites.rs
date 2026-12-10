@@ -996,7 +996,7 @@ pub async fn perform_push_favorite_sync(
                     .bind(track_id)
                     .fetch_one(db)
                     .await
-                    .unwrap_or(0);
+                    .map_err(|e| format!("Failed to count remaining likes: {}", e))?;
 
                     let remaining_favs: i64 = sqlx::query_scalar(
                         "SELECT COUNT(*) FROM favorites f JOIN track_sources ts ON ts.service_id = f.service_id AND ts.service_track_id = f.service_item_id WHERE ts.track_id = ? AND f.item_type = 'track'"
@@ -1004,7 +1004,7 @@ pub async fn perform_push_favorite_sync(
                     .bind(track_id)
                     .fetch_one(db)
                     .await
-                    .unwrap_or(0);
+                    .map_err(|e| format!("Failed to count remaining favorites: {}", e))?;
 
                     if remaining_likes == 0 && remaining_favs == 0 {
                         let _ = sqlx::query(
