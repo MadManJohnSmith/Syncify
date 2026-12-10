@@ -8,7 +8,27 @@
 use std::path::{Path, PathBuf};
 use tauri::Manager;
 
+/// En Linux, `audio_dir`/`download_dir` salen de `user-dirs.dirs`, que un
+/// runner sin escritorio no tiene: el test aporta el suyo.
+fn provide_xdg_user_dirs() {
+    #[cfg(target_os = "linux")]
+    {
+        static CONFIG: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+        CONFIG.get_or_init(|| {
+            let dir = tempfile::tempdir().expect("tempdir");
+            std::fs::write(
+                dir.path().join("user-dirs.dirs"),
+                "XDG_MUSIC_DIR=\"$HOME/Music\"\nXDG_DOWNLOAD_DIR=\"$HOME/Downloads\"\n",
+            )
+            .expect("write user-dirs.dirs");
+            std::env::set_var("XDG_CONFIG_HOME", dir.path());
+            dir
+        });
+    }
+}
+
 fn app_with_repo_asset_scope() -> tauri::App<tauri::test::MockRuntime> {
+    provide_xdg_user_dirs();
     let conf_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tauri.conf.json");
     let raw = std::fs::read_to_string(&conf_path).expect("read tauri.conf.json");
     let repo_config: tauri::Config = serde_json::from_str(&raw).expect("parse tauri.conf.json");
