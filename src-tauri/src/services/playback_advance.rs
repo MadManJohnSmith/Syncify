@@ -50,6 +50,11 @@ pub struct PlayerAdvancedPayload {
     /// dato para proyectar el estado sin adivinar (#133, P02).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous_entry_id: Option<String>,
+    /// Presente sólo cuando `repeat all` reconstruyó el ciclo: los pendientes
+    /// nuevos en el orden del agregado (sin la cabeza, que ya suena). Sin él
+    /// la UI no ve el ciclo y «a continuación» queda vacío (#644).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_entry_ids: Option<Vec<String>>,
 }
 
 /// Qué hacer cuando una pista llega a su final natural. Decisión PURA sobre la
@@ -165,6 +170,7 @@ struct DecidedAdvance {
     service_id: Option<i64>,
     service_track_id: Option<String>,
     previous_entry_id: Option<String>,
+    pending_entry_ids: Option<Vec<String>>,
 }
 
 impl DecidedAdvance {
@@ -175,6 +181,7 @@ impl DecidedAdvance {
             service_id: entry.service_id,
             service_track_id: entry.service_track_id,
             previous_entry_id,
+            pending_entry_ids: None,
         }
     }
 }
@@ -206,7 +213,17 @@ async fn apply_decision(
         } => {
             perform_rebuild_cycle(db, &order).await?;
             let entry = perform_set_current_entry(db, &head_entry_id).await?;
-            Ok(Some(DecidedAdvance::from_entry(entry, previous_entry_id)))
+            // La UI no ve el ciclo reconstruido: viaja en el evento (#644).
+            let pending = perform_get_playback_queue(db)
+                .await?
+                .pending
+                .into_iter()
+                .map(|entry| entry.entry_id)
+                .collect();
+            Ok(Some(DecidedAdvance {
+                pending_entry_ids: Some(pending),
+                ..DecidedAdvance::from_entry(entry, previous_entry_id)
+            }))
         }
     }
 }
@@ -260,6 +277,7 @@ async fn open_decided<R: tauri::Runtime>(
         service_track_id: decided.service_track_id,
         entry_id: decided.entry_id,
         previous_entry_id: decided.previous_entry_id,
+        pending_entry_ids: decided.pending_entry_ids,
     })
 }
 
@@ -344,6 +362,7 @@ pub async fn run_manual_previous<R: tauri::Runtime>(
         service_id: previous.service_id,
         service_track_id: previous.service_track_id,
         previous_entry_id: Some(current.entry_id),
+        pending_entry_ids: None,
     };
     open_decided(app, &snapshot, decided).await.map(Some)
 }
@@ -388,6 +407,7 @@ pub async fn run_gapless_advance<R: tauri::Runtime>(
         service_track_id: decided.service_track_id,
         entry_id: decided.entry_id,
         previous_entry_id: None,
+        pending_entry_ids: decided.pending_entry_ids,
     }))
 }
 

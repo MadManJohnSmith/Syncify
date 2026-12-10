@@ -28,7 +28,7 @@ use tauri::test::MockRuntime;
 use tauri::Manager;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-use super::{player_load_queue_entry, player_load_track, player_resume, player_seek};
+use super::{player_load_queue_entry, player_load_track, player_pause, player_resume, player_seek};
 use crate::services::playback_session::{
     guard_stream_frontier, load_path_into_core, load_stream_into_engine, lock_core,
     spawn_stall_refill, spawn_stream_download, FrontierOutcome, PlayerCore, PlayerLoadResult,
@@ -1061,6 +1061,49 @@ async fn guard_pauses_five_seconds_before_frontier_and_resumes_ten_after() {
             );
         }
     }
+}
+
+/// #644: una pausa manual durante el buffering es del usuario; la guarda de
+/// frontera no puede reanudar cuando la descarga avanza.
+#[tokio::test]
+async fn manual_pause_while_buffering_survives_the_frontier_resume() {
+    let bench = frontier_bench(true).await;
+    let app = &bench.app;
+
+    bench.clock.advance(Duration::from_secs_f64(7.0));
+    bench.guard();
+    assert_eq!(engine_state(app), EngineState::Paused);
+    assert!(bench.session.paused_for_buffer.load(Ordering::SeqCst));
+
+    player_pause(app.state::<PlayerState>(), app.state::<StreamCacheState>())
+        .expect("pausa manual");
+
+    bench.set_frontier(900);
+    bench.guard();
+    assert_eq!(engine_state(app), EngineState::Paused, "sigue pausado");
+    assert!(!bench.session.paused_for_buffer.load(Ordering::SeqCst));
+}
+
+/// #644: pausar con un seek aparcado no debe reanudar al servirlo.
+#[tokio::test]
+async fn manual_pause_with_parked_seek_does_not_resume_when_served() {
+    let bench = frontier_bench(true).await;
+    let app = &bench.app;
+    player_seek(
+        app.handle().clone(),
+        app.state::<PlayerState>(),
+        app.state::<StreamCacheState>(),
+        11.5,
+    )
+    .expect("seek aparcado");
+
+    player_pause(app.state::<PlayerState>(), app.state::<StreamCacheState>())
+        .expect("pausa manual");
+
+    bench.set_frontier(900);
+    bench.guard();
+    assert_eq!(engine_position(app), Duration::from_secs_f64(11.5));
+    assert_eq!(engine_state(app), EngineState::Paused, "no se reanuda sola");
 }
 
 // ---------------------------------------------------------------------------

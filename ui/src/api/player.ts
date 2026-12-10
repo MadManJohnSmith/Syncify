@@ -196,6 +196,7 @@ export function onPlayerAdvanced(cb: (advanced: PlayerAdvanced) => void): Promis
         service_track_id: string | null;
         entry_id: string;
         previous_entry_id?: string;
+        pending_entry_ids?: string[];
     }>(TauriEvents.PLAYER_ADVANCED, (event) => {
         cb({
             seq: event.payload.seq,
@@ -204,6 +205,7 @@ export function onPlayerAdvanced(cb: (advanced: PlayerAdvanced) => void): Promis
             serviceTrackId: event.payload.service_track_id,
             entryId: event.payload.entry_id,
             previousEntryId: event.payload.previous_entry_id,
+            pendingEntryIds: event.payload.pending_entry_ids,
         });
     });
 }

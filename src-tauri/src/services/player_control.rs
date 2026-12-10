@@ -194,7 +194,10 @@ async fn pause<R: Runtime>(app: &AppHandle<R>) -> Result<Option<PlayerAdvancedPa
     let Some(state) = app.try_state::<PlayerState>() else {
         return Ok(None);
     };
-    state.pause()?;
+    let Some(cache) = app.try_state::<StreamCacheState>() else {
+        return Ok(None);
+    };
+    state.pause(&cache)?;
     if let Some(position) = state.position() {
         persist_position(app, position.as_secs_f64()).await;
     }

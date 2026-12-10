@@ -631,7 +631,19 @@ async function syncFromBackendAdvance(advanced: PlayerAdvanced): Promise<void> {
     error.value = null;
     positionSec.value = 0;
     durationSec.value = 0;
-    if (advanced.previousEntryId) {
+    if (Array.isArray(advanced.pendingEntryIds)) {
+        // #644: `repeat all` reconstruyó el ciclo en el backend; historial y
+        // pendientes pasan a ser los del agregado.
+        const known = new Map([...history.value, ...(previous ? [previous] : []), ...queue.value]
+            .map(entry => [entry.entryId, entry]));
+        const pending = advanced.pendingEntryIds
+            .map(entryId => known.get(entryId))
+            .filter((entry): entry is PlaybackQueueEntry => Boolean(entry))
+            .map(entry => ({ ...entry }));
+        queue.value = pending;
+        baseOrder = pending.map(entry => entry.entryId);
+        history.value = [];
+    } else if (advanced.previousEntryId) {
         history.value = history.value.filter(entry => entry.entryId !== advanced.entryId);
         if (previous && previous.entryId !== advanced.entryId) {
             queue.value = [previous, ...queue.value.filter(e => e.entryId !== previous.entryId)];
@@ -1175,9 +1187,6 @@ async function previous(): Promise<void> {
             return;
         }
         error.value = null;
-        const outcome = await resolveAndPlay(entry, transition);
-        if (transition.aborted) return;
-        if (outcome !== 'played') return;
         // The track left behind returns to the front of the pending entries.
         if (currentEntry.value) {
             const back = currentEntry.value;
@@ -1186,9 +1195,16 @@ async function previous(): Promise<void> {
         }
         currentEntry.value = { ...entry, track: proj };
         // La pista que sonaba vuelve al frente de pendientes y la histórica pasa
-        // a actual: misma transición persistida que el `previous` de MPRIS.
-        persistQueueWrite('previous', () =>
-            playbackQueueReturnToPendingAndSetCurrentEntry(entry.entryId));
+        // a actual: misma transición persistida que el `previous` de MPRIS y,
+        // como allí, ANTES de cargar: la carga lanza el prefetch gapless, que
+        // lee los pendientes del agregado (#684).
+        try {
+            await playbackQueueReturnToPendingAndSetCurrentEntry(entry.entryId);
+        } catch (err) {
+            console.warn(`[player] persisting queue failed (previous): ${messageOf(err)}`);
+        }
+        if (transition.aborted) return;
+        await resolveAndPlay(entry, transition);
         return;
     }
     // No history: back to the start of the loaded track. With nothing loaded

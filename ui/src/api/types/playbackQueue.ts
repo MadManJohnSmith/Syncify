@@ -36,4 +36,6 @@ export interface PlayerAdvanced {
     serviceTrackId?: string | null;
     entryId: string;
     previousEntryId?: string;
+    /** Sólo cuando `repeat all` reconstruyó el ciclo: pendientes nuevos en orden (#644). */
+    pendingEntryIds?: string[];
 }

@@ -238,6 +238,60 @@ describe('usePlayer — cola, modos, next/previous y carreras (fase 1)', () => {
         expect(engine().playerSeek).toHaveBeenLastCalledWith(0);
     });
 
+    it('#644: el ciclo repeat-all reconstruido repuebla «a continuación» con los pendientes del evento', async () => {
+        resolveByTrackId();
+        const player = usePlayer();
+        player.cycleRepeat(); // off → all
+
+        await player.replaceQueueAndPlay([A, B, C]);
+        ended(); advanced(2, 'be-2'); await flushPromises();
+        ended(); advanced(3, 'be-3'); await flushPromises();
+        expect(player.upNext.value).toHaveLength(0);
+
+        // El backend reconstruyó el ciclo: suena A y B, C vuelven a pendientes.
+        ended();
+        advancedCb?.({ seq: ++seq, trackId: 1, entryId: 'be-1', pendingEntryIds: ['be-2', 'be-3'] });
+        await flushPromises();
+        expect(player.current.value?.id).toBe(1);
+        expect(player.upNext.value.map(t => t.id)).toEqual([2, 3]);
+        expect(player.history.value).toHaveLength(0);
+
+        // El siguiente avance consume la cabeza que la UI ya conoce.
+        ended(); advanced(2, 'be-2'); await flushPromises();
+        expect(player.upNext.value.map(t => t.id)).toEqual([3]);
+    });
+
+    it('#684: previous() persiste la transición antes de cargar la pista (el prefetch lee la cola nueva)', async () => {
+        resolveByTrackId();
+        const player = usePlayer();
+
+        await player.play(A);
+        await player.playNext(B);
+        await player.playNext(C);
+        ended(); advanced(2, 'be-2'); await flushPromises(); // history [A], current B, pendiente C
+
+        let confirm: (() => void) | null = null;
+        const baseImpl = mockInvoke().getMockImplementation();
+        mockInvoke().mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+            if (cmd === 'playback_queue_return_to_pending_and_set_current_entry') {
+                return new Promise(resolve => { confirm = () => resolve(null); });
+            }
+            return baseImpl ? baseImpl(cmd, args) : Promise.resolve(null);
+        });
+        const loadsBefore = resolveCalls().length;
+
+        player.previous();
+        await flushPromises();
+        expect(confirm).not.toBeNull();
+        expect(resolveCalls().length).toBe(loadsBefore);
+
+        confirm!();
+        await flushPromises();
+        expect(resolveCalls().slice(loadsBefore)).toEqual([1]);
+        expect(player.current.value?.id).toBe(1);
+        expect(player.upNext.value.map(t => t.id)).toEqual([2, 3]);
+    });
+
     it('previous() sin nada cargado no pide un seek al motor (lo rechazaría)', async () => {
         resolveByTrackId();
         const player = usePlayer();

@@ -770,9 +770,15 @@ impl PlayerState {
         }
     }
 
-    /// Pausa (no-op si no hay nada sonando).
-    pub fn pause(&self) -> Result<(), String> {
+    /// Pausa (no-op si no hay nada sonando). La pausa es del usuario aunque el
+    /// motor ya estuviera parado por buffering: la guarda de frontera no debe
+    /// reanudar ni al avanzar la descarga ni al servir un seek aparcado (#644).
+    pub fn pause(&self, cache: &StreamCacheState) -> Result<(), String> {
         let mut core = lock_core(self)?;
+        if let Some(session) = cache.for_seq(core.seq) {
+            session.paused_for_buffer.store(false, Ordering::SeqCst);
+            session.set_resume_after_seek(false);
+        }
         if let Some(engine) = core.engine.as_mut() {
             if matches!(engine.state(), EngineState::Playing) {
                 engine.pause();
@@ -803,6 +809,10 @@ impl PlayerState {
         }
         core.gapless_next = None;
         core.ended_reported = false;
+        // Sin pista no hay identidad que publicar en MPRIS ni escucha que
+        // acreditar (#644).
+        core.listen_target = None;
+        core.listen_session_id = None;
         core.dirty = true;
         Ok(())
     }
