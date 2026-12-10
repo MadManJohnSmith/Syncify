@@ -81,11 +81,24 @@ pub fn existing_db_path() -> Option<PathBuf> {
 
 /// Aplica lo pendiente con la ventana de aviso. Debe correr en el hilo
 /// principal, antes de construir Tauri.
-pub fn run(rt: &tokio::runtime::Runtime) -> PremigrationReport {
+pub fn run(rt: &tokio::runtime::Runtime, another_instance_running: bool) -> PremigrationReport {
     let Some(db_path) = existing_db_path() else {
         return PremigrationReport::NothingPending;
     };
-    run_for(rt, &db_path)
+    run_unless_another_instance(rt, &db_path, another_instance_running)
+}
+
+fn run_unless_another_instance(
+    rt: &tokio::runtime::Runtime,
+    db_path: &Path,
+    another_instance_running: bool,
+) -> PremigrationReport {
+    // #651: el migrador de SQLite no tiene lock; solo migra quien sostiene
+    // el lock de instancia.
+    if another_instance_running {
+        return PremigrationReport::NothingPending;
+    }
+    run_for(rt, db_path)
 }
 
 fn run_for(rt: &tokio::runtime::Runtime, db_path: &Path) -> PremigrationReport {
@@ -227,6 +240,43 @@ mod tests {
             PremigrationReport::NothingPending
         ));
         assert!(!path.exists());
+    }
+
+    /// #651: la segunda instancia sale sin tocar la BD; la que sostiene el
+    /// lock de instancia es la única que migra.
+    #[test]
+    fn a_second_instance_does_not_migrate_the_shared_database() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("syncify.db");
+        let migrations_table = |path: &Path| {
+            rt.block_on(async {
+                let options = sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(path)
+                    .create_if_missing(true);
+                let pool = sqlx::SqlitePool::connect_with(options).await.unwrap();
+                let count: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE name = '_sqlx_migrations'",
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                pool.close().await;
+                count
+            })
+        };
+        assert_eq!(migrations_table(&path), 0, "BD existente sin migrar");
+        assert!(rt.block_on(db::pending_migration_count(&path)).unwrap_or(0) > 0);
+
+        assert!(matches!(
+            run_unless_another_instance(&rt, &path, true),
+            PremigrationReport::NothingPending
+        ));
+        assert_eq!(
+            migrations_table(&path),
+            0,
+            "la segunda instancia no escribe en _sqlx_migrations"
+        );
     }
 
     #[test]
