@@ -3918,6 +3918,10 @@ pub(crate) struct SyncOutcome {
     pub(crate) reported_favorites: Option<i64>,
     pub(crate) reported_albums: Option<i64>,
     pub(crate) reported_playlists: Option<i64>,
+    /// #688: el proveedor dio por acabados los favoritos (página vacía) antes
+    /// del total que reporta. La colección no se certifica `complete` y el
+    /// barrido no demuestra bajas para el modo espejo.
+    pub(crate) favorites_walk_short: bool,
     pub(crate) album_expansion_metrics: crate::commands::types::AlbumSyncExpansionMetrics,
     pub(crate) errors: Vec<String>,
     pub(crate) warnings: Vec<String>,
@@ -7072,16 +7076,18 @@ where
                 arm.api_fetch_ms += t_api.elapsed().as_millis() as u64;
                 let page_total = page.reported_total.map(|t| t as u64);
                 arm.reported_favorites = page.reported_total;
-                record_account_import_count(
-                    db,
-                    account_id,
-                    "favorites",
-                    page.reported_total,
-                    arm.favorite_tracks_total as i64,
-                    "partial",
-                )
-                .await?;
                 if page.items.is_empty() {
+                    arm.favorites_walk_short =
+                        page.reported_total.is_some_and(|total| offset < total);
+                    record_account_import_count(
+                        db,
+                        account_id,
+                        "favorites",
+                        page.reported_total,
+                        arm.favorite_tracks_total as i64,
+                        "partial",
+                    )
+                    .await?;
                     break;
                 }
                 for item in &page.items {
@@ -7229,8 +7235,23 @@ where
                         arm.favorite_tracks_total,
                     ));
                 }
-                offset += limit;
-                if page.items.len() < limit as usize {
+                // #654: el snapshot de la página se escribe ya procesada, para
+                // que una cancelación en el límite no lo deje una página atrás.
+                record_account_import_count(
+                    db,
+                    account_id,
+                    "favorites",
+                    page.reported_total,
+                    arm.favorite_tracks_total as i64,
+                    "partial",
+                )
+                .await?;
+                // #654: se avanza por la longitud real; una página corta solo
+                // cierra el recorrido si el total reportado no dice que queda más.
+                offset += page.items.len() as i64;
+                let short_page = page.items.len() < limit as usize;
+                let more_reported = page.reported_total.is_some_and(|total| offset < total);
+                if short_page && !more_reported {
                     break;
                 }
             }
@@ -8818,21 +8839,6 @@ pub(crate) async fn perform_sync_service_with_emitter_inner<E: SyncProgressEmitt
         .await;
     }
 
-    let t_pers = std::time::Instant::now();
-    let _ = crate::db::write_or_log(
-        "perform_sync_service_with_emitter_inner",
-        sqlx::query("UPDATE accounts SET last_synced = CURRENT_TIMESTAMP WHERE id = ?")
-            .bind(account_id)
-            .execute(db),
-    )
-    .await;
-
-    let _ = crate::db::write_or_log("perform_sync_service_with_emitter_inner", sqlx::query(
-        "UPDATE service_sync_settings SET last_synced = CURRENT_TIMESTAMP WHERE service_name = ?",
-    )
-    .bind(&service_normalized)
-    .execute(db)).await;
-    arm.persistence_ms += t_pers.elapsed().as_millis() as u64;
 
     // Check partial failure: If albums were received/requested for sync but 0 tracks were found/persisted/existing due to arm.errors or empty expansions
     if arm.album_expansion_metrics.albums_received > 0
@@ -8862,6 +8868,25 @@ pub(crate) async fn perform_sync_service_with_emitter_inner<E: SyncProgressEmitt
     // trajo playlists quedaba «failed» con su snapshot «partial».
     let verdict = arm.verdict();
     let snapshot_state = verdict.snapshot_state();
+
+    // #654: una corrida fallida (nada importado) no consta como sincronizada.
+    if verdict != crate::sync::outcome::RunVerdict::Failed {
+        let t_pers = std::time::Instant::now();
+        let _ = crate::db::write_or_log(
+            "perform_sync_service_with_emitter_inner",
+            sqlx::query("UPDATE accounts SET last_synced = CURRENT_TIMESTAMP WHERE id = ?")
+                .bind(account_id)
+                .execute(db),
+        )
+        .await;
+
+        let _ = crate::db::write_or_log("perform_sync_service_with_emitter_inner", sqlx::query(
+            "UPDATE service_sync_settings SET last_synced = CURRENT_TIMESTAMP WHERE service_name = ?",
+        )
+        .bind(&service_normalized)
+        .execute(db)).await;
+        arm.persistence_ms += t_pers.elapsed().as_millis() as u64;
+    }
     for (collection, total, imported) in [
         (
             "favorites",
@@ -8872,13 +8897,21 @@ pub(crate) async fn perform_sync_service_with_emitter_inner<E: SyncProgressEmitt
         ("playlists", arm.reported_playlists, arm.playlists_total),
     ] {
         if total.is_some() && swept_collections.contains(&collection) {
+            let state = if collection == "favorites"
+                && snapshot_state == "complete"
+                && arm.favorites_walk_short
+            {
+                "partial"
+            } else {
+                snapshot_state
+            };
             record_account_import_count(
                 db,
                 account_id,
                 collection,
                 total,
                 imported as i64,
-                snapshot_state,
+                state,
             )
             .await?;
         }
@@ -10755,6 +10788,65 @@ mod sync_qobuz_favorites_phase_characterization {
         assert_eq!(source.offsets(), vec![0], "no se pide offset=2");
         assert_eq!(arm.favorite_tracks_total, 2, "lo importado se conserva");
         assert_eq!(arm.imported_tracks_total, 2);
+        assert!(arm.errors.is_empty());
+    }
+
+    /// #654: el snapshot de una página se escribe después de procesarla. Una
+    /// cancelación tras la primera página deja `imported_total` al día, no una
+    /// página por detrás.
+    #[tokio::test]
+    async fn cancelacion_tras_una_pagina_deja_el_snapshot_al_dia() {
+        let flag = Arc::new(AtomicBool::new(false));
+        let source = FakeSource::new(vec![Ok(page(&[1, 2], 10)), Ok(page(&[3, 4], 10))], 2)
+            .cancelling_after(0, flag.clone());
+        let (pool, account_id, service_id) = fixture().await;
+        let engine = crate::services::enrichment::EnrichmentEngine::with_db(pool.clone());
+        let mut arm = SyncOutcome::default();
+        let result = sync_qobuz_favorites_phase(
+            &pool,
+            "qobuz",
+            account_id,
+            service_id,
+            &source,
+            &prefs(),
+            None::<&PhaseEmitter>,
+            &engine,
+            &mut arm,
+            Some(flag.as_ref()),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(result, QobuzFavoritesOutcome::Cancelled);
+        assert_eq!(
+            snapshot(&pool, account_id).await,
+            Some((Some(10), 2, "partial".to_string())),
+            "el snapshot cuenta la página ya importada"
+        );
+    }
+
+    /// #654: una página corta a mitad de lista no es el fin si el total
+    /// reportado dice que queda más. Páginas de 50, 10 y 40 con total 100: se
+    /// avanza por la longitud real y se recorren las 100.
+    #[tokio::test]
+    async fn pagina_corta_a_mitad_de_lista_sigue_hasta_el_total_reportado() {
+        let first: Vec<i64> = (1..=50).collect();
+        let second: Vec<i64> = (51..=60).collect();
+        let third: Vec<i64> = (61..=100).collect();
+        let source = FakeSource::new(
+            vec![
+                Ok(page(&first, 100)),
+                Ok(page(&second, 100)),
+                Ok(page(&third, 100)),
+            ],
+            50,
+        );
+
+        let (result, arm, _emitter) = run(&source, None).await;
+
+        assert_eq!(result.unwrap(), QobuzFavoritesOutcome::Completed);
+        assert_eq!(source.offsets(), vec![0, 50, 60]);
+        assert_eq!(arm.favorite_tracks_total, 100);
         assert!(arm.errors.is_empty());
     }
 
