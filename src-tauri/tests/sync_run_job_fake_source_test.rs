@@ -244,8 +244,10 @@ async fn corrida_feliz_completa_con_cobertura_importada() {
     assert_eq!(result.imported_total, 3, "los 3 ítems importados");
     assert_eq!(result.error_count, 0);
 
-    // Recorrido: el job pidió exactamente las páginas del adaptador.
-    assert_eq!(source.offsets_seen(), vec![0, 1, 2]);
+    // Recorrido: el job pidió exactamente las páginas del adaptador. El cursor
+    // avanza por los ítems entregados, no por el tamaño declarado (#654): la
+    // primera página trae 2, así que la siguiente se pide en 2 y la vacía en 3.
+    assert_eq!(source.offsets_seen(), vec![0, 2, 3]);
 
     // La fila de la corrida quedó con estado y marcas de tiempo.
     let run = read_run(&pool, run_id).await;

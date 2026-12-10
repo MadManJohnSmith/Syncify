@@ -427,3 +427,74 @@ async fn partial_mirror_sweep_skips_reconciliation() {
             .collect();
     assert_eq!(tracked.len(), 2);
 }
+
+/// #688: el proveedor reporta más favoritos de los que entrega (la lista acaba
+/// en página vacía antes del total). Ese barrido no demuestra bajas: el modo
+/// espejo no concilia y el snapshot queda `partial`, no `complete`.
+#[tokio::test]
+async fn short_mirror_sweep_below_reported_total_skips_reconciliation() {
+    let pool = setup_test_db().await;
+    let (account_id, service_id) = seed_qobuz_account(&pool).await;
+    set_mirror_profile(&pool, account_id).await;
+
+    seed_local_favorite(
+        &pool,
+        account_id,
+        service_id,
+        42_002,
+        "Mirror Absent",
+        "QZSHORT000002",
+    )
+    .await;
+
+    let run_id = runs::insert_running_run(
+        &pool,
+        account_id,
+        service_id,
+        SyncScope::Favorites,
+        "mirror_quarantine",
+    )
+    .await
+    .expect("corrida creada");
+    let source = FakeLibrarySource::with_pages(vec![vec![favorite_track(
+        42_001,
+        "Mirror Present",
+        "QZSHORT000001",
+    )]])
+    .with_service_name("qobuz")
+    .with_reported_total(Some(5));
+    let meta = RunMeta {
+        run_id,
+        account_id,
+        service: "qobuz".to_string(),
+        scope: "favorites".to_string(),
+    };
+    let cancel = job::register_live_run(run_id);
+
+    job::run_favorites_job(
+        &pool,
+        &meta,
+        service_id,
+        &source,
+        &prefs_solo_favoritos(),
+        Some(&()),
+        &(),
+        cancel,
+    )
+    .await
+    .expect("barrido");
+
+    assert_eq!(
+        quarantine_rows(&pool).await,
+        0,
+        "un barrido por debajo del total reportado no marca"
+    );
+    let completeness: String = sqlx::query_scalar(
+        "SELECT completeness FROM account_import_counts WHERE account_id = ? AND collection = 'favorites'",
+    )
+    .bind(account_id)
+    .fetch_one(&pool)
+    .await
+    .expect("snapshot");
+    assert_eq!(completeness, "partial");
+}
