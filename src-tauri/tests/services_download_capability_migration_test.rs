@@ -40,8 +40,16 @@ async fn el_upgrade_a_0137_retira_la_descarga_de_deezer_y_soundcloud() {
         .expect("BD en memoria");
 
     apply_migrations(&pool, |version| version < NEW_VERSION).await;
-    assert_eq!(supports_download(&pool, "deezer").await, 1, "semilla previa");
-    assert_eq!(supports_download(&pool, "soundcloud").await, 1, "semilla previa");
+    assert_eq!(
+        supports_download(&pool, "deezer").await,
+        1,
+        "semilla previa"
+    );
+    assert_eq!(
+        supports_download(&pool, "soundcloud").await,
+        1,
+        "semilla previa"
+    );
 
     apply_migrations(&pool, |version| version >= NEW_VERSION).await;
 

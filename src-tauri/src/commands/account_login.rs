@@ -413,6 +413,26 @@ pub fn artifact_payload(service: &str, artifact: &Value) -> Result<Value, String
 static ATTEMPTS: LazyLock<Mutex<HashMap<String, AttemptRecord>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// Desenlaces terminales recientes por `profile_key` (#576): el evento de un
+/// intento que termina antes de que Cuentas escuche no se repite, así que su
+/// resultado queda aquí para [`account_login_outcome`]. Acotado: solo importan
+/// los intentos que la vista acaba de lanzar.
+static FINISHED_ATTEMPTS: LazyLock<Mutex<std::collections::VecDeque<(String, Value)>>> =
+    LazyLock::new(|| Mutex::new(std::collections::VecDeque::new()));
+const FINISHED_ATTEMPTS_KEPT: usize = 16;
+
+fn remember_outcome(profile_key: &str, outcome: &str, payload: &Value) {
+    if let Ok(mut finished) = FINISHED_ATTEMPTS.lock() {
+        if finished.len() >= FINISHED_ATTEMPTS_KEPT {
+            finished.pop_front();
+        }
+        finished.push_back((
+            profile_key.to_string(),
+            serde_json::json!({ "outcome": outcome, "payload": payload }),
+        ));
+    }
+}
+
 /// Intentos PKCE de Tidal en curso, por `profile_key`: el enlace de autorización
 /// y el canal por el que llega la redirección. La ventana de la app empuja ahí
 /// su navegación; [`submit_tidal_login_redirect`] empuja la dirección que el
@@ -679,30 +699,32 @@ async fn finalize_attempt(
 
     cleanup_profile_dir(&record.profile_dir);
 
-    if let Some(app) = super::get_global_app_handle() {
-        let mut payload = serde_json::json!({
-            "profile_key": profile_key,
-        });
-        if let Some(id) = account_id {
-            payload["account_id"] = Value::from(id);
-        }
-        if let Some(saved) = saved {
-            for key in ["account_outcome", "matched_by", "display_name"] {
-                if let Some(value) = saved.get(key).filter(|v| !v.is_null()) {
-                    payload[key] = value.clone();
-                }
+    let mut payload = serde_json::json!({
+        "profile_key": profile_key,
+    });
+    if let Some(id) = account_id {
+        payload["account_id"] = Value::from(id);
+    }
+    if let Some(saved) = saved {
+        for key in ["account_outcome", "matched_by", "display_name"] {
+            if let Some(value) = saved.get(key).filter(|v| !v.is_null()) {
+                payload[key] = value.clone();
             }
         }
-        if let Some(err) = error {
-            // Redactado por la misma regla que el resto del auth: el error puede
-            // citar la salida del puente y no debe llevar tokens.
-            payload["error"] = Value::String(crate::commands::auth::redact_auth_payload(err));
-        }
-        let event = match outcome {
-            AttemptOutcome::Completed => "account-login-completed",
-            AttemptOutcome::Cancelled => "account-login-cancelled",
-            AttemptOutcome::Failed => "account-login-failed",
-        };
+    }
+    if let Some(err) = error {
+        // Redactado por la misma regla que el resto del auth: el error puede
+        // citar la salida del puente y no debe llevar tokens.
+        payload["error"] = Value::String(crate::commands::auth::redact_auth_payload(err));
+    }
+    let (event, outcome_name) = match outcome {
+        AttemptOutcome::Completed => ("account-login-completed", "completed"),
+        AttemptOutcome::Cancelled => ("account-login-cancelled", "cancelled"),
+        AttemptOutcome::Failed => ("account-login-failed", "failed"),
+    };
+    // #576: antes del evento, para que quien no llegó a escucharlo lo consulte.
+    remember_outcome(profile_key, outcome_name, &payload);
+    if let Some(app) = super::get_global_app_handle() {
         let _ = app.emit(event, &payload);
     }
     true
@@ -1718,6 +1740,20 @@ pub fn account_login_active(profile_key: String) -> bool {
     attempt_is_registered(&profile_key)
 }
 
+/// Desenlace terminal de un intento ya cerrado (#576), o `None` si sigue vivo,
+/// nunca existió o salió de la ventana de [`FINISHED_ATTEMPTS_KEPT`]. La vista
+/// lo pide cuando `account_login_active` dice que el intento ya no está: así un
+/// fallo de arranque emitido antes de que escuchara no se pierde con su evento.
+#[tauri::command]
+pub fn account_login_outcome(profile_key: String) -> Option<Value> {
+    FINISHED_ATTEMPTS.lock().ok().and_then(|finished| {
+        finished
+            .iter()
+            .find(|(key, _)| *key == profile_key)
+            .map(|(_, outcome)| outcome.clone())
+    })
+}
+
 /// Cancela un intento de login: cierra la ventana, borra el perfil provisional
 /// y emite `account-login-cancelled`. Sin cuenta ni perfil a medias.
 #[tauri::command]
@@ -2125,6 +2161,40 @@ mod tests {
         assert!(
             claim_spotify_commit(None),
             "el camino histórico no reclama nada"
+        );
+    }
+
+    /// #576: un intento que falla al arrancar (p. ej. la ventana PKCE no se
+    /// crea) emite `account-login-failed` antes de que Cuentas escuche. El
+    /// desenlace queda consultable por `profile_key` con su motivo, en vez de
+    /// perderse con el evento.
+    #[tokio::test]
+    async fn un_fallo_de_arranque_queda_consultable_aunque_el_evento_se_pierda() {
+        let profile_key = format!("start-fail-{}", uuid::Uuid::new_v4().simple());
+        insert_attempt_for_test(&profile_key);
+        let _guard = AttemptRegistryGuard(profile_key.clone());
+        assert_eq!(
+            account_login_outcome(profile_key.clone()),
+            None,
+            "vivo: sin desenlace"
+        );
+
+        assert!(
+            finalize_attempt(
+                &profile_key,
+                AttemptOutcome::Failed,
+                None,
+                Some("Failed to create Spotify auth window"),
+            )
+            .await
+        );
+
+        let outcome = account_login_outcome(profile_key.clone()).expect("desenlace guardado");
+        assert_eq!(outcome["outcome"], "failed");
+        assert_eq!(outcome["payload"]["profile_key"], profile_key.as_str());
+        assert_eq!(
+            outcome["payload"]["error"],
+            "Failed to create Spotify auth window"
         );
     }
 

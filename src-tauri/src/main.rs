@@ -1319,6 +1319,7 @@ fn main() {
             commands::start_account_login,
             commands::cancel_account_login,
             commands::account_login_active,
+            commands::account_login_outcome,
             commands::get_tidal_login_link,
             commands::submit_tidal_login_redirect,
             // #449: reautenticar UNA cuenta desde su ficha (mismo webview).

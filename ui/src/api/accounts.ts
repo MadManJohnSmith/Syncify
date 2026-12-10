@@ -442,6 +442,22 @@ export async function isAccountLoginActive(profileKey: string): Promise<boolean>
     return invokeCommand<boolean>('account_login_active', { profileKey });
 }
 
+/** Terminal outcome the backend kept for a finished login attempt (#576). */
+export interface AccountLoginRecordedOutcome {
+    outcome: 'completed' | 'failed' | 'cancelled';
+    payload: Record<string, unknown>;
+}
+
+/**
+ * Outcome of an attempt that already finished, or `null` if it is still alive
+ * or unknown (#576). An attempt that fails while starting (the login window
+ * could not be created) emits `account-login-failed` before the view listens;
+ * the backend keeps that outcome so the reason is not lost with the event.
+ */
+export async function getAccountLoginOutcome(profileKey: string): Promise<AccountLoginRecordedOutcome | null> {
+    return invokeCommand<AccountLoginRecordedOutcome | null>('account_login_outcome', { profileKey });
+}
+
 /**
  * #546: authorization link of the running Tidal PKCE login, to open it in any
  * browser (another device works too).
@@ -744,6 +760,7 @@ export const accountsApi = {
     startAccountLogin,
     cancelAccountLogin,
     isAccountLoginActive,
+    getAccountLoginOutcome,
     getTidalLoginLink,
     submitTidalLoginRedirect,
     getSpotifyApiConfig,
