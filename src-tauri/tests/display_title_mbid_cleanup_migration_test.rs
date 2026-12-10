@@ -79,7 +79,11 @@ async fn el_upgrade_limpia_solo_el_display_title_derivado_del_mbid() {
 
     apply_migration(&pool, NEW_VERSION).await;
 
-    assert_eq!(display_title(&pool, 1).await, None, "MBID vigente como sufijo");
+    assert_eq!(
+        display_title(&pool, 1).await,
+        None,
+        "MBID vigente como sufijo"
+    );
     assert_eq!(display_title(&pool, 2).await, None, "con espacios en title");
     assert_eq!(display_title(&pool, 3).await, None, "centinela NOT_FOUND");
     assert_eq!(display_title(&pool, 4).await, None, "centinela MISMATCH");
