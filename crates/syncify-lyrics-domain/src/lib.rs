@@ -324,7 +324,9 @@ pub fn parse_lrc_line(line: &str) -> Option<LyricsLineDomain> {
 
     let mins: i64 = parts[0].parse().ok()?;
     let secs: f64 = parts[1].parse().ok()?;
-    let start_time_ms = mins * 60000 + (secs * 1000.0) as i64;
+    let start_time_ms = mins
+        .saturating_mul(60000)
+        .saturating_add((secs * 1000.0) as i64);
 
     // Strip internal word timestamps from `words` if present
     let clean_words = strip_lrc_timestamps(&words);
@@ -349,11 +351,17 @@ pub fn parse_time_str_to_ms(t: &str) -> Option<i64> {
     if parts.len() == 3 {
         let mins: i64 = parts[1].parse().ok()?;
         let secs: f64 = parts[2].parse().ok()?;
-        Some(mins * 60000 + (secs * 1000.0) as i64)
+        Some(
+            mins.saturating_mul(60000)
+                .saturating_add((secs * 1000.0) as i64),
+        )
     } else if parts.len() == 2 {
         let mins: i64 = parts[0].parse().ok()?;
         let secs: f64 = parts[1].parse().ok()?;
-        Some(mins * 60000 + (secs * 1000.0) as i64)
+        Some(
+            mins.saturating_mul(60000)
+                .saturating_add((secs * 1000.0) as i64),
+        )
     } else {
         None
     }
@@ -1344,6 +1352,25 @@ mod mutation_regressions {
         assert_eq!(parse_time_str_to_ms("bad"), None);
         assert_eq!(parse_time_str_to_ms("01:bad"), None);
         assert_eq!(parse_time_str_to_ms("01:23:bad"), None);
+    }
+
+    #[test]
+    fn parse_time_parsers_saturate_on_huge_minutes() {
+        // #701: minutos enormes desbordaban i64 (pánico con overflow checks en
+        // dev/test y vuelta silenciosa en release). El contrato es saturar.
+        let line = parse_lrc_line("[9223372036854775807:00.00]x").expect("line");
+        assert_eq!(line.start_time_ms, i64::MAX);
+        let line = parse_lrc_line("[153722867280912931:00.00]x").expect("line");
+        assert_eq!(line.start_time_ms, i64::MAX);
+
+        assert_eq!(
+            parse_time_str_to_ms("9223372036854775807:00.00"),
+            Some(i64::MAX)
+        );
+        assert_eq!(
+            parse_time_str_to_ms("00:9223372036854775807:00.00"),
+            Some(i64::MAX)
+        );
     }
 
     #[test]
