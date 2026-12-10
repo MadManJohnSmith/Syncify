@@ -221,7 +221,14 @@ const {
   },
 })
 
-const { restore: restoreScrollPosition } = useScrollMemory(containerRef, '/library/albums')
+const scrollMemoryKey = computed(
+  () => `/library/albums?${pageQueryKey(buildQuery(0))}`
+)
+const {
+  restore: restoreScrollPosition,
+  reapply: reapplyScrollPosition,
+} = useScrollMemory(containerRef, scrollMemoryKey)
+watch(totalVirtualHeight, () => reapplyScrollPosition())
 
 const isEmpty = computed(() => !loading.value && !error.value && albums.value.length === 0)
 
