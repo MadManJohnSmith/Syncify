@@ -4141,6 +4141,22 @@ mod tests {
         tag.vorbis_comments().and_then(|c| c.get(key).cloned())
     }
 
+    /// A genre made only of terms the genre fusion rejects (moods here) is not
+    /// lost: it is written as given, split on its separators.
+    #[test]
+    fn a_genre_the_fusion_rejects_entirely_is_kept_split() {
+        let temp_file = create_test_flac_file();
+        let meta = FlacMetadata {
+            genre: Some("Energetic; Fun".to_string()),
+            ..Default::default()
+        };
+        apply_flac_tags(&temp_file.path, &meta).unwrap();
+        assert_eq!(
+            vorbis_values(&temp_file.path, "GENRE"),
+            Some(vec!["Energetic".to_string(), "Fun".to_string()])
+        );
+    }
+
     /// Every non-blank text field lands under its Vorbis keys: titles lose the
     /// featured credit (which joins the artists), list fields are split and
     /// normalised by the genre fusion, and the rest is written verbatim.
@@ -4333,6 +4349,26 @@ mod tests {
         data
     }
 
+    /// An uncompressed 24-bit grey BMP: a format the header readers do not
+    /// parse, so a cover in it always goes through the ffmpeg conversion.
+    fn grey_bmp(width: u32, height: u32) -> Vec<u8> {
+        let pixels = (width * 3).div_ceil(4) * 4 * height;
+        let mut data = b"BM".to_vec();
+        data.extend_from_slice(&(54 + pixels).to_le_bytes());
+        data.extend_from_slice(&[0; 4]);
+        data.extend_from_slice(&54u32.to_le_bytes());
+        data.extend_from_slice(&40u32.to_le_bytes());
+        data.extend_from_slice(&width.to_le_bytes());
+        data.extend_from_slice(&height.to_le_bytes());
+        data.extend_from_slice(&1u16.to_le_bytes());
+        data.extend_from_slice(&24u16.to_le_bytes());
+        data.extend_from_slice(&[0; 4]); // BI_RGB
+        data.extend_from_slice(&pixels.to_le_bytes());
+        data.extend_from_slice(&[0; 16]); // resolution and palette counts
+        data.resize(54 + pixels as usize, 0x80);
+        data
+    }
+
     /// Adds a picture block of the given type, MIME type and declared size.
     fn seed_picture(
         path: &Path,
@@ -4451,6 +4487,18 @@ mod tests {
         assert!(prepare_flac_picture(b"definitely not an image").is_err());
     }
 
+    /// A converted cover keeps its size up to 1200 px: the 1000 and 800 px
+    /// passes only run while the JPEG is still above the embedding limit.
+    #[test]
+    fn a_converted_cover_is_scaled_down_only_while_it_is_too_big() {
+        let pic = prepare_flac_picture(&grey_bmp(1100, 40)).expect("ffmpeg converts a BMP");
+        assert_eq!(
+            (pic.mime_type.as_str(), pic.width, pic.height),
+            ("image/jpeg", 1100, 40)
+        );
+        assert!(pic.data.len() <= MAX_EMBEDDED_PICTURE_BYTES);
+    }
+
     /// Every WebP cover is re-encoded: a static one is embedded as a JPEG of the
     /// same size, never as `image/webp`.
     #[test]
@@ -4464,23 +4512,27 @@ mod tests {
     }
 
     /// D-03: the salvage route turns a decodable payload into a JPEG that fits
-    /// the embedding contract and keeps the real size.
+    /// the embedding contract and keeps the real size: below the limit there is
+    /// no second, smaller pass.
     #[test]
     fn salvage_returns_a_jpeg_with_the_real_dimensions() {
         let jpeg = salvage_cover_to_jpeg(&TINY_WEBP).expect("ffmpeg salvages a WebP");
         assert!(jpeg.starts_with(b"\xFF\xD8\xFF"));
         assert_eq!(extract_image_dimensions(&jpeg), (8, 6));
         assert!(jpeg.len() <= MAX_EMBEDDED_PICTURE_BYTES);
+
+        let wide_jpeg = convert_or_extract_to_jpeg(&grey_bmp(1100, 40), None, 85).unwrap();
+        let wide = salvage_cover_to_jpeg(&wide_jpeg).expect("ffmpeg salvages a JPEG");
+        assert_eq!(extract_image_dimensions(&wide), (1100, 40));
     }
 
     /// An existing WebP cover beats an incoming static JPEG up to the 1 MiB hard
     /// ceiling; past it the block counts as oversized and is replaced.
     #[test]
     fn an_existing_webp_cover_is_kept_up_to_the_hard_ceiling() {
-        for (existing_len, kept) in [
-            (HARD_CEILING_PICTURE_BYTES, true),
-            (HARD_CEILING_PICTURE_BYTES + 2, false),
-        ] {
+        // The ceiling is the documented 1 MiB, not whatever the constant says.
+        const ONE_MIB: usize = 1 << 20;
+        for (existing_len, kept) in [(ONE_MIB, true), (ONE_MIB + 2, false)] {
             let temp_file = create_test_flac_file();
             let existing = static_webp(32, 32, existing_len);
             seed_front_cover(&temp_file.path, &existing, (32, 32));
@@ -4710,10 +4762,9 @@ mod tests {
         let sizes: Vec<_> = tag.pictures().map(|p| (p.width, p.height)).collect();
         assert_eq!(sizes, [(32, 16)]);
 
-        assert_eq!(
-            sanitize_flac_pictures(path).unwrap(),
-            FlacPictureSanitizeReport::default()
-        );
+        let clean = sanitize_flac_pictures(path).unwrap();
+        assert_eq!(clean, FlacPictureSanitizeReport::default());
+        assert!(!clean.dropped_cover_art());
     }
 
     /// The verifier accepts what the writer wrote, whatever form the expected

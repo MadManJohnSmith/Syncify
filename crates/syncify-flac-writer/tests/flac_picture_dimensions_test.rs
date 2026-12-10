@@ -313,8 +313,8 @@ fn test_extract_dimensions_webp_chunk_layout() {
 fn test_extract_dimensions_jpeg_scan_rules() {
     let sof0 = create_synthetic_jpeg_sof0(640, 480);
     // (case, payload, expected size): the scan skips what carries no length
-    // (stray bytes, RSTn and TEM markers, empty segments) and a stream that
-    // ends mid-scan yields (0, 0) instead of a panic.
+    // (stray bytes, RSTn and TEM markers, empty segments), stops at the start
+    // of scan, and a stream that ends mid-scan yields (0, 0) instead of a panic.
     let cases = [
         (
             "stray byte before a marker",
@@ -330,6 +330,11 @@ fn test_extract_dimensions_jpeg_scan_rules() {
             "empty APP1 segment",
             after_soi(&sof0, &[0xFF, 0xE1, 0x00, 0x02]),
             (640, 480),
+        ),
+        (
+            "frame header after the start of scan",
+            after_soi(&sof0, &[0xFF, 0xDA, 0x00, 0x02]),
+            (0, 0),
         ),
         ("ends on stray bytes", vec![0xFF, 0xD8, 0x00, 0x00], (0, 0)),
         ("ends on fill bytes", vec![0xFF, 0xD8, 0xFF, 0xFF], (0, 0)),
