@@ -753,4 +753,97 @@ mod tests {
             assert!(box_iter(&bad).next().is_none(), "{bad:02x?}");
         }
     }
+
+    /// Corpus determinista y acotado: truncaciones de semillas válidas,
+    /// mutaciones estructurales y bytes aleatorios. Sin dependencia de fuzz.
+    fn hostile_byte_corpus(seeds: &[&[u8]]) -> Vec<Vec<u8>> {
+        let mut state = 0x5EED_1234_5678_9ABCu64;
+        let mut rng = move || {
+            let mut x = state;
+            x ^= x >> 12;
+            x ^= x << 25;
+            x ^= x >> 27;
+            state = x;
+            x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        };
+
+        let mut all: Vec<Vec<u8>> = Vec::new();
+        for seed in seeds {
+            all.extend((0..=seed.len()).map(|len| seed[..len].to_vec()));
+        }
+        for _ in 0..256 {
+            let seed = seeds[(rng() % seeds.len() as u64) as usize];
+            let mut data = seed.to_vec();
+            for _ in 0..=(rng() % 4) {
+                match rng() % 5 {
+                    0 if !data.is_empty() => {
+                        let at = (rng() as usize) % data.len();
+                        data.truncate(at);
+                    }
+                    1 if !data.is_empty() => {
+                        let at = (rng() as usize) % data.len();
+                        data[at] ^= 1u8 << (rng() % 8);
+                    }
+                    2 if !data.is_empty() => {
+                        let at = (rng() as usize) % data.len();
+                        data[at] = [0x00, 0x01, 0x7F, 0x80, 0xFF][(rng() % 5) as usize];
+                    }
+                    3 => {
+                        let at = (rng() as usize) % (data.len() + 1);
+                        data.insert(at, 0xFF);
+                    }
+                    _ => {
+                        let at = (rng() as usize) % (data.len() + 1);
+                        let tail = seeds[(rng() % seeds.len() as u64) as usize];
+                        data.truncate(at);
+                        data.extend_from_slice(tail);
+                    }
+                }
+                data.truncate(512);
+            }
+            all.push(data);
+        }
+        for _ in 0..64 {
+            let len = (rng() % 129) as usize;
+            all.push((0..len).map(|_| rng() as u8).collect());
+        }
+        all
+    }
+
+    #[test]
+    fn read_init_is_total_on_hostile_manifests() {
+        let seeds = [init_with(b"fLaC", true), init_with(b"enca", true)];
+        let seed_refs: Vec<&[u8]> = seeds.iter().map(Vec::as_slice).collect();
+        for bytes in hostile_byte_corpus(&seed_refs) {
+            match read_init(&bytes) {
+                Ok(info) => {
+                    assert!(info.sample_rate > 0, "STREAMINFO sin frecuencia");
+                    assert!((4..=32).contains(&info.bits_per_sample));
+                    assert!((1..=8).contains(&info.channels));
+                }
+                Err(err) => assert!(!err.to_string().is_empty()),
+            }
+        }
+    }
+
+    #[test]
+    fn read_flac_header_is_total_on_hostile_streams() {
+        let info = read_init(&init_with(b"fLaC", true)).unwrap();
+        let mut valid = Vec::new();
+        write_flac_header(&mut valid, &info).unwrap();
+        let seeds = [valid, b"fLaC".to_vec(), b"fLaC\x80\x00\x00\x22".to_vec()];
+        let seed_refs: Vec<&[u8]> = seeds.iter().map(Vec::as_slice).collect();
+
+        for bytes in hostile_byte_corpus(&seed_refs) {
+            let mut cursor = bytes.as_slice();
+            match read_flac_header(&mut cursor) {
+                Ok(info) => {
+                    assert!(info.sample_rate > 0);
+                    assert!((4..=32).contains(&info.bits_per_sample));
+                    assert!((1..=8).contains(&info.channels));
+                }
+                Err(err) => assert!(!err.to_string().is_empty()),
+            }
+        }
+    }
 }

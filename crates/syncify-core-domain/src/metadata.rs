@@ -2820,3 +2820,133 @@ mod issue_659_isrc_tests {
         }
     }
 }
+
+/// Robustez de la capa de metadatos ante UTF-8 externo arbitrario (nombres de
+/// proveedor, créditos, ISRC). No es un fuzzer abierto: un generador sembrado y
+/// acotado mantiene el barrido reproducible y barato.
+#[cfg(test)]
+mod hostile_input_tests {
+    use super::*;
+    use crate::hostile_input::strings;
+
+    const HOSTILE: &[&str] = &[
+        "",
+        " ",
+        "\0",
+        "\u{FFFD}",
+        "&",
+        "&;",
+        "&#x110000;",
+        "&#xD800;",
+        "&#x1F600;",
+        "&amp",
+        "Ã",
+        "Â",
+        "Ã©",
+        "İ",
+        "ı",
+        "𝄞",
+        "\u{10FFFF}",
+        "a\r\n-b",
+        "Guitar\r - ",
+        " - ",
+        ":",
+        ",",
+        "[]()",
+        "{}",
+        "{\"guitar\":\"Brian May\",\"main\":\"Freddie Mercury - Vocals, Piano\"}",
+        "USRC17607839",
+        "usrc17607839",
+        "134683067",
+        "日本語日本語",
+        "🇯🇵🇯🇵🇯🇵",
+        "a\u{200F}b\u{202E}c",
+        "\u{0301}\u{0301}\u{0301}",
+    ];
+
+    fn corpus() -> Vec<String> {
+        let mut all: Vec<String> = HOSTILE.iter().map(|s| (*s).to_string()).collect();
+        all.extend(strings(256, 40));
+        all
+    }
+
+    fn has_layout_control(text: &str) -> bool {
+        text.contains(['\r', '\n', '\t'])
+    }
+
+    #[test]
+    fn isrc_validation_only_accepts_twelve_ascii_chars() {
+        for candidate in corpus() {
+            if is_valid_isrc(&candidate) {
+                let trimmed = candidate.trim();
+                assert_eq!(trimmed.chars().count(), 12, "ISRC aceptado: {candidate:?}");
+                assert!(trimmed.is_ascii(), "ISRC no ASCII aceptado: {candidate:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn name_sanitizers_return_trimmed_control_free_text() {
+        for raw in corpus() {
+            let artist = sanitize_artist_name(&raw);
+            let album = sanitize_album_title(&raw);
+            let track = sanitize_track_title(&raw);
+            for out in [&artist, &album, &track] {
+                assert_eq!(
+                    out.trim(),
+                    out.as_str(),
+                    "salida sin recortar: {raw:?} -> {out:?}"
+                );
+                assert!(
+                    !has_layout_control(out),
+                    "control sin limpiar: {raw:?} -> {out:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn metadata_parsers_are_total_on_hostile_utf8() {
+        for raw in corpus() {
+            let _ = decode_html_entities(&raw);
+            let _ = clean_mojibake(&raw);
+            let _ = strip_artist_role_annotations(&raw);
+            let _ = extract_featured_artists(&raw);
+            let _ = clean_title_and_extract_featured(&raw);
+            let _ = classify_title(Some(&raw));
+            let _ = classify_artist(Some(&raw));
+            let _ = classify_album(Some(&raw));
+            let _ = normalize_compilation_artist_name(&raw, true);
+            let _ = normalize_compilation_artist_name(&raw, false);
+            let _ = strip_redundant_remaster(&raw, &raw);
+            let _ = title_matches(&raw, &raw);
+            let _ = artist_matches(&raw, &raw);
+            let _ = split_technical_role_and_name(&raw);
+            let _ = has_technical_role_prefix(&raw);
+
+            let (name, role) = parse_credit_role_and_name(&raw, "performer");
+            assert!(!has_layout_control(&name) && !has_layout_control(&role));
+
+            for (name, role) in parse_credits_string(&raw, "performer") {
+                assert!(!name.is_empty(), "crédito sin nombre: {raw:?}");
+                assert!(!has_layout_control(&name) && !has_layout_control(&role));
+            }
+        }
+    }
+
+    #[test]
+    fn ascii_case_insensitive_search_stays_on_char_boundaries() {
+        const NEEDLES: &[&str] = &["", "a", "[", "Guitar", " - ", "USRC", "zzz", ":"];
+        for haystack in corpus() {
+            for needle in NEEDLES {
+                if let Some(pos) = find_ascii_case_insensitive(&haystack, needle) {
+                    assert!(pos <= haystack.len(), "{haystack:?} / {needle:?}");
+                    assert!(
+                        haystack.is_char_boundary(pos),
+                        "índice fuera de frontera: {haystack:?} / {needle:?} -> {pos}"
+                    );
+                }
+            }
+        }
+    }
+}

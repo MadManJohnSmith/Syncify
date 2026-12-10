@@ -772,3 +772,243 @@ mod tests {
         assert_eq!(strip_lrc_timestamps(&boundary), "First line");
     }
 }
+
+/// Robustez del limpiador de cabeceras: el informe debe ser coherente con la
+/// entrada (índices válidos y crecientes, texto original) y no debe perder
+/// líneas que no declara haber quitado. Corpus acotado y sembrado.
+#[cfg(test)]
+mod hostile_input_tests {
+    use super::*;
+    use crate::hostile_input::strings;
+
+    const HOSTILE: &[&str] = &[
+        "",
+        "\n",
+        "\r\n",
+        "[ar:Artist]\n[00:01.00]Hola\n",
+        "[offset:100]\n[00:01.00]Hola",
+        "Title\n\n[00:01.00]Hola",
+        "Title\n[00:01.00]Hola",
+        "[ar:Artist]\r\n[00:01.00]Hola\r\n",
+        "\0\0\n[00:01.00]x",
+        "é𝄞\n[00:01.00]🎵",
+    ];
+
+    fn corpus() -> Vec<String> {
+        let mut all: Vec<String> = HOSTILE.iter().map(|s| (*s).to_string()).collect();
+        all.extend(strings(192, 80));
+        all
+    }
+
+    #[test]
+    fn report_is_consistent_with_the_input() {
+        for opts in [
+            HeaderCleanOptions::default(),
+            HeaderCleanOptions::aggressive(),
+            HeaderCleanOptions::disabled(),
+        ] {
+            for raw in corpus() {
+                let report = clean_lyrics_header(&raw, &opts);
+                let original: Vec<&str> = raw.lines().collect();
+
+                let mut previous = None;
+                for removed in &report.removed {
+                    assert!(
+                        removed.index < original.len(),
+                        "índice fuera del input: {removed:?} ({} líneas)",
+                        original.len()
+                    );
+                    assert_eq!(removed.text, original[removed.index], "texto no coincide");
+                    assert!(
+                        previous.is_none_or(|p| removed.index > p),
+                        "índices no crecientes en el informe"
+                    );
+                    previous = Some(removed.index);
+                }
+
+                if report.removed.is_empty() {
+                    assert_eq!(report.cleaned, raw, "sin cambios debe devolver la entrada");
+                } else {
+                    let dropped: Vec<usize> = report.removed.iter().map(|r| r.index).collect();
+                    let kept: Vec<&str> = original
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| !dropped.contains(i))
+                        .map(|(_, line)| *line)
+                        .collect();
+                    assert_eq!(
+                        report.cleaned.lines().collect::<Vec<_>>(),
+                        kept,
+                        "líneas perdidas o reordenadas para {raw:?}"
+                    );
+                }
+
+                assert_eq!(strip_lyrics_header_with(&raw, &opts), report.cleaned);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod mutation_regressions {
+    use super::*;
+
+    fn opts_default() -> HeaderCleanOptions {
+        HeaderCleanOptions::default()
+    }
+    #[test]
+    fn rule_ids_are_stable() {
+        assert_eq!(
+            HeaderLineReason::LrcIdTag("ar".into()).rule_id(),
+            "lrc_id_tag"
+        );
+        assert_eq!(
+            HeaderLineReason::CreditBoilerplate("x".into()).rule_id(),
+            "credit_boilerplate"
+        );
+        assert_eq!(
+            HeaderLineReason::CreditLabel("作词".into()).rule_id(),
+            "credit_label"
+        );
+        assert_eq!(
+            HeaderLineReason::HeaderSeparator.rule_id(),
+            "header_separator"
+        );
+        assert_eq!(HeaderLineReason::LeadingTitle.rule_id(), "leading_title");
+    }
+
+    #[test]
+    fn is_unchanged_tracks_whether_anything_was_removed() {
+        assert!(clean_lyrics_header("just lyrics", &opts_default()).is_unchanged());
+        assert!(!clean_lyrics_header("[ti:S]\nlyrics", &opts_default()).is_unchanged());
+    }
+
+    #[test]
+    fn credit_labels_require_a_separator_in_all_supported_forms() {
+        for input in [
+            "作词:Composer\nverso",
+            "作词：Composer\nverso",
+            "compositor=Composer\nverso",
+            "compositor＝Composer\nverso",
+        ] {
+            assert_eq!(strip_lyrics_header(input), "verso", "input: {input:?}");
+        }
+    }
+
+    #[test]
+    fn id_tag_key_parsing_is_strict() {
+        let tags = opts_default().lrc_id_tags;
+        assert_eq!(lrc_id_tag_key("[ar:Artist]", &tags), Some("ar".to_string()));
+        assert_eq!(
+            lrc_id_tag_key("  [AR:Artist]  ", &tags),
+            Some("ar".to_string())
+        );
+        assert_eq!(lrc_id_tag_key("[unknown:X]", &tags), None);
+        assert_eq!(lrc_id_tag_key("[ar]", &tags), None);
+        assert_eq!(lrc_id_tag_key("no brackets", &tags), None);
+    }
+
+    #[test]
+    fn configured_id_tag_key_with_a_dash_is_kept() {
+        // The key charset gate is independent of the configured tag list: a key
+        // containing `-` is not an LRC id tag and must survive even when the
+        // caller declares it in `lrc_id_tags`.
+        let opts = HeaderCleanOptions {
+            lrc_id_tags: vec!["a-b".to_string()],
+            ..HeaderCleanOptions::default()
+        };
+        let input = "[a-b:X]\nlyrics";
+        let report = clean_lyrics_header(input, &opts);
+        assert_eq!(report.cleaned, input);
+        assert!(report.removed.is_empty());
+    }
+
+    #[test]
+    fn aggressive_title_preamble_guards_by_shape() {
+        let title_120 = "a".repeat(120);
+        let title_121 = "a".repeat(121);
+        let words_12 = "one two three four five six seven eight nine ten eleven twelve";
+        let words_13 = "one two three four five six seven eight nine ten eleven twelve thirteen";
+        assert_eq!(
+            strip_lyrics_header_with(
+                &format!("{title_120}\n\nverse"),
+                &HeaderCleanOptions::aggressive()
+            ),
+            "verse"
+        );
+        for kept in [
+            format!("{title_121}\n\nverse"),
+            format!("{words_13}\n\nverse"),
+            "Title,\n\nverse".to_string(),
+            "- Dash title\n\nverse".to_string(),
+            "Title\nverse".to_string(),
+        ] {
+            assert_eq!(
+                strip_lyrics_header_with(&kept, &HeaderCleanOptions::aggressive()),
+                kept,
+                "kept: {kept:?}"
+            );
+        }
+        assert_eq!(
+            strip_lyrics_header_with(
+                &format!("{words_12}\n\nverse"),
+                &HeaderCleanOptions::aggressive()
+            ),
+            "verse"
+        );
+    }
+
+    #[test]
+    fn scan_window_boundaries() {
+        let input = "[ti:A]\n[ar:B]\nlyric";
+        let mut opts = opts_default();
+        opts.max_leading_lines = 1;
+        assert_eq!(strip_lyrics_header_with(input, &opts), "[ar:B]\nlyric");
+        opts.max_leading_lines = 0;
+        assert_eq!(strip_lyrics_header_with(input, &opts), input);
+        opts.max_leading_lines = 40;
+        assert_eq!(strip_lyrics_header_with(input, &opts), "lyric");
+    }
+
+    #[test]
+    fn title_preamble_only_applies_before_content() {
+        let input = "Header Title\n\nverse.\n\nLater\n\nmore";
+        let report = clean_lyrics_header(input, &HeaderCleanOptions::aggressive());
+        assert_eq!(report.cleaned, "verse.\n\nLater\n\nmore");
+        assert!(report.ambiguous.is_empty());
+    }
+
+    #[test]
+    fn trailing_newline_is_preserved_after_removal() {
+        assert_eq!(strip_lyrics_header("[ti:S]\nLyric\n"), "Lyric\n");
+        assert_eq!(strip_lyrics_header("[ti:S]\nLyric"), "Lyric");
+        assert_eq!(strip_lyrics_header("[ti:S]\n"), "");
+    }
+
+    #[test]
+    fn disabled_id_tag_rule_reports_the_kept_tag_as_ambiguous() {
+        let opts = HeaderCleanOptions {
+            remove_lrc_id_tags: false,
+            ..HeaderCleanOptions::default()
+        };
+        let report = clean_lyrics_header("[ti:Song]\nlyric", &opts);
+        assert_eq!(report.cleaned, "[ti:Song]\nlyric");
+        assert_eq!(report.ambiguous.len(), 1);
+        assert_eq!(report.ambiguous[0].rule_id, "id_tag_rule_disabled");
+        assert_eq!(report.ambiguous[0].text, "[ti:Song]");
+    }
+
+    #[test]
+    fn disabled_id_tag_rule_does_not_report_plain_lines_as_ambiguous() {
+        // With the rule off, only lines that actually look like id tags are
+        // reported; a non-tag line must not be flagged by the ambiguity probe.
+        let opts = HeaderCleanOptions {
+            remove_lrc_id_tags: false,
+            ..HeaderCleanOptions::default()
+        };
+        let report = clean_lyrics_header("just lyrics", &opts);
+        assert_eq!(report.cleaned, "just lyrics");
+        assert!(report.removed.is_empty());
+        assert!(report.ambiguous.is_empty());
+    }
+}
