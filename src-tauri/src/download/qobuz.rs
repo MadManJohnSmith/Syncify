@@ -666,6 +666,14 @@ impl QobuzDownloader {
                                 }
                             }
                         }
+                        // #689: sin esto el error final no daba causa. No
+                        // pisa un veredicto anterior (preview o HTTP).
+                        if last_error.is_empty() {
+                            last_error = format!(
+                                "HTTP 200 without a usable stream url (format_id={})",
+                                format_id
+                            );
+                        }
                     } else {
                         let error_body = resp.text().await.unwrap_or_default();
                         last_error = format!("HTTP {} - {}", status, error_body);
@@ -700,11 +708,7 @@ impl QobuzDownloader {
         let apis = Self::get_proxy_apis();
 
         for api in apis {
-            let url = if api.contains("trackId=") {
-                format!("{}{}&quality={}", api, track_id, format_id)
-            } else {
-                format!("{}{}&quality={}", api, track_id, format_id)
-            };
+            let url = format!("{}{}&quality={}", api, track_id, format_id);
 
             let result = self
                 .client
@@ -742,32 +746,35 @@ impl QobuzDownloader {
         user_auth_token: Option<&str>,
         allow_fallback: bool,
     ) -> Result<StreamResolution> {
+        // #689: un token en blanco es una cuenta desconectada, igual que `None`.
+        let user_auth_token = user_auth_token.filter(|token| !token.trim().is_empty());
         if let Some(token) = user_auth_token {
-            if !token.trim().is_empty() {
-                match self
-                    .get_official_download_url(track_id, quality, token, allow_fallback)
-                    .await
-                {
-                    Ok(res) => return Ok(res),
-                    Err(e) => {
-                        let err_str = e.to_string();
-                        // If token is expired (RequiresAuth / 401 / 403), fail fast so user can re-authenticate
-                        if err_str.contains("RequiresAuth")
-                            || err_str.contains("401")
-                            || err_str.contains("403")
-                        {
-                            return Err(e);
-                        }
-                        // A per-account preview is also a verdict about THIS
-                        // account, not about the track: skip the third-party
-                        // proxy (which can serve wrong payloads and mask the
-                        // problem) so the caller moves to a sibling account
-                        // whose official stream really is lossless.
-                        if err_str.starts_with("QobuzPreviewPayload:") {
-                            return Err(e);
-                        }
-                        warn!("[Qobuz] Official stream resolution failed: {}. Falling back to proxy...", e);
+            match self
+                .get_official_download_url(track_id, quality, token, allow_fallback)
+                .await
+            {
+                Ok(res) => return Ok(res),
+                Err(e) => {
+                    let err_str = e.to_string();
+                    // If token is expired (RequiresAuth / 401 / 403), fail fast so user can re-authenticate
+                    if err_str.contains("RequiresAuth")
+                        || err_str.contains("401")
+                        || err_str.contains("403")
+                    {
+                        return Err(e);
                     }
+                    // A per-account preview is also a verdict about THIS
+                    // account, not about the track: skip the third-party
+                    // proxy (which can serve wrong payloads and mask the
+                    // problem) so the caller moves to a sibling account
+                    // whose official stream really is lossless.
+                    if err_str.starts_with("QobuzPreviewPayload:") {
+                        return Err(e);
+                    }
+                    warn!(
+                        "[Qobuz] Official stream resolution failed: {}. Falling back to proxy...",
+                        e
+                    );
                 }
             }
         } else if !allow_fallback {
@@ -2998,22 +3005,11 @@ impl QobuzDownloader {
             phase_tracker.start_phase(DownloadPhase::Promotion);
             let ext = if is_flac { "flac" } else { "mp3" };
 
+            // #676: la misma lectura de ajustes que Tidal; la fila literal
+            // mandaba el default heredado `{AlbumArtist}/{Album}` a otra
+            // carpeta que la de Tidal y partía los álbumes.
             let template_config = if let Some(pool) = db_opt {
-                sqlx::query_as::<_, (String, String, String, Option<String>, i64)>(
-                "SELECT folder_template, file_template, artist_separator, replace_spaces_with, max_path_length FROM folder_settings WHERE id = 1"
-            )
-            .fetch_optional(pool)
-            .await
-            .ok()
-            .flatten()
-            .map(|(f_tpl, file_tpl, art_sep, r_sp, max_l)| FolderFileTemplateConfig {
-                folder_template: f_tpl,
-                file_template: file_tpl,
-                artist_separator: art_sep,
-                replace_spaces_with: r_sp,
-                max_path_length: max_l as usize,
-            })
-            .unwrap_or_default()
+                crate::services::tidal_pipeline::resolve_folder_template_config(pool).await
             } else {
                 FolderFileTemplateConfig::default()
             };
