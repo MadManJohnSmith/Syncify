@@ -15,6 +15,8 @@ export interface LyricWord {
   startSec: number;
   /** Exact text of the segment, including its trailing space when the source has one. */
   text: string;
+  /** End of this segment when the source states it (TTML); eLRC leaves it unknown. */
+  endSec?: number;
 }
 
 export interface ParsedLyricLine {
@@ -26,6 +28,8 @@ export interface ParsedLyricLine {
    * Empty for plain LRC (line timings only): explicit fallback to line highlight.
    */
   words: LyricWord[];
+  /** End of the line when the source states it (TTML); unknown for LRC. */
+  endSec?: number;
 }
 
 const TIMESTAMP_RE = /\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/g;

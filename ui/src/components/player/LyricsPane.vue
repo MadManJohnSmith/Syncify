@@ -1,0 +1,365 @@
+<template>
+  <div
+    class="lyrics-pane relative flex-1 min-h-0"
+    data-testid="lyrics-pane"
+    :data-reduced-motion="reducedMotion ? 'true' : 'false'"
+  >
+    <div
+      ref="scroller"
+      class="lyrics-scroll h-full overflow-y-auto"
+      data-testid="lyrics-scroll"
+      @wheel.passive="onUserGesture"
+      @touchmove.passive="onUserGesture"
+      @pointerdown="onPointerDown"
+      @keydown="onScrollKey"
+    >
+      <!-- Synchronized: lines (line/word/syllable) and instrumental breaks -->
+      <template v-if="isSynced">
+        <template v-for="(item, i) in items" :key="item.kind === 'line' ? `l${item.index}` : `b${item.startSec}`">
+          <div
+            v-if="item.kind === 'break'"
+            :ref="el => setItemRef(el, i)"
+            class="lyrics-break"
+            role="img"
+            aria-label="Instrumental break"
+            data-testid="lyrics-break"
+            :data-state="itemState(i, activeIndex)"
+            :style="{ '--lyric-opacity': lyricOpacity(itemDistance(i, activeIndex)) }"
+          >
+            <span
+              v-for="dot in 3"
+              :key="dot"
+              class="lyrics-break__dot"
+              :class="{ 'is-lit': i === activeIndex && breakProgress > (dot - 1) / 3 }"
+            ></span>
+          </div>
+
+          <div
+            v-else
+            :ref="el => setItemRef(el, i)"
+            role="button"
+            tabindex="0"
+            class="lyrics-line"
+            :class="{ 'lyrics-line--words': item.line.words.length > 0 }"
+            :data-testid="`lyric-line-${item.index}`"
+            :data-state="itemState(i, activeIndex)"
+            :aria-current="i === activeIndex ? 'true' : undefined"
+            :style="{ '--lyric-opacity': lyricOpacity(itemDistance(i, activeIndex)) }"
+            @click="emit('seek', item.line.timeSec)"
+            @keydown.enter.prevent="emit('seek', item.line.timeSec)"
+            @keydown.space.prevent="emit('seek', item.line.timeSec)"
+          >
+            <!-- Per-word/syllable fill (LY10, #181); no inline timings → line-level highlight -->
+            <p v-if="item.line.words.length === 0" class="lyrics-line__text">{{ item.line.text }}</p>
+            <p v-else class="lyrics-line__text">
+              <span
+                v-for="(word, wIdx) in item.line.words"
+                :key="wIdx"
+                :data-testid="`lyric-word-${item.index}-${wIdx}`"
+                :data-word-start="word.startSec"
+                :class="['karaoke-word', wordClass(i, item, wIdx)]"
+                :style="wordStyle(i, item, wIdx)"
+                @click.stop="emit('seek', word.startSec)"
+                >{{ word.text }}</span>
+            </p>
+          </div>
+        </template>
+      </template>
+
+      <!-- Plain text: stanzas, readable measure, no dump look -->
+      <article v-else class="lyrics-plain select-text" data-testid="lyrics-plain">
+        <p v-for="(stanza, sIdx) in stanzas" :key="sIdx" class="lyrics-plain__stanza" data-testid="lyrics-plain-stanza">
+          <span v-for="(text, lIdx) in stanza" :key="lIdx" class="lyrics-plain__line">{{ text }}</span>
+        </p>
+      </article>
+    </div>
+
+    <Transition name="lyrics-resume">
+      <button
+        v-if="isSynced && paused && activeIndex >= 0"
+        type="button"
+        class="lyrics-resume"
+        data-testid="lyrics-resume-scroll"
+        @click="resume"
+      >
+        <span class="material-symbols-outlined text-base" aria-hidden="true">my_location</span>
+        <span>Back to current line</span>
+      </button>
+    </Transition>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { useLyricsAutoScroll } from '../../composables/useLyricsAutoScroll'
+import { useReducedMotion } from '../../composables/useReducedMotion'
+import {
+  buildLyricsItems,
+  findActiveItemIndex,
+  findInstrumentalBreak,
+  itemDistance,
+  itemState,
+  lyricOpacity,
+  splitPlainStanzas,
+  wordFill,
+  wordState,
+  type LyricsDocument,
+  type LyricsLineItem,
+} from '../../utils/lyricsPresentation'
+
+const props = defineProps<{
+  lyricsDocument: LyricsDocument
+  positionSec: number
+}>()
+const emit = defineEmits<{ (e: 'seek', sec: number): void }>()
+
+const reducedMotion = useReducedMotion()
+const scroller = ref<HTMLElement | null>(null)
+const itemElements: Record<number, HTMLElement> = {}
+
+const isSynced = computed(() => props.lyricsDocument.lines.length > 0)
+const items = computed(() => buildLyricsItems(props.lyricsDocument.lines))
+const activeIndex = computed(() => findActiveItemIndex(items.value, props.positionSec))
+const breakProgress = computed(() => findInstrumentalBreak(items.value, props.positionSec)?.progress ?? 0)
+const stanzas = computed(() => splitPlainStanzas(props.lyricsDocument.plainText))
+
+function setItemRef(el: unknown, index: number) {
+  if (el && (el as HTMLElement).nodeType === 1) itemElements[index] = el as HTMLElement
+  else delete itemElements[index]
+}
+
+const { paused, follow, resume, notifyUserScroll } = useLyricsAutoScroll({
+  container: scroller,
+  reducedMotion,
+  target: () => (activeIndex.value >= 0 ? itemElements[activeIndex.value] ?? null : null),
+})
+
+function onUserGesture() {
+  if (isSynced.value) notifyUserScroll()
+}
+
+/** Only a press on the scroller itself (its scrollbar) is a scroll gesture; pressing a line is a seek. */
+function onPointerDown(event: PointerEvent) {
+  if (event.target === scroller.value) onUserGesture()
+}
+
+const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'])
+function onScrollKey(event: KeyboardEvent) {
+  if (SCROLL_KEYS.has(event.key)) onUserGesture()
+}
+
+watch(activeIndex, () => follow())
+
+// A different lyric (new track or a refreshed version) starts from the top.
+watch(() => props.lyricsDocument, () => {
+  if (scroller.value) scroller.value.scrollTop = 0
+  nextTick(follow)
+})
+
+onMounted(() => nextTick(follow))
+
+/** Class of a word inside the active line: sung, being sung (wipe), or pending. */
+function wordClass(itemIndex: number, item: LyricsLineItem, wordIdx: number): string {
+  if (itemIndex !== activeIndex.value) return ''
+  return `karaoke-word--${wordState(item.line.words, wordIdx, props.positionSec)}`
+}
+
+function wordStyle(itemIndex: number, item: LyricsLineItem, wordIdx: number): Record<string, string> | undefined {
+  if (itemIndex !== activeIndex.value) return undefined
+  if (wordState(item.line.words, wordIdx, props.positionSec) !== 'active') return undefined
+  const nextStart = items.value[itemIndex + 1]?.startSec ?? null
+  const percent = wordFill(item.line.words, wordIdx, props.positionSec, nextStart, reducedMotion.value)
+  return { '--word-fill': `${percent}%` }
+}
+</script>
+
+<style scoped>
+.lyrics-scroll {
+  /* Room above/below so the first and last lines can reach the centre. */
+  padding: 38vh 1rem;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 14%, #000 86%, transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 14%, #000 86%, transparent 100%);
+}
+
+.lyrics-line {
+  --lyric-opacity: 1;
+  margin: 0.15rem 0;
+  padding: 0.35em 0.6em;
+  border-radius: 0.7em;
+  cursor: pointer;
+  user-select: text;
+  text-align: left;
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: clamp(1.5rem, 1.05rem + 1.7vw, 2.6rem);
+  line-height: 1.22;
+  letter-spacing: -0.01em;
+  color: var(--text-1);
+  opacity: var(--lyric-opacity);
+  transform: scale(0.92);
+  transform-origin: left center;
+  transition: opacity 0.5s ease, transform 0.5s ease, color 0.4s ease;
+}
+
+.lyrics-line[data-state='active'] {
+  transform: scale(1);
+}
+
+.lyrics-line[data-state='active']:not(.lyrics-line--words) {
+  color: var(--accent);
+}
+
+.lyrics-line:hover {
+  opacity: max(var(--lyric-opacity), 0.72);
+}
+
+.lyrics-line:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.lyrics-line__text {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* LY10 (#181): karaoke wipe. Sung words keep the accent; the active word is
+   filled left-to-right with the sung share (`--word-fill`), and pending words
+   stay dim so the eye sees what is coming. */
+.karaoke-word {
+  white-space: pre-wrap;
+  cursor: pointer;
+  transition: color 0.15s ease;
+}
+
+.karaoke-word--sung {
+  color: var(--accent);
+}
+
+.karaoke-word--pending {
+  color: var(--text-3);
+}
+
+.karaoke-word--active {
+  background-image: linear-gradient(
+    90deg,
+    var(--accent) 0 var(--word-fill, 0%),
+    var(--text-3) var(--word-fill, 0%) 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* Instrumental break: three dots that light up with the break's progress. */
+.lyrics-break {
+  --lyric-opacity: 1;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  height: 3rem;
+  padding: 0 0.6em;
+  opacity: var(--lyric-opacity);
+  transition: opacity 0.5s ease;
+}
+
+.lyrics-break__dot {
+  width: 0.7rem;
+  height: 0.7rem;
+  border-radius: 999px;
+  background: var(--text-3);
+  transition: background-color 0.4s ease, transform 0.4s ease;
+}
+
+.lyrics-break__dot.is-lit {
+  background: var(--accent);
+}
+
+.lyrics-break[data-state='active'] .lyrics-break__dot {
+  animation: lyrics-breathe 1.8s ease-in-out infinite;
+}
+.lyrics-break[data-state='active'] .lyrics-break__dot:nth-child(2) { animation-delay: 0.25s; }
+.lyrics-break[data-state='active'] .lyrics-break__dot:nth-child(3) { animation-delay: 0.5s; }
+
+@keyframes lyrics-breathe {
+  0%, 100% { transform: scale(0.8); }
+  50% { transform: scale(1.2); }
+}
+
+/* Plain text: comfortable measure, stanza rhythm. */
+.lyrics-plain {
+  max-width: 36rem;
+  margin: 0 auto;
+  font-size: 1.25rem;
+  line-height: 1.9;
+  color: var(--text-1);
+}
+
+.lyrics-plain__stanza {
+  margin: 0 0 2rem;
+}
+
+.lyrics-plain__line {
+  display: block;
+}
+
+.lyrics-resume {
+  position: absolute;
+  left: 50%;
+  bottom: 1rem;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.45rem 0.9rem;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text-1);
+  font-size: 0.8rem;
+  font-weight: 600;
+  box-shadow: var(--shadow-pop);
+  cursor: pointer;
+}
+
+.lyrics-resume:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.lyrics-resume-enter-active,
+.lyrics-resume-leave-active {
+  transition: opacity 0.25s ease, transform 0.25s ease;
+}
+
+.lyrics-resume-enter-from,
+.lyrics-resume-leave-to {
+  opacity: 0;
+  transform: translate(-50%, 0.5rem);
+}
+
+/* prefers-reduced-motion: no transitions, no animations, no smooth scroll. */
+@media (prefers-reduced-motion: reduce) {
+  .lyrics-line,
+  .karaoke-word,
+  .lyrics-break,
+  .lyrics-break__dot,
+  .lyrics-resume-enter-active,
+  .lyrics-resume-leave-active {
+    transition: none !important;
+    animation: none !important;
+  }
+  .lyrics-line { transform: none; }
+}
+
+.lyrics-pane[data-reduced-motion='true'] .lyrics-line,
+.lyrics-pane[data-reduced-motion='true'] .karaoke-word,
+.lyrics-pane[data-reduced-motion='true'] .lyrics-break,
+.lyrics-pane[data-reduced-motion='true'] .lyrics-break__dot {
+  transition: none !important;
+  animation: none !important;
+}
+.lyrics-pane[data-reduced-motion='true'] .lyrics-line { transform: none; }
+</style>
