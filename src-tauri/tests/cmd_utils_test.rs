@@ -2,9 +2,8 @@ use std::ffi::OsStr;
 use std::path::Path;
 use std::time::Duration;
 use syncify_tauri_lib::cmd_utils::{
-    bundled_tool_candidates, create_python_std_command, find_program_in_path, find_scripts_dir,
-    is_executable_file, packaged_python_candidates, run_command_with_timeout, scripts_dir_from,
-    tool_candidates_from,
+    bundled_tool_candidates, create_python_std_command, find_scripts_dir, is_executable_file,
+    packaged_python_candidates, run_command_with_timeout, scripts_dir_from, tool_candidates_from,
 };
 
 #[test]
@@ -278,6 +277,9 @@ async fn test_run_command_with_timeout_terminates_cleanly() {
 #[cfg(unix)]
 #[test]
 fn find_program_in_path_returns_absolute_paths_and_ignores_relative_entries() {
+    // Solo Unix: fuera de él la importación quedaría sin uso y clippy falla.
+    use syncify_tauri_lib::cmd_utils::find_program_in_path;
+
     use std::os::unix::fs::PermissionsExt;
     let base = std::env::temp_dir().join(format!(
         "syncify_path_lookup_{}",
