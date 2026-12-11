@@ -108,6 +108,10 @@ pub fn album_title_key(title: &str) -> String {
         .enumerate()
         .filter_map(|(index, segment)| {
             let words = title_words(segment);
+            if index == 0 && words.is_empty() && !segment.trim().is_empty() {
+                // Un título de solo símbolos («÷») se compara tal cual.
+                return Some(segment.trim().to_lowercase());
+            }
             if words.is_empty() || (index > 0 && is_neutral_segment(&words)) {
                 None
             } else {

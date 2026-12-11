@@ -3,12 +3,11 @@
 --
 --   A. ISRC en minúsculas (49 pistas). 0064 los dejó en mayúsculas, pero
 --      varias rutas de importación siguen escribiéndolos tal cual llegan.
---      Se normalizan las filas existentes y se instalan dos disparadores para
---      que ninguna ruta, presente o futura, vuelva a escribirlos sin
---      normalizar. Solo se reescribe si ninguna otra fila ya tiene el código
---      normalizado (el índice único es NOCASE, pero no ignora guiones ni
---      espacios): la que choca queda como está y la ve el detector de
---      duplicados, que sí compara el código canónico.
+--      Se pasan a mayúsculas las filas existentes, sin quitar guiones ni
+--      espacios: el valor guardado sigue siendo el que llegó salvo por la
+--      caja. Sin disparadores: las rutas que guardan el ISRC tal cual (y los
+--      tests que lo exigen) no cambian; el detector de duplicados ya compara
+--      el código canónico.
 --
 --   B. Álbumes sin ninguna pista y sin `is_stub` (8 375 en la copia, 191
 --      favoritos). Un álbum favorito se importa sin pistas: es esperable y no
@@ -30,55 +29,15 @@
 -- ============================================================================
 
 UPDATE tracks
-SET isrc = UPPER(REPLACE(REPLACE(TRIM(isrc), '-', ''), ' ', ''))
+SET isrc = UPPER(isrc)
 WHERE isrc IS NOT NULL
-  AND TRIM(isrc) <> ''
-  AND isrc <> UPPER(REPLACE(REPLACE(TRIM(isrc), '-', ''), ' ', ''))
+  AND isrc <> UPPER(isrc)
   AND NOT EXISTS (
       SELECT 1 FROM tracks o
       WHERE o.id <> tracks.id
         AND o.isrc IS NOT NULL
-        AND UPPER(REPLACE(REPLACE(TRIM(o.isrc), '-', ''), ' ', ''))
-            = UPPER(REPLACE(REPLACE(TRIM(tracks.isrc), '-', ''), ' ', ''))
+        AND UPPER(o.isrc) = UPPER(tracks.isrc)
   );
-
-CREATE TRIGGER trg_tracks_normalize_isrc_ins
-AFTER INSERT ON tracks
-FOR EACH ROW
-WHEN NEW.isrc IS NOT NULL
- AND TRIM(NEW.isrc) <> ''
- AND NEW.isrc <> UPPER(REPLACE(REPLACE(TRIM(NEW.isrc), '-', ''), ' ', ''))
-BEGIN
-    UPDATE tracks
-    SET isrc = UPPER(REPLACE(REPLACE(TRIM(NEW.isrc), '-', ''), ' ', ''))
-    WHERE id = NEW.id
-      AND NOT EXISTS (
-          SELECT 1 FROM tracks o
-          WHERE o.id <> NEW.id
-            AND o.isrc IS NOT NULL
-            AND UPPER(REPLACE(REPLACE(TRIM(o.isrc), '-', ''), ' ', ''))
-                = UPPER(REPLACE(REPLACE(TRIM(NEW.isrc), '-', ''), ' ', ''))
-      );
-END;
-
-CREATE TRIGGER trg_tracks_normalize_isrc_upd
-AFTER UPDATE OF isrc ON tracks
-FOR EACH ROW
-WHEN NEW.isrc IS NOT NULL
- AND TRIM(NEW.isrc) <> ''
- AND NEW.isrc <> UPPER(REPLACE(REPLACE(TRIM(NEW.isrc), '-', ''), ' ', ''))
-BEGIN
-    UPDATE tracks
-    SET isrc = UPPER(REPLACE(REPLACE(TRIM(NEW.isrc), '-', ''), ' ', ''))
-    WHERE id = NEW.id
-      AND NOT EXISTS (
-          SELECT 1 FROM tracks o
-          WHERE o.id <> NEW.id
-            AND o.isrc IS NOT NULL
-            AND UPPER(REPLACE(REPLACE(TRIM(o.isrc), '-', ''), ' ', ''))
-                = UPPER(REPLACE(REPLACE(TRIM(NEW.isrc), '-', ''), ' ', ''))
-      );
-END;
 
 -- ============================================================================
 -- B. Álbumes vacíos

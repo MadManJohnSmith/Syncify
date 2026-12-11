@@ -566,36 +566,6 @@ async fn el_disparador_de_0151_no_inserta_la_variante_en_la_misma_pista_pero_si_
 }
 
 #[tokio::test]
-async fn el_isrc_se_guarda_en_mayusculas_y_nunca_choca_con_otra_fila() {
-    let pool = pool_through(None).await;
-    let band = artist(&pool, "Fixture Band").await;
-    let lower = track(&pool, "Lowercase", band, None, Some("ushm81513710")).await;
-    let dashed = track(&pool, "Dashed", band, None, Some("us-hm8-15-13711")).await;
-    let canonical: String = sqlx::query_scalar("SELECT isrc FROM tracks WHERE id = ?")
-        .bind(lower)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(canonical, "USHM81513710");
-    let canonical: String = sqlx::query_scalar("SELECT isrc FROM tracks WHERE id = ?")
-        .bind(dashed)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(canonical, "USHM81513711");
-
-    // Si el código normalizado ya lo tiene otra fila, la inserción no falla
-    // ni pisa nada: queda como llegó y el detector la ve.
-    let clash = track(&pool, "Clash", band, None, Some("US-HM8-15-13710")).await;
-    let stored: String = sqlx::query_scalar("SELECT isrc FROM tracks WHERE id = ?")
-        .bind(clash)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(stored, "US-HM8-15-13710");
-}
-
-#[tokio::test]
 async fn upgrade_a_0151_normaliza_isrc_y_marca_los_albumes_vacios_sin_borrar_favoritos() {
     let pool = pool_through(Some(150)).await;
     let band = artist(&pool, "Fixture Band").await;
