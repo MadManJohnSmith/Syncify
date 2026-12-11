@@ -168,9 +168,7 @@ pub async fn refine_plan_source(
     intent.locked_track_source_id =
         resolve_locked_track_source_id(db, track_id, Some(&service_name), Some(&service_track_id))
             .await;
-    if intent.locked_track_source_id.is_none() {
-        return None;
-    }
+    intent.locked_track_source_id?;
     match resolve_download_plan(db, &intent, &ResolutionExclusions::default()).await {
         Ok(refined) => {
             let lands_on_hit = refined.primary().is_some_and(|candidate| {
