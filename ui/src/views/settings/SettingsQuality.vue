@@ -58,6 +58,8 @@
       </div>
     </section>
 
+    <QualityPresetSection />
+
     <section class="space-y-4">
       <h3 class="text-lg font-semibold text-gray-900 dark:text-white pb-2 border-b border-gray-200 dark:border-border-dark">Quality Caps (Per Service)</h3>
       <p class="text-sm text-text-secondary">Set the maximum quality each streaming service may request. The delivered format is decided by the provider and the file itself, never by a preference the worker ignores.</p>
@@ -95,6 +97,8 @@
         </div>
       </div>
     </section>
+
+    <FallbackPolicySection />
   </div>
 </template>
 
@@ -102,6 +106,8 @@
 import { ref, onMounted } from 'vue'
 import { useRefreshOnReactivate } from '@/composables/useRefreshOnReactivate'
 import { useDownloadSettings } from '@/composables/useDownloadSettings'
+import QualityPresetSection from '@/components/settings/QualityPresetSection.vue'
+import FallbackPolicySection from '@/components/settings/FallbackPolicySection.vue'
 import {
   getGlobalMaxQuality,
   setGlobalMaxQuality,

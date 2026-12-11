@@ -33,6 +33,8 @@
 <section class="space-y-4">
       <h3 class="text-lg font-semibold text-gray-900 dark:text-white pb-2 border-b border-gray-200 dark:border-border-dark">Download Scheduling</h3>
 
+      <DownloadConcurrencySection />
+
       <div class="flex items-center justify-between gap-4 p-4 bg-gray-50 dark:bg-surface-highlight rounded-lg">
         <label for="rate-limit-delay" class="font-medium text-gray-900 dark:text-white">Delay between downloads (ms)</label>
         <input
@@ -123,6 +125,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRefreshOnReactivate } from '@/composables/useRefreshOnReactivate'
 import { useSyncSettings } from '@/composables/useSyncSettings'
+import DownloadConcurrencySection from '@/components/settings/DownloadConcurrencySection.vue'
 import { syncSchedulerApi } from '@/api/syncScheduler'
 import type {
   SyncSchedulerPauseCause,

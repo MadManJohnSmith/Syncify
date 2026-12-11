@@ -2390,7 +2390,8 @@ impl DownloadWorker {
         &self,
     ) -> Result<crate::download::progress::ArtifactPolicy, String> {
         let rows: Vec<(String, String)> = sqlx::query_as(
-            "SELECT key, value FROM settings WHERE key LIKE 'dl_generate_%' OR key = 'dl_embed_animated_cover'",
+            "SELECT key, value FROM settings WHERE key LIKE 'dl_generate_%' \
+             OR key IN ('dl_embed_animated_cover', 'dl_skip_lrc_when_embedded', 'dl_skip_cover_when_embedded')",
         )
         .fetch_all(&self.db)
         .await
@@ -2405,6 +2406,8 @@ impl DownloadWorker {
                 "dl_embed_animated_cover" => policy.embed_animated_cover = enabled,
                 "dl_generate_booklet" => policy.booklet = enabled,
                 "dl_generate_artist_sidecars" => policy.artist_sidecars = enabled,
+                "dl_skip_lrc_when_embedded" => policy.skip_lrc_when_lyrics_embedded = enabled,
+                "dl_skip_cover_when_embedded" => policy.skip_cover_when_embedded = enabled,
                 _ => {}
             }
         }
@@ -4491,6 +4494,25 @@ mod embed_preferences_tests {
         assert!(
             opted_in.embed_animated_cover,
             "#623: dl_embed_animated_cover=true must reach ArtifactPolicy"
+        );
+
+        // #760: los dos ajustes de «no duplicar lo incrustado» son opt-in y
+        // llegan a la política persistidos.
+        assert!(
+            !defaults.skip_lrc_when_lyrics_embedded && !defaults.skip_cover_when_embedded,
+            "#760: skipping redundant sidecars is opt-in"
+        );
+        for key in ["dl_skip_lrc_when_embedded", "dl_skip_cover_when_embedded"] {
+            sqlx::query("INSERT INTO settings (key, value) VALUES (?, 'true')")
+                .bind(key)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let skipping = worker.resolve_artifact_policy().await.unwrap();
+        assert!(
+            skipping.skip_lrc_when_lyrics_embedded && skipping.skip_cover_when_embedded,
+            "#760: the persisted flags must reach ArtifactPolicy"
         );
     }
 

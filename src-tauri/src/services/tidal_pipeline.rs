@@ -1955,6 +1955,10 @@ where
     #[allow(unused_assignments)]
     let mut tagging_result_str = "None".to_string();
     let mut staged_lrc_info: Option<(String, String, String, bool)> = None;
+    // #760: lo que la verificación de etiquetas confirmó incrustado en el
+    // audio; decide si el .lrc y cover.jpg aparte sobran.
+    let mut lyrics_embedded_in_tags = false;
+    let mut cover_embedded_in_tags = false;
 
     let track_total = track
         .album
@@ -2460,6 +2464,8 @@ where
                     mismatches = ?verified.mismatches,
                     "[Pipeline §6] FLAC tagging completed and verified once"
                 );
+                lyrics_embedded_in_tags = verified.synced_lyrics_present;
+                cover_embedded_in_tags = verified.cover_present;
 
                 // If plain lyrics resolved (no LRC timestamp), embed UNSYNCEDLYRICS & SYNCIFY_LYRICS_SOURCE
                 if let Some(ref res) = resolved_lyrics_res {
@@ -2909,6 +2915,10 @@ where
                     lyrics = report.lyrics_present,
                     "[Pipeline §6d] ✓ Real MP4/M4A tags written and verified successfully"
                 );
+                // #760: solo la portada. El M4A incrusta la letra sin tiempos
+                // (`unsynced_lyrics`), así que su .lrc sigue siendo la única
+                // copia sincronizada en disco y nunca se omite.
+                cover_embedded_in_tags = report.cover_present;
             }
             Err(e) => {
                 if let Err(clean_err) = tokio::fs::remove_dir_all(&temp_staging_dir).await {
@@ -3093,6 +3103,9 @@ where
 
     // 8. Move audio file and sidecars from staging to library — BEFORE database persistence
     phase_tracker.start_phase(DownloadPhase::Promotion);
+    let artifact_policy = request
+        .artifact_policy
+        .without_embedded_duplicates(lyrics_embedded_in_tags, cover_embedded_in_tags);
     on_prog_arc(
         PipelineProgressEvent::new(target, "tidal", PipelineStepStatus::StagingCompleted)
             .with_resolved_track(resolved_info.clone())
@@ -3160,7 +3173,7 @@ where
                 if entry_path.is_file() {
                     let file_name = entry.file_name();
                     let file_name_str = file_name.to_string_lossy();
-                    if !request.artifact_policy.permits_sidecar(&file_name_str) {
+                    if !artifact_policy.permits_sidecar(&file_name_str) {
                         continue;
                     }
                     if file_name_str.ends_with(".lrc") {
@@ -3321,7 +3334,7 @@ where
         .map(|e| e.eq_ignore_ascii_case("flac"))
         .unwrap_or(false)
     {
-        if request.artifact_policy.cover_art {
+        if artifact_policy.cover_art {
             if let Ok(repaired) =
                 crate::services::flac_picture::ensure_flac_sidecars_intact(&final_path, &target_dir)
             {
@@ -3330,7 +3343,7 @@ where
                 }
             }
         }
-    } else if request.artifact_policy.cover_art
+    } else if artifact_policy.cover_art
         && final_path
             .extension()
             .and_then(|e| e.to_str())
@@ -3844,7 +3857,12 @@ where
             debug!(path = %final_lrc_path.display(), "[Pipeline §9] Sidecar removed: deletion mark standing (LY-12b)");
         }
     }
-    if !lyrics_persist_blocked && !final_lrc_path.exists() {
+    // #760: con el ajuste activo y la letra ya incrustada, el .lrc aparte no
+    // se materializa; la letra se sigue persistiendo en BD desde el staging.
+    let lrc_skipped_as_embedded = request
+        .artifact_policy
+        .lrc_redundant(lyrics_embedded_in_tags);
+    if !lyrics_persist_blocked && !lrc_skipped_as_embedded && !final_lrc_path.exists() {
         if let Some((ref c, _, _, _)) = staged_lrc_info {
             if !c.trim().is_empty() {
                 if let Err(w_err) = tokio::fs::write(&final_lrc_path, c).await {
@@ -3855,7 +3873,9 @@ where
             }
         }
     }
-    if !lyrics_persist_blocked && final_lrc_path.exists() {
+    if !lyrics_persist_blocked
+        && (final_lrc_path.exists() || (lrc_skipped_as_embedded && staged_lrc_info.is_some()))
+    {
         let (content, sync_level, source, embedded) =
             if let Some((c, s, prov, emb)) = staged_lrc_info {
                 (c, s, prov, emb)

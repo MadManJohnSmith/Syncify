@@ -8,10 +8,11 @@
     role="switch"
     :aria-checked="checked"
     :aria-label="accessibleName"
+    :aria-describedby="tooltip ? tooltipId : undefined"
     :disabled="disabled"
     :data-testid="testId"
     :class="[
-      'w-full flex items-center justify-between py-1 text-left rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-1 dark:focus-visible:ring-offset-surface-dark',
+      'group/toggle w-full flex items-center justify-between py-1 text-left rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-1 dark:focus-visible:ring-offset-surface-dark',
       disabled ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
     ]"
     @click="!disabled && $emit('click')"
@@ -22,14 +23,14 @@
         <span
           v-if="tooltip"
           class="relative group/toggle-tip inline-flex items-center pointer-events-auto"
-          :title="tooltip"
         >
           <span
             class="inline-flex items-center justify-center w-4 h-4 rounded-full bg-gray-200 dark:bg-surface-highlight text-gray-600 dark:text-gray-300 group-hover/toggle-tip:bg-primary/20 group-hover/toggle-tip:text-primary text-[10px] font-bold cursor-help transition-colors"
           >?</span>
           <span
+            :id="tooltipId"
             role="tooltip"
-            class="absolute left-1/2 -translate-x-1/2 bottom-full mb-1.5 hidden group-hover/toggle-tip:block z-40 w-64 p-2 text-xs font-normal normal-case text-white bg-gray-900 dark:bg-gray-800 rounded-lg shadow-xl pointer-events-none"
+            class="absolute left-1/2 -translate-x-1/2 bottom-full mb-1.5 hidden group-hover/toggle-tip:block group-focus-visible/toggle:block z-40 w-64 p-2 text-xs font-normal normal-case text-white bg-gray-900 dark:bg-gray-800 rounded-lg shadow-xl pointer-events-none"
           >
             {{ tooltip }}
           </span>
@@ -58,6 +59,7 @@
 </template>
 <script setup lang="ts">
 import { computed } from 'vue'
+import { nextTooltipId } from './tooltipId'
 
 const props = withDefaults(
   defineProps<{
@@ -77,6 +79,8 @@ const props = withDefaults(
 )
 
 defineEmits(['click'])
+
+const tooltipId = nextTooltipId('toggle-tip')
 
 // The visual switch carries no text of its own, so the whole row is folded into
 // the accessible name; otherwise a screen reader announces only "switch".

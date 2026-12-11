@@ -935,3 +935,52 @@ escribiendo por pista hasta tener su caracterización.
 | ID | Fichero | Superficie | Qué se hizo | Por qué | Riesgo | Estado |
 |---|---|---|---|---|---|---|
 | SY-82 | `src-tauri/migrations/0132_sync_scale_indexes.sql` (nueva), `src-tauri/src/sync/batch.rs` (nuevo), `src-tauri/src/sync/mod.rs`, `src-tauri/src/commands/service.rs`, `src-tauri/src/services/sync_quarantine_tests.rs`, `src-tauri/tests/qobuz_playlist_arm_characterization_test.rs` (nuevo), `src-tauri/tests/sync_scale_load_test.rs` (nuevo) | Índices `idx_library_memberships_collection_track` y `idx_sync_run_errors_run`; `RunTrackMemo` y `PlaylistMembershipBatch` (`sync/batch.rs`); fase 4 (playlists) de `sync_qobuz_arm` | La marca de hueco y el listado de biblioteca buscan la pertenencia por (colección, pista) con índice puntual, y la poda de corridas localiza sus errores por índice. En la fase de playlists de Qobuz cada pista distinta pasa una vez por el motor de enriquecimiento por corrida (memo por entrada idéntica) y las pertenencias (`playlist_tracks`, `library_memberships`, `tracks.library_added_at`) se escriben por lote con `json_each`, en transacciones de 500 filas como máximo que ceden el turno entre lotes. Un lote fallido entra en los huecos de la corrida. | Con 30.000 pistas y 192.000 pertenencias, la escritura por pista eran ~3 sentencias por aparición y el motor se repetía en cada playlist que compartía la pista; los listados recorrían todas las pertenencias de la playlist por fila. | Bajo: la migración solo crea índices. El lote conserva `INSERT OR IGNORE`, el orden de llegada y el materializado; la caracterización previa (pistas repetidas dentro y entre playlists, segunda corrida idempotente) pasa igual antes y después. Tests: planes con `EXPLAIN QUERY PLAN` y upgrade desde 0131 con datos (`sync_quarantine_tests.rs`), memo (`sync/batch.rs`), carga de 30k/192k con recuentos de motor y sentencias, lectura de la UI durante los lotes y progreso + cancelación desde la UI durante una corrida real (`sync_scale_load_test.rs`). El tiempo se informa siempre y solo es puerta con `SYNCIFY_SCALE_BUDGET_MS`. | aplicado (brazo Qobuz; resto de brazos pendiente) |
+
+## Ajustes: auditoría de pestañas y defaults de fábrica (#751, #754–#760, 2026-12-11)
+
+Migración reservada: `0139` (siguiente libre tras `0138_services_download_without_adapter.sql`;
+ninguna aplicada se edita). Pre-registro de los dos ajustes nuevos de #760
+(`dl_skip_lrc_when_embedded`, `dl_skip_cover_when_embedded`) y resultado de la
+auditoría de #759 contra el código de producción.
+
+| ID | Fichero | Superficie | Qué se hizo | Por qué | Riesgo | Estado |
+|---|---|---|---|---|---|---|
+| AJ-756 | `src-tauri/migrations/0139_service_defaults_priority_and_quality.sql` (nueva), `src-tauri/src/settings_defaults.rs`, `src-tauri/tests/service_defaults_0139_migration_test.rs` (nuevo) | `service_preferences.priority` | Orden de fábrica Qobuz 1, Tidal 2, Spotify 3, Deezer 4, SoundCloud 5. El upgrade reordena solo si los cinco servicios siguen exactamente en el orden de fábrica anterior (Spotify 1, Qobuz 2, Tidal 3, Deezer 4, SoundCloud 5); un orden parcialmente tocado es una elección del usuario y no se mueve. | La prioridad de descarga arranca por los proveedores con adaptador real. | Bajo: una sola fila de decisión; test de upgrade con el esquema previo, con orden intacto y con orden cambiado. | aplicado |
+| AJ-757 | `src-tauri/migrations/0139_service_defaults_priority_and_quality.sql`, `src-tauri/src/settings_defaults.rs` | `quality_preferences.max_quality` | Techo de fábrica `inherit` («Inherit Global Ceiling») en los cinco servicios. El upgrade pone `inherit` fila a fila solo donde el techo seguía en su valor de fábrica anterior (Spotify `high`, Qobuz `hires`, Tidal `master`, Deezer `lossless`, SoundCloud `lossy`). | El techo global manda por defecto; el techo por servicio es una decisión explícita. El backend ya trataba `inherit` como «sin techo propio». | Bajo: un techo igual al de fábrica anterior es indistinguible de uno nunca tocado; se acepta. `tests/settings_reset_defaults_test.rs` sigue exigiendo recién migrada == tras reset. | aplicado |
+| AJ-760a | `src-tauri/src/download/progress.rs` (`ArtifactPolicy`), `src-tauri/src/worker.rs` (`resolve_artifact_policy`), `src-tauri/src/settings_defaults.rs` (`SETTINGS_KV_KEYS`), `ui/src/views/settings/SettingsDownloads.vue` | KV `dl_skip_lrc_when_embedded` (default `false`) | No escribe el `.lrc` aparte cuando la letra sincronizada quedó incrustada **y verificada** en el audio (`synced_lyrics_present` en FLAC). La letra se sigue persistiendo en BD. Sin letra sincronizada incrustada (sin letra, MP3, etiqueta desactivada) el `.lrc` se conserva; en M4A también, porque ©lyr lleva la letra sin tiempos. | Evita el duplicado cuando el reproductor ya lee la etiqueta. | Bajo: opt-in; Qobuz y Tidal comparten `ArtifactPolicy::without_embedded_duplicates`. Test offline de entrega Qobuz y tests de política. Tidal no tiene seam sin red: cubierto solo por la política pura. | aplicado |
+| AJ-760b | `src-tauri/src/download/progress.rs`, `src-tauri/src/worker.rs`, `src-tauri/src/settings_defaults.rs`, `ui/src/views/settings/SettingsDownloads.vue` | KV `dl_skip_cover_when_embedded` (default `false`) | No guarda `cover.jpg` aparte cuando la portada quedó incrustada y verificada (`cover_present`). Tampoco se regenera el sidecar desde el bloque PICTURE. | Igual que AJ-760a para la portada. | Bajo: opt-in; las portadas animadas siguen su propio ajuste. | aplicado |
+| AJ-758 | `ui/src/views/settings/SettingsComposition.vue`, `ui/src/__tests__/views/SettingsComposition.spec.ts` | Pestaña Apariencia → «Save mode» | El modo de composición se guarda al cambiar (autoguardado) y se revierte si falla; se retira el botón «Save mode». | Una pestaña con un botón local más el «Save Changes» global confundía qué guardaba cada uno. | Bajo. | aplicado |
+| AJ-755 | `ui/src/views/settings/SettingsServices.vue`, `ui/src/components/settings/DraggableItem.vue` | Servicios → tarjeta de cuenta y fila de prioridad | Con cuenta conectada la tarjeta ofrece una sola acción de alta; sin cuenta, solo «Connect». Se retira la casilla «auto-import» de la fila de prioridad (el control vive en la tarjeta de cuenta). | Dos botones de «añadir cuenta» y dos controles de `auto_import_enabled`. | Bajo. | aplicado |
+| AJ-751 | `ui/src/components/settings/BaseToggle.vue`, `ui/src/views/settings/SliderInput.vue`, `ui/src/components/settings/tooltipId.ts` (nuevo), `ui/src/views/settings/SettingsProcessing.vue`, `ui/src/views/settings/SettingsMetadata.vue` | Icono «?» | Se retira el atributo `title` nativo que duplicaba el tooltip propio; el tooltip propio queda enlazado con `aria-describedby` y se muestra también con el foco del teclado. | Dos tooltips a la vez. | Bajo. | aplicado |
+| AJ-754 | `src-tauri/src/commands/tempo.rs`, `src-tauri/tests/dead_commands_hygiene_test.rs` | `analyze_library_bpm`, `update_track_bpm_manual` | Piden `State<'_, AppState>` (el registrado), no `State<'_, DbPool>` (nunca `.manage()`d). La puerta nueva `test_every_state_a_command_asks_for_is_managed` exige que todo `State<'_, T>` de un comando esté registrado en `main.rs`. | «state not managed for field `db`» al analizar BPM. | Bajo. | aplicado |
+
+### Auditoría de pestañas (#759): un ajuste, una vez, en su categoría
+
+Mudanzas hechas (el componente conserva sus `data-testid`; las pruebas se movieron con ellas):
+
+| Ajuste | Antes | Ahora |
+|---|---|---|
+| Directorio de descargas / `library_root` | Ajustes → General **y** Folder Structure (dos editores del mismo valor) | Solo General → Storage |
+| Preset de calidad por servicio («Apply to services») | Folder Structure | Audio Quality (`ui/src/components/settings/QualityPresetSection.vue`) |
+| Resumen «Per-Service Quality Limits» | Folder Structure (duplicaba «Quality Caps (Per Service)») | Retirado; las tarjetas de Audio Quality ya lo muestran |
+| `fallback_action` | Folder Structure: un selector **y** el interruptor «Allow Quality Downgrade» (mismo valor, dos controles) | Un solo selector en Audio Quality (`ui/src/components/settings/FallbackPolicySection.vue`) |
+| Concurrencia de descargas (`dl_concurrent_downloads`) | Folder Structure | Sync & Scheduling → Download Scheduling (`ui/src/components/settings/DownloadConcurrencySection.vue`) |
+| `dl_analyze_bpm_on_download` | Folder Structure | Metadata & Tags, junto al análisis local de BPM (`ui/src/components/settings/AnalyzeBpmOnDownloadToggle.vue`) |
+
+Patrón de guardado por pestaña tras #758: controles inmediatos (cada cambio persiste y el error se muestra) para
+interruptores y selectores; el botón global «Save Changes» solo cubre los campos de texto diferidos (plantillas de carpeta,
+ajustes generales, metadatos, avanzado, letras y sync global). La excepción pendiente es el «Save» de credenciales de
+letras, que pertenece al carril de letras.
+
+Ajustes **sin lector en producción** (la UI los guarda, nada los consume), pendientes de decisión del dueño; no se han
+ocultado ni cableado en este cambio:
+
+| Ajuste | Dónde se ve | Evidencia |
+|---|---|---|
+| `sync_settings.rate_limit_delay_ms` | Sync & Scheduling → «Delay between downloads (ms)» | Solo DTO y CRUD (`commands/types.rs`, `dashboard.rs`); ningún worker lo lee. |
+| `advanced_settings.max_retries`, `retry_delay_seconds` | Advanced → «Retries» / «Delay» | Solo CRUD; los reintentos reales los gobierna el worker con constantes. |
+| `audio_processing_settings.replay_gain_mode`, `target_loudness_lufs` | Audio Processing → ReplayGain de descargas | Solo CRUD y tests; ningún camino de descarga etiqueta ReplayGain. |
+| `service_preferences.auto_import_enabled` | Tarjeta de cuenta → «Auto-import favorites» | Solo CRUD y modelos; el sync no consulta el flag. |
+| `advanced_settings.max_concurrent_downloads` | No se muestra (solo DTO) | Solo CRUD. El valor efectivo es `sync_settings.max_concurrent_downloads` (lo persiste `set_max_concurrent_downloads` y lo lee el arranque); `dl_concurrent_downloads` es su espejo KV. Tres almacenes para un mismo concepto. |
+
+Los ajustes de letras quedan fuera de esta auditoría (carril de letras).

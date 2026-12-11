@@ -178,7 +178,6 @@ describe('S121 P0 Path Consistency & Validation Suite', () => {
   it.each([
     { name: 'microSD desmontada conserva la ultima ruta valida', kind: 'browse' },
     { name: 'SettingsGeneral revierte sin guardar', kind: 'general' },
-    { name: 'SettingsDownloads revierte sin guardar', kind: 'downloads' },
   ])('verifies S124A: unmounted microSD reports unavailable status and retains last valid path ($name)', async ({ kind }) => {
     const download = useDownloadSettings()
     await download.loadSettings()
@@ -222,20 +221,13 @@ describe('S121 P0 Path Consistency & Validation Suite', () => {
       expect(backendDb.download_dir).toBe('D:\\LosslessMusic\\Syncify')
       return
     }
+  })
 
+  it('#759: the download location lives only in General; the Folder Structure tab has no second input', async () => {
     const wrapper = mount(SettingsDownloads)
     await wrapper.vm.$nextTick()
 
-    const input = wrapper.find('input[placeholder="Select library directory..."]')
-    expect(input.exists()).toBe(true)
-
-    // Simulate user typing unmounted path and pressing Enter / blur
-    await input.setValue('Z:\\InvalidDrive\\Music')
-    await input.trigger('change')
-    await wrapper.vm.$nextTick()
-
-    // It should revert downloadDto.library_root to last valid path
-    expect(download.downloadDto.library_root).toBe('D:\\LosslessMusic\\Syncify')
-    expect(backendDb.dl_download_path).toBe('D:\\LosslessMusic\\Syncify')
+    expect(wrapper.find('input[placeholder="Select library directory..."]').exists()).toBe(false)
+    expect(wrapper.findComponent(PathSelector).exists()).toBe(false)
   })
 })
