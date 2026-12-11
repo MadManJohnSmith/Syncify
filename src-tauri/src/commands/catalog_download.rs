@@ -60,7 +60,7 @@ pub struct CreateCatalogDownloadJobResponse {
 
 /// Crea el job y devuelve su id al instante; el worker recoge las filas ya
 /// encoladas. Un fallo de derecho no crea nada y vuelve con prefijo tipado.
-#[tauri::command]
+/// Se llega por `enqueue_downloads`.
 pub async fn create_catalog_download_job(
     app: AppHandle,
     state: State<'_, AppState>,

@@ -40,12 +40,12 @@ describe('AlbumDetailView', () => {
         ]
     };
 
-    it('enqueues album download with add_batch_to_queue', async () => {
+    it('enqueues album download through enqueue_downloads', async () => {
         const invokeCalls: { cmd: string; args: any }[] = [];
         mockInvoke((cmd, args) => {
             invokeCalls.push({ cmd, args });
             if (cmd === 'get_album') return mockAlbum;
-            if (cmd === 'add_batch_to_queue') return { added: 2, skipped: 0 };
+            if (cmd === 'enqueue_downloads') return { jobId: 1, selected: 2, enqueued: 2, deduplicated: 0, skipped: 0 };
             return null;
         });
 
@@ -57,21 +57,19 @@ describe('AlbumDetailView', () => {
         await downloadBtn!.trigger('click');
         await flushPromises();
 
-        const batchCall = invokeCalls.find(c => c.cmd === 'add_batch_to_queue');
+        const batchCall = invokeCalls.find(c => c.cmd === 'enqueue_downloads');
         expect(batchCall).toBeDefined();
         expect(batchCall?.args).toEqual({
-            trackIds: [701, 702],
-            allowFallback: true,
-            jobKind: 'album',
+            request: { target: 'tracks', trackIds: [701, 702], allowFallback: true, jobKind: 'album' },
         });
     });
 
-    it('enqueues single track download with add_to_queue', async () => {
+    it('enqueues single track download through enqueue_downloads', async () => {
         const invokeCalls: { cmd: string; args: any }[] = [];
         mockInvoke((cmd, args) => {
             invokeCalls.push({ cmd, args });
             if (cmd === 'get_album') return mockAlbum;
-            if (cmd === 'add_to_queue') return 1;
+            if (cmd === 'enqueue_downloads') return { jobId: 1, selected: 1, enqueued: 1, deduplicated: 0, skipped: 0 };
             return null;
         });
 
@@ -83,21 +81,17 @@ describe('AlbumDetailView', () => {
         await trackDownloadBtn.trigger('click');
         await flushPromises();
 
-        const addCall = invokeCalls.find(c => c.cmd === 'add_to_queue');
+        const addCall = invokeCalls.find(c => c.cmd === 'enqueue_downloads');
         expect(addCall).toBeDefined();
         expect(addCall?.args).toEqual({
-            trackId: 701,
-            targetTitle: 'Speak to Me',
-            targetArtist: 'Pink Floyd',
-            targetAlbum: 'Dark Side of the Moon',
-            allowFallback: true,
+            request: { target: 'tracks', trackIds: [701], allowFallback: true },
         });
     });
 
     it('handles SourceIdentityMissing error on album download gracefully', async () => {
         mockInvoke((cmd) => {
             if (cmd === 'get_album') return mockAlbum;
-            if (cmd === 'add_batch_to_queue') {
+            if (cmd === 'enqueue_downloads') {
                 throw new Error('SourceIdentityMissing: album tracks have no streaming source');
             }
             return null;

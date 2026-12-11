@@ -453,6 +453,7 @@
 import { ref, computed, onMounted, nextTick } from 'vue'
 import { open } from '@tauri-apps/plugin-dialog'
 import { accountsApi } from '@/api/accounts'
+import { enqueueDownloads } from '@/api/downloadEnqueue'
 import { getDefaultDownloadPath, validateDirectoryPath, saveSettingsBatch, getFolderSettings, updateFolderSettings, saveSetting } from '@/api/settings'
 import { useDownloadSettings } from '@/composables/useDownloadSettings'
 import { libraryApi } from '@/api/library'
@@ -752,7 +753,7 @@ async function importFromUrlInput() {
   urlImportFailed.value = false
   urlImportStatus.value = null
   try {
-    const res = await accountsApi.importFromUrl(url)
+    const res = await enqueueDownloads({ target: 'url', url })
     urlImportStatus.value = res && res.id
       ? `Parsed ${res.service} ${res.content_type} — find it in Downloads.`
       : 'Import started — find it in Downloads.'

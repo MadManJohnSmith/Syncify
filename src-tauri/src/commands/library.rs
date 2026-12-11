@@ -5628,9 +5628,16 @@ pub async fn perform_enqueue_tracks(
         },
         ..Default::default()
     };
-    let job_id = crate::download::jobs::create_job(db, &job_request)
-        .await
-        .map_err(|e| e.to_string())?;
+    let job_id = match crate::download::jobs::create_job(db, &job_request).await {
+        Ok(job_id) => job_id,
+        Err(error) => {
+            // #609: sin job ni fila no hay nada que reanudar sola; el aviso
+            // pide reintentar (y esperar al sync si hay uno activo).
+            return Err(
+                crate::db::friendly_db_create_job_error_message(db, &error.to_string()).await,
+            );
+        }
+    };
     let total_selected = track_ids.len() as i64;
     let strict = strict_quality.unwrap_or(false);
     let fallback = allow_fallback.unwrap_or(true);
@@ -5665,7 +5672,7 @@ pub async fn perform_enqueue_tracks(
                 if let Err(warn) = crate::download::jobs::mark_job_failed(db, job_id, &error).await
                 {
                     tracing::warn!(
-                        "[enqueue_tracks] could not mark job {} failed: {}",
+                        "[enqueue_downloads] could not mark job {} failed: {}",
                         job_id,
                         warn
                     );
@@ -5820,39 +5827,6 @@ pub async fn perform_enqueue_tracks(
         tracks: tracks_result,
         summary,
     })
-}
-
-/// Enqueue tracks with zero silent exclusions and explicit preflight feedback
-#[tauri::command]
-pub async fn enqueue_tracks(
-    track_ids: Vec<i64>,
-    priority: Option<i64>,
-    quality_preference: Option<String>,
-    service_name: Option<String>,
-    strict_quality: Option<bool>,
-    allow_fallback: Option<bool>,
-    smart_studio_origin: Option<bool>,
-    skip_already_downloaded: Option<bool>,
-    state: State<'_, AppState>,
-) -> Result<EnqueueTracksResponse, String> {
-    let res = perform_enqueue_tracks(
-        &state.db,
-        track_ids,
-        priority,
-        quality_preference,
-        service_name,
-        strict_quality,
-        allow_fallback,
-        smart_studio_origin,
-        skip_already_downloaded,
-    )
-    .await?;
-
-    if res.enqueued > 0 {
-        state.worker_state.notify_available();
-    }
-
-    Ok(res)
 }
 
 /// Reconciles queue state against selected tracks or entire library

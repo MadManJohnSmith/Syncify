@@ -11,7 +11,6 @@ import {
     addToPlaylist,
     createPlaylist,
     searchTracks,
-    enqueueTracks,
     reconcileQueue,
     getLibraryStats,
     getFavoritesTracks,
@@ -41,48 +40,6 @@ describe('libraryApi', () => {
 
 
 
-
-
-
-    describe('enqueueTracks', () => {
-
-        it('library_handles_missing_fields_test: normalizes the real camelCase backend payload (excludedPreflight/skipReasons)', async () => {
-            // The Rust EnqueueTracksResponse serializes camelCase via serde rename_all;
-            // counts must not silently become 0 with a live backend.
-            mockInvoke((cmd) => {
-                if (cmd === 'enqueue_tracks') {
-                    return {
-                        selected: 3,
-                        eligible: 2,
-                        enqueued: 2,
-                        skipped: 1,
-                        deduplicated: 0,
-                        excludedPreflight: [
-                            { trackId: 101, title: 'Song A', artist: null, status: 'NoDownloadProvider', skipReason: 'No download provider configured' },
-                            { trackId: 102, title: 'Song B', artist: 'Artist', status: 'AlreadyDownloaded', skipReason: 'Already downloaded' },
-                            { trackId: 103, title: 'Song C', artist: 'Artist', status: 'StaleSource', skipReason: 'Source missing' }
-                        ],
-                        skipReasons: ['No download provider configured', 'Already downloaded', 'Source missing'],
-                        tracks: [
-                            { track_id: 1, title: 'T1', is_eligible: true, reason: '' },
-                            { track_id: 2, title: 'T2', is_eligible: true, reason: '' }
-                        ],
-                        summary: { selected: 3, eligible: 2, enqueued: 2, skipped: 1, deduplicated: 0, alreadyDownloaded: 1, alreadyQueued: 0, noDownloadProvider: 1, rejectedQuality: 0, requiresAuth: 0, staleSource: 1 }
-                    };
-                }
-                return null;
-            });
-
-            const res = await enqueueTracks([1, 2, 3]);
-
-            expect(res.excluded_preflight).toBe(3);
-            expect(res.skip_reasons).toHaveLength(3);
-            expect(res.skipped).toBe(1);
-            expect(res.deduplicated).toBe(0);
-            expect(res.tracks).toHaveLength(2);
-            expect(res.summary).toBeDefined();
-        });
-    });
 
 
 

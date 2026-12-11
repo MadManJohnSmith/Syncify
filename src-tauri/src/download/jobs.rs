@@ -26,8 +26,8 @@ pub const SIZE_LOSSLESS_MB: i64 = 35;
 pub const SIZE_HIGH_MB: i64 = 10;
 pub const SIZE_LOSSY_MB: i64 = 5;
 
-/// Kinds válidos de `download_jobs`. `url` se crea desde `import_from_url`,
-/// no desde `create_download_job`.
+/// Kinds válidos de `download_jobs`. `url` se crea desde `enqueue_downloads` (`target: "url"`),
+/// no desde el `target: "job"`.
 pub const JOB_KINDS: [&str; 7] = [
     "favorites",
     "album",
@@ -265,7 +265,7 @@ fn validate_request(req: &DownloadJobRequest) -> Result<Option<String>, JobError
         "single" if req.filter.track_id.is_none() => Err(JobError::Invalid(
             "track_id is required for kind=single".into(),
         )),
-        // `url` se crea desde `import_from_url`; no resuelve candidatos aquí.
+        // `url` se crea desde `enqueue_downloads` (`url`); no resuelve candidatos aquí.
         "url" => Ok(quality),
         _ => Ok(quality),
     }

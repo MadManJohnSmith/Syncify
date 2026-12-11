@@ -298,7 +298,7 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
             if (cmd === 'get_favorites_artists') return [];
             if (cmd === 'get_global_max_quality' && maxQuality !== null) return maxQuality;
             if (cmd === 'estimate_download_job') return estimate;
-            if (cmd === 'create_download_job') return { jobId };
+            if (cmd === 'enqueue_downloads') return { jobId };
             return null;
         });
 
@@ -314,12 +314,15 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
         if (expectNoSourceService) {
             expect(estimateCall?.args?.request?.sourceService).toBeUndefined();
         }
-        const create = calls.find(call => call.cmd === 'create_download_job');
+        const create = calls.find(call => call.cmd === 'enqueue_downloads');
         expect(create?.args?.request).toMatchObject({
-            kind: 'album',
-            label: title,
-            qualityPreference: expectedQuality,
-            filter: { albumId },
+            target: 'job',
+            request: {
+                kind: 'album',
+                label: title,
+                qualityPreference: expectedQuality,
+                filter: { albumId },
+            },
         });
         checkExtra(wrapper);
     });
@@ -337,7 +340,7 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
                     estimatedSizeMb: 105,
                 };
             }
-            if (cmd === 'create_download_job') {
+            if (cmd === 'enqueue_downloads') {
                 throw new Error('RequiresAuth: account has no right to download this album');
             }
             return null;

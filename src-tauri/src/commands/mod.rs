@@ -35,6 +35,9 @@ pub use download::*;
 pub mod download_jobs;
 pub use download_jobs::*;
 
+pub mod enqueue;
+pub use enqueue::*;
+
 pub mod enrichment;
 pub use enrichment::*;
 

@@ -25,7 +25,7 @@ sin dueño — archivos: `download/verification.rs`, `worker.rs`,
 `crates/syncify-core-domain/src/quality.rs`. Previo: 2026-11-19 — L14 (issue #109): la biblioteca expone los
 cinco estados de descarga y la calidad efectiva en la consulta de página,
 filtra por estado y calidad, comparte la regla de estados con la cobertura de
-álbum (L07) y reutiliza `add_to_queue` / `force_redownload_tracks` /
+álbum (L07) y reutiliza `enqueue_downloads` (`redownload`) /
 `delete_track_audio`. Previo: 2026-11-19 — D05 (issue #117): gate de verificación de entrega antes de `complete` (`download/verification.rs`), `fallback_action` aplicado por el worker, piso de bitrate por proveedor y `downloads.account_id` — archivos: `worker.rs`, `download/verification.rs`, `download/quality_reconcile.rs`, `download/provider_gateway.rs`, `download/progress.rs`, `download/orchestrator.rs`, `crates/syncify-core-domain/src/quality.rs`. Previo: 2026-11-14 — re-derivación completa contra el árbol (issue #59) — archivos: `worker.rs`, `download/job.rs`, `services/operation_recovery.rs`. Previo: 2026-11-07 — P6 Fase C (ADR-0024): la descarga completada invalida la caché de streaming de la pista — archivos: `worker.rs`, `services/stream_cache.rs`. Previo: 2026-11-06 — P5: el despacho de proveedores pasa por el puerto `download/provider_gateway.rs` (ADR-0023) — archivos: `download/orchestrator.rs`, `download/provider_gateway.rs`, `download/providers/*`, `download/quality_reconcile.rs`, `worker.rs`. Previo: 2026-10-25 — re-revisión de comportamiento contra el árbol. Previo: 2026-08-25 — eliminación del módulo legacy `downloader.rs` (QBDLX/streamrip) y del bundle `resources/qbdlx-mod/`. Previo a ese: S40 — 2026-03-30.
 **Leer antes de modificar:** `worker.rs`, `commands/queue.rs`, `commands/download.rs`, `services/stream_cache.rs`
 **Archivos core:**
@@ -54,9 +54,9 @@ filtra por estado y calidad, comparte la regla de estados con la cobertura de
 
 ```
 ┌─────────────────────────────────────────────────────────┐
-│  FRONTEND: invoke("queue_downloads", { track_ids })     │
-│  → commands/download.rs::queue_downloads                │
-│  → commands/queue.rs::add_to_queue                      │
+│  FRONTEND: enqueueDownloads({ target: "tracks", … })    │
+│  → commands/enqueue.rs::enqueue_downloads               │
+│  → commands/library.rs::perform_enqueue_tracks          │
 │    → perform_add_to_queue: INSERT INTO download_queue   │
 │      status='queued', priority, position, created_at    │
 │      (+ identidad de fuente: service_*, target_*)       │
@@ -156,8 +156,8 @@ fichero (`FLAC 24/96`). `library_albums.rs` agrega esos mismos estados para la
 cobertura del álbum con la expresión compartida; no hay una regla duplicada
 ni una consulta por pista.
 
-Las acciones reutilizan la única cola: encolar llama a `add_to_queue` (con su
-guardrail de deduplicación) y re-descargar a `force_redownload_tracks` (limpia
+Las acciones reutilizan la única cola: encolar y re-descargar entran por
+`enqueue_downloads` (con el guardrail de deduplicación; `redownload` limpia
 las filas de cola de esa pista y la reencola por `perform_add_to_queue`). La
 fila y el fichero de `downloads` se conservan hasta que la entrega nueva se
 promueve; si el intento falla o se cancela, la pista sigue reproduciéndose en
@@ -193,8 +193,10 @@ La decisión de pista/edición, servicio, cuenta y calidad se calcula una sola v
 en `download/resolver.rs` (`resolve_download_plan`), y las reglas de identidad
 compartidas (título + duración) viven en `download/identity.rs`; el preflight
 que decide qué se puede encolar está en `commands/queue.rs`
-(`evaluate_track_preflight`, `preflight_download_batch`,
-`enqueue_eligible_batch`).
+(`evaluate_track_preflight`, `preflight_download_batch`). Una pista sin fuente
+descargable se busca antes en el catálogo de Qobuz y Tidal (ISRC y, si no hay,
+metadatos), en el orden de prioridad de descarga y detrás de la puerta de
+identidad (`resolve_catalog_source`, #739).
 
 ### Verificación de entrega antes de `complete` (D05 — issue #117)
 

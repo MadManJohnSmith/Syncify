@@ -297,17 +297,17 @@ fn sqlite_utc_timestamp(at: std::time::Instant) -> String {
 /// no encontró ninguna fuente descargable?
 ///
 /// Solo cuando el fallo ES "sin fuente" (cualquier otro error del resolver no
-/// se disfraza de ello), hay ISRC que buscar y la fila permite sustituir de
+/// se disfraza de ello), hay con qué buscar (ISRC o metadatos) y la fila permite sustituir de
 /// proveedor. Con `allow_fallback=false` una fuente recién insertada de otro
 /// servicio no podría usarse igualmente, así que la búsqueda viva sería trabajo
 /// regalado y el fallo debe seguir siendo inmediato.
 fn should_live_resolve_missing_source(
     error: &crate::download::ResolutionError,
-    isrc_present: bool,
+    searchable: bool,
     allow_fallback: bool,
     smart_studio: bool,
 ) -> bool {
-    isrc_present
+    searchable
         && (allow_fallback || smart_studio)
         && matches!(
             error,
@@ -336,38 +336,51 @@ fn has_cover_url(cover_url: Option<&str>) -> bool {
     cover_url.is_some_and(|url| !url.trim().is_empty())
 }
 
-/// Punto 3: resuelve una fuente viva por ISRC con el core verificado del
-/// preflight (S197: Tidal y luego Qobuz, coincidencia de identidad obligatoria)
-/// y, si persistió una fila en `track_sources`, recalcula el plan UNA vez.
+/// Punto 3: busca una fuente en los catálogos conectados con el core
+/// verificado del preflight (S197/#739: prioridad configurada, ISRC y luego
+/// metadatos, puerta de identidad obligatoria) y, si la consigue, recalcula el
+/// plan UNA vez.
 ///
-/// `None` — sin inventar fuente — cuando no hay ISRC, no hay coincidencia
-/// verificada o no se pudo persistir ninguna fila. `Some(Err(..))` sí encontró
-/// y persistió una fuente, pero el plan recalculado no la pudo enrutar: el
-/// error nuevo es el que debe ver la cola, no el fallo original de «solo
-/// catálogo» (#545).
-async fn resolve_plan_with_live_isrc(
+/// `None` — sin inventar fuente — cuando no hay coincidencia verificada o no se
+/// pudo persistir. `Some(Err(..))` sí encontró una fuente, pero el plan
+/// recalculado no la pudo enrutar: el error nuevo es el que debe ver la cola,
+/// no el fallo original de «solo catálogo» (#545).
+async fn resolve_plan_with_catalog_source(
     db: &SqlitePool,
     track_id: i64,
     meta: &TrackMeta,
     intent: &crate::download::DownloadIntent,
 ) -> Option<Result<crate::download::DownloadPlan, crate::download::ResolutionError>> {
-    let isrc = meta
-        .isrc
-        .as_deref()
-        .map(str::trim)
-        .filter(|isrc| !isrc.is_empty())?;
     let expected = crate::download::identity::IdentityCandidate::new(
         meta.title.clone().unwrap_or_default(),
         meta.artist_name.clone().unwrap_or_default(),
         meta.duration_ms.unwrap_or(0),
     )
     .with_release(meta.album_name.clone(), meta.track_number);
-    let service =
-        crate::commands::queue::s197_insert_live_isrc_source(db, track_id, isrc, &expected).await?;
+    let hit = crate::commands::queue::resolve_catalog_source(
+        db,
+        track_id,
+        meta.isrc.as_deref(),
+        &expected,
+        None,
+    )
+    .await?;
+
+    let mut intent = intent.clone();
+    if hit.borrowed {
+        intent.locked_track_source_id = crate::download::resolve_locked_track_source_id(
+            db,
+            track_id,
+            Some(&hit.service_name),
+            Some(&hit.service_track_id),
+        )
+        .await;
+    }
+    let service = hit.service_name;
 
     match crate::download::resolve_download_plan(
         db,
-        intent,
+        &intent,
         &crate::download::ResolutionExclusions::default(),
     )
     .await
@@ -376,7 +389,7 @@ async fn resolve_plan_with_live_isrc(
             tracing::info!(
                 track_id,
                 service = %service,
-                "[WF-RES-01] Live ISRC resolution persisted a source; download plan re-resolved"
+                "[WF-RES-01] Catalogue source found; download plan re-resolved"
             );
             Some(Ok(plan))
         }
@@ -385,7 +398,7 @@ async fn resolve_plan_with_live_isrc(
                 track_id,
                 service = %service,
                 plan_error = ?e,
-                "[WF-RES-01] Live ISRC resolution persisted a source but the plan still found no candidate"
+                "[WF-RES-01] Catalogue source found but the plan still has no candidate"
             );
             Some(Err(e))
         }
@@ -2731,26 +2744,30 @@ impl DownloadWorker {
                 }
                 Err(resolution_error) => {
                     // Punto 3 — resolución viva verificada: el resolver solo lee
-                    // `track_sources`. Una pista catálogo-solo (Spotify) con ISRC
-                    // puede existir en Qobuz/Tidal sin fila local, y eso NO es "no
-                    // hay fuente" hasta comprobarlo. Antes de marcar el ítem como
-                    // fallo permanente se intenta UNA resolución viva por ISRC (el
-                    // mismo core verificado del preflight S197) y, si persiste una
-                    // fuente, se vuelve a resolver el plan. Sin ISRC o sin
-                    // coincidencia verificada no se inventa nada: el fallo sigue
-                    // siendo el del resolver.
+                    // `track_sources`. Una pista catálogo-solo (Spotify) puede
+                    // existir en Qobuz/Tidal sin fila local, y eso NO es "no hay
+                    // fuente" hasta comprobarlo. Antes de marcar el ítem como
+                    // fallo permanente se busca UNA vez en los catálogos (el
+                    // mismo core verificado del preflight S197, por ISRC y luego
+                    // por metadatos) y, si encuentra una fuente, se vuelve a
+                    // resolver el plan. Sin coincidencia verificada no se
+                    // inventa nada: el fallo sigue siendo el del resolver.
                     let live_resolution = if should_live_resolve_missing_source(
                         &resolution_error,
-                        track_meta
-                            .as_ref()
-                            .and_then(|meta| meta.isrc.as_deref())
-                            .is_some_and(|isrc| !isrc.trim().is_empty()),
-                        is_allowed_fallback,
+                        track_meta.as_ref().is_some_and(|meta| {
+                            meta.isrc
+                                .as_deref()
+                                .is_some_and(|isrc| !isrc.trim().is_empty())
+                                || (meta.artist_name.is_some() && meta.duration_ms.is_some())
+                        }),
+                        // Sin proveedor pedido, buscar la fuente no es un
+                        // fallback: no hay nada que sustituir.
+                        is_allowed_fallback || resolver_intent.requested_service.is_none(),
                         is_smart_studio,
                     ) {
                         match track_meta.as_ref() {
                             Some(meta) => {
-                                resolve_plan_with_live_isrc(
+                                resolve_plan_with_catalog_source(
                                     &self.db,
                                     track_id,
                                     meta,

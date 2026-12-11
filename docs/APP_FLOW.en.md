@@ -182,11 +182,12 @@ remove duplicates and renumber.
 
 ### 3.1 Enqueueing
 
-From Library, Search, Album, Artist or Playlist, the UI calls:
-
-- `add_to_queue` for one track,
-- `enqueue_tracks` (in `src-tauri/src/commands/library.rs`) for a multi-selection,
-- `add_batch_to_queue`/`enqueue_eligible_batch` for batches.
+From Library, Favorites, Search, Album, Artist, Playlist, the command palette
+and the URL import, the UI calls one command, `enqueue_downloads`
+(`src-tauri/src/commands/enqueue.rs`), through one wrapper,
+`enqueueDownloads` in `ui/src/api/downloadEnqueue.ts`. Its `target` picks the
+input: `tracks`, `redownload`, `selection` (a library filter), `job`
+(favorites), `catalog` (provider search hits) or `url`.
 
 The backend (`src-tauri/src/commands/queue.rs`):
 

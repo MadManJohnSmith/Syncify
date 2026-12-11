@@ -549,3 +549,56 @@ async fn destructive_actions_are_rejected_as_per_track_only() {
         assert!(error.contains("por pista"), "{error}");
     }
 }
+
+/// #739: una pista solo con Spotify que se puede buscar en el catálogo de un
+/// servicio descargable con cuenta activa no es «sin fuente descargable»; el
+/// resolutor la busca al encolar. Sin datos para buscar o sin cuenta, sí lo es.
+#[tokio::test]
+async fn a_searchable_track_without_a_source_is_eligible_for_download() {
+    let pool = seed().await;
+    let omitted_without_source = |preview: &LibraryActionPreview| -> i64 {
+        preview
+            .omissions
+            .iter()
+            .filter(|o| o.reason == "no_downloadable_source")
+            .map(|o| o.count)
+            .sum()
+    };
+
+    // T4 («Ghost», solo Spotify) sin duración ni ISRC: nada que buscar.
+    let before = run_preview(
+        &pool,
+        &filter_selection(None, Vec::new()),
+        &download_action(),
+    )
+    .await;
+    assert_eq!(omitted_without_source(&before), 1);
+
+    // Con duración (y artista) el catálogo ya puede buscarla.
+    sqlx::query("UPDATE tracks SET duration_ms = 200000 WHERE id = 4")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let after = run_preview(
+        &pool,
+        &filter_selection(None, Vec::new()),
+        &download_action(),
+    )
+    .await;
+    assert_eq!(omitted_without_source(&after), 0);
+    assert_eq!(after.eligible, before.eligible + 1);
+
+    // Sin ninguna cuenta descargable activa no hay dónde buscar.
+    sqlx::query("UPDATE accounts SET is_active = 0 WHERE service_id IN (2, 3)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let no_account = run_preview(
+        &pool,
+        &filter_selection(None, Vec::new()),
+        &download_action(),
+    )
+    .await;
+    // T4 y las tres pistas de Qobuz (T2, T5, T6), cuya cuenta ya no está activa.
+    assert_eq!(omitted_without_source(&no_account), 4);
+}

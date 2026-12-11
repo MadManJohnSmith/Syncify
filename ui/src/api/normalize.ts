@@ -5,7 +5,7 @@
  * response can never crash the UI because the backend omitted a field, returned
  * null instead of an array, or serialized keys in camelCase vs snake_case.
  *
- * Reference pattern: `enqueueTracks` in api/library.ts (crash regression S176Q).
+ * Reference pattern: `normalizeTracksResult` in api/downloadEnqueue.ts (crash regression S176Q).
  */
 
 /**

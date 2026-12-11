@@ -75,8 +75,9 @@ function recordingHandler(calls: InvokeCall[], overrides: Record<string, unknown
     if (command === 'scan_local_library_with_progress') {
       return { success: true, data: { directory: args?.directory, total_files: 42, tracks: [] } }
     }
-    if (command === 'import_from_url') {
-      return { service: 'spotify', content_type: 'playlist', id: 'abc', url: args?.url }
+    if (command === 'enqueue_downloads') {
+      const url = (args?.request as { url?: string } | undefined)?.url
+      return { service: 'spotify', content_type: 'playlist', id: 'abc', url }
     }
     return null
   }
@@ -313,9 +314,11 @@ describe('OnboardingWizard persistence (FE-5)', () => {
     await importBtn!.trigger('click')
     await flushPromises()
 
-    const urlCall = calls.find(c => c.command === 'import_from_url')
+    const urlCall = calls.find(c => c.command === 'enqueue_downloads')
     expect(urlCall).toBeTruthy()
-    expect(urlCall!.args).toMatchObject({ url: 'https://open.spotify.com/playlist/abc' })
+    expect(urlCall!.args).toMatchObject({
+      request: { target: 'url', url: 'https://open.spotify.com/playlist/abc' },
+    })
     expect(vm.urlImportStatus).toContain('Parsed spotify playlist')
   })
 

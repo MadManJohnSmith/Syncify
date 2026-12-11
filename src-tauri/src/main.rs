@@ -1215,7 +1215,7 @@ fn main() {
             commands::toggle_album_favorite,
             commands::toggle_artist_favorite,
             commands::push_favorite_to_service,
-            commands::create_download_job,
+            commands::enqueue_downloads,
             commands::estimate_download_job,
             commands::get_download_jobs,
             commands::get_download_job,
@@ -1235,13 +1235,8 @@ fn main() {
             commands::check_track_availability,
             commands::check_tracks_availability,
             // Downloads & Queue Management (Canonical)
-            commands::enqueue_download,
-            commands::enqueue_tracks,
             commands::reconcile_queue,
-            commands::add_to_queue,
-            commands::add_batch_to_queue,
             commands::preflight_download_batch,
-            commands::enqueue_eligible_batch,
             commands::get_queue,
             commands::get_queue_stats,
             commands::audit_download_queue,
@@ -1264,7 +1259,6 @@ fn main() {
             commands::resume_worker,
             commands::pause_worker,
             commands::set_max_concurrent_downloads,
-            commands::queue_downloads,
             commands::get_download_queue,
             commands::get_failed_downloads,
             commands::retry_failed_downloads,
@@ -1285,7 +1279,6 @@ fn main() {
             commands::catalog_album_tracks,
             commands::catalog_artist_albums,
             // P17 (#148): descarga de un resultado de catálogo como job D07.
-            commands::create_catalog_download_job,
             // Tidal
             commands::import_tidal_library,
             // Deezer
@@ -1297,7 +1290,6 @@ fn main() {
             // Services
             commands::get_service_statuses,
             commands::import_service,
-            commands::import_from_url,
             // Python Auth Bridge
             commands::start_auth,
             commands::get_auth_status,
@@ -1445,7 +1437,6 @@ fn main() {
             // File export (dialog-resolved text writes)
             commands::write_text_file,
             // Single-Track Direct Pipeline
-            commands::download_tidal_single_track,
 
             // Settings
             commands::get_kv_settings,
@@ -1523,7 +1514,6 @@ fn main() {
             commands::get_effective_download_preferences,
             commands::save_effective_download_preferences,
             commands::update_fallback_action,
-            commands::force_redownload_tracks,
             commands::clear_download_history,
             // Sprint 3: Lyrics Tab + Settings
             commands::get_lyrics_providers,

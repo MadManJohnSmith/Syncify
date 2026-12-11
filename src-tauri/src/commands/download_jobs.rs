@@ -22,8 +22,7 @@ pub struct CreateDownloadJobResponse {
 }
 
 /// Creates a download job and returns its id at once; estimation and batch
-/// enqueue continue in the background.
-#[tauri::command]
+/// enqueue continue in the background. Reached through `enqueue_downloads`.
 pub async fn create_download_job(
     app: AppHandle,
     state: State<'_, AppState>,

@@ -319,6 +319,10 @@ pub async fn run_library_action(
     expected_total: Option<i64>,
     expected_eligible: Option<i64>,
 ) -> Result<LibraryActionSummary, String> {
+    // #741: descargar tiene un único camino.
+    if matches!(action, LibraryBatchAction::QueueDownload { .. }) {
+        return Err("downloads are queued through enqueue_downloads".to_string());
+    }
     run_library_action_inner(
         &state.db,
         selection,
@@ -803,6 +807,14 @@ fn classification_sql(action: &LibraryBatchAction, ids: &[i64]) -> String {
                      AND ts.service_track_id IS NOT NULL AND TRIM(ts.service_track_id) != '' \
                      AND EXISTS (SELECT 1 FROM accounts acc \
                          WHERE acc.service_id = s.id AND acc.is_active = 1)) \
+                  AND NOT ( \
+                   (TRIM(COALESCE(t.isrc, '')) != '' \
+                     OR (TRIM(COALESCE(t.title, '')) != '' AND COALESCE(t.duration_ms, 0) > 0 \
+                         AND EXISTS (SELECT 1 FROM track_artists ta WHERE ta.track_id = t.id))) \
+                   AND EXISTS ( \
+                     SELECT 1 FROM services s JOIN accounts acc ON acc.service_id = s.id \
+                     WHERE LOWER(s.name) IN ('qobuz', 'tidal') \
+                       AND COALESCE(s.supports_download, 0) = 1 AND acc.is_active = 1)) \
                  THEN 'no_downloadable_source' \
                ELSE NULL END \
              FROM tracks t WHERE t.id IN ({ids})"

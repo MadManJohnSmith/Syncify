@@ -1,8 +1,8 @@
 /**
  * Download Jobs API (D02, spec #111)
  *
- * Un job agrupa filas de la cola persistente. `createDownloadJob` devuelve el
- * id al instante; la estimación agregada y el encolado siguen en segundo
+ * Un job agrupa filas de la cola persistente. Se crea con
+ * `enqueueDownloads({ target: 'job' })`, que devuelve el id al instante; la estimación agregada y el encolado siguen en segundo
  * plano. `estimateDownloadJob` es una consulta pura (sin escribir).
  */
 
@@ -90,12 +90,6 @@ export interface DownloadJob {
     updatedAt: string
     startedAt?: string | null
     completedAt?: string | null
-}
-
-export async function createDownloadJob(
-    request: DownloadJobRequest,
-): Promise<CreateDownloadJobResponse> {
-    return invokeCommand<CreateDownloadJobResponse>('create_download_job', { request })
 }
 
 export async function estimateDownloadJob(
@@ -186,17 +180,6 @@ export interface CreateCatalogDownloadJobResponse {
     accountId: number
     requested: number
     skipped: number
-}
-
-/**
- * Encola la descarga de pistas o álbumes de un proveedor como UN job del
- * contrato D07. Un fallo de derecho vuelve como `NotEntitled:` /
- * `AccountReconnectRequired:` y no crea job ni pista.
- */
-export async function createCatalogDownloadJob(
-    request: CreateCatalogDownloadJobRequest,
-): Promise<CreateCatalogDownloadJobResponse> {
-    return invokeCommand<CreateCatalogDownloadJobResponse>('create_catalog_download_job', { request })
 }
 
 /** Escucha `syncify:download_job_progress` (creación, progreso con throttle, terminal). */

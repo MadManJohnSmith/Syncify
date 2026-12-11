@@ -246,7 +246,7 @@
 import { computed, ref, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getArtist, queryLibraryArtistTracks, toggleArtistFavorite } from '@/api/library'
-import { addToQueue, addBatchToQueue } from '@/api/queue'
+import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
 import { useToast } from '@/composables/useToast'
 import { usePlayer } from '@/composables/usePlayer'
 import { useVirtualWindow } from '@/composables/useVirtualWindow'
@@ -419,8 +419,10 @@ async function downloadArtistTracks() {
 
   const trackIds = collection.map(t => t.id)
   try {
-    const res = await addBatchToQueue({ trackIds, allowFallback: true, jobKind: 'artist' })
-    toast.success('Queued for download', `${res.added} tracks from ${artistName}`)
+    const res = await enqueueDownloads({ target: 'tracks', trackIds, allowFallback: true, jobKind: 'artist' })
+    const refusal = enqueueRefusal(res)
+    if (refusal) toast.warning('Nothing queued', refusal)
+    else toast.success('Queued for download', `${res.enqueued} tracks from ${artistName}`)
   } catch (err: any) {
     const errStr = String(err?.message || err || '')
     if (errStr.includes('SourceIdentityMissing')) {
@@ -480,13 +482,10 @@ async function shufflePlay() {
 
 async function downloadTrack(trackId: number, title: string) {
   try {
-    await addToQueue({
-      trackId,
-      targetTitle: title,
-      targetArtist: artist.value?.name || undefined,
-      allowFallback: true,
-    })
-    toast.success('Queued for download', title)
+    const res = await enqueueDownloads({ target: 'tracks', trackIds: [trackId], allowFallback: true })
+    const refusal = enqueueRefusal(res)
+    if (refusal) toast.warning('Not queued', `${title}: ${refusal}`)
+    else toast.success('Queued for download', title)
   } catch (err: any) {
     const errStr = String(err?.message || err || '')
     if (errStr.includes('SourceIdentityMissing')) {
