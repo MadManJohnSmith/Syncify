@@ -919,7 +919,7 @@
         <p class="text-text-secondary mb-2 max-w-md">Your tracks are still there — the app could not read them just now.</p>
         <p class="select-text text-xs text-text-secondary mb-8 max-w-md break-words">{{ loadError }}</p>
         <button
-          @click="loadLibrary"
+          @click="loadLibrary()"
           class="px-5 py-2.5 bg-primary hover:bg-primary-hover text-on-accent rounded-xl font-medium shadow-lg shadow-primary/20 transition-all cursor-pointer flex items-center gap-2"
         >
           <span class="material-symbols-outlined text-[18px]">refresh</span>
@@ -933,7 +933,7 @@
         <h3 class="text-2xl font-bold text-ink mb-2">Syncing your music collection...</h3>
         <p class="text-text-secondary mb-8 max-w-md">Importing albums, playlists, and favorites from your connected services. Your tracks and albums will appear here automatically when sync completes.</p>
         <button
-          @click="loadLibrary"
+          @click="loadLibrary()"
           class="px-5 py-2.5 bg-primary/10 hover:bg-primary/20 text-primary border border-primary/30 rounded-xl font-medium transition-all flex items-center gap-2 cursor-pointer"
         >
           <span class="material-symbols-outlined text-[18px]">refresh</span>
