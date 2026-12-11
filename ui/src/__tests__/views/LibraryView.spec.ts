@@ -2,11 +2,12 @@
  * LibraryView.spec.ts
  * Component tests for LibraryView.vue
  */
-import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import { createRouter, createMemoryHistory } from 'vue-router';
 import LibraryView from '@/views/LibraryView.vue';
 import { usePlayer } from '@/composables/usePlayer';
+import { invalidateLibraryPages } from '@/composables/libraryCacheInvalidation';
 import { mockInvoke, resetMocks } from '../setup';
 import type { LibraryTrack } from '@/api/types';
 
@@ -659,5 +660,90 @@ describe('LibraryView selección (#746, #747)', () => {
         expect(wrapper.find('.batch-bar').exists()).toBe(true);
         expect(buttons()).toEqual(before);
         expect(wrapper.find('[data-testid="library-batch-unfavorite"]').exists()).toBe(true);
+    });
+});
+
+// #825: la selección se guarda por id de pista y sobrevive a un refresco por
+// notificación (descarga terminada, sincronización); las pistas que ya no
+// existen salen de ella y el ancla de Shift se conserva si su pista sigue ahí.
+describe('LibraryView: la selección sobrevive al refresco de la lista (#825)', () => {
+    beforeEach(() => {
+        resetMocks();
+        vi.clearAllMocks();
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    });
+    afterEach(() => {
+        vi.useRealTimers();
+    });
+
+    async function mountWith(initialIds: number[]) {
+        let ids = initialIds;
+        mockInvoke((cmd) => {
+            if (cmd === 'query_library') {
+                const tracks = ids.map(id => createTestTrack({ id, title: `Track ${id}` }));
+                return { tracks, total: tracks.length, offset: 0, limit: 100, has_more: false };
+            }
+            return null;
+        });
+        const wrapper = mount(LibraryView);
+        await flushPromises();
+        return {
+            wrapper,
+            setLibrary: (next: number[]) => {
+                ids = next;
+            },
+        };
+    }
+
+    const checkedIds = (wrapper: ReturnType<typeof mount>) =>
+        wrapper
+            .findAll('.track-row')
+            .filter(row => (row.find('input[type="checkbox"]').element as HTMLInputElement).checked)
+            .map(row => row.text().match(/Track (\d+)/)?.[1]);
+
+    async function refreshByNotification() {
+        invalidateLibraryPages('download');
+        await vi.advanceTimersByTimeAsync(400);
+        await flushPromises();
+    }
+
+    it('una descarga terminada refresca la lista y la selección sigue marcada', async () => {
+        const { wrapper } = await mountWith([1, 2, 3, 4]);
+        const rows = wrapper.findAll('.track-row');
+        await rows[1].trigger('click');
+        await rows[2].trigger('click', { ctrlKey: true });
+        expect(checkedIds(wrapper)).toEqual(['2', '3']);
+
+        await refreshByNotification();
+
+        expect(checkedIds(wrapper)).toEqual(['2', '3']);
+        wrapper.unmount();
+    });
+
+    it('las pistas que desaparecen salen de la selección y el resto se conserva', async () => {
+        const { wrapper, setLibrary } = await mountWith([1, 2, 3, 4]);
+        const rows = wrapper.findAll('.track-row');
+        await rows[0].trigger('click');
+        await rows[1].trigger('click', { ctrlKey: true });
+        await rows[2].trigger('click', { ctrlKey: true });
+
+        setLibrary([2, 3, 4, 5]); // la 1 desaparece, entra la 5
+
+        await refreshByNotification();
+
+        expect(checkedIds(wrapper)).toEqual(['2', '3']);
+        expect(wrapper.text()).toContain('2 tracks selected');
+        wrapper.unmount();
+    });
+
+    it('el ancla de Shift sobrevive al refresco si su pista sigue visible', async () => {
+        const { wrapper } = await mountWith([1, 2, 3, 4]);
+        await wrapper.findAll('.track-row')[1].trigger('click'); // ancla = pista 2
+
+        await refreshByNotification();
+
+        await wrapper.findAll('.track-row')[3].trigger('click', { shiftKey: true });
+        expect(checkedIds(wrapper)).toEqual(['2', '3', '4']);
+        wrapper.unmount();
     });
 });
