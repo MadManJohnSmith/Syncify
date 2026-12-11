@@ -60,6 +60,7 @@ pub const TRACK_REFERENCE_TABLES: &[(&str, &str)] = &[
     ("playback_listens", "track_id"),
     ("player_queue_entries", "track_id"),
     ("playlist_tracks", "track_id"),
+    ("track_album_links", "track_id"),
     ("track_appearances", "track_id"),
     ("track_artists", "track_id"),
     ("track_credits", "track_id"),
@@ -533,6 +534,7 @@ async fn merge_provider_item_into(
     merge_memberships(tx, source_track_id, target_track_id, &mut summary).await?;
     merge_playlist_entries(tx, source_track_id, target_track_id, &mut summary).await?;
     merge_artists_and_credits(tx, source_track_id, target_track_id).await?;
+    merge_album_links(tx, source_track_id, target_track_id).await?;
     merge_supporting_rows(tx, source_track_id, target_track_id).await?;
 
     refresh_track_library_added_at(&mut **tx, target_track_id)
@@ -1082,6 +1084,37 @@ async fn merge_artists_and_credits(
         .execute(&mut **tx)
         .await
         .map_err(|e| format!("identity review track credits cleanup failed: {e}"))?;
+    Ok(())
+}
+
+/// La pista elegida hereda los álbumes de la importada: los que ya tenía
+/// enlazados (`track_album_links`, #779) y el propio. Sin esto, borrar la
+/// importada dejaría su álbum sin la pista (#742).
+async fn merge_album_links(
+    tx: &mut Transaction<'_, Sqlite>,
+    source_track_id: i64,
+    target_track_id: i64,
+) -> Result<(), String> {
+    sqlx::query(
+        "INSERT OR IGNORE INTO track_album_links (track_id, album_id, track_number, disc_number)
+         SELECT ?1, x.album_id, x.track_number, x.disc_number
+         FROM (SELECT album_id, track_number, disc_number FROM tracks
+                WHERE id = ?2 AND album_id IS NOT NULL
+               UNION ALL
+               SELECT album_id, track_number, disc_number FROM track_album_links
+                WHERE track_id = ?2) x
+         WHERE x.album_id IS NOT (SELECT album_id FROM tracks WHERE id = ?1)",
+    )
+    .bind(target_track_id)
+    .bind(source_track_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| format!("identity review album links merge failed: {e}"))?;
+    sqlx::query("DELETE FROM track_album_links WHERE track_id = ?")
+        .bind(source_track_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| format!("identity review album links cleanup failed: {e}"))?;
     Ok(())
 }
 
@@ -2301,5 +2334,100 @@ mod tests {
             "imported only"
         );
         assert!(list_versions(&pool, imported).await.unwrap().is_empty());
+    }
+
+    /// #779/#742: la importada se borra, así que sus álbumes (el propio y los
+    /// enlazados) tienen que seguir listando la pista elegida.
+    #[tokio::test]
+    async fn el_merge_conserva_la_pista_en_los_albumes_de_la_importada() {
+        let pool = pool().await;
+        let (service_id, account_id) = account(&pool, "qobuz").await;
+        let target = track(&pool, "Twice", "Same Song", 200_000, None).await;
+        let other = track(&pool, "Twice", "Same Song", 200_900, None).await;
+        let imported = track(&pool, "Twice", "Same Song", 200_400, None).await;
+        source(&pool, imported, service_id, "item-1", None).await;
+        let mut albums = Vec::new();
+        for title in ["Elegido", "Del importado", "Enlazado"] {
+            let album: i64 =
+                sqlx::query_scalar("INSERT INTO albums (title) VALUES (?) RETURNING id")
+                    .bind(title)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            albums.push(album);
+        }
+        let (kept, own, linked) = (albums[0], albums[1], albums[2]);
+        for (track_id, album, number) in [(target, kept, 1), (imported, own, 4)] {
+            sqlx::query("UPDATE tracks SET album_id = ?, track_number = ? WHERE id = ?")
+                .bind(album)
+                .bind(number)
+                .bind(track_id)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        sqlx::query(
+            "INSERT INTO track_album_links (track_id, album_id, track_number) VALUES (?, ?, 7)",
+        )
+        .bind(imported)
+        .bind(linked)
+        .execute(&pool)
+        .await
+        .unwrap();
+        // Dos descargas bloquean el merge: nada se mueve.
+        for (track_id, path) in [(target, "/tmp/kept.flac"), (imported, "/tmp/own.flac")] {
+            sqlx::query(
+                "INSERT INTO downloads (track_id, file_path, file_format) VALUES (?, ?, 'FLAC')",
+            )
+            .bind(track_id)
+            .bind(path)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let review_id = review(&pool, service_id, account_id, "item-1", &[target, other]).await;
+        let links = "SELECT track_id, album_id, track_number FROM track_album_links
+                     ORDER BY album_id";
+
+        resolve(
+            &pool,
+            review_id,
+            IdentityReviewResolution::Merged,
+            Some(target),
+        )
+        .await
+        .unwrap_err();
+        let untouched: Vec<(i64, i64, i64)> = sqlx::query_as(links).fetch_all(&pool).await.unwrap();
+        assert_eq!(untouched, vec![(imported, linked, 7)]);
+
+        sqlx::query("DELETE FROM downloads WHERE track_id = ?")
+            .bind(imported)
+            .execute(&pool)
+            .await
+            .unwrap();
+        resolve(
+            &pool,
+            review_id,
+            IdentityReviewResolution::Merged,
+            Some(target),
+        )
+        .await
+        .unwrap();
+
+        let moved: Vec<(i64, i64, i64)> = sqlx::query_as(links).fetch_all(&pool).await.unwrap();
+        assert_eq!(moved, vec![(target, own, 4), (target, linked, 7)]);
+        for album in [kept, own, linked] {
+            assert_eq!(
+                crate::commands::library::album_release_track_ids(&pool, album)
+                    .await
+                    .unwrap(),
+                vec![target],
+                "álbum {album}"
+            );
+        }
+        let audit = crate::services::catalog_identity_audit::audit_catalog_identity(&pool, None)
+            .await
+            .unwrap();
+        assert_eq!(audit.ghost_albums_count, 0, "un enlace no es un huérfano");
     }
 }
