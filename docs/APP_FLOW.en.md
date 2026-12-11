@@ -74,7 +74,7 @@ On the Rust side, the legacy path (`src-tauri/src/commands/auth.rs`):
 | Service | Login mechanism (`start_account_login`) | Credentials stored |
 |---|---|---|
 | **Qobuz** | In-app webview; captures the auth token from XHR/JS | `user_auth_token`, `username`, `password` |
-| **Tidal** | OAuth PKCE (`TidalPkce`); the app's own window captures the redirect and, if it does not advance within 60 s, Accounts offers the system browser with the paste-the-address fallback (device code only with `SYNCIFY_TIDAL_DEVICE_LOGIN=1`) | `access_token`, `refresh_token`, `token_expiry`, `user_id` |
+| **Tidal** | OAuth PKCE (`TidalPkce`); the authorization URL opens in the system browser and Accounts asks you to paste the final address (#800; the app's own window only with `SYNCIFY_TIDAL_WINDOW_LOGIN=1`) (device code only with `SYNCIFY_TIDAL_DEVICE_LOGIN=1`) | `access_token`, `refresh_token`, `token_expiry`, `user_id` |
 | **Spotify** | OAuth PKCE inside the Tauri webview (`PkceOAuth`) | tokens and expiry |
 | **Deezer** | In-app webview; captures the `arl` cookie | `arl` (also used as `access_token`) |
 | **SoundCloud** | In-app webview; captures the OAuth token via JS | `oauth_token`, `access_token`, profile |

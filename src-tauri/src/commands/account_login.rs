@@ -25,11 +25,11 @@
 //! Playwright sigue en el camino histórico (`start_auth_and_save`) hasta la
 //! migración completa (#62).
 //!
-//! Tidal (#765, decisión del dueño 2026-12-11): ventana interna que captura
-//! sola la dirección final del redirect PKCE; si en [`TIDAL_FALLBACK_AFTER`]
-//! no avanza (dentro de WebKitGTK la página llegó a congelarse en «Verifying
-//! the device…»), Cuentas ofrece el navegador del sistema con el pegado de la
-//! dirección como respaldo.
+//! Tidal (#800, sustituye a #765): el login PKCE se abre por defecto en el
+//! navegador del sistema y Cuentas pide pegar la dirección final; la ventana
+//! propia se congelaba dentro de WebKitGTK («Verifying the device…»). Solo
+//! `SYNCIFY_TIDAL_WINDOW_LOGIN=1` la devuelve, con el navegador como respaldo
+//! pasados [`TIDAL_FALLBACK_AFTER`].
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -1351,11 +1351,15 @@ async fn capture_cookie_with_js(
     }
 }
 
-/// `SYNCIFY_TIDAL_BROWSER_LOGIN=1` salta la ventana propia y abre el login en
-/// el navegador del sistema desde el primer momento (vía de escape si la
-/// página de Tidal no funciona en el webview del equipo).
-fn tidal_browser_login_requested() -> bool {
-    std::env::var("SYNCIFY_TIDAL_BROWSER_LOGIN").is_ok_and(|v| v.trim() == "1")
+/// El login PKCE de Tidal se abre por defecto en el navegador del sistema
+/// (#800): la ventana propia se congelaba. `SYNCIFY_TIDAL_WINDOW_LOGIN=1` es la
+/// vía de escape que la devuelve (solo diagnóstico).
+fn tidal_window_login_enabled(value: Option<&str>) -> bool {
+    value.is_some_and(|v| v.trim() == "1")
+}
+
+fn tidal_window_login_requested() -> bool {
+    tidal_window_login_enabled(std::env::var("SYNCIFY_TIDAL_WINDOW_LOGIN").ok().as_deref())
 }
 
 /// `SYNCIFY_TIDAL_DEVICE_LOGIN=1` devuelve Tidal al device code del puente.
@@ -1444,16 +1448,18 @@ fn emit_login_fallback(service: &str, profile_key: &str) {
     }
 }
 
-/// Tidal por PKCE (#546, #765): la ventana abre `login.tidal.com/authorize` con
-/// el perfil del intento; al navegar al redirect del cliente Android, la
-/// ventana corta la navegación y entrega el código, que se canjea aquí. Ningún
-/// campo del formulario pasa por la app: solo el código del redirect.
+/// Tidal por PKCE (#546, #800): la URL de autorización (`login.tidal.com/authorize`
+/// con el desafío PKCE) se abre en el navegador del sistema y Cuentas ofrece
+/// de inmediato el campo para pegar la dirección final del redirect del
+/// cliente Android, que se canjea aquí. Ningún campo del formulario pasa por la
+/// app: solo el código del redirect.
 ///
-/// Si en [`TIDAL_FALLBACK_AFTER`] no hay redirect (la página llegó a congelarse
-/// en «Verifying the device…» dentro de WebKitGTK), Cuentas ofrece abrir el
-/// navegador del sistema y pegar la dirección final: ambos caminos alimentan el
-/// mismo canal. Sin ventana (error al crearla o `SYNCIFY_TIDAL_BROWSER_LOGIN=1`)
-/// el navegador se abre ya y el respaldo se ofrece de inmediato.
+/// Con `SYNCIFY_TIDAL_WINDOW_LOGIN=1` (diagnóstico) la ventana propia abre la
+/// URL, corta la navegación al redirect y entrega el código sola; si en
+/// [`TIDAL_FALLBACK_AFTER`] no avanza, Cuentas ofrece el navegador del sistema.
+/// Ambos caminos alimentan el mismo canal. Sin ventana (el valor por defecto o
+/// un error al crearla) el navegador se abre ya y el respaldo se ofrece de
+/// inmediato.
 async fn run_tidal_pkce_attempt(
     app: tauri::AppHandle,
     db: sqlx::SqlitePool,
@@ -1486,7 +1492,7 @@ async fn run_tidal_pkce_attempt(
     let _link_guard = TidalPkceLinkGuard(profile_key.clone());
 
     let mut has_window = false;
-    if !tidal_browser_login_requested() {
+    if tidal_window_login_requested() {
         let redirects = tx.clone();
         let mut builder = tauri::WebviewWindowBuilder::new(
             &app,
@@ -3108,6 +3114,17 @@ mod tests {
             .await,
             TidalWaitEnd::TimedOut
         );
+    }
+
+    /// #800: el login de Tidal abre el navegador del sistema por defecto; la
+    /// ventana propia (que se congelaba) solo existe con la variable explícita.
+    #[test]
+    fn tidal_no_abre_su_ventana_propia_salvo_peticion_explicita() {
+        assert!(!tidal_window_login_enabled(None));
+        assert!(!tidal_window_login_enabled(Some("")));
+        assert!(!tidal_window_login_enabled(Some("0")));
+        assert!(tidal_window_login_enabled(Some("1")));
+        assert!(tidal_window_login_enabled(Some(" 1 ")));
     }
 
     /// La oferta del respaldo es consultable: su evento puede salir antes de
