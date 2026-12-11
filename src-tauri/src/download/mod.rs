@@ -38,6 +38,9 @@ pub mod rejection_cleanup;
 #[allow(dead_code)]
 pub mod resolver;
 pub mod songlink;
+// #829/#830: corrección de la fuente del plan (prioridad de proveedor y
+// lanzamiento original frente a compilación).
+pub mod source_refinement;
 pub mod tidal;
 // DLX-01 (#42): cronología por pista como artefacto de medición.
 pub mod timeline;

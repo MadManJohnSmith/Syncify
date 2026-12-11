@@ -220,7 +220,14 @@ pub fn verify_delivery_snapshot(
     // falta de evidencia. Solo una extensión sin lector se salta.
     let delivered = match outcome {
         TagReadOutcome::Readable(delivered) => {
-            verify_tags(&delivered, expected, item, &mut failures, &mut review);
+            verify_tags(
+                &delivered,
+                expected,
+                item,
+                physical_ref.and_then(|p| p.duration_secs),
+                &mut failures,
+                &mut review,
+            );
             if require_cover && !delivered.has_valid_cover {
                 failures.push("cover art missing or invalid in the delivered file".to_string());
             }
@@ -354,25 +361,39 @@ fn verify_tags(
     delivered: &DeliveredTags,
     expected: &ExpectedDelivery,
     item: Option<&DeliveredItemEvidence>,
+    physical_duration_secs: Option<f64>,
     failures: &mut Vec<String>,
     review: &mut Vec<String>,
 ) {
+    // #831: «Celebration» y «Celebration (Deluxe Version)» son el mismo álbum
+    // con sufijo de versión, no dos releases.
     let album_mismatch = tag_mismatch(
         delivered.album.as_deref(),
         expected.album.as_deref(),
         "album",
-        |delivered, catalog| delivered.eq_ignore_ascii_case(catalog),
+        same_album,
     );
 
     let catalog_isrc = expected.isrc.as_deref().and_then(normalized_isrc);
     let item_isrc = item
         .and_then(|item| item.isrc.as_deref())
         .and_then(normalized_isrc);
-    if let (Some(catalog), Some(item)) = (&catalog_isrc, &item_isrc) {
-        if catalog != item {
-            failures.push(format!(
-                "isrc mismatch: delivered item '{item}' vs catalog '{catalog}'"
-            ));
+    if let (Some(catalog), Some(item_isrc)) = (&catalog_isrc, &item_isrc) {
+        if catalog != item_isrc {
+            if same_recording_on_another_edition(delivered, expected, item, physical_duration_secs)
+            {
+                // #831: dos ediciones del mismo álbum con ISRC distintos para la
+                // misma grabación (título, artista, álbum y duración ±2 s).
+                tracing::info!(
+                    delivered_isrc = item_isrc.as_str(),
+                    catalog_isrc = catalog.as_str(),
+                    "[Delivery gate] ISRC differs between editions of the same album; same recording accepted"
+                );
+            } else {
+                failures.push(format!(
+                    "isrc mismatch: delivered item '{item_isrc}' vs catalog '{catalog}'"
+                ));
+            }
         }
     }
     // El ISRC del fichero, cuando el formato lo declara, no puede contradecir
@@ -441,6 +462,12 @@ fn verify_tags(
         (Some(catalog), Some(item)) => !catalog.eq_ignore_ascii_case(item),
         _ => false,
     };
+    // #831: el mismo álbum con otro sufijo de versión no es una recopilación
+    // distinta del release del catálogo.
+    let same_album_family = match (catalog_album, item_album) {
+        (Some(catalog), Some(item)) => same_album(item, catalog),
+        _ => false,
+    };
     let identity_confirmed = isrc_matches && title_ok;
 
     if let Some(mismatch) = title_mismatch {
@@ -475,7 +502,9 @@ fn verify_tags(
     if identity_confirmed && different_release {
         // #664: el gate re-decide la edición con el release entregado. Una
         // recopilación en lugar del álbum del catálogo no se da por buena.
-        if item.is_some_and(|item| item.release_kind == ReleaseKind::Compilation) {
+        if !same_album_family
+            && item.is_some_and(|item| item.release_kind == ReleaseKind::Compilation)
+        {
             review.push(format!(
                 "edition: delivered compilation '{}' instead of catalog release '{}'",
                 item_album.unwrap_or_default(),
@@ -509,6 +538,65 @@ fn verify_tags(
             ));
         }
     }
+}
+
+/// #831: clave de un título de álbum sin los sufijos de versión («Deluxe
+/// Version», «Expanded Edition», «Remastered»…): lo que nombra el álbum.
+fn album_key(value: &str) -> String {
+    title_key(&strip_edition_qualifiers(value))
+}
+
+/// #831: ¿nombran el mismo álbum una vez quitados los sufijos de versión?
+fn same_album(delivered: &str, catalog: &str) -> bool {
+    delivered.eq_ignore_ascii_case(catalog) || {
+        let key = album_key(catalog);
+        !key.is_empty() && key == album_key(delivered)
+    }
+}
+
+/// #831: el ISRC del ítem entregado y el del catálogo difieren, pero es la misma
+/// grabación publicada en dos ediciones del mismo álbum: título, artista y álbum
+/// coinciden (normalizados) y la duración física cae a ±2 s de la del catálogo.
+/// Sin tag de álbum, sin duración física o sin duración de catálogo no hay
+/// evidencia suficiente: el ISRC distinto sigue siendo un rechazo. Un álbum
+/// distinto o una duración fuera de tolerancia tampoco la dan.
+fn same_recording_on_another_edition(
+    delivered: &DeliveredTags,
+    expected: &ExpectedDelivery,
+    item: Option<&DeliveredItemEvidence>,
+    physical_duration_secs: Option<f64>,
+) -> bool {
+    let (Some(file_title), Some(file_artist), Some(file_album), Some(catalog_album)) = (
+        delivered.title.as_deref().map(str::trim),
+        delivered.artist.as_deref().map(str::trim),
+        delivered.album.as_deref().map(str::trim),
+        expected.album.as_deref().map(str::trim),
+    ) else {
+        return false;
+    };
+    if file_title.is_empty()
+        || file_artist.is_empty()
+        || file_album.is_empty()
+        || catalog_album.is_empty()
+    {
+        return false;
+    }
+    let item_album_agrees = item
+        .and_then(|item| item.album.as_deref())
+        .map(str::trim)
+        .filter(|album| !album.is_empty())
+        .is_none_or(|album| same_album(album, catalog_album));
+    let (Some(physical), Some(catalog_ms)) =
+        (physical_duration_secs, non_zero_catalog_duration(expected))
+    else {
+        return false;
+    };
+    let duration_agrees = (physical - catalog_ms as f64 / 1000.0).abs() <= DURATION_TOLERANCE_SECS;
+    item_album_agrees
+        && duration_agrees
+        && same_album(file_album, catalog_album)
+        && titles_match(file_title, expected.title.trim())
+        && artists_match(file_artist, expected.artist.trim())
 }
 
 /// ISRC normalizado para comparar: sin guiones ni espacios y en mayúsculas.
@@ -2395,6 +2483,237 @@ mod tests {
         ));
         assert!(
             failures.iter().any(|f| f.contains("tag 'title' mismatch")),
+            "{failures:?}"
+        );
+    }
+
+    // ---- #831: rechazos que no eran válidos (sufijo de versión, ISRC por edición) ----
+
+    /// FLAC sintético con título, artista, álbum e ISRC de la entrega y una
+    /// duración en segundos. Sin ffmpeg ni fixtures externos.
+    fn write_flac_for_edition_case(
+        path: &Path,
+        title: &str,
+        artist: &str,
+        album: &str,
+        isrc: &str,
+        seconds: u64,
+    ) {
+        write_flac_with_duration(path, seconds * 44_100);
+        let mut tag = metaflac::Tag::read_from_path(path).unwrap();
+        let vc = tag.vorbis_comments_mut();
+        vc.set("TITLE", vec![title]);
+        vc.set("ARTIST", vec![artist]);
+        vc.set("ALBUM", vec![album]);
+        vc.set("ISRC", vec![isrc]);
+        tag.write_to_path(path).unwrap();
+    }
+
+    fn edition_catalog(title: &str, artist: &str, album: &str, isrc: &str) -> ExpectedDelivery {
+        ExpectedDelivery {
+            title: title.to_string(),
+            artist: artist.to_string(),
+            album: Some(album.to_string()),
+            isrc: Some(isrc.to_string()),
+            catalog_duration_ms: Some(200_000),
+            ..ExpectedDelivery::default()
+        }
+    }
+
+    fn edition_item(album: &str, isrc: &str, kind: ReleaseKind) -> DeliveredItemEvidence {
+        DeliveredItemEvidence {
+            isrc: Some(isrc.to_string()),
+            album: Some(album.to_string()),
+            release_kind: kind,
+        }
+    }
+
+    /// #831: «Celebration» y «Celebration (Deluxe Version)» son el mismo álbum
+    /// con sufijo de versión: la entrega no es «una recopilación distinta».
+    #[test]
+    fn a_version_suffix_on_the_album_is_not_another_compilation() {
+        for (delivered_album, catalog_album) in [
+            ("Celebration", "Celebration (Deluxe Version)"),
+            ("Celebration (Deluxe Version)", "Celebration"),
+            ("Celebration", "Celebration - Expanded Edition"),
+            ("Celebration", "Celebration [Remastered 2012]"),
+        ] {
+            let dir = tempfile::TempDir::new().unwrap();
+            let path = dir.path().join("celebration.flac");
+            write_flac_for_edition_case(
+                &path,
+                "Celebration",
+                "Madonna",
+                delivered_album,
+                "USWB10901001",
+                200,
+            );
+            let outcome = verify_delivery_snapshot(
+                &path,
+                &edition_catalog("Celebration", "Madonna", catalog_album, "USWB10901001"),
+                Some(&edition_item(
+                    delivered_album,
+                    "USWB10901001",
+                    ReleaseKind::Compilation,
+                )),
+                false,
+                0.0,
+                None,
+            );
+            assert!(
+                outcome.is_ok(),
+                "'{delivered_album}' vs '{catalog_album}' debe pasar: {outcome:?}"
+            );
+        }
+    }
+
+    /// #831: lo que sigue siendo una recopilación distinta sigue yendo a
+    /// revisión, y un sufijo que no es de versión no se quita.
+    #[test]
+    fn a_different_compilation_still_goes_to_review() {
+        for (delivered_album, catalog_album) in [
+            ("Celebration", "Greatest Hits"),
+            ("Celebration Live", "Celebration (Deluxe Version)"),
+        ] {
+            let dir = tempfile::TempDir::new().unwrap();
+            let path = dir.path().join("celebration.flac");
+            write_flac_for_edition_case(
+                &path,
+                "Celebration",
+                "Madonna",
+                delivered_album,
+                "USWB10901001",
+                200,
+            );
+            let outcome = verify_delivery_snapshot(
+                &path,
+                &edition_catalog("Celebration", "Madonna", catalog_album, "USWB10901001"),
+                Some(&edition_item(
+                    delivered_album,
+                    "USWB10901001",
+                    ReleaseKind::Compilation,
+                )),
+                false,
+                0.0,
+                None,
+            );
+            match outcome {
+                Err(DeliveryFailure::NeedsReview(evidence)) => assert!(
+                    evidence.join("; ").contains("delivered compilation"),
+                    "{evidence:?}"
+                ),
+                other => {
+                    panic!("'{delivered_album}' vs '{catalog_album}' debe ir a revisión: {other:?}")
+                }
+            }
+        }
+    }
+
+    /// #831 (Clancy): la misma grabación del mismo artista y álbum en dos
+    /// ediciones con ISRC distintos. Título, artista, álbum y duración (±2 s)
+    /// coinciden: se acepta.
+    #[test]
+    fn a_different_isrc_between_editions_of_the_same_album_is_accepted() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("next-semester.flac");
+        write_flac_for_edition_case(
+            &path,
+            "Next Semester",
+            "twenty one pilots",
+            "Clancy",
+            "USAT22402001",
+            201,
+        );
+        let outcome = verify_delivery_snapshot(
+            &path,
+            &edition_catalog(
+                "Next Semester",
+                "twenty one pilots",
+                "Clancy",
+                "USAT22401701",
+            ),
+            Some(&edition_item("Clancy", "USAT22402001", ReleaseKind::Album)),
+            false,
+            0.0,
+            None,
+        );
+        assert!(
+            outcome.is_ok(),
+            "la misma grabación debe pasar: {outcome:?}"
+        );
+    }
+
+    /// #831: el ISRC distinto solo se perdona con las cuatro evidencias. Quitar
+    /// cualquiera deja el rechazo.
+    #[test]
+    fn a_different_isrc_is_still_rejected_without_the_full_evidence() {
+        let item_isrc = "USAT22402001";
+        let catalog_isrc = "USAT22401701";
+        // (título del fichero, álbum del fichero, álbum del ítem, segundos)
+        let cases = [
+            // Duración fuera de ±2 s.
+            ("Next Semester", "Clancy", "Clancy", 207),
+            // ISRC y álbum distintos.
+            ("Next Semester", "Scaled And Icy", "Scaled And Icy", 200),
+            // Otra grabación: versión en directo con ISRC distinto.
+            ("Next Semester - Live", "Clancy", "Clancy", 200),
+        ];
+        for (title, file_album, item_album, seconds) in cases {
+            let dir = tempfile::TempDir::new().unwrap();
+            let path = dir.path().join("case.flac");
+            write_flac_for_edition_case(
+                &path,
+                title,
+                "twenty one pilots",
+                file_album,
+                item_isrc,
+                seconds,
+            );
+            let failures = rejected_failures(verify_delivery_snapshot(
+                &path,
+                &edition_catalog("Next Semester", "twenty one pilots", "Clancy", catalog_isrc),
+                Some(&edition_item(item_album, item_isrc, ReleaseKind::Album)),
+                false,
+                0.0,
+                None,
+            ));
+            assert!(
+                failures.iter().any(|f| f.contains("isrc mismatch")),
+                "'{title}' / '{file_album}' / {seconds}s: {failures:?}"
+            );
+        }
+    }
+
+    /// #831: la duración de The Temptations (5,4 s fuera de una tolerancia de
+    /// 5,1 s) sigue rechazándose.
+    #[test]
+    fn a_duration_beyond_the_trimmed_tolerance_is_still_rejected() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("temptations.flac");
+        write_flac_for_edition_case(
+            &path,
+            "My Girl",
+            "The Temptations",
+            "Meet",
+            "USMO16400001",
+            205,
+        );
+        let outcome = verify_delivery_snapshot(
+            &path,
+            &ExpectedDelivery {
+                catalog_duration_ms: Some(199_600),
+                ..edition_catalog("My Girl", "The Temptations", "Meet", "USMO16400001")
+            },
+            None,
+            false,
+            3.1,
+            None,
+        );
+        let failures = rejected_failures(outcome);
+        assert!(
+            failures
+                .iter()
+                .any(|f| f.contains("duration out of tolerance")),
             "{failures:?}"
         );
     }

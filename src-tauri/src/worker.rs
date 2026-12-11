@@ -2835,6 +2835,41 @@ impl DownloadWorker {
             .await
             {
                 Ok(plan) => {
+                    // #829/#830: el plan lee solo `track_sources`. Salvo que el
+                    // usuario fijara la fuente de forma explícita (destino del
+                    // job, o un proveedor con el fallback prohibido), se
+                    // pregunta a los catálogos por un proveedor de mayor
+                    // prioridad y por el lanzamiento original del artista.
+                    let source_pinned = destination_service
+                        .as_deref()
+                        .is_some_and(|service| !service.trim().is_empty())
+                        || (!is_allowed_fallback && names_provider);
+                    let refined = match track_meta.as_ref() {
+                        Some(meta) if !source_pinned => {
+                            crate::download::source_refinement::refine_plan_source(
+                                &self.db,
+                                &crate::download::source_refinement::RefineTrack {
+                                    title: effective_title.clone(),
+                                    artist: effective_artist.clone(),
+                                    album: meta.album_name.clone(),
+                                    isrc: meta.isrc.clone().or_else(|| t_isrc.clone()),
+                                    duration_ms: meta.duration_ms.unwrap_or(0),
+                                    track_number: meta.track_number,
+                                },
+                                &resolver_intent,
+                                &plan,
+                            )
+                            .await
+                        }
+                        _ => None,
+                    };
+                    let (plan, refined_identity) = match refined {
+                        Some(refined) => (
+                            refined.plan,
+                            Some((refined.service_name, refined.service_track_id)),
+                        ),
+                        None => (plan, None),
+                    };
                     let quality = plan.quality.effective.clone();
                     // Registro libre de credenciales: pista, cuenta cuando se
                     // resolvió, calidad e identidad. Sin token ni payloads.
@@ -2863,7 +2898,7 @@ impl DownloadWorker {
                             );
                         }
                     }
-                    (quality, Some(plan), None)
+                    (quality, Some(plan), refined_identity)
                 }
                 Err(resolution_error) => {
                     // Punto 3 — resolución viva verificada: el resolver solo lee

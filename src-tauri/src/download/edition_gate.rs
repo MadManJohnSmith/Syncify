@@ -136,6 +136,45 @@ pub fn rank_editions(
     }
 }
 
+/// Tolerancia de duración (ms) con la que una búsqueda por texto reconoce la
+/// misma grabación en el lanzamiento original (#830).
+const ORIGINAL_RELEASE_TEXT_TOLERANCE_MS: i64 = 2_000;
+
+/// Preferencia entre lanzamientos del propio artista (#830): álbum, después EP,
+/// después sencillo. Una recopilación o un tipo desconocido no son prueba de
+/// que sea el original.
+pub fn original_release_rank(kind: ReleaseKind) -> Option<u8> {
+    match kind {
+        ReleaseKind::Album => Some(0),
+        ReleaseKind::Ep => Some(1),
+        ReleaseKind::Single => Some(2),
+        ReleaseKind::Compilation | ReleaseKind::Unknown => None,
+    }
+}
+
+/// #830: de las copias ya ordenadas por `rank_editions` (tipo de lanzamiento y
+/// duración de cada una), las que están en un lanzamiento del propio artista,
+/// el mejor primero (álbum > EP > sencillo; a igualdad manda el orden
+/// recibido). Con una búsqueda por texto la duración ha de caer en ±2 s: con
+/// ISRC basta la identidad que ya probó `rank_editions`. Devuelve índices.
+pub fn order_original_releases(
+    expected_duration_ms: i64,
+    proof: CatalogProof,
+    copies: &[(ReleaseKind, i64)],
+) -> Vec<usize> {
+    let mut kept: Vec<(u8, usize)> = copies
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, duration_ms))| {
+            proof == CatalogProof::Isrc
+                || (duration_ms - expected_duration_ms).abs() <= ORIGINAL_RELEASE_TEXT_TOLERANCE_MS
+        })
+        .filter_map(|(i, (kind, _))| original_release_rank(*kind).map(|rank| (rank, i)))
+        .collect();
+    kept.sort_by_key(|(rank, _)| *rank);
+    kept.into_iter().map(|(_, i)| i).collect()
+}
+
 fn edition_candidate(edition: &CatalogEdition) -> EditionCandidate {
     let identity = &edition.identity;
     EditionCandidate {
@@ -240,5 +279,43 @@ mod tests {
         );
         assert_eq!(coverage_of(24, 25), DiscoveryCoverage::Complete);
         assert_eq!(coverage_of(25, 25), DiscoveryCoverage::Partial);
+    }
+
+    /// #830: el lanzamiento del propio artista va antes que la recopilación, y
+    /// entre ellos álbum > EP > sencillo; la recopilación y lo desconocido no
+    /// cuentan como original.
+    #[test]
+    fn original_releases_prefer_album_then_ep_then_single() {
+        let copies = [
+            (ReleaseKind::Compilation, 200_000),
+            (ReleaseKind::Single, 200_000),
+            (ReleaseKind::Unknown, 200_000),
+            (ReleaseKind::Ep, 200_000),
+            (ReleaseKind::Album, 200_000),
+        ];
+        assert_eq!(
+            order_original_releases(200_000, CatalogProof::Isrc, &copies),
+            vec![4, 3, 1]
+        );
+        assert_eq!(
+            order_original_releases(200_000, CatalogProof::Isrc, &copies[..1]),
+            Vec::<usize>::new(),
+            "sin lanzamiento propio no hay original"
+        );
+    }
+
+    /// #830: por texto, la duración del original ha de caer en ±2 s; con ISRC
+    /// no hace falta.
+    #[test]
+    fn a_text_hit_needs_the_duration_within_two_seconds() {
+        let copies = [(ReleaseKind::Album, 201_900), (ReleaseKind::Album, 203_000)];
+        assert_eq!(
+            order_original_releases(200_000, CatalogProof::Text, &copies),
+            vec![0]
+        );
+        assert_eq!(
+            order_original_releases(200_000, CatalogProof::Isrc, &copies),
+            vec![0, 1]
+        );
     }
 }
