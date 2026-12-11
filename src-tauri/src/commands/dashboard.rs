@@ -241,6 +241,18 @@ pub async fn update_advanced_settings(
 ) -> Result<AdvancedSettings, String> {
     tracing::info!("update_advanced_settings");
 
+    perform_update_advanced_settings(&state.db, &settings).await?;
+
+    get_advanced_settings(state).await
+}
+
+/// Guarda los ajustes avanzados y los aplica sin reiniciar (#782): los
+/// clientes de servicio y la descarga leen reintentos y pausas de
+/// `services::network_settings`.
+pub async fn perform_update_advanced_settings(
+    db: &sqlx::SqlitePool,
+    settings: &AdvancedSettings,
+) -> Result<(), String> {
     sqlx::query(
         "UPDATE advanced_settings SET
          log_level = ?, log_to_file = ?, log_file_max_size_mb = ?, log_file_retention_days = ?,
@@ -272,11 +284,12 @@ pub async fn update_advanced_settings(
     .bind(&settings.proxy_url)
     .bind(settings.debug_mode)
     .bind(settings.verbose_api_logging)
-    .execute(&state.db)
+    .execute(db)
     .await
     .map_err(|e| format!("Update error: {}", e))?;
 
-    get_advanced_settings(state).await
+    crate::services::network_settings::reload(db).await;
+    Ok(())
 }
 
 /// Vacuum the database to reclaim space

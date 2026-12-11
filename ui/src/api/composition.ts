@@ -14,6 +14,7 @@
 
 import { invokeCommand } from './tauri';
 import { asRecord, asString } from './normalize';
+import { trackSave } from './saveStatus';
 import type { CompositionMode, CompositionModeOption } from './types';
 
 export const COMPOSITION_MODES: readonly CompositionMode[] = [
@@ -67,7 +68,7 @@ export async function getCompositionMode(): Promise<CompositionMode> {
 /** Persist a mode; it takes effect on the next start. */
 export async function setCompositionMode(mode: CompositionMode): Promise<CompositionMode> {
     return normalizeCompositionMode(
-        await invokeCommand<unknown>('set_composition_mode', { mode }),
+        await trackSave(invokeCommand<unknown>('set_composition_mode', { mode })),
     );
 }
 

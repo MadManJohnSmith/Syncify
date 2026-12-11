@@ -50,20 +50,33 @@ pub async fn update_service_preference(
         auto_import_enabled
     );
 
+    perform_update_service_preference(&state.db, &service_name, auto_import_enabled).await
+}
+
+/// Guarda «Auto-import favorites» de un servicio. Apple Music no tiene fila de
+/// fábrica en `service_preferences`: la primera vez se crea al final del orden.
+pub async fn perform_update_service_preference(
+    db: &sqlx::SqlitePool,
+    service_name: &str,
+    auto_import_enabled: bool,
+) -> Result<ServicePreference, String> {
     sqlx::query(
-        "UPDATE service_preferences SET auto_import_enabled = ?, updated_at = CURRENT_TIMESTAMP WHERE service_name = ?"
+        "INSERT INTO service_preferences (service_name, priority, auto_import_enabled)
+         VALUES (?, 99, ?)
+         ON CONFLICT(service_name) DO UPDATE SET
+           auto_import_enabled = excluded.auto_import_enabled, updated_at = CURRENT_TIMESTAMP",
     )
+    .bind(service_name)
     .bind(auto_import_enabled)
-    .bind(&service_name)
-    .execute(&state.db)
+    .execute(db)
     .await
     .map_err(|e| format!("Update error: {}", e))?;
 
     sqlx::query_as::<_, ServicePreference>(
         "SELECT id, service_name, priority, auto_import_enabled FROM service_preferences WHERE service_name = ?"
     )
-    .bind(&service_name)
-    .fetch_one(&state.db)
+    .bind(service_name)
+    .fetch_one(db)
     .await
     .map_err(|e| format!("Fetch error: {}", e))
 }
@@ -813,10 +826,23 @@ pub async fn update_audio_processing_settings(
 ) -> Result<AudioProcessingSettings, String> {
     tracing::info!("update_audio_processing_settings");
 
+    perform_update_audio_processing_settings(&state.db, &settings).await?;
+
+    get_audio_processing_settings(state).await
+}
+
+/// Valida y guarda los ajustes de procesamiento de audio.
+pub async fn perform_update_audio_processing_settings(
+    db: &sqlx::SqlitePool,
+    settings: &AudioProcessingSettings,
+) -> Result<(), String> {
     let mode_norm = settings.replay_gain_mode.trim().to_lowercase();
-    if !matches!(mode_norm.as_str(), "off" | "track" | "album" | "smart") {
+    if !matches!(
+        mode_norm.as_str(),
+        "off" | "track" | "album" | "both" | "smart"
+    ) {
         return Err(format!(
-            "Invalid replay_gain_mode '{}': must be one of 'off', 'track', 'album', or 'smart'",
+            "Invalid replay_gain_mode '{}': must be one of 'off', 'track', 'album' or 'both'",
             settings.replay_gain_mode
         ));
     }
@@ -843,11 +869,11 @@ pub async fn update_audio_processing_settings(
     .bind(settings.embed_lyrics)
     .bind(settings.embed_artwork)
     .bind(settings.artwork_max_size)
-    .execute(&state.db)
+    .execute(db)
     .await
     .map_err(|e| format!("Update error: {}", e))?;
 
-    get_audio_processing_settings(state).await
+    Ok(())
 }
 
 // ==============================================
@@ -3442,6 +3468,7 @@ pub async fn perform_save_effective_download_preferences(
     tx.commit()
         .await
         .map_err(|e| format!("Failed to commit preferences transaction: {}", e))?;
+    crate::services::network_settings::reload(&state.db).await;
 
     // 9. Update runtime worker state
     let concurrency = (prefs.max_concurrent_downloads as usize).max(1);

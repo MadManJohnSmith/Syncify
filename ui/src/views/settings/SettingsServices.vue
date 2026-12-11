@@ -220,7 +220,10 @@ const serviceConfigs: Record<string, { displayName: string; icon: string; color:
 const serviceAutoImportOverrides = ref<Record<string, boolean>>({})
 
 const orderedServicePreferences = computed(() => {
-  return [...syncSettings.servicePreferences.value].sort((a, b) => a.priority - b.priority)
+  // Apple Music no descarga: su fila solo guarda «Auto-import favorites».
+  return syncSettings.servicePreferences.value
+    .filter(p => p.service_name !== 'apple_music')
+    .sort((a, b) => a.priority - b.priority)
 })
 
 function getServiceConfig(name: string) {
@@ -434,18 +437,9 @@ async function handleConnect(serviceIdOrName?: string | number) {
     const started = await startAccountLogin(name)
     const outcome = await awaitLoginOutcome(started.profile_key)
     if (outcome === 'completed') {
+      // La importación de favoritos la lanza el backend al completar el login,
+      // según «Auto-import favorites»; conectar no cambia ese ajuste (#782).
       await loadServicesAndAccounts()
-      // SP-02: Autoimport enabled by default when connecting
-      const pref = syncSettings.servicePreferences.value.find(
-        p => p?.service_name?.toLowerCase() === name
-      )
-      if (pref && !pref.auto_import_enabled) {
-        try {
-          await syncSettings.updateAutoImport(name, true)
-        } catch {
-          // ignore
-        }
-      }
     } else {
       showServiceModal.value = true
     }
@@ -596,20 +590,9 @@ async function handleDragReorder(toIndex: number) {
   await syncSettings.reorderPriorities(newPreferences.map(p => p.service_name))
 }
 
-async function handleServiceConnected(serviceName: string, _displayName: string) {
+async function handleServiceConnected() {
   showServiceModal.value = false
   await loadServicesAndAccounts()
-  const norm = resolveServiceName(serviceName)
-  const pref = syncSettings.servicePreferences.value.find(
-    p => p?.service_name?.toLowerCase() === norm
-  )
-  if (pref && !pref.auto_import_enabled) {
-    try {
-      await syncSettings.updateAutoImport(norm, true)
-    } catch {
-      // ignore
-    }
-  }
 }
 
 // Cuentas conectadas o desconectadas en Accounts mientras Settings seguía retenida.

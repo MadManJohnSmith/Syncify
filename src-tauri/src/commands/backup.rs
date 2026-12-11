@@ -1684,6 +1684,9 @@ pub async fn import_library_with_bases(
     tx.commit()
         .await
         .map_err(|e| format!("Failed to commit import transaction: {}", e))?;
+    if settings_rows_restored > 0 {
+        crate::services::network_settings::reload(&state.db).await;
+    }
 
     let mut message = format!(
         "Successfully imported {} tracks, {} albums, {} artists, {} playlists with {} favorites restored",

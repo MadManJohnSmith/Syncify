@@ -587,21 +587,24 @@ impl TidalClient {
         F: Fn() -> Fut,
         Fut: std::future::Future<Output = Result<T, String>>,
     {
-        const MAX_ATTEMPTS: u32 = 2;
-        for attempt in 1..=MAX_ATTEMPTS {
+        let max_attempts = crate::services::network_settings::max_attempts(2);
+        for attempt in 1..=max_attempts {
             match fetch().await {
                 Ok(page) => return Ok(page),
                 Err(e) => {
                     if !crate::services::http_retry::is_transient_error_message(&e)
-                        || attempt >= MAX_ATTEMPTS
+                        || attempt >= max_attempts
                     {
                         return Err(e);
                     }
                     tracing::warn!(
                         "[S187] Tidal {} page at offset {} failed (attempt {}/{}), retrying after backoff: {}",
-                        flow, offset, attempt, MAX_ATTEMPTS, e
+                        flow, offset, attempt, max_attempts, e
                     );
-                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                    tokio::time::sleep(crate::services::network_settings::delay(
+                        std::time::Duration::from_millis(500),
+                    ))
+                    .await;
                 }
             }
         }
@@ -728,7 +731,7 @@ impl TidalClient {
         url: &str,
         query: &[(&str, &str)],
     ) -> Result<reqwest::Response, String> {
-        const MAX_ATTEMPTS: u32 = 3;
+        let max_attempts = crate::services::network_settings::max_attempts(3);
         let mut attempt = 0u32;
         loop {
             let response = self
@@ -741,17 +744,19 @@ impl TidalClient {
                 .map_err(|e| format!("Request failed: {}", e))?;
 
             let status = response.status();
-            if status == reqwest::StatusCode::TOO_MANY_REQUESTS && attempt + 1 < MAX_ATTEMPTS {
+            if status == reqwest::StatusCode::TOO_MANY_REQUESTS && attempt + 1 < max_attempts {
                 attempt += 1;
-                let delay = crate::services::rate_limiter::retry_after_delay(
-                    response.headers(),
-                    std::time::Duration::from_millis(500),
+                let delay = crate::services::network_settings::rate_limit_delay(
+                    crate::services::rate_limiter::retry_after_delay(
+                        response.headers(),
+                        std::time::Duration::from_millis(500),
+                    ),
                 );
                 tracing::warn!(
                     "[S187][tidal] {} rate limited (attempt {}/{}), retrying in {:?}",
                     flow,
                     attempt,
-                    MAX_ATTEMPTS,
+                    max_attempts,
                     delay
                 );
                 tokio::time::sleep(delay).await;
@@ -2874,10 +2879,10 @@ impl TidalClient {
         let user_id = self.user_id.as_ref().ok_or("User ID not set")?;
 
         let url = format!("{}/users/{}/favorites/tracks", self.base_url, user_id);
-        let max_retries = 3;
+        let max_attempts = crate::services::network_settings::max_attempts(3);
         let mut last_error = String::new();
 
-        for attempt in 0..max_retries {
+        for attempt in 0..max_attempts {
             let response = self
                 .client
                 .post(&url)
@@ -2924,15 +2929,18 @@ impl TidalClient {
             }
 
             // Exponential backoff: 500ms, 1s, 2s
-            if attempt < max_retries - 1 {
+            if attempt + 1 < max_attempts {
                 let delay = 500 * (1 << attempt);
-                tokio::time::sleep(tokio::time::Duration::from_millis(delay)).await;
+                tokio::time::sleep(crate::services::network_settings::delay(
+                    tokio::time::Duration::from_millis(delay),
+                ))
+                .await;
             }
         }
 
         Err(format!(
-            "Add to favorites failed after {} retries: {}",
-            max_retries, last_error
+            "Add to favorites failed after {} attempts: {}",
+            max_attempts, last_error
         ))
     }
 

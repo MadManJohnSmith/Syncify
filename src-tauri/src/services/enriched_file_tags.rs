@@ -280,25 +280,29 @@ fn flac_patch(values: &DbValues, existing: &HashSet<String>) -> (FlacMetadata, V
             fields.push("loudness");
         }
     }
-    if let Some(v) = &values.rg_track_gain {
+    // `REPLAYGAIN_REFERENCE_LOUDNESS` marca un fichero etiquetado al descargar
+    // (`download_replaygain`), referido a otro objetivo que la BD: no se le
+    // rellenan huecos de ReplayGain.
+    let download_tagged = has_any(existing, &["REPLAYGAIN_REFERENCE_LOUDNESS"]);
+    if let Some(v) = values.rg_track_gain.as_ref().filter(|_| !download_tagged) {
         if !has_any(existing, &["REPLAYGAIN_TRACK_GAIN"]) {
             meta.replaygain_track_gain = Some(v.clone());
             fields.push("replaygain_track_gain");
         }
     }
-    if let Some(v) = &values.rg_track_peak {
+    if let Some(v) = values.rg_track_peak.as_ref().filter(|_| !download_tagged) {
         if !has_any(existing, &["REPLAYGAIN_TRACK_PEAK"]) {
             meta.replaygain_track_peak = Some(v.clone());
             fields.push("replaygain_track_peak");
         }
     }
-    if let Some(v) = &values.rg_album_gain {
+    if let Some(v) = values.rg_album_gain.as_ref().filter(|_| !download_tagged) {
         if !has_any(existing, &["REPLAYGAIN_ALBUM_GAIN"]) {
             meta.replaygain_album_gain = Some(v.clone());
             fields.push("replaygain_album_gain");
         }
     }
-    if let Some(v) = &values.rg_album_peak {
+    if let Some(v) = values.rg_album_peak.as_ref().filter(|_| !download_tagged) {
         if !has_any(existing, &["REPLAYGAIN_ALBUM_PEAK"]) {
             meta.replaygain_album_peak = Some(v.clone());
             fields.push("replaygain_album_peak");
@@ -388,25 +392,26 @@ fn mp4_patch(
             fields.push("initial_key");
         }
     }
-    if let Some(v) = &values.rg_track_gain {
+    let download_tagged = mp4_has(&tag, "replaygain_reference_loudness");
+    if let Some(v) = values.rg_track_gain.as_ref().filter(|_| !download_tagged) {
         if !mp4_has(&tag, "replaygain_track_gain") {
             meta.replaygain_track_gain = Some(v.clone());
             fields.push("replaygain_track_gain");
         }
     }
-    if let Some(v) = &values.rg_track_peak {
+    if let Some(v) = values.rg_track_peak.as_ref().filter(|_| !download_tagged) {
         if !mp4_has(&tag, "replaygain_track_peak") {
             meta.replaygain_track_peak = Some(v.clone());
             fields.push("replaygain_track_peak");
         }
     }
-    if let Some(v) = &values.rg_album_gain {
+    if let Some(v) = values.rg_album_gain.as_ref().filter(|_| !download_tagged) {
         if !mp4_has(&tag, "replaygain_album_gain") {
             meta.replaygain_album_gain = Some(v.clone());
             fields.push("replaygain_album_gain");
         }
     }
-    if let Some(v) = &values.rg_album_peak {
+    if let Some(v) = values.rg_album_peak.as_ref().filter(|_| !download_tagged) {
         if !mp4_has(&tag, "replaygain_album_peak") {
             meta.replaygain_album_peak = Some(v.clone());
             fields.push("replaygain_album_peak");
@@ -421,8 +426,18 @@ fn replace_atomically(
     path: &Path,
     apply: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<(), String> {
+    replace_atomically_checking(path, extract_audio_content_hash_from_bytes, apply)
+}
+
+/// Igual que [`replace_atomically`], con el hash de audio que entienda el
+/// contenedor.
+pub(crate) fn replace_atomically_checking(
+    path: &Path,
+    audio_hash: impl Fn(&[u8]) -> Result<String, String>,
+    apply: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
     let before = std::fs::read(path).map_err(|e| format!("Failed to read {path:?}: {e}"))?;
-    let audio_before = extract_audio_content_hash_from_bytes(&before)?;
+    let audio_before = audio_hash(&before)?;
     drop(before);
 
     let file_name = path
@@ -435,7 +450,7 @@ fn replace_atomically(
     let outcome = (|| {
         apply(&tmp)?;
         let after = std::fs::read(&tmp).map_err(|e| format!("Failed to re-read {tmp:?}: {e}"))?;
-        if extract_audio_content_hash_from_bytes(&after)? != audio_before {
+        if audio_hash(&after)? != audio_before {
             return Err("the audio payload changed while tagging; discarded".to_string());
         }
         std::fs::rename(&tmp, path).map_err(|e| format!("Failed to replace {path:?}: {e}"))
@@ -447,7 +462,7 @@ fn replace_atomically(
 }
 
 /// Tras escribir, el ledger describe el fichero nuevo (tamaño y hash).
-async fn refresh_file_fingerprint(db: &SqlitePool, download_id: i64, path: &Path) {
+pub(crate) async fn refresh_file_fingerprint(db: &SqlitePool, download_id: i64, path: &Path) {
     let Ok(bytes) = tokio::fs::read(path).await else {
         return;
     };

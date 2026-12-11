@@ -348,6 +348,9 @@ fn main() {
                 }
             };
             tracing::info!("Database connected");
+            rt.block_on(syncify_tauri_lib::services::network_settings::reload(
+                &db_pool,
+            ));
 
             // #652: antes de aceptar corridas nuevas, cerrar las que quedaron
             // `running` de un proceso anterior. Es síncrono y previo a

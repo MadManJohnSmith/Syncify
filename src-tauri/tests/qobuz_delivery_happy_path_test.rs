@@ -320,6 +320,14 @@ fn track_json(base: &str) -> serde_json::Value {
 }
 
 async fn spawn_mock(flac: Vec<u8>, jpeg: Vec<u8>) -> MockServer {
+    spawn_mock_with_stream_status(flac, jpeg, 200).await
+}
+
+async fn spawn_mock_with_stream_status(
+    flac: Vec<u8>,
+    jpeg: Vec<u8>,
+    stream_status: u16,
+) -> MockServer {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
     let address = listener.local_addr().expect("mock address");
     let base = format!("http://{}", address);
@@ -372,7 +380,7 @@ async fn spawn_mock(flac: Vec<u8>, jpeg: Vec<u8>) -> MockServer {
                     .into_bytes(),
                 )
             }
-            "/stream/track.flac" => (200, "audio/flac", flac.to_vec()),
+            "/stream/track.flac" => (stream_status, "audio/flac", flac.to_vec()),
             "/cover.jpg" => (200, "image/jpeg", jpeg.to_vec()),
             "/album/get" => (
                 200,
@@ -847,4 +855,284 @@ async fn qobuz_embedded_lyrics_and_cover_skip_their_sidecars_only_when_asked() {
     );
 
     std::env::remove_var(QOBUZ_API_BASE_ENV);
+}
+
+// ============================================================
+// #782 — ajustes que antes no leía nadie
+// ============================================================
+
+/// Deja la cola lista para que el worker real entregue en `output_dir`.
+async fn seed_worker_delivery(pool: &SqlitePool, output_dir: &TempDir) {
+    sqlx::query("UPDATE folder_settings SET base_folder = ? WHERE id = 1")
+        .bind(output_dir.path().to_string_lossy().to_string())
+        .execute(pool)
+        .await
+        .expect("download folder");
+    for key in [
+        "dl_generate_lyrics_lrc",
+        "dl_generate_animated_cover",
+        "dl_generate_booklet",
+        "dl_generate_artist_sidecars",
+    ] {
+        sqlx::query(
+            "INSERT INTO settings (key, value) VALUES (?, 'false') \
+             ON CONFLICT(key) DO UPDATE SET value = 'false'",
+        )
+        .bind(key)
+        .execute(pool)
+        .await
+        .expect("sidecar setting");
+    }
+}
+
+fn reset_qobuz_env() {
+    for var in ["QOBUZ_APP_ID", "QOBUZ_APP_SECRET", "QOBUZ_USER_TOKEN"] {
+        std::env::remove_var(var);
+    }
+}
+
+async fn save_retry_settings(pool: &SqlitePool, max_retries: i64, delay_secs: i64) {
+    let mut settings: syncify_tauri_lib::models::AdvancedSettings =
+        sqlx::query_as("SELECT * FROM advanced_settings WHERE id = 1")
+            .fetch_one(pool)
+            .await
+            .expect("advanced settings");
+    settings.max_retries = max_retries;
+    settings.retry_delay_seconds = delay_secs;
+    syncify_tauri_lib::commands::perform_update_advanced_settings(pool, &settings)
+        .await
+        .expect("save advanced settings");
+}
+
+#[tokio::test]
+async fn max_retries_guardado_manda_en_los_intentos_de_la_descarga() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let _ = crypto::init_crypto([42u8; 32]);
+    reset_qobuz_env();
+
+    // Sin cablear el ajuste, ambos casos harían 3 peticiones y dejarían
+    // reintento programado.
+    for (max_retries, expected_requests) in [(0, 1), (4, 5)] {
+        let pool = migrated_pool().await;
+        let (_account_id, track_id, queue_id) = seed_account_track_and_queue(&pool).await;
+        seed_offline_edges(&pool).await;
+        let output_dir = TempDir::new().expect("output dir");
+        seed_worker_delivery(&pool, &output_dir).await;
+        save_retry_settings(&pool, max_retries, 0).await;
+
+        let mock = spawn_mock_with_stream_status(Vec::new(), build_jpeg(), 503).await;
+        std::env::set_var(QOBUZ_API_BASE_ENV, &mock.base);
+
+        DownloadWorker::new(pool.clone(), DownloadWorkerState::new(1))
+            .process_download_claimed(queue_id, track_id, TITLE, ARTIST)
+            .await;
+
+        let streams = mock
+            .request_targets()
+            .iter()
+            .filter(|target| target.starts_with("/stream/"))
+            .count();
+        assert_eq!(streams, expected_requests, "max_retries = {max_retries}");
+    }
+
+    std::env::remove_var(QOBUZ_API_BASE_ENV);
+}
+
+#[tokio::test]
+async fn max_retries_a_cero_no_deja_reintento_en_la_cola() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let _ = crypto::init_crypto([42u8; 32]);
+
+    for (max_retries, retried) in [(0, false), (3, true)] {
+        let pool = migrated_pool().await;
+        let (_account_id, _track_id, queue_id) = seed_account_track_and_queue(&pool).await;
+        save_retry_settings(&pool, max_retries, 0).await;
+
+        DownloadWorker::new(pool.clone(), DownloadWorkerState::new(1))
+            .mark_failed(queue_id, "connection reset by peer")
+            .await;
+
+        let next_attempt: Option<String> =
+            sqlx::query_scalar("SELECT next_attempt_at FROM download_queue WHERE id = ?")
+                .bind(queue_id)
+                .fetch_one(&pool)
+                .await
+                .expect("queue row");
+        assert_eq!(
+            next_attempt.is_some(),
+            retried,
+            "max_retries = {max_retries}: {next_attempt:?}"
+        );
+    }
+}
+
+/// Un segundo de tono: el FLAC en silencio de este fichero no tiene sonoridad
+/// que medir.
+fn sine_flac() -> Vec<u8> {
+    let dir = TempDir::new().expect("tone dir");
+    let path = dir.path().join("tone.flac");
+    let status = std::process::Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i"])
+        .arg(format!("sine=frequency=440:duration={DURATION_SECS}"))
+        .args(["-ar", "44100", "-ac", "1", "-sample_fmt", "s16"])
+        .arg(&path)
+        .status()
+        .expect("run ffmpeg");
+    assert!(status.success(), "ffmpeg generates the tone");
+    std::fs::read(path).expect("tone bytes")
+}
+
+/// Entrega completa por el worker con el modo de ReplayGain dado; devuelve el
+/// fichero final, la BD y la pista.
+async fn deliver_with_replaygain(mode: &str) -> (TempDir, PathBuf, SqlitePool, i64) {
+    let pool = migrated_pool().await;
+    let (_account_id, track_id, queue_id) = seed_account_track_and_queue(&pool).await;
+    seed_offline_edges(&pool).await;
+    let output_dir = TempDir::new().expect("output dir");
+    seed_worker_delivery(&pool, &output_dir).await;
+
+    let mut audio: syncify_tauri_lib::models::AudioProcessingSettings =
+        sqlx::query_as("SELECT * FROM audio_processing_settings WHERE id = 1")
+            .fetch_one(&pool)
+            .await
+            .expect("audio settings");
+    audio.replay_gain_mode = mode.to_string();
+    audio.target_loudness_lufs = -14.0;
+    syncify_tauri_lib::commands::perform_update_audio_processing_settings(&pool, &audio)
+        .await
+        .expect("every mode offered by the UI can be saved");
+
+    let mock = spawn_mock(sine_flac(), build_jpeg()).await;
+    std::env::set_var(QOBUZ_API_BASE_ENV, &mock.base);
+
+    DownloadWorker::new(pool.clone(), DownloadWorkerState::new(1))
+        .process_download_claimed(queue_id, track_id, TITLE, ARTIST)
+        .await;
+
+    let (status, error): (String, Option<String>) =
+        sqlx::query_as("SELECT status, error_message FROM download_queue WHERE id = ?")
+            .bind(queue_id)
+            .fetch_one(&pool)
+            .await
+            .expect("queue row");
+    assert_eq!(status, "complete", "{error:?}");
+    let path: String = sqlx::query_scalar("SELECT file_path FROM downloads WHERE track_id = ?")
+        .bind(track_id)
+        .fetch_one(&pool)
+        .await
+        .expect("ledger row");
+
+    (output_dir, PathBuf::from(path), pool, track_id)
+}
+
+fn vorbis(path: &std::path::Path, key: &str) -> Option<String> {
+    metaflac::Tag::read_from_path(path)
+        .expect("FLAC")
+        .vorbis_comments()
+        .and_then(|comments| comments.get(key))
+        .and_then(|values| values.first().cloned())
+}
+
+fn db_gain(text: &str) -> f64 {
+    text.trim_end_matches(" dB").parse().expect("gain in dB")
+}
+
+#[tokio::test]
+async fn replaygain_activo_etiqueta_la_descarga_y_apagado_no() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let _ = crypto::init_crypto([42u8; 32]);
+    reset_qobuz_env();
+
+    let (_dir, path, pool, track_id) = deliver_with_replaygain("both").await;
+    let track_gain = vorbis(&path, "REPLAYGAIN_TRACK_GAIN").expect("track gain");
+    let album_gain = vorbis(&path, "REPLAYGAIN_ALBUM_GAIN").expect("album gain");
+    assert_eq!(track_gain, album_gain, "una sola pista en el álbum");
+    assert!(vorbis(&path, "REPLAYGAIN_TRACK_PEAK").is_some());
+    assert!(vorbis(&path, "REPLAYGAIN_ALBUM_PEAK").is_some());
+    assert_eq!(
+        vorbis(&path, "REPLAYGAIN_REFERENCE_LOUDNESS").as_deref(),
+        Some("-14.00 LUFS")
+    );
+    // La BD guarda la referencia -18 LUFS del reproductor.
+    let (stored_track, stored_album): (String, String) = sqlx::query_as(
+        "SELECT replaygain_track_gain, replaygain_album_gain FROM tracks WHERE id = ?",
+    )
+    .bind(track_id)
+    .fetch_one(&pool)
+    .await
+    .expect("gains stored");
+    assert!((db_gain(&track_gain) - db_gain(&stored_track) - 4.0).abs() < 0.02);
+    assert_eq!(stored_track, stored_album);
+
+    let (_dir, path, _pool, _track) = deliver_with_replaygain("track").await;
+    assert!(vorbis(&path, "REPLAYGAIN_TRACK_GAIN").is_some());
+    assert!(vorbis(&path, "REPLAYGAIN_ALBUM_GAIN").is_none());
+
+    let (_dir, path, _pool, _track) = deliver_with_replaygain("off").await;
+    assert!(vorbis(&path, "REPLAYGAIN_TRACK_GAIN").is_none());
+    assert!(vorbis(&path, "REPLAYGAIN_ALBUM_GAIN").is_none());
+
+    std::env::remove_var(QOBUZ_API_BASE_ENV);
+}
+
+// ============================================================
+// #782 — «Delay between downloads (ms)»
+// ============================================================
+
+#[tokio::test]
+async fn el_retardo_entre_descargas_separa_los_arranques_de_la_cola() {
+    let _process_state = PROCESS_STATE.lock().await;
+    let pool = migrated_pool().await;
+    // Dos filas vencidas y sin identidad de fuente: fallan sin salir a la red,
+    // que es suficiente para observar cuándo las arranca el worker.
+    for title in ["First", "Second"] {
+        let track_id: i64 =
+            sqlx::query_scalar("INSERT INTO tracks (title) VALUES (?) RETURNING id")
+                .bind(title)
+                .fetch_one(&pool)
+                .await
+                .expect("track");
+        sqlx::query(
+            "INSERT INTO download_queue (track_id, status, allow_fallback, next_attempt_at) \
+             VALUES (?, 'failed', 0, '2000-01-01 00:00:00')",
+        )
+        .bind(track_id)
+        .execute(&pool)
+        .await
+        .expect("queue row");
+    }
+    sqlx::query("UPDATE sync_settings SET rate_limit_delay_ms = 1500 WHERE id = 1")
+        .execute(&pool)
+        .await
+        .expect("delay setting");
+
+    let state = DownloadWorkerState::new(3);
+    let worker = DownloadWorker::new(pool.clone(), state.clone());
+    let run = tokio::spawn(async move { worker.run().await });
+
+    let began = std::time::Instant::now();
+    let mut starts = Vec::new();
+    while starts.len() < 2 {
+        assert!(
+            began.elapsed() < std::time::Duration::from_secs(20),
+            "the worker claims both rows"
+        );
+        let started: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM download_queue WHERE started_at IS NOT NULL")
+                .fetch_one(&pool)
+                .await
+                .expect("started rows");
+        while (starts.len() as i64) < started {
+            starts.push(std::time::Instant::now());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    state.stop();
+    run.abort();
+
+    let gap = starts[1] - starts[0];
+    assert!(
+        gap >= std::time::Duration::from_millis(1_300),
+        "second download started after {gap:?}"
+    );
 }

@@ -29,7 +29,10 @@
            >
            Enable for downloads
         </label>
-        <label class="flex items-center gap-2 text-xs text-gray-700 dark:text-gray-300 cursor-pointer">
+        <label
+          class="flex items-center gap-2 text-xs text-gray-700 dark:text-gray-300 cursor-pointer"
+          title="Import this service's favorite tracks as soon as you connect an account"
+        >
            <input 
              type="checkbox" 
              :checked="autoImport" 

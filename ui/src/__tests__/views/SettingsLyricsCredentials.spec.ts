@@ -60,13 +60,13 @@ describe('SettingsLyricsCredentials', () => {
     })
   })
 
-  it('saves the pasted credential and shows only the mask afterwards', async () => {
+  it('saves the pasted credential on leaving the field and shows only the mask', async () => {
     const wrapper = mount(SettingsLyricsCredentials)
     await flushPromises()
 
     const input = wrapper.get('[data-testid="credential-input-spotify_color"]')
+    // `setValue` dispara `change`, lo mismo que perder el foco o pulsar Enter.
     await input.setValue(SECRET)
-    await wrapper.get('[data-testid="save-credential-spotify_color"]').trigger('click')
     await flushPromises()
 
     const save = calls.find(c => c.cmd === 'save_lyrics_source_credential')
@@ -89,9 +89,21 @@ describe('SettingsLyricsCredentials', () => {
     await flushPromises()
 
     await wrapper.get('[data-testid="credential-input-spotify_color"]').setValue('x')
-    await wrapper.get('[data-testid="save-credential-spotify_color"]').trigger('click')
     await flushPromises()
 
     expect(wrapper.get('[data-testid="credential-error-spotify_color"]').text()).toContain('Could not encrypt')
+  })
+
+  it('validates before saving and never saves an empty or spaced credential', async () => {
+    const wrapper = mount(SettingsLyricsCredentials)
+    await flushPromises()
+    const input = wrapper.get('[data-testid="credential-input-spotify_color"]')
+
+    await input.setValue('   ')
+    await input.setValue('two words')
+    await flushPromises()
+
+    expect(calls.some(c => c.cmd === 'save_lyrics_source_credential')).toBe(false)
+    expect(wrapper.get('[data-testid="credential-error-spotify_color"]').text()).toContain('spaces')
   })
 })

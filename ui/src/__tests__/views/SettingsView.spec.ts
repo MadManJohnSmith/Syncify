@@ -6,7 +6,6 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import SettingsView from '../../views/SettingsView.vue';
 import { mockInvoke, resetMocks } from '../setup';
-import { useToast } from '@/composables/useToast';
 
 describe('SettingsView', () => {
     beforeEach(() => {
@@ -51,14 +50,36 @@ describe('SettingsView', () => {
         });
     });
 
-    it('emits error notification when saving settings fails', async () => {
-        const toast = useToast();
-        toast.clearAllHistory();
+    const saveStatusOf = (wrapper: ReturnType<typeof mount>) =>
+        wrapper.find('[data-testid="settings-save-status"]').text();
 
+    it('has no Save Changes button: a toggle saves itself and the status says so', async () => {
+        const batches: unknown[] = [];
+        mockInvoke((command, args) => {
+            if (command === 'get_services') return [];
+            if (command === 'get_accounts') return [];
+            if (command === 'save_settings_batch') batches.push(args?.settings);
+            return null;
+        });
+
+        const wrapper = mount(SettingsView);
+        await flushPromises();
+
+        expect(wrapper.findAll('button').some(b => b.text().includes('Save Changes'))).toBe(false);
+        // Abrir Ajustes no es guardar nada.
+        expect(saveStatusOf(wrapper)).toBe('');
+
+        await wrapper.findAll('[role="switch"]')[0].trigger('click');
+        await flushPromises();
+
+        expect(batches).toContainEqual({ start_on_boot: 'true' });
+        expect(saveStatusOf(wrapper)).toBe('Changes saved');
+        wrapper.unmount();
+    });
+
+    it('shows a failed autosave in the single status indicator', async () => {
         mockInvoke((command) => {
-            if (command === 'save_settings_batch' || command === 'save_general_settings' || command === 'update_sync_settings') {
-                throw new Error('Database write error');
-            }
+            if (command === 'save_settings_batch') throw new Error('Database write error');
             if (command === 'get_services') return [];
             if (command === 'get_accounts') return [];
             return null;
@@ -67,17 +88,15 @@ describe('SettingsView', () => {
         const wrapper = mount(SettingsView);
         await flushPromises();
 
-        const saveButton = wrapper.findAll('button').find(b => b.text().includes('Save Changes'));
-        expect(saveButton).toBeDefined();
-
-        await saveButton!.trigger('click');
+        await wrapper.findAll('[role="switch"]')[0].trigger('click');
         await flushPromises();
 
-        const hasErrorToast = toast.toasts.value.some(t => t.type === 'error' && t.title.includes('Failed to save settings'));
-        expect(hasErrorToast).toBe(true);
+        expect(saveStatusOf(wrapper)).toContain('Could not save: Database write error');
+        expect(wrapper.findAll('[role="switch"]')[0].attributes('aria-checked')).toBe('false');
+        wrapper.unmount();
     });
 
-    it('does not write a stale sync_settings concurrency value on Save Changes', async () => {
+    it('does not write a stale sync_settings concurrency value when a sync field autosaves', async () => {
         // Concurrency has a single source of truth: the KV key dl_concurrent_downloads,
         // which only SettingsDownloads.vue writes (settingsApi.setMaxConcurrentDownloads).
         // update_sync_settings mirrors that value for compatibility, so it must send the
@@ -122,8 +141,10 @@ describe('SettingsView', () => {
         const wrapper = mount(SettingsView);
         await flushPromises();
 
-        const saveButton = wrapper.findAll('button').find(b => b.text().includes('Save Changes'));
-        await saveButton!.trigger('click');
+        const syncTab = wrapper.findAll('aside button').find(b => b.text().includes('Sync & Scheduling'));
+        await syncTab!.trigger('click');
+        await flushPromises();
+        await wrapper.get('#rate-limit-delay').setValue('800');
         await flushPromises();
 
         expect(syncSettingsPayloads.length).toBeGreaterThan(0);

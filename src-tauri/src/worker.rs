@@ -2034,10 +2034,15 @@ impl DownloadWorker {
                 );
             }
         }
+        // #782: «Retries» de Ajustes fija cuántas veces se reintenta solo.
+        let budget = crate::services::network_settings::retries(
+            syncify_core_domain::job_state::MAX_AUTOMATIC_ATTEMPTS,
+        );
         let next_attempt_at = match syncify_core_domain::job_state::JobState::Failed
-            .retry_verdict_jittered(
+            .retry_verdict_within(
                 &taxonomy,
                 attempts,
+                budget,
                 now,
                 u64::try_from(queue_id.max(0)).unwrap_or(u64::MAX),
             ) {
@@ -3141,6 +3146,18 @@ impl DownloadWorker {
                     })
                     .unwrap_or(0.0);
 
+                // ReplayGain de descargas: antes del gate, para que verifique
+                // el fichero definitivo. Nunca falla la descarga.
+                if crate::services::download_replaygain::apply_to_new_download(
+                    &self.db,
+                    track_id,
+                    std::path::Path::new(&file_path),
+                )
+                .await
+                {
+                    download_result.physical_audio = None;
+                }
+
                 // BD-9: the physical file is now at its final library path. Record it
                 // as the expected output so a crash before/inside mark_complete is
                 // repaired by reconciliation as ReconcileDbOnly, not as a lost transfer.
@@ -3274,6 +3291,9 @@ impl DownloadWorker {
                     }
                     return;
                 }
+
+                // La ganancia de álbum necesita la pista ya en el ledger.
+                crate::services::download_replaygain::refresh_album_gain(&self.db, track_id).await;
 
                 self.schedule_bpm_postprocess(queue_id, track_id).await;
 
@@ -3892,6 +3912,7 @@ impl DownloadWorker {
         }
 
         let mut last_timeout_check = tokio::time::Instant::now();
+        let mut last_start: Option<tokio::time::Instant> = None;
 
         loop {
             // TASK-84: Periodic sweep for rows this process claimed and left
@@ -3926,8 +3947,18 @@ impl DownloadWorker {
                 continue;
             }
 
+            // «Delay between downloads (ms)»: separa el arranque de una descarga
+            // del de la siguiente. La espera va a trozos para que parar o
+            // pausar no tengan que agotarla.
+            let wait = self.remaining_start_delay(last_start).await;
+            if !wait.is_zero() {
+                tokio::time::sleep(wait.min(tokio::time::Duration::from_millis(500))).await;
+                continue;
+            }
+
             // Claim next item and spawn concurrent execution
             if let Some((queue_id, track_id, title, artist)) = self.claim_next_item().await {
+                last_start = Some(tokio::time::Instant::now());
                 let worker = self.clone();
                 // El guard se crea antes del spawn: registra la fila como viva
                 // (el barrido no la puede matar) y cuenta el slot desde ya.
@@ -3945,6 +3976,28 @@ impl DownloadWorker {
                 }
             }
         }
+    }
+
+    /// Lo que falta para poder arrancar otra descarga según
+    /// `sync_settings.rate_limit_delay_ms`. Se lee en cada vuelta: un cambio en
+    /// Ajustes vale desde la siguiente.
+    async fn remaining_start_delay(
+        &self,
+        last_start: Option<tokio::time::Instant>,
+    ) -> tokio::time::Duration {
+        let Some(last_start) = last_start else {
+            return tokio::time::Duration::ZERO;
+        };
+        let configured: Option<i64> =
+            sqlx::query_scalar("SELECT rate_limit_delay_ms FROM sync_settings WHERE id = 1")
+                .fetch_optional(&self.db)
+                .await
+                .unwrap_or_else(|e| {
+                    tracing::warn!("[Worker] Could not read the delay between downloads: {}", e);
+                    None
+                });
+        let delay_ms = u64::try_from(configured.unwrap_or(0)).unwrap_or(0);
+        tokio::time::Duration::from_millis(delay_ms).saturating_sub(last_start.elapsed())
     }
 
     /// Quarantine any legacy queue rows that have NULL or empty service_track_id
