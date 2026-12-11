@@ -653,6 +653,32 @@ pub async fn execute_disambiguation_repair(
     crate::services::disambiguation_repair::execute_disambiguation_repair(&state.db, plan).await
 }
 
+/// #716: lista, sin tocar nada, los ficheros que el fallo de #712 renombró a
+/// `NN - Título [<uuid>].ext`.
+#[tauri::command]
+pub async fn plan_uuid_rename_revert(
+    state: State<'_, AppState>,
+) -> Result<crate::services::uuid_rename_revert::UuidRenameRevertReport, String> {
+    crate::services::uuid_rename_revert::plan_uuid_rename_revert(&state.db).await
+}
+
+/// #716: restaura los renombrados que la persona confirmó (audio + `.lrc` hermano),
+/// con baseline SHA-256 y vuelta atrás si algo falla a mitad. Exige `confirmed: true`.
+#[tauri::command]
+pub async fn execute_uuid_rename_revert(
+    state: State<'_, AppState>,
+    plan: crate::services::uuid_rename_revert::UuidRenameRevertReport,
+    confirmed: bool,
+) -> Result<crate::services::uuid_rename_revert::UuidRenameRevertReport, String> {
+    if !confirmed {
+        return Err(
+            "execute_uuid_rename_revert: execution requires explicit confirmation (confirmed: true)"
+                .to_string(),
+        );
+    }
+    crate::services::uuid_rename_revert::execute_uuid_rename_revert(&state.db, plan).await
+}
+
 /// S167: Query aggregate post-crash recovery audit summary and details.
 #[tauri::command]
 pub async fn get_recovery_audit_summary(

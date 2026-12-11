@@ -366,6 +366,10 @@ impl EnrichmentWorker {
         // 5. Update database on success
         let mb_id = result.musicbrainz_recording_id.value();
         finish_enrichment(&self.db, track_id, mb_id).await?;
+        if mb_id.is_some() {
+            // #673: el MBID hallado también va al fichero.
+            crate::services::enriched_file_tags::sync_after_enrichment(&self.db, track_id).await;
+        }
 
         self.emit_event(EnrichmentProgressEvent {
             track_id,
