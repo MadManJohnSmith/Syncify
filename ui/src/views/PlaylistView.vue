@@ -656,8 +656,8 @@
                   :key="track.rowKey"
                   :data-track-id="track.id"
                   :style="{ height: PLAYLIST_ROW_HEIGHT + 'px' }"
-                  class="track-row px-4 py-2 flex items-center hover:bg-gray-50 dark:hover:bg-surface-highlight group cursor-pointer box-border"
-                  :class="{ 'bg-primary/5': selectedTracks.includes(track.id) }"
+                  class="track-row px-4 py-2 flex items-center group cursor-pointer box-border"
+                  :class="selectedTracks.includes(track.id) ? 'bg-primary/10' : 'hover:bg-gray-50 dark:hover:bg-surface-highlight'"
                   draggable="true"
                   @dragstart="onTrackDragStart($event, track, virtualStartIndex + index)"
                   @dragover.prevent
