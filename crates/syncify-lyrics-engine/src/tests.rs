@@ -11,7 +11,7 @@ use crate::{
     validate_and_embed_flac_lyrics, LyricsClient, LyricsEngineConfig, LyricsLine, LyricsResponse,
     LyricsSourceSetting, NoopHooks,
 };
-use syncify_lyrics_domain::{parse_lrc_line, SyncLevel};
+use syncify_lyrics_domain::{parse_lrc_line, SyncLevel, KARAOKE_SYLLABLE_SYNC_FORMAT};
 
 /// Sonda ffmpeg best-effort con el flag de consola oculta del núcleo; si el
 /// binario no está disponible, la verificación de decodificación se omite.
@@ -1460,6 +1460,8 @@ mod quality_cascade {
 
     #[derive(Clone, Copy)]
     enum Delivery {
+        /// Payload marcado por sílaba por la propia Fuente (LyricsPlus, #818).
+        MarkedSyllable,
         Syllable,
         Word,
         Line,
@@ -1488,9 +1490,12 @@ mod quality_cascade {
             })
             .collect();
         match delivery {
-            Delivery::Syllable | Delivery::Word => LyricsResponse {
+            Delivery::MarkedSyllable | Delivery::Syllable | Delivery::Word => LyricsResponse {
                 lines,
-                sync_type: "KARAOKE_WORD_SYNCED".into(),
+                sync_type: match delivery {
+                    Delivery::MarkedSyllable => KARAOKE_SYLLABLE_SYNC_FORMAT.into(),
+                    _ => "KARAOKE_WORD_SYNCED".into(),
+                },
                 instrumental: false,
                 plain_lyrics: None,
                 provider: provider.into(),
@@ -1644,6 +1649,71 @@ mod quality_cascade {
         // mejor prioridad dentro del nivel de línea.
         assert_eq!(provider(&report), "fixture lrclib_synced");
         assert_eq!(probed, ["netease_synced", "qqmusic", "lrclib_synced"]);
+    }
+
+    #[tokio::test]
+    async fn a_syllable_answer_from_lyricsplus_stops_the_cascade_before_the_word_sources() {
+        let config = LyricsEngineConfig::default();
+        let (report, probed) = run(
+            &config,
+            &[
+                ("lrclib_synced", 2),
+                ("musixmatch_richsync", 6),
+                ("kugou", 8),
+                ("lyricsplus", 10),
+            ],
+            &[
+                ("lrclib_synced", Delivery::Line),
+                ("musixmatch_richsync", Delivery::Word),
+                ("kugou", Delivery::Word),
+                ("lyricsplus", Delivery::MarkedSyllable),
+            ],
+            limits(),
+        )
+        .await;
+
+        assert_eq!(provider(&report), "fixture lyricsplus");
+        // El techo de LyricsPlus es sílaba: se sondea primero y, al entregarla,
+        // ni las Fuentes de palabra ni LRCLIB se consultan.
+        assert_eq!(probed, ["lyricsplus"]);
+        assert_eq!(
+            report.response.as_ref().map(|r| r.sync_type.as_str()),
+            Some(KARAOKE_SYLLABLE_SYNC_FORMAT)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_word_answer_from_lyricsplus_does_not_stop_the_cascade() {
+        let config = LyricsEngineConfig::default();
+        let (report, probed) = run(
+            &config,
+            &[("kugou", 8), ("lyricsplus", 10)],
+            &[("kugou", Delivery::Word), ("lyricsplus", Delivery::Word)],
+            limits(),
+        )
+        .await;
+
+        // LyricsPlus devolvió palabra: no cuenta como sílaba, se sigue con Kugou
+        // y a igual calidad gana la mejor prioridad de usuario.
+        assert_eq!(probed, ["lyricsplus", "kugou"]);
+        assert_eq!(provider(&report), "fixture kugou");
+    }
+
+    #[tokio::test]
+    async fn a_syllable_answer_from_lyricsplus_beats_a_word_source_with_better_priority() {
+        let config = LyricsEngineConfig::default();
+        let (report, _) = run(
+            &config,
+            &[("kugou", 1), ("lyricsplus", 10)],
+            &[
+                ("kugou", Delivery::Word),
+                ("lyricsplus", Delivery::MarkedSyllable),
+            ],
+            limits(),
+        )
+        .await;
+
+        assert_eq!(provider(&report), "fixture lyricsplus");
     }
 
     #[tokio::test]
@@ -2016,8 +2086,7 @@ const LYRICSPLUS_V2_WORD_JSON: &str = r#"{
       {"time": 1400, "duration": 100, "text": " "},
       {"time": 1500, "duration": 800, "text": "line"}]},
     {"time": 4000, "duration": 1500, "text": "Second", "syllabus": [
-      {"time": 4000, "duration": 300, "text": "Sec"},
-      {"time": 4300, "duration": 300, "text": "ond"}]},
+      {"time": 4000, "duration": 600, "text": "Second"}]},
     {"time": 6500, "duration": 500, "text": "", "syllabus": []},
     {"time": 7000, "duration": 2000, "text": "Line without word timing"},
     {"time": 12000, "duration": 1000, "text": "Last one", "syllabus": [
@@ -2050,19 +2119,104 @@ fn lyricsplus_v2_word_payload_becomes_enhanced_lrc_sorted_by_time() {
         parsed.elrc_content.as_deref(),
         Some(
             "[00:01.00]<00:01.00>First <00:01.50>line\n\
-             [00:04.00]<00:04.00>Sec<00:04.30>ond\n\
+             [00:04.00]<00:04.00>Second\n\
              [00:07.00]<00:07.00>Line without word timing\n\
              [00:09.00]<00:09.00>Third <00:09.50>line <00:10.00>here\n\
              [00:12.00]<00:12.00>Last <00:12.30>one\n"
         ),
-        "los espacios sueltos se pliegan, las sílabas conservan su corte y la línea sin \
-         syllabus lleva una sola marca; la línea vacía se descarta"
+        "los espacios sueltos se pliegan y la línea sin syllabus lleva una sola marca; \
+         la línea vacía se descarta"
     );
     let starts: Vec<_> = parsed.lines.iter().map(|l| l.start_time_ms).collect();
     assert_eq!(starts, [1_000, 4_000, 7_000, 9_000, 12_000]);
     assert_eq!(parsed.lines[0].words, "First line");
     assert_eq!(parsed.lines[0].end_time_ms, Some(3_000));
     assert_eq!(response_sync_level(&parsed), SyncLevel::Word);
+}
+
+/// Tokens de Apple Music de «Espresso» (#818): las palabras se parten en
+/// sílabas sin espacio entre tokens consecutivos.
+const LYRICSPLUS_V2_SYLLABLE_JSON: &str = r#"{
+  "type": "Word",
+  "metadata": {"source": "Apple", "language": "en"},
+  "lyrics": [
+    {"time": 14398, "duration": 2308, "text": "Say you can't sleep", "syllabus": [
+      {"time": 14398, "duration": 165, "text": "Say "},
+      {"time": 14563, "duration": 144, "text": "you "},
+      {"time": 14707, "duration": 299, "text": "can't "},
+      {"time": 15006, "duration": 584, "text": "sleep"}]},
+    {"time": 16774, "duration": 2116, "text": "That's that me espresso", "syllabus": [
+      {"time": 16774, "duration": 275, "text": "That's "},
+      {"time": 17049, "duration": 266, "text": "that "},
+      {"time": 17315, "duration": 270, "text": "me "},
+      {"time": 17585, "duration": 298, "text": "es"},
+      {"time": 17883, "duration": 299, "text": "press"},
+      {"time": 18182, "duration": 708, "text": "o"}]},
+    {"time": 19090, "duration": 2251, "text": "Move it up", "syllabus": [
+      {"time": 19090, "duration": 192, "text": "Move "},
+      {"time": 19282, "duration": 128, "text": "it "},
+      {"time": 19410, "duration": 269, "text": "up"}]},
+    {"time": 21500, "duration": 1000, "text": "Oh Nintendo", "syllabus": [
+      {"time": 21500, "duration": 300, "text": "Oh "},
+      {"time": 21800, "duration": 300, "text": "Nin"},
+      {"time": 22100, "duration": 300, "text": "ten"},
+      {"time": 22400, "duration": 300, "text": "do"}]}
+  ]
+}"#;
+
+#[test]
+fn lyricsplus_v2_payload_with_split_words_is_syllable_synced() {
+    use crate::sources::lyricsplus::parse_lyricsplus_v2;
+
+    let parsed = parse_lyricsplus_v2(
+        &lyricsplus_json(LYRICSPLUS_V2_SYLLABLE_JSON),
+        0.0,
+        "lyricsplus.example",
+    )
+    .expect("payload V2 válido");
+
+    assert_eq!(parsed.sync_type, KARAOKE_SYLLABLE_SYNC_FORMAT);
+    assert_eq!(parsed.provider, "LyricsPlus Karaoke");
+    let elrc = parsed.elrc_content.as_deref().expect("ELRC por sílaba");
+    assert!(
+        elrc.contains("<00:17.58>es<00:17.88>press<00:18.18>o"),
+        "{elrc}"
+    );
+    // Sigue siendo un payload ELRC: la política por nivel lo ve como palabra.
+    assert_eq!(response_sync_level(&parsed), SyncLevel::Word);
+    // La marca viaja a la resolución de dominio, que la guarda como sílaba.
+    let resolution = parsed.to_domain_resolution();
+    assert_eq!(resolution.sync_type, LyricsSyncType::KaraokeWordSynced);
+    assert_eq!(resolution.stored_sync_level(), "syllable");
+}
+
+#[test]
+fn lyricsplus_v2_payload_with_whole_words_stays_word_synced() {
+    use crate::sources::lyricsplus::parse_lyricsplus_v2;
+
+    let parsed = parse_lyricsplus_v2(
+        &lyricsplus_json(LYRICSPLUS_V2_WORD_JSON),
+        15.0,
+        "lyricsplus.example",
+    )
+    .expect("payload V2 válido");
+
+    assert_eq!(parsed.sync_type, "KARAOKE_WORD_SYNCED");
+    assert_eq!(parsed.to_domain_resolution().stored_sync_level(), "word");
+}
+
+#[test]
+fn only_letters_glued_to_letters_count_as_split_words() {
+    use crate::sources::lyricsplus::tokens_split_words;
+
+    assert!(tokens_split_words(["es", "press", "o"]));
+    assert!(!tokens_split_words(["Say ", "you ", "know"]));
+    // Un signo suelto no es una sílaba.
+    assert!(!tokens_split_words(["(", "ooh", ")"]));
+    assert!(!tokens_split_words(["baby", ",", "I "]));
+    assert!(!tokens_split_words(["can", "'t"]));
+    assert!(!tokens_split_words(["solo"]));
+    assert!(!tokens_split_words(Vec::<&str>::new()));
 }
 
 #[test]

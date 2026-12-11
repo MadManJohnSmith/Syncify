@@ -31,24 +31,41 @@ pub enum SyncQuality {
 /// no de la respuesta: la conversión TTML → ELRC no conserva las fronteras de
 /// sílaba, así que no se puede deducir del contenido.
 ///
+/// `lyricsplus` agrega Apple Music, Spotify, Deezer, QQ y Musixmatch: su techo
+/// es sílaba, pero lo que entrega depende del backend que respondió y se
+/// detecta en el payload (`KARAOKE_SYLLABLE_SYNCED`, #818).
+///
 /// `netease_synced` y `qqmusic` entregan sobre todo línea, pero su respuesta
 /// puede traer palabra (klyric / karaoke), así que se sondean en el escalón de
 /// palabra; si solo devuelven línea, empatan con LRCLIB y gana la prioridad.
 pub fn source_best_quality(provider_id: &str) -> SyncQuality {
     match provider_id {
-        "apple_music_ttml" | "ultrastar" | "spotify_color" => SyncQuality::Syllable,
-        "musixmatch_richsync" | "kugou" | "lyricsplus" | "qqmusic" | "netease_synced" => {
-            SyncQuality::Word
-        }
+        "apple_music_ttml" | "ultrastar" | "spotify_color" | "lyricsplus" => SyncQuality::Syllable,
+        "musixmatch_richsync" | "kugou" | "qqmusic" | "netease_synced" => SyncQuality::Word,
         "lrclib_synced" => SyncQuality::Line,
         _ => SyncQuality::Plain,
     }
 }
 
+/// Fuentes cuyo payload dice por sí mismo si es de sílaba: su techo es sílaba
+/// pero un payload de palabra sigue siendo de palabra.
+fn detects_syllables_in_payload(provider_id: &str) -> bool {
+    provider_id == "lyricsplus"
+}
+
 /// Calidad de lo que la Fuente entregó. Un payload de palabra de una Fuente
 /// de sílaba es de sílaba; el resto conserva el nivel del payload.
-pub fn delivered_quality(provider_id: &str, payload: SyncLevel) -> SyncQuality {
+///
+/// `syllable_marked` es lo que dice el propio payload: las Fuentes que lo
+/// detectan solo suben a sílaba con la marca.
+pub fn delivered_quality(
+    provider_id: &str,
+    payload: SyncLevel,
+    syllable_marked: bool,
+) -> SyncQuality {
     match payload {
+        SyncLevel::Word if syllable_marked => SyncQuality::Syllable,
+        SyncLevel::Word if detects_syllables_in_payload(provider_id) => SyncQuality::Word,
         SyncLevel::Word if source_best_quality(provider_id) == SyncQuality::Syllable => {
             SyncQuality::Syllable
         }
@@ -165,7 +182,7 @@ mod tests {
             ("ultrastar", Syllable),
             ("musixmatch_richsync", Word),
             ("kugou", Word),
-            ("lyricsplus", Word),
+            ("lyricsplus", Syllable),
             ("qqmusic", Word),
             ("netease_synced", Word),
             ("lrclib_synced", Line),
@@ -184,21 +201,39 @@ mod tests {
     #[test]
     fn delivered_quality_promotes_word_payloads_of_syllable_sources_only() {
         assert_eq!(
-            delivered_quality("ultrastar", SyncLevel::Word),
+            delivered_quality("ultrastar", SyncLevel::Word, false),
             SyncQuality::Syllable
         );
         assert_eq!(
-            delivered_quality("kugou", SyncLevel::Word),
+            delivered_quality("kugou", SyncLevel::Word, false),
             SyncQuality::Word
         );
         // Una fuente de sílaba que solo entrega línea no sube de nivel.
         assert_eq!(
-            delivered_quality("spotify_color", SyncLevel::Line),
+            delivered_quality("spotify_color", SyncLevel::Line, false),
             SyncQuality::Line
         );
         assert_eq!(
-            delivered_quality("lrclib_plain", SyncLevel::Plain),
+            delivered_quality("lrclib_plain", SyncLevel::Plain, false),
             SyncQuality::Plain
+        );
+    }
+
+    #[test]
+    fn lyricsplus_is_syllable_only_when_its_payload_says_so() {
+        // Techo de sílaba, pero un payload de palabra de LyricsPlus (Deezer,
+        // Musixmatch…) sigue siendo de palabra (#818).
+        assert_eq!(
+            delivered_quality("lyricsplus", SyncLevel::Word, true),
+            SyncQuality::Syllable
+        );
+        assert_eq!(
+            delivered_quality("lyricsplus", SyncLevel::Word, false),
+            SyncQuality::Word
+        );
+        assert_eq!(
+            delivered_quality("lyricsplus", SyncLevel::Line, false),
+            SyncQuality::Line
         );
     }
 
@@ -223,11 +258,11 @@ mod tests {
             [
                 "spotify_color",
                 "ultrastar",
+                "lyricsplus",
                 "netease_synced",
                 "musixmatch_richsync",
                 "kugou",
                 "qqmusic",
-                "lyricsplus",
                 "lrclib_synced",
                 "musixmatch_plain",
                 "lrclib_plain",

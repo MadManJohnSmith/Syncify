@@ -654,13 +654,7 @@ pub async fn process_and_persist_resolution(
                 LyricsSyncType::None => "none",
             };
 
-            let sync_level = match resolution.sync_type {
-                LyricsSyncType::KaraokeWordSynced => "word",
-                LyricsSyncType::LineSynced => "line",
-                LyricsSyncType::Plain | LyricsSyncType::Instrumental | LyricsSyncType::None => {
-                    "none"
-                }
-            };
+            let sync_level = resolution.stored_sync_level();
 
             let content = resolution_content(&resolution);
             let content = content.as_str();
@@ -1055,7 +1049,9 @@ pub(crate) fn response_storage(
             .elrc_content
             .as_deref()
             .is_some_and(|elrc| elrc.contains('<') && elrc.contains('>'));
-        let sync = if has_word_timings
+        let sync = if response.sync_type == syncify_lyrics_domain::KARAOKE_SYLLABLE_SYNC_FORMAT {
+            "syllable"
+        } else if has_word_timings
             || response.sync_type == "WORD_SYNCED"
             || response.sync_type == "KARAOKE_WORD_SYNCED"
         {
@@ -2598,8 +2594,9 @@ pub(crate) async fn persist_pipeline_lyrics(
     embedded: bool,
 ) -> Result<(), String> {
     let (format, sync_level) = match resolution.sync_type {
-        LyricsSyncType::KaraokeWordSynced => ("lrc", "word"),
-        LyricsSyncType::LineSynced => ("lrc", "line"),
+        LyricsSyncType::KaraokeWordSynced | LyricsSyncType::LineSynced => {
+            ("lrc", resolution.stored_sync_level())
+        }
         LyricsSyncType::Plain => ("plain", "none"),
         LyricsSyncType::Instrumental | LyricsSyncType::None => return Ok(()),
     };
@@ -3055,6 +3052,17 @@ mod lyrics_commands_tests {
         response
     }
 
+    /// LyricsPlus con las sílabas de Apple Music: el motor la marca por sílaba (#818).
+    fn syllable_response() -> crate::download::lyrics::LyricsResponse {
+        let mut response = karaoke_response();
+        response.sync_type = syncify_lyrics_domain::KARAOKE_SYLLABLE_SYNC_FORMAT.to_string();
+        response.provider = "LyricsPlus Karaoke".to_string();
+        response.elrc_content = Some(SYLLABLE_ELRC.to_string());
+        response
+    }
+
+    const SYLLABLE_ELRC: &str =
+        "[00:10.00]<00:10.00>He<00:10.30>roes <00:11.00>for<00:11.30>ev<00:11.60>er\n";
     const KARAOKE_ELRC: &str = "[00:10.00]<00:10.00>Heroes <00:11.00>forever\n";
     const LINE_LRC: &str = "[00:10.00]Heroes forever\n";
 
@@ -3120,6 +3128,49 @@ mod lyrics_commands_tests {
 
         plain.plain_lyrics = None;
         assert_eq!(response_storage(&plain), None);
+    }
+
+    /// #818: la respuesta por sílaba se guarda como `syllable`, no como `word`,
+    /// y la de palabra sigue guardándose como `word`.
+    #[test]
+    fn a_syllable_response_is_stored_as_syllable() {
+        assert_eq!(
+            response_storage(&syllable_response()),
+            Some((
+                "lrc".to_string(),
+                SYLLABLE_ELRC.to_string(),
+                Some("syllable".to_string())
+            ))
+        );
+        assert_eq!(
+            response_storage(&karaoke_response()).and_then(|(_, _, level)| level),
+            Some("word".to_string())
+        );
+    }
+
+    /// #818: la resolución por sílaba llega a `lyrics` y a `lyrics_versions`
+    /// con `sync_level = 'syllable'` por la ruta de las descargas.
+    #[tokio::test]
+    async fn a_syllable_resolution_reaches_lyrics_and_lyrics_versions_as_syllable() {
+        let flac = create_valid_test_flac();
+        let db = migrated_download("database", &flac.path).await;
+
+        persist_pipeline_lyrics(&db, 1, &syllable_response().to_domain_resolution(), false)
+            .await
+            .unwrap();
+
+        let stored: (String, String) =
+            sqlx::query_as("SELECT sync_level, content FROM lyrics WHERE track_id = 1")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(stored, ("syllable".to_string(), SYLLABLE_ELRC.to_string()));
+        let version: (String,) =
+            sqlx::query_as("SELECT sync_level FROM lyrics_versions WHERE track_id = 1")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(version.0, "syllable");
     }
 
     /// #792: ningún `storage_format` degrada la letra por palabra a línea ni
@@ -4492,11 +4543,7 @@ pub async fn refetch_karaoke_lyrics(
                         }
                     }
 
-                    let sync_level = match resolution.sync_type {
-                        LyricsSyncType::KaraokeWordSynced => "word",
-                        LyricsSyncType::LineSynced => "line",
-                        _ => "none",
-                    };
+                    let sync_level = resolution.stored_sync_level();
                     let params = SaveLyricsParams {
                         track_id: tr.track_id,
                         format: format.to_string(),

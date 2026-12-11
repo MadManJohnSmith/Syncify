@@ -15,7 +15,7 @@ use tracing::{debug, info};
 
 use super::super::client::LyricsClient;
 use crate::types::{LyricsLine, LyricsResponse};
-use syncify_lyrics_domain::ms_to_lrc_timestamp;
+use syncify_lyrics_domain::{ms_to_lrc_timestamp, KARAOKE_SYLLABLE_SYNC_FORMAT};
 
 /// Servidores del backend en orden de preferencia. Solo se pasa al siguiente
 /// cuando el anterior no responde con un veredicto (transporte, 5xx, túnel de
@@ -193,6 +193,7 @@ pub(crate) fn parse_lyricsplus_v2(
 
     let word_synced = kind.eq_ignore_ascii_case("word") || kind.eq_ignore_ascii_case("syllable");
     let mut rows: Vec<(LyricsLine, Option<String>)> = Vec::new();
+    let mut syllable_synced = false;
     for item in items {
         let Some(start_ms) = millis(&item["time"]) else {
             continue;
@@ -205,7 +206,11 @@ pub(crate) fn parse_lyricsplus_v2(
 
         let elrc = word_synced
             .then(|| elrc_line(start_ms, item["syllabus"].as_array().map(Vec::as_slice)))
-            .flatten();
+            .flatten()
+            .map(|(elrc, splits_words)| {
+                syllable_synced |= splits_words;
+                elrc
+            });
         rows.push((
             LyricsLine {
                 start_time_ms: start_ms,
@@ -242,7 +247,9 @@ pub(crate) fn parse_lyricsplus_v2(
 
     Ok(LyricsResponse {
         lines: rows.into_iter().map(|(line, _)| line).collect(),
-        sync_type: if karaoke {
+        sync_type: if karaoke && syllable_synced {
+            KARAOKE_SYLLABLE_SYNC_FORMAT.to_string()
+        } else if karaoke {
             "KARAOKE_WORD_SYNCED".to_string()
         } else {
             "LINE_SYNCED".to_string()
@@ -259,9 +266,10 @@ pub(crate) fn parse_lyricsplus_v2(
     })
 }
 
-/// Línea ELRC (`[mm:ss.xx]<mm:ss.xx>palabra<mm:ss.xx>palabra…`) de un `syllabus`;
-/// `None` si no trae ningún token con texto.
-fn elrc_line(start_ms: i64, syllabus: Option<&[Value]>) -> Option<String> {
+/// Línea ELRC (`[mm:ss.xx]<mm:ss.xx>palabra<mm:ss.xx>palabra…`) de un `syllabus`
+/// y si algún token parte una palabra (nivel sílaba); `None` si no trae ningún
+/// token con texto.
+fn elrc_line(start_ms: i64, syllabus: Option<&[Value]>) -> Option<(String, bool)> {
     let mut tokens: Vec<(i64, String)> = Vec::new();
     for syllable in syllabus? {
         let piece = syllable["text"].as_str().unwrap_or("");
@@ -280,10 +288,33 @@ fn elrc_line(start_ms: i64, syllabus: Option<&[Value]>) -> Option<String> {
         return None;
     }
 
+    let splits_words = tokens_split_words(tokens.iter().map(|(_, piece)| piece.as_str()));
     let mut line = ms_to_lrc_timestamp(start_ms);
     for (time, piece) in &tokens {
         line.push_str(&word_stamp(*time));
         line.push_str(piece);
     }
-    Some(line.trim_end().to_string())
+    Some((line.trim_end().to_string(), splits_words))
+}
+
+/// `true` si dos tokens consecutivos de una línea van pegados, sin espacio
+/// entre ellos (`es`+`press`+`o`): el token parte una palabra, es decir, la
+/// letra está sincronizada por sílaba. Solo cuenta el pegado de letra con
+/// letra: un signo suelto (`(`, `,`, `'t`) no es una sílaba.
+pub(crate) fn tokens_split_words<'a>(tokens: impl IntoIterator<Item = &'a str>) -> bool {
+    let mut previous: Option<&str> = None;
+    for token in tokens {
+        if let Some(before) = previous {
+            let glued = before
+                .chars()
+                .next_back()
+                .is_some_and(char::is_alphanumeric)
+                && token.chars().next().is_some_and(char::is_alphanumeric);
+            if glued {
+                return true;
+            }
+        }
+        previous = Some(token);
+    }
+    false
 }

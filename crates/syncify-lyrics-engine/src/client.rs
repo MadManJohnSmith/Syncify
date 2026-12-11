@@ -26,6 +26,7 @@ use crate::sources::musixmatch::MxmToken;
 use crate::types::LyricsResponse;
 use syncify_lyrics_domain::{
     detect_language_heuristic, ms_to_lrc_timestamp, LyricsResolution, SyncLevel,
+    KARAOKE_SYLLABLE_SYNC_FORMAT,
 };
 
 /// Límites de una cascada automática: la calidad cuesta peticiones, así que el
@@ -319,8 +320,11 @@ impl LyricsClient {
             match probe {
                 Ok(mut lyrics) if Self::content_matches_policy(&lyrics, track, config) => {
                     lyrics.lines.sort_by_key(|line| line.start_time_ms);
-                    let quality =
-                        delivered_quality(&source.provider_id, response_sync_level(&lyrics));
+                    let quality = delivered_quality(
+                        &source.provider_id,
+                        response_sync_level(&lyrics),
+                        lyrics.sync_type == KARAOKE_SYLLABLE_SYNC_FORMAT,
+                    );
                     selection.offer(quality, source.priority, lyrics);
                 }
                 // A genuine payload rejected by policy is negative evidence
@@ -459,7 +463,7 @@ pub(crate) fn response_sync_level(lyrics: &LyricsResponse) -> SyncLevel {
     if lyrics.elrc_content.as_ref().is_some_and(|s| !s.is_empty())
         || matches!(
             lyrics.sync_type.as_str(),
-            "KARAOKE_WORD_SYNCED" | "WORD_SYNCED"
+            "KARAOKE_WORD_SYNCED" | "WORD_SYNCED" | KARAOKE_SYLLABLE_SYNC_FORMAT
         )
     {
         SyncLevel::Word
