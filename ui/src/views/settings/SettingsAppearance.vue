@@ -90,7 +90,7 @@
             <span class="text-sm font-medium text-ink">Dynamic cover color</span>
           </div>
           <p class="text-xs text-ink-2">
-            Lets service themes adapt their accent colors to the cover art of the playing track.
+            Lets every theme take its accent color from the cover art of the playing track, adjusted to stay readable.
           </p>
         </div>
         <button

@@ -454,6 +454,7 @@ import { useNotificationListener, NAVIGATE_EVENT } from './composables/useNotifi
 import { useLogs } from './composables/useLogs'
 import { usePlayer } from './composables/usePlayer'
 import { applyTintFromCover, resetTint } from './composables/useTint'
+import { startDynamicAccent } from './composables/useDynamicAccent'
 import { KEEP_ALIVE_INCLUDE, KEEP_ALIVE_MAX } from './keepAliveViews'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { TauriEvents } from './api/tauri'
@@ -472,6 +473,9 @@ const { unreadCount, history: notificationHistory, markAsRead, markAllAsRead, cl
 const { startListening: startNotificationListening, stopListening: stopNotificationListening } = useNotificationListener()
 const { initLogListeners } = useLogs()
 const { current } = usePlayer()
+
+// Dynamic cover color (#791): the accent of any theme follows the cover while the toggle is on.
+startDynamicAccent()
 
 // Chameleon tint: publishes the hue of the playing track's cover art
 // in --tint-h/--tint-k (the chameleon theme tokens consume them). `current`
