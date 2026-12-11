@@ -211,7 +211,8 @@ A few features rely on something the packages cannot bundle:
    done. Credentials are encrypted and stored in Syncify's own SQLite
    database, inside the app profile folder. The encryption key lives in your
    OS keyring when one is available, and falls back to a `.crypto_key` file
-   (mode `0600`, same profile folder) when it is not. On Linux without a Secret
+   (mode `0600`, in your user config folder, apart from the database) when it
+   is not. On Linux without a Secret
    Service (headless, minimal window manager) that file fallback is what you
    get, by design.
 
@@ -234,7 +235,7 @@ your machine. The encryption key is kept in your operating system's keyring
 when one is available — the Windows Credential Manager on Windows, the Secret
 Service (GNOME Keyring/KWallet) on Linux; where it is not (headless Linux, no
 Secret Service), the key falls back to a `.crypto_key` file with `0600`
-permissions in that same profile folder. Each login runs in the app's own login window or your system browser,
+permissions in your user config folder, kept apart from the database. Each login runs in the app's own login window or your system browser,
 and no credential is ever written to a plain config file.
 
 **What quality can I expect?**

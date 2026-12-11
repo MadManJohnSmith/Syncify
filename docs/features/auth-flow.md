@@ -183,14 +183,12 @@ y las descargas ya marcan al 401/403.
 | Event Name                   | Emitted By           | Payload Shape                                    |
 |------------------------------|----------------------|-------------------------------------------------|
 | `python_deps_missing`        | main.rs setup        | `{ message: string }`                           |
-| `credential_migration_partial` | main.rs setup      | `{ failed_count, failed_ids, message }`         |
-| `stale_credentials_purged`   | main.rs setup        | `{ purged_count, services[], message }`         |
 
 ---
 
 ## Puntos de ruptura conocidos
 
-1. **crypto.rs key rotation**: Si la máquina cambia (o el keychain se reinicia), `decrypt()` falla para credenciales existentes. El startup purge en main.rs marca `credentials_invalid = 1` y emite `stale_credentials_purged`.
+1. **crypto.rs key rotation**: Si la máquina cambia (o el keychain se reinicia), `decrypt()` falla para credenciales existentes. El startup purge en main.rs marca `credentials_invalid = 1`; al montar, la UI pide `purge_stale_credentials` y avisa nombrando cada cuenta que hay que reconectar.
 2. **Qobuz token viability**: El filtro `is_viable_qobuz_token_auth()` rechaza tokens JSON serialized (`{"v":29}`), tokens cortos (<16 chars), y placeholders. Si la lógica de filtrado cambia, la cadena de fallback completa puede quebrarse.
 3. **Python subprocess stdout pollution**: `auth_bridge.py` usa `suppress_stdout()` y busca `{"success"` como marcador JSON. Si algún servicio imprime a stdout antes del JSON result, el parser en auth.rs falla.
 4. **UPSERT vs INSERT OR REPLACE**: `start_auth_and_save` delega en `upsert_service_account`, que resuelve la fila destino por identidad (email normalizado y/o `external_user_id`; si email y user_id apuntan a filas distintas gana el user_id; INSERT solo si nada casa) y conserva TODAS las filas para que la biblioteca CASCADE de cada cuenta sobreviva al re-login. Cambiar a `INSERT OR REPLACE` borraría la biblioteca importada.

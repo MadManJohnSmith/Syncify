@@ -15,11 +15,18 @@ import { useNotificationListener, planDownloadNotification, planServiceNotificat
 import { useToast } from '@/composables/useToast';
 import { TauriEvents } from '@/api/tauri';
 import { retryFailed } from '@/api/library';
-import { resetMocks, emitMockEvent } from '../setup';
+import { resetMocks, emitMockEvent, mockInvoke, defaultInvokeHandler } from '../setup';
 
 vi.mock('@/api/library', () => ({
     retryFailed: vi.fn(async () => 3),
 }));
+
+/** Rust answers `purge_stale_credentials` with `(count, accounts)`. */
+function staleAccounts(accounts: { id: number; service: string; label: string }[]) {
+    mockInvoke((command, args) =>
+        command === 'purge_stale_credentials' ? [accounts.length, accounts] : defaultInvokeHandler(command, args),
+    );
+}
 
 describe('useNotificationListener — Rust events without listeners (IN-2)', () => {
     let toast: ReturnType<typeof useToast>;
@@ -35,7 +42,7 @@ describe('useNotificationListener — Rust events without listeners (IN-2)', () 
         resetToastState();
     });
 
-    it('registers listeners for the canonical notification channel and the 7 unserved Rust events', async () => {
+    it('registers listeners for the canonical notification channel and the unserved Rust events', async () => {
         const listener = useNotificationListener();
         await listener.startListening();
 
@@ -43,8 +50,6 @@ describe('useNotificationListener — Rust events without listeners (IN-2)', () 
             TauriEvents.NOTIFICATION,
             TauriEvents.WORKER_FATAL,
             TauriEvents.WORKER_RESTARTED,
-            TauriEvents.CREDENTIAL_MIGRATION_PARTIAL,
-            TauriEvents.STALE_CREDENTIALS_PURGED,
             TauriEvents.FAVORITES_SYNC_COMPLETED,
             TauriEvents.SERVICE_NOTIFICATION,
             TauriEvents.TRAY_NOTIFICATION,
@@ -122,7 +127,7 @@ describe('NT-01..NT-04 — notification taxonomy and actions', () => {
         // channel and points at logs.
         expect(planServiceNotification('auth', 'sync', 'tidal').batchKey).toBe('system:auth:sync');
         expect(planServiceNotification('network', 'sync').actions[0].route).toBe('/logs');
-        expect(planCredentialNotification('purged').actions[0].route).toBe('/accounts');
+        expect(planCredentialNotification().actions[0].route).toBe('/accounts');
         expect(planWorkerNotification().actions[0].route).toBe('/downloads');
         expect(planSyncNotification().category).toBe('sync');
     });
@@ -189,14 +194,12 @@ describe('NT-01..NT-04 — notification taxonomy and actions', () => {
     });
 
     it('retains a semantic history action after popup dismissal and dispatches navigation', async () => {
+        staleAccounts([{ id: 1, service: 'tidal', label: 'Ana Tidal' }]);
         const listener = useNotificationListener();
         await listener.startListening();
         const nav = vi.fn();
         window.addEventListener(NAVIGATE_EVENT, nav);
         try {
-            emitMockEvent(TauriEvents.STALE_CREDENTIALS_PURGED, {
-                purged_count: 1, services: ['tidal'], message: 'Please reconnect',
-            });
             const entry = toast.history.value[0];
             expect(entry.actionLabel).toBe('Go to accounts');
             expect(entry.actionRoute).toBe('/accounts');
@@ -209,6 +212,28 @@ describe('NT-01..NT-04 — notification taxonomy and actions', () => {
         } finally {
             window.removeEventListener(NAVIGATE_EVENT, nav);
         }
+    });
+
+    it('names WHICH account to reconnect, asking on mount so no startup event can be lost (#672 B6)', async () => {
+        staleAccounts([
+            { id: 1, service: 'tidal', label: 'Ana Tidal' },
+            { id: 2, service: 'qobuz', label: 'account 2' },
+        ]);
+        const listener = useNotificationListener();
+        await listener.startListening();
+
+        const entry = toast.history.value[0];
+        expect(entry.title).toBe('Accounts require re-authentication');
+        expect(entry.description).toContain('Reconnect: Tidal (Ana Tidal), Qobuz (account 2).');
+        expect(toast.toasts.value.length).toBe(1);
+    });
+
+    it('stays silent when every stored credential can be read', async () => {
+        staleAccounts([]);
+        const listener = useNotificationListener();
+        await listener.startListening();
+
+        expect(toast.history.value.some((n) => n.title === 'Accounts require re-authentication')).toBe(false);
     });
 
     it('stores category preferences and suppresses only routine activity', () => {

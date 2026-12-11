@@ -592,7 +592,12 @@ fn main() {
                     || python_cmd.contains(".venv");
 
                 // Distinguir honestamente si falta el venv (S73)
-                if python_cmd == "python" || python_cmd == "python3" {
+                // El intérprete del sistema llega resuelto a ruta absoluta (#672 B4):
+                // ya no basta comparar con el nombre pelado.
+                if !is_venv
+                    && !bundled_python
+                    && !std::path::Path::new(&python_cmd).starts_with(&project_root)
+                {
                     let expected_venv = if cfg!(windows) {
                         project_root.join(".venv").join("Scripts").join("python.exe")
                     } else {
@@ -838,48 +843,13 @@ fn main() {
             });
 
             // ═══════════════════════════════════════════════════════
-            // LEGACY CREDENTIAL MIGRATION (Sprint 01)
-            // Launched as async task — NON-BLOCKING.
-            // init_keychain_crypto() already completed synchronously,
-            // so get_key() returns the new keychain-backed key before
-            // any credential command can execute. The migration runs
-            // in background using decrypt_with_key() for the legacy key.
+            // CREDENCIALES ILEGIBLES AL ARRANQUE
+            // La migración desde la clave derivada de la máquina se retiró
+            // (#672 B6): una cuenta que aún la use no descifra y se detecta
+            // abajo como cualquier otra, con aviso por cuenta.
             // ═══════════════════════════════════════════════════════
             let db_for_migration = db_pool_clone.clone();
-            let migration_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
-                match crate::crypto::migrate_legacy_credentials(&db_for_migration).await {
-                    Ok((migrated, failed_ids)) => {
-                        if migrated > 0 {
-                            tracing::info!(
-                                "Migrated {} credentials from legacy encryption",
-                                migrated
-                            );
-                        }
-                        if !failed_ids.is_empty() {
-                            tracing::warn!(
-                                "Failed to migrate {} credentials (account IDs: {:?}). \
-                                 These accounts require re-authentication.",
-                                failed_ids.len(),
-                                failed_ids
-                            );
-                            use tauri::Emitter;
-                            let _ = migration_handle.emit(
-                                "credential_migration_partial",
-                                serde_json::json!({
-                                    "failed_count": failed_ids.len(),
-                                    "failed_ids": failed_ids,
-                                    "message": "Some accounts could not be migrated \
-                                                and require re-authentication."
-                                }),
-                            );
-                        }
-                    }
-                    Err(e) => {
-                        tracing::warn!("Legacy credential migration failed: {}", e);
-                    }
-                }
-
                 // ═══════════════════════════════════════════════════════
                 // STALE CREDENTIAL DETECTION
                 // Una clave distinta (base restaurada en otra máquina) o una
@@ -901,6 +871,10 @@ fn main() {
                                 report.recovered_services
                             );
                         }
+                        // El aviso al usuario no sale de aquí: un evento
+                        // emitido en el arranque llega antes de que la webview
+                        // escuche. La UI lo pide al montar con
+                        // `purge_stale_credentials` (#672 B6).
                         if !report.undecryptable_account_ids.is_empty() {
                             tracing::warn!(
                                 "Startup check: {} account(s) are «sin sesión» because their \
@@ -908,15 +882,6 @@ fn main() {
                                  Re-authentication required.",
                                 report.undecryptable_account_ids.len(),
                                 report.undecryptable_services
-                            );
-                            use tauri::Emitter;
-                            let _ = migration_handle.emit(
-                                "stale_credentials_purged",
-                                serde_json::json!({
-                                    "purged_count": report.undecryptable_account_ids.len(),
-                                    "services": report.undecryptable_services,
-                                    "message": "Some service accounts were encrypted with a different machine's key and can no longer be decrypted. They are now without session; reconnect your accounts to keep syncing."
-                                }),
                             );
                         }
                     }

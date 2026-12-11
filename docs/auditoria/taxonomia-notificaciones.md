@@ -120,8 +120,8 @@ mensajes diferentes en una descarga de 100 pistas.
 |---|---|---|---|---|---|
 | L1 | `worker_fatal` | `"Download worker crashed"` | `p.message \|\| "The download worker stopped unexpectedly."` | error | ❌ |
 | L2 | `worker_restarted` | `"Download worker restarted"` | `"Recovering from a crash{attempt}."` | warning | ❌ |
-| L3 | `credential_migration_partial` | `"Credential migration incomplete"` | `p.message \|\| "{n} account(s) could not be migrated..."` | warning | ❌ |
-| L4 | `stale_credentials_purged` | `"Accounts require re-authentication"` | `p.message` + `"Affected services: ..."` | warning | ❌ |
+| L3 | _(retirado, #672 B6)_ | — | — | — | — |
+| L4 | `purge_stale_credentials` (consulta al montar, no evento) | `"Accounts require re-authentication"` | `"The saved sign-in can no longer be read. Reconnect: {Servicio} ({cuenta}), ..."` | warning | ✅ Cuentas |
 | L5 | `syncify:favorites_sync_completed` | `"{Service} favorites synced"` | `"{imported} imported of {total} found ({item_type})."` | success | ❌ |
 
 ### 1.4 Bandeja de escritorio

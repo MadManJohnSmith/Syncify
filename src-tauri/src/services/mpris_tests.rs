@@ -117,3 +117,125 @@ async fn el_snapshot_solo_cambia_con_lo_que_mpris_publica() {
     service.update_modes(true, "all");
     assert_ne!(paused, snapshot(&service));
 }
+
+// ── #644 punto 4: MPRIS anuncia solo lo posible ──────────────────────────
+
+use super::{queue_has_next, Capabilities};
+use crate::commands::playback_queue::{PlaybackQueueEntryDto, PlaybackQueueSnapshot};
+
+fn entry(id: &str, kind: &str) -> PlaybackQueueEntryDto {
+    PlaybackQueueEntryDto {
+        entry_id: id.to_string(),
+        track_id: 1,
+        service_id: None,
+        service_track_id: None,
+        kind: kind.to_string(),
+        position: 0,
+        promotion_error: None,
+    }
+}
+
+fn queue(pending: usize, repeat: &str) -> PlaybackQueueSnapshot {
+    PlaybackQueueSnapshot {
+        pending: (0..pending)
+            .map(|i| entry(&format!("p{i}"), "pending"))
+            .collect(),
+        history: Vec::new(),
+        current: Some(entry("cur", "current")),
+        position_sec: 0.0,
+        shuffle: false,
+        repeat: repeat.to_string(),
+        volume: 1.0,
+        muted: false,
+    }
+}
+
+#[test]
+fn sin_pista_cargada_no_se_anuncia_nada_aunque_la_cola_tenga_siguiente() {
+    let service = test_service();
+    service.apply_queue_navigation(true);
+
+    assert_eq!(
+        snapshot(&service).capabilities,
+        Capabilities {
+            can_play: false,
+            can_pause: false,
+            can_go_next: false,
+            can_go_previous: false,
+            can_seek: false,
+        },
+        "CanPlay/CanPause/CanGoNext/CanGoPrevious/CanSeek en false sin pista"
+    );
+}
+
+#[tokio::test]
+async fn con_pista_can_go_next_sigue_a_la_cola_y_el_resto_se_anuncia() {
+    let service = test_service();
+    let app = tauri::test::mock_app();
+    service.update_playback(
+        app.handle(),
+        PlaybackStatus::Playing,
+        Duration::ZERO,
+        Some(NowPlaying {
+            track_id: 7,
+            duration: Some(Duration::from_secs(10)),
+        }),
+    );
+
+    // Cola sin siguiente: se puede reproducir, pausar, volver y buscar, no saltar.
+    service.apply_queue_navigation(false);
+    let caps = snapshot(&service).capabilities;
+    assert!(caps.can_play && caps.can_pause && caps.can_go_previous && caps.can_seek);
+    assert!(
+        !caps.can_go_next,
+        "sin siguiente en la cola, Next no se anuncia"
+    );
+
+    service.apply_queue_navigation(true);
+    assert!(snapshot(&service).capabilities.can_go_next);
+}
+
+#[tokio::test]
+async fn el_cambio_de_capacidades_dispara_properties_changed() {
+    let service = test_service();
+    let app = tauri::test::mock_app();
+    let sin_pista = snapshot(&service);
+
+    service.update_playback(
+        app.handle(),
+        PlaybackStatus::Stopped,
+        Duration::ZERO,
+        Some(NowPlaying {
+            track_id: 7,
+            duration: None,
+        }),
+    );
+    let con_pista = snapshot(&service);
+    assert_ne!(sin_pista.capabilities, con_pista.capabilities);
+
+    // Cargada la pista y con el mismo estado de transporte, solo cambia la
+    // cola: el snapshot debe distinguirlo para emitir `CanGoNext`.
+    service.apply_queue_navigation(true);
+    assert_ne!(con_pista, snapshot(&service));
+
+    // Al quedarse sin pista vuelve a todo-falso.
+    service.update_playback(app.handle(), PlaybackStatus::Stopped, Duration::ZERO, None);
+    assert_eq!(snapshot(&service).capabilities, Capabilities::default());
+}
+
+#[test]
+fn can_go_next_coincide_con_lo_que_haria_un_next_manual() {
+    assert!(queue_has_next(&queue(2, "off")), "hay pendientes");
+    assert!(
+        !queue_has_next(&queue(0, "off")),
+        "cola agotada, repeat off"
+    );
+    assert!(
+        !queue_has_next(&queue(0, "one")),
+        "un next manual no repite la actual con repeat one"
+    );
+    assert!(
+        queue_has_next(&queue(0, "all")),
+        "repeat all reconstruye el ciclo"
+    );
+}

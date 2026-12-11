@@ -2,8 +2,9 @@ use std::ffi::OsStr;
 use std::path::Path;
 use std::time::Duration;
 use syncify_tauri_lib::cmd_utils::{
-    bundled_tool_candidates, create_python_std_command, find_scripts_dir, is_executable_file,
-    packaged_python_candidates, run_command_with_timeout, scripts_dir_from, tool_candidates_from,
+    bundled_tool_candidates, create_python_std_command, find_program_in_path, find_scripts_dir,
+    is_executable_file, packaged_python_candidates, run_command_with_timeout, scripts_dir_from,
+    tool_candidates_from,
 };
 
 #[test]
@@ -269,4 +270,57 @@ async fn test_run_command_with_timeout_terminates_cleanly() {
         "Execution should abort near timeout duration, elapsed: {:?}",
         elapsed
     );
+}
+
+/// #672 B4: el intérprete de reserva se resuelve a ruta absoluta desde el
+/// PATH; las entradas relativas (el cwd, `.`) no cuentan, así que un `python`
+/// plantado donde se lanza la app no se ejecuta.
+#[cfg(unix)]
+#[test]
+fn find_program_in_path_returns_absolute_paths_and_ignores_relative_entries() {
+    use std::os::unix::fs::PermissionsExt;
+    let base = std::env::temp_dir().join(format!(
+        "syncify_path_lookup_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    let planted = base.join("cwd");
+    let real = base.join("usr/bin");
+    std::fs::create_dir_all(&planted).unwrap();
+    std::fs::create_dir_all(&real).unwrap();
+    for dir in [&planted, &real] {
+        let exe = dir.join("python3");
+        std::fs::write(&exe, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    // El directorio relativo "." va primero: no puede ganar.
+    let path_var = std::env::join_paths([
+        std::path::PathBuf::from("."),
+        std::path::PathBuf::from(""),
+        real.clone(),
+    ])
+    .unwrap();
+    let found = find_program_in_path(&["python3", "python"], Some(&path_var));
+    assert_eq!(found, Some(real.join("python3")));
+    assert!(found.unwrap().is_absolute());
+
+    // Solo entradas relativas o PATH ausente: nada que ejecutar.
+    let relative_only = std::env::join_paths(["."]).unwrap();
+    assert_eq!(
+        find_program_in_path(&["python3"], Some(&relative_only)),
+        None
+    );
+    assert_eq!(find_program_in_path(&["python3"], None), None);
+
+    // Un fichero sin bit de ejecución no es un intérprete.
+    let inert = base.join("inert");
+    std::fs::create_dir_all(&inert).unwrap();
+    std::fs::write(inert.join("python3"), b"x").unwrap();
+    let inert_path = std::env::join_paths([inert]).unwrap();
+    assert_eq!(find_program_in_path(&["python3"], Some(&inert_path)), None);
+
+    std::fs::remove_dir_all(&base).ok();
 }
