@@ -119,19 +119,35 @@ pertenencia y evidencia de edición; es por pista y pide confirmación
 (`delete_track_audio`, L04). La biblioteca no decide calidad ni fallback de
 edición: solo encola, muestra estado y borra audio.
 
-## Duplicados (107b, #447)
+## Duplicados (107b, #447; #779)
 
-`/library/duplicates` es la vista de grupos por ISRC canónico o huella
-acústica; nunca agrupa por título ni artista. La agrupación es la vista SQL
-`track_duplicate_clusters` de 0131, la MISMA que alimentan el filtro
-`duplicates` de `query_library` y el chip de la cabecera: la UI no
-reimplementa la identidad. Cada grupo muestra motivos, claves, pistas, diff
-campo a campo, fuentes, cuentas, descarga y calidad. La fusión es manual: se
-elige origen y destino, se revisa el diff, se confirma en un diálogo y solo
-entonces se llama a `merge_track_duplicates`. Deshacer consulta antes
-`get_track_merge_undo_blockers`; si hay cambios posteriores la vista los
-muestra y no fuerza la restauración. El registro (`get_track_merges`) conserva
-origen, destino, motivo y lo movido/absorbido/kept.
+`/library/duplicates` muestra dos cosas, y las dos alimentan el filtro
+`duplicates` de `query_library` y el chip de la cabecera. La UI no reimplementa
+la identidad.
+
+**Misma grabación en filas separadas** (#779). La puerta de identidad
+(`services/identity_duplicates.rs`) propone grupos: mismo título y artista,
+duración a ±5 s y al menos una fila sin ISRC; dos ISRC distintos son dos
+grabaciones, y dos posiciones del mismo álbum son dos pistas. La vista dice qué
+filas se unen y cuál queda; se aplica por grupo o en conjunto, solo al
+confirmar (`apply_track_merge_proposals`, una transacción: todo o nada). La fila
+que queda recibe fuentes, favorito, cuentas, playlists, escuchas, cola,
+descargas, letras, créditos, ledger de ediciones y los metadatos que le
+faltaban. La fila plegada se conserva para deshacer, pero no se lista, no se
+descarga y el sync no vuelve a enlazar con ella; su álbum sigue listando y
+descargando la pista (`track_album_links`).
+
+**Clústeres de clave fuerte.** ISRC canónico o huella acústica (vista
+`track_duplicate_clusters` de 0131), con motivos, claves, pistas, diff campo a
+campo, fuentes, cuentas, descarga y calidad. La fusión es manual: se elige
+origen y destino, se revisa el diff, se confirma en un diálogo y solo entonces
+se llama a `merge_track_duplicates`.
+
+Deshacer consulta antes `get_track_merge_undo_blockers`; si hay cambios
+posteriores la vista los muestra y no fuerza la restauración. Las fusiones
+encadenadas sobre una misma fila se deshacen de la última a la primera. El
+registro (`get_track_merges`) conserva origen, destino, motivo y lo
+movido/absorbido/kept.
 
 ## Rutas
 

@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::track_duplicates::not_merged_sql;
 #[allow(unused_imports)]
 use sqlx::Row;
 
@@ -439,10 +440,13 @@ async fn get_library_inner(
     tracing::info!("get_library called with offset={}, limit={}", offset, limit);
 
     // Get total count first
-    let total: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM tracks")
-        .fetch_one(db)
-        .await
-        .map_err(|e| format!("Count error: {}", e))?;
+    let total: (i64,) = sqlx::query_as(&format!(
+        "SELECT COUNT(*) FROM tracks WHERE {}",
+        not_merged_sql("tracks")
+    ))
+    .fetch_one(db)
+    .await
+    .map_err(|e| format!("Count error: {}", e))?;
 
     let sql = with_active_lyrics_type(
         r#"
@@ -522,7 +526,10 @@ async fn get_library_inner(
             COALESCE(t.source_title, t.title) as source_title,
             COALESCE(t.file_disambiguator, d.file_disambiguator) as file_disambiguator
         FROM tracks t
-        JOIN (SELECT id FROM tracks ORDER BY title, id LIMIT ? OFFSET ?) p ON p.id = t.id
+        JOIN (SELECT id FROM tracks
+              WHERE NOT EXISTS (SELECT 1 FROM track_merges tm
+                                WHERE tm.source_track_id = tracks.id AND tm.status = 'applied')
+              ORDER BY title, id LIMIT ? OFFSET ?) p ON p.id = t.id
         LEFT JOIN albums al ON al.id = t.album_id
         LEFT JOIN track_sources ts ON ts.track_id = t.id
         LEFT JOIN services s ON s.id = ts.service_id
@@ -967,7 +974,11 @@ pub async fn fetch_artist(
             al.title,
             al.cover_art_url as cover_url,
             CAST(SUBSTR(al.release_date, 1, 4) AS INTEGER) as release_year,
-            (SELECT COUNT(*) FROM tracks WHERE album_id = al.id) as track_count
+            (SELECT COUNT(*) FROM tracks t
+              WHERE t.album_id = al.id
+                AND NOT EXISTS (SELECT 1 FROM track_merges tm
+                                WHERE tm.source_track_id = t.id AND tm.status = 'applied'))
+            + (SELECT COUNT(*) FROM track_album_links l WHERE l.album_id = al.id) as track_count
         FROM albums al
         JOIN album_artists aa ON aa.album_id = al.id
         WHERE aa.artist_id = ?
@@ -1027,7 +1038,7 @@ pub async fn fetch_artist_appearances(
         FROM tracks t
         JOIN track_artists ta ON ta.track_id = t.id AND ta.artist_id = ?
         LEFT JOIN albums al ON al.id = t.album_id
-        WHERE ta.role = 'featured'
+        WHERE (ta.role = 'featured'
            OR (
                t.album_id IS NOT NULL
                AND EXISTS (SELECT 1 FROM album_artists aa WHERE aa.album_id = t.album_id)
@@ -1035,7 +1046,9 @@ pub async fn fetch_artist_appearances(
                    SELECT 1 FROM album_artists aa
                    WHERE aa.album_id = t.album_id AND aa.artist_id = ?
                )
-           )
+           ))
+          AND NOT EXISTS (SELECT 1 FROM track_merges tm
+                          WHERE tm.source_track_id = t.id AND tm.status = 'applied')
         ORDER BY al.release_date DESC NULLS LAST, t.title ASC
         "#,
     )
@@ -1133,6 +1146,24 @@ pub async fn fetch_album(
     })
 }
 
+/// Pistas que representan un álbum, las mismas que lista su ficha: descargar
+/// el álbum encola lo que el usuario ve en él (#779).
+pub(crate) async fn album_release_track_ids(
+    db: &sqlx::SqlitePool,
+    album_id: i64,
+) -> Result<Vec<i64>, sqlx::Error> {
+    let album: Option<(String, Option<String>, Option<i64>)> =
+        sqlx::query_as("SELECT title, upc, total_tracks FROM albums WHERE id = ?")
+            .bind(album_id)
+            .fetch_optional(db)
+            .await?;
+    let Some((title, upc, declared)) = album else {
+        return Ok(Vec::new());
+    };
+    let (tracks, _) = fetch_release_tracks(db, album_id, &title, upc.as_deref(), declared).await?;
+    Ok(tracks.into_iter().map(|track| track.id).collect())
+}
+
 #[derive(sqlx::FromRow)]
 struct ReleaseTrackRow {
     #[sqlx(flatten)]
@@ -1151,6 +1182,9 @@ struct ReleaseTrackRow {
 ///    pistas más se acerca al declarado;
 /// 3. sin ninguna y declarando una sola (single), la pista de igual título y
 ///    artista, aunque cuelgue de un álbum.
+///
+/// «Propias» incluye las que una fusión dejó enlazadas al álbum
+/// (`track_album_links`, #779); una fila plegada nunca se lista.
 async fn fetch_release_tracks(
     db: &sqlx::SqlitePool,
     album_id: i64,
@@ -1175,7 +1209,7 @@ async fn fetch_release_tracks(
     let mut rows = release_track_rows(db, &album_ids, None).await?;
 
     if rows.is_empty() {
-        let sibling: Option<i64> = sqlx::query_scalar(
+        let sibling: Option<i64> = sqlx::query_scalar(&format!(
             r#"
             SELECT o.id
             FROM albums o
@@ -1183,11 +1217,15 @@ async fn fetch_release_tracks(
             WHERE o.id != ?1
               AND o.title = ?2 COLLATE NOCASE
               AND oa.artist_id IN (SELECT artist_id FROM album_artists WHERE album_id = ?1)
-              AND EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = o.id)
-            ORDER BY ABS((SELECT COUNT(*) FROM tracks t WHERE t.album_id = o.id) - ?3), o.id
+              AND (EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = o.id AND {live})
+                   OR EXISTS (SELECT 1 FROM track_album_links l WHERE l.album_id = o.id))
+            ORDER BY ABS((SELECT COUNT(*) FROM tracks t WHERE t.album_id = o.id AND {live})
+                         + (SELECT COUNT(*) FROM track_album_links l WHERE l.album_id = o.id)
+                         - ?3), o.id
             LIMIT 1
             "#,
-        )
+            live = not_merged_sql("t"),
+        ))
         .bind(album_id)
         .bind(title)
         .bind(declared.unwrap_or(0))
@@ -1199,17 +1237,19 @@ async fn fetch_release_tracks(
     }
 
     if rows.is_empty() && declared == Some(1) {
-        let single: Option<i64> = sqlx::query_scalar(
+        let single: Option<i64> = sqlx::query_scalar(&format!(
             r#"
             SELECT t.id
             FROM track_artists ta
             JOIN tracks t ON t.id = ta.track_id
             WHERE ta.artist_id IN (SELECT artist_id FROM album_artists WHERE album_id = ?1)
               AND t.title = ?2 COLLATE NOCASE
+              AND {live}
             ORDER BY t.id
             LIMIT 1
             "#,
-        )
+            live = not_merged_sql("t"),
+        ))
         .bind(album_id)
         .bind(title)
         .fetch_optional(db)
@@ -1235,6 +1275,15 @@ async fn release_track_rows(
         .map(i64::to_string)
         .collect::<Vec<_>>()
         .join(",");
+    // Una pista enlazada se ordena con el número que tenía en este álbum.
+    let position = |column: &str| {
+        format!(
+            "CASE WHEN t.album_id IN ({ids}) THEN t.{column} ELSE COALESCE( \
+                 (SELECT l.{column} FROM track_album_links l \
+                   WHERE l.track_id = t.id AND l.album_id IN ({ids}) LIMIT 1), \
+                 t.{column}) END"
+        )
+    };
     let sql = format!(
         r#"
         SELECT
@@ -1245,13 +1294,19 @@ async fn release_track_rows(
              JOIN track_artists ta ON ar.id = ta.artist_id
              WHERE ta.track_id = t.id) as artist_name,
             t.duration_ms,
-            t.track_number,
-            t.disc_number,
+            {track_number} as track_number,
+            {disc_number} as disc_number,
             t.genre
         FROM tracks t
-        WHERE t.album_id IN ({ids}) OR t.id = ?
-        ORDER BY COALESCE(t.disc_number, 1) ASC, COALESCE(t.track_number, 999) ASC, t.title ASC
-        "#
+        WHERE (t.album_id IN ({ids})
+               OR t.id IN (SELECT track_id FROM track_album_links WHERE album_id IN ({ids}))
+               OR t.id = ?)
+          AND {live}
+        ORDER BY COALESCE({disc_number}, 1) ASC, COALESCE({track_number}, 999) ASC, t.title ASC
+        "#,
+        track_number = position("track_number"),
+        disc_number = position("disc_number"),
+        live = not_merged_sql("t"),
     );
     sqlx::query_as(&sql).bind(track_id).fetch_all(db).await
 }
@@ -1788,6 +1843,7 @@ pub const RESET_CLEARED_TABLES: &[&str] = &[
     "track_identity_reviews",
     "track_merge_items",
     "track_merges",
+    "track_album_links",
     "edition_item_tracks",
     "edition_provider_items",
     "edition_releases",

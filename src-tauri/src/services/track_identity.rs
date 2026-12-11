@@ -33,6 +33,7 @@ use syncify_core_domain::metadata::{
     strip_artist_role_annotations,
 };
 
+use crate::services::track_duplicates::not_merged_sql;
 use crate::services::track_matcher::is_explicit_compatible;
 
 /// Tolerancia de duración de la huella, en milisegundos. Misma que el matcher
@@ -223,7 +224,7 @@ async fn fingerprint_candidates(
         Option<i32>,
         Option<String>,
         String,
-    )> = sqlx::query_as(
+    )> = sqlx::query_as(&format!(
         r#"
             SELECT t.id, t.title, t.duration_ms, t.isrc, t.explicit, al.title, a.name
             FROM tracks t
@@ -232,9 +233,13 @@ async fn fingerprint_candidates(
                 AND (ta.role IN ('primary', 'main') OR ta.role IS NULL)
             JOIN artists a ON a.id = ta.artist_id
             WHERE t.duration_ms BETWEEN ? AND ? AND t.duration_ms > 0
+              AND {live}
             ORDER BY t.id, a.id
             "#,
-    )
+        // Una fila plegada no es candidata: enlazar a ella la resucitaría
+        // como duplicado (#779).
+        live = not_merged_sql("t"),
+    ))
     .bind(duration_ms - DURATION_TOLERANCE_MS)
     .bind(duration_ms + DURATION_TOLERANCE_MS)
     .fetch_all(&mut *conn)

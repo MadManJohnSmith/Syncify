@@ -3,17 +3,21 @@
  * LibraryDuplicatesView.vue — 107b (issue #447): vista de duplicados de la
  * biblioteca.
  *
- * Los clústeres, el diff y la fusión vienen del backend por
+ * Los clústeres, las propuestas, el diff y la fusión vienen del backend por
  * `ui/src/api/trackDuplicates.ts`; esta vista no llama a `invoke` y no
- * reimplementa la agrupación (ISRC canónico o huella acústica, nunca título
- * ni artista). La fusión es manual: se elige origen y destino, se revisa el
- * diff, se confirma en un diálogo y solo entonces se llama al comando.
- * Deshacer pregunta primero al backend si algo cambió después; si hay
+ * reimplementa la agrupación. Las propuestas (#779) son las filas de una misma
+ * grabación según la puerta de identidad: la vista previa dice cuáles se unen
+ * y cuál queda, y nada se aplica sin confirmar, en conjunto o por grupo. En
+ * los clústeres de clave fuerte la fusión es manual: se elige origen y
+ * destino, se revisa el diff, se confirma en un diálogo y solo entonces se
+ * llama al comando. Deshacer pregunta primero al backend si algo cambió después; si hay
  * bloqueos los muestra y no fuerza la restauración.
  */
 import { computed, onMounted, ref } from 'vue'
 import {
+  applyTrackMergeProposals,
   getTrackDuplicateClusters,
+  getTrackMergeProposals,
   getTrackDuplicateDiff,
   getTrackMergeUndoBlockers,
   getTrackMerges,
@@ -26,6 +30,7 @@ import type {
   DuplicateTrack,
   DuplicateTrackAccount,
   DuplicateTrackSource,
+  MergeProposal,
   TrackMerge,
 } from '@/api/types'
 import LibraryTabs from '@/components/LibraryTabs.vue'
@@ -34,6 +39,9 @@ defineOptions({ name: 'LibraryDuplicatesView' })
 
 const clusters = ref<DuplicateCluster[]>([])
 const merges = ref<TrackMerge[]>([])
+const proposals = ref<MergeProposal[]>([])
+/** Grupos que se están revisando en el diálogo de confirmación. */
+const proposalConfirmation = ref<MergeProposal[] | null>(null)
 const loading = ref(true)
 const error = ref<string | null>(null)
 const notice = ref<string | null>(null)
@@ -58,8 +66,47 @@ const totalTracks = computed(() =>
 )
 const appliedMerges = computed(() => merges.value.filter((merge) => merge.status === 'applied'))
 
+const foldedRows = computed(() => proposalConfirmation.value?.reduce(
+  (sum, proposal) => sum + proposal.merge.length, 0
+) ?? 0)
+
 function reasonLabel(reason: string): string {
+  if (reason === 'identity') return 'Same recording'
   return reason === 'fingerprint' ? 'Acoustic fingerprint' : 'ISRC'
+}
+
+function proposalRows(proposal: MergeProposal): DuplicateTrack[] {
+  return [proposal.keep, ...proposal.merge]
+}
+
+function rowSources(track: DuplicateTrack): string {
+  return track.sources.length ? track.sources.map(sourceLabel).join(', ') : 'No source'
+}
+
+async function confirmProposals(): Promise<void> {
+  const selected = proposalConfirmation.value
+  if (!selected || busy.value) return
+  busy.value = true
+  error.value = null
+  notice.value = null
+  try {
+    const folded = await applyTrackMergeProposals(selected.map((proposal) => ({
+      keepTrackId: proposal.keep.id,
+      mergeTrackIds: proposal.merge.map((track) => track.id),
+    })))
+    notice.value = `Merged ${folded} ${folded === 1 ? 'row' : 'rows'}. The audio files were not touched.`
+    proposalConfirmation.value = null
+    await reload()
+  } catch (e) {
+    // La lista pudo cambiar bajo la vista previa: se vuelve a leer para que
+    // la siguiente confirmación sea sobre lo que hay.
+    const message = e instanceof Error ? e.message : String(e)
+    proposalConfirmation.value = null
+    await reload()
+    error.value = message
+  } finally {
+    busy.value = false
+  }
 }
 
 function trackById(cluster: DuplicateCluster, trackId: number | null): DuplicateTrack | null {
@@ -196,10 +243,12 @@ async function reload(): Promise<void> {
   loading.value = true
   error.value = null
   try {
-    const [nextClusters, nextMerges] = await Promise.all([
+    const [nextClusters, nextMerges, nextProposals] = await Promise.all([
       getTrackDuplicateClusters(),
       getTrackMerges(),
+      getTrackMergeProposals(),
     ])
+    proposals.value = nextProposals
     clusters.value = nextClusters
     merges.value = nextMerges
     diffByCluster.value = {}
@@ -254,8 +303,8 @@ onMounted(() => {
       <header class="space-y-1">
         <h1 class="text-2xl font-bold text-ink">Duplicates</h1>
         <p class="text-sm text-text-secondary" data-testid="duplicates-summary">
-          {{ totalGroups }} groups · {{ totalTracks }} tracks. Groups are formed only by a
-          non-empty canonical ISRC or acoustic fingerprint; title and artist never group.
+          {{ proposals.length }} proposed merges of the same recording. {{ totalGroups }} groups ·
+          {{ totalTracks }} tracks share a canonical ISRC or acoustic fingerprint.
         </p>
       </header>
 
@@ -271,12 +320,66 @@ onMounted(() => {
       </div>
 
       <div
-        v-else-if="!clusters.length"
+        v-else-if="!clusters.length && !proposals.length"
         class="rounded-lg border border-gray-200 dark:border-border-dark px-6 py-10 text-center text-sm text-text-secondary"
         data-testid="duplicates-empty"
       >
-        No duplicate groups: no two live tracks share an ISRC or an acoustic fingerprint.
+        No duplicates: no two live tracks share an ISRC or an acoustic fingerprint, and no rows
+        look like the same recording.
       </div>
+
+      <section
+        v-if="proposals.length"
+        class="rounded-xl border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark"
+        data-testid="merge-proposals"
+      >
+        <header class="flex flex-wrap items-center justify-between gap-3 px-5 py-4 border-b border-gray-100 dark:border-border-dark/50">
+          <div>
+            <h2 class="text-base font-semibold text-ink">Same recording, separate rows</h2>
+            <p class="text-xs text-text-secondary">
+              Same title and artist, length within 5 seconds, and at least one row without ISRC.
+              Nothing changes until you confirm.
+            </p>
+          </div>
+          <button
+            type="button"
+            class="rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-on-accent disabled:opacity-50"
+            data-testid="merge-proposals-all"
+            :disabled="busy || loading"
+            @click="proposalConfirmation = proposals"
+          >Merge all {{ proposals.length }}…</button>
+        </header>
+        <ul class="divide-y divide-gray-100 dark:divide-border-dark/40">
+          <li
+            v-for="proposal in proposals"
+            :key="proposal.keep.id"
+            class="flex flex-wrap items-start justify-between gap-3 px-5 py-3"
+            data-testid="merge-proposal"
+          >
+            <ul class="space-y-1">
+              <li
+                v-for="track in proposalRows(proposal)"
+                :key="track.id"
+                class="text-xs text-text-secondary"
+                data-testid="merge-proposal-row"
+              >
+                <span class="font-semibold text-ink">{{ track.id === proposal.keep.id ? 'Stays' : 'Merges in' }}:
+                  {{ track.title }}</span>
+                · {{ track.artistName || 'Unknown artist' }} · {{ track.albumName || 'Unknown album' }}
+                · {{ formatDuration(track.durationMs) }} · {{ track.isrc ? `ISRC ${track.isrc}` : 'no ISRC' }}
+                · {{ rowSources(track) }}
+              </li>
+            </ul>
+            <button
+              type="button"
+              class="rounded-lg border border-gray-300 dark:border-border-dark px-3 py-1.5 text-xs font-semibold text-ink disabled:opacity-50"
+              data-testid="merge-proposal-one"
+              :disabled="busy || loading"
+              @click="proposalConfirmation = [proposal]"
+            >Merge this group…</button>
+          </li>
+        </ul>
+      </section>
 
       <section
         v-for="cluster in clusters"
@@ -449,7 +552,7 @@ onMounted(() => {
           </p>
         </header>
         <div v-if="!merges.length" class="px-5 py-4 text-sm text-text-secondary" data-testid="duplicate-merge-empty">
-          No manual merges yet.
+          No merges yet.
         </div>
         <ul v-else class="divide-y divide-gray-100 dark:divide-border-dark/40">
           <li
@@ -468,7 +571,7 @@ onMounted(() => {
               <span class="rounded-full bg-gray-100 dark:bg-border-dark px-2 py-0.5 text-xs font-semibold text-text-secondary">
                 {{ merge.status }}
               </span>
-              <span class="text-xs text-text-secondary">{{ merge.reason }}</span>
+              <span class="text-xs text-text-secondary">{{ reasonLabel(merge.reason) }}</span>
             </div>
             <div class="text-xs text-text-secondary" data-testid="duplicate-merge-items">
               moved {{ itemActionCount(merge, 'moved') }} · absorbed {{ itemActionCount(merge, 'absorbed') }} ·
@@ -497,6 +600,53 @@ onMounted(() => {
           </li>
         </ul>
       </section>
+    </div>
+
+    <div
+      v-if="proposalConfirmation"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="merge-proposals-confirm-title"
+      data-testid="merge-proposals-confirm"
+    >
+      <div class="w-full max-w-2xl max-h-[85vh] flex flex-col rounded-xl bg-white dark:bg-surface-dark p-6 space-y-4 shadow-xl">
+        <h2 id="merge-proposals-confirm-title" class="text-lg font-bold text-ink">
+          Merge {{ foldedRows }} {{ foldedRows === 1 ? 'row' : 'rows' }}?
+        </h2>
+        <ul class="flex-1 min-h-0 overflow-auto space-y-3 text-xs text-text-secondary">
+          <li v-for="proposal in proposalConfirmation" :key="proposal.keep.id" data-testid="merge-proposals-confirm-group">
+            <div class="font-semibold text-ink">
+              Stays: {{ proposal.keep.title }} (track {{ proposal.keep.id }},
+              {{ proposal.keep.albumName || 'Unknown album' }})
+            </div>
+            <div v-for="track in proposal.merge" :key="track.id">
+              Merges in: {{ track.title }} (track {{ track.id }}, {{ track.albumName || 'Unknown album' }})
+            </div>
+          </li>
+        </ul>
+        <p class="text-xs text-text-secondary">
+          Sources, favorites, accounts, playlists, plays, downloads and lyrics end up on the row that
+          stays. Audio files are never deleted. All the listed groups are merged together or not at all,
+          and each merge can be undone from the merge record.
+        </p>
+        <div class="flex justify-end gap-2">
+          <button
+            type="button"
+            class="rounded-lg border border-gray-300 dark:border-border-dark px-4 py-2 text-sm font-semibold text-ink"
+            data-testid="merge-proposals-cancel"
+            :disabled="busy"
+            @click="proposalConfirmation = null"
+          >Cancel</button>
+          <button
+            type="button"
+            class="rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-on-accent disabled:opacity-50"
+            data-testid="merge-proposals-confirm-button"
+            :disabled="busy"
+            @click="confirmProposals"
+          >{{ busy ? 'Merging…' : 'Confirm merge' }}</button>
+        </div>
+      </div>
     </div>
 
     <div

@@ -2459,7 +2459,7 @@ const headerChips = computed<HeaderChip[]>(() => [
     label: 'Duplicates',
     icon: 'content_copy',
     disabled: false,
-    reason: 'Filter tracks that share a canonical ISRC or acoustic fingerprint with another track',
+    reason: 'Filter tracks that share an ISRC or fingerprint, or are the same recording; merge them in the Duplicates tab',
     count: libraryCounts.value?.duplicates ?? null,
     active: activeFilters.value.includes('duplicates'),
   },

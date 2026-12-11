@@ -479,10 +479,13 @@ pub async fn get_dashboard_stats(state: State<'_, AppState>) -> Result<Dashboard
     // A counter swallowed into `Err` would read as 0, indistinguishable from an
     // empty library, so a broken query surfaces as an error and the view shows
     // its failure state instead of a plausible-looking empty panel.
-    let (total_tracks,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM tracks")
-        .fetch_one(&state.db)
-        .await
-        .map_err(|e| format!("Dashboard stats error (tracks): {}", e))?;
+    let (total_tracks,): (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM tracks t WHERE NOT EXISTS (SELECT 1 FROM track_merges tm \
+         WHERE tm.source_track_id = t.id AND tm.status = 'applied')",
+    )
+    .fetch_one(&state.db)
+    .await
+    .map_err(|e| format!("Dashboard stats error (tracks): {}", e))?;
     let (total_albums,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM albums")
         .fetch_one(&state.db)
         .await
