@@ -115,9 +115,12 @@ function findShowMore(wrapper: ReturnType<typeof mount>) {
 }
 
 /** La lista es virtual: para ver el final hay que llevar el scroll allí. */
+// Alto de fila de la vista (h-9); el test calcula el scroll a partir de él.
+const ROW_HEIGHT = 36
+
 async function scrollToRow(wrapper: ReturnType<typeof mount>, index: number) {
     const list = wrapper.find('[data-testid="download-list"]')
-    ;(list.element as HTMLElement).scrollTop = index * 30
+    ;(list.element as HTMLElement).scrollTop = index * ROW_HEIGHT
     await list.trigger('scroll')
 }
 
