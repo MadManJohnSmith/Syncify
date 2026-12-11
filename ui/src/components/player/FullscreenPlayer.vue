@@ -382,19 +382,25 @@
                 <span class="material-symbols-outlined text-accent text-lg">lyrics</span>
                 <span class="text-sm font-semibold text-ink">Lyrics</span>
                 <span
-                  v-if="parsedLyrics.length > 0"
+                  v-if="lyricsDocument.quality === 'syllable' || lyricsDocument.quality === 'word' || lyricsDocument.quality === 'line'"
                   data-testid="lyrics-sync-badge"
                   class="px-2 py-0.5 rounded-full text-[10px] bg-accent/20 text-accent font-medium"
-                  :title="hasWordTimings ? 'Word-by-word synchronized lyrics' : 'Line-synchronized lyrics'"
+                  :title="lyricsQualityTitle"
                 >
-                  {{ hasWordTimings ? 'Karaoke (word)' : 'Synchronized (LRC)' }}
+                  {{ lyricsQualityLabel }}
                 </span>
                 <span
-                  v-else-if="lyrics?.content"
+                  v-else-if="lyricsDocument.quality === 'plain'"
                   class="px-2 py-0.5 rounded-full text-[10px] bg-elevated text-ink-2 font-medium"
                 >
                   Plain Text
                 </span>
+                <span
+                  v-if="lyricsSelection?.reason === 'pinned'"
+                  data-testid="lyrics-pinned-badge"
+                  class="material-symbols-outlined text-sm text-accent"
+                  title="Pinned version: shown regardless of quality"
+                >push_pin</span>
               </div>
 
               <div class="flex items-center gap-2 text-xs text-text-secondary">
@@ -413,72 +419,31 @@
             </div>
 
             <!-- Lyrics Body -->
+            <LyricsPane
+              v-if="lyricsDocument.quality !== 'none'"
+              :lyrics-document="lyricsDocument"
+              :position-sec="positionSec"
+              @seek="seek"
+            />
+
+            <!-- Empty State / No Lyrics Found -->
             <div
-              ref="lyricsScrollContainer"
-              class="flex-1 overflow-y-auto py-6 px-4 space-y-4 scroll-smooth min-h-0"
+              v-else
+              class="flex-1 flex flex-col items-center justify-center text-center py-16 space-y-3"
             >
-              <!-- Synchronized LRC Lines -->
-              <template v-if="parsedLyrics.length > 0">
-                <div
-                  v-for="(line, idx) in parsedLyrics"
-                  :key="idx"
-                  :ref="el => setLyricLineRef(el, idx)"
-                  @click="seek(line.timeSec)"
-                  :data-testid="`lyric-line-${idx}`"
-                  :class="[
-                    'cursor-pointer py-2 px-3 rounded-xl transition-all duration-300 text-left select-text',
-                    activeLyricIndex === idx
-                      ? 'text-accent font-bold text-xl sm:text-2xl bg-accent/10 scale-[1.02] shadow-sm'
-                      : activeLyricIndex > idx
-                        ? 'text-ink-3 text-base sm:text-lg hover:text-ink'
-                        : 'text-text-secondary text-base sm:text-lg hover:text-ink'
-                  ]"
-                >
-                  <!-- LY10 (#181): la línea karaoke se rellena palabra a palabra.
-                       Sin timings inline (words vacío) se pinta el texto plano y
-                       queda el resaltado por línea de siempre. -->
-                  <p v-if="line.words.length === 0" class="leading-relaxed">{{ line.text }}</p>
-                  <p v-else class="leading-relaxed">
-                    <span
-                      v-for="(word, wIdx) in line.words"
-                      :key="wIdx"
-                      :data-testid="`lyric-word-${idx}-${wIdx}`"
-                      :data-word-start="word.startSec"
-                      :class="['karaoke-word', wordClass(idx, wIdx)]"
-                      :style="wordFillStyle(idx, wIdx)"
-                      @click.stop="seek(word.startSec)"
-                      >{{ word.text }}</span>
-                  </p>
-                </div>
-              </template>
-
-              <!-- Plain Text Lyrics -->
-              <div
-                v-else-if="lyrics?.content"
-                class="whitespace-pre-line text-base sm:text-lg text-ink leading-relaxed font-sans px-2 select-text"
+              <span class="material-symbols-outlined text-4xl text-ink-3">music_off</span>
+              <p class="text-sm font-medium text-ink">No lyrics available for this track</p>
+              <p class="text-xs text-text-secondary max-w-sm">
+                Lyrics are fetched automatically, or you can search your enabled sources.
+              </p>
+              <button
+                @click="refreshLyrics"
+                :disabled="lyricsLoading"
+                class="mt-2 px-4 py-1.5 rounded-lg bg-accent text-white text-xs font-medium hover:bg-accent/90 transition-colors flex items-center gap-1.5"
               >
-                {{ lyrics.content }}
-              </div>
-
-              <!-- Empty State / No Lyrics Found -->
-              <div
-                v-else
-                class="flex-1 flex flex-col items-center justify-center text-center py-16 space-y-3"
-              >
-                <span class="material-symbols-outlined text-4xl text-ink-3">music_off</span>
-                <p class="text-sm font-medium text-ink">No lyrics available for this track</p>
-                <p class="text-xs text-text-secondary max-w-sm">
-                  Lyrics are fetched automatically, or you can search your enabled sources.
-                </p>
-                <button
-                  @click="refreshLyrics"
-                  :disabled="lyricsLoading"
-                  class="mt-2 px-4 py-1.5 rounded-lg bg-accent text-white text-xs font-medium hover:bg-accent/90 transition-colors flex items-center gap-1.5"
-                >
-                  <span class="material-symbols-outlined text-sm">search</span>
-                  <span>{{ lyricsLoading ? 'Searching for lyrics...' : 'Search for lyrics now' }}</span>
-                </button>
-              </div>
+                <span class="material-symbols-outlined text-sm">search</span>
+                <span>{{ lyricsLoading ? 'Searching for lyrics...' : 'Search for lyrics now' }}</span>
+              </button>
             </div>
           </div>
 
@@ -849,10 +814,12 @@ import { convertFileSrc } from '@tauri-apps/api/core'
 import { usePlayer } from '../../composables/usePlayer'
 import { getTrackMetadata, type TrackMetadataWithSources } from '../../api/library'
 import { readTrackTags } from '../../api/metadata'
-import { getLyrics } from '../../api/lyrics'
-import type { Lyrics } from '../../api/types'
+import { getLyrics, getLyricsVersions } from '../../api/lyrics'
+import type { Lyrics, LyricsVersion } from '../../api/types'
 import { invokeCommand } from '../../api/tauri'
-import { parseLrc, findActiveLyricIndex, findActiveWordIndex, resolveWordEndSec, wordFillPercent, type ParsedLyricLine } from '../../utils/lrcParser'
+import { buildLyricsDocument } from '../../utils/lyricsPresentation'
+import { describeLyricsSelection } from '../../utils/lyricsVersionChoice'
+import LyricsPane from './LyricsPane.vue'
 import { useVirtualWindow } from '../../composables/useVirtualWindow'
 import TrackCover from '../TrackCover.vue'
 
@@ -939,78 +906,26 @@ const lyrics = ref<Lyrics | null>(null)
 const lyricsLoading = ref(false)
 const isNativeFullscreen = ref(false)
 
-// Lyrics element references for auto-scroll
-const lyricsScrollContainer = ref<HTMLElement | null>(null)
-const lyricLineElements: Record<number, HTMLElement> = {}
+// #793: what is shown is the active version `get_lyrics` serves (the pin first,
+// then the finest sync level); the listing only tells whether the user pinned it.
+const lyricsVersions = ref<LyricsVersion[]>([])
+const lyricsSelection = computed(() => describeLyricsSelection(lyricsVersions.value))
+const lyricsDocument = computed(() => buildLyricsDocument(lyrics.value))
 
-function setLyricLineRef(el: unknown, idx: number) {
-  if (el && (el as HTMLElement).nodeType === 1) {
-    lyricLineElements[idx] = el as HTMLElement
-  }
-}
+const LYRICS_QUALITY_LABELS = {
+  syllable: ['Karaoke (syllable)', 'Syllable-by-syllable synchronized lyrics'],
+  word: ['Karaoke (word)', 'Word-by-word synchronized lyrics'],
+  line: ['Synchronized (LRC)', 'Line-synchronized lyrics'],
+} as const
 
-// Parsed LRC lyrics
-const parsedLyrics = computed<ParsedLyricLine[]>(() => {
-  if (!lyrics.value?.content) return []
-  return parseLrc(lyrics.value.content)
+const lyricsQualityLabel = computed(() => {
+  const quality = lyricsDocument.value.quality
+  return quality in LYRICS_QUALITY_LABELS ? LYRICS_QUALITY_LABELS[quality as keyof typeof LYRICS_QUALITY_LABELS][0] : ''
 })
 
-// Current active line index in LRC
-const activeLyricIndex = computed<number>(() => {
-  if (parsedLyrics.value.length === 0) return -1
-  return findActiveLyricIndex(parsedLyrics.value, positionSec.value)
-})
-
-// LY10 (#181): word/syllable level — only when the stored source carries inline
-// timings. Otherwise the panel keeps the line-level highlight (explicit fallback).
-const hasWordTimings = computed<boolean>(() => parsedLyrics.value.some((line) => line.words.length > 0))
-
-const activeWordIndex = computed<number>(() => {
-  const line = parsedLyrics.value[activeLyricIndex.value]
-  if (!line || line.words.length === 0) return -1
-  return findActiveWordIndex(line.words, positionSec.value)
-})
-
-/** Class of a word inside the active line: sung, being sung (wipe), or pending. */
-function wordClass(lineIdx: number, wordIdx: number): string {
-  if (lineIdx !== activeLyricIndex.value) return ''
-  const activeWord = activeWordIndex.value
-  if (activeWord < 0 || wordIdx > activeWord) return 'karaoke-word--pending'
-  if (wordIdx < activeWord) return 'karaoke-word--sung'
-  return 'karaoke-word--active'
-}
-
-/**
- * Fill progress for the word being sung. The last word of a line ends at the
- * next line; the last word of the track has no known end and is painted whole
- * (no invented duration).
- */
-function wordFillStyle(lineIdx: number, wordIdx: number): Record<string, string> | undefined {
-  const line = parsedLyrics.value[lineIdx]
-  if (!line || lineIdx !== activeLyricIndex.value || wordIdx !== activeWordIndex.value) {
-    return undefined
-  }
-  const word = line.words[wordIdx]
-  if (!word) return undefined
-  const nextLineStartSec = parsedLyrics.value[lineIdx + 1]?.timeSec ?? null
-  const endSec = resolveWordEndSec(line.words, wordIdx, nextLineStartSec)
-  const percent = wordFillPercent(word.startSec, endSec, positionSec.value)
-  return { '--word-fill': `${percent}%` }
-}
-
-// Auto-scroll to active lyric line
-watch(activeLyricIndex, (newIdx) => {
-  if (newIdx < 0 || activeTab.value !== 'lyrics') return
-  const el = lyricLineElements[newIdx]
-  const container = lyricsScrollContainer.value
-  if (el && container) {
-    const top = el.offsetTop - container.offsetTop - (container.clientHeight / 2) + (el.clientHeight / 2)
-    if (typeof container.scrollTo === 'function') {
-      container.scrollTo({ top, behavior: 'smooth' })
-    } else {
-      container.scrollTop = top
-    }
-  }
+const lyricsQualityTitle = computed(() => {
+  const quality = lyricsDocument.value.quality
+  return quality in LYRICS_QUALITY_LABELS ? LYRICS_QUALITY_LABELS[quality as keyof typeof LYRICS_QUALITY_LABELS][1] : ''
 })
 
 // Audio Quality formatted badge.
@@ -1208,6 +1123,7 @@ async function loadCurrentTrackDetails() {
   if (!current.value || current.value.id <= 0) {
     metadata.value = null
     lyrics.value = null
+    lyricsVersions.value = []
     fileTags.value = {}
     hasBooklet.value = false
     bookletUrl.value = null
@@ -1223,9 +1139,10 @@ async function loadCurrentTrackDetails() {
   const trackId = current.value.id
   revokeSidecarUrls()
   try {
-    const [metaResult, lyrResult] = await Promise.all([
+    const [metaResult, lyrResult, versionsResult] = await Promise.all([
       getTrackMetadata(trackId).catch(() => null),
       getLyrics(trackId).catch(() => null),
+      getLyricsVersions(trackId).catch((): LyricsVersion[] => []),
     ])
 
     // A slower response from a previous track must not overwrite this one.
@@ -1233,6 +1150,7 @@ async function loadCurrentTrackDetails() {
 
     metadata.value = metaResult
     lyrics.value = lyrResult
+    lyricsVersions.value = versionsResult
     bookletLoadFailed.value = false
 
     // 1. Digital booklet: authoritative path from the backend.
@@ -1323,6 +1241,7 @@ async function refreshLyrics() {
     const lyr = await getLyrics(trackId)
     if (lyr) {
       lyrics.value = lyr
+      lyricsVersions.value = await getLyricsVersions(trackId).catch((): LyricsVersion[] => [])
     } else {
       // Try resolving
       const resolved = await invokeCommand<any>('resolve_track_lyrics', {
@@ -1427,34 +1346,6 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-/* LY10 (#181): karaoke wipe. Sung words keep the accent; the active word is
-   filled left-to-right with the sung share (`--word-fill`), and pending words
-   stay dim so the eye sees what is coming. */
-.karaoke-word {
-  white-space: pre-wrap;
-  cursor: pointer;
-  transition: color 0.15s ease;
-}
-
-.karaoke-word--sung {
-  color: var(--accent);
-}
-
-.karaoke-word--pending {
-  color: var(--text-3);
-}
-
-.karaoke-word--active {
-  background-image: linear-gradient(
-    90deg,
-    var(--accent) 0 var(--word-fill, 0%),
-    var(--text-3) var(--word-fill, 0%) 100%
-  );
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-}
-
 .fullscreen-fade-enter-active,
 .fullscreen-fade-leave-active {
   transition: opacity 0.3s ease, transform 0.3s ease;
