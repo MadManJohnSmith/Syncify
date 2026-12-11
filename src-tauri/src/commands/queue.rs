@@ -57,6 +57,15 @@ pub struct QueueItem {
     pub file_format: Option<String>,
     pub bit_depth: Option<i64>,
     pub sample_rate: Option<i64>,
+    /// #766: clase estable del fallo (`worker::failure_class_for`). La UI elige
+    /// con ella el mensaje y la acción; no adivina por el texto.
+    pub failure_class: Option<String>,
+    pub job_id: Option<i64>,
+    pub resolved_account_id: Option<i64>,
+    /// Reintento automático programado, si lo hay.
+    pub next_attempt_at: Option<String>,
+    /// Álbum pedido o, en filas de job (sin `target_album`), el de la pista.
+    pub album: Option<String>,
 }
 
 /// Canonical normalization for download_queue quality_preference CHECK constraint
@@ -2463,7 +2472,9 @@ pub async fn perform_get_queue_filtered(
                       COALESCE(dq.origin_service, dq.service_name) as original_service,
                       CASE WHEN dq.status = 'complete' THEN d.file_format END as file_format,
                       CASE WHEN dq.status = 'complete' THEN d.bit_depth END as bit_depth,
-                      CASE WHEN dq.status = 'complete' THEN CAST(d.sample_rate AS INTEGER) END as sample_rate
+                      CASE WHEN dq.status = 'complete' THEN CAST(d.sample_rate AS INTEGER) END as sample_rate,
+                      dq.failure_class, dq.job_id, dq.resolved_account_id, dq.next_attempt_at,
+                      COALESCE(dq.target_album, al.title) as album
                FROM download_queue dq
                LEFT JOIN tracks t ON t.id = dq.track_id
                LEFT JOIN albums al ON al.id = t.album_id
@@ -2504,7 +2515,9 @@ pub async fn perform_get_queue_filtered(
                       COALESCE(dq.origin_service, dq.service_name) as original_service,
                       CASE WHEN dq.status = 'complete' THEN d.file_format END as file_format,
                       CASE WHEN dq.status = 'complete' THEN d.bit_depth END as bit_depth,
-                      CASE WHEN dq.status = 'complete' THEN CAST(d.sample_rate AS INTEGER) END as sample_rate
+                      CASE WHEN dq.status = 'complete' THEN CAST(d.sample_rate AS INTEGER) END as sample_rate,
+                      dq.failure_class, dq.job_id, dq.resolved_account_id, dq.next_attempt_at,
+                      COALESCE(dq.target_album, al.title) as album
                FROM download_queue dq
                LEFT JOIN tracks t ON t.id = dq.track_id
                LEFT JOIN albums al ON al.id = t.album_id
@@ -2592,6 +2605,8 @@ pub async fn get_queue_stats(state: State<'_, AppState>) -> Result<serde_json::V
 
     let skipped = stale_count + ambiguous_count + missing_count;
 
+    let failure_classes = perform_count_failure_classes(&state.db).await?;
+
     let total_finished = complete + failed;
     let success_rate = if total_finished > 0 {
         (complete as f64 / total_finished as f64) * 100.0
@@ -2641,7 +2656,58 @@ pub async fn get_queue_stats(state: State<'_, AppState>) -> Result<serde_json::V
         "lrc_count": lrc_count,
         "cover_count": cover_count,
         "booklet_count": booklet_count,
+        "failure_classes": failure_classes,
     }))
+}
+
+/// Clase con la que se cuentan y reintentan las filas `failed` sin clasificar.
+const UNCLASSIFIED_FAILURE: &str = "unknown";
+
+/// #766: cuántas filas `failed` hay de cada clase, sobre toda la cola (la UI
+/// solo carga una ventana del historial).
+pub async fn perform_count_failure_classes(
+    db: &crate::DbPool,
+) -> Result<std::collections::BTreeMap<String, i64>, String> {
+    let rows: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT COALESCE(failure_class, ?) AS class, COUNT(*) FROM download_queue \
+         WHERE status = 'failed' GROUP BY class",
+    )
+    .bind(UNCLASSIFIED_FAILURE)
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(rows.into_iter().collect())
+}
+
+/// ManualRetry de las filas `failed` de unas clases concretas (#766,
+/// «reintentar los de esta causa»).
+pub async fn perform_retry_failed_by_class(
+    db: &crate::DbPool,
+    classes: &[String],
+) -> Result<i64, String> {
+    let updated = sqlx::query(
+        "UPDATE download_queue SET status = 'queued', error_message = NULL, last_error = NULL, decision_reason = NULL, failure_class = NULL, progress_percent = 0, started_at = NULL, retry_count = 0, next_attempt_at = NULL \
+         WHERE status = 'failed' AND COALESCE(failure_class, ?) IN (SELECT value FROM json_each(?))",
+    )
+    .bind(UNCLASSIFIED_FAILURE)
+    .bind(serde_json::json!(classes).to_string())
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    Ok(updated.rows_affected() as i64)
+}
+
+#[tauri::command]
+pub async fn retry_failed_by_class(
+    classes: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<i64, String> {
+    let retried = perform_retry_failed_by_class(&state.db, &classes).await?;
+    if retried > 0 {
+        state.worker_state.notify_available();
+    }
+    Ok(retried)
 }
 
 /// Update queue item priority
@@ -2716,7 +2782,7 @@ pub async fn retry_queue_item(queue_id: i64, state: State<'_, AppState>) -> Resu
 /// que el job vuelva a empezar de cero; nunca toca una fila ya reencolada.
 pub async fn perform_retry_queue_item(db: &crate::DbPool, queue_id: i64) -> Result<i64, String> {
     let updated = sqlx::query(
-        "UPDATE download_queue SET status = 'queued', error_message = NULL, last_error = NULL, decision_reason = NULL, progress_percent = 0, started_at = NULL, retry_count = 0, next_attempt_at = NULL WHERE id = ? AND status = 'failed'",
+        "UPDATE download_queue SET status = 'queued', error_message = NULL, last_error = NULL, decision_reason = NULL, failure_class = NULL, progress_percent = 0, started_at = NULL, retry_count = 0, next_attempt_at = NULL WHERE id = ? AND status = 'failed'",
     )
     .bind(queue_id)
     .execute(db)
@@ -2745,7 +2811,7 @@ pub async fn retry_failed(
 /// ManualRetry masivo: una sola transición para todas las filas `failed`.
 pub async fn perform_retry_all_failed(db: &crate::DbPool) -> Result<i64, String> {
     let updated = sqlx::query(
-        "UPDATE download_queue SET status = 'queued', error_message = NULL, last_error = NULL, decision_reason = NULL, progress_percent = 0, started_at = NULL, retry_count = 0, next_attempt_at = NULL WHERE status = 'failed'",
+        "UPDATE download_queue SET status = 'queued', error_message = NULL, last_error = NULL, decision_reason = NULL, failure_class = NULL, progress_percent = 0, started_at = NULL, retry_count = 0, next_attempt_at = NULL WHERE status = 'failed'",
     )
     .execute(db)
     .await

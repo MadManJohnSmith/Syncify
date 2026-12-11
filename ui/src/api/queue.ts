@@ -114,6 +114,12 @@ export async function getQueueRows(ids: number[]): Promise<QueueItem[]> {
     return asArray<QueueItem>(await invokeCommand<unknown>('get_queue', { ids }));
 }
 
+function normalizeFailureClasses(raw: unknown): Record<string, number> {
+    return Object.fromEntries(
+        Object.entries(asRecord(raw) ?? {}).map(([name, count]) => [name, asNumber(count)]),
+    );
+}
+
 /**
  * Normalize queue statistics so every rendered counter has a safe numeric default.
  */
@@ -138,6 +144,7 @@ function normalizeQueueStats(raw: unknown): QueueStats {
         lrc_count: optionalNumber(pick(raw, ['lrc_count', 'lrcCount'])),
         cover_count: optionalNumber(pick(raw, ['cover_count', 'coverCount'])),
         booklet_count: optionalNumber(pick(raw, ['booklet_count', 'bookletCount'])),
+        failure_classes: normalizeFailureClasses(pick(raw, ['failure_classes', 'failureClasses'])),
     };
 }
 
@@ -193,6 +200,11 @@ export async function retryItem(id: number): Promise<void> {
  */
 export async function retryAllFailed(): Promise<string> {
     return invokeCommand<string>('retry_failed_downloads');
+}
+
+/** #766: reintenta las filas fallidas de unas clases de fallo; devuelve cuántas. */
+export async function retryFailedByClass(classes: string[]): Promise<number> {
+    return asNumber(await invokeCommand<unknown>('retry_failed_by_class', { classes }));
 }
 
 /**
@@ -319,305 +331,6 @@ export async function pauseWorker(): Promise<void> {
     return invokeCommand<void>('pause_worker');
 }
 
-// ==============================================
-// FAILURE CLASSIFICATION & TELEMETRY
-// ==============================================
-
-export type FailureReason = 
-  | 'auth'                // Authentication required (401/403)
-  | 'requires_auth'       // Alias for auth
-  | 'entitlement'         // Subscription / entitlement restricted
-  | 'quality'             // Quality preference rejected
-  | 'rejected_quality'    // Alias for quality
-  | 'unavailable'         // Stale source / 404
-  | 'stale_source'        // Alias for unavailable
-  | 'validation'          // Audio validation failed
-  | 'tagging'             // Tagging / embedding error
-  | 'filesystem'          // Filesystem / storage / IO error
-  | 'network'             // Network retry exhausted
-  | 'cancelled'           // Cancelled by user
-  | 'ambiguous_source'    // Ambiguous candidate match
-  | 'unknown';            // General / unknown error
-
-export interface FailureInfo {
-  reason: FailureReason;
-  label: string;
-  description: string;
-  badgeClass: string;
-  icon: string;
-  isRetryableOriginal: boolean;
-  canUseFallback: boolean;
-  requiresAuth: boolean;
-}
-
-/**
- * Classify error message into standardized failure categories.
- */
-export function classifyFailureReason(errorMessage?: string | null, lastError?: string | null): FailureInfo {
-  const primary = (errorMessage || lastError || '').toLowerCase();
-  const text = `${errorMessage || ''} ${lastError || ''}`.toLowerCase();
-
-  if (
-    primary.includes('ambiguoussource') ||
-    primary.includes('ambiguous_source') ||
-    primary.includes('sourceidentitymissing') ||
-    primary.includes('identityconflict') ||
-    primary.includes('multiple matches')
-  ) {
-    return {
-      reason: 'ambiguous_source',
-      label: primary.includes('sourceidentitymissing') ? 'Source identity missing' : 'Ambiguous source',
-      description: 'No verified equivalent edition was found. Select a source or improve track identity before retrying.',
-      badgeClass: 'bg-yellow-500/10 text-yellow-500 border border-yellow-500/30',
-      icon: 'alt_route',
-      isRetryableOriginal: false,
-      canUseFallback: false,
-      requiresAuth: false,
-    };
-  }
-
-  // 1. Authentication (401, 403, unauthorized, token expired, forbidden, login required)
-  if (
-    text.includes('requiresauth') ||
-    text.includes('requires_auth') ||
-    text.includes('unauthorized') ||
-    text.includes('forbidden') ||
-    text.includes('401') ||
-    text.includes('403') ||
-    text.includes('session expired') ||
-    text.includes('invalid token') ||
-    text.includes('login required') ||
-    text.includes('auth error') ||
-    text.includes('auth failed') ||
-    text.includes('authentication required')
-  ) {
-    return {
-      reason: 'requires_auth',
-      label: 'Requires authentication',
-      description: 'Account credentials expired or invalid. Please check your account settings.',
-      badgeClass: 'bg-rose-500/10 text-rose-500 border border-rose-500/30',
-      icon: 'lock',
-      isRetryableOriginal: false,
-      canUseFallback: false,
-      requiresAuth: true,
-    };
-  }
-
-  // 2. Entitlement (subscription tier, geo-restricted, country restriction)
-  if (
-    text.includes('entitlement') ||
-    text.includes('subscription') ||
-    text.includes('premium required') ||
-    text.includes('tier restricted') ||
-    text.includes('geo-restricted') ||
-    text.includes('country restricted') ||
-    text.includes('region restricted') ||
-    text.includes('licensing restricted')
-  ) {
-    return {
-      reason: 'entitlement',
-      label: 'Entitlement restricted',
-      description: 'Track is not permitted under the current subscription tier or region.',
-      badgeClass: 'bg-amber-500/10 text-amber-500 border border-amber-500/30',
-      icon: 'verified_user',
-      isRetryableOriginal: false,
-      canUseFallback: true,
-      requiresAuth: false,
-    };
-  }
-
-  // 3. Rejected Quality (quality mismatch, requested bitrate/format unavailable)
-  if (
-    text.includes('rejectedquality') ||
-    text.includes('rejected_quality') ||
-    (text.includes('quality') && (text.includes('reject') || text.includes('unavailable') || text.includes('not available') || text.includes('too low') || text.includes('mismatch')))
-  ) {
-    return {
-      reason: 'rejected_quality',
-      label: 'Rejected quality',
-      description: 'Requested audio quality or format is unavailable for this track.',
-      badgeClass: 'bg-purple-500/10 text-purple-500 border border-purple-500/30',
-      icon: 'high_quality',
-      isRetryableOriginal: false,
-      canUseFallback: true,
-      requiresAuth: false,
-    };
-  }
-
-  // 4. Stale Source / 404 / Unavailable (StaleSource, 404, not found, resource missing, deleted from catalog)
-  if (
-    text.includes('stalesource') ||
-    text.includes('stale_source') ||
-    text.includes('unavailable') ||
-    text.includes('404') ||
-    text.includes('not found') ||
-    text.includes('track not found') ||
-    text.includes('source missing') ||
-    text.includes('resource not found') ||
-    text.includes('no source track')
-  ) {
-    return {
-      reason: 'stale_source',
-      label: 'Stale source / 404',
-      description: 'The source track or stream URL is no longer available on this service.',
-      badgeClass: 'bg-orange-500/10 text-orange-500 border border-orange-500/30',
-      icon: 'link_off',
-      isRetryableOriginal: false,
-      canUseFallback: true,
-      requiresAuth: false,
-    };
-  }
-
-  // 5. Audio Validation Failed
-  if (
-    text.includes('validation') ||
-    text.includes('corrupted') ||
-    text.includes('invalid audio') ||
-    text.includes('invalid flac') ||
-    text.includes('flac header') ||
-    text.includes('decode error') ||
-    text.includes('audio header')
-  ) {
-    return {
-      reason: 'validation',
-      label: 'Audio validation failed',
-      description: 'Downloaded audio file failed integrity or header validation check.',
-      badgeClass: 'bg-red-500/10 text-red-500 border border-red-500/30',
-      icon: 'waveform',
-      isRetryableOriginal: true,
-      canUseFallback: true,
-      requiresAuth: false,
-    };
-  }
-
-  // 6. Tagging / Metadata Embedding Failed
-  if (
-    text.includes('tagging') ||
-    text.includes('mutagen') ||
-    text.includes('id3') ||
-    text.includes('vorbis') ||
-    text.includes('metadata embed') ||
-    text.includes('embed artwork')
-  ) {
-    return {
-      reason: 'tagging',
-      label: 'Tagging failed',
-      description: 'Failed to write ID3/FLAC metadata tags or artwork to the file.',
-      badgeClass: 'bg-indigo-500/10 text-indigo-500 border border-indigo-500/30',
-      icon: 'label_off',
-      isRetryableOriginal: true,
-      canUseFallback: false,
-      requiresAuth: false,
-    };
-  }
-
-  // 7. Filesystem / Storage / Promotion Failed
-  if (
-    text.includes('filesystem') ||
-    text.includes('permission denied') ||
-    text.includes('disk full') ||
-    text.includes('io error') ||
-    text.includes('moving to library') ||
-    text.includes('promotion failed') ||
-    text.includes('cannot move') ||
-    text.includes('path not found')
-  ) {
-    return {
-      reason: 'filesystem',
-      label: 'Filesystem error',
-      description: 'Failed writing or moving audio file into destination library directory.',
-      badgeClass: 'bg-amber-600/10 text-amber-600 border border-amber-600/30',
-      icon: 'folder_off',
-      isRetryableOriginal: true,
-      canUseFallback: false,
-      requiresAuth: false,
-    };
-  }
-
-  // 8. Cancelled by user
-  if (
-    text.includes('cancelled') ||
-    text.includes('canceled') ||
-    text.includes('user cancelled') ||
-    text.includes('aborted')
-  ) {
-    return {
-      reason: 'cancelled',
-      label: 'Cancelled',
-      description: 'Download was cancelled by user.',
-      badgeClass: 'bg-gray-500/10 text-gray-400 border border-gray-500/30',
-      icon: 'cancel',
-      isRetryableOriginal: true,
-      canUseFallback: false,
-      requiresAuth: false,
-    };
-  }
-
-  // 9. Ambiguous Source (multiple candidate tracks, mismatch, or loose title/artist only fallback)
-  if (
-    text.includes('ambiguoussource') ||
-    text.includes('ambiguous_source') ||
-    text.includes('multiple matches') ||
-    text.includes('ambiguous') ||
-    text.includes('sourceidentitymissing') ||
-    text.includes('identityconflict')
-  ) {
-    return {
-      reason: 'ambiguous_source',
-      label: 'Ambiguous source',
-      description:
-        'Cannot download automatically: Tidal fallback matched title/artist only without edition identity (ISRC/MBID/AcoustID). Choose source manually or enrich metadata.',
-      badgeClass: 'bg-yellow-500/10 text-yellow-500 border border-yellow-500/30',
-      icon: 'alt_route',
-      isRetryableOriginal: false,
-      canUseFallback: false,
-      requiresAuth: false,
-    };
-  }
-
-  // 10. Network retry exhausted / transient stream errors
-  if (
-    text.includes('network') ||
-    text.includes('timeout') ||
-    text.includes('timed out') ||
-    text.includes('connection reset') ||
-    text.includes('error decoding response body') ||
-    text.includes('stream') ||
-    text.includes('retry exhausted') ||
-    text.includes('socket') ||
-    text.includes('eof') ||
-    text.includes('broken pipe') ||
-    text.includes('http') ||
-    text.includes('request failed') ||
-    text.includes('502') ||
-    text.includes('503') ||
-    text.includes('504')
-  ) {
-    return {
-      reason: 'network',
-      label: 'Network retry exhausted',
-      description: 'Transient network or CDN error. Connection was interrupted.',
-      badgeClass: 'bg-blue-500/10 text-blue-500 border border-blue-500/30',
-      icon: 'wifi_off',
-      isRetryableOriginal: true,
-      canUseFallback: false,
-      requiresAuth: false,
-    };
-  }
-
-  // Default unknown
-  return {
-    reason: 'unknown',
-    label: errorMessage ? (errorMessage.length > 30 ? `${errorMessage.slice(0, 30)}...` : errorMessage) : 'Download failed',
-    description: errorMessage || 'An unexpected error occurred during download.',
-    badgeClass: 'bg-red-500/10 text-red-500 border border-red-500/30',
-    icon: 'error',
-    isRetryableOriginal: true,
-    canUseFallback: true,
-    requiresAuth: false,
-  };
-}
-
 // Export as namespace
 export const queueApi = {
     getQueue,
@@ -643,7 +356,7 @@ export const queueApi = {
     resumeWorker,
     pauseWorker,
     setMaxConcurrent,
-    classifyFailureReason,
+    retryFailedByClass,
 };
 
 

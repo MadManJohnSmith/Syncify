@@ -64,6 +64,27 @@ describe('AlbumDetailView', () => {
         });
     });
 
+    it('#767: the arrow next to Download All asks for another quality for this job', async () => {
+        const invokeCalls: { cmd: string; args: any }[] = [];
+        mockInvoke((cmd, args) => {
+            invokeCalls.push({ cmd, args });
+            if (cmd === 'get_album') return mockAlbum;
+            if (cmd === 'enqueue_downloads') return { jobId: 1, selected: 2, enqueued: 2, deduplicated: 0, skipped: 0 };
+            return null;
+        });
+
+        const wrapper = mount(AlbumDetailView);
+        await flushPromises();
+
+        await wrapper.find('[data-testid="album-download-quality"]').trigger('click');
+        await flushPromises();
+        await wrapper.find('[data-testid="quality-option-high"]').trigger('click');
+        await flushPromises();
+
+        const call = invokeCalls.find(c => c.cmd === 'enqueue_downloads');
+        expect(call?.args.request).toMatchObject({ target: 'tracks', qualityPreference: 'high', jobKind: 'album' });
+    });
+
     it('enqueues single track download through enqueue_downloads', async () => {
         const invokeCalls: { cmd: string; args: any }[] = [];
         mockInvoke((cmd, args) => {

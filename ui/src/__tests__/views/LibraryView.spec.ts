@@ -475,6 +475,31 @@ describe('LibraryView performance and UI improvements (PR-01, PR-02, L-11, L-12)
         wrapper.unmount();
     });
 
+    it('#767: la flecha del botón de descarga pide otra calidad para el lote', async () => {
+        const previews: any[] = [];
+        mockInvoke((cmd, args) => {
+            if (cmd === 'query_library') return { tracks: [createTestTrack({ id: 1 })], total: 1, offset: 0, limit: 100, has_more: false };
+            if (cmd === 'preview_library_action') {
+                previews.push(args);
+                return { action: 'queue_download', label: 'Add to download queue', selectionMode: 'ids', total: 1, eligible: 1, omitted: 0, omissions: [] };
+            }
+            return null;
+        });
+
+        const wrapper = mount(LibraryView);
+        await flushPromises();
+        await wrapper.findAll('input[type="checkbox"]')[0].setValue(true);
+        await flushPromises();
+
+        await wrapper.find('[data-testid="library-bulk-download-quality"]').trigger('click');
+        await flushPromises();
+        await wrapper.find('[data-testid="quality-option-lossless"]').trigger('click');
+        await flushPromises();
+
+        expect(previews[0]?.action).toMatchObject({ action: 'queue_download', qualityPreference: 'lossless' });
+        wrapper.unmount();
+    });
+
     // L02 (#99): la búsqueda alimenta query_library.text en servidor; el
     // ritmo en la vista es 250 ms desde la ÚLTIMA tecla y el token de
     // secuencia descarta la respuesta vieja.

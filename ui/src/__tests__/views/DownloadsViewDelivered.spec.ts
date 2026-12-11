@@ -53,8 +53,8 @@ describe('Downloads: calidad y fuente entregadas', () => {
     const wrapper = mount(DownloadsView)
     await flushPromises()
 
-    const completed = wrapper.find('.completed-section').text()
-    expect(completed).toContain('Downloaded FLAC 16-bit / 44.1kHz')
+    const completed = wrapper.find('.completed-item').text()
+    expect(completed).toContain('FLAC 16-bit / 44.1kHz')
     expect(completed).not.toContain('AAC')
   })
 
@@ -82,8 +82,8 @@ describe('Downloads: calidad y fuente entregadas', () => {
     }
     emitMockEvent(TauriEvents.DOWNLOAD_PROGRESS, { queue_id: 7, status: 'complete', terminal: true, percent: 100 })
     await vi.waitFor(() => {
-      const completed = wrapper.find('.completed-section').text()
-      expect(completed).toContain('Downloaded FLAC 24-bit / 96.0kHz')
+      const completed = wrapper.find('.completed-item').text()
+      expect(completed).toContain('FLAC 24-bit / 96.0kHz')
       expect(completed.toLowerCase()).toContain('tidal')
       expect(completed).not.toContain('Unknown')
     })
@@ -94,6 +94,6 @@ describe('Downloads: calidad y fuente entregadas', () => {
     const wrapper = mount(DownloadsView)
     await flushPromises()
 
-    expect(wrapper.find('.completed-section').text()).not.toContain('16-bit')
+    expect(wrapper.find('.completed-item').text()).not.toContain('16-bit')
   })
 })

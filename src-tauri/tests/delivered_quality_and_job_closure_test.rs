@@ -4,7 +4,9 @@
 
 use std::path::Path;
 
-use syncify_tauri_lib::commands::queue::perform_get_queue;
+use syncify_tauri_lib::commands::queue::{
+    perform_count_failure_classes, perform_get_queue, perform_retry_failed_by_class,
+};
 use syncify_tauri_lib::db::test_migrated_memory_pool;
 use syncify_tauri_lib::download::jobs;
 use syncify_tauri_lib::download::progress::DownloadResult;
@@ -175,4 +177,176 @@ async fn startup_closes_jobs_left_running_by_a_previous_process() {
     assert_eq!(status(never_enqueued).await, "failed");
     assert_eq!(status(pending).await, "running");
     assert_eq!(jobs::running_job_ids(&pool).await.unwrap(), vec![pending]);
+}
+
+// ── #766: la pestaña Descargas se pinta con la clase de fallo del backend ───
+
+async fn failure_class(pool: &sqlx::SqlitePool, queue_id: i64) -> Option<String> {
+    sqlx::query_scalar("SELECT failure_class FROM download_queue WHERE id = ?")
+        .bind(queue_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn queue_rows_expose_failure_class_job_account_retry_and_album() {
+    let pool = test_migrated_memory_pool().await;
+    let job_id = seed_job(&pool, 1, 0).await;
+    let (queue_id, _) = seed_row(&pool, Some(job_id), "failed").await;
+    sqlx::query(
+        "UPDATE download_queue SET failure_class = 'auth_invalid', target_album = 'Fixture album', \
+         next_attempt_at = '2030-01-01 00:00:00' WHERE id = ?",
+    )
+    .bind(queue_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // Las dos consultas de `get_queue`: con y sin filtro de estado.
+    for statuses in [Some("failed".to_string()), None] {
+        let rows = perform_get_queue(&pool, statuses, None, None, Some(true))
+            .await
+            .unwrap();
+        let row = serde_json::to_value(&rows[0]).unwrap();
+        assert_eq!(row["failure_class"], "auth_invalid");
+        assert_eq!(row["job_id"], job_id);
+        assert_eq!(row["album"], "Fixture album");
+        assert_eq!(row["next_attempt_at"], "2030-01-01 00:00:00");
+        assert!(row["resolved_account_id"].is_null());
+    }
+}
+
+#[tokio::test]
+async fn failed_rows_are_counted_and_retried_by_failure_class() {
+    let pool = test_migrated_memory_pool().await;
+    let mut ids = Vec::new();
+    for class in [Some("timeout"), Some("timeout"), Some("auth_invalid"), None] {
+        let (queue_id, _) = seed_row(&pool, None, "failed").await;
+        sqlx::query("UPDATE download_queue SET failure_class = ? WHERE id = ?")
+            .bind(class)
+            .bind(queue_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        ids.push(queue_id);
+    }
+
+    let counts = perform_count_failure_classes(&pool).await.unwrap();
+    assert_eq!(counts.get("timeout"), Some(&2));
+    assert_eq!(counts.get("auth_invalid"), Some(&1));
+    assert_eq!(counts.get("unknown"), Some(&1));
+
+    let retried =
+        perform_retry_failed_by_class(&pool, &["timeout".to_string(), "unknown".to_string()])
+            .await
+            .unwrap();
+    assert_eq!(retried, 3);
+    assert_eq!(
+        failure_class(&pool, ids[0]).await,
+        None,
+        "el reintento limpia la clase"
+    );
+    assert_eq!(
+        failure_class(&pool, ids[2]).await.as_deref(),
+        Some("auth_invalid")
+    );
+    let still_failed: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM download_queue WHERE status = 'failed'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(still_failed, 1);
+}
+
+#[tokio::test]
+async fn verification_failures_get_their_own_class() {
+    let pool = test_migrated_memory_pool().await;
+    let worker = DownloadWorker::new(pool.clone(), DownloadWorkerState::new(1));
+    for (error, class) in [
+        (
+            "DeliveryVerificationFailed: fixture",
+            "delivery_verification_failed",
+        ),
+        (
+            "FileVerificationFailed: fixture",
+            "file_verification_failed",
+        ),
+    ] {
+        let (queue_id, _) = seed_row(&pool, None, "downloading").await;
+        worker
+            .mark_permanent_failure(queue_id, "failed", error)
+            .await;
+        assert_eq!(failure_class(&pool, queue_id).await.as_deref(), Some(class));
+    }
+}
+
+async fn seed_source(pool: &sqlx::SqlitePool, track_id: i64, service: &str) {
+    sqlx::query(
+        "INSERT INTO track_sources (track_id, service_id, service_track_id, available) \
+         VALUES (?, (SELECT id FROM services WHERE name = ?), 'fixture-source', 1)",
+    )
+    .bind(track_id)
+    .bind(service)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn account_blocked_row_is_classified_as_account_unavailable() {
+    let pool = test_migrated_memory_pool().await;
+    let (queue_id, track_id) = seed_row(&pool, None, "downloading").await;
+    seed_source(&pool, track_id, "qobuz").await;
+
+    let worker = DownloadWorker::new(pool.clone(), DownloadWorkerState::new(1));
+    worker
+        .process_download_claimed(queue_id, track_id, "Fixture", "Fixture")
+        .await;
+
+    assert_eq!(
+        failure_class(&pool, queue_id).await.as_deref(),
+        Some("account_unavailable")
+    );
+}
+
+/// Un job con `allowFallback: false` encola filas sin proveedor: no hay ningún
+/// lock que respetar y el resolver elige la fuente como en cualquier otra fila.
+#[tokio::test]
+async fn strict_job_row_without_a_named_provider_is_not_source_identity_missing() {
+    let pool = test_migrated_memory_pool().await;
+    let (queue_id, track_id) = seed_row(&pool, None, "queued").await;
+    sqlx::query("UPDATE download_queue SET allow_fallback = 0 WHERE id = ?")
+        .bind(queue_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    // Solo catálogo: sin red, el resolver la omite como `no_provider`.
+    seed_source(&pool, track_id, "spotify").await;
+
+    DownloadWorker::repair_unresolved_queue_sources(&pool).await;
+    let status = |pool: sqlx::SqlitePool| async move {
+        sqlx::query_scalar::<_, String>("SELECT status FROM download_queue WHERE id = ?")
+            .bind(queue_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    assert_eq!(status(pool.clone()).await, "queued");
+
+    sqlx::query("UPDATE download_queue SET status = 'downloading' WHERE id = ?")
+        .bind(queue_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let worker = DownloadWorker::new(pool.clone(), DownloadWorkerState::new(1));
+    worker
+        .process_download_claimed(queue_id, track_id, "Fixture", "Fixture")
+        .await;
+
+    assert_eq!(status(pool.clone()).await, "cancelled");
+    assert_eq!(
+        failure_class(&pool, queue_id).await.as_deref(),
+        Some("no_provider")
+    );
 }

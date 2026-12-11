@@ -44,6 +44,8 @@ const ADAPTER_SERVICES: [&str; 5] = ["qobuz", "tidal", "amazon", "deezer", "soun
 pub enum JobError {
     Db(sqlx::Error),
     Invalid(String),
+    /// Todo lo pedido ya está `queued`/`downloading`: no se crea el job.
+    AlreadyQueued(usize),
 }
 
 impl fmt::Display for JobError {
@@ -51,6 +53,11 @@ impl fmt::Display for JobError {
         match self {
             JobError::Db(e) => write!(f, "database error: {e}"),
             JobError::Invalid(msg) => write!(f, "{msg}"),
+            // El prefijo es el contrato con la UI (`ui/src/api/downloadEnqueue.ts`).
+            JobError::AlreadyQueued(count) => write!(
+                f,
+                "AlreadyQueued: all {count} requested tracks are already queued or downloading"
+            ),
         }
     }
 }
@@ -736,6 +743,47 @@ async fn enqueue_candidates_once(
     })
 }
 
+/// Candidatos de `ids` que ya tienen una fila `queued`/`downloading`.
+async fn pending_queue_tracks<'e, E>(executor: E, ids: &[i64]) -> Result<HashSet<i64>, JobError>
+where
+    E: sqlx::Executor<'e, Database = Sqlite>,
+{
+    let rows: Vec<(i64,)> = sqlx::query_as(
+        "SELECT track_id FROM download_queue WHERE status IN ('queued', 'downloading') \
+         AND track_id IN (SELECT value FROM json_each(?))",
+    )
+    .bind(serde_json::json!(ids).to_string())
+    .fetch_all(executor)
+    .await?;
+    Ok(rows.into_iter().map(|(id,)| id).collect())
+}
+
+/// Turno de creación y encolado de un job: hasta que el anterior no ha
+/// encolado, el siguiente no puede saber qué está ya pendiente.
+pub type JobEnqueueTurn = tokio::sync::OwnedMutexGuard<()>;
+
+/// Como [`create_job`], salvo que no crea nada si todo lo que pide ya está en
+/// cola o en curso (doble clic en «Download Favorites»). El llamador conserva
+/// el turno hasta terminar [`run_job`].
+pub async fn create_job_unless_pending(
+    db: &SqlitePool,
+    req: &DownloadJobRequest,
+) -> Result<(i64, JobEnqueueTurn), JobError> {
+    static TURN: std::sync::OnceLock<std::sync::Arc<tokio::sync::Mutex<()>>> =
+        std::sync::OnceLock::new();
+    let turn = TURN
+        .get_or_init(Default::default)
+        .clone()
+        .lock_owned()
+        .await;
+
+    let ids = resolve_candidate_ids(db, req).await?;
+    if !ids.is_empty() && pending_queue_tracks(db, &ids).await?.len() == ids.len() {
+        return Err(JobError::AlreadyQueued(ids.len()));
+    }
+    Ok((create_job(db, req).await?, turn))
+}
+
 /// Crea la fila del job y devuelve su id. El trabajo real corre después.
 pub async fn create_job<'e, E>(executor: E, req: &DownloadJobRequest) -> Result<i64, JobError>
 where
@@ -1167,8 +1215,8 @@ pub async fn retry_job_failed(
 ) -> Result<Option<DownloadJobRow>, JobError> {
     let requeued = sqlx::query(
         "UPDATE download_queue SET status = 'queued', error_message = NULL, last_error = NULL, \
-         decision_reason = NULL, progress_percent = 0, started_at = NULL, retry_count = 0, \
-         next_attempt_at = NULL WHERE job_id = ? AND status = 'failed'",
+         decision_reason = NULL, failure_class = NULL, progress_percent = 0, started_at = NULL, \
+         retry_count = 0, next_attempt_at = NULL WHERE job_id = ? AND status = 'failed'",
     )
     .bind(job_id)
     .execute(db)

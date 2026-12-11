@@ -109,11 +109,16 @@ const historyBackend = () =>
         completePage: (call) => (call.afterId === undefined ? completedRows(101, 250) : []),
     })
 
-function findShowMore(wrapper: ReturnType<typeof mount>, section: string) {
-    return wrapper
-        .find(section)
-        .findAll('button')
-        .find((b) => b.text().includes('Show More'))
+function findShowMore(wrapper: ReturnType<typeof mount>) {
+    const button = wrapper.find('[data-testid="show-more-complete"]')
+    return button.exists() ? button : undefined
+}
+
+/** La lista es virtual: para ver el final hay que llevar el scroll allí. */
+async function scrollToRow(wrapper: ReturnType<typeof mount>, index: number) {
+    const list = wrapper.find('[data-testid="download-list"]')
+    ;(list.element as HTMLElement).scrollTop = index * 30
+    await list.trigger('scroll')
 }
 
 beforeEach(() => {
@@ -179,7 +184,7 @@ describe('DownloadsView — historial paginado (#609)', () => {
                 })
                 await flushPromises()
 
-                const showMore = findShowMore(wrapper, '.completed-section')
+                const showMore = findShowMore(wrapper)
                 expect(showMore).toBeDefined()
                 await showMore!.trigger('click')
                 await flushPromises()
@@ -188,13 +193,10 @@ describe('DownloadsView — historial paginado (#609)', () => {
                 expect(pageCall?.afterId).toBe(350)
                 // La fila completada en vivo sigue en la lista…
                 expect(wrapper.text()).toContain('Live Track')
-                // …y la página pedida aterrizó: más clics revelan del historial cargado
-                // (el límite visible es de 50 en 50; solo el primer clic pide página).
-                for (let i = 0; i < 4; i += 1) {
-                    await showMore!.trigger('click')
-                    await flushPromises()
-                }
+                // …y la página pedida aterrizó, sin quedar nada más que pedir.
+                await scrollToRow(wrapper, 251)
                 expect(wrapper.text()).toContain('History 351')
+                expect(findShowMore(wrapper)).toBeUndefined()
                 expect(calls.filter((c) => c.afterId !== undefined).length).toBe(1)
                 wrapper.unmount()
             },
@@ -225,22 +227,20 @@ describe('DownloadsView — historial paginado (#609)', () => {
 
                 // Click 1 trae la página real (ids 351-600) y deja el cursor en 600;
                 // click 2 pide la siguiente y recibe una página vacía: agotado, no error.
-                const showMore = findShowMore(wrapper, '.completed-section')
+                const showMore = findShowMore(wrapper)
                 await showMore!.trigger('click')
                 await flushPromises()
                 const afterFirst = calls.filter((c) => c.afterId !== undefined).length
                 expect(afterFirst).toBe(1)
 
-                await showMore!.trigger('click')
+                await findShowMore(wrapper)!.trigger('click')
                 await flushPromises()
                 const pageCalls = calls.filter((c) => c.afterId !== undefined)
                 expect(pageCalls.length).toBe(2)
                 expect(pageCalls[1]?.afterId).toBe(600)
 
-                // Un tercer clic ya no pide nada: el historial está agotado.
-                await showMore!.trigger('click')
-                await flushPromises()
-                expect(calls.filter((c) => c.afterId !== undefined).length).toBe(2)
+                // La página vacía marca el historial agotado: no hay más que pedir.
+                expect(findShowMore(wrapper)).toBeUndefined()
                 wrapper.unmount()
             },
         },
@@ -267,14 +267,10 @@ describe('DownloadsView — historial paginado (#609)', () => {
         const wrapper = mount(DownloadsView)
         await flushPromises()
 
-        const showMore = findShowMore(wrapper, '.completed-section')
+        const showMore = findShowMore(wrapper)
         await showMore!.trigger('click')
         // La página 2 sigue en vuelo: mientras, se limpia el historial.
-        const clearAll = wrapper
-            .find('.completed-section')
-            .findAll('button')
-            .find((b) => b.text().trim() === 'Clear All')
-        await clearAll!.trigger('click')
+        await wrapper.find('[data-testid="clear-completed"]').trigger('click')
         await flushPromises()
         cleared = true
 

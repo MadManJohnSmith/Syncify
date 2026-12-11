@@ -444,15 +444,17 @@
           </button>
         </div>
         <div class="flex-1 flex items-center justify-center gap-2 flex-wrap">
-          <button
-            @click="openBulkDownload"
+          <QualitySplitButton
+            testid="library-bulk-download"
+            placement="up"
             :disabled="isBulkRunning"
-            :aria-busy="isBulkRunning"
-            class="px-3.5 py-1.5 bg-primary hover:bg-primary-hover text-on-accent rounded-lg text-xs font-semibold shadow-md transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-60 disabled:cursor-wait"
+            :busy="isBulkRunning"
+            button-class="px-3.5 py-1.5 bg-primary hover:bg-primary-hover text-on-accent rounded-lg text-xs font-semibold shadow-md transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-60 disabled:cursor-wait"
+            @choose="openBulkDownload"
           >
             <span class="material-symbols-outlined text-[16px]">{{ isBulkRunning ? 'progress_activity' : 'download' }}</span>
             {{ isBulkRunning ? 'Working…' : 'Download' }}
-          </button>
+          </QualitySplitButton>
           <button @click="openBulkFavorite(true)" :disabled="isBulkRunning" class="px-3.5 py-1.5 bg-transparent hover:bg-primary/10 text-primary border border-primary/40 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-60">
             <span class="material-symbols-outlined text-[16px]">favorite</span>
             Favorite
@@ -1631,6 +1633,8 @@ import type {
 } from '@/api/types'
 import { queueApi } from '@/api/queue'
 import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
+import QualitySplitButton from '@/components/QualitySplitButton.vue'
+import type { JobQuality } from '@/utils/downloadQuality'
 import { playlistsApi } from '@/api/playlists'
 import { metadataApi } from '@/api/metadata'
 import { settingsApi } from '@/api/settings'
@@ -2960,11 +2964,11 @@ function currentSelection(): LibrarySelection {
   return { mode: 'ids', ids: [...selection.selectedIds.value] }
 }
 
-function bulkDownloadAction(): LibraryBatchAction {
+function bulkDownloadAction(quality?: JobQuality): LibraryBatchAction {
   return {
     action: 'queue_download',
     priority: 50,
-    qualityPreference: effectiveMaxQualityLabel(),
+    qualityPreference: quality ?? effectiveMaxQualityLabel(),
     allowFallback: isDowngradeAllowed(),
   }
 }
@@ -3000,9 +3004,9 @@ async function openBulkAction(action: LibraryBatchAction) {
   }
 }
 
-async function openBulkDownload() {
+async function openBulkDownload(quality?: JobQuality) {
   await loadEffectivePrefs()
-  await openBulkAction(bulkDownloadAction())
+  await openBulkAction(bulkDownloadAction(quality))
 }
 
 async function openBulkFavorite(favorite: boolean) {

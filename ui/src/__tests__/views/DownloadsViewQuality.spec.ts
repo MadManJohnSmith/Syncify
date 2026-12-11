@@ -139,7 +139,7 @@ describe('DownloadsView Quality Decision & Policy Transparency', () => {
     await flushPromises()
 
     // Expand details for track 1 (id: 1)
-    const infoButtons = wrapper.findAll('.completed-section button[title*="Phase Timings"]')
+    const infoButtons = wrapper.findAll('.completed-item button[title*="Phase Timings"]')
     expect(infoButtons.length).toBeGreaterThan(0)
     await infoButtons[0].trigger('click')
     await flushPromises()
@@ -165,9 +165,9 @@ describe('DownloadsView Quality Decision & Policy Transparency', () => {
     expect(text).toContain('Provider returned AAC; lossy fallback is enabled')
 
     // 6. #493: the row badge shows what was delivered, never the request
-    const completedText = wrapper.find('.completed-section').text()
-    expect(completedText).toContain('Downloaded AAC 320 kbps')
-    expect(completedText).not.toContain('Downloaded HI_RES_LOSSLESS')
+    const cells = wrapper.find('.completed-item').findAll(':scope > span').map((cell) => cell.text())
+    expect(cells[4]).toBe('Hi-Res Lossless') // pedida
+    expect(cells[5]).toBe('AAC 320 kbps') // entregada
 
     // 7. Accessible aria-label present
     const decisionBox = wrapper.find('.quality-decision-box')

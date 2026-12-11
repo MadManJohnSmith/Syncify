@@ -327,6 +327,56 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
         checkExtra(wrapper);
     });
 
+    const estimateOfThree = {
+        total: 3,
+        bySource: [],
+        byDestination: [],
+        byCapacity: { hires: 0, lossless: 3, high: 0, lossy: 0, unknown: 0 },
+        estimatedSizeMb: 105,
+    };
+
+    it('#767: la flecha del álbum pide otra calidad sin abrir el álbum', async () => {
+        const calls: { cmd: string; args: any }[] = [];
+        mockInvoke((cmd, args) => {
+            calls.push({ cmd, args });
+            if (cmd === 'get_favorites_albums') return [favoriteAlbum(7)];
+            if (cmd === 'get_favorites_artists') return [];
+            if (cmd === 'estimate_download_job') return estimateOfThree;
+            if (cmd === 'enqueue_downloads') return { jobId: 5 };
+            return null;
+        });
+
+        const { wrapper, router } = await mountFavorites();
+        const before = router.currentRoute.value.fullPath;
+        await wrapper.find('[data-testid="favorites-album-download-quality"]').trigger('click');
+        await flushPromises();
+        await wrapper.find('[data-testid="quality-option-high"]').trigger('click');
+        await flushPromises();
+
+        const create = calls.find(call => call.cmd === 'enqueue_downloads');
+        expect(create?.args.request.request.qualityPreference).toBe('high');
+        expect(router.currentRoute.value.fullPath).toBe(before);
+    });
+
+    it('#766: si todo el álbum ya está en cola avisa sin tratarlo como error', async () => {
+        mockInvoke((cmd) => {
+            if (cmd === 'get_favorites_albums') return [favoriteAlbum(7)];
+            if (cmd === 'get_favorites_artists') return [];
+            if (cmd === 'estimate_download_job') return estimateOfThree;
+            if (cmd === 'enqueue_downloads') {
+                throw new Error('enqueue_downloads: AlreadyQueued: all 3 requested tracks are already queued or downloading');
+            }
+            return null;
+        });
+
+        const { wrapper } = await mountFavorites();
+        await wrapper.find('[data-testid="favorites-album-download"]').trigger('click');
+        await flushPromises();
+
+        expect(wrapper.find('[data-testid="favorites-download-error"]').exists()).toBe(false);
+        expect(useToast().toasts.value.some(t => t.type === 'info' && t.title === 'Already in the queue')).toBe(true);
+    });
+
     it('un fallo de derecho al descargar un favorito se muestra sin romper la vista', async () => {
         mockInvoke((cmd) => {
             if (cmd === 'get_favorites_albums') return [favoriteAlbum(7)];

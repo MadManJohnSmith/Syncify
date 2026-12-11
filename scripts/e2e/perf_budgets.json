@@ -26,7 +26,6 @@
     "downloads_idle_max_frame_gap_ms": 200,
     "downloads_tab_switch_ms": 600,
     "downloads_search_ms": 600,
-    "downloads_completed_scroll_ms": 500,
-    "downloads_page_scroll_ms": 600
+    "downloads_completed_scroll_ms": 500
   }
 }

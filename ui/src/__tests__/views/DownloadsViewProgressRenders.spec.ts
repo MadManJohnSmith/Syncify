@@ -130,7 +130,7 @@ describe('DownloadsView: renders por aviso de progreso (#753)', () => {
 
     visible.value = true
     await flushPromises()
-    expect(wrapper.findAll('.active-downloads .download-item').length).toBe(3)
+    expect(wrapper.findAll('.download-item').length).toBe(3)
   })
 
   it('un final de pista se pinta sin esperar a la ventana', async () => {
@@ -140,7 +140,7 @@ describe('DownloadsView: renders por aviso de progreso (#753)', () => {
     emitMockEvent('syncify:download_progress', { queue_id: 2, status: 'failed', terminal: true, message: 'boom' })
     await flushPromises()
 
-    expect(wrapper.findAll('.active-downloads .download-item').length).toBeLessThanOrEqual(2)
-    expect(wrapper.text()).toContain('boom')
+    expect(wrapper.findAll('.download-item').length).toBeLessThanOrEqual(2)
+    expect(wrapper.find('.failed-item').exists()).toBe(true)
   })
 })

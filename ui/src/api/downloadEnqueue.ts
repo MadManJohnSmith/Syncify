@@ -121,6 +121,14 @@ export async function enqueueDownloads(request: EnqueueDownloadsRequest): Promis
     return request.target === 'tracks' ? normalizeTracksResult(raw, request.trackIds.length) : raw
 }
 
+/**
+ * El backend no crea un job cuando todo lo pedido ya está en cola o en curso
+ * (`JobError::AlreadyQueued`).
+ */
+export function isAlreadyQueued(error: unknown): boolean {
+    return String(error).includes('AlreadyQueued:')
+}
+
 /** Why nothing entered the queue, or `null` when something did. */
 export function enqueueRefusal(result: EnqueueTracksResult): string | null {
     if (result.enqueued > 0) return null
