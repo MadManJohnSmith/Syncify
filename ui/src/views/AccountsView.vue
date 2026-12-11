@@ -604,68 +604,12 @@
                 Cancel
               </button>
             </div>
-            <!-- #765: Tidal termina solo en su ventana; el navegador es el respaldo. -->
-            <p
-              v-if="authLoading === service.id && service.id === 'tidal' && !tidalFallbackOffered"
-              :data-testid="`login-browser-hint-${service.id}`"
-              class="mt-2 text-xs text-gray-500 dark:text-gray-400"
-            >
-              Finish signing in on the TIDAL page that just opened. Syncify completes the connection by itself.
-            </p>
-            <!-- #546/#765: pasados 60 s sin avanzar, el login PKCE se termina en cualquier navegador -->
-            <div
-              v-if="service.id === 'tidal' && authLoading === 'tidal' && tidalFallbackOffered && tidalLoginLink && tidalLoginLinkOwner === activeLoginProfileKey"
-              class="mt-3 space-y-2 text-xs text-text-secondary"
-              data-testid="tidal-login-browser"
-            >
-              <p>
-                The TIDAL window is taking too long. You can keep using it, or finish in your browser:
-                open the sign-in there. After signing in you land on a page that says
-                “Page not found”: that is expected. Copy its address (it starts with
-                <code>https://tidal.com/android/login/auth</code>) and paste it below.
-                Adding a second Tidal account? Open the link in a private window, or the browser may
-                sign you in as the account it already has.
-              </p>
-              <button
-                type="button"
-                @click="openTidalLoginInBrowser"
-                class="px-3 py-1.5 rounded bg-primary text-on-accent"
-                data-testid="tidal-login-open-browser"
-              >
-                Open in my browser
-              </button>
-              <div class="flex gap-2">
-                <input
-                  :value="tidalLoginLink"
-                  readonly
-                  aria-label="Tidal sign-in link"
-                  class="flex-1 min-w-0 px-2 py-1.5 rounded bg-gray-100 dark:bg-surface-highlight text-ink"
-                  data-testid="tidal-login-link"
-                >
-                <button type="button" @click="copyTidalLoginLink" class="px-3 py-1.5 rounded border border-gray-300 dark:border-border-dark">
-                  Copy
-                </button>
-              </div>
-              <div class="flex gap-2">
-                <input
-                  v-model="tidalRedirectInput"
-                  aria-label="Address after signing in"
-                  placeholder="https://tidal.com/android/login/auth?code=…"
-                  class="flex-1 min-w-0 px-2 py-1.5 rounded bg-gray-100 dark:bg-surface-highlight text-ink"
-                  data-testid="tidal-login-redirect"
-                >
-                <button
-                  type="button"
-                  @click="submitTidalRedirect"
-                  :disabled="!tidalRedirectInput.trim()"
-                  class="px-3 py-1.5 rounded bg-primary text-on-accent disabled:opacity-50"
-                  data-testid="tidal-login-submit"
-                >
-                  Finish
-                </button>
-              </div>
-              <p v-if="tidalRedirectError" class="text-error" role="alert">{{ tidalRedirectError }}</p>
-            </div>
+            <!-- #546/#800: login PKCE de Tidal en el navegador del sistema; se termina pegando la dirección final -->
+            <TidalLoginPanel
+              v-if="service.id === 'tidal' && authLoading === 'tidal' && activeLoginProfileKey"
+              :key="activeLoginProfileKey"
+              :profile-key="activeLoginProfileKey"
+            />
           </div>
           
         </div>
@@ -1569,6 +1513,7 @@ import { useDownloadSettings } from '@/composables/useDownloadSettings'
 import LocalLibrarySyncModal from '@/components/LocalLibrarySyncModal.vue';
 import SpotifyApiConfigCard from '@/components/SpotifyApiConfigCard.vue'
 import AccountSyncProfile from '@/components/AccountSyncProfile.vue'
+import TidalLoginPanel from '@/components/TidalLoginPanel.vue'
 
 const router = useRouter()
 const toast = useToast()
@@ -2104,81 +2049,6 @@ async function cancelLoginStartedAfterUnmount(profileKey: string): Promise<boole
   return true
 }
 
-/** #546: enlace del login PKCE de Tidal en curso y la dirección pegada por el usuario. */
-const tidalLoginLink = ref<string | null>(null)
-const tidalRedirectInput = ref('')
-const tidalRedirectError = ref<string | null>(null)
-/** #765: el backend ofrece el navegador del sistema (la ventana no avanzó en 60 s). */
-const tidalFallbackOffered = ref(false)
-/** Dueño del enlace mostrado y generación del intento: una respuesta tardía de
- *  un intento anterior (aunque sea del mismo perfil) no pisa al actual. */
-const tidalLoginLinkOwner = ref<string | null>(null)
-let tidalLoginGeneration = 0
-
-function resetTidalLoginPanel() {
-  tidalLoginGeneration++
-  tidalLoginLink.value = null
-  tidalLoginLinkOwner.value = null
-  tidalRedirectInput.value = ''
-  tidalRedirectError.value = null
-  tidalFallbackOffered.value = false
-}
-
-async function loadTidalLoginLink(profileKey: string) {
-  resetTidalLoginPanel()
-  const generation = tidalLoginGeneration
-  // El backend registra el enlace al abrir la ventana, un instante después de
-  // `start_account_login`: unos reintentos cortos mientras el intento siga vivo.
-  for (let i = 0; i < 15 && activeLoginProfileKey.value === profileKey; i++) {
-    try {
-      const link = await accountsApi.getTidalLoginLink(profileKey)
-      if (generation !== tidalLoginGeneration) return
-      tidalLoginLink.value = link
-      tidalLoginLinkOwner.value = profileKey
-      return
-    } catch {
-      await new Promise(resolve => setTimeout(resolve, 300))
-    }
-  }
-  // Sin enlace (device code con SYNCIFY_TIDAL_DEVICE_LOGIN=1): no hay nada que mostrar.
-}
-
-async function openTidalLoginInBrowser() {
-  const profileKey = activeLoginProfileKey.value
-  if (!profileKey) return
-  const generation = tidalLoginGeneration
-  tidalRedirectError.value = null
-  try {
-    await accountsApi.openTidalLoginInBrowser(profileKey)
-  } catch (e) {
-    if (generation === tidalLoginGeneration) {
-      tidalRedirectError.value = `Could not open the browser: ${safeAuthError(e)}. Copy the link below and open it by hand.`
-    }
-  }
-}
-
-async function copyTidalLoginLink() {
-  if (!tidalLoginLink.value) return
-  try {
-    await navigator.clipboard.writeText(tidalLoginLink.value)
-    showToast('Tidal sign-in link copied', 'success')
-  } catch {
-    showToast('Could not copy: select the link and copy it by hand', 'error')
-  }
-}
-
-async function submitTidalRedirect() {
-  const profileKey = activeLoginProfileKey.value
-  if (!profileKey) return
-  const generation = tidalLoginGeneration
-  tidalRedirectError.value = null
-  try {
-    await accountsApi.submitTidalLoginRedirect(profileKey, tidalRedirectInput.value)
-  } catch (e) {
-    if (generation === tidalLoginGeneration) tidalRedirectError.value = safeAuthError(e)
-  }
-}
-
 async function cancelActiveLogin() {
   const profileKey = activeLoginProfileKey.value
   if (!profileKey || loginCancelInFlight) return
@@ -2203,7 +2073,6 @@ function unlistenLoginOutcome() {
 
 function awaitLoginOutcome(profileKey: string): Promise<{ outcome: AccountLoginOutcome; payload: AccountLoginPayload }> {
   activeLoginProfileKey.value = profileKey
-  if (authLoading.value === 'tidal') void loadTidalLoginLink(profileKey)
   return new Promise(resolve => {
     let settled = false
     const finish = (outcome: AccountLoginOutcome, payload: AccountLoginPayload) => {
@@ -2238,20 +2107,8 @@ function awaitLoginOutcome(profileKey: string): Promise<{ outcome: AccountLoginO
       register('completed', TauriEvents.ACCOUNT_LOGIN_COMPLETED),
       register('failed', TauriEvents.ACCOUNT_LOGIN_FAILED),
       register('cancelled', TauriEvents.ACCOUNT_LOGIN_CANCELLED),
-      listen<AccountLoginPayload>(TauriEvents.ACCOUNT_LOGIN_FALLBACK, event => {
-        if (event?.payload?.profile_key && event.payload.profile_key !== profileKey) return
-        tidalFallbackOffered.value = true
-      }).then(unlisten => {
-        if (settled) unlisten()
-        else loginOutcomeUnlisteners.push(unlisten)
-      }),
     ]).then(async () => {
       if (settled) return
-      if (authLoading.value === 'tidal') {
-        // #765: la oferta del navegador pudo salir antes de que escucháramos.
-        const offered = await accountsApi.isTidalFallbackOffered(profileKey).catch(() => false)
-        if (offered === true) tidalFallbackOffered.value = true
-      }
       const alive = await accountsApi.isAccountLoginActive(profileKey).catch(() => true)
       if (settled || alive) return
       // Ya no está vivo y su evento se perdió. #576: el backend guarda el
@@ -2606,7 +2463,6 @@ async function connectServiceFromCard(serviceId: string) {
   // modal de la cuenta) pisaba `authLoading` y ocultaba «Working…»/«Cancel»
   // del intento en curso.
   if (authLoading.value !== null) return
-  if (serviceId === 'tidal') resetTidalLoginPanel()
   authLoading.value = serviceId
 
   try {

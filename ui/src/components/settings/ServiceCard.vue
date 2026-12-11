@@ -1,78 +1,111 @@
 <template>
-  <div class="relative rounded-xl border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark p-4 transition-all hover:border-primary/50 hover:shadow-glow group">
-     <div class="flex justify-between items-start mb-4">
-       <div class="flex items-center gap-3">
-           <div class="h-10 w-10 flex items-center justify-center rounded-lg" :style="{ backgroundColor: color + '1A', color: color }">
-               <span :class="isIconText ? 'font-extrabold text-lg italic' : 'material-symbols-outlined text-[24px]'">{{ icon }}</span>
-           </div>
-           <div>
-              <h4 class="font-medium text-gray-900 dark:text-white">{{ name }}</h4>
-              <div v-if="isConnected" class="flex items-center gap-1.5 mt-0.5">
-                 <span class="relative flex h-2 w-2">
-                    <span class="relative inline-flex rounded-full h-2 w-2" :class="statusType === 'warning' ? 'bg-warning' : 'bg-success'"></span>
-                 </span>
-                 <span class="text-[10px] font-medium text-text-secondary">{{ status || 'Connected' }}</span>
-              </div>
-              <span v-else class="text-[10px] font-medium text-text-secondary">Not Connected</span>
-           </div>
-       </div>
-     </div>
-     
-     <div v-if="isConnected || hasAccount" class="mb-3 space-y-2">
-        <label class="flex items-center gap-2 text-xs text-gray-700 dark:text-gray-300 cursor-pointer">
-           <input 
-             type="checkbox" 
-             :checked="enabled" 
-             @change="onEnabledChange"
-             data-testid="service-card-enabled"
-             class="rounded text-primary focus:ring-primary bg-gray-100 dark:bg-surface-highlight border-transparent cursor-pointer"
-           >
-           Enable for downloads
-        </label>
-        <label
-          class="flex items-center gap-2 text-xs text-gray-700 dark:text-gray-300 cursor-pointer"
-          title="Import this service's favorite tracks as soon as you connect an account"
+  <!-- Compacta (#790): servicio sin conectar ni cuentas. Una sola línea: icono,
+       nombre, estado y «Connect». -->
+  <div
+    v-if="compact"
+    class="service-card service-card--compact flex items-center gap-3 rounded-xl border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark px-3 py-2.5 transition-colors hover:border-primary/50"
+    :data-testid="`service-card-${currentServiceId}`"
+  >
+    <div class="h-9 w-9 shrink-0 flex items-center justify-center rounded-lg" :style="{ backgroundColor: color + '1A', color: color }">
+      <span :class="isIconText ? 'font-extrabold text-base italic' : 'material-symbols-outlined text-[20px]'" aria-hidden="true">{{ icon }}</span>
+    </div>
+    <div class="min-w-0 flex-1">
+      <h4 class="truncate text-sm font-medium text-gray-900 dark:text-white">{{ name }}</h4>
+      <span class="text-[10px] font-medium text-text-secondary">Not Connected</span>
+    </div>
+    <button
+      type="button"
+      @click="onConnect"
+      data-testid="service-card-connect"
+      class="shrink-0 whitespace-nowrap rounded px-3 py-1.5 text-xs bg-primary/10 text-primary hover:bg-primary hover:text-white transition-colors"
+    >
+      Connect
+    </button>
+  </div>
+
+  <!-- Completa: una tarjeta por servicio con todo lo suyo dentro (#790). -->
+  <div
+    v-else
+    class="service-card relative flex h-full flex-col rounded-xl border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark p-4 transition-colors hover:border-primary/50"
+    :data-testid="`service-card-${currentServiceId}`"
+  >
+    <div class="flex items-center gap-3 mb-3">
+      <div class="h-10 w-10 shrink-0 flex items-center justify-center rounded-lg" :style="{ backgroundColor: color + '1A', color: color }">
+        <span :class="isIconText ? 'font-extrabold text-lg italic' : 'material-symbols-outlined text-[24px]'" aria-hidden="true">{{ icon }}</span>
+      </div>
+      <div class="min-w-0 flex-1">
+        <h4 class="truncate font-medium text-gray-900 dark:text-white">{{ name }}</h4>
+        <div v-if="isConnected" class="flex items-center gap-1.5 mt-0.5" data-testid="service-card-status">
+          <span class="inline-flex h-2 w-2 shrink-0 rounded-full" :class="statusType === 'success' ? 'bg-success' : statusType === 'error' ? 'bg-error' : 'bg-warning'"></span>
+          <span class="truncate text-[10px] font-medium text-text-secondary">{{ status || 'Connected' }}</span>
+        </div>
+        <span v-else class="text-[10px] font-medium text-text-secondary" data-testid="service-card-status">Not Connected</span>
+      </div>
+    </div>
+
+    <div v-if="isConnected || hasAccount" class="mb-3 flex flex-wrap gap-x-4 gap-y-1.5">
+      <label class="flex items-center gap-2 text-xs text-gray-700 dark:text-gray-300 cursor-pointer">
+        <input
+          type="checkbox"
+          :checked="enabled"
+          @change="onEnabledChange"
+          data-testid="service-card-enabled"
+          class="rounded text-primary focus:ring-primary bg-gray-100 dark:bg-surface-highlight border-transparent cursor-pointer"
         >
-           <input 
-             type="checkbox" 
-             :checked="autoImport" 
-             @change="onAutoImportChange"
-             data-testid="service-card-auto-import"
-             class="rounded text-primary focus:ring-primary bg-gray-100 dark:bg-surface-highlight border-transparent cursor-pointer"
-           >
-           Auto-import favorites
-        </label>
-     </div>
-     
-     <div class="flex gap-2 text-xs">
-        <button 
-          v-if="isConnected" 
+        Enable for downloads
+      </label>
+      <label
+        class="flex items-center gap-2 text-xs text-gray-700 dark:text-gray-300 cursor-pointer"
+        title="Import this service's favorite tracks as soon as you connect an account"
+      >
+        <input
+          type="checkbox"
+          :checked="autoImport"
+          @change="onAutoImportChange"
+          data-testid="service-card-auto-import"
+          class="rounded text-primary focus:ring-primary bg-gray-100 dark:bg-surface-highlight border-transparent cursor-pointer"
+        >
+        Auto-import favorites
+      </label>
+    </div>
+
+    <!-- Cuentas, cuenta preferida y login en curso: dentro de la tarjeta. -->
+    <slot name="accounts" />
+    <slot name="preferred" />
+    <slot name="login" />
+
+    <div class="mt-auto pt-3 space-y-2">
+      <slot name="footer" />
+      <div class="grid gap-2 text-xs" :class="isConnected ? 'grid-cols-2' : 'grid-cols-1'">
+        <button
+          v-if="isConnected"
           type="button"
           @click="onReauth"
           data-testid="service-card-reauth"
-          class="flex-1 py-1.5 bg-gray-100 dark:bg-surface-highlight rounded hover:bg-gray-200 dark:hover:bg-white/10 transition-colors text-gray-700 dark:text-gray-300"
+          class="whitespace-nowrap py-1.5 px-3 bg-gray-100 dark:bg-surface-highlight rounded hover:bg-gray-200 dark:hover:bg-white/10 transition-colors text-gray-700 dark:text-gray-300"
         >
           Re-authenticate
         </button>
-        <button 
-          v-else 
+        <button
+          v-else
           type="button"
           @click="onConnect"
           data-testid="service-card-connect"
-          class="flex-1 py-1.5 bg-primary/10 text-primary rounded hover:bg-primary hover:text-white transition-colors"
+          class="whitespace-nowrap py-1.5 px-3 bg-primary/10 text-primary rounded hover:bg-primary hover:text-white transition-colors"
         >
           Connect
         </button>
-        <button 
-          v-if="isConnected" 
+        <button
+          v-if="isConnected"
           type="button"
           @click="onDisconnect"
           data-testid="service-card-disconnect"
-          class="py-1.5 px-3 text-error hover:bg-error/10 rounded transition-colors"
+          class="whitespace-nowrap py-1.5 px-3 text-error hover:bg-error/10 rounded transition-colors"
         >
           Disconnect
         </button>
-     </div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -93,6 +126,8 @@ export interface ServiceCardProps {
   isIconText?: boolean
   enabled?: boolean
   autoImport?: boolean
+  /** Servicio sin conectar ni cuentas: tarjeta de una línea (sección «Available»). */
+  compact?: boolean
 }
 
 const props = withDefaults(defineProps<ServiceCardProps>(), {
@@ -105,6 +140,7 @@ const props = withDefaults(defineProps<ServiceCardProps>(), {
   isIconText: false,
   enabled: true,
   autoImport: true,
+  compact: false,
 })
 
 const emit = defineEmits<{

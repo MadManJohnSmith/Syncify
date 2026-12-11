@@ -15,90 +15,194 @@
          <span class="material-symbols-outlined animate-spin text-[18px]">progress_activity</span>
          <span class="text-sm">Loading services...</span>
        </div>
-       <div v-else class="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div v-for="service in services" :key="service.name" class="space-y-2">
-            <ServiceCard :id="service.id" :serviceId="service.name"
-              :name="getServiceConfig(service.name).displayName"
-              :icon="getServiceConfig(service.name).icon"
-              :color="getServiceConfig(service.name).color"
-              :isConnected="isServiceConnected(service.name)"
-              :hasAccount="getAccountsForService(service.name).length > 0"
-              :user="getAccountUserLabel(service.name)"
-              :status="getServiceStatusText(service.name)"
-              :statusType="getServiceStatusType(service.name)"
-              :isIconText="getServiceConfig(service.name).isIconText"
-              :enabled="isServiceDownloadEnabled(service.name)"
-              :autoImport="isServiceAutoImportEnabled(service.name)"
-              @connect="handleConnect(service.id)" @disconnect="handleDisconnect(service.id)"
-              @reauth="handleReauth(service.id)" @toggle-enabled="handleToggleEnabled"
-              @toggle-auto-import="handleToggleAutoImport" />
-            <div v-for="acct in orderedAccounts(getAccountsForService(service.name))" :key="acct.id"
-              class="flex flex-wrap gap-2 items-center text-xs p-2 rounded border"
-              :class="acct.is_active ? 'border-primary/40 bg-primary/5' : 'border-gray-200 dark:border-border-dark'"
-              :data-testid="`settings-account-row-${acct.id}`"
-              :data-active="acct.is_active ? 'true' : 'false'"
-            >
-              <span class="grow truncate">{{ formatAccountLabel(acct) }}
-                <span v-if="acct.is_active" class="ml-1 px-1.5 py-0.5 rounded-full bg-success/10 text-success text-[10px] font-semibold uppercase tracking-wide">Active</span>
-                <span v-else-if="acct.credentials_invalid" class="ml-1 px-1.5 py-0.5 rounded-full bg-error/10 text-error text-[10px] font-semibold uppercase tracking-wide">Reauth</span>
-              </span>
-              <span v-if="accountRowEmail(acct)" class="grow-0 truncate text-text-secondary">{{ accountRowEmail(acct) }}</span>
-              <!-- Masked stored-credential state (kind + booleans from the
-                   backend): what the account has on file, never its value. -->
-              <span
-                v-if="storedCredentialState(acct).has_credential"
-                class="grow-0 flex items-center gap-1 truncate text-text-secondary"
-                :data-testid="`settings-account-credential-state-${acct.id}`"
-              >
-                <span class="material-symbols-outlined text-[12px]" aria-hidden="true">{{ credentialStateIcon(acct) }}</span>
-                <span class="truncate">{{ describeCredentialState(acct) }}</span>
-              </span>
-              <!-- LAST_AUTH_ERROR is never rendered here: raw provider strings can
-                   carry credentials/cookies, so only the classification is shown. -->
-              <span v-if="acct.credentials_invalid" class="text-error">Reconnect required</span>
-              <button v-if="!acct.is_active" class="text-primary hover:underline" @click="activateAccount(acct.id)">Use this account</button>
-              <button class="text-text-secondary hover:text-error" @click="handleDisconnect(service.id, acct.id)">Disconnect</button>
-              <button class="text-error" @click="deleteAccount(acct.id)">Remove account</button>
-            </div>
-            <!-- D09 (#121): preferencia blanda de cuenta por servicio. El job
-                 puede sobrescribirla sin tocar esta fila. -->
-            <div
-              v-if="supportsDownload(service.name) && preferredAccountOptions(service.name).length > 0"
-              class="flex items-center gap-2 pt-1 text-xs"
-            >
-              <label
-                :for="`preferred-account-${service.name}`"
-                class="text-text-secondary shrink-0"
-              >Preferred download account</label>
-              <select
-                :id="`preferred-account-${service.name}`"
-                :data-testid="`preferred-account-${service.name}`"
-                :value="preferredAccountValue(service.name)"
-                class="min-w-0 grow px-2 py-1 rounded border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark text-text-secondary"
-                @change="handlePreferredAccountChange(service.name, $event)"
-              >
-                <option value="">Automatic (evidence and entitlement)</option>
-                <option
-                  v-for="acct in preferredAccountOptions(service.name)"
-                  :key="acct.id"
-                  :value="String(acct.id)"
-                >{{ preferredAccountLabel(acct) }}</option>
-              </select>
-            </div>
-            <!-- #755: «Connect» ya cubre el alta cuando no hay cuenta conectada;
-                 este atajo solo existe para añadir OTRA cuenta a un servicio conectado. -->
-            <div v-if="isServiceConnected(service.name)" class="pt-1 flex items-center gap-2">
-              <button
-                type="button"
-                @click="handleConnect(service.name)"
-                class="flex items-center gap-1 text-xs text-primary hover:text-primary-hover font-medium py-1 px-1.5 rounded hover:bg-primary/5 transition-colors"
-                :data-testid="`add-account-${service.name}`"
-              >
-                <span class="material-symbols-outlined text-[15px]">person_add</span>
-                Add account for {{ getServiceConfig(service.name).displayName }}
-              </button>
-            </div>
-          </div>
+       <div v-else class="space-y-6">
+         <!-- #800: login PKCE de Tidal en el navegador del sistema; se termina pegando la dirección final. -->
+         <div
+           v-if="activeLogin"
+           class="rounded-xl border border-primary/30 bg-primary/5 p-4"
+           data-testid="settings-login-panel"
+         >
+           <div class="flex items-center justify-between gap-3">
+             <p class="text-sm font-medium text-gray-900 dark:text-white">
+               Signing in to {{ getServiceConfig(activeLogin.service).displayName }}…
+             </p>
+             <button
+               type="button"
+               class="shrink-0 rounded px-3 py-1.5 text-xs font-medium text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-surface-highlight transition-colors"
+               data-testid="settings-login-cancel"
+               @click="cancelActiveLogin"
+             >
+               Cancel
+             </button>
+           </div>
+           <TidalLoginPanel
+             v-if="activeLogin.service === 'tidal'"
+             :key="activeLogin.profileKey"
+             :profile-key="activeLogin.profileKey"
+           />
+         </div>
+
+         <!-- #790: una tarjeta por servicio con sus cuentas dentro; las tarjetas de
+              una fila miden lo mismo (items-stretch + h-full). -->
+         <div
+           v-if="connectedServices.length"
+           class="grid grid-cols-1 md:grid-cols-2 gap-4 items-stretch"
+           data-testid="settings-services-grid"
+         >
+           <ServiceCard
+             v-for="service in connectedServices"
+             :key="service.name"
+             :id="service.id" :serviceId="service.name"
+             :name="getServiceConfig(service.name).displayName"
+             :icon="getServiceConfig(service.name).icon"
+             :color="getServiceConfig(service.name).color"
+             :isConnected="isServiceConnected(service.name)"
+             :hasAccount="getAccountsForService(service.name).length > 0"
+             :user="getAccountUserLabel(service.name)"
+             :status="getServiceStatusText(service.name)"
+             :statusType="getServiceStatusType(service.name)"
+             :isIconText="getServiceConfig(service.name).isIconText"
+             :enabled="isServiceDownloadEnabled(service.name)"
+             :autoImport="isServiceAutoImportEnabled(service.name)"
+             @connect="handleConnect(service.id)" @disconnect="handleDisconnect(service.id)"
+             @reauth="handleReauth(service.id)" @toggle-enabled="handleToggleEnabled"
+             @toggle-auto-import="handleToggleAutoImport"
+           >
+             <template #accounts>
+               <ul
+                 v-if="getAccountsForService(service.name).length"
+                 class="mb-3 space-y-1.5"
+                 :aria-label="`${getServiceConfig(service.name).displayName} accounts`"
+               >
+                 <li
+                   v-for="acct in orderedAccounts(getAccountsForService(service.name))"
+                   :key="acct.id"
+                   class="flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs"
+                   :class="acct.is_active ? 'border-primary/40 bg-primary/5' : 'border-gray-200 dark:border-border-dark'"
+                   :data-testid="`settings-account-row-${acct.id}`"
+                   :data-active="acct.is_active ? 'true' : 'false'"
+                 >
+                   <div class="min-w-0 flex-1">
+                     <div class="flex min-w-0 items-center gap-1.5">
+                       <span class="truncate font-medium text-gray-900 dark:text-white">{{ formatAccountLabel(acct) }}</span>
+                       <span v-if="acct.is_active" class="shrink-0 px-1.5 py-0.5 rounded-full bg-success/10 text-success text-[10px] font-semibold uppercase tracking-wide">Active</span>
+                       <span v-else-if="acct.credentials_invalid" class="shrink-0 px-1.5 py-0.5 rounded-full bg-error/10 text-error text-[10px] font-semibold uppercase tracking-wide">Reauth</span>
+                     </div>
+                     <div v-if="accountRowEmail(acct)" class="truncate text-text-secondary">{{ accountRowEmail(acct) }}</div>
+                     <!-- Masked stored-credential state (kind + booleans from the
+                          backend): what the account has on file, never its value. -->
+                     <div
+                       v-if="storedCredentialState(acct).has_credential"
+                       class="flex items-center gap-1 truncate text-text-secondary"
+                       :data-testid="`settings-account-credential-state-${acct.id}`"
+                     >
+                       <span class="material-symbols-outlined text-[12px]" aria-hidden="true">{{ credentialStateIcon(acct) }}</span>
+                       <span class="truncate">{{ describeCredentialState(acct) }}</span>
+                     </div>
+                     <!-- LAST_AUTH_ERROR is never rendered here: raw provider strings can
+                          carry credentials/cookies, so only the classification is shown. -->
+                     <div v-if="acct.credentials_invalid" class="text-error">Reconnect required</div>
+                   </div>
+                   <div class="flex shrink-0 items-center gap-0.5">
+                     <button
+                       v-if="!acct.is_active"
+                       type="button"
+                       title="Use this account"
+                       aria-label="Use this account"
+                       class="flex h-7 w-7 items-center justify-center rounded text-primary hover:bg-primary/10 transition-colors"
+                       :data-testid="`settings-account-use-${acct.id}`"
+                       @click="activateAccount(acct.id)"
+                     >
+                       <span class="material-symbols-outlined text-[18px]" aria-hidden="true">check_circle</span>
+                     </button>
+                     <button
+                       type="button"
+                       title="Disconnect"
+                       aria-label="Disconnect"
+                       class="flex h-7 w-7 items-center justify-center rounded text-text-secondary hover:bg-gray-100 hover:text-error dark:hover:bg-surface-highlight transition-colors"
+                       :data-testid="`settings-account-disconnect-${acct.id}`"
+                       @click="handleDisconnect(service.id, acct.id)"
+                     >
+                       <span class="material-symbols-outlined text-[18px]" aria-hidden="true">link_off</span>
+                     </button>
+                     <button
+                       type="button"
+                       title="Remove account"
+                       aria-label="Remove account"
+                       class="flex h-7 w-7 items-center justify-center rounded text-error hover:bg-error/10 transition-colors"
+                       :data-testid="`settings-account-remove-${acct.id}`"
+                       @click="deleteAccount(acct.id)"
+                     >
+                       <span class="material-symbols-outlined text-[18px]" aria-hidden="true">delete</span>
+                     </button>
+                   </div>
+                 </li>
+               </ul>
+             </template>
+
+             <!-- D09 (#121): preferencia blanda de cuenta por servicio. El job
+                  puede sobrescribirla sin tocar esta fila. -->
+             <template #preferred>
+               <div
+                 v-if="supportsDownload(service.name) && preferredAccountOptions(service.name).length > 0"
+                 class="mb-3 flex items-center gap-2 text-xs"
+               >
+                 <label
+                   :for="`preferred-account-${service.name}`"
+                   class="shrink-0 text-text-secondary"
+                 >Preferred download account</label>
+                 <select
+                   :id="`preferred-account-${service.name}`"
+                   :data-testid="`preferred-account-${service.name}`"
+                   :value="preferredAccountValue(service.name)"
+                   class="min-w-0 grow px-2 py-1 rounded border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark text-text-secondary"
+                   @change="handlePreferredAccountChange(service.name, $event)"
+                 >
+                   <option value="">Automatic (evidence and entitlement)</option>
+                   <option
+                     v-for="acct in preferredAccountOptions(service.name)"
+                     :key="acct.id"
+                     :value="String(acct.id)"
+                   >{{ preferredAccountLabel(acct) }}</option>
+                 </select>
+               </div>
+             </template>
+
+             <!-- #755: «Connect» ya cubre el alta cuando no hay cuenta conectada;
+                  este atajo solo existe para añadir OTRA cuenta a un servicio conectado. -->
+             <template #footer>
+               <button
+                 v-if="isServiceConnected(service.name)"
+                 type="button"
+                 @click="handleConnect(service.name)"
+                 class="flex items-center gap-1 text-xs text-primary hover:text-primary-hover font-medium py-1 px-1.5 rounded hover:bg-primary/5 transition-colors"
+                 :data-testid="`add-account-${service.name}`"
+               >
+                 <span class="material-symbols-outlined text-[15px]">person_add</span>
+                 Add account for {{ getServiceConfig(service.name).displayName }}
+               </button>
+             </template>
+           </ServiceCard>
+         </div>
+
+         <!-- #790: los servicios sin conectar ni cuentas van aparte, en tarjetas compactas. -->
+         <div v-if="availableServices.length" data-testid="settings-available-services">
+           <h4 class="mb-2 text-sm font-semibold text-gray-900 dark:text-white">Available services</h4>
+           <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+             <ServiceCard
+               v-for="service in availableServices"
+               :key="service.name"
+               compact
+               :id="service.id" :serviceId="service.name"
+               :name="getServiceConfig(service.name).displayName"
+               :icon="getServiceConfig(service.name).icon"
+               :color="getServiceConfig(service.name).color"
+               :isConnected="false"
+               :isIconText="getServiceConfig(service.name).isIconText"
+               @connect="handleConnect(service.id)"
+             />
+           </div>
+         </div>
        </div>
     </section>
 
@@ -144,6 +248,7 @@ import {
   getAccounts,
   getServiceStatuses,
   startAccountLogin,
+  cancelAccountLogin,
   logoutService,
   removeAccount,
   toggleAccountActive,
@@ -157,6 +262,7 @@ import {
 } from '@/api/settings'
 import ServiceConnectionModal from '@/components/ServiceConnectionModal.vue'
 import ServiceCard from '@/components/settings/ServiceCard.vue'
+import TidalLoginPanel from '@/components/TidalLoginPanel.vue'
 import DraggableItem from '@/components/settings/DraggableItem.vue'
 
 const syncSettings = useSyncSettings()
@@ -195,6 +301,30 @@ function awaitLoginOutcome(profileKey: string): Promise<LoginOutcome> {
 
 onBeforeUnmount(unlistenLoginOutcome)
 
+/** Intento de login en curso (#800): Tidal necesita pegar la dirección final. */
+const activeLogin = ref<{ service: string; profileKey: string } | null>(null)
+
+/** Lanza el login en app del servicio y espera su desenlace. */
+async function runLogin(name: string): Promise<LoginOutcome> {
+  const started = await startAccountLogin(name)
+  activeLogin.value = { service: name, profileKey: started.profile_key }
+  try {
+    return await awaitLoginOutcome(started.profile_key)
+  } finally {
+    if (activeLogin.value?.profileKey === started.profile_key) activeLogin.value = null
+  }
+}
+
+async function cancelActiveLogin() {
+  const attempt = activeLogin.value
+  if (!attempt) return
+  try {
+    await cancelAccountLogin(attempt.profileKey)
+  } catch (err) {
+    console.error('Failed to cancel the login:', err)
+  }
+}
+
 
 const showServiceModal = ref(false)
 const services = ref<Service[]>([])
@@ -225,6 +355,14 @@ const orderedServicePreferences = computed(() => {
     .filter(p => p.service_name !== 'apple_music')
     .sort((a, b) => a.priority - b.priority)
 })
+
+/** Servicios con cuentas o conectados: tarjeta completa. El resto, tarjeta compacta (#790). */
+const connectedServices = computed(() =>
+  services.value.filter(s => isServiceConnected(s.name) || getAccountsForService(s.name).length > 0)
+)
+const availableServices = computed(() =>
+  services.value.filter(s => !isServiceConnected(s.name) && getAccountsForService(s.name).length === 0)
+)
 
 function getServiceConfig(name: string) {
   return serviceConfigs[name.toLowerCase()] || { displayName: name, icon: 'cloud', color: '#666666' };
@@ -434,8 +572,7 @@ async function handleConnect(serviceIdOrName?: string | number) {
     // Login dentro de la app (issue #84): la ventana de webview con perfil por
     // intento es la única superficie; el puente ya no abre navegadores en este
     // camino y el desenlace llega por los eventos `account-login-*`.
-    const started = await startAccountLogin(name)
-    const outcome = await awaitLoginOutcome(started.profile_key)
+    const outcome = await runLogin(name)
     if (outcome === 'completed') {
       // La importación de favoritos la lanza el backend al completar el login,
       // según «Auto-import favorites»; conectar no cambia ese ajuste (#782).
@@ -496,8 +633,7 @@ async function handleReauth(serviceIdOrName?: string | number) {
   try {
     // Reautenticar usa el mismo webview por intento (issue #84): el artefacto
     // reemplaza las credenciales sin tocar la cuenta ni su biblioteca.
-    const started = await startAccountLogin(name)
-    const outcome = await awaitLoginOutcome(started.profile_key)
+    const outcome = await runLogin(name)
     if (outcome === 'completed') {
       await loadServicesAndAccounts()
     } else {
