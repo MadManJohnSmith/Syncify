@@ -52,55 +52,6 @@ pub struct QueueItem {
     pub decision_reason: Option<String>,
 }
 
-/// Enqueue a track for download (canonical command)
-#[tauri::command]
-pub async fn enqueue_download(
-    track_id: i64,
-    priority: Option<i64>,
-    quality_preference: Option<String>,
-    quality: Option<String>,
-    service_id: Option<i64>,
-    service_name: Option<String>,
-    service: Option<String>,
-    service_track_id: Option<String>,
-    service_album_id: Option<String>,
-    target_title: Option<String>,
-    target_artist: Option<String>,
-    target_album: Option<String>,
-    target_isrc: Option<String>,
-    smart_studio_origin: Option<bool>,
-    allow_fallback: Option<bool>,
-    output_dir: Option<String>,
-    state: State<'_, AppState>,
-) -> Result<i64, String> {
-    let eff_quality = quality_preference.or(quality);
-    let eff_service = service_name.or(service);
-    tracing::info!(
-        "enqueue_download called: track_id={}, service={:?}, service_track_id={:?}, target_title={:?}, quality={:?}",
-        track_id, eff_service, service_track_id, target_title, eff_quality
-    );
-    add_to_queue(
-        track_id,
-        priority,
-        eff_quality,
-        None,
-        service_id,
-        eff_service,
-        None,
-        service_track_id,
-        service_album_id,
-        target_title,
-        target_artist,
-        target_album,
-        target_isrc,
-        smart_studio_origin,
-        allow_fallback,
-        output_dir,
-        state,
-    )
-    .await
-}
-
 /// Canonical normalization for download_queue quality_preference CHECK constraint
 /// Valid values allowed by SQLite CHECK constraint: 'hires', 'lossless', 'high', 'any', or NULL
 pub fn normalize_quality_preference(raw: Option<&str>) -> Option<String> {
@@ -976,119 +927,6 @@ async fn perform_add_to_queue_inner(
     Ok(id)
 }
 
-/// Add a track to the download queue with source identity locking
-#[tauri::command]
-pub async fn add_to_queue(
-    track_id: i64,
-    priority: Option<i64>,
-    quality_preference: Option<String>,
-    quality: Option<String>,
-    service_id: Option<i64>,
-    service_name: Option<String>,
-    service: Option<String>,
-    service_track_id: Option<String>,
-    service_album_id: Option<String>,
-    target_title: Option<String>,
-    target_artist: Option<String>,
-    target_album: Option<String>,
-    target_isrc: Option<String>,
-    smart_studio_origin: Option<bool>,
-    allow_fallback: Option<bool>,
-    output_dir: Option<String>,
-    state: State<'_, AppState>,
-) -> Result<i64, String> {
-    let job_request = crate::download::jobs::DownloadJobRequest {
-        kind: "single".to_string(),
-        quality_preference: quality_preference.clone(),
-        allow_fallback,
-        filter: crate::download::jobs::DownloadJobFilter {
-            track_id: Some(track_id),
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    let job_id = match crate::download::jobs::create_job(&state.db, &job_request).await {
-        Ok(job_id) => job_id,
-        Err(error) => {
-            // #609: sin job ni fila no hay nada que reanudar sola; el aviso
-            // pide reintentar (y esperar al sync si hay uno activo).
-            return Err(crate::db::friendly_db_create_job_error_message(
-                &state.db,
-                &error.to_string(),
-            )
-            .await);
-        }
-    };
-
-    let insert_result = perform_add_to_queue(
-        &state.db,
-        track_id,
-        priority,
-        quality_preference,
-        quality,
-        service_id,
-        service_name,
-        service,
-        service_track_id,
-        service_album_id,
-        target_title,
-        target_artist,
-        target_album,
-        target_isrc,
-        smart_studio_origin,
-        allow_fallback,
-        output_dir,
-        Some(job_id),
-    )
-    .await;
-
-    if let Err(error) = insert_result {
-        if let Err(warn) = crate::download::jobs::mark_job_failed(&state.db, job_id, &error).await {
-            tracing::warn!(
-                "[add_to_queue] could not mark job {} failed: {}",
-                job_id,
-                warn
-            );
-        }
-        return Err(error);
-    }
-
-    let attached: i64 =
-        match sqlx::query_scalar("SELECT COUNT(*) FROM download_queue WHERE job_id = ?")
-            .bind(job_id)
-            .fetch_one(&state.db)
-            .await
-        {
-            Ok(count) => count,
-            Err(error) => {
-                return Err(crate::db::friendly_db_error_message(
-                    &state.db,
-                    &format!("Failed to count rows attached to job {job_id}: {error}"),
-                )
-                .await)
-            }
-        };
-    match sqlx::query(
-        "UPDATE download_jobs SET requested_count = 1, estimated_count = 1, skipped_count = ?, \
-         updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-    )
-    .bind(i64::from(attached == 0))
-    .bind(job_id)
-    .execute(&state.db)
-    .await
-    {
-        Ok(_) => {}
-        Err(error) => {
-            return Err(crate::db::friendly_db_error_message(
-                &state.db,
-                &format!("Failed to update download job {job_id} counters: {error}"),
-            )
-            .await)
-        }
-    }
-    Ok(job_id)
-}
-
 // ==============================================
 // ==============================================
 // PREFLIGHT DOWNLOADABILITY & SAFE BATCH (S138A)
@@ -1121,7 +959,7 @@ pub async fn evaluate_track_preflight(
 
 /// Internal body of [`evaluate_track_preflight`] (S197).
 ///
-/// `allow_live_isrc_resolution` permits exactly one live-resolution round: after
+/// `allow_live_resolution` permits exactly one live-resolution round: after
 /// a live hit is persisted into `track_sources`, the caller re-enters with
 /// `false`, guaranteeing termination while letting the pre-existing steps
 /// (candidates, QualityPolicy, statuses) decide with zero behavior change.
@@ -1133,7 +971,7 @@ async fn evaluate_track_preflight_inner(
     requested_quality: Option<&str>,
     strict_quality: bool,
     allow_fallback: bool,
-    allow_live_isrc_resolution: bool,
+    allow_live_resolution: bool,
 ) -> Result<TrackPreflightResult, String> {
     // 1. Fetch metadata for track
     #[derive(sqlx::FromRow)]
@@ -1762,7 +1600,88 @@ async fn evaluate_track_preflight_inner(
                 });
             }
         }
+    }
 
+    // 6b. S197/#739: no exact local proof, so ask the connected catalogues
+    // (ISRC, then metadata) before calling the track undownloadable. A loose
+    // title match in the library says nothing about what the catalogue has.
+    // An explicit request for a non-downloadable provider skips the round.
+    // A claimed hit is persisted and the whole pipeline re-runs ONCE against it
+    // (the flag guards recursion), so quality evaluation and statuses stay
+    // exactly the existing code paths.
+    let searchable =
+        isrc.is_some() || (artist.is_some() && duration_ms > 0 && !title.trim().is_empty());
+    if allow_live_resolution && s197_should_attempt_live_resolution(searchable, eff_svc_ref) {
+        let expected_identity = crate::download::identity::IdentityCandidate::new(
+            title.clone(),
+            artist.clone().unwrap_or_default(),
+            duration_ms,
+        )
+        .with_release(album.clone(), track_number);
+        match resolve_catalog_source(
+            db,
+            track_id,
+            isrc.as_deref(),
+            &expected_identity,
+            eff_svc_ref,
+        )
+        .await
+        {
+            Some(hit) if hit.borrowed => {
+                let cand_tier = classify_audio_tier(hit.bit_depth, hit.sample_rate, None, None);
+                let cand_q = cand_tier.as_str();
+                let q_decision = QualityPolicy::evaluate_preflight(
+                    requested_quality.unwrap_or(cand_q),
+                    Some(cand_q),
+                    Some("FLAC"),
+                    hit.bit_depth.map(i64::from),
+                    &origin_service_name,
+                    &hit.service_name,
+                    strict_quality,
+                    allow_fallback,
+                );
+                let rejected = q_decision.decision == QualityDecisionKind::RejectedQuality;
+                return Ok(TrackPreflightResult {
+                    track_id,
+                    title,
+                    artist,
+                    album,
+                    status: if rejected {
+                        DownloadPreflightStatus::RejectedQuality
+                    } else {
+                        DownloadPreflightStatus::ReadyFallbackExactIdentity
+                    },
+                    is_eligible: !rejected,
+                    resolved_service_id: Some(hit.service_id),
+                    resolved_service_name: Some(hit.service_name),
+                    resolved_service_track_id: Some(hit.service_track_id),
+                    resolved_quality: Some(q_decision.effective_quality.clone()),
+                    reason: if rejected {
+                        q_decision.user_message.clone()
+                    } else {
+                        "Resolved from the provider catalogue".to_string()
+                    },
+                    match_method: Some("catalog_search".to_string()),
+                    quality_decision: Some(q_decision),
+                });
+            }
+            Some(_) => {
+                return std::boxed::Box::pin(evaluate_track_preflight_inner(
+                    db,
+                    track_id,
+                    requested_service,
+                    requested_quality,
+                    strict_quality,
+                    allow_fallback,
+                    false,
+                ))
+                .await;
+            }
+            None => {}
+        }
+    }
+
+    if allow_fallback {
         // C) Check for loose metadata (Title + Artist) match
         let loose_matches: Vec<CandSource> = sqlx::query_as(
             r#"
@@ -1841,46 +1760,6 @@ async fn evaluate_track_preflight_inner(
         }
     }
 
-    // 8. S197: last-resort LIVE ISRC resolution on connected download providers.
-    // Only reached when every local path above (direct source, exact ISRC,
-    // MusicBrainz, loose match) failed. Requires a non-empty ISRC; an explicit
-    // service request pointing at a non-downloadable provider skips the round.
-    // On a hit the source is persisted into track_sources and the whole
-    // preflight pipeline re-runs ONCE against it (flag guards recursion), so
-    // quality evaluation / statuses stay exactly the existing code paths.
-    if allow_live_isrc_resolution
-        && s197_should_attempt_live_resolution(isrc.is_some(), eff_svc_ref)
-    {
-        if let Some(ref isrc_code) = isrc {
-            let expected_identity = crate::download::identity::IdentityCandidate::new(
-                title.clone(),
-                artist.clone().unwrap_or_default(),
-                duration_ms,
-            )
-            .with_release(album.clone(), track_number);
-            if s197_insert_live_isrc_source(db, track_id, isrc_code, &expected_identity)
-                .await
-                .is_some()
-            {
-                tracing::info!(
-                    "[S197] Live ISRC {} resolved for track {}; re-evaluating preflight with persisted source",
-                    isrc_code,
-                    track_id
-                );
-                return std::boxed::Box::pin(evaluate_track_preflight_inner(
-                    db,
-                    track_id,
-                    requested_service,
-                    requested_quality,
-                    strict_quality,
-                    allow_fallback,
-                    false,
-                ))
-                .await;
-            }
-        }
-    }
-
     // Default: NoDownloadProvider (Spotify or tracks with no downloadable mapping)
     Ok(TrackPreflightResult {
         track_id,
@@ -1903,17 +1782,18 @@ async fn evaluate_track_preflight_inner(
 // S197: LIVE ISRC RESOLUTION HELPERS
 // ==============================================
 
-/// S197: pure decision — should this preflight run a live ISRC resolution round?
+/// S197: pure decision — should this preflight run a catalogue search round?
 ///
-/// Only when an ISRC identity proof exists and no explicit service request
-/// excludes both live-capable providers. Extracted pure so regression tests can
+/// Only when there is an identity to search with (an ISRC, or title, artist
+/// and duration) and no explicit service request excludes both live-capable
+/// providers. Extracted pure so regression tests can
 /// cover the Qobuz side without network access (QobuzClient has no injectable
 /// base URL, so only the Tidal leg is exercised over mock HTTP).
 pub fn s197_should_attempt_live_resolution(
-    isrc_present: bool,
+    searchable: bool,
     eff_req_service: Option<&str>,
 ) -> bool {
-    if !isrc_present {
+    if !searchable {
         return false;
     }
     match eff_req_service {
@@ -1935,20 +1815,6 @@ pub fn s197_qobuz_quality_fields(
         sample_rate_khz.map(|r| (r * 1000.0) as i32),
         quality_score,
     )
-}
-
-/// S197: resolve a downloadable service row id by name (mirrors the
-/// `services` lookup shape used across imports; requires supports_download=1).
-async fn s197_service_downloadable_id(db: &crate::DbPool, service_name: &str) -> Option<i64> {
-    let row: Option<(i64,)> = sqlx::query_as(
-        "SELECT id FROM services WHERE LOWER(name) = LOWER(?) AND COALESCE(supports_download, 0) = 1",
-    )
-    .bind(service_name)
-    .fetch_optional(db)
-    .await
-    .ok()
-    .flatten();
-    row.map(|r| r.0)
 }
 
 /// True for credential errors that mean "no usable connected session" — these
@@ -1974,12 +1840,31 @@ pub fn s197_pick_identity_hit(
 /// the hundreds (191 for one Motown single); the API accepts this page size and
 /// further pages are read when one fills up (#578).
 const S197_TIDAL_ISRC_COPIES: i32 = 300;
+/// Page size of the text search used when a track has no usable ISRC.
+const CATALOG_TEXT_SEARCH_LIMIT: i32 = 25;
 
-async fn s197_search_tidal_by_isrc(
-    db: &crate::DbPool,
-    isrc: &str,
-    expected: &crate::download::identity::IdentityCandidate,
-) -> Result<Option<(String, Option<i32>, Option<i32>)>, String> {
+/// A downloadable source found in a provider catalogue.
+pub(crate) struct CatalogSource {
+    pub service_id: i64,
+    pub service_name: String,
+    pub service_track_id: String,
+    pub bit_depth: Option<i32>,
+    pub sample_rate: Option<i32>,
+    quality_score: Option<i32>,
+    /// The provider item is already the source of another library track (the
+    /// same recording imported on another release). It is not moved there:
+    /// the queue row carries the identity and the resolver reads it back.
+    pub borrowed: bool,
+}
+
+/// How a catalogue is searched: the exact identifier first, then the text.
+#[derive(Clone, Copy)]
+enum CatalogQuery<'a> {
+    Isrc(&'a str),
+    Metadata,
+}
+
+async fn s197_tidal_client(db: &crate::DbPool) -> Result<crate::services::TidalClient, String> {
     // Client acquisition copied verbatim from import_tidal_library (commands/service.rs):
     // load_service_credentials → access_token/user_id/country_code → TidalClient.
     let (_account_id, creds) = load_service_credentials(db, "tidal").await?;
@@ -2007,20 +1892,80 @@ async fn s197_search_tidal_by_isrc(
             client = client.with_base_url(base);
         }
     }
+    Ok(client)
+}
 
-    // One ISRC can sit on the album, its reissues and hundreds of
-    // compilations: fetch them all so the canonical release is among them.
-    let mut candidates = client
-        .search_isrc_candidates_all(isrc, S197_TIDAL_ISRC_COPIES)
-        .await?;
+/// Text sent to the catalogue search: first credited artist plus the title.
+fn catalog_search_text(expected: &crate::download::identity::IdentityCandidate) -> String {
+    let artist = expected.artist.split(',').next().unwrap_or("").trim();
+    format!("{} {}", artist, expected.title.trim())
+}
+
+/// A text hit's title with its separate `version` field, so "Live" and
+/// "Acoustic" are visible to the identity gate.
+fn title_with_version(title: &str, version: Option<&str>) -> String {
+    match version.map(str::trim).filter(|v| !v.is_empty()) {
+        Some(version) => format!("{title} ({version})"),
+        None => title.to_string(),
+    }
+}
+
+/// Provider hits that may be locked for `expected`, best first. An ISRC hit is
+/// refused only when the provider metadata contradicts it; a text hit must
+/// agree on title, artist and duration.
+fn rank_catalog_hits(
+    query: CatalogQuery<'_>,
+    expected: &crate::download::identity::IdentityCandidate,
+    mut identities: Vec<crate::download::identity::IdentityCandidate>,
+) -> Vec<usize> {
+    let mut indexes: Vec<usize> = (0..identities.len()).collect();
+    if matches!(query, CatalogQuery::Metadata) {
+        indexes.retain(|&i| {
+            crate::download::identity::same_recording_by_metadata(expected, &identities[i])
+        });
+        identities = indexes.iter().map(|&i| identities[i].clone()).collect();
+    }
+    let mut ranked = Vec::new();
+    while let Some(pos) = s197_pick_identity_hit(expected, &identities) {
+        ranked.push(indexes.remove(pos));
+        identities.remove(pos);
+    }
+    ranked
+}
+
+async fn search_tidal_catalog(
+    db: &crate::DbPool,
+    query: CatalogQuery<'_>,
+    expected: &crate::download::identity::IdentityCandidate,
+) -> Result<Vec<CatalogSource>, String> {
+    let client = s197_tidal_client(db).await?;
+
+    let mut candidates = match query {
+        // One ISRC can sit on the album, its reissues and hundreds of
+        // compilations: fetch them all so the canonical release is among them.
+        CatalogQuery::Isrc(isrc) => {
+            client
+                .search_isrc_candidates_all(isrc, S197_TIDAL_ISRC_COPIES)
+                .await?
+        }
+        CatalogQuery::Metadata => {
+            client
+                .search_track(&catalog_search_text(expected), CATALOG_TEXT_SEARCH_LIMIT)
+                .await?
+        }
+    };
     // Ties keep catalogue order, so list the HIRES_LOSSLESS copies first: the
     // device-code session streams those as FLAC and the CD-only ones as AAC.
     candidates.sort_by_key(|hit| !hit.hires);
-    let candidate_identities: Vec<crate::download::identity::IdentityCandidate> = candidates
+    let identities = candidates
         .iter()
         .map(|hit| {
+            let title = match query {
+                CatalogQuery::Isrc(_) => hit.title.clone(),
+                CatalogQuery::Metadata => title_with_version(&hit.title, hit.version.as_deref()),
+            };
             crate::download::identity::IdentityCandidate::new(
-                hit.title.clone(),
+                title,
                 hit.artist.clone(),
                 hit.duration_ms,
             )
@@ -2028,47 +1973,38 @@ async fn s197_search_tidal_by_isrc(
         })
         .collect();
 
-    match s197_pick_identity_hit(expected, &candidate_identities) {
-        Some(idx) => {
-            let hit = &candidates[idx];
-            let (bit_depth, sample_rate) = client.parse_quality(&hit.quality);
-            tracing::info!(
-                isrc,
-                copies = candidates.len(),
-                album = hit.album.as_deref().unwrap_or(""),
-                expected_album = expected.album.as_deref().unwrap_or(""),
-                hires = hit.hires,
-                "[S197] Tidal ISRC copy chosen"
-            );
-            tracing::info!(
-                "[S197] Tidal ISRC hit for {}: track {} ('{}', {} ms, {:?})",
-                isrc,
-                hit.track_id,
-                hit.title,
-                hit.duration_ms,
-                hit.quality
-            );
-            Ok(Some((hit.track_id.clone(), bit_depth, sample_rate)))
-        }
-        None if !candidates.is_empty() => {
-            tracing::warn!(
-                "[S197] Tidal ISRC {} returned {} catalogue hit(s) but every one contradicts '{}' ({} ms); not locking a provably wrong source",
-                isrc,
-                candidates.len(),
-                expected.title,
-                expected.duration_ms
-            );
-            Ok(None)
-        }
-        None => Ok(None),
+    let ranked = rank_catalog_hits(query, expected, identities);
+    if ranked.is_empty() && !candidates.is_empty() {
+        tracing::warn!(
+            "[S197] Tidal returned {} catalogue hit(s) but none is '{}' ({} ms); not locking a provably wrong source",
+            candidates.len(),
+            expected.title,
+            expected.duration_ms
+        );
     }
+    Ok(ranked
+        .into_iter()
+        .map(|i| {
+            let hit = &candidates[i];
+            let (bit_depth, sample_rate) = client.parse_quality(&hit.quality);
+            CatalogSource {
+                service_id: 0,
+                service_name: "tidal".to_string(),
+                service_track_id: hit.track_id.clone(),
+                bit_depth,
+                sample_rate,
+                quality_score: None,
+                borrowed: false,
+            }
+        })
+        .collect())
 }
 
-async fn s197_search_qobuz_by_isrc(
+async fn search_qobuz_catalog(
     db: &crate::DbPool,
-    isrc: &str,
+    query: CatalogQuery<'_>,
     expected: &crate::download::identity::IdentityCandidate,
-) -> Result<Option<(String, Option<i32>, Option<i32>, i32)>, String> {
+) -> Result<Vec<CatalogSource>, String> {
     // Client acquisition copied verbatim from import_qobuz_library / sync paths:
     // load_service_credentials → app_id/secret (env fallback) → shared S186 token
     // resolver → QobuzClient::new_with_token.
@@ -2080,151 +2016,207 @@ async fn s197_search_qobuz_by_isrc(
     let user_auth_token = resolve_qobuz_user_auth_token(db, account_id, &creds).await?;
     let client = crate::services::QobuzClient::new_with_token(app_id, app_secret, user_auth_token);
 
-    let candidates = client.search_isrc_candidates(isrc, 10).await?;
-    let candidate_identities: Vec<crate::download::identity::IdentityCandidate> = candidates
+    let candidates = match query {
+        CatalogQuery::Isrc(isrc) => client.search_isrc_candidates(isrc, 10).await?,
+        CatalogQuery::Metadata => {
+            client
+                .search_track(&catalog_search_text(expected), CATALOG_TEXT_SEARCH_LIMIT)
+                .await?
+        }
+    };
+    let identities = candidates
         .iter()
         .map(|hit| {
+            let title = match query {
+                CatalogQuery::Isrc(_) => hit.title.clone(),
+                CatalogQuery::Metadata => title_with_version(&hit.title, hit.version.as_deref()),
+            };
             crate::download::identity::IdentityCandidate::new(
-                hit.title.clone(),
+                title,
                 hit.artist.clone(),
                 hit.duration_ms,
             )
+            .with_release(hit.album.clone(), None)
         })
         .collect();
 
-    match s197_pick_identity_hit(expected, &candidate_identities) {
-        Some(idx) => {
-            let hit = &candidates[idx];
+    let ranked = rank_catalog_hits(query, expected, identities);
+    if ranked.is_empty() && !candidates.is_empty() {
+        tracing::warn!(
+            "[S197] Qobuz returned {} catalogue hit(s) but none is '{}' ({} ms); not locking a provably wrong source",
+            candidates.len(),
+            expected.title,
+            expected.duration_ms
+        );
+    }
+    Ok(ranked
+        .into_iter()
+        .map(|i| {
+            let hit = &candidates[i];
             let (bit_depth, sample_rate, quality_score) =
                 s197_qobuz_quality_fields(hit.bit_depth, hit.sample_rate);
-            tracing::info!(
-                "[S197] Qobuz ISRC hit for {}: track {} ('{}', {} ms, score {})",
-                isrc,
-                hit.track_id,
-                hit.title,
-                hit.duration_ms,
-                quality_score
-            );
-            Ok(Some((
-                hit.track_id.clone(),
+            CatalogSource {
+                service_id: 0,
+                service_name: "qobuz".to_string(),
+                service_track_id: hit.track_id.clone(),
                 bit_depth,
                 sample_rate,
-                quality_score,
-            )))
-        }
-        None if !candidates.is_empty() => {
-            tracing::warn!(
-                "[S197] Qobuz ISRC {} returned {} catalogue hit(s) but every one contradicts '{}' ({} ms); not locking a provably wrong source",
-                isrc,
-                candidates.len(),
-                expected.title,
-                expected.duration_ms
-            );
-            Ok(None)
-        }
-        None => Ok(None),
-    }
+                quality_score: Some(quality_score),
+                borrowed: false,
+            }
+        })
+        .collect())
 }
 
-/// S197 core: search Tidal then Qobuz for the given ISRC using each provider's
-/// standard client-acquisition pattern, persist the first hit into
-/// `track_sources` with the exact INSERT shape of its import path, and report
-/// which provider produced it. Missing sessions skip silently; search failures
-/// log a warning and fall through to the next provider; no hit returns None and
-/// the caller keeps the previous default behavior.
+/// S197 core (#739): find a downloadable source for a track that has none.
 ///
-/// Punto 3: además del preflight, la usa el worker antes de dar por perdido un
-/// ítem con `NoDownloadableSource` (resolución viva verificada cuando el
-/// resolver, que solo lee `track_sources`, no encuentra fuente local).
+/// Providers are tried in the configured download priority. Each one is asked
+/// by ISRC first and then by text; either way the hit passes the identity gate
+/// (see `download::identity`). A hit nobody owns is persisted into
+/// `track_sources` with the shape of the import paths; a hit that is already
+/// another library track's source is returned as `borrowed` and left where it
+/// is. Missing sessions skip silently; search failures log a warning and fall
+/// through to the next provider.
 ///
-/// `expected` carries the canonical track's identity: when a provider returns
-/// several catalogue hits under one ISRC, only a hit that does not contradict
-/// that identity may be locked (see `download::identity`).
-pub(crate) async fn s197_insert_live_isrc_source(
+/// Used by the preflight and, before giving a queue item up, by the worker.
+/// `only_service` limits the search to a provider the caller asked for.
+pub(crate) async fn resolve_catalog_source(
     db: &crate::DbPool,
     track_id: i64,
-    isrc: &str,
+    isrc: Option<&str>,
     expected: &crate::download::identity::IdentityCandidate,
-) -> Option<String> {
-    // --- Provider order fixed by spec: Tidal first, then Qobuz ---
-    if let Some(tidal_service_id) = s197_service_downloadable_id(db, "tidal").await {
-        match s197_search_tidal_by_isrc(db, isrc, expected).await {
-            Ok(Some((service_track_id, bit_depth, sample_rate))) => {
-                // INSERT pattern copied from services/tidal.rs import paths.
-                let res = sqlx::query(
-                    "INSERT OR REPLACE INTO track_sources (track_id, service_id, service_track_id, format, bit_depth, sample_rate, available) VALUES (?, ?, ?, 'FLAC', ?, ?, 1)",
-                )
-                .bind(track_id)
-                .bind(tidal_service_id)
-                .bind(&service_track_id)
-                .bind(bit_depth)
-                .bind(sample_rate)
-                .execute(db)
-                .await;
-                match res {
-                    Ok(_) => return Some("tidal".to_string()),
-                    Err(e) => tracing::warn!(
-                        "[S197] Failed to persist Tidal source for track {}: {}",
-                        track_id,
-                        e
-                    ),
-                }
-            }
-            Ok(None) => tracing::info!("[S197] Tidal returned no exact ISRC match for {}", isrc),
-            Err(e) => {
-                if s197_is_missing_session_error(&e) {
-                    tracing::debug!("[S197] Tidal skipped (no active session): {}", e);
-                } else {
-                    tracing::warn!("[S197] Tidal live ISRC search failed: {}", e);
-                }
-            }
-        }
-    } else {
-        tracing::debug!("[S197] Tidal skipped (service not present/downloadable)");
+    only_service: Option<&str>,
+) -> Option<CatalogSource> {
+    let isrc = isrc.map(str::trim).filter(|s| !s.is_empty());
+    let text_searchable = !expected.title.trim().is_empty()
+        && !expected.artist.trim().is_empty()
+        && expected.duration_ms > 0;
+    let queries: Vec<CatalogQuery<'_>> = isrc
+        .map(CatalogQuery::Isrc)
+        .into_iter()
+        .chain(text_searchable.then_some(CatalogQuery::Metadata))
+        .collect();
+    if queries.is_empty() {
+        return None;
     }
 
-    if let Some(qobuz_service_id) = s197_service_downloadable_id(db, "qobuz").await {
-        match s197_search_qobuz_by_isrc(db, isrc, expected).await {
-            Ok(Some((service_track_id, bit_depth, sample_rate, quality_score))) => {
-                // INSERT pattern copied from services/qobuz.rs import paths.
-                let res = sqlx::query(
-                    r#"
-                    INSERT OR REPLACE INTO track_sources
-                    (track_id, service_id, service_track_id, format, bit_depth, sample_rate, quality_score, available)
-                    VALUES (?, ?, ?, 'FLAC', ?, ?, ?, 1)
-                    "#,
-                )
-                .bind(track_id)
-                .bind(qobuz_service_id)
-                .bind(&service_track_id)
-                .bind(bit_depth)
-                .bind(sample_rate)
-                .bind(quality_score)
-                .execute(db)
-                .await;
-                match res {
-                    Ok(_) => return Some("qobuz".to_string()),
+    for (service_name, service_id) in catalog_services_by_priority(db).await {
+        if only_service.is_some_and(|only| !only.eq_ignore_ascii_case(&service_name)) {
+            continue;
+        }
+        for query in &queries {
+            let hits = match service_name.as_str() {
+                "qobuz" => search_qobuz_catalog(db, *query, expected).await,
+                _ => search_tidal_catalog(db, *query, expected).await,
+            };
+            let hits = match hits {
+                Ok(hits) => hits,
+                Err(e) if s197_is_missing_session_error(&e) => {
+                    tracing::debug!("[S197] {} skipped (no active session): {}", service_name, e);
+                    break;
+                }
+                Err(e) => {
+                    tracing::warn!("[S197] {} catalogue search failed: {}", service_name, e);
+                    continue;
+                }
+            };
+            for mut hit in hits {
+                hit.service_id = service_id;
+                match claim_catalog_source(db, track_id, &mut hit).await {
+                    Ok(true) => {
+                        tracing::info!(
+                            track_id,
+                            service = %hit.service_name,
+                            service_track_id = %hit.service_track_id,
+                            borrowed = hit.borrowed,
+                            "[S197] Catalogue source resolved"
+                        );
+                        return Some(hit);
+                    }
+                    Ok(false) => {}
                     Err(e) => tracing::warn!(
-                        "[S197] Failed to persist Qobuz source for track {}: {}",
+                        "[S197] Failed to persist {} source for track {}: {}",
+                        hit.service_name,
                         track_id,
                         e
                     ),
                 }
             }
-            Ok(None) => tracing::info!("[S197] Qobuz returned no exact ISRC match for {}", isrc),
-            Err(e) => {
-                if s197_is_missing_session_error(&e) {
-                    tracing::debug!("[S197] Qobuz skipped (no active session): {}", e);
-                } else {
-                    tracing::warn!("[S197] Qobuz live ISRC search failed: {}", e);
-                }
-            }
         }
-    } else {
-        tracing::debug!("[S197] Qobuz skipped (service not present/downloadable)");
     }
 
     None
+}
+
+/// Downloadable catalogues that can be searched, in the configured priority.
+async fn catalog_services_by_priority(db: &crate::DbPool) -> Vec<(String, i64)> {
+    sqlx::query_as(
+        r#"
+        SELECT LOWER(s.name), s.id
+        FROM services s
+        WHERE LOWER(s.name) IN ('qobuz', 'tidal') AND COALESCE(s.supports_download, 0) = 1
+        ORDER BY COALESCE(
+                     (SELECT sp.priority FROM service_preferences sp WHERE sp.service_name = s.name),
+                     CASE LOWER(s.name) WHEN 'qobuz' THEN 1 ELSE 2 END),
+                 s.id
+        "#,
+    )
+    .fetch_all(db)
+    .await
+    .unwrap_or_else(|e| {
+        tracing::warn!("[S197] Failed to read download services: {}", e);
+        Vec::new()
+    })
+}
+
+/// Records `hit` for `track_id`. `track_sources` holds one track per provider
+/// item, so an item another track already has is never moved (that would take
+/// the source away from it): it is borrowed when both are the same recording.
+async fn claim_catalog_source(
+    db: &crate::DbPool,
+    track_id: i64,
+    hit: &mut CatalogSource,
+) -> Result<bool, sqlx::Error> {
+    let owner: Option<i64> = sqlx::query_scalar(
+        "SELECT track_id FROM track_sources WHERE service_id = ? AND service_track_id = ?",
+    )
+    .bind(hit.service_id)
+    .bind(&hit.service_track_id)
+    .fetch_optional(db)
+    .await?;
+
+    if let Some(owner) = owner.filter(|owner| *owner != track_id) {
+        hit.borrowed =
+            crate::download::resolver::same_library_recording(db, track_id, owner).await?;
+        return Ok(hit.borrowed);
+    }
+
+    sqlx::query(
+        r#"
+        INSERT INTO track_sources
+            (track_id, service_id, service_track_id, format, bit_depth, sample_rate, quality_score, available)
+        VALUES (?, ?, ?, 'FLAC', ?, ?, ?, 1)
+        ON CONFLICT(track_id, service_id) DO UPDATE SET
+            service_track_id = excluded.service_track_id,
+            format = excluded.format,
+            bit_depth = excluded.bit_depth,
+            sample_rate = excluded.sample_rate,
+            quality_score = excluded.quality_score,
+            available = 1,
+            availability_status = 'unknown_unchecked',
+            availability_reason = NULL,
+            last_checked = CURRENT_TIMESTAMP
+        "#,
+    )
+    .bind(track_id)
+    .bind(hit.service_id)
+    .bind(&hit.service_track_id)
+    .bind(hit.bit_depth)
+    .bind(hit.sample_rate)
+    .bind(hit.quality_score)
+    .execute(db)
+    .await?;
+    Ok(true)
 }
 
 /// Preflight evaluation for a batch of track IDs (dry-run without downloading audio)
@@ -2302,183 +2294,6 @@ pub async fn preflight_download_batch(
         tracks: tracks_result,
         estimated_size_mb: est_mb,
     })
-}
-
-/// Enqueue ONLY eligible tracks evaluated by preflight (ReadyExactSource and ReadyFallbackExactIdentity)
-#[tauri::command]
-pub async fn enqueue_eligible_batch(
-    track_ids: Vec<i64>,
-    priority: Option<i64>,
-    quality_preference: Option<String>,
-    service_name: Option<String>,
-    strict_quality: Option<bool>,
-    allow_fallback: Option<bool>,
-    smart_studio_origin: Option<bool>,
-    job_kind: Option<String>,
-    state: State<'_, AppState>,
-) -> Result<BatchEnqueueResult, String> {
-    let resolved_kind = job_kind
-        .map(|kind| kind.to_lowercase())
-        .filter(|kind| matches!(kind.as_str(), "album" | "artist" | "playlist" | "selection"))
-        .unwrap_or_else(|| "selection".to_string());
-    let job_request = crate::download::jobs::DownloadJobRequest {
-        kind: resolved_kind,
-        source_service: service_name.clone(),
-        quality_preference: quality_preference.clone(),
-        allow_fallback,
-        filter: crate::download::jobs::DownloadJobFilter {
-            track_ids: Some(track_ids.clone()),
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    let job_id = crate::download::jobs::create_job(&state.db, &job_request)
-        .await
-        .map_err(|e| e.to_string())?;
-
-    let preflight = match preflight_download_batch(
-        track_ids.clone(),
-        service_name.clone(),
-        quality_preference.clone(),
-        strict_quality,
-        allow_fallback,
-        state.clone(),
-    )
-    .await
-    {
-        Ok(preflight) => preflight,
-        Err(error) => {
-            if let Err(warn) =
-                crate::download::jobs::mark_job_failed(&state.db, job_id, &error).await
-            {
-                tracing::warn!(
-                    "[enqueue_eligible_batch] could not mark job {} failed: {}",
-                    job_id,
-                    warn
-                );
-            }
-            return Err(error);
-        }
-    };
-
-    let mut added = 0i64;
-    let mut deduplicated = 0i64;
-    let mut skipped = 0i64;
-
-    for track_res in &preflight.tracks {
-        if !track_res.is_eligible {
-            if track_res.status == DownloadPreflightStatus::AlreadyQueued
-                || track_res.status == DownloadPreflightStatus::AlreadyDownloaded
-            {
-                deduplicated += 1;
-            } else {
-                skipped += 1;
-            }
-            continue;
-        }
-
-        // Add to queue with resolved source identity and metadata
-        let add_res = perform_add_to_queue(
-            &state.db,
-            track_res.track_id,
-            priority,
-            track_res
-                .resolved_quality
-                .clone()
-                .or_else(|| quality_preference.clone()),
-            None,
-            track_res.resolved_service_id,
-            track_res.resolved_service_name.clone(),
-            None,
-            track_res.resolved_service_track_id.clone(),
-            None,
-            Some(track_res.title.clone()),
-            track_res.artist.clone(),
-            track_res.album.clone(),
-            None,
-            smart_studio_origin,
-            allow_fallback,
-            None,
-            Some(job_id),
-        )
-        .await;
-
-        match add_res {
-            Ok(_) => added += 1,
-            Err(e) => {
-                tracing::warn!(
-                    "Failed to enqueue eligible track {}: {}",
-                    track_res.track_id,
-                    e
-                );
-                skipped += 1;
-            }
-        }
-    }
-
-    let requested = track_ids.len() as i64;
-    sqlx::query(
-        "UPDATE download_jobs SET requested_count = ?, estimated_count = ?, skipped_count = ?, \
-         updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-    )
-    .bind(requested)
-    .bind(0_i64)
-    .bind(skipped + deduplicated)
-    .bind(job_id)
-    .execute(&state.db)
-    .await
-    .map_err(|e| e.to_string())?;
-
-    if added > 0 {
-        state.worker_state.notify_available();
-    }
-
-    Ok(BatchEnqueueResult {
-        submitted: track_ids.len() as i64,
-        added,
-        enqueued: added,
-        deduplicated,
-        skipped,
-        summary: preflight.summary,
-        tracks: preflight.tracks,
-        job_id,
-    })
-}
-
-/// Add multiple tracks to the queue at once using safe preflight evaluation (enqueuing only eligible tracks)
-#[tauri::command]
-pub async fn add_batch_to_queue(
-    track_ids: Vec<i64>,
-    priority: Option<i64>,
-    quality_preference: Option<String>,
-    service_name: Option<String>,
-    smart_studio_origin: Option<bool>,
-    allow_fallback: Option<bool>,
-    job_kind: Option<String>,
-    state: State<'_, AppState>,
-) -> Result<serde_json::Value, String> {
-    let result = enqueue_eligible_batch(
-        track_ids,
-        priority,
-        quality_preference,
-        service_name,
-        None, // strict_quality defaults to false in legacy add_batch_to_queue
-        allow_fallback,
-        smart_studio_origin,
-        job_kind,
-        state,
-    )
-    .await?;
-
-    Ok(serde_json::json!({
-        "submitted": result.submitted,
-        "added": result.added,
-        "enqueued": result.enqueued,
-        "deduplicated": result.deduplicated,
-        "skipped": result.skipped,
-        "summary": result.summary,
-        "job_id": result.job_id,
-    }))
 }
 
 /// Get the full download queue with track info and source identity
@@ -3189,18 +3004,6 @@ pub async fn perform_force_redownload_tracks(
     .map_err(|e| e.to_string())?;
 
     Ok(job_id)
-}
-
-/// Force re-download of tracks (clears finished queue entries, then re-queues;
-/// conserva la fila y el fichero locales hasta la promoción)
-#[tauri::command]
-pub async fn force_redownload_tracks(
-    state: State<'_, AppState>,
-    track_ids: Vec<i64>,
-    priority: Option<i64>,
-    quality_preference: Option<String>,
-) -> Result<i64, String> {
-    perform_force_redownload_tracks(&state, track_ids, priority, quality_preference).await
 }
 
 /// Perform clear download history records (clears completed/failed queue entries, preserving downloads ledger)

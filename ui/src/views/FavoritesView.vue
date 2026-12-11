@@ -23,10 +23,10 @@ import { downloadQualityLabelForCaps, getGlobalMaxQuality } from '@/api/settings
 import { useEventBus, TauriEvents } from '@/composables/useEventBus'
 import type { Service } from '@/api/types'
 import {
-  createDownloadJob,
   estimateDownloadJob,
   type DownloadJobRequest,
 } from '@/api/downloadJobs'
+import { enqueueDownloads } from '@/api/downloadEnqueue'
 
 import type { PlayerTrack } from '@/composables/usePlayer'
 import { usePlayer } from '@/composables/usePlayer'
@@ -251,7 +251,7 @@ async function downloadAlbum(album: FavoriteAlbumItem): Promise<void> {
       )
       return
     }
-    const created = await createDownloadJob(request)
+    const created = await enqueueDownloads({ target: 'job', request })
     trackDownloadJob(created.jobId, label)
     toast.success(
       'Download job created',

@@ -18,7 +18,9 @@
 //! catalog duration (padded compilations), never in both at once for the same
 //! recording.
 
-use syncify_core_domain::metadata::{artist_matches, title_matches};
+use syncify_core_domain::metadata::{
+    artist_matches, clean_title_and_extract_featured, title_matches,
+};
 
 /// Max |expected − candidate| duration delta (ms) that still counts as a
 /// plausible same-recording duration. Mirrors the ±10 s rule already used by
@@ -171,6 +173,83 @@ pub fn pick_identity_candidate_for(
         }
     }
     best.map(|(idx, _)| idx)
+}
+
+/// Duration tolerance for a metadata-only match (owner rule, 2026-12-01: a
+/// bigger difference is another recording, whatever the title says).
+pub const METADATA_MATCH_DURATION_TOLERANCE_MS: i64 = 5_000;
+
+/// Strict gate for a hit found by text search, with no ISRC to anchor it
+/// (#739). [`identity_conflicts`] is lenient on purpose (it needs both axes to
+/// disagree), which is only safe when the identifier already matches. Here
+/// every axis must agree: same title once neutral release qualifiers are
+/// dropped, same artist, and both durations known and within 5 s. Anything
+/// that names another take ("Live", "Acoustic", "Remix"…) stays in the title
+/// and therefore does not match.
+pub fn same_recording_by_metadata(
+    expected: &IdentityCandidate,
+    candidate: &IdentityCandidate,
+) -> bool {
+    let title = comparable_title(&expected.title);
+    !title.is_empty()
+        && title == comparable_title(&candidate.title)
+        && artist_matches(&expected.artist, &candidate.artist)
+        && expected.duration_ms > 0
+        && candidate.duration_ms > 0
+        && (expected.duration_ms - candidate.duration_ms).abs()
+            <= METADATA_MATCH_DURATION_TOLERANCE_MS
+}
+
+/// Title reduced to what names the take: no featured credits, no "Remaster" /
+/// "Album Version" qualifiers, no punctuation or case.
+fn comparable_title(title: &str) -> String {
+    let (base, _) = clean_title_and_extract_featured(title);
+    let mut kept = String::new();
+    let mut segment = String::new();
+    let flush = |segment: &mut String, kept: &mut String| {
+        if !is_neutral_qualifier(segment) {
+            kept.push(' ');
+            kept.push_str(segment);
+        }
+        segment.clear();
+    };
+    // Qualifiers arrive as "(…)", "[…]" or " - …".
+    for c in base.replace(" - ", "(").chars() {
+        if matches!(c, '(' | ')' | '[' | ']') {
+            flush(&mut segment, &mut kept);
+        } else {
+            segment.push(c);
+        }
+    }
+    flush(&mut segment, &mut kept);
+    kept.to_lowercase()
+        .replace('&', " and ")
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn is_neutral_qualifier(segment: &str) -> bool {
+    let words: Vec<String> = segment
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_string)
+        .collect();
+    !words.is_empty()
+        && words.iter().all(|word| {
+            matches!(
+                word.as_str(),
+                "remaster" | "remastered" | "album" | "version" | "explicit" | "original"
+            ) || word.parse::<u16>().is_ok_and(|year| year >= 1900)
+        })
+        && words.iter().any(|word| {
+            matches!(
+                word.as_str(),
+                "remaster" | "remastered" | "version" | "explicit"
+            )
+        })
 }
 
 #[cfg(test)]
@@ -369,5 +448,30 @@ mod tests {
             pick_identity_candidate_for(&expected, &[compilation, reissue]),
             Some(1)
         );
+    }
+
+    /// #739: a text-search hit has no ISRC behind it, so every axis must agree.
+    #[test]
+    fn metadata_only_match_needs_title_artist_and_duration() {
+        let expected = IdentityCandidate::new("Ice In My OJ", "Hayley Williams", 131_536);
+        let hit = |title: &str, artist: &str, ms: i64| IdentityCandidate::new(title, artist, ms);
+
+        for ok in [
+            hit("Ice in My OJ", "Hayley Williams", 131_000),
+            hit("Ice In My OJ (2025 Remaster)", "Hayley Williams", 131_000),
+            hit("Ice In My OJ - Album Version", "Hayley Williams", 133_000),
+        ] {
+            assert!(same_recording_by_metadata(&expected, &ok), "{ok:?}");
+        }
+        for wrong in [
+            hit("Ice In My OJ (Live)", "Hayley Williams", 131_000),
+            hit("Ice In My OJ - Acoustic", "Hayley Williams", 131_000),
+            hit("Ice", "Hayley Williams", 131_000),
+            hit("Ice In My OJ", "Another Band", 131_000),
+            hit("Ice In My OJ", "Hayley Williams", 139_000),
+            hit("Ice In My OJ", "Hayley Williams", 0),
+        ] {
+            assert!(!same_recording_by_metadata(&expected, &wrong), "{wrong:?}");
+        }
     }
 }

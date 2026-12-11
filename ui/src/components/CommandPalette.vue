@@ -206,7 +206,8 @@
 <script setup lang="ts">
 import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
-import { searchTracks, getFavoriteTracks, queueDownloads, exportLibrary } from '@/api/library'
+import { searchTracks, getFavoriteTracks, exportLibrary } from '@/api/library'
+import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
 import { syncService } from '@/api/accounts'
 import { clearQueue, retryAllFailed } from '@/api/queue'
 import { fetchMissingLyrics } from '@/api/lyrics'
@@ -542,7 +543,7 @@ const FAVORITES_PAGE_SIZE = 200
 async function collectFavoriteTrackIds(): Promise<number[]> {
   const ids: number[] = []
   let offset = 0
-  // getFavoriteTracks paginates: queue_downloads needs the ids at once,
+  // getFavoriteTracks paginates: the enqueue needs the ids at once,
   // so the whole list is walked before enqueuing anything.
   for (;;) {
     const page = await getFavoriteTracks(offset, FAVORITES_PAGE_SIZE)
@@ -564,8 +565,10 @@ async function runAction(action: any) {
           toast.info('No favorites to download', 'Mark tracks as favorite first.')
           return
         }
-        await queueDownloads(ids)
-        toast.success('Favorites queued', `${ids.length} track(s) added to the download queue.`)
+        const res = await enqueueDownloads({ target: 'tracks', trackIds: ids, priority: 50, allowFallback: true })
+        const refusal = enqueueRefusal(res)
+        if (refusal) toast.info('Nothing queued', refusal)
+        else toast.success('Favorites queued', `${res.enqueued} track(s) added to the download queue.`)
         return
       }
       case 2: {

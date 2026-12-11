@@ -13,7 +13,6 @@ import type {
     WorkerStatus,
     DownloadItem,
     PreflightBatchResponse,
-    BatchEnqueueResult,
     TrackPreflightResult,
     PreflightSummaryCounts,
     DownloadPreflightStatus,
@@ -21,7 +20,6 @@ import type {
 
 export type {
     PreflightBatchResponse,
-    BatchEnqueueResult,
     TrackPreflightResult,
     PreflightSummaryCounts,
     DownloadPreflightStatus,
@@ -50,118 +48,6 @@ const QUALITY_MAP: Record<string, string> = {
 function normalizeQuality(q?: string | null): string | undefined {
     if (!q) return undefined;
     return QUALITY_MAP[q] || QUALITY_MAP[q.toUpperCase()] || 'hires';
-}
-
-/**
- * Add a track to the download queue with source identity locking;
- * returns the id of the download job that encloses the enqueue.
- */
-export async function addToQueue(params: {
-    trackId: number;
-    priority?: number;
-    qualityPreference?: string;
-    serviceId?: number;
-    serviceName?: string;
-    serviceTrackId?: string;
-    serviceAlbumId?: string;
-    targetTitle?: string;
-    targetArtist?: string;
-    targetAlbum?: string;
-    targetIsrc?: string;
-    smartStudioOrigin?: boolean;
-    allowFallback?: boolean;
-    // Legacy compatibility fields
-    service?: string;
-    quality?: string;
-}): Promise<number> {
-    const queued = await invokeCommand<unknown>('add_to_queue', {
-        trackId: params.trackId,
-        priority: params.priority,
-        qualityPreference: normalizeQuality(params.qualityPreference || params.quality),
-        serviceId: params.serviceId,
-        serviceName: params.serviceName || params.service || undefined,
-        serviceTrackId: params.serviceTrackId || undefined,
-        serviceAlbumId: params.serviceAlbumId || undefined,
-        targetTitle: params.targetTitle || undefined,
-        targetArtist: params.targetArtist || undefined,
-        targetAlbum: params.targetAlbum || undefined,
-        targetIsrc: params.targetIsrc || undefined,
-        smartStudioOrigin: params.smartStudioOrigin,
-        allowFallback: params.allowFallback ?? true,
-    });
-    // L13 (#110): la fila pasa a «queued» hasta que el evento terminal avise.
-    invalidateLibraryPages('download');
-    return typeof queued === 'number' ? queued : 0;
-}
-
-/**
- * Force redownload tracks (clears from downloads and queue, then re-queues)
- */
-export async function forceRedownloadTracks(
-    trackIds: number[],
-    priority?: number,
-    qualityPreference?: string
-): Promise<number> {
-    const queued = await invokeCommand<unknown>('force_redownload_tracks', {
-        trackIds,
-        priority,
-        qualityPreference: qualityPreference ? normalizeQuality(qualityPreference) : undefined,
-    });
-    // L14 (#109): la pista pasa a «queued» y su Download desaparece; la
-    // caché de páginas de la biblioteca deja de servir la fila anterior.
-    invalidateLibraryPages('download');
-    return typeof queued === 'number' ? queued : 0;
-}
-
-/**
- * Enqueue a track for download (canonical command)
- */
-export async function enqueueDownload(params: {
-    trackId: number;
-    priority?: number;
-    qualityPreference?: string;
-    quality?: string;
-    serviceId?: number;
-    serviceName?: string;
-    service?: string;
-    serviceTrackId?: string;
-    serviceAlbumId?: string;
-    targetTitle?: string;
-    targetArtist?: string;
-    targetAlbum?: string;
-    targetIsrc?: string;
-    smartStudioOrigin?: boolean;
-    allowFallback?: boolean;
-    outputDir?: string | null;
-} | number, legacyPriority?: number, legacyQuality?: string): Promise<number> {
-    if (typeof params === 'number') {
-        const legacyQueued = await invokeCommand<unknown>('enqueue_download', {
-            trackId: params,
-            priority: legacyPriority,
-            qualityPreference: normalizeQuality(legacyQuality),
-            allowFallback: true,
-        });
-        return typeof legacyQueued === 'number' ? legacyQueued : 0;
-    }
-    const queued = await invokeCommand<unknown>('enqueue_download', {
-        trackId: params.trackId,
-        priority: params.priority,
-        qualityPreference: normalizeQuality(params.qualityPreference || params.quality),
-        quality: normalizeQuality(params.quality || params.qualityPreference),
-        serviceId: params.serviceId,
-        serviceName: params.serviceName || params.service,
-        service: params.service || params.serviceName,
-        serviceTrackId: params.serviceTrackId,
-        serviceAlbumId: params.serviceAlbumId,
-        targetTitle: params.targetTitle,
-        targetArtist: params.targetArtist,
-        targetAlbum: params.targetAlbum,
-        targetIsrc: params.targetIsrc,
-        smartStudioOrigin: params.smartStudioOrigin,
-        allowFallback: params.allowFallback ?? true,
-        outputDir: params.outputDir,
-    });
-    return typeof queued === 'number' ? queued : 0;
 }
 
 function normalizePreflightSummary(raw: unknown): PreflightSummaryCounts {
@@ -205,81 +91,6 @@ export async function preflightDownloadBatch(params: {
         summary: normalizePreflightSummary(pick(raw, ['summary'])),
         tracks: pickArray<TrackPreflightResult>(raw, ['tracks']),
         estimated_size_mb: pickNumber(raw, ['estimated_size_mb', 'estimatedSizeMb']),
-    };
-}
-
-/**
- * Enqueue ONLY eligible tracks evaluated by preflight (ReadyExactSource and ReadyFallbackExactIdentity)
- */
-export async function enqueueEligibleBatch(params: {
-    trackIds: number[];
-    priority?: number;
-    qualityPreference?: string;
-    serviceName?: string;
-    strictQuality?: boolean;
-    allowFallback?: boolean;
-    smartStudioOrigin?: boolean;
-    // Legacy compatibility fields
-    service?: string;
-    quality?: string;
-}): Promise<BatchEnqueueResult> {
-    const raw = await invokeCommand<unknown>('enqueue_eligible_batch', {
-        trackIds: params.trackIds,
-        priority: params.priority,
-        qualityPreference: normalizeQuality(params.qualityPreference || params.quality),
-        serviceName: params.serviceName || params.service || undefined,
-        strictQuality: params.strictQuality ?? false,
-        allowFallback: params.allowFallback ?? true,
-        smartStudioOrigin: params.smartStudioOrigin,
-    });
-    invalidateLibraryPages('download');
-    return {
-        submitted: pickNumber(raw, ['submitted']),
-        added: pickNumber(raw, ['added']),
-        enqueued: pickNumber(raw, ['enqueued']),
-        deduplicated: pickNumber(raw, ['deduplicated']),
-        skipped: pickNumber(raw, ['skipped']),
-        summary: normalizePreflightSummary(pick(raw, ['summary'])),
-        tracks: pickArray<TrackPreflightResult>(raw, ['tracks']),
-    };
-}
-
-/**
- * Add multiple tracks to the download queue using safe preflight
- */
-export async function addBatchToQueue(params: {
-    trackIds: number[];
-    serviceName?: string;
-    qualityPreference?: string;
-    priority?: number;
-    smartStudioOrigin?: boolean;
-    allowFallback?: boolean;
-    /** Semántica del job que agrupa el lote (álbum, artista, playlist o selección). */
-    jobKind?: 'selection' | 'album' | 'artist' | 'playlist';
-    // Legacy compatibility fields
-    service?: string;
-    quality?: string;
-}): Promise<{ added: number; skipped: number; summary?: PreflightSummaryCounts; submitted?: number; enqueued?: number; deduplicated?: number; jobId?: number }> {
-    const raw = await invokeCommand<unknown>('add_batch_to_queue', {
-        trackIds: params.trackIds,
-        priority: params.priority,
-        qualityPreference: normalizeQuality(params.qualityPreference || params.quality),
-        serviceName: params.serviceName || params.service || undefined,
-        smartStudioOrigin: params.smartStudioOrigin,
-        allowFallback: params.allowFallback ?? true,
-        jobKind: params.jobKind,
-    });
-    invalidateLibraryPages('download');
-    const summary = pick(raw, ['summary']);
-    return {
-        added: pickNumber(raw, ['added']),
-        skipped: pickNumber(raw, ['skipped']),
-        summary: asRecord(summary) ? normalizePreflightSummary(summary) : undefined,
-        // S201: passthrough as-is from the engine (enqueue_eligible_batch).
-        submitted: optionalNumber(pick(raw, ['submitted'])),
-        enqueued: optionalNumber(pick(raw, ['enqueued'])),
-        deduplicated: optionalNumber(pick(raw, ['deduplicated'])),
-        jobId: optionalNumber(pick(raw, ['job_id', 'jobId'])),
     };
 }
 
@@ -501,23 +312,6 @@ export async function resumeWorker(): Promise<void> {
  */
 export async function pauseWorker(): Promise<void> {
     return invokeCommand<void>('pause_worker');
-}
-
-/**
- * Download a single track directly from Tidal with full pipeline
- */
-export async function downloadTidalSingleTrack(params: {
-    trackIdOrQuery: string;
-    quality?: string;
-    outputDir?: string;
-    allowFallback?: boolean;
-}): Promise<import('./types').TidalSingleTrackResponse> {
-    return invokeCommand<import('./types').TidalSingleTrackResponse>('download_tidal_single_track', {
-        trackIdOrQuery: params.trackIdOrQuery,
-        quality: params.quality,
-        outputDir: params.outputDir,
-        allowFallback: params.allowFallback,
-    });
 }
 
 // ==============================================
@@ -821,8 +615,6 @@ export function classifyFailureReason(errorMessage?: string | null, lastError?: 
 
 // Export as namespace
 export const queueApi = {
-    addToQueue,
-    addBatchToQueue,
     getQueue,
     getQueueStats,
     getDownloadQueue,
@@ -845,8 +637,6 @@ export const queueApi = {
     resumeWorker,
     pauseWorker,
     setMaxConcurrent,
-    downloadTidalSingleTrack,
-    forceRedownloadTracks,
     classifyFailureReason,
 };
 

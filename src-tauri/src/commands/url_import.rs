@@ -403,8 +403,8 @@ pub async fn perform_import_from_url_with_quality(
     })
 }
 
-/// Parse a streaming service URL and enqueue it into download_queue (Tauri command)
-#[tauri::command]
+/// Parse a streaming service URL and enqueue it into download_queue (reached
+/// through `enqueue_downloads`).
 pub async fn import_from_url(url: String, state: State<'_, AppState>) -> Result<ParsedUrl, String> {
     tracing::debug!("import_from_url called");
     let res = perform_import_from_url(&state.db, None, &url).await?;

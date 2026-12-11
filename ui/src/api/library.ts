@@ -6,6 +6,7 @@
 
 import { invokeCommand } from './tauri';
 import { invalidateLibraryPages } from '@/composables/libraryCacheInvalidation';
+import { enqueueDownloads } from './downloadEnqueue';
 import { asArray, asNumber, asString, asBoolean, asRecord, pick, pickArray, pickNumber, optionalNumber, optionalString } from './normalize';
 import type { LibraryTrack, LibraryPage, LibraryStats, Playlist, SearchResult, AlbumDetail, ArtistDetail, TopArtist, TopGenre, QualityBucket, TrackSourceAvailability, TrackPreflightResult } from './types';
 import type {
@@ -339,12 +340,21 @@ export async function runLibraryAction(
     expectedTotal?: number | null,
     expectedEligible?: number | null
 ): Promise<LibraryActionSummary> {
-    const summary = await invokeCommand<LibraryActionSummary>('run_library_action', {
-        selection,
-        action,
-        expectedTotal: expectedTotal ?? null,
-        expectedEligible: expectedEligible ?? null,
-    });
+    // #741: descargar va por el único camino de la cola.
+    const summary = action.action === 'queue_download'
+        ? await enqueueDownloads({
+            target: 'selection',
+            selection,
+            action,
+            previewedTotal: expectedTotal ?? null,
+            previewedEligible: expectedEligible ?? null,
+        })
+        : await invokeCommand<LibraryActionSummary>('run_library_action', {
+            selection,
+            action,
+            expectedTotal: expectedTotal ?? null,
+            expectedEligible: expectedEligible ?? null,
+        });
     // L13 (#110): el lote puede cambiar favoritos, playlists o descargas.
     invalidateLibraryPages('library-action');
     return summary;
@@ -509,13 +519,6 @@ export async function createPlaylist(
     const id = await invokeCommand<unknown>('create_playlist', { accountId, name, description });
     invalidateLibraryPages('playlist');
     return typeof id === 'number' ? id : 0;
-}
-
-/**
- * Queue tracks for download
- */
-export async function queueDownloads(trackIds: number[]): Promise<number> {
-    return invokeCommand<number>('queue_downloads', { trackIds });
 }
 
 // ==============================================
@@ -1273,40 +1276,6 @@ export interface QueueReconciliationSummary {
     skipped: number;
 }
 
-export interface EnqueueResult {
-    selected: number;
-    eligible: number;
-    excluded_preflight?: number;
-    enqueued: number;
-    skip_reasons?: string[];
-    skipped?: number;
-    deduplicated?: number;
-    tracks?: TrackPreflightResult[];
-    summary?: QueueReconciliationSummary;
-}
-
-/**
- * Raw wire contract of the `enqueue_tracks` command.
- *
- * The Rust struct serializes camelCase (`excludedPreflight` as a list of
- * exclusions, `skipReasons`), while legacy builds returned a bare count under
- * `excluded_preflight`. `enqueueTracks()` normalizes both shapes into a
- * complete `EnqueueResult`; this interface documents what the command may
- * actually emit so the union is explicit instead of `any`.
- */
-export interface EnqueueTracksResponse {
-    selected: number;
-    eligible: number;
-    enqueued: number;
-    /** Bare count on legacy builds; full exclusion list on current builds. */
-    excluded_preflight: number | PreflightExclusion[];
-    skip_reasons?: string[];
-    skipped?: number;
-    deduplicated?: number;
-    tracks?: TrackPreflightResult[];
-    summary?: QueueReconciliationSummary;
-}
-
 export interface QueueReconciliationReport {
     selected: number;
     eligible: number;
@@ -1339,77 +1308,6 @@ export function normalizeQualityPreference(quality?: string): string | undefined
         return 'any';
     }
     return undefined;
-}
-
-/**
- * Enqueue selected tracks into download queue with zero silent exclusions (S176Q)
- */
-export async function enqueueTracks(
-    trackIds: number[],
-    priority?: number,
-    qualityPreference?: string,
-    serviceName?: string,
-    strictQuality?: boolean,
-    allowFallback?: boolean,
-    smartStudioOrigin?: boolean,
-    skipAlreadyDownloaded?: boolean
-): Promise<EnqueueResult> {
-    const canonicalQuality = normalizeQualityPreference(qualityPreference) ?? qualityPreference;
-    const raw = await invokeCommand<EnqueueTracksResponse | null>('enqueue_tracks', {
-        trackIds,
-        priority,
-        qualityPreference: canonicalQuality,
-        serviceName,
-        strictQuality,
-        allowFallback,
-        smartStudioOrigin,
-        skipAlreadyDownloaded,
-    });
-
-    // Backend serializes camelCase (`excludedPreflight`, `skipReasons`);
-    // older builds used snake_case or a bare numeric count. Accept all shapes.
-    const rawExcluded = pick(raw, ['excludedPreflight', 'excluded_preflight']);
-    let excludedCount = 0;
-    let skipReasons: string[] = [];
-
-    if (typeof rawExcluded === 'number') {
-        excludedCount = rawExcluded;
-    } else if (Array.isArray(rawExcluded)) {
-        excludedCount = rawExcluded.length;
-        skipReasons = rawExcluded
-            .map((e) => (typeof e === 'string' ? e : asString(pick(e, ['skip_reason', 'skipReason']))))
-            .filter((s: string) => s.length > 0);
-    }
-
-    const rawSkipReasons = pickArray<string>(raw, ['skipReasons', 'skip_reasons']);
-    if (rawSkipReasons.length > 0) {
-        skipReasons = rawSkipReasons.filter((s) => typeof s === 'string');
-    }
-
-    const selected = typeof raw?.selected === 'number' ? raw.selected : (trackIds?.length ?? 0);
-    const eligible = typeof raw?.eligible === 'number' ? raw.eligible : Math.max(0, selected - excludedCount);
-    const enqueued = typeof raw?.enqueued === 'number' ? raw.enqueued : 0;
-    const summarySkipped = pickNumber(raw?.summary, ['skipped']);
-    const summaryDeduplicated = pickNumber(raw?.summary, ['deduplicated']);
-    const skipped = typeof raw?.skipped === 'number' ? raw.skipped : summarySkipped;
-    const deduplicated = typeof raw?.deduplicated === 'number' ? raw.deduplicated : summaryDeduplicated;
-    const tracks = asArray<TrackPreflightResult>(pick(raw, ['tracks']));
-    const rawSummary = asRecord(pick(raw, ['summary']));
-    const summary = rawSummary
-        ? ({ ...rawSummary } as unknown as QueueReconciliationSummary)
-        : undefined;
-
-    return {
-        selected,
-        eligible,
-        excluded_preflight: excludedCount,
-        enqueued,
-        skip_reasons: skipReasons,
-        skipped,
-        deduplicated,
-        tracks,
-        summary,
-    };
 }
 
 /**
@@ -1734,8 +1632,6 @@ export const libraryApi = {
     getPlaylistTracks,
     addToPlaylist,
     createPlaylist,
-    queueDownloads,
-    enqueueTracks,
     reconcileQueue,
     normalizeQualityPreference,
     scanLocalLibrary,

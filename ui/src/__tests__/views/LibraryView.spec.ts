@@ -81,10 +81,8 @@ describe('LibraryView', () => {
                 // and stops allowing a silent downgrade, so a Tidal answer of AAC
                 // fails loudly instead of being written as m4a.
                 expect(args).toEqual({
-                    trackId: 101,
-                    targetTitle: 'Audited Track',
-                    targetArtist: 'Audited Artist',
-                    targetAlbum: 'Audited Album',
+                    target: 'tracks',
+                    trackIds: [101],
                     qualityPreference: 'hires',
                     allowFallback: false,
                 });
@@ -116,7 +114,7 @@ describe('LibraryView', () => {
             invokeCalls.push({ cmd, args });
             if (cmd === 'query_library') return { tracks: [track], total: 1, offset: 0, limit: 50, has_more: false };
             if (cmd === 'get_effective_download_preferences') return preferences;
-            if (cmd === 'add_to_queue') return 1;
+            if (cmd === 'enqueue_downloads') return { jobId: 1, selected: 1, enqueued: 1, deduplicated: 0, skipped: 0 };
             return null;
         });
 
@@ -129,9 +127,10 @@ describe('LibraryView', () => {
         await downloadBtn.trigger('click');
         await flushPromises();
 
-        const addCall = invokeCalls.find(c => c.cmd === 'add_to_queue');
+        const addCall = invokeCalls.find(c => c.cmd === 'enqueue_downloads');
         expect(addCall).toBeDefined();
-        verify(addCall?.args);
+        expect(addCall?.args.request.target).toBe('tracks');
+        verify(addCall?.args.request);
         wrapper.unmount();
     });
 });
@@ -169,7 +168,7 @@ describe('LibraryView context menu playback & shortcuts (FE-9)', () => {
             invokeCalls.push({ cmd, args });
             if (cmd === 'query_library') return { tracks: mockTracks, total: 1, offset: 0, limit: 50, has_more: false };
             if (cmd === 'player_load_track') return { seq: 1, duration_sec: 180, stream: null };
-            if (cmd === 'add_to_queue') return 1;
+            if (cmd === 'enqueue_downloads') return { jobId: 1, selected: 1, enqueued: 1, deduplicated: 0, skipped: 0 };
             return null;
         });
 
@@ -411,7 +410,8 @@ describe('LibraryView performance and UI improvements (PR-01, PR-02, L-11, L-12)
                     omissions: [],
                 };
             }
-            if (cmd === 'run_library_action') {
+            // #741: la descarga por lotes entra por el comando único de la cola.
+            if (cmd === 'enqueue_downloads') {
                 runCalls += 1;
                 return new Promise((res) => { resolveRun = res; });
             }

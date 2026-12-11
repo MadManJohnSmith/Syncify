@@ -725,7 +725,7 @@
       <Transition name="fade">
         <div 
           v-if="contextMenu.visible" 
-          class="context-menu fixed z-50 w-56 bg-elevated border border-line rounded-xl shadow-2xl py-1 overflow-hidden"
+          class="context-menu fixed z-50 w-56 bg-elevated border border-line rounded-xl shadow-2xl py-1"
           :style="{ top: contextMenu.y + 'px', left: contextMenu.x + 'px' }"
           @click.stop
         >
@@ -754,7 +754,8 @@
           
           <!-- Download submenu -->
           <div class="menu-item-submenu relative group">
-            <button class="w-full px-4 py-2 flex items-center gap-3 text-xs text-gray-200 hover:bg-accent-soft transition-colors">
+            <!-- #740: clic = lo mismo que la tecla D; el submenú sale al pasar el ratón. -->
+            <button data-testid="context-download" @click="handleDownloadBestQuality(contextMenu.track!)" class="w-full px-4 py-2 flex items-center gap-3 text-xs text-gray-200 hover:bg-accent-soft transition-colors">
               <span class="material-symbols-outlined text-[16px]">download</span>
               <span class="flex-1 text-left">Download</span>
               <span class="text-[10px] text-gray-500 mr-1">D</span>
@@ -1653,7 +1654,8 @@ import type {
   LibraryMetadataEditFields,
   QuarantineMode,
 } from '@/api/types'
-import { addToQueue, addBatchToQueue, enqueueEligibleBatch, queueApi } from '@/api/queue'
+import { queueApi } from '@/api/queue'
+import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
 import { playlistsApi } from '@/api/playlists'
 import { metadataApi } from '@/api/metadata'
 import { settingsApi } from '@/api/settings'
@@ -2874,7 +2876,7 @@ async function handleAddToQueue(track: Track) {
 }
 
 /** L14 (#109): re-descargar una pista ya descargada. Reutiliza la única
- * ruta de re-descarga existente (`force_redownload_tracks`: limpia las filas
+ * ruta de re-descarga existente (destino `redownload`: limpia las filas
  * de cola de esa pista y la vuelve a encolar por `perform_add_to_queue`). No
  * es una segunda cola. El Download y el fichero anteriores se conservan
  * hasta que la entrega nueva se promueve (#563). */
@@ -2882,8 +2884,13 @@ async function handleReDownload(track: Track) {
   closeContextMenu()
   try {
     await loadEffectivePrefs()
-    const queued = await queueApi.forceRedownloadTracks([track.id], 50, effectiveMaxQualityLabel())
-    if (queued < 1) {
+    const { jobId } = await enqueueDownloads({
+      target: 'redownload',
+      trackIds: [track.id],
+      priority: 50,
+      qualityPreference: effectiveMaxQualityLabel(),
+    })
+    if (!jobId) {
       toast.error('Could not re-download', `No source could be re-queued for "${track.title}".`)
       return
     }
@@ -2907,30 +2914,35 @@ async function handlePanelDownload(track: Track, alreadyDownloaded: boolean) {
 }
 
 async function handleDownload(track: Track) {
+  await loadEffectivePrefs()
+  await queueTrack(track, {
+    qualityPreference: effectiveMaxQualityLabel(),
+    // TIDAL-QUAL: "best possible quality" means asking for the top tier and
+    // NOT letting Tidal silently hand back AAC in its place. The UI used to
+    // pin allowFallback:true, which inverted the download setting: even with
+    // "skip on downgrade" configured, every Tidal download came back m4a.
+    allowFallback: isDowngradeAllowed(),
+  })
+}
+
+/** Una pista a la cola; lo que no entra dice por qué (#739). */
+async function queueTrack(
+  track: Track,
+  options: { serviceName?: string; qualityPreference: string; allowFallback: boolean },
+) {
+  const from = options.serviceName ? ` from ${options.serviceName}` : ' for download'
   try {
-    await loadEffectivePrefs()
-    await addToQueue({
-      trackId: track.id,
-      targetTitle: track.title,
-      targetArtist: track.artist,
-      targetAlbum: track.album,
-      qualityPreference: effectiveMaxQualityLabel(),
-      // TIDAL-QUAL: "best possible quality" means asking for the top tier and
-      // NOT letting Tidal silently hand back AAC in its place. The UI used to
-      // pin allowFallback:true, which inverted the download setting: even with
-      // "skip on downgrade" configured, every Tidal download came back m4a.
-      allowFallback: isDowngradeAllowed(),
-    });
+    const result = await enqueueDownloads({ target: 'tracks', trackIds: [track.id], ...options })
+    const refusal = enqueueRefusal(result)
+    if (refusal) {
+      toast.error(`"${track.title}" was not queued`, refusal)
+      return
+    }
     track.downloadStatus = 'queued';
-    toast.success(`Enqueued "${track.title}" for download`);
+    toast.success(`Enqueued "${track.title}"${from}`)
   } catch (error: any) {
     console.error('Failed to queue download:', error);
-    const errStr = String(error?.message || error || '');
-    if (errStr.includes('SourceIdentityMissing')) {
-      toast.error('Source identity missing', `Track "${track.title}" has no available provider source.`);
-    } else {
-      toast.error(`Failed to enqueue: ${errStr}`);
-    }
+    toast.error(`Failed to enqueue: ${String(error?.message || error || '')}`);
   }
 }
 
@@ -3274,53 +3286,17 @@ function closeContextMenu() {
 
 // Action Handlers
 async function handleDownloadBestQuality(track: Track) {
-  try {
-    await loadEffectivePrefs()
-    await addToQueue({
-      trackId: track.id,
-      targetTitle: track.title,
-      targetArtist: track.artist,
-      targetAlbum: track.album,
-      qualityPreference: effectiveMaxQualityLabel(),
-      allowFallback: isDowngradeAllowed(),
-    });
-    track.downloadStatus = 'queued';
-    toast.success(`Enqueued "${track.title}" for download`);
-    closeContextMenu();
-  } catch (error: any) {
-    console.error('Failed to queue download:', error);
-    const errStr = String(error?.message || error || '');
-    if (errStr.includes('SourceIdentityMissing')) {
-      toast.error('Source identity missing', `Track "${track.title}" has no available provider source.`);
-    } else {
-      toast.error(`Failed to enqueue: ${errStr}`);
-    }
-  }
+  closeContextMenu()
+  await handleDownload(track)
 }
 
 async function handleDownloadFromService(track: Track, service: string, tidalQuality?: 'HI_RES_LOSSLESS' | 'LOSSLESS' | 'HIGH') {
-  try {
-    await addToQueue({
-      trackId: track.id,
-      serviceName: service.toLowerCase(),
-      targetTitle: track.title,
-      targetArtist: track.artist,
-      targetAlbum: track.album,
-      qualityPreference: service.toLowerCase() === 'qobuz' ? '24-96' : service.toLowerCase() === 'tidal' ? (tidalQuality ?? 'HI_RES_LOSSLESS') : '16-44',
-      allowFallback: false,
-    });
-    track.downloadStatus = 'queued';
-    toast.success(`Enqueued "${track.title}" from ${service}`);
-    closeContextMenu();
-  } catch (error: any) {
-    console.error(`Failed to queue download from ${service}:`, error);
-    const errStr = String(error?.message || error || '');
-    if (errStr.includes('SourceIdentityMissing')) {
-      toast.error('Source identity missing', `Track "${track.title}" has no available source for ${service}.`);
-    } else {
-      toast.error(`Failed to enqueue: ${errStr}`);
-    }
-  }
+  closeContextMenu()
+  await queueTrack(track, {
+    serviceName: service.toLowerCase(),
+    qualityPreference: service.toLowerCase() === 'qobuz' ? '24-96' : service.toLowerCase() === 'tidal' ? (tidalQuality ?? 'HI_RES_LOSSLESS') : '16-44',
+    allowFallback: false,
+  })
 }
 
 async function handleToggleFavorite(track: Track) {

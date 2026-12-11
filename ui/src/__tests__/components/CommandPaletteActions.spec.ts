@@ -9,6 +9,7 @@ import ToastNotifications from '@/components/ToastNotifications.vue'
 import { useToast } from '@/composables/useToast'
 import * as libraryApi from '@/api/library'
 import * as queueApi from '@/api/queue'
+import * as downloadEnqueue from '@/api/downloadEnqueue'
 
 const push = vi.fn()
 
@@ -19,7 +20,11 @@ vi.mock('vue-router', () => ({
 vi.mock('@/api/library', () => ({
     searchTracks: vi.fn(),
     getFavoriteTracks: vi.fn(),
-    queueDownloads: vi.fn(),
+}))
+
+vi.mock('@/api/downloadEnqueue', () => ({
+    enqueueDownloads: vi.fn(),
+    enqueueRefusal: vi.fn(() => null),
 }))
 
 vi.mock('@/api/queue', () => ({
@@ -73,7 +78,7 @@ describe('CommandPalette — actions run real operations (audit 2)', () => {
             .mockResolvedValueOnce({
                 tracks: [{ id: 3 }], total: 3, offset: 2, limit: 200, has_more: false
             } as any)
-        vi.mocked(libraryApi.queueDownloads).mockResolvedValue('queued' as any)
+        vi.mocked(downloadEnqueue.enqueueDownloads).mockResolvedValue({ enqueued: 3 } as any)
 
         const { wrapper, host } = await openPaletteWith('Download all favorites')
         clickAction()
@@ -81,7 +86,12 @@ describe('CommandPalette — actions run real operations (audit 2)', () => {
         await flushPromises()
 
         expect(libraryApi.getFavoriteTracks).toHaveBeenCalledTimes(2)
-        expect(libraryApi.queueDownloads).toHaveBeenCalledWith([1, 2, 3])
+        expect(downloadEnqueue.enqueueDownloads).toHaveBeenCalledWith({
+            target: 'tracks',
+            trackIds: [1, 2, 3],
+            priority: 50,
+            allowFallback: true,
+        })
         expect(useToast().toasts.value.some(t => t.type === 'success')).toBe(true)
 
         wrapper.unmount()

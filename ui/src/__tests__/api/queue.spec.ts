@@ -4,10 +4,6 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
-    addToQueue,
-    addBatchToQueue,
-    enqueueDownload,
-    forceRedownloadTracks,
     retryItem,
     retryAllFailed,
     clearAllFailed,
@@ -17,7 +13,6 @@ import {
     clearQueue,
     restoreInterrupted,
     preflightDownloadBatch,
-    enqueueEligibleBatch,
     cancelItem,
     queueApi,
     classifyFailureReason,

@@ -310,11 +310,11 @@
 import { computed, ref, watch } from 'vue'
 import { syncFavorites } from '../api/library'
 import {
-  createDownloadJob,
   estimateDownloadJob,
   type DownloadJobEstimate,
   type DownloadJobRequest,
 } from '../api/downloadJobs'
+import { enqueueDownloads } from '../api/downloadEnqueue'
 import { accountsApi } from '../api/accounts'
 import type { Account } from '../api/types'
 import { useToast } from '../composables/useToast'
@@ -487,7 +487,7 @@ async function syncFavoritesIfRequested(serviceParam: string | undefined, typePa
 }
 
 function startJob(request: DownloadJobRequest, estimate: DownloadJobEstimate) {
-  const promise = createDownloadJob(request)
+  const promise = enqueueDownloads({ target: 'job', request })
   // The modal closes before the promise resolves; the job continues in the
   // background and the panel picks it up through the job-progress event.
   handleClose()

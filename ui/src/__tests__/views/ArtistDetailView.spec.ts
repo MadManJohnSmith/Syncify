@@ -74,7 +74,7 @@ describe('ArtistDetailView', () => {
         mockInvoke((cmd, args) => {
             invokeCalls.push({ cmd, args });
             if (cmd === 'get_artist') return { ...mockArtist, tracks_total: 7 };
-            if (cmd === 'add_batch_to_queue') return { added: 7, skipped: 0 };
+            if (cmd === 'enqueue_downloads') return { jobId: 1, selected: 7, enqueued: 7, deduplicated: 0, skipped: 0 };
             if (cmd === 'query_library_artist_tracks') {
                 const query = args?.query as { offset: number; limit: number };
                 // Servidor: 7 pistas vivas, de una en una página de 2.
@@ -101,11 +101,14 @@ describe('ArtistDetailView', () => {
         await wrapper.find('[data-testid="artist-download-all"]').trigger('click');
         await flushPromises();
 
-        const batchCall = invokeCalls.find(c => c.cmd === 'add_batch_to_queue');
+        const batchCall = invokeCalls.find(c => c.cmd === 'enqueue_downloads');
         expect(batchCall?.args).toEqual({
-            trackIds: [101, 102, 103, 104, 105, 106, 107],
-            allowFallback: true,
-            jobKind: 'artist',
+            request: {
+                target: 'tracks',
+                trackIds: [101, 102, 103, 104, 105, 106, 107],
+                allowFallback: true,
+                jobKind: 'artist',
+            },
         });
         // La enumeración completa pagina el MISMO query del detalle y no
         // toca la lista virtualizada (sigue con las 2 de `top_tracks`).
@@ -184,7 +187,7 @@ describe('ArtistDetailView', () => {
         enumeration.reject!(new Error('network down'));
         await flushPromises();
 
-        expect(invokeCalls.some(c => c.cmd === 'add_batch_to_queue')).toBe(false);
+        expect(invokeCalls.some(c => c.cmd === 'enqueue_downloads')).toBe(false);
         expect(wrapper.find('[data-testid="artist-download-all"]').attributes('disabled')).toBeUndefined();
         expect(wrapper.find('[data-testid="artist-shuffle-play"]').attributes('disabled')).toBeUndefined();
         expect(toastMocks.error).toHaveBeenCalledWith('Failed to load the artist tracks', 'network down');
@@ -199,12 +202,12 @@ describe('ArtistDetailView', () => {
         expect(toastMocks.error).toHaveBeenLastCalledWith('Failed to load the artist tracks', 'network down');
     });
 
-    it('enqueues single track download with add_to_queue', async () => {
+    it('enqueues single track download through enqueue_downloads', async () => {
         const invokeCalls: { cmd: string; args: any }[] = [];
         mockInvoke((cmd, args) => {
             invokeCalls.push({ cmd, args });
             if (cmd === 'get_artist') return mockArtist;
-            if (cmd === 'add_to_queue') return 1;
+            if (cmd === 'enqueue_downloads') return { jobId: 1, selected: 1, enqueued: 1, deduplicated: 0, skipped: 0 };
             return null;
         });
 
@@ -223,13 +226,10 @@ describe('ArtistDetailView', () => {
         await trackDownloadBtn.trigger('click');
         await flushPromises();
 
-        const addCall = invokeCalls.find(c => c.cmd === 'add_to_queue');
+        const addCall = invokeCalls.find(c => c.cmd === 'enqueue_downloads');
         expect(addCall).toBeDefined();
         expect(addCall?.args).toEqual({
-            trackId: 101,
-            targetTitle: 'Come Together',
-            targetArtist: 'The Beatles',
-            allowFallback: true,
+            request: { target: 'tracks', trackIds: [101], allowFallback: true },
         });
     });
 

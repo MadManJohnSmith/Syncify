@@ -171,7 +171,7 @@
 import { ref, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getAlbum, toggleAlbumFavorite } from '@/api/library'
-import { addToQueue, addBatchToQueue } from '@/api/queue'
+import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
 import { useToast } from '@/composables/useToast'
 import { usePlayer } from '@/composables/usePlayer'
 import { useEventBus, TauriEvents } from '@/composables/useEventBus'
@@ -195,12 +195,15 @@ async function downloadAlbum() {
   if (!album.value?.tracks || album.value.tracks.length === 0) return
   const trackIds = album.value.tracks.map(t => t.id)
   try {
-    const res = await addBatchToQueue({
+    const res = await enqueueDownloads({
+      target: 'tracks',
       trackIds,
       allowFallback: true,
       jobKind: 'album',
     })
-    toast.success('Queued for download', `${res.added} tracks from ${album.value.title}`)
+    const refusal = enqueueRefusal(res)
+    if (refusal) toast.warning('Nothing queued', refusal)
+    else toast.success('Queued for download', `${res.enqueued} tracks from ${album.value.title}`)
   } catch (err: any) {
     const errStr = String(err?.message || err || '')
     if (errStr.includes('SourceIdentityMissing')) {
@@ -243,14 +246,10 @@ function showMetadata(trackId: number) {
 
 async function downloadTrack(trackId: number, title: string) {
   try {
-    await addToQueue({
-      trackId,
-      targetTitle: title,
-      targetArtist: album.value?.artist_name || undefined,
-      targetAlbum: album.value?.title || undefined,
-      allowFallback: true,
-    })
-    toast.success('Queued for download', title)
+    const res = await enqueueDownloads({ target: 'tracks', trackIds: [trackId], allowFallback: true })
+    const refusal = enqueueRefusal(res)
+    if (refusal) toast.warning('Not queued', `${title}: ${refusal}`)
+    else toast.success('Queued for download', title)
   } catch (err: any) {
     const errStr = String(err?.message || err || '')
     if (errStr.includes('SourceIdentityMissing')) {

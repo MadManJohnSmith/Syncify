@@ -17,7 +17,6 @@ import type {
     SessionStatus,
     AuthResult,
     ImportResult,
-    UrlParseResult,
     ImportPreferences,
     ServiceSyncResult,
     ServiceAuthStatus,
@@ -604,13 +603,6 @@ export async function importAppleMusicLibrary(): Promise<ImportResult> {
 }
 
 /**
- * Parse a streaming service URL
- */
-export async function importFromUrl(url: string): Promise<UrlParseResult> {
-    return invokeCommand<UrlParseResult>('import_from_url', { url });
-}
-
-/**
  * Perform unified sync for a service with real auth verification and granular preferences
  */
 export async function syncService(
@@ -778,7 +770,6 @@ export const accountsApi = {
     importDeezerLibrary,
     importSoundCloudLibrary,
     importAppleMusicLibrary,
-    importFromUrl,
     // Maintenance
     enrichAlbumMetadata,
     enrichQobuzAlbumMetadata,

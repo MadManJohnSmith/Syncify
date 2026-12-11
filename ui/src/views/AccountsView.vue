@@ -1538,6 +1538,7 @@ import { useRouter } from 'vue-router'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { open } from '@tauri-apps/plugin-dialog'
 import { accountsApi, type SpotifyApiConfig } from '@/api/accounts'
+import { enqueueDownloads } from '@/api/downloadEnqueue'
 import { syncRunsApi } from '@/api/syncRuns'
 import type {
     AccountSyncStatus,
@@ -2906,7 +2907,7 @@ async function handleImportUrl() {
   const rawUrl = importUrl.value.trim()
 
   try {
-    const result = await accountsApi.importFromUrl(rawUrl)
+    const result = await enqueueDownloads({ target: 'url', url: rawUrl })
 
     // Format service name nicely
     const serviceName = result.service.charAt(0).toUpperCase() + result.service.slice(1)
