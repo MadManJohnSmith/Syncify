@@ -164,6 +164,15 @@ menos es mejor. Las unidades van en el sufijo: `_ms`, `_s`, `_mb`.
   hasta que la condición se cumple y el frame siguiente está pintado), así
   que no incluyen viajes por el puente.
 
+- **`perf_ui_jank`** (#753): tirones con descargas activas. Con la cola
+  pausada y tres filas `downloading`, emite `syncify:download_progress` al ritmo
+  del backend (3 descargas × 4 Hz) y mide en Downloads y en Ajustes → Backup el
+  retraso de un temporizador de 10 ms (lo que tarda en atenderse una pulsación),
+  el hueco entre fotogramas y el coste por paso de scroll. Corre en la ruta de
+  pintado por CPU (`render-lite`), la del reporte. Con 30 000 pistas:
+  el paso de scroll medía 148 ms y quedó en 29 ms al quitar las sombras de
+  Tailwind en `render-lite`. Etiqueta `perf`, no `smoke`.
+
 Hay dos puertas, las dos deterministas:
 
 1. **Presupuestos** (`scripts/e2e/perf_budgets.json`): un techo absoluto por
