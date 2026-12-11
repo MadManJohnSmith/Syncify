@@ -418,8 +418,28 @@ impl<A: Source, B: Source> Iterator for CrossfadeSource<A, B> {
 }
 
 impl<A: Source, B: Source> Source for CrossfadeSource<A, B> {
+    /// Tramo real de la fase en curso (#820): el mezclador de rodio solo vuelve
+    /// a leer `sample_rate()` al agotar el tramo, así que `None` ("hasta que
+    /// acabe") fijaba el remuestreo a la frecuencia de la primera pista de la
+    /// sesión y las siguientes sonaban a otra velocidad. Nunca devuelve
+    /// `Some(0)` mientras quede audio: rodio lo trata como fuente agotada.
     fn current_span_len(&self) -> Option<usize> {
-        None
+        match self.phase {
+            Phase::Done => Some(0),
+            Phase::Outgoing => match self.outgoing.current_span_len() {
+                Some(0) => self.incoming.current_span_len(),
+                span => span,
+            },
+            Phase::Blending => {
+                let remaining = self.fade_frames.saturating_sub(self.frame) as usize;
+                if remaining == 0 {
+                    self.incoming.current_span_len()
+                } else {
+                    Some(remaining.saturating_mul(self.channels))
+                }
+            }
+            Phase::Incoming => self.incoming.current_span_len(),
+        }
     }
 
     fn channels(&self) -> rodio::ChannelCount {
@@ -568,9 +588,13 @@ impl<S: Source> Iterator for CutSource<S> {
 }
 
 impl<S: Source> Source for CutSource<S> {
-    /// El corte puede caer a mitad de un span declarado: no se promete ninguno.
+    /// Reenvía el tramo de la fuente interna (#820). Devolver `None` hacía que
+    /// rodio no volviera a consultar `sample_rate()` y remuestrease todas las
+    /// pistas siguientes a la frecuencia de la primera. Un corte a mitad de
+    /// tramo solo acorta lo entregado, y lo que sigue (la mezcla) comparte
+    /// formato con esta pista.
     fn current_span_len(&self) -> Option<usize> {
-        None
+        self.inner.current_span_len()
     }
 
     fn channels(&self) -> rodio::ChannelCount {
