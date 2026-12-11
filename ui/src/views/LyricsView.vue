@@ -1121,7 +1121,7 @@
                 This track has only one stored version (or none).
               </p>
               <div
-                v-for="version in trackVersions"
+                v-for="version in versionsByQuality"
                 :key="version.id"
                 data-testid="lyrics-version-row"
                 :class="['p-4 border rounded-xl transition-colors', version.active ? 'border-primary/60 bg-primary/5' : 'border-gray-200 dark:border-border-dark hover:border-primary/50']"
@@ -1300,6 +1300,7 @@ import { TauriEvents } from '@/api/tauri'
 import { usePlayer } from '../composables/usePlayer'
 import { useGlobalTasks } from '../composables/useGlobalTasks'
 import LyricsTypeBadge from '../components/LyricsTypeBadge.vue'
+import { orderVersionsByQuality } from '../utils/lyricsVersionChoice'
 import type { LibraryTrack, Lyrics, LyricsConfig, LyricsProviderSetting, LyricsSearchResult, LyricsVersion } from '../api/types'
 
 // ==============================================
@@ -2937,6 +2938,9 @@ async function saveProviderSettings() {
  */
 const trackVersions = ref<LyricsVersion[]>([])
 const isPinningVersion = ref(false)
+
+/** #793: the saved-versions list reads best quality first (syllable, word, line, plain). */
+const versionsByQuality = computed(() => orderVersionsByQuality(trackVersions.value))
 
 const activePersistedVersion = computed<LyricsVersion | null>(() => (
   trackVersions.value.find(version => version.active) ?? null

@@ -519,7 +519,7 @@ describe('Desenlaces del login en Cuentas (#576, #662)', () => {
     wrapper.unmount()
   })
 
-  it('#765: Tidal termina solo en su ventana; el navegador y el pegado aparecen tras 60 s sin avanzar', async () => {
+  it('#800: Tidal se abre en el navegador del sistema; el campo de pegado y «Finish» aparecen cuando el backend lo ofrece', async () => {
     const state = { accounts: [] as Account[], statuses: disconnectedStatuses(), calls: [] as InvokeCall[] }
     installBackend(state)
     const wrapper = await mountAccounts()
@@ -527,11 +527,11 @@ describe('Desenlaces del login en Cuentas (#576, #662)', () => {
     await wrapper.find('[data-testid="connect-service-tidal"]').trigger('click')
     await flushPromises()
 
-    // Sin oferta: solo la pista de la ventana, nada que copiar ni pegar.
+    // Sin oferta: solo la pista de que Tidal termina solo, nada que copiar ni pegar.
     expect(wrapper.find('[data-testid="login-browser-hint-tidal"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="tidal-login-browser"]').exists()).toBe(false)
 
-    // El backend ofrece el respaldo (la ventana no avanzó en 60 s).
+    // El backend ofrece el pegado de la dirección (sin ventana propia, de inmediato).
     emitMockEvent(TauriEvents.ACCOUNT_LOGIN_FALLBACK, { service: 'tidal', profile_key: 'pk-empty-state' })
     await flushPromises()
 
@@ -564,7 +564,7 @@ describe('Desenlaces del login en Cuentas (#576, #662)', () => {
     wrapper.unmount()
   })
 
-  it('#765: una oferta que salió antes de escuchar (sin ventana) se recupera al preguntar', async () => {
+  it('#800: una oferta que salió antes de escuchar se recupera al preguntar y muestra «Copy» y «Finish»', async () => {
     const state = {
       accounts: [] as Account[],
       statuses: disconnectedStatuses(),
@@ -578,7 +578,11 @@ describe('Desenlaces del login en Cuentas (#576, #662)', () => {
     await flushPromises()
 
     expect(wrapper.find('[data-testid="tidal-login-browser"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="tidal-login-copy"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="tidal-login-submit"]').text()).toBe('Finish')
     expect(state.calls.some(call => call.command === 'tidal_login_fallback_offered')).toBe(true)
+    // El navegador lo abre el backend con `start_account_login`: la UI no crea ninguna ventana de login.
+    expect(state.calls.filter(call => call.command === 'start_account_login')).toHaveLength(1)
     wrapper.unmount()
   })
 })

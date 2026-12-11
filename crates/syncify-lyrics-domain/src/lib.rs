@@ -74,7 +74,26 @@ pub struct LyricsResolution {
     pub is_instrumental: bool,
 }
 
+/// `format` con el que una resolución de karaoke por sílaba viaja desde el
+/// motor (#818). El enum `LyricsSyncType` no distingue sílaba de palabra: esta
+/// marca es lo único que lo hace sin tocar todos sus `match`.
+pub const KARAOKE_SYLLABLE_SYNC_FORMAT: &str = "KARAOKE_SYLLABLE_SYNCED";
+
 impl LyricsResolution {
+    /// `sync_level` con el que se guarda la resolución en `lyrics` y
+    /// `lyrics_versions`: `"syllable"` solo si es karaoke y el motor la marcó
+    /// por sílaba; el resto conserva el nivel del `sync_type`.
+    pub fn stored_sync_level(&self) -> &'static str {
+        match self.sync_type {
+            LyricsSyncType::KaraokeWordSynced if self.format == KARAOKE_SYLLABLE_SYNC_FORMAT => {
+                "syllable"
+            }
+            LyricsSyncType::KaraokeWordSynced => "word",
+            LyricsSyncType::LineSynced => "line",
+            LyricsSyncType::Plain | LyricsSyncType::Instrumental | LyricsSyncType::None => "none",
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn new_resolved(
         provider: impl Into<String>,
@@ -985,6 +1004,45 @@ pub use selection::{
 
 /// Robustez de los parsers de letras (LRC, TTML y UltraStar) ante texto externo
 /// arbitrario. Corpus acotado y sembrado: mismo barrido en cada ejecución.
+#[cfg(test)]
+mod syllable_level_tests {
+    use super::*;
+
+    fn karaoke(format: &str) -> LyricsResolution {
+        let mut resolution = LyricsResolution::new_resolved(
+            "LyricsPlus",
+            "lyricsplus",
+            LyricsSyncType::KaraokeWordSynced,
+            Some("[00:01.00]<00:01.00>es<00:01.30>press<00:01.60>o".to_string()),
+            None,
+            Vec::new(),
+            false,
+            "lyricsplus",
+        );
+        resolution.format = format.to_string();
+        resolution
+    }
+
+    #[test]
+    fn stored_sync_level_distinguishes_syllable_from_word_karaoke() {
+        assert_eq!(
+            karaoke(KARAOKE_SYLLABLE_SYNC_FORMAT).stored_sync_level(),
+            "syllable"
+        );
+        assert_eq!(karaoke("KARAOKE_WORD_SYNCED").stored_sync_level(), "word");
+        assert_eq!(karaoke("KaraokeWordSynced").stored_sync_level(), "word");
+    }
+
+    #[test]
+    fn stored_sync_level_ignores_the_syllable_mark_outside_karaoke() {
+        let mut line = karaoke(KARAOKE_SYLLABLE_SYNC_FORMAT);
+        line.sync_type = LyricsSyncType::LineSynced;
+        assert_eq!(line.stored_sync_level(), "line");
+        line.sync_type = LyricsSyncType::Plain;
+        assert_eq!(line.stored_sync_level(), "none");
+    }
+}
+
 #[cfg(test)]
 mod hostile_input_tests {
     use super::*;

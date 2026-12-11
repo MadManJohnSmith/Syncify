@@ -711,6 +711,16 @@
             <span class="flex-1 text-left">Play Now</span>
             <span class="text-[10px] text-gray-500">Space</span>
           </button>
+          <!-- #798: solo con la lista plana: agrupada, el orden de la pantalla no es el de la consulta. -->
+          <button
+            v-if="groupBy === 'none'"
+            data-testid="context-play-from-here"
+            @click="handlePlayFromHere(contextMenu.track!)"
+            class="menu-item w-full px-4 py-2 flex items-center gap-3 text-xs text-gray-200 hover:bg-accent-soft transition-colors"
+          >
+            <span class="material-symbols-outlined text-[16px]">playlist_play</span>
+            <span class="flex-1 text-left">Play From Here</span>
+          </button>
           <button @click="handlePlayNext(contextMenu.track!)" class="menu-item w-full px-4 py-2 flex items-center gap-3 text-xs text-gray-200 hover:bg-accent-soft transition-colors">
             <span class="material-symbols-outlined text-[16px]">queue_play_next</span>
             <span class="flex-1 text-left">Play Next</span>
@@ -1024,10 +1034,14 @@
                 :style="{ height: ROW_HEIGHT + 'px' }"
                 :class="[
                   'track-row flex items-center gap-2 px-3 py-2 border-b border-gray-100 dark:border-border-dark/50 last:border-0 transition-all group cursor-pointer box-border',
-                  track.isPlaying ? 'bg-primary/5 border-l-4 border-l-primary' : 'hover:bg-gray-50 dark:hover:bg-surface-highlight/30',
-                  isTrackSelected(track.id) ? 'bg-accent-soft' : '',
-                  (virtualStartIndex + index) % 2 === 1 ? 'bg-surface/30' : '',
-                  highlightedTrackId === track.id ? 'bg-primary/10 ring-1 ring-inset ring-primary' : ''
+                  track.isPlaying ? 'border-l-4 border-l-primary' : '',
+                  isTrackSelected(track.id) ? '' : 'hover:bg-gray-50 dark:hover:bg-surface-highlight/30',
+                  trackRowBackground({
+                    selected: isTrackSelected(track.id),
+                    odd: (virtualStartIndex + index) % 2 === 1,
+                    playing: !!track.isPlaying,
+                    highlighted: highlightedTrackId === track.id,
+                  })
                 ]"
               >
                 <!-- Checkbox Cell -->
@@ -1612,6 +1626,7 @@
 // keepAliveViews.ts) filtra por `name`, y debe coincidir exactamente.
 defineOptions({ name: 'LibraryView' })
 import { rangeIds } from '@/utils/rangeSelection'
+import { trackRowBackground } from '@/utils/trackRowState'
 import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated, watch, nextTick } from 'vue'
 import { useRouter, useRoute, type LocationQueryValue } from 'vue-router'
 import { libraryApi, queryLibrary, reconcileQueue, importMbDump, getMbDumpImportState, type TrackDetail, type TrackDetailError, type MbDumpImportState, type MbDumpProgress }  from '@/api/library'
@@ -1645,6 +1660,7 @@ import { useGlobalTasks } from '@/composables/useGlobalTasks'
 import { usePlayer } from '@/composables/usePlayer'
 import { useVirtualWindow } from '@/composables/useVirtualWindow'
 import { useTrackBrowser } from '@/composables/useTrackBrowser'
+import { createQueryFeeder, PLAY_FROM_HERE_FIRST_WINDOW } from '@/composables/libraryPlayFromHere'
 import { pageQueryKey, usePagedQueryCache } from '@/composables/usePagedQueryCache'
 import { invalidateLibraryPages, onLibraryPagesInvalidated } from '@/composables/libraryCacheInvalidation'
 import { useLibraryCacheInvalidation, isTerminalDownloadEvent } from '@/composables/useLibraryCacheInvalidation'
@@ -1663,6 +1679,7 @@ import TrackCover from '@/components/TrackCover.vue'
 import { getArtGradient } from '@/utils/artGradient'
 import { deriveActiveLyricsType } from '@/utils/lyricsType'
 import { formatServiceName } from '@/composables/useGlobalTasks';
+import { getServiceStyle, getServiceIcon, getQualityStyle } from '@/utils/serviceBadges';
 
 const router = useRouter()
 const route = useRoute()
@@ -2774,7 +2791,7 @@ function handleCheckboxClick(id: number, event: MouseEvent) {
   (event.target as HTMLInputElement).checked = isTrackSelected(id);
 }
 
-const { play, playNext, enqueue, toggle: togglePlayback, current: playerCurrent } = usePlayer();
+const { play, playFrom, playNext, enqueue, toggle: togglePlayback, current: playerCurrent } = usePlayer();
 
 async function handleTrackPlay(track: Track) {
   try {
@@ -2787,6 +2804,47 @@ async function handleTrackPlay(track: Track) {
     });
   } catch (error: any) {
     console.error('Failed to play track:', error);
+    surfacePlayFailure(track, error);
+  }
+}
+
+function toPlayerTrack(track: Track) {
+  return {
+    id: track.id,
+    title: track.title,
+    artist: track.artist,
+    album: track.album ?? null,
+    coverUrl: track.coverUrl ?? null,
+  };
+}
+
+/**
+ * #798: «Reproducir desde aquí» encola la biblioteca con el filtro y el orden
+ * actuales a partir de la pista. La primera ventana sale de las filas ya
+ * cargadas y el resto se pide por páginas a la consulta del momento del clic
+ * (no se carga la biblioteca entera). Una pista que falla se salta.
+ */
+async function handlePlayFromHere(track: Track) {
+  closeContextMenu();
+  const index = tracks.value.findIndex(t => t.id === track.id);
+  if (index < 0) {
+    void handleTrackPlay(track);
+    return;
+  }
+  const first = tracks.value
+    .slice(index, index + PLAY_FROM_HERE_FIRST_WINDOW)
+    .map(toPlayerTrack);
+  // La consulta se congela ahora: cambiar filtro u orden después no altera la cola.
+  const query = buildLibraryQuery(0, null);
+  const loadMore = createQueryFeeder({
+    fetchPage: (offset, limit) => libraryApi.queryLibrary({ ...query, offset, limit }),
+    startOffset: index + first.length,
+    toPlayerTrack: item => toPlayerTrack(mapToTrack(item, 0)),
+  });
+  try {
+    await playFrom(first, { loadMore });
+  } catch (error: any) {
+    console.error('Failed to play from here:', error);
     surfacePlayFailure(track, error);
   }
 }
@@ -3420,37 +3478,6 @@ function debouncedReloadLibrary() {
 }
 
 // Helpers
-function getServiceStyle(service: string): string {
-  const normalized = service.toLowerCase().trim();
-  const styles: Record<string, string> = {
-    'spotify': 'bg-[#1ed760] text-black',
-    'qobuz': 'bg-[#1a8fe3] text-white',
-    'tidal': 'bg-black text-white border border-gray-600',
-    'deezer': 'bg-[#ff0092] text-white',
-    'soundcloud': 'bg-[#ff5500] text-white',
-    'apple music': 'bg-gradient-to-br from-[#fc3c44] to-[#8c1c5c] text-white',
-    'apple': 'bg-gradient-to-br from-[#fc3c44] to-[#8c1c5c] text-white',
-  }
-  return styles[normalized] || 'bg-gray-500 text-white'
-}
-
-function getServiceIcon(service: string): string {
-  // L-07: formatServiceName decides the canonical name (the same formatter the
-  // rest of the app uses) and the initial comes from it, so two sets of aliases
-  // ('apple' / 'apple music') cannot diverge from each other.
-  const canonical = formatServiceName(service).trim();
-  const short: Record<string, string> = {
-    'Spotify': 'S',
-    'Qobuz': 'Q',
-    'Tidal': 'T',
-    'Deezer': 'D',
-    'SoundCloud': 'SC',
-    'Apple Music': 'AM',
-    'Local': 'L',
-  };
-  return short[canonical] || canonical.charAt(0).toUpperCase() || '?';
-}
-
 /** L14 (#109): etiqueta accesible de los cinco estados de descarga. */
 function downloadStatusLabel(status: Track['downloadStatus']): string {
   switch (status) {
@@ -3494,19 +3521,6 @@ function membershipCollectionLabel(membership: { collection: string; collectionN
  * antiguas o fixtures), cae al formato que ya mostraba la columna. */
 function effectiveQuality(track: Track): string {
   return track.downloadQuality || track.quality || '—'
-}
-
-function getQualityStyle(quality: string): string {
-  const q = quality.toUpperCase();
-  if (q.includes('24/') || q.includes('HI-RES') || q.includes('HIRES')) {
-    return 'bg-quality-gold/10 text-quality-gold border-quality-gold/20 font-bold'
-  } else if (q.includes('16/') || q === 'FLAC' || q.includes('LOSSLESS') || q.includes('CD')) {
-    return 'bg-quality-silver/10 text-quality-silver border-quality-silver/20 font-medium'
-  } else if (q.includes('AAC') || q.includes('M4A') || q.includes('320')) {
-    return 'bg-amber-500/10 text-amber-500 border-amber-500/20 font-medium'
-  } else {
-    return 'bg-gray-500/10 text-gray-400 border-gray-500/20'
-  }
 }
 
 function getEffectiveDownloadTooltip(service: string | null | undefined): string {

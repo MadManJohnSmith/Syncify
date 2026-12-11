@@ -3256,11 +3256,7 @@ impl QobuzDownloader {
                             if !content.is_empty() {
                                 let (sync_level, source) =
                                     if let Some(ref res) = resolved_lyrics_res {
-                                        let s_lvl = match res.sync_type {
-                                            LyricsSyncType::KaraokeWordSynced => "word",
-                                            LyricsSyncType::LineSynced => "line",
-                                            _ => "none",
-                                        };
+                                        let s_lvl = res.stored_sync_level();
                                         (s_lvl.to_string(), res.provider.clone())
                                     } else {
                                         ("line".to_string(), "qobuz_lyrics".to_string())

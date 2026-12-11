@@ -12,8 +12,13 @@ declara como tal en §9. La evidencia de red de las Fuentes no se re-ejecutó en
 esta revisión: se cita la del spike LY00 (`docs/LYRICS_PROVIDER_MATRIX.md` §4,
 2026-11-14) y se mantienen sus límites. Sin sesión gráfica real ni red viva.
 
-**Último cambio:** 2026-11-26 — LY16/#194 crea la especificación de
-comportamiento y fija el estado real de cada pieza del flujo LETRAS. Antes:
+**Último cambio:** 2026-12-11 — #792: la cascada automática pasa a perseguir la
+calidad (§2.3), el idioma por defecto es `original` (§2.4), las Fuentes sin
+camino público no se contactan (§2.2) y la BD guarda la mejor versión
+sincronizada con cualquier `storage_format` (§2.6). Evidencia de red de ese día
+en `docs/LYRICS_PROVIDER_MATRIX.md` §4.4. Antes, 2026-11-26: LY16/#194 crea la
+especificación de comportamiento y fija el estado real de cada pieza del flujo
+LETRAS. Antes todavía:
 decisiones en `docs/adr/0017-motor-de-letras-v2.md` y
 `docs/adr/0018-modelo-de-versiones-de-letras.md`; catálogo y evidencia en
 `docs/LYRICS_PROVIDER_MATRIX.md`.
@@ -101,7 +106,7 @@ La lógica vive en dos crates:
   clasificación de fallos, caché de identidad en memoria, embargo FLAC,
   candidato nativo y servicio de integración.
 - `syncify-lyrics-domain`: contrato puro (tipos de resolución, parseo de
-  TTML/UltraStar/LRC, detección de nivel e idioma) y la selección secuencial.
+  TTML/UltraStar/LRC, detección de nivel e idioma) y `native_candidate_wins`.
   No conoce Tauri, HTTP ni la base de datos.
 
 `src-tauri/src/download/lyrics.rs` es la fachada fina: conecta el motor con el
@@ -118,35 +123,67 @@ cada Fuente, su credencial y la evidencia de red están en
 
 `ordered_sources` retiene solo las Fuentes **habilitadas y presentes en el
 catálogo** y las ordena por prioridad y luego por `provider_id`. Un id
-desconocido en los ajustes se descarta y nunca se contacta.
+desconocido en los ajustes se descarta y nunca se contacta. Tampoco se contacta
+una Fuente de `UNAVAILABLE_SOURCES`
+(`crates/syncify-lyrics-engine/src/config.rs`): hoy `apple_music_ttml` y
+`ultrastar`, sin camino público (`docs/LYRICS_PROVIDER_MATRIX.md`, §4.4). Siguen
+visibles y habilitadas en Ajustes, pero no cuestan tiempo por pista.
 
-### 2.3 Selección secuencial con mejora
+### 2.3 Cascada por calidad
 
-`SequentialSelection` (`crates/syncify-lyrics-domain/src/selection.rs`) es pura
-y decide solo el orden:
+La descarga automática (`fetch_all_sources`) persigue siempre la mejor
+**calidad**: sílaba > palabra > línea > plano. Ya no se detiene en
+`min_sync_level`: con el valor por defecto (`line`) la cascada paraba en LRCLIB
+y las Fuentes de palabra y sílaba nunca se sondeaban (#792). La lógica pura vive
+en `crates/syncify-lyrics-engine/src/quality.rs`:
 
-- El objetivo sale de `min_sync_level`: `word`/`syllable` apuntan al nivel más
-  fino; `line`, a línea; cualquier otro valor, a plano.
-- Para en la primera candidata que **alcanza** el objetivo.
-- Mientras la mejor vista esté por debajo, sigue sondeando: una letra de línea
-  no oculta una de palabra que esté más abajo en prioridad.
-- Al agotar la lista devuelve la mejor candidata vista; sin candidatas, error.
+- El orden de sondeo es el **techo** de cada Fuente (`source_best_quality`:
+  sílaba para `apple_music_ttml`, `ultrastar` y `spotify_color`; palabra para
+  `musixmatch_richsync`, `kugou`, `lyricsplus`, `qqmusic` y `netease_synced`;
+  línea para `lrclib_synced`; plano el resto) y, dentro del mismo techo, la
+  prioridad del usuario. El techo es una propiedad nominal de la Fuente, no
+  se detecta del contenido: el paso de TTML a Enhanced LRC une las sílabas y
+  pierde sus límites.
+- Una candidata vale su **calidad entregada** (`delivered_quality`): una carga
+  de palabra de una Fuente con techo de sílaba cuenta como sílaba; una Fuente
+  que solo entrega líneas cuenta como línea y no detiene nada.
+- Gana la mejor calidad y, a igual calidad, la **prioridad del usuario**, no el
+  orden de sondeo. Una Fuente solo se salta cuando en el mejor caso empataría y
+  perdería por prioridad (`QualitySelection::can_improve`): el atajo no cambia
+  el resultado.
+- Solo se detiene antes de agotar la lista al obtener **sílaba**.
+- Tope de tiempo (`CASCADE_LIMITS`): 45 s de presupuesto total y 20 s por
+  Fuente. Una Fuente colgada se registra como fallo de esa Fuente (`… request
+  timed out after Ns`, clasificado como `source_unavailable`) y no bloquea al
+  resto; al agotar el presupuesto se conserva la mejor candidata ya obtenida.
+- Las Fuentes con un fallo vigente en la caché negativa (§2.5) se registran como
+  saltadas, en orden de prioridad, y el resto compite.
 - Un error, rate-limit, rechazo de política o idioma de una Fuente solo la
-  salta: nunca aborta la cascada.
+  salta: nunca aborta la cascada. Sin candidatas, error.
+
+`SequentialSelection` (`crates/syncify-lyrics-domain/src/selection.rs`) conserva
+su contrato y sus tests, pero el motor ya no la usa.
 
 La búsqueda interactiva (`search_all_providers`) comparte la política de
-contenido e idioma, pero mantiene el filtro estricto: devuelve **todas** las
-candidatas aceptadas que alcanzan el objetivo, no una sola.
+contenido e idioma y es el único consumidor de `min_sync_level`: mantiene el
+filtro estricto y devuelve **todas** las candidatas aceptadas que alcanzan el
+objetivo, no una sola.
 
 ### 2.4 Política de contenido e idioma
 
 Antes de aceptar una candidata, el motor:
 
 1. Rechaza placeholders (solo el título, o cabeceras de autoría sin contenido).
-2. Aplica `preferred_language`: vacío, `original` o `any` aceptan cualquier
-   idioma; otro valor exige que la detección heurística coincida.
-3. Ordena por Nivel de sincronía según §2.3; el nivel no se usa para descartar
-   una candidata válida de la cascada automática, solo para seguir buscando.
+2. Aplica `preferred_language`: vacío, `original`, `any`, `match` o `multi` (sin
+   distinguir mayúsculas) aceptan cualquier idioma; otro valor exige que la
+   detección heurística coincida. El valor por defecto es `original`: el antiguo
+   `en` descartaba como `policy_rejected` las letras de una biblioteca
+   multilingüe. La migración
+   `src-tauri/migrations/0150_lyrics_language_original_default.sql` lleva a
+   `original` la fila que aún tuviera `en`, y no puede distinguirla de una
+   elección deliberada de inglés (esa persona debe volver a elegirlo).
+3. Ordena por calidad según §2.3; el nivel no se usa para descartar una
+   candidata válida de la cascada automática, solo para elegir entre ellas.
 
 ### 2.5 Caché negativa persistente
 
@@ -174,6 +211,11 @@ devuelve el motor (que no conoce la base de datos) a la tabla
 
 - Formato: palabra/línea → `lrc`; plana → `plain`; instrumental →
   `instrumental`.
+- Contenido (`resolution_content`): una resolución sincronizada guarda siempre
+  su **mejor versión sincronizada**: el Enhanced LRC si la carga trae palabra o
+  sílaba, el LRC de línea si no, y solo cae al texto plano si no hay otra cosa.
+  Esto vale con cualquier `storage_format`; el formato solo decide qué
+  **ficheros** se escriben (§6).
 - `sync_level`: palabra → `word`; línea → `line`; plano/instrumental → `none`.
 - El idioma se detecta heurísticamente del contenido cuando hay texto.
 - La escritura SQL está condicionada en el mismo `INSERT` por las Marcas de
@@ -370,7 +412,10 @@ Estado real de las credenciales y las sondas de Fuente:
     `dl_generate_lyrics_lrc`), `embedded` escribe los tags del FLAC y
     `database` nada; los guardados automáticos no sobrescriben lo que ya hay en
     disco. La BD guarda la letra en los tres casos. Embed e Import no
-    cambian.
+    cambian. La BD guarda la mejor versión sincronizada (Enhanced LRC si la
+    hay) también con `embedded` y `database`; antes la letra de línea de una
+    resolución on-demand quedaba como texto plano y, con esos dos formatos, la
+    de línea del pipeline no se guardaba (#792).
   - `auto_fetch_on_import` y `retry_failed` los consume el barrido de fondo
     `services/lyrics_sweep.rs` (primer tick a los 2 minutos del arranque y cada
     30 minutos, o cada minuto mientras quede cola; pista a pista, 25 por
@@ -421,10 +466,11 @@ la UI no la anuncia. El re-enriquecimiento de ficheros no consulta Tidal.
 - **Evidencia de red**: el spike LY00 (#178) re-verificó contra endpoints vivos
   el estado de las 12 Fuentes el 2026-11-14, con peticiones reales y sin
   credenciales. El resultado por Fuente —verificado, fallo de red, pendiente de
-  credenciales— está en `docs/LYRICS_PROVIDER_MATRIX.md` §4. Lo que no se
-  sondeó (Spotify `sp_dc`, Musixmatch usertoken, Apple Music
-  `media-user-token`) sigue sin verificar, y el endpoint nativo de Tidal no
-  tiene confirmación (#182).
+  credenciales— está en `docs/LYRICS_PROVIDER_MATRIX.md` §4; #792 la
+  re-verificó el 2026-12-11 para LyricsPlus, Apple Music, UltraStar y Musixmatch
+  (§4.4 de la matriz). Lo que no se sondeó (Spotify `sp_dc`, Musixmatch
+  usertoken, Apple Music `media-user-token`) sigue sin verificar, y el endpoint
+  nativo de Tidal no tiene confirmación (#182).
 - **Sonda local**: `probe_track_lyrics` inspecciona tags FLAC y sidecars de una
   pista; no es una sonda de red.
 - **Test en vivo de Tidal**: `src-tauri/tests/tidal_native_lyrics_live_test.rs`
@@ -436,7 +482,13 @@ la UI no la anuncia. El re-enriquecimiento de ficheros no consulta Tidal.
   `src-tauri/tests/batch_cache_optimization_and_parity_test.rs`, los tests del
   crate `syncify-lyrics-domain`, y en la UI
   `ui/src/__tests__/views/LyricsView.spec.ts` y
-  `ui/src/__tests__/views/LyricsViewS202.spec.ts`.
+  `ui/src/__tests__/views/LyricsViewS202.spec.ts`. La cascada por calidad, la
+  política de idioma y los parsers de #792 se prueban sin red en
+  `crates/syncify-lyrics-engine/src/tests.rs` y
+  `crates/syncify-lyrics-engine/src/quality.rs`; la migración 0150 en
+  `src-tauri/tests/lyrics_tidal_native_migration_test.rs`, y el contenido
+  guardado con cada `storage_format` en `src-tauri/src/commands/lyrics.rs`. La
+  sonda real de LyricsPlus es un test `#[ignore]`.
 
 ## 9. Diseñado y todavía no implementado
 

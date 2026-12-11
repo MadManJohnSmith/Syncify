@@ -15,7 +15,7 @@
  * reproducir/encolar sobre uno sin pistas avisa en vez de fallar callendo.
  * La descarga desde favoritos NO vive aquí: es P17 (#148).
  */
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getFavoritesAlbums, getFavoritesArtists, getAlbum } from '@/api/library'
 import type { FavoriteAlbumItem, FavoriteArtistItem } from '@/api/library'
@@ -37,6 +37,7 @@ import { useToast } from '@/composables/useToast'
 import { useTrackedDownloadJobs } from '@/composables/useTrackedDownloadJobs'
 import DownloadJobStatusList from '@/components/DownloadJobStatusList.vue'
 import TrackCover from '@/components/TrackCover.vue'
+import { getScrollPosition, saveScrollPosition } from '@/utils/scrollMemory'
 
 defineOptions({ name: 'FavoritesView' })
 
@@ -170,6 +171,7 @@ function selectTab(tab: FavoritesTab): void {
   if (activeTab.value === tab) return
   activeTab.value = tab
   if (scroller.value) scroller.value.scrollTop = 0
+  saveScrollPosition(scrollKey(tab), 0)
   void router.replace({ query: { ...route.query, tab } })
 }
 
@@ -303,9 +305,45 @@ function openArtist(artistId: number): void {
   void router.push({ name: 'ArtistDetail', params: { id: String(artistId) } })
 }
 
+// #797: la vista se desmonta al abrir una ficha; la posición por pestaña se
+// guarda al hacer scroll y se restaura cuando la rejilla ya tiene contenido.
+const MAX_RESTORE_PAGES = 20
+const scrollKey = (tab: FavoritesTab): string => `favorites:${tab}`
+
+function onScrollerScroll(): void {
+  if (restoring) return
+  if (scroller.value) saveScrollPosition(scrollKey(activeTab.value), scroller.value.scrollTop)
+}
+
+let restoring = false
+
+async function restoreScroll(): Promise<void> {
+  const tab = activeTab.value
+  const target = getScrollPosition(scrollKey(tab))
+  if (target <= 0) return
+  restoring = true
+  try {
+    for (let page = 0; page <= MAX_RESTORE_PAGES; page++) {
+      await nextTick()
+      const el = scroller.value
+      if (!el) return
+      const reachable = el.scrollHeight - el.clientHeight
+      const hasMore = tab === 'albums' ? albumsMayHaveMore.value : artistsMayHaveMore.value
+      if (reachable >= target || !hasMore) {
+        el.scrollTop = target
+        return
+      }
+      // La página inicial no llega al offset guardado: se cargan más.
+      await (tab === 'albums' ? loadAlbums(false) : loadArtists(false))
+    }
+  } finally {
+    restoring = false
+  }
+}
+
 onMounted(() => {
   void loadServices()
-  reload()
+  void Promise.all([loadAlbums(true), loadArtists(true)]).then(() => restoreScroll())
 })
 
 // Una sincronización de favoritos lanzada desde Accounts (o la automática)
@@ -357,7 +395,7 @@ void useEventBus().on(TauriEvents.FAVORITES_SYNC_COMPLETED, () => reload())
       </button>
     </div>
 
-    <main ref="scroller" class="flex-1 min-h-0 overflow-y-auto custom-scrollbar">
+    <main ref="scroller" class="flex-1 min-h-0 overflow-y-auto custom-scrollbar" @scroll="onScrollerScroll">
       <div class="px-8 pt-3">
         <DownloadJobStatusList
           v-if="trackedDownloads.length"

@@ -264,7 +264,7 @@ async fn failure_count(pool: &Pool<Sqlite>) -> i64 {
         .unwrap()
 }
 
-/// Cliente hermético: Apple Music sin token en los hooks falla antes de tocar
+/// Cliente hermético: Spotify Color sin sp_dc en los hooks falla antes de tocar
 /// la red, así que el motivo queda clasificado sin contactar ningún servicio.
 fn offline_client() -> LyricsClient {
     offline_client_with_retry_frequency("hourly")
@@ -274,7 +274,7 @@ fn offline_client_with_retry_frequency(retry_frequency: &str) -> LyricsClient {
     let mut config = LyricsEngineConfig::default();
     config.retry_frequency = retry_frequency.to_string();
     config.sources = vec![LyricsSourceSetting {
-        provider_id: "apple_music_ttml".to_string(),
+        provider_id: "spotify_color".to_string(),
         enabled: true,
         priority: 1,
     }];
@@ -306,7 +306,7 @@ async fn resolution_records_classified_failure_and_second_attempt_skips_it() {
 
     let (reason, detail): (String, String) = sqlx::query_as(
         "SELECT reason, detail FROM lyrics_resolution_failures \
-         WHERE track_id = 1 AND provider_id = 'apple_music_ttml'",
+         WHERE track_id = 1 AND provider_id = 'spotify_color'",
     )
     .fetch_one(&pool)
     .await
@@ -334,7 +334,7 @@ async fn resolution_records_classified_failure_and_second_attempt_skips_it() {
     .unwrap();
     assert_eq!(
         second.skipped,
-        vec!["apple_music_ttml".to_string()],
+        vec!["spotify_color".to_string()],
         "el fallo vigente se salta"
     );
     assert!(
@@ -342,7 +342,7 @@ async fn resolution_records_classified_failure_and_second_attempt_skips_it() {
         "saltar una Fuente no produce un fallo nuevo"
     );
     let active = active_failed_sources(&pool, 1).await.unwrap();
-    assert!(active.contains("apple_music_ttml"));
+    assert!(active.contains("spotify_color"));
 }
 
 /// #761: los interruptores y el formato no reclasifican nada; borrar la
@@ -353,7 +353,7 @@ async fn toggles_and_storage_format_keep_the_failed_lookups() {
     let app = create_test_app(pool.clone());
     let state = app.state::<AppState>();
 
-    insert_failure(&pool, 1, "apple_music_ttml").await;
+    insert_failure(&pool, 1, "spotify_color").await;
     let mut config = get_lyrics_config(state.clone()).await.unwrap();
     config.retry_failed = !config.retry_failed;
     config.auto_fetch_on_import = !config.auto_fetch_on_import;
@@ -391,7 +391,7 @@ async fn settings_changes_clear_the_negative_cache() {
     let app = create_test_app(pool.clone());
     let state = app.state::<AppState>();
 
-    insert_failure(&pool, 1, "apple_music_ttml").await;
+    insert_failure(&pool, 1, "spotify_color").await;
     update_lyrics_config(
         state.clone(),
         LyricsConfig {
@@ -413,8 +413,8 @@ async fn settings_changes_clear_the_negative_cache() {
         "update_lyrics_config invalida la caché negativa"
     );
 
-    insert_failure(&pool, 1, "apple_music_ttml").await;
-    update_lyrics_provider(state.clone(), "apple_music_ttml".to_string(), true, 1)
+    insert_failure(&pool, 1, "spotify_color").await;
+    update_lyrics_provider(state.clone(), "spotify_color".to_string(), true, 1)
         .await
         .unwrap();
     assert_eq!(
@@ -423,10 +423,10 @@ async fn settings_changes_clear_the_negative_cache() {
         "update_lyrics_provider invalida la caché negativa"
     );
 
-    insert_failure(&pool, 1, "apple_music_ttml").await;
+    insert_failure(&pool, 1, "spotify_color").await;
     reorder_lyrics_providers(
         state.clone(),
-        vec!["lrclib_synced".to_string(), "apple_music_ttml".to_string()],
+        vec!["lrclib_synced".to_string(), "spotify_color".to_string()],
     )
     .await
     .unwrap();
@@ -436,7 +436,7 @@ async fn settings_changes_clear_the_negative_cache() {
         "reorder_lyrics_providers invalida la caché negativa"
     );
 
-    insert_failure(&pool, 1, "apple_music_ttml").await;
+    insert_failure(&pool, 1, "spotify_color").await;
     reset_all_settings(&pool).await.unwrap();
     assert_eq!(
         failure_count(&pool).await,

@@ -432,6 +432,32 @@ fn emit_advance_failed<R: tauri::Runtime>(app: &AppHandle<R>, seq: u64, error: &
     }
 }
 
+/// Payload de `player:queue-ended` (#799): la pista terminó y la cola no
+/// tiene nada más que reproducir (repeat off sin pendientes). `seq` es la
+/// generación de la pista que terminó.
+#[derive(Debug, Clone, Serialize)]
+pub struct PlayerQueueEndedPayload {
+    pub seq: u64,
+}
+
+/// Avisa a la UI del fin de cola: sin este evento, `player:ended` no distingue
+/// «el backend va a avanzar» de «ya no hay nada más» y el mini reproductor no
+/// puede dejar de mostrar la pista como en curso.
+fn emit_queue_ended<R: tauri::Runtime>(app: &AppHandle<R>, seq: u64) {
+    let payload = PlayerQueueEndedPayload { seq };
+    if let Err(e) = app.emit("player:queue-ended", &payload) {
+        tracing::warn!("no se pudo emitir player:queue-ended: {e}");
+    }
+}
+
+/// `true` si `seq` sigue siendo la generación cargada en el motor: un avance
+/// retirado por una carga más nueva no es un fin de cola.
+fn is_current_generation<R: tauri::Runtime>(app: &AppHandle<R>, seq: u64) -> bool {
+    lock_core(&app.state::<PlayerState>())
+        .map(|core| core.seq == seq)
+        .unwrap_or(false)
+}
+
 /// Relevo gapless lanzado por el ticker cuando el motor ya cambió de pista.
 pub fn spawn_gapless_advance<R: tauri::Runtime + 'static>(
     app: AppHandle<R>,
@@ -442,7 +468,8 @@ pub fn spawn_gapless_advance<R: tauri::Runtime + 'static>(
             Ok(Some(payload)) => {
                 let _ = app.emit("player:advanced", &payload);
             }
-            Ok(None) => {}
+            // La cola ya no manda reproducir y el motor se paró: fin de cola.
+            Ok(None) => emit_queue_ended(&app, advanced.seq),
             Err(e) => {
                 tracing::warn!("avance gapless de cola falló tras el relevo del motor: {e}");
                 emit_advance_failed(&app, advanced.seq, &e);
@@ -462,7 +489,13 @@ pub fn spawn_auto_advance<R: tauri::Runtime + 'static>(app: AppHandle<R>, ended_
             Ok(Some(payload)) => {
                 let _ = app.emit("player:advanced", &payload);
             }
-            Ok(None) => {}
+            Ok(None) => {
+                // `None` también significa «generación superada»: solo es fin
+                // de cola si la pista que terminó sigue siendo la cargada.
+                if is_current_generation(&app, ended_seq) {
+                    emit_queue_ended(&app, ended_seq);
+                }
+            }
             Err(e) => {
                 tracing::warn!("avance automático de cola falló tras el fin de pista: {e}");
                 emit_advance_failed(&app, ended_seq, &e);

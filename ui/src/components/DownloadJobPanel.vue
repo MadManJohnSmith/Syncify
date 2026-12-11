@@ -5,22 +5,22 @@
     data-testid="download-jobs-panel"
     aria-label="Download jobs"
   >
-    <div v-if="paused" class="flex items-center gap-3 bg-amber-500/10 px-5 py-1.5 text-amber-600 dark:text-amber-400" data-testid="queue-paused-banner" role="status">
+    <div v-if="paused" class="flex items-center gap-3 bg-amber-500/10 px-8 py-2 text-amber-600 dark:text-amber-400" data-testid="queue-paused-banner" role="status">
       <span class="material-symbols-outlined text-[16px]">pause</span>
       <span class="font-semibold">The queue is paused. Nothing new downloads until you resume.</span>
-      <button type="button" data-testid="queue-resume" :disabled="busy" class="rounded-lg border border-amber-500/40 px-2.5 py-0.5 font-semibold disabled:opacity-50" @click="$emit('resume')">
+      <button type="button" data-testid="queue-resume" :disabled="busy" class="rounded-lg border border-amber-500/40 px-3 py-1 font-semibold hover:bg-amber-500/10 disabled:opacity-50" @click="$emit('resume')">
         Resume
       </button>
     </div>
 
     <template v-if="jobs.length > 0">
-      <div class="flex items-center gap-2 px-5 py-1 text-[11px] text-text-secondary">
+      <div class="flex items-center gap-2 px-8 py-1.5 text-[11px] text-text-secondary">
         <span class="font-bold uppercase tracking-wider">Jobs</span>
         <span>{{ jobs.length }}</span>
         <span v-if="terminalCount > 0">· {{ terminalCount }} finished</span>
         <button
           type="button"
-          class="ml-auto font-semibold hover:text-gray-900 dark:hover:text-white disabled:opacity-40 disabled:cursor-not-allowed"
+          class="ml-auto rounded-lg px-2 py-0.5 font-semibold hover:bg-gray-100 dark:hover:bg-surface-highlight hover:text-gray-900 dark:hover:text-white disabled:opacity-40 disabled:cursor-not-allowed"
           :disabled="terminalCount === 0 || clearing"
           data-testid="job-clear-finished"
           title="Remove finished jobs from this list; the downloads ledger stays intact"
@@ -30,17 +30,17 @@
         </button>
       </div>
 
-      <div class="max-h-[96px] overflow-y-auto">
+      <div class="max-h-[112px] overflow-y-auto custom-scrollbar">
         <article
           v-for="job in jobs"
           :key="job.id"
           data-testid="download-job-row"
           :data-job-id="job.id"
-          :class="['download-job-row flex h-8 items-center gap-3 whitespace-nowrap px-5', selectedJobId === job.id ? 'bg-gray-100 dark:bg-surface-highlight' : '']"
+          :class="['download-job-row flex h-9 items-center gap-3 whitespace-nowrap px-8 hover:bg-gray-50 dark:hover:bg-surface-highlight/50', selectedJobId === job.id ? 'bg-gray-100 dark:bg-surface-highlight' : '']"
         >
           <button
             type="button"
-            class="min-w-0 flex-1 truncate text-left font-semibold text-gray-900 dark:text-white"
+            class="min-w-0 flex-1 truncate rounded text-left font-semibold text-gray-900 dark:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
             :title="job.error || `Show only the tracks of ${jobTitle(job)}`"
             :aria-pressed="selectedJobId === job.id"
             data-testid="job-select"
@@ -62,10 +62,11 @@
             · <b class="text-error" data-testid="job-counter-failed">{{ counts(job).failed.toLocaleString() }}</b> failed
             · <b data-testid="job-counter-skipped">{{ counts(job).skipped.toLocaleString() }}</b> skipped
           </span>
+          <span v-if="liveStats(job)" class="text-text-secondary tabular-nums" data-testid="job-speed">{{ liveStats(job) }}</span>
           <span :class="['w-16 text-[10px] font-bold uppercase', statusMeta(job).textClass]" data-testid="job-status">{{ statusMeta(job).label }}</span>
           <button
             type="button"
-            class="font-semibold disabled:opacity-30 disabled:cursor-not-allowed"
+            class="rounded-lg px-2 py-1 font-semibold hover:bg-gray-100 dark:hover:bg-surface-highlight disabled:opacity-30 disabled:cursor-not-allowed"
             :disabled="busy || counts(job).queued === 0 || statusMeta(job).status !== 'running'"
             data-testid="job-cancel"
             :title="cancelTitle(job)"
@@ -75,7 +76,7 @@
           </button>
           <button
             type="button"
-            class="font-semibold text-amber-600 dark:text-amber-400 disabled:opacity-30 disabled:cursor-not-allowed"
+            class="rounded-lg px-2 py-1 font-semibold text-amber-600 dark:text-amber-400 hover:bg-amber-500/10 disabled:opacity-30 disabled:cursor-not-allowed"
             :disabled="busy || counts(job).failed === 0"
             data-testid="job-retry"
             title="Requeue only this job's failed tracks"
@@ -93,6 +94,7 @@
 import { computed } from 'vue'
 import type { DownloadJob, DownloadJobProgress, DownloadJobStatus } from '@/api/downloadJobs'
 import { formatServiceName } from '@/composables/useGlobalTasks'
+import { formatEta, formatSpeed } from '@/utils/downloadRow'
 
 const props = defineProps<{
   jobs: DownloadJob[]
@@ -103,6 +105,8 @@ const props = defineProps<{
   /** El worker está en pausa: hay que decirlo (#766). */
   paused?: boolean
   selectedJobId?: number | null
+  /** KB/s que suman las pistas activas de cada trabajo, si hay dato. */
+  speeds?: Record<number, number>
 }>()
 
 defineEmits<{
@@ -166,6 +170,32 @@ function counts(job: DownloadJob): JobCounts {
       ? Math.min(100, Math.round((finished / requested) * 100))
       : 0
   return { requested, queued, downloading, completed, failed, skipped, percent }
+}
+
+/**
+ * Tiempo restante de un trabajo en marcha: lo que falta entre el ritmo con que
+ * ha ido terminando pistas desde que empezó. Sin pistas terminadas no hay ritmo
+ * y no se inventa un tiempo.
+ */
+function jobEtaSeconds(job: DownloadJob): number | null {
+  const jobCounts = counts(job)
+  if (statusMeta(job).status !== 'running') return null
+  const finished = jobCounts.completed + jobCounts.failed + jobCounts.skipped
+  const remaining = jobCounts.requested - finished
+  if (finished <= 0 || remaining <= 0 || !job.startedAt) return null
+  const startedMs = Date.parse(job.startedAt)
+  if (!Number.isFinite(startedMs)) return null
+  const elapsed = (Date.now() - startedMs) / 1000
+  if (elapsed <= 0) return null
+  return (remaining * elapsed) / finished
+}
+
+/** «2.0 MB/s · 4m left» para un trabajo en marcha; vacío si no hay dato. */
+function liveStats(job: DownloadJob): string {
+  if (statusMeta(job).status !== 'running') return ''
+  const kbps = props.speeds?.[job.id] ?? 0
+  const eta = formatEta(jobEtaSeconds(job))
+  return [kbps > 0 ? formatSpeed(kbps) : '', eta ? `${eta} left` : ''].filter(Boolean).join(' · ')
 }
 
 function jobTitle(job: DownloadJob): string {

@@ -13,12 +13,16 @@ pub mod hooks;
 pub mod native;
 pub mod pipeline;
 pub mod probe;
+pub mod quality;
 pub mod sources;
 pub mod types;
 
 pub use cache::{clear_lyrics_cache, set_cached_lyrics};
 pub use client::{is_valid_lyrics, LyricsClient};
-pub use config::{LyricsEngineConfig, LyricsSourceSetting, LyricsStoragePolicy, LYRICS_SOURCE_IDS};
+pub use config::{
+    unavailable_source_reason, LyricsEngineConfig, LyricsSourceSetting, LyricsStoragePolicy,
+    LYRICS_SOURCE_IDS, UNAVAILABLE_SOURCES,
+};
 pub use failures::{
     classify_failure_message, classify_source_error, redact_failure_detail, LyricsCascadeReport,
     LyricsFailureKind, LyricsResolutionReport, LyricsSourceFailure,
@@ -34,6 +38,7 @@ pub use probe::{
     lyrics_source_probe_spec, resolve_probe_credential, LyricsProbeEndpoints, LyricsSourceProbe,
     LyricsSourceProbeSpec, LyricsSourceProbeStatus, LYRICS_SOURCE_PROBES,
 };
+pub use quality::{delivered_quality, plan_probe_order, source_best_quality, SyncQuality};
 pub use sources::lrclib::LRCLibResponse;
 pub use types::{LyricsLine, LyricsResponse};
 

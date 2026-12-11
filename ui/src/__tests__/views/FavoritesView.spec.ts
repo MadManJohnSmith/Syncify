@@ -19,6 +19,7 @@ import FavoritesView from '@/views/FavoritesView.vue'
 import { useToast } from '@/composables/useToast'
 import { emitMockEvent, mockInvoke, resetMocks } from '../setup'
 import type { FavoriteAlbumItem, FavoriteArtistItem } from '@/api/library'
+import { clearScrollPositionsForTests } from '@/utils/scrollMemory'
 
 const mockPlayerReplaceQueue = vi.fn().mockResolvedValue(undefined)
 const mockPlayerEnqueue = vi.fn().mockResolvedValue('queued')
@@ -78,6 +79,7 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
     beforeEach(() => {
         resetMocks()
         vi.clearAllMocks()
+        clearScrollPositionsForTests()
         // El toast es un singleton de módulo: se vacía para asertar sin ruido.
         for (const t of [...useToast().toasts.value]) useToast().dismiss(t.id)
         document.body.innerHTML = ''
@@ -88,6 +90,41 @@ describe('FavoritesView — rejillas de favoritos (P16 #147)', () => {
             return null;
         })
     })
+
+    it('al volver de una ficha restaura el scroll y la pestaña activa (#797)', async () => {
+        const albumsPage = Array.from({ length: 100 }, (_, i) => favoriteAlbum(i + 1))
+        mockInvoke((cmd) => {
+            if (cmd === 'get_favorites_albums') return albumsPage;
+            if (cmd === 'get_favorites_artists') return [favoriteArtist(7)];
+            return null;
+        });
+        const sizes = { scrollHeight: 5000, clientHeight: 500 }
+        const spy = (el: HTMLElement) => {
+            Object.defineProperty(el, 'scrollHeight', { configurable: true, get: () => sizes.scrollHeight })
+            Object.defineProperty(el, 'clientHeight', { configurable: true, get: () => sizes.clientHeight })
+        }
+        const first = await mountFavorites('/favorites?tab=artists');
+        const main1 = first.wrapper.find('main').element as HTMLElement
+        spy(main1)
+        main1.scrollTop = 1234
+        await first.wrapper.find('main').trigger('scroll')
+        // Abrir una ficha desmonta la vista.
+        first.wrapper.unmount()
+
+        const second = await mountFavorites('/favorites?tab=artists');
+        // jsdom crea el elemento nuevo sin altura: se simula como el navegador.
+        const main2 = second.wrapper.find('main').element as HTMLElement
+        expect(second.router.currentRoute.value.query.tab).toBe('artists')
+        spy(main2)
+        // El contenido ya está cargado: restaurar tras el primer render usable.
+        await flushPromises()
+        expect(main2.scrollTop).toBe(1234)
+    });
+
+    it('no restaura nada si la pestaña no tenía scroll guardado', async () => {
+        const { wrapper } = await mountFavorites();
+        expect((wrapper.find('main').element as HTMLElement).scrollTop).toBe(0)
+    });
 
     it('recarga las rejillas cuando termina una sincronización de favoritos', async () => {
         let albums = [favoriteAlbum(1)];

@@ -1,8 +1,16 @@
 // Chameleon tint: extracts the dominant hue from the cover art and publishes it
 // as --tint-h (hue) and --tint-k (intensity) on <html>.
 import { ref } from "vue";
+import { setCoverColor } from "./useDynamicAccent";
+import type { Rgb } from "@/utils/colorContrast";
 
-const hueCache = new Map<string, number>();
+interface CoverColor {
+  hue: number;
+  /** Saturation-weighted mean color; `null` if the cover has no color (white, black, grays). */
+  color: Rgb | null;
+}
+
+const coverCache = new Map<string, CoverColor>();
 const DEFAULT_HUE = 340;
 
 export const tintIntensity = ref(1);
@@ -44,7 +52,8 @@ function hueFromRgb(r: number, g: number, b: number): number {
   return h;
 }
 
-function extractHue(url: string): Promise<number> {
+function extractCover(url: string): Promise<CoverColor> {
+  const fallback: CoverColor = { hue: DEFAULT_HUE, color: null };
   return new Promise((resolve) => {
     const img = new Image();
     img.crossOrigin = "anonymous";
@@ -55,7 +64,7 @@ function extractHue(url: string): Promise<number> {
         c.height = 24;
         const ctx = c.getContext("2d", { willReadFrequently: true });
         if (!ctx) {
-          resolve(DEFAULT_HUE);
+          resolve(fallback);
           return;
         }
         ctx.drawImage(img, 0, 0, 24, 24);
@@ -63,6 +72,9 @@ function extractHue(url: string): Promise<number> {
         let sumSin = 0;
         let sumCos = 0;
         let weight = 0;
+        let sumR = 0;
+        let sumG = 0;
+        let sumB = 0;
         for (let i = 0; i < data.length; i += 4) {
           const r = data[i] / 255;
           const g = data[i + 1] / 255;
@@ -76,19 +88,22 @@ function extractHue(url: string): Promise<number> {
           sumSin += Math.sin(h) * w;
           sumCos += Math.cos(h) * w;
           weight += w;
+          sumR += data[i] * w;
+          sumG += data[i + 1] * w;
+          sumB += data[i + 2] * w;
         }
         if (weight === 0) {
-          resolve(DEFAULT_HUE);
+          resolve(fallback);
           return;
         }
         let h = (Math.atan2(sumSin, sumCos) * 180) / Math.PI;
         if (h < 0) h += 360;
-        resolve(h);
+        resolve({ hue: h, color: { r: sumR / weight, g: sumG / weight, b: sumB / weight } });
       } catch {
-        resolve(DEFAULT_HUE);
+        resolve(fallback);
       }
     };
-    img.onerror = () => resolve(DEFAULT_HUE);
+    img.onerror = () => resolve(fallback);
     img.src = url;
   });
 }
@@ -102,17 +117,22 @@ export async function applyTintFromCover(url: string | null | undefined) {
   }
   if (url === lastUrl) return;
   lastUrl = url;
-  let hue = hueCache.get(url);
-  if (hue === undefined) {
-    hue = await extractHue(url);
-    hueCache.set(url, hue);
+  let cover = coverCache.get(url);
+  if (cover === undefined) {
+    cover = await extractCover(url);
+    coverCache.set(url, cover);
   }
+  // A newer cover (or a reset) arrived while this one was being decoded.
+  if (url !== lastUrl) return;
+  const { hue } = cover;
+  setCoverColor(cover.color);
   document.documentElement.style.setProperty("--tint-h", hue.toFixed(1));
   document.documentElement.style.setProperty("--tint-k", String(tintIntensity.value));
 }
 
 export function resetTint() {
   lastUrl = null;
+  setCoverColor(null);
   document.documentElement.style.removeProperty("--tint-h");
   document.documentElement.style.removeProperty("--tint-k");
 }

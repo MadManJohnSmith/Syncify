@@ -13,6 +13,7 @@ import { TauriEvents } from '@/api/tauri'
 import { useToast } from '@/composables/useToast'
 import type { Account, AccountPause, Service, ServiceStatus } from '@/api/types'
 import AccountsView from '@/views/AccountsView.vue'
+import { openAccountDetails } from '../helpers/accountDetails'
 
 const SERVICES: Service[] = [
   { id: 2, name: 'qobuz', supports_download: 1, max_quality: 'hires' },
@@ -148,7 +149,14 @@ describe('account pause notice (#449)', () => {
     installBackend()
     const wrapper = await mountAccounts()
 
-    const notice = wrapper.find('[data-testid="account-pause-501"]')
+    // La fila solo lleva el icono; el aviso completo vive en los detalles (#801).
+    const icon = wrapper.find('[data-testid="account-status-501"]')
+    expect(icon.attributes('data-status')).toBe('warning')
+    expect(icon.attributes('title')).toBe('Provider unavailable')
+    expect(wrapper.find('[data-testid="account-pause-501"]').exists()).toBe(false)
+
+    const dialog = await openAccountDetails(wrapper, 501)
+    const notice = dialog.find('[data-testid="account-pause-501"]')
     expect(notice.exists()).toBe(true)
     expect(notice.attributes('data-pause-reason')).toBe('provider_unavailable')
     expect(notice.attributes('data-paused')).toBe('false')
@@ -157,7 +165,7 @@ describe('account pause notice (#449)', () => {
     expect(notice.text()).toContain('Provider unavailable')
     expect(notice.text()).toContain('Retry 2026-11-29 12:30 UTC')
     expect(notice.text()).not.toContain('credential')
-    expect(wrapper.find('[data-testid="account-pause-reauth-501"]').exists()).toBe(false)
+    expect(dialog.find('[data-testid="account-pause-reauth-501"]').exists()).toBe(false)
 
     wrapper.unmount()
   })
@@ -166,7 +174,8 @@ describe('account pause notice (#449)', () => {
     installBackend()
     const wrapper = await mountAccounts()
 
-    await wrapper.find('[data-testid="account-pause-reauth-500"]').trigger('click')
+    const dialog = await openAccountDetails(wrapper, 500)
+    await dialog.find('[data-testid="account-pause-reauth-500"]').trigger('click')
     await flushPromises()
 
     expect(invokedCommands).toContainEqual({
@@ -188,9 +197,9 @@ describe('account pause notice (#449)', () => {
     })
     await flushPromises()
 
-    expect(wrapper.find('[data-testid="account-pause-500"]').exists()).toBe(false)
+    expect((await openAccountDetails(wrapper, 500)).find('[data-testid="account-pause-500"]').exists()).toBe(false)
     expect(
-      wrapper.find('[data-testid="account-pause-501"]').attributes('data-pause-reason'),
+      (await openAccountDetails(wrapper, 501)).find('[data-testid="account-pause-501"]').attributes('data-pause-reason'),
     ).toBe('provider_unavailable')
 
     wrapper.unmount()
@@ -206,12 +215,13 @@ describe('account pause notice (#449)', () => {
     // reautenticada en el backend: solo refrescar puede reflejarlo.
     attemptActive = false
     reauthenticated = true
-    await wrapper.find('[data-testid="account-pause-reauth-500"]').trigger('click')
+    const dialog = await openAccountDetails(wrapper, 500)
+    await dialog.find('[data-testid="account-pause-reauth-500"]').trigger('click')
     await flushPromises()
 
     expect(invokedCommands.filter(entry => entry.command === 'get_accounts').length)
       .toBeGreaterThan(1)
-    expect(wrapper.find('[data-testid="account-pause-500"]').exists()).toBe(false)
+    expect((await openAccountDetails(wrapper, 500)).find('[data-testid="account-pause-500"]').exists()).toBe(false)
     // Ni éxito ni error inventados: el desenlace real no se conoce.
     expect(toasts.value.filter(toast => !toastIdsBefore.has(toast.id))).toEqual([])
     wrapper.unmount()

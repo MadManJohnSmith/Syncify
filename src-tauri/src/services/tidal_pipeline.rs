@@ -2239,11 +2239,7 @@ where
                                 if let Ok(_) = tokio::fs::write(&lrc_sidecar, lrc_content).await {
                                     info!(provider = %res.provider, sync_type = ?res.sync_type, "[Pipeline §6b] Synced lyrics acquired and sidecar staged");
                                 }
-                                let sync_level = match res.sync_type {
-                                    LyricsSyncType::KaraokeWordSynced => "word",
-                                    LyricsSyncType::LineSynced => "line",
-                                    _ => "none",
-                                };
+                                let sync_level = res.stored_sync_level();
                                 staged_lrc_info = Some((
                                     lrc_content.clone(),
                                     sync_level.to_string(),
@@ -2738,11 +2734,7 @@ where
                                     warn!(path = %lrc_path.display(), error = %w_err, "[Pipeline §6b] Failed to write staged .lrc for M4A");
                                 }
                                 info!(provider = %res.provider, "[Pipeline §6b] Synced lyrics acquired and sidecar staged for M4A");
-                                let sync_level = match res.sync_type {
-                                    LyricsSyncType::KaraokeWordSynced => "word",
-                                    LyricsSyncType::LineSynced => "line",
-                                    _ => "none",
-                                };
+                                let sync_level = res.stored_sync_level();
                                 staged_lrc_info = Some((
                                     lrc_content.clone(),
                                     sync_level.to_string(),

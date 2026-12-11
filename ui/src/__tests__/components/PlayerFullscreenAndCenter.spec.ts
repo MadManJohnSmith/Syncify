@@ -170,8 +170,9 @@ describe('PL-08, PL-09, PL-10, PL-04, PL-05: Reproductor Completo & StatusBar Ce
       expect(line2).not.toBe(null)
 
       // En pos 5.0, la línea activa es la 1 (starts at 00:04.50)
-      expect(line1!.classList.contains('text-accent')).toBe(true)
-      expect(line1!.classList.contains('font-bold')).toBe(true)
+      expect(line1!.getAttribute('data-state')).toBe('active')
+      expect(line0!.getAttribute('data-state')).toBe('past')
+      expect(line2!.getAttribute('data-state')).toBe('upcoming')
 
       // Click en línea 2 para seek
       line2!.click()
@@ -365,7 +366,7 @@ describe('PL-08, PL-09, PL-10, PL-04, PL-05: Reproductor Completo & StatusBar Ce
       // Ni un `<00:01.00>` visible en el texto.
       expect(line0.textContent).not.toContain('<')
       // La línea activa sigue siendo la 1 (empieza en 00:04.50).
-      expect(line1.classList.contains('text-accent')).toBe(true)
+      expect(line1.getAttribute('data-state')).toBe('active')
 
       wrapper.unmount()
     })
@@ -441,6 +442,48 @@ describe('PL-08, PL-09, PL-10, PL-04, PL-05: Reproductor Completo & StatusBar Ce
       docQuery('[data-testid="lyric-word-0-2"]')!.click()
       await paint()
       expect(player.positionSec.value).toBe(12.6)
+
+      wrapper.unmount()
+    })
+
+    it('#793: una versión TTML por sílabas se rellena sílaba a sílaba y el pin se ve en la cabecera', async () => {
+      mockInvoke((cmd: string) => {
+        if (cmd === 'get_lyrics') {
+          return {
+            id: -7,
+            track_id: 101,
+            format: 'ttml',
+            sync_level: 'syllable',
+            source: 'Apple Music TTML',
+            content:
+              '<tt xmlns="http://www.w3.org/ns/ttml"><body><div><p begin="00:02.000" end="00:04.000">' +
+              '<span begin="00:02.000" end="00:02.500">Mu</span><span begin="00:02.500" end="00:03.000">sic</span></p></div></body></tt>',
+            language: 'en',
+            embedded_in_file: false,
+            created_at: '2026-12-01 00:00:00',
+          }
+        }
+        if (cmd === 'get_lyrics_versions') {
+          return [
+            { id: -7, track_id: 101, provider_id: 'apple_music_ttml', source: 'Apple Music TTML', language: 'en', format: 'ttml', sync_level: 'syllable', embedded_in_file: false, obtained_at: null, pinned: true, pinned_at: '2026-12-02', active: true },
+            { id: -8, track_id: 101, provider_id: 'lrclib', source: 'lrclib', language: 'en', format: 'lrc', sync_level: 'line', embedded_in_file: false, obtained_at: null, pinned: false, pinned_at: null, active: false },
+          ]
+        }
+        return null
+      })
+
+      const wrapper = mount(FullscreenPlayer)
+      player.current.value = sampleTrack
+      player.positionSec.value = 2.25
+      player.openFullscreen()
+      await paint()
+
+      expect(docQuery('[data-testid="lyrics-sync-badge"]')!.textContent).toContain('Karaoke (syllable)')
+      expect(docQuery('[data-testid="lyrics-pinned-badge"]')).not.toBe(null)
+      expect(docQuery('[data-testid="lyric-line-0"]')!.textContent).toBe('Music')
+      const first = docQuery('[data-testid="lyric-word-0-0"]')!
+      expect(first.classList.contains('karaoke-word--active')).toBe(true)
+      expect(first.style.getPropertyValue('--word-fill')).toBe('50%')
 
       wrapper.unmount()
     })

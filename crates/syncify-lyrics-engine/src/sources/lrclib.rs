@@ -112,7 +112,10 @@ impl LyricsClient {
             }
 
             // Language matching: if preference is set (not empty, "original", or "any"), boost if matches
-            if !pref_lang.is_empty() && pref_lang != "original" && pref_lang != "any" {
+            if !matches!(
+                pref_lang.as_str(),
+                "" | "original" | "any" | "match" | "multi"
+            ) {
                 let sample = result
                     .synced_lyrics
                     .as_deref()

@@ -1,0 +1,154 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
+import LyricsPane from '@/components/player/LyricsPane.vue'
+import { buildLyricsDocument } from '@/utils/lyricsPresentation'
+import { AUTO_SCROLL_RESUME_MS } from '@/composables/useLyricsAutoScroll'
+
+const ELRC = '[00:01.00]<00:01.00>Hel<00:01.40>lo <00:02.00>world\n[00:08.00]Second line\n[00:20.00]Third line'
+
+function docOf(content: string, format = 'lrc', sync_level: string | null = 'word') {
+  return buildLyricsDocument({ content, format: format as 'lrc', sync_level: sync_level as 'word' })
+}
+
+function mockReducedMotion(reduced: boolean) {
+  Object.defineProperty(window, 'matchMedia', {
+    configurable: true,
+    writable: true,
+    value: (query: string) => ({
+      matches: reduced && query.includes('prefers-reduced-motion'),
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }),
+  })
+}
+
+describe('LyricsPane (#793)', () => {
+  beforeEach(() => mockReducedMotion(false))
+  afterEach(() => {
+    vi.useRealTimers()
+    // @ts-expect-error jsdom no define matchMedia: se restaura el estado de origen.
+    delete window.matchMedia
+  })
+
+  it('texto plano: estrofas legibles, sin líneas sincronizadas ni aspecto de volcado', () => {
+    const wrapper = mount(LyricsPane, {
+      props: { lyricsDocument: docOf('Verso uno\nverso dos\n\nCoro uno\ncoro dos', 'plain', 'none'), positionSec: 30 },
+    })
+    expect(wrapper.find('[data-testid="lyrics-plain"]').exists()).toBe(true)
+    const stanzas = wrapper.findAll('[data-testid="lyrics-plain-stanza"]')
+    expect(stanzas).toHaveLength(2)
+    expect(stanzas[0].findAll('.lyrics-plain__line').map(l => l.text())).toEqual(['Verso uno', 'verso dos'])
+    expect(wrapper.find('[data-testid="lyric-line-0"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="lyrics-resume-scroll"]').exists()).toBe(false)
+  })
+
+  it('línea sincronizada: estados por posición, gradiente de opacidad y clic para saltar', async () => {
+    const wrapper = mount(LyricsPane, { props: { lyricsDocument: docOf(ELRC), positionSec: 9 } })
+    const lines = [0, 1, 2].map(i => wrapper.get(`[data-testid="lyric-line-${i}"]`))
+    expect(lines.map(l => l.attributes('data-state'))).toEqual(['past', 'active', 'upcoming'])
+    expect(lines[1].attributes('aria-current')).toBe('true')
+    expect(lines[1].attributes('style')).toContain('--lyric-opacity: 1')
+    expect(lines[0].attributes('style')).not.toContain('--lyric-opacity: 1;')
+
+    await lines[2].trigger('click')
+    await lines[1].trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('seek')).toEqual([[20], [8]])
+  })
+
+  it('relleno por sílaba: la activa lleva su porcentaje y el clic en una palabra salta a su inicio', async () => {
+    const wrapper = mount(LyricsPane, { props: { lyricsDocument: docOf(ELRC), positionSec: 1.2 } })
+    const first = wrapper.get('[data-testid="lyric-word-0-0"]')
+    expect(first.classes()).toContain('karaoke-word--active')
+    expect(first.attributes('style')).toContain('--word-fill: 50%')
+    expect(wrapper.get('[data-testid="lyric-word-0-1"]').classes()).toContain('karaoke-word--pending')
+
+    await wrapper.get('[data-testid="lyric-word-0-2"]').trigger('click')
+    expect(wrapper.emitted('seek')).toEqual([[2]])
+  })
+
+  it('pausa instrumental: puntos animados mientras dura, con avance', async () => {
+    const wrapper = mount(LyricsPane, { props: { lyricsDocument: docOf('[00:20.00]Primera'), positionSec: 12 } })
+    const brk = wrapper.get('[data-testid="lyrics-break"]')
+    expect(brk.attributes('data-state')).toBe('active')
+    expect(brk.attributes('aria-label')).toBe('Instrumental break')
+    // 12/20 = 60 %: dos de tres puntos encendidos.
+    expect(brk.findAll('.lyrics-break__dot.is-lit')).toHaveLength(2)
+
+    await wrapper.setProps({ positionSec: 21 })
+    expect(wrapper.get('[data-testid="lyrics-break"]').attributes('data-state')).toBe('past')
+    expect(wrapper.get('[data-testid="lyric-line-0"]').attributes('data-state')).toBe('active')
+  })
+
+  it('movimiento reducido: el panel lo declara y la palabra activa no hace barrido', () => {
+    mockReducedMotion(true)
+    const wrapper = mount(LyricsPane, { props: { lyricsDocument: docOf(ELRC), positionSec: 1.2 } })
+    expect(wrapper.get('[data-testid="lyrics-pane"]').attributes('data-reduced-motion')).toBe('true')
+    expect(wrapper.get('[data-testid="lyric-word-0-0"]').attributes('style')).toContain('--word-fill: 100%')
+  })
+
+  it('sin preferencia de movimiento reducido el panel anima', () => {
+    const wrapper = mount(LyricsPane, { props: { lyricsDocument: docOf(ELRC), positionSec: 1.2 } })
+    expect(wrapper.get('[data-testid="lyrics-pane"]').attributes('data-reduced-motion')).toBe('false')
+  })
+
+  describe('auto-scroll', () => {
+    function mountWithScrollSpy(reduced: boolean) {
+      mockReducedMotion(reduced)
+      const wrapper = mount(LyricsPane, { props: { lyricsDocument: docOf(ELRC), positionSec: 1.2 } })
+      const scroller = wrapper.get('[data-testid="lyrics-scroll"]').element as HTMLElement
+      const scrollTo = vi.fn()
+      scroller.scrollTo = scrollTo as unknown as typeof scroller.scrollTo
+      return { wrapper, scroller, scrollTo }
+    }
+
+    it('centra la línea activa con scroll suave y, con movimiento reducido, sin suavizado', async () => {
+      const smooth = mountWithScrollSpy(false)
+      await smooth.wrapper.setProps({ positionSec: 9 })
+      expect(smooth.scrollTo).toHaveBeenLastCalledWith(expect.objectContaining({ behavior: 'smooth' }))
+
+      const instant = mountWithScrollSpy(true)
+      await instant.wrapper.setProps({ positionSec: 9 })
+      expect(instant.scrollTo).toHaveBeenLastCalledWith(expect.objectContaining({ behavior: 'auto' }))
+    })
+
+    it('un gesto manual pausa el auto-scroll, muestra el botón y vuelve solo tras unos segundos', async () => {
+      vi.useFakeTimers()
+      const { wrapper, scroller, scrollTo } = mountWithScrollSpy(false)
+      await nextTick()
+      scrollTo.mockClear()
+
+      await wrapper.get('[data-testid="lyrics-scroll"]').trigger('wheel')
+      expect(wrapper.find('[data-testid="lyrics-resume-scroll"]').exists()).toBe(true)
+
+      await wrapper.setProps({ positionSec: 9 })
+      expect(scrollTo).not.toHaveBeenCalled() // pausado: no tira del usuario
+
+      vi.advanceTimersByTime(AUTO_SCROLL_RESUME_MS + 10)
+      await nextTick()
+      expect(wrapper.find('[data-testid="lyrics-resume-scroll"]').exists()).toBe(false)
+      expect(scrollTo).toHaveBeenCalledTimes(1) // vuelve a la línea actual
+      expect(scroller).toBeTruthy()
+    })
+
+    it('el botón «volver a la línea actual» reanuda al instante', async () => {
+      vi.useFakeTimers()
+      const { wrapper, scrollTo } = mountWithScrollSpy(false)
+      await wrapper.get('[data-testid="lyrics-scroll"]').trigger('touchmove')
+      scrollTo.mockClear()
+
+      await wrapper.get('[data-testid="lyrics-resume-scroll"]').trigger('click')
+      expect(scrollTo).toHaveBeenCalledTimes(1)
+      expect(wrapper.find('[data-testid="lyrics-resume-scroll"]').exists()).toBe(false)
+    })
+
+    it('pulsar una línea (saltar) no cuenta como gesto de scroll', async () => {
+      const { wrapper } = mountWithScrollSpy(false)
+      await wrapper.get('[data-testid="lyric-line-1"]').trigger('pointerdown')
+      expect(wrapper.find('[data-testid="lyrics-resume-scroll"]').exists()).toBe(false)
+      await wrapper.get('[data-testid="lyrics-scroll"]').trigger('pointerdown')
+      expect(wrapper.find('[data-testid="lyrics-resume-scroll"]').exists()).toBe(true)
+    })
+  })
+})

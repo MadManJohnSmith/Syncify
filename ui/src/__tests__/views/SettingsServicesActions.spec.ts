@@ -6,7 +6,7 @@
  * que hacía lo mismo; y «Auto-import» aparecía en la tarjeta y otra vez en la
  * fila de prioridad de descarga.
  */
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { mockInvoke, resetMocks } from '../setup'
 import { useSyncSettings } from '@/composables/useSyncSettings'
@@ -77,5 +77,174 @@ describe('SettingsServices — account actions', () => {
     for (const row of rows) {
       expect(row.find('input[type="checkbox"]').exists()).toBe(false)
     }
+  })
+})
+
+describe('SettingsServices — login de Tidal (#800)', () => {
+  const calls: Array<{ command: string; args?: Record<string, unknown> }> = []
+
+  beforeEach(() => {
+    resetMocks()
+    calls.length = 0
+    mockInvoke((command, args) => {
+      calls.push({ command, args })
+      if (command === 'get_services') {
+        return [{ id: 2, name: 'tidal', supports_download: 1, max_quality: 'lossless' }]
+      }
+      if (command === 'get_accounts') return []
+      if (command === 'get_service_statuses') return []
+      if (command === 'get_service_preferences') {
+        return [{ id: 2, service_name: 'tidal', priority: 1, auto_import_enabled: true }]
+      }
+      if (command === 'start_account_login') return { service: 'tidal', profile_key: 'pk-settings-tidal' }
+      if (command === 'get_tidal_login_link') return 'https://login.tidal.com/authorize?client_id=test'
+      if (command === 'tidal_login_fallback_offered') return true
+      if (command === 'cancel_account_login') return { cancelled: true, profile_key: 'pk-settings-tidal' }
+      return null
+    })
+    useSyncSettings().servicePreferences.value = []
+  })
+
+  it('conectar Tidal desde Ajustes muestra el pegado de la dirección y «Cancel» cancela el intento', async () => {
+    const wrapper = mount(SettingsServices)
+    await flushPromises()
+    await flushPromises()
+
+    await wrapper.find('[data-testid="service-card-connect"]').trigger('click')
+    await flushPromises()
+
+    expect(calls.find(c => c.command === 'start_account_login')?.args).toEqual({ service: 'tidal' })
+    expect(wrapper.find('[data-testid="settings-login-panel"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="tidal-login-redirect"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="tidal-login-submit"]').text()).toBe('Finish')
+
+    await wrapper.find('[data-testid="settings-login-cancel"]').trigger('click')
+    await flushPromises()
+    expect(calls.find(c => c.command === 'cancel_account_login')?.args).toEqual({ profileKey: 'pk-settings-tidal' })
+    wrapper.unmount()
+  })
+})
+
+describe('SettingsServices — tarjeta de servicio ordenada (#790)', () => {
+  const calls: Array<{ command: string; args?: Record<string, unknown> }> = []
+
+  const account = (id: number, active: boolean, name: string) => ({
+    id, service_id: 1, service_name: 'qobuz', display_name: name, email: null,
+    is_active: active, state: 'enabled', last_synced: null, created_at: null,
+    credentials_invalid: false,
+  })
+
+  beforeEach(() => {
+    resetMocks()
+    calls.length = 0
+    mockInvoke((command, args) => {
+      calls.push({ command, args })
+      if (command === 'get_services') {
+        return [
+          { id: 1, name: 'qobuz', supports_download: 1, max_quality: 'hires' },
+          { id: 2, name: 'tidal', supports_download: 1, max_quality: 'lossless' },
+        ]
+      }
+      if (command === 'get_accounts') return [account(10, true, 'Main'), account(11, false, 'Second')]
+      if (command === 'get_service_statuses') {
+        return [{
+          name: 'qobuz', connected: true, account_email: null, library_count: 0,
+          favorites_count: 0, playlists_count: 0, last_synced: null, credentials_invalid: false,
+        }]
+      }
+      if (command === 'get_service_preferences') {
+        return [
+          { id: 1, service_name: 'qobuz', priority: 1, auto_import_enabled: true },
+          { id: 2, service_name: 'tidal', priority: 2, auto_import_enabled: true },
+        ]
+      }
+      if (command === 'get_service_preferred_accounts') return []
+      if (command === 'set_active_account') return null
+      if (command === 'logout_service') return { success: true, data: null, error: null }
+      if (command === 'remove_account') return null
+      return null
+    })
+    useSyncSettings().servicePreferences.value = []
+  })
+
+  async function mountView() {
+    const wrapper = mount(SettingsServices)
+    await flushPromises()
+    await flushPromises()
+    return wrapper
+  }
+
+  it('keeps accounts, preferred-account selector and both toggles inside the service card', async () => {
+    const wrapper = await mountView()
+    const card = wrapper.get('[data-testid="service-card-qobuz"]')
+    expect(card.find('[data-testid="settings-account-row-10"]').exists()).toBe(true)
+    expect(card.find('[data-testid="settings-account-row-11"]').exists()).toBe(true)
+    expect(card.find('[data-testid="preferred-account-qobuz"]').exists()).toBe(true)
+    expect(card.find('[data-testid="service-card-enabled"]').exists()).toBe(true)
+    expect(card.find('[data-testid="service-card-auto-import"]').exists()).toBe(true)
+    // Outside the card nothing renders account rows or the selector.
+    expect(wrapper.findAll('[data-testid^="settings-account-row-"]')).toHaveLength(2)
+    expect(wrapper.findAll('[data-testid="preferred-account-qobuz"]')).toHaveLength(1)
+  })
+
+  it('aligns Re-authenticate and Disconnect on one non-wrapping row at the bottom of equal-height cards', async () => {
+    const wrapper = await mountView()
+    const grid = wrapper.get('[data-testid="settings-services-grid"]')
+    expect(grid.classes()).toContain('items-stretch')
+    const card = grid.get('[data-testid="service-card-qobuz"]')
+    expect(card.classes()).toContain('h-full')
+    const reauth = card.get('[data-testid="service-card-reauth"]')
+    const disconnect = card.get('[data-testid="service-card-disconnect"]')
+    expect(reauth.classes()).toContain('whitespace-nowrap')
+    expect(disconnect.classes()).toContain('whitespace-nowrap')
+    expect(reauth.element.parentElement).toBe(disconnect.element.parentElement)
+    expect(reauth.element.parentElement!.classList.contains('grid-cols-2')).toBe(true)
+  })
+
+  it('account rows are compact: ACTIVE badge and icon-only actions with tooltip and aria-label', async () => {
+    const wrapper = await mountView()
+    const active = wrapper.get('[data-testid="settings-account-row-10"]')
+    expect(active.text()).toContain('Active')
+    expect(active.find('[aria-label="Use this account"]').exists()).toBe(false)
+    const other = wrapper.get('[data-testid="settings-account-row-11"]')
+    for (const label of ['Use this account', 'Disconnect', 'Remove account']) {
+      const button = other.get(`button[aria-label="${label}"]`)
+      expect(button.attributes('title')).toBe(label)
+      // Icon only: the visible text is never split over two lines.
+      expect(button.text().replace(/\s+/g, '')).toMatch(/^[a-z_]+$/)
+    }
+  })
+
+  it('icon actions call the right wrappers', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const wrapper = await mountView()
+    const row = wrapper.get('[data-testid="settings-account-row-11"]')
+
+    await row.get('button[aria-label="Use this account"]').trigger('click')
+    await flushPromises()
+    expect(calls.find(c => c.command === 'set_active_account')?.args).toEqual({ accountId: 11 })
+
+    await row.get('button[aria-label="Disconnect"]').trigger('click')
+    await flushPromises()
+    expect(calls.find(c => c.command === 'logout_service')?.args).toEqual({ service: 'qobuz', accountId: 11 })
+
+    await row.get('button[aria-label="Remove account"]').trigger('click')
+    await flushPromises()
+    expect(calls.find(c => c.command === 'remove_account')?.args).toEqual({ accountId: 11 })
+    confirm.mockRestore()
+  })
+
+  it('services without a connection go to a compact "Available services" section', async () => {
+    const wrapper = await mountView()
+    const available = wrapper.get('[data-testid="settings-available-services"]')
+    expect(available.text()).toContain('Available services')
+    const tidal = available.get('[data-testid="service-card-tidal"]')
+    expect(tidal.classes()).toContain('service-card--compact')
+    // The compact card has no toggles, accounts or selector.
+    expect(tidal.find('[data-testid="service-card-enabled"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="settings-services-grid"]').find('[data-testid="service-card-tidal"]').exists()).toBe(false)
+    await tidal.get('[data-testid="service-card-connect"]').trigger('click')
+    await flushPromises()
+    expect(calls.find(c => c.command === 'start_account_login')?.args).toEqual({ service: 'tidal' })
   })
 })

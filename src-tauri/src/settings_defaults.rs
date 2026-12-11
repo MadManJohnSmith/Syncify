@@ -302,7 +302,7 @@ impl Default for LyricsConfig {
         Self {
             id: 1,
             min_sync_level: "line".to_string(),
-            preferred_language: "en".to_string(),
+            preferred_language: "original".to_string(),
             storage_format: "lrc".to_string(),
             auto_fetch_on_import: true,
             retry_failed: true,

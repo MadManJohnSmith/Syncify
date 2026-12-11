@@ -2,25 +2,45 @@
 //! política de fuentes y orquestación de la cascada de resolución.
 
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::sync::{Arc, RwLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Result};
 use reqwest::Client;
 use tokio::sync::Mutex as TokioMutex;
 use tracing::debug;
 
-use crate::config::{LyricsEngineConfig, LyricsSourceSetting, LYRICS_SOURCE_IDS};
+use crate::config::{
+    unavailable_source_reason, LyricsEngineConfig, LyricsSourceSetting, LYRICS_SOURCE_IDS,
+};
 use crate::failures::{
     classify_source_error, redact_failure_detail, LyricsCascadeReport, LyricsFailureKind,
     LyricsResolutionReport, LyricsSourceFailure,
 };
 use crate::hooks::EngineHooks;
+use crate::quality::{
+    delivered_quality, plan_probe_order, source_best_quality, QualitySelection, SyncQuality,
+};
 use crate::sources::musixmatch::MxmToken;
 use crate::types::LyricsResponse;
 use syncify_lyrics_domain::{
-    detect_language_heuristic, ms_to_lrc_timestamp, LyricsResolution, SelectionOutcome,
-    SequentialSelection, SourceOutcome, SyncLevel,
+    detect_language_heuristic, ms_to_lrc_timestamp, LyricsResolution, SyncLevel,
+    KARAOKE_SYLLABLE_SYNC_FORMAT,
+};
+
+/// Límites de una cascada automática: la calidad cuesta peticiones, así que el
+/// recorrido tiene presupuesto total y tope por Fuente. Al agotarse el
+/// presupuesto se devuelve el mejor candidato visto.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CascadeLimits {
+    pub budget: Duration,
+    pub per_source: Duration,
+}
+
+pub(crate) const CASCADE_LIMITS: CascadeLimits = CascadeLimits {
+    budget: Duration::from_secs(45),
+    per_source: Duration::from_secs(20),
 };
 
 /// Lyrics client with caching + Musixmatch token management + Spotify Color Lyrics direct access
@@ -77,9 +97,14 @@ impl LyricsClient {
     }
 
     /// Source policy shared by interactive search and automatic downloads.
+    /// Las Fuentes fuera de servicio (`UNAVAILABLE_SOURCES`) nunca se contactan.
     pub(crate) fn ordered_sources(&self) -> Vec<LyricsSourceSetting> {
         let mut sources = self.config().sources;
-        sources.retain(|s| s.enabled && LYRICS_SOURCE_IDS.contains(&s.provider_id.as_str()));
+        sources.retain(|s| {
+            s.enabled
+                && LYRICS_SOURCE_IDS.contains(&s.provider_id.as_str())
+                && unavailable_source_reason(&s.provider_id).is_none()
+        });
         sources.sort_by(|a, b| {
             a.priority
                 .cmp(&b.priority)
@@ -101,10 +126,13 @@ impl LyricsClient {
             return false;
         }
         let lang = config.preferred_language.trim();
-        // Unknown languages cannot prove a requested language; original accepts any language.
+        // Unknown languages cannot prove a requested language; original accepts any
+        // language. `match` and `multi` are the other two choices the settings
+        // screen offers: neither names a language, so neither can filter by one.
         if lang.is_empty()
-            || lang.eq_ignore_ascii_case("original")
-            || lang.eq_ignore_ascii_case("any")
+            || ["original", "any", "match", "multi"]
+                .iter()
+                .any(|open| lang.eq_ignore_ascii_case(open))
         {
             return true;
         }
@@ -177,12 +205,12 @@ impl LyricsClient {
         results
     }
 
-    /// Automatic fetch uses the same enabled/priority/language policy as search.
-    ///
-    /// Sequential selection with improvement: it stops at the first candidate
-    /// that reaches `min_sync_level` (as before), but while the best result is
-    /// below that target it keeps probing so a finer result lower in the list
-    /// can win. At exhaustion the best candidate seen is returned.
+    /// Automatic fetch uses the same enabled/language policy as search, but it
+    /// chases quality instead of stopping at `min_sync_level` (#792): sources are
+    /// probed finest-first (syllable > word > line > plain) and, inside one
+    /// level, by user priority. It stops early only on a syllable result, skips
+    /// the sources that can no longer improve the best candidate, and is bounded
+    /// by [`CASCADE_LIMITS`]. At exhaustion the best candidate seen is returned.
     pub async fn fetch_all_sources(
         &self,
         artist: &str,
@@ -210,30 +238,94 @@ impl LyricsClient {
         skip: &HashSet<String>,
     ) -> LyricsCascadeReport {
         let config = self.config();
-        let mut selection = SequentialSelection::new(&config.min_sync_level);
-        let mut report = LyricsCascadeReport::default();
+        Self::run_cascade(
+            &config,
+            self.ordered_sources(),
+            track,
+            skip,
+            CASCADE_LIMITS,
+            |provider_id: String| async move {
+                self.fetch_source(&provider_id, artist, track, duration_sec)
+                    .await
+            },
+        )
+        .await
+    }
 
-        for source in self.ordered_sources() {
+    /// Cascade core, independent of the network: `fetch` turns a `provider_id`
+    /// into a candidate. `sources` arrive in user priority order.
+    pub(crate) async fn run_cascade<F, Fut>(
+        config: &LyricsEngineConfig,
+        sources: Vec<LyricsSourceSetting>,
+        track: &str,
+        skip: &HashSet<String>,
+        limits: CascadeLimits,
+        fetch: F,
+    ) -> LyricsCascadeReport
+    where
+        F: Fn(String) -> Fut,
+        Fut: Future<Output = Result<LyricsResponse>>,
+    {
+        let started = Instant::now();
+        let mut report = LyricsCascadeReport::default();
+        let mut selection = QualitySelection::new();
+
+        // The negative cache is reported in user priority order, before the
+        // plan reorders what is left to probe.
+        let mut probe_candidates = Vec::with_capacity(sources.len());
+        for source in sources {
             if skip.contains(&source.provider_id) {
                 debug!(
-                    "[LyricsCascade] Skipping '{}' for '{} - {}': fresh failure in the negative cache",
-                    source.provider_id, artist, track
+                    "[LyricsCascade] Skipping '{}' for '{}': fresh failure in the negative cache",
+                    source.provider_id, track
                 );
                 report.skipped.push(source.provider_id);
+            } else {
+                probe_candidates.push(source);
+            }
+        }
+
+        for source in plan_probe_order(probe_candidates) {
+            let ceiling = source_best_quality(&source.provider_id);
+            if !selection.can_improve(ceiling, source.priority) {
+                debug!(
+                    "[LyricsCascade] '{}' cannot improve the best candidate for '{}'",
+                    source.provider_id, track
+                );
                 continue;
             }
+            let remaining = limits.budget.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                debug!(
+                    "[LyricsCascade] Budget of {}ms spent for '{}': keeping the best candidate",
+                    limits.budget.as_millis(),
+                    track
+                );
+                break;
+            }
+            let timeout = limits.per_source.min(remaining);
 
-            let probe = match self
-                .fetch_source(&source.provider_id, artist, track, duration_sec)
-                .await
+            let probe = match tokio::time::timeout(timeout, fetch(source.provider_id.clone())).await
             {
-                Ok(mut lyrics) if Self::content_matches_policy(&lyrics, track, &config) => {
+                Ok(result) => result,
+                // Seconds with a decimal: a bare millisecond count such as
+                // `4031` would trip the failure classifier's `403` pattern.
+                Err(_) => Err(anyhow!(
+                    "{} request timed out after {:.1}s",
+                    source.provider_id,
+                    timeout.as_secs_f64()
+                )),
+            };
+
+            match probe {
+                Ok(mut lyrics) if Self::content_matches_policy(&lyrics, track, config) => {
                     lyrics.lines.sort_by_key(|line| line.start_time_ms);
-                    let level = response_sync_level(&lyrics);
-                    SourceOutcome::Candidate {
-                        level,
-                        value: lyrics,
-                    }
+                    let quality = delivered_quality(
+                        &source.provider_id,
+                        response_sync_level(&lyrics),
+                        lyrics.sync_type == KARAOKE_SYLLABLE_SYNC_FORMAT,
+                    );
+                    selection.offer(quality, source.priority, lyrics);
                 }
                 // A genuine payload rejected by policy is negative evidence
                 // too: re-probing the same Fuente would only reach the same
@@ -244,7 +336,6 @@ impl LyricsClient {
                         kind: LyricsFailureKind::PolicyRejected,
                         detail: "lyrics rejected by the configured content policy".to_string(),
                     });
-                    SourceOutcome::NoCandidate
                 }
                 // Per-source failures (rate limits, HTTP/network/parse errors,
                 // auth) only skip that source: the cascade never aborts.
@@ -259,10 +350,11 @@ impl LyricsClient {
                         // credential reach the report or the database.
                         detail: redact_failure_detail(&error.to_string()),
                     });
-                    SourceOutcome::NoCandidate
                 }
-            };
-            if selection.offer(probe) == SelectionOutcome::Stop {
+            }
+
+            // The only early exit: nothing finer than syllable exists.
+            if selection.best_quality() == Some(SyncQuality::Syllable) {
                 break;
             }
         }
@@ -279,7 +371,7 @@ impl LyricsClient {
         report
     }
 
-    /// Convert to LRC format string
+    /// Convert to LRC format string (line timestamps only)
     pub fn to_lrc_string(lyrics: &LyricsResponse) -> String {
         let mut lrc = String::new();
         for line in &lyrics.lines {
@@ -287,6 +379,17 @@ impl LyricsClient {
             lrc.push_str(&format!("{}{}\n", timestamp, line.words));
         }
         lrc
+    }
+
+    /// The best synced text a response carries: the Enhanced LRC when the
+    /// payload has word/syllable timings, the line LRC otherwise. Anything that
+    /// stores or offers the lyric must go through here so a karaoke payload is
+    /// never flattened to line timing (#792).
+    pub fn to_synced_string(lyrics: &LyricsResponse) -> String {
+        match lyrics.elrc_content.as_deref() {
+            Some(elrc) if elrc.contains('<') && elrc.contains('>') => elrc.to_string(),
+            _ => Self::to_lrc_string(lyrics),
+        }
     }
 
     /// Orchestrate resolution across the full multi-tier priority cascade (16 tiers)
@@ -360,7 +463,7 @@ pub(crate) fn response_sync_level(lyrics: &LyricsResponse) -> SyncLevel {
     if lyrics.elrc_content.as_ref().is_some_and(|s| !s.is_empty())
         || matches!(
             lyrics.sync_type.as_str(),
-            "KARAOKE_WORD_SYNCED" | "WORD_SYNCED"
+            "KARAOKE_WORD_SYNCED" | "WORD_SYNCED" | KARAOKE_SYLLABLE_SYNC_FORMAT
         )
     {
         SyncLevel::Word

@@ -188,3 +188,12 @@ servicio (`docs/CHECKLIST_SALIDA_BETA.md`).
   nuevo; al completar se descarta, y «añadir otra cuenta» no hereda la sesión.
 - **Apple Music**: se permiten las ventanas emergentes de `apple.com`, porque
   MusicKit autoriza con `window.open`.
+
+## Enmienda 2026-12-11 (b): Tidal en el navegador del sistema (#800)
+
+La ventana propia de Tidal (#765) se sigue congelando en WebKitGTK. El login
+PKCE abre ahora la URL de autorización en el navegador del sistema, y Cuentas
+muestra de inmediato el campo para pegar la dirección final con «Finish»
+(«Copy» conserva el enlace). La ventana propia solo vuelve con
+`SYNCIFY_TIDAL_WINDOW_LOGIN=1` (diagnóstico); `SYNCIFY_TIDAL_BROWSER_LOGIN` ya
+no existe porque es el comportamiento por defecto.

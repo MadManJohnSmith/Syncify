@@ -33,6 +33,7 @@ import {
 } from '@/composables/useAccountsStatus'
 import { useGlobalTasks } from '@/composables/useGlobalTasks'
 import AccountsView from '@/views/AccountsView.vue'
+import { openAccountDetails } from '../helpers/accountDetails'
 import SettingsServices from '@/views/settings/SettingsServices.vue'
 
 // Fixtures deliberately include the hostile shapes the backend can return.
@@ -164,12 +165,19 @@ describe('account snapshots and distinct account rows', () => {
       ] },
     ] as unknown as ServiceStatus[])
     const wrapper = await mountAccounts()
+    // Los totales del servicio siguen en la tarjeta (#801).
     expect(wrapper.text()).toContain('Reported favorites: 24')
-    expect(wrapper.text()).toContain('2026-10-13 11:00:00')
-    expect(wrapper.text()).toContain('stale')
     expect(wrapper.find('[data-testid="account-row-100"]').text()).toContain('account 100')
     expect(wrapper.find('[data-testid="account-row-101"]').text()).toContain('account 101')
-    expect(wrapper.find('[data-testid="account-count-100"]').text()).toContain('Imported favorites: 7')
+    // Las cifras por cuenta, con sus fechas, viven en los detalles de cada una.
+    expect(wrapper.find('[data-testid="account-count-100"]').exists()).toBe(false)
+    const first = await openAccountDetails(wrapper, 100)
+    expect(first.find('[data-testid="account-count-100"]').text()).toContain('Imported favorites: 7')
+    expect(first.text()).toContain('2026-10-13 10:00:00')
+    const second = await openAccountDetails(wrapper, 101)
+    expect(second.text()).toContain('2026-10-13 11:00:00')
+    expect(second.text()).toContain('stale')
+    expect(second.find('[data-testid="account-count-101"]').text()).toContain('Imported favorites: 3')
     wrapper.unmount()
   })
 })
@@ -441,8 +449,8 @@ describe('accounts card — masked credential state', () => {
     ])
     const wrapper = await mountAccounts()
 
-    const row = wrapper.find('[data-testid="account-row-700"]')
-    const state = row.find('[data-testid="account-credential-state-700"]')
+    const dialog = await openAccountDetails(wrapper, 700)
+    const state = dialog.find('[data-testid="account-credential-state-700"]')
     expect(state.exists()).toBe(true)
     expect(state.text()).toContain('cookie')
     expect(state.text().toLowerCase()).not.toContain('password')

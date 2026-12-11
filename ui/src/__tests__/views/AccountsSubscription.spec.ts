@@ -13,6 +13,7 @@ import { mockInvoke, resetMocks, defaultInvokeHandler, emitMockEvent } from '../
 import { TauriEvents } from '@/api/tauri'
 import type { Account, Service, ServiceStatus, SubscriptionValidity } from '@/api/types'
 import AccountsView from '@/views/AccountsView.vue'
+import { openAccountDetails } from '../helpers/accountDetails'
 
 const PAST = '2000-01-01T00:00:00Z'
 const FUTURE = '2999-01-01T00:00:00Z'
@@ -231,17 +232,27 @@ describe('subscription validity on the account card (#445)', () => {
     installBackend()
     const wrapper = await mountAccounts()
 
-    const row = wrapper.find('[data-testid="account-subscription-401"]')
+    // La fila compacta solo lleva el icono de aviso; el texto completo vive en los detalles (#801).
+    const statusIcon = wrapper.find('[data-testid="account-status-401"]')
+    expect(statusIcon.attributes('data-status')).toBe('error')
+    expect(statusIcon.attributes('title')).toBe('Subscription expired')
+    expect(statusIcon.attributes('aria-label')).toBe('Subscription expired')
+    expect(wrapper.find('[data-testid="account-subscription-warning-401"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="account-row-401"]').text()).not.toContain('downloads are no longer routed')
+
+    const dialog = await openAccountDetails(wrapper, 401)
+    const row = dialog.find('[data-testid="account-subscription-401"]')
     expect(row.attributes('data-status')).toBe('expired')
     expect(row.attributes('data-valid-until')).toBe(PAST)
     expect(row.attributes('data-routes-downloads')).toBe('false')
     expect(row.text()).toContain('Expired')
     expect(row.text()).toContain('Expired on 2000-01-01 00:00 UTC')
 
-    const warning = wrapper.find('[data-testid="account-subscription-warning-401"]')
+    const warning = dialog.find('[data-testid="account-subscription-warning-401"]')
     expect(warning.exists()).toBe(true)
+    expect(warning.attributes('role')).toBe('alert')
     expect(warning.text()).toContain('downloads are no longer routed')
-    expect(wrapper.find('[data-testid="account-subscription-reauth-401"]').exists()).toBe(true)
+    expect(dialog.find('[data-testid="account-subscription-reauth-401"]').exists()).toBe(true)
 
     wrapper.unmount()
   })
@@ -250,18 +261,21 @@ describe('subscription validity on the account card (#445)', () => {
     installBackend()
     const wrapper = await mountAccounts()
 
-    const row = wrapper.find('[data-testid="account-subscription-402"]')
+    const dialog = await openAccountDetails(wrapper, 402)
+    const row = dialog.find('[data-testid="account-subscription-402"]')
     expect(row.attributes('data-status')).toBe('unknown')
     expect(row.attributes('data-valid-until')).toBe('')
     expect(row.text()).toContain('Not reported')
     expect(row.text()).toContain('Not checked yet')
     expect(row.text()).not.toContain('Valid until')
-    expect(wrapper.find('[data-testid="account-subscription-warning-402"]').exists()).toBe(false)
+    expect(dialog.find('[data-testid="account-subscription-warning-402"]').exists()).toBe(false)
 
     // The account without a backend validity row keeps its card row but gets
     // no subscription claim at all.
     expect(wrapper.find('[data-testid="account-row-403"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="account-subscription-403"]').exists()).toBe(false)
+    const noValidity = await openAccountDetails(wrapper, 403)
+    expect(noValidity.exists()).toBe(true)
+    expect(noValidity.find('[data-testid="account-subscription-403"]').exists()).toBe(false)
 
     wrapper.unmount()
   })
@@ -274,7 +288,8 @@ describe('subscription validity on the account card (#445)', () => {
     installBackend()
     const wrapper = await mountAccounts()
 
-    const row = wrapper.find(`[data-testid="account-subscription-${id}"]`)
+    const dialog = await openAccountDetails(wrapper, Number(id))
+    const row = dialog.find(`[data-testid="account-subscription-${id}"]`)
     expect(row.attributes('data-plan')).toBe(plan)
     if (omitted) {
       expect(row.text()).toContain('Not reported')

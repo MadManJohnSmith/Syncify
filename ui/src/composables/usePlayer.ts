@@ -42,6 +42,7 @@ import {
     onPlayerEnded,
     onPlayerModesChanged,
     onPlayerPrefetchState,
+    onPlayerQueueEnded,
     onPlayerQueueEntryChanged,
     onPlayerStreamState,
     onPlayerTick,
@@ -75,6 +76,7 @@ import {
     type PlaybackQueueEntryDto,
 } from '../api/playbackQueue'
 import { setPlayerCrossfadeState } from './playerCrossfadeState'
+import { derivePlaybackStatus } from './playerPlaybackStatus'
 import { useToast } from './useToast'
 
 /**
@@ -243,6 +245,29 @@ const isBuffering = ref(false);
 const streamQuality = ref<PlayerStreamQuality | null>(null);
 /** Error de descarga del stream (se limpia en la siguiente carga). */
 const streamError = ref<string | null>(null);
+/** La pista actual llegó a su final natural (`player:ended`); se limpia en la siguiente carga. */
+const trackEnded = ref(false);
+/** Tras `player:ended` el backend decide/abre la siguiente; hasta `advanced`, `advance-failed` o `queue-ended`. */
+const awaitingNext = ref(false);
+
+/**
+ * Estado visible del reproductor (#799): inactivo, cargando, buffering,
+ * reproduciendo, en pausa, terminado, error o fuente no disponible. Una sola
+ * función pura (`derivePlaybackStatus`) lo calcula para que el mini
+ * reproductor no dependa de un flag suelto.
+ */
+const playbackStatus = computed(() => derivePlaybackStatus({
+    hasTrack: currentEntry.value !== null,
+    isLoadingSource: isLoadingSource.value,
+    awaitingNext: awaitingNext.value,
+    isBuffering: isBuffering.value,
+    isPlaying: isPlaying.value,
+    ended: trackEnded.value,
+    error: error.value,
+    streamError: streamError.value,
+}));
+/** Motivo del error visible (tooltip), si lo hay. */
+const playbackStatusDetail = computed(() => error.value || streamError.value || null);
 
 // PL-09 / PL-10: Fullscreen / expanded player state and actions
 const isFullscreenOpen = ref(false);
@@ -312,6 +337,106 @@ function reportEngineFailure(err: unknown): void {
     error.value = messageOf(err);
     isPlaying.value = false;
     setMediaSessionPlaybackState('paused');
+}
+
+// ---------------------------------------------------------------------------
+// «Reproducir desde aquí» (#798): saltar pistas que fallan y rellenar la cola
+// por ventanas
+// ---------------------------------------------------------------------------
+
+/** Fallos seguidos tras los que la reproducción se detiene en vez de seguir saltando. */
+export const MAX_CONSECUTIVE_PLAY_FAILURES = 10;
+/** Con menos pendientes que esto, el alimentador pide la siguiente ventana. */
+export const QUEUE_REFILL_THRESHOLD = 25;
+
+/**
+ * Pide la siguiente ventana de pistas de la consulta que originó la cola.
+ * Devuelve `[]` cuando se acabaron. Con 30k pistas la cola no se carga de una
+ * vez: la vista pagina su consulta y el reproductor encola por ventanas.
+ */
+export type QueueFeeder = () => Promise<PlayerTrack[]>;
+
+export interface PlayFromOptions {
+    /** Ventanas siguientes de la misma consulta (filtro y orden de la vista). */
+    loadMore?: QueueFeeder;
+}
+
+/** La cola actual viene de «Reproducir desde aquí»: una pista que falla se salta. */
+let skipFailedTracks = false;
+let queueFeeder: QueueFeeder | null = null;
+let feederBusy = false;
+let consecutiveFailures = 0;
+let skippedTitles: string[] = [];
+
+/** Anota una pista saltada; `true` si se alcanzó el tope de fallos seguidos. */
+function noteSkippedTrack(title: string): boolean {
+    skippedTitles.push(title);
+    consecutiveFailures += 1;
+    return consecutiveFailures >= MAX_CONSECUTIVE_PLAY_FAILURES;
+}
+
+/** Aviso discreto, uno solo por tanda, de las pistas saltadas. */
+function flushSkippedNotice(capReached = false): void {
+    if (skippedTitles.length === 0) return;
+    const titles = skippedTitles;
+    skippedTitles = [];
+    const toast = useToast();
+    if (capReached) {
+        toast.warning(
+            'Playback stopped',
+            `${titles.length} tracks in a row could not be played, so the queue was paused.`,
+        );
+        return;
+    }
+    toast.info(
+        titles.length === 1 ? `Skipped "${titles[0]}"` : `Skipped ${titles.length} tracks`,
+        titles.length === 1
+            ? 'It could not be played.'
+            : 'They could not be played.',
+    );
+}
+
+function resetSkipSession(): void {
+    skipFailedTracks = false;
+    queueFeeder = null;
+    consecutiveFailures = 0;
+    skippedTitles = [];
+}
+
+/**
+ * Mantiene la cola con unas decenas de pendientes: cuando baja del umbral
+ * pide la siguiente ventana al alimentador y la encola al final.
+ */
+async function topUpFromFeeder(): Promise<void> {
+    const feeder = queueFeeder;
+    if (!feeder || feederBusy || queue.value.length >= QUEUE_REFILL_THRESHOLD) return;
+    feederBusy = true;
+    try {
+        const more = await feeder();
+        if (feeder !== queueFeeder) return; // la cola se reemplazó mientras tanto
+        if (more.length === 0) {
+            queueFeeder = null;
+            return;
+        }
+        let ids: string[] = [];
+        try {
+            ids = await playbackQueueEnqueue(more.map(t => t.id), false);
+        } catch (err) {
+            console.warn(`[player] queue window not persisted: ${messageOf(err)}`);
+        }
+        if (feeder !== queueFeeder) return;
+        const entries: PlaybackQueueEntry[] = more.map((track, i) => ({
+            entryId: ids[i] ? ids[i] : uuidV4(),
+            trackId: track.id,
+            track,
+        }));
+        queue.value = [...queue.value, ...entries];
+        baseOrder = [...baseOrder, ...entries.map(e => e.entryId)];
+    } catch (err) {
+        console.warn(`[player] could not load the next queue window: ${messageOf(err)}`);
+    } finally {
+        feederBusy = false;
+    }
 }
 
 const upNext = computed<PlayerTrack[]>(() =>
@@ -497,6 +622,10 @@ function bindEngineEvents(): void {
         // revierte con ticks posteriores.
         isPlaying.value = tick.state === 'playing'
             || (tick.state === 'paused' && isBuffering.value && wasPlaying);
+        if (tick.state === 'playing') {
+            trackEnded.value = false;
+            awaitingNext.value = false;
+        }
         positionSec.value = tick.positionSec;
         setPlayerCrossfadeState(tick.crossfade);
         if (tick.durationSec !== null && tick.durationSec > 0) {
@@ -508,7 +637,9 @@ function bindEngineEvents(): void {
     });
     void onPlayerStreamState(state => {
         if (state.seq !== engineSeq) return;
-        isBuffering.value = state.buffering;
+        // Tras el final natural el motor ya no espera datos: un `buffering`
+        // tardío no puede dejar el spinner colgado (#799).
+        isBuffering.value = state.buffering && !trackEnded.value;
         streamError.value = state.error ?? null;
         streamQuality.value = {
             serviceName: state.serviceName,
@@ -523,6 +654,14 @@ function bindEngineEvents(): void {
         if (seq !== engineSeq) return;
         engineState = 'stopped';
         isPlaying.value = false;
+        // #799: el final natural saca a la pista de «buffering/cargando». El
+        // backend decide la siguiente: mientras la abre se muestra «cargando»
+        // y, si no hay nada más, `player:queue-ended` deja el estado en
+        // «terminado» (con cola vacía y sin repeat ya es definitivo).
+        trackEnded.value = true;
+        isBuffering.value = false;
+        isLoadingSource.value = false;
+        awaitingNext.value = queue.value.length > 0 || repeat.value !== 'off';
         // On natural end the standard expects 'paused'. The BACKEND decides
         // the next track now (#132): if it advances, `player:advanced`
         // reinstates the playing state; if it does not (repeat off, empty
@@ -549,11 +688,34 @@ function bindEngineEvents(): void {
     }).catch((err: unknown) => {
         console.warn(`[player] could not subscribe to player:advanced: ${messageOf(err)}`);
     });
+    void onPlayerQueueEnded(seq => {
+        // #799: fin de cola. Normalmente es la generación de la pista terminada;
+        // un relevo gapless cancelado trae una posterior (el motor se paró en
+        // ella). Una anterior es de una carga ya sustituida.
+        if (seq < engineSeq) return;
+        engineSeq = seq;
+        engineState = 'stopped';
+        isPlaying.value = false;
+        trackEnded.value = true;
+        awaitingNext.value = false;
+        isBuffering.value = false;
+        isLoadingSource.value = false;
+        setMediaSessionPlaybackState('paused');
+    }).catch((err: unknown) => {
+        console.warn(`[player] could not subscribe to player:queue-ended: ${messageOf(err)}`);
+    });
     void onPlayerAdvanceFailed(failure => {
         // #492: el backend no pudo abrir la siguiente entrada. Antes solo
         // quedaba en su log y la UI seguía «cargando» con la cola detenida.
         if (failure.seq < engineSeq) return;
         isLoadingSource.value = false;
+        awaitingNext.value = false;
+        if (skipFailedTracks && queue.value.length > 0) {
+            // #798: en una cola de «Reproducir desde aquí» la pista que no abrió
+            // se salta y la reproducción sigue con la siguiente.
+            void skipPastBackendFailure(failure.error);
+            return;
+        }
         reportEngineFailure(failure.error || 'Could not open the next track');
         useToast().error(
             'Playback stopped',
@@ -626,6 +788,10 @@ async function syncFromBackendAdvance(advanced: PlayerAdvanced): Promise<void> {
     if (mediaSessionHandlersCleared) bindMediaSessionHandlers();
     isLoadingSource.value = false;
     isBuffering.value = false;
+    trackEnded.value = false;
+    awaitingNext.value = false;
+    consecutiveFailures = 0;
+    flushSkippedNotice();
     streamQuality.value = null;
     streamError.value = null;
     error.value = null;
@@ -653,6 +819,7 @@ async function syncFromBackendAdvance(advanced: PlayerAdvanced): Promise<void> {
         pushHistory(previous);
         removePending(advanced.entryId);
     }
+    void topUpFromFeeder();
     const nextEntry: PlaybackQueueEntry = {
         entryId: advanced.entryId,
         trackId: advanced.trackId,
@@ -766,6 +933,8 @@ async function resolveAndPlay(entry: PlaybackQueueEntry, transition: Transition)
         return 'failed';
     }
     isLoadingSource.value = true;
+    trackEnded.value = false;
+    awaitingNext.value = false;
     streamQuality.value = null;
     streamError.value = null;
     isBuffering.value = false;
@@ -788,6 +957,7 @@ async function resolveAndPlay(entry: PlaybackQueueEntry, transition: Transition)
             : null;
         engineState = 'playing';
         isPlaying.value = true;
+        consecutiveFailures = 0;
         setMediaSessionPlaybackState('playing');
         positionSec.value = 0;
         durationSec.value = result.durationSec ?? 0;
@@ -831,6 +1001,18 @@ async function advanceFromHead(transition: Transition): Promise<AdvanceResult> {
         error.value = null;
         const outcome = await resolveAndPlay(entry, transition);
         if (transition.aborted) return 'stopped';
+        if (outcome === 'failed' && skipFailedTracks) {
+            // #798: la pista no se pudo abrir; se descarta de la cola y se
+            // prueba la siguiente, con tope de fallos seguidos.
+            const capReached = noteSkippedTrack(proj.title);
+            removePending(entry.entryId);
+            persistQueueWrite('remove', () => playbackQueueRemove(entry.entryId));
+            if (capReached) {
+                flushSkippedNotice(true);
+                return 'stopped';
+            }
+            continue;
+        }
         if (outcome !== 'played') return 'stopped';
         removePending(entry.entryId);
         if (currentEntry.value) pushHistory(currentEntry.value);
@@ -838,6 +1020,7 @@ async function advanceFromHead(transition: Transition): Promise<AdvanceResult> {
         // El agregado del backend hace la transición completa de una vez:
         // cabeza consumida, current anterior → historial y posición a 0.
         persistQueueWrite('set-current', () => playbackQueueSetCurrentEntry(entry.entryId));
+        void topUpFromFeeder();
         return 'played';
     }
     return 'empty';
@@ -877,8 +1060,28 @@ async function advanceTrack(): Promise<void> {
     bindEngineEvents();
     const result = await advanceFromHead(transition);
     if (transition.aborted) return;
+    flushSkippedNotice();
     if (result !== 'empty') return;
     await handleExhausted(transition);
+}
+
+/**
+ * El backend no pudo abrir la cabeza de la cola (`player:advance-failed`) en
+ * una cola de «Reproducir desde aquí»: la descarta y sigue por la UI, que ya
+ * salta fallos con el mismo tope.
+ */
+async function skipPastBackendFailure(message: string): Promise<void> {
+    const head = queue.value[0];
+    if (!head) return;
+    const capReached = noteSkippedTrack(head.track?.title ?? `Track #${head.trackId}`);
+    removePending(head.entryId);
+    persistQueueWrite('remove', () => playbackQueueRemove(head.entryId));
+    if (capReached) {
+        flushSkippedNotice(true);
+        reportEngineFailure(message || 'Could not open the next track');
+        return;
+    }
+    await advanceTrack();
 }
 
 /** Immediate playback of a specific track (the previous one moves to the history). */
@@ -908,6 +1111,7 @@ async function resumeEngine(): Promise<void> {
     await playerResume();
     engineState = 'playing';
     isPlaying.value = true;
+    trackEnded.value = false;
     setMediaSessionPlaybackState('playing');
 }
 
@@ -1084,23 +1288,56 @@ async function enqueueProvider(item: ProviderPlayableItem): Promise<QueueOutcome
  * Opens a new cycle: history and base order start clean. If the first
  * track fails to resolve, the previous state stays intact and `error` carries
  * the message.
+ *
+ * `skipFailures` (#798, «Reproducir desde aquí»): una pista que no se puede
+ * abrir se salta en lugar de detener la reproducción, con un tope de
+ * `MAX_CONSECUTIVE_PLAY_FAILURES` seguidas; `loadMore` pide las ventanas
+ * siguientes de la consulta para no cargar toda la biblioteca de una vez.
  */
-async function replaceQueueAndPlay(tracks: PlayerTrack[]): Promise<void> {
-    if (!Array.isArray(tracks) || tracks.length === 0) return;
+async function replaceQueueAndPlay(
+    allTracks: PlayerTrack[],
+    options: { skipFailures?: boolean; loadMore?: QueueFeeder } = {},
+): Promise<void> {
+    if (!Array.isArray(allTracks) || allTracks.length === 0) return;
     const transition = beginTransition();
     bindEngineEvents();
     error.value = null;
-    const firstEntry: PlaybackQueueEntry = {
-        entryId: uuidV4(),
-        trackId: tracks[0].id,
-        track: tracks[0],
-    };
-    const outcome = await resolveAndPlay(firstEntry, transition);
-    if (transition.aborted) return;
+    const skipFailures = options.skipFailures === true;
+    consecutiveFailures = 0;
+    skippedTitles = [];
+    let startIndex = 0;
+    let firstEntry: PlaybackQueueEntry;
+    let outcome: 'played' | 'failed' | 'aborted';
+    for (;;) {
+        firstEntry = {
+            entryId: uuidV4(),
+            trackId: allTracks[startIndex].id,
+            track: allTracks[startIndex],
+        };
+        outcome = await resolveAndPlay(firstEntry, transition);
+        if (transition.aborted) return;
+        if (outcome !== 'failed' || !skipFailures) break;
+        const capReached = noteSkippedTrack(allTracks[startIndex].title);
+        startIndex += 1;
+        if (capReached) {
+            flushSkippedNotice(true);
+            throw new Error(error.value ?? 'Could not play the track');
+        }
+        if (startIndex >= allTracks.length) {
+            // Todas las pistas de la ventana fallaron y no hay más que probar.
+            flushSkippedNotice();
+            throw new Error(error.value ?? 'Could not play the track');
+        }
+        error.value = null;
+    }
     if (outcome === 'failed') {
         throw new Error(error.value ?? 'Could not play the track');
     }
     if (outcome !== 'played') return;
+    flushSkippedNotice();
+    const tracks = allTracks.slice(startIndex);
+    skipFailedTracks = skipFailures;
+    queueFeeder = options.loadMore ?? null;
     // Ciclo nuevo: se piden las identidades de las pendientes AL BACKEND para
     // que las entradas locales y las persistidas compartan entry_id. El
     // orden en el backend importa: primero el current nuevo (archiva el
@@ -1136,12 +1373,23 @@ async function replaceQueueAndPlay(tracks: PlayerTrack[]): Promise<void> {
     if (ids !== null && shuffle.value) {
         persistQueueWrite('reorder-shuffle', () => playbackQueueReorder(ordered.map(e => e.entryId)));
     }
+    void topUpFromFeeder();
+}
+
+/**
+ * «Reproducir desde aquí» (#798): reproduce `tracks[0]` y encola el resto en
+ * su orden. Si una pista falla se salta a la siguiente (tope de fallos
+ * seguidos) y `loadMore` va pidiendo las ventanas siguientes de la consulta.
+ */
+function playFrom(tracks: PlayerTrack[], options: PlayFromOptions = {}): Promise<void> {
+    return replaceQueueAndPlay(tracks, { skipFailures: true, loadMore: options.loadMore });
 }
 
 function clearQueue(): void {
     // Pending entries only: the current track is never touched.
     queue.value = [];
     baseOrder = [];
+    queueFeeder = null;
     persistQueueWrite('clear', () => playbackQueueClear());
 }
 
@@ -1261,6 +1509,9 @@ function stop(): void {
     queue.value = [];
     baseOrder = [];
     history.value = [];
+    trackEnded.value = false;
+    awaitingNext.value = false;
+    resetSkipSession();
     clearMediaSession();
     isLoadingSource.value = false;
     persistQueueWrite('reset', () => playbackStateReset());
@@ -1454,6 +1705,7 @@ export function usePlayer() {
         // Previous state (surface unchanged)
         current, isPlaying, positionSec, durationSec, playbackRate, error, isLoadingSource,
         isBuffering, streamQuality, streamError,
+        playbackStatus, playbackStatusDetail,
         upNext,
         // New state (phase 1)
         queue, history, shuffle, repeat, volume, muted,
@@ -1462,7 +1714,7 @@ export function usePlayer() {
         // Proveedor P10b (#409): entradas efímeras sin materializar biblioteca.
         playProviderItem, enqueueProvider,
         // New actions (phase 1)
-        enqueue, replaceQueueAndPlay, clearQueue, removeEntry, moveEntry,
+        enqueue, replaceQueueAndPlay, playFrom, clearQueue, removeEntry, moveEntry,
         next, previous, setVolume, setMuted, toggleShuffle, cycleRepeat,
         restoreFromPersistence,
         // PL-09 / PL-10: Fullscreen / expanded player
