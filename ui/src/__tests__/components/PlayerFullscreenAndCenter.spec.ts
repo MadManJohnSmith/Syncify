@@ -477,7 +477,7 @@ describe('PL-08, PL-09, PL-10, PL-04, PL-05: Reproductor Completo & StatusBar Ce
 })
 
 /**
- * #735: «figura como reproduciéndose pero no suena nada». `ArrowDown` es un
+ * #735: «figura como reproduciéndose pero no suena nada». `ArrowDown` era un
  * atajo global de volumen: unas pulsaciones (pensadas para bajar por una lista)
  * dejan el volumen en 0, persistido, y la barra no decía nada.
  */
@@ -504,13 +504,13 @@ describe('#735: el mini reproductor avisa de que no hay sonido y lo recupera', (
     return calls[calls.length - 1]?.[1]
   }
 
-  it('bajar el volumen a 0 con ArrowDown queda a la vista y un clic devuelve el sonido', async () => {
+  it('bajar el volumen a 0 con Ctrl+ArrowDown queda a la vista y un clic devuelve el sonido', async () => {
     const wrapper = await mountPlaying()
     const control = () => wrapper.get('[data-testid="status-bar-volume"]')
     expect(control().text()).toContain('100%')
 
     for (let i = 0; i < 21; i++) {
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', ctrlKey: true, bubbles: true, cancelable: true }))
     }
     await paint()
 
