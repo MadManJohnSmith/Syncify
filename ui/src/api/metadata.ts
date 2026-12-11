@@ -23,6 +23,8 @@ import type {
     DisambiguationRepairItem,
     DisambiguationRepairOutputHashes,
     DisambiguationRepairReport,
+    UuidRenameItem,
+    UuidRenameRevertReport,
     OperationRecoveryDetail,
     RecoveryAuditSummary,
     ConcurrencyStatsSummary,
@@ -916,6 +918,67 @@ export async function executeDisambiguationRepair(
 
     const raw = await invokeCommand<unknown>('execute_disambiguation_repair', { plan, confirmed });
     return normalizeDisambiguationRepairReport(raw);
+}
+
+/**
+ * #716: normalizes a plan/report of files renamed with a MusicBrainz ID by the #712 bug
+ */
+export function normalizeUuidRenameRevertReport(raw: unknown): UuidRenameRevertReport {
+    const rec = asRecord(raw);
+    return {
+        dry_run: pick(rec, ['dry_run', 'dryRun']) !== false,
+        items: pickArray<unknown>(rec, ['items']).map((entry): UuidRenameItem => {
+            const item = asRecord(entry);
+            const lrc = pick(item, ['current_lrc_path', 'currentLrcPath']);
+            const targetLrc = pick(item, ['target_lrc_path', 'targetLrcPath']);
+            const rollback = pick(item, ['rollback_state', 'rollbackState']);
+            return {
+                track_id: pickNumber(item, ['track_id', 'trackId']),
+                download_id: pickNumber(item, ['download_id', 'downloadId']),
+                track_title: asString(pick(item, ['track_title', 'trackTitle']), ''),
+                uuid: asString(pick(item, ['uuid']), ''),
+                current_audio_path: asString(pick(item, ['current_audio_path', 'currentAudioPath']), ''),
+                target_audio_path: asString(pick(item, ['target_audio_path', 'targetAudioPath']), ''),
+                current_lrc_path: lrc ? asString(lrc) : null,
+                target_lrc_path: targetLrc ? asString(targetLrc) : null,
+                evidence: pickArray<string>(item, ['evidence']),
+                status: asString(pick(item, ['status']), 'unknown'),
+                baseline: normalizeDisambiguationRepairBaseline(pick(item, ['baseline'])),
+                applied_actions: pickArray<string>(item, ['applied_actions', 'appliedActions']),
+                rollback_state: rollback ? asString(rollback) : null,
+            };
+        }),
+        total_candidates: pickNumber(rec, ['total_candidates', 'totalCandidates']),
+        total_ready: pickNumber(rec, ['total_ready', 'totalReady']),
+        total_restored: pickNumber(rec, ['total_restored', 'totalRestored']),
+        total_skipped: pickNumber(rec, ['total_skipped', 'totalSkipped']),
+        errors: pickArray<string>(rec, ['errors']),
+    };
+}
+
+/**
+ * #716: read-only list of files renamed to `NN - Title [<uuid>].ext`
+ */
+export async function planUuidRenameRevert(): Promise<UuidRenameRevertReport> {
+    const raw = await invokeCommand<unknown>('plan_uuid_rename_revert');
+    return normalizeUuidRenameRevertReport(raw);
+}
+
+/**
+ * #716: restore the reviewed renames (audio + sibling .lrc), only after explicit confirmation
+ */
+export async function executeUuidRenameRevert(
+    plan: UuidRenameRevertReport,
+    confirmed: boolean
+): Promise<UuidRenameRevertReport> {
+    if (confirmed !== true) {
+        throw new Error('executeUuidRenameRevert: execution requires explicit confirmation (confirmed: true)');
+    }
+    if (!plan || typeof plan !== 'object' || !Array.isArray(plan.items) || plan.items.length === 0) {
+        throw new Error('executeUuidRenameRevert: a non-empty plan is required');
+    }
+    const raw = await invokeCommand<unknown>('execute_uuid_rename_revert', { plan, confirmed });
+    return normalizeUuidRenameRevertReport(raw);
 }
 
 /**

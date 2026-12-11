@@ -581,6 +581,35 @@ export interface DisambiguationRepairReport {
     rollback_state?: string | null;
 }
 
+/** #716: a file the #712 bug renamed to `NN - Title [<uuid>].ext` (or only its DB row) */
+export interface UuidRenameItem {
+    track_id: number;
+    download_id: number;
+    track_title: string;
+    uuid: string;
+    current_audio_path: string;
+    target_audio_path: string;
+    current_lrc_path?: string | null;
+    target_lrc_path?: string | null;
+    /** Why the UUID is provably the bug's: musicbrainz_id, file_disambiguator, repair_history */
+    evidence: string[];
+    /** plan: ready | db_only | conflict_target_exists | file_not_found;
+     *  execute: restored | failed | repair_input_changed */
+    status: string;
+    baseline?: DisambiguationRepairBaseline | null;
+    applied_actions: string[];
+    rollback_state?: string | null;
+}
+export interface UuidRenameRevertReport {
+    dry_run: boolean;
+    items: UuidRenameItem[];
+    total_candidates: number;
+    total_ready: number;
+    total_restored: number;
+    total_skipped: number;
+    errors: string[];
+}
+
 export interface OperationRecoveryDetail {
     operation_id: string;
     operation_type: string;

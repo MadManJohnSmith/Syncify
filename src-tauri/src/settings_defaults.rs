@@ -362,6 +362,8 @@ impl Default for MetadataPreferences {
             write_not_available_streaming: false,
             write_quality_score: false,
             write_lyrics_tags: true,
+            write_enriched_tags_to_downloads: true,
+            write_enriched_tags_to_external: false,
             weight_album: 1,
             weight_isrc: 1,
             weight_mb_id: 1,
@@ -505,9 +507,10 @@ pub async fn reset_all_settings(db: &DbPool) -> Result<(), String> {
          overwrite_on_reimport, preserve_custom_tags, multi_value_separator, write_releasetype,
          write_label, write_work_composer, write_musicbrainz_ids, write_download_source,
          write_download_date, write_only_available_on, write_not_available_streaming,
-         write_quality_score, write_lyrics_tags, weight_album, weight_isrc, weight_mb_id,
+         write_quality_score, write_lyrics_tags, write_enriched_tags_to_downloads,
+         write_enriched_tags_to_external, weight_album, weight_isrc, weight_mb_id,
          weight_cover, weight_year, weight_genre)
-         VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(m.enable_musicbrainz)
     .bind(m.enable_lastfm)
@@ -525,6 +528,8 @@ pub async fn reset_all_settings(db: &DbPool) -> Result<(), String> {
     .bind(m.write_not_available_streaming)
     .bind(m.write_quality_score)
     .bind(m.write_lyrics_tags)
+    .bind(m.write_enriched_tags_to_downloads)
+    .bind(m.write_enriched_tags_to_external)
     .bind(m.weight_album)
     .bind(m.weight_isrc)
     .bind(m.weight_mb_id)

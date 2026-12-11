@@ -233,6 +233,10 @@ pub struct AdvancedSettings {
 // SPRINT 14: METADATA PREFERENCES
 // ==============================================
 
+fn default_true() -> bool {
+    true
+}
+
 /// Metadata preferences for tagging (singleton)
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 pub struct MetadataPreferences {
@@ -253,6 +257,16 @@ pub struct MetadataPreferences {
     pub write_not_available_streaming: bool,
     pub write_quality_score: bool,
     pub write_lyrics_tags: bool,
+    /// #673: reescribe en los ficheros descargados por Syncify las etiquetas
+    /// enriquecidas (género, sello, MBID, ReplayGain...). Fábrica: activado.
+    #[serde(default = "default_true")]
+    #[sqlx(default)]
+    pub write_enriched_tags_to_downloads: bool,
+    /// #673: lo mismo para ficheros externos (importados de la biblioteca
+    /// local). Fábrica: apagado.
+    #[serde(default)]
+    #[sqlx(default)]
+    pub write_enriched_tags_to_external: bool,
     pub weight_album: i64,
     pub weight_isrc: i64,
     pub weight_mb_id: i64,

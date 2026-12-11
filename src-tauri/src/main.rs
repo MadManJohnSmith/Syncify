@@ -1606,6 +1606,8 @@ fn main() {
             // S143B/S159: retroactive track version disambiguation repair
             commands::plan_disambiguation_repair,
             commands::execute_disambiguation_repair,
+            commands::plan_uuid_rename_revert,
+            commands::execute_uuid_rename_revert,
             commands::get_recovery_audit_summary,
             commands::trigger_startup_reconciliation,
             commands::get_concurrency_stats_summary,

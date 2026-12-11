@@ -111,6 +111,11 @@ pub async fn enrich_genre_lastfm(state: State<'_, AppState>) -> Result<String, S
                     .await;
 
                     enriched += 1;
+                    // #673: el género nuevo también va al fichero.
+                    crate::services::enriched_file_tags::sync_after_enrichment(
+                        &state.db, *track_id,
+                    )
+                    .await;
                 }
             }
             Err(e) => {
@@ -225,6 +230,8 @@ pub async fn enrich_track(state: State<'_, AppState>, track_id: i64) -> Result<S
     if enrichments.is_empty() {
         Ok("Track already enriched".to_string())
     } else {
+        // #673: lo enriquecido también va al fichero.
+        crate::services::enriched_file_tags::sync_after_enrichment(&state.db, track_id).await;
         Ok(format!("Enriched: {}", enrichments.join(", ")))
     }
 }

@@ -1595,6 +1595,8 @@ pub async fn update_metadata_preferences(
             write_not_available_streaming = ?,
             write_quality_score = ?,
             write_lyrics_tags = ?,
+            write_enriched_tags_to_downloads = ?,
+            write_enriched_tags_to_external = ?,
             weight_album = ?,
             weight_isrc = ?,
             weight_mb_id = ?,
@@ -1620,6 +1622,8 @@ pub async fn update_metadata_preferences(
     .bind(settings.write_not_available_streaming)
     .bind(settings.write_quality_score)
     .bind(settings.write_lyrics_tags)
+    .bind(settings.write_enriched_tags_to_downloads)
+    .bind(settings.write_enriched_tags_to_external)
     .bind(settings.weight_album)
     .bind(settings.weight_isrc)
     .bind(settings.weight_mb_id)

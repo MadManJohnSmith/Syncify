@@ -44,6 +44,21 @@
         @click="metadataSettings.settings.preserve_custom_tags = !metadataSettings.settings.preserve_custom_tags; metadataSettings.saveSettings()"
       />
 
+      <BaseToggle
+        title="Write enriched tags to downloaded files"
+        subtitle="After enrichment, update genre, label, MusicBrainz ID, ReplayGain and similar tags in files Syncify downloaded"
+        tooltip="The audio is never touched: Syncify writes the tags to a temporary copy, verifies them and only then replaces the file. Supported for FLAC and M4A."
+        :checked="metadataSettings.settings.write_enriched_tags_to_downloads"
+        @click="metadataSettings.settings.write_enriched_tags_to_downloads = !metadataSettings.settings.write_enriched_tags_to_downloads; metadataSettings.saveSettings()"
+      />
+      <BaseToggle
+        title="Also write enriched tags to external files"
+        subtitle="Files imported from your own library folders (off by default)"
+        tooltip="Applies the same safe write to files Syncify did not download. Leave it off if another tool manages those tags."
+        :checked="metadataSettings.settings.write_enriched_tags_to_external"
+        @click="metadataSettings.settings.write_enriched_tags_to_external = !metadataSettings.settings.write_enriched_tags_to_external; metadataSettings.saveSettings()"
+      />
+
       <div class="max-w-md">
         <div class="flex items-center gap-1.5 mb-2">
           <label class="block text-sm font-medium text-gray-700 dark:text-gray-300">Multi-value separator</label>
@@ -479,6 +494,25 @@
       </div>
     </section>
 
+    <!-- #716: files renamed to `NN - Title [<uuid>].ext` by the #712 bug -->
+    <section class="space-y-4 pt-4 border-t border-gray-200 dark:border-border-dark">
+      <div class="flex items-center justify-between">
+        <div>
+          <h3 class="text-lg font-semibold text-gray-900 dark:text-white flex items-center gap-2">
+            <span>Files Renamed With a MusicBrainz ID</span>
+          </h3>
+          <p class="text-xs text-text-secondary">An old bug could rename files to <code>NN - Title [id].ext</code>. Review the proposed names and restore them; nothing changes until you confirm.</p>
+        </div>
+        <button
+          @click="showUuidRenameRevertModal = true"
+          class="px-4 py-2 bg-primary hover:bg-primary-hover text-on-accent text-xs font-semibold rounded-lg transition-colors flex items-center gap-1.5 shrink-0 shadow-xs"
+        >
+          <span class="material-symbols-outlined text-[16px]">undo</span>
+          Find Renamed Files
+        </button>
+      </div>
+    </section>
+
     <!-- S173: Local BPM & TEMPO Analysis -->
     <section class="space-y-4 pt-4 border-t border-gray-200 dark:border-border-dark">
       <div class="flex items-center justify-between">
@@ -573,6 +607,9 @@
     <!-- S143B/S159: Track Version Disambiguation Repair Review Modal -->
     <DisambiguationRepairReviewModal v-model="showDisambiguationRepairModal" />
 
+    <!-- #716: restore files renamed with a MusicBrainz ID -->
+    <UuidRenameRevertModal v-model="showUuidRenameRevertModal" />
+
     <!-- S163: Applied Repairs History Modal -->
     <RepairHistoryModal v-model="showRepairHistoryModal" />
   </div>
@@ -589,9 +626,11 @@ import SliderInput from './SliderInput.vue'
 import TidalRepairReviewModal from '@/components/TidalRepairReviewModal.vue'
 import DisambiguationRepairReviewModal from '@/components/DisambiguationRepairReviewModal.vue'
 import RepairHistoryModal from '@/components/RepairHistoryModal.vue'
+import UuidRenameRevertModal from '@/components/UuidRenameRevertModal.vue'
 
 const showTidalRepairModal = ref(false)
 const showDisambiguationRepairModal = ref(false)
+const showUuidRenameRevertModal = ref(false)
 const showRepairHistoryModal = ref(false)
 const metadataSettings = useMetadataSettings()
 const enrichment = useIncrementalEnrichment()
