@@ -304,6 +304,7 @@ impl Default for LyricsConfig {
             auto_fetch_on_import: true,
             retry_failed: true,
             retry_frequency: "weekly".to_string(),
+            tidal_native_enabled: true,
         }
     }
 }
@@ -468,8 +469,8 @@ pub async fn reset_all_settings(db: &DbPool) -> Result<(), String> {
         .map_err(err("lyrics_config"))?;
     sqlx::query(
         "INSERT INTO lyrics_config (id, min_sync_level, preferred_language, storage_format,
-         auto_fetch_on_import, retry_failed, retry_frequency, updated_at)
-         VALUES (1, ?, ?, ?, ?, ?, ?, datetime('now'))",
+         auto_fetch_on_import, retry_failed, retry_frequency, tidal_native_enabled, updated_at)
+         VALUES (1, ?, ?, ?, ?, ?, ?, ?, datetime('now'))",
     )
     .bind(&l.min_sync_level)
     .bind(&l.preferred_language)
@@ -477,6 +478,7 @@ pub async fn reset_all_settings(db: &DbPool) -> Result<(), String> {
     .bind(l.auto_fetch_on_import)
     .bind(l.retry_failed)
     .bind(&l.retry_frequency)
+    .bind(l.tidal_native_enabled)
     .execute(&mut *tx)
     .await
     .map_err(err("lyrics_config"))?;

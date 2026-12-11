@@ -1223,3 +1223,220 @@ fn tidal_native_payload_orders_lines_by_timestamp() {
     let starts: Vec<i64> = candidate.lines.iter().map(|l| l.start_time_ms).collect();
     assert_eq!(starts, vec![10_000, 12_500]);
 }
+
+// #761 — `storage_format` decide qué ficheros escriben las rutas automáticas.
+
+fn storage_service(storage_format: &str) -> crate::pipeline::LyricsPipelineService {
+    let mut config = LyricsEngineConfig::default();
+    config.sources.clear();
+    config.min_sync_level = "none".to_string();
+    config.storage_format = storage_format.to_string();
+    crate::pipeline::LyricsPipelineService::with_client(LyricsClient::with_parts_and_config(
+        reqwest::Client::new(),
+        Arc::new(NoopHooks),
+        config,
+    ))
+}
+
+#[test]
+fn storage_format_maps_to_the_files_the_pipeline_may_write() {
+    let cases = [
+        ("lrc", true, true),
+        ("LRC", true, true),
+        ("ttml", true, true),
+        ("something-unknown", true, true),
+        ("embedded", false, true),
+        (" Embedded ", false, true),
+        ("database", false, false),
+    ];
+    for (format, sidecar, embed) in cases {
+        let mut config = LyricsEngineConfig::default();
+        config.storage_format = format.to_string();
+        let policy = config.storage_policy();
+        assert_eq!(policy.write_sidecar, sidecar, "sidecar con {format:?}");
+        assert_eq!(policy.embed_in_tags, embed, "tags con {format:?}");
+    }
+}
+
+#[tokio::test]
+async fn sidecar_only_leaves_the_service_when_the_format_is_lrc() {
+    let payload = fake_native_json("[00:10.00]Storage format probe line", "");
+    for (format, expects_sidecar) in [("lrc", true), ("embedded", false), ("database", false)] {
+        let service = storage_service(format);
+        let native = fake_tidal_native_gateway(&payload).await;
+        let (resolution, sidecar) = service
+            .resolve_lyrics_and_sidecar_competing(
+                "Storage Artist",
+                "Storage Title",
+                None,
+                200.0,
+                native,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            resolution.status,
+            syncify_lyrics_domain::ResolutionStatus::Resolved,
+            "la letra se resuelve con {format}"
+        );
+        assert_eq!(sidecar.is_some(), expects_sidecar, "sidecar con {format}");
+    }
+}
+
+// #762 — petición nativa de Tidal contra un servidor local (sin red).
+
+/// Servidor HTTP mínimo: responde una vez por conexión con `status` y `body`
+/// y entrega la petición cruda recibida.
+async fn one_shot_server(
+    status: u16,
+    body: &'static str,
+) -> (String, tokio::sync::oneshot::Receiver<String>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buf = vec![0u8; 8192];
+        let n = socket.read(&mut buf).await.unwrap();
+        let _ = tx.send(String::from_utf8_lossy(&buf[..n]).to_string());
+        let response = format!(
+            "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = socket.write_all(response.as_bytes()).await;
+    });
+    (base, rx)
+}
+
+fn tidal_access(base_url: String) -> crate::native::TidalNativeAccess {
+    let mut access = crate::native::TidalNativeAccess::new(
+        "secret-token-xyz".to_string(),
+        Some("MX".into()),
+        24167,
+    );
+    access.base_url = base_url;
+    access
+}
+
+#[tokio::test]
+async fn tidal_native_request_uses_bearer_header_and_country_query() {
+    let body = r#"{"trackId":24167,"lyricsProvider":"Musixmatch","subtitles":"[00:10.00]I wish you could swim\n[00:12.50]Like dolphins can swim","lyrics":"I wish you could swim\nLike dolphins can swim"}"#;
+    let (base, request) = one_shot_server(200, body).await;
+    let candidate =
+        crate::native::fetch_tidal_native_lyrics(&reqwest::Client::new(), &tidal_access(base))
+            .await
+            .unwrap()
+            .expect("el payload con subtitles produce candidato");
+    assert_eq!(candidate.sync_type, "LINE_SYNCED");
+    assert_eq!(candidate.lines.len(), 2);
+
+    let raw = request.await.unwrap();
+    let first_line = raw.lines().next().unwrap();
+    assert_eq!(
+        first_line,
+        "GET /v1/tracks/24167/lyrics?countryCode=MX HTTP/1.1"
+    );
+    assert!(
+        raw.to_ascii_lowercase()
+            .contains("authorization: bearer secret-token-xyz"),
+        "el token viaja en la cabecera"
+    );
+    assert!(!first_line.contains("secret-token-xyz"), "nunca en la URL");
+}
+
+#[tokio::test]
+async fn tidal_native_not_found_is_no_candidate_and_errors_never_leak_the_token() {
+    let (base, _) = one_shot_server(404, "{}").await;
+    let none =
+        crate::native::fetch_tidal_native_lyrics(&reqwest::Client::new(), &tidal_access(base))
+            .await
+            .unwrap();
+    assert!(none.is_none(), "404: Tidal no tiene letra para la pista");
+
+    let (base, _) = one_shot_server(401, r#"{"status":401}"#).await;
+    let error =
+        crate::native::fetch_tidal_native_lyrics(&reqwest::Client::new(), &tidal_access(base))
+            .await
+            .expect_err("401 es un error, no una letra");
+    assert!(error.to_string().contains("401"));
+    assert!(!error.to_string().contains("secret-token-xyz"));
+    assert!(!format!("{:?}", tidal_access("http://x".into())).contains("secret-token-xyz"));
+}
+
+#[tokio::test]
+async fn tidal_pipeline_entry_competes_when_enabled_and_never_calls_when_disabled() {
+    let body =
+        r#"{"subtitles":"[00:10.00]Native line probe\n[00:12.50]Second native line","lyrics":""}"#;
+
+    let (base, request) = one_shot_server(200, body).await;
+    let service = storage_service("lrc");
+    let (resolution, sidecar) = service
+        .resolve_lyrics_and_sidecar_with_tidal(
+            &tidal_access(base),
+            "Tidal Artist",
+            "Tidal Title",
+            None,
+            200.0,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        resolution.status,
+        syncify_lyrics_domain::ResolutionStatus::Resolved
+    );
+    assert_eq!(resolution.provider, "Tidal");
+    assert!(sidecar.is_some());
+    assert!(request.await.is_ok(), "la petición salió");
+
+    // Desactivado: ni siquiera se abre la conexión.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    let mut config = LyricsEngineConfig::default();
+    config.sources.clear();
+    config.tidal_native_enabled = false;
+    let off = crate::pipeline::LyricsPipelineService::with_client(
+        LyricsClient::with_parts_and_config(reqwest::Client::new(), Arc::new(NoopHooks), config),
+    );
+    let (resolution, _) = off
+        .resolve_lyrics_and_sidecar_with_tidal(
+            &tidal_access(base),
+            "Tidal Artist Off",
+            "Tidal Title Off",
+            None,
+            200.0,
+        )
+        .await
+        .unwrap();
+    assert_ne!(
+        resolution.status,
+        syncify_lyrics_domain::ResolutionStatus::Resolved
+    );
+    let accepted =
+        tokio::time::timeout(std::time::Duration::from_millis(100), listener.accept()).await;
+    assert!(
+        accepted.is_err(),
+        "con el ajuste apagado no hay petición a Tidal"
+    );
+}
+
+#[tokio::test]
+async fn tidal_native_failure_leaves_the_generic_result_untouched() {
+    let (base, _) = one_shot_server(500, "boom").await;
+    let service = storage_service("lrc");
+    let (resolution, sidecar) = service
+        .resolve_lyrics_and_sidecar_with_tidal(
+            &tidal_access(base),
+            "Tidal Artist Err",
+            "Tidal Title Err",
+            None,
+            200.0,
+        )
+        .await
+        .unwrap();
+    assert_ne!(
+        resolution.status,
+        syncify_lyrics_domain::ResolutionStatus::Resolved
+    );
+    assert!(sidecar.is_none());
+}

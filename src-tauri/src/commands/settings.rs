@@ -1743,7 +1743,7 @@ pub async fn get_lyrics_config(state: State<'_, AppState>) -> Result<LyricsConfi
 
     sqlx::query_as::<_, LyricsConfig>(
         "SELECT id, min_sync_level, preferred_language, storage_format,
-         auto_fetch_on_import, retry_failed, retry_frequency
+         auto_fetch_on_import, retry_failed, retry_frequency, tidal_native_enabled
          FROM lyrics_config WHERE id = 1",
     )
     .fetch_one(&state.db)
@@ -1762,12 +1762,21 @@ pub async fn update_lyrics_config(
     // Language, sync level and retry cadence are inputs of the classifier and
     // of the expiry window: previously recorded failures were classified under
     // the old policy, so they stop suppressing Fuentes.
-    crate::services::lyrics_negative_cache::clear_all(&state.db).await?;
+    // Other fields (storage, the toggles) keep it: the evidence is also the
+    // list «Retry failed lookups» works through (#761).
+    let previous = get_lyrics_config(state.clone()).await?;
+    if previous.min_sync_level != config.min_sync_level
+        || previous.preferred_language != config.preferred_language
+        || previous.retry_frequency != config.retry_frequency
+    {
+        crate::services::lyrics_negative_cache::clear_all(&state.db).await?;
+    }
 
     sqlx::query(
         "UPDATE lyrics_config SET min_sync_level = ?, preferred_language = ?, storage_format = ?,
-         auto_fetch_on_import = ?, retry_failed = ?, retry_frequency = ?, updated_at = datetime('now')
-         WHERE id = 1"
+         auto_fetch_on_import = ?, retry_failed = ?, retry_frequency = ?, tidal_native_enabled = ?,
+         updated_at = datetime('now')
+         WHERE id = 1",
     )
     .bind(&config.min_sync_level)
     .bind(&config.preferred_language)
@@ -1775,6 +1784,7 @@ pub async fn update_lyrics_config(
     .bind(config.auto_fetch_on_import)
     .bind(config.retry_failed)
     .bind(&config.retry_frequency)
+    .bind(config.tidal_native_enabled)
     .execute(&state.db)
     .await
     .map_err(|e| format!("Update error: {}", e))?;

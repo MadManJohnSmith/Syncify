@@ -343,7 +343,7 @@ Dos tablas y una capa de comandos:
   sondear (ids legacy, #564).
 - `lyrics_config` (0014, singleton `id = 1`): `min_sync_level`,
   `preferred_language`, `storage_format`, `auto_fetch_on_import`,
-  `retry_failed`, `retry_frequency`.
+  `retry_failed`, `retry_frequency`, y desde 0144 `tidal_native_enabled`.
 - `load_lyrics_engine_config` monta el `LyricsEngineConfig` desde ambas tablas,
   con los defaults de `src-tauri/src/settings_defaults.rs` cuando faltan filas.
 - UI: `SettingsLyrics.vue` y el modal de Fuentes de `LyricsView.vue`, sobre
@@ -360,10 +360,29 @@ Estado real de las credenciales y las sondas de Fuente:
   `get_lyrics_providers` marca `test_supported` para que la UI no ofrezca
   «Test» en las Fuentes Rust (#564). La sonda Rust por Fuente es #185,
   pendiente.
-- `auto_fetch_on_import` y `retry_failed` se guardan, se leen en la
-  configuración y se muestran en la UI, pero **ningún worker los consume hoy**:
-  no hay auto-fetch al importar (#190) ni barrido de reintentos al arrancar
-  (#191). La caché negativa sí usa `retry_frequency` para su caducidad.
+- Los tres ajustes que antes solo se guardaban tienen efecto desde #761:
+  - `storage_format` decide qué se escribe en los ficheros. En los pipelines de
+    descarga y en la resolución on-demand con fichero de audio, `lrc` escribe el
+    sidecar `.lrc` y embebe en tags (comportamiento histórico; `ttml` y valores
+    desconocidos se tratan como `lrc`), `embedded` solo embebe y `database` no
+    toca ningún fichero. Al guardar o buscar la letra de una pista ya
+    descargada, `lrc` escribe solo el `.lrc` (letra sincronizada, respetando
+    `dl_generate_lyrics_lrc`), `embedded` escribe los tags del FLAC y
+    `database` nada; los guardados automáticos no sobrescriben lo que ya hay en
+    disco. La BD guarda la letra en los tres casos. Embed e Import no
+    cambian.
+  - `auto_fetch_on_import` y `retry_failed` los consume el barrido de fondo
+    `services/lyrics_sweep.rs` (primer tick a los 2 minutos del arranque y cada
+    30 minutos, o cada minuto mientras quede cola; pista a pista, 25 por
+    categoría y tick; cede ante un lote del usuario). Auto-fetch:
+    pistas creadas en los últimos 7 días sin letra, sin fallo registrado y sin
+    Marca de borrado total. Reintentos: pistas sin letra cuyos fallos de la
+    caché negativa ya caducaron todos (`retry_frequency`; `never` lo apaga),
+    la más antigua primero. Una biblioteca existente no se rellena al activar
+    el ajuste.
+  - La caché negativa sigue usando `retry_frequency` para su caducidad. Cambiar
+    idioma, nivel mínimo, frecuencia o las Fuentes la borra (y con ella la
+    lista de reintentos); los interruptores y el formato no.
 
 ## 7. Descargas
 
@@ -383,13 +402,18 @@ Los pipelines nativos resuelven letras con la configuración persistida
 - La descarga FLAC verifica el tag tras escribirlo, igual que la ruta de
   comandos.
 
-**Candidato nativo de Tidal.** `compete_with_native` y
-`resolve_lyrics_and_sidecar_competing` ya existen y están caracterizados: el
-candidato nativo es una Fuente más, pasa la misma política y solo gana si su
-Nivel de sincronía es **estrictamente** más fino; en empate conserva la Fuente
-genérica. Sin embargo, **ningún llamador de producción obtiene el payload
-nativo todavía**: el gateway queda sin cablear hasta que el spike LY13 (#182)
-confirme el endpoint. La competición no cambia la resolución real hoy.
+**Candidato nativo de Tidal (#762).** Los pipelines FLAC y M4A de Tidal
+llaman a `resolve_lyrics_and_sidecar_with_tidal`: pide
+`GET https://api.tidal.com/v1/tracks/{id}/lyrics?countryCode=…` con el token de
+la cuenta que descarga y compite con el motor genérico (`compete_with_native`):
+pasa la misma política y solo gana con un Nivel de sincronía **estrictamente**
+más fino; en empate conserva la Fuente genérica. Un fallo, un 404 o un timeout
+(10 s) dejan el resultado genérico intacto. No es una Fuente del catálogo ni
+tiene prioridad: Ajustes → Letras → Tidal solo lo activa o desactiva
+(`tidal_native_enabled`, activo por defecto). **No se ha verificado con una
+cuenta real** (#182): la forma del payload sigue siendo la documentada por
+clientes públicos, y no hay evidencia de sincronía por sílaba en Tidal, así que
+la UI no la anuncia. El re-enriquecimiento de ficheros no consulta Tidal.
 
 ## 8. Evidencia, sondas y tests
 
@@ -424,7 +448,7 @@ comportamiento actual:
 
 | Ticket | Qué falta hoy en el árbol |
 | :--- | :--- |
-| #182 (LY13) | Spike del endpoint nativo de Tidal; está en `ready-for-human` porque exige credenciales reales. |
+| #182 (LY13) | Verificación del endpoint nativo de Tidal con una cuenta real: la petición está cableada (#762) pero solo probada con fixtures; sigue en `ready-for-human`. |
 | #185 (LY04) | Credenciales por Fuente en ajustes (sp_dc, usertoken Musixmatch) y sondas Rust por Fuente; hoy solo hay variable de entorno y puente Python. |
 | #186 (LY06) | Cancelación del lote: la base vive en el lote con progreso; las rutas batch restantes, la carrera antes de arranque y el estado terminal se cierran en #378. |
 | #187 (LY08) | Almacén de versiones por (pista, Fuente, idioma, formato), lectura en unión y regla de versión activa. Esquema en 0121 (#404); unión, regla y consumidores en #411. La UI de cada versión y el Pin como acción de usuario llegaron en #439. |

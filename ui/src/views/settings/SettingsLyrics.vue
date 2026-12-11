@@ -65,6 +65,11 @@
       <h3 class="text-lg font-semibold text-gray-900 dark:text-white pb-2 border-b border-gray-200 dark:border-border-dark">Lyrics Storage</h3>
       <div>
         <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Storage format</label>
+        <p class="text-xs text-text-secondary mb-2" data-testid="storage-format-help">
+          What is written to the audio files when lyrics are downloaded, fetched or saved.
+          With LRC, downloads write the .lrc file and the tags; fetching or saving writes the .lrc file.
+          The database always keeps a copy. The Embed and Import actions are not affected.
+        </p>
         <select 
           :value="lyricsSettings.config.storage_format"
           @change="lyricsSettings.updateConfigField('storage_format', getEventValue($event))"
@@ -76,7 +81,7 @@
       
       <BaseToggle
         title="Auto-fetch lyrics on import"
-        subtitle="Automatically search for lyrics when adding new tracks"
+        subtitle="Searches lyrics for tracks added to the library in the last 7 days that have none, in the background while the app is open. Existing tracks are not back-filled."
         :checked="lyricsSettings.config.auto_fetch_on_import"
         test-id="toggle-auto-fetch-lyrics"
         @click="toggleAutoFetchLyrics"
@@ -84,10 +89,21 @@
     </section>
 
     <section class="space-y-4">
+      <h3 class="text-lg font-semibold text-gray-900 dark:text-white pb-2 border-b border-gray-200 dark:border-border-dark">Tidal</h3>
+      <BaseToggle
+        title="Use Tidal's own lyrics when downloading from Tidal"
+        subtitle="Asks Tidal for the track's lyrics with the connected Tidal account. They compete with the sources above and win only with a finer sync level (Tidal documents line-level sync). Not a prioritised source: it has no place in the list."
+        :checked="lyricsSettings.config.tidal_native_enabled !== false"
+        test-id="toggle-tidal-native-lyrics"
+        @click="toggleTidalNative"
+      />
+    </section>
+
+    <section class="space-y-4">
       <h3 class="text-lg font-semibold text-gray-900 dark:text-white pb-2 border-b border-gray-200 dark:border-border-dark">Retry Behavior</h3>
       <BaseToggle
         title="Retry failed lookups"
-        subtitle="Periodically retry tracks that failed to find lyrics"
+        subtitle="Retries tracks with no lyrics once their last failed lookup is older than the retry frequency, in the background while the app is open."
         :checked="lyricsSettings.config.retry_failed"
         test-id="toggle-retry-failed"
         @click="toggleRetryFailed"
@@ -137,6 +153,11 @@ async function handleDragReorder(toIndex: number) {
 
 async function toggleAutoFetchLyrics() {
   lyricsSettings.config.auto_fetch_on_import = !lyricsSettings.config.auto_fetch_on_import
+  await lyricsSettings.saveConfig()
+}
+
+async function toggleTidalNative() {
+  lyricsSettings.config.tidal_native_enabled = lyricsSettings.config.tidal_native_enabled === false
   await lyricsSettings.saveConfig()
 }
 

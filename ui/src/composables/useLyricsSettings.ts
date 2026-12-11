@@ -33,6 +33,7 @@ export function useLyricsSettings() {
         auto_fetch_on_import: true,
         retry_failed: true,
         retry_frequency: 'weekly',
+        tidal_native_enabled: true,
     })
 
     // Ordered providers (by priority)
@@ -60,6 +61,10 @@ export function useLyricsSettings() {
 
             providers.value = loadedProviders
             Object.assign(config, loadedConfig)
+            // Retired or unknown values (ttml, CFGL-03) behave as LRC in the backend.
+            if (!['lrc', 'embedded', 'database'].includes(config.storage_format)) {
+                config.storage_format = 'lrc'
+            }
         } catch (e) {
             error.value = e instanceof Error ? e.message : 'Failed to load lyrics settings'
             console.error('Failed to load lyrics settings:', e)
@@ -197,10 +202,9 @@ export function useLyricsSettings() {
 
     // Storage format options for UI
     const storageFormatOptions = [
-        { value: 'lrc', label: 'LRC file' },
-        { value: 'ttml', label: 'TTML file' },
-        { value: 'embedded', label: 'Embedded in tags' },
-        { value: 'database', label: 'Database only' },
+        { value: 'lrc', label: 'LRC file + embedded in tags' },
+        { value: 'embedded', label: 'Embedded in tags only (no .lrc file)' },
+        { value: 'database', label: 'Database only (no file is written)' },
     ]
 
     // Retry frequency options for UI
