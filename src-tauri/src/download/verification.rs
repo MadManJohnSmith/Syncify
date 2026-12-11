@@ -12,6 +12,10 @@
 //!   catálogo; el título y el artista se comparan con las reglas de #607
 //!   (calificativos de edición, prefijo de rol «Compositor:», alias
 //!   documentados, crédito inicial del catálogo), no con igualdad literal;
+//!   #796 añade el apoyo de la versión (corchetes, paréntesis, guion), los
+//!   diacríticos y el crédito como conjunto de artistas, y deja que un ISRC
+//!   coincidente acredite un título sin el sufijo de versión del catálogo o un
+//!   alias de artista;
 //! - la portada es válida (datos presentes con magia JPEG/PNG) cuando el
 //!   usuario pidió incrustarla.
 //!
@@ -341,6 +345,11 @@ fn non_zero_catalog_duration(expected: &ExpectedDelivery) -> Option<i64> {
 /// otro release. En ese caso álbum, pista y disco del catálogo no son gates:
 /// ED-03 solo los admite como corroboración dentro del mismo release. Si el
 /// título calificado discrepa, la evidencia va a revisión (ED-04).
+///
+/// #796: ese mismo ISRC acredita, además, un título cuyo único hueco es el
+/// sufijo de versión que el proveedor guarda aparte, y un artista que es otro
+/// alias del crédito del catálogo. Un título que no es el del catálogo más una
+/// versión sigue yendo a revisión; un artista distinto sin ISRC, a rechazo.
 fn verify_tags(
     delivered: &DeliveredTags,
     expected: &ExpectedDelivery,
@@ -348,18 +357,6 @@ fn verify_tags(
     failures: &mut Vec<String>,
     review: &mut Vec<String>,
 ) {
-    let title_mismatch = tag_mismatch(
-        delivered.title.as_deref(),
-        Some(expected.title.as_str()),
-        "title",
-        titles_match,
-    );
-    let artist_mismatch = tag_mismatch(
-        delivered.artist.as_deref(),
-        Some(expected.artist.as_str()),
-        "artist",
-        artists_match,
-    );
     let album_mismatch = tag_mismatch(
         delivered.album.as_deref(),
         expected.album.as_deref(),
@@ -391,11 +388,46 @@ fn verify_tags(
         }
     }
 
-    let title_ok = title_mismatch.is_none();
     let isrc_matches = match (&catalog_isrc, &item_isrc) {
         (Some(catalog), Some(item)) => catalog == item,
         _ => false,
     };
+
+    // #796: con el ISRC acreditado, el título y el artista del catálogo dejan de
+    // ser la identidad (la identidad la lleva el ISRC): un título al que el
+    // fichero no añade la versión que el catálogo guarda aparte, y un artista
+    // que es alias del crédito, no son un rechazo ni una revisión. Sin ISRC
+    // acreditado ninguna de las dos concesiones se aplica.
+    let mut title_mismatch = tag_mismatch(
+        delivered.title.as_deref(),
+        Some(expected.title.as_str()),
+        "title",
+        titles_match,
+    );
+    if title_mismatch.is_some() && isrc_matches {
+        if let Some(file_title) = delivered
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+        {
+            if title_lacks_version_suffix(file_title, expected.title.trim()) {
+                tracing::info!(
+                    file_title,
+                    catalog_title = expected.title.as_str(),
+                    "[Delivery gate] same ISRC: the file title lacks the version suffix the catalog keeps; accepted"
+                );
+                title_mismatch = None;
+            }
+        }
+    }
+    let artist_mismatch = tag_mismatch(
+        delivered.artist.as_deref(),
+        Some(expected.artist.as_str()),
+        "artist",
+        artists_match,
+    );
+    let title_ok = title_mismatch.is_none();
     let catalog_album = expected
         .album
         .as_deref()
@@ -422,7 +454,22 @@ fn verify_tags(
         }
     }
     if let Some(mismatch) = artist_mismatch {
-        failures.push(mismatch);
+        let artist_tag_present = delivered
+            .artist
+            .as_deref()
+            .is_some_and(|artist| !artist.trim().is_empty());
+        if isrc_matches && artist_tag_present {
+            // #796: «The Supremes» vs «Diana Ross & The Supremes»: el proveedor
+            // acredita la misma grabación (ISRC) con otro alias del artista.
+            // Es una nota informativa, no un fallo. Un tag de artista ausente
+            // sí sigue siendo un fallo: no es un alias, es un fichero sin tag.
+            tracing::info!(
+                note = mismatch.as_str(),
+                "[Delivery gate] same ISRC: artist alias differs from the catalog credit; accepted"
+            );
+        } else {
+            failures.push(mismatch);
+        }
     }
 
     if identity_confirmed && different_release {
@@ -724,6 +771,11 @@ fn titles_match(delivered: &str, catalog: &str) -> bool {
     if delivered.eq_ignore_ascii_case(&catalog) {
         return true;
     }
+    // #796: «LOYAL [Remix]» vs «LOYAL - Remix»: las mismas palabras con otro
+    // apoyo (corchetes, paréntesis o guion), mayúsculas o diacríticos.
+    if title_key(&delivered) == title_key(&catalog) {
+        return true;
+    }
     let alias_hit = KNOWN_TITLE_ALIASES.iter().any(|(a, b)| {
         (delivered.eq_ignore_ascii_case(a) && catalog.eq_ignore_ascii_case(b))
             || (delivered.eq_ignore_ascii_case(b) && catalog.eq_ignore_ascii_case(a))
@@ -744,6 +796,148 @@ fn titles_match(delivered: &str, catalog: &str) -> bool {
     false
 }
 
+/// Letra sin diacrítico para la clave de comparación. Cubre Latin-1 y Latin
+/// Extended-A, que es lo que traen los catálogos de música occidental; un
+/// carácter fuera de la tabla se conserva tal cual (cirílico, CJK…).
+fn push_folded(c: char, out: &mut String) {
+    match c {
+        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => out.push('a'),
+        'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => out.push('c'),
+        'ď' | 'đ' => out.push('d'),
+        'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => out.push('e'),
+        'ĝ' | 'ğ' | 'ġ' | 'ģ' => out.push('g'),
+        'ì' | 'í' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => out.push('i'),
+        'ĺ' | 'ļ' | 'ľ' | 'ł' => out.push('l'),
+        'ñ' | 'ń' | 'ņ' | 'ň' => out.push('n'),
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ŏ' | 'ő' => out.push('o'),
+        'ŕ' | 'ŗ' | 'ř' => out.push('r'),
+        'ś' | 'ŝ' | 'ş' | 'š' => out.push('s'),
+        'ţ' | 'ť' | 'ŧ' => out.push('t'),
+        'ù' | 'ú' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => out.push('u'),
+        'ý' | 'ÿ' | 'ŷ' => out.push('y'),
+        'ź' | 'ż' | 'ž' => out.push('z'),
+        'ß' => out.push_str("ss"),
+        'æ' => out.push_str("ae"),
+        'œ' => out.push_str("oe"),
+        // Marcas combinantes de un texto ya descompuesto (NFD).
+        '\u{0300}'..='\u{036F}' => {}
+        other => out.push(other),
+    }
+}
+
+/// Clave de comparación de un texto de identidad: minúsculas, sin diacríticos
+/// y con los espacios colapsados. Nunca se muestra ni se persiste; solo decide
+/// si dos grafías son el mismo texto (#796).
+fn fold_key(value: &str) -> String {
+    let mut folded = String::with_capacity(value.len());
+    for c in value.to_lowercase().chars() {
+        push_folded(c, &mut folded);
+    }
+    normalize_spacing(&folded)
+}
+
+/// #796: clave de un título que ignora el apoyo de la versión: corchetes,
+/// paréntesis y guiones de separación valen lo mismo, de modo que «LOYAL
+/// [Remix]» y «LOYAL - Remix» (o «(Live / Unplugged)» y «- Live / Unplugged»)
+/// son el mismo título. Un guion dentro de una palabra («Re-master») se
+/// conserva: solo se descarta el que está suelto entre espacios.
+fn title_key(value: &str) -> String {
+    let spaced: String = fold_key(value)
+        .chars()
+        .map(|c| match c {
+            '(' | ')' | '[' | ']' | '{' | '}' | '\u{2013}' | '\u{2014}' => ' ',
+            other => other,
+        })
+        .collect();
+    spaced
+        .split_whitespace()
+        .filter(|word| *word != "-")
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// #796: el título del fichero es el del catálogo sin su sufijo de versión. Qobuz
+/// y Tidal guardan la versión («Acoustic», «Single Version», «Fred Falke
+/// Remix») en un campo aparte; la etiqueta del fichero lleva solo el título
+/// base, mientras que el catálogo lo trae compuesto («Sorry - Acoustic»).
+///
+/// Solo es evidencia de identidad junto a un ISRC coincidente: el llamador
+/// decide. Aquí «prefijo» exige que el resto sea un sufijo de versión que abre
+/// tras « - » o antes de «(» / «[»: «Sorry» no es prefijo de «Sorrybody». La
+/// excepción es el sufijo en directo («- Live at Oslo»): nombra otro evento de
+/// grabación y contradice un ISRC de estudio, así que sigue yendo a revisión
+/// manual (#627/ED-04).
+fn title_lacks_version_suffix(delivered: &str, catalog: &str) -> bool {
+    let delivered = fold_key(&strip_edition_qualifiers(delivered));
+    let catalog = fold_key(&strip_edition_qualifiers(catalog));
+    if delivered.is_empty() {
+        return false;
+    }
+    let Some(rest) = catalog.strip_prefix(delivered.as_str()) else {
+        return false;
+    };
+    let version = rest.trim_start();
+    let detached =
+        rest.starts_with(char::is_whitespace) || rest.starts_with('(') || rest.starts_with('[');
+    let opens_version = version.starts_with('(')
+        || version.starts_with('[')
+        || ["- ", "\u{2013} ", "\u{2014} "]
+            .iter()
+            .any(|separator| version.starts_with(separator));
+    if !detached || !opens_version || !version.chars().any(char::is_alphanumeric) {
+        return false;
+    }
+    !version
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|word| word == "live")
+}
+
+/// Un nombre de artista comparable: plegado y sin puntuación final («Albert
+/// Hammond Jr.» y «Albert Hammond Jr»). Si recortar deja el nombre vacío
+/// («?») se conserva entero.
+fn artist_key(value: &str) -> String {
+    let folded = fold_key(value);
+    let trimmed = folded
+        .trim_end_matches(|c: char| c.is_ascii_punctuation() || c.is_whitespace())
+        .to_string();
+    if trimmed.is_empty() {
+        folded
+    } else {
+        trimmed
+    }
+}
+
+/// Los artistas distintos de un crédito, ya plegados. Separadores de crédito:
+/// «,», «;», « & », « x », « feat. », « ft. », « featuring ». Se compara como
+/// conjunto: el orden y las repeticiones («Albert Hammond Jr, Albert Hammond
+/// Jr.») no cambian a quién se acredita.
+fn credit_artists(credit: &str) -> std::collections::BTreeSet<String> {
+    let separated = fold_key(credit)
+        .replace(';', ",")
+        .replace(" & ", ",")
+        .replace(" x ", ",")
+        .replace(" feat. ", ",")
+        .replace(" feat ", ",")
+        .replace(" ft. ", ",")
+        .replace(" featuring ", ",");
+    separated
+        .split(',')
+        .map(artist_key)
+        .filter(|artist| !artist.is_empty())
+        .collect()
+}
+
+/// `name` es el elemento inicial de `credit` (ambos plegados): lo sigue una
+/// coma y más créditos. La puntuación que `name` perdió al plegarse («Jr.»)
+/// puede quedar entre el nombre y la coma.
+fn leads_credit(credit: &str, name: &str) -> bool {
+    credit.strip_prefix(name).is_some_and(|rest| {
+        rest.trim_start_matches(|c: char| c.is_ascii_punctuation() && c != ',')
+            .strip_prefix(',')
+            .is_some_and(|others| !others.trim().is_empty())
+    })
+}
+
 /// #607: comparación de artistas. El crédito del catálogo («A, B, C») es una
 /// lista separada por «, » de artistas o de variantes del mismo nombre; el
 /// escritor de etiquetas toma el primero. Se acepta la igualdad completa o que
@@ -752,19 +946,27 @@ fn titles_match(delivered: &str, catalog: &str) -> bool {
 /// porque se compara contra el crédito entero, nunca contra fragmentos
 /// separados por coma: «The Bad and The Queen» no es «The Good, The Bad and
 /// The Queen» y un «feat.» aislado no acredita al artista principal.
+///
+/// #796: la comparación ignora mayúsculas, diacríticos y puntuación final, y
+/// dos créditos con el mismo conjunto de artistas coinciden aunque cambien el
+/// orden, el separador o las repeticiones. Que el artista del fichero sea solo
+/// uno de varios del catálogo («Reza Safinia» vs «Nothing But Thieves, Reza
+/// Safinia») NO basta sin evidencia de la grabación: lo admite el ISRC
+/// coincidente en `verify_tags`, no este comparador.
 fn artists_match(delivered: &str, catalog: &str) -> bool {
-    let delivered = normalize_spacing(delivered).to_lowercase();
-    let catalog = normalize_spacing(catalog).to_lowercase();
-    if delivered.is_empty() || catalog.is_empty() {
+    let delivered_key = artist_key(delivered);
+    let catalog_key = fold_key(catalog);
+    if delivered_key.is_empty() || catalog_key.is_empty() {
         return false;
     }
-    if delivered == catalog {
+    if delivered_key == artist_key(catalog) {
         return true;
     }
-    let leading_credit = format!("{delivered},");
-    catalog
-        .strip_prefix(leading_credit.as_str())
-        .is_some_and(|rest| !rest.trim().is_empty())
+    if leads_credit(&catalog_key, &delivered_key) {
+        return true;
+    }
+    let delivered_set = credit_artists(delivered);
+    !delivered_set.is_empty() && delivered_set == credit_artists(catalog)
 }
 
 /// Relee los tags del fichero entregado distinguiendo lector ausente de
@@ -1747,5 +1949,453 @@ mod tests {
             ),
             other => panic!("la recopilación debe ir a revisión: {other:?}"),
         }
+    }
+
+    // ---- #796: el gate acepta entregas válidas que el catálogo graba distinto ----
+
+    /// ISRC sintético de la grabación en los casos de #796 (no es de ninguna
+    /// pista real).
+    const SAME_RECORDING_ISRC: &str = "GBAYE0000796";
+
+    fn write_flac_for_identity_case(
+        path: &Path,
+        title: &str,
+        artist: &str,
+        isrc: Option<&str>,
+        total_samples: u64,
+    ) {
+        write_flac_with_duration(path, total_samples);
+        let mut tag = metaflac::Tag::read_from_path(path).unwrap();
+        let vc = tag.vorbis_comments_mut();
+        vc.set("TITLE", vec![title]);
+        vc.set("ARTIST", vec![artist]);
+        if let Some(isrc) = isrc {
+            vc.set("ISRC", vec![isrc]);
+        }
+        tag.write_to_path(path).unwrap();
+    }
+
+    /// El proveedor entregó la grabación que el catálogo promete: mismo ISRC en
+    /// el catálogo, en el ítem de la API y en el fichero.
+    fn gate_with_matching_isrc(
+        file_title: &str,
+        file_artist: &str,
+        catalog_title: &str,
+        catalog_artist: &str,
+    ) -> Result<VerifiedDelivery, DeliveryFailure> {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("case.flac");
+        write_flac_for_identity_case(
+            &path,
+            file_title,
+            file_artist,
+            Some(SAME_RECORDING_ISRC),
+            200 * 44_100,
+        );
+        let expected = ExpectedDelivery {
+            isrc: Some(SAME_RECORDING_ISRC.to_string()),
+            catalog_duration_ms: Some(200_000),
+            ..expected_with(catalog_title, catalog_artist)
+        };
+        let item = DeliveredItemEvidence {
+            isrc: Some(SAME_RECORDING_ISRC.to_string()),
+            album: None,
+            release_kind: ReleaseKind::Album,
+        };
+        verify_delivery_snapshot(&path, &expected, Some(&item), false, 0.0, None)
+    }
+
+    /// Sin evidencia de ISRC: ni el catálogo ni el ítem entregado lo traen.
+    fn gate_without_isrc(
+        file_title: &str,
+        file_artist: &str,
+        catalog_title: &str,
+        catalog_artist: &str,
+    ) -> Result<VerifiedDelivery, DeliveryFailure> {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("case.flac");
+        write_flac_for_identity_case(&path, file_title, file_artist, None, 200 * 44_100);
+        let expected = ExpectedDelivery {
+            catalog_duration_ms: Some(200_000),
+            ..expected_with(catalog_title, catalog_artist)
+        };
+        verify_delivery_snapshot(&path, &expected, None, false, 0.0, None)
+    }
+
+    fn assert_accepted(outcome: Result<VerifiedDelivery, DeliveryFailure>, case: &str) {
+        if let Err(failure) = outcome {
+            panic!("{case}: la entrega válida debe pasar el gate: {failure:?}");
+        }
+    }
+
+    fn rejected_failures(outcome: Result<VerifiedDelivery, DeliveryFailure>) -> Vec<String> {
+        match outcome {
+            Err(DeliveryFailure::Rejected(failures)) => failures,
+            other => panic!("se esperaba un rechazo, obtuve: {other:?}"),
+        }
+    }
+
+    /// #796 caso 1: con el mismo ISRC, el fichero lleva el título base y el
+    /// catálogo le añade la versión que el proveedor guarda en otro campo.
+    #[test]
+    fn same_isrc_accepts_a_file_title_without_the_catalog_version_suffix() {
+        let cases = [
+            ("Sorry", "Sorry - Acoustic"),
+            ("Real Love Song", "Real Love Song - Alternative Version"),
+            ("Particles", "Particles - Piano Version"),
+            ("MacArthur Park", "MacArthur Park - Single Version"),
+            (
+                "Welcome to the DCC",
+                "Welcome to the DCC - Fred Falke Remix",
+            ),
+            (
+                "Straight Outta Compton",
+                "Straight Outta Compton - Extended Mix / Edit",
+            ),
+            (
+                "Life's Coming in Slow",
+                "Life's Coming in Slow - from GRAN TURISMO 7",
+            ),
+            (
+                "I Knew It, I Knew You",
+                "I Knew It, I Knew You - From \"Toy Story 5\"",
+            ),
+            ("Paris", "Paris (Aeroplane Remix)"),
+            ("Paris", "Paris [Aeroplane Remix]"),
+        ];
+        for (file_title, catalog_title) in cases {
+            assert_accepted(
+                gate_with_matching_isrc(
+                    file_title,
+                    "Verified Artist",
+                    catalog_title,
+                    "Verified Artist",
+                ),
+                &format!("'{file_title}' vs '{catalog_title}'"),
+            );
+        }
+    }
+
+    /// #796 caso 2: solo cambia el apoyo de la versión (corchetes, paréntesis
+    /// o guion). Son las mismas palabras, así que no hace falta ISRC.
+    #[test]
+    fn punctuation_only_title_difference_passes() {
+        let cases = [
+            ("LOYAL [Remix]", "LOYAL - Remix"),
+            ("LOYAL - Remix", "LOYAL [Remix]"),
+            ("LOYAL (Remix)", "LOYAL - Remix"),
+            (
+                "You Oughta Know (Live / Unplugged)",
+                "You Oughta Know - Live / Unplugged",
+            ),
+            (
+                "You Oughta Know - Live / Unplugged",
+                "You Oughta Know (Live / Unplugged)",
+            ),
+        ];
+        for (file_title, catalog_title) in cases {
+            assert_accepted(
+                gate_without_isrc(
+                    file_title,
+                    "Verified Artist",
+                    catalog_title,
+                    "Verified Artist",
+                ),
+                &format!("'{file_title}' vs '{catalog_title}'"),
+            );
+        }
+    }
+
+    /// #796 caso 3: el crédito del catálogo se compara como conjunto de
+    /// artistas, no como cadena.
+    #[test]
+    fn artist_credit_is_compared_as_a_set_of_names() {
+        let cases = [
+            // El catálogo repite el mismo artista (11 pistas reales).
+            (
+                "Albert Hammond Jr.",
+                "Albert Hammond Jr, Albert Hammond Jr.",
+            ),
+            ("Albert Hammond Jr", "Albert Hammond Jr., Albert Hammond Jr"),
+            // Mismo conjunto con otro orden y otro separador.
+            ("B & A", "A, B"),
+            ("A; B", "B feat. A"),
+            ("A x B", "B, A"),
+            // Con una coma final o mayúsculas distintas.
+            ("Verified Artist,", "verified artist"),
+            // El artista del fichero encabeza el crédito.
+            ("Albert Hammond Jr.", "Albert Hammond Jr., Someone Else"),
+        ];
+        for (file_artist, catalog_artist) in cases {
+            assert_accepted(
+                gate_without_isrc(
+                    "Verified Track",
+                    file_artist,
+                    "Verified Track",
+                    catalog_artist,
+                ),
+                &format!("'{file_artist}' vs '{catalog_artist}'"),
+            );
+        }
+    }
+
+    /// #796 caso 3: el artista del fichero es uno de los del catálogo. La
+    /// evidencia es el ISRC coincidente; sin él, un artista que solo comparte
+    /// el crédito sigue sin acreditar la entrega (#609).
+    #[test]
+    fn same_isrc_accepts_an_artist_that_is_one_of_the_catalog_credits() {
+        let cases = [
+            ("Reza Safinia", "Nothing But Thieves, Reza Safinia"),
+            ("Highly Suspect", "Nothing But Thieves, Highly Suspect"),
+        ];
+        for (file_artist, catalog_artist) in cases {
+            assert_accepted(
+                gate_with_matching_isrc(
+                    "Verified Track",
+                    file_artist,
+                    "Verified Track",
+                    catalog_artist,
+                ),
+                &format!("'{file_artist}' vs '{catalog_artist}' con ISRC"),
+            );
+            let failures = rejected_failures(gate_without_isrc(
+                "Verified Track",
+                file_artist,
+                "Verified Track",
+                catalog_artist,
+            ));
+            assert!(
+                failures.iter().any(|f| f.contains("tag 'artist' mismatch")),
+                "sin ISRC '{file_artist}' sigue sin acreditar la entrega: {failures:?}"
+            );
+        }
+    }
+
+    /// #796 caso 4: acentos y mayúsculas no cambian al artista, en ninguno de
+    /// los dos sentidos ni con el acento descompuesto (NFD).
+    #[test]
+    fn accents_and_case_do_not_change_the_artist() {
+        let cases = [
+            ("Héroes del Silencio", "Heroes Del Silencio"),
+            ("Heroes Del Silencio", "Héroes del Silencio"),
+            ("He\u{301}roes del Silencio", "Heroes Del Silencio"),
+            ("HÉROES DEL SILENCIO", "heroes del silencio"),
+        ];
+        for (file_artist, catalog_artist) in cases {
+            assert_accepted(
+                gate_without_isrc(
+                    "Verified Track",
+                    file_artist,
+                    "Verified Track",
+                    catalog_artist,
+                ),
+                &format!("'{file_artist}' vs '{catalog_artist}'"),
+            );
+        }
+    }
+
+    /// #796 caso 5: el catálogo acredita a otro alias del artista pero el ítem
+    /// entregado trae el ISRC esperado. El desajuste de artista no rechaza.
+    #[test]
+    fn same_isrc_accepts_an_artist_alias() {
+        let cases = [
+            ("The Supremes", "Diana Ross & The Supremes"),
+            ("THE DRIVER ERA", "Ross Lynch"),
+        ];
+        for (file_artist, catalog_artist) in cases {
+            assert_accepted(
+                gate_with_matching_isrc(
+                    "Verified Track",
+                    file_artist,
+                    "Verified Track",
+                    catalog_artist,
+                ),
+                &format!("'{file_artist}' vs '{catalog_artist}' con ISRC"),
+            );
+        }
+    }
+
+    /// #796: la concesión por ISRC cubre un alias, no un fichero sin tag de
+    /// artista, y no abre la puerta a otro ISRC.
+    #[test]
+    fn same_isrc_alias_allowance_needs_an_artist_tag_and_the_expected_isrc() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("case.flac");
+        write_flac_with_duration(&path, 200 * 44_100);
+        let mut tag = metaflac::Tag::read_from_path(&path).unwrap();
+        tag.vorbis_comments_mut()
+            .set("TITLE", vec!["Verified Track"]);
+        tag.write_to_path(&path).unwrap();
+        let expected = ExpectedDelivery {
+            isrc: Some(SAME_RECORDING_ISRC.to_string()),
+            catalog_duration_ms: Some(200_000),
+            ..expected_with("Verified Track", "Ross Lynch")
+        };
+        let same_isrc = DeliveredItemEvidence {
+            isrc: Some(SAME_RECORDING_ISRC.to_string()),
+            album: None,
+            release_kind: ReleaseKind::Album,
+        };
+        let failures = rejected_failures(verify_delivery_snapshot(
+            &path,
+            &expected,
+            Some(&same_isrc),
+            false,
+            0.0,
+            None,
+        ));
+        assert!(
+            failures.iter().any(|f| f.contains("tag 'artist' missing")),
+            "un fichero sin tag de artista no es un alias: {failures:?}"
+        );
+
+        let other_isrc = DeliveredItemEvidence {
+            isrc: Some("GBAYE0000797".to_string()),
+            ..same_isrc
+        };
+        write_flac_for_identity_case(
+            &path,
+            "Verified Track",
+            "THE DRIVER ERA",
+            None,
+            200 * 44_100,
+        );
+        let failures = rejected_failures(verify_delivery_snapshot(
+            &path,
+            &expected,
+            Some(&other_isrc),
+            false,
+            0.0,
+            None,
+        ));
+        assert!(
+            failures.iter().any(|f| f.contains("tag 'artist' mismatch")),
+            "con otro ISRC el alias no se acepta: {failures:?}"
+        );
+    }
+
+    /// #796: una duración fuera de tolerancia sin otra evidencia sigue
+    /// rechazándose (150,8 s frente a 156,2 s del catálogo).
+    #[test]
+    fn duration_out_of_tolerance_is_still_rejected_without_other_evidence() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("short.flac");
+        write_flac_for_identity_case(
+            &path,
+            "Verified Track",
+            "Verified Artist",
+            None,
+            6_650_280, // 150,8 s a 44,1 kHz
+        );
+        let expected = ExpectedDelivery {
+            catalog_duration_ms: Some(156_200),
+            ..expected_with("Verified Track", "Verified Artist")
+        };
+        let failures = rejected_failures(verify_delivery_snapshot(
+            &path, &expected, None, false, 0.0, None,
+        ));
+        assert!(
+            failures
+                .iter()
+                .any(|f| f.contains("duration out of tolerance")),
+            "{failures:?}"
+        );
+    }
+
+    /// #796: un artista distinto sin ISRC coincidente sigue rechazándose: sin
+    /// ítem entregado, con un ítem sin ISRC y con un ISRC de otra grabación.
+    #[test]
+    fn different_artist_without_a_matching_isrc_is_still_rejected() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("case.flac");
+        write_flac_for_identity_case(
+            &path,
+            "Verified Track",
+            "Other Artist",
+            Some(SAME_RECORDING_ISRC),
+            200 * 44_100,
+        );
+        let expected = ExpectedDelivery {
+            isrc: Some(SAME_RECORDING_ISRC.to_string()),
+            catalog_duration_ms: Some(200_000),
+            ..expected_with("Verified Track", "Verified Artist")
+        };
+        let items = [
+            None,
+            Some(DeliveredItemEvidence {
+                isrc: None,
+                album: None,
+                release_kind: ReleaseKind::Album,
+            }),
+            Some(DeliveredItemEvidence {
+                isrc: Some("GBAYE0000797".to_string()),
+                album: None,
+                release_kind: ReleaseKind::Album,
+            }),
+        ];
+        for item in items {
+            let failures = rejected_failures(verify_delivery_snapshot(
+                &path,
+                &expected,
+                item.as_ref(),
+                false,
+                0.0,
+                None,
+            ));
+            assert!(
+                failures.iter().any(|f| f.contains("tag 'artist' mismatch")),
+                "item {item:?}: {failures:?}"
+            );
+        }
+    }
+
+    /// #796: con el mismo ISRC, un título que no es el del catálogo más una
+    /// versión sigue en revisión manual; sin ISRC, ni el sufijo de versión
+    /// acredita la entrega.
+    #[test]
+    fn title_that_is_not_a_version_prefix_still_needs_manual_review() {
+        let cases = [
+            // Otro título.
+            ("Some Other Song", "Sorry - Acoustic"),
+            // Prefijo de texto, no de palabra: «Sorry» no es «Sorrybody».
+            ("Sorry", "Sorrybody - Acoustic"),
+            // El resto no abre una versión (ni « - », ni «(», ni «[»).
+            ("Sorry", "Sorry Not Sorry"),
+            // Una versión en directo nombra otra grabación (#627/ED-04).
+            ("Sorry", "Sorry - Live at Wembley"),
+            ("Sorry", "Sorry (Live)"),
+            // El fichero lleva más que el catálogo: no es un prefijo.
+            ("Sorry - Acoustic", "Sorry"),
+        ];
+        for (file_title, catalog_title) in cases {
+            match gate_with_matching_isrc(
+                file_title,
+                "Verified Artist",
+                catalog_title,
+                "Verified Artist",
+            ) {
+                Err(DeliveryFailure::NeedsReview(evidence)) => assert!(
+                    evidence
+                        .iter()
+                        .any(|e| e.contains("same recording ISRC") && e.contains("title")),
+                    "'{file_title}' vs '{catalog_title}': {evidence:?}"
+                ),
+                other => {
+                    panic!("'{file_title}' vs '{catalog_title}' debe ir a revisión: {other:?}")
+                }
+            }
+        }
+        // Sin ISRC que lo respalde, el sufijo de versión sigue siendo un título
+        // distinto.
+        let failures = rejected_failures(gate_without_isrc(
+            "Sorry",
+            "Verified Artist",
+            "Sorry - Acoustic",
+            "Verified Artist",
+        ));
+        assert!(
+            failures.iter().any(|f| f.contains("tag 'title' mismatch")),
+            "{failures:?}"
+        );
     }
 }
