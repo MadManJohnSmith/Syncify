@@ -127,11 +127,13 @@ pub async fn audit_catalog_identity(
         });
     }
 
-    // 4. GhostAlbum: albums with 0 tracks referencing them
+    // 4. GhostAlbum: albums with 0 tracks referencing them. A linked track
+    // (`track_album_links`) counts: deleting the album would cascade the link.
     let ghost_albums: Vec<(i64, String)> = sqlx::query_as(
         r#"
         SELECT a.id, a.title FROM albums a
         WHERE NOT EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = a.id)
+          AND NOT EXISTS (SELECT 1 FROM track_album_links l WHERE l.album_id = a.id)
         "#,
     )
     .fetch_all(db)
