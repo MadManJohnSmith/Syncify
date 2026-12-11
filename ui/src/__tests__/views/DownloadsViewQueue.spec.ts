@@ -109,14 +109,15 @@ describe('DownloadsView — la cola no es un ref profundo (R11)', () => {
                 total_bytes: 1000,
                 bytes_downloaded: 1000,
             },
-            verify: (wrapper: any) => {
-                // Deja de estar en la lista de activas...
+            verify: async (wrapper: any) => {
+                // Deja de estar activa y aparece como hecha...
                 expect(wrapper.find('.download-item').exists()).toBe(false);
-                expect(wrapper.text()).toContain('No active downloads running');
-                // ...y aparece en la de completadas.
                 const completed = wrapper.findAll('.completed-item');
                 expect(completed.length).toBe(1);
                 expect(completed[0].text()).toContain('Track One');
+                // ...y el filtro «Active» queda vacío.
+                await wrapper.find('[data-testid="tab-active"]').trigger('click');
+                expect(wrapper.text()).toContain('No active downloads running');
             },
         },
     ])('un evento de $name', async ({ event, verify }) => {
@@ -125,7 +126,7 @@ describe('DownloadsView — la cola no es un ref profundo (R11)', () => {
         emitMockEvent('syncify:download_progress', event)
         await flushPromises()
 
-        verify(wrapper)
+        await verify(wrapper)
     })
 });
 
@@ -190,7 +191,7 @@ describe('DownloadsView — historial en ventana (#601)', () => {
         wrapper.unmount();
     });
 
-    it('Show More revela filas cargadas y pide la página siguiente con afterId', async () => {
+    it('Show More pide la página siguiente del historial con afterId', async () => {
         const secondPage = completedRows(351, 50);
         const calls = installWindowedBackend(secondPage);
         const wrapper = mount(DownloadsView);
@@ -198,20 +199,18 @@ describe('DownloadsView — historial en ventana (#601)', () => {
 
         // Ventana inicial: 250 cargadas, 50 pintadas. Un clic revela otras 50
         // y, como quedan más en el backend (300 > 250), trae la página 2.
-        const showMore = wrapper.findAll('button').find((b) => b.text().includes('Show More'));
-        expect(showMore).toBeDefined();
-        await showMore!.trigger('click');
+        const showMore = wrapper.find('[data-testid="show-more-complete"]');
+        expect(showMore.text()).toContain('50 remaining');
+        // Virtualizada: 250 cargadas, solo una ventana en el DOM.
+        expect(wrapper.findAll('.completed-item').length).toBeLessThan(60);
+        await showMore.trigger('click');
         await flushPromises();
 
         const pageCall = calls.find((a) => a.statusFilter === 'complete' && a.afterId);
         expect(pageCall?.afterId).toBe(350);
         expect(pageCall?.limit).toBe(250);
-        expect(wrapper.findAll('.completed-item').length).toBe(100);
-        // Con la segunda página ya agotada, otro clic no vuelve a pedir nada.
-        const after = calls.filter((a) => a.statusFilter === 'complete' && a.afterId).length;
-        await showMore!.trigger('click');
-        await flushPromises();
-        expect(calls.filter((a) => a.statusFilter === 'complete' && a.afterId).length).toBe(after);
+        // Con la segunda página ya agotada no queda nada que pedir.
+        expect(wrapper.find('[data-testid="show-more-complete"]').exists()).toBe(false);
         wrapper.unmount();
     });
 });

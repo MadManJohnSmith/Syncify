@@ -57,6 +57,15 @@ pub struct QueueItem {
     pub file_format: Option<String>,
     pub bit_depth: Option<i64>,
     pub sample_rate: Option<i64>,
+    /// #766: clase estable del fallo (`worker::failure_class_for`). La UI elige
+    /// con ella el mensaje y la acción; no adivina por el texto.
+    pub failure_class: Option<String>,
+    pub job_id: Option<i64>,
+    pub resolved_account_id: Option<i64>,
+    /// Reintento automático programado, si lo hay.
+    pub next_attempt_at: Option<String>,
+    /// Álbum pedido o, en filas de job (sin `target_album`), el de la pista.
+    pub album: Option<String>,
 }
 
 /// Canonical normalization for download_queue quality_preference CHECK constraint
@@ -1830,7 +1839,8 @@ fn s197_is_missing_session_error(err: &str) -> bool {
     err.contains("account not connected") || err.starts_with("RequiresAuth")
 }
 
-/// S197: pure selector over same-ISRC provider hits. Never picks a hit whose
+/// S197: the identity rule `download::edition_gate` orders catalogue hits with.
+/// Pure selector over same-ISRC provider hits. Never picks a hit whose
 /// provider metadata contradicts the canonical track on BOTH title and
 /// duration (observed live: two different Qobuz recordings sharing one ISRC);
 /// among the rest the strongest evidence wins, ties keep catalogue order.
@@ -1849,6 +1859,11 @@ pub fn s197_pick_identity_hit(
 const S197_TIDAL_ISRC_COPIES: i32 = 300;
 /// Page size of the text search used when a track has no usable ISRC.
 const CATALOG_TEXT_SEARCH_LIMIT: i32 = 25;
+/// Same-ISRC copies asked to Qobuz.
+const S197_QOBUZ_ISRC_COPIES: i32 = 50;
+/// Releases looked up to tell an album from a compilation (#664). Past this the
+/// delivery gate re-decides with the downloaded release.
+const S197_TIDAL_ALBUM_LOOKUPS: usize = 12;
 
 /// A downloadable source found in a provider catalogue.
 pub(crate) struct CatalogSource {
@@ -1917,27 +1932,53 @@ fn title_with_version(title: &str, version: Option<&str>) -> String {
     }
 }
 
-/// Provider hits that may be locked for `expected`, best first. An ISRC hit is
-/// refused only when the provider metadata contradicts it; a text hit must
-/// agree on title, artist and duration.
+/// Provider hits that may be locked for `expected`, best first, through the
+/// shared identity and edition gate (#664). Logs why none can.
 fn rank_catalog_hits(
+    provider: &str,
     query: CatalogQuery<'_>,
     expected: &crate::download::identity::IdentityCandidate,
-    mut identities: Vec<crate::download::identity::IdentityCandidate>,
+    editions: &[crate::download::edition_gate::CatalogEdition],
+    coverage: crate::download::resolver::DiscoveryCoverage,
 ) -> Vec<usize> {
-    let mut indexes: Vec<usize> = (0..identities.len()).collect();
-    if matches!(query, CatalogQuery::Metadata) {
-        indexes.retain(|&i| {
-            crate::download::identity::same_recording_by_metadata(expected, &identities[i])
-        });
-        identities = indexes.iter().map(|&i| identities[i].clone()).collect();
+    use crate::download::edition_gate::{rank_editions, CatalogProof};
+    let proof = match query {
+        CatalogQuery::Isrc(_) => CatalogProof::Isrc,
+        CatalogQuery::Metadata => CatalogProof::Text,
+    };
+    rank_editions(expected, proof, editions, coverage).unwrap_or_else(|reason| {
+        if !editions.is_empty() {
+            tracing::warn!(
+                "[S197] {} returned {} catalogue hit(s) for '{}' ({} ms); none can be locked: {:?}",
+                provider,
+                editions.len(),
+                expected.title,
+                expected.duration_ms,
+                reason
+            );
+        }
+        Vec::new()
+    })
+}
+
+/// Whether the choice of `top` depends on knowing if its release is a
+/// compilation.
+fn s197_release_matters(
+    expected: &crate::download::identity::IdentityCandidate,
+    top: &crate::download::edition_gate::CatalogEdition,
+    ranked: usize,
+) -> bool {
+    if top.release_kind != crate::download::resolver::ReleaseKind::Unknown {
+        return false;
     }
-    let mut ranked = Vec::new();
-    while let Some(pos) = s197_pick_identity_hit(expected, &identities) {
-        ranked.push(indexes.remove(pos));
-        identities.remove(pos);
+    match expected.album.as_deref() {
+        Some(want) => !top
+            .identity
+            .album
+            .as_deref()
+            .is_some_and(|got| crate::download::identity::same_release_title(want, got)),
+        None => ranked > 1,
     }
-    ranked
 }
 
 async fn search_tidal_catalog(
@@ -1945,50 +1986,86 @@ async fn search_tidal_catalog(
     query: CatalogQuery<'_>,
     expected: &crate::download::identity::IdentityCandidate,
 ) -> Result<Vec<CatalogSource>, String> {
+    use crate::download::edition_gate::{coverage_of, CatalogEdition};
+    use crate::download::resolver::ReleaseKind;
     let client = s197_tidal_client(db).await?;
 
-    let mut candidates = match query {
+    let (mut candidates, page_size) = match query {
         // One ISRC can sit on the album, its reissues and hundreds of
         // compilations: fetch them all so the canonical release is among them.
-        CatalogQuery::Isrc(isrc) => {
+        CatalogQuery::Isrc(isrc) => (
             client
                 .search_isrc_candidates_all(isrc, S197_TIDAL_ISRC_COPIES)
-                .await?
-        }
-        CatalogQuery::Metadata => {
+                .await?,
+            S197_TIDAL_ISRC_COPIES * 10,
+        ),
+        CatalogQuery::Metadata => (
             client
                 .search_track(&catalog_search_text(expected), CATALOG_TEXT_SEARCH_LIMIT)
-                .await?
-        }
+                .await?,
+            CATALOG_TEXT_SEARCH_LIMIT,
+        ),
     };
+    let coverage = coverage_of(candidates.len(), page_size as usize);
     // Ties keep catalogue order, so list the HIRES_LOSSLESS copies first: the
     // device-code session streams those as FLAC and the CD-only ones as AAC.
     candidates.sort_by_key(|hit| !hit.hires);
-    let identities = candidates
+    let mut editions: Vec<CatalogEdition> = candidates
         .iter()
         .map(|hit| {
             let title = match query {
                 CatalogQuery::Isrc(_) => hit.title.clone(),
                 CatalogQuery::Metadata => title_with_version(&hit.title, hit.version.as_deref()),
             };
-            crate::download::identity::IdentityCandidate::new(
-                title,
-                hit.artist.clone(),
-                hit.duration_ms,
-            )
-            .with_release(hit.album.clone(), hit.track_number)
+            CatalogEdition {
+                service_track_id: hit.track_id.clone(),
+                identity: crate::download::identity::IdentityCandidate::new(
+                    title,
+                    hit.artist.clone(),
+                    hit.duration_ms,
+                )
+                .with_release(hit.album.clone(), hit.track_number),
+                release_kind: ReleaseKind::from_provider_evidence(
+                    hit.release_type.as_deref(),
+                    hit.release_artist.as_deref(),
+                ),
+            }
         })
         .collect();
 
-    let ranked = rank_catalog_hits(query, expected, identities);
-    if ranked.is_empty() && !candidates.is_empty() {
-        tracing::warn!(
-            "[S197] Tidal returned {} catalogue hit(s) but none is '{}' ({} ms); not locking a provably wrong source",
-            candidates.len(),
-            expected.title,
-            expected.duration_ms
-        );
+    let mut ranked = rank_catalog_hits("Tidal", query, expected, &editions, coverage);
+    // Track listings usually omit what kind of release a copy is on.
+    let mut asked = std::collections::HashSet::new();
+    while let Some(&top) = ranked.first() {
+        if asked.len() >= S197_TIDAL_ALBUM_LOOKUPS
+            || !s197_release_matters(expected, &editions[top], ranked.len())
+        {
+            break;
+        }
+        let Some(album_id) = candidates[top].album_id else {
+            break;
+        };
+        if !asked.insert(album_id) {
+            break;
+        }
+        let kind = match client.get_album(album_id).await {
+            Ok(album) => ReleaseKind::from_provider_evidence(
+                album.album_type.as_deref(),
+                album.release_artist().as_deref(),
+            ),
+            Err(e) => {
+                tracing::warn!(album_id, error = %e, "[S197] Tidal release lookup failed");
+                break;
+            }
+        };
+        for (edition, hit) in editions.iter_mut().zip(&candidates) {
+            if hit.album_id == Some(album_id) {
+                edition.release_kind = kind;
+            }
+        }
+        ranked = rank_catalog_hits("Tidal", query, expected, &editions, coverage);
     }
+
     Ok(ranked
         .into_iter()
         .map(|i| {
@@ -2012,6 +2089,7 @@ async fn search_qobuz_catalog(
     query: CatalogQuery<'_>,
     expected: &crate::download::identity::IdentityCandidate,
 ) -> Result<Vec<CatalogSource>, String> {
+    use crate::download::edition_gate::{coverage_of, CatalogEdition};
     // Client acquisition copied verbatim from import_qobuz_library / sync paths:
     // load_service_credentials → app_id/secret (env fallback) → shared S186 token
     // resolver → QobuzClient::new_with_token.
@@ -2023,56 +2101,61 @@ async fn search_qobuz_catalog(
     let user_auth_token = resolve_qobuz_user_auth_token(db, account_id, &creds).await?;
     let client = crate::services::QobuzClient::new_with_token(app_id, app_secret, user_auth_token);
 
-    let candidates = match query {
-        CatalogQuery::Isrc(isrc) => client.search_isrc_candidates(isrc, 10).await?,
-        CatalogQuery::Metadata => {
-            client
-                .search_track(&catalog_search_text(expected), CATALOG_TEXT_SEARCH_LIMIT)
-                .await?
-        }
+    let (text, page_size) = match query {
+        CatalogQuery::Isrc(isrc) => (isrc.to_string(), S197_QOBUZ_ISRC_COPIES),
+        CatalogQuery::Metadata => (catalog_search_text(expected), CATALOG_TEXT_SEARCH_LIMIT),
     };
-    let identities = candidates
+    let mut candidates = client.search_track(&text, page_size).await?;
+    let coverage = coverage_of(candidates.len(), page_size as usize);
+    if let CatalogQuery::Isrc(isrc) = query {
+        candidates.retain(|hit| {
+            hit.isrc
+                .as_deref()
+                .is_some_and(|found| found.eq_ignore_ascii_case(isrc))
+        });
+    }
+    let editions: Vec<CatalogEdition> = candidates
         .iter()
         .map(|hit| {
             let title = match query {
                 CatalogQuery::Isrc(_) => hit.title.clone(),
                 CatalogQuery::Metadata => title_with_version(&hit.title, hit.version.as_deref()),
             };
-            crate::download::identity::IdentityCandidate::new(
-                title,
-                hit.artist.clone(),
-                hit.duration_ms,
-            )
-            .with_release(hit.album.clone(), None)
+            CatalogEdition {
+                service_track_id: hit.track_id.clone(),
+                identity: crate::download::identity::IdentityCandidate::new(
+                    title,
+                    hit.artist.clone(),
+                    hit.duration_ms,
+                )
+                .with_release(hit.album.clone(), None),
+                release_kind: crate::download::resolver::ReleaseKind::from_provider_evidence(
+                    hit.release_type.as_deref(),
+                    hit.release_artist.as_deref(),
+                ),
+            }
         })
         .collect();
 
-    let ranked = rank_catalog_hits(query, expected, identities);
-    if ranked.is_empty() && !candidates.is_empty() {
-        tracing::warn!(
-            "[S197] Qobuz returned {} catalogue hit(s) but none is '{}' ({} ms); not locking a provably wrong source",
-            candidates.len(),
-            expected.title,
-            expected.duration_ms
-        );
-    }
-    Ok(ranked
-        .into_iter()
-        .map(|i| {
-            let hit = &candidates[i];
-            let (bit_depth, sample_rate, quality_score) =
-                s197_qobuz_quality_fields(hit.bit_depth, hit.sample_rate);
-            CatalogSource {
-                service_id: 0,
-                service_name: "qobuz".to_string(),
-                service_track_id: hit.track_id.clone(),
-                bit_depth,
-                sample_rate,
-                quality_score: Some(quality_score),
-                borrowed: false,
-            }
-        })
-        .collect())
+    Ok(
+        rank_catalog_hits("Qobuz", query, expected, &editions, coverage)
+            .into_iter()
+            .map(|i| {
+                let hit = &candidates[i];
+                let (bit_depth, sample_rate, quality_score) =
+                    s197_qobuz_quality_fields(hit.bit_depth, hit.sample_rate);
+                CatalogSource {
+                    service_id: 0,
+                    service_name: "qobuz".to_string(),
+                    service_track_id: hit.track_id.clone(),
+                    bit_depth,
+                    sample_rate,
+                    quality_score: Some(quality_score),
+                    borrowed: false,
+                }
+            })
+            .collect(),
+    )
 }
 
 /// S197 core (#739): find a downloadable source for a track that has none.
@@ -2389,7 +2472,9 @@ pub async fn perform_get_queue_filtered(
                       COALESCE(dq.origin_service, dq.service_name) as original_service,
                       CASE WHEN dq.status = 'complete' THEN d.file_format END as file_format,
                       CASE WHEN dq.status = 'complete' THEN d.bit_depth END as bit_depth,
-                      CASE WHEN dq.status = 'complete' THEN CAST(d.sample_rate AS INTEGER) END as sample_rate
+                      CASE WHEN dq.status = 'complete' THEN CAST(d.sample_rate AS INTEGER) END as sample_rate,
+                      dq.failure_class, dq.job_id, dq.resolved_account_id, dq.next_attempt_at,
+                      COALESCE(dq.target_album, al.title) as album
                FROM download_queue dq
                LEFT JOIN tracks t ON t.id = dq.track_id
                LEFT JOIN albums al ON al.id = t.album_id
@@ -2430,7 +2515,9 @@ pub async fn perform_get_queue_filtered(
                       COALESCE(dq.origin_service, dq.service_name) as original_service,
                       CASE WHEN dq.status = 'complete' THEN d.file_format END as file_format,
                       CASE WHEN dq.status = 'complete' THEN d.bit_depth END as bit_depth,
-                      CASE WHEN dq.status = 'complete' THEN CAST(d.sample_rate AS INTEGER) END as sample_rate
+                      CASE WHEN dq.status = 'complete' THEN CAST(d.sample_rate AS INTEGER) END as sample_rate,
+                      dq.failure_class, dq.job_id, dq.resolved_account_id, dq.next_attempt_at,
+                      COALESCE(dq.target_album, al.title) as album
                FROM download_queue dq
                LEFT JOIN tracks t ON t.id = dq.track_id
                LEFT JOIN albums al ON al.id = t.album_id
@@ -2518,6 +2605,8 @@ pub async fn get_queue_stats(state: State<'_, AppState>) -> Result<serde_json::V
 
     let skipped = stale_count + ambiguous_count + missing_count;
 
+    let failure_classes = perform_count_failure_classes(&state.db).await?;
+
     let total_finished = complete + failed;
     let success_rate = if total_finished > 0 {
         (complete as f64 / total_finished as f64) * 100.0
@@ -2567,7 +2656,58 @@ pub async fn get_queue_stats(state: State<'_, AppState>) -> Result<serde_json::V
         "lrc_count": lrc_count,
         "cover_count": cover_count,
         "booklet_count": booklet_count,
+        "failure_classes": failure_classes,
     }))
+}
+
+/// Clase con la que se cuentan y reintentan las filas `failed` sin clasificar.
+const UNCLASSIFIED_FAILURE: &str = "unknown";
+
+/// #766: cuántas filas `failed` hay de cada clase, sobre toda la cola (la UI
+/// solo carga una ventana del historial).
+pub async fn perform_count_failure_classes(
+    db: &crate::DbPool,
+) -> Result<std::collections::BTreeMap<String, i64>, String> {
+    let rows: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT COALESCE(failure_class, ?) AS class, COUNT(*) FROM download_queue \
+         WHERE status = 'failed' GROUP BY class",
+    )
+    .bind(UNCLASSIFIED_FAILURE)
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(rows.into_iter().collect())
+}
+
+/// ManualRetry de las filas `failed` de unas clases concretas (#766,
+/// «reintentar los de esta causa»).
+pub async fn perform_retry_failed_by_class(
+    db: &crate::DbPool,
+    classes: &[String],
+) -> Result<i64, String> {
+    let updated = sqlx::query(
+        "UPDATE download_queue SET status = 'queued', error_message = NULL, last_error = NULL, decision_reason = NULL, failure_class = NULL, progress_percent = 0, started_at = NULL, retry_count = 0, next_attempt_at = NULL \
+         WHERE status = 'failed' AND COALESCE(failure_class, ?) IN (SELECT value FROM json_each(?))",
+    )
+    .bind(UNCLASSIFIED_FAILURE)
+    .bind(serde_json::json!(classes).to_string())
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    Ok(updated.rows_affected() as i64)
+}
+
+#[tauri::command]
+pub async fn retry_failed_by_class(
+    classes: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<i64, String> {
+    let retried = perform_retry_failed_by_class(&state.db, &classes).await?;
+    if retried > 0 {
+        state.worker_state.notify_available();
+    }
+    Ok(retried)
 }
 
 /// Update queue item priority
@@ -2642,7 +2782,7 @@ pub async fn retry_queue_item(queue_id: i64, state: State<'_, AppState>) -> Resu
 /// que el job vuelva a empezar de cero; nunca toca una fila ya reencolada.
 pub async fn perform_retry_queue_item(db: &crate::DbPool, queue_id: i64) -> Result<i64, String> {
     let updated = sqlx::query(
-        "UPDATE download_queue SET status = 'queued', error_message = NULL, last_error = NULL, decision_reason = NULL, progress_percent = 0, started_at = NULL, retry_count = 0, next_attempt_at = NULL WHERE id = ? AND status = 'failed'",
+        "UPDATE download_queue SET status = 'queued', error_message = NULL, last_error = NULL, decision_reason = NULL, failure_class = NULL, progress_percent = 0, started_at = NULL, retry_count = 0, next_attempt_at = NULL WHERE id = ? AND status = 'failed'",
     )
     .bind(queue_id)
     .execute(db)
@@ -2671,7 +2811,7 @@ pub async fn retry_failed(
 /// ManualRetry masivo: una sola transición para todas las filas `failed`.
 pub async fn perform_retry_all_failed(db: &crate::DbPool) -> Result<i64, String> {
     let updated = sqlx::query(
-        "UPDATE download_queue SET status = 'queued', error_message = NULL, last_error = NULL, decision_reason = NULL, progress_percent = 0, started_at = NULL, retry_count = 0, next_attempt_at = NULL WHERE status = 'failed'",
+        "UPDATE download_queue SET status = 'queued', error_message = NULL, last_error = NULL, decision_reason = NULL, failure_class = NULL, progress_percent = 0, started_at = NULL, retry_count = 0, next_attempt_at = NULL WHERE status = 'failed'",
     )
     .execute(db)
     .await

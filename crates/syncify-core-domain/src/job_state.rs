@@ -152,7 +152,7 @@ impl JobState {
         attempts: u32,
         now: Instant,
     ) -> RetryVerdict {
-        if !self.has_retry(class, attempts) {
+        if !self.has_retry(class, attempts, MAX_AUTOMATIC_ATTEMPTS) {
             return RetryVerdict::Permanent;
         }
         RetryVerdict::RetryAt(now + Self::effective_delay(class, backoff_step(attempts)))
@@ -173,7 +173,21 @@ impl JobState {
         now: Instant,
         seed: u64,
     ) -> RetryVerdict {
-        if !self.has_retry(class, attempts) {
+        self.retry_verdict_within(class, attempts, MAX_AUTOMATIC_ATTEMPTS, now, seed)
+    }
+
+    /// Como [`Self::retry_verdict_jittered`], con el presupuesto que haya
+    /// elegido el usuario (#782): `budget` reintentos automáticos; 0 desactiva
+    /// el reintento. El schedule no cambia y su último escalón se repite.
+    pub fn retry_verdict_within(
+        &self,
+        class: &ErrorTaxonomy,
+        attempts: u32,
+        budget: u32,
+        now: Instant,
+        seed: u64,
+    ) -> RetryVerdict {
+        if !self.has_retry(class, attempts, budget) {
             return RetryVerdict::Permanent;
         }
         let jittered = backoff_step(attempts).mul_f64(1.0 + jitter_fraction(seed));
@@ -181,8 +195,8 @@ impl JobState {
     }
 
     /// ¿Hay reintento para este estado con esta clase y este presupuesto?
-    fn has_retry(&self, class: &ErrorTaxonomy, attempts: u32) -> bool {
-        *self == JobState::Failed && class.is_retryable() && attempts < MAX_AUTOMATIC_ATTEMPTS
+    fn has_retry(&self, class: &ErrorTaxonomy, attempts: u32, budget: u32) -> bool {
+        *self == JobState::Failed && class.is_retryable() && attempts < budget
     }
 
     /// Escalón efectivo: la directiva `retry_after` del servidor es un suelo
@@ -218,6 +232,23 @@ fn jitter_fraction(seed: u64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn el_presupuesto_elegido_sustituye_al_automatico() {
+        let now = tick();
+        let verdict = |attempts, budget| {
+            JobState::Failed.retry_verdict_within(&retryable(), attempts, budget, now, 7)
+        };
+        // 0 reintentos: ni el primero.
+        assert_eq!(verdict(0, 0), RetryVerdict::Permanent);
+        assert!(matches!(verdict(1, 2), RetryVerdict::RetryAt(_)));
+        assert_eq!(verdict(2, 2), RetryVerdict::Permanent);
+        // Por encima del schedule, el último escalón se repite.
+        assert!(matches!(
+            verdict(MAX_AUTOMATIC_ATTEMPTS, MAX_AUTOMATIC_ATTEMPTS + 1),
+            RetryVerdict::RetryAt(_)
+        ));
+    }
 
     fn tick() -> Instant {
         Instant::now()

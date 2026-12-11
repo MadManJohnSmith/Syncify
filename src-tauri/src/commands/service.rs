@@ -3734,17 +3734,19 @@ where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<T, String>>,
 {
-    const MAX_ATTEMPTS: u32 = 3;
+    let max_attempts = crate::services::network_settings::max_attempts(3);
     let mut attempt: u32 = 0;
     loop {
         match fetch().await {
             Ok(value) => return Ok(value),
-            Err(error) if attempt + 1 < MAX_ATTEMPTS && qobuz_error_is_retryable(&error) => {
-                let delay = std::time::Duration::from_millis(500 * 2u64.pow(attempt));
+            Err(error) if attempt + 1 < max_attempts && qobuz_error_is_retryable(&error) => {
+                let delay = crate::services::network_settings::delay(
+                    std::time::Duration::from_millis(500 * 2u64.pow(attempt)),
+                );
                 tracing::warn!(
                     "Qobuz sync request failed (attempt {}/{}), retrying in {:?}: {}",
                     attempt + 1,
-                    MAX_ATTEMPTS,
+                    max_attempts,
                     delay,
                     error
                 );

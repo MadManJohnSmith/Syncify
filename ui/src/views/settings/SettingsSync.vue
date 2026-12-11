@@ -41,11 +41,12 @@
           id="rate-limit-delay"
           type="number"
           v-model.number="syncSettings.globalSettings.rateLimitDelayMs"
-          @change="syncSettings.saveGlobalSettings()"
+          @change="saveRateLimitDelay"
           min="0" max="5000" step="100"
           class="w-20 px-2 py-1 bg-white dark:bg-surface-dark border border-gray-300 dark:border-gray-600 rounded text-sm text-gray-900 dark:text-white"
         >
       </div>
+      <p v-if="delayError" data-testid="rate-limit-delay-error" role="alert" class="text-xs text-red-500">{{ delayError }}</p>
     </section>
 
     <!-- #464: estado del scheduler de #455. Solo lectura + pausa manual; el
@@ -127,12 +128,27 @@ import { useRefreshOnReactivate } from '@/composables/useRefreshOnReactivate'
 import { useSyncSettings } from '@/composables/useSyncSettings'
 import DownloadConcurrencySection from '@/components/settings/DownloadConcurrencySection.vue'
 import { syncSchedulerApi } from '@/api/syncScheduler'
+import { reportSaveError } from '@/api/saveStatus'
 import type {
   SyncSchedulerPauseCause,
   SyncSchedulerState,
 } from '@/api/types/syncScheduler'
 
 const syncSettings = useSyncSettings()
+
+const delayError = ref<string | null>(null)
+
+async function saveRateLimitDelay() {
+  const value = syncSettings.globalSettings.rateLimitDelayMs
+  // `v-model.number` deja una cadena si el campo queda vacío.
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > 5000) {
+    delayError.value = 'The delay must be a whole number between 0 and 5000 ms.'
+    reportSaveError(delayError.value)
+    return
+  }
+  delayError.value = null
+  await syncSettings.saveGlobalSettings().catch(() => {})
+}
 
 // #464: la vista solo consume el estado del scheduler por el wrapper; nunca
 // llama a `invoke`.

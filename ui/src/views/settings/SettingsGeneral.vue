@@ -6,19 +6,19 @@
          title="Start on system boot"
          subtitle="Launch Syncify when you log in (registers an entry in your OS startup configuration)"
          :checked="generalSettings.settings.start_on_boot"
-         @click="generalSettings.settings.start_on_boot = !generalSettings.settings.start_on_boot"
+         @click="generalSettings.toggleStartupPreference('start_on_boot')"
        />
        <BaseToggle
          title="Start minimized to tray"
          subtitle="Keep the window hidden in the system tray when Syncify starts"
          :checked="generalSettings.settings.start_minimized"
-         @click="generalSettings.settings.start_minimized = !generalSettings.settings.start_minimized"
+         @click="generalSettings.toggleStartupPreference('start_minimized')"
        />
        <BaseToggle
          title="Close to tray instead of exit"
          subtitle="Keep running in the background when closing the window"
          :checked="generalSettings.settings.close_to_tray"
-         @click="generalSettings.settings.close_to_tray = !generalSettings.settings.close_to_tray"
+         @click="generalSettings.toggleStartupPreference('close_to_tray')"
        />
     </section>
 

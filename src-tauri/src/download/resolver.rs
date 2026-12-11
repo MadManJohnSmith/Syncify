@@ -31,6 +31,8 @@ use serde::{Deserialize, Serialize};
 use sqlx::{Row, SqlitePool};
 
 use crate::download::entitlements::{self, TrackEvidence};
+use crate::download::identity::same_release_title;
+use syncify_core_domain::metadata::title_matches;
 
 /// ED-03's bounded discovery policy. Adapters may feed observations, but this
 /// pure accumulator never fetches pages or interprets a single page as complete.
@@ -169,14 +171,43 @@ pub enum EditionScope {
         provider_release_id: String,
     },
     Recording(EditionFacts),
+    /// #664: copias halladas en un catálogo cuya identidad el llamador ya probó
+    /// (`download::identity`). Solo falta decidir la edición. `release_title` es
+    /// el álbum que la biblioteca da a la pista.
+    Discovered {
+        release_title: Option<String>,
+    },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReleaseKind {
     Album,
     Single,
     Compilation,
+    #[default]
     Unknown,
+}
+
+impl ReleaseKind {
+    /// Clasificación positiva a partir de lo que declara la API: el tipo del
+    /// release o un artista de álbum «Various Artists». Sin eso es `Unknown`;
+    /// ni el número de pistas ni las colaboraciones prueban nada (ADR-0003).
+    pub fn from_provider_evidence(
+        release_type: Option<&str>,
+        release_artist: Option<&str>,
+    ) -> Self {
+        if release_artist.is_some_and(syncify_core_domain::metadata::is_various_artists_variant) {
+            return Self::Compilation;
+        }
+        match release_type.map(str::trim) {
+            Some(t) if t.eq_ignore_ascii_case("compilation") => Self::Compilation,
+            Some(t) if t.eq_ignore_ascii_case("single") || t.eq_ignore_ascii_case("ep") => {
+                Self::Single
+            }
+            Some(t) if t.eq_ignore_ascii_case("album") => Self::Album,
+            _ => Self::Unknown,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -186,6 +217,8 @@ pub struct EditionCandidate {
     /// Verified only when fetched from the provider's release relationship.
     pub verified_release_id: Option<String>,
     pub release_kind: ReleaseKind,
+    /// Título del release según el proveedor.
+    pub release_title: Option<String>,
     pub available: bool,
     pub advertised_tier: Option<AudioTier>,
     /// Already ordered by the existing account policy, never reordered here.
@@ -225,6 +258,12 @@ pub enum EditionDecision {
         allowed_tier: AudioTier,
         advertised_tier: AudioTier,
         evidence_score: u8,
+        policy_version: u32,
+    },
+    /// Edición elegida para un alcance `Discovered`: la cuenta y la calidad las
+    /// decide después el plan de descarga.
+    Chosen {
+        item: ProviderItemLock,
         policy_version: u32,
     },
     NeedsReview {
@@ -302,14 +341,60 @@ fn tier_rank(tier: AudioTier) -> u8 {
     }
 }
 
-/// Pure, opt-in ED-03 selection. No SQL/network and no invocation from the
-/// production resolver until ED-04 verifies every queue/worker/adapter boundary.
+/// ED-03 entre copias de identidad ya probada: primero el release de la
+/// biblioteca, después una reedición suya, después cualquier release que no sea
+/// recopilación; a igualdad manda el orden de entrada. Una recopilación ajena al
+/// álbum de la biblioteca no se descarga sola (#574).
+fn select_discovered(
+    release_title: Option<&str>,
+    coverage: DiscoveryCoverage,
+    candidates: &[EditionCandidate],
+) -> EditionDecision {
+    let release_title = release_title.map(str::trim).filter(|t| !t.is_empty());
+    let rank = |candidate: &EditionCandidate| -> Option<u8> {
+        let offered = candidate.release_title.as_deref().unwrap_or_default();
+        if release_title.is_some_and(|want| same_release_title(want, offered)) {
+            return Some(0);
+        }
+        if candidate.release_kind == ReleaseKind::Compilation {
+            return release_title.is_none().then_some(3);
+        }
+        if release_title.is_some_and(|want| title_matches(want, offered)) {
+            return Some(1);
+        }
+        Some(2)
+    };
+    let best = candidates
+        .iter()
+        .filter(|candidate| candidate.available)
+        .filter_map(|candidate| rank(candidate).map(|rank| (rank, candidate)))
+        .min_by_key(|(rank, _)| *rank);
+    match best {
+        // Con la búsqueda a medias no se sabe que no exista un álbum.
+        Some((3, _)) if coverage != DiscoveryCoverage::Complete => EditionDecision::NeedsReview {
+            reason: EditionRejection::PartialCoverage,
+        },
+        Some((_, candidate)) => EditionDecision::Chosen {
+            item: candidate.item.clone(),
+            policy_version: EDITION_POLICY_VERSION,
+        },
+        None => EditionDecision::NeedsReview {
+            reason: EditionRejection::AmbiguousSource,
+        },
+    }
+}
+
+/// Pure ED-03 selection. No SQL/network. Production uses the `Discovered` scope
+/// (`download::edition_gate`); the locked scopes stay for ED-04.
 /// A declared version never substitutes for a confirmed version.
 pub fn select_edition(
     intent: &EditionSelectionIntent,
     coverage: DiscoveryCoverage,
     candidates: &[EditionCandidate],
 ) -> EditionDecision {
+    if let EditionScope::Discovered { release_title } = &intent.scope {
+        return select_discovered(release_title.as_deref(), coverage, candidates);
+    }
     if coverage != DiscoveryCoverage::Complete {
         return EditionDecision::NeedsReview {
             reason: EditionRejection::PartialCoverage,
@@ -407,6 +492,8 @@ pub fn select_edition(
                 }
                 true
             }
+            // Resuelto arriba por `select_discovered`.
+            EditionScope::Discovered { .. } => false,
         };
         if identity {
             eligible.push(candidate);
@@ -515,7 +602,7 @@ pub fn select_edition(
                 75
             }
         }
-        EditionScope::Recording(_) => 90,
+        EditionScope::Recording(_) | EditionScope::Discovered { .. } => 90,
     };
     EditionDecision::Selected {
         item: candidate.item.clone(),

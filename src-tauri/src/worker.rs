@@ -275,7 +275,13 @@ fn permanent_failure_class_for(error: &str, taxonomy: &ErrorTaxonomy) -> &'stati
         || error.contains("SourceIdentityMissing")
         || error.contains("IdentityConflict")
     {
+        // Antes que las clases de verificación: un gate que manda la entrega
+        // a revisión por identidad la envuelve en `DeliveryVerificationFailed`.
         "identity_conflict"
+    } else if error.starts_with("DeliveryVerificationFailed:") {
+        "delivery_verification_failed"
+    } else if error.starts_with("FileVerificationFailed:") {
+        "file_verification_failed"
     } else if error.contains("RequiresAuth") {
         "auth_invalid"
     } else if error.contains("RejectedQuality") || error.contains("Quality rejection") {
@@ -669,6 +675,30 @@ pub struct DownloadProgressEvent {
 }
 
 /// The background download worker
+/// Ruta que se intentó para un ítem de la cola (#664): sobrevive al fallo en la
+/// fila, no solo en los logs. `None` significa «no se sabe» y conserva lo que
+/// la fila ya tuviera.
+#[derive(Debug, Clone, Default)]
+pub struct AttemptedRoute {
+    pub effective_service: Option<String>,
+    pub effective_service_track_id: Option<String>,
+    pub match_method: Option<String>,
+    pub release_id: Option<String>,
+    pub release_title: Option<String>,
+}
+
+impl AttemptedRoute {
+    fn from_result(res: &crate::download::DownloadResult) -> Self {
+        Self {
+            effective_service: res.effective_service.clone(),
+            effective_service_track_id: res.effective_service_track_id.clone(),
+            match_method: res.match_method.clone(),
+            release_id: res.item_release_id.clone(),
+            release_title: res.item_release_id.as_ref().map(|_| res.album.clone()),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct DownloadWorker {
     db: SqlitePool,
@@ -944,9 +974,11 @@ impl DownloadWorker {
         let file_path = std::path::PathBuf::from(&res.file_path);
         // #627: el gate contrasta la grabación con lo que el adaptador recibió
         // del ítem de la API (ISRC y release), no solo con la fila del catálogo.
+        // #664: `res.isrc` puede venir de la petición; no sirve de evidencia.
         let delivered_item = crate::download::verification::DeliveredItemEvidence {
-            isrc: res.isrc.clone(),
+            isrc: res.item_isrc.clone(),
             album: Some(res.album.trim().to_string()).filter(|album| !album.is_empty()),
+            release_kind: res.item_release_kind,
         };
         let gate = {
             let file_path = file_path.clone();
@@ -1504,7 +1536,8 @@ impl DownloadWorker {
                     qd.reason.clone().unwrap_or_else(|| qd.decision.to_string())
                 );
                 tracing::warn!(queue_id, "{}", err_msg);
-                self.mark_permanent_failure(queue_id, "failed", &err_msg)
+                let route = AttemptedRoute::from_result(res);
+                self.mark_permanent_failure_with_route(queue_id, "failed", &err_msg, &route)
                     .await;
                 return CompletionOutcome::Completed;
             }
@@ -1592,6 +1625,8 @@ impl DownloadWorker {
                 fallback_reason = ?,
                 match_method = ?,
                 match_confidence = ?,
+                effective_release_id = ?,
+                effective_release_title = ?,
                 requested_quality = COALESCE(requested_quality, ?),
                 effective_quality = ?,
                 requested_format = COALESCE(requested_format, ?),
@@ -1610,6 +1645,8 @@ impl DownloadWorker {
         .bind(&res.fallback_reason)
         .bind(&res.match_method)
         .bind(res.match_confidence)
+        .bind(&res.item_release_id)
+        .bind(res.item_release_id.as_ref().map(|_| &res.album))
         .bind(&req_q)
         .bind(&eff_q)
         .bind(&req_fmt)
@@ -2034,10 +2071,15 @@ impl DownloadWorker {
                 );
             }
         }
+        // #782: «Retries» de Ajustes fija cuántas veces se reintenta solo.
+        let budget = crate::services::network_settings::retries(
+            syncify_core_domain::job_state::MAX_AUTOMATIC_ATTEMPTS,
+        );
         let next_attempt_at = match syncify_core_domain::job_state::JobState::Failed
-            .retry_verdict_jittered(
+            .retry_verdict_within(
                 &taxonomy,
                 attempts,
+                budget,
                 now,
                 u64::try_from(queue_id.max(0)).unwrap_or(u64::MAX),
             ) {
@@ -2111,6 +2153,44 @@ impl DownloadWorker {
 
     /// Mark item as permanently failed (non-retryable: requires auth, rejected quality, ambiguous source, identity conflict)
     pub async fn mark_permanent_failure(&self, queue_id: i64, status: &str, error: &str) {
+        self.persist_permanent_failure(queue_id, status, error, &Default::default(), None)
+            .await;
+    }
+
+    /// [`Self::mark_permanent_failure`] que además deja en la fila la ruta
+    /// intentada (#664).
+    pub async fn mark_permanent_failure_with_route(
+        &self,
+        queue_id: i64,
+        status: &str,
+        error: &str,
+        route: &AttemptedRoute,
+    ) {
+        self.persist_permanent_failure(queue_id, status, error, route, None)
+            .await;
+    }
+
+    /// La pista tiene fuente, pero ninguna cuenta puede enrutarla (#545). El
+    /// motivo es una frase para la persona; la clase la fija quien lo sabe.
+    async fn mark_account_unavailable(&self, queue_id: i64, reason: &str) {
+        self.persist_permanent_failure(
+            queue_id,
+            "failed",
+            reason,
+            &Default::default(),
+            Some("account_unavailable"),
+        )
+        .await;
+    }
+
+    async fn persist_permanent_failure(
+        &self,
+        queue_id: i64,
+        status: &str,
+        error: &str,
+        route: &AttemptedRoute,
+        class_override: Option<&'static str>,
+    ) {
         let is_rejected_q = status == "rejected_quality"
             || error.contains("RejectedQuality")
             || error.contains("Quality rejection");
@@ -2134,7 +2214,8 @@ impl DownloadWorker {
         let dec_reason = Some(error);
 
         let taxonomy = classify_operation_error(download_operation_type(None), "unknown", error);
-        let failure_class = permanent_failure_class_for(error, &taxonomy);
+        let failure_class =
+            class_override.unwrap_or_else(|| permanent_failure_class_for(error, &taxonomy));
 
         // D04: un 401/403 o un rechazo de calidad es evidencia `denied` durante
         // una hora para esa pista y cuenta. El resolver la lee y no vuelve a
@@ -2177,7 +2258,7 @@ impl DownloadWorker {
         }
 
         if let Err(e) = sqlx::query(
-            "UPDATE download_queue SET status = ?, error_message = ?, last_error = ?, retry_count = retry_count + 1, failure_class = ?, next_attempt_at = NULL, quality_decision = COALESCE(?, quality_decision), decision_reason = COALESCE(?, decision_reason) WHERE id = ? AND status = 'downloading'"
+            "UPDATE download_queue SET status = ?, error_message = ?, last_error = ?, retry_count = retry_count + 1, failure_class = ?, next_attempt_at = NULL, quality_decision = COALESCE(?, quality_decision), decision_reason = COALESCE(?, decision_reason), effective_service = COALESCE(?, effective_service), effective_service_track_id = COALESCE(?, effective_service_track_id), match_method = COALESCE(?, match_method), effective_release_id = COALESCE(?, effective_release_id), effective_release_title = COALESCE(?, effective_release_title) WHERE id = ? AND status = 'downloading'"
         )
         .bind(status)
         .bind(error)
@@ -2185,6 +2266,11 @@ impl DownloadWorker {
         .bind(failure_class)
         .bind(q_decision)
         .bind(dec_reason)
+        .bind(&route.effective_service)
+        .bind(&route.effective_service_track_id)
+        .bind(&route.match_method)
+        .bind(&route.release_id)
+        .bind(&route.release_title)
         .bind(queue_id)
         .execute(&self.db)
         .await
@@ -2606,9 +2692,13 @@ impl DownloadWorker {
             .is_some_and(|(v,)| v.trim().eq_ignore_ascii_case("skip"));
         let strict_quality = strict_from_settings || !is_allowed_fallback;
 
+        // Solo es un lock roto si la fila nombra un proveedor sin identidad en
+        // él. Las filas de job no fijan fuente: el resolver la elige.
+        let names_provider = s_name.as_deref().is_some_and(|s| !s.trim().is_empty());
         if !is_allowed_fallback
             && !is_smart_studio
-            && (s_track_id.is_none() || s_track_id.as_deref().unwrap_or("").trim().is_empty())
+            && names_provider
+            && s_track_id.as_deref().unwrap_or("").trim().is_empty()
         {
             let err_msg =
                 "SourceIdentityMissing: No locked service_track_id and allow_fallback=false"
@@ -2834,8 +2924,7 @@ impl DownloadWorker {
                         let account_blocked =
                             skip_is_account_blocked(&resolution_error, live_error.as_ref());
                         if account_blocked {
-                            self.mark_permanent_failure(queue_id, "failed", reason)
-                                .await;
+                            self.mark_account_unavailable(queue_id, reason).await;
                         } else {
                             self.mark_no_provider(queue_id, job_id, reason).await;
                         }
@@ -2923,9 +3012,23 @@ impl DownloadWorker {
                     candidate.service_track_id.clone(),
                 )
             });
+        let dispatch_method = if live_dispatch_identity.is_some() {
+            "catalog_search"
+        } else {
+            "exact_locked_source"
+        };
         let (s_name, s_track_id) = match live_dispatch_identity.or(plan_dispatch_identity) {
             Some((service_name, service_track_id)) => (Some(service_name), Some(service_track_id)),
             None => (s_name, s_track_id),
+        };
+
+        // #664: la ruta que se va a intentar, por si el proveedor falla.
+        let dispatched_route = AttemptedRoute {
+            effective_service: s_name.clone(),
+            effective_service_track_id: s_track_id.clone(),
+            match_method: s_track_id.as_ref().map(|_| dispatch_method.to_string()),
+            release_id: s_album_id.clone(),
+            release_title: None,
         };
 
         let output_dir = self.resolve_download_output_dir().await;
@@ -3141,6 +3244,18 @@ impl DownloadWorker {
                     })
                     .unwrap_or(0.0);
 
+                // ReplayGain de descargas: antes del gate, para que verifique
+                // el fichero definitivo. Nunca falla la descarga.
+                if crate::services::download_replaygain::apply_to_new_download(
+                    &self.db,
+                    track_id,
+                    std::path::Path::new(&file_path),
+                )
+                .await
+                {
+                    download_result.physical_audio = None;
+                }
+
                 // BD-9: the physical file is now at its final library path. Record it
                 // as the expected output so a crash before/inside mark_complete is
                 // repaired by reconciliation as ReconcileDbOnly, not as a lost transfer.
@@ -3161,7 +3276,8 @@ impl DownloadWorker {
                         file_path
                     );
                     tracing::error!(queue_id, "{}", err_msg);
-                    self.mark_permanent_failure(queue_id, "failed", &err_msg)
+                    let route = AttemptedRoute::from_result(&download_result);
+                    self.mark_permanent_failure_with_route(queue_id, "failed", &err_msg, &route)
                         .await;
                     self.emit_progress(DownloadProgressEvent {
                         queue_id,
@@ -3217,8 +3333,11 @@ impl DownloadWorker {
                     Err(reason) => {
                         let err_msg = format!("DeliveryVerificationFailed: {}", reason);
                         tracing::error!(queue_id, "{}", err_msg);
-                        self.mark_permanent_failure(queue_id, "failed", &err_msg)
-                            .await;
+                        let route = AttemptedRoute::from_result(&download_result);
+                        self.mark_permanent_failure_with_route(
+                            queue_id, "failed", &err_msg, &route,
+                        )
+                        .await;
                         self.emit_progress(DownloadProgressEvent {
                             queue_id,
                             track_id,
@@ -3274,6 +3393,9 @@ impl DownloadWorker {
                     }
                     return;
                 }
+
+                // La ganancia de álbum necesita la pista ya en el ledger.
+                crate::services::download_replaygain::refresh_album_gain(&self.db, track_id).await;
 
                 self.schedule_bpm_postprocess(queue_id, track_id).await;
 
@@ -3527,8 +3649,13 @@ impl DownloadWorker {
                 );
 
                 if is_permanent {
-                    self.mark_permanent_failure(queue_id, "failed", &error)
-                        .await;
+                    self.mark_permanent_failure_with_route(
+                        queue_id,
+                        "failed",
+                        &error,
+                        &dispatched_route,
+                    )
+                    .await;
                 } else {
                     self.mark_failed(queue_id, &error).await;
                 }
@@ -3892,6 +4019,7 @@ impl DownloadWorker {
         }
 
         let mut last_timeout_check = tokio::time::Instant::now();
+        let mut last_start: Option<tokio::time::Instant> = None;
 
         loop {
             // TASK-84: Periodic sweep for rows this process claimed and left
@@ -3926,8 +4054,18 @@ impl DownloadWorker {
                 continue;
             }
 
+            // «Delay between downloads (ms)»: separa el arranque de una descarga
+            // del de la siguiente. La espera va a trozos para que parar o
+            // pausar no tengan que agotarla.
+            let wait = self.remaining_start_delay(last_start).await;
+            if !wait.is_zero() {
+                tokio::time::sleep(wait.min(tokio::time::Duration::from_millis(500))).await;
+                continue;
+            }
+
             // Claim next item and spawn concurrent execution
             if let Some((queue_id, track_id, title, artist)) = self.claim_next_item().await {
+                last_start = Some(tokio::time::Instant::now());
                 let worker = self.clone();
                 // El guard se crea antes del spawn: registra la fila como viva
                 // (el barrido no la puede matar) y cuenta el slot desde ya.
@@ -3947,11 +4085,34 @@ impl DownloadWorker {
         }
     }
 
+    /// Lo que falta para poder arrancar otra descarga según
+    /// `sync_settings.rate_limit_delay_ms`. Se lee en cada vuelta: un cambio en
+    /// Ajustes vale desde la siguiente.
+    async fn remaining_start_delay(
+        &self,
+        last_start: Option<tokio::time::Instant>,
+    ) -> tokio::time::Duration {
+        let Some(last_start) = last_start else {
+            return tokio::time::Duration::ZERO;
+        };
+        let configured: Option<i64> =
+            sqlx::query_scalar("SELECT rate_limit_delay_ms FROM sync_settings WHERE id = 1")
+                .fetch_optional(&self.db)
+                .await
+                .unwrap_or_else(|e| {
+                    tracing::warn!("[Worker] Could not read the delay between downloads: {}", e);
+                    None
+                });
+        let delay_ms = u64::try_from(configured.unwrap_or(0)).unwrap_or(0);
+        tokio::time::Duration::from_millis(delay_ms).saturating_sub(last_start.elapsed())
+    }
+
     /// Quarantine any legacy queue rows that have NULL or empty service_track_id
     pub async fn repair_unresolved_queue_sources(db: &sqlx::SqlitePool) {
-        // Find queued items with missing service_track_id where allow_fallback is false
+        // Find queued items that lock a provider without its service_track_id and
+        // do not allow fallback. Job rows name no provider and are resolved later.
         let unresolved_items: Vec<(i64, i64, Option<String>, Option<i64>)> = sqlx::query_as(
-            "SELECT id, track_id, service_name, allow_fallback FROM download_queue WHERE status = 'queued' AND (service_track_id IS NULL OR TRIM(service_track_id) = '')"
+            "SELECT id, track_id, service_name, allow_fallback FROM download_queue WHERE status = 'queued' AND (service_track_id IS NULL OR TRIM(service_track_id) = '') AND TRIM(COALESCE(service_name, '')) != ''"
         )
         .fetch_all(db)
         .await
@@ -4438,7 +4599,7 @@ mod embed_preferences_tests {
     #[tokio::test]
     async fn catalog_only_terminal_queue_does_not_rearm_on_restart() {
         let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
-        sqlx::query("CREATE TABLE download_queue (id INTEGER PRIMARY KEY, status TEXT, error_message TEXT, last_error TEXT, retry_count INTEGER NOT NULL DEFAULT 0, quality_decision TEXT, decision_reason TEXT, started_at TEXT, failure_class TEXT, next_attempt_at TEXT)")
+        sqlx::query("CREATE TABLE download_queue (id INTEGER PRIMARY KEY, status TEXT, error_message TEXT, last_error TEXT, retry_count INTEGER NOT NULL DEFAULT 0, quality_decision TEXT, decision_reason TEXT, started_at TEXT, failure_class TEXT, next_attempt_at TEXT, effective_service TEXT, effective_service_track_id TEXT, match_method TEXT, effective_release_id TEXT, effective_release_title TEXT)")
             .execute(&pool).await.unwrap();
         sqlx::query("INSERT INTO download_queue (id, status) VALUES (7, 'downloading')")
             .execute(&pool)

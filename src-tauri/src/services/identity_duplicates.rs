@@ -1,0 +1,340 @@
+//! Filas de `tracks` que son la misma grabación aunque una no tenga ISRC
+//! (#779). Solo lee: fusionar es de `services::track_duplicates`.
+//!
+//! La regla no es nueva:
+//!
+//!   * la puerta de identidad de `download::identity`
+//!     (`same_recording_by_metadata`: título, artista y duración ±5 s);
+//!   * la del sync (ADR-0006, decisión 16): dos ISRC distintos son dos
+//!     grabaciones, así que solo una fila sin ISRC busca pareja;
+//!   * dos posiciones distintas del mismo álbum son dos pistas (reprise,
+//!     interludio repetido), aunque todo lo demás coincida.
+//!
+//! Cada grupo es una estrella: la fila que queda y filas que pasan la puerta
+//! **contra ella**. No se encadena A≈B≈C, que juntaría dos ISRC distintos a
+//! través de una fila sin código.
+//!
+//! Coste: una consulta de parejas que parte de las filas sin ISRC y entra por
+//! `track_artists(artist_id)` a las pistas de sus artistas con duración
+//! cercana, y una consulta de fichas. Ninguna recorre el catálogo por fila.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use serde::{Deserialize, Serialize};
+use sqlx::{FromRow, SqliteConnection};
+
+use crate::download::identity::{
+    same_recording_by_metadata, IdentityCandidate, METADATA_MATCH_DURATION_TOLERANCE_MS,
+};
+use crate::services::track_duplicates::not_merged_sql;
+
+/// Grupo propuesto: `merge_track_ids` se pliegan en `keep_track_id`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeGroup {
+    pub keep_track_id: i64,
+    pub merge_track_ids: Vec<i64>,
+}
+
+#[derive(FromRow)]
+struct Facts {
+    id: i64,
+    title: String,
+    artist: Option<String>,
+    duration_ms: Option<i64>,
+    has_isrc: bool,
+    album_id: Option<i64>,
+    track_number: Option<i64>,
+    disc_number: Option<i64>,
+    downloaded: bool,
+    downloadable: bool,
+    memberships: i64,
+}
+
+impl Facts {
+    fn candidate(&self) -> IdentityCandidate {
+        IdentityCandidate::new(
+            self.title.clone(),
+            self.artist.clone().unwrap_or_default(),
+            self.duration_ms.unwrap_or(0),
+        )
+    }
+
+    /// Cuanto mayor, mejor para ser la fila que queda: código, fichero,
+    /// fuente descargable, pertenencias y, a igualdad, la más antigua.
+    fn rank(&self) -> (bool, bool, bool, i64, i64) {
+        (
+            self.has_isrc,
+            self.downloaded,
+            self.downloadable,
+            self.memberships,
+            -self.id,
+        )
+    }
+
+    fn other_position_of_same_album(&self, other: &Facts) -> bool {
+        let position = |facts: &Facts| {
+            facts
+                .track_number
+                .filter(|number| *number > 0)
+                .map(|number| (facts.disc_number.unwrap_or(1), number))
+        };
+        self.album_id.is_some()
+            && self.album_id == other.album_id
+            && matches!((position(self), position(other)), (Some(a), Some(b)) if a != b)
+    }
+}
+
+/// Parejas candidatas: (fila sin ISRC, pista de un artista suyo con duración
+/// dentro de la tolerancia). La puerta decide después.
+async fn blocked_pairs(conn: &mut SqliteConnection) -> Result<Vec<(i64, i64)>, sqlx::Error> {
+    let sql = format!(
+        "WITH seed AS MATERIALIZED ( \
+             SELECT s.id, s.duration_ms FROM tracks s \
+             WHERE (s.isrc IS NULL OR TRIM(s.isrc) = '') AND s.duration_ms > 0 AND {seed_live} \
+         ) \
+         SELECT DISTINCT seed.id, t.id \
+         FROM seed \
+         JOIN track_artists a ON a.track_id = seed.id \
+         JOIN track_artists b ON b.artist_id = a.artist_id AND b.track_id <> seed.id \
+         JOIN tracks t ON t.id = b.track_id \
+         WHERE t.duration_ms BETWEEN seed.duration_ms - ?1 AND seed.duration_ms + ?1 \
+           AND {other_live}",
+        seed_live = not_merged_sql("s"),
+        other_live = not_merged_sql("t"),
+    );
+    sqlx::query_as(&sql)
+        .bind(METADATA_MATCH_DURATION_TOLERANCE_MS)
+        .fetch_all(conn)
+        .await
+}
+
+async fn facts(
+    conn: &mut SqliteConnection,
+    ids: &BTreeSet<i64>,
+) -> Result<HashMap<i64, Facts>, sqlx::Error> {
+    // Solo ids enteros leídos de la BD.
+    let ids = format!(
+        "[{}]",
+        ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",")
+    );
+    let rows: Vec<Facts> = sqlx::query_as(
+        "SELECT t.id, t.title, \
+                (SELECT GROUP_CONCAT(a.name, ', ') FROM track_artists ta \
+                   JOIN artists a ON a.id = ta.artist_id WHERE ta.track_id = t.id) AS artist, \
+                t.duration_ms, \
+                COALESCE(TRIM(t.isrc), '') <> '' AS has_isrc, \
+                t.album_id, t.track_number, t.disc_number, \
+                EXISTS (SELECT 1 FROM downloads d WHERE d.track_id = t.id) AS downloaded, \
+                EXISTS (SELECT 1 FROM track_sources ts JOIN services s ON s.id = ts.service_id \
+                         WHERE ts.track_id = t.id AND ts.available = 1 \
+                           AND COALESCE(s.supports_download, 0) = 1) AS downloadable, \
+                (SELECT COUNT(*) FROM library_memberships lm WHERE lm.track_id = t.id) AS memberships \
+         FROM tracks t \
+         WHERE t.id IN (SELECT value FROM json_each(?))",
+    )
+    .bind(ids)
+    .fetch_all(conn)
+    .await?;
+    Ok(rows.into_iter().map(|row| (row.id, row)).collect())
+}
+
+/// Grupos vigentes, ordenados por la fila que queda.
+pub async fn find_merge_groups(
+    conn: &mut SqliteConnection,
+) -> Result<Vec<MergeGroup>, sqlx::Error> {
+    let pairs = blocked_pairs(conn).await?;
+    if pairs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids = pairs.iter().flat_map(|(a, b)| [*a, *b]).collect();
+    let facts = facts(conn, &ids).await?;
+    Ok(group(&pairs, &facts))
+}
+
+fn group(pairs: &[(i64, i64)], facts: &HashMap<i64, Facts>) -> Vec<MergeGroup> {
+    // Parejas que pasan la puerta, en los dos sentidos.
+    let mut links: BTreeMap<i64, BTreeSet<i64>> = BTreeMap::new();
+    for (a, b) in pairs {
+        let (Some(first), Some(second)) = (facts.get(a), facts.get(b)) else {
+            continue;
+        };
+        if first.other_position_of_same_album(second)
+            || !same_recording_by_metadata(&first.candidate(), &second.candidate())
+        {
+            continue;
+        }
+        links.entry(*a).or_default().insert(*b);
+        links.entry(*b).or_default().insert(*a);
+    }
+
+    // Las filas sin ISRC eligen destino, la mejor primero: así quien queda
+    // como líder de un grupo sin códigos es la mejor de ellas.
+    let mut loose: Vec<&Facts> = links
+        .keys()
+        .filter_map(|id| facts.get(id))
+        .filter(|row| !row.has_isrc)
+        .collect();
+    loose.sort_by_key(|row| std::cmp::Reverse(row.rank()));
+
+    let mut groups: BTreeMap<i64, Vec<i64>> = BTreeMap::new();
+    for row in loose {
+        let keeper = links[&row.id]
+            .iter()
+            .filter_map(|id| facts.get(id))
+            .filter(|other| other.has_isrc || groups.contains_key(&other.id))
+            .filter(|other| {
+                groups.get(&other.id).is_none_or(|members| {
+                    members
+                        .iter()
+                        .all(|id| !row.other_position_of_same_album(&facts[id]))
+                })
+            })
+            .max_by_key(|other| {
+                let delta = (row.duration_ms.unwrap_or(0) - other.duration_ms.unwrap_or(0)).abs();
+                (
+                    other.has_isrc,
+                    row.album_id.is_some() && row.album_id == other.album_id,
+                    -delta,
+                    other.rank(),
+                )
+            });
+        match keeper {
+            Some(keeper) => groups.entry(keeper.id).or_default().push(row.id),
+            // Sin destino todavía: puede serlo de las siguientes.
+            None => {
+                groups.entry(row.id).or_default();
+            }
+        }
+    }
+
+    groups
+        .into_iter()
+        .filter(|(_, members)| !members.is_empty())
+        .map(|(keep_track_id, mut merge_track_ids)| {
+            merge_track_ids.sort_unstable();
+            MergeGroup {
+                keep_track_id,
+                merge_track_ids,
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Row(Facts);
+
+    impl Row {
+        fn new(id: i64, title: &str, duration_ms: i64) -> Self {
+            Row(Facts {
+                id,
+                title: title.to_string(),
+                artist: Some("Fixture Band".to_string()),
+                duration_ms: Some(duration_ms),
+                has_isrc: false,
+                album_id: None,
+                track_number: None,
+                disc_number: Some(1),
+                downloaded: false,
+                downloadable: false,
+                memberships: 1,
+            })
+        }
+
+        fn isrc(mut self) -> Self {
+            self.0.has_isrc = true;
+            self
+        }
+
+        fn at(mut self, album: i64, number: i64) -> Self {
+            self.0.album_id = Some(album);
+            self.0.track_number = Some(number);
+            self
+        }
+    }
+
+    fn groups(rows: Vec<Row>) -> Vec<(i64, Vec<i64>)> {
+        let facts: HashMap<i64, Facts> = rows.into_iter().map(|row| (row.0.id, row.0)).collect();
+        let mut pairs = Vec::new();
+        for a in facts.values().filter(|row| !row.has_isrc) {
+            pairs.extend(facts.keys().filter(|b| **b != a.id).map(|b| (a.id, *b)));
+        }
+        group(&pairs, &facts)
+            .into_iter()
+            .map(|g| (g.keep_track_id, g.merge_track_ids))
+            .collect()
+    }
+
+    #[test]
+    fn the_row_with_isrc_stays() {
+        assert_eq!(
+            groups(vec![
+                Row::new(1, "Paper Boats", 200_000),
+                Row::new(2, "Paper Boats", 201_000).isrc(),
+            ]),
+            vec![(2, vec![1])]
+        );
+    }
+
+    #[test]
+    fn another_take_or_length_is_not_the_same_recording() {
+        assert_eq!(
+            groups(vec![
+                Row::new(1, "Paper Boats", 200_000),
+                Row::new(2, "Paper Boats (Live)", 200_000).isrc(),
+                Row::new(3, "Paper Boats", 207_000).isrc(),
+            ]),
+            Vec::new()
+        );
+    }
+
+    #[test]
+    fn a_row_without_isrc_never_bridges_two_isrcs() {
+        assert_eq!(
+            groups(vec![
+                Row::new(1, "Paper Boats", 200_000).at(7, 3),
+                Row::new(2, "Paper Boats", 200_000).isrc().at(8, 1),
+                Row::new(3, "Paper Boats", 200_500).isrc().at(7, 3),
+            ]),
+            vec![(3, vec![1])],
+            "gana la del mismo álbum y la otra queda aparte"
+        );
+    }
+
+    #[test]
+    fn two_positions_of_one_album_are_two_tracks() {
+        assert_eq!(
+            groups(vec![
+                Row::new(1, "Interlude", 60_000).at(7, 3),
+                Row::new(2, "Interlude", 60_000).at(7, 9),
+            ]),
+            Vec::new()
+        );
+        // Tampoco juntas en un tercer lanzamiento.
+        assert_eq!(
+            groups(vec![
+                Row::new(1, "Interlude", 60_000).at(7, 3),
+                Row::new(2, "Interlude", 60_000).at(7, 9),
+                Row::new(3, "Interlude", 60_000).isrc().at(8, 1),
+            ]),
+            vec![(3, vec![1])]
+        );
+    }
+
+    #[test]
+    fn rows_without_isrc_group_around_the_best_one() {
+        let mut downloaded = Row::new(3, "Paper Boats", 200_000);
+        downloaded.0.downloaded = true;
+        assert_eq!(
+            groups(vec![
+                Row::new(1, "Paper Boats", 200_000),
+                Row::new(2, "Paper Boats", 200_000),
+                downloaded,
+            ]),
+            vec![(3, vec![1, 2])]
+        );
+    }
+}

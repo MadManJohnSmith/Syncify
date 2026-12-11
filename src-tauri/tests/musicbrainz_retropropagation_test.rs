@@ -397,6 +397,13 @@ async fn test_stuck_downloads_timeout_sanitized_to_failed() {
     assert_eq!(s1, "failed");
     assert!(err1.unwrap_or_default().contains("timed out"));
     assert!(!part1.exists(), "Staging .part file for 101 must be purged");
+    // #766: la UI agrupa por clase; sin ella la fila saldría como «inesperado».
+    let class: Option<String> =
+        sqlx::query_scalar("SELECT failure_class FROM download_queue WHERE id = 101")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(class.as_deref(), Some("timeout"));
 
     // Check stuck item 102 -> failed and .part purged
     let (s2, err2): (String, Option<String>) =

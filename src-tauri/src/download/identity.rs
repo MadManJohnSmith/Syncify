@@ -200,6 +200,13 @@ pub fn same_recording_by_metadata(
             <= METADATA_MATCH_DURATION_TOLERANCE_MS
 }
 
+/// ¿Nombran el mismo release? Ignora mayúsculas, puntuación y calificadores
+/// neutros («Remastered»); una edición «Deluxe» es otro release.
+pub fn same_release_title(a: &str, b: &str) -> bool {
+    let a = comparable_title(a);
+    !a.is_empty() && a == comparable_title(b)
+}
+
 /// Title reduced to what names the take: no featured credits, no "Remaster" /
 /// "Album Version" qualifiers, no punctuation or case.
 fn comparable_title(title: &str) -> String {

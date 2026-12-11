@@ -70,6 +70,7 @@
               data-testid="folder-template-input"
               v-model="folderTemplate" 
               @input="selectedPreset = 'Custom'" 
+              @blur="saveTemplates"
               class="w-full px-3 py-2 bg-gray-50 dark:bg-surface-highlight/50 border border-gray-300 dark:border-gray-600 rounded-lg text-gray-900 dark:text-white font-mono text-sm focus:ring-2 focus:ring-primary focus:border-transparent outline-none"
             />
           </div>
@@ -80,10 +81,13 @@
               data-testid="file-template-input"
               v-model="fileTemplate" 
               @input="selectedPreset = 'Custom'" 
+              @blur="saveTemplates"
               class="w-full px-3 py-2 bg-gray-50 dark:bg-surface-highlight/50 border border-gray-300 dark:border-gray-600 rounded-lg text-gray-900 dark:text-white font-mono text-sm focus:ring-2 focus:ring-primary focus:border-transparent outline-none"
             />
           </div>
         </div>
+
+        <p v-if="templateError" data-testid="template-error" role="alert" class="text-xs text-red-500">{{ templateError }}</p>
 
         <p v-if="unknownTemplateVariables.length" data-testid="unknown-template-variables" role="alert" class="text-xs text-amber-600 dark:text-amber-400">
           Unknown variables are removed from the generated path:
@@ -141,11 +145,12 @@
             <input
               type="text"
               v-model="downloadSettings.folderSettings.artist_separator"
-              @change="downloadSettings.saveFolderSettings()"
+              @change="saveArtistSeparator"
               placeholder=", "
               class="w-full px-3 py-2 bg-gray-50 dark:bg-surface-highlight/50 border border-gray-300 dark:border-gray-600 rounded-lg text-gray-900 dark:text-white text-sm focus:ring-2 focus:ring-primary outline-none"
             />
             <p class="text-[11px] text-text-secondary mt-1">Delimiter for multi-artist tracks (e.g., ', ', '; ', ' / ')</p>
+            <p v-if="separatorError" role="alert" class="text-xs text-red-500">{{ separatorError }}</p>
           </div>
           <div>
             <label class="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">Replace spaces in filenames with</label>
@@ -166,25 +171,26 @@
           <label class="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">Max path / filename length</label>
           <input
             type="number"
+            data-testid="max-path-length-input"
             v-model="downloadSettings.folderSettings.max_path_length"
-            @change="downloadSettings.saveFolderSettings()"
+            @change="saveMaxPathLength"
             min="64"
             max="1024"
             class="w-full px-3 py-2 bg-gray-50 dark:bg-surface-highlight/50 border border-gray-300 dark:border-gray-600 rounded-lg text-gray-900 dark:text-white text-sm focus:ring-2 focus:ring-primary outline-none"
           />
+          <p v-if="pathLengthError" role="alert" class="text-xs text-red-500">{{ pathLengthError }}</p>
         </div>
       </div>
     </section>
-
-    <p class="text-xs text-text-secondary">Folder templates are included in the global Save Changes button; the sidecar switches apply immediately.</p>
 
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { useDownloadSettings } from '@/composables/useDownloadSettings'
 import { settingsApi, normalizeServiceQuality } from '@/api/settings'
+import { reportSaveError } from '@/api/saveStatus'
 
 const downloadSettings = useDownloadSettings()
 
@@ -358,11 +364,85 @@ const insertVariable = (v: string) => {
   navigator.clipboard?.writeText(v)
 }
 
-// Keep the shared settings object dirty until the global Save Changes commits it.
+// Las plantillas se guardan solas: con una pausa al teclear o al salir del
+// campo. Una plantilla inválida no llega a los ajustes compartidos, así que
+// otro guardado de carpetas no puede colarla.
+const TEMPLATE_SAVE_DELAY_MS = 600
+const templatesLoaded = ref(false)
+const templateError = ref<string | null>(null)
+let templateTimer: ReturnType<typeof setTimeout> | null = null
+
+function validateTemplate(name: string, value: string): string | null {
+  if (!value.trim()) return `${name} cannot be empty.`
+  if ((value.match(/\{/g)?.length ?? 0) !== (value.match(/\}/g)?.length ?? 0)) {
+    return `${name} has an unclosed “{”.`
+  }
+  if (value.split(/[\\/]/).includes('..')) return `${name} cannot contain “..”.`
+  return null
+}
+
+async function saveTemplates() {
+  if (templateTimer) clearTimeout(templateTimer)
+  templateTimer = null
+  if (!templatesLoaded.value) return
+  const folder = folderTemplate.value
+  const file = fileTemplate.value
+  const problem = validateTemplate('Folder template', folder)
+    ?? validateTemplate('File naming template', file)
+    ?? (/[\\/]/.test(file) ? 'File naming template cannot contain folders.' : null)
+  templateError.value = problem
+  if (problem) {
+    reportSaveError(problem)
+    return
+  }
+  const shared = downloadSettings.folderSettings
+  if (shared.folder_template === folder && shared.file_template === file) return
+  const previous = { folder: shared.folder_template, file: shared.file_template }
+  shared.folder_template = folder
+  shared.file_template = file
+  try {
+    await downloadSettings.saveFolderSettings()
+  } catch {
+    // El indicador de guardado ya muestra el error; se reintentará al editar.
+    shared.folder_template = previous.folder
+    shared.file_template = previous.file
+  }
+}
+
 watch([folderTemplate, fileTemplate], () => {
-  downloadSettings.folderSettings.folder_template = folderTemplate.value
-  downloadSettings.folderSettings.file_template = fileTemplate.value
+  if (!templatesLoaded.value) return
+  if (templateTimer) clearTimeout(templateTimer)
+  templateTimer = setTimeout(saveTemplates, TEMPLATE_SAVE_DELAY_MS)
 })
+
+// Cambiar de pestaña antes de que venza la pausa no pierde lo escrito.
+onBeforeUnmount(() => {
+  if (templateTimer) void saveTemplates()
+})
+
+async function saveMaxPathLength() {
+  const value = Number(downloadSettings.folderSettings.max_path_length)
+  if (!Number.isInteger(value) || value < 64 || value > 1024) {
+    pathLengthError.value = 'Max path length must be a whole number between 64 and 1024.'
+    reportSaveError(pathLengthError.value)
+    return
+  }
+  pathLengthError.value = null
+  downloadSettings.folderSettings.max_path_length = value
+  await downloadSettings.saveFolderSettings().catch(() => {})
+}
+const pathLengthError = ref<string | null>(null)
+
+async function saveArtistSeparator() {
+  if (!downloadSettings.folderSettings.artist_separator) {
+    separatorError.value = 'Artist separator cannot be empty.'
+    reportSaveError(separatorError.value)
+    return
+  }
+  separatorError.value = null
+  await downloadSettings.saveFolderSettings().catch(() => {})
+}
+const separatorError = ref<string | null>(null)
 
 onMounted(async () => {
   try {
@@ -374,6 +454,10 @@ onMounted(async () => {
     } else {
       selectedPreset.value = 'Symfonium-optimized'
     }
+    // Lo cargado no se vuelve a guardar: el guardado empieza con la primera
+    // edición.
+    await nextTick()
+    templatesLoaded.value = true
     const qobuzPref = downloadSettings.getQualityForService('qobuz') || downloadSettings.qualityPreferences.value[0]
     if (qobuzPref) {
       selectedGlobalQuality.value = normalizeServiceQuality(qobuzPref.max_quality)

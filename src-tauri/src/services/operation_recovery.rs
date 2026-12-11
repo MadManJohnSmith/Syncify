@@ -2009,7 +2009,8 @@ pub async fn sanitize_timed_out_downloads(
             UPDATE download_queue
             SET status = 'failed',
                 error_message = 'Download timed out after 1 hour in downloading state',
-                last_error = 'Download timed out after 1 hour in downloading state'
+                last_error = 'Download timed out after 1 hour in downloading state',
+                failure_class = 'timeout'
             WHERE id = ? AND status = 'downloading'
             "#,
         )

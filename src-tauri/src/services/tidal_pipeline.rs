@@ -12,6 +12,7 @@ use crate::download::lyrics::{
     validate_and_embed_flac_lyrics, LyricsResolution, LyricsSyncType, ResolutionStatus,
 };
 use crate::download::progress::{DownloadPhase, DownloadPhaseTimings, DownloadPhaseTracker};
+use crate::download::resolver::ReleaseKind;
 use crate::services::animated_cover::{resolve_and_download_animated_cover, AnimatedCoverStatus};
 use crate::services::enrichment::{EnrichmentEngine, OriginTrackMetadata};
 use crate::services::mp4_writer::{apply_and_verify_mp4_tags, Mp4Metadata};
@@ -158,6 +159,14 @@ pub struct TidalSingleTrackResponse {
     pub bit_depth: i32,
     pub sample_rate: i32,
     pub isrc: Option<String>,
+    /// ISRC and release the API reported for the delivered item (#664); `None`
+    /// when the entity was rebuilt from the database or the request.
+    #[serde(default)]
+    pub item_isrc: Option<String>,
+    #[serde(default)]
+    pub item_release_id: Option<String>,
+    #[serde(default)]
+    pub item_release_kind: ReleaseKind,
     pub manifest_entry: TrackManifestEntry,
     #[serde(default)]
     pub phase_timings: Option<DownloadPhaseTimings>,
@@ -284,6 +293,9 @@ pub struct AlbumCompilationContext {
     /// Record label from the album endpoint when the payload carried it there
     /// and not on the track's embedded album (#645).
     pub label: Option<String>,
+    /// What the API says the release is (#664). Unlike `is_compilation`,
+    /// several track artists do not make it a compilation.
+    pub release_kind: ReleaseKind,
 }
 
 /// Builds album-wide `FlacMetadata` stubs so the shared
@@ -332,11 +344,13 @@ pub async fn resolve_album_compilation_context(
                 album_artist: track.artist_name(),
                 evidence_tracks: 1,
                 label: None,
+                release_kind: ReleaseKind::Unknown,
             };
         }
     };
 
     let mut fetched_album_label = None;
+    let mut fetched_release_kind = ReleaseKind::Unknown;
     let album_tracks = match album.tracks.clone() {
         Some(list) if !list.is_empty() => list,
         _ => match album.id {
@@ -346,6 +360,10 @@ pub async fn resolve_album_compilation_context(
             {
                 Ok(full) => {
                     fetched_album_label = full.label.clone();
+                    fetched_release_kind = ReleaseKind::from_provider_evidence(
+                        full.album_type.as_deref(),
+                        full.release_artist().as_deref(),
+                    );
                     full.tracks
                         .filter(|list| !list.is_empty())
                         .unwrap_or_else(|| vec![track.clone()])
@@ -358,6 +376,9 @@ pub async fn resolve_album_compilation_context(
 
     let mut context = decide_album_compilation(&album, &album_tracks, track);
     context.label = album.label.clone().or(fetched_album_label);
+    if fetched_release_kind != ReleaseKind::Unknown {
+        context.release_kind = fetched_release_kind;
+    }
     context
 }
 
@@ -403,6 +424,10 @@ pub fn decide_album_compilation(
         album_artist: stubs.get(own_index).and_then(|s| s.album_artist.clone()),
         evidence_tracks: stubs.len(),
         label: None,
+        release_kind: ReleaseKind::from_provider_evidence(
+            album.album_type.as_deref(),
+            album.release_artist().as_deref(),
+        ),
     }
 }
 
@@ -1036,83 +1061,27 @@ async fn verify_or_recover_numeric_track(
         fetched.id, fetched.title, fetched.duration, expected_title, expected_duration_ms
     );
 
-    let expected_duration_sec = (expected_duration_ms / 1000) as i32;
-
-    let isrc = request
-        .hint_isrc
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    if let Some(isrc) = isrc {
-        if let Ok(track) = downloader
-            .search_by_isrc_verified(
-                isrc,
-                expected_title,
-                request.hint_artist.as_deref().unwrap_or(""),
-                expected_duration_sec,
-            )
-            .await
-        {
-            if !crate::download::identity::identity_conflicts(
-                expected_title,
-                expected_duration_ms,
-                &tidal_identity_candidate(&track),
-            ) {
-                info!(
-                    "[Tidal] ✓ Re-resolved locked source to ISRC match '{}' (ID: {})",
-                    track.title, track.id
-                );
-                return Ok(track);
-            }
+    let expected = crate::download::identity::IdentityCandidate::new(
+        expected_title,
+        request.hint_artist.as_deref().unwrap_or(""),
+        expected_duration_ms,
+    )
+    .with_release(request.hint_album.clone(), request.hint_track_number);
+    match crate::download::tidal::discover_tidal_edition(
+        downloader,
+        &expected,
+        request.hint_isrc.as_deref(),
+    )
+    .await
+    {
+        Ok(track) => {
+            info!(
+                "[Tidal] ✓ Re-resolved locked source to '{}' (ID: {})",
+                track.title, track.id
+            );
+            return Ok(track);
         }
-        if let (Some(track_name), Some(artist_name)) = (
-            request.hint_title.as_deref(),
-            request.hint_artist.as_deref(),
-        ) {
-            if let Ok(track) = downloader
-                .search_by_isrc_broad(isrc, track_name, artist_name, expected_duration_sec)
-                .await
-            {
-                if !crate::download::identity::identity_conflicts(
-                    expected_title,
-                    expected_duration_ms,
-                    &tidal_identity_candidate(&track),
-                ) {
-                    info!(
-                        "[Tidal] ✓ Re-resolved locked source to broad ISRC match '{}' (ID: {})",
-                        track.title, track.id
-                    );
-                    return Ok(track);
-                }
-            }
-        }
-    }
-
-    if let (Some(track_name), Some(artist_name)) = (
-        request.hint_title.as_deref(),
-        request.hint_artist.as_deref(),
-    ) {
-        if let Ok(track) = downloader
-            .search_by_metadata_with_studio_option(
-                track_name,
-                artist_name,
-                expected_duration_sec,
-                true,
-            )
-            .await
-        {
-            if !crate::download::identity::identity_conflicts(
-                expected_title,
-                expected_duration_ms,
-                &tidal_identity_candidate(&track),
-            ) {
-                info!(
-                    "[Tidal] ✓ Re-resolved locked source to metadata match '{}' (ID: {})",
-                    track.title, track.id
-                );
-                return Ok(track);
-            }
-        }
+        Err(e) => warn!("[Tidal] No replacement for the locked source: {}", e),
     }
 
     Err(format!(
@@ -1342,6 +1311,9 @@ where
             .clone()
             .unwrap_or_else(|| "US".to_string());
         let mut is_partial_metadata = false;
+        // False once the entity is rebuilt from the database or the request:
+        // its ISRC and release then prove nothing about the delivered item.
+        let mut item_from_api = true;
 
         let track_result: Result<TidalTrack, String> = if let Ok(numeric_id) = target.parse::<i64>()
         {
@@ -1431,6 +1403,7 @@ where
                             .unwrap_or_else(|| "2024-01-01".to_string());
                         let dur_sec = dur_ms.map(|d| (d / 1000) as i32).unwrap_or(180);
 
+                        item_from_api = false;
                         Ok(TidalTrack {
                             id: numeric_id,
                             title,
@@ -1476,6 +1449,7 @@ where
                             .hint_release_date
                             .clone()
                             .unwrap_or_else(|| "2024-01-01".to_string());
+                        item_from_api = false;
                         Ok(TidalTrack {
                             id: numeric_id,
                             title: h_title.clone(),
@@ -1522,22 +1496,34 @@ where
                 ("", target)
             };
 
-            if target.len() == 12 && target.chars().all(|c| c.is_ascii_alphanumeric()) {
-                downloader
-                    .search_by_isrc_verified(
-                        target,
-                        request.hint_title.as_deref().unwrap_or(""),
-                        request.hint_artist.as_deref().unwrap_or(""),
-                        0,
-                    )
-                    .await
-                    .map_err(|e| e.to_string())
+            // The target only names what to look for; the request hints, when
+            // present, say which recording and release.
+            let is_isrc = target.len() == 12 && target.chars().all(|c| c.is_ascii_alphanumeric());
+            let hint = |value: &Option<String>, fallback: &str| {
+                value
+                    .clone()
+                    .filter(|v| !v.trim().is_empty())
+                    .unwrap_or_else(|| fallback.to_string())
+            };
+            let (title_part, artist_part) = if is_isrc {
+                ("", "")
             } else {
-                downloader
-                    .search_by_metadata_with_studio_option(title_part, artist_part, 0, true)
-                    .await
-                    .map_err(|e| e.to_string())
-            }
+                (title_part, artist_part)
+            };
+            let expected = crate::download::identity::IdentityCandidate::new(
+                hint(&request.hint_title, title_part),
+                hint(&request.hint_artist, artist_part),
+                request.hint_duration_ms.unwrap_or(0),
+            )
+            .with_release(request.hint_album.clone(), request.hint_track_number);
+            let isrc = if is_isrc {
+                Some(target)
+            } else {
+                request.hint_isrc.as_deref()
+            };
+            crate::download::tidal::discover_tidal_edition(&downloader, &expected, isrc)
+                .await
+                .map_err(|e| e.to_string())
         };
 
         let track = match track_result {
@@ -1726,8 +1712,10 @@ where
             album_title,
             country_code,
             is_partial_metadata,
+            item_from_api,
             resolved_info,
             stream_res,
+            creds,
         ));
         break;
     }
@@ -1741,8 +1729,10 @@ where
         album_title,
         country_code,
         is_partial_metadata,
+        item_from_api,
         mut resolved_info,
         mut stream_res,
+        stream_creds,
     ) = match resolved_stream_context {
         Some(ctx) => ctx,
         None => {
@@ -1839,9 +1829,29 @@ where
     let on_prog_stream = on_prog_arc.clone();
     let target_str = target.to_string();
     let res_info_stream = resolved_info.clone();
+    // #581: an expired segment URL is renewed with the same account and codec.
+    let stream_codec = stream_res.codec.clone();
+    let renew_manifest = || async {
+        let fresh = downloader
+            .get_stream_resolution_with_credentials(
+                tidal_id,
+                Some(quality_req),
+                Some(&stream_creds),
+                allow_fallback,
+            )
+            .await?;
+        if fresh.codec != stream_codec {
+            return Err(anyhow::anyhow!(
+                "fresh manifest serves {} instead of {}",
+                fresh.codec,
+                stream_codec
+            ));
+        }
+        Ok(fresh.url)
+    };
 
     let download_bytes = match downloader
-        .download_audio_payload_with_progress(
+        .download_audio_payload_refreshing_manifest(
             &stream_res.url,
             &staged_file_path,
             move |seg_num, total_segs, bytes_done| {
@@ -1866,6 +1876,7 @@ where
                     )),
                 );
             },
+            renew_manifest,
         )
         .await
     {
@@ -4074,7 +4085,26 @@ where
     phase_tracker.set_cache_hits(has_lyrics, has_cover, has_mb);
     let phase_timings = phase_tracker.finish_completed();
 
+    let item_isrc = track
+        .isrc
+        .clone()
+        .filter(|isrc| item_from_api && !isrc.trim().is_empty());
+    let item_release_id = track
+        .album
+        .as_ref()
+        .and_then(|album| album.id)
+        .filter(|_| item_from_api)
+        .map(|id| id.to_string());
+    let item_release_kind = if item_from_api {
+        album_compilation.release_kind
+    } else {
+        ReleaseKind::Unknown
+    };
+
     Ok(TidalSingleTrackResponse {
+        item_isrc,
+        item_release_id,
+        item_release_kind,
         success: true,
         track_id: tidal_id,
         title: track.title,

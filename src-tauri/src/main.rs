@@ -348,6 +348,9 @@ fn main() {
                 }
             };
             tracing::info!("Database connected");
+            rt.block_on(syncify_tauri_lib::services::network_settings::reload(
+                &db_pool,
+            ));
 
             // #652: antes de aceptar corridas nuevas, cerrar las que quedaron
             // `running` de un proceso anterior. Es síncrono y previo a
@@ -1246,6 +1249,7 @@ fn main() {
             commands::cancel_queue_item,
             commands::retry_queue_item,
             commands::retry_failed,
+            commands::retry_failed_by_class,
             commands::clear_completed,
             commands::clear_queue,
             commands::remove_from_queue,
@@ -1424,6 +1428,9 @@ fn main() {
             commands::get_track_merge_undo_blockers,
             commands::undo_track_merge,
             commands::get_track_merges,
+            // #779: fusiones propuestas por la puerta de identidad
+            commands::get_track_merge_proposals,
+            commands::apply_track_merge_proposals,
             // #422: push opt-in por playlist y fuente (modo, estado y reintento)
             commands::get_playlist_push_state,
             commands::set_playlist_push_mode,

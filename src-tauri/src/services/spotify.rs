@@ -496,7 +496,7 @@ impl SpotifyClient {
             expires_at,
             config: SpotifyConfig::from_env().ok(),
             rate_limiter: Arc::new(RateLimiter::new()),
-            retry_policy: Arc::new(HttpRetryPolicy::new()),
+            retry_policy: Arc::new(HttpRetryPolicy::configured()),
             api_base: SPOTIFY_API_BASE.to_string(),
         }
     }
@@ -1144,7 +1144,7 @@ impl SpotifyClient {
         );
 
         let mut retries = 0;
-        let max_retries = 3;
+        let max_retries = crate::services::network_settings::retries(3);
 
         loop {
             let response = self
@@ -1182,7 +1182,10 @@ impl SpotifyClient {
                     playlist_id,
                     retry_after
                 );
-                tokio::time::sleep(tokio::time::Duration::from_secs(retry_after)).await;
+                tokio::time::sleep(crate::services::network_settings::rate_limit_delay(
+                    tokio::time::Duration::from_secs(retry_after),
+                ))
+                .await;
                 retries += 1;
                 continue;
             }
@@ -1615,7 +1618,7 @@ impl SpotifyClient {
         let url = format!("https://api.spotify.com/v1/albums?ids={}", ids.join(","));
 
         let mut retry_count = 0;
-        let max_retries = 3;
+        let max_retries = crate::services::network_settings::retries(3);
 
         loop {
             let response = self
@@ -1651,9 +1654,11 @@ impl SpotifyClient {
                 // Reuse the shared clamp instead of re-parsing the header raw,
                 // which let a `Retry-After: 86400` suspend this worker for 24
                 // hours despite the 300 s ceiling the limiter already applies.
-                let retry_after = crate::services::rate_limiter::retry_after_delay(
-                    response.headers(),
-                    std::time::Duration::from_secs(30),
+                let retry_after = crate::services::network_settings::rate_limit_delay(
+                    crate::services::rate_limiter::retry_after_delay(
+                        response.headers(),
+                        std::time::Duration::from_secs(30),
+                    ),
                 );
 
                 tracing::warn!(
@@ -1669,7 +1674,10 @@ impl SpotifyClient {
                 if retry_count < max_retries {
                     retry_count += 1;
                     tracing::warn!("Spotify: Batch fetch failed ({}). Retrying...", err_body);
-                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    tokio::time::sleep(crate::services::network_settings::delay(
+                        std::time::Duration::from_secs(2),
+                    ))
+                    .await;
                     continue;
                 }
                 return Err(format!("Spotify API error: {}", err_body));
@@ -1828,7 +1836,7 @@ impl SpotifyClient {
         );
 
         let mut retries = 0;
-        let max_retries = 3;
+        let max_retries = crate::services::network_settings::retries(3);
 
         loop {
             let response = self
@@ -1858,7 +1866,10 @@ impl SpotifyClient {
                     .and_then(|v| v.to_str().ok())
                     .and_then(|v| v.parse::<u64>().ok())
                     .unwrap_or(1 << retries);
-                tokio::time::sleep(tokio::time::Duration::from_secs(retry_after)).await;
+                tokio::time::sleep(crate::services::network_settings::rate_limit_delay(
+                    tokio::time::Duration::from_secs(retry_after),
+                ))
+                .await;
                 retries += 1;
                 continue;
             }

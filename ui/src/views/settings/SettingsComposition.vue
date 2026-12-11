@@ -130,7 +130,7 @@ onMounted(async () => {
 })
 
 // #758: un solo patrón de guardado — elegir un modo lo guarda al instante; no hay
-// botón propio que se sume al «Save Changes» global.
+// botón de guardar.
 watch(selected, () => {
   void save()
 })

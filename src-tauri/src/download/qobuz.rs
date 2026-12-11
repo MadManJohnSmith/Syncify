@@ -1,5 +1,6 @@
 // Qobuz downloader - deterministic request signing, token resolution, and audio downloads
 
+use crate::download::edition_gate::{coverage_of, rank_editions, CatalogEdition, CatalogProof};
 use crate::download::http_client::{
     calculate_backoff_with_jitter, create_http_client, get_user_agent, parse_retry_after,
     QOBUZ_LIMITER,
@@ -12,6 +13,7 @@ use crate::download::progress::{
     ByteStreamTracker, DownloadPhase, DownloadPhaseTracker, DownloadProgress, DownloadRequest,
     DownloadResult, PROGRESS_TRACKER,
 };
+use crate::download::resolver::{DiscoveryCoverage, ReleaseKind};
 use crate::services::animated_cover::{resolve_and_download_animated_cover, AnimatedCoverStatus};
 use crate::services::enrichment::{EnrichmentEngine, OriginTrackMetadata};
 use crate::services::qobuz::{qobuz_api_base, QOBUZ_APP_ID, QOBUZ_APP_SECRET};
@@ -55,11 +57,17 @@ pub struct StreamResolution {
     pub format_id: String,
 }
 
+/// Page size of every `track/search`; a full page may hide further copies.
+const SEARCH_PAGE: usize = 50;
+
 /// Qobuz track information
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QobuzTrack {
     pub id: i64,
     pub title: String,
+    /// Calificador de edición que Qobuz sirve fuera del título («Live»).
+    #[serde(default)]
+    pub version: Option<String>,
     pub isrc: Option<String>,
     pub duration: i32,
     #[serde(rename = "maximum_bit_depth")]
@@ -113,6 +121,8 @@ pub struct QobuzAlbum {
     #[serde(rename = "tracks_count")]
     pub total_tracks: Option<i32>,
     pub artist: Option<QobuzPerformer>,
+    #[serde(default)]
+    pub release_type: Option<String>,
     pub goodies: Option<Vec<QobuzGoodie>>,
 }
 
@@ -810,13 +820,13 @@ impl QobuzDownloader {
         isrc: &str,
         expected_duration_sec: i32,
         user_auth_token: Option<&str>,
-    ) -> Result<Vec<QobuzTrack>> {
+    ) -> Result<(Vec<QobuzTrack>, DiscoveryCoverage)> {
         QOBUZ_LIMITER.wait("qobuz").await;
 
         let url = format!("{}/track/search", qobuz_api_base());
         let mut params = vec![
             ("app_id", self.app_id.clone()),
-            ("limit", "50".to_string()),
+            ("limit", SEARCH_PAGE.to_string()),
             ("query", isrc.to_string()),
         ];
         sign_api_request("track/search", &mut params, &self.app_secret);
@@ -872,7 +882,7 @@ impl QobuzDownloader {
             );
         }
 
-        Ok(candidates)
+        Ok((candidates, coverage_of(tracks.items.len(), SEARCH_PAGE)))
     }
 
     /// Search for a track by ISRC, catalogue order (legacy behavior). Prefer
@@ -892,6 +902,7 @@ impl QobuzDownloader {
         let track = self
             .fetch_exact_isrc_candidates(isrc, expected_duration_sec, user_auth_token)
             .await?
+            .0
             .into_iter()
             .next()
             .ok_or_else(|| anyhow!("No exact ISRC match found for: {}", isrc))?;
@@ -914,7 +925,7 @@ impl QobuzDownloader {
         expected_duration_sec: i32,
         user_auth_token: Option<&str>,
     ) -> Result<QobuzTrack> {
-        let candidates = self
+        let (candidates, _) = self
             .fetch_exact_isrc_candidates(isrc, expected_duration_sec, user_auth_token)
             .await?;
 
@@ -1044,7 +1055,8 @@ impl QobuzDownloader {
         }
     }
 
-    /// Search for a track by metadata (artist + track name)
+    /// Search for a track by metadata (artist + track name). Goes through the
+    /// identity and edition gate: without a known duration nothing matches.
     pub async fn search_by_metadata(
         &self,
         track_name: &str,
@@ -1052,46 +1064,137 @@ impl QobuzDownloader {
         expected_duration_sec: i32,
         user_auth_token: Option<&str>,
     ) -> Result<QobuzTrack> {
-        let tracks = self
-            .fetch_metadata_candidates(track_name, artist_name, user_auth_token)
-            .await?;
+        let expected = IdentityCandidate::new(
+            track_name,
+            artist_name,
+            i64::from(expected_duration_sec).saturating_mul(1000),
+        );
+        self.discover_edition(&expected, None, user_auth_token)
+            .await
+    }
 
-        // Find best match by title and duration
-        for track in &tracks {
-            if !title_matches(track_name, &track.title) {
-                continue;
+    /// #664 / ADR-0003: the Qobuz copy of an unlocked request that the
+    /// identity and edition gate accepts: by exact `isrc` first, then by title,
+    /// artist and duration. There is no «first search result».
+    pub async fn discover_edition(
+        &self,
+        expected: &IdentityCandidate,
+        isrc: Option<&str>,
+        user_auth_token: Option<&str>,
+    ) -> Result<QobuzTrack> {
+        let token = user_auth_token.filter(|t| !t.trim().is_empty());
+        let duration_sec = (expected.duration_ms / 1000) as i32;
+        if let Some(isrc) = isrc.map(str::trim).filter(|s| !s.is_empty()) {
+            let (mut found, mut coverage) = self
+                .fetch_exact_isrc_candidates(isrc, duration_sec, token)
+                .await
+                .unwrap_or_else(|e| {
+                    warn!("[Qobuz] ISRC discovery failed: {}", e);
+                    (Vec::new(), DiscoveryCoverage::Failed)
+                });
+            if found.is_empty() {
+                // Some ISRCs only resolve through the artist+title query.
+                let tracks = self
+                    .fetch_metadata_candidates(&expected.title, &expected.artist, token)
+                    .await?;
+                coverage = coverage_of(tracks.len(), SEARCH_PAGE);
+                found = tracks
+                    .into_iter()
+                    .filter(|t| Self::isrc_matches_candidate(t, isrc, duration_sec))
+                    .collect();
             }
-
-            if let Some(performer) = &track.performer {
-                if !artist_matches(artist_name, &performer.name) {
-                    continue;
-                }
+            if let Some(track) = self
+                .pick_edition(expected, CatalogProof::Isrc, found, coverage, token)
+                .await
+            {
+                return Ok(track);
             }
-
-            if expected_duration_sec > 0 {
-                let duration_diff = (track.duration - expected_duration_sec).abs();
-                if duration_diff > 10 {
-                    continue;
-                }
-            }
-
-            info!(
-                "[Qobuz] Found metadata match: '{}' by '{}'",
-                track.title,
-                track
-                    .performer
-                    .as_ref()
-                    .map(|p| p.name.as_str())
-                    .unwrap_or("Unknown")
-            );
-            return Ok(track.clone());
         }
 
-        Err(anyhow!(
-            "No matching track found for: {} - {}",
-            artist_name,
-            track_name
-        ))
+        let tracks = self
+            .fetch_metadata_candidates(&expected.title, &expected.artist, token)
+            .await?;
+        let coverage = coverage_of(tracks.len(), SEARCH_PAGE);
+        self.pick_edition(expected, CatalogProof::Text, tracks, coverage, token)
+            .await
+            .ok_or_else(|| {
+                anyhow!(
+                    "SourceIdentityMissing: no Qobuz edition of '{} - {}' can be proven",
+                    expected.artist,
+                    expected.title
+                )
+            })
+    }
+
+    /// Best-ranked copy that is still retrievable (`track/get`).
+    async fn pick_edition(
+        &self,
+        expected: &IdentityCandidate,
+        proof: CatalogProof,
+        tracks: Vec<QobuzTrack>,
+        coverage: DiscoveryCoverage,
+        token: Option<&str>,
+    ) -> Option<QobuzTrack> {
+        let editions: Vec<CatalogEdition> = tracks
+            .iter()
+            .map(|track| {
+                let mut identity = Self::qobuz_identity_candidate(track).with_release(
+                    track.album.as_ref().map(|a| a.title.clone()),
+                    track.track_number,
+                );
+                if proof == CatalogProof::Text {
+                    if let Some(version) = track.version.as_deref().filter(|v| !v.trim().is_empty())
+                    {
+                        identity.title = format!("{} ({})", identity.title, version.trim());
+                    }
+                }
+                CatalogEdition {
+                    service_track_id: track.id.to_string(),
+                    identity,
+                    release_kind: Self::release_kind(track),
+                }
+            })
+            .collect();
+        let ranked = match rank_editions(expected, proof, &editions, coverage) {
+            Ok(ranked) => ranked,
+            Err(reason) => {
+                if !editions.is_empty() {
+                    warn!(
+                        "[Qobuz] {} hit(s) for '{}' but no edition can be chosen: {:?}",
+                        editions.len(),
+                        expected.title,
+                        reason
+                    );
+                }
+                return None;
+            }
+        };
+        for index in ranked {
+            let track = &tracks[index];
+            if let Some(tok) = token {
+                if self.get_track_by_id(track.id, Some(tok)).await.is_err() {
+                    debug!("[Qobuz] Skipping dead candidate {}", track.id);
+                    continue;
+                }
+            }
+            info!(
+                "[Qobuz] Chosen edition: '{}' (ID: {}, {:?} proof)",
+                track.title, track.id, proof
+            );
+            return Some(track.clone());
+        }
+        None
+    }
+
+    /// What the API itself says about the release of `track`.
+    fn release_kind(track: &QobuzTrack) -> ReleaseKind {
+        let album = track.album.as_ref();
+        ReleaseKind::from_provider_evidence(
+            album.and_then(|a| a.release_type.as_deref()),
+            album
+                .and_then(|a| a.artist.as_ref())
+                .map(|a| a.name.as_str()),
+        )
     }
 
     /// Strict title + artist + duration (±3s) match that must be UNIQUE (or
@@ -1343,6 +1446,16 @@ impl QobuzDownloader {
         Ok(track)
     }
 
+    /// The recording and release an unlocked request asks for.
+    fn request_identity(request: &DownloadRequest) -> IdentityCandidate {
+        IdentityCandidate::new(
+            request.track_name.clone(),
+            request.artist_name.clone(),
+            request.duration_ms,
+        )
+        .with_release(Some(request.album_name.clone()), Some(request.track_number))
+    }
+
     /// Identity candidate of a fetched/locked Qobuz entity.
     fn qobuz_identity_candidate(track: &QobuzTrack) -> IdentityCandidate {
         IdentityCandidate::new(
@@ -1581,7 +1694,9 @@ impl QobuzDownloader {
                         let taxonomy = classify_qobuz_http_failure(status, item_id);
                         attempt += 1;
                         let _ = tokio::fs::remove_file(staging_path).await;
-                        let max_attempts = taxonomy.max_attempts();
+                        let max_attempts = crate::services::network_settings::max_attempts(
+                            taxonomy.max_attempts(),
+                        );
 
                         if !taxonomy.is_retryable() {
                             return Err(anyhow!("Download failed: {}", taxonomy.ui_message()));
@@ -1599,15 +1714,19 @@ impl QobuzDownloader {
                         // keeps the jittered exponential backoff.
                         let wait_dur = match taxonomy {
                             ErrorTaxonomy::RateLimited { .. } => {
-                                parse_retry_after(resp.headers(), std::time::SystemTime::now())
-                                    .unwrap_or_else(|| {
-                                        Duration::from_secs(taxonomy.retry_delay_sec())
-                                    })
+                                crate::services::network_settings::rate_limit_delay(
+                                    parse_retry_after(resp.headers(), std::time::SystemTime::now())
+                                        .unwrap_or_else(|| {
+                                            Duration::from_secs(taxonomy.retry_delay_sec())
+                                        }),
+                                )
                             }
-                            _ => calculate_backoff_with_jitter(
-                                attempt - 1,
-                                initial_backoff,
-                                max_backoff,
+                            _ => crate::services::network_settings::delay(
+                                calculate_backoff_with_jitter(
+                                    attempt - 1,
+                                    initial_backoff,
+                                    max_backoff,
+                                ),
                             ),
                         };
                         warn!(
@@ -1640,7 +1759,8 @@ impl QobuzDownloader {
                     };
                     attempt += 1;
                     let _ = tokio::fs::remove_file(staging_path).await;
-                    let max_attempts = taxonomy.max_attempts();
+                    let max_attempts =
+                        crate::services::network_settings::max_attempts(taxonomy.max_attempts());
 
                     if attempt >= max_attempts {
                         return Err(anyhow!(
@@ -1650,8 +1770,9 @@ impl QobuzDownloader {
                         ));
                     }
 
-                    let backoff =
-                        calculate_backoff_with_jitter(attempt - 1, initial_backoff, max_backoff);
+                    let backoff = crate::services::network_settings::delay(
+                        calculate_backoff_with_jitter(attempt - 1, initial_backoff, max_backoff),
+                    );
                     warn!(
                         "[Qobuz] {} for item {}. Retrying in {:?} (attempt {}/{})",
                         taxonomy.ui_message(),
@@ -1734,7 +1855,8 @@ impl QobuzDownloader {
                 };
                 attempt += 1;
                 let _ = tokio::fs::remove_file(staging_path).await;
-                let max_attempts = taxonomy.max_attempts();
+                let max_attempts =
+                    crate::services::network_settings::max_attempts(taxonomy.max_attempts());
 
                 if attempt >= max_attempts {
                     return Err(anyhow!(
@@ -1744,8 +1866,9 @@ impl QobuzDownloader {
                     ));
                 }
 
-                let backoff =
-                    calculate_backoff_with_jitter(attempt - 1, initial_backoff, max_backoff);
+                let backoff = crate::services::network_settings::delay(
+                    calculate_backoff_with_jitter(attempt - 1, initial_backoff, max_backoff),
+                );
                 warn!(
                     "[Qobuz] {} for item {}. Retrying in {:?} (attempt {}/{})",
                     taxonomy.ui_message(),
@@ -1776,7 +1899,8 @@ impl QobuzDownloader {
                 };
                 attempt += 1;
                 let _ = tokio::fs::remove_file(staging_path).await;
-                let max_attempts = taxonomy.max_attempts();
+                let max_attempts =
+                    crate::services::network_settings::max_attempts(taxonomy.max_attempts());
                 if attempt >= max_attempts {
                     return Err(anyhow!(
                         "NetworkExhausted: {} after {} attempts",
@@ -1784,8 +1908,9 @@ impl QobuzDownloader {
                         attempt
                     ));
                 }
-                let backoff =
-                    calculate_backoff_with_jitter(attempt - 1, initial_backoff, max_backoff);
+                let backoff = crate::services::network_settings::delay(
+                    calculate_backoff_with_jitter(attempt - 1, initial_backoff, max_backoff),
+                );
                 tokio::time::sleep(backoff).await;
                 continue;
             }
@@ -1882,7 +2007,6 @@ impl QobuzDownloader {
         Box::pin(async move {
             let mut phase_tracker = DownloadPhaseTracker::new();
             let item_id = &request.item_id;
-            let duration_sec = (request.duration_ms / 1000) as i32;
             // Capture the queue's track identity once. A later deletion/reuse of the
             // queue row must not redirect lyrics to another track or erase a tombstone.
             let lyrics_identity =
@@ -2034,53 +2158,19 @@ impl QobuzDownloader {
                             "SourceIdentityMissing: No locked service_track_id and allow_fallback=false"
                         ));
                         }
-                        if let Some(isrc) = &request.isrc {
-                            match self
-                                .search_by_isrc_verified(
-                                    isrc,
-                                    &request.track_name,
-                                    &request.artist_name,
-                                    duration_sec,
-                                    token_ref,
-                                )
-                                .await
-                            {
-                                Ok(t) => t,
-                                Err(_) => {
-                                    match self
-                                        .search_by_metadata(
-                                            &request.track_name,
-                                            &request.artist_name,
-                                            duration_sec,
-                                            token_ref,
-                                        )
-                                        .await
-                                    {
-                                        Ok(t) => t,
-                                        Err(e) => {
-                                            warn!(account_id = cand_account_id, error = %e, "Qobuz metadata search failed with candidate account");
-                                            last_error = Some(e);
-                                            continue;
-                                        }
-                                    }
-                                }
-                            }
-                        } else {
-                            match self
-                                .search_by_metadata(
-                                    &request.track_name,
-                                    &request.artist_name,
-                                    duration_sec,
-                                    token_ref,
-                                )
-                                .await
-                            {
-                                Ok(t) => t,
-                                Err(e) => {
-                                    warn!(account_id = cand_account_id, error = %e, "Qobuz metadata search failed with candidate account");
-                                    last_error = Some(e);
-                                    continue;
-                                }
+                        match self
+                            .discover_edition(
+                                &Self::request_identity(request),
+                                request.isrc.as_deref(),
+                                token_ref,
+                            )
+                            .await
+                        {
+                            Ok(t) => t,
+                            Err(e) => {
+                                warn!(account_id = cand_account_id, error = %e, "Qobuz edition discovery failed with candidate account");
+                                last_error = Some(e);
+                                continue;
                             }
                         }
                     };
@@ -2186,37 +2276,12 @@ impl QobuzDownloader {
                         "SourceIdentityMissing: No locked service_track_id and allow_fallback=false"
                     ));
                     }
-                    if let Some(isrc) = &request.isrc {
-                        match self
-                            .search_by_isrc_verified(
-                                isrc,
-                                &request.track_name,
-                                &request.artist_name,
-                                duration_sec,
-                                token_ref,
-                            )
-                            .await
-                        {
-                            Ok(t) => t,
-                            Err(_) => {
-                                self.search_by_metadata(
-                                    &request.track_name,
-                                    &request.artist_name,
-                                    duration_sec,
-                                    token_ref,
-                                )
-                                .await?
-                            }
-                        }
-                    } else {
-                        self.search_by_metadata(
-                            &request.track_name,
-                            &request.artist_name,
-                            duration_sec,
-                            token_ref,
-                        )
-                        .await?
-                    }
+                    self.discover_edition(
+                        &Self::request_identity(request),
+                        request.isrc.as_deref(),
+                        token_ref,
+                    )
+                    .await?
                 };
 
                 // 3. Resolve Stream URL
@@ -2417,7 +2482,11 @@ impl QobuzDownloader {
                 .as_ref()
                 .and_then(|a| a.total_discs)
                 .unwrap_or(1) as u32;
-            let isrc_val = track.isrc.clone().or_else(|| request.isrc.clone());
+            // What the API reports for this item, and the fallback used for tags.
+            let item_isrc = track.isrc.clone().filter(|isrc| !isrc.trim().is_empty());
+            let item_release_id = track.album.as_ref().and_then(|a| a.id.clone());
+            let item_release_kind = Self::release_kind(&track);
+            let isrc_val = item_isrc.clone().or_else(|| request.isrc.clone());
             let rel_date = track
                 .album
                 .as_ref()
@@ -3425,6 +3494,9 @@ impl QobuzDownloader {
                 track_number: track_num as i32,
                 disc_number: disc_num as i32,
                 isrc: isrc_val,
+                item_isrc,
+                item_release_id,
+                item_release_kind,
                 service: "qobuz".to_string(),
                 phase_timings: Some(phase_timings),
                 ..Default::default()
@@ -4027,6 +4099,7 @@ mod tests {
             ..Default::default()
         };
         let track = QobuzTrack {
+            version: None,
             id: 1,
             title: "Mock".to_string(),
             isrc: None,

@@ -1322,6 +1322,7 @@ async fn album_version_of_a_compilation_recording_completes() {
     res.artist = "Radiohead".to_string();
     res.album = "Kid A".to_string();
     res.isrc = Some("GBAYE0000001".to_string());
+    res.item_isrc = res.isrc.clone();
 
     let expected = ExpectedDelivery {
         title: "Everything In Its Right Place".to_string(),
@@ -1370,6 +1371,7 @@ async fn title_qualifier_conflict_goes_to_review_without_retry() {
     res.artist = "Radiohead".to_string();
     res.album = "I Might Be Wrong".to_string();
     res.isrc = Some("GBAYE0100002".to_string());
+    res.item_isrc = res.isrc.clone();
 
     let expected = ExpectedDelivery {
         title: "True Love Waits - Live at Oslo Spektrum, Oslo, Norway, 9/9/2001".to_string(),
@@ -1433,4 +1435,46 @@ async fn title_qualifier_conflict_goes_to_review_without_retry() {
         1,
         "el audio queda en cuarentena para la revisión"
     );
+}
+
+/// #664: el ISRC que solo viene de la petición no acredita la grabación. Sin el
+/// que reporta la API del proveedor, el gate no relaja álbum, pista ni disco.
+#[tokio::test]
+async fn an_isrc_copied_from_the_request_does_not_prove_the_delivery() {
+    let dir = TempDir::new().unwrap();
+    let pool = migrated_pool(&dir, "tautology.db").await;
+    let (queue_id, _) = seed_downloading_row(&pool, &dir, 1, "lossless").await;
+    let worker = DownloadWorker::new(pool.clone(), DownloadWorkerState::new(1));
+
+    let path = dir.path().join("kid-a.flac");
+    write_verified_flac_with_identity(
+        &path,
+        "Everything In Its Right Place",
+        "Kid A",
+        "8",
+        "1",
+        "GBAYE0000001",
+    );
+    let mut res = delivered_result(&path);
+    res.title = "Everything In Its Right Place".to_string();
+    res.artist = "Radiohead".to_string();
+    res.album = "Kid A".to_string();
+    res.isrc = Some("GBAYE0000001".to_string());
+
+    let expected = ExpectedDelivery {
+        title: "Everything In Its Right Place".to_string(),
+        artist: "Radiohead".to_string(),
+        album: Some("The Best Of".to_string()),
+        track_number: Some(11),
+        disc_number: Some(2),
+        isrc: Some("GBAYE0000001".to_string()),
+        catalog_duration_ms: Some(200_000),
+    };
+
+    let rejection = worker
+        .verify_then_complete(queue_id, &res, expected, true, false, 0.0)
+        .await
+        .expect_err("sin ISRC del ítem el álbum entregado no coincide");
+    assert!(rejection.contains("album"), "{rejection}");
+    assert_ne!(queue_status(&pool, queue_id).await, "complete");
 }

@@ -967,20 +967,31 @@ Mudanzas hechas (el componente conserva sus `data-testid`; las pruebas se movier
 | Concurrencia de descargas (`dl_concurrent_downloads`) | Folder Structure | Sync & Scheduling → Download Scheduling (`ui/src/components/settings/DownloadConcurrencySection.vue`) |
 | `dl_analyze_bpm_on_download` | Folder Structure | Metadata & Tags, junto al análisis local de BPM (`ui/src/components/settings/AnalyzeBpmOnDownloadToggle.vue`) |
 
-Patrón de guardado por pestaña tras #758: controles inmediatos (cada cambio persiste y el error se muestra) para
-interruptores y selectores; el botón global «Save Changes» solo cubre los campos de texto diferidos (plantillas de carpeta,
-ajustes generales, metadatos, avanzado, letras y sync global). La excepción pendiente es el «Save» de credenciales de
-letras, que pertenece al carril de letras.
+Patrón de guardado por pestaña tras #758: controles inmediatos para interruptores y selectores, y un botón global
+«Save Changes» para los campos de texto diferidos. #782 retira ese botón (ver abajo).
 
-Ajustes **sin lector en producción** (la UI los guarda, nada los consume), pendientes de decisión del dueño; no se han
-ocultado ni cableado en este cambio:
+De los ajustes que esta auditoría encontró sin lector en producción, #782 cablea cuatro. Queda uno:
 
 | Ajuste | Dónde se ve | Evidencia |
 |---|---|---|
-| `sync_settings.rate_limit_delay_ms` | Sync & Scheduling → «Delay between downloads (ms)» | Solo DTO y CRUD (`commands/types.rs`, `dashboard.rs`); ningún worker lo lee. |
-| `advanced_settings.max_retries`, `retry_delay_seconds` | Advanced → «Retries» / «Delay» | Solo CRUD; los reintentos reales los gobierna el worker con constantes. |
-| `audio_processing_settings.replay_gain_mode`, `target_loudness_lufs` | Audio Processing → ReplayGain de descargas | Solo CRUD y tests; ningún camino de descarga etiqueta ReplayGain. |
-| `service_preferences.auto_import_enabled` | Tarjeta de cuenta → «Auto-import favorites» | Solo CRUD y modelos; el sync no consulta el flag. |
 | `advanced_settings.max_concurrent_downloads` | No se muestra (solo DTO) | Solo CRUD. El valor efectivo es `sync_settings.max_concurrent_downloads` (lo persiste `set_max_concurrent_downloads` y lo lee el arranque); `dl_concurrent_downloads` es su espejo KV. Tres almacenes para un mismo concepto. |
 
 Los ajustes de letras quedan fuera de esta auditoría (carril de letras).
+
+## #782: ajustes cableados y autoguardado (2026-12-11)
+
+| Ajuste | Qué hace ahora | Lector |
+|---|---|---|
+| `sync_settings.rate_limit_delay_ms` (Sync & Scheduling → «Delay between downloads (ms)») | Separa el arranque de una descarga del arranque de la siguiente. `0` lo desactiva. | `DownloadWorker::run` (`src-tauri/src/worker.rs`) |
+| `advanced_settings.max_retries` (Advanced → «Retries», 0–10) | Intentos **adicionales** al primero en los clientes de servicio, la transferencia de audio y el reintento automático de la cola. `0` no reintenta. | `src-tauri/src/services/network_settings.rs` |
+| `advanced_settings.retry_delay_seconds` (Advanced → «Delay») | Pausa fija entre reintentos dentro de una petición o transferencia, en lugar del backoff propio de cada cliente. `Retry-After` sigue siendo un suelo. La cola conserva su calendario (1, 5 y 15 min). | `src-tauri/src/services/network_settings.rs` |
+| `audio_processing_settings.replay_gain_mode`, `target_loudness_lufs` | Al descargar se mide con ffmpeg y se escriben las etiquetas de pista, álbum o ambas (FLAC, M4A, MP3), referidas al objetivo y con `REPLAYGAIN_REFERENCE_LOUDNESS`. La BD guarda la referencia -18 LUFS del reproductor. La ganancia de álbum se calcula sobre las pistas del álbum ya descargadas y reescribe sus ficheros. El modo «Both» antes no se podía guardar. | `src-tauri/src/services/download_replaygain.rs` |
+| `service_preferences.auto_import_enabled` (tarjeta de cuenta → «Auto-import favorites») | Al conectar o reconectar una cuenta importa sus pistas favoritas, salvo que «Sync favorites» esté apagado o la cuenta no participe (ADR-0006, decisión 3). Conectar ya no vuelve a encender el ajuste. La migración 0149 lo activa de fábrica (SP-02). | `perform_auto_import_after_login` (`src-tauri/src/commands/manual_sync.rs`) |
+
+Con los valores de fábrica (`max_retries = 3`, `retry_delay_seconds = 5`), la cola pasa de 5 reintentos automáticos a 3
+y las peticiones esperan 5 s fijos con hasta 4 intentos.
+
+**Guardado.** Todos los campos de Ajustes se guardan solos. Interruptores y selectores, al cambiar; los campos de texto,
+al perder el foco o tras una pausa (plantillas), y validan antes de guardar. Las credenciales de letras ya no tienen
+botón «Save». Un único indicador («Saving…» / «Changes saved» / error) refleja las escrituras que pasan por
+`ui/src/api/saveStatus.ts`. «Reset to Defaults» se mantiene.

@@ -669,3 +669,63 @@ async fn clear_terminal_jobs_keeps_running_ones() {
 }
 
 // ── #487: lotes enumerados con kind de colección ─────────────────────────────
+
+/// #766: el doble clic en «Download Favorites» no crea un segundo job que
+/// cerraría con todo omitido.
+#[tokio::test]
+async fn a_job_whose_tracks_are_all_pending_is_not_created() {
+    let pool = migrated_pool().await;
+    let ids = insert_tracks(&pool, 2).await;
+    let request = selection_request(ids.clone());
+
+    let (job_id, turn) = jobs::create_job_unless_pending(&pool, &request)
+        .await
+        .expect("first job");
+    jobs::run_job(&pool, job_id, &request)
+        .await
+        .expect("run job");
+    drop(turn);
+
+    let error = jobs::create_job_unless_pending(&pool, &request)
+        .await
+        .expect_err("todo está ya en cola");
+    assert!(error.to_string().starts_with("AlreadyQueued:"));
+    let jobs_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM download_jobs")
+        .fetch_one(&pool)
+        .await
+        .expect("jobs count");
+    assert_eq!(jobs_count, 1);
+
+    // En cuanto algo deja de estar pendiente, el job vuelve a tener trabajo.
+    set_queue_status(&pool, ids[0], "failed").await;
+    let (second_job, _turn) = jobs::create_job_unless_pending(&pool, &request)
+        .await
+        .expect("one track is not pending anymore");
+    assert_ne!(second_job, job_id);
+}
+
+#[tokio::test]
+async fn retrying_a_job_clears_the_failure_class() {
+    let pool = migrated_pool().await;
+    let ids = insert_tracks(&pool, 1).await;
+    let (job_id, rows) = enqueue_job(&pool, &selection_request(ids)).await;
+    set_queue_status(&pool, rows[0], "failed").await;
+    sqlx::query("UPDATE download_queue SET failure_class = 'timeout' WHERE job_id = ?")
+        .bind(job_id)
+        .execute(&pool)
+        .await
+        .expect("class fixture");
+
+    jobs::retry_job_failed(&pool, job_id)
+        .await
+        .expect("retry")
+        .expect("job exists");
+
+    let class: Option<String> =
+        sqlx::query_scalar("SELECT failure_class FROM download_queue WHERE job_id = ?")
+            .bind(job_id)
+            .fetch_one(&pool)
+            .await
+            .expect("queue row");
+    assert_eq!(class, None);
+}

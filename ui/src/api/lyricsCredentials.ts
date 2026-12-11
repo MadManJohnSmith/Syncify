@@ -8,6 +8,7 @@
  */
 
 import { invokeCommand } from './tauri';
+import { trackSave } from './saveStatus';
 import { asRecord, asString, optionalString } from './normalize';
 import type {
     LyricsSourceCredentialStatus,
@@ -93,7 +94,7 @@ export async function saveLyricsSourceCredential(
     credential: string,
 ): Promise<LyricsSourceCredentialStatus> {
     return normalizeStatus(
-        await invokeCommand<unknown>('save_lyrics_source_credential', { providerId, credential }),
+        await trackSave(invokeCommand<unknown>('save_lyrics_source_credential', { providerId, credential })),
     );
 }
 
@@ -102,7 +103,7 @@ export async function clearLyricsSourceCredential(
     providerId: string,
 ): Promise<LyricsSourceCredentialStatus> {
     return normalizeStatus(
-        await invokeCommand<unknown>('clear_lyrics_source_credential', { providerId }),
+        await trackSave(invokeCommand<unknown>('clear_lyrics_source_credential', { providerId })),
     );
 }
 

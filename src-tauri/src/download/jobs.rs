@@ -8,12 +8,15 @@
 //! Regla de carga (spec #111): la estimación y el encolado no hacen consultas
 //! por pista. Todo se resuelve con agregados y bloques de `IN`/`VALUES`.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::SqlitePool;
 use sqlx::{QueryBuilder, Row, Sqlite};
+
+use crate::services::track_duplicates::not_merged_sql;
 
 /// Filas por bloque de INSERT. Mantiene los parámetros muy por debajo del
 /// límite de SQLite y hace el encolado de 30.000 candidatos lineal en bloques.
@@ -44,6 +47,8 @@ const ADAPTER_SERVICES: [&str; 5] = ["qobuz", "tidal", "amazon", "deezer", "soun
 pub enum JobError {
     Db(sqlx::Error),
     Invalid(String),
+    /// Todo lo pedido ya está `queued`/`downloading`: no se crea el job.
+    AlreadyQueued(usize),
 }
 
 impl fmt::Display for JobError {
@@ -51,6 +56,11 @@ impl fmt::Display for JobError {
         match self {
             JobError::Db(e) => write!(f, "database error: {e}"),
             JobError::Invalid(msg) => write!(f, "{msg}"),
+            // El prefijo es el contrato con la UI (`ui/src/api/downloadEnqueue.ts`).
+            JobError::AlreadyQueued(count) => write!(
+                f,
+                "AlreadyQueued: all {count} requested tracks are already queued or downloading"
+            ),
         }
     }
 }
@@ -278,14 +288,38 @@ fn source_service_filter(req: &DownloadJobRequest) -> Option<&str> {
     })
 }
 
+/// Condiciones que cumple todo candidato: nunca una fila plegada por una
+/// fusión (#779) y, si se pidió, con fuente disponible de ese servicio.
 fn source_clause(service: Option<&str>) -> String {
+    let live = format!(" AND {}", not_merged_sql("t"));
     match service {
-        None => String::new(),
+        None => live,
         Some(service) => format!(
-            " AND EXISTS (SELECT 1 FROM track_sources ts_f JOIN services s_f ON s_f.id = ts_f.service_id \
+            "{live} AND EXISTS (SELECT 1 FROM track_sources ts_f JOIN services s_f ON s_f.id = ts_f.service_id \
              WHERE ts_f.track_id = t.id AND ts_f.available = 1 AND s_f.name = '{service}')"
         ),
     }
+}
+
+/// Un lote de álbum encola las pistas que lista su ficha (#742/#779): también
+/// las que cuelgan de otra fila del mismo lanzamiento o quedaron enlazadas al
+/// fusionar. Sin ninguna, el request sigue como estaba.
+async fn expand_album_request<'a>(
+    db: &SqlitePool,
+    req: &'a DownloadJobRequest,
+) -> Result<Cow<'a, DownloadJobRequest>, JobError> {
+    let Some(album_id) = req.filter.album_id.filter(|_| req.kind == "album") else {
+        return Ok(Cow::Borrowed(req));
+    };
+    let mut ids = crate::commands::library::album_release_track_ids(db, album_id).await?;
+    if ids.is_empty() {
+        return Ok(Cow::Borrowed(req));
+    }
+    ids.sort_unstable();
+    let mut expanded = req.clone();
+    expanded.filter.album_id = None;
+    expanded.filter.track_ids = Some(ids);
+    Ok(Cow::Owned(expanded))
 }
 
 /// SQL de la CTE `candidates(track_id)` para el kind del request. Los ids y
@@ -340,6 +374,13 @@ fn candidates_sql(req: &DownloadJobRequest) -> Result<String, JobError> {
                 parts.push(format!(
                     "SELECT DISTINCT t.id AS track_id FROM tracks t \
                      JOIN albums a ON a.id = t.album_id \
+                     LEFT JOIN favorites f ON f.item_type = 'album' AND f.service_item_id = CAST(a.id AS TEXT) \
+                     WHERE (a.favorite_at IS NOT NULL OR a.is_favorite = 1 OR f.id IS NOT NULL){source_clause}"
+                ));
+                parts.push(format!(
+                    "SELECT DISTINCT t.id AS track_id FROM tracks t \
+                     JOIN track_album_links l ON l.track_id = t.id \
+                     JOIN albums a ON a.id = l.album_id \
                      LEFT JOIN favorites f ON f.item_type = 'album' AND f.service_item_id = CAST(a.id AS TEXT) \
                      WHERE (a.favorite_at IS NOT NULL OR a.is_favorite = 1 OR f.id IS NOT NULL){source_clause}"
                 ));
@@ -417,7 +458,8 @@ pub async fn estimate(
     req: &DownloadJobRequest,
 ) -> Result<DownloadJobEstimate, JobError> {
     let _quality = validate_request(req)?;
-    let candidates = candidates_sql(req)?;
+    let req = expand_album_request(db, req).await?;
+    let candidates = candidates_sql(&req)?;
     let limit = limit_clause(req.limit);
 
     let capacity_sql = format!(
@@ -536,6 +578,8 @@ pub async fn resolve_candidate_ids(
     req: &DownloadJobRequest,
 ) -> Result<Vec<i64>, JobError> {
     validate_request(req)?;
+    let req = expand_album_request(db, req).await?;
+    let req = req.as_ref();
     let limit = req.limit.filter(|l| *l > 0);
 
     if uses_explicit_track_ids(req) {
@@ -734,6 +778,47 @@ async fn enqueue_candidates_once(
         skipped_existing: existing.len() as i64,
         skipped_duplicate_input,
     })
+}
+
+/// Candidatos de `ids` que ya tienen una fila `queued`/`downloading`.
+async fn pending_queue_tracks<'e, E>(executor: E, ids: &[i64]) -> Result<HashSet<i64>, JobError>
+where
+    E: sqlx::Executor<'e, Database = Sqlite>,
+{
+    let rows: Vec<(i64,)> = sqlx::query_as(
+        "SELECT track_id FROM download_queue WHERE status IN ('queued', 'downloading') \
+         AND track_id IN (SELECT value FROM json_each(?))",
+    )
+    .bind(serde_json::json!(ids).to_string())
+    .fetch_all(executor)
+    .await?;
+    Ok(rows.into_iter().map(|(id,)| id).collect())
+}
+
+/// Turno de creación y encolado de un job: hasta que el anterior no ha
+/// encolado, el siguiente no puede saber qué está ya pendiente.
+pub type JobEnqueueTurn = tokio::sync::OwnedMutexGuard<()>;
+
+/// Como [`create_job`], salvo que no crea nada si todo lo que pide ya está en
+/// cola o en curso (doble clic en «Download Favorites»). El llamador conserva
+/// el turno hasta terminar [`run_job`].
+pub async fn create_job_unless_pending(
+    db: &SqlitePool,
+    req: &DownloadJobRequest,
+) -> Result<(i64, JobEnqueueTurn), JobError> {
+    static TURN: std::sync::OnceLock<std::sync::Arc<tokio::sync::Mutex<()>>> =
+        std::sync::OnceLock::new();
+    let turn = TURN
+        .get_or_init(Default::default)
+        .clone()
+        .lock_owned()
+        .await;
+
+    let ids = resolve_candidate_ids(db, req).await?;
+    if !ids.is_empty() && pending_queue_tracks(db, &ids).await?.len() == ids.len() {
+        return Err(JobError::AlreadyQueued(ids.len()));
+    }
+    Ok((create_job(db, req).await?, turn))
 }
 
 /// Crea la fila del job y devuelve su id. El trabajo real corre después.
@@ -1167,8 +1252,8 @@ pub async fn retry_job_failed(
 ) -> Result<Option<DownloadJobRow>, JobError> {
     let requeued = sqlx::query(
         "UPDATE download_queue SET status = 'queued', error_message = NULL, last_error = NULL, \
-         decision_reason = NULL, progress_percent = 0, started_at = NULL, retry_count = 0, \
-         next_attempt_at = NULL WHERE job_id = ? AND status = 'failed'",
+         decision_reason = NULL, failure_class = NULL, progress_percent = 0, started_at = NULL, \
+         retry_count = 0, next_attempt_at = NULL WHERE job_id = ? AND status = 'failed'",
     )
     .bind(job_id)
     .execute(db)

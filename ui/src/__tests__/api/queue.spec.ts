@@ -15,8 +15,9 @@ import {
     preflightDownloadBatch,
     cancelItem,
     queueApi,
-    classifyFailureReason,
+    retryFailedByClass,
 } from '@/api/queue';
+import { countByCause, describeFailure } from '@/utils/downloadFailure';
 import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue';
 import { mockInvoke, resetMocks } from '../setup';
 
@@ -43,39 +44,59 @@ describe('queue_handles_missing_fields_test', () => {
     });
 });
 
-describe('classifyFailureReason precedence', () => {
-  it.each([
-    {
-      name: 'IdentityMissing',
-      errorMessage: 'SourceIdentityMissing: No equivalent Tidal source found for edition identity',
-      lastError: 'Considered a401-like token string, SKU 404 response',
-      reason: 'ambiguous_source',
-      label: 'Source identity missing',
-      requiresAuth: false,
-      canUseFallback: false,
+describe('catálogo de fallos por clase (#766)', () => {
+  const context = { service: 'Qobuz', requested: 'Hi-Res Lossless', message: null }
+
+  it('la clase decide el mensaje y la acción, no el texto del error', () => {
+    const info = describeFailure('auth_invalid', { ...context, message: 'HTTP 404 not found' })
+    expect(info.cause).toBe('auth')
+    expect(info.title).toBe('Qobuz sign-in expired')
+    expect(info.actions[0]).toBe('accounts')
+  })
+
+  it('una cuenta que no sirve muestra la frase del backend', () => {
+    const message = 'Qobuz has this track, but every Qobuz account is disabled'
+    const info = describeFailure('account_unavailable', { ...context, message })
+    expect(info.what).toBe(message)
+    expect(info.actions[0]).toBe('accounts')
+  })
+
+  it.each([null, undefined, 'unknown', 'a_class_from_the_future'])(
+    'sin clase conocida (%s) dice que es inesperado',
+    (failureClass) => {
+      const info = describeFailure(failureClass, { ...context, message: 'timeout 401' })
+      expect(info.cause).toBe('other')
+      expect(info.title).toBe('Unexpected error from Qobuz')
     },
-    {
-      name: '401 real',
-      errorMessage: 'RequiresAuth: HTTP 401 Unauthorized token expired',
-      lastError: 'Invalid session credentials',
-      reason: 'requires_auth',
-      requiresAuth: true,
-      canUseFallback: false,
-    },
-    {
-      name: '404 real',
-      errorMessage: 'StaleSource: 404 not found on primary CDN',
-      lastError: 'source deleted from catalog',
-      reason: 'stale_source',
-      requiresAuth: false,
-      canUseFallback: true,
-    },
-  ])('keeps a real 401 as authentication ($name)', ({ errorMessage, lastError, reason, label, requiresAuth, canUseFallback }) => {
-    const info = classifyFailureReason(errorMessage, lastError)
-    expect(info.reason).toBe(reason)
-    if (label) expect(info.label).toBe(label)
-    expect(info.requiresAuth).toBe(requiresAuth)
-    expect(info.canUseFallback).toBe(canUseFallback)
+  )
+
+  it('agrupa el recuento por clase en chips por causa', () => {
+    const chips = countByCause({
+      network_exhausted: 3,
+      temporary_network_failure: 1,
+      timeout: 2,
+      unknown: 4,
+      database_failed: 1,
+    })
+    expect(chips.map((chip) => [chip.cause, chip.count])).toEqual([
+      ['network', 4],
+      ['timeout', 2],
+      ['other', 5],
+    ])
+    expect(chips[0].classes).toEqual(['network_exhausted', 'temporary_network_failure'])
+  })
+
+  it('reintenta por clase y normaliza el recuento de las estadísticas', async () => {
+    resetMocks()
+    const calls: Array<[string, unknown]> = []
+    mockInvoke((cmd, args) => {
+      calls.push([cmd, args])
+      if (cmd === 'retry_failed_by_class') return 4
+      return { failed: 4, failure_classes: { timeout: 4 } }
+    })
+    expect(await retryFailedByClass(['timeout'])).toBe(4)
+    expect(calls[0]).toEqual(['retry_failed_by_class', { classes: ['timeout'] }])
+    expect((await getQueueStats()).failure_classes).toEqual({ timeout: 4 })
   })
 })
 

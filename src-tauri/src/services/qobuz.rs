@@ -365,6 +365,8 @@ pub struct QobuzAlbum {
     pub upc: Option<String>,
     #[serde(default, deserialize_with = "deserialize_artist")]
     pub artist: Option<QobuzArtist>,
+    #[serde(default)]
+    pub release_type: Option<String>,
     #[serde(default, deserialize_with = "deserialize_tracks_container")]
     pub tracks: Option<QobuzTracksContainer>,
     // FIX 2026-08-25 (matriz de metadatos): la API de Qobuz trae el género del
@@ -518,6 +520,9 @@ pub struct QobuzSearchResponse {
 /// Simplified search result for migration matching
 #[derive(Debug, Clone, Serialize)]
 pub struct QobuzSearchResult {
+    /// Tipo y artista del álbum según Qobuz (#664).
+    pub release_type: Option<String>,
+    pub release_artist: Option<String>,
     pub track_id: String,
     pub title: String,
     pub artist: String,
@@ -648,7 +653,7 @@ impl QobuzClient {
         // techo que `rate_limiter` (MAX_429_PENALTY). El login no se
         // reintenta: su cuerpo puede reflejar credenciales y el usuario
         // necesita el aviso inmediato.
-        const MAX_RATE_LIMIT_ATTEMPTS: u32 = 3;
+        let max_rate_limit_attempts = crate::services::network_settings::max_attempts(3);
         let mut rate_limit_attempt = 0u32;
         loop {
             let mut request = self.client.get(&url);
@@ -678,18 +683,20 @@ impl QobuzClient {
             let status = response.status();
             if status == reqwest::StatusCode::TOO_MANY_REQUESTS
                 && method != "user/login"
-                && rate_limit_attempt + 1 < MAX_RATE_LIMIT_ATTEMPTS
+                && rate_limit_attempt + 1 < max_rate_limit_attempts
             {
                 rate_limit_attempt += 1;
-                let delay = crate::services::rate_limiter::retry_after_delay(
-                    response.headers(),
-                    std::time::Duration::from_millis(500),
+                let delay = crate::services::network_settings::rate_limit_delay(
+                    crate::services::rate_limiter::retry_after_delay(
+                        response.headers(),
+                        std::time::Duration::from_millis(500),
+                    ),
                 );
                 tracing::warn!(
                     "[QobuzClient] rate limited for {} (attempt {}/{}), retrying in {:?}",
                     method,
                     rate_limit_attempt,
-                    MAX_RATE_LIMIT_ATTEMPTS,
+                    max_rate_limit_attempts,
                     delay
                 );
                 tokio::time::sleep(delay).await;
@@ -1752,6 +1759,12 @@ impl QobuzClient {
                     .performer
                     .and_then(|p| p.name.clone())
                     .unwrap_or_default(),
+                release_type: track.album.as_ref().and_then(|a| a.release_type.clone()),
+                release_artist: track
+                    .album
+                    .as_ref()
+                    .and_then(|a| a.artist.as_ref())
+                    .and_then(|a| a.name.clone()),
                 album: track.album.and_then(|a| a.title.clone()),
                 isrc: track.isrc,
                 duration_ms: track.duration * 1000,
@@ -1805,10 +1818,10 @@ impl QobuzClient {
             .ok_or("Not authenticated - call login() first")?;
 
         let url = format!("{}/favorite/create", QOBUZ_API_BASE);
-        let max_retries = 3;
+        let max_attempts = crate::services::network_settings::max_attempts(3);
         let mut last_error = String::new();
 
-        for attempt in 0..max_retries {
+        for attempt in 0..max_attempts {
             let response = self
                 .client
                 .get(&url)
@@ -1855,15 +1868,18 @@ impl QobuzClient {
             }
 
             // Exponential backoff: 500ms, 1s, 2s
-            if attempt < max_retries - 1 {
+            if attempt + 1 < max_attempts {
                 let delay = 500 * (1 << attempt);
-                tokio::time::sleep(tokio::time::Duration::from_millis(delay)).await;
+                tokio::time::sleep(crate::services::network_settings::delay(
+                    tokio::time::Duration::from_millis(delay),
+                ))
+                .await;
             }
         }
 
         Err(format!(
-            "Add to favorites failed after {} retries: {}",
-            max_retries, last_error
+            "Add to favorites failed after {} attempts: {}",
+            max_attempts, last_error
         ))
     }
 

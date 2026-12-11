@@ -9,6 +9,8 @@ pub mod breaker;
 pub mod cover_art;
 // #623: decisión única de la portada FLAC (estática vs. WebP animado opt-in).
 pub mod cover_embed;
+// #664: identidad y edición de todo resultado de búsqueda en catálogo.
+pub mod edition_gate;
 // D04 (#116): evidencia de entrega por cuenta (granted/denied/stale).
 pub mod entitlements;
 // #459: un fichero por `track_id`; destino y retirada del fichero anterior.
@@ -30,9 +32,9 @@ pub mod quality_reconcile;
 pub mod provider_gateway;
 pub mod qobuz;
 pub mod rejection_cleanup;
-// ED discovery/selection is an offline-tested policy API not yet wired into
-// the desktop binary; the binary compiles these modules separately from lib.rs.
-// Keep it compiled (and tested) without treating this staged API as production use.
+// `edition_gate` usa ED-03 (`select_edition`); el resto de la API de
+// descubrimiento sigue sin cablear en el binario, que compila estos módulos
+// aparte de lib.rs.
 #[allow(dead_code)]
 pub mod resolver;
 pub mod songlink;

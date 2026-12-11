@@ -9,6 +9,7 @@
 //! operación       entrada                    efecto
 //! list_clusters   —                          clústeres con motivos y claves
 //! merge_tracks    (origen, destino)          pliega el origen en el destino
+//! merge_identity_groups  grupos confirmados  pliega varios (#779), todo o nada
 //! list_merges     —                          registro con lo movido
 //! undo_blockers   fusión                     qué impide deshacer (o nada)
 //! undo_merge      fusión                     restaura el origen
@@ -16,9 +17,13 @@
 //!
 //! Reglas que fija:
 //!
-//!   * **Solo agrupan claves fuertes.** ISRC canónico o huella acústica no
-//!     vacíos; título y artista nunca. Fusionar exige que origen y destino
-//!     estén en el mismo clúster en el momento de fusionar.
+//!   * **Los clústeres solo agrupan claves fuertes.** ISRC canónico o huella
+//!     acústica no vacíos; título y artista nunca. Fusionar a mano exige que
+//!     origen y destino estén en el mismo clúster en ese momento.
+//!   * **Una fila sin ISRC se empareja por la puerta de identidad** (#779,
+//!     `services::identity_duplicates`). Esos grupos solo se pliegan si
+//!     siguen siendo los que la puerta propone al aplicar, y traspasan además
+//!     escuchas, letras, cola y metadatos (`track_duplicates_identity.rs`).
 //!   * **Fusionar no borra nada que no quede en el registro.** Se mueven
 //!     fuentes, entradas y pertenencias de biblioteca, filas de playlist y la
 //!     descarga. La fila que no puede coexistir con una del destino por una
@@ -36,7 +41,21 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 use sqlx::{FromRow, SqliteConnection, SqlitePool};
 
+use crate::services::identity_duplicates::{find_merge_groups, MergeGroup};
 use crate::services::library_membership::refresh_track_library_added_at;
+
+#[path = "track_duplicates_identity.rs"]
+mod identity;
+
+/// Predicado SQL «la pista `alias` no está plegada en otra»: una fila plegada
+/// se conserva como evidencia y para deshacer, pero ya no es una pista de
+/// ningún álbum, búsqueda ni lote de descarga.
+pub fn not_merged_sql(alias: &str) -> String {
+    format!(
+        "NOT EXISTS (SELECT 1 FROM track_merges tm \
+         WHERE tm.source_track_id = {alias}.id AND tm.status = 'applied')"
+    )
+}
 
 /// Clave fuerte que forma un clúster (vista `track_duplicate_keys`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -203,7 +222,9 @@ const MOVED_TABLES: &[MovedTable] = &[
 fn known_table(name: &str) -> Option<&'static str> {
     MOVED_TABLES
         .iter()
+        .chain(identity::IDENTITY_TABLES)
         .map(|table| table.name)
+        .chain(identity::IDENTITY_WRITTEN_TABLES.iter().copied())
         .chain(std::iter::once("sync_quarantine"))
         .find(|known| *known == name)
 }
@@ -228,23 +249,104 @@ fn json_path(column: &str) -> String {
     )
 }
 
-/// Foto JSON de una fila con todas sus columnas, o `None` si no existe.
+/// Expresión que fotografía todas las columnas de `table`.
+async fn snapshot_expr(
+    conn: &mut SqliteConnection,
+    table: &str,
+) -> Result<String, TrackMergeError> {
+    let pairs = columns(conn, table)
+        .await?
+        .iter()
+        .map(|col| format!("'{}', {}", col.replace('\'', "''"), quote_ident(col)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Ok(format!("json_object({pairs})"))
+}
+
+/// Foto JSON de la fila `rowid` (que es el `id` donde lo hay), o `None`.
 async fn snapshot(
     conn: &mut SqliteConnection,
     table: &str,
     row_id: i64,
 ) -> Result<Option<String>, TrackMergeError> {
-    let cols = columns(conn, table).await?;
-    let pairs = cols
-        .iter()
-        .map(|col| format!("'{}', {}", col.replace('\'', "''"), quote_ident(col)))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let expr = snapshot_expr(conn, table).await?;
     sqlx::query_scalar(&format!(
-        "SELECT json_object({pairs}) FROM {} WHERE id = ?",
+        "SELECT {expr} FROM {} WHERE rowid = ?",
         quote_ident(table)
     ))
     .bind(row_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db_error("track merge snapshot failed"))
+}
+
+async fn require_snapshot(
+    conn: &mut SqliteConnection,
+    table: &str,
+    row_id: i64,
+) -> Result<String, TrackMergeError> {
+    snapshot(conn, table, row_id)
+        .await?
+        .ok_or_else(|| TrackMergeError::Database(format!("{table} {row_id} vanished")))
+}
+
+/// Cómo volver a encontrar, al deshacer, la fila de un ítem: por su `id` y,
+/// en las tablas de clave compuesta o textual, por el contenido de la foto
+/// (su rowid no es estable tras un `VACUUM`). `clause` usa `?1` = `bind`.
+struct Locator {
+    clause: String,
+    bind: String,
+}
+
+async fn locate(
+    conn: &mut SqliteConnection,
+    table: &str,
+    row_id: i64,
+    json: &str,
+) -> Result<Locator, TrackMergeError> {
+    let cols = columns(conn, table).await?;
+    if cols.iter().any(|col| col == "id") {
+        return Ok(Locator {
+            clause: "id = CAST(?1 AS INTEGER)".to_string(),
+            bind: row_id.to_string(),
+        });
+    }
+    let present = parse_object(json)?;
+    let clause = cols
+        .iter()
+        .filter(|col| present.contains_key(col.as_str()))
+        .map(|col| {
+            format!(
+                "{} IS json_extract(?1, {})",
+                quote_ident(col),
+                json_path(col)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    if clause.is_empty() {
+        return Err(TrackMergeError::Database(format!(
+            "{table} {row_id}: empty merge snapshot"
+        )));
+    }
+    Ok(Locator {
+        clause,
+        bind: json.to_string(),
+    })
+}
+
+async fn located_snapshot(
+    conn: &mut SqliteConnection,
+    table: &str,
+    locator: &Locator,
+) -> Result<Option<String>, TrackMergeError> {
+    let expr = snapshot_expr(conn, table).await?;
+    sqlx::query_scalar(&format!(
+        "SELECT {expr} FROM {} WHERE {} LIMIT 1",
+        quote_ident(table),
+        locator.clause
+    ))
+    .bind(&locator.bind)
     .fetch_optional(&mut *conn)
     .await
     .map_err(db_error("track merge snapshot failed"))
@@ -402,32 +504,122 @@ pub async fn merge_tracks(
     })
     .to_string();
 
-    let merge_id: i64 = sqlx::query_scalar(
-        "INSERT INTO track_merges (source_track_id, target_track_id, reason, evidence_json)
-         VALUES (?, ?, ?, ?) RETURNING id",
+    let merge_id = insert_merge(
+        &mut tx,
+        source_track_id,
+        target_track_id,
+        reason_label(&cluster.reasons),
+        &evidence,
     )
-    .bind(source_track_id)
-    .bind(target_track_id)
-    .bind(reason_label(&cluster.reasons))
-    .bind(&evidence)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(db_error("track merge insert failed"))?;
+    .await?;
 
     for table in MOVED_TABLES {
         move_rows(&mut tx, merge_id, table, source_track_id, target_track_id).await?;
     }
-    for track_id in [source_track_id, target_track_id] {
-        refresh_track_library_added_at(&mut *tx, track_id)
-            .await
-            .map_err(db_error("track merge library_added_at refresh failed"))?;
-    }
+    refresh_both(&mut tx, source_track_id, target_track_id).await?;
 
     let merge = load_merge(&mut tx, merge_id).await?;
     tx.commit()
         .await
         .map_err(db_error("track merge commit failed"))?;
     Ok(merge)
+}
+
+/// Aplica grupos que la puerta de identidad propone (#779) en UNA
+/// transacción: se pliegan todas las filas confirmadas o ninguna. Un grupo
+/// que ya no es el propuesto cuando se aplica (el usuario confirmó una vista
+/// vieja) rechaza el lote entero. Devuelve las filas plegadas.
+pub async fn merge_identity_groups(
+    pool: &SqlitePool,
+    groups: &[MergeGroup],
+) -> Result<usize, TrackMergeError> {
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(db_error("track merge transaction failed"))?;
+    let proposed: BTreeMap<i64, BTreeSet<i64>> = find_merge_groups(&mut tx)
+        .await
+        .map_err(db_error("duplicate proposal lookup failed"))?
+        .into_iter()
+        .map(|group| {
+            (
+                group.keep_track_id,
+                group.merge_track_ids.into_iter().collect(),
+            )
+        })
+        .collect();
+
+    let mut folded = BTreeSet::new();
+    for group in groups {
+        let current = proposed.get(&group.keep_track_id);
+        let confirmed = !group.merge_track_ids.is_empty()
+            && group
+                .merge_track_ids
+                .iter()
+                .all(|id| current.is_some_and(|ids| ids.contains(id)) && folded.insert(*id));
+        if !confirmed {
+            return Err(TrackMergeError::Invalid(
+                "the proposed merges changed since the preview; reload and review them again"
+                    .to_string(),
+            ));
+        }
+    }
+
+    for group in groups {
+        let target = group.keep_track_id;
+        for &source in &group.merge_track_ids {
+            let evidence = serde_json::json!({
+                "rule": "identity_gate",
+                "keep_track_id": target,
+                "group_track_ids": group.merge_track_ids,
+            })
+            .to_string();
+            let merge_id = insert_merge(&mut tx, source, target, "identity", &evidence).await?;
+            let items = identity::before_move(&mut tx, merge_id, source, target).await?;
+            for table in MOVED_TABLES.iter().chain(identity::IDENTITY_TABLES) {
+                move_rows(&mut tx, merge_id, table, source, target).await?;
+            }
+            identity::after_move(&mut tx, merge_id, source, target, &items).await?;
+            refresh_both(&mut tx, source, target).await?;
+        }
+    }
+    tx.commit()
+        .await
+        .map_err(db_error("track merge commit failed"))?;
+    Ok(folded.len())
+}
+
+async fn insert_merge(
+    conn: &mut SqliteConnection,
+    source_track_id: i64,
+    target_track_id: i64,
+    reason: &str,
+    evidence: &str,
+) -> Result<i64, TrackMergeError> {
+    sqlx::query_scalar(
+        "INSERT INTO track_merges (source_track_id, target_track_id, reason, evidence_json)
+         VALUES (?, ?, ?, ?) RETURNING id",
+    )
+    .bind(source_track_id)
+    .bind(target_track_id)
+    .bind(reason)
+    .bind(evidence)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(db_error("track merge insert failed"))
+}
+
+async fn refresh_both(
+    conn: &mut SqliteConnection,
+    source_track_id: i64,
+    target_track_id: i64,
+) -> Result<(), TrackMergeError> {
+    for track_id in [source_track_id, target_track_id] {
+        refresh_track_library_added_at(&mut *conn, track_id)
+            .await
+            .map_err(db_error("track merge library_added_at refresh failed"))?;
+    }
+    Ok(())
 }
 
 /// Fila del registro antes de escribirla.
@@ -468,11 +660,14 @@ async fn delete_row(
     table: &str,
     row_id: i64,
 ) -> Result<(), TrackMergeError> {
-    sqlx::query(&format!("DELETE FROM {} WHERE id = ?", quote_ident(table)))
-        .bind(row_id)
-        .execute(&mut *conn)
-        .await
-        .map_err(db_error("track merge row retire failed"))?;
+    sqlx::query(&format!(
+        "DELETE FROM {} WHERE rowid = ?",
+        quote_ident(table)
+    ))
+    .bind(row_id)
+    .execute(&mut *conn)
+    .await
+    .map_err(db_error("track merge row retire failed"))?;
     Ok(())
 }
 
@@ -484,7 +679,7 @@ async fn move_rows(
     target_track_id: i64,
 ) -> Result<(), TrackMergeError> {
     let row_ids: Vec<i64> = sqlx::query_scalar(&format!(
-        "SELECT id FROM {} WHERE track_id = ? ORDER BY id",
+        "SELECT rowid FROM {} WHERE track_id = ? ORDER BY rowid",
         quote_ident(table.name)
     ))
     .bind(source_track_id)
@@ -493,9 +688,7 @@ async fn move_rows(
     .map_err(db_error("track merge row lookup failed"))?;
 
     for row_id in row_ids {
-        let before = snapshot(conn, table.name, row_id).await?.ok_or_else(|| {
-            TrackMergeError::Database(format!("{} {row_id} vanished", table.name))
-        })?;
+        let before = require_snapshot(conn, table.name, row_id).await?;
         let conflict_row_id: Option<i64> = match table.conflict_sql {
             Some(sql) => sqlx::query_scalar(sql)
                 .bind(row_id)
@@ -509,7 +702,7 @@ async fn move_rows(
         match (conflict_row_id, table.on_conflict) {
             (None, _) => {
                 sqlx::query(&format!(
-                    "UPDATE {} SET track_id = ? WHERE id = ?",
+                    "UPDATE {} SET track_id = ? WHERE rowid = ?",
                     quote_ident(table.name)
                 ))
                 .bind(target_track_id)
@@ -517,9 +710,7 @@ async fn move_rows(
                 .execute(&mut *conn)
                 .await
                 .map_err(db_error("track merge row move failed"))?;
-                let after = snapshot(conn, table.name, row_id).await?.ok_or_else(|| {
-                    TrackMergeError::Database(format!("{} {row_id} vanished", table.name))
-                })?;
+                let after = require_snapshot(conn, table.name, row_id).await?;
                 record_item(
                     conn,
                     merge_id,
@@ -553,24 +744,37 @@ async fn move_rows(
                 if table.name == "library_memberships" {
                     absorb_quarantine(conn, merge_id, row_id, conflict).await?;
                 }
-                record_item(
-                    conn,
-                    merge_id,
-                    NewItem {
-                        table_name: table.name,
-                        row_id,
-                        action: "absorbed",
-                        before_json: &before,
-                        after_json: None,
-                        conflict_row_id: Some(conflict),
-                    },
-                )
-                .await?;
-                delete_row(conn, table.name, row_id).await?;
+                absorb_row(conn, merge_id, table.name, row_id, conflict).await?;
             }
         }
     }
     Ok(())
+}
+
+/// Retira una fila que no puede coexistir con `conflict_row_id`, con su foto
+/// entera en el registro.
+async fn absorb_row(
+    conn: &mut SqliteConnection,
+    merge_id: i64,
+    table: &str,
+    row_id: i64,
+    conflict_row_id: i64,
+) -> Result<(), TrackMergeError> {
+    let before = require_snapshot(conn, table, row_id).await?;
+    record_item(
+        conn,
+        merge_id,
+        NewItem {
+            table_name: table,
+            row_id,
+            action: "absorbed",
+            before_json: &before,
+            after_json: None,
+            conflict_row_id: Some(conflict_row_id),
+        },
+    )
+    .await?;
+    delete_row(conn, table, row_id).await
 }
 
 /// Retirar una pertenencia borraría en cascada su cuarentena: se retira
@@ -588,25 +792,14 @@ async fn absorb_quarantine(
             .await
             .map_err(db_error("track merge quarantine lookup failed"))?;
     for quarantine_id in quarantine_ids {
-        let before = snapshot(conn, "sync_quarantine", quarantine_id)
-            .await?
-            .ok_or_else(|| {
-                TrackMergeError::Database(format!("sync_quarantine {quarantine_id} vanished"))
-            })?;
-        record_item(
+        absorb_row(
             conn,
             merge_id,
-            NewItem {
-                table_name: "sync_quarantine",
-                row_id: quarantine_id,
-                action: "absorbed",
-                before_json: &before,
-                after_json: None,
-                conflict_row_id: Some(target_membership_id),
-            },
+            "sync_quarantine",
+            quarantine_id,
+            target_membership_id,
         )
         .await?;
-        delete_row(conn, "sync_quarantine", quarantine_id).await?;
     }
     Ok(())
 }
@@ -698,13 +891,19 @@ async fn blockers(
         let table = known_table(&item.table_name).ok_or_else(|| {
             TrackMergeError::Database(format!("unknown merge item table {}", item.table_name))
         })?;
-        let current = snapshot(conn, table, item.row_id).await?;
+        if item.action == "kept" {
+            continue;
+        }
+        // Lo retirado se busca como era; lo demás, como lo dejó la fusión.
+        let json = item.after_json.as_deref().unwrap_or(&item.before_json);
+        let locator = locate(conn, table, item.row_id, json).await?;
+        let current = located_snapshot(conn, table, &locator).await?;
         match (item.action.as_str(), current, item.after_json.as_deref()) {
-            ("moved", None, _) => blockers.push(format!(
-                "{table} {} moved to the target no longer exists",
+            ("moved" | "updated", None, _) => blockers.push(format!(
+                "{table} {} changed by the merge no longer exists as it was left",
                 item.row_id
             )),
-            ("moved", Some(current), Some(after)) => {
+            ("moved" | "updated" | "inserted", Some(current), Some(after)) => {
                 if !matches_snapshot(&current, after)? {
                     blockers.push(format!("{table} {} changed after the merge", item.row_id));
                 }
@@ -739,7 +938,11 @@ pub async fn undo_merge(pool: &SqlitePool, merge_id: i64) -> Result<TrackMerge, 
         })?;
         let outcome = match item.action.as_str() {
             "moved" => restore_moved(&mut tx, table, item, merge.source_track_id).await,
-            "absorbed" => reinsert(&mut tx, table, item).await,
+            "updated" => restore_updated(&mut tx, table, item).await,
+            "inserted" => delete_inserted(&mut tx, table, item).await,
+            "absorbed" => reinsert(&mut tx, table, item)
+                .await
+                .map_err(db_error("track merge reinsert failed")),
             _ => Ok(()),
         };
         if let Err(e) = outcome {
@@ -772,14 +975,20 @@ pub async fn undo_merge(pool: &SqlitePool, merge_id: i64) -> Result<TrackMerge, 
 }
 
 /// Devuelve la fila al origen y después repone el resto de columnas de su
-/// foto previa. En dos pasos: el segundo no nombra `track_id`, así que un
-/// trigger `AFTER UPDATE OF track_id` no vuelve a escribir encima.
+/// foto previa. Con `id`, en dos pasos: el segundo no nombra `track_id`, así
+/// que un trigger `AFTER UPDATE OF track_id` no vuelve a escribir encima.
+/// Sin `id`, la fila se encuentra por su contenido y se repone de una vez.
 async fn restore_moved(
     conn: &mut SqliteConnection,
     table: &str,
     item: &TrackMergeItem,
     source_track_id: i64,
-) -> Result<(), sqlx::Error> {
+) -> Result<(), TrackMergeError> {
+    if !columns(conn, table).await?.iter().any(|col| col == "id") {
+        let after = item.after_json.as_deref().unwrap_or(&item.before_json);
+        let locator = locate(conn, table, item.row_id, after).await?;
+        return write_columns(conn, table, &locator, &item.before_json, &["id"]).await;
+    }
     sqlx::query(&format!(
         "UPDATE {} SET track_id = ? WHERE id = ?",
         quote_ident(table)
@@ -787,15 +996,66 @@ async fn restore_moved(
     .bind(source_track_id)
     .bind(item.row_id)
     .execute(&mut *conn)
-    .await?;
+    .await
+    .map_err(db_error("track merge row restore failed"))?;
+    let locator = locate(conn, table, item.row_id, &item.before_json).await?;
+    write_columns(
+        conn,
+        table,
+        &locator,
+        &item.before_json,
+        &["id", "track_id"],
+    )
+    .await
+}
 
-    let cols = restorable_columns(conn, table, &item.before_json).await?;
-    let assignments = cols
+/// Repone las columnas que la fusión cambió en una fila que no se movió.
+async fn restore_updated(
+    conn: &mut SqliteConnection,
+    table: &str,
+    item: &TrackMergeItem,
+) -> Result<(), TrackMergeError> {
+    let after = item.after_json.as_deref().unwrap_or(&item.before_json);
+    let locator = locate(conn, table, item.row_id, after).await?;
+    write_columns(conn, table, &locator, &item.before_json, &["id"]).await
+}
+
+/// Retira una fila que la fusión creó. Si ya no está, no hay nada que hacer.
+async fn delete_inserted(
+    conn: &mut SqliteConnection,
+    table: &str,
+    item: &TrackMergeItem,
+) -> Result<(), TrackMergeError> {
+    let after = item.after_json.as_deref().unwrap_or(&item.before_json);
+    let locator = locate(conn, table, item.row_id, after).await?;
+    sqlx::query(&format!(
+        "DELETE FROM {} WHERE {}",
+        quote_ident(table),
+        locator.clause
+    ))
+    .bind(&locator.bind)
+    .execute(&mut *conn)
+    .await
+    .map_err(db_error("track merge row delete failed"))?;
+    Ok(())
+}
+
+/// Escribe en la fila localizada las columnas de `json`, salvo `skip`.
+async fn write_columns(
+    conn: &mut SqliteConnection,
+    table: &str,
+    locator: &Locator,
+    json: &str,
+    skip: &[&str],
+) -> Result<(), TrackMergeError> {
+    let assignments = restorable_columns(conn, table, json)
+        .await
+        .map_err(db_error("track merge column lookup failed"))?
         .iter()
-        .filter(|col| col.as_str() != "id" && col.as_str() != "track_id")
+        .filter(|col| !skip.contains(&col.as_str()))
         .map(|col| {
             format!(
-                "{} = json_extract(?1, {})",
+                "{} = json_extract(?2, {})",
                 quote_ident(col),
                 json_path(col)
             )
@@ -805,14 +1065,16 @@ async fn restore_moved(
         return Ok(());
     }
     sqlx::query(&format!(
-        "UPDATE {} SET {} WHERE id = ?2",
+        "UPDATE {} SET {} WHERE {}",
         quote_ident(table),
-        assignments.join(", ")
+        assignments.join(", "),
+        locator.clause
     ))
-    .bind(&item.before_json)
-    .bind(item.row_id)
+    .bind(&locator.bind)
+    .bind(json)
     .execute(&mut *conn)
-    .await?;
+    .await
+    .map_err(db_error("track merge row restore failed"))?;
     Ok(())
 }
 

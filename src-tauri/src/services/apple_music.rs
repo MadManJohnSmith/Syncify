@@ -407,10 +407,10 @@ impl AppleMusicClient {
     ) -> Result<reqwest::Response, String> {
         let url = self.absolute_url(path_or_url);
 
-        let max_retries = 3;
+        let max_attempts = crate::services::network_settings::max_attempts(3);
         let mut last_error = String::new();
 
-        for attempt in 0..max_retries {
+        for attempt in 0..max_attempts {
             crate::services::rate_limiter::GLOBAL_RATE_LIMITER
                 .acquire("apple_music")
                 .await;
@@ -465,15 +465,18 @@ impl AppleMusicClient {
                 }
             }
 
-            if attempt < max_retries - 1 {
+            if attempt + 1 < max_attempts {
                 let delay = 500 * (1 << attempt);
-                tokio::time::sleep(tokio::time::Duration::from_millis(delay)).await;
+                tokio::time::sleep(crate::services::network_settings::delay(
+                    tokio::time::Duration::from_millis(delay),
+                ))
+                .await;
             }
         }
 
         Err(format!(
-            "Apple Music request failed after {} retries: {}",
-            max_retries, last_error
+            "Apple Music request failed after {} attempts: {}",
+            max_attempts, last_error
         ))
     }
 

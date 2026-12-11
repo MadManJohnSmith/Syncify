@@ -1,7 +1,7 @@
 <template>
   <div class="space-y-8 animate-in fade-in duration-300">
     <p class="text-sm text-text-secondary">
-      The theme applies immediately and is saved for future sessions (without using “Save Changes”).
+      The theme applies immediately and is saved for future sessions.
     </p>
 
     <!-- Standard system themes (G-02: default Ink) -->

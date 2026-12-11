@@ -116,6 +116,7 @@ pub async fn search_library(
             WHERE (
                 t.title LIKE ? OR t.display_title LIKE ? OR art.name LIKE ? OR al.title LIKE ? OR t.isrc LIKE ?
             )
+            AND NOT EXISTS (SELECT 1 FROM track_merges tm WHERE tm.source_track_id = t.id AND tm.status = 'applied')
             AND (? = 'all' OR LOWER(s.name) = LOWER(?))
             AND (? = 0 OR t.is_favorite = 1 OR t.favorite_at IS NOT NULL)
             AND (
@@ -179,6 +180,7 @@ pub async fn search_library(
             WHERE (
                 t.title LIKE ? OR t.display_title LIKE ? OR art.name LIKE ? OR al.title LIKE ? OR t.isrc LIKE ?
             )
+            AND NOT EXISTS (SELECT 1 FROM track_merges tm WHERE tm.source_track_id = t.id AND tm.status = 'applied')
             AND (? = 'all' OR LOWER(s.name) = LOWER(?))
             AND (? = 0 OR t.is_favorite = 1 OR t.favorite_at IS NOT NULL)
             AND (

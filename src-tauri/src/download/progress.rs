@@ -315,7 +315,18 @@ pub struct DownloadResult {
     pub release_date: Option<String>,
     pub track_number: i32,
     pub disc_number: i32,
+    /// ISRC for tagging; it may come from the request or the catalogue.
     pub isrc: Option<String>,
+    /// ISRC the provider API reported for the delivered item (#664). `None`
+    /// means unknown: the delivery gate never takes the request's own value as
+    /// proof of what was delivered.
+    #[serde(default)]
+    pub item_isrc: Option<String>,
+    /// Release of the delivered item according to the provider API.
+    #[serde(default)]
+    pub item_release_id: Option<String>,
+    #[serde(default)]
+    pub item_release_kind: crate::download::resolver::ReleaseKind,
     pub service: String,
     #[serde(default)]
     pub origin_service: Option<String>,
@@ -968,6 +979,9 @@ impl Default for DownloadResult {
             track_number: 1,
             disc_number: 1,
             isrc: None,
+            item_isrc: None,
+            item_release_id: None,
+            item_release_kind: Default::default(),
             service: String::new(),
             origin_service: None,
             origin_service_track_id: None,

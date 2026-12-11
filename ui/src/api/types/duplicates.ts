@@ -2,8 +2,9 @@
  * Tipos de la vista de duplicados (107b, issue #447).
  *
  * Espejo de `src-tauri/src/commands/track_duplicates.rs`. La agrupación NO
- * vive aquí: el backend devuelve los clústeres de las vistas de 0131 y la UI
- * solo pinta motivos, pistas, diff, fuentes, cuentas y calidad.
+ * vive aquí: el backend devuelve los clústeres de las vistas de 0131 y las
+ * fusiones propuestas por la puerta de identidad; la UI solo pinta motivos,
+ * pistas, diff, fuentes, cuentas y calidad.
  */
 
 export type DuplicateReason = 'isrc' | 'fingerprint';
@@ -64,6 +65,17 @@ export interface DuplicateCluster {
     tracks: DuplicateTrack[];
 }
 
+/** Filas de una misma grabación (#779): la que queda y las que se pliegan. */
+export interface MergeProposal {
+    keep: DuplicateTrack;
+    merge: DuplicateTrack[];
+}
+
+export interface MergeGroup {
+    keepTrackId: number;
+    mergeTrackIds: number[];
+}
+
 export interface DuplicateFieldDiff {
     field: string;
     label: string;
@@ -72,7 +84,7 @@ export interface DuplicateFieldDiff {
     differs: boolean;
 }
 
-export type TrackMergeItemAction = 'moved' | 'absorbed' | 'kept';
+export type TrackMergeItemAction = 'moved' | 'absorbed' | 'kept' | 'updated' | 'inserted';
 
 export interface TrackMergeItem {
     id: number;

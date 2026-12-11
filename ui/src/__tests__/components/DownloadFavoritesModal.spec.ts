@@ -8,6 +8,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import DownloadFavoritesModal from '@/components/DownloadFavoritesModal.vue';
+import QualitySplitButton from '@/components/QualitySplitButton.vue';
+import { useToast } from '@/composables/useToast';
 import { mockInvoke, resetMocks } from '../setup';
 
 function estimateFixture(total: number) {
@@ -126,5 +128,97 @@ describe('DownloadFavoritesModal — job creator (D08, #120)', () => {
 
         expect(wrapper.text()).toContain('Database connection failed');
         expect(wrapper.emitted('update:modelValue')).toBeUndefined();
+    });
+});
+
+describe('DownloadFavoritesModal — calidad y doble envío (#766, #767)', () => {
+    beforeEach(() => {
+        resetMocks();
+        vi.clearAllMocks();
+    });
+
+    async function openAndSubmit(options: { ceiling?: string; initialQuality?: 'hires' | 'lossless' | 'high'; enqueueError?: string } = {}) {
+        const calls: { cmd: string; args: any }[] = [];
+        mockInvoke((cmd, args) => {
+            calls.push({ cmd, args });
+            if (cmd === 'get_global_max_quality') return options.ceiling ?? 'any';
+            if (cmd === 'estimate_download_job') return estimateFixture(3);
+            if (cmd === 'enqueue_downloads') {
+                if (options.enqueueError) throw new Error(options.enqueueError);
+                return { jobId: 1 };
+            }
+            return null;
+        });
+        const wrapper = mount(DownloadFavoritesModal, {
+            props: { modelValue: true, initialQuality: options.initialQuality },
+        });
+        await flushPromises();
+        await wrapper.find('[data-testid="job-submit"]').trigger('click');
+        await flushPromises();
+        const request = calls.find(c => c.cmd === 'enqueue_downloads')?.args.request.request;
+        return { wrapper, request };
+    }
+
+    it('«Default» no envía calidad: manda lo que digan los Ajustes', async () => {
+        const { request } = await openAndSubmit();
+        expect(request).toBeDefined();
+        expect(request.qualityPreference).toBeUndefined();
+    });
+
+    it('llega con la calidad elegida en la flecha del botón', async () => {
+        const { request } = await openAndSubmit({ initialQuality: 'high' });
+        expect(request.qualityPreference).toBe('high');
+    });
+
+    it('por encima del tope de Ajustes no se puede elegir', async () => {
+        const { wrapper, request } = await openAndSubmit({ ceiling: 'lossless', initialQuality: 'hires' });
+        expect(wrapper.find('[data-testid="job-quality-hires"]').attributes('disabled')).toBeDefined();
+        expect(wrapper.find('[data-testid="job-quality-high"]').attributes('disabled')).toBeUndefined();
+        expect(request.qualityPreference).toBeUndefined();
+    });
+
+    it('si todo está ya en cola avisa en vez de fallar', async () => {
+        const before = new Set(useToast().toasts.value.map(t => t.id));
+        await openAndSubmit({ enqueueError: 'AlreadyQueued: all 3 requested tracks are already queued or downloading' });
+        const toasts = useToast().toasts.value.filter(t => !before.has(t.id));
+        expect(toasts.some(t => t.type === 'info' && t.title === 'Already in the queue')).toBe(true);
+        expect(toasts.some(t => t.type === 'error')).toBe(false);
+    });
+});
+
+describe('QualitySplitButton (#767)', () => {
+    beforeEach(() => {
+        resetMocks();
+        vi.clearAllMocks();
+    });
+
+    it('un clic usa los Ajustes; la flecha ofrece solo lo que cabe bajo el tope', async () => {
+        mockInvoke((cmd) => (cmd === 'get_global_max_quality' ? 'lossless' : null));
+        const wrapper = mount(QualitySplitButton, {
+            props: { testid: 'dl' },
+            slots: { default: 'Download' },
+            attachTo: document.body,
+        });
+
+        await wrapper.find('[data-testid="dl"]').trigger('click');
+        expect(wrapper.emitted('choose')).toEqual([[undefined]]);
+
+        await wrapper.find('[data-testid="dl-quality"]').trigger('click');
+        await flushPromises();
+        const hires = wrapper.find('[data-testid="quality-option-hires"]');
+        expect(hires.attributes('disabled')).toBeDefined();
+        expect(hires.text()).toContain('Above your Settings limit (CD)');
+
+        await wrapper.find('[data-testid="quality-option-high"]').trigger('click');
+        expect(wrapper.emitted('choose')?.[1]).toEqual(['high']);
+        expect(wrapper.find('[data-testid="quality-menu"]').exists()).toBe(false);
+
+        // Escape cierra sin elegir.
+        await wrapper.find('[data-testid="dl-quality"]').trigger('click');
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+        await flushPromises();
+        expect(wrapper.find('[data-testid="quality-menu"]').exists()).toBe(false);
+        expect(wrapper.emitted('choose')).toHaveLength(2);
+        wrapper.unmount();
     });
 });

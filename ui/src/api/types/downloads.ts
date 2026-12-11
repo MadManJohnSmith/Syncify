@@ -55,6 +55,12 @@ export interface QueueItem {
     file_format?: string | null;
     bit_depth?: number | null;
     sample_rate?: number | null;
+    /** #766: clase estable del fallo; ver `utils/downloadFailure.ts`. */
+    failure_class?: string | null;
+    job_id?: number | null;
+    /** Reintento automático programado. */
+    next_attempt_at?: string | null;
+    album?: string | null;
 }
 
 export interface QueueStats {
@@ -76,6 +82,8 @@ export interface QueueStats {
     lrc_count?: number;
     cover_count?: number;
     booklet_count?: number;
+    /** Filas `failed` por `failure_class` (`unknown` las no clasificadas). */
+    failure_classes?: Record<string, number>;
 }
 
 // ==============================================

@@ -110,6 +110,20 @@ impl TidalAlbum {
                 .unwrap_or(false)
     }
 
+    /// Artista que firma el release; «Various Artists» si cualquiera lo es.
+    pub fn release_artist(&self) -> Option<String> {
+        let all = || {
+            self.artist
+                .iter()
+                .chain(self.artists.iter().flatten())
+                .map(|a| a.name.as_str())
+        };
+        all()
+            .find(|name| syncify_core_domain::metadata::is_various_artists_variant(name))
+            .or_else(|| all().next())
+            .map(str::to_string)
+    }
+
     /// Return the high-resolution cover URL (standard 1280x1280 high-res)
     pub fn cover_url(&self) -> Option<String> {
         self.cover_url_with_dimensions(1280, 1280)
@@ -445,6 +459,14 @@ pub struct TidalSearchResult {
     pub hires: bool,
     #[serde(default)]
     pub version: Option<String>,
+    #[serde(default)]
+    pub album_id: Option<i64>,
+    /// `album.type` y artista del álbum, si la respuesta los trae (#664). La
+    /// búsqueda de pistas suele omitirlos: `get_album` los completa.
+    #[serde(default)]
+    pub release_type: Option<String>,
+    #[serde(default)]
+    pub release_artist: Option<String>,
 }
 
 /// Detailed report for single playlist scoped import (S164)
@@ -587,21 +609,24 @@ impl TidalClient {
         F: Fn() -> Fut,
         Fut: std::future::Future<Output = Result<T, String>>,
     {
-        const MAX_ATTEMPTS: u32 = 2;
-        for attempt in 1..=MAX_ATTEMPTS {
+        let max_attempts = crate::services::network_settings::max_attempts(2);
+        for attempt in 1..=max_attempts {
             match fetch().await {
                 Ok(page) => return Ok(page),
                 Err(e) => {
                     if !crate::services::http_retry::is_transient_error_message(&e)
-                        || attempt >= MAX_ATTEMPTS
+                        || attempt >= max_attempts
                     {
                         return Err(e);
                     }
                     tracing::warn!(
                         "[S187] Tidal {} page at offset {} failed (attempt {}/{}), retrying after backoff: {}",
-                        flow, offset, attempt, MAX_ATTEMPTS, e
+                        flow, offset, attempt, max_attempts, e
                     );
-                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                    tokio::time::sleep(crate::services::network_settings::delay(
+                        std::time::Duration::from_millis(500),
+                    ))
+                    .await;
                 }
             }
         }
@@ -728,7 +753,7 @@ impl TidalClient {
         url: &str,
         query: &[(&str, &str)],
     ) -> Result<reqwest::Response, String> {
-        const MAX_ATTEMPTS: u32 = 3;
+        let max_attempts = crate::services::network_settings::max_attempts(3);
         let mut attempt = 0u32;
         loop {
             let response = self
@@ -741,17 +766,19 @@ impl TidalClient {
                 .map_err(|e| format!("Request failed: {}", e))?;
 
             let status = response.status();
-            if status == reqwest::StatusCode::TOO_MANY_REQUESTS && attempt + 1 < MAX_ATTEMPTS {
+            if status == reqwest::StatusCode::TOO_MANY_REQUESTS && attempt + 1 < max_attempts {
                 attempt += 1;
-                let delay = crate::services::rate_limiter::retry_after_delay(
-                    response.headers(),
-                    std::time::Duration::from_millis(500),
+                let delay = crate::services::network_settings::rate_limit_delay(
+                    crate::services::rate_limiter::retry_after_delay(
+                        response.headers(),
+                        std::time::Duration::from_millis(500),
+                    ),
                 );
                 tracing::warn!(
                     "[S187][tidal] {} rate limited (attempt {}/{}), retrying in {:?}",
                     flow,
                     attempt,
-                    MAX_ATTEMPTS,
+                    max_attempts,
                     delay
                 );
                 tokio::time::sleep(delay).await;
@@ -1161,6 +1188,28 @@ impl TidalClient {
             .json::<TidalTrack>()
             .await
             .map_err(|e| format!("Failed to parse track: {}", e))
+    }
+
+    /// El release completo: la búsqueda de pistas no dice si es recopilación.
+    pub async fn get_album(&self, album_id: i64) -> Result<TidalAlbum, String> {
+        let url = format!("{}/albums/{}", self.base_url, album_id);
+        let response = self
+            .client
+            .get(&url)
+            .bearer_auth(&self.access_token)
+            .query(&[("countryCode", self.country_code.as_str())])
+            .send()
+            .await
+            .map_err(|e| format!("Request failed: {}", e))?;
+        if !response.status().is_success() {
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            return Err(Self::handle_api_error(status, &body, &url));
+        }
+        response
+            .json::<TidalAlbum>()
+            .await
+            .map_err(|e| format!("Failed to parse album: {}", e))
     }
 
     /// Get tracks in an album (paginated)
@@ -2821,7 +2870,13 @@ impl TidalClient {
             .into_iter()
             .map(|track| {
                 let hires = track.is_hires_lossless();
+                let release_type = track.album.as_ref().and_then(|a| a.album_type.clone());
+                let release_artist = track.album.as_ref().and_then(TidalAlbum::release_artist);
+                let album_id = track.album.as_ref().map(|a| a.tidal_id);
                 TidalSearchResult {
+                    album_id,
+                    release_type,
+                    release_artist,
                     track_id: track.id.to_string(),
                     title: track.title.clone(),
                     version: track.version.clone(),
@@ -2874,10 +2929,10 @@ impl TidalClient {
         let user_id = self.user_id.as_ref().ok_or("User ID not set")?;
 
         let url = format!("{}/users/{}/favorites/tracks", self.base_url, user_id);
-        let max_retries = 3;
+        let max_attempts = crate::services::network_settings::max_attempts(3);
         let mut last_error = String::new();
 
-        for attempt in 0..max_retries {
+        for attempt in 0..max_attempts {
             let response = self
                 .client
                 .post(&url)
@@ -2924,15 +2979,18 @@ impl TidalClient {
             }
 
             // Exponential backoff: 500ms, 1s, 2s
-            if attempt < max_retries - 1 {
+            if attempt + 1 < max_attempts {
                 let delay = 500 * (1 << attempt);
-                tokio::time::sleep(tokio::time::Duration::from_millis(delay)).await;
+                tokio::time::sleep(crate::services::network_settings::delay(
+                    tokio::time::Duration::from_millis(delay),
+                ))
+                .await;
             }
         }
 
         Err(format!(
-            "Add to favorites failed after {} retries: {}",
-            max_retries, last_error
+            "Add to favorites failed after {} attempts: {}",
+            max_attempts, last_error
         ))
     }
 

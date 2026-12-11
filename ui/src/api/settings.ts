@@ -5,6 +5,7 @@
  */
 
 import { invokeCommand } from './tauri';
+import { trackSave } from './saveStatus';
 import { asArray, asNumber, asRecord } from './normalize';
 import type {
     AppSettings,
@@ -67,14 +68,14 @@ export async function getSettingsByKeys(keys: string[]): Promise<Record<string, 
  * Save a single setting
  */
 export async function saveSetting(key: string, value: string): Promise<void> {
-    return invokeCommand<void>('save_setting', { key, value });
+    return trackSave(invokeCommand<void>('save_setting', { key, value }));
 }
 
 /**
  * Save multiple settings via batch transaction
  */
 export async function saveSettingsBatch(settings: Record<string, string>): Promise<void> {
-    return invokeCommand<void>('save_settings_batch', { settings });
+    return trackSave(invokeCommand<void>('save_settings_batch', { settings }));
 }
 
 // ==============================================
@@ -138,10 +139,10 @@ export async function updateServicePreference(
     serviceName: string,
     autoImportEnabled: boolean
 ): Promise<ServicePreference> {
-    return invokeCommand<ServicePreference>('update_service_preference', {
+    return trackSave(invokeCommand<ServicePreference>('update_service_preference', {
         serviceName,
         autoImportEnabled,
-    });
+    }));
 }
 
 /**
@@ -150,9 +151,9 @@ export async function updateServicePreference(
 export async function reorderServicePriorities(
     serviceNames: string[]
 ): Promise<ServicePreference[]> {
-    return invokeCommand<ServicePreference[]>('reorder_service_priorities', {
+    return trackSave(invokeCommand<ServicePreference[]>('reorder_service_priorities', {
         serviceNames,
-    });
+    }));
 }
 
 /**
@@ -166,7 +167,7 @@ export async function getSyncSettings(): Promise<SyncSettings> {
  * Update global sync settings
  */
 export async function updateSyncSettings(settings: SyncSettings): Promise<SyncSettings> {
-    return invokeCommand<SyncSettings>('update_sync_settings', { settings });
+    return trackSave(invokeCommand<SyncSettings>('update_sync_settings', { settings }));
 }
 
 /**
@@ -186,12 +187,12 @@ export async function updateServiceSyncSettings(
     syncPlaylists: boolean,
     syncAlbums: boolean
 ): Promise<ServiceSyncSettings> {
-    return invokeCommand<ServiceSyncSettings>('update_service_sync_settings', {
+    return trackSave(invokeCommand<ServiceSyncSettings>('update_service_sync_settings', {
         serviceName,
         syncFavorites,
         syncPlaylists,
         syncAlbums,
-    });
+    }));
 }
 
 // ==============================================
@@ -221,10 +222,10 @@ export async function setServicePreferredAccount(
     serviceName: string,
     accountId: number | null
 ): Promise<ServicePreferredAccount | null> {
-    return invokeCommand<ServicePreferredAccount | null>('set_service_preferred_account', {
+    return trackSave(invokeCommand<ServicePreferredAccount | null>('set_service_preferred_account', {
         serviceName,
         accountId,
-    });
+    }));
 }
 
 /**
@@ -289,13 +290,13 @@ export async function updateQualityPreference(
     fallbackQuality: string,
     fallbackFormat: string
 ): Promise<QualityPreference> {
-    return invokeCommand<QualityPreference>('update_quality_preference', {
+    return trackSave(invokeCommand<QualityPreference>('update_quality_preference', {
         serviceName,
         maxQuality,
         preferredFormat,
         fallbackQuality,
         fallbackFormat,
-    });
+    }));
 }
 
 /**
@@ -309,7 +310,7 @@ export async function getFolderSettings(): Promise<FolderSettings> {
  * Update folder settings
  */
 export async function updateFolderSettings(settings: FolderSettings): Promise<FolderSettings> {
-    return invokeCommand<FolderSettings>('update_folder_settings', { settings });
+    return trackSave(invokeCommand<FolderSettings>('update_folder_settings', { settings }));
 }
 
 /**
@@ -332,7 +333,7 @@ export async function getAudioProcessingSettings(): Promise<AudioProcessingSetti
 export async function updateAudioProcessingSettings(
     settings: AudioProcessingSettings
 ): Promise<AudioProcessingSettings> {
-    return invokeCommand<AudioProcessingSettings>('update_audio_processing_settings', { settings });
+    return trackSave(invokeCommand<AudioProcessingSettings>('update_audio_processing_settings', { settings }));
 }
 
 // ==============================================
@@ -368,9 +369,9 @@ export async function getCrossfadeSettings(): Promise<CrossfadeSettings> {
  */
 export async function setCrossfadeSettings(seconds: number): Promise<CrossfadeSettings> {
     const clamped = clampCrossfadeSeconds(seconds);
-    const raw = await invokeCommand<CrossfadeSettings | null>('set_crossfade_settings', {
+    const raw = await trackSave(invokeCommand<CrossfadeSettings | null>('set_crossfade_settings', {
         seconds: clamped,
-    });
+    }));
     const persisted = typeof raw?.seconds === 'number' ? raw.seconds : clamped;
     return { seconds: clampCrossfadeSeconds(persisted) };
 }
@@ -433,9 +434,9 @@ export async function setPlaybackGainSettings(
     settings: PlaybackGainSettings,
 ): Promise<PlaybackGainSettings> {
     const payload = normalizePlaybackGainSettings(settings);
-    const raw = await invokeCommand<PlaybackGainSettings | null>('set_playback_gain_settings', {
+    const raw = await trackSave(invokeCommand<PlaybackGainSettings | null>('set_playback_gain_settings', {
         settings: payload,
-    });
+    }));
     return normalizePlaybackGainSettings(raw ?? payload);
 }
 
@@ -537,9 +538,9 @@ export async function getPlayerEqSettings(): Promise<PlayerEqSettings> {
  */
 export async function setPlayerEqSettings(settings: PlayerEqSettings): Promise<PlayerEqSettings> {
     const payload = normalizePlayerEqSettings(settings);
-    const raw = await invokeCommand<PlayerEqSettings | null>('set_player_eq_settings', {
+    const raw = await trackSave(invokeCommand<PlayerEqSettings | null>('set_player_eq_settings', {
         settings: payload,
-    });
+    }));
     return normalizePlayerEqSettings(raw ?? payload);
 }
 
@@ -692,7 +693,7 @@ export async function validateDirectoryPath(path: string): Promise<PathValidatio
  * Set max concurrent downloads on active worker
  */
 export async function setMaxConcurrentDownloads(max: number): Promise<void> {
-    return invokeCommand<void>('set_max_concurrent_downloads', { max });
+    return trackSave(invokeCommand<void>('set_max_concurrent_downloads', { max }));
 }
 
 /**
@@ -718,7 +719,7 @@ export function normalizeFallbackAction(raw: unknown): WorkerFallbackAction {
 export async function updateFallbackAction(fallbackAction: string): Promise<FolderSettings> {
     const normalized = normalizeFallbackAction(fallbackAction);
     try {
-        return await invokeCommand<FolderSettings>('update_fallback_action', { fallbackAction: normalized });
+        return await trackSave(invokeCommand<FolderSettings>('update_fallback_action', { fallbackAction: normalized }));
     } catch {
         const folder = await getFolderSettings();
         folder.fallback_action = normalized;
@@ -875,11 +876,11 @@ export async function updateLyricsProvider(
     enabled: boolean,
     priority: number
 ): Promise<LyricsProviderSetting> {
-    return invokeCommand<LyricsProviderSetting>('update_lyrics_provider', {
+    return trackSave(invokeCommand<LyricsProviderSetting>('update_lyrics_provider', {
         providerId,
         enabled,
         priority,
-    });
+    }));
 }
 
 /**
@@ -888,9 +889,9 @@ export async function updateLyricsProvider(
 export async function reorderLyricsProviders(
     providerIds: string[]
 ): Promise<LyricsProviderSetting[]> {
-    return invokeCommand<LyricsProviderSetting[]>('reorder_lyrics_providers', {
+    return trackSave(invokeCommand<LyricsProviderSetting[]>('reorder_lyrics_providers', {
         providerIds,
-    });
+    }));
 }
 
 /**
@@ -904,7 +905,7 @@ export async function getLyricsConfig(): Promise<LyricsConfig> {
  * Update lyrics configuration
  */
 export async function updateLyricsConfig(config: LyricsConfig): Promise<LyricsConfig> {
-    return invokeCommand<LyricsConfig>('update_lyrics_config', { config });
+    return trackSave(invokeCommand<LyricsConfig>('update_lyrics_config', { config }));
 }
 
 /**
@@ -1011,7 +1012,7 @@ export async function getAdvancedSettings(): Promise<AdvancedSettings> {
  * Update advanced application settings
  */
 export async function updateAdvancedSettings(settings: AdvancedSettings): Promise<AdvancedSettings> {
-    return invokeCommand<AdvancedSettings>('update_advanced_settings', { settings });
+    return trackSave(invokeCommand<AdvancedSettings>('update_advanced_settings', { settings }));
 }
 
 /**
@@ -1052,7 +1053,7 @@ export async function getMetadataPreferences(): Promise<MetadataPreferences> {
 export async function updateMetadataPreferences(
     settings: MetadataPreferences
 ): Promise<MetadataPreferences> {
-    return invokeCommand<MetadataPreferences>('update_metadata_preferences', { settings });
+    return trackSave(invokeCommand<MetadataPreferences>('update_metadata_preferences', { settings }));
 }
 
 // ==============================================
@@ -1070,7 +1071,7 @@ export async function getLastfmApiKeyStatus(): Promise<LastfmKeyStatus> {
 }
 
 export async function setLastfmApiKey(apiKey: string): Promise<void> {
-    return invokeCommand<void>('set_lastfm_api_key', { apiKey });
+    return trackSave(invokeCommand<void>('set_lastfm_api_key', { apiKey }));
 }
 
 // ==============================================
@@ -1128,7 +1129,7 @@ export async function setGlobalMaxQuality(value: GlobalMaxQuality): Promise<void
         throw new Error(`Invalid global_max_quality '${value}': expected one of ${GLOBAL_MAX_QUALITY_VALUES.join('|')}`);
     }
     try {
-        await invokeCommand<string>('set_global_max_quality', { value });
+        await trackSave(invokeCommand<string>('set_global_max_quality', { value }));
     } catch (err) {
         console.warn('[settings] set_global_max_quality unavailable, writing generic KV row:', err);
         await saveSetting(GLOBAL_MAX_QUALITY_KEY, value);

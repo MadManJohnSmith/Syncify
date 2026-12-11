@@ -7,12 +7,12 @@ real lo que nota quien abre la vista:
 
 - hueco máximo entre frames en reposo: si el hilo principal trabaja sin
   interacción, los frames se alargan (comparado con Library sobre la misma BD);
-- nodos DOM en reposo: la ventana virtual de la cola y las secciones acotadas
-  del historial deben mantener el árbol plano aunque la cola crezca;
+- nodos DOM en reposo: la lista virtual debe mantener el árbol plano aunque la
+  cola crezca;
 - abrir la vista (el coste que se dispara al releer la cola entera) y
   cambiar de pestaña del filtro;
 - una búsqueda dentro de lo cargado;
-- scroll del historial completado y de la página.
+- scroll de la lista de completadas.
 
 PERF: deja perf.json (menos es mejor); presupuestos en perf_budgets.json.
 """
@@ -32,13 +32,10 @@ TRACKS = 40_000     # biblioteca de la misma BD: Library con tamaño similar
 COMPLETED = 32_000
 FAILED = 6_000
 
+ANY_ROW = ".queue-row"
 COMPLETED_ROW = ".completed-item"
-COMPLETED_SCROLLER = ("[...document.querySelectorAll('.completed-section div')]"
-                      ".find(d => d.scrollHeight > d.clientHeight + 10"
-                      " && getComputedStyle(d).overflowY !== 'visible')")
-PAGE_SCROLLER = ("[...document.querySelectorAll('.downloads-page div')]"
-                 ".find(d => d.scrollHeight > d.clientHeight + 400"
-                 " && getComputedStyle(d).overflowY === 'auto')")
+# La vista es una sola lista virtual con su propio contenedor.
+LIST = "document.querySelector('[data-testid=\\\"download-list\\\"]')"
 
 # Sonda de reposo: 1,5 s sin interacción, hueco máximo entre frames. En una
 # vista sana es un frame lento como mucho; con trabajo continuo se dispara.
@@ -90,7 +87,7 @@ def run(session, app):
     # Abrir la vista: monta, lee activos/en cola más la ventana de historial.
     metrics["downloads_open_ms"] = app.measure(
         "document.querySelector(\"nav a[href='/downloads']\").click()",
-        f"return document.querySelectorAll('{COMPLETED_ROW}').length > 10",
+        f"return document.querySelectorAll('{ANY_ROW}').length > 10",
     )
     app.settle(0.8)
     metrics["downloads_dom_nodes"] = app.eval("return document.querySelectorAll('*').length")
@@ -119,30 +116,22 @@ def run(session, app):
         " && rows.every(r => r.innerText.includes('Track 00123'))",
     )
 
-    # Volver al estado sin filtro antes de medir scrolls.
+    # Volver al estado sin filtro antes de medir pestaña y scroll.
     app.type('input[placeholder^="Filter queue"]', "")
+    app.wait_for(f"return document.querySelectorAll('{ANY_ROW}').length > 10", what="la lista sin filtro")
+
+    # Filtro Done: en «All» las fallidas van antes que las completadas.
+    metrics["downloads_tab_switch_ms"] = app.measure(
+        "document.querySelector('[data-testid=\\\"tab-completed\\\"]').click()",
+        "return !document.querySelector('.failed-item') && !!document.querySelector('.completed-item')",
+    )
     app.wait_text("Track 00001", timeout=30)
 
-    # Scroll del historial completado (lista acotada, contenedor propio).
+    # Scroll de la lista hasta el final.
     metrics["downloads_completed_scroll_ms"] = app.measure(
-        f"const el = {COMPLETED_SCROLLER}; if (!el) throw new Error('sin scroll en completadas');"
-        " el.scrollTop = el.scrollHeight;",
-        f"const el = {COMPLETED_SCROLLER};"
+        f"const el = {LIST}; el.scrollTop = el.scrollHeight;",
+        f"const el = {LIST};"
         " return el.scrollTop + el.clientHeight >= el.scrollHeight - 5",
-    )
-
-    # Scroll de la página entera (contenedor principal de la vista).
-    metrics["downloads_page_scroll_ms"] = app.measure(
-        f"const el = {PAGE_SCROLLER}; if (!el) throw new Error('sin scroll de página');"
-        " el.scrollTop = el.scrollHeight;",
-        f"const el = {PAGE_SCROLLER};"
-        " return el.scrollTop + el.clientHeight >= el.scrollHeight - 5",
-    )
-
-    # Clic en la pestaña Completed: se desmontan activa, cola y fallidas.
-    metrics["downloads_tab_switch_ms"] = app.measure(
-        "__e2e.click({text: 'Completed'})",
-        "return !document.querySelector('.active-downloads') && !!document.querySelector('.completed-section')",
     )
     app.screenshot("downloads-completed-tab")
 

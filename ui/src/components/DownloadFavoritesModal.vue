@@ -2,7 +2,7 @@
   <div v-if="modelValue" class="fixed inset-0 z-50 flex items-center justify-center p-4" data-testid="download-job-modal">
     <!-- Backdrop -->
     <div
-      class="absolute inset-0 bg-black/60 backdrop-blur-sm transition-opacity"
+      class="absolute inset-0 bg-black/60 transition-opacity"
       @click="handleClose"
     ></div>
 
@@ -177,14 +177,17 @@
           <label class="block text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-2">
             Quality profile
           </label>
-          <div class="grid grid-cols-3 gap-2">
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
             <button
               type="button"
               v-for="q in qualityOptions"
               :key="q.value"
+              :data-testid="`job-quality-${q.value || 'default'}`"
+              :disabled="q.disabled"
+              :aria-pressed="selectedQuality === q.value"
               @click="selectedQuality = q.value"
               :class="[
-                'flex flex-col p-3 rounded-xl border text-left transition-all gap-1',
+                'flex flex-col p-3 rounded-xl border text-left transition-all gap-1 disabled:opacity-40 disabled:cursor-not-allowed',
                 selectedQuality === q.value
                   ? 'bg-accent-soft border-accent text-accent shadow-sm'
                   : 'bg-gray-50 dark:bg-surface-highlight/50 border-gray-200 dark:border-border-dark text-gray-700 dark:text-gray-300 hover:border-gray-300 dark:hover:border-gray-600'
@@ -314,7 +317,9 @@ import {
   type DownloadJobEstimate,
   type DownloadJobRequest,
 } from '../api/downloadJobs'
-import { enqueueDownloads } from '../api/downloadEnqueue'
+import { enqueueDownloads, isAlreadyQueued } from '../api/downloadEnqueue'
+import { getGlobalMaxQuality } from '../api/settings'
+import { JOB_QUALITY_OPTIONS, isAboveCeiling, qualityName, type JobQuality } from '../utils/downloadQuality'
 import { accountsApi } from '../api/accounts'
 import type { Account } from '../api/types'
 import { useToast } from '../composables/useToast'
@@ -331,6 +336,8 @@ export interface DownloadJobCreated {
 
 const props = defineProps<{
   modelValue: boolean
+  /** Calidad elegida en la flecha del botón; sin ella, la de Ajustes. */
+  initialQuality?: JobQuality
 }>()
 
 const emit = defineEmits<{
@@ -344,7 +351,9 @@ const selectedService = ref<string>('all')
 const selectedDestination = ref<string>('')
 const selectedAccountId = ref<number | undefined>(undefined)
 const selectedType = ref<string>('all')
-const selectedQuality = ref<string>('lossless')
+/** `''` es «Default»: no se envía calidad y manda lo que digan los Ajustes. */
+const selectedQuality = ref<JobQuality | ''>('')
+const qualityCeiling = ref<string>('any')
 const selectedLimit = ref<number | undefined>(5)
 const highPriority = ref<boolean>(true)
 const syncBeforeDownload = ref<boolean>(false)
@@ -381,11 +390,19 @@ const typeOptions = [
   { value: 'artists', label: 'Artists' },
 ]
 
-const qualityOptions = [
-  { value: 'lossless', label: 'Lossless FLAC', desc: '16-bit / 44.1kHz CD quality', badge: 'Recommended' },
-  { value: 'hires', label: 'Hi-Res FLAC', desc: '24-bit / up to 192kHz studio master', badge: 'Hi-Fi' },
-  { value: 'high', label: 'Standard', desc: '320kbps MP3 / high AAC', badge: 'Compact' },
-]
+const qualityOptions = computed(() => [
+  { value: '' as const, label: 'Default', desc: 'Follow Settings', badge: 'Recommended', disabled: false },
+  ...JOB_QUALITY_OPTIONS.map((option) => {
+    const disabled = isAboveCeiling(option.value, qualityCeiling.value)
+    return {
+      value: option.value,
+      label: option.label,
+      desc: disabled ? `Above your Settings limit (${qualityName(qualityCeiling.value)})` : option.description,
+      badge: '',
+      disabled,
+    }
+  }),
+])
 
 const limitOptions = [
   { value: 5, label: '5', sub: 'Sample' },
@@ -428,7 +445,7 @@ function resetForm() {
   selectedDestination.value = ''
   selectedAccountId.value = undefined
   selectedType.value = 'all'
-  selectedQuality.value = 'lossless'
+  selectedQuality.value = props.initialQuality ?? ''
   selectedLimit.value = 5
   highPriority.value = true
   syncBeforeDownload.value = false
@@ -452,7 +469,7 @@ function buildRequest(): DownloadJobRequest {
     sourceService: selectedService.value === 'all' ? undefined : selectedService.value,
     destinationService: selectedDestination.value || undefined,
     preferredAccountId: selectedAccountId.value,
-    qualityPreference: selectedQuality.value,
+    qualityPreference: selectedQuality.value || undefined,
     priority: highPriority.value ? 60 : 50,
     allowFallback: true,
     limit: selectedLimit.value,
@@ -503,6 +520,10 @@ function startJob(request: DownloadJobRequest, estimate: DownloadJobEstimate) {
       toast.success('Download job created', result.message)
     })
     .catch((createError) => {
+      if (isAlreadyQueued(createError)) {
+        toast.info('Already in the queue', 'Every track this job asks for is already queued or downloading. No new job was created.')
+        return
+      }
       const message = typeof createError === 'string' ? createError : (createError?.message || 'Failed to create the download job.')
       toast.error('Could not create the download job', message)
     })
@@ -554,6 +575,14 @@ function confirmAndStart() {
   startJob(request, estimate)
 }
 
+async function loadQualityCeiling() {
+  qualityCeiling.value = (await getGlobalMaxQuality()) || 'any'
+  // La calidad de un trabajo solo puede bajar respecto a Ajustes.
+  if (selectedQuality.value && isAboveCeiling(selectedQuality.value, qualityCeiling.value)) {
+    selectedQuality.value = ''
+  }
+}
+
 async function loadAccounts() {
   try {
     accounts.value = await accountsApi.getAccounts()
@@ -570,6 +599,7 @@ watch(
     if (!open) return
     resetForm()
     void loadAccounts()
+    void loadQualityCeiling()
   },
   { immediate: true },
 )

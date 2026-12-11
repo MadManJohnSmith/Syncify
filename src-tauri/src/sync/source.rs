@@ -175,19 +175,21 @@ where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<FavoritesPage, SourceError>>,
 {
-    const MAX_ATTEMPTS: u32 = 3;
+    let max_attempts = crate::services::network_settings::max_attempts(3);
     let mut attempt: u32 = 0;
     loop {
         match fetch().await {
             Ok(page) => return Ok(page),
             Err(error)
-                if attempt + 1 < MAX_ATTEMPTS && error.kind == SourceErrorKind::Retryable =>
+                if attempt + 1 < max_attempts && error.kind == SourceErrorKind::Retryable =>
             {
-                let delay = std::time::Duration::from_millis(500 * 2u64.pow(attempt));
+                let delay = crate::services::network_settings::delay(
+                    std::time::Duration::from_millis(500 * 2u64.pow(attempt)),
+                );
                 tracing::warn!(
                     "library source page fetch failed (attempt {}/{}), retrying in {:?}: {}",
                     attempt + 1,
-                    MAX_ATTEMPTS,
+                    max_attempts,
                     delay,
                     error
                 );

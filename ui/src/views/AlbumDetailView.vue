@@ -75,13 +75,14 @@
             
             <!-- Actions -->
             <div class="flex gap-3 mt-4 items-center">
-              <button 
-                @click="downloadAlbum" 
-                class="flex items-center gap-2 px-4 py-2 bg-primary text-on-accent rounded-lg hover:bg-primary-hover transition-colors"
+              <QualitySplitButton
+                testid="album-download"
+                button-class="flex items-center gap-2 px-4 py-2 bg-primary text-on-accent rounded-lg hover:bg-primary-hover transition-colors"
+                @choose="downloadAlbum"
               >
                 <span class="material-symbols-outlined text-[18px]">download</span>
                 Download All
-              </button>
+              </QualitySplitButton>
 <button
                 @click="playAlbum"
                 class="flex items-center gap-2 px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-lg hover:bg-gray-50 dark:hover:bg-surface-highlight transition-colors"
@@ -172,6 +173,8 @@ import { ref, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getAlbum, toggleAlbumFavorite } from '@/api/library'
 import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
+import QualitySplitButton from '@/components/QualitySplitButton.vue'
+import type { JobQuality } from '@/utils/downloadQuality'
 import { useToast } from '@/composables/useToast'
 import { usePlayer } from '@/composables/usePlayer'
 import { useEventBus, TauriEvents } from '@/composables/useEventBus'
@@ -191,7 +194,7 @@ const isFavorite = ref(false)
 // Get album ID from route params
 const albumId = Number(route.params.id)
 
-async function downloadAlbum() {
+async function downloadAlbum(quality?: JobQuality) {
   if (!album.value?.tracks || album.value.tracks.length === 0) return
   const trackIds = album.value.tracks.map(t => t.id)
   try {
@@ -200,6 +203,7 @@ async function downloadAlbum() {
       trackIds,
       allowFallback: true,
       jobKind: 'album',
+      ...(quality ? { qualityPreference: quality } : {}),
     })
     const refusal = enqueueRefusal(res)
     if (refusal) toast.warning('Nothing queued', refusal)

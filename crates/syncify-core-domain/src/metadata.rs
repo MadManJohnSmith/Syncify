@@ -367,6 +367,20 @@ impl TidalAlbum {
         self.number_of_volumes
     }
 
+    /// Artist that signs the release; "Various Artists" if any of them is.
+    pub fn release_artist(&self) -> Option<String> {
+        let all = || {
+            self.artist
+                .iter()
+                .chain(self.artists.iter().flatten())
+                .map(|a| a.name.as_str())
+        };
+        all()
+            .find(|name| is_various_artists_variant(name))
+            .or_else(|| all().next())
+            .map(str::to_string)
+    }
+
     /// Returns true if this album represents a compilation or multi-artist release.
     pub fn is_compilation(&self) -> bool {
         self.album_type

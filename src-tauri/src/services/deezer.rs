@@ -328,7 +328,7 @@ impl DeezerClient {
         index: i32,
         limit: i32,
     ) -> Result<String, String> {
-        const MAX_ATTEMPTS: u32 = 3;
+        let max_attempts = crate::services::network_settings::max_attempts(3);
         let mut attempt = 0u32;
         loop {
             crate::services::rate_limiter::GLOBAL_RATE_LIMITER
@@ -352,7 +352,7 @@ impl DeezerClient {
             )
             .await
             .is_some();
-            if rate_limited && attempt + 1 < MAX_ATTEMPTS {
+            if rate_limited && attempt + 1 < max_attempts {
                 attempt += 1;
                 // No se duerme aquí: la penalización ya quedó registrada en el
                 // limitador compartido y el siguiente `acquire` la espera, de
@@ -361,7 +361,7 @@ impl DeezerClient {
                     "[#405][deezer] {} rate limited (attempt {}/{}), waiting out Retry-After",
                     flow,
                     attempt,
-                    MAX_ATTEMPTS
+                    max_attempts
                 );
                 continue;
             }
@@ -1101,10 +1101,10 @@ impl DeezerClient {
     async fn favorite_song(&self, method: &str, track_id: &str) -> Result<(), String> {
         let api_token = self.api_token.as_ref().ok_or("Not initialized")?;
 
-        let max_retries = 3;
+        let max_attempts = crate::services::network_settings::max_attempts(3);
         let mut last_error = String::new();
 
-        for attempt in 0..max_retries {
+        for attempt in 0..max_attempts {
             crate::services::rate_limiter::GLOBAL_RATE_LIMITER
                 .acquire("deezer")
                 .await;
@@ -1167,15 +1167,18 @@ impl DeezerClient {
                 }
             }
 
-            if attempt < max_retries - 1 {
+            if attempt + 1 < max_attempts {
                 let delay = 500 * (1 << attempt);
-                tokio::time::sleep(tokio::time::Duration::from_millis(delay)).await;
+                tokio::time::sleep(crate::services::network_settings::delay(
+                    tokio::time::Duration::from_millis(delay),
+                ))
+                .await;
             }
         }
 
         Err(format!(
-            "Deezer {} failed after {} retries: {}",
-            method, max_retries, last_error
+            "Deezer {} failed after {} attempts: {}",
+            method, max_attempts, last_error
         ))
     }
 }

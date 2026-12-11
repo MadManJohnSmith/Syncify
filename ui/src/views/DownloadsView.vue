@@ -1,1075 +1,232 @@
 <template>
-  <div class="downloads-page h-full flex flex-col bg-background-light dark:bg-background-dark overflow-hidden">
-    
-    <!-- Compact Page Header -->
-    <div class="px-8 pt-6 pb-3 flex items-center justify-between shrink-0 flex-wrap gap-3">
-      <div class="flex items-center gap-3">
-        <div>
-          <h1 class="text-2xl font-bold tracking-tight text-gray-900 dark:text-white">Downloads</h1>
-          <p class="text-xs text-text-secondary">Track progress, control concurrency, and manage queue.</p>
-        </div>
+  <div class="downloads-page h-full flex flex-col overflow-hidden bg-background-light dark:bg-background-dark text-gray-900 dark:text-white">
+    <header class="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 px-5 py-2.5">
+      <h1 class="text-xl font-bold tracking-tight">Downloads</h1>
+      <p class="text-xs text-text-secondary tabular-nums" data-testid="queue-counts">
+        <b class="text-gray-900 dark:text-white">{{ activeCount.toLocaleString() }}</b> active ·
+        <b class="text-gray-900 dark:text-white">{{ queuedTotal.toLocaleString() }}</b> queued ·
+        <b class="text-gray-900 dark:text-white">{{ totalFailedCount.toLocaleString() }}</b> failed ·
+        <b class="text-gray-900 dark:text-white">{{ totalCompletedCount.toLocaleString() }}</b> done
+      </p>
+      <p v-if="activeDownloads.length > 0" class="text-xs text-text-secondary tabular-nums" data-testid="queue-speed">
+        {{ formattedThroughput }} · ETA {{ formattedEta }}
+      </p>
+      <span class="flex-1"></span>
+
+      <div class="flex h-7 items-center rounded-lg border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark text-xs font-semibold" title="Parallel downloads (1-10)">
+        <button type="button" data-testid="concurrency-less" aria-label="Fewer parallel downloads" class="px-2 disabled:opacity-30" :disabled="currentConcurrency <= 1" @click="setConcurrency(currentConcurrency - 1)">−</button>
+        <span class="tabular-nums" data-testid="concurrency-value">{{ currentConcurrency }} parallel</span>
+        <button type="button" data-testid="concurrency-more" aria-label="More parallel downloads" class="px-2 disabled:opacity-30" :disabled="currentConcurrency >= 10" @click="setConcurrency(currentConcurrency + 1)">+</button>
       </div>
 
-      <!-- Status Pills, Concurrency & Queue Details Toggle -->
-      <div class="flex items-center gap-2 flex-wrap">
-        <!-- Active Pill -->
-        <button 
-          @click="viewFilter = 'active'"
-          :class="['flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-all cursor-pointer shadow-xs', viewFilter === 'active' ? 'bg-primary/15 border-primary text-primary' : 'bg-white dark:bg-surface-dark border-gray-200 dark:border-border-dark text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-surface-highlight']"
-          title="Filter active downloads"
-        >
-          <span class="material-symbols-outlined text-[15px] text-primary animate-spin-slow">sync</span>
-          <span>Active:</span>
-          <strong class="font-bold text-gray-900 dark:text-white">{{ queueStats?.active ?? queueStats?.downloading ?? activeDownloads.length }}</strong>
+      <button type="button" data-testid="queue-pause" :class="toolbarButton" :disabled="isProcessing" @click="togglePause">
+        <span class="material-symbols-outlined text-[16px]">{{ isPaused ? 'play_arrow' : 'pause' }}</span>
+        {{ isPaused ? 'Resume' : 'Pause' }}
+      </button>
+
+      <QualitySplitButton testid="download-favorites" button-class="flex h-7 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-semibold text-on-accent disabled:opacity-50" @choose="openFavorites">
+        <span class="material-symbols-outlined text-[16px]">favorite</span>
+        Download Favorites
+      </QualitySplitButton>
+
+      <div class="relative">
+        <button type="button" :class="toolbarButton" title="More actions" :aria-expanded="showSecondaryMenu" data-testid="more-menu" @click="showSecondaryMenu = !showSecondaryMenu">
+          More
+          <span class="material-symbols-outlined text-[16px]">more_vert</span>
         </button>
-
-        <!-- Queued Pill -->
-        <button 
-          @click="viewFilter = 'queued'"
-          :class="['flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-all cursor-pointer shadow-xs', viewFilter === 'queued' ? 'bg-amber-500/15 border-amber-500 text-amber-500' : 'bg-white dark:bg-surface-dark border-gray-200 dark:border-border-dark text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-surface-highlight']"
-          title="Filter queued tracks"
+        <div
+          v-show="showSecondaryMenu"
+          class="absolute right-0 top-full z-30 mt-1 w-60 rounded-xl border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark py-1 text-xs font-semibold"
+          @click="showSecondaryMenu = false"
         >
-          <span class="material-symbols-outlined text-[15px] text-amber-500">schedule</span>
-          <span>Queued:</span>
-          <strong class="font-bold text-gray-900 dark:text-white">{{ queueStats?.queued ?? queuedCount }}</strong>
-        </button>
-
-        <!-- Completed Pill -->
-        <button 
-          @click="viewFilter = 'completed'"
-          :class="['flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-all cursor-pointer shadow-xs', viewFilter === 'completed' ? 'bg-success/15 border-success text-success' : 'bg-white dark:bg-surface-dark border-gray-200 dark:border-border-dark text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-surface-highlight']"
-          title="Filter completed downloads"
-        >
-          <span class="material-symbols-outlined text-[15px] text-success">check_circle</span>
-          <span>Completed:</span>
-          <strong class="font-bold text-gray-900 dark:text-white">{{ totalCompletedCount }}</strong>
-        </button>
-
-        <!-- Failed Pill -->
-        <button 
-          @click="viewFilter = 'failed'"
-          :class="['flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-all cursor-pointer shadow-xs', viewFilter === 'failed' ? 'bg-error/15 border-error text-error' : 'bg-white dark:bg-surface-dark border-gray-200 dark:border-border-dark text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-surface-highlight']"
-          title="Filter failed downloads"
-        >
-          <span class="material-symbols-outlined text-[15px] text-error">cancel</span>
-          <span>Failed:</span>
-          <strong class="font-bold text-gray-900 dark:text-white">{{ totalFailedCount }}</strong>
-        </button>
-
-        <div class="h-5 w-px bg-gray-200 dark:bg-border-dark mx-1 hidden sm:block"></div>
-
-        <!-- Concurrency Selector -->
-        <div class="flex items-center gap-1 bg-white dark:bg-surface-dark px-2.5 py-1 rounded-lg border border-gray-200 dark:border-border-dark shadow-xs" title="Concurrent download threads">
-          <span class="material-symbols-outlined text-[16px] text-primary mr-1">bolt</span>
-          <span class="text-[11px] font-bold text-text-secondary mr-1">{{ currentConcurrency }} Threads</span>
-          <button 
-            v-for="t in [1, 2, 3, 4, 5, 6, 8, 10]" 
-            :key="t"
-            @click="setConcurrency(t)"
-            :title="`Set ${t} concurrent download thread${t > 1 ? 's' : ''}`"
-            :class="[
-              'w-5 h-5 rounded text-[10px] font-bold transition-all flex items-center justify-center',
-              currentConcurrency === t 
-                ? 'bg-primary text-on-accent shadow-xs' 
-                : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-surface-highlight'
-            ]"
-          >
-            {{ t }}
-          </button>
+          <button type="button" class="more-item" data-testid="open-settings" @click="showSettingsPanel = true">Download Settings</button>
+          <button type="button" class="more-item" data-testid="clear-queued" :disabled="isProcessing || queuedCount === 0" @click="clearPendingQueue">Cancel queued downloads</button>
+          <button type="button" class="more-item" data-testid="clear-completed" :disabled="isProcessing || totalCompletedCount === 0" @click="clearCompleted">Clear completed</button>
+          <button type="button" class="more-item" data-testid="clear-failed" :disabled="isProcessing || totalFailedCount === 0" @click="clearFailed">Clear failed</button>
+          <button type="button" class="more-item" data-testid="clean-missing-rows" :disabled="isProcessing" title="Remove completed queue rows whose file no longer exists (files on disk and the downloads ledger are untouched)" @click="cleanMissingDownloadRows">Clean rows without file</button>
+          <button type="button" class="more-item" data-testid="queue-report-toggle" @click="showQueueReport = !showQueueReport">Queue report</button>
+          <button type="button" class="more-item" data-testid="refresh-queue" :disabled="loading" @click="fetchData">Refresh</button>
         </div>
-
-        <!-- Queue Details Toggle -->
-        <button 
-          @click="showQueueDetails = !showQueueDetails"
-          :class="[
-            'flex items-center gap-1 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-all shadow-xs',
-            showQueueDetails 
-              ? 'bg-primary/10 border-primary/40 text-primary' 
-              : 'bg-white dark:bg-surface-dark border-gray-200 dark:border-border-dark text-text-secondary hover:text-gray-900 dark:hover:text-white'
-          ]"
-          title="Toggle extended metrics and reconciliation audit panel"
-        >
-          <span class="material-symbols-outlined text-[16px]">tune</span>
-          <span>Queue details</span>
-          <span :class="['material-symbols-outlined text-[16px] transition-transform', showQueueDetails ? 'rotate-180' : '']">expand_more</span>
-        </button>
       </div>
+    </header>
+
+    <div class="flex shrink-0 flex-wrap items-center gap-2 px-5 pb-2 text-xs">
+      <button
+        v-for="tab in filterTabs"
+        :key="tab.value"
+        type="button"
+        :data-testid="`tab-${tab.value}`"
+        :aria-pressed="viewFilter === tab.value"
+        :class="[chipClass, viewFilter === tab.value ? chipOnClass : '']"
+        @click="viewFilter = tab.value"
+      >
+        {{ tab.label }} <b class="tabular-nums">{{ tab.count.toLocaleString() }}</b>
+      </button>
+
+      <select v-model="jobFilter" data-testid="job-filter" aria-label="Job" :class="selectClass">
+        <option :value="null">Job: all</option>
+        <option v-for="job in downloadJobs" :key="job.id" :value="job.id">{{ jobName(job.id) }}</option>
+      </select>
+      <select v-model="serviceFilter" data-testid="service-filter" aria-label="Service" :class="selectClass">
+        <option value="">Service: all</option>
+        <option v-for="service in serviceOptions" :key="service" :value="service">{{ formatServiceName(service) }}</option>
+      </select>
+      <input
+        v-model="searchQuery"
+        type="search"
+        aria-label="Filter queue"
+        placeholder="Filter queue: title, artist, album or error"
+        class="h-6 w-72 min-w-0 rounded-lg border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark px-2 text-xs"
+      >
+      <span v-if="missingRowsNotice" class="text-text-secondary" data-testid="missing-rows-notice">{{ missingRowsNotice }}</span>
     </div>
 
-    <!-- Downloads Control Bar: Progress, Fast Action Buttons, Tabs & Search -->
-    <div class="downloads-toolbar mx-8 mb-3 p-3 rounded-2xl bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark shadow-xs flex flex-col gap-3 shrink-0">
-      <!-- Top Row: Compact Global Progress & Frequent Operational Actions -->
-      <div class="flex items-center justify-between gap-3 flex-wrap">
-        <!-- Progress Summary & Micro Bar (Total Queue Progress) -->
-        <div class="flex items-center gap-3 flex-1 min-w-[260px]">
-          <div class="flex items-center gap-2 text-xs font-semibold text-gray-700 dark:text-gray-300 shrink-0">
-            <span class="material-symbols-outlined text-[18px] text-primary">download</span>
-            <span>Queue: <strong class="text-gray-900 dark:text-white">{{ totalCompletedCount }}</strong>/<strong class="text-gray-900 dark:text-white">{{ statsTotalCount }}</strong> completed</span>
-            <span v-if="searchQuery.trim()" class="text-[11px] text-primary font-medium">
-              ({{ matchingCount }} match)
-            </span>
-          </div>
-          
-          <div class="flex-1 max-w-xs relative h-2 bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden shrink-0" title="Overall Queue Progress">
-            <div 
-              class="h-full bg-gradient-to-r from-primary to-blue-400 rounded-full transition-all duration-300"
-              :style="{ width: overallProgress + '%' }"
-            ></div>
-          </div>
-          <span class="text-[11px] font-bold text-primary font-mono shrink-0">{{ Math.round(overallProgress) }}%</span>
-
-          <!-- Preflight Exclusions Badge -->
-          <div v-if="(queueStats?.skipped ?? 0) > 0 || (queueStats?.deduplicated ?? 0) > 0" class="hidden md:flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 text-[11px] font-semibold" title="Excluded by preflight filter">
-            <span class="material-symbols-outlined text-[13px]">filter_alt</span>
-            <span>{{ (queueStats?.skipped ?? 0) + (queueStats?.deduplicated ?? 0) }} excluded</span>
-          </div>
-        </div>
-
-        <!-- Frequent Primary Actions -->
-        <div class="flex items-center gap-2 flex-wrap">
-          <!-- Pause / Resume -->
-          <button 
-            @click="togglePause" 
-            :disabled="isProcessing" 
-            class="flex items-center gap-1.5 px-3 py-1.5 bg-gray-100 dark:bg-surface-highlight border border-gray-200 dark:border-border-dark hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-200 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-xs"
-            :title="isPaused ? 'Resume all downloads' : 'Pause all downloads'"
-          >
-            <span class="material-symbols-outlined text-[16px]">{{ isPaused ? 'play_arrow' : 'pause' }}</span>
-            <span>{{ isPaused ? 'Resume All' : 'Pause All' }}</span>
-          </button>
-
-          <!-- Cancel / Clear Queue -->
-          <button 
-            @click="clearPendingQueue" 
-            :disabled="isProcessing || queuedCount === 0" 
-            class="flex items-center gap-1.5 px-3 py-1.5 bg-gray-100 dark:bg-surface-highlight border border-gray-200 dark:border-border-dark hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-200 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-xs"
-            title="Cancel queued downloads"
-          >
-            <span class="material-symbols-outlined text-[16px]">close</span>
-            <span>Cancel</span>
-          </button>
-
-          <!-- Retry Failed -->
-          <button
-            @click="retryFailed"
-            :disabled="isProcessing || totalFailedCount === 0"
-            class="flex items-center gap-1.5 px-3 py-1.5 bg-amber-500/10 border border-amber-500/30 hover:bg-amber-500/20 text-amber-600 dark:text-amber-400 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-xs"
-            title="Retry failed downloads"
-          >
-            <span class="material-symbols-outlined text-[16px]">refresh</span>
-            <span>Retry Failed</span>
-          </button>
-
-          <!-- #617: limpieza explícita de filas completadas cuyo fichero ya no existe -->
-          <button
-            @click="cleanMissingDownloadRows"
-            :disabled="isProcessing"
-            data-testid="clean-missing-rows"
-            class="flex items-center gap-1.5 px-3 py-1.5 bg-error/10 border border-error/30 hover:bg-error/20 text-error rounded-lg text-xs font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-xs"
-            title="Remove completed queue rows whose file no longer exists (files on disk and the downloads ledger are untouched)"
-          >
-            <span class="material-symbols-outlined text-[16px]">delete_sweep</span>
-            <span>Clean rows without file</span>
-          </button>
-          <span
-            v-if="missingRowsNotice"
-            data-testid="missing-rows-notice"
-            class="text-[11px] text-text-secondary"
-          >{{ missingRowsNotice }}</span>
-
-          <!-- Refresh Button -->
-          <button 
-            @click="fetchData" 
-            :disabled="loading" 
-            class="p-1.5 bg-gray-100 dark:bg-surface-highlight border border-gray-200 dark:border-border-dark hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-lg transition-colors disabled:opacity-50 shadow-xs" 
-            title="Refresh Queue"
-          >
-            <span :class="['material-symbols-outlined text-[16px]', loading ? 'animate-spin' : '']">refresh</span>
-          </button>
-
-          <!-- Secondary Menu Dropdown -->
-          <div class="relative">
-            <button 
-              @click="showSecondaryMenu = !showSecondaryMenu" 
-              class="flex items-center gap-1 px-2.5 py-1.5 bg-gray-100 dark:bg-surface-highlight border border-gray-200 dark:border-border-dark hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-lg text-xs font-semibold transition-colors shadow-xs"
-              title="More actions"
-            >
-              <span>More</span>
-              <span class="material-symbols-outlined text-[16px]">more_vert</span>
-            </button>
-
-            <!-- Dropdown Menu (DSC-06: duplicate clear actions removed) -->
-            <div
-              v-if="showSecondaryMenu"
-              class="absolute right-0 top-full mt-1 w-52 bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark rounded-xl shadow-xl z-30 py-1 overflow-hidden"
-              @click="showSecondaryMenu = false"
-            >
-              <button
-                @click="showDownloadFavoritesModal = true"
-                :disabled="isProcessing"
-                class="w-full flex items-center gap-2 px-3 py-2 text-xs font-semibold text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-surface-highlight transition-colors"
-              >
-                <span class="material-symbols-outlined text-[16px] text-red-500">favorite</span>
-                Download Favorites
-              </button>
-              <div class="h-px bg-gray-200 dark:bg-border-dark my-1"></div>
-              <button
-                @click="showSettingsPanel = true"
-                class="w-full flex items-center gap-2 px-3 py-2 text-xs font-semibold text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-surface-highlight transition-colors"
-              >
-                <span class="material-symbols-outlined text-[16px] text-primary">settings</span>
-                Download Settings
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Bottom Row: Filter Tabs & Search Bar -->
-      <div class="flex items-center justify-between gap-3 flex-wrap">
-        <!-- Filter Tabs -->
-        <div class="flex items-center gap-1 bg-gray-100 dark:bg-surface-highlight p-1 rounded-xl border border-gray-200 dark:border-border-dark/60">
-          <button 
-            v-for="tab in filterTabs" 
-            :key="tab.value"
-            @click="viewFilter = tab.value"
-            :class="[
-              'flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all',
-              viewFilter === tab.value 
-                ? 'bg-primary text-on-accent shadow-xs' 
-                : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white hover:bg-white dark:hover:bg-surface-dark'
-            ]"
-          >
-            <span class="material-symbols-outlined text-[15px]">{{ tab.icon }}</span>
-            <span>{{ tab.label }}</span>
-            <span :class="['px-1.5 py-0.2 rounded-full text-[10px] font-bold', viewFilter === tab.value ? 'bg-white/20 text-on-accent' : 'bg-gray-200 dark:bg-gray-700 text-gray-600 dark:text-gray-300']">
-              {{ tab.count }}
-            </span>
-          </button>
-        </div>
-        
-        <!-- Search Input -->
-        <div class="relative flex-1 max-w-md min-w-[220px]">
-          <span class="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 material-symbols-outlined text-[16px]">search</span>
-          <input 
-            v-model="searchQuery"
-            type="text" 
-            placeholder="Filter queue by title, artist, album or service..." 
-            class="w-full pl-8 pr-8 py-1.5 bg-gray-50 dark:bg-surface-highlight border border-gray-200 dark:border-border-dark/70 rounded-xl text-xs text-gray-900 dark:text-white placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-primary focus:border-transparent transition-all"
-          >
-          <button 
-            v-if="searchQuery" 
-            @click="searchQuery = ''" 
-            class="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 p-0.5"
-            title="Clear search"
-          >
-            <span class="material-symbols-outlined text-[14px]">close</span>
-          </button>
-        </div>
-      </div>
+    <div v-if="causeChips.length > 0" class="flex shrink-0 flex-wrap items-center gap-2 border-t border-gray-200 dark:border-border-dark px-5 py-1.5 text-xs" data-testid="failure-causes">
+      <span class="text-text-secondary">Problems</span>
+      <button
+        v-for="chip in causeChips"
+        :key="chip.cause"
+        type="button"
+        :data-testid="`cause-${chip.cause}`"
+        :aria-pressed="causeFilter === chip.cause"
+        :class="[chipClass, 'text-amber-600 dark:text-amber-400', causeFilter === chip.cause ? chipOnClass : '']"
+        @click="toggleCause(chip.cause)"
+      >
+        {{ chip.label }} <b class="tabular-nums">{{ chip.count.toLocaleString() }}</b>
+      </button>
+      <span class="flex-1"></span>
+      <button v-if="causeToRetry" type="button" data-testid="retry-cause" class="font-semibold underline disabled:opacity-50" :disabled="isProcessing" @click="retryCause(causeToRetry.classes)">
+        {{ causeFilter ? 'Retry these' : 'Retry network failures' }} ({{ causeToRetry.count.toLocaleString() }})
+      </button>
+      <button type="button" data-testid="retry-all-failed" class="font-semibold underline disabled:opacity-50" :disabled="isProcessing" @click="retryFailed">
+        Retry all failed
+      </button>
     </div>
 
-    <!-- Scrollable Content Area (DSC-01: unifies scroll so details panel does not push downloads offscreen) -->
-    <div class="flex-1 overflow-y-auto custom-scrollbar px-8 pb-8 space-y-6">
+    <div v-if="showQueueReport" class="flex shrink-0 flex-wrap gap-x-4 gap-y-1 border-t border-gray-200 dark:border-border-dark px-5 py-2 text-[11px] text-text-secondary" data-testid="queue-report">
+      <span>Selected <b>{{ queueStats?.submitted ?? totalItemCount }}</b></span>
+      <span>Eligible <b>{{ queueStats?.initial_eligible_total ?? queueStats?.submitted ?? totalItemCount }}</b></span>
+      <span>Missing sources <b>{{ queueStats?.skipped ?? 0 }}</b></span>
+      <span>Already queued or downloaded <b>{{ queueStats?.deduplicated ?? 0 }}</b></span>
+      <span>Cancelled <b>{{ queueStats?.cancelled ?? 0 }}</b></span>
+      <span>Physical files <b>{{ queueStats?.physical_files ?? queueStats?.downloads_count ?? totalCompletedCount }}</b></span>
+      <span>Success rate <b>{{ successRate }}%</b></span>
+      <span>Source locked <b>{{ auditReport?.source_locked_count ?? 0 }}</b></span>
+      <span>Stale / 404 <b>{{ auditReport?.stale_source_count ?? 0 }}</b></span>
+      <span>Audio <b>{{ artifactCounters.audio }}</b></span>
+      <span>LRC <b>{{ artifactCounters.lrc }}</b></span>
+      <span>Covers <b>{{ artifactCounters.covers }}</b></span>
+      <span>Booklets <b>{{ artifactCounters.booklets }}</b></span>
+    </div>
 
-      <!-- Collapsible Queue Details Panel (Reconciliation, Telemetry, Sidecars/Artifacts) -->
-      <div v-show="showQueueDetails" class="space-y-2 transition-all">
-        <!-- Reconciled Queue Audit Strip -->
-        <div class="reconciliation-strip px-4 py-2 rounded-xl bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark shadow-xs flex items-center justify-between gap-3 text-xs flex-wrap">
-          <div class="flex items-center gap-1.5 font-semibold text-text-secondary shrink-0">
-            <span class="material-symbols-outlined text-[16px] text-primary">analytics</span>
-            <span class="uppercase tracking-wider text-[10px]">Queue Reconciliation:</span>
-          </div>
-          <div class="flex items-center gap-3 flex-wrap text-text-secondary text-[11px]">
-            <span title="Total tracks requested by user / selection">Selected: <strong class="text-gray-900 dark:text-white">{{ queueStats?.submitted ?? totalItemCount }}</strong></span>
-            <span class="w-px h-3 bg-gray-200 dark:bg-border-dark"></span>
-            <span title="Initial eligible tracks in queue">Eligible: <strong class="text-indigo-400">{{ queueStats?.initial_eligible_total ?? (queueStats?.submitted ?? totalItemCount) }}</strong></span>
-            <span v-if="(queueStats?.skipped ?? 0) > 0" class="w-px h-3 bg-gray-200 dark:bg-border-dark"></span>
-            <span v-if="(queueStats?.skipped ?? 0) > 0" title="Tracks with unresolvable or missing source">Missing sources: <strong class="text-amber-500">{{ queueStats?.skipped }}</strong></span>
-            <span class="w-px h-3 bg-gray-200 dark:bg-border-dark"></span>
-            <span title="Tracks currently in queued state">Queued: <strong class="text-amber-500">{{ queueStats?.queued ?? queuedCount }}</strong></span>
-            <span class="w-px h-3 bg-gray-200 dark:bg-border-dark"></span>
-            <span title="Tracks currently downloading concurrently">Active: <strong class="text-primary">{{ queueStats?.active ?? queueStats?.downloading ?? activeDownloads.length }}</strong></span>
-            <span class="w-px h-3 bg-gray-200 dark:bg-border-dark"></span>
-            <span title="Finished downloads in queue">Completed: <strong class="text-success">{{ queueStats?.completed ?? completedItemsCount }}</strong></span>
-            <span class="w-px h-3 bg-gray-200 dark:bg-border-dark"></span>
-            <span title="Failed downloads in queue">Failed: <strong class="text-error">{{ queueStats?.failed ?? failedItemsCount }}</strong></span>
-            <span class="w-px h-3 bg-gray-200 dark:bg-border-dark"></span>
-            <span title="Cancelled downloads in queue">Cancelled: <strong class="text-orange-400">{{ queueStats?.cancelled ?? 0 }}</strong></span>
-            <span class="w-px h-3 bg-gray-200 dark:bg-border-dark"></span>
-            <span title="Physical audio files saved on disk in downloads library">Physical Files: <strong class="text-emerald-400">{{ queueStats?.physical_files ?? queueStats?.downloads_count ?? completedItemsCount }}</strong></span>
-          </div>
+    <DownloadJobPanel
+      :jobs="downloadJobs"
+      :progress="jobProgress"
+      :account-labels="jobAccountLabels"
+      :busy="jobActionBusy || jobsClearing || isProcessing"
+      :clearing="jobsClearing"
+      :paused="isPaused"
+      :selected-job-id="jobFilter"
+      @cancel="handleCancelJob"
+      @retry="handleRetryJob"
+      @clear="handleClearFinishedJobs"
+      @resume="resumeAll"
+      @select="toggleJobFilter"
+    />
+
+    <div class="flex min-h-0 flex-1 border-t border-gray-200 dark:border-border-dark">
+      <div class="flex min-w-0 flex-1 flex-col">
+        <div class="queue-grid h-[26px] shrink-0 border-b border-gray-200 dark:border-border-dark text-[10px] font-bold uppercase tracking-wider text-text-secondary">
+          <span>Status</span><span>Track</span><span>Album</span><span>Service</span><span>Requested</span><span>Delivered</span><span>Progress / what to do</span>
         </div>
 
-        <!-- Live Telemetry & Generated Artifacts Bar -->
-        <div class="telemetry-bar px-4 py-2.5 rounded-xl bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark shadow-xs flex items-center justify-between gap-4 flex-wrap">
-          <!-- Speed & ETA & Health -->
-          <div class="flex items-center gap-5 flex-wrap">
-            <!-- Live Speed / Throughput -->
-            <div class="flex items-center gap-2">
-              <span class="material-symbols-outlined text-[18px] text-blue-500">speed</span>
-              <div>
-                <div class="flex items-center gap-1">
-                  <span class="text-[9px] font-bold text-text-secondary uppercase tracking-wider block leading-none">Throughput</span>
-                  <span v-if="activeDownloads.length > 0 && !isPaused" class="px-1 py-0.2 rounded text-[8px] font-bold bg-blue-500/15 text-blue-400">LIVE</span>
-                </div>
-                <span class="text-xs font-extrabold text-gray-900 dark:text-white font-mono leading-tight">{{ formattedThroughput }}</span>
-              </div>
-            </div>
+        <!-- Sin datos no se puede afirmar que la cola esté vacía. -->
+        <div v-if="loadError" class="m-4 rounded-xl border border-red-200 dark:border-red-500/40 p-6 text-center" data-testid="downloads-load-error">
+          <p class="text-sm font-semibold">Could not load the download queue</p>
+          <p class="mb-4 text-xs text-text-secondary">{{ loadError }}</p>
+          <button type="button" class="rounded-lg bg-error px-3 py-1.5 text-xs font-semibold text-white" @click="fetchData">Retry</button>
+        </div>
 
-            <div class="w-px h-6 bg-gray-200 dark:bg-border-dark"></div>
-
-            <!-- Estimated Time Remaining (ETA) -->
-            <div class="flex items-center gap-2">
-              <span class="material-symbols-outlined text-[18px] text-purple-400">timer</span>
-              <div>
-                <span class="text-[9px] font-bold text-text-secondary uppercase tracking-wider block leading-none">Est. Time Remaining</span>
-                <span class="text-xs font-extrabold text-gray-900 dark:text-white font-mono leading-tight">{{ formattedEta }}</span>
-              </div>
-            </div>
-
-            <div class="w-px h-6 bg-gray-200 dark:bg-border-dark"></div>
-
-            <!-- Success Rate -->
-            <div class="flex items-center gap-2">
-              <span class="material-symbols-outlined text-[18px] text-emerald-400">verified</span>
-              <div>
-                <span class="text-[9px] font-bold text-text-secondary uppercase tracking-wider block leading-none">Success Rate</span>
-                <span class="text-xs font-extrabold leading-tight" :class="successRate >= 90 ? 'text-emerald-500 dark:text-emerald-400' : (successRate >= 75 ? 'text-amber-500' : 'text-error')">
-                  {{ successRate }}%
+        <div ref="listRef" class="download-list relative min-h-0 flex-1 overflow-y-auto" data-testid="download-list" @scroll="onListScroll">
+          <p v-if="!loadError && listItems.length === 0" class="p-8 text-center text-xs text-text-secondary" data-testid="downloads-empty">
+            {{ emptyText }}
+          </p>
+          <div class="relative" :style="{ height: totalHeight + 'px' }">
+            <div class="absolute inset-x-0 top-0" :style="{ transform: `translateY(${offsetY}px)` }">
+              <div
+                v-for="row in visibleRows"
+                :key="row.id"
+                :class="['queue-grid queue-row h-[30px] cursor-pointer border-b border-gray-100 dark:border-border-dark/50 text-xs', ROW_CLASS[row.status], selectedId === row.id ? 'bg-gray-100 dark:bg-surface-highlight' : '']"
+                :data-testid="row.status === 'downloading' ? `active-download-${row.id}` : `download-row-${row.id}`"
+                :draggable="row.status === 'queued'"
+                :aria-selected="selectedId === row.id"
+                tabindex="0"
+                @click="selectedId = row.id"
+                @keydown.enter="selectedId = row.id"
+                @dragstart="draggedId = row.id"
+                @dragover.prevent
+                @drop="onDrop(row)"
+              >
+                <span :class="['font-semibold', STATUS_CLASS[row.status]]">{{ row.statusLabel }}</span>
+                <span class="truncate" :title="`${row.title} · ${row.artist}`"><b>{{ row.title }}</b> <span class="text-text-secondary">· {{ row.artist }}</span></span>
+                <span class="truncate text-text-secondary" :title="row.album">{{ row.album }}</span>
+                <span class="truncate">{{ row.serviceLabel }}</span>
+                <span class="truncate">{{ row.requestedLabel }}</span>
+                <span :class="['truncate', row.belowRequest ? 'text-amber-500' : '']" :title="row.deliveredLabel ?? ''">{{ row.deliveredLabel ?? '—' }}</span>
+                <span class="flex min-w-0 items-center gap-2">
+                  <template v-if="row.status === 'downloading'">
+                    <span class="h-1 w-20 shrink-0 overflow-hidden rounded-full bg-gray-200 dark:bg-gray-700">
+                      <span v-if="row.percent !== null" class="block h-full bg-primary" :style="{ width: Math.min(100, Math.max(0, row.percent)) + '%' }"></span>
+                      <span v-else class="indeterminate block h-full" data-testid="progress-indeterminate"></span>
+                    </span>
+                    <span class="w-9 shrink-0 text-right font-mono">{{ row.percent !== null ? `${Math.round(row.percent)}%` : '-- %' }}</span>
+                  </template>
+                  <span class="min-w-0 flex-1 truncate text-text-secondary" :title="row.note">{{ row.note }}</span>
+                  <button v-if="row.failure" type="button" class="shrink-0 font-semibold underline" data-testid="row-action" @click.stop="runAction(row.failure.actions[0], row)">
+                    {{ actionLabel(row.failure.actions[0], row) }}
+                  </button>
+                  <span v-if="row.status !== 'downloading'" class="row-hover flex shrink-0 items-center gap-1">
+                    <button v-if="row.status === 'complete'" type="button" class="text-text-secondary hover:text-primary" title="Phase Timings & Timeline" @click.stop="selectedId = row.id">
+                      <span class="material-symbols-outlined text-[16px]">info</span>
+                    </button>
+                    <button v-if="row.status === 'complete'" type="button" class="text-text-secondary hover:text-primary disabled:opacity-40" title="Show in Folder" :disabled="!row.trackId" @click.stop="showInFolder(row.trackId)">
+                      <span class="material-symbols-outlined text-[16px]">folder_open</span>
+                    </button>
+                    <button type="button" class="text-text-secondary hover:text-error" title="Remove from queue" data-testid="row-remove" @click.stop="removeQueueItem(row.id)">
+                      <span class="material-symbols-outlined text-[16px]">close</span>
+                    </button>
+                  </span>
                 </span>
               </div>
             </div>
           </div>
-
-          <!-- Right: Generated Artifacts / Sidecars Counters -->
-          <div class="flex items-center gap-2 flex-wrap">
-            <span class="text-[10px] font-bold text-text-secondary uppercase tracking-wider mr-1">Generated Artifacts:</span>
-
-            <div class="flex items-center gap-1 px-2.5 py-1 rounded bg-gray-50 dark:bg-elevated border border-gray-200 dark:border-border-dark/70 text-xs" title="Audio Tracks Generated (FLAC/MP3)">
-              <span class="material-symbols-outlined text-[14px] text-primary">audiotrack</span>
-              <span class="text-text-secondary text-[11px]">Audio</span>
-              <span class="font-bold font-mono text-primary text-[11px]">{{ artifactCounters.audio }}</span>
-            </div>
-
-            <div class="flex items-center gap-1 px-2.5 py-1 rounded bg-gray-50 dark:bg-elevated border border-gray-200 dark:border-border-dark/70 text-xs" title="Synced Lyrics Sidecars (.lrc)">
-              <span class="material-symbols-outlined text-[14px] text-amber-500">lyrics</span>
-              <span class="text-text-secondary text-[11px]">LRC</span>
-              <span class="font-bold font-mono text-amber-500 text-[11px]">{{ artifactCounters.lrc }}</span>
-            </div>
-
-            <div class="flex items-center gap-1 px-2.5 py-1 rounded bg-gray-50 dark:bg-elevated border border-gray-200 dark:border-border-dark/70 text-xs" title="Album Artwork Covers">
-              <span class="material-symbols-outlined text-[14px] text-pink-500">image</span>
-              <span class="text-text-secondary text-[11px]">Covers</span>
-              <span class="font-bold font-mono text-pink-500 text-[11px]">{{ artifactCounters.covers }}</span>
-            </div>
-
-            <div class="flex items-center gap-1 px-2.5 py-1 rounded bg-gray-50 dark:bg-elevated border border-gray-200 dark:border-border-dark/70 text-xs" title="Digital Booklets Sidecars (.pdf)">
-              <span class="material-symbols-outlined text-[14px] text-cyan-500">menu_book</span>
-              <span class="text-text-secondary text-[11px]">Booklets</span>
-              <span class="font-bold font-mono text-cyan-500 text-[11px]">{{ artifactCounters.booklets }}</span>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Download Jobs Panel (D08, spec #111 / issue #120) -->
-      <DownloadJobPanel
-        :jobs="downloadJobs"
-        :progress="jobProgress"
-        :account-labels="jobAccountLabels"
-        :busy="jobActionBusy || jobsClearing"
-        :clearing="jobsClearing"
-        @cancel="handleCancelJob"
-        @retry="handleRetryJob"
-        @clear="handleClearFinishedJobs"
-      />
-
-      <!-- Active Downloads Section -->
-      <div v-if="(viewFilter === 'all' || viewFilter === 'active') && (filteredActiveDownloads.length > 0 || !searchQuery)" class="active-downloads">
-        <div class="flex items-center justify-between mb-3 flex-wrap gap-2">
-          <div class="flex items-center gap-2.5">
-            <h2 class="text-base font-bold text-gray-900 dark:text-white">Active Downloads</h2>
-            <span class="px-2 py-0.5 rounded-full bg-primary/10 text-primary text-xs font-bold">{{ filteredActiveDownloads.length }}</span>
-            <span v-if="activeDownloads.length > 0" class="text-xs text-text-secondary font-mono">
-              (Batch: {{ activeBatchProgress }}%)
-            </span>
-          </div>
-          <div v-if="activeDownloads.length > 0" class="flex items-center gap-2 text-xs text-text-secondary">
-            <span class="text-[11px] font-mono text-primary font-bold">{{ formattedThroughput }}</span>
-            <span>•</span>
-            <span class="text-[11px] font-mono text-purple-400 font-bold">ETA: {{ formattedEta }}</span>
-          </div>
-        </div>
-        
-        <div class="flex flex-col gap-3">
-          <!-- Error: without data we cannot claim the queue is empty -->
-          <div
-            v-if="loadError"
-            class="rounded-xl bg-red-50 dark:bg-surface-dark border border-red-200 dark:border-red-500/40 p-6 text-center flex flex-col items-center"
-            data-testid="downloads-load-error"
-          >
-            <span class="material-symbols-outlined text-3xl text-error mb-2">cloud_off</span>
-            <p class="text-sm font-semibold text-gray-900 dark:text-white mb-1">Could not load the download queue</p>
-            <p class="text-xs text-text-secondary mb-4">{{ loadError }}</p>
-            <button
-              @click="fetchData"
-              class="px-3 py-1.5 bg-error text-white rounded-lg text-xs font-semibold flex items-center gap-1.5"
-            >
-              <span class="material-symbols-outlined text-sm">refresh</span>
-              Retry
-            </button>
-          </div>
-
-          <!-- Empty state when no active downloads -->
-          <div
-            v-else-if="filteredActiveDownloads.length === 0"
-            class="rounded-xl bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark p-6 text-center"
-          >
-            <span class="material-symbols-outlined text-3xl text-gray-300 dark:text-gray-600 mb-1">cloud_done</span>
-            <p class="text-xs text-text-secondary">No active downloads running</p>
-          </div>
-          
-          <!-- Active Download Items -->
-          <div 
-            v-for="item in filteredActiveDownloads" 
-            :key="item.id"
-            :data-testid="`active-download-${item.id}`"
-            class="download-item relative overflow-hidden rounded-xl bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark p-4 shadow-sm"
-          >
-            <div class="flex items-center gap-4">
-              <!-- Album Art -->
-              <TrackCover
-                :src="item.coverUrl"
-                :item-id="item.id"
-                :alt="item.album || item.title"
-                size-class="w-14 h-14"
-                rounded="rounded-lg"
-                icon="album"
-              />
-              
-              <!-- Track Info -->
-              <div class="flex-1 min-w-0">
-                <div class="flex items-center gap-2.5 mb-1">
-                  <h3 class="text-sm font-semibold text-gray-900 dark:text-white truncate">{{ item.title }}</h3>
-                  <span :class="['px-2 py-0.5 rounded text-[10px] font-bold uppercase', item.serviceBadgeClass]">{{ item.service }}</span>
-                  <span :class="['px-2 py-0.5 rounded text-[10px] font-bold', item.qualityBadgeClass]">{{ item.quality }}</span>
-                </div>
-                <p class="text-xs text-text-secondary truncate mb-2">{{ item.artist }} • {{ item.album }}</p>
-
-                <!-- D08: resolved account and requested/delivered quality per row -->
-                <p class="text-[11px] text-text-secondary truncate mb-2" data-testid="queue-row-account-quality">
-                  <span class="material-symbols-outlined text-[12px] align-middle">manage_accounts</span>
-                  {{ item.accountLabel }}
-                  <span class="mx-1 text-gray-300 dark:text-gray-600">·</span>
-                  Requested: <strong class="text-gray-700 dark:text-gray-300">{{ item.requestedQualityLabel }}</strong>
-                  <span class="mx-1 text-gray-300 dark:text-gray-600">·</span>
-                  Delivered: <strong class="text-gray-700 dark:text-gray-300">{{ item.deliveredQualityLabel || 'pending' }}</strong>
-                </p>
-                
-                <!-- Individual Progress Bar -->
-                <div class="item-progress">
-                  <div class="flex items-center gap-3 mb-1">
-                    <div class="flex-1 h-2 bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden relative">
-                      <!-- Determinate progress bar if percentage is calculable -->
-                      <div 
-                        v-if="item.percent !== null && item.percent !== undefined" 
-                        class="h-full bg-primary rounded-full transition-all duration-200" 
-                        :style="{ width: Math.min(100, Math.max(0, item.percent)) + '%' }"
-                      ></div>
-                      <!-- Indeterminate shimmer animation if Content-Length missing -->
-                      <div 
-                        v-else 
-                        class="h-full w-full bg-gradient-to-r from-primary/30 via-primary to-primary/30 rounded-full animate-pulse"
-                      ></div>
-                    </div>
-                    <span v-if="item.percent !== null && item.percent !== undefined" class="text-xs font-bold text-primary w-12 text-right font-mono">
-                      {{ Math.round(item.percent) }}%
-                    </span>
-                    <span v-else class="text-xs font-bold text-primary/70 w-12 text-right font-mono">
-                      -- %
-                    </span>
-                  </div>
-                  <div class="flex items-center justify-between text-[10px] text-text-secondary">
-                    <span v-if="item.totalBytes">
-                      {{ formatBytes(item.bytesDownloaded) }} / {{ formatBytes(item.totalBytes) }} • {{ formatSpeed(item.instantKbps || throughputKbps) }}
-                    </span>
-                    <span v-else-if="item.bytesDownloaded > 0">
-                      {{ formatBytes(item.bytesDownloaded) }} downloaded • {{ formatSpeed(item.instantKbps || throughputKbps) }}
-                    </span>
-                    <span v-else>
-                      {{ getActivePhaseLabel(item) }}
-                    </span>
-                    <span class="flex items-center gap-1 text-primary font-medium">
-                      <span class="material-symbols-outlined text-[13px] animate-spin">sync</span>
-                      <span class="truncate max-w-[220px]">{{ getActivePhaseLabel(item) }}</span>
-                    </span>
-                  </div>
-                </div>
-              </div>
-              
-              <!-- Action Buttons -->
-              <div class="flex flex-col items-center gap-1 shrink-0">
-                <button
-                  disabled
-                  class="p-2 text-gray-300 dark:text-gray-600 rounded-lg cursor-not-allowed"
-                  data-testid="active-cancel-disabled"
-                  title="Terminará la actual: the active download will finish; only queued rows can be cancelled"
-                >
-                  <span class="material-symbols-outlined text-[20px]">close</span>
-                </button>
-                <span class="text-[9px] text-text-secondary leading-tight text-center max-w-[64px]">Active will finish</span>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Up Next (Queue) Section with High-Performance Virtual Scrolling -->
-      <div v-if="(viewFilter === 'all' || viewFilter === 'queued')" class="queue-section">
-        <div class="flex items-center justify-between mb-3 flex-wrap gap-2">
-          <div class="flex items-center gap-2.5">
-            <h2 class="text-base font-bold text-gray-900 dark:text-white">Up Next</h2>
-            <span class="px-2 py-0.5 rounded-full bg-gray-100 dark:bg-surface-highlight text-text-secondary text-xs font-bold">
-              {{ filteredQueueItems.length.toLocaleString() }}
-            </span>
-            <span v-if="filteredQueueItems.length > 0" class="text-xs text-text-secondary font-mono">
-              (Virtual Window: {{ virtualStartIndex + 1 }} - {{ Math.min(virtualEndIndex, filteredQueueItems.length) }})
-            </span>
-          </div>
-
-          <div class="flex items-center gap-3">
-            <!-- Jump to Position Widget for Mass Queues -->
-            <div v-if="filteredQueueItems.length > 50" class="flex items-center gap-1 text-xs text-text-secondary">
-              <span>Jump to #</span>
-              <input 
-                v-model.number="jumpPositionInput" 
-                @keyup.enter="jumpToPosition"
-                type="number" 
-                min="1" 
-                :max="filteredQueueItems.length" 
-                placeholder="Track #" 
-                class="w-16 px-2 py-1 bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark rounded-md text-xs text-gray-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-primary"
-              >
-              <button @click="jumpToPosition" class="px-2 py-1 bg-gray-100 dark:bg-surface-highlight hover:bg-gray-200 dark:hover:bg-gray-700 rounded-md font-medium text-xs transition-colors">Go</button>
-            </div>
-
-            <button @click="clearPendingQueue" :disabled="isProcessing || filteredQueueItems.length === 0" class="text-xs font-semibold text-primary hover:text-primary-hover transition-colors disabled:opacity-50 disabled:cursor-not-allowed">Clear All</button>
-            <button @click="pauseAll" :disabled="isProcessing" class="text-xs font-semibold text-text-secondary hover:text-gray-900 dark:text-white transition-colors disabled:opacity-50 disabled:cursor-not-allowed">Pause All</button>
-          </div>
-        </div>
-        
-        <!-- Virtual Scroller Container for 10,000+ Items -->
-        <div class="border border-gray-200 dark:border-border-dark rounded-xl bg-white dark:bg-surface-dark overflow-hidden shadow-sm">
-          <div v-if="filteredQueueItems.length === 0" class="p-8 text-center text-text-secondary text-xs">
-            <span class="material-symbols-outlined text-3xl text-gray-300 dark:text-gray-600 mb-1">queue_music</span>
-            <p>No tracks queued in Up Next</p>
-          </div>
-
-          <div 
-            v-else
-            ref="queueContainerRef" 
-            @scroll="onQueueScroll"
-            class="max-h-[520px] overflow-y-auto custom-scrollbar relative"
-            style="contain: strict;"
-          >
-            <!-- Virtual scroll spacer -->
-            <div :style="{ height: totalVirtualHeight + 'px', position: 'relative', width: '100%' }">
-              <!-- Rendered visible items window -->
-              <div :style="{ transform: `translateY(${virtualOffsetY}px)`, position: 'absolute', top: 0, left: 0, right: 0 }">
-                <div 
-                  v-for="item in visibleQueueItems" 
-                  :key="item.id"
-                  :style="{ height: ROW_HEIGHT + 'px' }"
-                  draggable="true"
-                  @dragstart="onDragStart(item.absoluteIndex)"
-                  @dragover="onDragOver"
-                  @drop="onDrop(item.absoluteIndex)"
-                  class="queue-item flex items-center gap-3.5 px-4 border-b border-gray-100 dark:border-border-dark/50 last:border-0 hover:bg-gray-50 dark:hover:bg-surface-highlight/30 transition-colors group cursor-grab active:cursor-grabbing select-none"
-                >
-                  <!-- Drag Handle -->
-                  <span class="material-symbols-outlined text-[16px] text-gray-300 dark:text-gray-600 group-hover:text-gray-400 cursor-grab shrink-0">drag_indicator</span>
-                  
-                  <!-- Queue Position -->
-                  <span class="text-xs text-gray-400 w-10 text-right font-mono font-medium shrink-0">{{ item.absoluteIndex + 1 }}</span>
-                  
-                  <!-- Album Art (compact) -->
-                  <TrackCover
-                    :src="item.coverUrl"
-                    :item-id="item.id"
-                    :alt="item.album || item.title"
-                    size-class="w-9 h-9"
-                  />
-                  
-                  <!-- Track Info -->
-                  <div class="flex-1 min-w-0">
-                    <p class="text-xs font-semibold text-gray-900 dark:text-white truncate">{{ item.title }}</p>
-                    <p class="text-[11px] text-text-secondary truncate" data-testid="queue-row-account-quality">
-                      {{ item.artist }} • {{ item.album }}
-                      <span class="mx-1 text-gray-300 dark:text-gray-600">·</span>
-                      {{ item.accountLabel }}
-                      <span class="mx-1 text-gray-300 dark:text-gray-600">·</span>
-                      Requested {{ item.requestedQualityLabel }}
-                    </p>
-                  </div>
-                  
-                  <!-- Service Badge (small) -->
-                  <span :class="['px-2 py-0.5 rounded text-[9px] font-bold uppercase shrink-0', item.serviceBadgeClass]">{{ item.service }}</span>
-                  
-                  <!-- Status Badge -->
-                  <span class="px-2 py-0.5 rounded-full text-[9px] font-bold bg-gray-100 dark:bg-surface-highlight text-text-secondary uppercase tracking-wide shrink-0">Queued</span>
-                  
-                  <!-- Remove Button -->
-                  <button @click.stop="removeQueueItem(item.id)" class="opacity-0 group-hover:opacity-100 p-1.5 text-gray-400 hover:text-error hover:bg-error/10 rounded-md transition-all shrink-0" title="Remove from queue">
-                    <span class="material-symbols-outlined text-[16px]">close</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Completed Downloads Section (Collapsible + Windowed) -->
-      <div v-if="(viewFilter === 'all' || viewFilter === 'completed')" class="completed-section">
-        <div class="flex items-center justify-between mb-3">
-          <button @click="showCompleted = !showCompleted" class="flex items-center gap-2.5 group">
-            <span :class="['material-symbols-outlined text-[18px] text-gray-400 transition-transform', showCompleted ? 'rotate-0' : '-rotate-90']">expand_more</span>
-            <h2 class="text-base font-bold text-gray-900 dark:text-white group-hover:text-primary transition-colors">Completed</h2>
-            <span class="px-2 py-0.5 rounded-full bg-success/10 text-success text-xs font-bold">{{ searchQuery.trim() ? filteredCompletedItems.length : totalCompletedCount }}</span>
-          </button>
-          <button @click="clearCompleted" :disabled="totalCompletedCount === 0 || isProcessing" class="text-xs font-semibold text-text-secondary hover:text-error transition-colors disabled:opacity-50">Clear All</button>
         </div>
 
-        <Transition name="collapse">
-          <div v-if="showCompleted" class="border border-gray-200 dark:border-border-dark rounded-xl bg-white dark:bg-surface-dark overflow-hidden shadow-sm">
-            <div v-if="filteredCompletedItems.length === 0" class="p-6 text-center text-text-secondary text-xs">
-              <p>No completed downloads yet</p>
-            </div>
-
-            <!-- Completed Items (compact windowed list) -->
-            <div v-else class="divide-y divide-gray-100 dark:divide-border-dark/50 max-h-[380px] overflow-y-auto custom-scrollbar">
-              <div
-                v-for="item in visibleCompletedSlice"
-                :key="item.id"
-                class="flex flex-col"
-              >
-                <div class="completed-item flex items-center gap-3.5 px-4 py-2.5 hover:bg-gray-50 dark:hover:bg-surface-highlight/30 transition-colors group">
-                  <!-- Album Art (36x36) -->
-                  <TrackCover
-                    :src="item.coverUrl"
-                    :item-id="item.id"
-                    :alt="item.album || item.title"
-                    size-class="w-9 h-9"
-                  />
-
-                  <!-- Track Info -->
-                  <div class="flex-1 min-w-0">
-                    <p class="text-xs font-semibold text-gray-900 dark:text-white truncate">{{ item.title }}</p>
-                    <p class="text-[11px] text-text-secondary truncate" data-testid="queue-row-account-quality">
-                      {{ item.artist }}
-                      <span class="mx-1 text-gray-300 dark:text-gray-600">·</span>
-                      {{ item.accountLabel }}
-                      <span class="mx-1 text-gray-300 dark:text-gray-600">·</span>
-                      Requested {{ item.requestedQualityLabel }}
-                      <span class="mx-1 text-gray-300 dark:text-gray-600">·</span>
-                      Delivered {{ item.effectiveQualityLabel }}
-                    </p>
-                  </div>
-
-                  <!-- Badges -->
-                  <span :class="['px-1.5 py-0.5 rounded text-[9px] font-bold uppercase shrink-0', item.serviceBadgeClass]">{{ item.service }}</span>
-                  <span :class="['px-1.5 py-0.5 rounded text-[9px] font-bold shrink-0', item.qualityBadgeClass]">{{ item.quality }}</span>
-
-                  <!-- Completion Time -->
-                  <span class="text-xs text-text-secondary w-20 text-right shrink-0">{{ item.completedAt }}</span>
-
-                  <!-- Success Icon -->
-                  <span class="material-symbols-outlined text-[18px] text-success shrink-0">check_circle</span>
-                  
-                  <!-- Actions -->
-                  <div class="flex items-center gap-1 shrink-0">
-                    <button 
-                      @click="toggleItemDetails(item.id)" 
-                      :class="['p-1 rounded transition-colors', expandedItemDetails.has(item.id) ? 'text-primary bg-primary/10' : 'text-gray-400 hover:text-primary opacity-0 group-hover:opacity-100']" 
-                      title="Phase Timings & Timeline"
-                    >
-                      <span class="material-symbols-outlined text-[16px]">info</span>
-                    </button>
-                    <button 
-                      @click="showInFolder(item.trackId)" 
-                      :disabled="!item.trackId"
-                      :class="['p-1 rounded transition-colors opacity-0 group-hover:opacity-100', item.trackId ? 'text-gray-400 hover:text-primary' : 'text-gray-600 opacity-50 cursor-not-allowed']" 
-                      title="Show in Folder"
-                    >
-                      <span class="material-symbols-outlined text-[16px]">folder_open</span>
-                    </button>
-                    <button @click="removeQueueItem(item.id)" class="opacity-0 group-hover:opacity-100 p-1 text-gray-400 hover:text-error rounded transition-colors" title="Remove from List">
-                      <span class="material-symbols-outlined text-[16px]">close</span>
-                    </button>
-                  </div>
-                </div>
-
-                <!-- Expandable Phase Timings & Timeline Panel -->
-                <div v-if="expandedItemDetails.has(item.id)" class="px-4 py-3 bg-gray-50/70 dark:bg-surface-highlight/20 border-t border-gray-100 dark:border-border-dark text-xs space-y-2.5">
-                  <!-- Quality & Provider Decision Details -->
-                  <div class="quality-decision-box p-2.5 rounded-lg bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark space-y-1.5" :aria-label="`Quality decision for ${item.title}`">
-                    <div class="text-[11px] font-semibold text-gray-800 dark:text-gray-200 flex items-center gap-1.5">
-                      <span class="material-symbols-outlined text-[15px] text-primary">verified</span>
-                      <span>Quality & Provider Decision:</span>
-                    </div>
-                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-[11px]">
-                      <div>
-                        <span class="text-text-secondary">Requested:</span> 
-                        <strong class="text-gray-900 dark:text-white ml-1">{{ item.requestedQualityLabel }}</strong>
-                      </div>
-                      <div>
-                        <span class="text-text-secondary">Account:</span>
-                        <strong class="text-gray-900 dark:text-white ml-1">{{ item.accountLabel }}</strong>
-                      </div>
-                      <div v-if="item.originalService && item.originalService.toLowerCase() !== item.service.toLowerCase()">
-                        <span class="text-text-secondary">Original source:</span> 
-                        <strong class="text-gray-900 dark:text-white capitalize ml-1">{{ formatServiceName(item.originalService) }}</strong>
-                      </div>
-                      <div v-if="item.providerFallbackUsed">
-                        <span class="text-text-secondary">Provider selected:</span> 
-                        <strong class="text-primary capitalize ml-1">{{ formatServiceName(item.service) }}</strong>
-                      </div>
-                      <div v-else>
-                        <span class="text-text-secondary">Provider:</span> 
-                        <strong class="text-gray-900 dark:text-white capitalize ml-1">{{ formatServiceName(item.service) }}</strong>
-                      </div>
-                      <div>
-                        <span class="text-text-secondary">{{ item.qualityFallbackUsed ? 'Received:' : 'Quality:' }}</span> 
-                        <strong class="text-gray-900 dark:text-white ml-1">{{ item.effectiveQualityLabel }}</strong>
-                      </div>
-                      <div>
-                        <span class="text-text-secondary">Result:</span> 
-                        <strong :class="item.resultClass" class="ml-1">{{ item.resultLabel }}</strong>
-                      </div>
-                      <div v-if="item.decisionReason" class="col-span-full">
-                        <span class="text-text-secondary">Reason:</span> 
-                        <span class="text-gray-700 dark:text-gray-300 font-mono ml-1">{{ item.decisionReason }}</span>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div class="flex items-center justify-between font-semibold text-gray-700 dark:text-gray-300">
-                    <span>Phase Execution & Timings</span>
-                    <span v-if="item.phaseTimings?.total_duration_ms" class="text-text-secondary font-mono">
-                      Total: {{ formatDurationMs(item.phaseTimings.total_duration_ms) }}
-                    </span>
-                  </div>
-                  <div v-if="item.phaseTimings" class="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px]">
-                    <div class="p-1.5 rounded bg-white dark:bg-surface-dark border border-gray-100 dark:border-border-dark">
-                      <span class="text-text-secondary block">Transfer</span>
-                      <span class="font-mono font-medium">{{ formatDurationMs(item.phaseTimings.transfer_ms) }} {{ item.phaseTimings.throughput_mibps ? '(' + item.phaseTimings.throughput_mibps.toFixed(1) + ' MiB/s)' : '' }}</span>
-                    </div>
-                    <div class="p-1.5 rounded bg-white dark:bg-surface-dark border border-gray-100 dark:border-border-dark">
-                      <span class="text-text-secondary block">Validation</span>
-                      <span class="font-mono font-medium">{{ formatDurationMs(item.phaseTimings.validate_audio_ms) }}</span>
-                    </div>
-                    <div class="p-1.5 rounded bg-white dark:bg-surface-dark border border-gray-100 dark:border-border-dark">
-                      <span class="text-text-secondary block">Metadata</span>
-                      <span class="font-mono font-medium">{{ formatDurationMs(item.phaseTimings.metadata_duration_ms) }}</span>
-                    </div>
-                    <div class="p-1.5 rounded bg-white dark:bg-surface-dark border border-gray-100 dark:border-border-dark">
-                      <span class="text-text-secondary block">Lyrics</span>
-                      <span class="font-mono font-medium">{{ formatDurationMs(item.phaseTimings.lyrics_duration_ms) }}</span>
-                    </div>
-                    <div class="p-1.5 rounded bg-white dark:bg-surface-dark border border-gray-100 dark:border-border-dark">
-                      <span class="text-text-secondary block">Cover</span>
-                      <span class="font-mono font-medium">{{ formatDurationMs(item.phaseTimings.cover_duration_ms) }}</span>
-                    </div>
-                    <div class="p-1.5 rounded bg-white dark:bg-surface-dark border border-gray-100 dark:border-border-dark">
-                      <span class="text-text-secondary block">Tagging</span>
-                      <span class="font-mono font-medium">{{ formatDurationMs(item.phaseTimings.tagging_duration_ms) }}</span>
-                    </div>
-                  </div>
-                  <div v-if="item.timeline && item.timeline.length > 0" class="pt-1">
-                    <span class="text-[11px] text-text-secondary block mb-1">Timeline:</span>
-                    <div class="flex flex-wrap gap-1.5">
-                      <span 
-                        v-for="(step, sIdx) in item.timeline" 
-                        :key="sIdx"
-                        class="px-2 py-0.5 rounded bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark text-[10px] text-gray-700 dark:text-gray-300"
-                      >
-                        {{ formatDownloadPhase(step.phase, { message: step.message }) }}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <!-- Load more completed: revela 50 más de la ventana y trae la
-                   página siguiente del historial si la ventana se agotó (#601). -->
-              <button
-                v-if="completedLimit < filteredCompletedItems.length || (!searchQuery.trim() && totalCompletedCount > filteredCompletedItems.length && !completedExhausted)"
-                @click="showMoreHistory('complete')"
-                class="w-full py-2.5 text-xs font-semibold text-primary hover:text-primary-hover hover:bg-primary/5 transition-colors border-t border-gray-100 dark:border-border-dark flex items-center justify-center gap-1"
-              >
-                <span>Show More ({{ Math.max(0, totalCompletedCount - completedLimit).toLocaleString() }} remaining)</span>
-                <span class="material-symbols-outlined text-[16px]">expand_more</span>
-              </button>
-            </div>
-          </div>
-        </Transition>
-      </div>
-
-      <!-- Failed Downloads Section -->
-      <div v-if="(viewFilter === 'all' || viewFilter === 'failed')" class="failed-section">
-        <div class="flex items-center justify-between mb-3">
-          <div class="flex items-center gap-2.5">
-            <h2 class="text-base font-bold text-gray-900 dark:text-white">Failed</h2>
-            <span class="px-2 py-0.5 rounded-full bg-error/10 text-error text-xs font-bold">{{ searchQuery.trim() ? filteredFailedItems.length : totalFailedCount }}</span>
-          </div>
-          <div class="flex items-center gap-3">
-            <button
-              @click="clearFailed"
-              :disabled="isProcessing || totalFailedCount === 0"
-              class="text-xs font-semibold text-text-secondary hover:text-error transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-            >Clear All</button>
-            <button
-              v-if="totalFailedCount > 0"
-              @click="retryFailed"
-              :disabled="isProcessing"
-              class="flex items-center gap-1.5 px-3 py-1 bg-amber-500/10 border border-amber-500/30 hover:bg-amber-500/20 text-amber-600 dark:text-amber-400 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              <span class="material-symbols-outlined text-[14px]">refresh</span>
-              Retry All
-            </button>
-          </div>
-        </div>
-        
-        <div class="flex flex-col gap-2">
-          <div v-if="filteredFailedItems.length === 0" class="p-6 text-center text-text-secondary text-xs rounded-xl bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark">
-            <p>No failed downloads</p>
-          </div>
-
-          <!-- Failed Item Cards (windowed to prevent DOM overload) -->
-          <div 
-            v-for="item in visibleFailedSlice" 
-            :key="item.id"
-            class="failed-item relative overflow-hidden rounded-xl bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark shadow-sm"
-          >
-            <!-- Left accent border based on failure reason -->
-            <div 
-              :class="[
-                'absolute left-0 top-0 bottom-0 w-1.5',
-                item.failure.reason === 'network' ? 'bg-blue-500' :
-                item.failure.reason === 'stale_source' ? 'bg-orange-500' :
-                item.failure.reason === 'requires_auth' ? 'bg-rose-500' :
-                item.failure.reason === 'rejected_quality' ? 'bg-purple-500' :
-                item.failure.reason === 'cancelled' ? 'bg-gray-400' :
-                item.failure.reason === 'ambiguous_source' ? 'bg-yellow-500' : 'bg-error'
-              ]"
-            ></div>
-            
-            <div class="flex items-start gap-3 p-2.5 pl-4">
-              <!-- Album Art -->
-              <TrackCover
-                :src="item.coverUrl"
-                :item-id="item.id"
-                :alt="item.album || item.title"
-                size-class="w-10 h-10"
-                rounded="rounded-lg"
-                icon="album"
-              />
-              
-              <!-- Track Info + Error Classification -->
-              <div class="flex-1 min-w-0">
-                <div class="flex items-center gap-2 mb-1 flex-wrap">
-                  <h3 class="text-sm font-semibold text-gray-900 dark:text-white truncate">{{ item.title }}</h3>
-                  
-                  <!-- Failure Classification Badge -->
-                  <span :class="['px-2 py-0.5 rounded text-[10px] font-bold uppercase flex items-center gap-1 shrink-0', item.failure.badgeClass]">
-                    <span class="material-symbols-outlined text-[13px]">{{ item.failure.icon }}</span>
-                    {{ item.failure.label }}
-                  </span>
-
-                  <span :class="['px-2 py-0.5 rounded text-[10px] font-bold uppercase shrink-0', item.serviceBadgeClass]">
-                    {{ item.service }}
-                  </span>
-                </div>
-
-                <p class="text-xs text-text-secondary truncate mb-1">
-                  {{ item.artist }} • {{ item.album }}
-                  <span class="mx-1 text-gray-300 dark:text-gray-600">·</span>
-                  {{ item.accountLabel }}
-                  <span class="mx-1 text-gray-300 dark:text-gray-600">·</span>
-                  Requested {{ item.requestedQualityLabel }}
-                  <span class="mx-1 text-gray-300 dark:text-gray-600">·</span>
-                  Delivered {{ item.deliveredQualityLabel || '—' }}
-                </p>
-                
-                <div class="error-message text-error text-xs truncate mb-1" :title="item.errorMessage">
-                  {{ item.errorMessage }}
-                </div>
-
-                <!-- Expandable Error Details -->
-                <button 
-                  @click="toggleFailedDetails(item.id)"
-                  class="flex items-center gap-1 text-[11px] text-text-secondary hover:text-gray-700 dark:hover:text-gray-300 transition-colors"
-                >
-                  <span class="material-symbols-outlined text-[14px]">{{ expandedFailedDetails.has(item.id) ? 'expand_less' : 'expand_more' }}</span>
-                  {{ expandedFailedDetails.has(item.id) ? 'Hide details' : 'Show details' }}
-                </button>
-                
-                <Transition name="expand">
-                  <div v-if="expandedFailedDetails.has(item.id)" class="mt-2 p-2.5 rounded-lg bg-gray-100 dark:bg-gray-800/50 border border-gray-200 dark:border-border-dark space-y-2 text-[11px] text-text-secondary">
-                    <p>{{ item.failure.description }}</p>
-                    <div class="flex flex-wrap gap-x-3 gap-y-1">
-                      <span v-if="item.retryCount < 99"><strong>Attempts:</strong> {{ item.retryCount }}</span>
-                      <span v-else>Stopped after a terminal failure (attempt count unavailable)</span>
-                      <span>Origin: <strong>{{ formatServiceName(item.originalService) }}</strong></span>
-                      <span v-if="item.effectiveService && item.effectiveService.toLowerCase() !== item.originalService.toLowerCase()">Effective: <strong>{{ formatServiceName(item.effectiveService) }}</strong></span>
-                      <span>Account: <strong>{{ item.accountLabel }}</strong></span>
-                      <span v-if="item.failure.reason === 'stale_source'">Fallback {{ item.allowFallback ? 'Allowed' : 'Disabled' }}</span>
-                      <span>Last attempt: {{ item.failedAt }}</span>
-                    </div>
-                    <div class="grid grid-cols-2 gap-1">
-                      <span>Requested: {{ item.requestedQualityLabel }}</span>
-                      <span>Provider: {{ formatServiceName(item.service) }}</span>
-                      <span v-if="item.receivedQualityLabel">Received: {{ item.receivedQualityLabel }}</span>
-                      <span>Result: {{ item.resultLabel }}</span>
-                    </div>
-                    <p v-if="item.isRejectedQuality">No file was saved</p>
-                    <p v-if="item.decisionReason">Decision: <span class="font-mono break-all">{{ item.decisionReason }}</span></p>
-                    <p v-if="item.errorDetails && item.errorDetails !== item.errorMessage">Last error: <span class="font-mono break-all">{{ item.errorDetails }}</span></p>
-                  </div>
-                </Transition>
-              </div>
-              
-              <!-- Action Buttons (Differentiated by Error Cause) -->
-              <div class="flex flex-col gap-1.5 shrink-0 items-end">
-                <!-- 1. Network retry exhausted -> "Retry original source" -->
-                <button 
-                  v-if="item.failure.reason === 'network'"
-                  @click="retryItem(item.id)" 
-                  class="flex items-center justify-center gap-1 px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-semibold transition-colors shadow-xs"
-                  title="Retry download from original source"
-                >
-                  <span class="material-symbols-outlined text-[14px]">refresh</span>
-                  <span>Retry original source</span>
-                </button>
-
-                <!-- 2. Requires authentication -> "Check Account" (NO fallback button) -->
-                <button 
-                  v-else-if="item.failure.reason === 'requires_auth'"
-                  @click="router.push('/accounts')" 
-                  class="flex items-center justify-center gap-1 px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-xs font-semibold transition-colors shadow-xs"
-                  title="Re-authenticate or update account credentials"
-                >
-                  <span class="material-symbols-outlined text-[14px]">manage_accounts</span>
-                  <span>Check Account</span>
-                </button>
-
-                <!-- 3. Stale source -> Retry with Fallback (if allowed) or Retry Original -->
-                <template v-else-if="item.failure.reason === 'stale_source'">
-                  <button 
-                    v-if="item.allowFallback"
-                    @click="retryItem(item.id)" 
-                    class="flex items-center justify-center gap-1 px-3 py-1.5 bg-orange-600 hover:bg-orange-700 text-white rounded-lg text-xs font-semibold transition-colors shadow-xs"
-                    title="Retry search across alternative streaming services"
-                  >
-                    <span class="material-symbols-outlined text-[14px]">alt_route</span>
-                    <span>Retry with Fallback</span>
-                  </button>
-                  <button 
-                    v-else
-                    @click="retryItem(item.id)" 
-                    class="flex items-center justify-center gap-1 px-3 py-1.5 bg-gray-600 hover:bg-gray-700 text-white rounded-lg text-xs font-semibold transition-colors shadow-xs"
-                    title="Retry original provider source"
-                  >
-                    <span class="material-symbols-outlined text-[14px]">refresh</span>
-                    <span>Retry Original</span>
-                  </button>
-                </template>
-
-                <!-- 4. Rejected quality -> Retry Quality -->
-                <button 
-                  v-else-if="item.failure.reason === 'rejected_quality'"
-                  @click="retryItem(item.id)" 
-                  class="flex items-center justify-center gap-1 px-3 py-1.5 bg-purple-600 hover:bg-purple-700 text-white rounded-lg text-xs font-semibold transition-colors shadow-xs"
-                  title="Retry with quality tolerance"
-                >
-                  <span class="material-symbols-outlined text-[14px]">high_quality</span>
-                  <span>Retry Quality</span>
-                </button>
-
-                <!-- Identity errors need review before retrying -->
-                <button
-                  v-else-if="item.failure.reason === 'ambiguous_source'"
-                  @click="toggleFailedDetails(item.id)"
-                  class="flex items-center justify-center gap-1 px-3 py-1.5 bg-yellow-600 hover:bg-yellow-700 text-white rounded-lg text-xs font-semibold transition-colors shadow-xs"
-                  title="Review source identity before retrying"
-                >
-                  <span class="material-symbols-outlined text-[14px]">info</span>
-                  <span>Review source</span>
-                </button>
-
-                <!-- Default Retry -->
-                <button 
-                  v-else
-                  @click="retryItem(item.id)" 
-                  class="flex items-center justify-center gap-1 px-3 py-1.5 bg-primary hover:bg-primary-hover text-on-accent rounded-lg text-xs font-semibold transition-colors shadow-xs"
-                  title="Retry download"
-                >
-                  <span class="material-symbols-outlined text-[14px]">refresh</span>
-                  <span>Retry</span>
-                </button>
-
-                <button @click="removeQueueItem(item.id)" class="p-1 text-gray-400 hover:text-error self-center rounded-lg transition-colors" title="Remove">
-                  <span class="material-symbols-outlined text-[16px]">close</span>
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <!-- Show more failed: misma ventana y página siguiente que las
-               completadas (#601). -->
+        <div v-if="historyFooter.length > 0" class="flex shrink-0 border-t border-gray-200 dark:border-border-dark">
           <button
-            v-if="failedLimit < filteredFailedItems.length || (!searchQuery.trim() && totalFailedCount > filteredFailedItems.length && !failedExhausted)"
-            @click="showMoreHistory('failed')"
-            class="w-full py-2.5 text-xs font-semibold text-primary hover:text-primary-hover hover:bg-primary/5 transition-colors border border-gray-200 dark:border-border-dark rounded-xl flex items-center justify-center gap-1"
+            v-for="more in historyFooter"
+            :key="more.status"
+            type="button"
+            :data-testid="`show-more-${more.status}`"
+            class="flex-1 py-1.5 text-xs font-semibold text-primary"
+            @click="showMoreHistory(more.status)"
           >
-            <span>Show More Failed ({{ Math.max(0, totalFailedCount - failedLimit).toLocaleString() }} remaining)</span>
-            <span class="material-symbols-outlined text-[16px]">expand_more</span>
+            Show more {{ more.label }} ({{ more.remaining.toLocaleString() }} remaining)
           </button>
         </div>
       </div>
 
-      <!-- Statistics Card (collapsible summary inside scroll area) -->
-      <div v-if="showStats" class="stats-card pt-2">
-        <div class="flex items-center justify-between p-3.5 rounded-xl bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark shadow-sm">
-          <div class="flex items-center gap-6">
-            <div class="text-center">
-              <p class="text-lg font-bold text-gray-900 dark:text-white">{{ queueStats?.total || rawQueueItems.length }}</p>
-              <p class="text-[10px] text-text-secondary">Total Queue</p>
-            </div>
-            <div class="w-px h-8 bg-gray-200 dark:bg-border-dark"></div>
-            <div class="text-center">
-              <p class="text-lg font-bold text-primary">{{ auditReport?.source_locked_count || queueStats?.queued || 0 }}</p>
-              <p class="text-[10px] text-text-secondary">Source Locked</p>
-            </div>
-            <div class="w-px h-8 bg-gray-200 dark:bg-border-dark"></div>
-            <div class="text-center">
-              <p class="text-lg font-bold text-amber-500">{{ auditReport?.stale_source_count || 0 }}</p>
-              <p class="text-[10px] text-text-secondary">Stale / 404</p>
-            </div>
-            <div class="w-px h-8 bg-gray-200 dark:bg-border-dark"></div>
-            <div class="text-center">
-              <p class="text-lg font-bold text-success">{{ queueStats?.total ? ((queueStats.completed / queueStats.total) * 100).toFixed(1) : '100.0' }}%</p>
-              <p class="text-[10px] text-text-secondary">Success Rate</p>
-            </div>
-          </div>
-
-          <button @click="showStats = false" class="p-1 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors">
-            <span class="material-symbols-outlined text-[18px]">close</span>
-          </button>
-        </div>
-      </div>
-
+      <DownloadDetailPanel
+        v-if="selected"
+        :row="selected.row"
+        :item="selected.item"
+        :job-label="selected.jobLabel"
+        @action="runAction($event, selected.row)"
+        @remove="removeQueueItem(selected.row.id)"
+        @folder="showInFolder(selected.row.trackId)"
+        @copy="copyReport"
+        @close="selectedId = null"
+      />
     </div>
 
     <!-- Download Settings Panel (Teleport) -->
@@ -1078,7 +235,7 @@
       <div v-if="showSettingsPanel" class="panel-overlay fixed inset-0 bg-black/50 z-50" @click="showSettingsPanel = false"></div>
     </Transition>
     <Transition name="slide-right">
-      <div v-if="showSettingsPanel" class="download-settings-panel fixed top-0 right-0 h-full w-[420px] bg-white dark:bg-surface-dark border-l border-gray-200 dark:border-border-dark shadow-2xl z-50 flex flex-col">
+      <div v-if="showSettingsPanel" class="download-settings-panel fixed top-0 right-0 h-full w-[420px] bg-white dark:bg-surface-dark border-l border-gray-200 dark:border-border-dark z-50 flex flex-col">
         <!-- Panel Header -->
         <div class="flex items-center justify-between px-6 py-5 border-b border-gray-200 dark:border-border-dark shrink-0">
           <h2 class="text-xl font-bold text-gray-900 dark:text-white">Download Settings</h2>
@@ -1169,9 +326,10 @@
     </Teleport>
 
     <!-- Download Favorites Modal -->
-    <DownloadFavoritesModal 
-      v-model="showDownloadFavoritesModal" 
-      @enqueued="handleFavoritesEnqueued" 
+    <DownloadFavoritesModal
+      v-model="showDownloadFavoritesModal"
+      :initial-quality="favoritesQuality"
+      @enqueued="handleFavoritesEnqueued"
     />
   </div>
 </template>
@@ -1185,8 +343,7 @@ import { useRouter, useRoute } from 'vue-router'
 import { useToast } from '@/composables/useToast'
 // R13: unified confirm (previously the native plugin-dialog, outside the window).
 import { confirm } from '@/composables/useToast'
-import { queueApi, classifyFailureReason, type FailureInfo, type FailureReason } from '@/api/queue'
-import { formatDownloadPhase, formatDurationMs } from '@/utils/downloadPhase'
+import { queueApi } from '@/api/queue'
 import { useEventBus, TauriEvents } from '@/composables/useEventBus'
 import { settingsApi } from '@/api/settings'
 import { useDownloadSettings } from '@/composables/useDownloadSettings'
@@ -1194,7 +351,8 @@ import { useVirtualWindow } from '@/composables/useVirtualWindow'
 import type { Account, QueueItem, QueueStats, WorkerStatus, ProgressEvent } from '@/api/types'
 import DownloadFavoritesModal from '@/components/DownloadFavoritesModal.vue'
 import DownloadJobPanel from '@/components/DownloadJobPanel.vue'
-import TrackCover from '@/components/TrackCover.vue'
+import DownloadDetailPanel from '@/components/DownloadDetailPanel.vue'
+import QualitySplitButton from '@/components/QualitySplitButton.vue'
 import { auditDownloadQueue, libraryApi, reorderQueue, type QueueAuditReport } from '@/api/library'
 import { formatServiceName } from '@/composables/useGlobalTasks'
 import {
@@ -1207,96 +365,26 @@ import {
   type DownloadJobProgress,
 } from '@/api/downloadJobs'
 import { accountsApi } from '@/api/accounts'
-
-export interface DownloadTimelineEntry {
-  phase: string
-  timestamp: number
-  message?: string | null
-}
-
-export interface PhaseTimings {
-  transfer_ms?: number
-  validate_audio_ms?: number
-  metadata_duration_ms?: number
-  lyrics_duration_ms?: number
-  cover_duration_ms?: number
-  tagging_duration_ms?: number
-  total_duration_ms?: number
-  throughput_mibps?: number
-  [key: string]: number | undefined
-}
-
-export interface EnrichedQueueItem extends QueueItem {
-  percent?: number | null
-  bytes_downloaded?: number | null
-  total_bytes?: number | null
-  instant_kbps?: number | null
-  average_kbps?: number | null
-  phase?: string | null
-  message?: string | null
-  timeline?: DownloadTimelineEntry[]
-  phase_timings?: PhaseTimings | null
-  bit_depth?: number | null
-  bitDepth?: number | null
-  sample_rate?: number | null
-  sampleRate?: number | null
-  /** Filled by `get_queue` when the backend resolves the cover art from disk. */
-  cover_art_url?: string | null
-}
+import { causeOfClass, countByCause, UNCLASSIFIED_FAILURE, type FailureAction, type FailureCause } from '@/utils/downloadFailure'
+import type { JobQuality } from '@/utils/downloadQuality'
+import {
+  actionLabel,
+  buildDownloadReport,
+  itemAlbum,
+  itemArtist,
+  itemService,
+  itemTitle,
+  rowStatus,
+  toDownloadRow,
+  type DownloadRow,
+  type EnrichedQueueItem,
+  type PhaseTimings,
+  type RowContext,
+  type RowStatus,
+} from '@/utils/downloadRow'
 
 export interface ExtendedQueueStats extends QueueStats {
   initial_eligible_total?: number
-}
-
-export interface DownloadItemForPhase {
-  phase?: string | null
-  status?: string | null
-  percent?: number | null
-  progress?: number | null
-  bytesDownloaded?: number | null
-  totalBytes?: number | null
-  instantKbps?: number | null
-  averageKbps?: number | null
-  message?: string | null
-  errorMessage?: string | null
-}
-
-export interface QualityDecisionItem {
-  quality_decision?: string | null
-  qualityDecision?: string | null
-  failure?: FailureInfo | null
-  quality_fallback_used?: boolean | number | null
-  qualityFallbackUsed?: boolean | number | null
-  provider_fallback_used?: boolean | number | null
-  providerFallbackUsed?: boolean | number | null
-  status?: string | null
-}
-
-export interface PhysicalQualityItem {
-  effective_quality?: string | null
-  effectiveQuality?: string | null
-  effective_format?: string | null
-  effectiveFormat?: string | null
-  quality_fallback_used?: boolean | number | null
-  qualityFallbackUsed?: boolean | number | null
-  bit_depth?: number | null
-  bitDepth?: number | null
-  sample_rate?: number | null
-  sampleRate?: number | null
-  file_format?: string | null
-}
-
-export interface SearchableItem {
-  title?: string | null
-  target_title?: string | null
-  artist?: string | null
-  target_artist?: string | null
-  album?: string | null
-  target_album?: string | null
-  service?: string | null
-  service_name?: string | null
-  errorMessage?: string | null
-  error_message?: string | null
 }
 
 export interface DownloadProgressPayload {
@@ -1326,123 +414,51 @@ export type DownloadProgressEventPayload = DownloadProgressPayload & Partial<Pro
 const router = useRouter()
 const route = useRoute()
 
-// Phase timings & details expansion state
-const expandedItemDetails = ref<Set<number>>(new Set())
-const expandedFailedDetails = ref<Set<number>>(new Set())
-
-function toggleFailedDetails(id: number) {
-  if (expandedFailedDetails.value.has(id)) {
-    expandedFailedDetails.value.delete(id)
-  } else {
-    expandedFailedDetails.value.add(id)
-  }
-}
-
-
-function toggleItemDetails(id: number) {
-  if (expandedItemDetails.value.has(id)) {
-    expandedItemDetails.value.delete(id)
-  } else {
-    expandedItemDetails.value.add(id)
-  }
-}
-
-function getActivePhaseLabel(item: DownloadItemForPhase): string {
-  return formatDownloadPhase(item.phase, {
-    status: item.status,
-    percent: item.percent ?? item.progress,
-    bytesDownloaded: item.bytesDownloaded,
-    totalBytes: item.totalBytes,
-    instantKbps: item.instantKbps || throughputKbps.value,
-    averageKbps: item.averageKbps,
-    message: item.message,
-    errorMessage: item.errorMessage,
-  })
-}
-
 // Constants for high performance rendering & IPC throttling
-const ROW_HEIGHT = 60 // px per virtual queue item
+const ROW_HEIGHT = 30 // px per virtual row
 const OVERSCAN = 10   // extra rows above and below visible area
+// Hasta el primer scroll no se mide: de sobra para una ventana alta (#770: la
+// vista se queda en unos cientos de nodos).
+const INITIAL_VIEWPORT = 1100
 const PROGRESS_THROTTLE_MS = 250 // Max 4 IPC updates/sec per track
 // #601: ventana del historial por estado. Leer la cola entera (hasta 50.000
 // filas) costaba ~3 s de IPC por apertura y cada reactivación de KeepAlive
-// repetía la lectura; la vista pinta 50+50 filas de historial y los contadores
-// reales ya vienen de get_queue_stats.
+// repetía la lectura; los contadores reales vienen de get_queue_stats.
 const HISTORY_PAGE = 250
 
-function formatBytes(bytes: number | undefined | null): string {
-  if (!bytes || bytes <= 0) return '0 B'
-  const kb = bytes / 1024
-  if (kb < 1024) return `${kb.toFixed(1)} KB`
-  const mb = kb / 1024
-  if (mb < 1024) return `${mb.toFixed(1)} MB`
-  const gb = mb / 1024
-  return `${gb.toFixed(2)} GB`
+const ROW_CLASS: Record<RowStatus, string> = {
+  downloading: 'download-item',
+  queued: 'queue-item',
+  failed: 'failed-item',
+  complete: 'completed-item',
+  skipped: 'skipped-item',
+  cancelled: 'cancelled-item',
 }
 
-function formatSpeed(kbps: number | undefined | null): string {
-  if (!kbps || kbps <= 0) return '0 KB/s'
-  if (kbps >= 1024) {
-    return `${(kbps / 1024).toFixed(1)} MB/s`
-  }
-  return `${Math.round(kbps)} KB/s`
+const STATUS_CLASS: Record<RowStatus, string> = {
+  downloading: 'text-primary',
+  queued: 'text-text-secondary',
+  failed: 'text-error',
+  complete: 'text-emerald-500',
+  skipped: 'text-amber-500',
+  cancelled: 'text-text-secondary',
 }
 
-function formatQualityDecisionResult(item: QualityDecisionItem): string {
-  const dec = item.quality_decision || item.qualityDecision
-  if (dec === 'CompletedWithQualityFallback') return 'Completed with quality fallback'
-  if (dec === 'CompletedWithProviderFallback') return 'Completed with provider fallback'
-  if (dec === 'CompletedExactQuality') return 'Completed exact quality'
-  if (dec === 'CompletedWithQualityShortfall') return 'Completed below requested quality'
-  if (dec === 'RejectedQuality' || item.failure?.reason === 'rejected_quality') return 'Rejected quality'
-  if (item.quality_fallback_used || item.qualityFallbackUsed) return 'Completed with quality fallback'
-  if (item.provider_fallback_used || item.providerFallbackUsed) return 'Completed with provider fallback'
-  if (item.status === 'failed') return 'Failed'
-  return 'Completed exact quality'
-}
-
-function formatQualityLabel(q: string | null | undefined): string {
-  if (!q) return 'Lossless'
-  const upper = q.toUpperCase()
-  if (upper.includes('24-192') || upper.includes('24/192') || upper.includes('24-96') || upper.includes('HI_RES') || upper.includes('HIRES')) {
-    return 'Hi-Res Lossless'
-  }
-  if (upper.includes('16-44') || upper.includes('16/44') || upper === 'LOSSLESS' || upper === 'FLAC') {
-    return 'Lossless'
-  }
-  if (upper.includes('320') || upper === 'HIGH' || upper === 'LOSSY' || upper.includes('AAC')) {
-    return 'AAC 320 kbps'
-  }
-  return q
-}
-
-const LOSSY_FORMATS = ['AAC', 'MP3', 'OGG', 'OPUS']
-
-/**
- * #736: lo que hay en el fichero entregado, o `null` si no consta. La fila
- * puede traer aún la etiqueta despachada (la petición recortada) en
- * `effective_quality`: solo se acepta si describe un fichero; si no, manda el
- * libro de entregas (`file_format`, `bit_depth`, `sample_rate`).
- */
-function deliveredSpec(item: PhysicalQualityItem): string | null {
-  const effQ = item.effective_quality || item.effectiveQuality || ''
-  const effFmt = (item.effective_format || item.effectiveFormat || '').toUpperCase()
-  if (/\d+-bit/i.test(effQ)) return effQ
-  const kbps = effQ.match(/(\d+)\s*kbps/i)
-  if (kbps || LOSSY_FORMATS.includes(effFmt)) {
-    const format = effFmt || 'AAC'
-    return kbps ? `${format} ${kbps[1]} kbps` : format
-  }
-  const bitDepth = item.bit_depth || item.bitDepth
-  const sampleRate = item.sample_rate || item.sampleRate
-  if (!bitDepth || !sampleRate) return null
-  const khz = sampleRate > 1000 ? (sampleRate / 1000).toFixed(1) : sampleRate
-  return `${item.file_format || effFmt || 'FLAC'} ${bitDepth}-bit / ${khz}kHz`
-}
+const toolbarButton = 'flex h-7 items-center gap-1.5 rounded-lg border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark px-3 text-xs font-semibold disabled:opacity-50'
+const chipClass = 'inline-flex h-6 items-center gap-1 rounded-full border border-gray-200 dark:border-border-dark px-2.5 text-text-secondary'
+const chipOnClass = 'bg-gray-100 dark:bg-surface-highlight !text-gray-900 dark:!text-white'
+const selectClass = 'h-6 max-w-[180px] rounded-lg border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark px-1 text-xs'
 
 // Event bus for real-time updates
 const { on } = useEventBus()
 const toast = useToast()
+
+const favoritesQuality = ref<JobQuality | undefined>(undefined)
+
+function openFavorites(quality: JobQuality | undefined) {
+  favoritesQuality.value = quality
+  showDownloadFavoritesModal.value = true
+}
 
 const showDownloadFavoritesModal = ref(false)
 const auditReport = ref<QueueAuditReport | null>(null)
@@ -1630,8 +646,13 @@ async function handleFavoritesEnqueued(res: { message: string }) {
 }
 
 // Toolbar state
-const viewFilter = ref<'all' | 'active' | 'queued' | 'completed' | 'failed'>('all')
+type ViewFilter = 'all' | 'active' | 'queued' | 'completed' | 'failed'
+const viewFilter = ref<ViewFilter>('all')
 const searchQuery = ref('')
+const jobFilter = ref<number | null>(null)
+const serviceFilter = ref('')
+const causeFilter = ref<FailureCause | null>(null)
+const selectedId = ref<number | null>(null)
 const loading = ref(true)
 /** Last queue load failure; distinguishes "empty" from "could not be read". */
 const loadError = ref<string | null>(null)
@@ -1639,13 +660,8 @@ const isProcessing = ref(false)
 /** #617: feedback for the explicit missing-file cleanup. */
 const missingRowsNotice = ref('')
 
-// Section visibility
-const showCompleted = ref(true)
-const showStats = ref(true)
-const showQueueDetails = ref(false)
+const showQueueReport = ref(false)
 const showSecondaryMenu = ref(false)
-const completedLimit = ref(50)
-const failedLimit = ref(50)
 /** El historial cargado agotó lo que el backend tiene de ese estado. */
 const completedExhausted = ref(false)
 const failedExhausted = ref(false)
@@ -1747,237 +763,129 @@ function cancelProgressFlush() {
   }
 }
 
-// Helper for search matching
-function matchesSearch(item: SearchableItem): boolean {
-  if (!searchQuery.value || !searchQuery.value.trim()) return true
-  const query = searchQuery.value.toLowerCase().trim()
-  const title = (item.title || item.target_title || '').toLowerCase()
-  const artist = (item.artist || item.target_artist || '').toLowerCase()
-  const album = (item.album || item.target_album || '').toLowerCase()
-  const service = (item.service || item.service_name || '').toLowerCase()
-  const errorMsg = (item.errorMessage || item.error_message || '').toLowerCase()
-  return title.includes(query) || artist.includes(query) || album.includes(query) || service.includes(query) || errorMsg.includes(query)
+// ==============================================
+// FILTROS Y LISTA
+// ==============================================
+function itemsWithStatus(status: RowStatus) {
+  return computed(() => currentQueueItems().filter(item => rowStatus(item) === status))
 }
 
-// Computed: Active downloads
-const activeDownloads = computed(() => {
-  return currentQueueItems()
-    .filter(item => item.status === 'downloading')
-    .map(item => {
-      const sName = item.service_name || item.service || 'Unknown'
-      const rawQuality = item.quality_preference || item.quality || 'FLAC'
-      const hasTotal = typeof item.total_bytes === 'number' && item.total_bytes > 0
-      const percentVal = item.percent !== undefined ? item.percent : (hasTotal ? item.progress_percent : null)
-      return {
-        id: item.id,
-        trackId: item.track_id,
-        title: item.target_title || item.title || 'Unknown Track',
-        artist: item.target_artist || item.artist || 'Unknown Artist',
-        album: item.target_album || 'Album',
-        coverUrl: item.cover_art_url ?? null,
-        service: sName,
-        serviceBadgeClass: getServiceBadgeClass(sName),
-        accountLabel: accountLabelForItem(item),
-        requestedQualityLabel: formatQualityLabel(rawQuality),
-        deliveredQualityLabel: deliveredSpec(item),
-        quality: rawQuality.startsWith('Declared') ? rawQuality : `Declared ${rawQuality}`,
-        qualityBadgeClass: 'bg-primary/10 text-primary border border-primary/20',
-        progress: item.progress_percent || 0,
-        bytesDownloaded: item.bytes_downloaded ?? 0,
-        totalBytes: item.total_bytes ?? null,
-        percent: percentVal,
-        instantKbps: item.instant_kbps || 0,
-        averageKbps: item.average_kbps || 0,
-        phase: item.phase || 'downloading',
-        message: item.message || null,
-        errorMessage: item.error_message || null,
-        timeline: item.timeline || [],
-        phaseTimings: item.phase_timings || null,
-        status: item.status,
-      }
-    })
-})
-
-const filteredActiveDownloads = computed(() => {
-  return activeDownloads.value.filter(matchesSearch)
-})
-
-// Computed: Queue items (Up Next)
-// R11: mapping is applied only to the visible window. Mapping all 50,000 queue
-// rows on every progress event cost ~57 ms of main thread per event
-// (measured in ui/scripts/measure-downloads-reactivity.mts).
-function mapQueueItem(item: EnrichedQueueItem) {
-  const sName = item.service_name || item.service || 'Unknown'
-  const rawQuality = item.quality_preference || item.quality || 'FLAC'
-  return {
-    id: item.id,
-    trackId: item.track_id,
-    title: item.target_title || item.title || 'Unknown Track',
-    artist: item.target_artist || item.artist || 'Unknown Artist',
-    album: item.target_album || 'Album',
-    coverUrl: item.cover_art_url ?? null,
-    service: sName,
-    serviceBadgeClass: getServiceBadgeClass(sName),
-    accountLabel: accountLabelForItem(item),
-    requestedQualityLabel: formatQualityLabel(rawQuality),
-    deliveredQualityLabel: deliveredSpec(item),
-    quality: rawQuality.startsWith('Declared') ? rawQuality : `Declared ${rawQuality}`,
-    qualityBadgeClass: 'bg-gray-100 dark:bg-surface-highlight text-text-secondary border border-gray-200 dark:border-border-dark',
-    progress: item.progress_percent || 0,
-    status: item.status,
-  }
-}
-
-const queuedItemsRaw = computed(() => currentQueueItems().filter(item => item.status === 'queued'))
+const activeDownloads = itemsWithStatus('downloading')
+const queuedItemsRaw = itemsWithStatus('queued')
+const completedItemsRaw = itemsWithStatus('complete')
+const failedItemsRaw = itemsWithStatus('failed')
 const queuedCount = computed(() => queuedItemsRaw.value.length)
-
-const filteredQueueItems = computed(() => queuedItemsRaw.value.filter(matchesSearch))
-
-// Computed: Completed items
-// R11: the mapped object is built only for the rows that are painted;
-// `completedItemsCount` feeds the counters without materializing 50,000 objects.
-function mapCompletedItem(item: EnrichedQueueItem) {
-    const effectiveService = item.effective_service || item.service_name || item.service || 'Unknown'
-    const originalService = item.original_service || item.service_name || item.service || effectiveService
-    const providerFallbackUsed = Boolean(item.provider_fallback_used || (originalService.toLowerCase() !== effectiveService.toLowerCase()))
-    // `quality_fallback_used` también marca un FLAC por debajo de lo pedido:
-    // «con pérdida» lo dice el formato entregado, no esa bandera.
-    const qualityFallbackUsed = item.effective_format === 'AAC' || item.quality_decision === 'CompletedWithQualityFallback'
-    const belowRequest = qualityFallbackUsed || item.quality_decision === 'CompletedWithQualityShortfall'
-    const requestedQualityLabel = formatQualityLabel(item.requested_quality || item.quality_preference || item.quality)
-    const spec = deliveredSpec(item)
-    const effectiveQualityLabel = spec ?? '—'
-    const resultLabel = formatQualityDecisionResult({ ...item, provider_fallback_used: providerFallbackUsed, quality_fallback_used: qualityFallbackUsed })
-    const resultClass = belowRequest ? 'text-amber-500 font-semibold' : (providerFallbackUsed ? 'text-blue-400 font-semibold' : 'text-emerald-400 font-semibold')
-    const decisionReason = item.decision_reason || (qualityFallbackUsed ? 'Provider returned AAC; lossy fallback is enabled' : null)
-
-    return {
-      id: item.id,
-      trackId: item.track_id,
-      title: item.target_title || item.title || 'Unknown Track',
-      artist: item.target_artist || item.artist || 'Unknown Artist',
-      album: item.target_album || 'Album',
-      coverUrl: item.cover_art_url ?? null,
-      service: effectiveService,
-      originalService,
-      effectiveService,
-      serviceBadgeClass: getServiceBadgeClass(effectiveService),
-      accountLabel: accountLabelForItem(item),
-      // #493/#736: la insignia dice lo ENTREGADO, no lo pedido.
-      quality: spec ? `Downloaded ${spec}` : 'Downloaded',
-      qualityBadgeClass: belowRequest
-        ? 'bg-amber-500/10 text-amber-500 border border-amber-500/30'
-        : 'bg-emerald-500/10 text-emerald-500 border border-emerald-500/20',
-      completedAt: formatTime(item.completed_at ?? undefined),
-      timeline: item.timeline || [],
-      phaseTimings: item.phase_timings || null,
-      providerFallbackUsed,
-      qualityFallbackUsed,
-      requestedQualityLabel,
-      effectiveQualityLabel,
-      resultLabel,
-      resultClass,
-      decisionReason,
-    }
-}
-
-const completedItemsRaw = computed(() =>
-  currentQueueItems().filter(item => item.status === 'complete' || item.status === 'completed')
-)
-const completedItemsCount = computed(() => completedItemsRaw.value.length)
-
-const filteredCompletedItems = computed(() => completedItemsRaw.value.filter(matchesSearch))
-
-const visibleCompletedSlice = computed(() =>
-  filteredCompletedItems.value.slice(0, completedLimit.value).map(mapCompletedItem)
-)
-
-// Computed: Failed items
-// R11: same approach as completed items: mapping is lazy.
-function mapFailedItem(item: EnrichedQueueItem) {
-    const originalService = item.original_service || item.service_name || item.service || 'Unknown'
-    const effectiveService = item.effective_service || item.service_name || item.service || null
-    const rawQuality = item.quality_preference || item.quality || 'FLAC'
-    const retryCount = item.retry_count ?? 0
-    const failure = classifyFailureReason(item.error_message, item.last_error)
-    const isRejectedQuality = failure.reason === 'rejected_quality' || item.quality_decision === 'RejectedQuality'
-    const requestedQualityLabel = formatQualityLabel(item.requested_quality || item.quality_preference || item.quality)
-    const receivedQualityLabel = isRejectedQuality && item.effective_quality ? formatQualityLabel(item.effective_quality) : null
-    const resultLabel = isRejectedQuality ? 'Rejected quality' : (failure.label || 'Failed')
-    const decisionReason = item.decision_reason && item.decision_reason !== item.error_message ? item.decision_reason : null
-
-    return {
-      id: item.id,
-      trackId: item.track_id,
-      title: item.target_title || item.title || 'Unknown Track',
-      artist: item.target_artist || item.artist || 'Unknown Artist',
-      album: item.target_album || 'Album',
-      coverUrl: item.cover_art_url ?? null,
-      service: effectiveService || originalService,
-      originalService,
-      effectiveService,
-      serviceBadgeClass: getServiceBadgeClass(effectiveService || originalService),
-      accountLabel: accountLabelForItem(item),
-      quality: rawQuality.startsWith('Declared') ? rawQuality : `Declared ${rawQuality}`,
-      qualityBadgeClass: 'bg-red-500/10 text-red-500 border border-red-500/20',
-      errorMessage: item.error_message || 'Download failed',
-      errorDetails: item.last_error || item.error_message || 'Unknown error',
-      failure,
-      retryCount,
-      allowFallback: item.allow_fallback ?? true,
-      failedAt: formatTime(item.completed_at ?? item.started_at ?? item.created_at ?? undefined),
-      timeline: item.timeline || [],
-      phaseTimings: item.phase_timings || null,
-      isRejectedQuality,
-      requestedQualityLabel,
-      receivedQualityLabel,
-      deliveredQualityLabel: deliveredSpec(item),
-      resultLabel,
-      decisionReason,
-    }
-}
-
-const failedItemsRaw = computed(() =>
-  currentQueueItems().filter(item => item.status === 'failed')
-)
-const failedItemsCount = computed(() => failedItemsRaw.value.length)
-
-const filteredFailedItems = computed(() => failedItemsRaw.value.filter(matchesSearch))
 
 // #601: con el historial en ventana, los contadores visibles son los reales
 // (get_queue_stats); lo cargado solo puede superarlos durante los ~400 ms que
-// tarda el refresco de tarjetas tras un evento de progreso, y max() cubre ese
-// hueco sin retroceder el contador delante del usuario.
+// tarda el refresco tras un evento de progreso, y max() cubre ese hueco.
 const totalCompletedCount = computed(() =>
   Math.max(queueStats.value?.completed ?? 0, completedItemsRaw.value.length)
 )
 const totalFailedCount = computed(() =>
   Math.max(queueStats.value?.failed ?? 0, failedItemsRaw.value.length)
 )
-const statsTotalCount = computed(() => queueStats.value?.total ?? totalItemCount.value)
-
-const visibleFailedSlice = computed(() =>
-  filteredFailedItems.value.slice(0, failedLimit.value).map(mapFailedItem)
-)
-
-
-// Summary counts
 const totalItemCount = computed(() => currentQueueItems().length)
-const matchingCount = computed(() => {
-  // La búsqueda recorre lo cargado (#601): activos y en cola completos, el
-  // historial en su ventana. El resto del historial no está en memoria.
-  return filteredActiveDownloads.value.length + filteredQueueItems.value.length + filteredCompletedItems.value.length + filteredFailedItems.value.length
-})
+const statsTotalCount = computed(() => queueStats.value?.total ?? totalItemCount.value)
+const activeCount = computed(() => queueStats.value?.active ?? queueStats.value?.downloading ?? activeDownloads.value.length)
+const queuedTotal = computed(() => queueStats.value?.queued ?? queuedCount.value)
 
 const filterTabs = computed(() => [
-  // All cuenta la cola real (stats); Completed y Failed cuentan lo cargado:
-  // la pestaña dice lo que vas a ver, la píldora de arriba dice el total.
-  { value: 'all' as const, label: 'All', icon: 'list', count: statsTotalCount.value },
-  { value: 'active' as const, label: 'Active', icon: 'sync', count: activeDownloads.value.length },
-  { value: 'queued' as const, label: 'Queued', icon: 'schedule', count: queuedCount.value },
-  { value: 'completed' as const, label: 'Completed', icon: 'check_circle', count: completedItemsCount.value },
-  { value: 'failed' as const, label: 'Failed', icon: 'error', count: failedItemsCount.value },
+  { value: 'all' as const, label: 'All', count: statsTotalCount.value },
+  { value: 'active' as const, label: 'Active', count: activeDownloads.value.length },
+  { value: 'queued' as const, label: 'Queued', count: queuedCount.value },
+  { value: 'failed' as const, label: 'Failed', count: totalFailedCount.value },
+  { value: 'completed' as const, label: 'Done', count: totalCompletedCount.value },
 ])
+
+const serviceOptions = computed(() =>
+  [...new Set(currentQueueItems().map(item => itemService(item).toLowerCase()).filter(Boolean))].sort()
+)
+
+function matchesFilters(item: EnrichedQueueItem): boolean {
+  if (jobFilter.value !== null && item.job_id !== jobFilter.value) return false
+  if (serviceFilter.value && itemService(item).toLowerCase() !== serviceFilter.value) return false
+  const query = searchQuery.value.toLowerCase().trim()
+  if (!query) return true
+  return [itemTitle(item), itemArtist(item), itemAlbum(item), itemService(item), item.error_message || '']
+    .some(text => text.toLowerCase().includes(query))
+}
+
+/** La lista única: activas, fallos, cola, hechas y, al final, las omitidas. */
+const listItems = computed(() => {
+  const groups: Record<RowStatus, EnrichedQueueItem[]> = {
+    downloading: [], failed: [], queued: [], complete: [], skipped: [], cancelled: [],
+  }
+  for (const item of currentQueueItems()) {
+    const status = rowStatus(item)
+    if (status && matchesFilters(item)) groups[status].push(item)
+  }
+  if (causeFilter.value) {
+    return groups.failed.filter(item => causeOfClass(item.failure_class) === causeFilter.value)
+  }
+  switch (viewFilter.value) {
+    case 'active': return groups.downloading
+    case 'queued': return groups.queued
+    case 'failed': return groups.failed
+    case 'completed': return groups.complete
+    default: return Object.values(groups).flat()
+  }
+})
+
+const emptyText = computed(() => {
+  if (loading.value && totalItemCount.value === 0) return 'Loading the queue…'
+  if (searchQuery.value.trim() || jobFilter.value !== null || serviceFilter.value || causeFilter.value) {
+    return 'No tracks match these filters'
+  }
+  return {
+    all: 'No downloads yet',
+    active: 'No active downloads running',
+    queued: 'No tracks queued',
+    failed: 'No failed downloads',
+    completed: 'No completed downloads yet',
+  }[viewFilter.value]
+})
+
+/** Chips «Problems»: el recuento es de toda la cola; sin él, de lo cargado. */
+const causeChips = computed(() => {
+  const fromStats = queueStats.value?.failure_classes
+  if (fromStats && Object.keys(fromStats).length > 0) return countByCause(fromStats)
+  const counts: Record<string, number> = {}
+  for (const item of failedItemsRaw.value) {
+    const name = item.failure_class || UNCLASSIFIED_FAILURE
+    counts[name] = (counts[name] ?? 0) + 1
+  }
+  return countByCause(counts)
+})
+
+const causeToRetry = computed(() =>
+  causeChips.value.find(chip => chip.cause === (causeFilter.value ?? 'network')) ?? null
+)
+
+function toggleCause(cause: FailureCause) {
+  causeFilter.value = causeFilter.value === cause ? null : cause
+  if (causeFilter.value) viewFilter.value = 'failed'
+}
+
+function toggleJobFilter(jobId: number) {
+  jobFilter.value = jobFilter.value === jobId ? null : jobId
+}
+
+watch(viewFilter, (view) => {
+  if (view !== 'failed') causeFilter.value = null
+})
+
+/** «Show more» del historial que la vista actual tiene a medias. */
+const historyFooter = computed(() => {
+  if (searchQuery.value.trim()) return []
+  const sections = [
+    { status: 'failed' as const, label: 'failed', views: ['all', 'failed'], total: totalFailedCount.value, loaded: failedItemsRaw.value.length, exhausted: failedExhausted.value },
+    { status: 'complete' as const, label: 'done', views: ['all', 'completed'], total: totalCompletedCount.value, loaded: completedItemsRaw.value.length, exhausted: completedExhausted.value },
+  ]
+  return sections
+    .filter(s => s.views.includes(viewFilter.value) && !s.exhausted && s.total > s.loaded)
+    .map(s => ({ status: s.status, label: s.label, remaining: s.total - s.loaded }))
+})
 
 // ==============================================
 // LIVE TELEMETRY & ARTIFACT METRICS
@@ -2017,7 +925,7 @@ const etaSeconds = computed<number | null>(() => {
   if (isPaused.value) return null
 
   const avgTrackBytes = 25 * 1024 * 1024 // ~25MB FLAC
-  const remainingActivePercent = activeDownloads.value.reduce((acc, item) => acc + (100 - (item.progress || 0)), 0)
+  const remainingActivePercent = activeDownloads.value.reduce((acc, item) => acc + (100 - (item.progress_percent || 0)), 0)
   const totalRemainingBytes = (pendingCount * avgTrackBytes) + ((remainingActivePercent / 100) * avgTrackBytes)
 
   const currentSpeedBytesPerSec = throughputKbps.value > 0 
@@ -2045,120 +953,91 @@ const formattedEta = computed<string>(() => {
   return `${hours}h ${remMins}m`
 })
 
-const eligibleQueueTotal = computed(() => {
-  const stats = queueStats.value
-  if (stats && typeof stats.initial_eligible_total === 'number' && stats.initial_eligible_total > 0) {
-    return stats.initial_eligible_total
-  }
-  const submitted = stats?.submitted ?? totalItemCount.value
-  const preflightExcluded = (stats?.skipped ?? 0) + (stats?.deduplicated ?? 0)
-  const eligible = Math.max(0, submitted - preflightExcluded)
-  return eligible > 0 ? eligible : totalItemCount.value
-})
-
-const overallProgress = computed(() => {
-  // #601: denominador y completadas reales (stats), no la ventana cargada.
-  const denominator = statsTotalCount.value || totalItemCount.value || queueStats.value?.total || 0
-  if (denominator === 0) return 0
-  const completedPart = totalCompletedCount.value * 100
-  const activePart = activeDownloads.value.reduce((acc, item) => {
-    const p = item.percent !== null && item.percent !== undefined ? item.percent : (item.progress || 0)
-    return acc + Math.min(100, Math.max(0, p))
-  }, 0)
-  return Math.min(100, Math.max(0, (completedPart + activePart) / denominator))
-})
-
-const activeBatchProgress = computed(() => {
-  if (activeDownloads.value.length === 0) return 0
-  const total = activeDownloads.value.reduce((acc, item) => {
-    const p = item.percent !== null && item.percent !== undefined ? item.percent : (item.progress || 0)
-    return acc + Math.min(100, Math.max(0, p))
-  }, 0)
-  return Math.min(100, Math.max(0, total / activeDownloads.value.length))
-})
-
 // ==============================================
-// VIRTUAL SCROLLING LOGIC FOR UP NEXT (10,000+ ROWS)
-// Kernel compartido useVirtualWindow (ADR-0025). Paridad congelada: filas de
-// 60 px, overscan 10, viewport 520, sin footer, sin throttle de scroll y sin
-// reset. PROGRESS_THROTTLE_MS es de los eventos de progreso, no de scroll.
+// FILAS (ventana virtual, ADR-0025)
 // ==============================================
-const jumpPositionInput = ref<number | undefined>(undefined)
-
 const {
-  containerRef: queueContainerRef,
-  scrollTop: queueScrollTop,
-  viewportHeight: queueViewportHeight,
-  totalHeight: totalVirtualHeight,
-  startIndex: virtualStartIndex,
-  endIndex: virtualEndIndex,
-  offsetY: virtualOffsetY,
+  containerRef: listRef,
+  totalHeight,
+  offsetY,
   visibleItems,
-  handleScroll: onQueueScroll,
-  scrollToOffset,
-} = useVirtualWindow(filteredQueueItems, {
+  handleScroll: onListScroll,
+  reset: resetScroll,
+} = useVirtualWindow(listItems, {
   rowHeight: ROW_HEIGHT,
   overscan: OVERSCAN,
-  initialViewportHeight: 520,
-  emptyViewportHeight: 520,
+  initialViewportHeight: INITIAL_VIEWPORT,
+  emptyViewportHeight: INITIAL_VIEWPORT,
 })
 
-const visibleQueueItems = computed(() => {
-  return visibleItems.value
-    .map((item, idx) => ({
-      ...mapQueueItem(item),
-      absoluteIndex: virtualStartIndex.value + idx,
-    }))
-})
+watch([viewFilter, searchQuery, jobFilter, serviceFilter, causeFilter], () => resetScroll())
 
-function jumpToPosition() {
-  if (!jumpPositionInput.value || !queueContainerRef.value) return
-  const targetIdx = Math.max(1, Math.min(filteredQueueItems.value.length, jumpPositionInput.value))
-  scrollToOffset((targetIdx - 1) * ROW_HEIGHT)
+function rowContext(): RowContext {
+  return { accountLabel: accountLabelForItem, throughputKbps: throughputKbps.value, paused: isPaused.value }
 }
 
-// Helper functions
-function getServiceBadgeClass(service: string | undefined): string {
-  const classes: Record<string, string> = {
-    'spotify': 'bg-[#1ed760]/10 text-[#1ed760] border border-[#1ed760]/20',
-    'qobuz': 'bg-[#1a8fe3]/10 text-[#1a8fe3] border border-[#1a8fe3]/20',
-    'tidal': 'bg-[#00d4aa]/10 text-[#00d4aa] border border-[#00d4aa]/20',
-    'deezer': 'bg-[#ff0092]/10 text-[#ff0092] border border-[#ff0092]/20',
+// R11: solo se mapea lo que se pinta.
+const visibleRows = computed(() => {
+  const context = rowContext()
+  return visibleItems.value.map(item => toDownloadRow(item, rowStatus(item)!, context))
+})
+
+function jobName(jobId: number | null | undefined): string {
+  if (jobId == null) return '—'
+  const job = downloadJobs.value.find(candidate => candidate.id === jobId)
+  return job ? `${job.label || job.kind} #${jobId}` : `#${jobId}`
+}
+
+/** La fila abierta en el panel. Copia: el original se muta en el sitio. */
+const selected = computed(() => {
+  if (selectedId.value === null) return null
+  const item = currentQueueItems().find(candidate => candidate.id === selectedId.value)
+  const status = item && rowStatus(item)
+  if (!item || !status) return null
+  const copy: EnrichedQueueItem = { ...item, timeline: item.timeline?.slice() }
+  return { item: copy, row: toDownloadRow(copy, status, rowContext()), jobLabel: jobName(item.job_id) }
+})
+
+function runAction(action: FailureAction, row: DownloadRow) {
+  switch (action) {
+    case 'retry':
+      void retryItem(row.id)
+      break
+    case 'accounts':
+      void router.push('/accounts')
+      break
+    case 'search':
+      void router.push({ path: '/library', query: { q: row.title } })
+      break
+    case 'settings':
+      showSettingsPanel.value = true
+      break
   }
-  return classes[(service || '').toLowerCase()] || 'bg-gray-500/10 text-gray-400'
 }
 
-function formatTime(dateStr: string | undefined): string {
-  if (!dateStr) return 'Recently'
-  const date = new Date(dateStr)
-  const now = new Date()
-  const diff = now.getTime() - date.getTime()
-  const hours = Math.floor(diff / (1000 * 60 * 60))
-  if (hours < 1) return 'Just now'
-  if (hours < 24) return `${hours}h ago`
-  return 'Yesterday'
+async function copyReport() {
+  if (!selected.value) return
+  try {
+    await navigator.clipboard.writeText(buildDownloadReport(selected.value.row, selected.value.item))
+    toast.success('Report copied')
+  } catch (e) {
+    toast.error('Could not copy the report', String(e))
+  }
 }
 
-// Drag-and-Drop Reorder
-const draggedIndex = ref<number | null>(null)
+// Drag-and-drop de la cola: por id, así vale también con la lista filtrada.
+const draggedId = ref<number | null>(null)
 
-function onDragStart(absoluteIndex: number) {
-  draggedIndex.value = absoluteIndex
-}
+async function onDrop(target: DownloadRow) {
+  const dragged = draggedId.value
+  draggedId.value = null
+  if (dragged === null || dragged === target.id || target.status !== 'queued') return
 
-function onDragOver(e: DragEvent) {
-  e.preventDefault()
-}
-
-async function onDrop(targetAbsoluteIndex: number) {
-  if (draggedIndex.value === null || draggedIndex.value === targetAbsoluteIndex) return
-
-  const currentQueued = [...queuedItemsRaw.value]
-  const [dragged] = currentQueued.splice(draggedIndex.value, 1)
-  currentQueued.splice(targetAbsoluteIndex, 0, dragged)
-
-  const orderedIds = currentQueued.map(item => item.id)
-  draggedIndex.value = null
+  const orderedIds = queuedItemsRaw.value.map(item => item.id)
+  const from = orderedIds.indexOf(dragged)
+  const to = orderedIds.indexOf(target.id)
+  if (from === -1 || to === -1) return
+  orderedIds.splice(to, 0, ...orderedIds.splice(from, 1))
 
   try {
     await reorderQueue(orderedIds)
@@ -2236,23 +1115,26 @@ function applyTerminalSeen<T extends { id: number; status: string; error_message
   return rows
 }
 
-/** Filas completadas en vivo cuya calidad y fuente aún no se han releído. */
-const completedToReload = new Set<number>()
+/**
+ * Filas terminadas en vivo que aún no se han releído: la calidad y la fuente
+ * entregadas (#736) y la clase del fallo (#766) solo las tiene la fila.
+ */
+const rowsToReload = new Set<number>()
 
 /** Relee esas filas con lo que el backend verificó en disco. */
-async function reloadCompletedRows() {
-  if (completedToReload.size === 0) return
-  const ids = [...completedToReload]
-  completedToReload.clear()
+async function reloadTerminalRows() {
+  if (rowsToReload.size === 0) return
+  const ids = [...rowsToReload]
+  rowsToReload.clear()
   try {
-    const fresh = new Map((await queueApi.getQueueRows(ids)).map(row => [row.id, row]))
+    const fresh = new Map(applyTerminalSeen(await queueApi.getQueueRows(ids)).map(row => [row.id, row]))
     for (const item of rawQueueItems.value) {
       const row = fresh.get(item.id)
       if (row) Object.assign(item, row)
     }
     progressTick.value += 1
   } catch (e) {
-    console.error('Failed to reload completed rows:', e)
+    console.error('Failed to reload finished rows:', e)
   }
 }
 
@@ -2260,8 +1142,8 @@ async function runPendingRefresh() {
   const kind = pendingRefresh
   pendingRefresh = null
   // Una lectura completa ya trae esas filas; las demás no releen el historial.
-  if (kind === 'full') completedToReload.clear()
-  else await reloadCompletedRows()
+  if (kind === 'full') rowsToReload.clear()
+  else await reloadTerminalRows()
   if (kind === 'full') await fetchData()
   else if (kind === 'new' || kind === 'new-work') await fetchNewRows(kind === 'new-work')
   else if (kind === 'stats') await refreshStats()
@@ -2368,20 +1250,8 @@ async function fetchData() {
   }
 }
 
-/**
- * #601: «Show More» de una sección del historial. Revela 50 filas más de la
- * ventana cargada y, cuando la ventana se agota y el backend tiene más,
- * pide la página siguiente.
- */
+/** #601: pide la página siguiente de un estado del historial. */
 async function showMoreHistory(status: 'complete' | 'failed') {
-  const isCompleted = status === 'complete'
-  if (isCompleted) completedLimit.value += 50
-  else failedLimit.value += 50
-
-  const loaded = isCompleted ? completedItemsRaw.value : failedItemsRaw.value
-  const exhausted = isCompleted ? completedExhausted : failedExhausted
-  const total = isCompleted ? totalCompletedCount.value : totalFailedCount.value
-  if (exhausted.value || loaded.length === 0 || loaded.length >= total) return
   await fetchNextHistoryPage(status)
 }
 
@@ -2435,33 +1305,33 @@ async function doFetchHistoryPage(status: 'complete' | 'failed'): Promise<boolea
 }
 
 /**
- * #609-A5: con búsqueda activa, el historial en ventana haría que la búsqueda
- * dijera «No completed downloads yet» sobre filas que simplemente no están
- * cargadas. Al activar la búsqueda se cargan las páginas restantes de ambos
- * estados, una sola vez y con el mismo cursor; la porción pintada sigue
- * limitada por completedLimit/failedLimit.
+ * #609-A5: con un filtro activo, el historial en ventana haría que la lista
+ * dijera «no hay» sobre filas que simplemente no están cargadas. Se cargan las
+ * páginas restantes, una sola vez y con el mismo cursor.
  */
-let historySearchBackfill: Promise<void> | null = null
+const historyBackfill: Partial<Record<'complete' | 'failed', Promise<void>>> = {}
 
-function backfillHistoryForSearch() {
-  if (!searchQuery.value.trim() || historySearchBackfill) return
+function backfillHistory(statuses: Array<'complete' | 'failed'>) {
   const generation = historyGeneration
-  historySearchBackfill = (async () => {
-    for (const status of ['complete', 'failed'] as const) {
+  for (const status of statuses) {
+    historyBackfill[status] ??= (async () => {
       const exhausted = status === 'complete' ? completedExhausted : failedExhausted
       while (!exhausted.value) {
         if (generation !== historyGeneration) return
-        const got = await fetchNextHistoryPage(status)
-        if (!got) break
+        if (!(await fetchNextHistoryPage(status))) break
       }
-    }
-  })().finally(() => {
-    historySearchBackfill = null
-  })
+    })().finally(() => {
+      delete historyBackfill[status]
+    })
+  }
 }
 
-watch(searchQuery, (query) => {
-  if (query.trim()) backfillHistoryForSearch()
+watch([searchQuery, jobFilter, serviceFilter], ([query, job, service]) => {
+  if (query.trim() || job !== null || service) backfillHistory(['complete', 'failed'])
+})
+
+watch(causeFilter, (cause) => {
+  if (cause) backfillHistory(['failed'])
 })
 
 /**
@@ -2479,7 +1349,7 @@ function handleProgressEvent(event: DownloadProgressEventPayload | null | undefi
   const percent = event.total_bytes === null && (event.percent === null || event.percent === undefined) ? null : (typeof rawPercent === 'number' ? rawPercent : null)
 
   const status = event.status || (event.phase && ['complete', 'failed', 'cancelled', 'downloading', 'started'].includes(event.phase) ? event.phase : 'downloading')
-  const isTerminal = event.terminal === true || status === 'completed' || status === 'complete' || status === 'failed' || status === 'cancelled' || status === 'stale_source' || status === 'error' || status === 'rejected_quality' || (percent !== null && percent >= 100)
+  const isTerminal = event.terminal === true || status === 'completed' || status === 'complete' || status === 'failed' || status === 'cancelled' || status === 'stale_source' || status === 'error' || status === 'rejected_quality' || status === 'skipped' || (percent !== null && percent >= 100)
   const isInitial = status === 'started' || (percent !== null && percent === 0)
 
   const now = Date.now()
@@ -2521,7 +1391,7 @@ function handleProgressEvent(event: DownloadProgressEventPayload | null | undefi
   if (isTerminal) {
     const final = status === 'completed' || status === 'complete' || (percent !== null && percent >= 100 && status !== 'failed')
       ? 'complete'
-      : status === 'cancelled' ? 'cancelled' : 'failed'
+      : status === 'cancelled' || status === 'skipped' ? 'cancelled' : 'failed'
     terminalSeen.set(queueId, {
       status: final,
       message: event.message || (typeof event.error === 'string' ? event.error : null),
@@ -2607,13 +1477,18 @@ function handleProgressEvent(event: DownloadProgressEventPayload | null | undefi
       item.percent = 100
       item.completed_at = new Date().toISOString()
       // #736/#737: el evento no trae calidad ni fuente; salen de la fila.
-      completedToReload.add(queueId)
+      rowsToReload.add(queueId)
       artifactCounters.value.audio += 1
       artifactCounters.value.lrc += 1
       artifactCounters.value.covers += 1
       if (item.target_album && item.target_album.includes('Edition')) {
         artifactCounters.value.booklets += 1
       }
+    } else if (status === 'skipped') {
+      // Omitida por falta de fuente: no es un fallo de descarga.
+      item.status = 'cancelled'
+      item.failure_class = 'no_provider'
+      item.error_message = event.message || null
     } else if (status === 'cancelled') {
       // ADR-0022: cancelar no es fallar; el estado llega tal cual desde el backend.
       item.status = 'cancelled'
@@ -2621,6 +1496,8 @@ function handleProgressEvent(event: DownloadProgressEventPayload | null | undefi
     } else if (status === 'failed' || status === 'stale_source' || status === 'error' || status === 'rejected_quality') {
       item.status = 'failed'
       item.error_message = event.message || (typeof event.error === 'string' ? event.error : null) || 'Download failed'
+      // El evento no trae la clase del fallo; sale de la fila (#766).
+      rowsToReload.add(queueId)
     } else if (status === 'started' || status === 'downloading') {
       item.status = 'downloading'
     }
@@ -2722,6 +1599,7 @@ async function removeQueueItem(id: number) {
   isProcessing.value = true
   try {
     await queueApi.removeFromQueue(id)
+    if (selectedId.value === id) selectedId.value = null
     rawQueueItems.value = currentQueueItems().filter(q => q.id !== id)
     lastProgressTimestamps.delete(id)
   } finally {
@@ -2826,21 +1704,20 @@ async function clearFailed() {
   }
 }
 
-async function clearHistory() {
-  const confirmed = await confirm('Clear all finished downloads (completed, failed and cancelled)?', {
-    title: 'Clear Download History',
-    variant: 'warning'
-  })
-  if (confirmed !== true) return
-
+/** «Reintentar los de esta causa»: sobre toda la cola, no solo lo cargado. */
+async function retryCause(classes: string[]) {
+  if (isProcessing.value) return
   isProcessing.value = true
   try {
-    // #609-A3: el historial entero cambia ya; ver clearCompleted.
     bumpHistoryGeneration()
-    const cleared = await queueApi.clearDownloadHistory()
+    const retried = await queueApi.retryFailedByClass(classes)
     lastProgressTimestamps.clear()
+    for (const [id, seen] of terminalSeen) if (seen.status === 'failed') terminalSeen.delete(id)
+    causeFilter.value = null
     await fetchData()
-    toast.success(`Cleared ${cleared} history entries`)
+    toast.success(`Retrying ${retried.toLocaleString()} failed download${retried === 1 ? '' : 's'}`)
+  } catch (e) {
+    toast.error('Could not retry these downloads', String(e))
   } finally {
     isProcessing.value = false
   }
@@ -2996,108 +1873,47 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-.custom-scrollbar::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+.queue-grid {
+  display: grid;
+  grid-template-columns: 84px minmax(0, 1.5fr) minmax(0, 0.9fr) 54px 96px 148px minmax(0, 1.7fr);
+  align-items: center;
+  column-gap: 8px;
+  padding: 0 20px;
+  white-space: nowrap;
 }
 
-.custom-scrollbar::-webkit-scrollbar-track {
-  background: transparent;
+.queue-row:hover {
+  background: rgba(128, 128, 128, 0.08);
 }
 
-.custom-scrollbar::-webkit-scrollbar-thumb {
-  background: rgba(128, 128, 128, 0.25);
-  border-radius: 4px;
+.row-hover {
+  visibility: hidden;
 }
 
-.custom-scrollbar::-webkit-scrollbar-thumb:hover {
-  background: rgba(128, 128, 128, 0.45);
+.queue-row:hover .row-hover,
+.queue-row:focus-within .row-hover {
+  visibility: visible;
 }
 
-/* Slow spin animation for active icon */
-@keyframes spin-slow {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
+/* Sin Content-Length no hay porcentaje: rayas fijas, sin animación (#770). */
+.indeterminate {
+  background: repeating-linear-gradient(135deg, rgba(128, 128, 128, 0.7) 0 4px, transparent 4px 8px);
 }
 
-.animate-spin-slow {
-  animation: spin-slow 2s linear infinite;
+.more-item {
+  display: block;
+  width: 100%;
+  padding: 6px 12px;
+  text-align: left;
 }
 
-/* Progress bar shine effect */
-@keyframes shine {
-  0% {
-    transform: translateX(-100%);
-  }
-  100% {
-    transform: translateX(200%);
-  }
+.more-item:hover {
+  background: rgba(128, 128, 128, 0.12);
 }
 
-.progress-shine {
-  animation: shine 2s ease-in-out infinite;
-  background: linear-gradient(
-    90deg,
-    transparent,
-    rgba(255, 255, 255, 0.3),
-    transparent
-  );
-}
-
-/* Progress bar animation */
-.progress-bar-animated {
-  position: relative;
-  overflow: hidden;
-}
-
-/* Drag cursor */
-.cursor-grab {
-  cursor: grab;
-}
-
-.cursor-grab:active {
-  cursor: grabbing;
-}
-
-/* Collapse transition */
-.collapse-enter-active,
-.collapse-leave-active {
-  transition: all 0.3s ease;
-  overflow: hidden;
-}
-.collapse-enter-from,
-.collapse-leave-to {
-  opacity: 0;
-  max-height: 0;
-  transform: translateY(-10px);
-}
-.collapse-enter-to,
-.collapse-leave-from {
-  opacity: 1;
-  max-height: 1000px;
-}
-
-/* Expand transition for error details */
-.expand-enter-active,
-.expand-leave-active {
-  transition: all 0.2s ease;
-  overflow: hidden;
-}
-.expand-enter-from,
-.expand-leave-to {
-  opacity: 0;
-  max-height: 0;
-  transform: scaleY(0.95);
-}
-.expand-enter-to,
-.expand-leave-from {
-  opacity: 1;
-  max-height: 200px;
-  transform: scaleY(1);
+.more-item:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 
 /* Slide-right transition for settings panel */

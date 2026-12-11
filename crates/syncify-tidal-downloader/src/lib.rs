@@ -1390,6 +1390,12 @@ impl TidalDownloader {
         .await
     }
 
+    /// Raw catalogue hits for `query` (a title, an artist or an ISRC). Choosing
+    /// among them is the caller's identity and edition gate (#664).
+    pub async fn search_candidates(&self, query: &str) -> Result<Vec<TidalTrack>> {
+        self.fetch_search_candidates(query).await
+    }
+
     /// Fetch raw search candidates for a metadata query: official API (client
     /// and user tokens) first, then the proxy cascade. Shared by the scored and
     /// the strict matchers.
@@ -1592,10 +1598,35 @@ impl TidalDownloader {
             ));
         }
 
+        Self::select_metadata_candidate(
+            &candidate_tracks,
+            track_name,
+            artist_name,
+            expected_duration_sec,
+            smart_studio_origin,
+        )
+        .ok_or_else(|| {
+            anyhow!(
+                "No matching track found on Tidal for: {} - {}",
+                artist_name,
+                track_name
+            )
+        })
+    }
+
+    /// Pure selector: only a hit agreeing on title, artist and duration. There
+    /// is no fallback to the first search result (#664, ADR-0003).
+    fn select_metadata_candidate(
+        candidate_tracks: &[TidalTrack],
+        track_name: &str,
+        artist_name: &str,
+        expected_duration_sec: i32,
+        smart_studio_origin: bool,
+    ) -> Option<TidalTrack> {
         let mut best_track: Option<TidalTrack> = None;
         let mut best_score: i32 = i32::MIN;
 
-        for track in &candidate_tracks {
+        for track in candidate_tracks {
             if !title_matches(track_name, &track.title) {
                 continue;
             }
@@ -1633,31 +1664,17 @@ impl TidalDownloader {
                     best_track = Some(track.clone());
                 }
             } else {
-                return Ok(track.clone());
+                return Some(track.clone());
             }
         }
 
-        if let Some(t) = best_track {
+        if let Some(t) = &best_track {
             info!(
                 "[Tidal] Selected studio origin track: '{}' by '{}' (score: {})",
                 t.title, artist_name, best_score
             );
-            return Ok(t);
         }
-
-        if let Some(first_track) = candidate_tracks.first() {
-            info!(
-                "[Tidal] Selected top candidate track fallback: '{}'",
-                first_track.title
-            );
-            return Ok(first_track.clone());
-        }
-
-        Err(anyhow!(
-            "No matching track found on Tidal for: {} - {}",
-            artist_name,
-            track_name
-        ))
+        best_track
     }
 
     pub async fn get_stream_resolution(
@@ -2188,6 +2205,47 @@ impl TidalDownloader {
             .await
     }
 
+    /// [`Self::download_audio_payload_with_progress`] that survives expired
+    /// signed URLs: on a 403 of a DASH segment it asks `refresh` for a new
+    /// manifest and tries once more, so a single account is not left without
+    /// a retry (#581).
+    pub async fn download_audio_payload_refreshing_manifest<P, R, F>(
+        &self,
+        stream_url: &str,
+        output_path: &Path,
+        progress_callback: P,
+        refresh: R,
+    ) -> Result<u64>
+    where
+        P: Fn(u32, u32, u64) + Send + Sync + 'static,
+        R: FnOnce() -> F,
+        F: std::future::Future<Output = Result<String>>,
+    {
+        let progress = std::sync::Arc::new(progress_callback);
+        let first = progress.clone();
+        let error = match self
+            .download_audio_payload_with_progress(stream_url, output_path, move |s, t, b| {
+                first(s, t, b)
+            })
+            .await
+        {
+            Ok(bytes) => return Ok(bytes),
+            Err(error) => error,
+        };
+        let message = error.to_string();
+        if !(message.contains("SegmentDownloadFailed") && message.contains("HTTP 403")) {
+            return Err(error);
+        }
+        warn!("[Tidal DASH] Segment refused with 403; requesting a fresh manifest once");
+        let fresh = refresh()
+            .await
+            .map_err(|e| anyhow!("{message}; no fresh manifest: {e}"))?;
+        self.download_audio_payload_with_progress(&fresh, output_path, move |s, t, b| {
+            progress(s, t, b)
+        })
+        .await
+    }
+
     /// Download stream audio payload with per-segment progress reporting and strict error classification
     pub async fn download_audio_payload_with_progress<P>(
         &self,
@@ -2664,6 +2722,38 @@ impl Default for TidalDownloader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #664: a search whose hits are all something else selects nothing.
+    #[test]
+    fn metadata_selection_never_falls_back_to_the_first_hit() {
+        let hit = |id: i64, title: &str| -> TidalTrack {
+            serde_json::from_value(serde_json::json!({
+                "id": id,
+                "title": title,
+                "duration": 203,
+                "artist": {"id": 9, "name": "Goldfrapp"}
+            }))
+            .expect("track fixture")
+        };
+        for studio in [true, false] {
+            let pick = |tracks: &[TidalTrack]| {
+                TidalDownloader::select_metadata_candidate(
+                    tracks,
+                    "Number 1",
+                    "Goldfrapp",
+                    203,
+                    studio,
+                )
+                .map(|t| t.id)
+            };
+            assert_eq!(pick(&[hit(1, "Strict Machine")]), None);
+            assert_eq!(
+                pick(&[hit(1, "Strict Machine"), hit(2, "Number 1")]),
+                Some(2)
+            );
+        }
+    }
+
     use std::sync::Arc;
 
     #[test]

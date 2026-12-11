@@ -98,6 +98,11 @@ pub const MAX_CATALOG_PAGE_SIZE: u32 = 100;
 /// Número máximo de intentos de una petición de búsqueda (T02: 3 intentos).
 const MAX_SEARCH_ATTEMPTS: u32 = 3;
 
+/// Intentos de una búsqueda: los de Ajustes → Network si están cargados.
+fn search_attempts() -> u32 {
+    crate::services::network_settings::max_attempts(MAX_SEARCH_ATTEMPTS)
+}
+
 /// Petición de página, independiente del proveedor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct CatalogPageRequest {
@@ -720,7 +725,7 @@ impl QobuzCatalogProvider {
     }
 
     fn retry_delay(&self, attempt: u32) -> Duration {
-        self.retry_base_delay * 2u32.pow(attempt)
+        crate::services::network_settings::delay(self.retry_base_delay * 2u32.pow(attempt))
     }
 
     /// Petición GET con la política de T02: límite compartido, reintento
@@ -763,14 +768,14 @@ impl QobuzCatalogProvider {
             let response = match response {
                 Ok(response) => response,
                 Err(error) => {
-                    if attempt + 1 < MAX_SEARCH_ATTEMPTS {
+                    if attempt + 1 < search_attempts() {
                         let delay = self.retry_delay(attempt);
                         attempt += 1;
                         tracing::warn!(
                             "[catalog_search] Qobuz {} transport failure (attempt {}/{}), retrying in {:?}: {}",
                             endpoint,
                             attempt + 1,
-                            MAX_SEARCH_ATTEMPTS,
+                            search_attempts(),
                             delay,
                             error
                         );
@@ -779,7 +784,9 @@ impl QobuzCatalogProvider {
                     }
                     return Err(CatalogSearchError::retryable(format!(
                         "Qobuz {} request failed after {} attempts: {}",
-                        endpoint, MAX_SEARCH_ATTEMPTS, error
+                        endpoint,
+                        search_attempts(),
+                        error
                     )));
                 }
             };
@@ -791,7 +798,7 @@ impl QobuzCatalogProvider {
                 let retry_after = penalize_on_rate_limit("qobuz", status, &headers)
                     .await
                     .unwrap_or(DEFAULT_429_PENALTY);
-                if attempt + 1 < MAX_SEARCH_ATTEMPTS {
+                if attempt + 1 < search_attempts() {
                     // La penalización del limitador compartido se respeta en
                     // el siguiente `acquire`; no se duerme dos veces.
                     attempt += 1;
@@ -799,7 +806,7 @@ impl QobuzCatalogProvider {
                         "[catalog_search] Qobuz {} rate limited (attempt {}/{}), retry after {:?}",
                         endpoint,
                         attempt,
-                        MAX_SEARCH_ATTEMPTS,
+                        search_attempts(),
                         retry_after
                     );
                     continue;
@@ -807,7 +814,8 @@ impl QobuzCatalogProvider {
                 return Err(CatalogSearchError::rate_limited(
                     format!(
                         "Qobuz {} stayed rate limited after {} attempts",
-                        endpoint, MAX_SEARCH_ATTEMPTS
+                        endpoint,
+                        search_attempts()
                     ),
                     retry_after,
                 ));
@@ -834,7 +842,7 @@ impl QobuzCatalogProvider {
                 )));
             }
 
-            if is_transient_status(status) && attempt + 1 < MAX_SEARCH_ATTEMPTS {
+            if is_transient_status(status) && attempt + 1 < search_attempts() {
                 let delay = self.retry_delay(attempt);
                 attempt += 1;
                 tracing::warn!(
@@ -842,7 +850,7 @@ impl QobuzCatalogProvider {
                     endpoint,
                     status,
                     attempt + 1,
-                    MAX_SEARCH_ATTEMPTS,
+                    search_attempts(),
                     delay
                 );
                 tokio::time::sleep(delay).await;
@@ -852,7 +860,9 @@ impl QobuzCatalogProvider {
             if is_transient_status(status) {
                 return Err(CatalogSearchError::retryable(format!(
                     "Qobuz {} failed with HTTP {} after {} attempts",
-                    endpoint, status, MAX_SEARCH_ATTEMPTS
+                    endpoint,
+                    status,
+                    search_attempts()
                 )));
             }
 
@@ -1030,7 +1040,7 @@ impl SpotifyCatalogProvider {
     }
 
     fn retry_delay(&self, attempt: u32) -> Duration {
-        self.retry_base_delay * 2u32.pow(attempt)
+        crate::services::network_settings::delay(self.retry_base_delay * 2u32.pow(attempt))
     }
 
     /// `GET /search?type=…`: reintento acotado para 429/5xx/timeout, sin
@@ -1066,14 +1076,14 @@ impl SpotifyCatalogProvider {
             let response = match response {
                 Ok(response) => response,
                 Err(error) => {
-                    if attempt + 1 < MAX_SEARCH_ATTEMPTS {
+                    if attempt + 1 < search_attempts() {
                         let delay = self.retry_delay(attempt);
                         attempt += 1;
                         tracing::warn!(
                             "[catalog_search] Spotify {} transport failure (attempt {}/{}), retrying in {:?}: {}",
                             entity,
                             attempt + 1,
-                            MAX_SEARCH_ATTEMPTS,
+                            search_attempts(),
                             delay,
                             error
                         );
@@ -1082,7 +1092,9 @@ impl SpotifyCatalogProvider {
                     }
                     return Err(CatalogSearchError::retryable(format!(
                         "Spotify {} request failed after {} attempts: {}",
-                        entity, MAX_SEARCH_ATTEMPTS, error
+                        entity,
+                        search_attempts(),
+                        error
                     )));
                 }
             };
@@ -1094,13 +1106,13 @@ impl SpotifyCatalogProvider {
                 let retry_after = penalize_on_rate_limit("spotify", status, &headers)
                     .await
                     .unwrap_or(DEFAULT_429_PENALTY);
-                if attempt + 1 < MAX_SEARCH_ATTEMPTS {
+                if attempt + 1 < search_attempts() {
                     attempt += 1;
                     tracing::warn!(
                         "[catalog_search] Spotify {} rate limited (attempt {}/{}), retry after {:?}",
                         entity,
                         attempt,
-                        MAX_SEARCH_ATTEMPTS,
+                        search_attempts(),
                         retry_after
                     );
                     continue;
@@ -1108,7 +1120,8 @@ impl SpotifyCatalogProvider {
                 return Err(CatalogSearchError::rate_limited(
                     format!(
                         "Spotify {} stayed rate limited after {} attempts",
-                        entity, MAX_SEARCH_ATTEMPTS
+                        entity,
+                        search_attempts()
                     ),
                     retry_after,
                 ));
@@ -1133,7 +1146,7 @@ impl SpotifyCatalogProvider {
                 )));
             }
 
-            if is_transient_status(status) && attempt + 1 < MAX_SEARCH_ATTEMPTS {
+            if is_transient_status(status) && attempt + 1 < search_attempts() {
                 let delay = self.retry_delay(attempt);
                 attempt += 1;
                 tracing::warn!(
@@ -1141,7 +1154,7 @@ impl SpotifyCatalogProvider {
                     entity,
                     status,
                     attempt + 1,
-                    MAX_SEARCH_ATTEMPTS,
+                    search_attempts(),
                     delay
                 );
                 tokio::time::sleep(delay).await;
@@ -1151,7 +1164,9 @@ impl SpotifyCatalogProvider {
             if is_transient_status(status) {
                 return Err(CatalogSearchError::retryable(format!(
                     "Spotify {} failed with HTTP {} after {} attempts",
-                    entity, status, MAX_SEARCH_ATTEMPTS
+                    entity,
+                    status,
+                    search_attempts()
                 )));
             }
 
@@ -1584,7 +1599,7 @@ impl TidalCatalogProvider {
     }
 
     fn retry_delay(&self, attempt: u32) -> Duration {
-        self.retry_base_delay * 2u32.pow(attempt)
+        crate::services::network_settings::delay(self.retry_base_delay * 2u32.pow(attempt))
     }
 
     /// Petición GET con la política de T02: límite compartido, reintento
@@ -1624,14 +1639,14 @@ impl TidalCatalogProvider {
             let response = match response {
                 Ok(response) => response,
                 Err(error) => {
-                    if attempt + 1 < MAX_SEARCH_ATTEMPTS {
+                    if attempt + 1 < search_attempts() {
                         let delay = self.retry_delay(attempt);
                         attempt += 1;
                         tracing::warn!(
                             "[catalog_search] Tidal {} transport failure (attempt {}/{}), retrying in {:?}: {}",
                             entity,
                             attempt + 1,
-                            MAX_SEARCH_ATTEMPTS,
+                            search_attempts(),
                             delay,
                             error
                         );
@@ -1640,7 +1655,9 @@ impl TidalCatalogProvider {
                     }
                     return Err(CatalogSearchError::retryable(format!(
                         "Tidal {} request failed after {} attempts: {}",
-                        entity, MAX_SEARCH_ATTEMPTS, error
+                        entity,
+                        search_attempts(),
+                        error
                     )));
                 }
             };
@@ -1652,7 +1669,7 @@ impl TidalCatalogProvider {
                 let retry_after = penalize_on_rate_limit("tidal", status, &headers)
                     .await
                     .unwrap_or(DEFAULT_429_PENALTY);
-                if attempt + 1 < MAX_SEARCH_ATTEMPTS {
+                if attempt + 1 < search_attempts() {
                     // La penalización del limitador compartido se respeta en
                     // el siguiente `acquire`; no se duerme dos veces.
                     attempt += 1;
@@ -1660,7 +1677,7 @@ impl TidalCatalogProvider {
                         "[catalog_search] Tidal {} rate limited (attempt {}/{}), retry after {:?}",
                         entity,
                         attempt,
-                        MAX_SEARCH_ATTEMPTS,
+                        search_attempts(),
                         retry_after
                     );
                     continue;
@@ -1668,7 +1685,8 @@ impl TidalCatalogProvider {
                 return Err(CatalogSearchError::rate_limited(
                     format!(
                         "Tidal {} stayed rate limited after {} attempts",
-                        entity, MAX_SEARCH_ATTEMPTS
+                        entity,
+                        search_attempts()
                     ),
                     retry_after,
                 ));
@@ -1695,7 +1713,7 @@ impl TidalCatalogProvider {
                 )));
             }
 
-            if is_transient_status(status) && attempt + 1 < MAX_SEARCH_ATTEMPTS {
+            if is_transient_status(status) && attempt + 1 < search_attempts() {
                 let delay = self.retry_delay(attempt);
                 attempt += 1;
                 tracing::warn!(
@@ -1703,7 +1721,7 @@ impl TidalCatalogProvider {
                     entity,
                     status,
                     attempt + 1,
-                    MAX_SEARCH_ATTEMPTS,
+                    search_attempts(),
                     delay
                 );
                 tokio::time::sleep(delay).await;
@@ -1713,7 +1731,9 @@ impl TidalCatalogProvider {
             if is_transient_status(status) {
                 return Err(CatalogSearchError::retryable(format!(
                     "Tidal {} failed with HTTP {} after {} attempts",
-                    entity, status, MAX_SEARCH_ATTEMPTS
+                    entity,
+                    status,
+                    search_attempts()
                 )));
             }
 
@@ -2013,7 +2033,7 @@ impl DeezerCatalogProvider {
     }
 
     fn retry_delay(&self, attempt: u32) -> Duration {
-        self.retry_base_delay * 2u32.pow(attempt)
+        crate::services::network_settings::delay(self.retry_base_delay * 2u32.pow(attempt))
     }
 
     /// Petición GET con la política de T02: límite compartido, reintento
@@ -2047,14 +2067,14 @@ impl DeezerCatalogProvider {
             let response = match response {
                 Ok(response) => response,
                 Err(error) => {
-                    if attempt + 1 < MAX_SEARCH_ATTEMPTS {
+                    if attempt + 1 < search_attempts() {
                         let delay = self.retry_delay(attempt);
                         attempt += 1;
                         tracing::warn!(
                             "[catalog_search] Deezer {} transport failure (attempt {}/{}), retrying in {:?}: {}",
                             entity,
                             attempt + 1,
-                            MAX_SEARCH_ATTEMPTS,
+                            search_attempts(),
                             delay,
                             error
                         );
@@ -2063,7 +2083,9 @@ impl DeezerCatalogProvider {
                     }
                     return Err(CatalogSearchError::retryable(format!(
                         "Deezer {} request failed after {} attempts: {}",
-                        entity, MAX_SEARCH_ATTEMPTS, error
+                        entity,
+                        search_attempts(),
+                        error
                     )));
                 }
             };
@@ -2075,13 +2097,13 @@ impl DeezerCatalogProvider {
                 let retry_after = penalize_on_rate_limit("deezer", status, &headers)
                     .await
                     .unwrap_or(DEFAULT_429_PENALTY);
-                if attempt + 1 < MAX_SEARCH_ATTEMPTS {
+                if attempt + 1 < search_attempts() {
                     attempt += 1;
                     tracing::warn!(
                         "[catalog_search] Deezer {} rate limited (attempt {}/{}), retry after {:?}",
                         entity,
                         attempt,
-                        MAX_SEARCH_ATTEMPTS,
+                        search_attempts(),
                         retry_after
                     );
                     continue;
@@ -2089,7 +2111,8 @@ impl DeezerCatalogProvider {
                 return Err(CatalogSearchError::rate_limited(
                     format!(
                         "Deezer {} stayed rate limited after {} attempts",
-                        entity, MAX_SEARCH_ATTEMPTS
+                        entity,
+                        search_attempts()
                     ),
                     retry_after,
                 ));
@@ -2116,7 +2139,7 @@ impl DeezerCatalogProvider {
                 )));
             }
 
-            if is_transient_status(status) && attempt + 1 < MAX_SEARCH_ATTEMPTS {
+            if is_transient_status(status) && attempt + 1 < search_attempts() {
                 let delay = self.retry_delay(attempt);
                 attempt += 1;
                 tracing::warn!(
@@ -2124,7 +2147,7 @@ impl DeezerCatalogProvider {
                     entity,
                     status,
                     attempt + 1,
-                    MAX_SEARCH_ATTEMPTS,
+                    search_attempts(),
                     delay
                 );
                 tokio::time::sleep(delay).await;
@@ -2134,7 +2157,9 @@ impl DeezerCatalogProvider {
             if is_transient_status(status) {
                 return Err(CatalogSearchError::retryable(format!(
                     "Deezer {} search failed with HTTP {} after {} attempts",
-                    entity, status, MAX_SEARCH_ATTEMPTS
+                    entity,
+                    status,
+                    search_attempts()
                 )));
             }
 
@@ -2588,7 +2613,7 @@ impl SoundCloudCatalogProvider {
     }
 
     fn retry_delay(&self, attempt: u32) -> Duration {
-        self.retry_base_delay * 2u32.pow(attempt)
+        crate::services::network_settings::delay(self.retry_base_delay * 2u32.pow(attempt))
     }
 
     /// `GET /search/{entity}` con el token OAuth de la cuenta y la misma
@@ -2623,14 +2648,14 @@ impl SoundCloudCatalogProvider {
             let response = match response {
                 Ok(response) => response,
                 Err(error) => {
-                    if attempt + 1 < MAX_SEARCH_ATTEMPTS {
+                    if attempt + 1 < search_attempts() {
                         let delay = self.retry_delay(attempt);
                         attempt += 1;
                         tracing::warn!(
                             "[catalog_search] SoundCloud {} transport failure (attempt {}/{}), retrying in {:?}: {}",
                             endpoint,
                             attempt + 1,
-                            MAX_SEARCH_ATTEMPTS,
+                            search_attempts(),
                             delay,
                             error
                         );
@@ -2639,7 +2664,9 @@ impl SoundCloudCatalogProvider {
                     }
                     return Err(CatalogSearchError::retryable(format!(
                         "SoundCloud {} request failed after {} attempts: {}",
-                        endpoint, MAX_SEARCH_ATTEMPTS, error
+                        endpoint,
+                        search_attempts(),
+                        error
                     )));
                 }
             };
@@ -2651,13 +2678,13 @@ impl SoundCloudCatalogProvider {
                 let retry_after = penalize_on_rate_limit("soundcloud", status, &headers)
                     .await
                     .unwrap_or(DEFAULT_429_PENALTY);
-                if attempt + 1 < MAX_SEARCH_ATTEMPTS {
+                if attempt + 1 < search_attempts() {
                     attempt += 1;
                     tracing::warn!(
                         "[catalog_search] SoundCloud {} rate limited (attempt {}/{}), retry after {:?}",
                         endpoint,
                         attempt,
-                        MAX_SEARCH_ATTEMPTS,
+                        search_attempts(),
                         retry_after
                     );
                     continue;
@@ -2665,7 +2692,8 @@ impl SoundCloudCatalogProvider {
                 return Err(CatalogSearchError::rate_limited(
                     format!(
                         "SoundCloud {} stayed rate limited after {} attempts",
-                        endpoint, MAX_SEARCH_ATTEMPTS
+                        endpoint,
+                        search_attempts()
                     ),
                     retry_after,
                 ));
@@ -2682,7 +2710,7 @@ impl SoundCloudCatalogProvider {
             }
 
             if is_transient_status(status) {
-                if attempt + 1 < MAX_SEARCH_ATTEMPTS {
+                if attempt + 1 < search_attempts() {
                     let delay = self.retry_delay(attempt);
                     attempt += 1;
                     tracing::warn!(
@@ -2690,7 +2718,7 @@ impl SoundCloudCatalogProvider {
                         endpoint,
                         status,
                         attempt + 1,
-                        MAX_SEARCH_ATTEMPTS,
+                        search_attempts(),
                         delay
                     );
                     tokio::time::sleep(delay).await;
@@ -2698,7 +2726,9 @@ impl SoundCloudCatalogProvider {
                 }
                 return Err(CatalogSearchError::retryable(format!(
                     "SoundCloud {} search failed with HTTP {} after {} attempts",
-                    endpoint, status, MAX_SEARCH_ATTEMPTS
+                    endpoint,
+                    status,
+                    search_attempts()
                 )));
             }
 
@@ -2707,14 +2737,14 @@ impl SoundCloudCatalogProvider {
             let body = match response.text().await {
                 Ok(body) => body,
                 Err(error) => {
-                    if attempt + 1 < MAX_SEARCH_ATTEMPTS {
+                    if attempt + 1 < search_attempts() {
                         let delay = self.retry_delay(attempt);
                         attempt += 1;
                         tracing::warn!(
                             "[catalog_search] SoundCloud {} body read failed (attempt {}/{}), retrying in {:?}: {}",
                             endpoint,
                             attempt + 1,
-                            MAX_SEARCH_ATTEMPTS,
+                            search_attempts(),
                             delay,
                             error
                         );
@@ -2723,7 +2753,9 @@ impl SoundCloudCatalogProvider {
                     }
                     return Err(CatalogSearchError::retryable(format!(
                         "SoundCloud {} response body failed after {} attempts: {}",
-                        endpoint, MAX_SEARCH_ATTEMPTS, error
+                        endpoint,
+                        search_attempts(),
+                        error
                     )));
                 }
             };
@@ -3116,7 +3148,7 @@ impl AppleMusicCatalogProvider {
     }
 
     fn retry_delay(&self, attempt: u32) -> Duration {
-        self.retry_base_delay * 2u32.pow(attempt)
+        crate::services::network_settings::delay(self.retry_base_delay * 2u32.pow(attempt))
     }
 
     /// La página normalizada declara el límite realmente pedido a MusicKit, no
@@ -3179,14 +3211,14 @@ impl AppleMusicCatalogProvider {
             let response = match response {
                 Ok(response) => response,
                 Err(error) => {
-                    if attempt + 1 < MAX_SEARCH_ATTEMPTS {
+                    if attempt + 1 < search_attempts() {
                         let delay = self.retry_delay(attempt);
                         attempt += 1;
                         tracing::warn!(
                             "[catalog_search] Apple Music {} transport failure (attempt {}/{}), retrying in {:?}: {}",
                             entity,
                             attempt + 1,
-                            MAX_SEARCH_ATTEMPTS,
+                            search_attempts(),
                             delay,
                             error
                         );
@@ -3195,7 +3227,9 @@ impl AppleMusicCatalogProvider {
                     }
                     return Err(CatalogSearchError::retryable(format!(
                         "Apple Music {} request failed after {} attempts: {}",
-                        entity, MAX_SEARCH_ATTEMPTS, error
+                        entity,
+                        search_attempts(),
+                        error
                     )));
                 }
             };
@@ -3207,13 +3241,13 @@ impl AppleMusicCatalogProvider {
                 let retry_after = penalize_on_rate_limit("apple_music", status, &headers)
                     .await
                     .unwrap_or(DEFAULT_429_PENALTY);
-                if attempt + 1 < MAX_SEARCH_ATTEMPTS {
+                if attempt + 1 < search_attempts() {
                     attempt += 1;
                     tracing::warn!(
                         "[catalog_search] Apple Music {} rate limited (attempt {}/{}), retry after {:?}",
                         entity,
                         attempt,
-                        MAX_SEARCH_ATTEMPTS,
+                        search_attempts(),
                         retry_after
                     );
                     continue;
@@ -3221,7 +3255,8 @@ impl AppleMusicCatalogProvider {
                 return Err(CatalogSearchError::rate_limited(
                     format!(
                         "Apple Music {} stayed rate limited after {} attempts",
-                        entity, MAX_SEARCH_ATTEMPTS
+                        entity,
+                        search_attempts()
                     ),
                     retry_after,
                 ));
@@ -3238,7 +3273,7 @@ impl AppleMusicCatalogProvider {
             }
 
             if is_transient_status(status) {
-                if attempt + 1 < MAX_SEARCH_ATTEMPTS {
+                if attempt + 1 < search_attempts() {
                     let delay = self.retry_delay(attempt);
                     attempt += 1;
                     tracing::warn!(
@@ -3246,7 +3281,7 @@ impl AppleMusicCatalogProvider {
                         entity,
                         status,
                         attempt + 1,
-                        MAX_SEARCH_ATTEMPTS,
+                        search_attempts(),
                         delay
                     );
                     tokio::time::sleep(delay).await;
@@ -3254,7 +3289,9 @@ impl AppleMusicCatalogProvider {
                 }
                 return Err(CatalogSearchError::retryable(format!(
                     "Apple Music {} failed with HTTP {} after {} attempts",
-                    entity, status, MAX_SEARCH_ATTEMPTS
+                    entity,
+                    status,
+                    search_attempts()
                 )));
             }
 
@@ -3263,14 +3300,14 @@ impl AppleMusicCatalogProvider {
             let body = match response.text().await {
                 Ok(body) => body,
                 Err(error) => {
-                    if attempt + 1 < MAX_SEARCH_ATTEMPTS {
+                    if attempt + 1 < search_attempts() {
                         let delay = self.retry_delay(attempt);
                         attempt += 1;
                         tracing::warn!(
                             "[catalog_search] Apple Music {} body read failed (attempt {}/{}), retrying in {:?}: {}",
                             entity,
                             attempt + 1,
-                            MAX_SEARCH_ATTEMPTS,
+                            search_attempts(),
                             delay,
                             error
                         );
@@ -3279,7 +3316,9 @@ impl AppleMusicCatalogProvider {
                     }
                     return Err(CatalogSearchError::retryable(format!(
                         "Apple Music {} response body failed after {} attempts: {}",
-                        entity, MAX_SEARCH_ATTEMPTS, error
+                        entity,
+                        search_attempts(),
+                        error
                     )));
                 }
             };
