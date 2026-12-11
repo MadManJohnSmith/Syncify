@@ -28,7 +28,7 @@ export function useLyricsSettings() {
     const config = reactive<LyricsConfig>({
         id: 1,
         min_sync_level: 'line',
-        preferred_language: 'en',
+        preferred_language: 'original',
         storage_format: 'lrc',
         auto_fetch_on_import: true,
         retry_failed: true,
@@ -195,6 +195,7 @@ export function useLyricsSettings() {
 
     // Language options for UI
     const languageOptions = [
+        { value: 'original', label: 'Original language (any)' },
         { value: 'en', label: 'English' },
         { value: 'match', label: 'Match track language' },
         { value: 'multi', label: 'Multi-language' },

@@ -1,6 +1,13 @@
 //! Deterministic sequential selection for lyrics resolution.
 //!
-//! The automatic cascade probes **Fuentes de letras** in user priority order.
+//! Since #792 the engine's automatic cascade no longer stops at the
+//! `min_sync_level` target: it chases the best quality (syllable > word > line >
+//! plain) with `QualitySelection`, in `syncify-lyrics-engine`'s `quality`
+//! module. [`SequentialSelection`] keeps its contract and tests here, but the
+//! engine does not drive it anymore; [`SyncLevel`] and [`native_candidate_wins`]
+//! are still used.
+//!
+//! The automatic cascade probed **Fuentes de letras** in user priority order.
 //! It stops at the first candidate that reaches the target encoded by the
 //! `min_sync_level` setting, keeping today's early exit. While the best result
 //! is below that target, the cascade keeps probing so a line-synced result does
