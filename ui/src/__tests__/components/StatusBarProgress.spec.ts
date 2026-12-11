@@ -7,7 +7,7 @@ import { mount, flushPromises } from '@vue/test-utils'
 import StatusBar from '@/components/StatusBar.vue'
 import { useGlobalTasks, resetGlobalTasks } from '@/composables/useGlobalTasks'
 import { useEventBus } from '@/composables/useEventBus'
-import { resetMocks } from '../setup'
+import { resetMocks, emitMockEvent } from '../setup'
 
 vi.mock('vue-router', () => ({
   useRouter: () => ({ push: vi.fn() }),
@@ -66,5 +66,22 @@ describe('StatusBar: background process detail (R18 + BP-02/BP-03)', () => {
     expect(wrapper.find('.status-bar').classes()).not.toContain('z-[160]')
     expect(popover.text()).toContain('Syncing Tidal')
     expect(popover.text()).not.toContain('Downloading album')
+  })
+
+  it('un aviso de descarga no repinta la barra con un sync en marcha (#753)', async () => {
+    const { addTask, initEventListeners } = useGlobalTasks()
+    initEventListeners()
+    addTask({ id: 'sync-2', type: 'sync', name: 'Syncing Tidal', status: 'running', progress: 10, current: 10, total: 100 })
+    let updates = 0
+    mount(StatusBar, { global: { mixins: [{ updated() { updates += 1 } }] } })
+    await flushPromises()
+    updates = 0
+
+    for (let i = 0; i < 12; i += 1) {
+      emitMockEvent('syncify:download_progress', { queue_id: 1 + (i % 3), status: 'downloading', progress_percent: i })
+      await flushPromises()
+    }
+
+    expect(updates).toBe(0)
   })
 })

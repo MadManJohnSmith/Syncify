@@ -1517,6 +1517,10 @@ function resetJobProgress(jobId: number) {
 
 function handleDownloadJobProgress(payload: DownloadJobProgress | null | undefined) {
   if (!payload || typeof payload.job_id !== 'number') return
+  if (!viewActive) {
+    hiddenJobProgress.set(payload.job_id, payload)
+    return
+  }
 
   jobProgress.value = { ...jobProgress.value, [payload.job_id]: payload }
 
@@ -1699,6 +1703,38 @@ const isPaused = computed(() => workerStatus.value?.paused ?? workerStatus.value
 
 // Timestamp map for progress event throttling
 const lastProgressTimestamps = new Map<number | string, number>()
+
+// #753: los avisos llegan hasta 4 veces por segundo y por descarga, y cada
+// cambio reactivo repinta la vista entera (también oculta en KeepAlive, mientras
+// se mira otra pantalla). Los datos se aplican según llegan; el aviso a Vue es
+// uno por ventana, y ninguno con la vista oculta.
+const UI_FLUSH_MS = 250
+let lastFlushAt = 0
+let flushTimer: ReturnType<typeof setTimeout> | null = null
+let throughputSample = 0
+const hiddenJobProgress = new Map<number, DownloadJobProgress>()
+
+function flushProgress() {
+  cancelProgressFlush()
+  lastFlushAt = Date.now()
+  if (!rawQueueItems.value.some(item => item.status === 'downloading')) throughputSample = 0
+  throughputKbps.value = throughputSample
+  progressTick.value += 1
+}
+
+function scheduleProgressFlush(immediate: boolean) {
+  if (!viewActive) return
+  const wait = Math.min(UI_FLUSH_MS, lastFlushAt + UI_FLUSH_MS - Date.now())
+  if (immediate || wait <= 0) flushProgress()
+  else flushTimer ??= setTimeout(flushProgress, wait)
+}
+
+function cancelProgressFlush() {
+  if (flushTimer) {
+    clearTimeout(flushTimer)
+    flushTimer = null
+  }
+}
 
 // Helper for search matching
 function matchesSearch(item: SearchableItem): boolean {
@@ -2438,16 +2474,14 @@ function handleProgressEvent(event: DownloadProgressEventPayload | null | undefi
 
   // Calculate instant throughput in KB/s
   if (typeof event.instant_kbps === 'number' && event.instant_kbps > 0) {
-    throughputKbps.value = Math.round(event.instant_kbps)
+    throughputSample = Math.round(event.instant_kbps)
   } else if (progressSamples.length > 1) {
     const durationSec = Math.max(0.5, (now - progressSamples[0].time) / 1000)
     const totalBytesInWindow = progressSamples.reduce((sum, s) => sum + s.bytes, 0)
     const instantKbps = (totalBytesInWindow / durationSec) / 1024
-    throughputKbps.value = Math.round(
-      throughputKbps.value === 0 ? instantKbps : (throughputKbps.value * 0.65 + instantKbps * 0.35)
+    throughputSample = Math.round(
+      throughputSample === 0 ? instantKbps : (throughputSample * 0.65 + instantKbps * 0.35)
     )
-  } else if (activeDownloads.value.length === 0) {
-    throughputKbps.value = 0
   }
 
   if (isTerminal) {
@@ -2557,11 +2591,7 @@ function handleProgressEvent(event: DownloadProgressEventPayload | null | undefi
 
     // Items are plain: a single notification invalidates the derived values that
     // read `currentQueueItems()`, instead of depending on each reactive field.
-    progressTick.value += 1
-  }
-
-  if (activeDownloads.value.length === 0) {
-    throughputKbps.value = 0
+    scheduleProgressFlush(isTerminal || isPhaseChange)
   }
 }
 
@@ -2899,6 +2929,10 @@ onActivated(() => {
     if (pendingRefresh) requestRefresh(pendingRefresh)
     return
   }
+  // Pintar lo aplicado mientras estaba oculta, antes de releer.
+  flushProgress()
+  for (const payload of hiddenJobProgress.values()) handleDownloadJobProgress(payload)
+  hiddenJobProgress.clear()
   pendingRefresh = null
   void fetchData()
 })
@@ -2906,12 +2940,14 @@ onActivated(() => {
 onDeactivated(() => {
   viewActive = false
   cancelScheduledRefresh()
+  cancelProgressFlush()
   // La siguiente activación relee todo; nada pendiente que conservar.
 })
 
 onUnmounted(() => {
   viewActive = false
   cancelScheduledRefresh()
+  cancelProgressFlush()
   if (unlistenProgress) {
     unlistenProgress()
     unlistenProgress = null

@@ -510,8 +510,17 @@ const isRefreshing = ref(false)
 // (`useGlobalTasks.ts:15`); `sync`, `metadata`, `lyrics` are indeed tasks that
 // continue through backend events.
 const BACKGROUND_TASK_TYPES = new Set(['sync', 'metadata', 'lyrics'])
-const backgroundTasks = computed(() => activeTasks.value.filter(t => BACKGROUND_TASK_TYPES.has(t.type)))
-const backgroundAllTasks = computed(() => allTasks.value.filter(t => BACKGROUND_TASK_TYPES.has(t.type)))
+// #753: cada aviso de descarga rehace la lista global de tareas. Si las de fondo
+// son las mismas, se devuelve la lista anterior y la barra no se repinta.
+function backgroundOnly(source: typeof allTasks) {
+  return computed<(typeof allTasks.value)[number][]>(previous => {
+    const next = source.value.filter(t => BACKGROUND_TASK_TYPES.has(t.type))
+    const same = previous?.length === next.length && next.every((t, i) => t === previous[i])
+    return same ? previous! : next
+  })
+}
+const backgroundTasks = backgroundOnly(activeTasks)
+const backgroundAllTasks = backgroundOnly(allTasks)
 
 // `deriveSyncState` from statusTelemetry.ts:118 has the old policy and
 // counts any running task (including download). That function stays

@@ -1,5 +1,5 @@
 {
-  "_doc": "Techo absoluto por métrica (menos es mejor), ~3x lo medido en Gallifrey el 2026-12-01 para que un runner de CI más lento no lo cruce y una regresión grande sí. Medido: cold_ready 7.6 s, warm_ready 6.7 s, idle 588 MB; Library 20k: first_rows 1.29 s, filter 0.30 s, scroll 0.05 s, albums 0.97 s, artists 0.36 s, 645 MB. Ver scripts/e2e/perf.py. downloads_view_idle_cost (#601): con la cola entera en una sola lectura la apertura medía 3,9 s con 38.000 filas de historial (este equipo, 2026-12-03); con la lectura por estados y la ventana de historial queda ~1 s en una pasada ruidosa, y el presupuesto 2500 falla con la lectura completa de vuelta.",
+  "_doc": "Techo absoluto por métrica (menos es mejor), ~3x lo medido en Gallifrey el 2026-12-01 para que un runner de CI más lento no lo cruce y una regresión grande sí. Medido: cold_ready 7.6 s, warm_ready 6.7 s, idle 588 MB; Library 20k: first_rows 1.29 s, filter 0.30 s, scroll 0.05 s, albums 0.97 s, artists 0.36 s, 645 MB. Ver scripts/e2e/perf.py. downloads_view_idle_cost (#601): con la cola entera en una sola lectura la apertura medía 3,9 s con 38.000 filas de historial (este equipo, 2026-12-03); con la lectura por estados y la ventana de historial queda ~1 s en una pasada ruidosa, y el presupuesto 2500 falla con la lectura completa de vuelta. perf_ui_jank (#753): paso de scroll de 120 px en la ruta de CPU, 148 ms con las sombras de Tailwind y 29 ms sin ellas (este equipo, 2026-12-11); el techo 90 falla si vuelven.",
   "perf_startup": {
     "cold_ready_s": 25,
     "warm_ready_s": 20,
@@ -12,6 +12,10 @@
     "albums_view_ms": 3000,
     "artists_view_ms": 1500,
     "memory_after_browse_mb": 1300
+  },
+  "perf_ui_jank": {
+    "scroll_downloads_ms": 90,
+    "scroll_settings_backup_ms": 90
   },
   "library_real_data": {
     "library_first_rows_ms": 20000

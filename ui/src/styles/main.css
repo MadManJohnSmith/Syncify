@@ -296,6 +296,17 @@ html.render-lite *::after {
   backdrop-filter: none !important;
 }
 
+/* #753: sombras proyectadas de Tailwind (`shadow-*`). Cairo rasteriza cada
+   sombra con desenfoque en CPU en cada scroll: medido en la app real, un paso
+   de scroll en Downloads pasa de 138 ms a 17 ms sin ellas. Solo se anula la
+   variable de la sombra; los anillos de foco (`--tw-ring-shadow`) siguen. */
+html.render-lite *,
+html.render-lite *::before,
+html.render-lite *::after {
+  --tw-shadow: 0 0 #0000 !important;
+  --tw-shadow-colored: 0 0 #0000 !important;
+}
+
 /* Halos decorativos: sin desenfoque son manchas; se ocultan. */
 html.render-lite .pointer-events-none.rounded-full[class*='blur-'] {
   display: none !important;
