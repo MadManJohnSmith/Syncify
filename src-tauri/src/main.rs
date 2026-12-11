@@ -980,6 +980,21 @@ fn main() {
                 }
             });
 
+            // #738: los jobs que quedaron `running` se cierran ahora, sin
+            // avisos de algo que pasó en otra sesión; desde aquí el barrido
+            // vigila los que sigan vivos, los haya creado quien los haya creado.
+            if let Err(error) = rt.block_on(
+                syncify_tauri_lib::download::jobs::reconcile_running_jobs_at_startup(
+                    &db_pool_clone,
+                ),
+            ) {
+                tracing::warn!(%error, "Could not reconcile running download jobs");
+            }
+            syncify_tauri_lib::download::job_events::spawn_job_sweeper(
+                app.handle().clone(),
+                db_pool_clone.clone(),
+            );
+
             // Start background download worker with supervisor
             let handle = app.handle().clone();
             let db = db_pool_clone.clone();

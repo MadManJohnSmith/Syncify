@@ -10,7 +10,7 @@
 //! de `syncify:download_progress` necesita para ganar `job_id` (ver el patch
 //! documentado en el PR: la emisión vive en worker.rs, carril hermano).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -229,10 +229,61 @@ pub async fn emit_job_progress(
     Ok(Some(event))
 }
 
+/// Cada cuánto se buscan jobs `running` sin vigilante.
+const SWEEP_INTERVAL: Duration = Duration::from_millis(2000);
+
+/// Reserva de la vigilancia de un job; se libera al soltarla.
+struct WatchClaim(i64);
+
+fn watched_jobs() -> std::sync::MutexGuard<'static, HashSet<i64>> {
+    static WATCHED: OnceLock<Mutex<HashSet<i64>>> = OnceLock::new();
+    WATCHED
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// `None` si el job ya tiene vigilante: dos notificarían dos veces su final.
+fn claim_watch(job_id: i64) -> Option<WatchClaim> {
+    // El guard se suelta aquí: el `Drop` de la reserva vuelve a tomar el
+    // cerrojo, así que no se puede construir una que luego se descarte.
+    let inserted = watched_jobs().insert(job_id);
+    inserted.then(|| WatchClaim(job_id))
+}
+
+impl Drop for WatchClaim {
+    fn drop(&mut self) {
+        watched_jobs().remove(&self.0);
+    }
+}
+
+/// #738: pone vigilante a todo job `running`. Varios caminos de encolado crean
+/// jobs sin llamar a [`spawn_job_watch`], y tras un reinicio no queda ninguno:
+/// esos jobs seguían `running` para siempre.
+pub fn spawn_job_sweeper(app: AppHandle, db: SqlitePool) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            match jobs::running_job_ids(&db).await {
+                Ok(ids) => {
+                    for job_id in ids {
+                        spawn_job_watch(app.clone(), db.clone(), job_id);
+                    }
+                }
+                Err(error) => tracing::warn!(%error, "[job_events] could not list running jobs"),
+            }
+            tokio::time::sleep(SWEEP_INTERVAL).await;
+        }
+    });
+}
+
 /// Vigila un job hasta su transición terminal (o hasta que alguien lo borre).
 /// Emite al crear (primer sondeo) y en cada cambio con throttle.
 pub fn spawn_job_watch(app: AppHandle, db: SqlitePool, job_id: i64) {
+    let Some(claim) = claim_watch(job_id) else {
+        return;
+    };
     tauri::async_runtime::spawn(async move {
+        let _claim = claim;
         loop {
             match poll_job(&app, &db, job_id).await {
                 Ok(Some(true)) | Ok(None) => break,
@@ -270,6 +321,14 @@ mod tests {
             percent: (completed as f64 / 3.0) * 100.0,
             terminal: jobs::JOB_TERMINAL_STATUSES.contains(&status),
         }
+    }
+
+    #[test]
+    fn a_job_has_at_most_one_watcher() {
+        let first = claim_watch(901).expect("libre");
+        assert!(claim_watch(901).is_none(), "ya vigilado");
+        drop(first);
+        assert!(claim_watch(901).is_some(), "libre tras soltarlo");
     }
 
     #[test]

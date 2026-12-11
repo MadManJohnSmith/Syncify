@@ -50,6 +50,13 @@ pub struct QueueItem {
     pub provider_fallback_used: Option<i64>,
     pub quality_fallback_used: Option<i64>,
     pub decision_reason: Option<String>,
+    /// #737: quién entregó (fila o libro de entregas) y de dónde venía.
+    pub effective_service: Option<String>,
+    pub original_service: Option<String>,
+    /// #736: el fichero verificado de una fila completada (libro de entregas).
+    pub file_format: Option<String>,
+    pub bit_depth: Option<i64>,
+    pub sample_rate: Option<i64>,
 }
 
 /// Enqueue a track for download (canonical command)
@@ -2488,9 +2495,10 @@ pub async fn get_queue(
     limit: Option<i64>,
     after_id: Option<i64>,
     order_by_id: Option<bool>,
+    ids: Option<Vec<i64>>,
     state: State<'_, AppState>,
 ) -> Result<Vec<QueueItem>, String> {
-    perform_get_queue(&state.db, status_filter, limit, after_id, order_by_id).await
+    perform_get_queue_filtered(&state.db, status_filter, limit, after_id, order_by_id, ids).await
 }
 
 /// Filas de la cola. `after_id` limita a las posteriores a ese id (los ids son
@@ -2508,6 +2516,19 @@ pub async fn perform_get_queue(
     after_id: Option<i64>,
     order_by_id: Option<bool>,
 ) -> Result<Vec<QueueItem>, String> {
+    perform_get_queue_filtered(db, status_filter, limit, after_id, order_by_id, None).await
+}
+
+/// [`perform_get_queue`] acotado, además, a unas filas concretas (`ids`).
+pub async fn perform_get_queue_filtered(
+    db: &crate::DbPool,
+    status_filter: Option<String>,
+    limit: Option<i64>,
+    after_id: Option<i64>,
+    order_by_id: Option<bool>,
+    ids: Option<Vec<i64>>,
+) -> Result<Vec<QueueItem>, String> {
+    let ids = ids.map(|ids| serde_json::json!(ids).to_string());
     let limit = match limit {
         Some(0) | None => 50000,
         Some(l) => l,
@@ -2546,11 +2567,21 @@ pub async fn perform_get_queue(
                       dq.position, dq.resumable, dq.staging_path,
                       dq.created_at, dq.started_at, dq.completed_at,
                       dq.requested_quality, dq.effective_quality, dq.requested_format, dq.effective_format,
-                      dq.quality_decision, dq.provider_fallback_used, dq.quality_fallback_used, dq.decision_reason
+                      dq.quality_decision, dq.provider_fallback_used, dq.quality_fallback_used, dq.decision_reason,
+                      COALESCE(dq.effective_service,
+                               CASE WHEN dq.status = 'complete' THEN
+                                   COALESCE(d.effective_service, ds.name) END) as effective_service,
+                      COALESCE(dq.origin_service, dq.service_name) as original_service,
+                      CASE WHEN dq.status = 'complete' THEN d.file_format END as file_format,
+                      CASE WHEN dq.status = 'complete' THEN d.bit_depth END as bit_depth,
+                      CASE WHEN dq.status = 'complete' THEN CAST(d.sample_rate AS INTEGER) END as sample_rate
                FROM download_queue dq
                LEFT JOIN tracks t ON t.id = dq.track_id
                LEFT JOIN albums al ON al.id = t.album_id
+               LEFT JOIN downloads d ON d.track_id = dq.track_id
+               LEFT JOIN services ds ON ds.id = d.source_service_id
                WHERE dq.status = ? AND (? IS NULL OR dq.id > ?)
+                 AND (? IS NULL OR dq.id IN (SELECT value FROM json_each(?)))
                {order_clause}
                LIMIT ?"#,
         );
@@ -2558,6 +2589,8 @@ pub async fn perform_get_queue(
             .bind(status)
             .bind(after_id)
             .bind(after_id)
+            .bind(ids.as_deref())
+            .bind(ids.as_deref())
             .bind(limit)
             .fetch_all(db)
             .await
@@ -2575,17 +2608,29 @@ pub async fn perform_get_queue(
                       dq.position, dq.resumable, dq.staging_path,
                       dq.created_at, dq.started_at, dq.completed_at,
                       dq.requested_quality, dq.effective_quality, dq.requested_format, dq.effective_format,
-                      dq.quality_decision, dq.provider_fallback_used, dq.quality_fallback_used, dq.decision_reason
+                      dq.quality_decision, dq.provider_fallback_used, dq.quality_fallback_used, dq.decision_reason,
+                      COALESCE(dq.effective_service,
+                               CASE WHEN dq.status = 'complete' THEN
+                                   COALESCE(d.effective_service, ds.name) END) as effective_service,
+                      COALESCE(dq.origin_service, dq.service_name) as original_service,
+                      CASE WHEN dq.status = 'complete' THEN d.file_format END as file_format,
+                      CASE WHEN dq.status = 'complete' THEN d.bit_depth END as bit_depth,
+                      CASE WHEN dq.status = 'complete' THEN CAST(d.sample_rate AS INTEGER) END as sample_rate
                FROM download_queue dq
                LEFT JOIN tracks t ON t.id = dq.track_id
                LEFT JOIN albums al ON al.id = t.album_id
-               WHERE ? IS NULL OR dq.id > ?
+               LEFT JOIN downloads d ON d.track_id = dq.track_id
+               LEFT JOIN services ds ON ds.id = d.source_service_id
+               WHERE (? IS NULL OR dq.id > ?)
+                 AND (? IS NULL OR dq.id IN (SELECT value FROM json_each(?)))
                {order_clause_any_status}
                LIMIT ?"#,
         );
         sqlx::query_as(&query)
             .bind(after_id)
             .bind(after_id)
+            .bind(ids.as_deref())
+            .bind(ids.as_deref())
             .bind(limit)
             .fetch_all(db)
             .await

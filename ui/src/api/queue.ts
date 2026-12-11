@@ -298,6 +298,11 @@ export async function getQueue(statuses?: string[] | string, limit?: number, aft
     return asArray<QueueItem>(raw);
 }
 
+/** Filas concretas de la cola, por id. */
+export async function getQueueRows(ids: number[]): Promise<QueueItem[]> {
+    return asArray<QueueItem>(await invokeCommand<unknown>('get_queue', { ids }));
+}
+
 /**
  * Normalize queue statistics so every rendered counter has a safe numeric default.
  */
@@ -824,6 +829,7 @@ export const queueApi = {
     addToQueue,
     addBatchToQueue,
     getQueue,
+    getQueueRows,
     getQueueStats,
     getDownloadQueue,
     getFailedDownloads,
