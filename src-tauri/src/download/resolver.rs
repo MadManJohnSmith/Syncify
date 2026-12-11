@@ -182,6 +182,8 @@ pub enum EditionScope {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReleaseKind {
     Album,
+    /// #830: un EP va antes que un sencillo al elegir el lanzamiento original.
+    Ep,
     Single,
     Compilation,
     #[default]
@@ -189,6 +191,12 @@ pub enum ReleaseKind {
 }
 
 impl ReleaseKind {
+    /// Álbum, EP o sencillo: un lanzamiento del propio artista, no una
+    /// recopilación ni un tipo desconocido.
+    pub fn is_artist_release(self) -> bool {
+        matches!(self, Self::Album | Self::Ep | Self::Single)
+    }
+
     /// Clasificación positiva a partir de lo que declara la API: el tipo del
     /// release o un artista de álbum «Various Artists». Sin eso es `Unknown`;
     /// ni el número de pistas ni las colaboraciones prueban nada (ADR-0003).
@@ -201,9 +209,8 @@ impl ReleaseKind {
         }
         match release_type.map(str::trim) {
             Some(t) if t.eq_ignore_ascii_case("compilation") => Self::Compilation,
-            Some(t) if t.eq_ignore_ascii_case("single") || t.eq_ignore_ascii_case("ep") => {
-                Self::Single
-            }
+            Some(t) if t.eq_ignore_ascii_case("ep") => Self::Ep,
+            Some(t) if t.eq_ignore_ascii_case("single") => Self::Single,
             Some(t) if t.eq_ignore_ascii_case("album") => Self::Album,
             _ => Self::Unknown,
         }
@@ -522,7 +529,7 @@ pub fn select_edition(
         // identity corroboration; distinct releases remain material ambiguity.
         let non_compilation = eligible
             .iter()
-            .filter(|c| matches!(c.release_kind, ReleaseKind::Album | ReleaseKind::Single))
+            .filter(|c| c.release_kind.is_artist_release())
             .count();
         if non_compilation != 1 {
             return EditionDecision::NeedsReview {
@@ -536,7 +543,7 @@ pub fn select_edition(
                 reason: EditionRejection::AmbiguousSource,
             };
         }
-        eligible.retain(|c| matches!(c.release_kind, ReleaseKind::Album | ReleaseKind::Single));
+        eligible.retain(|c| c.release_kind.is_artist_release());
     }
     if eligible.len() != 1 {
         return EditionDecision::NeedsReview {
