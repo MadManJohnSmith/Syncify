@@ -17,13 +17,52 @@ pub(crate) struct MxmToken {
     obtained_at: Instant,
 }
 
+/// `token.get` ya no entrega un usertoken anónimo útil: responde 200 con un
+/// valor de relleno (56 caracteres idénticos) con el que `track.search` devuelve
+/// resultados ajenos y `richsync.get` un 404. Un usertoken real tiene variedad.
+pub(crate) fn is_placeholder_usertoken(token: &str) -> bool {
+    let mut chars = token.chars();
+    match chars.next() {
+        Some(first) => token.len() >= 16 && chars.all(|c| c == first),
+        None => true,
+    }
+}
+
+const PLACEHOLDER_TOKEN_ERROR: &str = "Musixmatch usertoken is not configured: the anonymous token is a placeholder (set MUSIXMATCH_USER_TOKEN)";
+
+#[cfg(test)]
+impl MxmToken {
+    /// Token recién obtenido, para sembrar la caché en pruebas sin red.
+    pub(crate) fn for_test(token: String) -> Self {
+        Self {
+            token,
+            obtained_at: Instant::now(),
+        }
+    }
+}
+
 impl LyricsClient {
-    /// Obtain a Musixmatch usertoken (auto-refreshed, cached for 10 minutes)
+    /// Obtain a Musixmatch usertoken: `MUSIXMATCH_USER_TOKEN` when set (the same
+    /// fallback the source probe documents), otherwise the anonymous desktop
+    /// token (auto-refreshed, cached for 10 minutes). A placeholder token fails
+    /// the source in one cached check instead of two doomed requests per track.
     async fn get_musixmatch_token(&self) -> Result<String> {
+        if let Some(token) = std::env::var("MUSIXMATCH_USER_TOKEN")
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+        {
+            return Ok(token);
+        }
+
         let mut guard = self.mxm_token.lock().await;
         if let Some(ref cached) = *guard {
             if cached.obtained_at.elapsed() < Duration::from_secs(600) {
-                return Ok(cached.token.clone());
+                return if is_placeholder_usertoken(&cached.token) {
+                    Err(anyhow!(PLACEHOLDER_TOKEN_ERROR))
+                } else {
+                    Ok(cached.token.clone())
+                };
             }
         }
 
@@ -65,10 +104,14 @@ impl LyricsClient {
             "[Musixmatch] Obtained usertoken: {}...",
             &token[..token.len().min(16)]
         );
+        let placeholder = is_placeholder_usertoken(&token);
         *guard = Some(MxmToken {
             token: token.clone(),
             obtained_at: Instant::now(),
         });
+        if placeholder {
+            return Err(anyhow!(PLACEHOLDER_TOKEN_ERROR));
+        }
         Ok(token)
     }
 

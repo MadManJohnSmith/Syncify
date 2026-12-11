@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize};
 /// Configuration for the lyrics download engine
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LyricsEngineConfig {
+    /// Filtro de la búsqueda interactiva (`policy_accepts`). La cascada
+    /// automática ya no se detiene en este nivel: persigue siempre la mejor
+    /// calidad disponible (sílaba > palabra > línea > plano, #792).
     pub min_sync_level: String,
     pub preferred_language: String,
     pub storage_format: String,
@@ -42,6 +45,31 @@ pub const LYRICS_SOURCE_IDS: &[&str] = &[
     "lrclib_plain",
     "tekstowo_plain",
 ];
+
+/// Fuentes del catálogo que hoy no pueden entregar letra sin una cuenta que el
+/// motor no maneja. Quedan fuera de la cascada y de la búsqueda interactiva
+/// (no se contactan ni dejan fallos en la caché negativa): cada intento solo
+/// gastaba tiempo en cada pista. El catálogo y el despacho de `fetch_source`
+/// no cambian; verificado en vivo el 2026-12-11 (ver
+/// `docs/LYRICS_PROVIDER_MATRIX.md`, §4.4).
+pub const UNAVAILABLE_SOURCES: &[(&str, &str)] = &[
+    (
+        "apple_music_ttml",
+        "el token web de Apple Music ya no da letras (404 40403 en /lyrics y /syllable-lyrics); hace falta el media-user-token de una cuenta con suscripción",
+    ),
+    (
+        "ultrastar",
+        "USDB retiró /api/v1/songs (404) y exige iniciar sesión para buscar y descargar el TXT",
+    ),
+];
+
+/// Motivo por el que una Fuente está fuera de servicio, si lo está.
+pub fn unavailable_source_reason(provider_id: &str) -> Option<&'static str> {
+    UNAVAILABLE_SOURCES
+        .iter()
+        .find(|(id, _)| *id == provider_id)
+        .map(|(_, reason)| *reason)
+}
 
 fn default_true() -> bool {
     true

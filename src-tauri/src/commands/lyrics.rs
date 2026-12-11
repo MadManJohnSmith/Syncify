@@ -532,6 +532,26 @@ pub async fn resolve_track_lyrics_with_client(
         .await
 }
 
+/// Text a resolved lyric is stored as, whatever `storage_format` says (#792).
+///
+/// Synced results keep their full synced text: the Enhanced LRC when the payload
+/// has word/syllable timings, the line LRC otherwise. `synced_content` alone is
+/// not enough: a line-synced resolution carries its timing in `lines`, and
+/// falling back to the plain text would store an unsynced body under the `lrc`
+/// format. The storage format only decides which *files* are written.
+pub(crate) fn resolution_content(resolution: &syncify_lyrics_domain::LyricsResolution) -> String {
+    let synced = matches!(
+        resolution.sync_type,
+        LyricsSyncType::KaraokeWordSynced | LyricsSyncType::LineSynced
+    )
+    .then(|| resolution.generate_sidecar_lrc())
+    .flatten();
+    synced
+        .or_else(|| resolution.synced_content.clone())
+        .or_else(|| resolution.plain_text.clone())
+        .unwrap_or_default()
+}
+
 /// Process domain resolution, execute strict FLAC verification (if path provided),
 /// and persist to SQLite ONLY if re-read verification succeeded.
 pub async fn process_and_persist_resolution(
@@ -642,11 +662,8 @@ pub async fn process_and_persist_resolution(
                 }
             };
 
-            let content = resolution
-                .synced_content
-                .as_deref()
-                .or(resolution.plain_text.as_deref())
-                .unwrap_or("");
+            let content = resolution_content(&resolution);
+            let content = content.as_str();
 
             let detected_lang = if !content.is_empty() {
                 syncify_lyrics_domain::detect_language_heuristic(content)
@@ -1026,6 +1043,39 @@ pub(crate) async fn save_auto_fetched(
     }
 }
 
+/// `(format, content, sync_level)` a fetched response is stored as. Synced
+/// responses keep their best text (the Enhanced LRC when the payload carries
+/// word/syllable timings): `storage_format` only decides the sidecar file, never
+/// what the database and the version store hold (#792).
+pub(crate) fn response_storage(
+    response: &crate::download::lyrics::LyricsResponse,
+) -> Option<(String, String, Option<String>)> {
+    if !response.lines.is_empty() {
+        let has_word_timings = response
+            .elrc_content
+            .as_deref()
+            .is_some_and(|elrc| elrc.contains('<') && elrc.contains('>'));
+        let sync = if has_word_timings
+            || response.sync_type == "WORD_SYNCED"
+            || response.sync_type == "KARAOKE_WORD_SYNCED"
+        {
+            "word"
+        } else {
+            "line"
+        };
+        Some((
+            "lrc".to_string(),
+            crate::download::LyricsClient::to_synced_string(response),
+            Some(sync.to_string()),
+        ))
+    } else {
+        response
+            .plain_lyrics
+            .as_ref()
+            .map(|plain| ("plain".to_string(), plain.clone(), Some("none".to_string())))
+    }
+}
+
 /// Fetch half of the automatic fetch: resolves provider metadata into
 /// `SaveLyricsParams` without persisting anything (offline-testable seam).
 async fn fetch_lyrics_params(
@@ -1075,20 +1125,7 @@ async fn fetch_lyrics_params(
 
     match report.response {
         Some(response) => {
-            // Determine format and content
-            let (format, content, sync_level) = if !response.lines.is_empty() {
-                let lrc = crate::download::LyricsClient::to_lrc_string(&response);
-                let sync = if response.sync_type == "WORD_SYNCED"
-                    || response.sync_type == "KARAOKE_WORD_SYNCED"
-                {
-                    "word"
-                } else {
-                    "line"
-                };
-                ("lrc".to_string(), lrc, Some(sync.to_string()))
-            } else if let Some(plain) = &response.plain_lyrics {
-                ("plain".to_string(), plain.clone(), Some("none".to_string()))
-            } else {
+            let Some((format, content, sync_level)) = response_storage(&response) else {
                 return Ok(None); // No lyrics found
             };
 
@@ -1755,7 +1792,7 @@ pub async fn search_lyrics(
     let mut out = Vec::new();
     for response in responses {
         let synced_lyrics = if !response.lines.is_empty() {
-            Some(crate::download::LyricsClient::to_lrc_string(&response))
+            Some(crate::download::LyricsClient::to_synced_string(&response))
         } else {
             None
         };
@@ -2560,15 +2597,19 @@ pub(crate) async fn persist_pipeline_lyrics(
     resolution: &syncify_lyrics_domain::LyricsResolution,
     embedded: bool,
 ) -> Result<(), String> {
-    let (format, content, sync_level) = match resolution.sync_type {
-        LyricsSyncType::KaraokeWordSynced => ("lrc", &resolution.synced_content, "word"),
-        LyricsSyncType::LineSynced => ("lrc", &resolution.synced_content, "line"),
-        LyricsSyncType::Plain => ("plain", &resolution.plain_text, "none"),
+    let (format, sync_level) = match resolution.sync_type {
+        LyricsSyncType::KaraokeWordSynced => ("lrc", "word"),
+        LyricsSyncType::LineSynced => ("lrc", "line"),
+        LyricsSyncType::Plain => ("plain", "none"),
         LyricsSyncType::Instrumental | LyricsSyncType::None => return Ok(()),
     };
-    let Some(content) = content.as_deref().filter(|c| !c.trim().is_empty()) else {
+    // A line-synced resolution keeps its timing in `lines`, not in
+    // `synced_content`: reading only that field dropped the lyric (#792).
+    let content = resolution_content(resolution);
+    if content.trim().is_empty() {
         return Ok(());
-    };
+    }
+    let content = content.as_str();
     let params = SaveLyricsParams {
         track_id,
         format: format.to_string(),
@@ -2986,6 +3027,157 @@ mod lyrics_commands_tests {
         .unwrap();
         assert_eq!(row, ("lrc".into(), "[00:10.00]Heroes forever".into(), 0));
         assert!(!flac.path.with_extension("lrc").exists());
+    }
+
+    /// Respuesta del motor con tiempos por palabra (Kugou, LyricsPlus...).
+    fn karaoke_response() -> crate::download::lyrics::LyricsResponse {
+        crate::download::lyrics::LyricsResponse {
+            lines: vec![crate::download::lyrics::LyricsLine {
+                start_time_ms: 10_000,
+                words: "Heroes forever".to_string(),
+                end_time_ms: None,
+            }],
+            sync_type: "KARAOKE_WORD_SYNCED".to_string(),
+            instrumental: false,
+            plain_lyrics: Some("Heroes forever".to_string()),
+            provider: "Kugou Karaoke KRC".to_string(),
+            source: "kugou.com".to_string(),
+            elrc_content: Some("[00:10.00]<00:10.00>Heroes <00:11.00>forever\n".to_string()),
+        }
+    }
+
+    /// Respuesta de LRCLIB: la sincronía va en `lines`, no en `synced_content`.
+    fn line_response() -> crate::download::lyrics::LyricsResponse {
+        let mut response = karaoke_response();
+        response.sync_type = "LINE_SYNCED".to_string();
+        response.provider = "LRCLIB".to_string();
+        response.elrc_content = None;
+        response
+    }
+
+    const KARAOKE_ELRC: &str = "[00:10.00]<00:10.00>Heroes <00:11.00>forever\n";
+    const LINE_LRC: &str = "[00:10.00]Heroes forever\n";
+
+    /// #792: lo que se guarda es la mejor versión sincronizada de la
+    /// resolución; el texto plano solo es la letra de los resultados sin tiempos.
+    #[test]
+    fn stored_text_is_the_best_synced_version_of_the_resolution() {
+        let karaoke = karaoke_response().to_domain_resolution();
+        assert_eq!(resolution_content(&karaoke), KARAOKE_ELRC);
+
+        let line = line_response().to_domain_resolution();
+        assert!(
+            line.synced_content.is_none(),
+            "el motor deja la sincronía de línea en `lines`"
+        );
+        assert_eq!(resolution_content(&line), LINE_LRC);
+
+        let plain = LyricsResolution::new_resolved(
+            "Tekstowo",
+            "tekstowo.pl",
+            LyricsSyncType::Plain,
+            None,
+            Some("Heroes forever".to_string()),
+            Vec::new(),
+            false,
+            "tekstowo.pl",
+        );
+        assert_eq!(resolution_content(&plain), "Heroes forever");
+    }
+
+    /// #792: una respuesta descargada conserva el ELRC y su nivel al guardarse,
+    /// con independencia de `storage_format`.
+    #[test]
+    fn fetched_responses_are_stored_with_their_best_sync_level() {
+        assert_eq!(
+            response_storage(&karaoke_response()),
+            Some((
+                "lrc".to_string(),
+                KARAOKE_ELRC.to_string(),
+                Some("word".to_string())
+            ))
+        );
+        assert_eq!(
+            response_storage(&line_response()),
+            Some((
+                "lrc".to_string(),
+                LINE_LRC.to_string(),
+                Some("line".to_string())
+            ))
+        );
+
+        let mut plain = line_response();
+        plain.lines.clear();
+        plain.sync_type = "UNSYNCED".to_string();
+        assert_eq!(
+            response_storage(&plain),
+            Some((
+                "plain".to_string(),
+                "Heroes forever".to_string(),
+                Some("none".to_string())
+            ))
+        );
+
+        plain.plain_lyrics = None;
+        assert_eq!(response_storage(&plain), None);
+    }
+
+    /// #792: ningún `storage_format` degrada la letra por palabra a línea ni
+    /// pierde la de línea en la BD (la copia de verdad del reproductor).
+    #[tokio::test]
+    async fn every_storage_format_keeps_the_best_synced_version_in_the_database() {
+        for format in ["lrc", "embedded", "database"] {
+            for (response, level, content) in [
+                (karaoke_response(), "word", KARAOKE_ELRC),
+                (line_response(), "line", LINE_LRC),
+            ] {
+                let flac = create_valid_test_flac();
+                let db = migrated_download(format, &flac.path).await;
+
+                persist_pipeline_lyrics(&db, 1, &response.to_domain_resolution(), false)
+                    .await
+                    .unwrap();
+
+                let row: (String, String, String) = sqlx::query_as(
+                    "SELECT format, sync_level, content FROM lyrics WHERE track_id = 1",
+                )
+                .fetch_one(&db)
+                .await
+                .unwrap_or_else(|e| panic!("{format}/{level}: la letra no se guardó: {e}"));
+                assert_eq!(
+                    row,
+                    ("lrc".to_string(), level.to_string(), content.to_string()),
+                    "{format}/{level}"
+                );
+            }
+        }
+    }
+
+    /// #792: la resolución a demanda guardaba el texto plano bajo el formato
+    /// `lrc` cuando el resultado era de línea.
+    #[tokio::test]
+    async fn an_on_demand_line_resolution_stores_the_timed_lrc_not_the_plain_text() {
+        let db = setup_test_lyrics_db().await;
+        let flac = create_valid_test_flac();
+
+        let payload = process_and_persist_resolution(
+            &db,
+            line_response().to_domain_resolution(),
+            5,
+            Some(&flac.path),
+            Some(1),
+        )
+        .await
+        .expect("la resolución se persiste");
+        assert_eq!(payload.status, ResolutionStatus::Resolved);
+
+        let row: (String, String) =
+            sqlx::query_as("SELECT sync_level, content FROM lyrics WHERE track_id = 1")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(row, ("line".to_string(), LINE_LRC.to_string()));
+        let _ = std::fs::remove_file(flac.path.with_extension("lrc"));
     }
 
     /// #761: `storage_format` decide qué ficheros escribe una resolución
@@ -4166,11 +4358,7 @@ pub async fn refetch_karaoke_lyrics(
                 );
                 continue;
             }
-            let content = resolution
-                .synced_content
-                .clone()
-                .or(resolution.plain_text.clone())
-                .unwrap_or_default();
+            let content = resolution_content(&resolution);
             if content.trim().is_empty() && !resolution.is_instrumental {
                 result.failed += 1;
                 s202_emit_karaoke_progress(

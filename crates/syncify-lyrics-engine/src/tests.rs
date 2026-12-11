@@ -1440,3 +1440,777 @@ async fn tidal_native_failure_leaves_the_generic_result_untouched() {
     );
     assert!(sidecar.is_none());
 }
+
+// #792 — la resolución automática persigue la mejor calidad
+// (sílaba > palabra > línea > plano). Sin red: `run_cascade` recibe un fetcher
+// falso y registra qué Fuentes se sondearon, en qué orden.
+
+mod quality_cascade {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    use anyhow::anyhow;
+
+    use super::*;
+    use crate::client::CascadeLimits;
+    use crate::failures::{LyricsCascadeReport, LyricsFailureKind};
+
+    const TITLE: &str = "Song";
+
+    #[derive(Clone, Copy)]
+    enum Delivery {
+        Syllable,
+        Word,
+        Line,
+        Plain,
+    }
+
+    /// Respuesta falsa con cuatro líneas de contenido genuino. `Syllable` y
+    /// `Word` comparten payload (ELRC): el motor las distingue por la Fuente.
+    fn answer(provider: &str, delivery: Delivery) -> LyricsResponse {
+        let lines: Vec<LyricsLine> = (0..4)
+            .map(|i| LyricsLine {
+                start_time_ms: 1_000 + i * 2_000,
+                words: format!("sung line number {i}"),
+                end_time_ms: None,
+            })
+            .collect();
+        let elrc: String = lines
+            .iter()
+            .map(|line| {
+                format!(
+                    "[00:{:02}.00]<00:{:02}.00>sung <00:{:02}.50>line\n",
+                    line.start_time_ms / 1000,
+                    line.start_time_ms / 1000,
+                    line.start_time_ms / 1000
+                )
+            })
+            .collect();
+        match delivery {
+            Delivery::Syllable | Delivery::Word => LyricsResponse {
+                lines,
+                sync_type: "KARAOKE_WORD_SYNCED".into(),
+                instrumental: false,
+                plain_lyrics: None,
+                provider: provider.into(),
+                source: provider.into(),
+                elrc_content: Some(elrc),
+            },
+            Delivery::Line => LyricsResponse {
+                lines,
+                sync_type: "LINE_SYNCED".into(),
+                instrumental: false,
+                plain_lyrics: None,
+                provider: provider.into(),
+                source: provider.into(),
+                elrc_content: None,
+            },
+            Delivery::Plain => LyricsResponse {
+                lines: vec![],
+                sync_type: "UNSYNCED".into(),
+                instrumental: false,
+                plain_lyrics: Some("sung line one\nsung line two".into()),
+                provider: provider.into(),
+                source: provider.into(),
+                elrc_content: None,
+            },
+        }
+    }
+
+    fn setting(provider_id: &str, priority: i64) -> LyricsSourceSetting {
+        LyricsSourceSetting {
+            provider_id: provider_id.into(),
+            enabled: true,
+            priority,
+        }
+    }
+
+    fn limits() -> CascadeLimits {
+        CascadeLimits {
+            budget: Duration::from_secs(30),
+            per_source: Duration::from_secs(10),
+        }
+    }
+
+    /// Ejecuta la cascada con `answers` (Fuente → entrega; ausente = «no
+    /// encontrada») y devuelve el informe con las Fuentes sondeadas en orden.
+    async fn run(
+        config: &LyricsEngineConfig,
+        sources: &[(&str, i64)],
+        answers: &[(&str, Delivery)],
+        limits: CascadeLimits,
+    ) -> (LyricsCascadeReport, Vec<String>) {
+        let probes = std::sync::Arc::new(Mutex::new(Vec::<String>::new()));
+        let answers: HashMap<String, LyricsResponse> = answers
+            .iter()
+            .map(|(id, delivery)| (id.to_string(), answer(&format!("fixture {id}"), *delivery)))
+            .collect();
+        let sources = sources.iter().map(|(id, p)| setting(id, *p)).collect();
+        let log = probes.clone();
+        let report = LyricsClient::run_cascade(
+            config,
+            sources,
+            TITLE,
+            &std::collections::HashSet::new(),
+            limits,
+            move |id: String| {
+                log.lock().unwrap().push(id.clone());
+                let found = answers.get(&id).cloned();
+                async move { found.ok_or_else(|| anyhow!("No lyrics found")) }
+            },
+        )
+        .await;
+        let probed = probes.lock().unwrap().clone();
+        (report, probed)
+    }
+
+    fn provider(report: &LyricsCascadeReport) -> &str {
+        report
+            .response
+            .as_ref()
+            .map(|r| r.provider.as_str())
+            .unwrap_or("<ninguna>")
+    }
+
+    #[tokio::test]
+    async fn a_high_priority_line_source_never_beats_a_low_priority_syllable_source() {
+        let config = LyricsEngineConfig::default();
+        let (report, probed) = run(
+            &config,
+            &[("lrclib_synced", 1), ("spotify_color", 9)],
+            &[
+                ("lrclib_synced", Delivery::Line),
+                ("spotify_color", Delivery::Syllable),
+            ],
+            limits(),
+        )
+        .await;
+
+        assert_eq!(provider(&report), "fixture spotify_color");
+        // La sílaba es el único motivo para parar: LRCLIB ni se consulta.
+        assert_eq!(probed, ["spotify_color"]);
+    }
+
+    #[tokio::test]
+    async fn word_sources_are_probed_before_the_line_source_that_used_to_stop_the_cascade() {
+        // Prioridades de la BD afectada: LRCLIB 2 y NetEase 3 por delante de
+        // richsync 6, Kugou 8 y QQ 9. Antes ganaba LRCLIB y nunca se probaba
+        // nada de palabra con `min_sync_level = "line"`.
+        let mut config = LyricsEngineConfig::default();
+        config.min_sync_level = "line".into();
+        let (report, probed) = run(
+            &config,
+            &[
+                ("lrclib_synced", 2),
+                ("netease_synced", 3),
+                ("musixmatch_richsync", 6),
+                ("kugou", 8),
+                ("qqmusic", 9),
+                ("lrclib_plain", 12),
+            ],
+            &[
+                ("lrclib_synced", Delivery::Line),
+                ("netease_synced", Delivery::Line),
+                ("kugou", Delivery::Word),
+                ("qqmusic", Delivery::Line),
+                ("lrclib_plain", Delivery::Plain),
+            ],
+            limits(),
+        )
+        .await;
+
+        assert_eq!(provider(&report), "fixture kugou");
+        // Ya hay palabra de Kugou: QQ solo empataría y perdería por prioridad,
+        // y ni LRCLIB ni el texto plano pueden mejorarla.
+        assert_eq!(probed, ["netease_synced", "musixmatch_richsync", "kugou"]);
+    }
+
+    #[tokio::test]
+    async fn equal_quality_goes_to_the_user_priority_not_to_the_probe_order() {
+        let config = LyricsEngineConfig::default();
+        let (report, probed) = run(
+            &config,
+            &[("lrclib_synced", 2), ("netease_synced", 3), ("qqmusic", 9)],
+            &[
+                ("lrclib_synced", Delivery::Line),
+                ("netease_synced", Delivery::Line),
+            ],
+            limits(),
+        )
+        .await;
+
+        // NetEase se sondea antes (su techo es palabra) pero LRCLIB tiene la
+        // mejor prioridad dentro del nivel de línea.
+        assert_eq!(provider(&report), "fixture lrclib_synced");
+        assert_eq!(probed, ["netease_synced", "qqmusic", "lrclib_synced"]);
+    }
+
+    #[tokio::test]
+    async fn a_syllable_source_that_only_delivers_lines_does_not_stop_the_cascade() {
+        let config = LyricsEngineConfig::default();
+        let (report, probed) = run(
+            &config,
+            &[("spotify_color", 5), ("kugou", 8), ("lrclib_synced", 2)],
+            &[
+                ("spotify_color", Delivery::Line),
+                ("kugou", Delivery::Word),
+                ("lrclib_synced", Delivery::Line),
+            ],
+            limits(),
+        )
+        .await;
+
+        assert_eq!(provider(&report), "fixture kugou");
+        assert_eq!(probed, ["spotify_color", "kugou"]);
+    }
+
+    #[tokio::test]
+    async fn the_cascade_keeps_the_best_it_found_when_nothing_finer_answers() {
+        let config = LyricsEngineConfig::default();
+        let (report, probed) = run(
+            &config,
+            &[
+                ("kugou", 8),
+                ("lrclib_synced", 2),
+                ("musixmatch_plain", 11),
+                ("lrclib_plain", 12),
+            ],
+            &[
+                ("lrclib_synced", Delivery::Line),
+                ("lrclib_plain", Delivery::Plain),
+            ],
+            limits(),
+        )
+        .await;
+
+        assert_eq!(provider(&report), "fixture lrclib_synced");
+        assert_eq!(probed, ["kugou", "lrclib_synced"]);
+        assert_eq!(report.failures.len(), 1, "solo Kugou deja fallo");
+        assert_eq!(report.failures[0].provider_id, "kugou");
+        assert_eq!(report.failures[0].kind, LyricsFailureKind::NotFound);
+    }
+
+    #[tokio::test]
+    async fn plain_text_is_the_last_resort() {
+        let config = LyricsEngineConfig::default();
+        let (report, probed) = run(
+            &config,
+            &[("lrclib_synced", 2), ("lrclib_plain", 12)],
+            &[("lrclib_plain", Delivery::Plain)],
+            limits(),
+        )
+        .await;
+
+        assert_eq!(provider(&report), "fixture lrclib_plain");
+        assert_eq!(probed, ["lrclib_synced", "lrclib_plain"]);
+    }
+
+    #[tokio::test]
+    async fn the_cascade_is_bounded_by_its_time_budget_and_keeps_the_best_candidate() {
+        let config = LyricsEngineConfig::default();
+        let answers: HashMap<String, LyricsResponse> = [
+            ("kugou".to_string(), answer("fixture kugou", Delivery::Line)),
+            (
+                "netease_synced".to_string(),
+                answer("fixture netease_synced", Delivery::Line),
+            ),
+        ]
+        .into();
+        let probes = std::sync::Arc::new(Mutex::new(Vec::<String>::new()));
+        let log = probes.clone();
+        let report = LyricsClient::run_cascade(
+            &config,
+            vec![
+                setting("kugou", 1),
+                setting("qqmusic", 2),
+                setting("netease_synced", 3),
+            ],
+            TITLE,
+            &std::collections::HashSet::new(),
+            CascadeLimits {
+                budget: Duration::from_millis(60),
+                per_source: Duration::from_secs(5),
+            },
+            move |id: String| {
+                log.lock().unwrap().push(id.clone());
+                let found = answers.get(&id).cloned();
+                async move {
+                    if id == "qqmusic" {
+                        // Se cuelga: el presupuesto la corta y lo agota.
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                    }
+                    found.ok_or_else(|| anyhow!("No lyrics found"))
+                }
+            },
+        )
+        .await;
+
+        assert_eq!(provider(&report), "fixture kugou");
+        assert_eq!(
+            *probes.lock().unwrap(),
+            ["kugou", "qqmusic"],
+            "con el presupuesto agotado no se sondea la siguiente Fuente"
+        );
+        assert_eq!(report.failures.len(), 1);
+        assert_eq!(report.failures[0].provider_id, "qqmusic");
+        assert_eq!(
+            report.failures[0].kind,
+            LyricsFailureKind::SourceUnavailable
+        );
+    }
+
+    #[tokio::test]
+    async fn a_source_that_hangs_is_a_failure_and_never_blocks_the_rest() {
+        let config = LyricsEngineConfig::default();
+        let answers: HashMap<String, LyricsResponse> = [(
+            "lrclib_synced".to_string(),
+            answer("fixture lrclib_synced", Delivery::Line),
+        )]
+        .into();
+        let report = LyricsClient::run_cascade(
+            &config,
+            vec![setting("kugou", 1), setting("lrclib_synced", 2)],
+            TITLE,
+            &std::collections::HashSet::new(),
+            CascadeLimits {
+                budget: Duration::from_secs(30),
+                per_source: Duration::from_millis(40),
+            },
+            move |id: String| {
+                let found = answers.get(&id).cloned();
+                async move {
+                    if id == "kugou" {
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                    }
+                    found.ok_or_else(|| anyhow!("No lyrics found"))
+                }
+            },
+        )
+        .await;
+
+        assert_eq!(provider(&report), "fixture lrclib_synced");
+        assert_eq!(report.failures.len(), 1);
+        assert_eq!(report.failures[0].provider_id, "kugou");
+        assert_eq!(
+            report.failures[0].kind,
+            LyricsFailureKind::SourceUnavailable
+        );
+    }
+
+    #[tokio::test]
+    async fn language_policy_rejections_are_reported_and_leave_the_source_out() {
+        let mut config = LyricsEngineConfig::default();
+        config.preferred_language = "es".into();
+        let (report, _) = run(
+            &config,
+            &[("lrclib_synced", 2)],
+            &[("lrclib_synced", Delivery::Line)],
+            limits(),
+        )
+        .await;
+
+        assert!(report.response.is_none());
+        assert_eq!(report.failures.len(), 1);
+        assert_eq!(report.failures[0].kind, LyricsFailureKind::PolicyRejected);
+    }
+
+    #[tokio::test]
+    async fn sources_with_a_fresh_failure_are_skipped_and_the_rest_still_compete() {
+        let config = LyricsEngineConfig::default();
+        let skip: std::collections::HashSet<String> = ["kugou".to_string()].into();
+        let probes = std::sync::Arc::new(Mutex::new(Vec::<String>::new()));
+        let log = probes.clone();
+        let report = LyricsClient::run_cascade(
+            &config,
+            vec![setting("lrclib_synced", 2), setting("kugou", 8)],
+            TITLE,
+            &skip,
+            limits(),
+            move |id: String| {
+                log.lock().unwrap().push(id.clone());
+                async move { Ok(answer(&format!("fixture {id}"), Delivery::Line)) }
+            },
+        )
+        .await;
+
+        assert_eq!(report.skipped, ["kugou"]);
+        assert_eq!(*probes.lock().unwrap(), ["lrclib_synced"]);
+        assert_eq!(provider(&report), "fixture lrclib_synced");
+    }
+}
+
+// #792 — fuentes fuera de servicio: no se contactan ni gastan tiempo por pista.
+
+#[test]
+fn unavailable_sources_are_excluded_from_every_probing_path() {
+    let mut config = LyricsEngineConfig::default();
+    assert!(
+        config
+            .sources
+            .iter()
+            .any(|s| s.provider_id == "apple_music_ttml")
+            && config.sources.iter().any(|s| s.provider_id == "ultrastar"),
+        "siguen en el catálogo y habilitadas por el usuario"
+    );
+    config.sources.iter_mut().for_each(|s| s.enabled = true);
+    let client =
+        LyricsClient::with_parts_and_config(reqwest::Client::new(), Arc::new(NoopHooks), config);
+
+    let ids: Vec<_> = client
+        .ordered_sources()
+        .into_iter()
+        .map(|source| source.provider_id)
+        .collect();
+    assert!(!ids.iter().any(|id| id == "apple_music_ttml"), "{ids:?}");
+    assert!(!ids.iter().any(|id| id == "ultrastar"), "{ids:?}");
+    // Spotify exige credencial pero no está caída: sigue siendo candidata.
+    assert!(ids.iter().any(|id| id == "spotify_color"), "{ids:?}");
+    assert_eq!(ids.len(), crate::config::LYRICS_SOURCE_IDS.len() - 2);
+
+    for (id, reason) in crate::config::UNAVAILABLE_SOURCES {
+        assert!(crate::config::LYRICS_SOURCE_IDS.contains(id), "{id}");
+        assert!(!reason.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_cascade_with_only_unavailable_sources_probes_nothing() {
+    let mut config = LyricsEngineConfig::default();
+    config.sources = vec![
+        LyricsSourceSetting {
+            provider_id: "apple_music_ttml".into(),
+            enabled: true,
+            priority: 1,
+        },
+        LyricsSourceSetting {
+            provider_id: "ultrastar".into(),
+            enabled: true,
+            priority: 2,
+        },
+    ];
+    let client =
+        LyricsClient::with_parts_and_config(reqwest::Client::new(), Arc::new(NoopHooks), config);
+
+    let report = client
+        .fetch_all_sources_skipping("Artist", "Song", 180.0, &std::collections::HashSet::new())
+        .await;
+
+    assert!(report.response.is_none());
+    assert!(report.failures.is_empty(), "no se sondeó ninguna Fuente");
+    assert!(report.skipped.is_empty());
+}
+
+// #792 — el idioma por defecto no filtra por idioma.
+
+fn fixture_response_in(plain: &str) -> LyricsResponse {
+    LyricsResponse {
+        lines: vec![],
+        sync_type: "UNSYNCED".into(),
+        instrumental: false,
+        plain_lyrics: Some(plain.into()),
+        provider: "fixture".into(),
+        source: "fixture".into(),
+        elrc_content: None,
+    }
+}
+
+#[test]
+fn default_language_accepts_lyrics_in_every_language() {
+    let config = LyricsEngineConfig::default();
+    assert_eq!(config.preferred_language, "original");
+
+    let spanish = fixture_response_in(
+        "Esta es una letra larga de una canción que cantamos juntos en la fiesta del pueblo",
+    );
+    let english = fixture_response_in(
+        "These words are written in English, and they describe a song that we sing together",
+    );
+    let polish = fixture_response_in(
+        "To jest długi tekst piosenki, którą śpiewamy razem na wiejskim festynie w sobotę",
+    );
+    for lyrics in [&spanish, &english, &polish] {
+        assert!(LyricsClient::content_matches_policy(
+            lyrics, "Song", &config
+        ));
+    }
+}
+
+#[test]
+fn language_choices_that_name_no_language_do_not_filter() {
+    let spanish = fixture_response_in(
+        "Esta es una letra larga de una canción que cantamos juntos en la fiesta del pueblo",
+    );
+    for choice in ["", "original", "ANY", "match", "Multi"] {
+        let mut config = LyricsEngineConfig::default();
+        config.preferred_language = choice.into();
+        assert!(
+            LyricsClient::content_matches_policy(&spanish, "Song", &config),
+            "{choice:?} no debe rechazar por idioma"
+        );
+    }
+
+    // Un idioma concreto sigue filtrando.
+    let mut config = LyricsEngineConfig::default();
+    config.preferred_language = "en".into();
+    assert!(!LyricsClient::content_matches_policy(
+        &spanish, "Song", &config
+    ));
+}
+
+// #792 — la mejor versión sincronizada nunca se aplana a línea.
+
+#[test]
+fn synced_string_keeps_the_enhanced_lrc_and_falls_back_to_line_timing() {
+    let karaoke = LyricsResponse {
+        lines: vec![LyricsLine {
+            start_time_ms: 1_000,
+            words: "sung line".into(),
+            end_time_ms: None,
+        }],
+        sync_type: "KARAOKE_WORD_SYNCED".into(),
+        instrumental: false,
+        plain_lyrics: None,
+        provider: "fixture".into(),
+        source: "fixture".into(),
+        elrc_content: Some("[00:01.00]<00:01.00>sung <00:01.50>line\n".into()),
+    };
+    assert_eq!(
+        LyricsClient::to_synced_string(&karaoke),
+        "[00:01.00]<00:01.00>sung <00:01.50>line\n"
+    );
+    assert_eq!(
+        LyricsClient::to_lrc_string(&karaoke),
+        "[00:01.00]sung line\n",
+        "to_lrc_string sigue siendo solo por línea"
+    );
+
+    let mut line_only = karaoke.clone();
+    line_only.sync_type = "LINE_SYNCED".into();
+    line_only.elrc_content = None;
+    assert_eq!(
+        LyricsClient::to_synced_string(&line_only),
+        "[00:01.00]sung line\n"
+    );
+
+    // Un `elrc_content` sin marcas de palabra no es ELRC.
+    line_only.elrc_content = Some("[00:01.00]sung line\n".into());
+    assert_eq!(
+        LyricsClient::to_synced_string(&line_only),
+        "[00:01.00]sung line\n"
+    );
+}
+
+// #792 — LyricsPlus: contrato V2 del backend de YouLy+ (fixture sintético).
+
+const LYRICSPLUS_V2_WORD_JSON: &str = r#"{
+  "type": "Word",
+  "metadata": {"source": "Apple", "language": "en"},
+  "lyrics": [
+    {"time": 9000, "duration": 2000, "text": "Third line here", "syllabus": [
+      {"time": 9000, "duration": 500, "text": "Third "},
+      {"time": 9500, "duration": 500, "text": "line "},
+      {"time": 10000, "duration": 900, "text": "here"}]},
+    {"time": 1000, "duration": 2000, "text": "First line", "syllabus": [
+      {"time": 1000, "duration": 400, "text": "First"},
+      {"time": 1400, "duration": 100, "text": " "},
+      {"time": 1500, "duration": 800, "text": "line"}]},
+    {"time": 4000, "duration": 1500, "text": "Second", "syllabus": [
+      {"time": 4000, "duration": 300, "text": "Sec"},
+      {"time": 4300, "duration": 300, "text": "ond"}]},
+    {"time": 6500, "duration": 500, "text": "", "syllabus": []},
+    {"time": 7000, "duration": 2000, "text": "Line without word timing"},
+    {"time": 12000, "duration": 1000, "text": "Last one", "syllabus": [
+      {"time": 12000, "duration": 300, "text": "Last "},
+      {"time": 12300, "duration": 300, "text": "one"}]}
+  ],
+  "processingTime": {"winnerSource": "apple", "selectedSongMetadata": {"duration": 15.2}}
+}"#;
+
+fn lyricsplus_json(raw: &str) -> serde_json::Value {
+    serde_json::from_str(raw).expect("fixture JSON válido")
+}
+
+#[test]
+fn lyricsplus_v2_word_payload_becomes_enhanced_lrc_sorted_by_time() {
+    use crate::sources::lyricsplus::parse_lyricsplus_v2;
+
+    let parsed = parse_lyricsplus_v2(
+        &lyricsplus_json(LYRICSPLUS_V2_WORD_JSON),
+        15.0,
+        "lyricsplus.example",
+    )
+    .expect("payload V2 válido");
+
+    assert_eq!(parsed.sync_type, "KARAOKE_WORD_SYNCED");
+    assert_eq!(parsed.provider, "LyricsPlus Karaoke");
+    assert_eq!(parsed.source, "lyricsplus.example");
+    assert!(parsed.plain_lyrics.is_none());
+    assert_eq!(
+        parsed.elrc_content.as_deref(),
+        Some(
+            "[00:01.00]<00:01.00>First <00:01.50>line\n\
+             [00:04.00]<00:04.00>Sec<00:04.30>ond\n\
+             [00:07.00]<00:07.00>Line without word timing\n\
+             [00:09.00]<00:09.00>Third <00:09.50>line <00:10.00>here\n\
+             [00:12.00]<00:12.00>Last <00:12.30>one\n"
+        ),
+        "los espacios sueltos se pliegan, las sílabas conservan su corte y la línea sin \
+         syllabus lleva una sola marca; la línea vacía se descarta"
+    );
+    let starts: Vec<_> = parsed.lines.iter().map(|l| l.start_time_ms).collect();
+    assert_eq!(starts, [1_000, 4_000, 7_000, 9_000, 12_000]);
+    assert_eq!(parsed.lines[0].words, "First line");
+    assert_eq!(parsed.lines[0].end_time_ms, Some(3_000));
+    assert_eq!(response_sync_level(&parsed), SyncLevel::Word);
+}
+
+#[test]
+fn lyricsplus_v2_line_payload_is_line_synced_without_enhanced_lrc() {
+    use crate::sources::lyricsplus::parse_lyricsplus_v2;
+
+    let json = lyricsplus_json(
+        r#"{"type": "Line", "lyrics": [
+            {"time": 1000, "duration": 1500, "text": "one"},
+            {"time": 3000, "duration": 1500, "text": "two"},
+            {"time": 5000, "duration": 1500, "text": "three"},
+            {"time": 7000, "duration": 1500, "text": "four"}]}"#,
+    );
+    let parsed = parse_lyricsplus_v2(&json, 0.0, "lyricsplus.example").unwrap();
+
+    assert_eq!(parsed.sync_type, "LINE_SYNCED");
+    assert_eq!(parsed.provider, "LyricsPlus");
+    assert!(parsed.elrc_content.is_none());
+    assert_eq!(parsed.lines.len(), 4);
+    assert_eq!(response_sync_level(&parsed), SyncLevel::Line);
+}
+
+#[test]
+fn lyricsplus_v2_rejects_what_cannot_be_trusted() {
+    use crate::sources::lyricsplus::parse_lyricsplus_v2;
+
+    let unsynced = lyricsplus_json(r#"{"type": "None", "lyrics": [{"text": "x", "time": 0}]}"#);
+    let error = parse_lyricsplus_v2(&unsynced, 0.0, "h")
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("not synchronized"), "{error}");
+
+    let too_short = lyricsplus_json(
+        r#"{"type": "Line", "lyrics": [{"time": 1, "text": "a"}, {"time": 2, "text": "b"}]}"#,
+    );
+    let error = parse_lyricsplus_v2(&too_short, 0.0, "h")
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("insufficient lines (2)"), "{error}");
+
+    let no_lyrics = lyricsplus_json(r#"{"type": "Word"}"#);
+    assert!(parse_lyricsplus_v2(&no_lyrics, 0.0, "h").is_err());
+
+    // El backend no valida la duración que recibe: otra grabación se rechaza.
+    let other_recording = lyricsplus_json(LYRICSPLUS_V2_WORD_JSON);
+    let error = parse_lyricsplus_v2(&other_recording, 240.0, "h")
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("duration mismatch"), "{error}");
+    assert!(parse_lyricsplus_v2(&other_recording, 20.0, "h").is_ok());
+    assert!(
+        parse_lyricsplus_v2(&other_recording, 0.0, "h").is_ok(),
+        "sin duración conocida no hay con qué comparar"
+    );
+}
+
+#[test]
+fn lyricsplus_request_targets_the_live_v2_api_and_the_dead_host_is_gone() {
+    use crate::sources::lyricsplus::{
+        is_lyricsplus_miss, lyricsplus_request_url, LYRICSPLUS_SERVERS,
+    };
+
+    let url = lyricsplus_request_url("https://host.example", "Artist & Co", "Song (live)", 232.5);
+    assert_eq!(
+        url,
+        "https://host.example/v2/lyrics/get?title=Song%20%28live%29&artist=Artist%20%26%20Co&duration=232.500"
+    );
+    assert!(!lyricsplus_request_url("https://h", "a", "t", 0.0).contains("duration"));
+
+    assert!(!LYRICSPLUS_SERVERS.is_empty());
+    assert!(
+        LYRICSPLUS_SERVERS
+            .iter()
+            .all(|host| host.starts_with("https://") && !host.contains("vercel.app")),
+        "el despliegue de Vercel fue eliminado: {LYRICSPLUS_SERVERS:?}"
+    );
+
+    // Solo un 404 con cuerpo JSON de error es «no hay letra»; el 404 pelado de
+    // Cloudflare o de un despliegue retirado manda probar el siguiente servidor.
+    assert!(is_lyricsplus_miss(
+        r#"{"error":{"message":"Lyrics not found in sources: apple","status":404}}"#
+    ));
+    assert!(!is_lyricsplus_miss("error code: 1042"));
+    assert!(!is_lyricsplus_miss(
+        "The deployment could not be found on Vercel."
+    ));
+    assert!(!is_lyricsplus_miss(""));
+}
+
+/// Sondeo real del backend vivo: necesita red, por eso va `#[ignore]`.
+#[tokio::test]
+#[ignore = "red real: LyricsPlus (backend de YouLy+)"]
+async fn lyricsplus_live_backend_returns_synced_lyrics() {
+    let client = LyricsClient::with_parts_and_config(
+        reqwest::Client::new(),
+        Arc::new(NoopHooks),
+        LyricsEngineConfig::default(),
+    );
+    let lyrics = client
+        .fetch_lyricsplus("ABBA", "Dancing Queen", 231.0)
+        .await
+        .expect("LyricsPlus debe responder con letra sincronizada");
+    assert!(lyrics.lines.len() >= 4);
+    assert!(response_sync_level(&lyrics) >= SyncLevel::Line);
+}
+
+// #792 — Musixmatch: el usertoken anónimo es un relleno inservible.
+
+#[test]
+fn musixmatch_anonymous_placeholder_token_is_recognised() {
+    use crate::sources::musixmatch::is_placeholder_usertoken;
+
+    assert!(is_placeholder_usertoken(&"0".repeat(56)));
+    assert!(is_placeholder_usertoken(""));
+    assert!(!is_placeholder_usertoken(
+        "2203269256ff7abcc7b6c5ffc3ea4f4e9f8ae45cd7fb4f4a81d6f5"
+    ));
+    // Demasiado corto para ser el relleno: no se descarta por repetición.
+    assert!(!is_placeholder_usertoken("aaaa"));
+}
+
+#[tokio::test]
+async fn musixmatch_without_a_real_usertoken_fails_as_a_credential_problem() {
+    use crate::failures::{classify_source_error, LyricsFailureKind};
+
+    // Sembramos el token de relleno en caché: el fetcher no llega a la red.
+    let client = LyricsClient::with_parts_and_config(
+        reqwest::Client::new(),
+        Arc::new(NoopHooks),
+        LyricsEngineConfig::default(),
+    );
+    *client.mxm_token.lock().await = Some(crate::sources::musixmatch::MxmToken::for_test(
+        "0".repeat(56),
+    ));
+
+    if std::env::var("MUSIXMATCH_USER_TOKEN").is_ok_and(|v| !v.trim().is_empty()) {
+        return; // un token real en el entorno sí es una credencial válida
+    }
+    for result in [
+        client
+            .fetch_musixmatch_richsync("Artist", "Song", 180.0)
+            .await,
+        client.fetch_musixmatch_plain("Artist", "Song", 180.0).await,
+    ] {
+        let error = result.expect_err("sin usertoken real no hay petición ni letra");
+        assert_eq!(
+            classify_source_error(&error),
+            LyricsFailureKind::RequiresAuth
+        );
+    }
+}
