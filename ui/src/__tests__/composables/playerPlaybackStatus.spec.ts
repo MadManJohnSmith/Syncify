@@ -24,6 +24,7 @@ describe('derivePlaybackStatus (#799)', () => {
         ['loading', { awaitingNext: true, ended: true }],
         ['buffering', { isBuffering: true, isPlaying: true }],
         ['playing', { isPlaying: true }],
+        ['paused', { isBuffering: true, isPlaying: false }],
         ['paused', {}],
         ['ended', { ended: true }],
         ['error', { error: 'audio output unavailable: device busy' }],
