@@ -81,7 +81,7 @@
       
       <BaseToggle
         title="Auto-fetch lyrics on import"
-        subtitle="Searches lyrics for tracks added to the library in the last 7 days that have none, in the background while the app is open. Existing tracks are not back-filled."
+        subtitle="Searches lyrics, newest tracks first, for every library track that has never been searched, in the background while the app is open."
         :checked="lyricsSettings.config.auto_fetch_on_import"
         test-id="toggle-auto-fetch-lyrics"
         @click="toggleAutoFetchLyrics"

@@ -2,13 +2,13 @@
 //!
 //! Da efecto a dos ajustes de `lyrics_config` que antes solo se guardaban:
 //!
-//! - `auto_fetch_on_import`: busca letra para las pistas **nuevas** de la
-//!   biblioteca, es decir, creadas en los últimos [`NEW_TRACK_WINDOW_DAYS`] días
-//!   que no tienen letra, ni fallo registrado, ni Marca de borrado total. No hay
-//!   marca de agua: una pista deja de ser candidata en cuanto se intenta (letra
-//!   guardada o fallo en la caché negativa) o cuando envejece. Una biblioteca
-//!   existente no se rellena de golpe al activar el ajuste; para eso está
-//!   «Fetch missing lyrics».
+//! - `auto_fetch_on_import`: busca letra para toda pista de la biblioteca que
+//!   nunca se ha buscado: sin letra, sin fallo registrado y sin Marca de borrado
+//!   total, las más recientes primero. No hay marca de agua: una pista deja de
+//!   ser candidata en cuanto se intenta (letra guardada o fallo en la caché
+//!   negativa). Sin ventana de antigüedad (decisión del dueño, 2026-12-11): con
+//!   una importación grande y la app poco abierta, una ventana dejaba pistas sin
+//!   buscar para siempre. El tope por tick limita el ritmo.
 //! - `retry_failed` + `retry_frequency`: reintenta las pistas sin letra cuyo
 //!   fallo en la caché negativa ya caducó (`expires_at <= ahora` en todas sus
 //!   Fuentes). La cadencia es la ventana de la caché negativa
@@ -23,9 +23,6 @@ use std::time::Duration;
 
 use crate::DbPool;
 
-/// Una pista cuenta como «nueva» durante este número de días desde que entró a
-/// la base local.
-pub const NEW_TRACK_WINDOW_DAYS: i64 = 7;
 /// Tope por categoría y tick: el barrido nunca monopoliza la red.
 pub const SWEEP_BATCH_LIMIT: i64 = 25;
 const TRACK_PAUSE: Duration = Duration::from_millis(500);
@@ -72,14 +69,12 @@ async fn new_track_candidates(db: &DbPool, limit: i64) -> Result<Vec<i64>, Strin
         r#"
         SELECT t.id
         FROM tracks t
-        WHERE t.created_at >= datetime('now', '-{days} days')
-          AND NOT {exists}
+        WHERE NOT {exists}
           AND NOT EXISTS (SELECT 1 FROM lyrics_resolution_failures f WHERE f.track_id = t.id)
           AND {marks}
-        ORDER BY t.id
+        ORDER BY t.created_at DESC, t.id DESC
         LIMIT ?
         "#,
-        days = NEW_TRACK_WINDOW_DAYS,
         exists = crate::services::lyrics_versions::unified_lyrics_exists_sql("t.id", false),
         marks = crate::commands::lyrics::lyrics_total_mark_exclusion("t.id"),
     );
@@ -274,7 +269,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn auto_fetch_on_import_selects_only_new_tracks_that_need_lyrics() {
+    async fn auto_fetch_on_import_selects_every_never_searched_track_newest_first() {
         let pool = pool().await;
         let recent = at(&pool, "-1 hours").await;
         track(&pool, 1, &recent).await; // nueva y sin letra: candidata
@@ -282,7 +277,7 @@ mod tests {
         lyric(&pool, 2).await;
         track(&pool, 3, &recent).await; // nueva pero ya se intentó
         failure(&pool, 3, &recent, &at(&pool, "+3 days").await).await;
-        track(&pool, 4, "2020-01-01 00:00:00").await; // antigua: biblioteca existente
+        track(&pool, 4, "2020-01-01 00:00:00").await; // antigua y nunca buscada: también candidata
         track(&pool, 5, &recent).await; // nueva pero con Marca de borrado total
         sqlx::query("INSERT INTO lyrics_deletion_marks (track_id, format) VALUES (5, '*')")
             .execute(&pool)
@@ -291,7 +286,7 @@ mod tests {
 
         set_config(&pool, true, false, "weekly").await;
         let plan = plan_sweep(&pool, 50).await.unwrap();
-        assert_eq!(plan.auto_fetch, vec![1]);
+        assert_eq!(plan.auto_fetch, vec![1, 4], "las recientes primero");
         assert!(plan.retry.is_empty());
 
         set_config(&pool, false, false, "weekly").await;

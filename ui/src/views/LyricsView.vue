@@ -909,8 +909,9 @@
                   <div>
                     <label class="block text-xs text-text-secondary mb-1">Storage format</label>
                     <select v-model="providerForm.storage_format" class="w-full px-3 py-2 bg-gray-100 dark:bg-surface-highlight text-gray-900 dark:text-white text-sm rounded-lg border-0 focus:outline-none focus:ring-2 focus:ring-primary/50">
-                      <option value="lrc">LRC (.lrc) - Compatible standard</option>
-                      <option value="plain">Plain text (.txt)</option>
+                      <option value="lrc">LRC file + embedded in tags</option>
+                      <option value="embedded">Embedded in tags only (no .lrc file)</option>
+                      <option value="database">Database only (no file is written)</option>
                     </select>
                   </div>
                   <div>
@@ -2862,7 +2863,8 @@ async function loadProviderSettings() {
     providerForm.value = {
       ...defaultConfig(),
       ...cfg,
-      storage_format: cfg.storage_format === 'ttml' ? 'lrc' : (cfg.storage_format || 'lrc'),
+      // Mismos valores que Ajustes → Letras (#761); los antiguos «ttml»/«plain» se guardaban como LRC.
+      storage_format: ['lrc', 'embedded', 'database'].includes(cfg.storage_format) ? cfg.storage_format : 'lrc',
     }
   } catch (err) {
     console.warn('Lyrics config unavailable, using defaults:', err)

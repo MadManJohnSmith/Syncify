@@ -374,12 +374,13 @@ Estado real de las credenciales y las sondas de Fuente:
   - `auto_fetch_on_import` y `retry_failed` los consume el barrido de fondo
     `services/lyrics_sweep.rs` (primer tick a los 2 minutos del arranque y cada
     30 minutos, o cada minuto mientras quede cola; pista a pista, 25 por
-    categoría y tick; cede ante un lote del usuario). Auto-fetch:
-    pistas creadas en los últimos 7 días sin letra, sin fallo registrado y sin
-    Marca de borrado total. Reintentos: pistas sin letra cuyos fallos de la
-    caché negativa ya caducaron todos (`retry_frequency`; `never` lo apaga),
-    la más antigua primero. Una biblioteca existente no se rellena al activar
-    el ajuste.
+    categoría y tick; cede ante un lote del usuario). Auto-fetch: toda pista
+    nunca buscada (sin letra, sin fallo registrado y sin Marca de borrado
+    total), las más recientes primero; no hay ventana de antigüedad, así que
+    una biblioteca existente se va rellenando al ritmo del tope por tick.
+    Reintentos: pistas sin letra cuyos fallos de la caché negativa ya
+    caducaron todos (`retry_frequency`; `never` lo apaga), la más antigua
+    primero.
   - La caché negativa sigue usando `retry_frequency` para su caducidad. Cambiar
     idioma, nivel mínimo, frecuencia o las Fuentes la borra (y con ella la
     lista de reintentos); los interruptores y el formato no.

@@ -1408,12 +1408,14 @@ pub async fn fetch_migration_source_artists(
 /// confianza 1.0.
 ///
 /// Devuelve la confianza del acierto o `None` si el catálogo lo contradice
-/// (título Y artista no casan: en tal caso se descarta y se cae a la búsqueda
-/// por metadatos). Las pistas de origen de la migración no llevan duración, así
+/// (el título no casa: en tal caso se descarta y se cae a la búsqueda por
+/// metadatos). Las pistas de origen de la migración no llevan duración, así
 /// que la contradicción por duración (`download::identity`) no se aplica aquí.
 ///   * título y artista concuerdan → 1.0;
-///   * solo uno concuerda (ediciones, créditos distintos) → 0.9, por encima del
-///     umbral habitual pero sin la certeza de una identidad completa;
+///   * el título concuerda y el artista no (créditos distintos) → 0.9, por
+///     encima del umbral habitual pero sin la certeza de una identidad completa;
+///   * el título no concuerda → `None`: otro título es otra grabación aunque el
+///     artista coincida (decisión del dueño, 2026-12-11);
 ///   * sin datos que juzgar (título vacío) → 1.0, la tolerancia de siempre.
 fn verified_isrc_hit(
     expected_title: &str,
@@ -1429,8 +1431,8 @@ fn verified_isrc_hit(
     let artist_ok = artist_matches(expected_artist, hit_artist);
     match (title_ok, artist_ok) {
         (true, true) => Some(1.0),
-        (true, false) | (false, true) => Some(0.9),
-        (false, false) => None,
+        (true, false) => Some(0.9),
+        (false, _) => None,
     }
 }
 
@@ -5744,10 +5746,15 @@ mod migration_tests {
             verified_isrc_hit("After Dark", "Mang Dynasty", "After Dark", "Mang Dynasty"),
             Some(1.0)
         );
-        // Una edición con otro título pero el mismo artista no es contradicción,
-        // aunque tampoco merece la confianza completa.
+        // Otro título del mismo artista es otra grabación: se rechaza y se
+        // cae a la búsqueda por metadatos (decisión del dueño, 2026-12-11).
         assert_eq!(
             verified_isrc_hit("After Dark", "Mang Dynasty", "Run River", "Mang Dynasty"),
+            None
+        );
+        // Mismo título con otros créditos: concuerda, sin confianza completa.
+        assert_eq!(
+            verified_isrc_hit("After Dark", "Mang Dynasty", "After Dark", "Mozez"),
             Some(0.9)
         );
         // Sin título que juzgar se conserva la tolerancia de siempre.
