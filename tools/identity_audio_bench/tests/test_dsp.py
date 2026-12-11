@@ -66,6 +66,13 @@ class AlignmentTests(unittest.TestCase):
         self.assertFalse(measured["available"])
         self.assertEqual(measured["reason"], "no_overlap")
 
+    def test_all_refinements_silent_returns_no_alignment(self):
+        """A tiene núcleo pero B calla: no se elige un lag cuando nada puntúa."""
+        left = synth.tone(duration=1.25)
+        right = [0.0] * len(left)
+        self.assertIsNone(dsp.align(left, right, synth.RATE))
+        self.assertEqual(dsp.null_test(left, right, synth.RATE)["reason"], "no_overlap")
+
     def test_leading_silence_does_not_hide_a_shifted_pair_of_equal_duration(self):
         """#703: 0,75 s de silencio inicial en ambos, desplazados 37 muestras."""
         silence = int(0.75 * synth.RATE)
