@@ -1,109 +1,148 @@
 <template>
   <div class="downloads-page h-full flex flex-col overflow-hidden bg-background-light dark:bg-background-dark text-gray-900 dark:text-white">
-    <header class="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 px-5 py-2.5">
-      <h1 class="text-xl font-bold tracking-tight">Downloads</h1>
-      <p class="text-xs text-text-secondary tabular-nums" data-testid="queue-counts">
-        <b class="text-gray-900 dark:text-white">{{ activeCount.toLocaleString() }}</b> active ·
-        <b class="text-gray-900 dark:text-white">{{ queuedTotal.toLocaleString() }}</b> queued ·
-        <b class="text-gray-900 dark:text-white">{{ totalFailedCount.toLocaleString() }}</b> failed ·
-        <b class="text-gray-900 dark:text-white">{{ totalCompletedCount.toLocaleString() }}</b> done
-      </p>
-      <p v-if="activeDownloads.length > 0" class="text-xs text-text-secondary tabular-nums" data-testid="queue-speed">
-        {{ formattedThroughput }} · ETA {{ formattedEta }}
-      </p>
-      <span class="flex-1"></span>
-
-      <div class="flex h-7 items-center rounded-lg border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark text-xs font-semibold" title="Parallel downloads (1-10)">
-        <button type="button" data-testid="concurrency-less" aria-label="Fewer parallel downloads" class="px-2 disabled:opacity-30" :disabled="currentConcurrency <= 1" @click="setConcurrency(currentConcurrency - 1)">−</button>
-        <span class="tabular-nums" data-testid="concurrency-value">{{ currentConcurrency }} parallel</span>
-        <button type="button" data-testid="concurrency-more" aria-label="More parallel downloads" class="px-2 disabled:opacity-30" :disabled="currentConcurrency >= 10" @click="setConcurrency(currentConcurrency + 1)">+</button>
+    <header class="downloads-header px-8 pt-6 pb-2 shrink-0 flex items-center justify-between flex-wrap gap-4">
+      <div>
+        <div class="flex items-baseline gap-4">
+          <h1 class="text-3xl font-bold tracking-tight text-ink">Downloads</h1>
+          <span class="text-lg text-text-secondary font-medium tabular-nums" data-testid="queue-total">{{ statsTotalCount.toLocaleString() }} Tracks</span>
+        </div>
+        <p class="text-text-secondary mt-1">Progress, problems and history of everything you have queued</p>
       </div>
 
-      <button type="button" data-testid="queue-pause" :class="toolbarButton" :disabled="isProcessing" @click="togglePause">
-        <span class="material-symbols-outlined text-[16px]">{{ isPaused ? 'play_arrow' : 'pause' }}</span>
-        {{ isPaused ? 'Resume' : 'Pause' }}
-      </button>
-
-      <QualitySplitButton testid="download-favorites" button-class="flex h-7 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-semibold text-on-accent disabled:opacity-50" @choose="openFavorites">
-        <span class="material-symbols-outlined text-[16px]">favorite</span>
-        Download Favorites
-      </QualitySplitButton>
-
-      <div class="relative">
-        <button type="button" :class="toolbarButton" title="More actions" :aria-expanded="showSecondaryMenu" data-testid="more-menu" @click="showSecondaryMenu = !showSecondaryMenu">
-          More
-          <span class="material-symbols-outlined text-[16px]">more_vert</span>
-        </button>
+      <div class="flex items-center gap-2 flex-wrap" data-testid="queue-counts" role="group" aria-label="Queue summary">
+        <StatusPill icon="sync" label="Active" :value="activeCount" title="Active downloads" />
+        <StatusPill icon="schedule" icon-class="text-amber-500" label="Queued" :value="queuedTotal" title="Queued tracks" />
+        <StatusPill icon="check_circle" icon-class="text-success" label="Completed" :value="totalCompletedCount" title="Completed downloads" />
+        <StatusPill icon="cancel" icon-class="text-error" label="Failed" :value="totalFailedCount" title="Failed downloads" />
         <div
-          v-show="showSecondaryMenu"
-          class="absolute right-0 top-full z-30 mt-1 w-60 rounded-xl border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark py-1 text-xs font-semibold"
-          @click="showSecondaryMenu = false"
+          v-if="activeDownloads.length > 0"
+          class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold shadow-xs bg-white dark:bg-surface-dark border-gray-200 dark:border-border-dark text-gray-700 dark:text-gray-300 tabular-nums"
+          data-testid="queue-speed"
+          title="Current speed and estimated time for the whole queue"
         >
-          <button type="button" class="more-item" data-testid="open-settings" @click="showSettingsPanel = true">Download Settings</button>
-          <button type="button" class="more-item" data-testid="clear-queued" :disabled="isProcessing || queuedCount === 0" @click="clearPendingQueue">Cancel queued downloads</button>
-          <button type="button" class="more-item" data-testid="clear-completed" :disabled="isProcessing || totalCompletedCount === 0" @click="clearCompleted">Clear completed</button>
-          <button type="button" class="more-item" data-testid="clear-failed" :disabled="isProcessing || totalFailedCount === 0" @click="clearFailed">Clear failed</button>
-          <button type="button" class="more-item" data-testid="clean-missing-rows" :disabled="isProcessing" title="Remove completed queue rows whose file no longer exists (files on disk and the downloads ledger are untouched)" @click="cleanMissingDownloadRows">Clean rows without file</button>
-          <button type="button" class="more-item" data-testid="queue-report-toggle" @click="showQueueReport = !showQueueReport">Queue report</button>
-          <button type="button" class="more-item" data-testid="refresh-queue" :disabled="loading" @click="fetchData">Refresh</button>
+          <span class="material-symbols-outlined text-[15px] text-primary" aria-hidden="true">bolt</span>
+          {{ formattedThroughput }} · ETA {{ formattedEta }}
         </div>
       </div>
     </header>
 
-    <div class="flex shrink-0 flex-wrap items-center gap-2 px-5 pb-2 text-xs">
+    <div class="downloads-toolbar px-8 py-2 flex items-center gap-3 shrink-0 flex-wrap">
+      <div class="relative flex-1 max-w-md min-w-[220px]">
+        <span class="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 material-symbols-outlined text-[20px]" aria-hidden="true">search</span>
+        <input
+          v-model="searchQuery"
+          type="search"
+          aria-label="Filter queue"
+          placeholder="Filter queue: title, artist, album or error"
+          :class="searchInput"
+        >
+        <button
+          v-if="searchQuery"
+          type="button"
+          aria-label="Clear the filter text"
+          class="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
+          @click="searchQuery = ''"
+        >
+          <span class="material-symbols-outlined text-[18px]">close</span>
+        </button>
+      </div>
+
+      <select v-model="jobFilter" data-testid="job-filter" aria-label="Job" :class="selectField">
+        <option :value="null">Job: all</option>
+        <option v-for="job in downloadJobs" :key="job.id" :value="job.id">{{ jobName(job.id) }}</option>
+      </select>
+      <select v-model="serviceFilter" data-testid="service-filter" aria-label="Service" :class="selectField">
+        <option value="">Service: all</option>
+        <option v-for="service in serviceOptions" :key="service" :value="service">{{ formatServiceName(service) }}</option>
+      </select>
+
+      <span class="flex-1"></span>
+
+      <div class="flex items-center bg-white dark:bg-surface-dark rounded-xl border border-gray-200 dark:border-border-dark text-xs font-semibold" title="Parallel downloads (1-10)">
+        <button type="button" data-testid="concurrency-less" aria-label="Fewer parallel downloads" class="px-3 py-2 rounded-l-xl hover:bg-gray-50 dark:hover:bg-surface-highlight disabled:opacity-30 disabled:cursor-not-allowed" :disabled="currentConcurrency <= 1" @click="setConcurrency(currentConcurrency - 1)">−</button>
+        <span class="tabular-nums px-1" data-testid="concurrency-value" aria-live="polite">{{ currentConcurrency }} parallel</span>
+        <button type="button" data-testid="concurrency-more" aria-label="More parallel downloads" class="px-3 py-2 rounded-r-xl hover:bg-gray-50 dark:hover:bg-surface-highlight disabled:opacity-30 disabled:cursor-not-allowed" :disabled="currentConcurrency >= 10" @click="setConcurrency(currentConcurrency + 1)">+</button>
+      </div>
+
+      <button type="button" data-testid="queue-pause" :class="compactSecondaryButton" :disabled="isProcessing" @click="togglePause">
+        <span class="material-symbols-outlined text-[18px]" aria-hidden="true">{{ isPaused ? 'play_arrow' : 'pause' }}</span>
+        {{ isPaused ? 'Resume' : 'Pause' }}
+      </button>
+
+      <button type="button" data-testid="clear-completed" :class="compactSecondaryButton" :disabled="isProcessing || totalCompletedCount === 0" title="Remove completed rows from the list; downloaded files stay on disk" @click="clearCompleted">
+        <span class="material-symbols-outlined text-[18px]" aria-hidden="true">done_all</span>
+        Clear completed
+      </button>
+
+      <QualitySplitButton testid="download-favorites" :button-class="compactPrimaryButton" @choose="openFavorites">
+        <span class="material-symbols-outlined text-[18px]" aria-hidden="true">favorite</span>
+        Download Favorites
+      </QualitySplitButton>
+
+      <div class="relative" @keydown.esc="showSecondaryMenu = false">
+        <button type="button" :class="compactSecondaryButton" title="More actions" aria-haspopup="menu" :aria-expanded="showSecondaryMenu" data-testid="more-menu" @click="showSecondaryMenu = !showSecondaryMenu">
+          More
+          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">more_vert</span>
+        </button>
+        <div
+          v-show="showSecondaryMenu"
+          role="menu"
+          class="absolute right-0 top-full z-30 mt-1 w-64 rounded-xl border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark py-1 text-xs font-semibold shadow-lg"
+          @click="showSecondaryMenu = false"
+        >
+          <button type="button" role="menuitem" class="more-item" data-testid="open-settings" @click="showSettingsPanel = true">Download Settings</button>
+          <button type="button" role="menuitem" class="more-item" data-testid="clean-missing-rows" :disabled="isProcessing" title="Remove completed queue rows whose file no longer exists (files on disk and the downloads ledger are untouched)" @click="cleanMissingDownloadRows">Clean rows without file</button>
+          <button type="button" role="menuitem" class="more-item" data-testid="queue-report-toggle" @click="showQueueReport = !showQueueReport">Queue report</button>
+          <button type="button" role="menuitem" class="more-item" data-testid="refresh-queue" :disabled="loading" @click="fetchData">Refresh</button>
+          <div class="my-1 border-t border-gray-200 dark:border-border-dark" role="separator"></div>
+          <button type="button" role="menuitem" class="more-item text-error" data-testid="clear-queued" :disabled="isProcessing || queuedCount === 0" @click="clearPendingQueue">Cancel queued downloads</button>
+          <button type="button" role="menuitem" class="more-item text-error" data-testid="clear-failed" :disabled="isProcessing || totalFailedCount === 0" @click="clearFailed">Clear failed</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="filter-pills px-8 py-2 flex items-center gap-2 shrink-0 flex-wrap" role="group" aria-label="Show">
       <button
         v-for="tab in filterTabs"
         :key="tab.value"
         type="button"
         :data-testid="`tab-${tab.value}`"
         :aria-pressed="viewFilter === tab.value"
-        :class="[chipClass, viewFilter === tab.value ? chipOnClass : '']"
+        :class="[filterPill, viewFilter === tab.value ? filterPillOn : filterPillOff]"
         @click="viewFilter = tab.value"
       >
-        {{ tab.label }} <b class="tabular-nums">{{ tab.count.toLocaleString() }}</b>
+        <span v-if="viewFilter === tab.value" class="w-1.5 h-1.5 rounded-full bg-primary" aria-hidden="true"></span>
+        {{ tab.label }} <strong class="tabular-nums">{{ tab.count.toLocaleString() }}</strong>
       </button>
 
-      <select v-model="jobFilter" data-testid="job-filter" aria-label="Job" :class="selectClass">
-        <option :value="null">Job: all</option>
-        <option v-for="job in downloadJobs" :key="job.id" :value="job.id">{{ jobName(job.id) }}</option>
-      </select>
-      <select v-model="serviceFilter" data-testid="service-filter" aria-label="Service" :class="selectClass">
-        <option value="">Service: all</option>
-        <option v-for="service in serviceOptions" :key="service" :value="service">{{ formatServiceName(service) }}</option>
-      </select>
-      <input
-        v-model="searchQuery"
-        type="search"
-        aria-label="Filter queue"
-        placeholder="Filter queue: title, artist, album or error"
-        class="h-6 w-72 min-w-0 rounded-lg border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark px-2 text-xs"
-      >
-      <span v-if="missingRowsNotice" class="text-text-secondary" data-testid="missing-rows-notice">{{ missingRowsNotice }}</span>
-    </div>
-
-    <div v-if="causeChips.length > 0" class="flex shrink-0 flex-wrap items-center gap-2 border-t border-gray-200 dark:border-border-dark px-5 py-1.5 text-xs" data-testid="failure-causes">
-      <span class="text-text-secondary">Problems</span>
-      <button
-        v-for="chip in causeChips"
-        :key="chip.cause"
-        type="button"
-        :data-testid="`cause-${chip.cause}`"
-        :aria-pressed="causeFilter === chip.cause"
-        :class="[chipClass, 'text-amber-600 dark:text-amber-400', causeFilter === chip.cause ? chipOnClass : '']"
-        @click="toggleCause(chip.cause)"
-      >
-        {{ chip.label }} <b class="tabular-nums">{{ chip.count.toLocaleString() }}</b>
-      </button>
       <span class="flex-1"></span>
-      <button v-if="causeToRetry" type="button" data-testid="retry-cause" class="font-semibold underline disabled:opacity-50" :disabled="isProcessing" @click="retryCause(causeToRetry.classes)">
-        {{ causeFilter ? 'Retry these' : 'Retry network failures' }} ({{ causeToRetry.count.toLocaleString() }})
-      </button>
-      <button type="button" data-testid="retry-all-failed" class="font-semibold underline disabled:opacity-50" :disabled="isProcessing" @click="retryFailed">
-        Retry all failed
+      <span v-if="missingRowsNotice" class="text-xs text-text-secondary" data-testid="missing-rows-notice" role="status">{{ missingRowsNotice }}</span>
+      <button
+        v-if="viewFilter === 'all'"
+        type="button"
+        data-testid="history-toggle"
+        :aria-expanded="!historyCollapsed"
+        :class="[filterPill, filterPillOff]"
+        :title="historyCollapsed ? 'Show the finished rows again' : 'Hide finished rows and keep only what needs attention'"
+        @click="toggleHistory"
+      >
+        <span class="material-symbols-outlined text-[15px]" aria-hidden="true">{{ historyCollapsed ? 'expand_more' : 'expand_less' }}</span>
+        {{ historyCollapsed ? 'Show history' : 'Hide history' }}
+        <strong class="tabular-nums">{{ historyCount.toLocaleString() }}</strong>
       </button>
     </div>
 
-    <div v-if="showQueueReport" class="flex shrink-0 flex-wrap gap-x-4 gap-y-1 border-t border-gray-200 dark:border-border-dark px-5 py-2 text-[11px] text-text-secondary" data-testid="queue-report">
+    <DownloadFailureGroups
+      :groups="causeChips"
+      :active-cause="causeFilter"
+      :busy="isProcessing"
+      @select="toggleCause"
+      @retry="retryCause"
+      @retry-all="retryFailed"
+      @action="runGroupAction"
+    />
+
+    <div v-if="showQueueReport" class="flex shrink-0 flex-wrap gap-x-4 gap-y-1 border-t border-gray-200 dark:border-border-dark px-8 py-2 text-[11px] text-text-secondary" data-testid="queue-report">
       <span>Selected <b>{{ queueStats?.submitted ?? totalItemCount }}</b></span>
       <span>Eligible <b>{{ queueStats?.initial_eligible_total ?? queueStats?.submitted ?? totalItemCount }}</b></span>
       <span>Missing sources <b>{{ queueStats?.skipped ?? 0 }}</b></span>
@@ -127,6 +166,7 @@
       :clearing="jobsClearing"
       :paused="isPaused"
       :selected-job-id="jobFilter"
+      :speeds="jobSpeeds"
       @cancel="handleCancelJob"
       @retry="handleRetryJob"
       @clear="handleClearFinishedJobs"
@@ -136,64 +176,103 @@
 
     <div class="flex min-h-0 flex-1 border-t border-gray-200 dark:border-border-dark">
       <div class="flex min-w-0 flex-1 flex-col">
-        <div class="queue-grid h-[26px] shrink-0 border-b border-gray-200 dark:border-border-dark text-[10px] font-bold uppercase tracking-wider text-text-secondary">
+        <div class="queue-grid h-8 shrink-0 border-b border-gray-200 dark:border-border-dark text-[11px] font-bold uppercase tracking-wider text-text-secondary bg-shell/50" aria-hidden="true">
           <span>Status</span><span>Track</span><span>Album</span><span>Service</span><span>Requested</span><span>Delivered</span><span>Progress / what to do</span>
         </div>
 
         <!-- Sin datos no se puede afirmar que la cola esté vacía. -->
-        <div v-if="loadError" class="m-4 rounded-xl border border-red-200 dark:border-red-500/40 p-6 text-center" data-testid="downloads-load-error">
-          <p class="text-sm font-semibold">Could not load the download queue</p>
-          <p class="mb-4 text-xs text-text-secondary">{{ loadError }}</p>
-          <button type="button" class="rounded-lg bg-error px-3 py-1.5 text-xs font-semibold text-white" @click="fetchData">Retry</button>
+        <div v-if="loadError" class="flex flex-col items-center justify-center text-center py-12 px-6" data-testid="downloads-load-error" role="alert">
+          <span class="material-symbols-outlined text-[60px] text-error mb-4" aria-hidden="true">error</span>
+          <h3 class="text-xl font-bold text-ink mb-2">Could not load the download queue</h3>
+          <p class="text-text-secondary mb-2 max-w-md">Your downloads are still there — the app could not read them just now.</p>
+          <p class="select-text text-xs text-text-secondary mb-6 max-w-md break-words">{{ loadError }}</p>
+          <button type="button" :class="primaryButton" @click="fetchData">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">refresh</span>
+            Retry
+          </button>
         </div>
 
         <div ref="listRef" class="download-list relative min-h-0 flex-1 overflow-y-auto" data-testid="download-list" @scroll="onListScroll">
-          <p v-if="!loadError && listItems.length === 0" class="p-8 text-center text-xs text-text-secondary" data-testid="downloads-empty">
-            {{ emptyText }}
-          </p>
+          <DownloadsEmptyState
+            v-if="!loadError && listItems.length === 0"
+            :variant="emptyVariant"
+            :title="emptyText"
+            :description="emptyDescription"
+            @clear-filters="clearAllFilters"
+            @download-favorites="openFavorites(undefined)"
+            @open-library="router.push('/library')"
+          />
           <div class="relative" :style="{ height: totalHeight + 'px' }">
-            <div class="absolute inset-x-0 top-0" :style="{ transform: `translateY(${offsetY}px)` }">
+            <div class="absolute inset-x-0 top-0" role="list" aria-label="Downloads" :style="{ transform: `translateY(${offsetY}px)` }">
               <div
                 v-for="row in visibleRows"
                 :key="row.id"
-                :class="['queue-grid queue-row h-[30px] cursor-pointer border-b border-gray-100 dark:border-border-dark/50 text-xs', ROW_CLASS[row.status], selectedId === row.id ? 'bg-gray-100 dark:bg-surface-highlight' : '']"
+                :class="['queue-grid queue-row h-9 cursor-pointer border-b border-gray-100 dark:border-border-dark/50 text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary', ROW_CLASS[row.status], selectedId === row.id ? 'bg-gray-100 dark:bg-surface-highlight' : '']"
                 :data-testid="row.status === 'downloading' ? `active-download-${row.id}` : `download-row-${row.id}`"
+                :data-row-id="row.id"
                 :draggable="row.status === 'queued'"
-                :aria-selected="selectedId === row.id"
+                role="listitem"
+                :aria-current="selectedId === row.id ? 'true' : undefined"
+                :aria-label="rowAriaLabel(row)"
+                aria-keyshortcuts="Enter ArrowUp ArrowDown Home End Delete R Escape"
                 tabindex="0"
                 @click="selectedId = row.id"
-                @keydown.enter="selectedId = row.id"
+                @keydown="onRowKeydown($event, row)"
                 @dragstart="draggedId = row.id"
                 @dragover.prevent
                 @drop="onDrop(row)"
               >
-                <span :class="['font-semibold', STATUS_CLASS[row.status]]">{{ row.statusLabel }}</span>
-                <span class="truncate" :title="`${row.title} · ${row.artist}`"><b>{{ row.title }}</b> <span class="text-text-secondary">· {{ row.artist }}</span></span>
+                <span :class="['flex items-center gap-1.5 font-semibold', STATUS_CLASS[row.status]]">
+                  <span class="material-symbols-outlined text-[16px]" aria-hidden="true">{{ STATUS_ICON[row.status] }}</span>
+                  {{ row.statusLabel }}
+                </span>
+                <span class="truncate" :title="`${row.title} · ${row.artist}`"><b class="font-semibold text-ink">{{ row.title }}</b> <span class="text-text-secondary">· {{ row.artist }}</span></span>
                 <span class="truncate text-text-secondary" :title="row.album">{{ row.album }}</span>
-                <span class="truncate">{{ row.serviceLabel }}</span>
+                <span class="flex min-w-0 items-center gap-1.5" :title="row.serviceLabel">
+                  <span
+                    v-if="row.serviceLabel !== 'Auto'"
+                    :class="['w-5 h-5 shrink-0 rounded-full flex items-center justify-center text-[10px] font-bold shadow-xs', getServiceStyle(row.serviceLabel)]"
+                    aria-hidden="true"
+                  >{{ getServiceIcon(row.serviceLabel) }}</span>
+                  <span class="truncate">{{ row.serviceLabel }}</span>
+                </span>
                 <span class="truncate">{{ row.requestedLabel }}</span>
-                <span :class="['truncate', row.belowRequest ? 'text-amber-500' : '']" :title="row.deliveredLabel ?? ''">{{ row.deliveredLabel ?? '—' }}</span>
+                <span class="flex min-w-0 items-center" :title="row.deliveredLabel ?? ''">
+                  <span
+                    v-if="row.deliveredLabel"
+                    :class="['truncate text-[11px] tracking-wide px-2 py-0.5 rounded-full border', row.belowRequest ? 'bg-amber-500/10 text-amber-500 border-amber-500/20 font-medium' : getQualityStyle(row.deliveredLabel)]"
+                    data-testid="delivered-badge"
+                  >{{ row.deliveredLabel }}</span>
+                  <span v-else class="text-gray-400 font-mono">—</span>
+                </span>
                 <span class="flex min-w-0 items-center gap-2">
                   <template v-if="row.status === 'downloading'">
-                    <span class="h-1 w-20 shrink-0 overflow-hidden rounded-full bg-gray-200 dark:bg-gray-700">
-                      <span v-if="row.percent !== null" class="block h-full bg-primary" :style="{ width: Math.min(100, Math.max(0, row.percent)) + '%' }"></span>
+                    <span
+                      class="h-1.5 w-24 shrink-0 overflow-hidden rounded-full bg-gray-200 dark:bg-gray-700"
+                      role="progressbar"
+                      :aria-label="`Download progress for ${row.title}`"
+                      aria-valuemin="0"
+                      aria-valuemax="100"
+                      :aria-valuenow="row.percent !== null ? Math.round(row.percent) : undefined"
+                    >
+                      <span v-if="row.percent !== null" class="block h-full rounded-full bg-primary" :style="{ width: Math.min(100, Math.max(0, row.percent)) + '%' }"></span>
                       <span v-else class="indeterminate block h-full" data-testid="progress-indeterminate"></span>
                     </span>
-                    <span class="w-9 shrink-0 text-right font-mono">{{ row.percent !== null ? `${Math.round(row.percent)}%` : '-- %' }}</span>
+                    <span class="w-10 shrink-0 text-right font-mono tabular-nums">{{ row.percent !== null ? `${Math.round(row.percent)}%` : '-- %' }}</span>
                   </template>
                   <span class="min-w-0 flex-1 truncate text-text-secondary" :title="row.note">{{ row.note }}</span>
-                  <button v-if="row.failure" type="button" class="shrink-0 font-semibold underline" data-testid="row-action" @click.stop="runAction(row.failure.actions[0], row)">
+                  <button v-if="row.failure" type="button" :class="rowActionClass" data-testid="row-action" @click.stop="runAction(row.failure.actions[0], row)">
                     {{ actionLabel(row.failure.actions[0], row) }}
                   </button>
                   <span v-if="row.status !== 'downloading'" class="row-hover flex shrink-0 items-center gap-1">
-                    <button v-if="row.status === 'complete'" type="button" class="text-text-secondary hover:text-primary" title="Phase Timings & Timeline" @click.stop="selectedId = row.id">
-                      <span class="material-symbols-outlined text-[16px]">info</span>
+                    <button v-if="row.status === 'complete'" type="button" class="text-text-secondary hover:text-primary" title="Phase Timings & Timeline" aria-label="Show details" @click.stop="selectedId = row.id">
+                      <span class="material-symbols-outlined text-[18px]">info</span>
                     </button>
-                    <button v-if="row.status === 'complete'" type="button" class="text-text-secondary hover:text-primary disabled:opacity-40" title="Show in Folder" :disabled="!row.trackId" @click.stop="showInFolder(row.trackId)">
-                      <span class="material-symbols-outlined text-[16px]">folder_open</span>
+                    <button v-if="row.status === 'complete'" type="button" class="text-text-secondary hover:text-primary disabled:opacity-40" title="Show in Folder" aria-label="Show in folder" :disabled="!row.trackId" @click.stop="showInFolder(row.trackId)">
+                      <span class="material-symbols-outlined text-[18px]">folder_open</span>
                     </button>
-                    <button type="button" class="text-text-secondary hover:text-error" title="Remove from queue" data-testid="row-remove" @click.stop="removeQueueItem(row.id)">
-                      <span class="material-symbols-outlined text-[16px]">close</span>
+                    <button type="button" class="text-text-secondary hover:text-error" title="Remove from queue" aria-label="Remove from queue" data-testid="row-remove" @click.stop="removeQueueItem(row.id)">
+                      <span class="material-symbols-outlined text-[18px]">close</span>
                     </button>
                   </span>
                 </span>
@@ -202,13 +281,13 @@
           </div>
         </div>
 
-        <div v-if="historyFooter.length > 0" class="flex shrink-0 border-t border-gray-200 dark:border-border-dark">
+        <div v-if="historyFooter.length > 0" class="flex shrink-0 px-8 border-t border-gray-200 dark:border-border-dark">
           <button
             v-for="more in historyFooter"
             :key="more.status"
             type="button"
             :data-testid="`show-more-${more.status}`"
-            class="flex-1 py-1.5 text-xs font-semibold text-primary"
+            class="flex-1 py-2 text-xs font-semibold text-primary hover:bg-gray-50 dark:hover:bg-surface-highlight"
             @click="showMoreHistory(more.status)"
           >
             Show more {{ more.label }} ({{ more.remaining.toLocaleString() }} remaining)
@@ -235,11 +314,11 @@
       <div v-if="showSettingsPanel" class="panel-overlay fixed inset-0 bg-black/50 z-50" @click="showSettingsPanel = false"></div>
     </Transition>
     <Transition name="slide-right">
-      <div v-if="showSettingsPanel" class="download-settings-panel fixed top-0 right-0 h-full w-[420px] bg-white dark:bg-surface-dark border-l border-gray-200 dark:border-border-dark z-50 flex flex-col">
+      <div v-if="showSettingsPanel" class="download-settings-panel fixed top-0 right-0 h-full w-[420px] bg-white dark:bg-surface-dark border-l border-gray-200 dark:border-border-dark z-50 flex flex-col" role="dialog" aria-modal="true" aria-label="Download Settings" @keydown.esc="showSettingsPanel = false">
         <!-- Panel Header -->
         <div class="flex items-center justify-between px-6 py-5 border-b border-gray-200 dark:border-border-dark shrink-0">
           <h2 class="text-xl font-bold text-gray-900 dark:text-white">Download Settings</h2>
-          <button @click="showSettingsPanel = false" class="p-2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 rounded-lg hover:bg-gray-100 dark:hover:bg-surface-highlight transition-colors">
+          <button type="button" aria-label="Close" @click="showSettingsPanel = false" class="p-2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 rounded-lg hover:bg-gray-100 dark:hover:bg-surface-highlight transition-colors">
             <span class="material-symbols-outlined">close</span>
           </button>
         </div>
@@ -313,10 +392,10 @@
         
         <!-- Panel Footer -->
         <div class="flex items-center justify-end gap-3 px-6 py-4 border-t border-gray-200 dark:border-border-dark shrink-0">
-          <button @click="showSettingsPanel = false" :disabled="isProcessing" class="px-5 py-2.5 bg-white dark:bg-surface-dark border border-gray-200 dark:border-border-dark hover:bg-gray-50 dark:hover:bg-surface-highlight text-gray-700 dark:text-gray-300 rounded-lg text-sm font-medium transition-colors disabled:opacity-50">
+          <button type="button" @click="showSettingsPanel = false" :disabled="isProcessing" :class="secondaryButton">
             Close
           </button>
-          <button @click="saveSettings" :disabled="isProcessing" class="px-5 py-2.5 bg-primary hover:bg-primary-hover text-on-accent rounded-lg text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
+          <button type="button" @click="saveSettings" :disabled="isProcessing" :class="primaryButton">
             <span v-if="isProcessing">Saving...</span>
             <span v-else>Save Preferences</span>
           </button>
@@ -338,7 +417,7 @@
 // FE-PERF-01: nombre explícito — el `include` de <KeepAlive> (App.vue /
 // keepAliveViews.ts) filtra por `name`, y debe coincidir exactamente.
 defineOptions({ name: 'DownloadsView' })
-import { ref, shallowRef, computed, watch, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
+import { ref, shallowRef, computed, watch, nextTick, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useToast } from '@/composables/useToast'
 // R13: unified confirm (previously the native plugin-dialog, outside the window).
@@ -353,6 +432,21 @@ import DownloadFavoritesModal from '@/components/DownloadFavoritesModal.vue'
 import DownloadJobPanel from '@/components/DownloadJobPanel.vue'
 import DownloadDetailPanel from '@/components/DownloadDetailPanel.vue'
 import QualitySplitButton from '@/components/QualitySplitButton.vue'
+import StatusPill from '@/components/StatusPill.vue'
+import DownloadFailureGroups from '@/components/DownloadFailureGroups.vue'
+import DownloadsEmptyState from '@/components/DownloadsEmptyState.vue'
+import { getQualityStyle, getServiceIcon, getServiceStyle } from '@/utils/serviceBadges'
+import {
+  compactPrimaryButton,
+  compactSecondaryButton,
+  filterPill,
+  filterPillOff,
+  filterPillOn,
+  primaryButton,
+  searchInput,
+  secondaryButton,
+  selectField,
+} from '@/utils/uiClasses'
 import { auditDownloadQueue, libraryApi, reorderQueue, type QueueAuditReport } from '@/api/library'
 import { formatServiceName } from '@/composables/useGlobalTasks'
 import {
@@ -415,7 +509,7 @@ const router = useRouter()
 const route = useRoute()
 
 // Constants for high performance rendering & IPC throttling
-const ROW_HEIGHT = 30 // px per virtual row
+const ROW_HEIGHT = 36 // px per virtual row (h-9)
 const OVERSCAN = 10   // extra rows above and below visible area
 // Hasta el primer scroll no se mide: de sobra para una ventana alta (#770: la
 // vista se queda en unos cientos de nodos).
@@ -444,10 +538,17 @@ const STATUS_CLASS: Record<RowStatus, string> = {
   cancelled: 'text-text-secondary',
 }
 
-const toolbarButton = 'flex h-7 items-center gap-1.5 rounded-lg border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark px-3 text-xs font-semibold disabled:opacity-50'
-const chipClass = 'inline-flex h-6 items-center gap-1 rounded-full border border-gray-200 dark:border-border-dark px-2.5 text-text-secondary'
-const chipOnClass = 'bg-gray-100 dark:bg-surface-highlight !text-gray-900 dark:!text-white'
-const selectClass = 'h-6 max-w-[180px] rounded-lg border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark px-1 text-xs'
+const STATUS_ICON: Record<RowStatus, string> = {
+  downloading: 'progress_activity',
+  queued: 'schedule',
+  failed: 'error',
+  complete: 'check_circle',
+  skipped: 'skip_next',
+  cancelled: 'block',
+}
+
+/** El botón de acción de una fila fallida: pequeño, de la familia secundaria. */
+const rowActionClass = 'shrink-0 rounded-lg border border-gray-200 dark:border-border-dark bg-white dark:bg-surface-dark px-2.5 py-0.5 font-semibold text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-surface-highlight'
 
 // Event bus for real-time updates
 const { on } = useEventBus()
@@ -828,7 +929,76 @@ const listItems = computed(() => {
     case 'queued': return groups.queued
     case 'failed': return groups.failed
     case 'completed': return groups.complete
-    default: return Object.values(groups).flat()
+    default:
+      // Historial plegado: solo lo que pide atención (activas, fallos, cola).
+      if (historyCollapsed.value) return [...groups.downloading, ...groups.failed, ...groups.queued]
+      return Object.values(groups).flat()
+  }
+})
+
+// Historial plegable: «All» puede traer miles de filas terminadas que tapan lo
+// que necesita atención. Se recuerda entre visitas; sin almacenamiento, vale
+// la sesión.
+const HISTORY_COLLAPSED_KEY = 'syncify.downloads.historyCollapsed'
+function readHistoryCollapsed(): boolean {
+  try {
+    return localStorage.getItem(HISTORY_COLLAPSED_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+const historyCollapsed = ref(readHistoryCollapsed())
+function toggleHistory() {
+  historyCollapsed.value = !historyCollapsed.value
+  try {
+    localStorage.setItem(HISTORY_COLLAPSED_KEY, historyCollapsed.value ? '1' : '0')
+  } catch {
+    // Solo es una comodidad: sin almacenamiento no se recuerda.
+  }
+  resetScroll()
+}
+/** Lo que plegar oculta: lo terminado y lo omitido o cancelado (cargado). */
+const historyCount = computed(() =>
+  Math.max(
+    totalCompletedCount.value,
+    currentQueueItems().filter(item => {
+      const status = rowStatus(item)
+      return status === 'complete' || status === 'skipped' || status === 'cancelled'
+    }).length,
+  ),
+)
+
+const hasActiveFilters = computed(() =>
+  Boolean(searchQuery.value.trim()) || jobFilter.value !== null || Boolean(serviceFilter.value) || causeFilter.value !== null,
+)
+
+function clearAllFilters() {
+  searchQuery.value = ''
+  jobFilter.value = null
+  serviceFilter.value = ''
+  causeFilter.value = null
+}
+
+type EmptyVariant = 'loading' | 'filtered' | 'empty' | 'tab'
+const emptyVariant = computed<EmptyVariant>(() => {
+  if (loading.value && totalItemCount.value === 0) return 'loading'
+  if (hasActiveFilters.value) return 'filtered'
+  return viewFilter.value === 'all' ? 'empty' : 'tab'
+})
+
+const emptyDescription = computed(() => {
+  switch (emptyVariant.value) {
+    case 'loading': return ''
+    case 'filtered': return 'Try adjusting your search or filters.'
+    case 'empty': return 'Download your favorites or pick tracks in the Library and they will show up here with their progress.'
+    default:
+      return {
+        all: '',
+        active: 'Nothing is downloading right now. Queued tracks start as soon as a slot is free.',
+        queued: 'Tracks you queue wait here until a slot is free.',
+        failed: 'Nothing failed. Problems would be grouped by reason here.',
+        completed: 'Finished downloads appear here.',
+      }[viewFilter.value]
   }
 })
 
@@ -858,10 +1028,6 @@ const causeChips = computed(() => {
   return countByCause(counts)
 })
 
-const causeToRetry = computed(() =>
-  causeChips.value.find(chip => chip.cause === (causeFilter.value ?? 'network')) ?? null
-)
-
 function toggleCause(cause: FailureCause) {
   causeFilter.value = causeFilter.value === cause ? null : cause
   if (causeFilter.value) viewFilter.value = 'failed'
@@ -883,6 +1049,7 @@ const historyFooter = computed(() => {
     { status: 'complete' as const, label: 'done', views: ['all', 'completed'], total: totalCompletedCount.value, loaded: completedItemsRaw.value.length, exhausted: completedExhausted.value },
   ]
   return sections
+    .filter(s => !(historyCollapsed.value && viewFilter.value === 'all' && s.status === 'complete'))
     .filter(s => s.views.includes(viewFilter.value) && !s.exhausted && s.total > s.loaded)
     .map(s => ({ status: s.status, label: s.label, remaining: s.total - s.loaded }))
 })
@@ -963,6 +1130,7 @@ const {
   visibleItems,
   handleScroll: onListScroll,
   reset: resetScroll,
+  scrollToOffset,
 } = useVirtualWindow(listItems, {
   rowHeight: ROW_HEIGHT,
   overscan: OVERSCAN,
@@ -980,6 +1148,16 @@ function rowContext(): RowContext {
 const visibleRows = computed(() => {
   const context = rowContext()
   return visibleItems.value.map(item => toDownloadRow(item, rowStatus(item)!, context))
+})
+
+/** KB/s que suman las pistas activas de cada trabajo (de sus avisos de progreso). */
+const jobSpeeds = computed<Record<number, number>>(() => {
+  const speeds: Record<number, number> = {}
+  for (const item of activeDownloads.value) {
+    if (item.job_id == null) continue
+    speeds[item.job_id] = (speeds[item.job_id] ?? 0) + (item.instant_kbps ?? 0)
+  }
+  return speeds
 })
 
 function jobName(jobId: number | null | undefined): string {
@@ -1011,6 +1189,106 @@ function runAction(action: FailureAction, row: DownloadRow) {
       break
     case 'settings':
       showSettingsPanel.value = true
+      break
+    case 'review':
+      void router.push('/reviews')
+      break
+  }
+}
+
+/** Acciones de un grupo de fallos (no necesitan una fila concreta). */
+function runGroupAction(action: FailureAction, cause: FailureCause) {
+  switch (action) {
+    case 'accounts':
+      void router.push('/accounts')
+      break
+    case 'settings':
+      showSettingsPanel.value = true
+      break
+    case 'review':
+      void router.push('/reviews')
+      break
+    case 'search': {
+      // Sin una fila concreta, la biblioteca con el primer título del grupo.
+      const first = failedItemsRaw.value.find(item => causeOfClass(item.failure_class) === cause)
+      void router.push(first ? { path: '/library', query: { q: itemTitle(first) } } : '/library')
+      break
+    }
+    case 'retry':
+      break
+  }
+}
+
+// Teclado: las flechas mueven el foco entre filas (también las que la ventana
+// virtual aún no pintó), Enter/Espacio abre el detalle, R reintenta una
+// fallida, Supr la quita y Esc cierra el detalle.
+function rowAriaLabel(row: DownloadRow): string {
+  const progress = row.percent !== null ? ` ${Math.round(row.percent)}%` : ''
+  const note = row.note ? `. ${row.note}` : ''
+  return `${row.statusLabel}${progress}: ${row.title} by ${row.artist}${note}`
+}
+
+function focusRowAt(index: number) {
+  const items = listItems.value
+  if (items.length === 0) return
+  const clamped = Math.max(0, Math.min(items.length - 1, index))
+  const id = items[clamped].id
+  const container = listRef.value
+  if (container) {
+    const top = clamped * ROW_HEIGHT
+    const view = container.clientHeight || INITIAL_VIEWPORT
+    if (top < container.scrollTop) scrollToOffset(top)
+    else if (top + ROW_HEIGHT > container.scrollTop + view) scrollToOffset(top + ROW_HEIGHT - view)
+  }
+  void nextTick(() => {
+    container?.querySelector<HTMLElement>(`[data-row-id="${id}"]`)?.focus()
+  })
+}
+
+function onRowKeydown(event: KeyboardEvent, row: DownloadRow) {
+  // Las teclas de un botón de la fila son del botón.
+  if ((event.target as HTMLElement).closest('button') ) return
+  const index = listItems.value.findIndex(item => item.id === row.id)
+  switch (event.key) {
+    case 'Enter':
+    case ' ':
+      event.preventDefault()
+      selectedId.value = row.id
+      break
+    case 'ArrowDown':
+      event.preventDefault()
+      focusRowAt(index + 1)
+      break
+    case 'ArrowUp':
+      event.preventDefault()
+      focusRowAt(index - 1)
+      break
+    case 'Home':
+      event.preventDefault()
+      focusRowAt(0)
+      break
+    case 'End':
+      event.preventDefault()
+      focusRowAt(listItems.value.length - 1)
+      break
+    case 'Escape':
+      if (selectedId.value !== null) {
+        event.preventDefault()
+        selectedId.value = null
+      }
+      break
+    case 'Delete':
+      if (row.status !== 'downloading') {
+        event.preventDefault()
+        void removeQueueItem(row.id)
+      }
+      break
+    case 'r':
+    case 'R':
+      if (row.status === 'failed' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        event.preventDefault()
+        void retryItem(row.id)
+      }
       break
   }
 }
@@ -1875,10 +2153,10 @@ onUnmounted(() => {
 <style scoped>
 .queue-grid {
   display: grid;
-  grid-template-columns: 84px minmax(0, 1.5fr) minmax(0, 0.9fr) 54px 96px 148px minmax(0, 1.7fr);
+  grid-template-columns: 112px minmax(0, 1.5fr) minmax(0, 0.9fr) 104px 108px 172px minmax(0, 1.7fr);
   align-items: center;
-  column-gap: 8px;
-  padding: 0 20px;
+  column-gap: 12px;
+  padding: 0 32px;
   white-space: nowrap;
 }
 

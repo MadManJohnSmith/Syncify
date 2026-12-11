@@ -17,7 +17,7 @@ export type FailureCause =
     | 'disk'
     | 'other'
 
-export type FailureAction = 'retry' | 'accounts' | 'search' | 'settings'
+export type FailureAction = 'retry' | 'accounts' | 'search' | 'settings' | 'review'
 
 export interface FailureInfo {
     cause: FailureCause
@@ -108,8 +108,8 @@ const CATALOG: Record<string, { cause: FailureCause; describe: Describe }> = {
         describe: () => ({
             title: 'No certain edition match',
             what: 'The edition could not be confirmed, so nothing was downloaded.',
-            todo: 'Find the edition you want. Retrying alone gives the same result.',
-            actions: ['search', 'retry'],
+            todo: 'Find the edition you want, or check the review queue. Retrying alone gives the same result.',
+            actions: ['search', 'review', 'retry'],
         }),
     },
     metadata_resolution_failed: {
@@ -118,7 +118,7 @@ const CATALOG: Record<string, { cause: FailureCause; describe: Describe }> = {
             title: 'Track details could not be resolved',
             what: 'The information needed to match this track is missing.',
             todo: 'Find the edition you want, or retry later.',
-            actions: ['search', 'retry'],
+            actions: ['search', 'review', 'retry'],
         }),
     },
     rejected_quality: {
@@ -271,6 +271,72 @@ export function describeFailure(
         cause: entry?.cause ?? 'other',
         ...(entry?.describe ?? unexpected)(context),
     }
+}
+
+/**
+ * Lo que se le dice a la persona de un grupo entero de fallos (el chip
+ * «Problems»), y qué puede hacer con todos a la vez. La primera acción es la
+ * principal; `retry` reintenta las filas del grupo.
+ */
+export interface CauseGuide {
+    /** Qué les pasó a estas descargas. */
+    what: string
+    /** Qué hacer. */
+    todo: string
+    actions: FailureAction[]
+}
+
+export const CAUSE_GUIDE: Record<FailureCause, CauseGuide> = {
+    auth: {
+        what: 'The service rejected the saved sign-in, so nothing could be downloaded.',
+        todo: 'Reconnect the account, then retry these.',
+        actions: ['accounts', 'retry'],
+    },
+    account: {
+        what: 'No configured account can download these tracks (plan, region or preview-only).',
+        todo: 'Check your accounts or use another one, then retry.',
+        actions: ['accounts', 'retry'],
+    },
+    identity: {
+        what: 'The edition could not be confirmed, so nothing was downloaded.',
+        todo: 'Check the review queue or pick the edition yourself. Retrying alone gives the same result.',
+        actions: ['review', 'search', 'retry'],
+    },
+    quality: {
+        what: 'The provider cannot deliver the quality you asked for. No file was saved.',
+        todo: 'Allow a lower quality in Download Settings, then retry.',
+        actions: ['settings', 'retry'],
+    },
+    no_source: {
+        what: 'No service you have offers these tracks for download.',
+        todo: 'Look for another edition or another service.',
+        actions: ['search', 'retry'],
+    },
+    network: {
+        what: 'The connection to the provider dropped or it asked us to slow down.',
+        todo: 'Check your network, then retry these.',
+        actions: ['retry'],
+    },
+    timeout: {
+        what: 'The download stopped making progress and the partial file was removed.',
+        todo: 'Retry these.',
+        actions: ['retry'],
+    },
+    verification: {
+        what: 'What arrived did not pass the integrity or identity check, so it was kept out of the library.',
+        todo: 'Retry these. The technical detail on each track says what differed.',
+        actions: ['retry'],
+    },
+    disk: {
+        what: 'The file could not be saved or tagged in the download folder.',
+        todo: 'Check the folder and its permissions, then retry.',
+        actions: ['settings', 'retry'],
+    },
+    other: {
+        what: 'The download stopped with an error that has no known fix.',
+        todo: 'Retry. If it fails again, open a track and copy the report.',
+        actions: ['retry'],
+    },
 }
 
 export interface FailureCauseCount {

@@ -143,10 +143,36 @@ export function usedProviderFallback(item: EnrichedQueueItem): boolean {
     return Boolean(item.provider_fallback_used) || original.toLowerCase() !== effective.toLowerCase()
 }
 
+/** «1m 05s», «42s»; `null` si no hay dato para calcularlo. */
+export function formatEta(seconds: number | null | undefined): string | null {
+    if (seconds == null || !Number.isFinite(seconds) || seconds < 0) return null
+    const total = Math.ceil(seconds)
+    if (total < 60) return `${Math.max(1, total)}s`
+    const minutes = Math.floor(total / 60)
+    const rest = total % 60
+    if (minutes < 60) return rest > 0 ? `${minutes}m ${String(rest).padStart(2, '0')}s` : `${minutes}m`
+    const hours = Math.floor(minutes / 60)
+    return `${hours}h ${String(minutes % 60).padStart(2, '0')}m`
+}
+
+/**
+ * Lo que falta de una pista: bytes restantes entre la velocidad. Solo con
+ * tamaño total y velocidad medida; sin ellos no se inventa un tiempo.
+ */
+export function trackEtaSeconds(item: EnrichedQueueItem, kbps: number): number | null {
+    if (!item.total_bytes || item.total_bytes <= 0 || kbps <= 0) return null
+    const remaining = item.total_bytes - (item.bytes_downloaded ?? 0)
+    if (remaining <= 0) return null
+    return remaining / (kbps * 1024)
+}
+
 function activeNote(item: EnrichedQueueItem, context: RowContext): string {
-    const speed = formatSpeed(item.instant_kbps || context.throughputKbps)
+    const kbps = item.instant_kbps || context.throughputKbps
+    const speed = formatSpeed(kbps)
     if (item.total_bytes) {
-        return `${formatBytes(item.bytes_downloaded)} / ${formatBytes(item.total_bytes)} • ${speed}`
+        const eta = formatEta(trackEtaSeconds(item, kbps))
+        const progress = `${formatBytes(item.bytes_downloaded)} / ${formatBytes(item.total_bytes)} • ${speed}`
+        return eta ? `${progress} • ${eta} left` : progress
     }
     if (item.bytes_downloaded) return `${formatBytes(item.bytes_downloaded)} downloaded • ${speed}`
     return formatDownloadPhase(item.phase || 'downloading', {
@@ -230,6 +256,8 @@ export function actionLabel(action: FailureAction, row: DownloadRow): string {
             return 'Search library'
         case 'settings':
             return 'Download settings'
+        case 'review':
+            return 'Review matches'
     }
 }
 

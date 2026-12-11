@@ -203,9 +203,9 @@ describe('DownloadsView.vue', () => {
 
     // Los contadores muestran el total real, no las 2 filas cargadas.
     const counts = wrapper.find('[data-testid="queue-counts"]').text()
-    expect(counts).toContain(`${(1200).toLocaleString()} queued`)
-    expect(counts).toContain('280 done')
-    expect(counts).toContain('15 failed')
+    expect(counts).toMatch(new RegExp(`Queued:\\s*${(1200).toLocaleString()}`))
+    expect(counts).toMatch(/Completed:\s*280/)
+    expect(counts).toMatch(/Failed:\s*15/)
   })
 
   it('marks a terminal sentinel retry count instead of showing 99 attempts', async () => {
