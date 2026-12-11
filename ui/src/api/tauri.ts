@@ -276,8 +276,6 @@ export const TauriEvents = {
 
     // Migration & System events
     MIGRATION_PROGRESS: 'migration-progress',
-    CREDENTIAL_MIGRATION_PARTIAL: 'credential_migration_partial',
-    STALE_CREDENTIALS_PURGED: 'stale_credentials_purged',
     NOTIFICATION: 'syncify:notification',
     SERVICE_NOTIFICATION: 'service-notification',
     LOG_EVENT: 'syncify:log_event',

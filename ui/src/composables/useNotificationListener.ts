@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { TauriEvents } from '@/api/tauri';
 import { useToast, type PopupCategory, type ToastAction } from './useToast';
 import { retryFailed } from '@/api/library';
+import { purgeStaleCredentials, type StaleCredentialAccount } from '@/api/accounts';
 import type { AppNotification } from '@/api/notifications';
 
 /**
@@ -19,18 +20,15 @@ interface WorkerRestartedPayload {
 }
 
 /**
- * Startup credential migration events (main.rs).
+ * «Tidal (Name), Qobuz (Other)»: which account to reconnect, not just how many.
  */
-interface CredentialMigrationPartialPayload {
-    failed_count: number;
-    failed_ids: number[];
-    message: string;
-}
-
-interface StaleCredentialsPurgedPayload {
-    purged_count: number;
-    services: string[];
-    message: string;
+export function describeStaleCredentialAccounts(accounts: StaleCredentialAccount[]): string {
+    return accounts
+        .map((a) => {
+            const service = a.service ? a.service.charAt(0).toUpperCase() + a.service.slice(1) : 'Service';
+            return a.label ? `${service} (${a.label})` : service;
+        })
+        .join(', ');
 }
 
 /**
@@ -234,16 +232,15 @@ export function planServiceNotification(
 }
 
 /**
- * Startup credential events (main.rs). `system:credentials` is one batch for
- * both event names so the two startup paths cannot produce two popups, but
- * they are kept apart from the worker batch, which is a different problem.
+ * Unreadable stored credentials, checked at startup. Kept apart from the worker
+ * batch, which is a different problem.
  */
-export function planCredentialNotification(which: 'migration' | 'purged'): NoticePlan {
+export function planCredentialNotification(): NoticePlan {
     return {
         category: 'system',
         // Always interrupts: without re-authenticating the app is crippled.
         critical: true,
-        batchKey: `system:credentials:${which}`,
+        batchKey: 'system:credentials',
         actions: [{ label: 'Go to accounts', route: '/accounts', kind: 'navigate' }]
     };
 }
@@ -418,32 +415,6 @@ export function useNotificationListener() {
                 pushNotice(planWorkerNotification(), 'warning', 'Download worker restarted', `Recovering from a crash${attempt}.`);
             }));
 
-            // Startup credential migration outcomes (IN-2).
-            register(await listen<CredentialMigrationPartialPayload>(TauriEvents.CREDENTIAL_MIGRATION_PARTIAL, (event) => {
-                const p = event.payload;
-                const count = p?.failed_count ?? 0;
-                pushNotice(
-                    planCredentialNotification('migration'),
-                    'warning',
-                    'Credential migration incomplete',
-                    p?.message || `${count} account(s) could not be migrated and require re-authentication.`
-                );
-            }));
-
-            register(await listen<StaleCredentialsPurgedPayload>(TauriEvents.STALE_CREDENTIALS_PURGED, (event) => {
-                const p = event.payload;
-                const services = (p?.services || []).join(', ');
-                const detail = [p?.message, services ? `Affected services: ${services}.` : '']
-                    .filter(Boolean)
-                    .join(' ');
-                pushNotice(
-                    planCredentialNotification('purged'),
-                    'warning',
-                    'Accounts require re-authentication',
-                    detail || `${p?.purged_count ?? 0} account(s) were removed and require re-authentication.`
-                );
-            }));
-
             // Favorites sync completion (IN-2).
             register(await listen<FavoritesSyncCompletedPayload>(TauriEvents.FAVORITES_SYNC_COMPLETED, (event) => {
                 const p = event.payload;
@@ -481,11 +452,31 @@ export function useNotificationListener() {
                 if (!p) return;
                 pushNotice(planTrayNotification(), 'info', p.title || 'Notification', p.body);
             }));
-
-
             isListening.value = true;
         } catch (err) {
             console.warn('[useNotificationListener] Failed to register notification listener:', err);
+        }
+
+        await warnAboutStaleCredentials();
+    }
+
+    /**
+     * Tell the user WHICH accounts to reconnect (#672 B6). Asked on mount
+     * rather than pushed from Rust: an event emitted during startup fires
+     * before the webview is listening and the warning would be lost.
+     */
+    async function warnAboutStaleCredentials(): Promise<void> {
+        try {
+            const { accounts } = await purgeStaleCredentials();
+            if (accounts.length === 0) return;
+            pushNotice(
+                planCredentialNotification(),
+                'warning',
+                'Accounts require re-authentication',
+                `The saved sign-in can no longer be read. Reconnect: ${describeStaleCredentialAccounts(accounts)}.`
+            );
+        } catch (err) {
+            console.warn('[useNotificationListener] Failed to check stored credentials:', err);
         }
     }
 

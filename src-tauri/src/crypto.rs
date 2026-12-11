@@ -105,13 +105,81 @@ pub fn store_key_in_keychain_with_service(
     Ok(())
 }
 
-/// Get the fallback key path
+/// Ruta del fichero de clave de reserva (solo se usa sin llavero del SO).
+///
+/// Vive en el directorio de CONFIGURACIÓN del usuario, no junto a la base de
+/// datos: copiar, respaldar o compartir la carpeta de datos (la BD con las
+/// credenciales cifradas) ya no arrastra la clave que las descifra (#672 B5).
+/// Sin directorio de configuración no hay ruta: antes se caía al directorio de
+/// trabajo, que no es un lugar donde guardar una clave.
 pub fn fallback_key_path() -> Option<std::path::PathBuf> {
-    let mut path = dirs::data_local_dir().or_else(|| std::env::current_dir().ok())?;
+    let mut path = dirs::config_dir()?;
     path.push("com.syncify.app");
     std::fs::create_dir_all(&path).ok();
     path.push(".crypto_key");
     Some(path)
+}
+
+/// Ruta antigua del fichero de clave: junto a la base de datos. Solo para
+/// trasladarlo a [`fallback_key_path`].
+pub fn legacy_fallback_key_path() -> Option<std::path::PathBuf> {
+    let mut path = dirs::data_local_dir()?;
+    path.push("com.syncify.app");
+    path.push(".crypto_key");
+    Some(path)
+}
+
+/// Traslada el fichero de clave de la ruta antigua (junto a la BD) a la nueva.
+///
+/// Devuelve `Ok(true)` si movió la clave. La clave se escribe y relee en el
+/// destino ANTES de borrar el origen: no hay instante en que no exista una
+/// copia legible. Si el destino ya existe con otra clave no se toca nada
+/// (ambigüedad: se registra y gana el destino, el origen se conserva).
+pub fn relocate_legacy_fallback_key(
+    legacy: &std::path::Path,
+    new: &std::path::Path,
+) -> Result<bool, String> {
+    if legacy == new || !legacy.exists() {
+        return Ok(false);
+    }
+    let legacy_key = load_fallback_key(legacy)?;
+    if new.exists() {
+        match load_fallback_key(new) {
+            Ok(existing) if existing == legacy_key => {
+                std::fs::remove_file(legacy)
+                    .map_err(|e| format!("Failed to remove duplicated legacy key file: {}", e))?;
+                return Ok(true);
+            }
+            _ => {
+                tracing::warn!(
+                    "A fallback key file exists at both {} and {} with different contents; \
+                     leaving the legacy one untouched",
+                    legacy.display(),
+                    new.display()
+                );
+                return Ok(false);
+            }
+        }
+    }
+    if let Some(parent) = new.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create the key directory: {}", e))?;
+    }
+    write_fallback_key(new, &legacy_key)?;
+    if load_fallback_key(new)? != legacy_key {
+        return Err("Relocated key file does not read back the same key".into());
+    }
+    std::fs::remove_file(legacy).map_err(|e| {
+        format!(
+            "Failed to remove the legacy key file after relocating: {}",
+            e
+        )
+    })?;
+    tracing::info!(
+        "Moved the fallback encryption key away from the database folder to {}",
+        new.display()
+    );
+    Ok(true)
 }
 
 /// Write fallback key to disk with strict 0600 permissions
@@ -418,6 +486,11 @@ where
 /// Initialize crypto from the OS Keychain or fallback file.
 pub fn init_keychain_crypto() -> Result<(), String> {
     let fallback_path = fallback_key_path();
+    if let (Some(legacy), Some(new)) = (legacy_fallback_key_path(), fallback_path.as_deref()) {
+        if let Err(e) = relocate_legacy_fallback_key(&legacy, new) {
+            tracing::warn!("Could not relocate the legacy fallback key file: {}", e);
+        }
+    }
     let key = resolve_or_create_key(
         load_key_from_keychain,
         store_key_in_keychain,
@@ -550,183 +623,6 @@ pub fn key_fingerprint_with_key(key: &[u8; 32]) -> String {
 pub fn key_fingerprint() -> Result<String, String> {
     let key = get_key()?;
     Ok(key_fingerprint_with_key(key))
-}
-
-// ═══════════════════════════════════════════════════════
-// LEGACY MIGRATION
-// ═══════════════════════════════════════════════════════
-
-/// Derive the legacy encryption key from machine-specific data (SHA256).
-///
-/// DEPRECATED: Only used for migration from legacy encryption scheme.
-/// Will be removed in Sprint 03.
-///
-/// Contains NO unwrap() or expect() — uses if let Ok / if let Some throughout.
-#[deprecated(
-    note = "Legacy key derivation. Only used for migration. Will be removed in Sprint 03."
-)]
-fn derive_stable_key() -> [u8; 32] {
-    use sha2::{Digest, Sha256};
-
-    let mut hasher = Sha256::new();
-
-    // 1. App identifier (always the same)
-    hasher.update(b"syncify-music-library-v1");
-
-    // 2. Username (stable per user)
-    if let Ok(user) = std::env::var("USERNAME").or_else(|_| std::env::var("USER")) {
-        hasher.update(user.as_bytes());
-    }
-
-    // 3. Home directory path (stable per user)
-    if let Some(home) = dirs::home_dir() {
-        hasher.update(home.to_string_lossy().as_bytes());
-    }
-
-    // 4. Hostname (stable per machine)
-    if let Ok(hostname) = hostname::get() {
-        hasher.update(hostname.to_string_lossy().as_bytes());
-    }
-
-    let result = hasher.finalize();
-    let mut key = [0u8; 32];
-    key.copy_from_slice(&result);
-    key
-}
-
-/// Migrate credentials encrypted with the legacy SHA256-derived key to the new
-/// keychain-backed key. Non-blocking — designed to be called from an async task.
-///
-/// Schema verified against migrations/0002_normalize_schema.sql:38-48:
-///   Table: accounts
-///   Column: credentials_json (TEXT, nullable, stores encrypted tokens/cookies)
-///
-/// Returns Ok((migrated_count, failed_account_ids)).
-/// Rows that fail to decrypt with the legacy key are left INTACT (not corrupted).
-/// These accounts require manual re-authentication.
-#[allow(deprecated)] // derive_stable_key is intentionally used here for migration
-pub async fn migrate_legacy_credentials(db: &sqlx::SqlitePool) -> Result<(u32, Vec<i64>), String> {
-    // Check if migration was already completed
-    let already_done: Option<(String,)> =
-        sqlx::query_as("SELECT value FROM settings WHERE key = 'credential_migration_v1_complete'")
-            .fetch_optional(db)
-            .await
-            .map_err(|e| format!("Failed to check migration status: {}", e))?;
-
-    if already_done.is_some() {
-        tracing::debug!("Legacy credential migration already completed, skipping");
-        return Ok((0, vec![]));
-    }
-
-    let legacy_key = derive_stable_key();
-
-    // Read all accounts with non-null credentials
-    let rows: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT id, credentials_json FROM accounts WHERE credentials_json IS NOT NULL",
-    )
-    .fetch_all(db)
-    .await
-    .map_err(|e| format!("Failed to read accounts for migration: {}", e))?;
-
-    let mut migrated_count: u32 = 0;
-    let mut failed_ids: Vec<i64> = Vec::new();
-
-    for (account_id, ciphertext) in &rows {
-        // Attempt decrypt with legacy key — NOT crate::crypto::decrypt()
-        match decrypt_with_key(ciphertext, &legacy_key) {
-            Ok(plaintext) => {
-                // Re-encrypt with new keychain-backed key (via get_key() inside encrypt())
-                match encrypt(&plaintext) {
-                    Ok(new_ciphertext) => {
-                        let update_result =
-                            sqlx::query("UPDATE accounts SET credentials_json = ? WHERE id = ?")
-                                .bind(&new_ciphertext)
-                                .bind(account_id)
-                                .execute(db)
-                                .await;
-
-                        match update_result {
-                            Ok(_) => {
-                                migrated_count += 1;
-                                tracing::debug!(
-                                    "Migrated credentials for account_id={}",
-                                    account_id
-                                );
-                            }
-                            Err(e) => {
-                                tracing::warn!(
-                                    "Failed to update migrated credentials for account_id={}: {}",
-                                    account_id,
-                                    e
-                                );
-                                failed_ids.push(*account_id);
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        tracing::warn!(
-                            "Failed to re-encrypt credentials for account_id={}: {}",
-                            account_id,
-                            e
-                        );
-                        failed_ids.push(*account_id);
-                    }
-                }
-            }
-            Err(e) => {
-                // Row not decryptable with legacy key — leave intact.
-                // Could be: already migrated, different user/machine, or corrupted.
-                tracing::warn!(
-                    "Failed to migrate credentials for account_id={}: {}. \
-                     Row left intact — account requires re-authentication.",
-                    account_id,
-                    e
-                );
-                failed_ids.push(*account_id);
-            }
-        }
-    }
-
-    // Determine if migration should be marked as complete.
-    // Three conditions trigger completion:
-    //
-    // 1. Perfect migration: migrated_count > 0 && failed_ids.is_empty()
-    //    All legacy credentials were successfully re-encrypted.
-    //
-    // 2. Fresh install / no credentials: rows.is_empty()
-    //    No credentials exist to migrate — mark done so we never run again.
-    //
-    // 3. All rows failed = no legacy credentials remain:
-    //    failed_ids.len() == rows.len() && migrated_count == 0
-    //    Every row failed to decrypt with the legacy key. This means either:
-    //    (a) All credentials were already migrated in a previous session, OR
-    //    (b) All credentials are genuinely corrupt (unrelated to migration).
-    //    In both cases, re-running migration on every boot adds no value.
-    //    Rows are left intact — accounts will require re-authentication if
-    //    genuinely unreadable. Mark as complete to stop infinite retries.
-    //
-    // NOT marked as complete: partial success (migrated_count > 0 && !failed_ids.is_empty())
-    // This case means some rows migrated and some failed — the failed ones
-    // might succeed on retry (e.g., transient DB lock). Re-run next boot.
-    let should_mark_complete = rows.is_empty()
-        || (migrated_count > 0 && failed_ids.is_empty())
-        || (migrated_count == 0 && failed_ids.len() == rows.len());
-
-    if should_mark_complete {
-        // Non-fatal: migration will re-run next boot but won't corrupt data;
-        // write_or_log records the failure if the flag cannot be written.
-        let _ = crate::db::write_or_log(
-            "credential_migration_v1_complete",
-            sqlx::query(
-                "INSERT OR REPLACE INTO settings (key, value, updated_at) \
-                 VALUES ('credential_migration_v1_complete', 'true', CURRENT_TIMESTAMP)",
-            )
-            .execute(db),
-        )
-        .await;
-    }
-
-    Ok((migrated_count, failed_ids))
 }
 
 // ═══════════════════════════════════════════════════════

@@ -1452,10 +1452,35 @@ pub struct CredentialHealthReport {
     /// Cuentas cuyas credenciales no descifran con la clave activa.
     pub undecryptable_account_ids: Vec<i64>,
     pub undecryptable_services: Vec<String>,
+    /// Las que el usuario puede reconectar (sin las archivadas), con nombre
+    /// legible: el aviso dice QUÉ cuenta, no solo cuántas (#672 B6).
+    pub undecryptable_accounts: Vec<UndecryptableAccount>,
     /// Cuentas que vuelven a descifrar y recuperan la sesión. Solo se
     /// recuperan marcas de daño de clave, nunca rechazos del proveedor.
     pub recovered_account_ids: Vec<i64>,
     pub recovered_services: Vec<String>,
+}
+
+/// Cuenta cuya credencial no descifra: lo mínimo que el aviso necesita para
+/// que el usuario sepa cuál reconectar.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct UndecryptableAccount {
+    pub id: i64,
+    pub service: String,
+    /// Nombre visible de la cuenta; nunca credenciales.
+    pub label: String,
+}
+
+/// Etiqueta con la que se nombra una cuenta en un aviso: nombre visible, si no
+/// el correo, si no su número.
+fn account_notice_label(display_name: Option<&str>, email: Option<&str>, id: i64) -> String {
+    [display_name, email]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|v| !v.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("account {id}"))
 }
 
 /// Detecta credenciales que no descifran con la clave activa sin borrar nada.
@@ -1474,9 +1499,20 @@ pub struct CredentialHealthReport {
 pub async fn detect_undecryptable_credentials(
     db: &sqlx::SqlitePool,
 ) -> Result<CredentialHealthReport, String> {
-    let rows: Vec<(i64, String, String, i64, Option<String>, Option<String>)> = sqlx::query_as(
+    #[allow(clippy::type_complexity)]
+    let rows: Vec<(
+        i64,
+        String,
+        String,
+        i64,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        String,
+    )> = sqlx::query_as(
         r#"SELECT a.id, s.name, a.credentials_json, IFNULL(a.credentials_invalid, 0),
-                  a.invalid_reason, a.last_auth_error
+                  a.invalid_reason, a.last_auth_error, a.display_name, a.email, a.state
            FROM accounts a
            JOIN services s ON s.id = a.service_id
            WHERE a.credentials_json IS NOT NULL AND TRIM(a.credentials_json) != ''"#,
@@ -1487,7 +1523,18 @@ pub async fn detect_undecryptable_credentials(
 
     let mut report = CredentialHealthReport::default();
 
-    for (account_id, service_name, ciphertext, invalid, invalid_reason, last_auth_error) in rows {
+    for (
+        account_id,
+        service_name,
+        ciphertext,
+        invalid,
+        invalid_reason,
+        last_auth_error,
+        display_name,
+        email,
+        state,
+    ) in rows
+    {
         match crypto::decrypt(&ciphertext) {
             Ok(_) => {
                 // Solo se recupera lo que marcó un daño de clave. Un rechazo
@@ -1534,6 +1581,19 @@ pub async fn detect_undecryptable_credentials(
                     e
                 );
                 report.undecryptable_account_ids.push(account_id);
+                // Una cuenta archivada está oculta a propósito: queda marcada,
+                // pero no se pide reconectarla en cada arranque.
+                if state != "archived" {
+                    report.undecryptable_accounts.push(UndecryptableAccount {
+                        id: account_id,
+                        service: service_name.clone(),
+                        label: account_notice_label(
+                            display_name.as_deref(),
+                            email.as_deref(),
+                            account_id,
+                        ),
+                    });
+                }
                 report.undecryptable_services.push(service_name);
             }
         }
@@ -1544,18 +1604,18 @@ pub async fn detect_undecryptable_credentials(
 
 /// Purge accounts with irrecoverable credentials (aeadError).
 ///
-/// Called at startup and available as a Tauri command.
+/// The UI calls this once it is mounted to warn about the affected accounts.
 /// When switching machines, the OS Keychain key changes, making all
 /// credentials encrypted on the old machine undecryptable.
 /// This function detects and flags those accounts so the UI correctly shows
 /// them as «sin sesión» (reauth needed) instead of "connected" with an
 /// aeadError on every import attempt. The account and its library are kept.
 ///
-/// Returns: (purged_count, vec of purged service names)
+/// Returns: (count, accounts to reconnect). Archived accounts are not listed.
 #[tauri::command]
 pub async fn purge_stale_credentials(
     state: State<'_, AppState>,
-) -> Result<(u32, Vec<String>), String> {
+) -> Result<(u32, Vec<UndecryptableAccount>), String> {
     tracing::info!("purge_stale_credentials: checking for irrecoverable credentials");
 
     let report = detect_undecryptable_credentials(&state.db).await?;
@@ -1573,7 +1633,7 @@ pub async fn purge_stale_credentials(
         return Ok((0, Vec::new()));
     }
 
-    let purged_count = report.undecryptable_account_ids.len() as u32;
+    let purged_count = report.undecryptable_accounts.len() as u32;
     tracing::info!(
         "Flagged {} stale account(s): {:?}. Re-authentication required.",
         purged_count,
@@ -1581,7 +1641,7 @@ pub async fn purge_stale_credentials(
     );
     emit_auth_state_updated("all", "stale_credentials_purged", None);
 
-    Ok((purged_count, report.undecryptable_services))
+    Ok((purged_count, report.undecryptable_accounts))
 }
 
 /// Toggle account active status

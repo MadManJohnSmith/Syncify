@@ -707,9 +707,15 @@ export async function getServiceAuthStatus(
 }
 
 /** Result of purging accounts with irrecoverable credentials. */
+export interface StaleCredentialAccount {
+    id: number;
+    service: string;
+    label: string;
+}
+
 export interface PurgeStaleCredentialsResult {
     purged_count: number;
-    services: string[];
+    accounts: StaleCredentialAccount[];
 }
 
 /**
@@ -718,11 +724,11 @@ export interface PurgeStaleCredentialsResult {
  */
 export async function purgeStaleCredentials(): Promise<PurgeStaleCredentialsResult> {
     const raw = await invokeCommand<unknown>('purge_stale_credentials');
-    // Rust returns a tuple: (purged_count, Vec<service names>)
+    // Rust returns a tuple: (count, Vec<accounts to reconnect>)
     const arr = Array.isArray(raw) ? raw : [];
     const count = asNumber(arr[0]);
-    const services = Array.isArray(arr[1]) ? (arr[1] as string[]) : [];
-    return { purged_count: count, services };
+    const accounts = Array.isArray(arr[1]) ? (arr[1] as StaleCredentialAccount[]) : [];
+    return { purged_count: count, accounts };
 }
 
 export const accountsApi = {

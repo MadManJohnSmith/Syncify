@@ -65,7 +65,8 @@ On the Rust side, the legacy path (`src-tauri/src/commands/auth.rs`):
 3. Rust normalizes identity: `display_name`, `email`, `user_id`.
 4. Credentials are encrypted with **AES-256-GCM** (`src-tauri/src/crypto.rs`).
 5. The key lives in the **OS keyring**; if unavailable, a `.crypto_key` file
-   with `0600` permissions in the app profile directory is used.
+   with `0600` permissions in the user config directory (apart from the
+   database folder) is used.
 6. It UPSERTs into `accounts`: the library of other accounts for the same
    service is preserved, this one is marked as the only active account, and the
    encrypted `credentials_json` is stored.
@@ -86,9 +87,9 @@ OAuth, Apple Music MUT; Spotify uses `spotify_auth_webview`).
 ### 1.3 What happens at startup and before using an account
 
 - At startup, `main.rs` tries to decrypt every credential. If the keyring key
-  changed or is unavailable, it marks the account as `credentials_invalid` and
-  emits `stale_credentials_purged`; if the key becomes usable again, it
-  recovers the account.
+  changed or is unavailable, it marks the account as `credentials_invalid`; if
+  the key becomes usable again, it recovers the account. Once mounted, the UI
+  calls `purge_stale_credentials` and names each account to reconnect.
 - Before importing or downloading, the active account is resolved and the token
   is refreshed when needed (Spotify, Tidal, Qobuz auto-login).
 - If the provider rejects the session, `auth-session-expired`/

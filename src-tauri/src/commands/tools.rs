@@ -291,31 +291,19 @@ pub fn get_python_executable() -> String {
         }
     }
 
-    // Method 3: Try to find python via where command (ignoring WindowsApps redirector)
-    #[cfg(windows)]
-    {
-        if let Ok(output) = crate::cmd_utils::create_std_command("where")
-            .arg("python")
-            .output()
-        {
-            if output.status.success() {
-                if let Ok(path) = String::from_utf8(output.stdout) {
-                    for line in path.lines() {
-                        let trimmed = line.trim();
-                        if !trimmed.is_empty()
-                            && !trimmed.contains("WindowsApps")
-                            && std::path::Path::new(trimmed).exists()
-                        {
-                            return trimmed.to_string();
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // Fallback to PATH
-    "python".to_string()
+    // Method 3: el PATH del sistema, resuelto a ruta absoluta. Ni un nombre
+    // pelado ni `where` (mira primero el cwd): dejarían que un `python` de la
+    // carpeta desde la que se lanza la app gane (#672 B4).
+    let names: &[&str] = if cfg!(windows) {
+        &["python.exe"]
+    } else {
+        &["python3", "python"]
+    };
+    // Sin intérprete queda vacío: el spawn falla con "no encontrado" en vez de
+    // volver a resolver un nombre por el PATH.
+    crate::cmd_utils::find_program_in_path(names, std::env::var_os("PATH").as_deref())
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default()
 }
 
 /// Lanza un puente Python con el presupuesto por defecto.
