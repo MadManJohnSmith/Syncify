@@ -90,13 +90,15 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useLyricsAutoScroll } from '../../composables/useLyricsAutoScroll'
 import { useReducedMotion } from '../../composables/useReducedMotion'
+import { findActiveWordIndex } from '../../utils/lrcParser'
 import {
   buildLyricsItems,
   findActiveItemIndex,
   findInstrumentalBreak,
+  interpolatePosition,
   itemDistance,
   itemState,
   lyricOpacity,
@@ -105,11 +107,16 @@ import {
   wordState,
   type LyricsDocument,
   type LyricsLineItem,
+  type PositionAnchor,
 } from '../../utils/lyricsPresentation'
 
 const props = defineProps<{
   lyricsDocument: LyricsDocument
+  /** Último tick real de posición del motor (llega pocas veces por segundo). */
   positionSec: number
+  /** Si suena: solo entonces se interpola el relleno entre ticks (#823). */
+  playing?: boolean
+  playbackRate?: number
 }>()
 const emit = defineEmits<{ (e: 'seek', sec: number): void }>()
 
@@ -117,10 +124,17 @@ const reducedMotion = useReducedMotion()
 const scroller = ref<HTMLElement | null>(null)
 const itemElements: Record<number, HTMLElement> = {}
 
+// #823: `displayPos` es la posición con la que se pinta. Sigue al tick real y,
+// mientras suena, el bucle de frames la adelanta solo cuando cambia la línea o
+// la palabra activa; el avance dentro de una palabra escribe `--word-fill`
+// directamente en el DOM, sin re-renderizar la línea por frame.
+const displayPos = ref(props.positionSec)
+let anchor: PositionAnchor = { positionSec: props.positionSec, atMs: nowMs() }
+
 const isSynced = computed(() => props.lyricsDocument.lines.length > 0)
 const items = computed(() => buildLyricsItems(props.lyricsDocument.lines))
-const activeIndex = computed(() => findActiveItemIndex(items.value, props.positionSec))
-const breakProgress = computed(() => findInstrumentalBreak(items.value, props.positionSec)?.progress ?? 0)
+const activeIndex = computed(() => findActiveItemIndex(items.value, displayPos.value))
+const breakProgress = computed(() => findInstrumentalBreak(items.value, displayPos.value)?.progress ?? 0)
 const stanzas = computed(() => splitPlainStanzas(props.lyricsDocument.plainText))
 
 function setItemRef(el: unknown, index: number) {
@@ -158,17 +172,79 @@ watch(() => props.lyricsDocument, () => {
 
 onMounted(() => nextTick(follow))
 
+function nowMs(): number {
+  return typeof performance !== 'undefined' ? performance.now() : Date.now()
+}
+
+// Cada tick real re-ancla la interpolación: cubre seek (también hacia atrás),
+// pausa y reanudación sin estado extra.
+watch(() => props.positionSec, (pos) => {
+  anchor = { positionSec: pos, atMs: nowMs() }
+  displayPos.value = pos
+})
+
+function wordIndexAt(itemIndex: number, positionSec: number): number {
+  const item = items.value[itemIndex]
+  return item?.kind === 'line' ? findActiveWordIndex(item.line.words, positionSec) : -1
+}
+
+let frameHandle: number | null = null
+
+function stopFrames() {
+  if (frameHandle !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frameHandle)
+  frameHandle = null
+}
+
+function frame() {
+  frameHandle = null
+  if (!props.playing || reducedMotion.value || !isSynced.value) return
+  const pos = interpolatePosition(anchor, nowMs(), true, props.playbackRate ?? 1)
+  const line = findActiveItemIndex(items.value, pos)
+  const word = wordIndexAt(line, pos)
+  if (line !== activeIndex.value || word !== wordIndexAt(line, displayPos.value)) {
+    // Cambió la línea o la palabra: un único re-render pinta los nuevos estados.
+    displayPos.value = pos
+  } else if (word >= 0) {
+    const item = items.value[line]
+    const el = itemElements[line]?.querySelector<HTMLElement>('.karaoke-word--active')
+    if (item?.kind === 'line' && el) {
+      const nextStart = items.value[line + 1]?.startSec ?? null
+      el.style.setProperty('--word-fill', `${wordFill(item.line.words, word, pos, nextStart, false, 2)}%`)
+    }
+  }
+  frameHandle = requestAnimationFrame(frame)
+}
+
+function startFrames() {
+  if (frameHandle !== null || typeof requestAnimationFrame !== 'function') return
+  frameHandle = requestAnimationFrame(frame)
+}
+
+watch(
+  () => props.playing && !reducedMotion.value && isSynced.value,
+  (animate) => {
+    if (animate) {
+      // Reanudar sin tick nuevo: el reloj parte de ahora, no del tick viejo.
+      anchor = { positionSec: props.positionSec, atMs: nowMs() }
+      displayPos.value = props.positionSec
+      startFrames()
+    } else stopFrames()
+  },
+  { immediate: true },
+)
+onBeforeUnmount(stopFrames)
+
 /** Class of a word inside the active line: sung, being sung (wipe), or pending. */
 function wordClass(itemIndex: number, item: LyricsLineItem, wordIdx: number): string {
   if (itemIndex !== activeIndex.value) return ''
-  return `karaoke-word--${wordState(item.line.words, wordIdx, props.positionSec)}`
+  return `karaoke-word--${wordState(item.line.words, wordIdx, displayPos.value)}`
 }
 
 function wordStyle(itemIndex: number, item: LyricsLineItem, wordIdx: number): Record<string, string> | undefined {
   if (itemIndex !== activeIndex.value) return undefined
-  if (wordState(item.line.words, wordIdx, props.positionSec) !== 'active') return undefined
+  if (wordState(item.line.words, wordIdx, displayPos.value) !== 'active') return undefined
   const nextStart = items.value[itemIndex + 1]?.startSec ?? null
-  const percent = wordFill(item.line.words, wordIdx, props.positionSec, nextStart, reducedMotion.value)
+  const percent = wordFill(item.line.words, wordIdx, displayPos.value, nextStart, reducedMotion.value, 2)
   return { '--word-fill': `${percent}%` }
 }
 </script>

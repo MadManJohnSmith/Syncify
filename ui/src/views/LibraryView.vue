@@ -919,7 +919,7 @@
         <p class="text-text-secondary mb-2 max-w-md">Your tracks are still there — the app could not read them just now.</p>
         <p class="select-text text-xs text-text-secondary mb-8 max-w-md break-words">{{ loadError }}</p>
         <button
-          @click="loadLibrary"
+          @click="loadLibrary()"
           class="px-5 py-2.5 bg-primary hover:bg-primary-hover text-on-accent rounded-xl font-medium shadow-lg shadow-primary/20 transition-all cursor-pointer flex items-center gap-2"
         >
           <span class="material-symbols-outlined text-[18px]">refresh</span>
@@ -933,7 +933,7 @@
         <h3 class="text-2xl font-bold text-ink mb-2">Syncing your music collection...</h3>
         <p class="text-text-secondary mb-8 max-w-md">Importing albums, playlists, and favorites from your connected services. Your tracks and albums will appear here automatically when sync completes.</p>
         <button
-          @click="loadLibrary"
+          @click="loadLibrary()"
           class="px-5 py-2.5 bg-primary/10 hover:bg-primary/20 text-primary border border-primary/30 rounded-xl font-medium transition-all flex items-center gap-2 cursor-pointer"
         >
           <span class="material-symbols-outlined text-[18px]">refresh</span>
@@ -1782,7 +1782,7 @@ async function enrichMetadata() {
     const result = await metadataApi.enrichMetadataMusicBrainz()
 
     if (result.enriched > 0) {
-      await loadLibrary()
+      await loadLibrary({ keepSelection: true })
     }
   } catch (error) {
     console.error('Failed to enrich metadata:', error)
@@ -2568,13 +2568,21 @@ const offLibraryInvalidated = onLibraryPagesInvalidated(() => {
 })
 
 // Load tracks from backend
-async function loadLibrary() {
+//
+// `keepSelection` (#825) distingue un REFRESCO (llegó una notificación, acabó
+// una descarga o una sincronización: la consulta es la misma) de una consulta
+// nueva (filtro, orden, búsqueda, acción en lote). El refresco conserva la
+// selección por ids; la consulta nueva parte de cero.
+async function loadLibrary(options: { keepSelection?: boolean } = {}) {
+  const keepSelection = options.keepSelection === true;
+  const previousRowCount = tracks.value.length;
   await browser.load();
   // Los flags de selección morían con las filas al recargar: por ids, la
   // recarga parte de selección vacía (solo con carga exitosa; el contador
   // derivado no puede quedar huérfano como antes quedaba el incremental).
   if (browser.loadError.value === null) {
-    clearSelection();
+    if (keepSelection) await restoreSelectionAfterRefresh(previousRowCount);
+    else clearSelection();
     cacheDirty = false
     // Q-14 (#266): la recarga vuelve a la primera página. Si el contenedor
     // estaba pegado al fondo del contenido nuevo, su scrollTop no cambia, el
@@ -2590,6 +2598,31 @@ async function loadLibrary() {
     ) {
       resetVirtualScroll()
     }
+  }
+}
+
+/**
+ * #825: tras un refresco la lista vuelve a la primera página, pero lo
+ * seleccionado puede estar más abajo. Se cargan páginas hasta cubrir lo que
+ * había antes (o hasta encontrar todos los ids); lo que sigue sin aparecer ya
+ * no está en la biblioteca y sale de la selección. El ancla de Shift se
+ * conserva si su pista sigue ahí.
+ */
+async function restoreSelectionAfterRefresh(previousRowCount: number) {
+  if (!selectAllMatching.value) {
+    const selectedMissing = () => {
+      const present = new Set(tracks.value.map(row => row.id));
+      return selection.selectedIds.value.some(id => !present.has(id));
+    };
+    while (hasMore.value && tracks.value.length < previousRowCount && selectedMissing()) {
+      const before = tracks.value.length;
+      await browser.loadMore();
+      if (tracks.value.length === before) break;
+    }
+    selection.preserve(tracks.value.map(row => row.id));
+  }
+  if (selectionAnchorId !== null && !tracks.value.some(row => row.id === selectionAnchorId)) {
+    selectionAnchorId = null;
   }
 }
 
@@ -3473,7 +3506,8 @@ function debouncedReloadLibrary() {
     clearTimeout(reloadDebounceTimer);
   }
   reloadDebounceTimer = setTimeout(() => {
-    loadLibrary();
+    // Refresco por notificación (descarga, sync...): la selección sobrevive (#825).
+    loadLibrary({ keepSelection: true });
   }, 350);
 }
 
@@ -4254,7 +4288,7 @@ function closeTrackDetail() {
  * debounce (el debounce es para tormentas de eventos, no para una acción
  * explícita del usuario). */
 async function refreshPanelAndList() {
-  await Promise.allSettled([refreshTrackDetail(), loadLibrary()])
+  await Promise.allSettled([refreshTrackDetail(), loadLibrary({ keepSelection: true })])
 }
 
 async function panelFavorite() {
@@ -4294,7 +4328,7 @@ async function deleteAudioFromContextMenu() {
   const deleted = await confirmDeleteAudio(track)
   if (!deleted) return
   if (detailTrackId.value === track.id) await refreshTrackDetail()
-  await loadLibrary()
+  await loadLibrary({ keepSelection: true })
 }
 
 async function confirmDeleteAudio(track: Track): Promise<boolean> {
@@ -4481,7 +4515,7 @@ onActivated(() => {
   // Una mutación ocurrida mientras la vista estaba cacheada invalidó la
   // caché; al volver se relee una vez en vez de mostrar filas viejas.
   if (cacheDirty) {
-    void loadLibrary()
+    void loadLibrary({ keepSelection: true })
   }
 })
 

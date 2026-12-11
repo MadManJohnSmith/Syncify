@@ -395,6 +395,52 @@ describe('DownloadsView.vue', () => {
     expect(text).toContain('50%')
   })
 
+  // #826: la píldora de velocidad cambia de texto con cada actualización; su
+  // contenedor reserva el ancho (mínimo + cifras tabulares) para que el resto
+  // de píldoras de la cabecera no se desplace.
+  it('la píldora de velocidad reserva su ancho sea cual sea el valor mostrado', async () => {
+    mockInvoke((command) => {
+      if (command === 'get_queue') return mockQueueItems
+      if (command === 'get_queue_stats') return mockStats
+      if (command === 'get_worker_status') return mockWorkerStatus
+    })
+
+    const wrapper = mount(DownloadsView)
+    await flushPromises()
+
+    const samples: Array<[number, string]> = [
+      [8, '8 KB/s'],
+      [980, '980 KB/s'],
+      [2048, '2.0 MB/s'],
+      [123_456, '120.6 MB/s'],
+    ]
+    const widthClasses = new Set<string>()
+    for (const [kbps, expected] of samples) {
+      emitMockEvent('syncify:download_progress', {
+        queue_id: 1,
+        track_id: 101,
+        bytes_downloaded: 1024,
+        total_bytes: 20 * 1024 * 1024,
+        percent: 5.0,
+        instant_kbps: kbps,
+        average_kbps: kbps,
+        phase: 'downloading',
+        terminal: false,
+      })
+      await flushPromises()
+      await new Promise(resolve => setTimeout(resolve, 300))
+      await flushPromises()
+
+      const pill = wrapper.get('[data-testid="queue-speed"]')
+      expect(pill.text()).toContain(expected)
+      expect(pill.classes()).toContain('tabular-nums')
+      widthClasses.add(pill.classes().filter(c => c.startsWith('min-w-')).join(' '))
+    }
+    // Mismo ancho mínimo en todos los valores, y existe: sin él la píldora
+    // crece con el texto y empuja a las demás.
+    expect([...widthClasses]).toEqual(['min-w-[14rem]'])
+  })
+
   it('keeps a user cancellation as cancelled instead of failed', async () => {
     const cancelledCandidate = { ...mockQueueItems[0], id: 99, status: 'downloading' }
     mockInvoke((command) => {

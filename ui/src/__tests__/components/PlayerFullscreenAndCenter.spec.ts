@@ -516,6 +516,55 @@ describe('PL-08, PL-09, PL-10, PL-04, PL-05: Reproductor Completo & StatusBar Ce
 
       wrapper.unmount()
     })
+
+    // #822: la pestaña Booklet solo se muestra cuando la pista tiene booklet.
+    it('no renderiza la pestaña Booklet sin booklet y sí con él', async () => {
+      useRichMetadata({ booklet_path: null })
+      const wrapper = mount(FullscreenPlayer)
+      player.current.value = sampleTrack
+      player.openFullscreen()
+      await paint()
+
+      expect(docQuery('[data-testid="tab-lyrics"]')).not.toBe(null)
+      expect(docQuery('[data-testid="tab-booklet"]')).toBe(null)
+      wrapper.unmount()
+
+      useRichMetadata()
+      const wrapper2 = mount(FullscreenPlayer)
+      player.current.value = sampleTrack
+      player.openFullscreen()
+      await paint()
+
+      expect(docQuery('[data-testid="tab-booklet"]')).not.toBe(null)
+      wrapper2.unmount()
+    })
+
+    it('al pasar de una pista con booklet a otra sin él oculta la pestaña y sale del panel', async () => {
+      mockInvoke((cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === 'get_track_metadata') {
+          return args?.trackId === 102
+            ? { ...richMetadata, track_id: 102, booklet_path: null }
+            : richMetadata
+        }
+        return null
+      })
+      const wrapper = mount(FullscreenPlayer)
+      player.current.value = sampleTrack
+      player.openFullscreen()
+      await paint()
+
+      docQuery('[data-testid="tab-booklet"]')!.click()
+      await paint()
+      expect(docQuery('[data-testid="panel-booklet"]')).not.toBe(null)
+
+      player.current.value = { ...sampleTrack, id: 102, title: 'Otra' }
+      await paint()
+
+      expect(docQuery('[data-testid="tab-booklet"]')).toBe(null)
+      expect(docQuery('[data-testid="panel-booklet"]')).toBe(null)
+      expect(docQuery('[data-testid="tab-lyrics"]')).not.toBe(null)
+      wrapper.unmount()
+    })
   })
 })
 

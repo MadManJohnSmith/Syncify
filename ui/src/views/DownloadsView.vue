@@ -16,7 +16,7 @@
         <StatusPill icon="cancel" icon-class="text-error" label="Failed" :value="totalFailedCount" title="Failed downloads" />
         <div
           v-if="activeDownloads.length > 0"
-          class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold shadow-xs bg-white dark:bg-surface-dark border-gray-200 dark:border-border-dark text-gray-700 dark:text-gray-300 tabular-nums"
+          class="queue-speed-pill flex items-center justify-center gap-1.5 min-w-[14rem] whitespace-nowrap px-3 py-1.5 rounded-lg border text-xs font-semibold shadow-xs bg-white dark:bg-surface-dark border-gray-200 dark:border-border-dark text-gray-700 dark:text-gray-300 tabular-nums"
           data-testid="queue-speed"
           title="Current speed and estimated time for the whole queue"
         >
