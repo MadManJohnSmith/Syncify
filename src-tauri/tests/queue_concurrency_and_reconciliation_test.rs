@@ -7,7 +7,9 @@
 //! 4. Atomic item claiming preventing race conditions using production DownloadWorker
 
 use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use syncify_tauri_lib::{
     commands::queue::{perform_add_to_queue, perform_audit_download_queue},
     services::operation_recovery::{
@@ -388,5 +390,241 @@ async fn startup_cleanup_leaves_current_process_claim_downloading() {
     assert_eq!(
         summary.recovered_stuck_items, 0,
         "#650: no hay filas de un proceso anterior que recuperar"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// #827: la concurrencia se sostiene y un hueco se repone de inmediato
+// ---------------------------------------------------------------------------
+
+async fn seed_queued_rows(db: &SqlitePool, count: usize) {
+    for i in 0..count {
+        let tid: i64 = sqlx::query_scalar("INSERT INTO tracks (title) VALUES (?) RETURNING id")
+            .bind(format!("Refill Track {i}"))
+            .fetch_one(db)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO download_queue (track_id, status, priority, position) VALUES (?, 'queued', 50, ?)",
+        )
+        .bind(tid)
+        .bind(i as i64)
+        .execute(db)
+        .await
+        .unwrap();
+    }
+}
+
+async fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !condition() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for: {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// Cola de 30 y concurrencia N: el bucle del worker mantiene N descargas
+/// activas mientras queden filas, sin esperar a que termine la «ola». Las
+/// descargas simuladas no terminan hasta que el test las suelta con permisos
+/// de un semáforo, así que la reposición solo puede venir del bucle.
+#[tokio::test]
+async fn dispatch_loop_keeps_n_active_and_refills_a_freed_slot_at_once() {
+    const N: usize = 10;
+    let db = create_test_db().await;
+    seed_queued_rows(&db, 30).await;
+    sqlx::query("UPDATE sync_settings SET rate_limit_delay_ms = 0 WHERE id = 1")
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let state = DownloadWorkerState::new(N);
+    let worker = DownloadWorker::new(db.clone(), state.clone());
+    let release = Arc::new(tokio::sync::Semaphore::new(0));
+    let started = Arc::new(AtomicUsize::new(0));
+    let running = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+
+    let loop_handle = tokio::spawn({
+        let (db, release, started, running, peak) = (
+            db.clone(),
+            release.clone(),
+            started.clone(),
+            running.clone(),
+            peak.clone(),
+        );
+        async move {
+            worker
+                .run_dispatch_loop(move |_worker, queue_id, _track_id, _title, _artist| {
+                    let (db, release, started, running, peak) = (
+                        db.clone(),
+                        release.clone(),
+                        started.clone(),
+                        running.clone(),
+                        peak.clone(),
+                    );
+                    async move {
+                        started.fetch_add(1, Ordering::SeqCst);
+                        peak.fetch_max(
+                            running.fetch_add(1, Ordering::SeqCst) + 1,
+                            Ordering::SeqCst,
+                        );
+                        release.acquire().await.unwrap().forget();
+                        running.fetch_sub(1, Ordering::SeqCst);
+                        sqlx::query("UPDATE download_queue SET status = 'complete' WHERE id = ?")
+                            .bind(queue_id)
+                            .execute(&db)
+                            .await
+                            .unwrap();
+                    }
+                })
+                .await;
+        }
+    });
+
+    // Arranca con N activas.
+    wait_until("N downloads running", || {
+        started.load(Ordering::SeqCst) == N
+    })
+    .await;
+    assert_eq!(state.active_downloads(), N);
+
+    // Una termina: la 11.ª arranca mientras las otras 9 siguen vivas.
+    release.add_permits(1);
+    wait_until("the freed slot is refilled", || {
+        started.load(Ordering::SeqCst) == N + 1
+    })
+    .await;
+    assert_eq!(state.active_downloads(), N, "N activas, no N-1 ni 1");
+
+    // Nueve terminan a la vez: se reponen las nueve sin esperar a las demás.
+    release.add_permits(N - 1);
+    wait_until("nine freed slots are refilled", || {
+        started.load(Ordering::SeqCst) == 2 * N
+    })
+    .await;
+    assert_eq!(state.active_downloads(), N);
+    assert!(
+        peak.load(Ordering::SeqCst) <= N,
+        "nunca más de N a la vez, pico {}",
+        peak.load(Ordering::SeqCst)
+    );
+
+    // El ajuste de la UI manda en vivo: subir el límite arranca más ya.
+    state.set_max_concurrent(N + 2);
+    // Quedan 30 - 20 = 10 filas en cola; las 2 extra caben ahora.
+    wait_until("the raised limit is used", || {
+        started.load(Ordering::SeqCst) == 2 * N + 2
+    })
+    .await;
+    assert_eq!(state.active_downloads(), N + 2);
+
+    // Se drena todo y el bucle termina al parar el worker.
+    release.add_permits(30);
+    wait_until("the queue drains", || started.load(Ordering::SeqCst) == 30).await;
+    state.stop();
+    release.add_permits(30);
+    tokio::time::timeout(Duration::from_secs(5), loop_handle)
+        .await
+        .expect("the loop stops")
+        .unwrap();
+    assert!(peak.load(Ordering::SeqCst) <= N + 2);
+}
+
+/// #827: el worker restaura el límite desde `sync_settings` (la superficie
+/// que escribe la UI). Las copias huérfanas —`advanced_settings` y la clave KV
+/// legacy— no mandan aunque discrepen.
+#[tokio::test]
+async fn worker_restores_concurrency_from_sync_settings_not_legacy_copies() {
+    let db = create_test_db().await;
+    sqlx::query("UPDATE sync_settings SET max_concurrent_downloads = 7 WHERE id = 1")
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE advanced_settings SET max_concurrent_downloads = 3 WHERE id = 1")
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES ('dl_concurrent_downloads', '10')",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+
+    let state = DownloadWorkerState::new(2);
+    let worker = DownloadWorker::new(db.clone(), state.clone());
+    worker.restore_persisted_concurrency().await;
+    assert_eq!(state.max_concurrent(), 7);
+}
+
+/// #828: si el lock de descarga de la pista no se libera a tiempo, la fila
+/// vuelve a la cola con una espera corta: no queda `failed`, no gasta un
+/// intento y el claim la retoma sola.
+#[tokio::test]
+async fn lock_timeout_requeues_the_row_instead_of_failing_it() {
+    let db = create_test_db().await;
+    let tid: i64 = sqlx::query_scalar("INSERT INTO tracks (title) VALUES ('Locked') RETURNING id")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    let qid: i64 = sqlx::query_scalar(
+        "INSERT INTO download_queue (track_id, status, priority, position, retry_count) \
+         VALUES (?, 'downloading', 50, 1, 0) RETURNING id",
+    )
+    .bind(tid)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let worker = DownloadWorker::new(db.clone(), DownloadWorkerState::new(1));
+
+    assert!(
+        worker
+            .requeue_row_for_lock_timeout(qid, "ConcurrencyTimeout: test")
+            .await
+    );
+    let (status, retry_count, next_attempt, failure_class): (
+        String,
+        i64,
+        Option<String>,
+        Option<String>,
+    ) = sqlx::query_as(
+        "SELECT status, retry_count, next_attempt_at, failure_class FROM download_queue WHERE id = ?",
+    )
+    .bind(qid)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(status, "queued", "no queda failed");
+    assert_eq!(retry_count, 0, "no gasta un intento");
+    assert!(next_attempt.is_some(), "espera corta antes del reintento");
+    assert_eq!(failure_class, None);
+    assert!(
+        worker.claim_next_item().await.is_none(),
+        "no se reclama antes de la hora"
+    );
+
+    sqlx::query(
+        "UPDATE download_queue SET next_attempt_at = datetime('now', '-1 second') WHERE id = ?",
+    )
+    .bind(qid)
+    .execute(&db)
+    .await
+    .unwrap();
+    let claimed = worker.claim_next_item().await.expect("se reintenta sola");
+    assert_eq!(claimed.0, qid);
+
+    // Una fila que ya no estaba descargándose no se toca.
+    sqlx::query("UPDATE download_queue SET status = 'cancelled' WHERE id = ?")
+        .bind(qid)
+        .execute(&db)
+        .await
+        .unwrap();
+    assert!(
+        !worker
+            .requeue_row_for_lock_timeout(qid, "ConcurrencyTimeout: test")
+            .await
     );
 }

@@ -2029,6 +2029,33 @@ impl DownloadWorker {
         }
     }
 
+    /// #828: el lock de descarga de la pista seguía tomado cuando venció la
+    /// espera. La fila vuelve a `queued` con una espera corta, sin sumar un
+    /// intento ni marcar el job como fallido: el claim la retoma cuando el
+    /// otro titular del lock termine. Devuelve si la fila se reencoló.
+    pub async fn requeue_row_for_lock_timeout(&self, queue_id: i64, reason: &str) -> bool {
+        match sqlx::query(
+            "UPDATE download_queue SET status = 'queued', started_at = NULL, \
+             error_message = ?, next_attempt_at = datetime('now', '+10 seconds') \
+             WHERE id = ? AND status = 'downloading'",
+        )
+        .bind(reason)
+        .bind(queue_id)
+        .execute(&self.db)
+        .await
+        {
+            Ok(result) => result.rows_affected() > 0,
+            Err(error) => {
+                tracing::error!(
+                    queue_id,
+                    error = %error,
+                    "[828] no se pudo devolver la fila a la cola tras el timeout del lock; la recuperación de arranque la reencolará"
+                );
+                false
+            }
+        }
+    }
+
     /// Mark item as failed (transient, retryable) and persist the retry verdict.
     ///
     /// El UPDATE está condicionado a `status = 'downloading'`: una cancelación
@@ -2639,9 +2666,12 @@ impl DownloadWorker {
         {
             Ok(g) => g,
             Err(e) => {
+                // #828: otra operación sobre la misma pista (otra descarga,
+                // una reparación) aún tiene el lock. No es un fallo de la
+                // descarga: la fila vuelve a la cola y se reintenta sola.
                 let err_msg = format!("ConcurrencyTimeout: Failed to acquire download lock: {}", e);
                 tracing::warn!("[Worker] Queue item {}: {}", queue_id, err_msg);
-                self.mark_failed(queue_id, &err_msg).await;
+                self.requeue_row_for_lock_timeout(queue_id, &err_msg).await;
                 return;
             }
         };
@@ -3995,10 +4025,20 @@ impl DownloadWorker {
         // Repair legacy queue rows with missing service_track_id
         Self::repair_unresolved_queue_sources(&self.db).await;
 
-        // FS-07: Restore persisted concurrency limit from SQLite on worker
-        // startup. SB01 (#199): sync_settings es la superficie canónica; la
-        // clave KV `dl_concurrent_downloads` queda como lectura tolerante de
-        // restos legacy de versiones anteriores.
+        self.restore_persisted_concurrency().await;
+
+        self.run_dispatch_loop(|worker, queue_id, track_id, title, artist| async move {
+            Box::pin(worker.process_download_claimed(queue_id, track_id, &title, &artist)).await;
+        })
+        .await;
+    }
+
+    /// FS-07: restaura el límite de concurrencia persistido al arrancar el
+    /// worker. SB01 (#199): `sync_settings` es la superficie canónica (la que
+    /// escribe la UI); la clave KV `dl_concurrent_downloads` solo es lectura
+    /// tolerante de restos legacy, y `advanced_settings.max_concurrent_downloads`
+    /// no se lee nunca (#827).
+    pub async fn restore_persisted_concurrency(&self) {
         let restored_concurrency: Option<i64> = sqlx::query_scalar(
             "SELECT COALESCE(
                 (SELECT max_concurrent_downloads FROM sync_settings WHERE id = 1),
@@ -4017,7 +4057,18 @@ impl DownloadWorker {
                 tracing::info!("[Worker] Restored max_concurrent = {} on startup", threads);
             }
         }
+    }
 
+    /// Bucle de reparto: reclama filas de la cola y lanza una tarea por fila
+    /// mientras `active_downloads < max_concurrent`. Un hueco que se libera se
+    /// repone en cuanto la tarea termina (el guard avisa a este bucle), no por
+    /// tandas (#827). `process` es la costura de prueba: en producción es
+    /// `process_download_claimed`.
+    pub async fn run_dispatch_loop<F, Fut>(&self, process: F)
+    where
+        F: Fn(DownloadWorker, i64, i64, String, String) -> Fut + Send,
+        Fut: std::future::Future<Output = ()> + Send + 'static,
+    {
         let mut last_timeout_check = tokio::time::Instant::now();
         let mut last_start: Option<tokio::time::Instant> = None;
 
@@ -4045,10 +4096,17 @@ impl DownloadWorker {
                 break;
             }
 
+            // #827: el aviso se registra ANTES de mirar el estado. `notify_waiters`
+            // no guarda permisos: un hueco liberado (o una fila encolada) entre
+            // la comprobación y la espera se perdía hasta el siguiente sondeo.
+            let slot_notified = self.state.slot_available_notify.notified();
+            tokio::pin!(slot_notified);
+            let _ = slot_notified.as_mut().enable();
+
             // Check concurrency limit
             if self.state.active_downloads() >= self.state.max_concurrent() {
                 tokio::select! {
-                    _ = self.state.slot_available_notify.notified() => {},
+                    _ = slot_notified.as_mut() => {},
                     _ = tokio::time::sleep(tokio::time::Duration::from_millis(50)) => {},
                 }
                 continue;
@@ -4070,15 +4128,15 @@ impl DownloadWorker {
                 // El guard se crea antes del spawn: registra la fila como viva
                 // (el barrido no la puede matar) y cuenta el slot desde ya.
                 let guard = ActiveDownloadGuard::new(worker.state.clone(), queue_id);
+                let task = process(worker, queue_id, track_id, title, artist);
                 tokio::spawn(async move {
                     let _guard = guard;
-                    Box::pin(worker.process_download_claimed(queue_id, track_id, &title, &artist))
-                        .await;
+                    task.await;
                 });
             } else {
                 // No items in queue, wait before checking again or until notified of newly queued items
                 tokio::select! {
-                    _ = self.state.slot_available_notify.notified() => {},
+                    _ = slot_notified.as_mut() => {},
                     _ = tokio::time::sleep(tokio::time::Duration::from_millis(500)) => {},
                 }
             }

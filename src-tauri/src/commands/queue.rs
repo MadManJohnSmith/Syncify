@@ -312,7 +312,6 @@ pub async fn check_queue_guardrail_for_quality(
     .await?;
 
     let requested_tier = requested_audio_tier(requested_quality);
-    let mut upgrade_pending = false;
     for (matched_track_id, file_path, file_format, bit_depth, sample_rate) in dl_matches {
         match tokio::fs::metadata(&file_path).await {
             Ok(metadata) if metadata.is_file() => {
@@ -326,7 +325,6 @@ pub async fn check_queue_guardrail_for_quality(
                     _ => false,
                 };
                 if is_upgrade {
-                    upgrade_pending = true;
                     continue;
                 }
                 return Ok(Some(QueueGuardrailMatch::AlreadyDownloaded {
@@ -340,14 +338,17 @@ pub async fn check_queue_guardrail_for_quality(
         }
     }
 
-    // 2. Check if already active in download queue (status not failed/cancelled)
+    // 2. Check if already active in download queue (status not failed/cancelled).
+    // #828: una fila `complete` nunca cuenta como encolada. Si llegamos aquí
+    // sin un fichero existente que la respalde (carpeta borrada, o una mejora
+    // de calidad pedida), reutilizarla saltaría la descarga en silencio.
     let q_match: Option<(i64, i64, String)> = sqlx::query_as(
         r#"
         SELECT dq.id, dq.track_id, dq.status
         FROM download_queue dq
         LEFT JOIN tracks t ON t.id = dq.track_id
         WHERE dq.status NOT IN ('cancelled', 'failed')
-          AND NOT (?7 AND dq.status = 'complete')
+          AND dq.status != 'complete'
           AND (
               dq.track_id = ?1
               OR (
@@ -390,7 +391,6 @@ pub async fn check_queue_guardrail_for_quality(
     .bind(t_dur)
     .bind(t_art_id)
     .bind(&norm_artist)
-    .bind(upgrade_pending)
     .fetch_optional(db)
     .await?;
 
@@ -3125,14 +3125,40 @@ pub async fn perform_force_redownload_tracks(
             None => (None, None),
         };
 
+        // #828: una descarga en curso no se pisa. Borrar su fila hacía que el
+        // worker descartara la entrega («queue row disappeared») y dejaba el
+        // job que la pidió sin filas ni contadores. La descarga en vuelo ya
+        // entrega un fichero nuevo: se reutiliza y la pista cuenta como
+        // omitida en este job.
+        let in_flight: Option<i64> = sqlx::query_scalar(
+            "SELECT id FROM download_queue WHERE track_id = ? AND status = 'downloading' \
+             ORDER BY id DESC LIMIT 1",
+        )
+        .bind(tid)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|e| format!("Failed to check the in-flight download of track {tid}: {e}"))?;
+        if let Some(queue_id) = in_flight {
+            tracing::info!(
+                track_id = *tid,
+                queue_id,
+                "force_redownload_tracks: track is already downloading; reusing the in-flight row"
+            );
+            continue;
+        }
+
         // 1. Remove existing queue items for this track. La fila de
         // `downloads` no se toca: el worker la reemplaza al promover la
         // entrega nueva, y si el intento falla la pista sigue siendo local.
+        // El filtro por estado cubre la carrera con un claim del worker entre
+        // la comprobación de arriba y este borrado.
         let _ = crate::db::write_or_log(
             "perform_force_redownload_tracks",
-            sqlx::query("DELETE FROM download_queue WHERE track_id = ?")
-                .bind(tid)
-                .execute(&state.db),
+            sqlx::query(
+                "DELETE FROM download_queue WHERE track_id = ? AND status != 'downloading'",
+            )
+            .bind(tid)
+            .execute(&state.db),
         )
         .await;
 
@@ -3187,6 +3213,12 @@ pub async fn perform_force_redownload_tracks(
     .execute(&state.db)
     .await
     .map_err(|e| e.to_string())?;
+
+    // Sin filas propias (todo reutilizado o saltado) el job no tiene nada que
+    // lo cierre: se resuelve ya, con los contadores reales (#828).
+    crate::download::jobs::refresh_job_status(&state.db, job_id, Some(true))
+        .await
+        .map_err(|e| e.to_string())?;
 
     Ok(job_id)
 }

@@ -22,6 +22,14 @@ use syncify_tauri_lib::commands::library_actions::{
 };
 use syncify_tauri_lib::commands::library_query::LibraryQuery;
 
+/// Un fichero por fixture: `cargo test` corre los tests de un binario en
+/// hilos y uno de ellos borra el suyo.
+fn unique_fixture_audio_path() -> std::path::PathBuf {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    std::env::temp_dir().join(format!("l05-fixture-{}-{n}.flac", std::process::id()))
+}
+
 async fn fresh_pool() -> SqlitePool {
     let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
     pool
@@ -99,10 +107,14 @@ async fn seed() -> SqlitePool {
     .execute(&pool)
     .await
     .unwrap();
+    // #828: «ya descargada» exige que el fichero exista.
+    let fixture_file = unique_fixture_audio_path();
+    std::fs::write(&fixture_file, b"fLaC").unwrap();
     sqlx::query(
         "INSERT INTO downloads (track_id, source_service_id, file_path, file_format) \
-         VALUES (1, 2, '/tmp/l05-fixture.flac', 'FLAC')",
+         VALUES (1, 2, ?, 'FLAC')",
     )
+    .bind(fixture_file.to_string_lossy().to_string())
     .execute(&pool)
     .await
     .unwrap();
@@ -601,4 +613,55 @@ async fn a_searchable_track_without_a_source_is_eligible_for_download() {
     .await;
     // T4 y las tres pistas de Qobuz (T2, T5, T6), cuya cuenta ya no está activa.
     assert_eq!(omitted_without_source(&no_account), 4);
+}
+
+/// #828: una fila de `downloads` cuyo fichero ya no existe (carpeta borrada
+/// fuera de la app) no excluye la pista como «ya descargada»: se encola.
+#[tokio::test]
+async fn a_download_row_whose_file_is_gone_is_not_already_downloaded() {
+    let pool = seed().await;
+    let already_downloaded =
+        |preview: &LibraryActionPreview| omission_count(preview, "already_downloaded");
+
+    let present = run_preview(
+        &pool,
+        &filter_selection(None, Vec::new()),
+        &download_action(),
+    )
+    .await;
+    assert_eq!(already_downloaded(&present), 1, "T1 tiene su fichero");
+
+    let fixture_file: String =
+        sqlx::query_scalar("SELECT file_path FROM downloads WHERE track_id = 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    std::fs::remove_file(fixture_file).unwrap();
+
+    let missing = run_preview(
+        &pool,
+        &filter_selection(None, Vec::new()),
+        &download_action(),
+    )
+    .await;
+    assert_eq!(
+        already_downloaded(&missing),
+        0,
+        "sin fichero la pista ya no está descargada"
+    );
+    assert_eq!(missing.eligible, present.eligible + 1);
+
+    let summary = run_action(
+        &pool,
+        filter_selection(None, Vec::new()),
+        download_action(),
+        Some((missing.total, missing.eligible)),
+    )
+    .await;
+    assert_eq!(summary.succeeded, missing.eligible);
+    let t1_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM download_queue WHERE track_id = 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(t1_rows, 1, "la pista sin fichero entra en la cola");
 }
