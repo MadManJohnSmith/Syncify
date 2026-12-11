@@ -7,12 +7,12 @@
           <span
             v-if="tooltip"
             class="relative group/slider-tip inline-flex items-center"
-            :title="tooltip"
           >
             <span
               class="inline-flex items-center justify-center w-4 h-4 rounded-full bg-gray-200 dark:bg-surface-highlight text-gray-600 dark:text-gray-300 group-hover/slider-tip:bg-primary/20 group-hover/slider-tip:text-primary text-[10px] font-bold cursor-help transition-colors"
             >?</span>
             <span
+              :id="tooltipId"
               role="tooltip"
               class="absolute left-1/2 -translate-x-1/2 bottom-full mb-1.5 hidden group-hover/slider-tip:block z-40 w-64 p-2 text-xs font-normal normal-case text-white bg-gray-900 dark:bg-gray-800 rounded-lg shadow-xl pointer-events-none"
             >
@@ -26,6 +26,7 @@
     </div>
     <input
       type="range"
+      :aria-describedby="tooltip ? tooltipId : undefined"
       class="w-full h-1.5 bg-gray-200 dark:bg-gray-700 rounded-lg appearance-none cursor-pointer accent-primary mt-1"
       :min="min ?? 0"
       :max="max ?? 10"
@@ -37,6 +38,8 @@
 </template>
 
 <script setup lang="ts">
+import { nextTooltipId } from '@/components/settings/tooltipId'
+
 withDefaults(
   defineProps<{
     label: string
@@ -56,4 +59,6 @@ withDefaults(
   }
 )
 defineEmits(['update:modelValue'])
+
+const tooltipId = nextTooltipId('slider-tip')
 </script>

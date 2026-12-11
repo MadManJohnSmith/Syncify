@@ -26,6 +26,9 @@
 //! 6. The `sync_playlist` phantom command (invoked by the removed
 //!    `syncPlaylist` UI wrapper) does not exist anywhere in the backend.
 //! 7. Notification pipeline types and deduplication logic are active and functional.
+//! 8. Every `State<T>` a command asks for is registered with `.manage()` in
+//!    `main.rs` (#754: `analyze_library_bpm` asked for `State<DbPool>`, which
+//!    compiles and only fails when the button is pressed).
 
 use std::collections::HashSet;
 use std::fs;
@@ -494,4 +497,65 @@ async fn test_notification_deduplication_and_payload_contract() {
     // After clearing cache, same notification can be emitted again
     clear_notification_cache();
     assert!(should_emit_notification(&notif1));
+}
+
+/// Last path segment of a Rust type path (`crate::a::B` -> `B`).
+fn last_segment(path: &str) -> &str {
+    path.rsplit("::").next().unwrap_or(path).trim()
+}
+
+/// Type names asked for through `State<'_, T>` anywhere in the backend.
+fn requested_state_types(source: &str) -> HashSet<String> {
+    source
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .flat_map(|line| line.split("State<'_,").skip(1))
+        .filter_map(|rest| rest.split('>').next())
+        .map(|ty| last_segment(ty).to_string())
+        .collect()
+}
+
+/// First `CamelCase` segment of an expression such as `a::b::Type::default()`.
+fn constructed_type(expression: &str) -> Option<String> {
+    expression
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == ':'))
+        .next()?
+        .split("::")
+        .find(|segment| segment.starts_with(|c: char| c.is_ascii_uppercase()))
+        .map(str::to_string)
+}
+
+/// Type names registered in `main.rs`, following `let x = Type(..); manage(x)`.
+fn managed_state_types(main: &str) -> HashSet<String> {
+    main.split(".manage(")
+        .skip(1)
+        .filter_map(|rest| {
+            let argument = rest.trim_start();
+            constructed_type(argument).or_else(|| {
+                let variable: String = argument
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                let binding = main.split(&format!("let {variable} = ")).nth(1)?;
+                constructed_type(binding)
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn test_every_state_a_command_asks_for_is_managed() {
+    let requested = requested_state_types(&read_crate_source_tree("src"));
+    let managed = managed_state_types(&read_crate_source("src/main.rs"));
+    assert!(
+        requested.contains("AppState") && managed.contains("AppState"),
+        "the scanner must see AppState on both sides: {requested:?} / {managed:?}"
+    );
+
+    let mut missing: Vec<&String> = requested.difference(&managed).collect();
+    missing.sort();
+    assert!(
+        missing.is_empty(),
+        "State<T> requested but never registered with .manage() in main.rs: {missing:?}"
+    );
 }

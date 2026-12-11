@@ -62,15 +62,15 @@
               <label class="block text-xs font-medium text-gray-600 dark:text-gray-400">ReplayGain mode</label>
               <span
                 class="relative group/rg-tip inline-flex items-center"
-                title="Calculation mode for the ReplayGain tags."
               >
                 <span class="inline-flex items-center justify-center w-4 h-4 rounded-full bg-gray-200 dark:bg-surface-highlight text-gray-600 dark:text-gray-300 text-[10px] font-bold cursor-help">?</span>
-                <span role="tooltip" class="absolute left-1/2 -translate-x-1/2 bottom-full mb-1.5 hidden group-hover/rg-tip:block z-40 w-56 p-2 text-xs font-normal text-white bg-gray-900 dark:bg-gray-800 rounded-lg shadow-xl pointer-events-none">
+                <span id="rg-mode-tip" role="tooltip" class="absolute left-1/2 -translate-x-1/2 bottom-full mb-1.5 hidden group-hover/rg-tip:block z-40 w-56 p-2 text-xs font-normal text-white bg-gray-900 dark:bg-gray-800 rounded-lg shadow-xl pointer-events-none">
                   Off: no normalization. Track: normalizes each track individually. Album: preserves the original dynamics of the full album. Both: writes both tags.
                 </span>
               </span>
             </div>
             <select
+              aria-describedby="rg-mode-tip"
               :value="audioProcessing.replay_gain_mode"
               @change="setReplayGainMode(getEventValue($event))"
               class="w-full px-3 py-1.5 bg-gray-50 dark:bg-surface-highlight border border-gray-300 dark:border-gray-600 rounded-lg text-xs text-gray-900 dark:text-white"
@@ -88,10 +88,9 @@
                 <label class="font-medium text-gray-700 dark:text-gray-300">Target loudness</label>
                 <span
                   class="relative group/lufs-tip inline-flex items-center"
-                  title="Target integrated loudness level per the EBU R128 standard."
                 >
                   <span class="inline-flex items-center justify-center w-4 h-4 rounded-full bg-gray-200 dark:bg-surface-highlight text-gray-600 dark:text-gray-300 text-[10px] font-bold cursor-help">?</span>
-                  <span role="tooltip" class="absolute left-1/2 -translate-x-1/2 bottom-full mb-1.5 hidden group-hover/lufs-tip:block z-40 w-56 p-2 text-xs font-normal text-white bg-gray-900 dark:bg-gray-800 rounded-lg shadow-xl pointer-events-none">
+                  <span id="rg-lufs-tip" role="tooltip" class="absolute left-1/2 -translate-x-1/2 bottom-full mb-1.5 hidden group-hover/lufs-tip:block z-40 w-56 p-2 text-xs font-normal text-white bg-gray-900 dark:bg-gray-800 rounded-lg shadow-xl pointer-events-none">
                     The EBU R128 standard value is -18 or -14 LUFS. Values closer to 0 are louder but reduce dynamic range.
                   </span>
                 </span>
@@ -100,6 +99,7 @@
             </div>
             <input
               type="range"
+              aria-describedby="rg-lufs-tip"
               min="-23" max="-9" step="0.5"
               :value="audioProcessing.target_loudness_lufs"
               @input="setTargetLoudness(Number(getEventValue($event)))"

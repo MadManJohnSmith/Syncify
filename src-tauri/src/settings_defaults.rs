@@ -22,7 +22,8 @@ use sqlx::Sqlite;
 // Catálogos con defaults por fila (tablas multi-fila)
 // ---------------------------------------------------------------------------
 
-/// Fila de fábrica de `service_preferences` (0007).
+/// Fila de fábrica de `service_preferences` (0007; orden Qobuz, Tidal,
+/// Spotify, Deezer, SoundCloud desde 0139, #756).
 pub struct ServicePreferenceSeed {
     pub service_name: &'static str,
     pub priority: i64,
@@ -30,15 +31,15 @@ pub struct ServicePreferenceSeed {
 
 pub const SERVICE_PREFERENCE_SEEDS: &[ServicePreferenceSeed] = &[
     ServicePreferenceSeed {
-        service_name: "spotify",
+        service_name: "qobuz",
         priority: 1,
     },
     ServicePreferenceSeed {
-        service_name: "qobuz",
+        service_name: "tidal",
         priority: 2,
     },
     ServicePreferenceSeed {
-        service_name: "tidal",
+        service_name: "spotify",
         priority: 3,
     },
     ServicePreferenceSeed {
@@ -57,9 +58,9 @@ pub const SERVICE_PREFERENCE_SEEDS: &[ServicePreferenceSeed] = &[
 /// recién migrada.
 pub const SERVICE_SYNC_SEEDS: &[&str] = &["spotify", "qobuz", "tidal", "deezer", "soundcloud"];
 
-/// Fila de fábrica de `quality_preferences` (0009 + ajustes posteriores; el
-/// valor vigente de soundcloud es el del árbol completo, no el del seed
-/// original de 0009).
+/// Fila de fábrica de `quality_preferences` (0009 + ajustes posteriores). Desde
+/// 0139 (#757) todos los servicios heredan el techo global (`inherit`); el
+/// formato y los fallbacks son los del árbol completo, no los del seed de 0009.
 pub struct QualityPreferenceSeed {
     pub service_name: &'static str,
     pub max_quality: &'static str,
@@ -71,35 +72,35 @@ pub struct QualityPreferenceSeed {
 pub const QUALITY_PREFERENCE_SEEDS: &[QualityPreferenceSeed] = &[
     QualityPreferenceSeed {
         service_name: "spotify",
-        max_quality: "high",
+        max_quality: "inherit",
         preferred_format: "ogg",
         fallback_quality: "medium",
         fallback_format: "ogg",
     },
     QualityPreferenceSeed {
         service_name: "qobuz",
-        max_quality: "hires",
+        max_quality: "inherit",
         preferred_format: "flac",
         fallback_quality: "lossless",
         fallback_format: "flac",
     },
     QualityPreferenceSeed {
         service_name: "tidal",
-        max_quality: "master",
+        max_quality: "inherit",
         preferred_format: "flac",
         fallback_quality: "hifi",
         fallback_format: "flac",
     },
     QualityPreferenceSeed {
         service_name: "deezer",
-        max_quality: "lossless",
+        max_quality: "inherit",
         preferred_format: "flac",
         fallback_quality: "high",
         fallback_format: "mp3",
     },
     QualityPreferenceSeed {
         service_name: "soundcloud",
-        max_quality: "lossy",
+        max_quality: "inherit",
         preferred_format: "mp3",
         fallback_quality: "medium",
         fallback_format: "mp3",
@@ -210,6 +211,8 @@ pub const SETTINGS_KV_KEYS: &[&str] = &[
     "dl_embed_animated_cover",
     "dl_generate_booklet",
     "dl_generate_artist_sidecars",
+    "dl_skip_lrc_when_embedded",
+    "dl_skip_cover_when_embedded",
     "dl_allow_downgrade",
     "dl_analyze_bpm_on_download",
     "preferred_quality",

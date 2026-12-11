@@ -67,15 +67,6 @@
       </p>
 
       <div class="flex items-center gap-3">
-        <button
-          type="button"
-          class="px-3 py-1.5 rounded-lg text-xs font-medium bg-accent text-on-accent hover:bg-accent-hover disabled:opacity-50 disabled:cursor-not-allowed"
-          :disabled="saving || !dirty"
-          data-testid="save-composition-mode"
-          @click="save"
-        >
-          {{ saving ? 'Saving…' : 'Save mode' }}
-        </button>
         <span class="text-xs text-ink-2" data-testid="composition-current-mode">
           Stored: {{ modeLabel(savedMode) }}
         </span>
@@ -94,7 +85,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import {
   COMPOSITION_MODE_OPTIONS,
   getCompositionMode,
@@ -114,7 +105,6 @@ const saving = ref(false)
 const savedOnce = ref(false)
 const error = ref<string | null>(null)
 
-const dirty = computed(() => selected.value !== savedMode.value)
 const restartRequired = computed(() => savedMode.value !== appliedMode.value)
 
 function modeLabel(mode: CompositionMode): string {
@@ -139,8 +129,14 @@ onMounted(async () => {
   }
 })
 
+// #758: un solo patrón de guardado — elegir un modo lo guarda al instante; no hay
+// botón propio que se sume al «Save Changes» global.
+watch(selected, () => {
+  void save()
+})
+
 async function save() {
-  if (saving.value || !dirty.value) return
+  if (saving.value || selected.value === savedMode.value) return
   saving.value = true
   try {
     const mode = await setCompositionMode(selected.value)
@@ -150,6 +146,7 @@ async function save() {
     error.value = null
   } catch (err) {
     error.value = `Could not save the composition mode: ${messageOf(err)}`
+    selected.value = savedMode.value
   } finally {
     saving.value = false
   }

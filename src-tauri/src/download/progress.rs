@@ -797,6 +797,12 @@ pub struct ArtifactPolicy {
     pub embed_animated_cover: bool,
     pub booklet: bool,
     pub artist_sidecars: bool,
+    /// #760: no escribir el `.lrc` aparte cuando la letra ya quedó incrustada
+    /// en el audio. Apagado por defecto: comportamiento histórico.
+    pub skip_lrc_when_lyrics_embedded: bool,
+    /// #760: no guardar `cover.jpg` aparte cuando la portada ya quedó
+    /// incrustada en el audio. Apagado por defecto: comportamiento histórico.
+    pub skip_cover_when_embedded: bool,
 }
 
 impl Default for ArtifactPolicy {
@@ -808,11 +814,39 @@ impl Default for ArtifactPolicy {
             embed_animated_cover: false,
             booklet: true,
             artist_sidecars: true,
+            skip_lrc_when_lyrics_embedded: false,
+            skip_cover_when_embedded: false,
         }
     }
 }
 
 impl ArtifactPolicy {
+    /// #760: `true` si el `.lrc` separado sobra porque el ajuste está activo y
+    /// la letra ya está en las etiquetas del audio ya verificado. Si la
+    /// incrustación no se produjo (sin letra, MP3, etiqueta desactivada), el
+    /// sidecar sigue siendo la única copia y no se omite.
+    pub fn lrc_redundant(&self, lyrics_embedded: bool) -> bool {
+        self.skip_lrc_when_lyrics_embedded && lyrics_embedded
+    }
+
+    /// #760: igual que [`Self::lrc_redundant`] para `cover.jpg`.
+    pub fn cover_redundant(&self, cover_embedded: bool) -> bool {
+        self.skip_cover_when_embedded && cover_embedded
+    }
+
+    /// Política efectiva tras saber qué quedó incrustado: retira del permiso
+    /// los sidecars redundantes (#760). El resto no cambia.
+    pub fn without_embedded_duplicates(&self, lyrics_embedded: bool, cover_embedded: bool) -> Self {
+        let mut effective = *self;
+        if self.lrc_redundant(lyrics_embedded) {
+            effective.lyrics_lrc = false;
+        }
+        if self.cover_redundant(cover_embedded) {
+            effective.cover_art = false;
+        }
+        effective
+    }
+
     pub fn permits_sidecar(&self, name: &str) -> bool {
         if name.ends_with(".lrc") {
             self.lyrics_lrc
@@ -1082,6 +1116,43 @@ lazy_static::lazy_static! {
 mod tests {
     use super::*;
 
+    /// #760: los sidecars solo se omiten si el ajuste está activo Y lo
+    /// incrustado existe de verdad; si no, el sidecar es la única copia.
+    #[test]
+    fn redundant_sidecars_are_dropped_only_when_opted_in_and_really_embedded() {
+        // Por defecto nada cambia, aunque todo esté incrustado.
+        let default = ArtifactPolicy::default();
+        let unchanged = default.without_embedded_duplicates(true, true);
+        assert!(unchanged.lyrics_lrc && unchanged.cover_art);
+
+        let opted_in = ArtifactPolicy {
+            skip_lrc_when_lyrics_embedded: true,
+            skip_cover_when_embedded: true,
+            ..ArtifactPolicy::default()
+        };
+        let both = opted_in.without_embedded_duplicates(true, true);
+        assert!(!both.permits_sidecar("song.lrc") && !both.permits_sidecar("cover.jpg"));
+        // Lo demás sigue permitido.
+        assert!(both.permits_sidecar("booklet.pdf") && both.permits_sidecar("cover.webp"));
+
+        // Sin letra incrustada (p. ej. sin letra o MP3) el .lrc se conserva.
+        let cover_only = opted_in.without_embedded_duplicates(false, true);
+        assert!(cover_only.permits_sidecar("song.lrc") && !cover_only.permits_sidecar("cover.jpg"));
+        // Sin portada incrustada la portada aparte se conserva.
+        let lyrics_only = opted_in.without_embedded_duplicates(true, false);
+        assert!(
+            !lyrics_only.permits_sidecar("song.lrc") && lyrics_only.permits_sidecar("cover.jpg")
+        );
+
+        // Los dos ajustes son independientes.
+        let only_lrc = ArtifactPolicy {
+            skip_lrc_when_lyrics_embedded: true,
+            ..ArtifactPolicy::default()
+        };
+        let effective = only_lrc.without_embedded_duplicates(true, true);
+        assert!(!effective.lyrics_lrc && effective.cover_art);
+    }
+
     #[test]
     fn artifact_policy_keeps_embedding_independent_of_sidecars() {
         let policy = ArtifactPolicy {
@@ -1091,6 +1162,8 @@ mod tests {
             embed_animated_cover: false,
             booklet: false,
             artist_sidecars: false,
+            skip_lrc_when_lyrics_embedded: false,
+            skip_cover_when_embedded: false,
         };
         for name in [
             "song.lrc",

@@ -1,6 +1,6 @@
 /**
  * Unit tests for SettingsDownloads.vue
- * Tests library location, quality selection, fallback policies, concurrency controls, and persistence
+ * Tests folder templates, sidecar switches and their persistence
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
@@ -71,21 +71,6 @@ describe('SettingsDownloads.vue', () => {
       if (command === 'get_audio_processing_settings') return null
       return null
     })
-  })
-
-  it('allows changing download concurrency between 1 and 10 threads', async () => {
-    const wrapper = mount(SettingsDownloads)
-    await flushPromises()
-
-    const threadButtons = wrapper.findAll('button[title*="concurrent download thread"]')
-    expect(threadButtons.length).toBe(8) // S203: 1,2,3,4,5,6,8,10
-
-    // Click 10 threads (last button)
-    await threadButtons[threadButtons.length - 1].trigger('click')
-    await flushPromises()
-
-    expect(invoke).toHaveBeenCalledWith('set_max_concurrent_downloads', { max: 10 })
-    expect(invoke).toHaveBeenCalledWith('save_setting', { key: 'dl_concurrent_downloads', value: '10' })
   })
 
   it('loads and persists boolean sidecar flags independently, including false after remount', async () => {
@@ -169,6 +154,30 @@ describe('SettingsDownloads.vue', () => {
     await animated.setValue(false)
     await flushPromises()
     expect((embed.element as HTMLInputElement).disabled).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('offers opt-in switches to skip the .lrc and cover file when already embedded (#760)', async () => {
+    const wrapper = mount(SettingsDownloads)
+    await flushPromises()
+
+    for (const key of ['dl_skip_lrc_when_embedded', 'dl_skip_cover_when_embedded']) {
+      const box = wrapper.find(`[data-testid="sidecar-${key}"]`)
+      expect(box.exists(), key).toBe(true)
+      expect((box.element as HTMLInputElement).checked, `${key} off by default`).toBe(false)
+      await box.setValue(true)
+      await flushPromises()
+      expect(invoke).toHaveBeenCalledWith('save_setting', { key, value: 'true' })
+    }
+
+    // El preset Symfonium (todo a true) no las toca: son independientes.
+    vi.mocked(invoke).mockClear()
+    const preset = wrapper.findAll('button').find(button => button.text().includes('Symfonium sidecar preset'))
+    await preset!.trigger('click')
+    await flushPromises()
+    expect(invoke).toHaveBeenCalledWith('save_settings_batch', {
+      settings: expect.not.objectContaining({ dl_skip_lrc_when_embedded: expect.anything() }),
+    })
     wrapper.unmount()
   })
 

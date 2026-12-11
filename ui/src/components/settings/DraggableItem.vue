@@ -25,16 +25,6 @@
       <span class="block text-sm font-medium text-gray-900 dark:text-white">{{ text }}</span>
       <span v-if="subtitle" class="block text-xs text-text-secondary capitalize">{{ subtitle }}</span>
     </span>
-    <label v-if="autoImport !== undefined" class="flex items-center gap-2 text-xs text-gray-600 dark:text-gray-400 cursor-pointer" @click.stop>
-      <input
-        type="checkbox"
-        :checked="autoImport"
-        :aria-label="`Auto-import for ${text}`"
-        @change="$emit('toggle-auto-import')"
-        class="w-3.5 h-3.5 rounded text-primary focus:ring-primary bg-gray-100 dark:bg-surface-highlight border-gray-300 dark:border-gray-600"
-      >
-      <span>Auto-import</span>
-    </label>
     <div class="flex items-center gap-2">
       <slot name="actions" />
       <div class="flex flex-col gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
@@ -70,7 +60,6 @@ const props = withDefaults(
     index: number
     total?: number
     subtitle?: string
-    autoImport?: boolean
   }>(),
   { total: 0 }
 )
@@ -78,7 +67,6 @@ const props = withDefaults(
 const emit = defineEmits([
   'move-up',
   'move-down',
-  'toggle-auto-import',
   'drag-start',
   'reorder',
 ])
